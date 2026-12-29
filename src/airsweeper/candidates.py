@@ -42,6 +42,8 @@ BESIDE = 2.5  # how much higher the bar is beside a steady line, which wanders
 BESIDE_DB = 0.35  # a line this far out of its neighbours counts, though it is too weak to report
 SKIRT = 100.0  # a signal this much stronger lifts its surroundings while it is on air
 SCAN_CLIP = 100.0  # power over the floor above which a cell counts no further
+PATCH_ROWS = 512  # label this many rows of the burst map at a time
+PULSE_CELLS = 2**20  # aim for 8 MiB of power values when averaging a wide pulse
 SCAN_CHUNK = 1024  # rows of the burst map in memory at a time
 SCAN_KEPT = 5000  # boxes kept from one scale in one chunk
 STEP_POWER = 10.0 ** ((np.arange(256) - UNDER) / 20.0)  # burst map step to power over the floor
@@ -127,6 +129,23 @@ def _runs(mask: NDArray[np.bool_], join: int = 1) -> list[tuple[int, int]]:
         else:
             runs.append((start, stop))
     return runs
+
+
+def active_spans(
+    active: NDArray[np.bool_],
+    pieces: Sequence[slice],
+    times: Sequence[Span],
+    rate: int,
+    seconds: float,
+) -> tuple[tuple[Span, ...], float]:
+    """Map a filtered channel's activity to the recording clock, never joining across cuts."""
+    spans = [
+        Span(time.start + a / rate, time.start + b / rate)
+        for piece, time in zip(pieces, times, strict=True)
+        for a, b in _runs(active[piece], join=round(0.005 * rate))
+    ]
+    duty = sum(span.seconds for span in spans) / seconds
+    return _limit_spans(spans), min(1.0, duty)
 
 
 def _split(level_db: NDArray[np.floating], start: int, stop: int) -> list[tuple[int, int]]:
@@ -328,8 +347,15 @@ def _broadband(survey: Survey) -> list[_Patch]:
     if where.size < 40:
         return []
     out = []
-    raised = survey.bursts[:, where[0] : where[-1] + 1] > round(GROW_DB * 2) + UNDER
-    share = raised.mean(axis=1)
+    cells = survey.bursts[:, where[0] : where[-1] + 1]
+    share = np.empty(len(cells))
+    quarters = np.empty((4, len(cells)))
+    for start in range(0, len(cells), PATCH_ROWS):
+        rows = slice(start, start + PATCH_ROWS)
+        raised = cells[rows] > round(GROW_DB * 2) + UNDER
+        share[rows] = raised.mean(axis=1)
+        for index, part in enumerate(np.array_split(raised, 4, axis=1)):
+            quarters[index, rows] = part.mean(axis=1)
     if np.median(share) > 0.2:  # a slice that is always this full has no pulses to tell apart
         return []
     level = 0.35
@@ -337,10 +363,14 @@ def _broadband(survey: Survey) -> list[_Patch]:
         spread = 1.4826 * float(np.median(np.abs(share - np.median(share))))
         level = min(level, max(0.05, float(np.median(share)) + 8 * spread))
     # a pulse lifts the whole slice; a wide signal, however short, leaves some part of it quiet
-    quarters = np.array([part.mean(axis=1) for part in np.array_split(raised, 4, axis=1)])
     for start, stop in _runs((share > level) & (quarters.min(axis=0) > 0.4 * level)):
-        part = HALF_DB[survey.bursts[start:stop][:, where]].mean(axis=0) - 1.0
-        out.append(_Patch(int(where[0]), int(where[-1]) + 1, start, stop, float(part.mean())))
+        # Advanced column indexing gives contiguous columns. Keep that summation order.
+        profile = np.empty(where.size)
+        width = max(1, PULSE_CELLS // (stop - start))
+        for left in range(0, where.size, width):
+            cols = slice(left, left + width)
+            profile[cols] = HALF_DB[survey.bursts[start:stop][:, where[cols]]].mean(axis=0) - 1.0
+        out.append(_Patch(int(where[0]), int(where[-1]) + 1, start, stop, float(profile.mean())))
     return out
 
 
@@ -349,7 +379,14 @@ def _cores(cells: NDArray[np.uint8], moment: _Patch) -> list[_Patch]:
 
     A very strong transmitter close by raises everything else through the receiver's own limits.
     """
-    level = HALF_DB[cells[moment.start : moment.stop, moment.low : moment.high]].mean(axis=0)
+    # Here the rows are contiguous, so accumulate each column in row order.
+    area = cells[moment.start : moment.stop, moment.low : moment.high]
+    # Keep at least two columns per strip so NumPy does not switch to pairwise sums.
+    width = max(2, PULSE_CELLS // len(area))
+    level = np.empty(area.shape[1])
+    for left in range(0, level.size, width):
+        cols = slice(min(left, level.size - 2), left + width)
+        level[cols] = HALF_DB[area[:, cols]].mean(axis=0)
     around, top = float(np.median(level)), float(level.max())
     if top < 10 ** (CORE_DB / 10) * around:
         return [moment]
@@ -462,45 +499,123 @@ def _short_bursts(survey: Survey, patches: list[_Patch], moments: list[_Patch]) 
     return [p for p in patches if p not in removed] + recovered
 
 
+def _patch_links(
+    starts: range, label: Callable[[int], tuple[NDArray[np.int32], int]], columns: int
+) -> dict[int, int]:
+    """Map labels joined across strips to the first label of their whole patch.
+
+    Offset labels by the number of cells before the strip, leaving zero for noise.
+    Only labels touching across a seam need to survive this pass.
+    """
+    links: dict[int, int] = {}
+
+    def root(key: int) -> int:
+        while links[key] != key:
+            links[key] = links[links[key]]
+            key = links[key]
+        return key
+
+    if len(starts) < 2:
+        return links
+    bottom = np.zeros(columns + 2, np.int64)
+    for start in starts:
+        labels, _ = label(start)
+        offset = start * columns
+        top = labels[0]
+        for shift in range(3):  # include both diagonals
+            above = bottom[shift : shift + columns]
+            for col in np.flatnonzero((above != 0) & (top != 0)):
+                a, b = int(above[col]), offset + int(top[col])
+                links.setdefault(a, a)
+                links.setdefault(b, b)
+                a, b = root(a), root(b)
+                links[max(a, b)] = min(a, b)
+        bottom[1:-1] = labels[-1]
+        bottom[1:-1] += (labels[-1] != 0) * offset
+    for key in links:
+        links[key] = root(key)
+    return links
+
+
 def _patches(survey: Survey, skip: NDArray[np.bool_], moments: list[_Patch]) -> list[_Patch]:
     """Connected areas of the burst map that hold at least one cell noise would not reach."""
     assert survey.bursts is not None
     cells = survey.bursts
     hit = round(burst_threshold_db(survey) * 2) + UNDER
     grow = round(GROW_DB * 2) + UNDER
-    mask = (cells > grow) & _usable_columns(survey) & ~skip
+    usable = _usable_columns(survey) & ~skip
+    quiet = np.ones(len(cells), bool)
     out = []
     for patch in moments:
-        mask[patch.start : patch.stop] = False
+        quiet[patch.start : patch.stop] = False
         out += _cores(cells, patch)
-    labels, count = ndimage.label(mask, np.ones((3, 3), int))
-    strong = np.unique(labels[(cells >= hit) & mask])
-    strong = strong[strong > 0]
-    if not strong.size:
-        return out
-    keep = np.zeros(count + 1, bool)
-    keep[strong] = True
-    where = np.flatnonzero(keep[labels].ravel())
-    label = labels.ravel()[where]
-    order = np.argsort(label, kind="stable")
-    where, label = where[order], label[order]
-    rows, cols = np.divmod(where, cells.shape[1])
-    power = HALF_DB[cells.ravel()[where]] - 1.0
-    first = np.flatnonzero(np.concatenate([[True], label[1:] != label[:-1]]))
-    for begin, end in zip(first, np.append(first[1:], label.size), strict=True):
-        c, p = cols[begin:end], power[begin:end]
-        profile = np.bincount(c - c.min(), weights=p)
-        low, high = _edges(profile, 0.02)
-        out.append(
-            _Patch(
-                low=int(c.min()) + low,
-                high=int(c.min()) + high,
-                start=int(rows[begin:end].min()),
-                stop=int(rows[begin:end].max()) + 1,
-                power=float(profile[low:high].sum())
-                / ((high - low) * (int(rows[begin:end].max()) + 1 - int(rows[begin:end].min()))),
-            )
-        )
+
+    def label(start: int) -> tuple[NDArray[np.int32], int]:
+        part = slice(start, start + PATCH_ROWS)
+        mask = (cells[part] > grow) & usable & quiet[part, None]
+        return ndimage.label(mask, np.ones((3, 3), int))
+
+    starts = range(0, len(cells), PATCH_ROWS)
+    columns = cells.shape[1]
+    links = _patch_links(starts, label, columns)
+    last: dict[int, int] = {}
+    for key, root in links.items():
+        last[root] = max(last.get(root, 0), key)
+
+    # Sum only once all joins are known. Adding strip totals, or combining
+    # profiles when branches meet, would round differently from bincount.
+    active: dict[int, tuple[int, NDArray[np.float64], bool]] = {}
+    finished: dict[int, _Patch] = {}
+    for start in starts:
+        block = cells[start : start + PATCH_ROWS]
+        labels, count = label(start)
+        offset = start * columns
+        keys = np.arange(count + 1, dtype=np.int64) + offset
+        keep = np.zeros(count + 1, bool)
+        keep[labels[block >= hit]] = True
+        for local in np.unique(labels[[0, -1]]):
+            if local and (root := links.get(offset + int(local))) is not None:
+                keys[local] = root
+                keep[local] = True
+        keep[0] = False
+        where = np.flatnonzero(keep[labels])
+        if not where.size:
+            continue
+        ids = keys[labels.ravel()[where]]
+        order = np.argsort(ids, kind="stable")
+        where, ids = where[order], ids[order]
+        first = np.flatnonzero(np.concatenate([[True], ids[1:] != ids[:-1]]))
+        for begin, end in zip(first, np.append(first[1:], ids.size), strict=True):
+            key = int(ids[begin])
+            indices = where[begin:end]
+            values = block.ravel()[indices]
+            cols = indices % columns
+            top = start + int(indices[0]) // columns
+            stop = start + int(indices[-1]) // columns + 1
+            power = HALF_DB[values] - 1.0
+            if key in last:
+                if key in active:
+                    top, profile, strong = active.pop(key)
+                else:
+                    profile, strong = np.zeros(columns), False
+                np.add.at(profile, cols, power)
+                strong = strong or bool(np.any(values >= hit))
+                if last[key] > offset + block.size:
+                    active[key] = top, profile, strong
+                    continue
+                if not strong:
+                    continue
+                used = np.flatnonzero(profile)
+                left = int(used[0])
+                profile = profile[left : used[-1] + 1]
+            else:
+                left = int(cols.min())
+                profile = np.bincount(cols - left, weights=power)
+            low, high = _edges(profile, 0.02)
+            mean = float(profile[low:high].sum()) / ((high - low) * (stop - top))
+            finished[key] = _Patch(left + low, left + high, top, stop, mean)
+    # Whole-map labels follow first appearance, not the order patches finish.
+    out.extend(finished[key] for key in sorted(finished))
     return out
 
 

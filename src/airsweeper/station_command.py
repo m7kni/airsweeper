@@ -39,7 +39,11 @@ def command(argv: Sequence[str]) -> int:
     parser.add_argument(
         "--public-fields",
         action="store_true",
-        help="GSM: use 20592 samples for BSIC and scheduled SI3. LTE: include nominal bandwidth.",
+        help=(
+            "GSM: use 20592 samples for BSIC and scheduled SI3. "
+            "LTE: use 1920 to 11520 samples for nominal bandwidth. With 11520 samples, "
+            "also check the fixed 1.4 MHz SIB1 schedule for PLMN, tracking area and cell ID."
+        ),
     )
     parser.add_argument("--rate-hz", required=True, help="sample rate exactly as shown below")
     parser.add_argument("file", type=Path, help="one raw little-endian complex float32 IQ block")
@@ -52,15 +56,16 @@ def command(argv: Sequence[str]) -> int:
             count = 20592
         elif args.mode != "lte":
             parser.error("--public-fields is only available for gsm and lte")
-    size = count * 8
+    maximum = 11520 if args.public_fields and args.mode == "lte" else count
     try:
         with args.file.open("rb") as source:
-            block = source.read(size + 1)
+            block = source.read(maximum * 8 + 1)
     except OSError as error:
         print(f"Cannot read IQ block: {error}", file=sys.stderr)
         return 1
-    if len(block) != size:
-        print(f"Expected exactly {count} complex samples", file=sys.stderr)
+    if len(block) % 8 or not count <= len(block) // 8 <= maximum:
+        expected = f"exactly {count}" if count == maximum else f"{count} to {maximum}"
+        print(f"Expected {expected} complex samples", file=sys.stderr)
         return 1
     iq = np.frombuffer(block, dtype="<c8")
     if args.public_fields and args.mode == "gsm":

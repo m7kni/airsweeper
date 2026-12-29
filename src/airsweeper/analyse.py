@@ -318,6 +318,17 @@ def job(
         else:
             path.write_text(f"{count}|{what}")
 
+    last, reported = "", 0.0
+
+    def progress(phase: str) -> None:
+        # Coalesce fast survey rows and preparation blocks, never detector steps.
+        nonlocal last, reported
+        coalesce = kind == "prepare" or phase == "survey"
+        now = time.monotonic()
+        if not coalesce or phase != last or now - reported >= 0.25:
+            step(phase)
+            last, reported = phase, now
+
     step("start")
     with diagnostics.phase("load"):
         meta = read_meta(meta_path(folder.recordings, name))
@@ -328,16 +339,6 @@ def job(
             if Path(filename).name != filename or not filename.endswith(".zst.tmp"):
                 raise ValueError("invalid temporary archive name")
             draft = (int(fd), folder.recordings / filename)
-        last, reported = "", 0.0
-
-        def progress(phase: str) -> None:
-            # Only completed work calls this. Coalesce fast rows and scale blocks.
-            nonlocal last, reported
-            now = time.monotonic()
-            if phase != last or now - reported >= 0.25:
-                step(phase)
-                last, reported = phase, now
-
         with diagnostics.phase("transform"):
             prepare(
                 folder.root,
@@ -356,7 +357,7 @@ def job(
             store_content_for=config.content.store_for,
             off=off,
             serial=serial,
-            step=step,
+            step=progress,
             deadline=time.monotonic() + limit,
         ).run()
     step("store")

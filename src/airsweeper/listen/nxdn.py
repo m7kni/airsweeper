@@ -12,57 +12,19 @@ import numpy as np
 from airsweeper.detectors import fourfsk as radio
 
 
-def _mask() -> np.ndarray:
-    seq = [0, 0, 1, 0, 0, 1, 1, 1, 0]
-    for n in range(182):
-        seq.append(seq[n] ^ seq[n + 4])
-    return 1 - 2 * np.array(seq[:182])
-
-
-def _data(soft: np.ndarray, *, idas: bool = False) -> list[bytes | None]:
-    """Run equal-length blocks through the trellis together, keeping one verdict per block."""
-    count, length = soft.shape
-    if not count:
-        return []
-    if length == 60:
-        columns, pattern = 12, [1, 1, 1, 1, 1, 0]
-        width, poly = (7, 9) if idas else (6, 0x27)
-    elif length == 144:
-        columns, pattern, width, poly = 16, [1, 0, 1, 1], 12, 0x80F
-    else:
-        columns, pattern = 12, [1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1]
-        width, poly = (16, 0x1021) if length == 300 else (15, 0x4CC5)
-    ordered = soft.reshape(count, columns, -1).transpose(0, 2, 1).reshape(count, length)
-    keep = np.tile(np.array(pattern, bool), length // sum(pattern))
-    full = np.zeros((count, len(keep)))
-    full[:, keep] = ordered
-    decoded = radio.viterbi(full.reshape(count, -1, 2), radio.K5, 4)[:, :-4]
-    return [
-        _checked(bits, row, keep, width, poly) for bits, row in zip(decoded, ordered, strict=True)
-    ]
-
-
-def _checked(bits, ordered, keep, width, poly) -> bytes | None:
-    crc = (1 << width) - 1
-    for bit in bits.tolist():
-        feedback = bit ^ (crc >> (width - 1))
-        crc = ((crc << 1) & ((1 << width) - 1)) ^ (feedback * poly)
-    if crc:
-        return None
-    # Cap changes to the transmitted bits. The voice and data channels share slots.
-    pad = np.pad(bits, (4, 4))
-    coded = np.column_stack(
-        (pad[4:] ^ pad[1:-3] ^ pad[:-4], pad[4:] ^ pad[3:-1] ^ pad[2:-2] ^ pad[:-4])
-    ).ravel()
-    if np.count_nonzero(coded[keep] != (ordered < 0)) > len(ordered) // 40:
-        return None
-    return np.packbits(bits).tobytes()
-
-
 def _fields(raw: bytes) -> dict | None:
     large = len(raw) == 25
     msg = raw[1:23] if large else raw[:10]
     op = msg[0] & 63
+    if not large and op in (0x10, 0x08):
+        # Neither message establishes a pair of parties.
+        return {
+            "type": "idle" if op == 0x10 else "tx-release",
+            "opcode": op,
+            "variant": "facch1",
+            "frame_bits": 92,
+            "frame_hex": raw.hex(),
+        }
     labels = {
         1: "voice-call",
         0x30: "status-inquiry",
@@ -296,7 +258,7 @@ def _slow(segments, wave):
                     message = 0
                     for _, part in fragments:
                         message = message << 18 | int.from_bytes(part[1:]) >> 6
-                    if message >> 64 & 63 in (1, 0x30, 0x31, 0x32, 0x33) and (
+                    if message >> 64 & 63 in (1, 0x08, 0x10, 0x30, 0x31, 0x32, 0x33) and (
                         fields := _fields(message.to_bytes(9))
                     ):
                         fields.update(
@@ -373,7 +335,7 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
             levels = symbols.read(hit, 10, 182)
             if levels is None or not bank.on_channel(hit, 2000):
                 continue
-            levels = levels * _mask()
+            levels = levels * radio.nxdn_mask()
             if min(abs(levels[:8])) < 1.6:
                 continue
             bits = (levels[:8] < 0).astype(np.int64)
@@ -404,7 +366,7 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
 
         control = [row for row in candidates if row[1] in (1, 5)]
         if control:
-            words = _data(np.stack([row[3][:300] for row in control]))
+            words = radio.nxdn_data(np.stack([row[3][:300] for row in control]))
             for (hit, link, _, _), word in zip(control, words, strict=True):
                 if word is not None and (fields := _cac(word)):
                     fields.update(
@@ -420,8 +382,8 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
 
         # Extra carriers must not multiply the number of trellis walks per sync.
         soft = np.stack([row[3] for row in candidates])
-        whole = _data(soft)
-        halves = _data(soft[:, 60:].reshape(-1, 144))
+        whole = radio.nxdn_data(soft)
+        halves = radio.nxdn_data(soft[:, 60:].reshape(-1, 144))
         segments = []
         blocks = []
         for is_idas in (False, True):
@@ -430,7 +392,7 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
                 for i, (_, link, idas, _) in enumerate(candidates)
                 if idas == is_idas and (idas or 0x30 <= link <= 0x37 or 0x50 <= link <= 0x57)
             ]
-            words = _data(soft[indices, :60], idas=is_idas)
+            words = radio.nxdn_data(soft[indices, :60], idas=is_idas)
             for i, word in zip(indices, words, strict=True):
                 if word is not None:
                     hit, link, _, _ = candidates[i]

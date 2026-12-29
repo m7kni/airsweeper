@@ -74,10 +74,10 @@ def test_the_station_name_is_there_for_those_who_ask() -> None:
 
 
 def test_rds_checked_metadata():
-    from airsweeper.detectors.broadcast import _blocks, metadata
+    from airsweeper.detectors.broadcast import _aligned_blocks, metadata
     from airsweeper.synth.broadcast import _rds_bits
 
-    _, _, good = _blocks(_rds_bits(16 * 104))
+    _, _, good = _aligned_blocks(_rds_bits(16 * 104))
     assert metadata(good, include_text=True) == {
         "pi": "FACE",
         "pty": 10,
@@ -93,10 +93,10 @@ def test_rds_checked_metadata():
 
 
 def test_rds_reader_default_metadata():
-    from airsweeper.detectors.broadcast import _blocks, metadata
+    from airsweeper.detectors.broadcast import _aligned_blocks, metadata
     from airsweeper.synth.broadcast import _rds_bits
 
-    _, _, good = _blocks(_rds_bits(16 * 104))
+    _, _, good = _aligned_blocks(_rds_bits(16 * 104))
     assert "radiotext" not in metadata(good), "RadioText requires explicit content opt-in"
 
 
@@ -233,15 +233,16 @@ def test_other_signals_are_not_broadcast() -> None:
 
 
 def test_five_blocks_can_begin_at_any_offset_word() -> None:
-    from airsweeper.detectors.broadcast import _blocks
+    from airsweeper.detectors.broadcast import _aligned_blocks
     from airsweeper.synth.broadcast import _rds_bits
 
     bits = _rds_bits(8 * 26)
     for start in range(0, 4 * 26, 26):
         window = bits[start : start + 5 * 26].copy()
-        assert _blocks(window)[:2] == (5, 5)
+        longest, _, found = _aligned_blocks(window)
+        assert (longest, len(found)) == (5, 5)
         window[47] ^= 1
-        assert _blocks(window)[0] < 5
+        assert _aligned_blocks(window)[0] < 5
 
 
 def test_short_cut_requires_a_checked_run() -> None:

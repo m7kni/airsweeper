@@ -170,10 +170,6 @@ legend { font-weight: 640; font-size: 14px; padding: 0 0 2px; }
 dl > div { display: grid; grid-template-columns: 118px minmax(0, 1fr); gap: 8px; padding: 5px 0; border-top: 1px solid var(--grid); }
 dl > div:first-child { border: 0; }
 dt { color: var(--ink-2); font-size: 14px; }
-dl.stats { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 6px 0; }
-dl.stats > div { display: block; border: 0; padding: 0; }
-dl.stats dd { font-weight: 600; }
-dl.stats dt { font-size: 13px; }
 details > summary { cursor: pointer; font-weight: 600; padding: 9px 0; }
 pre {
   background: var(--page); border: 1px solid var(--grid); border-radius: 7px; padding: 10px;
@@ -188,12 +184,13 @@ code { font: 12px ui-monospace, Menlo, monospace; }
 .row.open, tr.open { background: var(--wash); }
 .row.open, tr.open > :first-child { box-shadow: inset 3px 0 var(--link); }
 .pick { padding: 8.5px 2px 8.5px 3px; display: flex; }
-.pick input[type=checkbox] { width: 24px; height: 24px; }
+/* WebKit clips the native checkbox hit area to the general input radius. */
+.pick input[type=checkbox] { width: 24px; height: 24px; border-radius: 0; }
 .row-main {
   all: unset; box-sizing: border-box; cursor: pointer; display: flex; gap: 12px; align-items: center;
   flex: 1; min-width: 0; padding: 9px 8px; border-radius: 6px;
 }
-.row-main:hover { background: var(--wash); }
+.row:not(.open) > .row-main:hover { background: var(--wash); }
 .row-main:focus-visible { outline: 2px solid var(--s1); outline-offset: -2px; }
 .fi { width: 34px; height: 34px; border-radius: 8px; background: var(--wash); display: grid; place-items: center; flex: none; color: var(--link); }
 .fi.dashed { outline: 1.5px dashed var(--axis); background: none; color: var(--ink); }

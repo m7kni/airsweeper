@@ -114,6 +114,28 @@ def test_harvest_drains_queue_when_no_file_reaches_a_worker(receiver, tmp_path):
     assert _ages(receiver)[-1] == 0
 
 
+def test_progress_exports_only_persisted_counts(receiver, tmp_path, monkeypatch):
+    from airsweeper.harvest import progress
+
+    clock = tmp_path / "clock.json"
+    progress.write(clock, {"frozen": 40})
+    monkeypatch.setenv("AIRSWEEPER_RUN_CLOCK", str(clock))
+    telemetry.init("radio-harvest")
+    snapshot = progress.publish(tmp_path, 10, 4, 5, [(3, [37, 12])], 0, state="paused")
+    assert progress.read(tmp_path / "progress.json") == snapshot
+    with pytest.raises(FileNotFoundError):
+        progress.publish(tmp_path / "missing", 10, 10, 0, [], 0, state="complete")
+    telemetry.shutdown()
+
+    gauges = {
+        metric.name: point.as_int
+        for metric in signals(receiver)[2]
+        if metric.name in {"radio.job.files.done", "radio.job.files.open", "radio.job.paused"}
+        for point in metric.gauge.data_points
+    }
+    assert gauges == {"radio.job.files.done": 4, "radio.job.files.open": 1, "radio.job.paused": 1}
+
+
 def test_progress_uses_parent_counts_and_worker_clocks(receiver):
     from airsweeper.harvest.metrics import consume
 
