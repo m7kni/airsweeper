@@ -1,5 +1,6 @@
 """Open the scope of an alert and mark the displayed unread summaries as seen."""
 
+import json
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Page, expect
@@ -17,14 +18,18 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     api = f"{viewer.url}api/v1/alerts"
     address = urlsplit(viewer.url)
     headers = {"Origin": f"{address.scheme}://{address.netloc}"}
-    for name, word in (("Blue items", "thimble"), ("Green items", "spindle")):
-        draft = {"name": name, "when": "match", "search": {"q": f'text:"blue {word}" kind:message'}}
+
+    def save(name, search):
+        draft = {"name": name, "when": "match", "search": search}
         preview = page.request.post(f"{api}/preview", data=draft, headers=headers)
         assert preview.ok, preview.text()
         saved = page.request.post(
             f"{api}/save", data={**draft, "token": preview.json()["token"]}, headers=headers
         )
         assert saved.ok, saved.text()
+
+    for name, word in (("Blue items", "thimble"), ("Green items", "spindle")):
+        save(name, {"q": f'text:"blue {word}" kind:message'})
     arrive(viewer, "alert-examples", "blue thimble", "blue spindle", "green thimble")
     catch_up(viewer)
 
@@ -49,6 +54,58 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     press(page.get_by_role("link", name="Seen (2)"))
     expect(page.get_by_role("heading", name="Blue items")).to_be_visible()
     expect(page.get_by_role("heading", name="Green items")).to_be_visible()
+
+    def search_reply(filter_):
+        reply = page.request.get(
+            f"{viewer.url}api/v1/search", params={"filter": json.dumps(filter_)}
+        )
+        assert reply.ok, reply.text()
+        return reply.json()
+
+    [item] = search_reply({"words": [{"place": "text", "text": "blue thimble"}]})["items"]
+    change = page.request.post(
+        f"{viewer.url}api/v1/changes",
+        data={
+            "kind": "tag",
+            "tag": "woven marker",
+            "value": True,
+            "items": [{"key": item["key"], "recording": item["recording"]}],
+        },
+        headers=headers,
+    )
+    assert change.ok, change.text()
+    catch_up(viewer)
+    tag_word = {"words": [{"place": "tag", "text": "woven"}]}
+    assert [row["key"] for row in search_reply(tag_word)["items"]] == [item["key"]]
+    assert search_reply({"tags": ["woven"]})["items"] == []
+    save("Tag word", {"filter": tag_word})
+    save("Type word", {"filter": {"words": [{"place": "type", "text": "example"}]}})
+    supported = {
+        "words": [{"text": "woven marker"}]
+        + [
+            {"place": place, "text": f"example {place}"}
+            for place in ("text", "said", "note", "name", "place", "correction")
+        ],
+        "tags": ["woven marker"],
+        "types": ["example"],
+    }
+    save("Supported words and exact filters", {"filter": supported})
+    page.goto(f"{viewer.url}#/alerts?tab=on")
+
+    def search_link(name):
+        card = page.get_by_role("heading", name=name, exact=True).locator("xpath=ancestor::section")
+        press(card.get_by_text("Rule details", exact=True))
+        return card.get_by_role("link", name="Open in Search")
+
+    for name in ("Tag word", "Type word"):
+        assert not search_link(name).is_visible(), f"{name} offered a different search"
+    with page.expect_response(
+        lambda r: r.ok and urlsplit(r.url).path == "/api/v1/search"
+    ) as result:
+        press(search_link("Supported words and exact filters"))
+    assert result.value.json()["filter"] == supported
+    page.go_back()
+    expect(page.get_by_role("heading", name="Tag word", exact=True)).to_be_visible()
 
 
 def check(page: Page, viewer: Viewer) -> None:
