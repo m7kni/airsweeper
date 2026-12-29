@@ -39,6 +39,7 @@ from . import (
     checkpoint,
     copies,
     events,
+    mobile,
     progress,
     satellite,
     signalling,
@@ -189,6 +190,14 @@ _SCOPED_INPUTS = frozenset(
         "gen2.py",
         "growatt_link.py",
         "harvest/amateur_policy.py",
+        "harvest/mobile.py",
+        "listen_lte_broadcast.py",
+        "listen_nr_broadcast.py",
+        "lte_search.py",
+        "lte_sib.py",
+        "nr_search.py",
+        "nr_sib.py",
+        "station_search.py",
         "harvest/signalling.py",
         "keying.py",
         "listen_acars.py",
@@ -381,6 +390,8 @@ def _scoped_inputs(name: str) -> set[str]:
         "listen-auto": aprs,
         "listen-dstar": aprs,
         "listen-dstar-data": aprs,
+        "metadata-lte": ("harvest/mobile.py", "station_search.py"),
+        "metadata-nr": ("harvest/mobile.py", "nr_sib.py"),
         "metadata-rds": ("detectors/broadcast.py",),
         "metadata-wfm": ("detectors/broadcast.py",),
         "observe": ("detectors/broadcast.py",),
@@ -455,6 +466,11 @@ def _scoped_inputs(name: str) -> set[str]:
         "detectors/homematic.py": ("detectors/srd.py",),
         "detectors/navtex.py": ("detectors/dsc.py", "detectors/hdlc.py"),
         "detectors/cc50.py": ("detectors/srd.py",),
+        "station_search.py": ("lte_sib.py",),
+        "lte_sib.py": ("lte_search.py",),
+        "lte_search.py": ("listen_lte_broadcast.py",),
+        "nr_sib.py": ("nr_search.py", "lte_sib.py"),
+        "nr_search.py": ("listen_nr_broadcast.py",),
         "detectors/telemetry.py": ("detectors/srd.py", "detectors/hdlc.py"),
         "detectors/packet.py": ("detectors/hdlc.py", "detectors/reed_solomon.py"),
         "detectors/trunking.py": ("detectors/fourfsk.py",),
@@ -683,7 +699,7 @@ def _accelerated(work: Work, observer: BurstPass):
             observer.sink(work.path, work.meta, batch, eof if pending.tell() == end else None)
 
 
-def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None):
+def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None, *, on_mobile=None):
     if not work.saved:
         minimum = _minimums(work.requests, work.meta.rate_hz)
         if isinstance(work.observer, BurstPass) and work.observer.backend is not None:
@@ -693,8 +709,10 @@ def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None):
         with observer as observe:
 
             def observed(block):
-                assert observe is not None
-                observe(block)
+                if observe is not None:
+                    observe(block)
+                if on_mobile is not None:
+                    on_mobile(block)
                 completed(window=False)
 
             yield from windows(
@@ -704,7 +722,7 @@ def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None):
                 on_bytes,
                 minimum=minimum,
                 on_disk=on_disk,
-                on_iq=observed if observe is not None else None,
+                on_iq=observed if observe is not None or on_mobile is not None else None,
                 job=job,
             )
         return
@@ -1152,12 +1170,50 @@ def _scan(
                     result.output.extend(out)
             return starts
 
+        declarations = {}
+        broadcasts = {}
+        searching = [
+            req
+            for req in work.requests
+            if work.retain
+            and not work.saved
+            and req.decoder in mobile.MIN_WIDTH
+            and req.tuning.width >= mobile.MIN_WIDTH[req.decoder]
+        ]
+        if searching:
+            from airsweeper.sigmf import sequential_blocks
+
+            # Only an unindexed compressed recording needs a counting pass.
+            samples = meta.samples or sum(
+                block.size
+                for block in sequential_blocks(work.path.parent, meta, 1_000_000, job=job)
+            )
+            probes = mobile.Probes(samples, meta.rate_hz)
+
+        def on_mobile(block):
+            if not searching:
+                return
+            for start, iq in probes.feed(block):
+                for req in searching.copy():
+                    before = time.monotonic()
+                    with job.reader(req.decoder):
+                        cells = mobile.search(iq, meta, req.tuning, req.decoder)
+                    timings[req.decoder] += time.monotonic() - before
+                    if cells:
+                        broadcasts[req] = {
+                            "transmitters": cells,
+                            "search_start_s": start / meta.rate_hz,
+                            "search_duration_s": iq.size / meta.rate_hz,
+                        }
+                        searching.remove(req)
+
         frames = source(
             work,
             set(by_tune),
             digest.update if digest else None,
             disk.update if disk else None,
             job,
+            on_mobile=on_mobile if searching else None,
         )
         joins = {
             r: assembly.Calls(meta, staging)
@@ -1247,18 +1303,21 @@ def _scan(
                     row.restrictions.append((0, 2**63 - 1))
                     row.visits += 1
                     if work.retain:
-                        item = events.metadata(meta, channel, request.decoder, evidence)
-                        item[1]["classification"] = "declared"
-                        events.annotate(
-                            [item],
-                            channel,
-                            request.decoder,
-                            build(request.decoder),
-                            first,
-                            stop,
-                            meta.rate_hz,
-                        )
-                        row.output.append(item)
+                        if request not in declarations:
+                            item = events.metadata(meta, channel, request.decoder, evidence)
+                            item[1]["classification"] = "declared"
+                            events.annotate(
+                                [item],
+                                channel,
+                                request.decoder,
+                                build(request.decoder),
+                                first,
+                                stop,
+                                meta.rate_hz,
+                            )
+                            row.output.append(item)
+                            if request.decoder in mobile.MIN_WIDTH and not work.saved:
+                                declarations[request] = item[1]
                         row.attempts.append((first, stop, None, "found"))
                     continue
                 if (
@@ -1615,6 +1674,8 @@ def _scan(
                 timings[request.decoder] += time.monotonic() - before
             completed()
             started = time.monotonic()
+        for req, facts in broadcasts.items():
+            declarations[req].update(classification="broadcast", facts=facts)
         for req, group in tracks.items():
             if req not in errors:
                 before = time.monotonic()
