@@ -174,6 +174,38 @@ def test_timeline_first_rows_include_continuation_time(monkeypatch: pytest.Monke
     assert "marker=held" in viewer.get.call_args.args[0]
 
 
+def test_timeline_requires_progress_and_keeps_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    viewer = MagicMock()
+    empty = {"items": [], "after": "next", "marker": "held", "searched_back_to": "earlier"}
+    reply = viewer.get.return_value
+    for key in ("after", "marker", "searched_back_to"):
+        reply.json.return_value = empty | {key: None}
+        with pytest.raises(AssertionError, match="empty without cursor"):
+            scale.screens.read(viewer, "timeline-list", "", 100)
+    reply.json.return_value = empty
+    with pytest.raises(AssertionError, match="repeated cursor"):
+        scale.screens.read(viewer, "timeline-list", "", 100)
+    reply.json.side_effect = [empty, {"items": [1], "marker": "different"}]
+    with pytest.raises(AssertionError, match="changed marker"):
+        scale.screens.read(viewer, "timeline-list", "", 100)
+    ticks = iter([0.0, 6.0, 6.1, 10.1])
+    monkeypatch.setattr(scale.screens, "time", MagicMock(perf_counter=lambda: next(ticks)))
+    reply.json.side_effect = [empty, {"items": [1], "marker": "held"}]
+    assert scale.screens.read(viewer, "timeline-list", "", 100) == float("inf")
+
+
+def test_screen_miss_does_not_hide_later_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    pg = MagicMock()
+    pg.execute.return_value.fetchall.return_value = [(MagicMock(),)]
+    monkeypatch.setattr(servers, "connect", lambda _: nullcontext(pg))
+    monkeypatch.setattr(scale, "cool", MagicMock())
+    client = MagicMock()
+    monkeypatch.setattr(scale.screens, "client", lambda _: nullcontext(client))
+    client.get.return_value.json.side_effect = [{"items": []}, {"points": [1]}, {"points": [1]}]
+    assert scale.measure_screens("", "", ["timeline-list", "map"], 1, 100) == ["timeline-list"]
+    assert client.get.call_args.args[0].endswith("/positions")
+
+
 def test_screen_defaults_exclude_missing_routes(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

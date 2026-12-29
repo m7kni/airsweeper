@@ -12,13 +12,14 @@ from hashlib import sha256
 from pathlib import Path
 from threading import Condition, Event
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlencode
 
 import psycopg
 
 from airsweeper import listen_search, listen_store
 from airsweeper.viewer import refresh
 from airsweeper.viewer.api import PREFIX, discover
-from airsweeper.viewer.db import Database
+from airsweeper.viewer.db import READ_SECONDS, Database
 from tests.viewer import data
 from tests.viewer.data import servers
 
@@ -273,6 +274,7 @@ class Load:
     @contextmanager
     def during(self, dsn: str, name: str) -> Generator[list[Span]]:
         """Bracket only the GETs, never cache eviction. Join and surface worker failures."""
+        self.cold_requests = 1
         started, stop = Event(), Event()
         gets: list[Span] = []
         with ThreadPoolExecutor(1) as pool:
@@ -293,7 +295,8 @@ class Load:
             return {i for i, (a, b) in enumerate(gets) if any(a < y and b > x for x, y in spans)}
 
         importing, refreshing = overlaps(loads), overlaps(updates)
-        warm_imports, warm_refreshes = importing - {0}, refreshing - {0}
+        cold = set(range(self.cold_requests))
+        warm_imports, warm_refreshes = importing - cold, refreshing - cold
         print(
             f"  {name}: imports={len(loads)} x {_MESSAGES} messages, refreshes={len(updates)}; "
             f"GETs overlapping import {len(importing)}, refresh {len(refreshing)}, "
@@ -304,7 +307,7 @@ class Load:
         assert (
             0 in importing
             and warm_refreshes
-            and (warm_imports or len(gets) == 2)
+            and (warm_imports or len(gets) == self.cold_requests + 1)
             and len(importing | refreshing) == len(gets)
         ), f"{name}: missing load overlap"
 
@@ -363,20 +366,38 @@ def frame_night(dsn: str, load: Load, night: int) -> None:
 def read(
     viewer: TestClient, name: str, uid: str, frames: int, gets: list[Span] | None = None
 ) -> float:
-    """Time the whole GET, not the proof that the response contained useful data."""
+    """Time the first useful rows, including any requests to continue the same walk."""
     path, field = PAGES[name]
     url = PREFIX + path.format(uid=uid)
-    start = time.perf_counter()
-    reply = viewer.get(url)
-    finish = time.perf_counter()
-    if gets is not None:
-        gets.append((start, finish))
-    elapsed = (finish - start) * 1000
-    if reply.status_code == 504:
-        return float("inf")
-    reply.raise_for_status()
-    result: dict[str, Any] = reply.json()
+    target = url
+    marker = None
+    seen: set[str] = set()
+    first = start = time.perf_counter()
+    while True:
+        reply = viewer.get(target)
+        finish = time.perf_counter()
+        if gets is not None:
+            gets.append((start, finish))
+        elapsed = (finish - first) * 1000
+        if reply.status_code == 504 or elapsed > READ_SECONDS * 1000:
+            print(f"{name}: timeout after {len(seen) + 1} GETs, {elapsed:.1f} ms", flush=True)
+            return float("inf")
+        reply.raise_for_status()
+        result: dict[str, Any] = reply.json()
+        if marker:
+            assert result.get("marker") == marker, f"{name}: changed marker"
+        if result[field] or name not in ("frame-list", "timeline-list"):
+            break
+        after = result.get("after")
+        marker = result.get("marker")
+        assert after and marker and result.get("searched_back_to"), f"{name}: empty without cursor"
+        assert after not in seen, f"{name}: repeated cursor"
+        seen.add(after)
+        target = url + "&" + urlencode({"after": after, "marker": marker})
+        start = time.perf_counter()
     assert result[field], f"{name}: empty {field}"
+    if seen:
+        print(f"{name}: {len(seen) + 1} GETs, {elapsed:.1f} ms to first rows", flush=True)
     if name in ("overview", "frames", "timeline"):
         if result["after"] is not None:
             assert result["count_state"] == "at least" and result["after"]

@@ -30,6 +30,7 @@ from statistics import median
 from tempfile import TemporaryDirectory
 from typing import Any
 
+import httpx
 import psycopg
 from psycopg import AsyncConnection
 from psycopg.conninfo import make_conninfo
@@ -622,17 +623,24 @@ def measure_screens(
     print(f"\n{'milliseconds':20}{'target':>10}{'cold':>10}{'warm':>10}{'warm 95%':>10}{'runs':>8}")
     for name in chosen:
         cool(container, dsn)
-        with screens.client(dsn) as viewer:
-            viewer.get("/readyz").raise_for_status()
-            with load.during(dsn, name) if load else nullcontext() as gets:
-                read = partial(screens.read, viewer, name, uid.hex, frames, gets)
-                cold = read()
-                warm = []
-                end = time.monotonic() + WARM_BUDGET_S
-                while len(warm) < repeat and (not warm or time.monotonic() < end):
-                    if load:
-                        load.wait_for_warm(len(warm), repeat, end)
-                    warm.append(read())
+        try:
+            with screens.client(dsn) as viewer:
+                viewer.get("/readyz").raise_for_status()
+                with load.during(dsn, name) if load else nullcontext() as gets:
+                    read = partial(screens.read, viewer, name, uid.hex, frames, gets)
+                    cold = read()
+                    if load and gets is not None:
+                        load.cold_requests = len(gets)
+                    warm = []
+                    end = time.monotonic() + WARM_BUDGET_S
+                    while len(warm) < repeat and (not warm or time.monotonic() < end):
+                        if load:
+                            load.wait_for_warm(len(warm), repeat, end)
+                        warm.append(read())
+        except (AssertionError, TimeoutError, httpx.HTTPStatusError) as error:
+            print(f"{name}:  MISS {error}", flush=True)
+            missed.append(name)
+            continue
         most = high(warm)
         timeouts = [cold, *warm].count(float("inf"))
         miss = timeouts or most >= 1000 or len(warm) < repeat
