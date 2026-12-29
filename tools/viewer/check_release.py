@@ -181,7 +181,7 @@ def listen(page: Page, viewer: Viewer, press: Press) -> None:
     viewer.tab_to(page, frequency)
     page.keyboard.type("100.125")
     press(page.get_by_role("button", name="Tune", exact=True))
-    expect(page.locator("canvas")).to_be_visible()
+    expect(page.locator("#view canvas")).to_be_visible()
     press(page.get_by_role("button", name="Listen", exact=True))
     expect(page.get_by_text("Hearing A", exact=True)).to_be_visible()
     until(page, "document.querySelector('#view audio').currentTime > 0.1")
