@@ -155,7 +155,8 @@ def test_tone_copy_and_phrase(tmp_path):
     assert not out.stat().st_mode & 0o077
 
 
-def test_render_shortens_gap_and_preserves_original(tmp_path):
+@pytest.mark.parametrize("relative", [False, True])
+def test_render_shortens_gap_and_preserves_original(tmp_path, relative):
     if not shutil.which("ffmpeg"):
         pytest.skip("ffmpeg is not installed")
     single = tmp_path / "single.mp3"
@@ -182,8 +183,10 @@ def test_render_shortens_gap_and_preserves_original(tmp_path):
     a = {"mode": "usb", "file": single.name}
     args = _calls(tmp_path, (0, a), (8, a))
     assert cli.main(args) == 0
-    with closing(sqlite3.connect(tmp_path / "listen.db")) as db:
+    with closing(sqlite3.connect(tmp_path / "listen.db")) as db, db:
         key = db.execute("SELECT id FROM conversations").fetchone()[0]
+        if relative:
+            db.execute("UPDATE calls SET mp3=?", (single.name,))
     out = tmp_path / "conversation.mp3"
     assert cli.main([*args, "--play", key, "--output", str(out)]) == 0
     pcm = subprocess.run(
@@ -194,6 +197,16 @@ def test_render_shortens_gap_and_preserves_original(tmp_path):
     )
     assert 3 <= len(pcm.stdout) / 32000 < 3.2
     assert single.read_bytes() == data
+
+    other = single.with_suffix(".part")
+    single.rename(other)
+    with closing(sqlite3.connect(tmp_path / "listen.db")) as db, db:
+        db.execute("UPDATE calls SET mp3=?", (str(other),))
+    incomplete = tmp_path / "incomplete.mp3"
+    with pytest.raises(SystemExit) as error:
+        cli.main([*args, "--play", key, "--output", str(incomplete)])
+    assert error.value.code == 2
+    assert not incomplete.exists()
 
 
 def test_list_without_transcripts_and_replacement(tmp_path):
