@@ -58,6 +58,7 @@ class Call:
     burst: bool = False  # an indication in one burst, which has no speech and belongs to no call
     voice_runs: tuple[tuple[int, int], ...] = ()  # observed DMR intervals on the channel clock
     reported_zero: bool = False  # a checked colour replaced the decoder's zero
+    signalled: int | None = None  # first of the repeated headers before the voice
 
 
 class Decoder(Protocol):
@@ -312,6 +313,7 @@ def _locate(
             continue
         pair = call.source, call.talkgroup
         starts = []
+        first = None
         previous = -RATE
         for at, fields in headers.get(pair, []):
             # An embedded link can corroborate a late entry, but its first
@@ -334,13 +336,14 @@ def _locate(
                 starts[-1] = at
             elif at - previous > RATE // 2:
                 starts.append(at)
+                first = at if first is None else first
             previous = at
         if (
             len(starts) == 1
             and not call.encrypted
             and sum((c.source, c.talkgroup) == pair for c in calls) == 1
         ):
-            call = replace(candidate, sample=starts[0], basis="link")
+            call = replace(candidate, sample=starts[0], basis="link", signalled=first)
         timed.append(call)
     if tx.mode == "dmr":
         timed = listen_dmr.locate_voice(timed, dmr_rows, tx)
