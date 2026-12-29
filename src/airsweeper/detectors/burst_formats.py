@@ -20,6 +20,7 @@ No fixed radio channel, device identity, transmitted row or payload enters the r
 from __future__ import annotations
 
 import math
+import tomllib
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from importlib.resources import files
@@ -48,7 +49,12 @@ class _Format:
     tolerance: int
 
 
-_FORMATS = (_Format(36, 490, 980, 1950, 3900, 180), _Format(24, 240, 278, 636, 1820, 85))
+def _ppm_format(bits: int) -> _Format:
+    path = files("airsweeper").joinpath(f"data/packets/ppm-{bits}.toml")
+    return _Format(bits=bits, **tomllib.loads(path.read_text(encoding="utf-8")))
+
+
+_FORMATS = (_Format(36, 490, 980, 1950, 3900, 180), _ppm_format(24))
 
 
 _PPM_MAX_OFFSET_HZ = 24_000

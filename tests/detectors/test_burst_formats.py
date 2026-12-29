@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from scipy import signal
 
+from airsweeper import listen_pulses
 from airsweeper.channel import Channel
 from airsweeper.detectors import burst_formats
 from airsweeper.detectors.base import Context
@@ -39,6 +40,27 @@ def test_require_three_equal_rows(size: int) -> None:
     rng = np.random.default_rng(42)
     for copies, shuffle in [(2, False), (4, True)]:
         assert not measure(ppm(rng, 1, size=size, copies=copies, shuffle=shuffle), 100000, 10000)
+
+
+@pytest.mark.parametrize("size", [24, 36])
+def test_ppm_sweep_and_listen_agree(size: int) -> None:
+    rate = 100_000
+    rng = np.random.default_rng(21)
+    iq = ppm(rng, 0.5, size=size, copies=3)
+    assert measure(iq, rate, 10_000) == [f"ppm-{size}"]
+    [(start, check, row)] = listen_pulses.read(iq, rate, "repeated-ppm")
+    assert start == pytest.approx(0.04, abs=0.0001)
+    assert check is None
+    assert row == {
+        "certainty": "measured",
+        "modulation": "OOK",
+        "row_bits": size,
+        "minimum_copies": 3,
+        "offset_hz": 0,
+    }
+    shuffled = ppm(rng, 0.5, size=size, copies=4, shuffle=True)
+    assert not measure(shuffled, rate, 10_000)
+    assert not list(listen_pulses.read(shuffled, rate, "repeated-ppm"))
 
 
 def test_require_both_clocks_and_timing() -> None:
