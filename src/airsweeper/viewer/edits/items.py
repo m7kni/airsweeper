@@ -25,14 +25,21 @@ BATCH = 500
 # An item may move this far and still be the same one. It is "alone" when nothing like it is
 # within twice that, so two moved items can never both claim the one that is left.
 NEAR = "interval '0.25 seconds'"
-# Give the planner a constant kind restriction for non-frames. Otherwise it
-# builds a bitmap of possible neighbours in every frame partition per item.
-_NEIGHBOUR = f"""o.recording_id=e.recording_id AND o.freq_hz=e.freq_hz AND o.kind=e.kind
-    AND o.protocol_id IS NOT DISTINCT FROM e.protocol_id AND o.id<>e.id
-    AND o.t BETWEEN e.t-2*{NEAR} AND e.t+2*{NEAR}"""
-_ALONE = f"""CASE WHEN e.kind='frame' THEN NOT EXISTS(
-        SELECT FROM radio.event o WHERE {_NEIGHBOUR})
-    ELSE NOT EXISTS(SELECT FROM radio.event o WHERE o.kind<>'frame' AND {_NEIGHBOUR}) END"""
+# On frames, look up the frequency and time before filtering by recording.
+# Otherwise PostgreSQL can build a bitmap of the entire recording per edit.
+# For crowded windows fall back to the full predicate: the limit only chooses
+# the cheaper plan, never which neighbours count.
+_WINDOW = f"""o.freq_hz=e.freq_hz AND o.t BETWEEN e.t-2*{NEAR} AND e.t+2*{NEAR}"""
+_OTHER = """o.recording_id=e.recording_id AND o.protocol_id IS NOT DISTINCT FROM e.protocol_id
+    AND o.id<>e.id"""
+_ALONE = f"""CASE WHEN e.kind='frame' THEN (
+        SELECT CASE WHEN count(*)=32 THEN NOT EXISTS(
+            SELECT FROM radio.event o WHERE o.kind='frame' AND {_WINDOW} AND {_OTHER})
+        ELSE NOT coalesce(bool_or({_OTHER}),false) END
+        FROM (SELECT id,recording_id,protocol_id FROM radio.event o
+            WHERE o.kind='frame' AND {_WINDOW} LIMIT 32) o)
+    ELSE NOT EXISTS(SELECT FROM radio.event o WHERE o.kind<>'frame' AND o.kind=e.kind
+        AND {_WINDOW} AND {_OTHER}) END"""
 
 
 _WANTED = "unnest(%(keys)s::text[],%(recordings)s::uuid[]) w(key,recording)"
