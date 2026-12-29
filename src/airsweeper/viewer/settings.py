@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import urlsplit
 
-from airsweeper import listen_embed
+from airsweeper import listen_embed, packs
 from airsweeper.config import EXPORT_LIMIT_BYTES, ConfigError, Faro, Viewer
 from airsweeper.listen_search import private
 from airsweeper.viewer import auth as viewer_auth
@@ -39,6 +39,7 @@ class Settings:
     live: str
     mcp_enabled: bool = field(default=False, kw_only=True)
     alert_webhook: str = field(default="", kw_only=True)
+    paging_key: bytes | None = field(default=None, kw_only=True, repr=False)
     alert_targets: tuple[webhook.Listener, ...] = field(default=(), kw_only=True)
     allow_redecode: bool | None = field(default=None, kw_only=True)  # None: loopback only
     export_limit_bytes: int = EXPORT_LIMIT_BYTES
@@ -47,6 +48,7 @@ class Settings:
     auth: viewer_auth.Policy | None = field(default=None, kw_only=True, repr=False)
     rate_limits: dict[str, int] = field(default_factory=dict, kw_only=True)
     faro: Faro = field(default_factory=Faro, kw_only=True)
+    reference_plan: packs.BandPlan = field(default_factory=lambda: packs.bandplan("generic"))
 
     @property
     def listeners(self) -> tuple[webhook.Listener, ...]:
@@ -138,6 +140,17 @@ def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Setting
         raise ConfigError("viewer.port must be from 1 to 65535")
     if raw.export_limit_bytes < 1:
         raise ConfigError("viewer.export_limit_bytes must be positive")
+    paging_key = None
+    if (key_file := os.environ.get("AIRSWEEPER_PAGING_KEY_FILE")) is not None:
+        try:
+            paging_key = bytes.fromhex(private(base / key_file))
+            if len(paging_key) != 32:
+                raise ValueError
+        except (OSError, ValueError) as error:
+            message = (
+                "AIRSWEEPER_PAGING_KEY_FILE needs a private file containing 32 hex-encoded bytes"
+            )
+            raise ConfigError(message) from error
     allow_redecode = os.environ.get("AIRSWEEPER_ALLOW_REDECODE")
     if allow_redecode not in (None, "true", "false"):
         raise ConfigError("AIRSWEEPER_ALLOW_REDECODE must be true or false")
@@ -194,7 +207,13 @@ def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Setting
             listen_embed.validate(embedding)
         except (OSError, TypeError, KeyError, ValueError, InvalidOperation) as error:
             raise ConfigError(message) from error
+    reference = raw.reference_plan
     return Settings(
+        reference_plan=(
+            packs.bandplan(reference)
+            if reference in packs.available()
+            else packs.bandplan("generic", base / reference)
+        ),
         listen=raw.listen,
         port=raw.port,
         hosts=raw.hosts,
@@ -202,6 +221,7 @@ def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Setting
         edit_dsn=_dsn("edit_dsn_file", raw.edit_dsn_file, base) if raw.edit_dsn_file else "",
         mcp_enabled=raw.mcp.enabled,
         alert_webhook=raw.alert_webhook,
+        paging_key=paging_key,
         alert_targets=tuple(targets),
         allow_redecode=None if allow_redecode is None else allow_redecode == "true",
         roots=roots,

@@ -52,7 +52,7 @@ class _Token:
             raise Problem(
                 "list_expired", "This list has expired. Load it again from the start.", 410
             )
-        place = paging._open(found[1])  # refuses one from before a restart
+        place = paging._open(found[1])
         if not hmac.compare_digest(found[4], _sign(purpose, given, text.rpartition(".")[0])):
             raise Problem("other_search", "This place belongs to another search. Start again.", 409)
         seconds = timedelta(seconds=max(1, int(found[2])))
@@ -61,7 +61,7 @@ class _Token:
 
 def _sign(purpose: str, given: Filter, text: str) -> str:
     whole = f"{purpose}\0{text}\0{given!r}".encode()
-    return hmac.digest(paging._KEY, whole, "sha256").hex()[:32]
+    return hmac.digest(paging._KEY.get(), whole, "sha256").hex()[:32]
 
 
 async def _value(conn: AsyncConnection, query: str, values: Any = ()) -> Any:

@@ -122,8 +122,14 @@ class Guard:
 
         async def with_headers(message: Any) -> None:
             if message["type"] == "http.response.start":
-                extra = [(k.encode(), v.encode()) for k, v in self.headers.items()]
-                message["headers"] = [*message.get("headers", []), *extra]
+                headers = message.get("headers", [])
+                explicit = any(name.lower() == b"cache-control" for name, _ in headers)
+                extra = [
+                    (k.encode(), v.encode())
+                    for k, v in self.headers.items()
+                    if k != "cache-control" or not explicit
+                ]
+                message["headers"] = [*headers, *extra]
             await send(message)
 
         await self.app(scope, receive, with_headers)

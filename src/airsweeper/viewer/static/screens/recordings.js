@@ -7,6 +7,7 @@ import { anchor, badge, button, facts, field, note, tabs } from "../core/parts.j
 import { table, tableRow } from "../core/rows.js";
 import { message, region } from "../core/states.js";
 import { ago, date, dateOf, full, moment, moments as times, time, zoneLabel } from "../core/time.js";
+import { possibleMatches } from "../core/possible_matches.js";
 
 const HOUR = 3600e3;
 const RECORDING = {
@@ -452,6 +453,7 @@ function drawOne(ctx, one) {
   return h("div", {},
     one.loading && note(LOADING),
     h("div", { class: "acts one-acts" }, h("span", { class: "states" }, one.states.map(recordingState)),
+      possibleMatches(one, ctx.signal),
       anchor("See its items", link("search", own), { cls: "btn small", icon: "search" }),
       anchor("See its spectrum", link("workbench", own), { cls: "btn small", icon: "wave" }),
       anchor("All recordings", link("recordings"), { cls: "btn small" })),
