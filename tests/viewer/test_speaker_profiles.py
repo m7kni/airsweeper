@@ -17,6 +17,7 @@ from airsweeper.viewer import files
 from airsweeper.viewer.errors import Problem
 from tests.viewer.data import AUDIO, Recording, calls, voices
 from tests.viewer.test_calls import ask, client, database, group, keys, world
+from tests.viewer.test_edits import change
 from tests.viewer.test_refresh import load
 
 __all__ = ["client", "database", "world"]
@@ -224,6 +225,36 @@ def test_inference_failure_is_not_silence(private, compare, monkeypatch, capsys)
     assert run() == 1
     assert "Speaker comparison stopped (RuntimeError)" in capsys.readouterr().err
     assert private.pg.execute("SELECT count(*) FROM radio.voice_turn").fetchone() == (0,)
+
+
+def test_edited_conversation_turns(private, client, compare):
+    run, samples = compare
+    _extra(private, samples)
+    assert run() == 0
+    names = keys(private)
+    earlier, later = names["match.mp3"], names["short.mp3"]
+
+    def item(key):
+        return next(row for row in ask(client, key)["calls"] if row["key"] == key)
+
+    anchor = item(earlier)
+    before = anchor["turns"][0]
+    assert before["profile"]
+    assert item(later)["turns"][0]["label"] == before["label"]
+    pair = {"key": earlier, "recording": anchor["recording"]}
+    change(client, "boundary", pair, later, was=None, confirm=True)
+    rows = {row["key"]: row for row in ask(client, earlier)["calls"]}
+    assert "turns" in rows[later], "hand join lost speaker turns"
+    first, second = (rows[k]["turns"][0] for k in (earlier, later))
+    assert first["profile"] == before["profile"]
+    assert first["label"] != second["label"]
+    assert item(later)["turns"][0] == second
+    change(client, "boundary", "start", later, was=pair)
+    assert item(earlier)["turns"][0] == before
+    assert item(later)["turns"][0]["first_sample"] == 8000
+    # A new automatic grouping cannot inherit stale turns left in the projection.
+    private.pg.execute("UPDATE radio.voice_turn SET conversation='replaced'")
+    assert "turns" not in item(later)
 
 
 def test_voice_matching_partitions(private, client, compare):
