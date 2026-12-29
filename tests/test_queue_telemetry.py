@@ -64,6 +64,16 @@ def test_harvest_reports_queue_before_any_worker_finishes(receiver, tmp_path, mo
         _, reader = record(tmp_path, [], seconds=0.1, name=f"scene{i}")
         reader.close()
 
+    if count == 2:
+        # Opening a store can take longer than the first metrics export.
+        connect = harvest.store.connect
+
+        def after_first_export(*args, **kwargs):
+            assert _wait(lambda: signals(receiver)[2])
+            return connect(*args, **kwargs)
+
+        monkeypatch.setattr(harvest.store, "connect", after_first_export)
+
     pending = []
 
     def stall(pool, scan, work, token):
