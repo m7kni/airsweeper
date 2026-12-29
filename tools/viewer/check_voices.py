@@ -62,6 +62,25 @@ def check(page, viewer):
     expect(draft).to_have_value("Example green")
     page.reload()
     expect(target.locator("summary")).to_contain_text("Example violet")
+
+    # Delay the detail panel after it has read the call but before it displays names.
+    url = page.url
+    visit(page, viewer, "#/calls")
+    expect(page.get_by_text("Private voice profiles", exact=True)).to_be_visible()
+    _hold_reply(page, "/conversation")
+    page.goto(url)
+    until(page, "typeof window.release === 'function'")
+    page.get_by_text("Private voice profiles", exact=True).click()
+    page.get_by_role("button", name="Compare voices: on").click()
+    expect(page.get_by_role("button", name="Compare voices: off")).to_be_visible()
+    page.evaluate("release()")
+    expect(target).to_be_visible()
+    expect(target, "Old names appeared after disabling comparison").not_to_contain_text(
+        "Example violet"
+    )
+    expect(target.locator(".voice")).to_have_count(0)
+    page.get_by_role("button", name="Compare voices: off").click()
+    expect(target.locator("summary")).to_contain_text("Example violet")
     page.get_by_text("Voice settings for this call", exact=True).click()
     page.get_by_role("button", name="451.100 MHz: on").click()
     expect(target.locator(".voice")).to_have_count(0)
