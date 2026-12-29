@@ -9,7 +9,6 @@ import sqlite3
 import zlib
 from compression import zstd
 from contextlib import closing
-from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID
@@ -87,7 +86,7 @@ def build(data: Path, name: str, recording: UUID, output: Path, first: int, samp
         digest = hashlib.sha256(body).hexdigest()
         key = hashlib.sha256(f"{plan}:{first}:{samples}:{digest}".encode()).hexdigest()
         (clips / f"{key}.sigmf-data.zst").write_bytes(body)
-        start = (archive.start + timedelta(seconds=first / archive.rate)).isoformat()
+        start = archive.utc_at(first).isoformat()
         side = archive.side()
         side["global"]["airsweeper:scale"] = archive.scale
         side["captures"] = [
