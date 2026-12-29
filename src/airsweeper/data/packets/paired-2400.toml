@@ -1,0 +1,12 @@
+# Empirical two-tone frame. Body length includes the final sum octet.
+name = "Sum8"
+baud = 2400
+tolerance = 0.01
+widths_hz = [112000, 175000]
+tone_hz = 63500
+filter_hz = 24000
+preamble = 24
+min_transitions = 21
+min_contrast = 0.55
+sync = "2DD4"
+octets = 12
