@@ -19,7 +19,7 @@ import { command, drawShortcuts, help, startShortcuts } from "./core/shortcuts.j
 import { MENU, startSidebar } from "./core/sidebar.js";
 import { setZone, zone, ZONES } from "./core/time.js";
 import { startTips } from "./core/tips.js";
-import { completeQuery } from "./screens/search-complete.js";
+import { completeQuery } from "./core/search-complete.js";
 
 const QUICK = [["home", "Home", "home"], ["search", "Search", "search"], ["calls", "Calls", "call"], ["live", "Live", "live"]];
 // Screens that are reached from another one, and the menu entry they belong to.

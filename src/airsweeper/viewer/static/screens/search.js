@@ -11,7 +11,7 @@ import { askMeaning, gaps, meaning } from "../core/meaning.js";
 import { anchor, button, check, choice, field } from "../core/parts.js";
 import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, STATES } from "../core/results.js";
 import { dateOf, day, moment, moments, time, zone, zoneLabel } from "../core/time.js";
-import { completeQuery } from "./search-complete.js";
+import { completeQuery } from "../core/search-complete.js";
 
 const HOUR = 3600e3;
 const SHOWN = 9; // choices of one filter before "More"

@@ -1,6 +1,6 @@
 // Native suggestions complete the last query token, not the words already typed.
-import { get } from "../core/api.js";
-import { h } from "../core/dom.js";
+import { get } from "./api.js";
+import { h } from "./dom.js";
 
 const NUMBERS = new Set(["freq", "snr", "level", "width", "length"]);
 const SIGNS = [":", ">=", "<=", ">", "<", "="];
