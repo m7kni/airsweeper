@@ -77,11 +77,13 @@ function draw(item) {
     return replies.get(key);
   };
   const close = button("", closePanel, { cls: "icon", icon: "x", aria: "Close details" });
-  const top = h("div", { class: "p-top" }, h("span", { class: "p-type" }), close);
+  const placeholder = h("span", { class: "p-type" });
+  const top = h("div", { class: "p-top" }, placeholder, close);
   const heading = h("h2", { tabindex: "-1" }, "Details");
   const head = ({ icon: picture, dashed, type, title, buttons = [] }) => {
     const mine = h("span", { class: dashed ? "fi dashed" : "fi" }, icon(picture));
-    top.replaceChildren(mine, h("span", { class: "p-type" }, type), ...buttons, close);
+    // Leave Close connected: it may already have keyboard focus when the reply arrives.
+    placeholder.replaceWith(mine, h("span", { class: "p-type" }, type), ...buttons);
     heading.textContent = title;
   };
   const target = { items: [item], count: 1, address: address() };
