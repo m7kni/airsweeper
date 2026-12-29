@@ -11,7 +11,7 @@ import { message } from "../core/states.js";
 import { dateOf, full, time } from "../core/time.js";
 import { referenceBands } from "./sweep/bands.js";
 import { quiet } from "./sweep/quiet.js";
-import { possibleMatches } from "./possible_matches.js";
+import { possibleMatches } from "../core/possible_matches.js";
 import { sourceLink, sources } from "./sweep/sources.js";
 
 const db = (v) => v == null ? "Unknown" : `${v.toFixed(1)} dB`;

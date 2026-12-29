@@ -7,7 +7,7 @@ import { anchor, badge, button, facts, field, note, tabs } from "../core/parts.j
 import { table, tableRow } from "../core/rows.js";
 import { message, region } from "../core/states.js";
 import { ago, date, dateOf, full, moment, moments as times, time, zoneLabel } from "../core/time.js";
-import { possibleMatches } from "./possible_matches.js";
+import { possibleMatches } from "../core/possible_matches.js";
 
 const HOUR = 3600e3;
 const RECORDING = {

@@ -1,10 +1,10 @@
 // Ask for metadata only, and only when someone chooses a recording or visit.
-import { get } from "../core/api.js";
-import { inform } from "../core/dialog.js";
-import { h } from "../core/dom.js";
-import { mhz, seconds } from "../core/format.js";
-import { button, note } from "../core/parts.js";
-import { table } from "../core/rows.js";
+import { get } from "./api.js";
+import { inform } from "./dialog.js";
+import { h } from "./dom.js";
+import { mhz, seconds } from "./format.js";
+import { button, note } from "./parts.js";
+import { table } from "./rows.js";
 
 function show(bounds, signal) {
   const results = h("div", { role: "status", style: { "min-width": "0" } });
@@ -16,6 +16,7 @@ function show(bounds, signal) {
   const stop = new AbortController();
   box.addEventListener("close", () => stop.abort());
   const active = AbortSignal.any([signal, stop.signal]);
+  const previous = [];
   async function load(after) {
     results.textContent = "Looking for calls…";
     try {
@@ -28,13 +29,16 @@ function show(bounds, signal) {
         { label: "Type", cell: (r) => r.type || "Unknown" },
       ] }) : "No possible matches in the search copy.",
       h("div", { class: "acts" },
-        after > 0 && button("Previous 50", () => load(Math.max(0, after - 50))),
-        page.after != null && button("Next 50", () => load(page.after))));
+        previous.length > 0 && button("Previous 50", () => load(previous.pop())),
+        page.after != null && button("Next 50", () => {
+          previous.push(page.start);
+          load(page.after);
+        })));
     } catch (error) {
       if (!active.aborted) results.textContent = error.message;
     }
   }
-  load(0);
+  load();
 }
 
 /** Use the recording's usable band, or the width saved for this one survey visit. */

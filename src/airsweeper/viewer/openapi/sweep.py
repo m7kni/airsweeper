@@ -146,14 +146,15 @@ OPERATIONS = {
         obj(
             calls=arr(obj(t=T, freq_hz=_HZ, seconds=nullable(N), type=nullable(S)))
             | {"maxItems": 50},
-            after=nullable(I),
+            start=S,
+            after=nullable(S),
         ),
         query={
             "from": required(T),
             "to": required(T),
             "low": required(_HZ),
             "high": required(_HZ),
-            "after": I | {"minimum": 0},
+            "after": S,
         },
         description="Time overlap (exclusive end), inclusive centre frequencies in Hz. No association is implied.",
     ),
