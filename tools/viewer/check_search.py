@@ -561,6 +561,8 @@ def recorded_night(page: Page, viewer: Viewer) -> None:
     assert datetime.fromisoformat(params["from"][0]) == datetime(2025, 11, 1, 18, tzinfo=UTC)
     assert datetime.fromisoformat(params["to"][0]) == datetime(2025, 11, 2, 8, tzinfo=UTC)
 
+    # Refresh the search copy after adding the synthetic recordings, before checking counts.
+    catch_up(viewer)
     # Before the first recording, keep the current query and allow another attempt.
     page.clock.set_fixed_time(datetime(2025, 10, 1, 12, tzinfo=UTC))
     visit(page, viewer, "#/search?q=kettle")
