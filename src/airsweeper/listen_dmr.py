@@ -19,7 +19,7 @@ from airsweeper import listen_dmr_data as applications
 from airsweeper.detectors import fourfsk as radio
 
 NAME = "dmr-data"
-VERSION = 12
+VERSION = 13
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
 DATA_LOOKAHEAD = 8.25  # At most 127 blocks, each up to 64 ms from the last, plus the burst tail.
@@ -206,7 +206,7 @@ def _alias(frames):
         return None
 
 
-_VENDOR_LINKS = {(4, 16), (9, 104)}
+_VENDOR_LINKS = {(4, 16), (9, 104), (0, 0x68)}
 # Motorola's own group and unit calls, (0, 16) and (3, 16), keep the standard layout.
 _LINKS = {(0, 0), (3, 0), (48, 0), (0, 16), (3, 16), *_VENDOR_LINKS}
 
