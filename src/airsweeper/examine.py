@@ -49,12 +49,13 @@ def prepare(folder: Path, meta: Meta, lossless: bool, *, keep_raw: bool = False)
     return archive(recordings, meta, found.noise_rms(), lossless, keep_raw=keep_raw)
 
 
-def _on_clock(row: Observed, number: int, offset: float) -> Observed:
+def _on_clock(row: Observed, number: int, offset: float, share: float) -> Observed:
     """Translate local detector times to stored time, without filling in lost samples."""
 
     def shift(candidate: Candidate) -> Candidate:
         spans = tuple(Span(s.start + offset, s.stop + offset) for s in candidate.spans)
-        return replace(candidate, id=number, spans=spans)
+        # The survey measures duty before it limits the number of stored spans.
+        return replace(candidate, id=number, spans=spans, duty=candidate.duty * share)
 
     findings = []
     for finding in row.findings:
@@ -330,9 +331,10 @@ class Examiner:
                 self.context, seconds=part.reader.meta.seconds, packet_trials=PacketTrials()
             )
             result = part._run()
+            share = (stop - first) / meta.samples
             for row in result.observations:
                 if row.named.type != "overload":
-                    rows.append(_on_clock(row, len(rows), first / meta.rate_hz))
+                    rows.append(_on_clock(row, len(rows), first / meta.rate_hz, share))
         # The overload observation describes the capture, not each short run.
         if whole.clip > CLIPPED:
             for detector in self.detectors:
