@@ -491,7 +491,23 @@ bursts still need an explicit tuning or an `observe` request.
 
 A prior scan can mark a passband with `metadata-wfm`, `metadata-rds`,
 `metadata-dab`, `metadata-gsm`, `metadata-umts`, `metadata-lte` or
-`metadata-nr`. The resulting observations are labelled as declared.
+`metadata-nr`. These are declarations, not proof of a broadcast.
+
+On original recordings with retention enabled, `metadata-lte` and `metadata-nr`
+also look for [checked public broadcasts](listen.md#find-lte-cells-in-a-recording).
+Give the centre and width in Hz of the downlink range inside the usable band.
+Use the recording centre and usable width for a whole tuning. At a band edge,
+request only the downlink portion. A 6 MHz slice of a 10 MS/s recording works.
+Search needs at least 40 ms and a width of 1.92 MHz for LTE or 3.6 MHz for NR.
+The search rounds the width down to whole kHz. A narrower channel can miss
+system information even when the master block passes.
+
+The reader tries up to 400 ms at the start, middle and end, stopping at the
+first window with checked cells. It keeps their public fields together under
+`facts.transmitters` on one metadata observation. Without a checked cell the
+observation stays labelled `declared`. No call, message or receiver position
+comes from this search.
+
 A service classification covers overlapping passbands in that recording
 even if a narrow reader finished first. The worker holds files privately
 until the pass finishes, then publishes only eligible results. The

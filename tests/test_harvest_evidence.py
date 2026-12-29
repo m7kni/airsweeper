@@ -160,6 +160,21 @@ def older_release(pg):
         pg.execute(f"DROP TABLE radio.{table}")
 
 
+def test_mobile_transmitters_reach_search(postgres, tmp_path):
+    from airsweeper import listen_search
+    from tests.test_harvest_mobile import RATE, capture, run
+
+    pg, _ = postgres
+    row = run(capture(tmp_path, "nr", 0), "nr", width=RATE, offset=0)
+    listen_search.initialise(pg)
+    listen_search.sync(pg, tmp_path / "results" / "harvest.db")
+    [(kind, fields)] = pg.execute("SELECT kind, fields FROM radio.event")
+    assert kind == "signal"
+    assert fields["facts"]["transmitters"] == row["facts"]["transmitters"]
+    assert fields["facts"]["transmitters"][0]["pci"] == 613
+    assert not pg.execute("SELECT 1 FROM radio.event_party").fetchone()
+
+
 def test_whole_recording_loads(finished):
     pg, act, folders = finished
     act("load")

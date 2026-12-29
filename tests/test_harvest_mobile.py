@@ -52,6 +52,7 @@ def run(path, mode, *, width=6_000_000, offset=-2_000_000):
 def test_mobile_tuning(tmp_path, mode, start):
     row = run(capture(tmp_path, mode, start), mode)
     assert row["metadata_only"]
+    assert row["facts"]["search_start_s"] == start
     [cell] = row["facts"]["transmitters"]
     assert cell["pci"] == (37 if mode == "lte" else 613)
     assert cell["frequency_hz"] == CENTRE - (1_800_000 if mode == "lte" else 2_250_000)
@@ -63,3 +64,36 @@ def test_mobile_declaration_without_a_checked_cell(tmp_path, damaged, shift):
     row = run(capture(tmp_path, "lte", 0, damaged=damaged, shift=shift), "lte")
     assert row["metadata_only"] and row["classification"] == "declared"
     assert not row.get("facts", {}).get("transmitters")
+
+
+def test_mobile_stops_after_first_checked_window(tmp_path, monkeypatch):
+    from airsweeper import station_search
+
+    sizes = []
+
+    def checked(iq, rate, centre):
+        sizes.append((iq.size, rate, centre))
+        return [{"pci": 1, "frequency_hz": centre, "plmn": "00101", "cell_id": 7, "tac": 3}]
+
+    monkeypatch.setattr(station_search, "lte_cells", checked)
+    path = capture(tmp_path, "lte", 0)
+    row = run(path, "lte")
+    assert sizes == [(2_400_000, 6_000_000, CENTRE - 2_000_000)]
+    assert row["facts"]["transmitters"][0]["plmn"] == "00101"
+
+
+def test_one_declaration_across_overlapping_windows(tmp_path, monkeypatch):
+    from airsweeper import station_search
+
+    sizes = []
+
+    def quiet(iq, rate, centre):
+        sizes.append(iq.size)
+        return []
+
+    monkeypatch.setattr(station_search, "lte_cells", quiet)
+    rate = 1_920_000
+    write_scene(tmp_path, "quiet", np.zeros(4 * rate, "c8"), CENTRE, rate, usable_hz=rate)
+    row = run(tmp_path / "quiet.sigmf-meta", "lte", width=rate, offset=0)
+    assert sizes == [768_000] * 3
+    assert row["classification"] == "declared"
