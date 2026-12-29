@@ -136,3 +136,20 @@ def test_non_matching_restricted_dmr_stays_dmr(
     [observed] = [o for o in seen if abs(o.candidate.centre_hz - CENTRE) < 20_000]
     assert observed.named.type == "dmr"
     assert evidence(observed, "dmr-tier3") is None
+
+
+def test_regular_mpt_sync_without_a_checked_word(monkeypatch: pytest.MonkeyPatch) -> None:
+    from airsweeper.synth import trunking
+
+    # Damage one information bit in every word, leaving the preamble and sync intact.
+    system, address = trunking.mpt_system_word, trunking.mpt_address
+    monkeypatch.setattr(trunking, "mpt_system_word", lambda n: system(n) ^ (1 << 48))
+    monkeypatch.setattr(trunking, "mpt_address", lambda rng: address(rng) ^ (1 << 48))
+    found = analyse(
+        [Placement(generators()["mpt1327"], CENTRE + 100_000, 24)],
+        CENTRE,
+        1,
+        detectors=["trunking"],
+    )
+    assert found
+    assert not any(evidence(row, "mpt1327") for row in found)
