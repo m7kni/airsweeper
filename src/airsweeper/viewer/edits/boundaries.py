@@ -42,11 +42,11 @@ async def save(
         wanted.append(known[ref])
     rows = await (
         await conn.execute(
-            """SELECT i.id,e.protocol_id,e.t,e.seconds,
+            f"""SELECT i.id,e.protocol_id,e.t,e.seconds,
             (SELECT party_id FROM radio.event_party WHERE event_id=e.id AND role='group' LIMIT 1),
             d.value
         FROM viewer.item i JOIN radio.recording r ON r.uid=i.recording
-        JOIN radio.event e ON e.recording_id=r.id AND e.uid=left(i.key,32)::uuid AND e.event_key=i.key
+        JOIN {store.KEYED_EVENT.format(w="i")}
         JOIN radio.call c ON c.event_id=e.id LEFT JOIN viewer.edit d ON d.item=i.id AND d.kind='boundary'
         WHERE i.id=ANY(%s) AND i.state='linked' ORDER BY e.t,e.event_key,r.uid""",
             (wanted,),
@@ -120,7 +120,8 @@ async def overlay(conn: AsyncConnection, automatic: str) -> Membership:
                 WHERE NOT EXISTS(SELECT FROM touched WHERE call=n))
         SELECT a.call,a.conversation,coalesce(a.copy_of,a.call),e.t,
             e.t+coalesce(e.seconds,0)*interval '1 second' FROM affected a
-        JOIN radio.event e ON e.id=a.call JOIN radio.recording r ON r.id=e.recording_id
+        CROSS JOIN LATERAL (SELECT * FROM radio.event WHERE id=a.call OFFSET 0) e
+        JOIN radio.recording r ON r.id=e.recording_id
         ORDER BY e.t,e.event_key,r.uid""".encode(),
         (list(ends), list(ends)),
     )
@@ -183,7 +184,8 @@ async def overlay(conn: AsyncConnection, automatic: str) -> Membership:
         WHERE NOT EXISTS(SELECT FROM changed x WHERE x.call=m.call)
         UNION ALL SELECT x.call,'manual:'||x.label,row_number() OVER w,m.copy_of,m.speaker,
             extract(epoch FROM e.t-lag(e.t+coalesce(e.seconds,0)*interval '1 second') OVER w)::float8
-        FROM changed x JOIN radio.event e ON e.id=x.call JOIN radio.recording r ON r.id=e.recording_id
+        FROM changed x CROSS JOIN LATERAL (SELECT * FROM radio.event WHERE id=x.call OFFSET 0) e
+        JOIN radio.recording r ON r.id=e.recording_id
         LEFT JOIN {automatic} m ON m.call=x.call WINDOW w AS (PARTITION BY x.label ORDER BY e.t,e.event_key,r.uid))"""
     return Membership(
         relation,

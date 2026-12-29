@@ -57,6 +57,8 @@ UNKNOWN_START = f"CASE WHEN {_OBSERVED} THEN {ONSET} END"
 
 # A sync with no recorded length is not a measured interval. In particular, imputing
 # entire DMR or MPT bursts also matches unrelated energy on busy control channels.
+# Restrict the event partitions to the parent and selected clips before joining.
+_SOURCES = "e.recording_id=ANY(ARRAY(SELECT id FROM radio.recording WHERE uid=ANY(%s)))"
 _CHECKED = f"""SELECT {ONSET},e.freq_hz,e.bandwidth_hz,e.event_key,p.name,
     CASE WHEN {_OBSERVED} THEN e.seconds
          WHEN {_BASIS}='frame' AND {_TIMING}='frame' AND d.name='packet-flex'
@@ -67,7 +69,8 @@ _CHECKED = f"""SELECT {ONSET},e.freq_hz,e.bandwidth_hz,e.event_key,p.name,
     {_BASIS}<>'',r.uid,false
 FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
 JOIN radio.protocol p ON p.id=e.protocol_id JOIN radio.decoder d ON d.id=e.decoder_id
-WHERE r.uid=ANY(%s) AND e.checked='passed' AND e.kind IN ('message','frame')
+WHERE {_SOURCES}
+  AND e.checked='passed' AND e.kind IN ('message','frame')
   AND p.name NOT IN ('unknown','') AND e.freq_hz>0 AND e.bandwidth_hz>0 AND e.bandwidth_hz<=%s
   AND e.seconds>0 AND e.seconds<'Infinity' AND {_field("metadata_only")} NOT IN ('true','1')"""
 
@@ -78,7 +81,8 @@ _FRAMES = f"""SELECT {ONSET},e.freq_hz,e.bandwidth_hz,e.event_key,p.name,
     8.0*octet_length(e.raw)/(e.fields->'decoded'->>'speed')::integer,false,r.uid,false
 FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
 JOIN radio.protocol p ON p.id=e.protocol_id JOIN radio.decoder d ON d.id=e.decoder_id
-WHERE r.uid=ANY(%s) AND e.checked='passed' AND e.kind IN ('message','frame') AND e.seconds IS NULL
+WHERE {_SOURCES}
+  AND e.checked='passed' AND e.kind IN ('message','frame') AND e.seconds IS NULL
   AND p.name IN ('ax25','fx25','il2p') AND d.name='packet-'||p.name
   AND e.fields->'decoded'->>'speed' IN ('300','1200','2400','4800','9600')
   AND e.freq_hz>0 AND e.bandwidth_hz>0 AND e.bandwidth_hz<=%s
@@ -89,7 +93,8 @@ WHERE r.uid=ANY(%s) AND e.checked='passed' AND e.kind IN ('message','frame') AND
 _MEASURED = f"""SELECT {ONSET},e.freq_hz,e.bandwidth_hz,e.event_key,p.name,e.seconds,false,r.uid,true
 FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
 JOIN radio.protocol p ON p.id=e.protocol_id JOIN radio.decoder d ON d.id=e.decoder_id
-WHERE r.uid=ANY(%s) AND e.kind='signal' AND e.checked='none' AND {_TIMING}='measurement' AND {_BASIS}=''
+WHERE {_SOURCES}
+  AND e.kind='signal' AND e.checked='none' AND {_TIMING}='measurement' AND {_BASIS}=''
   AND d.name='packet-'||p.name AND (p.name='qam-10000' AND e.bandwidth_hz<=%s
       OR p.name='polled-20000' AND e.bandwidth_hz<=40000)
   AND e.freq_hz>0 AND e.bandwidth_hz>0
@@ -122,7 +127,8 @@ _BESIDE = f"""SELECT {ONSET},e.freq_hz,e.event_key,p.name,
     CASE WHEN {_OBSERVED} THEN e.seconds END,octet_length(e.raw),e.fields->'decoded',r.uid
 FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
 JOIN radio.protocol p ON p.id=e.protocol_id
-WHERE r.uid=ANY(%s) AND p.name=ANY(%s) AND e.freq_hz>0 AND {_field("metadata_only")} NOT IN ('true','1')
+WHERE {_SOURCES}
+  AND p.name=ANY(%s) AND e.freq_hz>0 AND {_field("metadata_only")} NOT IN ('true','1')
   AND (e.checked='passed' AND e.kind IN ('message','frame')
     OR p.name='pulse-12' AND e.kind='signal' AND {_TIMING}='measurement')"""
 
@@ -203,9 +209,10 @@ def _beside(sent: list[_Sent], longest: int, start: int, hz: int, length: int) -
 
 # Every check in the recording or a linked clip counts, even outside the
 # direct overlap rules on time and width.
-_HEARD = """SELECT DISTINCT e.freq_hz FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
+_HEARD = f"""SELECT DISTINCT e.freq_hz FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
 JOIN radio.protocol p ON p.id=e.protocol_id
-WHERE r.uid=ANY(%s) AND e.checked='passed' AND e.freq_hz>0 AND p.name NOT IN ('unknown','')
+WHERE {_SOURCES}
+  AND e.checked='passed' AND e.freq_hz>0 AND p.name NOT IN ('unknown','')
 ORDER BY 1"""
 
 

@@ -3,17 +3,17 @@
 import asyncio
 
 import pytest
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, AsyncCursor
 
 from airsweeper.harvest import leases, replica
 from airsweeper.viewer import migrate
+from airsweeper.viewer.edits import items
 from airsweeper.viewer.refresh import rules, search_items
 
 pytest_plugins = ["tests.test_listen_search"]
 
 
-def test_search_recording_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
-    pg, dsn = postgres
+def _monthly(pg) -> None:
     pg.execute(leases.SCHEMA, prepare=False)
     replica.initialise(pg)
     with pg.transaction():
@@ -46,6 +46,59 @@ def test_search_recording_work(postgres, monkeypatch: pytest.MonkeyPatch) -> Non
         ANALYZE hot_event; ANALYZE frame; ANALYZE recording;""",
         prepare=False,
     )
+
+
+def test_reconcile_recording_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg, dsn = postgres
+    _monthly(pg)
+    # 200 messages at the same time, next to one frame and one call.
+    pg.execute("""INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
+        SELECT e.event_key,r.uid,e.kind::text,'example',e.freq_hz,e.t,e.sample_start,e.id,true
+        FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+        WHERE e.recording_id=1 ON CONFLICT DO NOTHING""")
+    numbers = [n for (n,) in pg.execute("SELECT id FROM viewer.item WHERE sample<=202")]
+    assert len(numbers) == 202
+    execute = AsyncCursor.execute
+    frames = 0
+
+    def count(node):
+        nonlocal frames
+        if node.get("Relation Name", "").startswith("frame_"):
+            frames += node["Actual Loops"] * (
+                node["Actual Rows"] + node.get("Rows Removed by Filter", 0)
+            )
+        for child in node.get("Plans", []):
+            count(child)
+
+    async def measure(cursor, query, *args, **kwargs):
+        if "viewer.item i" in str(query) and "AS lonely" in str(query):
+            async with cursor.connection.cursor() as probe:
+                await execute(
+                    probe, "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query, *args, **kwargs
+                )
+                row = await probe.fetchone()
+                assert row is not None
+                count(row[0][0]["Plan"])
+        return await execute(cursor, query, *args, **kwargs)
+
+    async def reconcile():
+        async with await AsyncConnection.connect(dsn.read_text()) as conn:
+            await items.reconcile(conn, numbers)
+
+    monkeypatch.setattr(AsyncCursor, "execute", measure)
+    asyncio.run(reconcile())
+    assert pg.execute("""SELECT kind,alone,count(*) FROM viewer.item
+        WHERE sample<=202 GROUP BY kind,alone ORDER BY kind""").fetchall() == [
+        ("call", True, 1),
+        ("frame", True, 1),
+        ("message", False, 200),
+    ]
+    assert 0 < frames < 2000, "link checks scanned unrelated frames"
+
+
+def test_search_recording_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg, dsn = postgres
+    _monthly(pg)
     busy, empty = [
         r[0] for r in pg.execute("SELECT uid FROM recording WHERE id IN (1,100) ORDER BY id")
     ]

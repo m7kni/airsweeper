@@ -272,15 +272,20 @@ async def copy_there(conn: AsyncConnection) -> bool:
 
 Place = tuple[str, UUID]  # the key and the recording of an item
 
+# Keep each saved key paired with its recording. OFFSET 0 stops PostgreSQL
+# flattening the lookup into a scan of every monthly frame partition.
+KEYED_EVENT = """LATERAL (SELECT * FROM radio.event e
+    WHERE e.recording_id=r.id AND e.uid=left({w}.key,32)::uuid
+        AND e.event_key={w}.key OFFSET 0) e ON true"""
+
 
 async def _there(conn: AsyncConnection, places: Collection[Place]) -> set[Place]:
     """Which of these places hold an item in the search copy now."""
     if not places or not await copy_there(conn):
         return set()
     rows = await conn.execute(
-        """SELECT w.key,w.recording FROM unnest(%s::text[],%s::uuid[]) w(key,recording)
-        JOIN radio.recording r ON r.uid=w.recording JOIN radio.event e
-            ON e.recording_id=r.id AND e.uid=left(w.key,32)::uuid AND e.event_key=w.key""",
+        f"""SELECT w.key,w.recording FROM unnest(%s::text[],%s::uuid[]) w(key,recording)
+        JOIN radio.recording r ON r.uid=w.recording JOIN {KEYED_EVENT.format(w="w")}""",
         ([key for key, _ in places], [uid for _, uid in places]),
     )
     return {(key, uid) async for key, uid in rows}
