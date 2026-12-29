@@ -428,6 +428,7 @@ PACKETS = (
     "manchester-7812",
 )
 HOPPER = _HopMode.packaged("fhss-23000")
+MODE_N_B = _DualRate.packaged("mbus-n-b")
 SI443X = _DualRate.packaged("si443x")
 TELEMETRY = _TelemetryMode.packaged("telemetry-crc8")
 R2 = _Mode("R2", "zwave", 40_000, 0.01, (40_000, 170_000))
@@ -437,8 +438,8 @@ MODES = (
     SUM8,
     PATTERN,
     CC_FAST,
-    _Mode("NB", "mbus-n-b", 2400, 0.01, (4_000, 26_000)),
-    _Mode("NB", "mbus-n-b", 4800, 0.01, (4_000, 26_000)),
+    MODE_N_B,
+    replace(MODE_N_B, baud=MODE_N_B.alternate_baud),
     HOPPER,
     _Mode.packaged("mbus-2400"),
     _Mode("V.23", "v23-kermit", 1200, 0.01, (3_000, 20_000)),
