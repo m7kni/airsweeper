@@ -387,7 +387,7 @@ function swap(calls, says) {
   toast(says, { label: "Undo", run: () => {
     queue = old.queue;
     open(old.current, { from: old.from, play: false, over: old.ended });
-  } });
+  } }, { queueUndo: true });
 }
 
 function close() {

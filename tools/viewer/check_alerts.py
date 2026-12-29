@@ -142,7 +142,10 @@ def reconnect(page: Page, viewer: Viewer) -> None:
     assert page.evaluate("jobChanged()")
     assert page.evaluate("reads") == {"badge": 1, "arrivals": 1}
     page.evaluate("release()")
-    until(page, "document.querySelector('#side .badge')?.innerText === '1'", timeout=4)
+    until(
+        page, "document.querySelector('#side .badge [aria-hidden]')?.innerText === '1'", timeout=4
+    )
+    expect(page.locator("#side .badge .sr")).to_have_text("1 unread alert")
     until(page, "document.querySelector('#view [data-name=\"load again\"]') !== null", timeout=4)
     assert page.evaluate("feeds.length === 2 && feeds[1].readyState === EventSource.OPEN")
 

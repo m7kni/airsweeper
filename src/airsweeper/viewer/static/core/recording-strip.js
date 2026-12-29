@@ -9,8 +9,9 @@ import { full } from "./time.js";
 import { watchChanges } from "./events.js";
 import { toast } from "./toast.js";
 
-let box, status, timer, request, update;
+let box, notice, status, timer, request, update;
 const tracked = new Map();
+const states = new Map();
 const stopping = new Set();
 let checkedAt, received, previous;
 let checking = true, failures = 0;
@@ -31,8 +32,20 @@ function draw() {
   const key = JSON.stringify([checking, ...tracked.values(), ...stopping]);
   if (key === previous) return;
   previous = key;
+  const changes = [];
+  for (const id of states.keys()) if (!tracked.has(id)) states.delete(id);
+  for (const one of tracked.values()) {
+    const words = checking && active(one) ? "checking recording status" : `recording ${one.state}`;
+    if (states.get(one.id) === words) continue;
+    states.set(one.id, words);
+    changes.push(`Radio ${one.radio}: ${words}.`);
+  }
+  if (changes.length) notice.textContent = changes.join(" ");
   box.hidden = !tracked.size;
-  if (box.hidden) return;
+  if (box.hidden) {
+    if (notice.textContent) notice.textContent = "";
+    return;
+  }
   styles("screens/live.css");
   redraw(() => box.replaceChildren(...Array.from(tracked.values(), (one) => {
     const { id, radio, began, state, reason } = one;
@@ -42,7 +55,7 @@ function draw() {
       h("b", {}, stale ? "Checking recording status" : `Recording: ${state}`),
       h("strong", {}, radio), h("span", {}, channel(one)),
       began && h("span", {}, `Started ${full(began)}`),
-      running && began && h("time", { role: "timer", datetime: began }),
+      running && began && h("time", { role: "timer", datetime: began, "aria-label": `Elapsed recording time for radio ${radio}` }),
       state !== "running" && seconds(one.recorded_s), reason && h("span", {}, reason),
       !checking && one.save_note && h("span", {}, one.save_note),
       h("span", { class: "grow" }),
@@ -132,6 +145,8 @@ export function watch(listener) {
 export default {
   start(element) {
     box = element;
+    notice = h("div", { id: "recording-status", class: "sr", role: "status", "aria-atomic": "true" });
+    document.body.append(notice);
     box.setAttribute("role", "region");
     box.setAttribute("aria-label", "Live recordings");
     new ResizeObserver(() => {

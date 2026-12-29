@@ -18,6 +18,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from psycopg import AsyncCursor
 
 from airsweeper import cli
 from airsweeper.config import load as load_config
@@ -407,6 +408,95 @@ def test_each_filter_alone(client: Any, items: list[Item], name: str) -> None:
     body = {"filter": given}
     frozen = client.post("/api/v1/search/freeze", json=body).json()
     assert frozen["items"] == len(wanted)
+
+
+@pytest.mark.parametrize(
+    ("query", "positive", "reject"),
+    [
+        ('tag:seen -tag:"Not right"', "tag:seen", 'tag:"Not right"'),
+        ("kettle -type:POCSAG", "kettle", "type:pocsag"),
+        ("kettle -blue", "kettle", "blue"),
+        ("kettle -bl*", "kettle", "bl*"),
+        ("-type:dmr -type:pocsag", "", "type:dmr,pocsag"),
+        ("-tag:missing", "", "tag:missing"),
+    ],
+)
+def test_exclusions(client: Any, query: str, positive: str, reject: str) -> None:
+    before = places(everything(client, q=positive))
+    omit = set(places(everything(client, q=reject)))
+    wanted = [item for item in before if item not in omit]
+    assert wanted and (not omit or len(wanted) < len(before))
+    assert places(everything(client, q=query)) == wanted
+    assert total(client, q=query)["count"] == len(wanted)
+    frozen = client.post("/api/v1/search/freeze", json={"q": query})
+    assert frozen.json()["items"] == len(wanted)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "whole"),
+    [
+        ("ke?tle", "kettle"),
+        ("note:para*", "note:parasol"),
+        ("correction:umbr*", "correction:umbrella"),
+        ("name:dep*", "name:depot"),
+    ],
+)
+def test_prefix_and_wildcard(client: Any, pattern: str, whole: str) -> None:
+    wanted = places(everything(client, q=whole))
+    assert wanted
+    assert places(everything(client, q=pattern)) == wanted
+    assert total(client, q=pattern)["count"] == len(wanted)
+
+
+def test_prefix_matches_both_spellings(client: Any) -> None:
+    # extra() supplies both spellings. Fuzzy matching is not needed.
+    kettle = set(places(everything(client, q="kettle")))
+    kettel = set(places(everything(client, q="kettel")))
+    assert kettle and kettel and kettle.isdisjoint(kettel)
+    assert set(places(everything(client, q="Kett*"))) == kettle | kettel
+
+
+def test_edit_word_plan(client: Any, world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    statements = []
+    execute = AsyncCursor.execute
+
+    async def capture(cursor, query, params=None, **kwargs):
+        text = query.decode() if isinstance(query, bytes) else query
+        if isinstance(text, str) and "FROM viewer.edit" in text and "SELECT DISTINCT kind" in text:
+            statements.append((text, params))
+        return await execute(cursor, query, params, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncCursor, "execute", capture)
+        found = ask(client, q="note:parasol")
+    assert found["items"] and statements
+    for text, params in statements:
+        plan = "\n".join(row[0] for row in world.pg.execute(f"EXPLAIN {text}".encode(), params))
+        assert "edit_words" in plan, f"Edit word search missed its word index: {plan}"
+
+
+def test_geographic_filter(client: Any, world: World) -> None:
+    # The invented track moves a hundredth of a degree north and west at each step.
+    track = world.pg.execute(
+        """SELECT e.event_key,r.uid,ST_X(o.geog::geometry),ST_Y(o.geog::geometry)
+           FROM radio.position o JOIN radio.event e ON e.id=o.event_id
+           JOIN radio.recording r ON r.id=e.recording_id ORDER BY e.t"""
+    ).fetchall()
+    assert len(track) == 12
+    points = [(key, recording.hex) for key, recording, _, _ in track]
+    _, _, east, south = track[0]
+    _, _, west, north = track[-1]
+    near = f"near:{south},{east},2"
+    box = f"bbox:{track[3][2]},{south},{track[1][2]},{north}"
+    across_date_line = f"bbox:{east + 170},{south},{west - 170},{north}"
+    for query, expected_points in [
+        (near, points[:2]),
+        (box, points[1:4]),
+        (f"{box} {near}", points[1:2]),
+        (across_date_line, []),
+    ]:
+        assert places(everything(client, q=query)) == expected_points[::-1]
+        assert total(client, q=query)["count"] == len(expected_points)
 
 
 def test_filters_in_pairs(client: Any, items: list[Item]) -> None:

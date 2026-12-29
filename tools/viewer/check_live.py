@@ -358,6 +358,16 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
             expect(strip).to_contain_text(final)
             expect(strip.get_by_role("button", name="Stop A")).to_have_count(0)
         assert peer.stops == [f"/v1/recordings/{PASS}/stop"]
+        before = peer.a.copy()
+        page.keyboard.press("Control+k")
+        page.keyboard.type("153.025")
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("Enter")
+        expect(freq).to_have_value("153.025")
+        # Wait for the new screen to attach to the stream before stopping the service.
+        expect(page.locator("canvas")).to_be_visible()
+        assert peer.a == before, "a palette jump must not retune the radio"
 
 
 def check(page: Page, viewer: Viewer) -> None:

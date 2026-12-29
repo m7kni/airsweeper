@@ -85,6 +85,23 @@ SCHEMAS = {
     ),
 }
 OPERATIONS = {
+    "GET /bands": op(
+        obj(
+            country=S,
+            bands=arr(
+                obj(
+                    low_hz=_HZ,
+                    high_hz=_HZ,
+                    name=S,
+                    types=arr(obj(id=S, label=S, family=S, kind=S)),
+                    raster_hz=_HZ,
+                    source=S,
+                )
+            ),
+        ),
+        query={"low": required(_HZ), "high": required(_HZ)},
+        description="Whole reference bands overlapping [low, high) in Hz, not survey evidence.",
+    ),
     "GET /detectors": op(
         obj(
             types=arr(
@@ -124,6 +141,22 @@ OPERATIONS = {
         ),
         query={"snapshot": UUID},
         description="Defaults to the latest saved snapshot. Null means no import.",
+    ),
+    "GET /sweep/possible-calls": op(
+        obj(
+            calls=arr(obj(t=T, freq_hz=_HZ, seconds=nullable(N), type=nullable(S)))
+            | {"maxItems": 50},
+            start=S,
+            after=nullable(S),
+        ),
+        query={
+            "from": required(T),
+            "to": required(T),
+            "low": required(_HZ),
+            "high": required(_HZ),
+            "after": S,
+        },
+        description="Time overlap (exclusive end), inclusive centre frequencies in Hz. No association is implied.",
     ),
     "GET /sweep/events": op(
         obj(
@@ -215,6 +248,58 @@ OPERATIONS = {
         ),
         query={"peak": S},
     ),
+    "GET /sweep/{snapshot}/signals/{key}/observations": op(
+        obj(
+            observations=arr(
+                obj(
+                    observation=S,
+                    recording=I,
+                    at=T,
+                    radio=S,
+                    detail=obj(
+                        type=nullable(S),
+                        certainty=S,
+                        capped=B,
+                        disputed=B,
+                        examined=B,
+                        doubt=nullable(S),
+                        hz=_HZ,
+                        snr_db=N,
+                        bursts=I,
+                        duty=N,
+                        measurements=nullable(
+                            obj(
+                                occupied_hz=_LEVEL,
+                                burst_s=_LEVEL,
+                                repeat_s=_LEVEL,
+                                envelope_cv=_LEVEL,
+                                carrier_fraction=_LEVEL,
+                                deviation_hz=_LEVEL,
+                                levels=_LEVEL,
+                                line_hz=_LEVEL,
+                                line_db=_LEVEL,
+                                waveform=arr(S),
+                            )
+                        ),
+                        rivals=arr(S),
+                        findings=arr(
+                            obj(
+                                detector=S,
+                                type=nullable(S),
+                                certainty=nullable(S),
+                                score=_LEVEL,
+                                failed=B,
+                            )
+                        ),
+                    ),
+                )
+            )
+            | {"maxItems": 50},
+            after=nullable(S),
+        ),
+        query={"after": S},
+        description="Individual observations in import order. Continue with after until null.",
+    ),
     "GET /sweep/{snapshot}/plan": op(
         obj(
             plan=arr(
@@ -255,6 +340,30 @@ OPERATIONS = {
             ),
         ),
         query={"slice": I | {"minimum": 1, "maximum": 100000}},
+    ),
+    "GET /sweep/{snapshot}/slices": op(
+        obj(
+            slices=arr(
+                obj(
+                    centre_hz=I,
+                    radio=S,
+                    usable_hz=nullable(I),
+                    visits=I,
+                    seconds=_LEVEL,
+                    floor_db=_LEVEL,
+                    gain=_LEVEL,
+                    clip=_LEVEL,
+                    not_examined=nullable(I),
+                    turned_off=nullable(arr(S)),
+                )
+            )
+            | {"maxItems": 50},
+            total=I,
+            visits=I,
+            **_CONTINUATION,
+        ),
+        query=_PAGE | {"receiver": S},
+        description="Totals cover all pages for the selected receiver. Clipping is a fraction.",
     ),
     "GET /sweep/{snapshot}/compare": op(
         obj(

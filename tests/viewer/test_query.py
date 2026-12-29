@@ -22,6 +22,13 @@ def band(low: float, high: float) -> dict[str, Any]:
     return {"frequencies": [{"low": low, "high": high}]}
 
 
+# Generate the parser examples from a unit grid, not from a map.
+_GRID = list(range(-2, 3))
+_BOX = [_GRID[0], _GRID[1], _GRID[-1], _GRID[-2]]
+_ORIGIN = [_GRID[2]] * 2
+_CENTRE = ",".join(map(str, _ORIGIN))
+
+
 GOOD = {
     "": {},
     "   ": {},
@@ -73,6 +80,17 @@ GOOD = {
     '"type:dmr"': word("type:dmr"),
     '"OR"': word("OR"),
     '"-kettle"': word("-kettle"),
+    "blue -kettle": {**word("blue"), "exclude_words": [{"text": "kettle"}]},
+    '-tag:"Not right" -type:dmr,tetra': {
+        "exclude_tags": ["Not right"],
+        "exclude_types": ["dmr", "tetra"],
+    },
+    "kett* -text:bl?e": {
+        "words": [{"text": "kett*", "wildcard": True}],
+        "exclude_words": [{"text": "bl?e", "place": "text", "wildcard": True}],
+    },
+    '"kett*"': word("kett*"),
+    f"bbox:{','.join(map(str, _BOX))} near:{_CENTRE},3": {"bbox": _BOX, "near": [*_ORIGIN, 3]},
     "192.0.2.1": word("192.0.2.1"),
     "naïve": word("naïve"),
     "note:kettle": {"words": [{"text": "kettle", "place": "note"}]},
@@ -176,7 +194,12 @@ BAD = {
     "encrypted:maybe": ("yes or no", 0, 15),
     "type>dmr": ("Only type:", 0, 8),
     "opcode>4": ("Only opcode:", 0, 8),
-    "blue -kettle": ("not possible", 5, 12),
+    "blue -kind:call": ("minus sign", 5, 15),
+    "*kettle": ("wildcard", 0, 7),
+    f"near:{_CENTRE},-1": ("positive", 0, 11),
+    f"bbox:{_GRID[2]},2,1,1": ("north", 0, 12),
+    f"near:{_GRID[2]},181,1": ("latitude", 0, 12),
+    f"near:{_CENTRE},nan": ("finite", 0, 12),
     "blue OR kettle": ("does nothing", 5, 7),
     "blue ...": ("no letter or digit", 5, 8),
     "freq:abc": ("Write a frequency", 0, 8),

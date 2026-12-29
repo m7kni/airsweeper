@@ -20,6 +20,7 @@ from typing import Any
 
 from airsweeper.config import Config, ConfigError, Radio
 from airsweeper.live import records
+from airsweeper.live.metrics import Metrics
 from airsweeper.live.records import Recording, Records
 from airsweeper.sigmf import RecordingError, meta_path
 from airsweeper.sources import lock
@@ -43,6 +44,10 @@ class Refused(Exception):
     def __init__(self, code: str, message: str, status: int = 409) -> None:
         super().__init__(message)
         self.code, self.status = code, status
+
+
+class CaptureInterrupted(Refused):
+    """The request failed after allocation. Saving will report the capture outcome."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +125,8 @@ class Station:
         self._opened: asyncio.Future[None] | None = None
         self._asked: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._number = 0
+        self._opening_at = 0.0
+        self._session_at = 0.0
         self._turn = asyncio.Lock()
         self._queues: dict[asyncio.Queue[Message | None], tuple[str, ...]] = {}
         self._events: set[_EventFeed] = set()
@@ -247,7 +254,7 @@ class Station:
             except Refused as error:
                 if self.recording is one:
                     self._ended(one, str(error))
-                raise
+                raise CaptureInterrupted(error.code, str(error), error.status) from error
             return one
 
     async def stop(self, one: Recording, why: str) -> None:
@@ -275,6 +282,7 @@ class Station:
             return
         self.fault, self.facts = "", {}
         self._due_since = 0.0
+        self._opening_at = time.monotonic()
         self._opened = asyncio.get_running_loop().create_future()
         self._child = await asyncio.create_subprocess_exec(
             *GUARD,
@@ -368,6 +376,22 @@ class Station:
         self._child = self._reader = None
         self.facts = {}
         self.fault = "" if asked or planned else why
+        if (metrics := self.service.metrics) and self._session_at:
+            reason = {
+                "released": "released",
+                "closed": "released",
+                "nobody listens": "idle",
+                "the live service was stopped": "shutdown",
+                "a planned recording needs the radio": "planned",
+            }.get(why, "lost")
+            metrics.session.record(
+                time.monotonic() - self._session_at,
+                {
+                    **metrics.attrs(self.radio.label),
+                    "radio.reason": "planned" if planned else reason,
+                },
+            )
+            self._session_at = 0.0
         if self.recording:
             self._ended(self.recording, why)
         refused = Refused("planned" if planned else "fault", f"The radio was given up: {why}.")
@@ -382,6 +406,11 @@ class Station:
         head = message.head
         match message.kind:
             case "open":
+                if metrics := self.service.metrics:
+                    self._session_at = time.monotonic()
+                    metrics.open.record(
+                        self._session_at - self._opening_at, metrics.attrs(self.radio.label)
+                    )
                 self.info = head["info"]
                 self.service.records.infos[self.radio.label] = RadioInfo(**self.info)
                 if self._opened and not self._opened.done():
@@ -400,6 +429,9 @@ class Station:
                 if self.recording and self.recording.id == head["id"]:
                     self.recording.began = head["start"]
                     self.service.later(self.service.keep(self.recording))
+            case "loss":
+                if metrics := self.service.metrics:
+                    metrics.lost.add(head["dropped"], metrics.attrs(self.radio.label))
             case "recorded":
                 one = self.recording
                 if one and one.id == head["id"]:
@@ -460,7 +492,15 @@ class Station:
 
 
 class Service:
-    def __init__(self, folder: Folder, config: Config, command: tuple[str, ...] = COMMAND) -> None:
+    def __init__(
+        self,
+        folder: Folder,
+        config: Config,
+        command: tuple[str, ...] = COMMAND,
+        *,
+        metrics: Metrics | None = None,
+    ) -> None:
+        self.metrics = metrics
         self.folder, self.config, self.command = folder, config, command
         self.stations = {radio.label: Station(self, radio) for radio in check(config)}
         self.records = Records(folder, config)
@@ -488,14 +528,20 @@ class Service:
 
     async def save(self, one: Recording) -> None:
         """Put a recording away. When that fails it is tried again, here or after a restart."""
+        if self.metrics and one.state == records.SAVING:
+            self.metrics.waiting(one)
         async with self._saving:
             if one.state != records.SAVING:
                 return
             try:
                 await asyncio.to_thread(self.records.finish, one)
+                if self.metrics:
+                    self.metrics.saved(one)
                 if one.publish:
                     self._publish.set()
             except SAVE_ERRORS as error:
+                if self.metrics:
+                    self.metrics.errors.add(1, self.metrics.attrs(one.radio))
                 one.state = records.SAVING
                 if not isinstance(error, sqlite3.Error):
                     one.save_note = "Saving is delayed. The service will retry automatically."
