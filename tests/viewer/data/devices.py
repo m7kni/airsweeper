@@ -12,6 +12,7 @@ BUSY = "rtl433%2Fexample::EX-Busy"
 SPARSE = "rtl433%2Fexample::EX-Sparse"
 LONG = "rtl433%2Fexample::EX-Long"
 METER = "wmbus::EX-Meter"
+COUNTER = "wmbus::EX-Counter"
 STATES = "wmbus::EX-States"
 REPORTS = "rtl433%2Fexample::EX-Reports"
 
@@ -40,6 +41,30 @@ def tyres() -> Recording:
         },
     )
     return r
+
+
+def meter_history() -> tuple[Recording, Recording]:
+    """A cumulative meter with a reset, a flat reading and a source recording gap."""
+    first = Recording("counter-first", "EX-Receiver", datetime(2026, 2, 1, 6, tzinfo=UTC), SENSOR)
+    second = Recording("counter-second", "EX-Receiver", datetime(2026, 2, 1, 8, tzinfo=UTC), SENSOR)
+    counter = [{"scheme": "wmbus", "value": "EX-Counter", "role": "device"}]
+    for r, points in (
+        (first, [(100, 0), (160, 2), (280, 5), (340, 1), (400, 2), (460, 2)]),
+        (second, [(100, 9), (160, 13), (280, 15)]),
+    ):
+        for offset, value in points:
+            r.heard(
+                "wmbus", offset,
+                decoded={"battery_ok": False} if value == 15 else {},
+                parties=counter, measurements=[{"name": "energy", "unit": "Wh", "value": value}],
+            )  # fmt: skip
+    # A second series keeps bucket zoom available but cannot supply deltas or rates.
+    for value in range(241):
+        first.heard(
+            "wmbus", 900 + value, parties=counter,
+            measurements=[{"name": "volume", "unit": "L", "value": value}],
+        )  # fmt: skip
+    return first, second
 
 
 def _rows() -> list[Recording]:

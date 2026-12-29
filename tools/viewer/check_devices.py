@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import os
 import re
 from pathlib import Path
@@ -24,7 +25,7 @@ def _open(page: Page, viewer: Viewer, screen: str, **filters: str) -> None:
 
 def _prepare(viewer: Viewer) -> None:
     with TemporaryDirectory() as folder:
-        devices.fill(viewer.pg, Path(folder), devices.tyres())
+        devices.fill(viewer.pg, Path(folder), devices.tyres(), *devices.meter_history())
     prepare(viewer)  # the item panel also reads the migrated identity tables
 
 
@@ -75,6 +76,95 @@ def _tyres(page: Page, viewer: Viewer) -> None:
     expect(events.get_by_text("Unconfirmed", exact=True)).to_be_visible()
     events.scroll_into_view_if_needed()
     _shot(page, viewer, "tyres-events")
+
+
+def _csv(page: Page) -> list[list[str]]:
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Download series CSV").click()
+    with download.value.path().open(encoding="utf-8", newline="") as stream:
+        return list(csv.reader(stream))
+
+
+def _history(page: Page, viewer: Viewer) -> None:
+    options = {"tab": "meters", "to": "2026-02-01T10:00:00Z"}
+    _open(page, viewer, "devices", **options)
+    counter = page.get_by_role("listitem").filter(has_text="EX-Counter")
+    expect(counter).to_be_visible()
+    _shot(page, viewer, "meter-history-list")
+    counter.get_by_role("link", name=re.compile("EX-Counter")).click()
+    expect(page.get_by_role("figure", name="energy (Wh)", exact=True)).to_be_visible()
+    _shot(page, viewer, "meter-history-raw")
+
+    response = page.request.get(
+        viewer.url + "api/v1/devices", params={**options, "device": devices.COUNTER}
+    )
+    assert response.ok, response.status
+    [report] = response.json()["devices"]
+    assert report.get("battery_low") is True, "Devices API did not report the latest low battery"
+    expect(page.get_by_text("Low battery", exact=True)).to_be_visible()
+    expect(page.get_by_text("Stale heartbeat", exact=True)).to_be_visible()
+    expect(page.get_by_text("New in range", exact=True)).to_have_count(0)
+
+    header = ["name", "unit", "time_utc", "until_utc", "minimum", "maximum", "samples"]
+    raw = _csv(page)
+    assert raw[0] == header
+    assert [row[4:] for row in raw[1:] if row[0] == "energy"] == [
+        [str(value), str(value), "1"] for value in (0, 2, 5, 1, 2, 2, 9, 13, 15)
+    ]
+    volumes = [row for row in raw[1:] if row[0] == "volume"]
+    assert sum(int(row[-1]) for row in volumes) == 241
+    assert volumes[0][4] == "0" and volumes[-1][5] == "240"
+    assert all(row[1] == "L" and row[2] < row[3] for row in volumes)
+
+    mode = page.get_by_label("Cumulative meter")
+    mode.select_option("delta")
+    chart = page.get_by_role("figure", name="energy (Wh)", exact=True)
+    chart.get_by_text("Show as a table", exact=True).click()
+    expect(chart.get_by_role("link")).to_have_text(["2 Wh", "3 Wh", "1 Wh", "0 Wh", "4 Wh", "2 Wh"])
+    expect(chart.locator(".plot svg path")).to_have_attribute(
+        "d", re.compile(r"^(M[^ML]+L[^ML]+){3}$")
+    )
+    _shot(page, viewer, "meter-history-delta")
+
+    mode.select_option("rate")
+    chart = page.get_by_role("figure", name="energy (Wh/h)", exact=True)
+    chart.get_by_text("Show as a table", exact=True).click()
+    expect(chart.get_by_role("link")).to_have_text(
+        ["120 Wh/h", "90 Wh/h", "60 Wh/h", "0 Wh/h", "240 Wh/h", "60 Wh/h"]
+    )
+    assert _csv(page) == [header] + [
+        ["energy", "Wh/h", f"2026-02-01T{minute}.000000Z", "", rate, rate, "1"]
+        for minute, rate in (
+            ("06:02:40", "120"),
+            ("06:04:40", "90"),
+            ("06:06:40", "60"),
+            ("06:07:40", "0"),
+            ("08:02:40", "240"),
+            ("08:04:40", "60"),
+        )
+    ]
+    _shot(page, viewer, "meter-history-rate")
+
+    # The historical range, not today's clock, determines both freshness and newness.
+    _open(page, viewer, "devices", tab="meters", device=devices.COUNTER,
+          **{"from": "2026-02-01T08:02:00Z", "to": "2026-02-01T08:04:00Z"})  # fmt: skip
+    expect(page.get_by_text("New in range", exact=True)).to_be_visible()
+    expect(page.get_by_text("Stale heartbeat", exact=True)).to_have_count(0)
+    expect(page.get_by_text("Low battery", exact=True)).to_have_count(0)
+    _shot(page, viewer, "meter-history-new")
+
+    _open(page, viewer, "devices", tab="sensors", device=devices.SPARSE)
+    compare = page.get_by_label("Overlay series")
+    compare.check()
+    overlay = page.get_by_role("figure", name="Series overlay")
+    expect(overlay.locator("path")).to_have_count(2)
+    expect(overlay).to_contain_text("0 to 15 C")
+    expect(overlay).to_contain_text("52 to 52 F")
+    expect(overlay.locator("path").first).to_have_attribute("d", re.compile(r"^(M[^ML]+h0){4}$"))
+    _shot(page, viewer, "sensor-history-overlay")
+    compare.uncheck()
+    expect(overlay).to_have_count(0)
+    expect(_chart(page, "C")).to_be_visible()
 
 
 def check(page: Page, viewer: Viewer) -> None:
@@ -238,6 +328,7 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_text("1 packet", exact=True)).to_be_visible()
     expect(rows.get_by_role("row")).to_have_count(2)
     expect(rows.get_by_role("row", name=re.compile("EX A.*No check"))).to_have_count(1)
+    _history(page, viewer)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
