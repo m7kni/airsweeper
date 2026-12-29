@@ -258,8 +258,8 @@ def correct_and_name(page: Page, viewer: Viewer, keys: bool) -> str:
     expect(corrected).to_contain_text(original)
     expect(corrected).to_contain_text("Invented reviewed wording")
     activity = page.get_by_role("link", name="All activity of EX-101 on DMR radio", exact=True)
-    expect(activity).to_be_visible()
-    radio = panel.get_by_role("listitem").filter(has=activity)
+    expect(panel.get_by_role("link", name="All activity of EX-101 on DMR radio")).to_be_visible()
+    radio = panel.get_by_role("definition").filter(has=activity)
     rename = page.get_by_role("button", name="Name EX-101 on DMR radio", exact=True)
     expect(radio.filter(has=rename), "Name and activity must share one radio row").to_have_count(
         1
