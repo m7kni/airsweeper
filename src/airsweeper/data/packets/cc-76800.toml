@@ -1,0 +1,8 @@
+# CC1101 variable length framing, with the existing repeated-sync check.
+# Only the sweep needs a separate tuning when the two tones appear split.
+name = "CC"
+baud = 76800
+tolerance = 0.01
+widths_hz = [60000, 245000]
+split_width_hz = 205000
+split_rate_hz = 250000
