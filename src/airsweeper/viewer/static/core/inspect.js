@@ -1,3 +1,4 @@
+import { encode } from "./address.js";
 import { get } from "./api.js";
 import { h, svg } from "./dom.js";
 
@@ -71,7 +72,7 @@ export function inspection({ clip, rate, path, query, one }, signal) {
     }).catch((e) => { if (!active.aborted) plots.textContent = e.message; });
     let url;
     if (!worker) {
-      url = `/api/v1${path}/clip.sigmf-data?${new URLSearchParams({ ...query, ...params })}`;
+      url = `/api/v1${path}/clip.sigmf-data?${encode({ ...query, ...params })}`;
       worker = new Worker(new URL("./iq-worker.js", import.meta.url), { type: "module" });
       worker.onerror = () => { worker?.terminate(); worker = null; points.textContent = "Could not start the samples worker."; };
       worker.onmessage = ({ data }) => {
