@@ -399,7 +399,5 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   html:has(#exports) { --open-exports: 0px; }
   #bottom { position: static; min-height: 58px; height: auto; }
   #main { padding-bottom: calc(var(--mobile-notice, 0px) + 32px); }
-  #player .player-what { flex: 1 1 100px; }
-  #player .btn.small { padding-inline: 4px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
