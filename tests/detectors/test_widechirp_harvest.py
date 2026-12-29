@@ -15,14 +15,15 @@ CENTRE = 867_800_000
 GRID = tuple(range(867_100_000, 868_500_001, 200_000))
 
 
-def _harvest(tmp_path, frames, centres):
+def _harvest(tmp_path, frames, centres, *, distinct=False):
     seconds = max((start for start, _, _ in frames), default=0) + 0.075
     rng = np.random.default_rng(717)
     iq = (
         rng.standard_normal((round(seconds * RATE), 2), dtype=np.float32).view("c8").ravel() * 0.001
     )
-    for start, hz, length in frames:
-        signal = resample_poly(packet(list(range(length))), 3, 1)
+    for index, (start, hz, length) in enumerate(frames):
+        first = index if distinct else 0
+        signal = resample_poly(packet(list(range(first, first + length))), 3, 1)
         at = round(start * RATE)
         tone = np.exp(2j * np.pi * (hz - CENTRE) * np.arange(signal.size) / RATE)
         iq[at : at + signal.size] += 0.25 * signal * tone
@@ -67,6 +68,14 @@ def test_neighbouring_requests(tmp_path):
     hz = GRID[2]
     frames = [(0.02, hz + 100_000, 16), (0.08, hz + 106_000, 16), (0.14, hz + 94_000, 57)]
     _check(_harvest(tmp_path, frames, GRID[2:4]), frames, [hz, hz + 200_000, hz])
+
+
+def test_simultaneous_neighbours(tmp_path):
+    # Equal onsets and durations leave only the measured carriers to separate the frames.
+    centres = list(GRID[2:4])
+    frames = [(0.02, hz, 16) for hz in centres]
+    rows = _harvest(tmp_path, frames, centres, distinct=True)
+    _check(sorted(rows, key=lambda row: row[0]), frames, centres)
 
 
 def test_lone_request(tmp_path):
