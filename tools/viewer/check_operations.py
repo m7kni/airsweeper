@@ -182,9 +182,11 @@ def check(page: Page, viewer: Viewer) -> None:
         expect(page.get_by_text("1 paused", exact=True)).to_be_visible()
         page.get_by_role("button", name="Resume job").click()
         expect(pause).to_be_visible()
-        assert viewer.pg.execute(
+        state, spec = viewer.pg.execute(
             "SELECT state,spec FROM viewer.job WHERE kind='example'"
-        ).fetchone() == ("waiting", {})
+        ).fetchone()
+        assert spec.pop("_control").isdigit()
+        assert (state, spec) == ("waiting", {})
         # Stop the agent after sealing another call but before it can publish it.
         with viewer.pg.transaction():
             viewer.pg.execute("LOCK TABLE radio.event IN SHARE MODE")

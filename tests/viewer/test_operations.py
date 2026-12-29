@@ -35,8 +35,11 @@ def test_pause_fences_a_worker_and_releases_the_same_job(world: World) -> None:
     path = f"/api/v1/operations/jobs/{number}"
     [pause] = client.get("/api/v1/operations/queues").json()["jobs"]
     task = {"action": "pause", "version": pause["version"]}
+    # A completed step advances the bookmark after the page offered Pause.
+    world.pg.execute("UPDATE viewer.job SET progress=1,place=7 WHERE id=%s", (number,))
     assert client.post(path, json=task).status_code == 200
     assert world.run(lambda conn: jobs.step(conn, number, first)) is False
+    assert world.pg.execute("SELECT progress,place FROM viewer.job").fetchone() == (1, 7)
     assert world.run(lambda conn: jobs.claim(conn, second, "quick")) is None
     [resume] = client.get("/api/v1/operations/queues").json()["jobs"]
     assert resume["action"] == "resume"
@@ -46,7 +49,9 @@ def test_pause_fences_a_worker_and_releases_the_same_job(world: World) -> None:
     )
     assert client.post(path, json=task).status_code == 409
     assert world.run(lambda conn: jobs.claim(conn, second, "quick")) == number
-    assert world.pg.execute("SELECT spec,tries FROM viewer.job").fetchone() == ({"set": 123}, 1)
+    spec, tries = world.pg.execute("SELECT spec,tries FROM viewer.job").fetchone()
+    assert spec.pop("_control") == resume["version"]
+    assert (spec, tries) == ({"set": 123}, 1)
 
 
 def test_retry_preserves_private_clip_inputs(world: World) -> None:
@@ -65,9 +70,11 @@ def test_retry_preserves_private_clip_inputs(world: World) -> None:
     task = {"action": "retry", "version": retry["version"]}
     assert client.post(path, json=task).status_code == 200
     assert client.post(path, json=task).status_code == 409
-    assert world.pg.execute(
+    state, spec, progress, tries, answer = world.pg.execute(
         "SELECT state,spec,progress,tries,answer FROM viewer.job JOIN viewer.clip_run ON job=id"
-    ).fetchone() == ("waiting", {"private": 1}, 0, 0, None)
+    ).fetchone()
+    assert spec.pop("_control") == retry["version"]
+    assert (state, spec, progress, tries, answer) == ("waiting", {"private": 1}, 0, 0, None)
 
 
 def test_optional_queues(world: World) -> None:

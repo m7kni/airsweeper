@@ -129,7 +129,7 @@ async def step(
     await conn.execute("SELECT set_config('idle_in_transaction_session_timeout','60s',true)")
     async with conn.cursor(row_factory=class_row(Job)) as cursor:
         await cursor.execute(
-            """SELECT id,kind,spec,cancel,progress,total,place,result FROM viewer.job
+            """SELECT id,kind,spec-'_control' AS spec,cancel,progress,total,place,result FROM viewer.job
             WHERE id=%s AND worker=%s AND state='running' FOR UPDATE""",
             (number, worker),
         )
