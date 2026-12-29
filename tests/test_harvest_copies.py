@@ -266,6 +266,154 @@ def test_copy_order_after_store(postgres):
             assert outcomes == ([[second.event_key]] * 2 if start == 2 else [[], []])
 
 
+@pytest.mark.parametrize(
+    "layout", ["guard", "overlap", "pause", "later", "left", "split", "withheld", "short"]
+)
+def test_pcm_run_ownership(tmp_path, monkeypatch, layout):
+    from airsweeper.sigmf import Meta
+
+    meta = Meta("demo", "cf32_le", RATE, HZ, 66 * RATE, "2026-01-01T00:00:00Z", "demo")
+    calls = assembly.Calls(meta, tmp_path)
+    calls.root.mkdir()
+    pcm = np.arange(4 * 8000, dtype="<i2")
+    captured = []
+
+    def encode(command, folder, seconds):
+        with wave.open(command[command.index("-i") + 1], "rb") as wav:
+            captured.append(wav.readframes(wav.getnframes()))
+        (folder / command[-1]).write_bytes(b"marker")
+
+    monkeypatch.setattr(listen, "run", encode)
+
+    def batch(name, spans, samples):
+        with wave.open(str(calls.root / name), "wb") as wav:
+            wav.setparams((1, 2, 8000, 0, "NONE", ""))
+            wav.writeframes(samples.tobytes())
+        row = {
+            "sample_offset": spans[0][0] * RATE,
+            "seconds": len(samples) / 8000,
+            "frequency_hz": HZ,
+            "mode": "dmr",
+            "slot": 1,
+            "file": name,
+            "voice_runs": spans,
+            "encrypted": layout == "withheld",
+        }
+        return [("calls", row)]
+
+    continuous = layout in ("guard", "overlap")
+    runs = [[58, 62]] if continuous else [[58, 59], [61, 64]]
+    if layout == "short":
+        # The total audio is known but either run could have ended early.
+        # Keep both upper bounds, and send each PCM sample once.
+        runs = [[58, 59], [59.5, 60.66]]
+        pcm = pcm[:14880]
+    original = batch("one.wav", runs, pcm)
+    if layout == "split":
+        monkeypatch.setattr(assembly, "MAX_SAMPLES", 2 * 8000)
+    rows = [] if layout == "left" else calls.feed(original, 56 * RATE, 60 * RATE)
+    if layout != "guard":
+        next_batch = original
+        if layout == "overlap":
+            next_batch = batch("two.wav", [[59, 62]], pcm[8000:])
+        if layout == "later":
+            next_batch = batch("two.wav", [[61, 64]], pcm[8000:])
+        rows += calls.feed(next_batch, 60 * RATE, 66 * RATE)
+    calls.finish()
+    expected = {
+        "guard": ([[[58, 60]]], [pcm[:16000]]),
+        "left": ([[[61, 64]]], [pcm[8000:]]),
+        "split": ([[[58, 59], [61, 62]], [[62, 64]]], [pcm[:16000], pcm[16000:]]),
+    }
+    spans, chunks = expected.get(layout, ([runs], [pcm]))
+    assert [row["voice_runs"] for _, row in rows] == spans
+    assert [row["sample_offset"] for _, row in rows] == [part[0][0] * RATE for part in spans]
+    assert [row["seconds"] for _, row in rows] == [len(chunk) / 8000 for chunk in chunks]
+    if layout == "withheld":
+        assert not captured and all(row["encrypted"] and not row["file"] for _, row in rows)
+    else:
+        assert captured == [chunk.tobytes() for chunk in chunks]
+
+
+def test_voice_runs_cross_window_once(tmp_path, monkeypatch):
+    # The decoder delivers the two halves of one call across the 60 s window.
+    # The following call has the same parties and slot, but a different start.
+    rows = run(
+        tmp_path,
+        monkeypatch,
+        [
+            call(start=56, seconds=4, voice_runs=[[56, 60]]),
+            call(start=60, seconds=2, voice_runs=[[60, 61], [63, 64]]),
+            call(start=66, seconds=1, voice_runs=[[66, 67]]),
+        ],
+    )
+    joined, following = [json.loads(row[6]) for row in rows]
+    assert joined["seconds"] == 6 and joined["sample_offset"] == 56 * RATE
+    assert joined["voice_runs"] == [[56, 60], [60, 61], [63, 64]]
+    assert following["voice_runs"] == [[66, 67]]
+
+
+def test_voice_runs_belong_to_one_output_part(tmp_path, monkeypatch):
+    rows = run(
+        tmp_path,
+        monkeypatch,
+        [call(start=1, seconds=4, voice_runs=[[1, 3], [5, 7]])],
+        split=2,
+    )
+    parts = [json.loads(row[6]) for row in rows]
+    assert [part["voice_runs"] for part in parts] == [[[1, 3]], [[5, 7]]]
+    assert [part["seconds"] for part in parts] == [2, 2]
+
+
+@pytest.mark.parametrize("kind", ["burst", "call", "clear"])
+def test_voice_runs_after_load(postgres, tmp_path, monkeypatch, kind):
+    pg, _ = postgres
+    pg.execute(leases.SCHEMA, prepare=False)
+    replica.initialise(pg)
+    spans = [[1, 2.8], [20, 21.8]]
+    calls = []
+    # Each pair is independent. Old rows alone use the continuous interval,
+    # whereas a new reading and an old copy must share actual time on air.
+    for source, at, timed in [
+        (11, 20.5, True),
+        (12, 3.5, True),
+        (13, 20.5, False),
+        (14, 3.5, False),
+    ]:
+        pair = (str(source), "22")
+        offset = (source - 11) * 800
+        first = call(offset, seconds=3.6, parties=pair, colour=5)
+        if timed:
+            first.update(voice_runs=spans, time_basis="frame")
+        calls.append(first)
+        if kind == "burst":
+            calls.append(
+                loose("link", at, 0.0275, parties=pair, burst=True, colour=5)
+                | {"offset": offset + 400}
+            )
+        else:
+            calls.append(call(offset + 400, at, 0.4, parties=pair, flag=kind != "clear", colour=5))
+    # Load the reader's observations before the two correction passes.
+    with monkeypatch.context() as before:
+        before.setattr(copies, "twins", lambda readings: set())
+        before.setattr(copies, "clear_copies", lambda readings, blocked: set())
+        harvest(tmp_path, before, calls, length=24)
+    digest = hashlib.sha256(kind.encode()).hexdigest()
+    listen_search.sync(
+        pg, tmp_path / "result" / "harvest.db", owner=digest, part="events", digest=digest
+    )
+    loaded = pg.execute(
+        """SELECT event_key, fields->>'source', fields->'voice_runs' FROM radio.event
+        WHERE kind='call' AND sample_start=%s ORDER BY fields->>'source'""",
+        (RATE,),
+    ).fetchall()
+    assert [row[2] for row in loaded] == [spans, spans, None, None]
+    changed = mark_copies.correct(pg, apply=True, clear=kind == "clear")
+    keys = {key for rows in changed.values() for _, key, _, _ in rows}
+    assert [source for key, source, _ in loaded if key in keys] == ["11", "14"]
+    assert not mark_copies.correct(pg, clear=kind == "clear")
+
+
 def test_only_an_identified_direct_copy_can_confirm_clear(tmp_path, monkeypatch):
     rows = run(
         tmp_path,
