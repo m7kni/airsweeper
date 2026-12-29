@@ -261,10 +261,10 @@ def correct_and_name(page: Page, viewer: Viewer, keys: bool) -> str:
     expect(panel.get_by_role("link", name="All activity of EX-101 on DMR radio")).to_be_visible()
     radio = panel.get_by_role("definition").filter(has=activity)
     rename = page.get_by_role("button", name="Name EX-101 on DMR radio", exact=True)
-    expect(radio.filter(has=rename), "Name and activity must share one radio row").to_have_count(
-        1
-    )
+    expect(radio.filter(has=rename), "Name and activity must share one radio row").to_have_count(1)
     shot(page, viewer, "item", keys)
+    radio.scroll_into_view_if_needed()
+    shot(page, viewer, "radio", keys)
     press(rename)
     page.keyboard.insert_text(NAME)
     page.keyboard.press("Enter")

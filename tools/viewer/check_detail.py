@@ -104,9 +104,7 @@ def _addressed(page: Page, viewer: Viewer, direct: list[tuple[str, str]]) -> Non
     """The panel, the rows and the identities have one name for whom an item was for."""
     for item in direct:
         panel = _open(page, viewer.url, item)
-        about = panel.locator(
-            "section:not(:has(.conversation)) dl"
-        ).first  # not why calls are together
+        about = panel.locator("section", has_text="Radios and devices").locator("dl")
         expect(about.locator("dt")).to_have_text(["Sender", "Recipient"])
         expect(panel.get_by_text("Receiver", exact=True)).to_have_count(0)
     pager = viewer.pg.execute("SELECT min(value) FROM party WHERE scheme='pocsag'").fetchone()
@@ -397,7 +395,8 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(panel.locator(".p-type")).to_have_text("POCSAG pager")
     expect(panel.locator("h2")).to_contain_text("Test 7:")
     # The pager that the message is for, which is not the radio that heard it.
-    expect(panel.locator("dl").first.locator("dt")).to_have_text(["Pager"])
+    people = panel.locator("section", has_text="Radios and devices")
+    expect(people.locator("dt")).to_have_text(["Pager"])
     expect(panel.get_by_text("Receiver", exact=True)).to_be_hidden()
     # Simple at first: the long parts are closed.
     expect(panel.get_by_text("Start sample")).to_be_hidden()
