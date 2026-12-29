@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pytest
 from scipy import ndimage
 
 from airsweeper import candidates
@@ -68,3 +69,27 @@ def test_connected_bursts_match_whole_map(tmp_path: Path) -> None:
         )
     actual = candidates._patches(survey, skip, [])
     assert [(p.low, p.high, p.start, p.stop, p.power) for p in actual] == expected
+
+
+def test_pulse_keeps_its_core_and_separates_bursts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    survey = _survey(tmp_path, 2500)
+    cells = survey.bursts
+    assert cells is not None
+    cells.fill(20)
+    cells[:, 100] = 70
+    cells[500:1100] = np.random.default_rng(7).integers(32, 48, (600, cells.shape[1]))
+    cells[500:1100, 150] = np.random.default_rng(8).integers(100, 120, 600)
+    skip = np.zeros(cells.shape[1], bool)
+    monkeypatch.setattr(candidates, "PULSE_CELLS", 1_000_000)
+    moments = candidates._broadband(survey)
+    whole = candidates._patches(survey, skip, moments)
+    assert [(p.low, p.start, p.stop) for p in whole] == [
+        (150, 500, 1100),
+        (100, 0, 500),
+        (100, 1100, 2500),
+    ]
+    monkeypatch.setattr(candidates, "PULSE_CELLS", 1800)
+    assert candidates._broadband(survey) == moments
+    assert candidates._patches(survey, skip, moments) == whole
