@@ -85,6 +85,7 @@ input, select, textarea, .btn {
   border: 1px solid var(--axis); border-radius: 7px; padding: 6px 10px; min-height: 36px; max-width: 100%;
 }
 textarea { width: 100%; resize: vertical; }
+input::placeholder, textarea::placeholder { color: var(--ink-2); opacity: 1; }
 input[type=range] { padding: 0; border: 0; min-height: 24px; accent-color: var(--s1); width: 100%; background: none; }
 input[type=checkbox] { min-height: 0; width: 17px; height: 17px; margin: 0; accent-color: var(--s1); flex: none; }
 .btn {
@@ -185,6 +186,7 @@ code { font: 12px ui-monospace, Menlo, monospace; }
 .row { display: flex; align-items: center; gap: 4px; border-top: 1px solid var(--grid); min-width: 0; }
 .row:first-child { border: 0; }
 .row.open, tr.open { background: var(--wash); }
+.row.open, tr.open > :first-child { box-shadow: inset 3px 0 var(--link); }
 .pick { padding: 8.5px 2px 8.5px 3px; display: flex; }
 .pick input[type=checkbox] { width: 24px; height: 24px; }
 .row-main {
@@ -378,6 +380,24 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   #toast {
     bottom: calc(var(--mobile-dock) + 12px); max-height: var(--mobile-toast-limit);
     flex-wrap: wrap; align-items: flex-start; overflow: auto; overflow-wrap: anywhere;
+  }
+}
+@media (forced-colors: active) {
+  /* Background washes and shadows disappear. Outlines keep the state without moving the content. */
+  .row.open, tr.open > :first-child, #bottom a[aria-current],
+  [aria-current]:not([aria-current=false]), [aria-pressed=true] {
+    outline: 2px solid CanvasText;
+    outline-offset: -3px;
+  }
+  [aria-pressed=true] { outline-color: ButtonText; }
+  /* Keep the busy line outside, where a sticky results header cannot cover it. */
+  [aria-busy=true] { outline: 2px dashed CanvasText; outline-offset: 0; }
+  /* A focused selection must still look different from an unfocused selection. */
+  #bottom a[aria-current]:focus-visible,
+  [aria-current]:not([aria-current=false]):focus-visible, [aria-pressed=true]:focus-visible {
+    outline-width: 4px;
+    outline-style: double;
+    outline-offset: -5px;
   }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
