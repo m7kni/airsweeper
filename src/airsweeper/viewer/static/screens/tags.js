@@ -122,6 +122,7 @@ async function searches(ctx, signal) {
 
 function heading(one) {
   const { edit, source } = one;
+  if (edit.kind === "rule" && edit.removed) return `Remove rule: ${edit.name} v${edit.version}`;
   if (edit.kind === "rule" || edit.kind === "veto") return `${edit.kind === "veto" ? "Exclude from" : "Run"} rule: ${edit.name} v${edit.version}`;
   if (["catalogue", "collection"].includes(edit.kind) && edit.value?.name) return `${labels[edit.kind]} · ${edit.value.name}`;
   const label = edit.tag ? `Tag: ${edit.tag}` : labels[edit.kind] || edit.kind;

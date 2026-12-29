@@ -43,7 +43,7 @@ _HISTORY = {
     "edit": either(
         obj(kind=S, subject=S, value=ANY, optional={"tag": S, "was": ANY}),
         obj(kind=enum("link")),
-        obj(kind=enum("rule", "veto"), name=S, version=I),
+        obj(kind=enum("rule", "veto"), name=S, version=I, optional={"removed": B}),
     ),
     "job": nullable(UUID),
     "summary": S,
@@ -442,6 +442,11 @@ OPERATIONS = {
         ref("RuleResult"),
         body=obj(**_DRAFT, id=UUID, token=S, optional=_OPTIONS),
         description="Repeat your draft with the preview's rule id and token. Preview again on 409.",
+    ),
+    "DELETE /rules/{id}": op(
+        obj(change=UUID),
+        body=obj(version=I),
+        description="Remove a disabled rule at its displayed version. Undo through History.",
     ),
     "POST /rules/{id}/exclude": op(
         obj(change=UUID),
