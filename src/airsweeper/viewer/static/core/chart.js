@@ -44,10 +44,11 @@ export function columns({ label, rows, series = ["Items"], unit = "items", x = "
   };
   return figure(label, "", [
     series.length > 1 && h("ul", { class: "legend" }, series.map((s, i) => h("li", {}, h("i", { class: `sw s${i + 1}` }), s))),
-    h("div", { class: "cols" },
-      h("div", { class: "yax" }, [top, top / 2, 0].map((n) => h("span", {}, count(n)))),
-      h("div", { class: "plot" }, rows.map((r) => h("div", { class: `colg n${r.values.length}` }, r.values.map((v, i) => bar(r, v, i)))))),
-    h("div", { class: "xax" }, rows.map((r, i) => h("span", {}, i % every ? "" : r.short || r.label))),
+    h("div", { class: "scroll" }, h("div", { class: "columns" },
+      h("div", { class: "cols" },
+        h("div", { class: "yax" }, [top, top / 2, 0].map((n) => h("span", {}, count(n)))),
+        h("div", { class: "plot" }, rows.map((r) => h("div", { class: `colg n${r.values.length}` }, r.values.map((v, i) => bar(r, v, i)))))),
+      h("div", { class: "xax" }, rows.map((r, i) => h("span", {}, i % every ? "" : r.short || r.label))))),
   ], numbers([x, ...series], rows.map((r) => [r.label, ...r.values])));
 }
 

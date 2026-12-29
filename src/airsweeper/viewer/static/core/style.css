@@ -287,9 +287,13 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   border-bottom: 1px solid var(--axis);
   background: linear-gradient(var(--grid), var(--grid)) 0 0 / 100% 1px no-repeat, linear-gradient(var(--grid), var(--grid)) 0 50% / 100% 1px no-repeat;
 }
-.colg { flex: 1; height: 100%; display: flex; justify-content: center; min-width: 0; }
+/* Scroll the axes and bars together rather than shrinking adjacent links. */
+.columns { min-width: min-content; padding-top: 10px; }
+.columns .plot { min-width: min-content; }
+.colg { flex: 1; height: 100%; display: flex; justify-content: center; min-width: min-content; }
 .colg.n2 { padding: 0 2px; gap: 1px; }
-.hit { flex: 1; max-width: 24px; height: 100%; display: flex; align-items: flex-end; min-width: 0; }
+.hit { flex: 1; min-width: 24px; max-width: 24px; height: 100%; display: flex; align-items: flex-end; }
+.hit:focus-visible { outline-offset: -2px; }
 .colg.n1 .hit { max-width: none; justify-content: center; }
 .hit i { flex: 1; max-width: 24px; border-radius: 4px 4px 0 0; }
 .hit:hover { background-color: var(--wash); }

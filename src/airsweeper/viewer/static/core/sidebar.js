@@ -64,7 +64,7 @@ export function startSidebar(unread) {
     return h("div", { class: "ng", role: "group", "aria-label": `${group} links` }, h("span", { class: "nh" }, group), entries);
   });
   const top = h("div", { class: "rail-top" }, toggle);
-  $("#side").replaceChildren(top, ...groups);
+  $("#side").replaceChildren(top, h("div", { class: "rail-links" }, groups));
 
   function size() {
     const compact = desktop.matches && settings.rail === true;
