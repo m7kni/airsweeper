@@ -167,7 +167,7 @@ def pulsed_carrier(rng: np.random.Generator, seconds: float) -> IQ:
 
 
 GENERATORS = (
-    Generator("pulsed-carrier", 40_000, 5000, (100_000_000, 900_000_000), pulsed_carrier, 6.0),
+    Generator("pulsed-carrier", 40_000, 5000, (100_000_000, 900_000_000), pulsed_carrier, 12.0),
     Generator("display-timing", 400_000, 150_000, (100_000_000, 600_000_000), display),
     Generator("mains-pulses", 48_000, 5000, (100_000_000, 600_000_000), mains),
     Generator(

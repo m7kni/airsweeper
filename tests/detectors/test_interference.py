@@ -380,14 +380,20 @@ def test_pulsed_carrier(seed: int) -> None:
     assert found.named.certainty == Certainty.MEASURED
 
 
-@pytest.mark.parametrize("change", ["reverse", "wrong-rhythm", "short", "no-trailer", "intact"])
+@pytest.mark.parametrize(
+    "change", ["reverse", "constant", "wrong-rhythm", "short", "no-trailer", "intact"]
+)
 def test_pulsed_carrier_needs_rhythm_and_trailing_pulse(change: str) -> None:
     from airsweeper.trial import examine_iq
 
     rng = np.random.default_rng(73)
-    iq = generators()["pulsed-carrier"].make(rng, 6)
+    iq = generators()["pulsed-carrier"].make(rng, 12)
     if change == "reverse":
         iq = iq[::-1]
+    elif change == "constant":
+        # Repeat one complete burst and trailer every 16 ms without phase slips.
+        start = np.flatnonzero(iq)[0]
+        iq = np.tile(iq[start : start + 640], iq.size // 640)
     elif change == "wrong-rhythm":
         # Preserve the burst shape but vary the spacing between bursts.
         blocks = np.split(iq, np.flatnonzero(np.diff(np.abs(iq) > 0))[::4] + 1)
@@ -399,7 +405,7 @@ def test_pulsed_carrier_needs_rhythm_and_trailing_pulse(change: str) -> None:
             if stop - start < 40:
                 iq[start:stop] = 0
     elif change == "short":
-        iq = iq[:120_000]
+        iq = iq[:240_000]
     iq = iq + 0.03 * rng.normal(size=2 * iq.size).astype(np.float32).view(np.complex64)
     found = examine_iq(iq, 150_000_000, 40_000, detectors=["pulsed-carrier"])
     assert found

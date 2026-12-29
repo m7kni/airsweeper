@@ -62,7 +62,7 @@ weak = false
 floor = 0.82
 false_limit = 0.01
 tested = "real"
-crosscheck = "The bounds were fitted and tested at one site only, with two units."
+crosscheck = "Tested at one site only, on three channels with two receivers. The number of sources is unknown."
 
 [pulses]
 experimental = true

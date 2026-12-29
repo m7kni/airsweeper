@@ -628,9 +628,15 @@ def _pulse_rhythm(power: NDArray[np.float64]) -> bool:
     spectrum = np.abs(fft.rfft((slow - slow.mean()) * np.hanning(slow.size), 1 << 17))
     bins = (1 << 17) / 2000
     floor = np.median(spectrum[int(45 * bins) + 1 : int(58 * bins) + 1])
+    # A single 62.5 Hz line can spill into both windows. Require a local maximum
+    # on each side and at least a 3 dB dip across the whole central band.
+    middle = spectrum[int(62.47 * bins) + 1 : int(62.57 * bins) + 1].max()
+    threshold = max(floor * 10 ** (18 / 20), middle * 10 ** (3 / 20))
     for low, high in ((62.18, 62.44), (62.60, 62.86)):
-        peak = spectrum[int(low * bins) + 1 : int(high * bins) + 1].max()
-        if peak <= 0 or peak < floor * 10 ** (18 / 20):
+        start = int(low * bins) + 1
+        index = start + np.argmax(spectrum[start : int(high * bins) + 1])
+        peak = spectrum[index]
+        if peak < threshold or peak <= max(spectrum[index - 1], spectrum[index + 1]):
             return False
 
     spectrum = np.abs(fft.rfft((power - power.mean()) * np.hanning(power.size), 1 << 19))
@@ -694,7 +700,7 @@ def _pulse_train(power: NDArray[np.float64]) -> int:
 
 class PulsedCarrier:
     name = "pulsed-carrier"
-    version = 1
+    version = 2
     scope = "channel"
     types = ("pulsed-carrier",)
     needs: tuple[str, ...] = ()
@@ -704,7 +710,8 @@ class PulsedCarrier:
         return candidate.width_hz <= 20_000
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
-        if subject.rate_hz < 25_000 or subject.seconds < 4.5 or len(subject.pieces) != 1:
+        # Shorter windows often blend the two peaks into a single line.
+        if subject.rate_hz < 25_000 or subject.seconds < 12 or len(subject.pieces) != 1:
             return
         power = np.abs(subject.resampled(20_000)).astype(float) ** 2
         if _pulse_rhythm(power) and (count := _pulse_train(power)):
