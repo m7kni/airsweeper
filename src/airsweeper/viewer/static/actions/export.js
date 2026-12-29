@@ -7,6 +7,7 @@
 import { ApiError, get, send } from "../core/api.js";
 import { edit } from "../core/dialog.js";
 import { $, h, styles } from "../core/dom.js";
+import { watchChanges } from "../core/events.js";
 import { count } from "../core/format.js";
 import { roleHeading, statusName } from "../core/names.js";
 import { button, field } from "../core/parts.js";
@@ -25,9 +26,17 @@ const OVER = ["done", "failed", "cancelled", "expired"];
 
 const cards = new Map(); // by the id of the export
 const mine = new Set(); // started in this page, so the file is fetched as soon as it is there
-let timer;
+let stop, retry;
 let size;
 let asking = false;
+let again = false;
+const active = () => [...cards.values()].some((card) => !OVER.includes(card.state));
+
+function unwatch() {
+  stop?.();
+  stop = null;
+  clearTimeout(retry);
+}
 
 /** The id of an export in a key of the storage, if the key is one of ours. */
 const named = (key) => key?.startsWith(KEY) && /^[0-9a-f-]{36}$/.test(key.slice(KEY.length)) && key.slice(KEY.length);
@@ -92,6 +101,7 @@ function drop(id) {
   const had = card.node.contains(document.activeElement);
   card.node.remove();
   cards.delete(id);
+  if (!active()) unwatch();
   if (!cards.size) {
     size.disconnect();
     document.documentElement.style.removeProperty("--export-height");
@@ -176,10 +186,14 @@ function draw(id, found) {
 
 /** Ask for every export that is not over. While one is left, a next time is always planned. */
 async function look() {
-  if (asking) return;
+  if (!active()) return;
+  // A hint, reconnect or new card during the reads needs just one more pass.
+  if (asking) { again = true; return; }
   asking = true;
-  clearTimeout(timer);
-  let pause = PAUSE;
+  again = false;
+  clearTimeout(retry);
+  stop ??= watchChanges("job", look, PAUSE);
+  let failed = false;
   for (const [id, card] of [...cards]) {
     if (OVER.includes(card.state)) continue;
     try {
@@ -188,12 +202,17 @@ async function look() {
       if (error instanceof ApiError && error.status === 404) dismiss(id); // the viewer has other tables now
       else {
         describe(card, `${error.message} The export goes on without this page.`, true);
-        pause = LONG_PAUSE;
+        failed = true;
       }
     }
   }
   asking = false;
-  if ([...cards.values()].some((card) => !OVER.includes(card.state))) timer = setTimeout(look, pause);
+  if (!active()) unwatch();
+  else if (again) look();
+  else if (failed) {
+    unwatch();
+    retry = setTimeout(look, LONG_PAUSE);
+  }
 }
 
 /** Another tab started or dismissed an export. A storage that was emptied (no key) ends no export. */

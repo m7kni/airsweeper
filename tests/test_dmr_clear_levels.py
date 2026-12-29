@@ -64,7 +64,8 @@ def test_voice_retry_requires_the_right_mask(kind, seed):
     assert listen_dmr.read(_voice(kind, seed, wrong_mask=True), 48000) == ([], (0, 0))
 
 
-@pytest.mark.parametrize(("kind", "seed"), [(1, 15), (2, 83)])
+# Signals that only the retry could read: they appear if its privacy check is taken out.
+@pytest.mark.parametrize(("kind", "seed"), [(1, 118), (2, 133)])
 def test_voice_retry_never_adds_a_protected_link(kind, seed):
     assert listen_dmr.read(_voice(kind, seed, options=0x40), 48000) == ([], (0, 0))
 

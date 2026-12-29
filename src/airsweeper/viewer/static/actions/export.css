@@ -1,19 +1,21 @@
 /* The cards of the exports, above the foot of the page. */
 #exports {
-  position: fixed; left: 240px; bottom: 16px; z-index: 41; display: grid; gap: 8px;
+  position: fixed; left: 240px; bottom: calc(var(--open-player, 0px) + var(--desktop-export-gap)); z-index: 41; display: grid; gap: 8px;
   width: min(360px, calc(100vw - 24px)); max-height: 60vh; overflow-y: auto;
 }
 #exports article { background: var(--surface); border: 1px solid var(--grid); border-radius: 10px; padding: 12px 14px; box-shadow: var(--shadow); }
 #exports progress { display: block; width: 100%; margin: 6px 0; accent-color: var(--s1); }
 #exports .acts { margin-top: 8px; }
-@media (width > 640px) {
-  #player:not([hidden]) ~ #exports { bottom: 76px; }
-  body:has(#exports) #main { padding-bottom: 220px; }  /* so that the last rows can be moved above the cards */
-}
+
 @media (max-width: 900px) { #exports { left: 12px; } }
 @media (max-width: 640px) {
   #exports {
     bottom: calc(var(--mobile-foot) + 12px);
     max-height: clamp(0px, calc(100dvh - var(--mobile-foot) - var(--mobile-toast-limit) - 80px), 35dvh);
+  }
+}
+@media (max-height: 480px), (max-width: 360px) {
+  #exports {
+    grid-column: 2 / -1; position: static; margin: 12px; max-height: none; overflow: visible;
   }
 }

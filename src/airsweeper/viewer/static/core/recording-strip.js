@@ -6,6 +6,7 @@ import { redraw } from "./focus.js";
 import { mhz, seconds } from "./format.js";
 import { anchor, button } from "./parts.js";
 import { full } from "./time.js";
+import { version, watchChanges } from "./events.js";
 import { toast } from "./toast.js";
 
 let box, notice, status, timer, request, update;
@@ -90,6 +91,7 @@ export async function refresh(started) {
   request = new AbortController();
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(6000)]);
   const current = request;
+  const before = version("recording");
   let found, failed;
   try {
     const reply = await get("/live", {}, signal);
@@ -110,6 +112,7 @@ export async function refresh(started) {
     failed = { available: false, reason: signal.aborted ? "The radio service did not answer in time." : error.message };
   }
   if (current !== request) return;
+  request = null;
   checking = Boolean(failed) || !found?.available;
   // A missed poll or recording lookup is not proof that a radio's streams have ended.
   status = found ?? (status?.available ? status : failed);
@@ -126,8 +129,11 @@ export async function refresh(started) {
   const delay = failures > 1
     ? Math.min(interval * 2 ** (failures - 1), ceiling) * (0.8 + Math.random() * 0.2)
     : interval;
-  timer = setTimeout(refresh, delay);
+  // A radio can finish independently. Keep the timed check while busy or retrying.
+  if (frequent || failures) timer = setTimeout(refresh, delay);
   update?.(status);
+  // A reconnect or recording hint during this read can make an idle reply stale.
+  if (!request && !failures && version("recording") !== before) refresh();
 }
 
 /** Only Live needs frequent updates while idle. */
@@ -151,6 +157,7 @@ export default {
     }).observe(box);
     document.querySelector("#zone").addEventListener("change", () => { previous = null; draw(); });
     setInterval(() => { if (!box.hidden) elapsed(); }, 1000);
+    watchChanges("recording", () => { if (!request && !failures) refresh(); }, 15000);
     refresh();
   },
 };

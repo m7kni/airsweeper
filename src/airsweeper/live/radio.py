@@ -163,7 +163,7 @@ class Session:
         self.files: Files | None = None
         self.sound: dsp.Sound | None = None
         self.rest = b""
-        self.shown = 0.0
+        self.spectrum: dsp.Spectrum
         self.typed = b""
         self.why = ""  # set when it is time to go
 
@@ -294,6 +294,7 @@ class Session:
                 seconds = self.files.seconds if self.files else LISTEN_S
                 self.stream = Stream(self.source, self.tuning, seconds)
             self.rest = b""
+            self.spectrum = dsp.Spectrum(round(self.tuning["rate_hz"] * SPECTRUM_S))
         rate = self.tuning["rate_hz"]
         self.sound = dsp.Sound(
             rate, self.tuning["hz"] - self.tuning["centre_hz"], self.tuning["mode"]
@@ -354,6 +355,7 @@ class Session:
                 return
         if self.stream.ahead(self.unit * self.tuning["rate_hz"]) < -BEHIND_S:
             self.rest = b""
+            self.spectrum.reset()
             whole = self.stream.bytes % self.unit
             self.rest = data[len(data) - whole :] if whole else b""
             return
@@ -363,12 +365,13 @@ class Session:
         iq = dsp.samples(data[:whole], self.info.format, self.info.full_scale)
         if sound := self.sound.feed(iq):
             self.say("sound", sound)
-        now = time.monotonic()
-        if now - self.shown >= SPECTRUM_S and len(iq) >= dsp.BINS:
-            self.shown = now
-            half = self.tuning["rate_hz"] // 2
-            centre = self.tuning["centre_hz"]
-            self.say("spectrum", low_hz=centre - half, high_hz=centre + half, db=dsp.spectrum(iq))
+        for peak, mean in self.spectrum.feed(iq):
+            self._row(peak, mean)
+
+    def _row(self, peak: list[int], mean: list[int]) -> None:
+        half = self.tuning["rate_hz"] // 2
+        centre = self.tuning["centre_hz"]
+        self.say("spectrum", low_hz=centre - half, high_hz=centre + half, db=peak, mean=mean)
 
     def _turn(self) -> None:
         """Take what the radio has, for a moment."""
@@ -397,6 +400,8 @@ class Session:
         if stream.problem:
             self.why = stream.problem
             return
+        if self.spectrum.pending:
+            self._row(*self.spectrum.finish())
         if stream.result and stream.result.dropped is not None:
             self.say("loss", dropped=stream.result.dropped)
         if self.files:

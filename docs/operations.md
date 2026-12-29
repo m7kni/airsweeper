@@ -62,7 +62,11 @@ The command also lists signals that were perhaps made in the receiver or by elec
 
 ```sh
 airsweeper import /path/to/folder
+airsweeper analyse --once
+airsweeper quiet
 ```
+
+Import copies the pairs and queues them. Use a folder of pairs or give it one `.sigmf-meta` file to import a single recording. Run analysis against the same data folder. In a fresh catalogue, `quiet` should show a slice for the analysed input. A zero exit from `analyse --once` alone only means the queue has stopped.
 
 Use one SigMF channel and tuning, with at least 0.1 seconds of samples beside the metadata. Rates from 1 kS/s to 1 GS/s and formats `ci8`, `cu8`, `ci16_le`, `ci16_be`, `ci32_le`, `cf32_le` and `cf32_be` are accepted. For plain pairs, import can also centre `cu16_le` on zero and supply a zero Q component for real `ri16_le` or `rf32_le` samples. These conversions keep the original pair. Import keeps recognised fields such as gain, scale and gaps. It omits the author and position.
 

@@ -130,6 +130,9 @@ def reader_context(name: str) -> ReaderContext:
         from airsweeper.listen_dmr import DATA_LOOKAHEAD
 
         return ReaderContext(1, DATA_LOOKAHEAD, events.DmrJoin)
+    if name == "packet-si443x":
+        seconds = events.MultiPartPacketJoin.HISTORY_SECONDS
+        return ReaderContext(seconds, seconds, events.MultiPartPacketJoin)
     if ahead := events.LONG_PACKET_LOOKAHEAD.get(name):
         # The planner loads whole cuts; the join keeps only its short lead.
         return ReaderContext(1, ahead, events.LongPacketJoin)
@@ -181,11 +184,13 @@ _SCOPED_INPUTS = frozenset(
         "dvbt.py",
         "framing.py",
         "gen2.py",
+        "growatt_link.py",
         "harvest/amateur_policy.py",
         "harvest/signalling.py",
         "keying.py",
         "listen_acars.py",
         "listen_amateur.py",
+        "listen_announcement.py",
         "listen_aprs.py",
         "listen_dme.py",
         "listen_dsc.py",
@@ -348,7 +353,12 @@ def _scoped_inputs(name: str) -> set[str]:
             folder = Path(listen_fields.__file__).parent
             files.extend(
                 folder / f"{module}.py"
-                for module in ("listen_dmr", "listen_dmr_data", "listen_metadata")
+                for module in (
+                    "listen_dmr",
+                    "listen_dmr_data",
+                    "listen_metadata",
+                    "listen_announcement",
+                )
             )
     elif name != "observe" and name not in DECLARED:
         files.append(Path(inspect.getfile(registry()[name].examine)))
@@ -379,6 +389,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-toyota-tpms": ("detectors/srd.py",),
         "packet-polled-20000": ("detectors/polled_fsk.py",),
         "packet-cc-50000": ("detectors/cc50.py",),
+        "packet-si443x": ("growatt_link.py",),
         "packet-wmbus": ("listen_knx.py",),
         "packet-knx-rf": ("listen_knx.py",),
         "packet-zigbee-subghz": ("listen_sun.py",),
@@ -387,7 +398,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-e9ca": ("listen_bursts.py",),
         "packet-pocsag": ("listen_bursts.py", "listen_pages.py"),
         "packet-flex": ("listen_bursts.py",),
-        "packet-dmr": ("listen_dmr_data.py", "listen/positions.py"),
+        "packet-dmr": ("listen_dmr_data.py", "listen_announcement.py", "listen/positions.py"),
         "packet-pocsag-512-batch": ("detectors/paging.py",),
         "packet-dcs": ("detectors/analogue.py",),
         "packet-dme": ("detectors/aviation.py", "detectors/amateur.py"),
@@ -1108,7 +1119,12 @@ def _scan(
             if ctx.adjacent:
                 calls.add(req.tuning)
             if ctx.ahead:
-                needs = long_future if ctx.packet_history is events.LongPacketJoin else future
+                needs = (
+                    long_future
+                    if ctx.packet_history is not None
+                    and issubclass(ctx.packet_history, events.LongPacketJoin)
+                    else future
+                )
                 needs[req.tuning] = max(needs.get(req.tuning, 0.0), ctx.ahead)
         job.phase("process")
         tracks = {

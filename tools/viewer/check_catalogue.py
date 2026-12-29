@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -10,8 +11,12 @@ from playwright.sync_api import Page, expect
 from psycopg.types.json import Jsonb
 
 from airsweeper import synth
+from airsweeper.viewer import migrate
+from airsweeper.viewer.import_artemis import import_artemis
 from airsweeper.viewer.references import entries
+from airsweeper.viewer.settings import Root
 from airsweeper.web import plates
+from tests.viewer.data.artemis import snapshot
 from tools.viewer.check_player import until
 from tools.viewer.check_search import prepare, settled, visit
 from tools.viewer.run import Viewer
@@ -22,6 +27,9 @@ EDITS = True
 def viewer_settings(folder: Path, pg) -> str:
     examples = folder / "examples"
     examples.mkdir(exist_ok=True)
+    with pg.transaction():
+        migrate.apply(pg, "edit")
+        import_artemis(pg, snapshot(examples), "Local edition", Root("gallery", examples))
     wave = synth.generators()["dmr"].make(np.random.default_rng(34), 2)
     (examples / "sample.wav").write_bytes(plates.wav(wave.real, 48000))
     (examples / "shape.png").write_bytes(plates.plot(wave, 128, 350))
@@ -52,8 +60,53 @@ def saved(viewer: Viewer) -> str:
     return str(entry)
 
 
+def _comparison(page: Page, title: str) -> None:
+    page.get_by_text("Compare examples", exact=True).click()
+    choice = page.get_by_label("Compare with", exact=True)
+    choice.select_option("type:dmr")
+    expect(choice.locator("option").filter(has_text="Test chirps")).to_have_count(0)
+    for name in (title, "DMR"):
+        image = page.get_by_role("img", name=f"{name} waterfall")
+        image.scroll_into_view_if_needed()
+        expect(image).to_have_js_property("complete", True)
+        assert image.evaluate("img => img.naturalWidth") > 0
+        assert page.get_by_label(f"{name} audio").evaluate(
+            "async a => {a.muted=true; await a.play(); a.pause(); return a.duration > 0;}"
+        )
+
+
+def _artemis(page: Page, viewer: Viewer) -> None:
+    visit(page, viewer, "#/catalogue")
+    page.get_by_text("Artemis measurements", exact=True).click()
+    found = page.get_by_role("link", name="Test pulses")
+    for label, match, miss in (
+        ("Frequency (Hz)", "151000000", "160000000"),
+        ("Bandwidth (Hz)", "12000", "9000"),
+        ("Autocorrelation period (ms)", "2.5", "8"),
+    ):
+        control = page.get_by_label(label, exact=True)
+        control.fill(miss)
+        expect(found).to_have_count(0)
+        control.fill(match)
+        expect(found).to_be_visible()
+    modulation = page.get_by_role("combobox", name="Modulation")
+    modulation.select_option("FM")
+    expect(found).to_have_count(0)
+    modulation.select_option("PSK")
+    page.reload()
+    expect(page.get_by_role("article")).to_have_count(1)
+    if folder := os.getenv("CATALOGUE_SHOTS"):
+        page.screenshot(path=Path(folder) / f"filters-{viewer.theme}.png", full_page=True)
+    found.click()
+    _comparison(page, "Test pulses")
+    expect(page.get_by_text("Needs a match", exact=True)).to_have_count(0)
+    if folder := os.getenv("CATALOGUE_SHOTS"):
+        page.screenshot(path=Path(folder) / f"artemis-{viewer.theme}.png", full_page=True)
+
+
 def check(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
+    _artemis(page, viewer)
     entry = saved(viewer)
     [site] = entries(
         "sondehub", {"test": {"station_name": "Example launch site", "position": [0, 0]}}
@@ -78,6 +131,11 @@ def check(page: Page, viewer: Viewer) -> None:
     assert page.locator("main audio").evaluate(
         "async a => {a.muted=true; await a.play(); a.pause(); return a.duration > 0;}"
     )
+    _comparison(page, "Garden radio")
+    if folder := os.getenv("CATALOGUE_SHOTS"):
+        page.screenshot(path=Path(folder) / f"catalogue-{viewer.theme}.png", full_page=True)
+    page.get_by_text("Compare examples", exact=True).click()
+    expect(page.locator("main audio")).to_have_count(1)
     page.get_by_role("button", name="Favourite").click()
     expect(page.get_by_role("button", name="Favourite")).to_have_attribute("aria-pressed", "true")
     page.get_by_role("button", name="Name and note").click()
@@ -149,3 +207,15 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     target = page.get_by_role("link", name="Open SigIDWiki (external)")
     expect(target).to_have_attribute("rel", "noopener noreferrer")
     assert (target.get_attribute("href") or "").startswith("https://www.sigidwiki.com/wiki/")
+    compare = page.get_by_text("Compare examples", exact=True)
+    viewer.tab_to(page, compare)
+    page.keyboard.press("Enter")
+    choice = page.get_by_label("Compare with", exact=True)
+    expect(choice).to_be_visible()
+    viewer.tab_to(page, choice)
+    page.keyboard.type("Test pulses")
+    expect(page.get_by_label("Test pulses audio")).to_be_visible()
+    page.keyboard.press("Shift+Tab")
+    expect(compare).to_be_focused()
+    page.keyboard.press("Space")
+    expect(choice).to_have_count(0)

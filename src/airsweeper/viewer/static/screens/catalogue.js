@@ -33,7 +33,7 @@ function matchesQuery(entry, query, frequency) {
     entry.description, entry.where, entry.keywords];
   if (text.join(" ").toLowerCase().includes(query)) return true;
   if (!/^\d/.test(frequency)) return false;
-  return [entry.low_hz, entry.high_hz].some((hz) => Number.isFinite(hz)
+  return [entry.low_hz, entry.high_hz, ...(entry.artemis?.frequency || [])].some((hz) => Number.isFinite(hz)
     && (`${hz} hz`.includes(frequency) || mhz(hz).toLowerCase().includes(frequency)));
 }
 
@@ -41,6 +41,12 @@ function index(ctx, { entries, loading: pending }) {
   const summary = h("p", { role: "status", class: "quiet" });
   const list = h("div", { class: "type-grid" });
   const choice = (title, name, options) => field(title, { name, options, value: ctx.filters[name]?.[0] });
+  const parameters = [["frequency", "Frequency (Hz)"], ["bandwidth", "Bandwidth (Hz)"], ["acf", "Autocorrelation period (ms)"]];
+  const references = entries.filter((entry) => entry.artemis);
+  const measurements = references.length ? h("details", { open: !!(ctx.filters.modulation || parameters.some(([key]) => ctx.filters[key])) },
+    h("summary", {}, "Artemis measurements"), h("div", { class: "controls" },
+      parameters.map(([name, label]) => field(label, { name, value: ctx.filters[name]?.[0], type: "number", min: 0, step: "any" })),
+      choice("Modulation", "modulation", [["", "All modulations"], ...pairs(references.flatMap((e) => e.artemis.modulation || []))]))) : null;
   const filters = h("form", { class: "card", on: { input: draw, submit: (e) => { e.preventDefault(); draw(); } } },
     h("div", { class: "controls" },
       field("Find a signal", { name: "q", type: "search", value: ctx.filters.q?.[0], placeholder: "Name, note or frequency" }),
@@ -53,7 +59,7 @@ function index(ctx, { entries, loading: pending }) {
       h("div", { class: "controls" },
         choice("Band", "band", [["", "All bands"], ...pairs(entries.flatMap((e) => e.bands || []))]),
         choice("Kind", "category", [["", "All kinds"], ...pairs(entries.map((e) => e.category))]),
-        choice("Certainty", "level", [["", "All levels"], ...pairs(entries.map((e) => e.certainty))]))), summary);
+        choice("Certainty", "level", [["", "All levels"], ...pairs(entries.map((e) => e.certainty))]))), measurements, summary);
   function draw() {
     const form = Object.fromEntries(new FormData(filters));
     const { q, source: origin, show, order, category, band, level } = form;
@@ -62,6 +68,8 @@ function index(ctx, { entries, loading: pending }) {
     const frequency = query.replace(/(\d)[,\s](?=\d{3}\b)/g, "$1");
     const matches = entries.filter((e) =>
       (!origin || source(e) === origin) && (!category || e.category === category)
+      && (!form.modulation || e.artemis?.modulation?.includes(form.modulation))
+      && parameters.every(([key]) => !form[key] || e.artemis?.[key]?.includes(Number(form[key])))
       && (!band || e.bands?.includes(band)) && (!level || e.certainty === level)
       && (show !== "star" || e.personal.favourite) && (show !== "heard" || e.count)
       && (show !== "audio" || e.audio) && (show !== "unlinked" || e.unlinked)
@@ -177,13 +185,72 @@ function example(row, { files, caption, pinned, hz }, i) {
     h("div", { class: "head" }, h("h2", {}, title), pinned && badge("Pinned in the original")),
     caption && h("p", {}, caption),
     h("div", { class: "acts" }, files.audio && listen(file(files.audio), title),
-      hz && anchor("Search this frequency", link("search", { filters: { freq: hz, routine: "yes" } }), small), review(row, i)),
+      hz && anchor("Search this frequency", link("search", { filters: { freq: hz, routine: "yes" } }), small), !row.artemis && review(row, i)),
     pictures.map(([key, name]) => files[key] && image(file(files[key]), name)),
     Object.keys(files).length ? h("details", {}, h("summary", {}, "Download originals"),
       h("div", { class: "acts" }, downloads.map(([key, name]) => files[key] && h("a", { class: "btn small", download: true, href: file(files[key]) }, name))),
       files.iq && h("p", { class: "small quiet" }, "Keep both SigMF files together. Open the metadata in GNU Radio or load the samples and their sample rate in inspectrum."),
       row.downloads?.helper && h("a", { href: file(row.downloads.helper), download: true }, "GNU Radio helper"))
       : h("p", { class: "quiet" }, "No recording or picture was kept."));
+}
+
+const hasPreview = ({ files }) => files.audio || files.long || files.burst || files.thumb;
+
+// Ask only when opened. The index carries no file locations or sample bytes.
+function compareExamples(ctx, row) {
+  const content = h("div"), panels = h("div", { class: "two" });
+  const box = h("details", { class: "card" }, h("summary", {}, "Compare examples"), content, panels);
+  let request;
+  function side(entry) {
+    const title = label(entry), demo = `/api/v1${endpoint(entry.id)}/example`;
+    const options = entry.examples.filter(hasPreview);
+    const picture = h("div");
+    function show(index) {
+      stopSound(picture);
+      const { files = {}, caption } = options[index] || {};
+      const shape = files.long || files.burst || files.thumb;
+      const src = shape ? file(shape) : entry.illustrated && `${demo}.png`;
+      const audio = files.audio ? file(files.audio) : entry.illustrated && `${demo}.wav`;
+      picture.replaceChildren(h("p", {}, caption || ""),
+        src ? image(src, `${title} waterfall`) : note("No waterfall supplied."),
+        ...(audio ? listen(audio, `${title} audio`) : [note("No audio supplied.")]));
+    }
+    show(0);
+    return h("section", {}, h("h3", {}, title), h("p", { class: "quiet" }, source(entry)),
+      options.length > 1 && field(`${title} example`, { options: options.map((e, i) => [i, e.caption || i + 1]),
+        on: { change: (event) => show(event.target.value) } }), picture);
+  }
+  async function choose(id) {
+    request?.abort();
+    request = new AbortController();
+    const signal = AbortSignal.any([request.signal, ctx.signal]);
+    stopSound(panels);
+    panels.replaceChildren();
+    if (!id) return;
+    try {
+      const second = await get(endpoint(id), {}, signal);
+      if (!signal.aborted) panels.replaceChildren(side(row), side(second));
+    } catch (error) { if (!signal.aborted) panels.replaceChildren(note(error.message)); }
+  }
+  box.addEventListener("toggle", async () => {
+    request?.abort();
+    stopSound(box);
+    panels.replaceChildren();
+    content.replaceChildren();
+    if (!box.open) return;
+    request = new AbortController();
+    const signal = AbortSignal.any([request.signal, ctx.signal]);
+    try {
+      const { entries } = await get("/catalogue", {}, signal);
+      if (signal.aborted) return;
+      const others = entries.filter((one) => one.id !== row.id && (one.preview || one.illustrated));
+      if (!others.length) return content.append(note("No other examples are available."));
+      content.append(field("Compare with", { "aria-label": "Compare with",
+        options: [["", "Choose a signal"], ...others.map((one) => [one.id, `${label(one)} · ${source(one)}`])],
+        on: { change: (event) => choose(event.target.value) } }));
+    } catch (error) { if (!signal.aborted) content.replaceChildren(note(error.message)); }
+  });
+  return box;
 }
 
 function recent(row, ctx) {
@@ -224,6 +291,7 @@ function detail(ctx, row) {
       facts([["First heard", when(row.first)], ["Last heard", when(row.last)], ...Object.entries(row.measurements || {})]),
       row.methods?.length > 0 && h("details", {}, h("summary", {}, "How it was identified"),
         row.methods.map((method) => h("p", {}, method))))),
+    (row.illustrated || row.examples.some(hasPreview)) ? compareExamples(ctx, row) : null,
     row.illustrated && h("section", { class: "card" }, h("h2", {}, "Invented example"),
       h("p", {}, "The picture shows frequency over time. Listen to the changes in frequency."),
       image(demo + ".png", "Signal pattern"), listen(demo + ".wav", "Invented example")),

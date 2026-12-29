@@ -157,6 +157,8 @@ def test_queue_gate() -> None:
     assert not gate(IMAGE="false:skipped")
     assert not gate(BENCH="true:skipped")
     assert not gate(QUICK="failure")
+    assert not gate(QUICK="cancelled")
+    assert not gate(QUICK="success")
 
 
 def test_full_gate() -> None:
@@ -173,7 +175,8 @@ def test_full_gate() -> None:
     assert gate(**(full | {"EVENT": "merge_group", "PROOF": "skipped:"}))
     for key in ("ORDINARY", "DATABASE", "BROWSER", "IMAGE", "BUILD", "BENCH"):
         assert not gate(**(full | {key: "false:skipped"}))
-    assert not gate(**(full | {"QUICK": "skipped"}))
+    for result in ("skipped", "failure", "cancelled"):
+        assert not gate(**(full | {"QUICK": result}))
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
@@ -191,7 +194,8 @@ def test_scoped_gate(event: str) -> None:
     }
     assert gate(**env)
     assert not gate(**(env | {"TOOLS": "failure"}))
-    assert not gate(**(env | {"QUICK": "skipped"}))
+    for result in ("skipped", "failure", "cancelled"):
+        assert not gate(**(env | {"QUICK": result}))
     assert not gate(**(env | {"IMAGE": "false:success"}))
     assert not gate(**(env | {"DATABASE": ""}))
     selected = env | {"BROWSER": "full:success:skipped", "TOOLS": "success"}
@@ -299,3 +303,18 @@ def test_expensive_job_only_stops_on_confirmed_stale_ref(
         assert stopped.value.code not in (None, 0)
     else:
         runpy.run_path(str(step))
+
+
+def test_quick_runs_as_sibling_job_gated_by_ci_success() -> None:
+    workflow = Path(".github/workflows/ci.yml").read_text()
+    _, found_quick, quick_body = workflow.partition("\n  quick:\n")
+    assert found_quick, "missing quick job"
+    quick_header = quick_body.split("\n    steps:\n", 1)[0]
+    assert "    needs: changes\n" in quick_header
+    _, found_gate, gate_body = workflow.partition("\n  ci-success:\n")
+    assert found_gate, "missing ci-success job"
+    assert "quick," in gate_body.split("\n    steps:\n", 1)[0]
+    assert "QUICK: ${{ needs.quick.result }}" in gate_body
+    _, found_changes, changes_body = workflow.partition("\n  changes:\n")
+    assert found_changes, "missing changes job"
+    assert "quick:" not in changes_body.split("\n  quick:\n", 1)[0]

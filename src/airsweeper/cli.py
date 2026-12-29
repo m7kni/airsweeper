@@ -279,6 +279,7 @@ def _parser() -> argparse.ArgumentParser:
     command.epilog = """Publish to the viewer (use COMMAND --help for arguments):
   import-sweep      save a survey and its spectrum
   import-catalogue  publish a named personal collection
+  import-artemis    index an offline reference folder
   build-clips       prepare a clip set for the viewer worker
   bulk-clips        prepare unknown signal clips within a byte budget"""
     command.add_argument(
@@ -309,6 +310,11 @@ def _parser() -> argparse.ArgumentParser:
     choice.add_argument("--synthetic", action="store_true")
     choice.add_argument("--configured", action="store_true")
     command.add_argument("--radio", metavar="LABEL")
+    command.add_argument(
+        "--control-dsn-file", type=Path, help="follow viewer assignments on an invented radio"
+    )
+    command.add_argument("--slot", type=int, help="positive control slot for this synthetic agent")
+    command.add_argument("--spool", type=Path, help="private outbox for synthetic pinned calls")
     command.add_argument("--discover", action="store_true", help="probe configured radios once")
     command.add_argument("--centre-hz", type=int, default=100_000_000)
     command.add_argument("--carrier-hz", type=int, default=100_001_000)
@@ -1228,16 +1234,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     if (
         len(values) >= 2
         and values[0] == "viewer"
-        and values[1] in ("import-sweep", "import-catalogue", "build-clips", "bulk-clips")
+        and values[1]
+        in ("import-sweep", "import-catalogue", "import-artemis", "build-clips", "bulk-clips")
     ):
         try:
-            from airsweeper.viewer import build_clips, bulk_clips, import_catalogue, import_sweep
+            from airsweeper.viewer import (
+                build_clips,
+                bulk_clips,
+                import_artemis,
+                import_catalogue,
+                import_sweep,
+            )
         except ImportError as error:
             print(f"the viewer needs the search extra: {error.name} is missing", file=sys.stderr)
             return FAILED
         publish = {
             "import-sweep": import_sweep.main,
             "import-catalogue": import_catalogue.main,
+            "import-artemis": import_artemis.main,
             "build-clips": build_clips.main,
             "bulk-clips": bulk_clips.main,
         }

@@ -7,6 +7,7 @@ import { anchor, button, field, note } from "../core/parts.js";
 import { active, channel, processing, refresh, watch } from "../core/recording-strip.js";
 import { full } from "../core/time.js";
 import { toast } from "../core/toast.js";
+import { colours, palettes } from "../core/waterfall.js";
 
 const modes = ["nfm", "am", "usb", "lsb"].map((m) => [m, m.toUpperCase()]);
 const path = (radio) => `/live/radios/${encodeURIComponent(radio)}`;
@@ -14,22 +15,32 @@ const ready = (r) => ["listening", "recording"].includes(r?.state);
 const busy = (r) => r.owner === "plan" || ["planned", "busy", "opening"].includes(r.state);
 const views = new WeakMap();
 
-/** The service reports equally spaced dB bins. Newest line at the top. */
-function spectrum(canvas, { low_hz, high_hz, db }, hz) {
+/** The highest bin in each pixel wins. Older services only send the peak trace. */
+function spectrum(canvas, { low_hz, high_hz, db, mean }, hz, scale) {
   const c = canvas.getContext("2d");
   const { width, height } = canvas;
-  const top = 110, dx = width / db.length;
+  const top = 110;
   c.drawImage(canvas, 0, top, width, height - top - 3, 0, top + 3, width, height - top - 3);
   c.clearRect(0, 0, width, top);
-  c.beginPath();
-  db.forEach((power, i) => {
-    const level = Math.max(0, Math.min(1, (power + 110) / 100));
-    c.lineTo(i * dx, top * (1 - level));
-    c.fillStyle = `hsl(${235 - 190 * level} 80% ${10 + 65 * level}%)`;
-    c.fillRect(i * dx, top, Math.ceil(dx), 3);
-  });
-  c.strokeStyle = "#66baff";
-  c.stroke();
+  const row = c.createImageData(width, 3);
+  for (const [values, colour] of [[db, "#66baff"], [mean, "#71ebbb"]]) {
+    if (!values?.length) continue;
+    c.beginPath();
+    for (let x = 0; x < width; x++) {
+      const first = Math.floor(x * values.length / width);
+      const end = Math.floor((x + 1) * values.length / width);
+      let power = values[first];
+      for (let i = first + 1; i < end; i++) power = Math.max(power, values[i]);
+      const level = (power - scale.floor) / (scale.ceiling - scale.floor);
+      c.lineTo(x, top * (1 - Math.max(0, Math.min(1, level))));
+      if (values === db) row.data.set(scale.colours[Math.max(0, Math.min(255, Math.round(power) + 255))], x * 4);
+    }
+    c.strokeStyle = colour;
+    c.stroke();
+  }
+  row.data.copyWithin(width * 4, 0, width * 4);
+  row.data.copyWithin(width * 8, 0, width * 4);
+  c.putImageData(row, 0, top);
   c.fillStyle = "#ffba42";
   c.fillRect(width * (hz - low_hz) / (high_hz - low_hz), 0, 2, top);
 }
@@ -43,7 +54,22 @@ function live(view, ctx) {
   const history = h("section", { class: "card" });
   const canvas = h("canvas", { width: 1100, height: 330, role: "img", "aria-label": "Live spectrum and waterfall" });
   const limits = h("figcaption", { class: "acts num quiet small" });
-  const plot = h("figure", { hidden: true }, canvas, limits);
+  const scale = { palette: "Viridis", floor: -110, ceiling: -10, contrast: 1 };
+  function setScale() {
+    scale.colours = colours(scale, { level_low: -255, level_step: 1 });
+    canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+  }
+  setScale();
+  const levels = h("div", { class: "live-controls controls", on: {
+    change: ({ target }) => {
+      scale[target.name] = target.name === "palette" ? target.value : Number(target.value);
+      setScale();
+    },
+  } },
+    field("Live palette", { name: "palette", options: palettes.map((p) => [p, p]), value: scale.palette }),
+    field("Floor (dBFS)", { name: "floor", options: [-160, -130, -110, -90, -70].map((n) => [n, n]), value: scale.floor }),
+    field("Ceiling (dBFS)", { name: "ceiling", options: [-60, -40, -20, -10, 0].map((n) => [n, String(n)]), value: scale.ceiling }));
+  const plot = h("figure", { hidden: true }, canvas, limits, levels);
   const audio = h("audio");
   panel.append(controls, plot, history);
   view.append(...ctx.head("Select a radio to control it. Listening and recording are separate.", heard), audio, detail, panel);
@@ -92,10 +118,10 @@ function live(view, ctx) {
       if (!band || band.low_hz !== row.low_hz || band.high_hz !== row.high_hz) {
         band = row;
         canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
-        limits.replaceChildren(mhz(row.low_hz), h("span", { class: "grow center" }, "Spectrum and waterfall · newest at the top"), mhz(row.high_hz));
+        limits.replaceChildren(mhz(row.low_hz), h("span", { class: "grow center" }, row.mean ? "Peak and mean · newest at the top" : "Spectrum and waterfall · newest at the top"), mhz(row.high_hz));
       }
       plot.hidden = false;
-      spectrum(canvas, row, radio(selected).hz);
+      spectrum(canvas, row, radio(selected).hz, scale);
     });
     events.addEventListener("warning", () => {
       if (events === stream && !radio(selected).warning) refresh();

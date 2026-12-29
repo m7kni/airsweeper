@@ -321,12 +321,12 @@ jobs:
       - *verify-db
       - run: echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/ci-packages/browsers" >> "$GITHUB_ENV"
       - run: just viewer-smoke
-  # Run the quick checks once, before allocating runners to any expensive work.
+  # Classify the changed paths before allocating runners to any expensive work.
   changes:
     needs: queue-proof
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions: {contents: read}
     outputs:
       ordinary: ${{ steps.paths.outputs.ordinary }}
@@ -336,7 +336,6 @@ jobs:
       bench: ${{ steps.paths.outputs.bench }}
       release: ${{ steps.paths.outputs.release }}
       version: ${{ steps.paths.outputs.version }}
-      quick: ${{ steps.quick.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, fetch-depth: 0}
@@ -348,15 +347,26 @@ jobs:
           PROOF: ${{ needs.queue-proof.result }}:${{ needs.queue-proof.outputs.sha }}
         run: |
           python3 -I tools/ci_scope.py >> "$GITHUB_OUTPUT"
+
+  # Run formatting, lint, typing and public leak checks in parallel with the
+  # heavy suites so they do not hold up test-tools or the test shards.
+  quick:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (github.event_name != 'push' || needs.changes.outputs.ordinary != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {contents: read}
+    steps:
+      - *queue-current
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 0}
       - uses: rknightion/.github/.github/actions/setup-just@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
       - uses: rknightion/.github/.github/actions/setup-uv@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
-      - id: quick
-        if: github.event_name != 'push' || steps.paths.outputs.ordinary != 'false'
-        env:
+      - env:
           LEAK_SCAN_PUBLIC_ONLY: '1'
-          ORDINARY: ${{ steps.paths.outputs.ordinary }}
+          ORDINARY: ${{ needs.changes.outputs.ordinary }}
         run: |
           just hooks fmt-check lint typecheck test-leak leak
           # Keep the import check even when its ordinary shard is out of scope.
@@ -525,14 +535,14 @@ jobs:
     uses: rknightion/.github/.github/workflows/zizmor.yml@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
   ci-success:
     if: ${{ always() }}
-    needs: [queue-proof, test-tools, check, search-integration, viewer-browser, viewer-smoke, changes, build, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
+    needs: [queue-proof, test-tools, check, search-integration, viewer-browser, viewer-smoke, changes, quick, build, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
       - env:
           PROOF: ${{ needs.queue-proof.result }}:${{ needs.queue-proof.outputs.sha }}
-          QUICK: ${{ needs.changes.outputs.quick }}
+          QUICK: ${{ needs.quick.result }}
           VERSION: ${{ needs.changes.outputs.version }}
           TOOLS: ${{ needs.test-tools.result }}
           RESULTS: ${{ needs.changes.result }} ${{ needs.history-scans.result }} ${{ needs.secret-scan.result }} ${{ needs.zizmor.result }}
