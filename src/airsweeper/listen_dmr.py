@@ -2012,6 +2012,48 @@ def _placements(call, runs, first):
                 break
 
 
+def _voice_spans(call, runs, rows, tx):
+    # A link may precede burst A. Count audio from the burst, not the link.
+    spans = []
+    for sync, count, _, _ in runs:
+        at = tx.first + sync - 54 * SPS
+        spans.append((at, min(tx.stop, at + round(count * 0.36 * RATE))))
+    audio = round(call.seconds * RATE)
+    if len(spans) == 1:
+        [(at, stop)] = spans
+        return ((at, min(stop, at + audio)),)
+
+    # Any joined run could have ended early. Only shorten one when a
+    # checked terminator on its slot and cycle names this call. Never
+    # subtract a gap or guess which run accounts for missing audio.
+    if sum(stop - at for at, stop in spans) <= audio:
+        return tuple(spans)
+    ends = [
+        tx.first + round(delay * RATE) - 54 * SPS
+        for delay, check, link in rows
+        if check
+        and link.get("type") == "voice link terminator"
+        and link.get("slot") == call.slot
+        and link.get("source")
+        and str(link["source"]) == call.source
+        and link.get("destination")
+        and str(link["destination"]) == call.talkgroup
+        and matches_identity(call, link)
+    ]
+    bounded = []
+    cycle = round(0.06 * RATE)
+    for at, stop in spans:
+        end = stop
+        for observed in ends:
+            boundary = at + round((observed - at) / cycle) * cycle
+            if at < boundary < end and abs(boundary - observed) <= round(0.004 * RATE):
+                end = boundary
+        bounded.append((at, end))
+    if sum(end - at for at, end in bounded) < audio:
+        return tuple(spans)  # inconsistent evidence: retain every upper bound
+    return tuple(bounded)
+
+
 def locate_voice(calls, rows, tx):
     """Move only WAVs with one possible start in every ordered placement on their slot."""
     if not isinstance(rows, _Rows):
@@ -2054,14 +2096,7 @@ def locate_voice(calls, rows, tx):
                 start, end, sample = possible[0]
                 if call.basis in ("elapsed", "onset"):
                     call = replace(call, sample=sample, basis="frame")
-                # Keep the exact same non-overlapping assignment for timing and
-                # attribution. A link may time the file before its first A burst.
-                spans = []
-                for sync, count, _, _ in runs[start:end]:
-                    at = tx.first + sync - 54 * SPS
-                    stop = min(tx.stop, at + round(count * 0.36 * RATE))
-                    spans.append((at, stop))
-                placed = replace(call, voice_runs=tuple(spans))
+                placed = replace(call, voice_runs=_voice_spans(call, runs[start:end], rows, tx))
                 if call.reported_zero and not calls[i].reported_zero:
                     # A different file of the same pair can be far away on
                     # this transmission. It cannot supply this file's colour.

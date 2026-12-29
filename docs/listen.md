@@ -976,7 +976,10 @@ can correct it. A slot alone is not enough.
 A WAV can cover several runs separated by pauses. It stays one file timed from
 the first run. Its duration counts audio, not the gaps. For a unique placement
 the database also keeps `voice_runs`, pairs of start and stop times in seconds
-from the start of the recording. The reader checks timed indications against
+from the start of the recording. One run ends no later than its audio length
+from the first voice burst. For several runs the audio length alone cannot say
+which ended early. The reader keeps each upper bound unless a checked
+terminator identifies the shorter run. It checks timed indications against
 each run separately. An indication on any run applies to the whole file.
 The harvest compares copies by overlap between runs, not across the pauses.
 Rows without run times keep the original start and duration estimate.
