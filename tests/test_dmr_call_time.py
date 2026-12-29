@@ -427,13 +427,19 @@ def test_disjoint_voice_times(tmp_path, monkeypatch, layout):
         ("unchecked", False),
         ("mixed identity", False),
         ("unknown file", False),
+        ("both fit", False),
+        ("eligible only", True),
     ],
 )
 def test_all_possible_runs(tmp_path, monkeypatch, case, withhold):
     # Both runs are much longer than the WAV. Length must neither identify
     # the file nor remove a possible run from this conservative test.
     source = 0 if case == "unknown file" else 2
-    iq, tx = _input(monkeypatch, [18, 24, 42, 48, 54], [], [(1, source, 0.12)])
+    cycles = [18, 24, 42, 48, 72, 78, 84]
+    if case not in ("both fit", "eligible only"):
+        cycles = [18, 24, 42, 48, 54]
+    duration = 0.72 if case in ("both fit", "eligible only") else 0.12
+    iq, tx = _input(monkeypatch, cycles, [], [(1, source, duration)])
     read = listen_dmr.read
 
     def observations(*args, **kwargs):
@@ -459,7 +465,7 @@ def test_all_possible_runs(tmp_path, monkeypatch, case, withhold):
             later["destination"] = None
         elif case in ("other pair", "mixed identity"):
             later["source"] = 3
-        if case != "unmarked":
+        if case not in ("unmarked", "both fit"):
             rows.append((2.53375, "" if case == "unchecked" else "checked", later))
         if case == "clear":
             rows.append(
@@ -472,13 +478,73 @@ def test_all_possible_runs(tmp_path, monkeypatch, case, withhold):
     monkeypatch.setattr(listen_dmr, "read", observations)
     call, *bursts = _harvest(tmp_path, monkeypatch, iq, tx)
     assert call["sample_offset"] == 0 and call["time_basis"] == "onset"
-    assert "voice_runs" not in call and call["seconds"] == 0.12
+    assert "voice_runs" not in call and call["seconds"] == duration
     assert all(row["encrypted"] and not row["file"] for row in bursts)
     if withhold:
         assert call["encrypted"] and not call["file"]
         assert call["privacy_evidence"] == "all possible voice runs"
     else:
         assert call["encrypted"] is None and call["file"]
+
+
+@pytest.mark.parametrize("missing,terminator", [(1, False), (2, False), (3, False), (1, True)])
+def test_missing_clock_cycles(tmp_path, monkeypatch, missing, terminator):
+    files = [(1, f.SOURCE, (missing + 2) * 0.36)]
+    [call], tx = _read(
+        tmp_path,
+        monkeypatch,
+        [6, 12 + 6 * missing],
+        [],
+        files,
+        terminator=12 if terminator else None,
+    )
+    if terminator or missing == 3:
+        assert call.basis == "onset" and not call.voice_runs
+        return
+    [(start, stop)] = call.voice_runs
+    assert start == pytest.approx(17400, abs=10)
+    assert stop - start == pytest.approx((missing + 2) * 17280, abs=10)
+    mark = {"type": "privacy header", "slot": 1, "protected": True}
+    [(withheld, _)] = listen_dmr.voice_calls([call], [], tx, [(0.9, mark)])
+    assert withheld.encrypted and not withheld.wav
+
+
+def test_missing_clock_cycles_four_files(tmp_path, monkeypatch):
+    cycles = [*range(6, 132, 6), 138, 144, 174, 180, *range(210, 246, 6), *range(270, 330, 6)]
+    files = [(1, 2, 0.12), (1, 2, 11.52), (1, 2, 3.6), (1, 2, 0.12)]
+    iq, tx = _input(monkeypatch, cycles, [], files)
+    read = listen_dmr.read
+
+    def observed(*args, **kwargs):
+        rows, counts = read(*args, **kwargs)
+        rows.append(
+            (
+                16.21375,
+                "checked",
+                {
+                    "type": "voice link header",
+                    "kind": "voice",
+                    "slot": 1,
+                    "colour": 5,
+                    "source": 2,
+                    "destination": 1,
+                    "group": True,
+                    "protected": True,
+                    "parties": [],
+                },
+            )
+        )
+        return rows, counts
+
+    monkeypatch.setattr(listen_dmr, "read", observed)
+    first, joined, restricted, last = _harvest(tmp_path, monkeypatch, iq, tx)
+    assert first["time_basis"] == "onset" and last["time_basis"] == "elapsed"
+    assert "voice_runs" not in first and "voice_runs" not in last
+    assert joined["seconds"] == 11.52 and joined["file"]
+    assert joined["sample_offset"] == pytest.approx(17400, abs=10)
+    assert sum(b - a for a, b in joined["voice_runs"]) == pytest.approx(11.52, abs=0.001)
+    assert restricted["sample_offset"] == pytest.approx(777720, abs=10)
+    assert restricted["encrypted"] and not restricted["file"]
 
 
 def test_other_mode_keeps_elapsed(tmp_path, monkeypatch):
