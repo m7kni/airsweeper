@@ -74,8 +74,16 @@ def test_device_counts_command(tmp_path, monkeypatch, reports):
                 )
             )
             expected.append((passed, None, reason))
-        monkeypatch.setattr(listen_home, "read_counted", lambda *a: (rows, (1, 1)))
-    write_scene(tmp_path, "test", _channel(False, True), CENTRE, RATE)
+
+        def read(*args, owned=None):
+            return ([], (0, 0)) if owned and owned[0] else (rows, (1, 1))
+
+        monkeypatch.setattr(listen_home, "read_counted", read)
+    _command(tmp_path, monkeypatch, _channel(False, True), expected, (1, 1))
+
+
+def _command(tmp_path, monkeypatch, iq, expected, checks):
+    write_scene(tmp_path, "test", iq, CENTRE, RATE)
     sink = Mock(pid=os.getpid(), allowed={"ramses2"})
     monkeypatch.setattr(diagnostics, "init", lambda role: True)
     monkeypatch.setattr(
@@ -98,7 +106,7 @@ def test_device_counts_command(tmp_path, monkeypatch, reports):
     ]
     assert cli.main(args) == 1
     assert not db.exists()
-    assert cli.main([*args, "--save-data"]) == 0
+    assert cli.main([*args, "--save-data"]) == (1 if checks is None else 0)
     with closing(sqlite3.connect(db)) as conn:
         assert (
             conn.execute("""SELECT passed,check_kind,json_extract(fields,'$.partial_decode.reason')
@@ -112,7 +120,46 @@ def test_device_counts_command(tmp_path, monkeypatch, reports):
             _, _, phase, _, decoder, good, bad, _, _, rows = call.args
             if phase == "decode" and decoder == "ramses2":
                 stages.append((good, bad, rows))
-    assert stages == [(1, 1, len(expected))]
+    assert stages == ([] if checks is None else [(*checks, len(expected))])
+
+
+def test_device_counts_mixed_levels(tmp_path, monkeypatch):
+    # A single threshold over the cut misses the quieter pair. Each pair has
+    # a frame spanning a boundary and one fully inside the overlap.
+    loud = _channel(False, True)
+    gap = np.zeros(9 * RATE - len(loud), np.complex64)
+    iq = np.concatenate([loud, gap, 0.1 * _channel(True, False)])
+    batch = _decode(tmp_path, iq)
+    assert batch.checks == (2, 2)
+    assert [m["sample_offset"] // RATE for m in batch.messages] == [0, 10]
+    _command(tmp_path, monkeypatch, iq, [(1, "sum8 sum-zero", None)] * 2, (2, 2))
+
+
+def test_device_counts_window_error(tmp_path, monkeypatch):
+    original = listen_home.read_counted
+
+    def reader(*args, owned=None):
+        if owned and owned[0]:
+            raise ValueError("invalid report")
+        return original(*args)
+
+    monkeypatch.setattr(listen_home, "read_counted", reader)
+    _command(tmp_path, monkeypatch, _channel(False, True), [], None)
+
+
+def test_device_counts_onset():
+    # A single burst straddles the seam. The middle result must belong to
+    # exactly one half-open interval even at the first owned sample.
+    iq = _channel(True, False, True)
+    rows, totals = listen_home.read_counted(iq, RATE, "ramses2")
+    assert totals == (1, 2)
+    seam = round(rows[0][0] * RATE)
+    for interval, expected, counts in [
+        ((0, seam), [], (0, 1)),
+        ((seam, seam + 1), rows, (1, 0)),
+        ((seam + 1, len(iq)), [], (0, 1)),
+    ]:
+        assert listen_home.read_counted(iq, RATE, "ramses2", owned=interval) == (expected, counts)
 
 
 def test_device_counts_partial_contract(tmp_path, monkeypatch):
@@ -125,7 +172,7 @@ def test_device_counts_partial_contract(tmp_path, monkeypatch):
     }
     short = {**failed, "partial_decode": {"reason": "truncated"}, "passed": None}
     rows = [(0.1, None, failed), (0.1, "sum8 sum-zero", {"type": "example"}), (0.2, None, short)]
-    monkeypatch.setattr(listen_home, "read_counted", lambda *a: (rows, (1, 2)))
+    monkeypatch.setattr(listen_home, "read_counted", lambda *a, **kw: (rows, (1, 2)))
     batch = _decode(tmp_path, _channel())
     assert not batch.observations
     assert [(m["passed"], m.get("partial_decode")) for m in batch.messages] == [
