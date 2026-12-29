@@ -275,6 +275,8 @@ class DmrJoin:
 LONG_PACKET_LOOKAHEAD = {
     "packet-" + mode: PACKET_LOOKAHEAD[DEVICES[mode][0]] for mode in ("lora", "sigfox")
 }
+# M.493 phasing and up to 40 symbol pairs at 1,200 or 100 baud.
+LONG_PACKET_LOOKAHEAD.update({"packet-dsc-vhf": 1, "packet-dsc-mf": 10})
 
 
 class LongPacketJoin:
@@ -323,13 +325,17 @@ class LongPacketJoin:
             raw = []
             # LoRa can reject other cuts' onsets before searching every chirp rate.
             owned = (self.prefix.size + self.owned, self.prefix.size + size)
-            for delay, check, fields in listen_fields.packets(
-                iq, rate, decoder[7:], owned=None if sigfox else owned
-            ):
+            counts = None
+            if decoder in ("packet-dsc-vhf", "packet-dsc-mf"):
+                # Assign failed calls by onset too, before discarding their rows.
+                rows, counts = listen_fields.packets_with_checks(iq, rate, decoder[7:], owned=owned)
+            else:
+                rows = listen_fields.packets(iq, rate, decoder[7:], owned=None if sigfox else owned)
+            for delay, check, fields in rows:
                 at = round(delay * rate) - self.prefix.size
                 if self.owned <= at < size:
                     raw.append((at / rate, check, fields))
-            return packet_events(meta, channel, decoder, retain or sigfox, raw), None
+            return packet_events(meta, channel, decoder, retain or sigfox, raw), counts
 
         guard = (
             hashlib.sha256(memoryview(self.prefix).cast("B")).hexdigest()

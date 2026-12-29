@@ -1038,6 +1038,8 @@ def command(argv: list[str], default: Path = Path("calls/listen.db")) -> int:
 
 
 POSITION_CHECKS = {
+    "dsc-vhf": "ITU-R M.493 symbol checks and ECC",
+    "dsc-mf": "ITU-R M.493 symbol checks and ECC",
     "acars": "ARINC 618 odd parity and CRC-16/KERMIT",
     "rs41": "block CRC",
     "dfm": "Hamming",

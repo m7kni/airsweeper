@@ -679,7 +679,11 @@ def decode_channel(
                     )
                 )
                 continue
-            if mode == "acars" and check and fields.get("position_format") == mode:
+            if (
+                mode in ("acars", "dsc-vhf", "dsc-mf")
+                and check
+                and fields.get("position_format") == mode
+            ):
                 # A position also writes its parent message. Keep the full block once.
                 positions.append(
                     dict(

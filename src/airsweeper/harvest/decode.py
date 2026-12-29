@@ -184,6 +184,7 @@ _SCOPED_INPUTS = frozenset(
         "listen_amateur.py",
         "listen_aprs.py",
         "listen_dme.py",
+        "listen_dsc.py",
         "listen_enocean.py",
         "listen_ffsk_sync.py",
         "listen_lj1200.py",
@@ -395,6 +396,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "detectors/sensors.py": ("data/rtl_433.toml",),
         "listen_sigfox.py": ("detectors/srd.py",),
         "listen_acars.py": ("detectors/aviation.py",),
+        "listen_dsc.py": ("detectors/dsc.py",),
         "listen_modes.py": ("detectors/modes.py",),
         "listen_uat.py": ("detectors/aviation.py", "detectors/reed_solomon.py"),
         "listen_vdlreader.py": (

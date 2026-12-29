@@ -41,8 +41,10 @@ def test_dsc_command(tmp_path, capsys, mode, mhz):
     out, err = capsys.readouterr()
     assert str(STATIONS[0]) not in out + err
     with closing(sqlite3.connect(db)) as conn:
-        ((protocol, passed, fields),) = conn.execute("SELECT protocol,passed,fields FROM messages")
-        assert passed and protocol == mode
+        ((protocol, passed, check, fields),) = conn.execute(
+            "SELECT protocol,passed,check_kind,fields FROM messages"
+        )
+        assert passed and protocol == mode and check == "ITU-R M.493 symbol checks and ECC"
         assert json.loads(fields)["parties"][0]["value"] == str(STATIONS[0])
         ((fmt, lat, lon),) = conn.execute("SELECT format,latitude,longitude FROM positions")
         south, west = alert_minutes()

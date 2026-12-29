@@ -76,6 +76,18 @@ def test_distinct_decisions(mf):
     )
 
 
+def test_uncounted_fallback(monkeypatch):
+    from airsweeper import listen_dsc, listen_fields
+
+    # Older readers can return checked calls but cannot report rejected calls.
+    monkeypatch.delattr(listen_dsc, "COUNTED_MODES")
+    iq = np.concatenate([burst(routine()), burst(routine(), bad_check=True)])
+    events, counts = listen_fields.packets_with_checks(iq, RATE, "dsc-vhf")
+    ((_, check, fields),) = events
+    assert check and fields["variant"] == "individual"
+    assert counts is None
+
+
 def test_overlap_and_broadcast():
     from airsweeper import listen_dsc
 
