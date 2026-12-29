@@ -31,6 +31,8 @@
   .rbar { position: static; }
 }
 @media (width > 640px) and (height > 480px) {
+  /* Keep wrapped actions alongside the row buttons, clear of the selection column. */
+  .results:has(> .rows) .rbar .with { padding-inline-start: 33px; }
   .results .rbar:not([hidden]) ~ .rows { --sticky-results: var(--rbar-height, 0px); }
   /* The page already reserves the header and, when present, the recording strip. */
   .results .rbar:not([hidden]) ~ :is(.rows, .scroll, .foot) :is(.row, a[href], button, input, select, textarea, summary, [tabindex]) {

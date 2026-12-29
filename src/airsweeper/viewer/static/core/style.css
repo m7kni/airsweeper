@@ -29,7 +29,8 @@ html { scroll-padding: 70px 0 90px; }
 body {
   margin: 0; min-height: 100vh; background: var(--page); color: var(--ink);
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-  display: grid; grid-template: "top top top" 56px "side main panel" 1fr / 224px minmax(0, 1fr) auto;
+  --panel-width: 410px;
+  display: grid; grid-template: "top top top" 56px "side main panel" 1fr / var(--side-width, 224px) minmax(0, 1fr) var(--panel-space, 0px);
 }
 a { color: var(--link); }
 h1, h2, h3, p, dl, dd, ul, ol, figure { margin: 0; padding: 0; }
@@ -236,7 +237,7 @@ td .btn.link { min-height: 0; padding: 0; }
 
 /* Details, player bar, notices and dialogs */
 #panel {
-  grid-area: panel; width: 410px; position: sticky; top: 56px; height: calc(100vh - 56px); overflow: auto;
+  width: var(--panel-width); position: fixed; right: 0; top: 56px; bottom: 0; overflow: auto;
   background: var(--surface); border-left: 1px solid var(--grid); padding: 14px 18px 110px; overflow-wrap: anywhere;
 }
 #panel h2 { font-size: 18px; margin: 10px 0; }
@@ -331,8 +332,12 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
 .hkey i { width: 110px; height: 9px; border-radius: 3px; background: linear-gradient(90deg, var(--page), var(--s1)); }
 .tbl summary { font-size: 13px; font-weight: 400; color: var(--ink-2); }
 
+/* Reserve the dock without making its focused controls scroll the results page. */
+@media (width > 1180px) {
+  body:has(#panel:not([hidden])) { --panel-space: var(--panel-width); }
+}
 @media (max-width: 1180px) {
-  #panel { position: fixed; right: 0; top: 56px; bottom: 0; z-index: 35; box-shadow: var(--shadow); }
+  #panel { z-index: 35; box-shadow: var(--shadow); }
 }
 @media (max-width: 900px) {
   body { display: block; }

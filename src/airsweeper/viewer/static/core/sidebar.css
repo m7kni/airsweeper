@@ -11,7 +11,7 @@ dialog.saved-drawer { margin-right: 0; height: 100dvh; max-height: 100dvh; }
 .rail-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--good); }
 
 /* Phones keep their labelled drawer, even after a desktop width was saved. */
-body.rail { grid-template-columns: 56px minmax(0, 1fr) auto; }
+body.rail { --side-width: 56px; }
 .rail #player { left: 56px; }
 .rail #side { padding: 4px 0 0; }
 .rail .rail-top { padding-inline: 4px; }
