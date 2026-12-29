@@ -94,23 +94,25 @@ async def _visibility(conn: AsyncConnection, recording: UUID) -> None:
     The predicate reads tags, notes and names directly. Only row membership needs
     to follow the trial slots. Any index writes roll back with the temporary tables.
     """
-    wanted = _trial(search_items._EDITED.encode()) + b" AND v.recording=%(rec)s"
+    here = b" AND " + search_items._HERE.encode()
+    wanted = _trial(search_items._EDITED.encode()) + here + b" AND v.recording=%(recording)s"
     await conn.execute(
-        b"""DELETE FROM viewer_derived.search_item WHERE recording=%(rec)s
+        b"""DELETE FROM viewer_derived.search_item WHERE recording=%(recording)s
         AND kind IN ('frame','signal') AND event NOT IN (SELECT id FROM ("""
         + search_items._WORTH.encode()
-        + b" AND r.uid=%(rec)s UNION ALL "
+        + here
+        + b" UNION ALL "
         + wanted
         + b") AS visible)",
-        {"rec": recording},
+        {"recording": recording},
     )
     await conn.execute(
         b"WITH wanted AS MATERIALIZED ("
         + wanted
         + b""" AND NOT EXISTS (SELECT FROM viewer_derived.search_item s
-            WHERE s.recording=%(rec)s AND s.event=e.id)) """
+            WHERE s.recording=%(recording)s AND s.event=e.id)) """
         + (await search_items._insert(conn)).encode(),
-        {"rec": recording} | content.SHORT_PARAMS,
+        {"recording": recording} | content.SHORT_PARAMS,
     )
 
 

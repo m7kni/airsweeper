@@ -33,6 +33,8 @@ _EDITED: LiteralString = f"""SELECT {_EVENT} FROM viewer.item v JOIN radio.recor
 _WORTH: LiteralString = f"""SELECT {_EVENT} FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
     LEFT JOIN radio.protocol p ON p.id=e.protocol_id
     WHERE (e.kind IN ('message','call') OR e.kind='signal' AND p.name<>'unknown')"""
+# A scalar id lets PostgreSQL restrict each branch of the view before the joins.
+_HERE: LiteralString = "e.recording_id=(SELECT id FROM radio.recording WHERE uid=%(recording)s)"
 _HEARD: LiteralString = """(SELECT string_agg(concat(d.part,d.text_hash),',' ORDER BY d.part)
     FROM radio.document d WHERE d.event_id=e.id AND d.part<>'message')"""
 _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,event,t,freq_hz,kind,protocol,
@@ -83,11 +85,9 @@ async def _recording(conn: AsyncConnection, recording: UUID) -> None:
     if await _restored(conn):
         await edits(conn)  # or the new rows would get names that are no longer there
     await conn.execute("DELETE FROM viewer_derived.search_item WHERE recording=%s", (recording,))
-    # A scalar id lets PostgreSQL restrict each branch of the view before the joins.
-    here: LiteralString = "e.recording_id=(SELECT id FROM radio.recording WHERE uid=%(recording)s)"
     await conn.execute(
-        f"""WITH wanted AS MATERIALIZED ({_WORTH} AND {here}
-            UNION {_EDITED} AND {here} AND v.recording=%(recording)s) {await _insert(conn)}""",
+        f"""WITH wanted AS MATERIALIZED ({_WORTH} AND {_HERE}
+            UNION {_EDITED} AND {_HERE} AND v.recording=%(recording)s) {await _insert(conn)}""",
         {"recording": recording} | content.SHORT_PARAMS,
     )
 
@@ -105,11 +105,18 @@ async def _items(conn: AsyncConnection, places: Collection[Place]) -> None:
         WHERE s.recording=g.recording AND s.uid=g.uid""",
         values,
     )
+    # For one edit, give both branches the exact key instead of joining all history.
+    if len(places) == 1:
+        recording, uid = next(iter(places))
+        where: LiteralString = f"{_HERE} AND e.uid=%(uid)s"
+        keys = {"recording": recording, "uid": uid}
+    else:
+        where = f"(r.uid,e.uid) IN (SELECT recording,uid FROM {given})"
+        keys = values
     await conn.execute(
         f"""WITH wanted AS MATERIALIZED (
-            {_WORTH} AND (r.uid,e.uid) IN (SELECT recording,uid FROM {given})
-            UNION {_EDITED} AND (r.uid,e.uid) IN (SELECT recording,uid FROM {given})) {await _insert(conn)}""",
-        values | content.SHORT_PARAMS,
+            {_WORTH} AND {where} UNION {_EDITED} AND {where}) {await _insert(conn)}""",
+        keys | content.SHORT_PARAMS,
     )
     # A recording that no refresh has read must be known too, or its rows would outlive it.
     await conn.execute(

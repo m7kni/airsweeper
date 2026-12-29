@@ -224,7 +224,7 @@ def test_frame_tag_write_updates_its_search_row() -> None:
             cursor.__aiter__.return_value = [(7,)]
         elif "INSERT INTO viewer_derived.search_item" in query:
             assert isinstance(params, dict)
-            indexed.extend(zip(params["recordings"], params["uids"], strict=True))
+            indexed.append((params["recording"], params["uid"]))
         return cursor
 
     conn = MagicMock(execute=execute)
