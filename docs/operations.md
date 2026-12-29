@@ -120,6 +120,23 @@ recording rather than reporting silence. Neither changes the samples to make
 them fit. Check the exporting program's scale and correct the metadata on a copy
 before trying again. Integer recordings keep their declared scales.
 
+## Check local radios and recordings
+
+After `just setup`, run `just hil-check CONFIG` with a private configuration file.
+The check opens each configured idle radio and compares its advertised rates with
+the requested rate. It does not tune or record. A busy radio fails the check.
+Give each receiver an unambiguous selection.
+
+For a local regression check, run `just corpus-check MANIFEST`. The manifest is
+a private UTF-8 text file. Put one expected signal type, a tab and the path to
+its SigMF metadata on each line. Relative paths start at the manifest folder.
+Keep both the recordings and the list outside the checkout. The check runs the
+detectors again without changing the saved results. A missing type, unreadable
+recording or reader error fails that row.
+
+Both commands print only pass and failure counts. A failure or an empty list
+returns a non-zero exit status. Neither command runs as part of `just check`.
+
 ## Check known channels
 
 Use `airsweeper harvest` when you already know which detectors to try at which
