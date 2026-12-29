@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from importlib.resources import files
 
 from playwright.sync_api import Locator, Page, expect
+from psycopg.types.json import Jsonb
 
 from airsweeper.harvest import evidence, leases
 from tests.viewer import data
@@ -222,6 +223,28 @@ def _no_schedule(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_text("schedule unknown")).to_have_count(1)
 
 
+def dropped_samples(page: Page, viewer: Viewer) -> None:
+    """Show the recorder's count, distinguishing zero from an older recording with no count."""
+    for name, dropped, words in (
+        ("overlap", 0, "0"),
+        ("morning", None, "Not known"),
+        ("evening", 2400, "2,400"),
+    ):
+        uid = _uid(name)
+        viewer.pg.execute(
+            "UPDATE recording SET setup=setup || %s WHERE uid=%s",
+            (Jsonb({"capture": {} if dropped is None else {"dropped": dropped}}), uid),
+        )
+        reply = page.request.get(f"{viewer.url}api/v1/recordings/{uid}")
+        assert reply.ok and reply.json()["settings"]["dropped"] == dropped
+        page.goto(f"{viewer.url}#/recordings?recording={uid}")
+        settings = _card(page, "Settings")
+        row = settings.locator("dt", has_text="Dropped samples").locator("+ dd")
+        settings.get_by_role("heading", name="Settings").wait_for()
+        assert row.is_visible(), "Recordings did not show dropped samples"
+        expect(row).to_have_text(words)
+
+
 def check(page: Page, viewer: Viewer) -> None:
     _prepare(viewer)
     page.goto(viewer.url + HOME)
@@ -305,6 +328,7 @@ def check(page: Page, viewer: Viewer) -> None:
     _edges(page, viewer)
     _no_schedule(page, viewer)
     _newest_night(page, viewer)
+    dropped_samples(page, viewer)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
