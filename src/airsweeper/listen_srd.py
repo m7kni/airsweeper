@@ -84,7 +84,7 @@ def bursts(iq, rate, mode):
     if mode == "paired-2400":
         # The matched filters cover tones at ±63.5 kHz with a 24 kHz
         # bandwidth. Both centres lie beyond a quarter of the 250 kHz bank.
-        limit = max(limit, 63_500 + 12_000)
+        limit = max(limit, srd.SUM8.tone_hz + srd.SUM8.filter_hz / 2)
         # In digital silence the background gate otherwise compares against
         # zero. Round-off in the moving average can then join separate bursts.
         noise = max(noise, 1e-12 * float(np.max(abs(x))) ** 2)

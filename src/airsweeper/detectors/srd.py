@@ -345,6 +345,19 @@ class _Pattern(_Mode):
         return self.preamble + self.frame_bits
 
 
+@dataclass(frozen=True, slots=True)
+class _Sum8(_Mode):
+    tone_hz: int
+    filter_hz: int
+    preamble: int
+    min_transitions: int
+    min_contrast: float
+    sync: str
+    octets: int
+
+
+SUM8 = _Sum8.packaged("paired-2400")
+SUM8_SYNC = np.unpackbits(np.frombuffer(bytes.fromhex(SUM8.sync), dtype=np.uint8))
 PATTERN = _Pattern.packaged("fsk-2504")
 PATTERN_SYNC = np.unpackbits(np.frombuffer(bytes.fromhex(PATTERN.sync), dtype=np.uint8))
 
@@ -369,7 +382,7 @@ R2 = _Mode("R2", "zwave", 40_000, 0.01, (40_000, 170_000))
 MODES = (
     _Mode("E9CA", "e9ca", 10_000, 0.01, (30_000, 110_000)),
     _Mode("Paired", "paired-fsk", 19_200, 0.01, (65_000, 145_000)),
-    _Mode("Sum8", "paired-2400", 2400, 0.01, (112_000, 175_000)),
+    SUM8,
     PATTERN,
     _Mode("CC", "cc-76800", 76_800, 0.01, (60_000, 245_000)),
     _Mode("NB", "mbus-n-b", 2400, 0.01, (4_000, 26_000)),
@@ -871,17 +884,19 @@ def _pattern(values: Floats) -> Iterator[_Frame]:
 
 def _sum8(values: Floats) -> Iterator[_Frame]:
     bits = (values > 0).astype(np.uint8)
-    for at in _find(bits, _bits(f"{0x2DD4:016b}"), 0):
-        if at < 40 or at + 96 > bits.size:
+    for at in _find(bits, SUM8_SYNC, 0):
+        first = at - SUM8_SYNC.size - SUM8.preamble
+        end = at + SUM8.octets * 8
+        if first < 0 or end > bits.size:
             continue
-        if np.count_nonzero(np.diff(bits[at - 40 : at - 16])) < 21:
+        if np.count_nonzero(np.diff(bits[first : first + SUM8.preamble])) < SUM8.min_transitions:
             continue
-        if np.abs(values[at - 40 : at]).mean() < 0.55:
+        if np.abs(values[first:at]).mean() < SUM8.min_contrast:
             continue
-        body = _pack(bits[at : at + 96])
+        body = _pack(bits[at:end])
         payload = body[:-1]
         if len(set(payload)) > 1 and sum(payload) % 256 == body[-1]:
-            yield _Frame("paired-2400", "sum8", True, size=12, wire=body, onset=at - 40)
+            yield _Frame(SUM8.type, "sum8", True, size=SUM8.octets, wire=body, onset=first)
 
 
 def _mode_n_b(bits: Bits) -> Iterator[_Frame]:
@@ -1126,13 +1141,14 @@ def _fixed(
     power = None
     fit = None
     if mode.name == "Sum8":
-        if rate_hz < 160_000 or burst.iq.size < 135 * nominal / (1 + mode.tolerance):
+        symbols = SUM8.preamble + SUM8_SYNC.size + 8 * SUM8.octets
+        if rate_hz < 160_000 or burst.iq.size < (symbols - 1) * nominal / (1 + mode.tolerance):
             return
         # Reject signals between the widely spaced tones before integration.
-        mixer = np.exp(-2j * np.pi * 63_500 * np.arange(burst.iq.size) / rate_hz).astype(
+        mixer = np.exp(-2j * np.pi * SUM8.tone_hz * np.arange(burst.iq.size) / rate_hz).astype(
             np.complex64
         )
-        width = round(rate_hz / 24_000)
+        width = round(rate_hz / SUM8.filter_hz)
         high, low = (
             ndimage.uniform_filter1d(
                 abs(ndimage.uniform_filter1d(burst.iq * tone, width)) ** 2, round(0.75 * nominal)
