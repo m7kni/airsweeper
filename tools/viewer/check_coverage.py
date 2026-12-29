@@ -42,8 +42,11 @@ def check(page: Page, viewer: Viewer) -> None:
     calls = keys(viewer)
     repeated = "Please send the equipment to gate 250"
     transcribe(viewer, calls["ex-000.mp3"], "example", TEXT)
+    pair, single = "Please move the equipment", "Please send the vehicle"
     for name in ("ex-001.mp3", "ex-002.mp3"):
         transcribe(viewer, calls[name], "example", repeated)
+        transcribe(viewer, calls[name], "second", pair)
+    transcribe(viewer, calls["ex-002.mp3"], "third", single)
     prepare(viewer)
     page.goto(viewer.url + "#/search?q=unfindable&kind=call&check=none&receiver=EX-Receiver-1")
     settled(page)
@@ -158,6 +161,19 @@ def check(page: Page, viewer: Viewer) -> None:
     ).to_have_count(2)
     more.click()
     expect(more).to_be_hidden()
+    # Two passage groups share their newest call. Count each selected call once.
+    both = region.get_by_role("checkbox", name=f"Select: {pair}", exact=True)
+    one = region.get_by_role("checkbox", name=f"Select: {single}", exact=True)
+    both.check()
+    one.check()
+    expect(region.get_by_text("2 selected (2 items)", exact=True)).to_be_visible()
+    one.uncheck()
+    expect(both).to_be_checked()
+    expect(region.get_by_text("1 selected (2 items)", exact=True)).to_be_visible()
+    both.uncheck()
+    one.check()
+    expect(region.get_by_text("1 selected (1 item)", exact=True)).to_be_visible()
+    one.uncheck()
     with page.expect_response("**/listening/pool") as pool:
         page.get_by_role("button", name="Listening test", exact=True).click()
     assert pool.value.status == 201
