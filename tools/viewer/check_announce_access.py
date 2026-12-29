@@ -133,7 +133,7 @@ def check(page: Page, viewer: Viewer) -> None:
     badge(page, viewer, 3)
 
     one = start_recording(radio)
-    page.clock.run_for(16_000)
+    page.clock.run_for(15_000)
     timer = page.get_by_role("timer")
     expect(timer).to_be_visible()
     before = timer.inner_text()
@@ -143,17 +143,23 @@ def check(page: Page, viewer: Viewer) -> None:
         problems.append("the elapsed recording timer was live")
     if not re.search(r"\bA\b.*\brunning\b", spoken(page, RECORDING) or "", re.IGNORECASE):
         problems.append("starting a recording was not announced")
-    page.clock.run_for(2_100)
+    # Let the timer tick before the next poll can rebase it on the server's clock.
+    page.clock.run_for(1_500)
     until(
         page,
         "before => document.querySelector('#strip [role=timer]').textContent !== before",
         arg=before,
     )
+    # Wait for an unchanged-state reply to render before advancing to the following poll.
+    strip = page.get_by_role("region", name="Live recordings")
+    one["save_note"] = "Example status refreshed."
+    page.clock.run_for(2_100)
+    expect(strip.get_by_text("Example status refreshed.", exact=True)).to_be_visible()
     if len(changes(page, RECORDING) or []) != 1:
         problems.append("recording ticks or unchanged polls changed the announcement")
     one.update(state="saving", recorded_s=5)
     page.clock.run_for(2_100)
-    expect(page.locator("#strip").get_by_text("Recording: saving")).to_be_visible()
+    expect(strip.get_by_text("Recording: saving")).to_be_visible()
     if not re.search(r"\bA\b.*\bsaving\b", spoken(page, RECORDING) or "", re.IGNORECASE):
         problems.append("saving the recording was not announced")
     expect(toolbar).to_be_focused()

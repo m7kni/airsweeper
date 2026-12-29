@@ -289,7 +289,9 @@ def twice(page: Page, key: dict[str, str]) -> None:
     added = "Added 4 calls to the queue."
     announcement = page.get_by_role("status").filter(has_text=added)
     expect(announcement).to_have_text(added)
-    expect(page.locator("#toast")).to_have_text(added)
+    notice = page.get_by_role("group", name="Notice", exact=True)
+    expect(notice).to_have_text(added)
+    expect(notice).to_be_visible()
     open_queue(page)
     assert times(page) == ["17:59:50", "17:59:45", "17:59:55", "17:59:55", "18:00:01"]
     shut(page)
