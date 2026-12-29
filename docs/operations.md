@@ -363,7 +363,14 @@ as separate fields. The hopping reader estimates the centre from the
 alternating preamble, even when one tone dominates the payload.
 Both packet readers have been tested on real and synthetic recordings.
 
-Three FSK readers keep private partial messages with no check. Use
+Use `packet-slotted-fsk` on a 22 kHz channel for portable traffic lights.
+A checked reply gives the light's position from 1 to 8 within its set,
+its mode and, when known, its colour and elapsed seconds in that colour.
+The reader checks each burst separately. A weak burst may yield only a
+slot measurement. Neither checked replies nor measurements keep unit
+numbers, raw bytes or bit decisions.
+
+Three FSK readers can keep private partial messages with no check. Use
 `packet-slotted-fsk` for repeated slots, `packet-countdown-fsk` for a descending
 four-bit count and `packet-repeated-block-fsk` for repeated six-byte blocks.
 Choose a channel width of 22, 180 and 49 kHz respectively. They report no
@@ -377,15 +384,17 @@ It keeps the result measured and reports no timetable or maker. Real and
 synthetic recordings tested the factory setting. Synthetic recordings
 also tested other valid programmes.
 
-The slotted reader learns forms within a cut. Slots start at zero. Only the
+For partial messages the slotted reader learns forms within a cut. Slots
+start at zero and do not identify light positions. Only the
 first slot of the short schedule has two states. They are labels for a bit
 pattern. Confidence is the fraction of bits matching the nearest form, the
 fraction of alternating training bits in the countdown packet, or the
 normalised correlation with the repeated block packet's opening symbols.
 These scores describe fit. They cannot give the probability of a correct message.
 The length is a candidate even if individual hard decisions disagree.
-The raw bits keep those decisions, with one for the high tone, packed most
-significant bit first. Use `frame_bits` to discard final padding.
+Only the countdown and repeated block readers in this group keep raw
+decisions, with one for the high tone, packed most significant bit first.
+Use `frame_bits` to discard final padding.
 
 Two more partial readers need an explicit channel. Choose
 `packet-short-sync-fsk` with a 100 kHz width for the short two-tone burst.
