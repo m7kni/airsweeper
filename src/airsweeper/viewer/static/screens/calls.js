@@ -9,6 +9,7 @@ import { statusName, systemName } from "../core/names.js";
 import { button, check, choice, field, fieldErrors } from "../core/parts.js";
 import { playAllButton, playedMarker, readingList } from "../core/player-scan.js";
 import { firstPage, question, resultList } from "../core/results.js";
+import { voiceSettings } from "../panel/shared/voices.js";
 import { band, ticks, times } from "./search.js";
 
 const callFilters = (filters) => ({ kind: "call", call_visibility: filters.call_visibility || "visible" });
@@ -243,6 +244,7 @@ function render(view, ctx) {
   for (const element of [side, ...bars]) size.observe(element);
   window.addEventListener("resize", fit, { signal: ctx.signal });
   ctx.signal.addEventListener("abort", () => size.disconnect(), { once: true });
+  const voices = voiceSettings(ctx.signal);
   function controls() {
     types = h("div");
     people = [person("Talkgroup", "talkgroup", filters, open, ctx.signal), person("Radio", "radio", filters, open, ctx.signal)];
@@ -257,7 +259,8 @@ function render(view, ctx) {
       lengths(filters, open),
       pick("Slot", "field.slot", [["", "Any"], ["1", "1"], ["2", "2"]], filters, open),
       pick("Colour code", "field.colour", [["", "Any"], ...COLOURS], filters, open),
-      types);
+      types,
+      voices);
     offer();
   }
   controls();
