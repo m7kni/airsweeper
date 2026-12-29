@@ -51,12 +51,12 @@ def payload(chips, hit, *, rate=None, inverted=False, retry=False, soft=None):
     """Read one LDRO setting. Only inverted LoRaWAN downlinks may omit the PHY CRC (RP002)."""
     if hit.clock is None or hit.header is None:
         return None
-    length, cr, has_crc = hit.header
+    length, _, has_crc = hit.header
     if length < 2 or (not has_crc and (retry or not inverted or hit.sync != lora.LORAWAN_SYNC)):
         return None
     sf = hit.factor
     size = 1 << sf
-    count, nibbles, first, rows, slow = _shape(hit, retry)
+    count, _, _, _, slow = _shape(hit, retry)
     begin, carrier, frac, half = hit.clock
     begin = 2 * begin + int(half) - (carrier % 2)
     end = begin + 2 * size * count
@@ -73,6 +73,39 @@ def payload(chips, hit, *, rate=None, inverted=False, retry=False, soft=None):
     ).astype("c8")
     tones = fft.fft(data.reshape(count, size) * ref, axis=1)
     lines = np.argmax(abs(tones), axis=1)
+    body = _decode(lines, hit, retry, soft, tones)
+    if body is not None or not has_crc or sf < 11 or retry or slow or soft is not None:
+        return body
+
+    # A mistimed chirp has two peaks one bandwidth apart. Fold their
+    # powers at two samples per chip, then follow the fractional bin
+    # from symbol to symbol. The first eight symbols are 1 modulo 4.
+    # One extra CRC trial (at most 3/65536 including the LDRO retry,
+    # conditional on a header and uniform random check bytes).
+    t = np.arange(2 * size) / 2
+    ref = np.exp(-1j * np.pi * (t * t / size - t + 2 * (frac + carrier // 2) * t / size)).astype(
+        "c8"
+    )
+    data = chips[begin:end].reshape(count, 2 * size)
+    if inverted:
+        data = data.conj()
+    # Bound the scratch space for a full-length SF12 packet.
+    peaks = np.empty(count)
+    for start in range(0, count, 16):
+        batch = data[start : start + 16]
+        power = abs(fft.fft(batch * ref, n=8 * size, axis=1)) ** 2
+        folded = power.reshape(len(batch), 2, -1).sum(axis=1)
+        peaks[start : start + 16] = np.argmax(folded, axis=1) / 4
+    drift = np.unwrap(peaks % 1, period=1)
+    drift += np.rint(np.median((peaks[:8] + 1) % 4 - 2 - drift[:8]))
+    corrected = np.rint(peaks - drift).astype(int) % size
+    return _decode(corrected, hit, retry, soft, tones)
+
+
+def _decode(lines, hit, retry, soft, tones):
+    length, cr, has_crc = hit.header
+    _, nibbles, first, rows, slow = _shape(hit, retry)
+    sf = hit.factor
     words = list(_block(lines[:8], first, sf >= 7))[5:]
     if soft is not None and rows == sf == 8 and has_crc:
         words.extend(soft(tones[8:], cr))

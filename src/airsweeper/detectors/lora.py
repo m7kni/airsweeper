@@ -192,12 +192,18 @@ def _preamble(chips: NDArray[np.complex64], bandwidth_hz: int, factor: int) -> _
         return None
     turn = int(pair[0])
     rest = int(np.median(_apart(ups[: turn - 2], int(ups[0]), 2 * size))) + int(ups[0])
-    halves = _apart(ups[turn - 2 : turn], rest, 2 * size) % (2 * size) / 16
+    # Both [16, 88] and [16, -40] occur for Meshtastic at SF11.
+    # https://github.com/tapparelj/gr-lora_sdr/issues/91#issuecomment-2090505978
+    # Keep the unsigned range too. At SF7 the two conventions coincide.
+    halves = _apart(ups[turn - 2 : turn], rest, 2 * size) / 16
     nearest = np.rint(halves)
     word = None
-    # the shifts of a short chirp go round the circle, so that several words look the same
-    if factor >= 7 and np.all(np.abs(halves - nearest) <= 0.15) and np.all(nearest < 16):
-        word = int(nearest[0]) << 4 | int(nearest[1])
+    if (
+        factor >= 7
+        and np.all(np.abs(halves - nearest) <= 0.15)
+        and np.all((nearest >= -8) & (nearest < 16))
+    ):
+        word = int(nearest[0] % 16) << 4 | int(nearest[1] % 16)
     # The two chirp directions have opposite timing errors and the same
     # frequency error. Their half-bin difference is four times the chip slip.
     slip = round(int(_apart(rest, int(downs[turn]), 2 * size)) / 4)
@@ -262,7 +268,7 @@ def _network(hz: int, bandwidth_hz: int, factor: int, syncs: set[int]) -> str | 
 
 class LoRa:
     name = "lora"
-    version = 2
+    version = 3
     scope: Literal["channel"] = "channel"
     types = ("lora", "meshtastic", "meshcore", "lorawan")
     needs: tuple[str, ...] = ()
