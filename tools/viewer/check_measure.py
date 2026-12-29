@@ -132,6 +132,19 @@ def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
     reads = []
     page.on("request", lambda r: reads.append(r.url) if "/clip.sigmf-data?" in r.url else None)
     a.get_by_text("Inspect samples").click()
+    expect(a).to_contain_text("1200 baud")
+    bits = a.get_by_label("Sliced bits")
+    assert bits.input_value().startswith("01010101")
+    a.get_by_role("button", name="Keep for comparison").click()
+    a.get_by_label("Transform", exact=True).select_option("Invert")
+    a.get_by_role("button", name="Transform bits").click()
+    expect(a.get_by_label("Aligned XOR")).to_contain_text("11111111")
+    bits.fill("010000010100001010000011")
+    a.get_by_label("Field format").fill("ID:16h SUM:8u")
+    expect(a.get_by_text("ID = 0x4142 · SUM = 131")).to_be_visible()
+    expect(a.get_by_text("Possible checks: Sum-8")).to_be_visible()
+    if path := os.getenv("MEASURE_SHOTS"):
+        page.screenshot(path=Path(path) / f"bits-{viewer.theme}.png", full_page=True)
     a.get_by_label("Eye rate (baud)").fill("1200")
     for title in (
         "Amplitude",
@@ -154,6 +167,8 @@ def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
     assert download.value.suggested_filename == "cut.tar"
     band = parse_qs(urlsplit(cut.value.url).query)
     assert band["low"] == [str(CENTRE - 3000)] and band["high"] == [str(CENTRE + 6000)]
+    a.get_by_role("button", name="Run all readers").click()
+    expect(a).to_contain_text("pocsag, flex, dsc-vhf, lj1200, packet-fec", timeout=15000)
     if path := os.getenv("MEASURE_SHOTS"):
         page.screenshot(path=Path(path) / f"plots-{viewer.theme}.png", full_page=True)
     a.get_by_text("Inspect samples").click()
