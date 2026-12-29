@@ -11,10 +11,10 @@ from airsweeper.detectors.base import Context
 from airsweeper.detectors.srd import ShortRange
 from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.synth import generators
-from airsweeper.synth.gen2 import inventory
+from airsweeper.synth.gen2 import inventory, query
 from airsweeper.synth.keying import train
 from airsweeper.synth.scene import Placement
-from airsweeper.trial import analyse, one
+from airsweeper.trial import analyse, examine_iq, one
 
 
 @pytest.mark.parametrize(
@@ -124,3 +124,44 @@ def test_inventory_sidebands_are_not_remote_words(seed: int, jitter: float, remo
 def test_noise_has_no_ook_name(seed: int) -> None:
     seen = analyse([], 434_000_000, 1.0, seed=seed, detectors=["srd"])
     assert all(o.named.type != "ook-device" for o in seen)
+
+
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("repeated", ["single", "continuous", "gaps"])
+def test_reader_sideband_and_simultaneous_short_word(remote, repeated):
+    # Two different round lengths look like a keyed alphabet. Put an
+    # independent short word on one of the reader's sidebands.
+    centre, rate = 866_000_000, 2_000_000
+    rng = np.random.default_rng(1)
+    packet = query(24, "DSB")
+    iq = np.ones(rate // 2, np.complex64)
+    at = 3000
+    while at + len(packet) < len(iq):
+        iq[at : at + len(packet)] = packet
+        at += rng.choice([4800, 11600])
+    noise = rng.normal(size=len(iq)) + 1j * rng.normal(size=len(iq))
+    iq = ((iq + 0.01 * noise) * 0.5).astype(np.complex64)
+    offset = 290_000
+    if remote:
+        word = (
+            train(0.0004, rate, repeats=6, remote=True)
+            if repeated == "gaps"
+            else train(0.0004, rate, repeats=16)
+        )
+        iq[: len(word)] += 0.12 * word * np.exp(2j * np.pi * offset * np.arange(len(word)) / rate)
+    if repeated == "gaps":
+        iq = np.pad(iq, (0, 80000))
+    if repeated != "single":
+        iq = np.tile(iq, 3)
+    seen = examine_iq(iq, centre, rate)
+    assert sum(o.named.type == "rfid-uhf" for o in seen) == 1
+    words = [
+        o
+        for o in seen
+        if o.named.type == "ook-device" and abs(o.candidate.centre_hz - centre - offset) < 4000
+    ]
+    assert len(words) == int(remote)
+    if remote:
+        assert words[0].named.certainty == (
+            Certainty.MEASURED if repeated == "gaps" else Certainty.LIKELY
+        )

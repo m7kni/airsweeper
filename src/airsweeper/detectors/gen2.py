@@ -9,8 +9,8 @@ from scipy.ndimage import binary_closing, binary_opening, maximum_filter1d, unif
 
 from airsweeper import gen2
 from airsweeper.candidates import merge_spans
-from airsweeper.detectors.base import Context, SliceSubject
-from airsweeper.model import Candidate, Certainty, Evidence, Fact, Span, score_count
+from airsweeper.detectors.base import Context, Inventory, SliceSubject
+from airsweeper.model import Candidate, Certainty, Evidence, Fact, Span, overlap_s, score_count
 
 _RATE = 2_000_000
 _PASSBAND_HZ = 650_000
@@ -66,9 +66,107 @@ def _calibrated(iq: NDArray[np.complex64], start: int) -> tuple[float, float] | 
     return float(tari), offset
 
 
+def _sidebands(subject: SliceSubject, reader: Candidate, carrier: float) -> dict[int, Certainty]:
+    """Find copies of the reader modulation on opposite sides of its carrier."""
+    survey = subject.survey
+    # Neither side may wrap at the recording edge or include the reference.
+    limit = min(0.4 * _RATE, survey.rate_hz / 2 - abs(carrier - survey.centre_hz))
+    windows: dict[float, list[Candidate]] = {}
+    for c in subject.candidates:
+        if not (c.high_hz < carrier - 80_000 or c.low_hz > carrier + 80_000):
+            continue
+        if max(abs(c.high_hz - carrier), abs(c.low_hz - carrier)) >= limit:
+            continue
+        shared = overlap_s(c.spans, reader.spans)
+        if shared < 0.9 * c.on_air_s:
+            continue
+        for start in _windows(c, reader, shared):
+            windows.setdefault(start, []).append(c)
+
+    # Share the tuned cut and FFT across simultaneous candidates. A mismatch
+    # in any sampled window leaves the candidate free to keep its own name.
+    matched: dict[int, Certainty] = {}
+    for start, candidates in windows.items():
+        iq = subject.tune(carrier, _RATE, start, 0.08, _RATE)
+        hits = _mirrors(iq, carrier, candidates)
+        for c in candidates:
+            matched[c.id] = min(
+                matched.get(c.id, Certainty.MEASURED), hits.get(c.id, Certainty.UNKNOWN)
+            )
+    return {index: level for index, level in matched.items() if level}
+
+
+def _windows(candidate: Candidate, reader: Candidate, shared: float) -> set[float]:
+    """Sample early, middle and late in shared airtime, skipping silent gaps."""
+    starts = set()
+    targets = [shared * fraction for fraction in (0.9, 0.5, 0.1)]
+    elapsed = 0.0
+    i = 0
+    for span in candidate.spans:
+        while i < len(reader.spans) and reader.spans[i].start < span.stop:
+            active = reader.spans[i]
+            begin = max(active.start, span.start)
+            duration = max(0.0, min(active.stop, span.stop) - begin)
+            while targets and targets[-1] < elapsed + duration:
+                at = begin + targets.pop() - elapsed
+                # Align nearby probes while keeping the active instant inside.
+                starts.add(max(0, round(at / 0.04) - 1) * 0.04)
+            if not targets:
+                return starts
+            elapsed += duration
+            if active.stop > span.stop:
+                break
+            i += 1
+    return starts
+
+
+def _mirrors(
+    iq: NDArray[np.complex64], carrier: float, candidates: list[Candidate]
+) -> dict[int, Certainty]:
+    # Remove the slowly changing carrier phase. Real amplitude modulation
+    # then has conjugate sidebands, including the phase of each pulse edge.
+    cw = uniform_filter1d(iq, 128)
+    iq *= cw.conj() / np.maximum(abs(cw), max(1e-12, 0.1 * float(abs(cw).max())))
+    size = 1024
+    blocks = iq[: iq.size // size * size].reshape(-1, size)
+    if len(blocks) < 16:
+        return {}
+    spectrum = np.fft.fft(blocks * np.hanning(size).astype(np.float32))
+    hz = np.fft.fftfreq(size, 1 / _RATE)
+    # Compare the timing of the outer marks with the close-in reader pulses.
+    reference = np.linalg.norm(spectrum[:, (abs(hz) > 20_000) & (abs(hz) < 80_000)], axis=1)
+    matched: dict[int, Certainty] = {}
+    for candidate in candidates:
+        bins = np.flatnonzero(
+            (candidate.low_hz <= carrier + hz) & (carrier + hz <= candidate.high_hz)
+        )
+        if not bins.size:
+            continue
+        side, mirror = spectrum[:, bins], spectrum[:, -bins].conj()
+        power = np.vdot(side, side).real + np.vdot(mirror, mirror).real
+        # Normalise by both powers so an unrelated strong tone on
+        # either side counts against a match even if its timing agrees.
+        if power <= 0:
+            continue
+        symmetry = 2 * np.vdot(side, mirror).real / power
+        if symmetry < 0.8:
+            continue
+        marks = np.linalg.norm(side, axis=1)
+        if not marks.std() or not reference.std():
+            continue
+        timing = np.corrcoef(marks, reference)[0, 1]
+        # Repeated inventories can even repeat a whole apparent word.
+        # Require closer agreement to explain a measured repetition.
+        if symmetry > 0.9 and timing > 0.98:
+            matched[candidate.id] = Certainty.MEASURED
+        elif timing > 0.9:
+            matched[candidate.id] = Certainty.LIKELY
+    return matched
+
+
 class Gen2:
     name = "rfid-gen2"
-    version = 1
+    version = 3
     scope: Literal["slice"] = "slice"
     types = ("rfid-uhf",)
     needs: tuple[str, ...] = ()
@@ -124,12 +222,13 @@ class Gen2:
                         continue
                     if all(abs(hz - carrier) > slack for hz in named_carriers):
                         named_carriers.append(float(carrier))
-                        yield Evidence(
+                        yield Inventory(
                             "rfid-uhf",
                             Certainty.MEASURED,
                             score_count(len(matched), _MIN_QUERIES),
                             {"queries": len(matched), "tari_us": float(np.median(matched))},
                             candidate,
+                            sidebands=_sidebands(subject, candidate, float(carrier)),
                         )
                     break
 

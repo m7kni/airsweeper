@@ -19,7 +19,7 @@ from scipy import signal
 from airsweeper import diagnostics
 from airsweeper.channel import Channel
 from airsweeper.diagnostics import run_program
-from airsweeper.model import Candidate, Evidence, Fact
+from airsweeper.model import Candidate, Certainty, Evidence, Fact
 from airsweeper.sigmf import Reader
 from airsweeper.survey import Survey
 
@@ -36,6 +36,13 @@ class ToolError(Exception):
         super().__init__(f"{program}: {reason}")
         self.program = program
         self.reason = reason
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Inventory(Evidence):
+    """A tag reader, with the candidates that are only copies of its modulation."""
+
+    sidebands: Mapping[int, Certainty]
 
 
 @dataclass(frozen=True, slots=True)

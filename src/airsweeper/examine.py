@@ -18,7 +18,7 @@ from airsweeper.catalogue import Analysis, Observed
 from airsweeper.channel import WIDEST_HZ, Channel, Channeliser, measure
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.artefact import CLIPPED, Artefacts
-from airsweeper.detectors.base import Context, Detector, SliceSubject, ToolError
+from airsweeper.detectors.base import Context, Detector, Inventory, SliceSubject, ToolError
 from airsweeper.detectors.burst_formats import LENGTH_FORMAT, BurstFormats
 from airsweeper.model import Candidate, Certainty, Finding, Measurements, Span, overlap_s
 from airsweeper.naming import Named, check, from_findings
@@ -436,19 +436,29 @@ class Examiner:
                     time.monotonic() - verifying
                 )
         inside |= self._explained(found, findings)
+        sidebands = {
+            index: level
+            for rows in findings.values()
+            for row in rows
+            if isinstance(row.evidence, Inventory)
+            for index, level in row.evidence.sidebands.items()
+        }
         self.step("naming")
         observations = []
         combs = [c for c in found if c.teeth]
         for c in found:
             own = tuple(findings.get(c.id, ()))
             named = from_findings(c, measured.get(c.id), own, self.plan, self.taxonomy)
-            # One tone of a decoded FSK burst looks keyed on and off. Keep its
-            # findings, but a general guess cannot name a second transmitter.
+            # A single FSK tone or a mirrored reader sideband can look keyed.
+            # Keep the findings. Only a close mirror explains repeated words.
             if (
                 c.id in inside
                 and named.type
                 and named.certainty == Certainty.LIKELY
                 and self.taxonomy[named.type].general
+            ) or (
+                named.type == "ook-device"
+                and named.certainty <= sidebands.get(c.id, Certainty.UNKNOWN)
             ):
                 named = Named(None, Certainty.UNKNOWN)
             if named.type and not c.teeth and self._is_tooth(c, named.type, combs):
