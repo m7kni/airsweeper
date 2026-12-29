@@ -130,6 +130,46 @@ def enable(client: TestClient, count: int = 0, **rule) -> str:
     return post(client, "/save", preview(client, rule, count))["id"]
 
 
+def test_edit_and_snooze_keep_history_without_replaying_matches(world: World) -> None:
+    client = world.browser()
+    key = enable(client, name="Light", when="word", word="lantern")
+    world.load("first", ("lantern", 1), ("moon", 2))
+    catch_up(world)
+    old = inbox(client)["Light"]
+    assert old["unread"]["count"] == 1
+    assert "revision" in old, "No alert revision for checked edits"
+    draft = {
+        "edit": key,
+        "revision": old["revision"],
+        "name": "Night",
+        "when": "word",
+        "word": "moon",
+    }
+    approved = preview(client, draft, 1)
+    assert post(client, "/save", approved)["id"] == key
+    post(client, "/save", approved, 409)
+    current = inbox(client)["Night"]
+    assert current["unread"] == old["unread"]
+    path = f"/{key}/snooze"
+    post(client, path, {"minutes": -1, "revision": current["revision"]}, 400)
+    post(client, path, {"minutes": 60, "revision": current["revision"]})
+    world.load("quiet", ("moon", 3))
+    catch_up(world)
+    paused = inbox(world.browser())["Night"]
+    assert paused["snoozed_until"] and paused["unread"] == old["unread"]
+    assert world.pg.execute("SELECT count(*) FROM viewer.alert_delivery").fetchone() == (0,)
+    world.pg.execute(
+        "UPDATE viewer.follow SET alert=alert || jsonb_build_object('snoozed_until',now()-interval '1 minute')"
+    )
+    world.load("quiet", ("moon", 3), version="2")
+    world.load("next", ("lantern", 4), ("new moon", 5))
+    catch_up(world)
+    resumed = inbox(client)["Night"]
+    assert not resumed.get("snoozed_until")
+    assert resumed["unread"]["count"] == 2
+    assert resumed["unread"]["items"][1:] == old["unread"]["items"]
+
+
 def test_plain_words_find_public_edits_on_encrypted_calls(world: World) -> None:
     client = world.browser()
     public: dict = {"name": "Public", "search": {"q": "orchard spindle plum"}}
