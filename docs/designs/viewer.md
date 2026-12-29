@@ -70,7 +70,7 @@ One key can exist in two recordings. `ids.find` then returns both items with `se
 
 A list runs from newest to oldest, by time, then short key, then recording. The next page starts after the last item, so items with the same time are neither repeated nor lost.
 
-The first page also fixes a marker, the highest event number at that moment. Later pages leave out higher numbers, and `paging.arrivals` counts them. The marker is a row number, so it is encrypted inside the page token. The key lasts as long as the process. After a restart an old token gets the error `list_expired`.
+The first page also fixes a marker, the highest event number at that moment. Later pages leave out higher numbers, and `paging.arrivals` counts them. The marker is a row number, so it is encrypted inside the page token. By default a restart expires old tokens (`list_expired`). To keep them working, [configure the same paging file](../viewer/search.md) for each process serving the database.
 
 The marker is safe because loads commit in number order. Every loader takes the same transaction lock before it draws event numbers, and holds it until it commits. A new loader must do the same. `tests/viewer/test_paging.py` runs two loads at once to prove it.
 

@@ -14,6 +14,7 @@ import hmac
 import secrets
 import struct
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, LiteralString
@@ -27,7 +28,8 @@ from airsweeper.viewer.errors import Problem
 COUNTED = 10_000
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _PLACE = struct.Struct(">Qq16s16s")
-_KEY = secrets.token_bytes(32)
+_TEMPORARY = secrets.token_bytes(32)
+_KEY = ContextVar("paging_key", default=_TEMPORARY)
 _NIL = UUID(int=0)
 
 
@@ -47,7 +49,7 @@ class Page:
 
 
 def _mask(nonce: bytes) -> bytes:
-    return hashlib.shake_256(_KEY + nonce).digest(_PLACE.size)
+    return hashlib.shake_256(_KEY.get() + nonce).digest(_PLACE.size)
 
 
 def _xor(a: bytes, b: bytes) -> bytes:
@@ -55,10 +57,10 @@ def _xor(a: bytes, b: bytes) -> bytes:
 
 
 def _seal(place: _Place) -> str:
-    """Hide the marker, because it is a row number. The key lasts as long as this process."""
+    """Hide the marker, because it is a row number. Use the current viewer's key."""
     micros = (place.t - _EPOCH) // timedelta(microseconds=1)
     plain = _PLACE.pack(place.marker, micros, place.uid.bytes, place.recording.bytes)
-    tag = hmac.digest(_KEY, plain, "sha256")
+    tag = hmac.digest(_KEY.get(), plain, "sha256")
     return base64.urlsafe_b64encode(tag + _xor(plain, _mask(tag))).rstrip(b"=").decode()
 
 
@@ -68,7 +70,7 @@ def _open(text: str) -> _Place:
         tag, plain = raw[:32], _xor(raw[32:], _mask(raw[:32]))
     except ValueError:
         tag, plain = b"", b""
-    if not hmac.compare_digest(tag, hmac.digest(_KEY, plain, "sha256")):
+    if not hmac.compare_digest(tag, hmac.digest(_KEY.get(), plain, "sha256")):
         raise Problem("list_expired", "This list has expired. Load it again from the start.", 410)
     marker, micros, uid, recording = _PLACE.unpack(plain)
     return _Place(

@@ -38,6 +38,7 @@ class Settings:
     cleaner: tuple[Path, ...]  # the Python and the model for cleaned copies, or empty
     live: str
     alert_webhook: str = field(default="", kw_only=True)
+    paging_key: bytes | None = field(default=None, kw_only=True, repr=False)
     alert_targets: tuple[webhook.Listener, ...] = field(default=(), kw_only=True)
     allow_redecode: bool | None = field(default=None, kw_only=True)  # None: loopback only
     export_limit_bytes: int = EXPORT_LIMIT_BYTES
@@ -130,6 +131,17 @@ def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Setting
         raise ConfigError("viewer.port must be from 1 to 65535")
     if raw.export_limit_bytes < 1:
         raise ConfigError("viewer.export_limit_bytes must be positive")
+    paging_key = None
+    if (key_file := os.environ.get("AIRSWEEPER_PAGING_KEY_FILE")) is not None:
+        try:
+            paging_key = bytes.fromhex(private(base / key_file))
+            if len(paging_key) != 32:
+                raise ValueError
+        except (OSError, ValueError) as error:
+            message = (
+                "AIRSWEEPER_PAGING_KEY_FILE needs a private file containing 32 hex-encoded bytes"
+            )
+            raise ConfigError(message) from error
     allow_redecode = os.environ.get("AIRSWEEPER_ALLOW_REDECODE")
     if allow_redecode not in (None, "true", "false"):
         raise ConfigError("AIRSWEEPER_ALLOW_REDECODE must be true or false")
@@ -193,6 +205,7 @@ def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Setting
         read_dsn=_dsn("read_dsn_file", raw.read_dsn_file, base),
         edit_dsn=_dsn("edit_dsn_file", raw.edit_dsn_file, base) if raw.edit_dsn_file else "",
         alert_webhook=raw.alert_webhook,
+        paging_key=paging_key,
         alert_targets=tuple(targets),
         allow_redecode=None if allow_redecode is None else allow_redecode == "true",
         roots=roots,
