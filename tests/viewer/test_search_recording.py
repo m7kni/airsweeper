@@ -90,21 +90,14 @@ def test_saved_boundary_work(postgres) -> None:
     assert 0 < reads(plan[0][0]["Plan"]) < 100, "saved boundaries scanned unrelated calls"
 
 
-def test_reconcile_recording_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
-    pg, dsn = postgres
-    _monthly(pg)
-    # 200 messages at the same time, next to one frame and one call.
-    pg.execute("""INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
-        SELECT e.event_key,r.uid,e.kind::text,'example',e.freq_hz,e.t,e.sample_start,e.id,true
-        FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
-        WHERE e.recording_id=1 ON CONFLICT DO NOTHING""")
-    numbers = [n for (n,) in pg.execute("SELECT id FROM viewer.item WHERE sample<=202")]
-    assert len(numbers) == 202
+def _reconcile_work(dsn, monkeypatch, numbers):
     execute = AsyncCursor.execute
-    frames = 0
+    frames = bitmap = 0
 
     def count(node):
-        nonlocal frames
+        nonlocal frames, bitmap
+        if node["Node Type"] == "Bitmap Index Scan":
+            bitmap += node["Actual Loops"] * node["Actual Rows"]
         if node.get("Relation Name", "").startswith("frame_"):
             frames += node["Actual Loops"] * (
                 node["Actual Rows"] + node.get("Rows Removed by Filter", 0)
@@ -129,6 +122,82 @@ def test_reconcile_recording_work(postgres, monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(AsyncCursor, "execute", measure)
     asyncio.run(reconcile())
+    return frames, bitmap
+
+
+def test_frame_links_after_a_move(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg, dsn = postgres
+    _monthly(pg)
+    # Both ends of the inclusive window, a clear move, two candidates and a missing item.
+    pg.execute(
+        """INSERT INTO event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,
+                          bandwidth_hz,protocol_id,decoder_id,kind,checked,encrypted)
+        SELECT '2025-01-01Z'::timestamptz+ms*interval '1 millisecond',i,400012500,
+            left(k,32)::uuid,decode(k,'hex'),1,12500,1,1,'frame','passed',false
+        FROM (SELECT i,ms,encode(sha256(int8send(i::bigint)),'hex') k
+            FROM (VALUES (31001,1000),(31002,1500),(31003,2001),(31004,3000),(31005,3300))
+                x(i,ms)) a;
+        INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
+        SELECT e.event_key,r.uid,'frame','example',e.freq_hz,e.t,e.sample_start,e.id,true
+        FROM event e JOIN recording r ON r.id=e.recording_id WHERE e.sample_start IN (31001,31002);
+        INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
+        SELECT encode(sha256(int8send(i::bigint)),'hex'),r.uid,'frame','example',400012500,
+            r.start+ms*interval '1 millisecond',i,0,true
+        FROM recording r CROSS JOIN (VALUES (32001,2100),(32002,3100),(32003,4000)) x(i,ms)
+        WHERE r.id=1;""",
+        prepare=False,
+    )
+    numbers = [n for (n,) in pg.execute("SELECT id FROM viewer.item WHERE sample>30000")]
+    _reconcile_work(dsn, monkeypatch, numbers)
+    assert pg.execute("""SELECT sample,state,alone FROM viewer.item WHERE sample>30000
+        ORDER BY sample""").fetchall() == [
+        (31001, "linked", False),
+        (31002, "linked", False),
+        (31003, "linked", True),
+        (32002, "look", True),
+        (32003, "look", True),
+    ]
+    assert pg.execute("""SELECT before->>'sample',after->>'sample' FROM viewer.change
+        WHERE kind='link'""").fetchall() == [("32001", "31003")]
+
+
+def test_edited_frame_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg, dsn = postgres
+    _monthly(pg)
+    pg.execute(
+        """INSERT INTO event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,
+                          bandwidth_hz,protocol_id,decoder_id,kind,checked,encrypted)
+        SELECT '2025-01-01Z'::timestamptz+i*interval '70 milliseconds',i,400012500+12500*(i%40),
+            left(k,32)::uuid,decode(k,'hex'),1+(i-30001)/5000,12500,1,1,'frame','passed',false
+        FROM (SELECT i,encode(sha256(int8send(i)),'hex') k FROM generate_series(30001,180000) i) a;
+        INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
+        SELECT e.event_key,r.uid,'frame','example',e.freq_hz,e.t,e.sample_start,e.id,false
+        FROM event e JOIN recording r ON r.id=e.recording_id
+        WHERE e.recording_id=1 AND e.sample_start BETWEEN 30001 AND 30100;
+        ANALYZE viewer.item;""",
+        prepare=False,
+    )
+    pg.execute("VACUUM (ANALYZE) frame")
+    numbers = [n for (n,) in pg.execute("SELECT id FROM viewer.item WHERE sample>30000")]
+    assert len(numbers) == 100
+    frames, bitmap = _reconcile_work(dsn, monkeypatch, numbers)
+    assert pg.execute(
+        "SELECT count(*) FROM viewer.item WHERE sample>30000 AND alone"
+    ).fetchone() == (100,)
+    assert 0 < frames + bitmap < 5000, "neighbour checks rescanned the recording"
+
+
+def test_reconcile_recording_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg, dsn = postgres
+    _monthly(pg)
+    # 200 messages at the same time, next to one frame and one call.
+    pg.execute("""INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
+        SELECT e.event_key,r.uid,e.kind::text,'example',e.freq_hz,e.t,e.sample_start,e.id,true
+        FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+        WHERE e.recording_id=1 ON CONFLICT DO NOTHING""")
+    numbers = [n for (n,) in pg.execute("SELECT id FROM viewer.item WHERE sample<=202")]
+    assert len(numbers) == 202
+    frames, _ = _reconcile_work(dsn, monkeypatch, numbers)
     assert pg.execute("""SELECT kind,alone,count(*) FROM viewer.item
         WHERE sample<=202 GROUP BY kind,alone ORDER BY kind""").fetchall() == [
         ("call", True, 1),
