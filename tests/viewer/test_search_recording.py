@@ -7,7 +7,7 @@ from psycopg import AsyncConnection, AsyncCursor
 
 from airsweeper.harvest import leases, replica
 from airsweeper.viewer import migrate
-from airsweeper.viewer.edits import items
+from airsweeper.viewer.edits import boundaries, items
 from airsweeper.viewer.refresh import rules, search_items
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -46,6 +46,48 @@ def _monthly(pg) -> None:
         ANALYZE hot_event; ANALYZE frame; ANALYZE recording;""",
         prepare=False,
     )
+
+
+def test_saved_boundary_work(postgres) -> None:
+    pg, _ = postgres
+    _monthly(pg)
+    pg.execute(
+        """INSERT INTO event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,
+                          bandwidth_hz,protocol_id,decoder_id,kind,checked,encrypted)
+        SELECT '2025-01-01Z'::timestamptz+i*interval '1 second',i,400000000,
+            left(k,32)::uuid,decode(k,'hex'),1+i%100,12500,1,1,'call','passed',false
+        FROM (SELECT i,encode(sha256(int8send(i)),'hex') k FROM generate_series(30001,32000) i) a;
+        INSERT INTO call(event_id,status,observed_encrypted,observed_available,restricted)
+        SELECT id,'ok',false,true,false FROM event WHERE sample_start>30000;
+        INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
+        SELECT e.event_key,r.uid,'call','example',e.freq_hz,e.t,e.sample_start,e.id,true
+        FROM event e JOIN recording r ON r.id=e.recording_id WHERE e.sample_start BETWEEN 30001 AND 30007;
+        INSERT INTO viewer.edit(item,kind,subject,source,value)
+        SELECT i.id,'boundary','','hand',CASE WHEN p.id IS NULL THEN '"start"'::jsonb
+            ELSE jsonb_build_object('key',p.key,'recording',p.recording) END
+        FROM viewer.item i LEFT JOIN viewer.item p ON p.sample=i.sample-1 WHERE i.sample>30000;
+        ANALYZE hot_event; ANALYZE viewer.item; ANALYZE viewer.edit;""",
+        prepare=False,
+    )
+    calls = [
+        n for (n,) in pg.execute("SELECT event FROM viewer.item WHERE sample>30000 ORDER BY sample")
+    ]
+    assert len(calls) == 7
+    assert {row[:2] for row in pg.execute(boundaries._DECISIONS)} == set(
+        zip(calls, [None, *calls[:-1]], strict=True)
+    )
+    plan = pg.execute(
+        "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + boundaries._DECISIONS
+    ).fetchone()
+    assert plan is not None
+
+    def reads(node):
+        hits = 0
+        if node.get("Relation Name") == "hot_event":
+            hits = node["Actual Rows"] * node["Actual Loops"]
+        return hits + sum(reads(child) for child in node.get("Plans", []))
+
+    assert 0 < reads(plan[0][0]["Plan"]) < 100, "saved boundaries scanned unrelated calls"
 
 
 def test_reconcile_recording_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
