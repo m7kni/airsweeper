@@ -63,6 +63,26 @@ def test_replace_primary_keeps_other_receiver(world: World) -> None:
     assert membership() == (key, 0, None)
 
 
+def test_receiver_correction_reconsiders_copies(world: World) -> None:
+    pg = world.pg
+    call, recording, original, corrected = pg.execute(
+        """SELECT m.call,r.id,r.radio,s.radio FROM radio.conversation_members m
+        JOIN radio.event a ON a.id=m.call JOIN radio.event b ON b.id=m.copy_of
+        JOIN radio.recording r ON r.id=a.recording_id JOIN radio.recording s ON s.id=b.recording_id
+        WHERE r.radio<>s.radio LIMIT 1"""
+    ).fetchone()
+
+    def correct(receiver):
+        pg.execute("UPDATE radio.recording SET radio=%s WHERE id=%s", (receiver, recording))
+        group(world)
+        return pg.execute(
+            "SELECT copy_of FROM radio.conversation_members WHERE call=%s", (call,)
+        ).fetchone()[0]
+
+    assert correct(corrected) is None, "copy survived a receiver correction"
+    assert correct(original) is not None
+
+
 def test_distant_call_keeps_conversations(world: World) -> None:
     def versions() -> dict:
         return dict(world.pg.execute("SELECT id,xmin::text FROM radio.conversations"))
