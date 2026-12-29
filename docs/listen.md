@@ -969,6 +969,10 @@ adds the channel offset. M17 data uses the sample of the checked setup frame.
 For dsd-fme a unique checked DMR link header takes precedence (`time_basis=link`).
 Otherwise the reader uses the first voice burst (`time_basis=frame`) when the
 slot, file order, audio length and any known caller details give just one start.
+On late entry the decoder may report colour zero. Zero is a valid colour, so
+only checked links agreeing on the slot, both addresses and one other colour
+can correct it. A slot alone is not enough.
+
 A WAV can cover several runs separated by pauses. It stays one file timed from
 the first run. Its duration counts audio, not the gaps. For a unique placement
 the database also keeps `voice_runs`, pairs of start and stop times in seconds

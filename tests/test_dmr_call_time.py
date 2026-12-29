@@ -209,6 +209,25 @@ def test_late_entry_colour(tmp_path, monkeypatch, case):
         assert call["encrypted"] is None and call["file"]
 
 
+def test_late_entry_colour_header_and_direct_association(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    iq, tx = _input(monkeypatch, [6], [], [(1, f.SOURCE, 0.36)], code=0, header=True)
+    rows, _ = listen_dmr.read(iq, 48000)
+    [placed], _ = decoder.decode(decoder.Dsd(), tmp_path, tx, iq, rows)
+    assert placed.basis == "link" and placed.code == "CC 05"
+    [original], _ = decoder.Dsd().read(tmp_path, tx)
+    assert original.code == "CC 00"
+    [(matched, fields)] = listen_dmr.voice_calls([original], rows, tx)
+    assert matched.code == "CC 05" and fields["colour"] == 5
+    mark = (0.32, {"type": "privacy header", "slot": 1, "colour": 0, "protected": True})
+    [(withheld, _)] = listen_dmr.voice_calls([original], rows, tx, [mark])
+    assert withheld.encrypted and not withheld.wav
+    for missing in (replace(original, slot=None), replace(original, talkgroup="0")):
+        [(unchanged, _)] = listen_dmr.voice_calls([missing], rows, tx)
+        assert unchanged == missing
+
+
 def test_voice_runs_use_recording_clock(tmp_path, monkeypatch):
     iq, tx = _input(monkeypatch, [6, 54], [], [(1, 2, 0.72)])
     [call] = _harvest(tmp_path, monkeypatch, iq, tx, start=7)

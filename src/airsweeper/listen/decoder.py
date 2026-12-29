@@ -57,6 +57,7 @@ class Call:
     frames: bytes = field(default=b"", repr=False)
     burst: bool = False  # an indication in one burst, which has no speech and belongs to no call
     voice_runs: tuple[tuple[int, int], ...] = ()  # observed DMR intervals on the channel clock
+    reported_zero: bool = False  # a checked colour replaced the decoder's zero
 
 
 class Decoder(Protocol):
@@ -305,11 +306,21 @@ def _locate(
             headers[pair].append((at, fields))
     timed = []
     for call in calls:
+        candidate = listen_dmr.corroborate(call, dmr_rows) if tx.mode == "dmr" else call
+        if candidate is None:
+            timed.append(call)
+            continue
         pair = call.source, call.talkgroup
         starts = []
         previous = -RATE
         for at, fields in headers.get(pair, []):
-            if not listen_dmr.matches_identity(call, fields):
+            # An embedded link can corroborate a late entry, but its first
+            # successful check can be several frames after the first sync.
+            if candidate.reported_zero and (
+                fields.get("kind") == "voice" or fields.get("slot") != call.slot
+            ):
+                continue
+            if not listen_dmr.matches_identity(candidate, fields):
                 continue
             if at - previous > RATE // 2:
                 starts.append(at)
@@ -319,7 +330,7 @@ def _locate(
             and not call.encrypted
             and sum((c.source, c.talkgroup) == pair for c in calls) == 1
         ):
-            call = replace(call, sample=starts[0], basis="link")
+            call = replace(candidate, sample=starts[0], basis="link")
         timed.append(call)
     if tx.mode == "dmr":
         timed = listen_dmr.locate_voice(timed, dmr_rows, tx)

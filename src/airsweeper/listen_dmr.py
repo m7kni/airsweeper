@@ -1953,6 +1953,38 @@ def _voice_runs(syncs, rows, slot):
     return result
 
 
+def corroborate(call, rows, *, timed=False, origin=0):
+    """Resolve a late-entry zero only from checked links naming the file on its slot.
+
+    Zero is also a real colour. Conflicting observations give no candidate,
+    not permission to choose the first colour or to match by slot alone.
+    """
+    if (
+        call.code not in ("CC 0", "CC 00")
+        or call.slot not in (1, 2)
+        or call.source in ("", "0")
+        or call.talkgroup in ("", "0")
+        or call.basis == "range"
+    ):
+        return call
+    colours = {
+        link["colour"]
+        for delay, check, link in rows
+        if check
+        and link.get("type") in ("voice link header", "voice link terminator")
+        and link.get("slot") == call.slot
+        and str(link.get("source")) == call.source
+        and str(link.get("destination")) == call.talkgroup
+        and link.get("colour") is not None
+        and (not timed or _near(call, origin + round(delay * RATE)))
+    }
+    if len(colours) > 1:
+        return None
+    if not colours or 0 in colours:
+        return call
+    return replace(call, code=f"CC {colours.pop():02d}", reported_zero=True)
+
+
 def _placements(call, runs, first):
     # A file may join consecutive runs across silence. Count the audio,
     # not the gaps. The last superframe may end after just one cycle.
@@ -2004,20 +2036,22 @@ def locate_voice(calls, rows, tx):
         choices = []
         earliest = 0
         for i in indices:
-            options = [p for p in _placements(calls[i], runs, tx.first) if p[0] >= earliest]
+            candidate = corroborate(calls[i], rows)
+            if candidate is None:
+                break
+            options = [p for p in _placements(candidate, runs, tx.first) if p[0] >= earliest]
             if not options:
                 break
             earliest = min(p[1] for p in options)
-            choices.append((i, options))
+            choices.append((i, candidate, options))
         else:
             latest = len(runs)
-            for i, options in reversed(choices):
+            for i, call, options in reversed(choices):
                 possible = [p for p in options if p[1] <= latest]
                 latest = max(p[0] for p in possible)
                 if len(possible) != 1:
                     continue
                 start, end, sample = possible[0]
-                call = calls[i]
                 if call.basis in ("elapsed", "onset"):
                     call = replace(call, sample=sample, basis="frame")
                 # Keep the exact same non-overlapping assignment for timing and
@@ -2027,7 +2061,15 @@ def locate_voice(calls, rows, tx):
                     at = tx.first + sync - 54 * SPS
                     stop = min(tx.stop, at + round(count * 0.36 * RATE))
                     spans.append((at, stop))
-                calls[i] = replace(call, voice_runs=tuple(spans))
+                placed = replace(call, voice_runs=tuple(spans))
+                if call.reported_zero and not calls[i].reported_zero:
+                    # A different file of the same pair can be far away on
+                    # this transmission. It cannot supply this file's colour.
+                    original = replace(placed, code=calls[i].code, reported_zero=False)
+                    local = corroborate(original, rows, timed=True, origin=tx.first)
+                    if local is None or not local.reported_zero:
+                        continue
+                calls[i] = placed
     return calls
 
 
@@ -2035,13 +2077,24 @@ def _intervals(call):
     return call.voice_runs or ((call.sample, call.sample + round(call.seconds * RATE)),)
 
 
-def _can_take_link(call, sample, link):
+def _near(call, sample):
     # Allow two slot cycles for the vocoder's estimated WAV onset and end.
     margin = round(0.12 * RATE)
-    if not (call.basis == "link" and sample == call.sample) and not any(
+    return (call.basis == "link" and sample == call.sample) or any(
         start - margin <= sample <= end + margin for start, end in _intervals(call)
-    ):
+    )
+
+
+def _can_take_link(call, sample, link):
+    if not _near(call, sample):
         return False
+    if (
+        call.reported_zero
+        and link.get("colour") == 0
+        and (link["type"] == "privacy header" or link.get("protected"))
+    ):
+        # A corroborated colour must not discard an existing zero-colour veto.
+        return matches_identity(replace(call, code="CC 00"), link)
     return matches_identity(call, link)
 
 
@@ -2216,6 +2269,17 @@ def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
     """
     from airsweeper.listen.decoder import Call
 
+    # Direct callers can supply timed files without going through _locate.
+    # A conflict must not turn a literal zero into positive clear evidence.
+    resolved = [
+        corroborate(
+            call,
+            (row for row in rows if tx.first <= round(row[0] * RATE) < tx.stop),
+            timed=True,
+        )
+        for call in decoded
+    ]
+    decoded = [one or call for one, call in zip(resolved, decoded, strict=True)]
     assigned = [[] for _ in decoded]
     separate = []
     # Every checked link and decoded call boundary interrupts a run unless
@@ -2233,7 +2297,9 @@ def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
         owners = [
             i
             for i, call in enumerate(candidates)
-            if call.basis != "range" and _can_take_link(call, sample, link)
+            if call.basis != "range"
+            and (resolved[i] is not None or link["type"] == "privacy header" or link["protected"])
+            and _can_take_link(call, sample, link)
         ]
         unique = sample not in timeline
         timeline[sample] = None
