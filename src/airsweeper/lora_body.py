@@ -47,7 +47,7 @@ def seconds(hit, *, retry=False):
     return (hit.clock[0] + _shape(hit, retry)[0] * (1 << hit.factor)) / hit.bandwidth_hz
 
 
-def payload(chips, hit, *, rate=None, inverted=False, retry=False):
+def payload(chips, hit, *, rate=None, inverted=False, retry=False, soft=None):
     """Read one LDRO setting. Only inverted LoRaWAN downlinks may omit the PHY CRC (RP002)."""
     if hit.clock is None or hit.header is None:
         return None
@@ -74,8 +74,11 @@ def payload(chips, hit, *, rate=None, inverted=False, retry=False):
     tones = fft.fft(data.reshape(count, size) * ref, axis=1)
     lines = np.argmax(abs(tones), axis=1)
     words = list(_block(lines[:8], first, sf >= 7))[5:]
-    for block in lines[8:].reshape(-1, 4 + cr):
-        words.extend(_block(block, rows, slow))
+    if soft is not None and rows == sf == 8 and has_crc:
+        words.extend(soft(tones[8:], cr))
+    else:
+        for block in lines[8:].reshape(-1, 4 + cr):
+            words.extend(_block(block, rows, slow))
     raw = bytearray(words[i] + 16 * words[i + 1] for i in range(0, nibbles, 2))
     state = 255
     for i in range(length):

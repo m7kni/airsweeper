@@ -79,6 +79,14 @@ _LISTEN_MODE_GROUPS = {
     ),
     **FAMILIES,
     "offline pictures": tuple(OFFLINE_PICTURE_READERS),
+    "offline decoders": (
+        "ft4-lib",
+        "ft8-lib",
+        "freedv-rade",
+        "rds2",
+        "meshcore-soft",
+        "acars-apps",
+    ),
     # Keep parsing other commands independent of the offline decoder stack.
     "offline aviation": ("dumpvdl2", "dumphfdl", "acarsdec", "readsb"),
 }

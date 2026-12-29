@@ -152,7 +152,7 @@ def packets(iq, rate, mode, **context):
         yield delay, check, data, module.NAME, module.VERSION
 
 
-def _windows(iq, rate, mode, family, module, *, counts=None):
+def _windows(iq, rate, mode, family, module, *, counts=None, soft=None):
     # Bound working memory on long captures. Assign a frame to the window
     # containing its onset, including when it ends in the next window.
     step = rate * (8 if family in PACKET_LOOKAHEAD else 1)
@@ -173,6 +173,8 @@ def _windows(iq, rate, mode, family, module, *, counts=None):
             counts.update(passed=passed, failed=failed)
         else:
             options = {"owned": (pos - start, pos + step - start)} if family == "mesh" else {}
+            if soft is not None:
+                options["soft"] = soft
             rows = module.read(part, rate, mode, **options)
         for delay, check, data in rows:
             at = start + round(delay * rate)
