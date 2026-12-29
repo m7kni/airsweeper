@@ -46,6 +46,10 @@ def test_reader_input_selection(tmp_path, monkeypatch, capsys):
             assert f"{expected} outstanding cuts" in capsys.readouterr().out, dependency
 
     try:
+        outstanding("viewer/app.py", 0)
+        outstanding("web/app.py", 0)
+        outstanding("live/service.py", 0)
+        outstanding("config.py", 2)
         outstanding("listen_pulses.py", 2)
         outstanding("listen_aprs.py", 0)
         outstanding("model.py", 2)
