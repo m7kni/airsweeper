@@ -73,10 +73,9 @@ def test_revision_during_day_publication(world: World) -> None:
                 await publisher.execute("UPDATE viewer_derived.day_page SET due=NULL")
                 pg.execute("INSERT INTO radio.dirty_day VALUES (current_date,gen_random_uuid())")
                 drain = asyncio.create_task(refresh._drain(db))
-                while not drain.done() and pg.execute(
-                    "SELECT FROM pg_locks WHERE NOT granted AND %s=ANY(pg_blocking_pids(pid))",
-                    (publisher.info.backend_pid,),
-                ).fetchone() is None:
+                waiting = "SELECT FROM pg_locks WHERE NOT granted AND %s=ANY(pg_blocking_pids(pid))"
+                pid = publisher.info.backend_pid
+                while not drain.done() and pg.execute(waiting, (pid,)).fetchone() is None:
                     await asyncio.sleep(0.01)
             await drain
 

@@ -498,7 +498,9 @@ async def _drain(db: Database) -> None:
             INSERT INTO viewer_derived.day_seen_revision SELECT d.* FROM radio.dirty_day d
             LEFT JOIN viewer_derived.day_seen_revision s USING(day) WHERE s.revision IS DISTINCT FROM d.revision
             ON CONFLICT(day) DO UPDATE SET revision=excluded.revision RETURNING day)
-            UPDATE viewer_derived.day_page SET due=now() WHERE due IS NULL AND day IN (TABLE seen)""")
+            -- Lock even a queued page. Its publisher may be clearing the old
+            -- request in an uncommitted transaction. Keep any existing retry.
+            UPDATE viewer_derived.day_page SET due=coalesce(due,now()) WHERE day IN (TABLE seen)""")
         await conn.execute("""WITH changed AS (
             UPDATE viewer_derived.refresh_clock s SET models=m.revision FROM radio.model_change m
             WHERE s.models IS DISTINCT FROM m.revision RETURNING true)
