@@ -130,8 +130,10 @@ async def overlay(conn: AsyncConnection, automatic: str) -> Membership:
     lead: dict[int, int] = {}
     order: dict[int, int] = {}
     times = {}
+    automatic_group = {}
     async for call, group, original, start, end in members:
         times[call] = start, end
+        automatic_group[call] = group
         lead[call] = original
         order.setdefault(original, len(order))
         owner[original] = labels.setdefault(group or call, len(labels))
@@ -160,12 +162,18 @@ async def overlay(conn: AsyncConnection, automatic: str) -> Membership:
                 "conversation": f"manual:{label}",
                 "version": 0,
                 "reason": "Edited by hand",
+                "speaker_groups": {},
                 "uncertain": False,
                 "start": start,
                 "end": end,
             }
         else:
             details[label]["end"] = max(end, details[label]["end"])
+        # Label numbers are local to the original conversation. Number source
+        # groups in playback order across the whole edit, not just the visible page.
+        sources = details[label]["speaker_groups"]
+        if source := automatic_group[call]:
+            sources.setdefault(source, len(sources) + 1)
     # Both arrays are integers computed in this snapshot. No public text enters SQL.
     numbers = ",".join(str(int(n)) for n in lead)
     names = ",".join(str(owner[n]) for n in lead.values())

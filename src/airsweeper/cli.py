@@ -134,6 +134,7 @@ def _parser() -> argparse.ArgumentParser:
   conversations  browse or regroup recorded calls
   enhance        make a cleaner copy of analogue audio
   transcribe     transcribe saved calls
+  speakers       label grouped calls in the private search database
   sync           sync a private database to a search copy
   embed          index transcripts for semantic search
   import         import listen reports into a private database
@@ -1176,6 +1177,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from airsweeper.listen_enhance import command as enhance
 
         return enhance(values[2:])
+    if values[:2] == ["listen", "speakers"]:
+        from airsweeper.listen_profiles import command as speakers
+
+        return speakers(values[2:])
     if values[:2] == ["listen", "transcribe"]:
         from airsweeper.listen_transcribe import command as transcribe
 

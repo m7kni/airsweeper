@@ -101,6 +101,8 @@ GROUPING = {
 OTHER = {
     *GROUPING,
     "archived_fact", "archived_month", "frame", "hot_event",
+    # Conversation-only labels and acoustic data must never enter the general item document.
+    "voice_policy", "voice_profile", "voice_turn", "voice_source", "voice_forgotten",
     "activity_hour", "batch", "budget", "burst", "burst_activity", "call_transcript",
     "channel_level", "embedding", "embedding_control", "embedding_model", "embedding_send", "harvest_control", "harvest_job",
     "harvest_source", "harvest_transcript", "import_source", "metadata_range", "modulation", "reading", "reading_minute",
