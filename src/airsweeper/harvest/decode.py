@@ -159,6 +159,7 @@ def keyring_input(name: str) -> bytes:
 _SCOPED_INPUTS = frozenset(
     {
         "data/packets/cc-50000.toml",
+        "data/packets/e9ca.toml",
         "data/packets/fsk-2504.toml",
         "data/packets/fsk-length-30k.toml",
         "data/packets/paired-2400.toml",
@@ -402,6 +403,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-fsk-30000": ("detectors/burst_formats.py", *length_fsk),
         "burst-formats": (*length_fsk, *ppm),
         "srd": (
+            "data/packets/e9ca.toml",
             "data/packets/fsk-2504.toml",
             "data/packets/paired-2400.toml",
             "data/packets/paired-fsk.toml",
@@ -421,7 +423,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-zigbee-subghz": ("listen_sun.py",),
         "packet-wize-ld1200": ("detectors/telemetry.py",),
         "telemetry-4fsk": ("detectors/telemetry.py",),
-        "packet-e9ca": ("listen_bursts.py",),
+        "packet-e9ca": ("listen_bursts.py", "data/packets/e9ca.toml"),
         "packet-pocsag": ("listen_bursts.py", "listen_pages.py"),
         "packet-flex": ("listen_bursts.py",),
         "packet-dmr": ("listen_dmr_data.py", "listen_announcement.py", "listen/positions.py"),
