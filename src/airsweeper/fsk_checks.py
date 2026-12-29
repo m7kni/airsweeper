@@ -17,8 +17,9 @@ other transmitters need separate controls.
 For 16000 the search already includes both alignments at chip resolution.
 The shorter marker fixes 32 chips. At least 48 subsequent pairs, eight CRC
 bits and two stop chips give at most 2*14/2**90 per position for two
-headers and 14 lengths. Some clean transmissions disagree with this CRC,
-so keep these measured until a fresh recording confirms the rule.
+headers and 14 lengths. Some clean transmissions disagree with this CRC
+and are left unnamed. The rule was fixed before a fresh recording in which
+every frame with this header passed.
 """
 
 from collections.abc import Iterator

@@ -1,4 +1,4 @@
-"""Synthetic checked packets through sweep, listen and measurement discovery."""
+"""Synthetic checked packets through sweep, listen and packet discovery."""
 
 import numpy as np
 import pytest
@@ -12,22 +12,23 @@ from tests.harness import assert_named, evidence
 CASES = [
     ("fsk-9600-crc8", 9600, 128, "0x2dd4", "crc8-0x07"),
     ("manchester-15625-crc10", 15625, 91, "0x54cd", "crc10-0x08f"),
-    ("manchester-16000-crc8", 16000, 56, "0x4c", None),
+    ("manchester-16000-crc8", 16000, 56, "0x4c", "crc8-0x1d"),
 ]
 
 
 @pytest.mark.parametrize(("mode", "baud", "size", "sync", "check"), CASES)
 def test_sweep(mode, baud, size, sync, check):
-    expected = Certainty.DECODED if check else Certainty.MEASURED
-    observed = assert_named(mode, expected, snr_db=15, detectors=["srd-split", "fsk-checks"])
+    observed = assert_named(
+        mode, Certainty.DECODED, snr_db=15, detectors=["srd-split", "fsk-checks"]
+    )
     hit = evidence(observed, mode)
-    assert hit and hit.certainty == expected
+    assert hit and hit.certainty == Certainty.DECODED
     assert not hit.content
     assert hit.facts == {
         "symbol_rate": baud,
         "frame_bits": size,
         "sync": sync,
-        "check": check or "crc8-0x1d",
+        "check": check,
     }
 
 
@@ -45,24 +46,25 @@ def test_channel(mode, baud, size, sync, check, rate):
     assert passed == check
     assert row["frame_bits"] == size and row["sync"] == sync
     assert row["symbol_rate"] == baud
-    assert row["certainty"] == ("decoded" if check else "measured")
-    assert ("content" in row) == bool(check)
+    assert row["certainty"] == "decoded"
+    assert row["content"]
     assert list(listen_fields.packets(x, rate, mode)) == [(delay, passed, row)]
     assert not list(listen_devices.packets(cut(True), rate, mode))
     assert not list(listen_devices.packets(x[: round(0.054 * rate)], rate, mode))
 
 
-def test_long_measurement_across_listen_window():
+def test_long_frame_across_listen_window():
     wave = packet(np.random.default_rng(41), 16000, long=True)
     x = np.pad(wave, (RATE - 1000, 10000))
     [(delay, check, row, *_)] = listen_devices.packets(x, RATE, "manchester-16000-crc8")
     assert delay == pytest.approx(0.995, abs=0.002)
-    assert check is None
+    assert check == "crc8-0x1d"
+    assert len(bytes.fromhex(row.pop("content"))) == 14
     assert row == {
         "sync": "0xb3",
         "frame_bits": 128,
         "symbol_rate": 16000,
-        "certainty": "measured",
+        "certainty": "decoded",
         "check": "crc8-0x1d",
     }
 
