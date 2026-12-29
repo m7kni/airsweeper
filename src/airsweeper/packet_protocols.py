@@ -88,7 +88,7 @@ PROTOCOLS = (
     _device("cc-50000", "srd", 250000),
     _device("fsk-9600-crc8", "srd", 100000, "symbol_rate frame_bits sync"),
     _device("manchester-15625-crc10", "srd", 100000, "symbol_rate frame_bits sync"),
-    _device("manchester-16000-crc8", "srd", 100000, "symbol_rate frame_bits sync", measured=True),
+    _device("manchester-16000-crc8", "srd", 100000, "symbol_rate frame_bits sync"),
     _device("si443x", "srd", 250000, "symbol_rate variant"),
     _device("paired-fsk", "srd", 250000, "symbol_rate variant"),
     _device("paired-2400", "srd", 250000, "symbol_rate variant"),

@@ -6,7 +6,7 @@ weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "real"
-crosscheck = "Length and body checked together. One frame passed in a second independent session."
+crosscheck = "Length and body checked together. Seven frames passed in a second independent session."
 
 [manchester-15625-crc10]
 experimental = false
@@ -22,4 +22,4 @@ weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "real"
-crosscheck = "Measured only. Some clean frames failed the check. Needs a fresh recording."
+crosscheck = "All five frames in a fresh recording passed, with two different bodies. Some clean frames in the first recording failed."

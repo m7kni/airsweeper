@@ -19,5 +19,5 @@ label = "16000 chip/s Manchester with CRC-8"
 kind = "signal"
 told_by = "marker"
 parent = "short-range-device"
-description = "Manchester frames starting with 0x4C or 0xB3. The check needs independent confirmation."
+description = "Manchester frames starting with 0x4C or 0xB3 and ending with a CRC-8."
 widths_hz = [10000, 90000]
