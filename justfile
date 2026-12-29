@@ -8,6 +8,22 @@ default:
 setup: hooks
     uv sync --locked --group dev
 
+# Install the optional waveform CPU environment separately from the viewer
+[group('dev')]
+setup-waveform:
+    uv venv --allow-existing --python 3.12 tools/waveform/.venv
+    uv pip sync --python tools/waveform/.venv/bin/python --only-binary :all: --require-hashes tools/waveform/requirements.lock
+
+# Refit the local waveform projection on invented samples
+[group('build')]
+build-waveform:
+    OPENBLAS_NUM_THREADS=1 uv run --locked python -m tools.waveform.model export
+
+# Compare held-out synthetic matches with physical descriptors alone
+[group('check')]
+check-waveform:
+    OPENBLAS_NUM_THREADS=1 uv run --locked python -m tools.waveform.model check
+
 # Format Python and this file
 [group('dev')]
 fmt:
@@ -207,10 +223,18 @@ image-test tag="airsweeper:dev":
     '
     tools/viewer/image_smoke.sh {{ quote(tag) }}
 
+# Use the installed CLI and both offline helpers with invented recordings.
+[group('build')]
+[script("bash")]
+image-decoders tag="airsweeper:dev":
+    set -euo pipefail
+    docker run --rm --network none --pull never --mount "type=bind,src=$PWD/tools/check_decoders.py,dst=/check_decoders.py,readonly" \
+        --entrypoint python {{ quote(tag) }} /check_decoders.py
+
 # Prove the demo and the installed tools in separate containers on the same image
 [group('build')]
 [parallel]
-image-check tag: (image-demo tag) (image-test tag)
+image-check tag: (image-demo tag) (image-test tag) (image-decoders tag)
 
 # Fetch the source of the programs in an image, for a release
 [group('release')]

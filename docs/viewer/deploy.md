@@ -279,15 +279,18 @@ The original waits in `/tmp` while it is cleaned. That folder is in memory and h
 
 ## Upgrade
 
+!!! warning "Check the search copy before changing it"
+    For the change to call observations (`0100_call-observations`), use a fresh database. Keep the previous database, recordings and result folders intact. If the loader reports `unsupported radio call layout`, do not retry in place. Reload the calls into the new database. For accepted results without original recordings, follow [Restore into a fresh database](../acceptance-export.md#restore-into-a-fresh-database).
+
 1. [Back up](#back-up) the edits.
 2. Read the release notes.
 3. Write down the present `VIEWER_IMAGE`, then put the new release there.
-4. For an existing harvest, check the [index for faint energy](signal.md#unknown-signals) before migrating. Follow the [loader steps](#after-a-large-load-or-an-upgrade) before the first refresh.
-5. Fetch the image. Stop the old viewer and its worker before changing the tables, then start the new pair together.
+4. For an existing harvest, check the [index for faint energy](signal.md#unknown-signals) before migrating. Run `docker compose stop viewer` to stop the old viewer and its worker before changing any tables.
+5. Run the matching loader first. It prepares `radio` and, where configured, `control`. Follow the [loader steps](#after-a-large-load-or-an-upgrade) before the first refresh. Point the viewer connection files at the prepared database. `viewer migrate` prepares only `viewer` and `viewer_derived`.
+6. Fetch the image, migrate the viewer tables and start the new pair together.
 
     ```sh
     docker compose pull
-    docker compose stop viewer
     docker compose run --rm viewer viewer migrate --config /etc/airsweeper/viewer.toml
     docker compose up --detach --wait
     curl http://127.0.0.1:8090/readyz
@@ -353,7 +356,7 @@ The command below writes one dated file to the copies folder, the only folder on
 docker compose run --rm viewer viewer backup /data --config /etc/airsweeper/viewer.toml
 ```
 
-For a native installation, the [service](../../deploy/airsweeper-backup.service) and [timer](../../deploy/airsweeper-backup.timer) are optional systemd templates. Check the command path, account and configuration path first. The service account must be able to read the edit connection file outside the home directories. Install both files under `/etc/systemd/system`, then run:
+For a native installation, the [service](https://github.com/m7kni/airsweeper/blob/main/deploy/airsweeper-backup.service) and [timer](https://github.com/m7kni/airsweeper/blob/main/deploy/airsweeper-backup.timer) are optional systemd templates. Check the command path, account and configuration path first. The service account must be able to read the edit connection file outside the home directories. Install both files under `/etc/systemd/system`, then run:
 
 ```sh
 systemd-analyze verify /etc/systemd/system/airsweeper-backup.{service,timer}

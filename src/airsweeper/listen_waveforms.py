@@ -1,10 +1,10 @@
-"""Empirical burst formats. No integrity check is known.
+"""Empirical burst formats. Slotted FSK also carries checked light replies.
 
 The seven daily blocks match the factory programme in the EPH Controls
 R37-RF manual. The approximate match only targets units on that factory
 programme. One distinct programme cannot establish the maker.
 
-The high tone or mark is one. Decisions are packed MSB first with the exact
+The high tone or mark is one. Retained decisions are packed MSB first with the exact
 bit count.
 """
 
@@ -14,7 +14,7 @@ import numpy as np
 from scipy import ndimage, signal
 
 NAME = "listen_waveforms"
-VERSION = 4
+VERSION = 5
 MODES = (
     "slotted-fsk",
     "countdown-fsk",
@@ -36,6 +36,11 @@ _STATE = [34, 38, 39, 52, 56, 68, 72, 92, 110]
 
 
 def _partial(start, wave, bits, name, confidence, **fields):
+    frame = (
+        {}
+        if bits is None
+        else {"frame_hex": np.packbits(bits).tobytes().hex(), "frame_bits": len(bits)}
+    )
     return (
         start,
         None,
@@ -51,8 +56,7 @@ def _partial(start, wave, bits, name, confidence, **fields):
             "decoded": {
                 "type": name,
                 "confidence": float(confidence),
-                "frame_hex": np.packbits(bits).tobytes().hex(),
-                "frame_bits": len(bits),
+                **frame,
                 **fields,
             },
         },
@@ -141,7 +145,7 @@ def _slotted(x):
         yield _partial(
             start / 50000,
             x[start : start + 1400],
-            bits,
+            None,  # Even sign decisions can reveal a unit number.
             "Slotted FSK",
             1 - errors / 156,
             schedule_ms=label[0],
@@ -396,7 +400,9 @@ def read(iq, rate, mode, *, owned=None):
         return
     if idx == 0:
         x = signal.resample_poly(iq, target, rate) if rate != target else iq
-        yield from _slotted(x)
+        from airsweeper import listen_fx919
+
+        yield from listen_fx919.read(x, _slotted(x))
         return
     find = _countdown if idx == 1 else _blocks
 

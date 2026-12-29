@@ -10,7 +10,7 @@ reader: operator
 
 The browser only talks to the viewer. The viewer passes everything on to this service.
 
-It is tested with simulated radios only. Do the [test with a real radio](#test-it-with-a-real-radio) before you rely on it.
+The [hardware tests](../radios.md) cover ordinary recording, not live use from the viewer. Tests of live listening, recording triggers, in-place retuning and sharing an agent input used simulated radios only. Do the [test with a real radio](#test-it-with-a-real-radio) before you rely on the service.
 
 ## Before you start
 

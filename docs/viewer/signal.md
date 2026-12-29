@@ -56,6 +56,17 @@ The viewer keeps a recorded signature. For unlabelled signals it starts with fre
 
 `view=moves` compares each recording with its last load, using the item key and recording. Rebuilding the derived tables starts a fresh baseline. Hand moves and names belong to [edit history](edits-and-backup.md), so rebuilding does not erase them. A preview freezes the members for a one-off edit. A rule instead uses search conditions and can include signals outside the group.
 
+### Find similar waveforms
+
+This optional check compares short stretches of raw signal, not names or identities. It runs on the local CPU. It is off by default and is not installed in the container.
+
+1. In a source checkout on Linux, run `just setup-waveform` to download the pinned wheels into a separate Python 3.12 environment. Run `just check-waveform` to check the model with invented signals.
+2. [Prepare narrow clips](clip-format.md#prepare-clips-for-unknown-signals) and set `viewer.roots.clips`. In the configuration used by the viewer and its worker, set `waveform_directory` under `[viewer.ml]` to the absolute path of `tools/waveform` in that checkout. This is a program directory. Only use a copy you trust.
+3. Restart both processes. The worker indexes up to 16 bursts at a time. To catch up by hand instead, stop the worker and run `airsweeper viewer waveforms --config viewer.toml` with your configuration file.
+4. In **Unknown signals**, choose **Find similar waveforms** on an indexed burst. The list shows up to five neighbours. A similar shape is not a confirmed match and does not change a group or a label.
+
+A burst needs a complete, available clip and at least 8,192 usable samples at 48 kS/s. The worker retries missing cuts after a day or when the clip set changes. It stores vectors in the local viewer database. Samples never go to a service. Remove the setting and restart both processes to stop indexing and hide the suggestions. This does not erase the index.
+
 ## Places
 
 A place is an item, or a frequency and a range of a recording. The same addresses exist below both.
@@ -170,13 +181,21 @@ Links to one item carry its public key and recording, so they survive a reload a
 
 The raw outlines are a bounded sample of the clips in the view, not an inventory. The clip policy checks them before they are drawn. A raw redraw checks again and only replaces the stored picture when it covers the view. A stored picture cannot be used to recover samples.
 
-[The waterfall core](../../src/airsweeper/viewer/static/core/waterfall.js) maps between plot and recording coordinates and paints a picture at its own resolution. A display mark is not evidence of a measured length, a symbol rate or a retained clip.
+[The waterfall core](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/viewer/static/core/waterfall.js) maps between plot and recording coordinates and paints a picture at its own resolution. A display mark is not evidence of a measured length, a symbol rate or a retained clip.
 
 ## Measure and compare
 
 Open a complete raw clip in the workbench and choose **Measure this range**. You can also start from one result or pin two results as A and B. Time runs down the picture. Drag the lines or type the recording sample numbers and frequencies. The stop sample is the first one outside the interval.
 
 The `measure` request takes the same `low` and `high` limits as `redraw`. It returns the selected clip as `retained`, a waterfall as `image` and the frequency part of the full 4096-point `trace`. The waterfall averages more transforms on long spans. Its rows do not set the cursor positions or change the trace resolution. Shorten the span to see finer timing detail. If the range cannot be measured, check `why`. The viewer never substitutes a stored spectrum here.
+
+Open **Inspect samples** to see amplitude, frequency, phase and the IQ constellation. Choose FSK or ASK. The most common time between transitions suggests a symbol rate. Repeated symbols can make the estimate too low. Use the eye diagram to check it or enter a rate in baud.
+
+**Keep for comparison** saves one slice in this panel. Adjust alignment in bits. Highlighted ones mark differences and dots fall outside the overlap. Each transform acts on the current bits. For fields, `TEMP:12s` reads a signed 12-bit number, most significant bit first. Use `h` for hex, `u` for unsigned or `b` for bits. A matching checksum does not prove a decode. A bookmark does not keep the bits.
+
+**Listen to clip** plays a fresh preview of up to 30 seconds from the selection. In the item panel it starts at the beginning of the stored clip. Choose a modulation first. The preview uses only the bandwidth in the stored clip. In particular, WFM cannot restore frequencies missing from a narrow clip. Starting a preview pauses the viewer player. Resume the original yourself afterwards.
+
+**Run all readers** uses the same permission setting as a second reading. It sends the selected time and frequency to `POST /api/v1/recordings/UID/read-clip` with the clip ID and any item guard. Choose normal or inverted polarity. The isolated readers return their checked evidence, not message text. A reader may aggregate several frames in one result. You can add a local `2-fsk-length-u8` packet rule as TOML. Its matches are measurements, not decoded messages. The request accepts continuous cuts of 64 to 524,288 stored samples at 16 to 256 kHz, up to eight seconds. It does not add a history entry or replace the original reading.
 
 Count the symbols yourself. Entering the count divides the selected interval equally. The estimate divides that count by elapsed time. The displayed margin allows one trace resolution interval at each end. It cannot account for a wrong count. If those intervals overlap, shorten the view to see whether the trace can show finer detail.
 

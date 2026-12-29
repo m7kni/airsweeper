@@ -1482,7 +1482,10 @@ def _phase_keyed(subject: Channel) -> tuple[float, float] | None:
         bent = np.abs(fft.fft((iq / np.sqrt(power.mean())) ** order * window)) ** 2
         if 10 * float(np.log10(bent.max() / np.median(bent))) > 30:
             plain = np.abs(fft.fft(iq * window)) ** 2
-            if plain.max() < 0.1 * plain.sum():  # a carrier would leave one as well
+            # Removing the phase steps should concentrate power in the carrier.
+            # A wandering tone can clear the noise floor but spreads further here.
+            share = plain.max() / plain.sum()
+            if share < 0.1 and bent.max() > share * bent.sum():
                 return top * hz, height
     return None
 
@@ -1552,7 +1555,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 17
+    version = 18
     scope: Literal["channel"] = "channel"
     types = (
         *PACKETS,
@@ -1780,7 +1783,9 @@ class ShortRange:
         }
         if steady:
             return Evidence("data", Certainty.MEASURED, self._low(best.line_db - 15), facts)
-        if best.levels != 2:
+        # Ripple on slow changes of tone gives a clock but hardly any transitions
+        # at that rate. Repeating the same drift is no evidence of a packet.
+        if best.levels != 2 or np.mean(best.bits[1:] != best.bits[:-1]) < 0.1:
             return None
         same = sum(_again(a.bits, b.bits) for a, b in itertools.combinations(keyed[:6], 2))
         level = Certainty.MEASURED if same else Certainty.LIKELY
@@ -1803,7 +1808,7 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 13
+    version = 14
     scope: Literal["slice"] = "slice"
     types = (*PACKETS, "wmbus", "knx-rf", "zwave", "x3d", "zigbee-subghz", "fsk-device")
     needs: tuple[str, ...] = ()

@@ -346,6 +346,21 @@ OPERATIONS = {
         description="Select a complete interval on the recording clock and channel in Hz containing frequency. Plain SigMF tar, at most 100 MB.",
     ),
     "GET /bookmarks/{public}/{side}/clip.sigmf-meta": op(ref("SigMF"), headers=_ATTACHMENT),
+    "POST /recordings/{uid}/read-clip": op(
+        obj(
+            readers=arr(S),
+            hits=arr(
+                obj(
+                    reader=S,
+                    type=S,
+                    certainty=enum("decoded", "measured"),
+                    facts={"type": "object", "additionalProperties": either(N, S, B)},
+                )
+            ),
+        ),
+        query={**_RECORDING, "clip": required(_CLIP)},
+        body=obj(mode=enum("normal", "inverted"), optional={"packet": S | {"maxLength": 4096}}),
+    ),
     "GET /redecode/{recording}/{key}": op(
         either(
             obj(why=S),

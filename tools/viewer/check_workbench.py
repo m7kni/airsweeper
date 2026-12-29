@@ -432,7 +432,11 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     selection = parse_qs(urlsplit(cut.value.url).query)
     for field in ("first", "samples", "low", "high"):
         assert selection[field] == _params(page)[field]
+    page.get_by_label("Listen mode").select_option("CW")
+    page.get_by_role("button", name="Listen to clip").click()
+    expect(page.get_by_text("CW preview", exact=False)).to_be_visible()
     _shot(page, viewer, "samples")
+    page.get_by_role("button", name="Stop clip").click()
     page.get_by_text("Inspect samples").click()
     _pan_to_clip(page, viewer, plot, recording, offered["clips"][1]["clip"])
     _round_trip(page, plot)
