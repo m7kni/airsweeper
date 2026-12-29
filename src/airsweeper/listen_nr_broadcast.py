@@ -91,11 +91,16 @@ def _checked(bits: NDArray) -> bool:
     return remainder == 0
 
 
-def read_nr_broadcast(iq: NDArray[np.complex64]) -> dict[str, int] | None:
-    """Return PCI only for one checked, centred block at 7.68 MS/s including prefixes."""
-    if iq.shape != (4 * 548,) or not np.isfinite(iq).all():
+def read_nr_broadcast(
+    iq: NDArray[np.complex64], *, public_fields: bool = False
+) -> dict[str, int | str] | None:
+    """Check a centred block at 7.68 MS/s and optionally a scheduled SIB1."""
+    size = 4 * 548
+    if iq.ndim != 1 or not size <= iq.size <= (13164 if public_fields else size):
         return None
-    symbols = iq.reshape(4, 548)[:, 36:]
+    if not np.isfinite(iq[:size]).all():
+        return None
+    symbols = iq[:size].reshape(4, 548)[:, 36:]
     grid = np.fft.fft(symbols.astype(np.complex128), axis=1)[:, np.arange(-120, 120)]
     pci = _pci(grid)
     if pci is None:
@@ -115,4 +120,43 @@ def read_nr_broadcast(iq: NDArray[np.complex64]) -> dict[str, int] | None:
     bits = (np.column_stack((data.real, data.imag)).ravel() < 0).astype(np.int8)
     if not _checked(bits ^ _gold(pci, 864)):
         return None
-    return {"pci": pci}
+    result: dict[str, int | str] = {"pci": pci}
+    if public_fields and iq.size == 13164:
+        result.update(_sib1(iq, pci) or {})
+    return result
+
+
+def _sib1(iq: NDArray[np.complex64], pci: int) -> dict[str, int | str] | None:
+    """Fixed allocation only, not a search for control messages.
+
+    TS 38.211 §§5.2, 5.3, 7.3.1 and 7.4.1 (PDSCH DM-RS), normal prefix, 15 kHz.
+    Slot 1, symbols 2 to 11, 12 centred PRBs starting four blocks into
+    the SSB span. Port 0, DM-RS type 1, position 2, two CDM groups.
+    """
+    from .nr_sib1 import fields, transport
+
+    if not np.isfinite(iq[7680:]).all():
+        return None
+    # The input starts at symbol 2 of slot 0. Symbol 7 has four extra prefix samples.
+    symbols = np.arange(2, 12)
+    starts = 7680 + (symbols - 2) * 548 + 36 + 4 * (symbols >= 7)
+    grid = np.fft.fft(iq[starts[:, None] + np.arange(512)].astype(np.complex128))
+    grid = grid[:, np.arange(-72, 72)]
+    pilots = np.isin(symbols, [2, 6, 9])
+    reference = []
+    for symbol in symbols[pilots]:
+        seed = (131072 * (15 + int(symbol)) * (2 * pci + 1) + 2 * pci) % 2**31
+        signs = 1 - 2 * _gold(seed, 192)[48:]
+        reference.extend((signs[::2] + 1j * signs[1::2]) / np.sqrt(2))
+    known = np.asarray(reference)
+    received = grid[pilots, ::2].ravel()
+    if not _matches(received, known):
+        return None
+    gain = np.vdot(known, received) / known.size
+    data = grid[~pilots].ravel() / gain
+    pairs = np.column_stack((data.real, data.imag))
+    if np.any(abs(pairs) < 0.25):
+        return None
+    bits = (pairs.ravel() < 0).astype(np.int8)
+    payload = transport(bits ^ _gold((0xFFFF << 15) + pci, bits.size))
+    return fields(payload) if payload is not None else None
