@@ -12,7 +12,7 @@ from airsweeper.listen.sync import Transmission
 from airsweeper.synth import fourfsk as f
 
 
-def _read(tmp_path, monkeypatch, first, second, files, *, offset=0, mode="dmr"):
+def _input(monkeypatch, first, second, files, *, offset=0, mode="dmr", header=False):
     rng = np.random.default_rng(21)
     idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
 
@@ -23,6 +23,8 @@ def _read(tmp_path, monkeypatch, first, second, files, *, offset=0, mode="dmr"):
             bursts[cycle] = f.dmr_superframe(rng, f.BS_VOICE)[0]
             for step in range(1, 6):
                 bursts[cycle + step] = f.random_bits(rng, 264)
+        if header and syncs:
+            bursts[syncs[0] - 1] = f.dmr_header(f.LC_HEADER, f.BS_DATA)
         return bursts
 
     iq = np.pad(f.dmr_iq(f.dmr_downlink(rng, slot(first), slot(second))), (offset, 0))
@@ -42,7 +44,12 @@ def _read(tmp_path, monkeypatch, first, second, files, *, offset=0, mode="dmr"):
         (folder / "diagnostics").write_text("".join(log))
 
     monkeypatch.setattr(decoder, "run", silent_files)
-    rows = None if offset else listen_dmr.read(iq, 48000)[0]
+    return iq, tx
+
+
+def _read(tmp_path, monkeypatch, first, second, files, **kwargs):
+    iq, tx = _input(monkeypatch, first, second, files, **kwargs)
+    rows = None if tx.first else listen_dmr.read(iq, 48000)[0]
     calls, _ = decoder.decode(decoder.Dsd(), tmp_path, tx, iq, rows)
     assert [(c.slot, c.source, c.seconds) for c in calls] == [
         (s, str(source), duration) for s, source, duration in files
@@ -73,6 +80,36 @@ def test_ambiguous_runs_keep_elapsed(tmp_path, monkeypatch):
     files = [(1, 2, 0.36), (1, 2, 0.36)]
     calls, _ = _read(tmp_path, monkeypatch, [6, 30, 54], [], files)
     assert [(c.sample, c.basis) for c in calls] == [(0, "onset"), (17280, "elapsed")]
+
+
+def test_known_other_pair_excludes_first_run(tmp_path, monkeypatch):
+    calls, _ = _read(tmp_path, monkeypatch, [6, 54], [], [(1, 2, 0.36)], header=True)
+    assert calls[0].sample == pytest.approx(155640, abs=10)
+
+
+def test_harvest_retains_both_files_at_recording_times(tmp_path, monkeypatch):
+    from airsweeper import listen
+    from airsweeper.channel import Channel
+    from airsweeper.harvest import events
+    from airsweeper.model import Candidate, Span
+    from airsweeper.sigmf import Meta
+
+    hz = 440_000_000
+    files = [(1, 2, 0.36), (1, 2, 0.36)]
+    iq, tx = _input(monkeypatch, [6, 54], [], files)
+    monkeypatch.setattr(listen, "transmissions", lambda *_: [tx])
+    meta = Meta("demo", "cf32_le", 48000, hz, len(iq), "2026-01-01T00:00:00Z", "demo")
+    spans = (Span(0, len(iq) / 48000),)
+    candidate = Candidate(hz, hz - 5000, hz + 5000, hz, 10, 0, 1, spans)
+    channel = Channel(candidate, 48000, iq, spans, 0)
+    batch = events.voice(meta, channel, "dmr", tmp_path, tmp_path / meta.file, pcm=True)
+    calls = [row for kind, row in batch if kind == "calls"]
+    assert [c["sample_offset"] for c in calls] == pytest.approx([17400, 155640], abs=10)
+    assert len({c["file"] for c in calls}) == 2
+    for call in calls:
+        assert call["time_basis"] == "frame" and call["time_window_s"] is None
+        with wave.open(str(tmp_path / "audio" / call["file"]), "rb") as wav:
+            assert wav.getnframes() == 2880
 
 
 def test_other_mode_keeps_elapsed(tmp_path, monkeypatch):

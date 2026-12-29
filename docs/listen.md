@@ -966,12 +966,19 @@ one-in-a-million rate.
 
 rtl_433 gives a relative packet time. The reader subtracts its leading pad and
 adds the channel offset. M17 data uses the sample of the checked setup frame.
-For dsd-fme the first call follows RF onset or the first sync after a long
-carrier. A unique checked DMR link header takes precedence (`time_basis=link`).
-Without one, later WAVs in a slot use elapsed audio. Their `time_basis=elapsed`
-is an estimate within the transmission from `onset_utc` for `time_window_s`,
-since audio can omit pauses. An untimed encryption indication that cannot be
-matched to one call gets a separate metadata row with `time_basis=range`.
+For dsd-fme a unique checked DMR link header takes precedence (`time_basis=link`).
+Otherwise the reader uses the first voice burst (`time_basis=frame`) when the
+slot, file order, audio length and any known caller details give just one start.
+A WAV can cover several runs separated by pauses. It stays one file timed from
+the first run. Its duration counts audio, not the gaps, so it cannot locate
+individual words or later runs on the recording clock.
+
+Where the start is uncertain, and for other dsd-fme modes, the first call
+follows RF onset or the first sync after a long carrier. Later WAVs in a slot
+use elapsed audio. Their `time_basis=elapsed` is an estimate within the
+transmission from `onset_utc` for `time_window_s`, since audio can omit pauses.
+An untimed encryption indication that cannot be matched to one call gets a
+separate metadata row with `time_basis=range`.
 Its time marks the transmission window start, not a call onset, and
 `time_window_s` gives the window length. Audio whose encryption state is
 unknown is kept. A harvest first compares every tuning of the recording: if one

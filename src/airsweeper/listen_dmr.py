@@ -4,6 +4,7 @@ Sync and the slot code locate a burst. Neither validates its content.
 """
 
 import binascii
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -429,7 +430,7 @@ def _nominal_clear(levels, expected=None, measured=None):
     return slot, bits, raw
 
 
-def _bursts(x, fs):
+def _bursts(x, fs, voice_sync=None):
     if len(x) < 0.030 * fs:
         return
     fm = _discriminator(x, fs)
@@ -466,6 +467,8 @@ def _bursts(x, fs):
                         # Retry only Short LC at nominal TS 102 361-1 deviation,
                         # retaining the measured centre and all four fragment checks.
                         short = _short_link(partial(dibits, threshold=2 * 648), b)
+        if voice_sync is not None and attrs["kind"] == "voice" and "slot" in attrs:
+            voice_sync(j, attrs["slot"])
         if attrs["kind"] == "voice" and (embedded := _embedded(dibits)):
             attrs.update(colour=embedded[0], slot_type=None)
             if embedded[2]:
@@ -962,7 +965,15 @@ def _fields(raw, kind):
     return info
 
 
-def _timed_bursts(iq, rate, data_before, data_after):
+class _Rows(list):
+    """Keep sync observations beside checked rows, never in the message stream."""
+
+    def __init__(self):
+        super().__init__()
+        self.voice_sync = {1: [], 2: []}
+
+
+def _timed_bursts(iq, rate, data_before, data_after, voice_sync):
     # A sync timestamp lies 11.25 ms after the burst starts; the CACH starts
     # earlier still. Only recover data bursts clipped by an outer cut here.
     edge = round(rate * DATA_EDGE)
@@ -983,9 +994,15 @@ def _timed_bursts(iq, rate, data_before, data_after):
     for start in range(0, len(iq), 4 * rate):
         pad = min(start, rate // 16)
         part = iq[start - pad : start + 4 * rate + rate // 3]
+
+        def remember(j, slot, start=start, pad=pad):
+            delay = j / RATE - pad / rate
+            if 0 <= delay < 4:
+                voice_sync[slot].append(round((start / rate + delay) * RATE))
+
         bursts = (
             (start / rate + delay, attrs, bits)
-            for j, attrs, bits in _bursts(part, rate)
+            for j, attrs, bits in _bursts(part, rate, remember)
             if 0 <= (delay := j / RATE - pad / rate) < 4
         )
         local = [hit for hit in supplement if start / rate <= hit[0] < start / rate + 4]
@@ -1303,13 +1320,13 @@ def read(
     The channel's frequency lets the keyring's entries with a range be tried."""
     if mode not in ("dmr", NAME) or rate <= 0:
         raise ValueError("expected DMR mode and positive sample rate")
-    rows = []
+    rows = _Rows()
     good = bad = 0
     packets = []
     controls = {}
     calls, aliases, activity = {}, {}, {}
     idle = {}
-    chunks = _timed_bursts(iq, rate, data_before, data_after)
+    chunks = _timed_bursts(iq, rate, data_before, data_after, rows.voice_sync)
     bound = {}
     if entries := [entry for entry in dmr_keyring.load().entries if entry.covers(hz)]:
         chunks = [list(bursts) for bursts in chunks]
@@ -1894,6 +1911,77 @@ def _payload(header, pdu, extended=None):
     else:
         result["undecoded"] = f"service {sap}"
     return result
+
+
+def _voice_runs(syncs, rows, slot):
+    # One A sync per six 60 ms cycles (ETSI TS 102 361-1). A checked
+    # header can precede A, or be carried by the same superframe.
+    links = defaultdict(list)
+    for delay, check, link in rows:
+        if not check or link.get("slot") != slot or link.get("type") != "voice link header":
+            continue
+        sample = round(delay * RATE)
+        i = bisect_left(syncs, sample - round(0.004 * RATE))
+        if i < len(syncs) and syncs[i] - sample <= round(0.184 * RATE):
+            links[syncs[i]].append(link)
+    runs = []
+    for sample in syncs:
+        if not runs or abs(sample - runs[-1][-1] - round(0.36 * RATE)) > round(0.004 * RATE):
+            runs.append([])
+        runs[-1].append(sample)
+    return [(run[0], len(run), [link for s in run for link in links[s]]) for run in runs]
+
+
+def _placements(call, runs, first):
+    # A file may join consecutive runs across silence. Count the audio,
+    # not the gaps. The last superframe may end after just one cycle.
+    for start, (sync, _, _) in enumerate(runs):
+        sample = first + sync - 54 * SPS  # sync is 11.25 ms into burst A
+        if sample < first:
+            continue
+        if call.basis == "link" and not -0.2 * RATE <= call.sample - sample <= 0.36 * RATE:
+            continue
+        frames = 0
+        for end in range(start, len(runs)):
+            _, count, links = runs[end]
+            if not all(matches_identity(call, link) for link in links):
+                break
+            frames += count
+            difference = round((frames * 0.36 - call.seconds) * RATE)
+            if difference > round(0.30 * RATE):
+                break
+            if difference >= -round(0.06 * RATE):
+                yield start, end + 1, sample
+                break
+
+
+def locate_voice(calls, rows, first):
+    """Move only WAVs with one possible start in every ordered placement on their slot."""
+    if not isinstance(rows, _Rows):
+        return calls
+    for slot, syncs in rows.voice_sync.items():
+        indices = [i for i, c in enumerate(calls) if c.wav and c.slot == slot]
+        if not indices or not syncs:
+            continue
+        runs = _voice_runs(syncs, rows, slot)
+        # Earliest possible end of the prefix and latest start of the suffix
+        # bound all solutions. Unmatched runs need not have produced a file.
+        choices = []
+        earliest = 0
+        for i in indices:
+            options = [p for p in _placements(calls[i], runs, first) if p[0] >= earliest]
+            if not options:
+                break
+            earliest = min(p[1] for p in options)
+            choices.append((i, options))
+        else:
+            latest = len(runs)
+            for i, options in reversed(choices):
+                possible = [p for p in options if p[1] <= latest]
+                latest = max(p[0] for p in possible)
+                if len(possible) == 1 and calls[i].basis in ("elapsed", "onset"):
+                    calls[i] = replace(calls[i], sample=possible[0][2], basis="frame")
+    return calls
 
 
 def _can_take_link(call, sample, link):

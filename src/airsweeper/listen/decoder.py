@@ -272,9 +272,7 @@ def decode(
             folder = retry
             execute(command, folder, seconds)
     calls, fixes = decoder.read(folder, tx)
-    if isinstance(decoder, Dsd) and (
-        fixes or (calls and tx.mode == "dmr" and tx.stop - tx.first > RATE)
-    ):
+    if isinstance(decoder, Dsd) and (fixes or (calls and tx.mode == "dmr")):
         return _locate(tx, iq, calls, fixes, dmr_rows)
     return calls, fixes
 
@@ -322,6 +320,8 @@ def _locate(
         ):
             call = replace(call, sample=starts[0], basis="link")
         timed.append(call)
+    if tx.mode == "dmr":
+        timed = listen_dmr.locate_voice(timed, dmr_rows, tx.first)
     placed = []
     for fix in fixes:
         offsets = samples.get((fix.latitude, fix.longitude), [])
