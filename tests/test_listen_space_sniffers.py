@@ -63,7 +63,7 @@ def test_space_sniffer_public_headers_only(channel, tmp_path):
     tool, install, decode = channel
     if tool == "iridium-sniffer":
         install(
-            "print('RAW: invented 0010.0000 1624500000 N:01.00-01.00 I:00000000000 100% 1.0 2 0011')"
+            "print('RAW: invented 0910.0000 1624500000 N:01.00-01.00 I:00000000000 100% 1.0 2 0011')"
         )
         parser = tmp_path / "parser.py"
         parser.write_text(
@@ -73,18 +73,25 @@ def test_space_sniffer_public_headers_only(channel, tmp_path):
             "kind = sys.argv[4]\n"
             "assert sys.argv[1:] == ['-e', '-p', '--filter', kind, '-o', 'json']\n"
             "assert kind in ('IridiumBCMessage', 'IridiumRAMessage')\n"
-            "print(json.dumps(dict(type=kind, timestamp=10, ra_int=4, ra_ts=1, ra_bc_sb=3, "
+            "print(json.dumps(dict(type=kind, timestamp=910, ra_int=4, ra_ts=1, ra_bc_sb=3, "
             "sv_id=1, beam_id=3, slot=0, paging=['omitted'], payload='omitted')))\n"
         )
         parser.chmod(0o700)
         rows = decode()
         assert [(delay, check) for delay, check, _ in rows] == [
-            (0.01, "IBC BCH and parity"),
-            (0.01, "IRA BCH and parity"),
+            (0, "IBC BCH and parity"),
+            (0, "IRA BCH and parity"),
         ]
+        # frame_output.c bases timestamps on the second of the first burst, not sample zero.
+        common = {
+            "type": "iridium",
+            "timing": "window",
+            "time_window_s": 0.09,
+            "burst_clock_ms": 910,
+        }
         assert [fields for _, _, fields in rows] == [
-            {"type": "iridium", "variant": "IBC", "slot": 0},
-            {"type": "iridium", "variant": "IRA", "ra_int": 4, "ra_ts": 1, "ra_bc_sb": 3},
+            {**common, "variant": "IBC", "slot": 0},
+            {**common, "variant": "IRA", "ra_int": 4, "ra_ts": 1, "ra_bc_sb": 3},
         ]
     else:
         install(
@@ -121,3 +128,7 @@ def test_space_sniffer_errors(channel, failure):
     assert "omitted" not in str(error.value)
     if failure == "nonzero":
         assert "7" in str(error.value)
+    if tool == "iridium-sniffer" and failure == "missing":
+        install("print('RAW: invented')")
+        with pytest.raises(ReaderError, match="parser missing"):
+            decode()
