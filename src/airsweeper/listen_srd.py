@@ -115,7 +115,7 @@ def frames(iq, rate, mode, *, ramses_counts=None, ramses_owned=None):
     if mode == "cc-50000":
         from airsweeper.detectors import cc50
 
-        if rate >= 125000 and len(iq) >= 0.002 * rate:
+        if rate >= cc50.MIN_RATE_HZ and len(iq) >= cc50.MIN_SECONDS * rate:
             for a, b in cc50._ranges(iq, rate):
                 for frame in cc50._packets(iq[a:b], rate):
                     yield float(a / rate + frame.onset / cc50.RATE), frame, float(cc50.RATE)

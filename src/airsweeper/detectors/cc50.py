@@ -8,7 +8,9 @@ at most 277 / 2**55 per random start. Limit the number of trials per cut.
 
 from __future__ import annotations
 
+import tomllib
 from collections.abc import Iterator, Mapping
+from importlib.resources import files
 from typing import Literal
 
 import numpy as np
@@ -20,8 +22,15 @@ from airsweeper.detectors.base import Context
 from airsweeper.detectors.srd import _cc_fast, _Frame
 from airsweeper.model import Candidate, Certainty, Evidence, Fact
 
-RATE = 50000
-SPACING_TOLERANCE_HZ = 150
+_RULE = tomllib.loads(
+    files("airsweeper").joinpath("data/packets/cc-50000.toml").read_text(encoding="utf-8")
+)
+RATE = _RULE["baud"]
+SPACING_TOLERANCE_HZ = _RULE["spacing_tolerance_hz"]
+MIN_RATE_HZ = _RULE["min_rate_hz"]
+MIN_WIDTH_HZ, MAX_WIDTH_HZ = _RULE["widths_hz"]
+MIN_SECONDS = _RULE["min_seconds"]
+MAX_SECONDS = _RULE["max_seconds"]
 
 
 def _offset_peaks(p: NDArray, fs: int, height: float) -> NDArray | None:
@@ -79,7 +88,7 @@ def _ranges(x, fs):
     mask = power > np.maximum(0.32 * peak, 2 * percentile(power, 10))
     on = ndimage.maximum_filter1d(mask, round(0.00022 * fs))
     for a, b in np.flatnonzero(np.diff(np.r_[False, on, False])).reshape(-1, 2):
-        if not 0.002 * fs < b - a < 0.045 * fs:
+        if not MIN_SECONDS * fs < b - a < MAX_SECONDS * fs:
             continue
         yield a, b
 
@@ -94,16 +103,18 @@ class Cc50:
     facts: Mapping[str, Fact] = {"frames": Fact(unit="frames", low=1, high=32 * 2250)}
 
     def wants(self, candidate: Candidate) -> bool:
-        return 40000 <= candidate.width_hz <= 200000 and candidate.on_air_s >= 0.002
+        return (
+            MIN_WIDTH_HZ <= candidate.width_hz <= MAX_WIDTH_HZ and candidate.on_air_s >= MIN_SECONDS
+        )
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         fs = subject.rate_hz
-        if fs < 125000:
+        if fs < MIN_RATE_HZ:
             return
         checked = tried = 0
         for piece in subject.pieces:
             x = subject.iq[piece]
-            if len(x) < 0.002 * fs:
+            if len(x) < MIN_SECONDS * fs:
                 continue
             for a, b in _ranges(x, fs):
                 tried += 1
