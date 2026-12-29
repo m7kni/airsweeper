@@ -563,7 +563,8 @@ stand-in programs, not real recordings or an installed decoder image.
 ### Optional offline aviation readers
 
 `airsweeper detectors` shows which optional programs on PATH pass the offline probe.
-Supply them separately. They are not in the image. Only an explicit mode runs a reader,
+Supply them separately. They are not in the image. `acarsdec` is GPL-2.0-only.
+`dumpvdl2`, `dumphfdl` and `readsb` are GPL-3.0-or-later. Only an explicit mode runs a reader,
 never automatic listening or the harvest. No radio or network feed is needed.
 
 ```console
@@ -588,6 +589,31 @@ seconds for `readsb` and 30 seconds otherwise. A frame crossing a boundary can b
 A failed process fails the stretch. Use the built-in readers for frame timing.
 Tests used stand-ins and invented inputs, not installed binaries or hardware.
 
+### Offline file adapters for Python
+
+These adapters are not command-line modes. Call `read` with a tuned complex IQ array,
+its sample rate in Hz and the mode below. Each result gives the delay in seconds,
+the check name or `None`, and the fields. You supply the programs on `PATH`.
+The [licence table](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md)
+links to the upstream versions. Tests used invented signals and stand-ins only.
+
+* `airsweeper.listen_dab_cli` uses `welle-cli` 2.7 (GPL-2.0-or-later) for `dab-cli`
+  at 2048000 samples per second. It counts services in the first ten seconds at most.
+  It selects no programme and returns no labels or audio.
+* `airsweeper.listen_sonde_cli` uses the GPL-3.0 radiosonde_auto_rx 1.9.1 programs
+  `imet4iq`, `imet54mod`, `lms6Xmod` and `meisei100mod` for `imet4`, `imet54`,
+  `lms6` and `meisei` respectively. Supply 48000 samples per second. You can set
+  `AUTORX_DIR` to the program directory instead. Reports may contain positions and
+  transmitter identifiers. Keep them private.
+* `airsweeper.listen_space_sniffers` takes an extra `centre` keyword in Hz.
+  For `iridium`, use `centre=1624500000` and 1000000 samples per second.
+  `iridium-sniffer` (GPL-3.0-or-later) replaces GNU Radio for broadcast timing.
+  Set `IRIDIUM_PARSER` to the iridium-toolkit parser. For `inmarsat-c`, use
+  12000 samples per second at 1537100000, 1537700000 or 1541450000 Hz.
+  `inmarsat-sniffer` (GPL-3.0-or-later) reports only public SafetyNET service and
+  priority. Its output cannot establish that a checksum was present. Do not use
+  these measurements for safety decisions.
+
 ### Writing results from a recording
 
 The harvest and listen writers share SQLite. Use a stable recording UID or the checksum of the complete input. When neither is known the writer includes the resolved input path. This keeps two recordings with matching clocks and sample counts apart. A move without a checksum can create another recording.
@@ -600,7 +626,7 @@ With both `--database` and `--save-data`, use `--mode ax25` for packet radio, in
 
 With private database output and data saving enabled, `dme` measures pulse pairs and `nav-ident` measures repeated Morse identifiers. These are observations, not navigation advice. For `dvbt-tps`, centre an 8 MHz DVB-T multiplex. The reader saves signalling observations, never programme data.
 
-For `lrpt` and `hrpt`, install SatDump and select a compatible pipeline with `SATDUMP_WEATHER` if needed. The command saves verified PNGs in the private output folder. An explicit private `SATDUMP_PICTURES` folder still takes precedence. A picture without enough checked transfer frames is not published.
+For `lrpt` and `hrpt`, install SatDump (GPL-3.0) and select a compatible pipeline with `SATDUMP_WEATHER` if needed. These modes and `orbcomm` use the SatDump 2.0 `pipeline` command by default. Set `SATDUMP_PIPELINE_STYLE=direct` for the older syntax. The command saves verified PNGs in the private output folder. An explicit private `SATDUMP_PICTURES` folder still takes precedence. A picture without enough checked transfer frames is not published.
 
 The sweep recognises second-generation 406 MHz beacons but reports only the self-test flag. Only the private `beacon-406-sgb` reader unpacks identity and position. First-generation beacons can recover three wrong bits in the first protected word and two in the second when sync is exact. RDS programme codes, alternative FM frequencies and RadioText are never detector facts.
 
