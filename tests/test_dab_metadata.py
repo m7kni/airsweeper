@@ -67,7 +67,7 @@ def test_crc_is_per_block(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "service", [b"\x35\x09", b"\x35\x04", b"\x35\x31", b"\x34\x01", b"\x75\x01"]
+    "service", [b"\x35\x09", b"\x35\x04", b"\x35\x31", b"\x34\x01", b"\x75\x01", b"\x35\x71"]
 )
 def test_only_local_supported_labels(monkeypatch: pytest.MonkeyPatch, service: bytes) -> None:
     other = example.ENSEMBLE.replace(b"\xf0\xf1", b"\xf0\xf2")
