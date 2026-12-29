@@ -111,15 +111,27 @@ export default {
     signal.addEventListener("abort", forget); // Play can also be pressed while this loads
     styles("screens/calls.css");
     const about = { recording: item.rec, ...search() };
-    let found = await ctx.load(path(item, "conversation"), about);
-    if (signal.aborted || found.several || !found.calls.length) {
-      forget();
-      return null;
-    }
+    // A setting can change in Calls while either of the first two replies is in flight.
+    let version = 0, refreshing, ready = false;
+    document.addEventListener("viewer:voices", () => {
+      version++;
+      if (ready) refreshing = refreshVoices(version);
+    }, { signal });
+    const endpoint = path(item, "conversation");
+    let found, controls, reading;
+    do {
+      reading = version;
+      found = reading ? await get(endpoint, about, signal) : await ctx.load(endpoint, about);
+      if (signal.aborted || found.several || !found.calls.length) {
+        forget();
+        return null;
+      }
+      controls = found.calls.some((call) => call.audio === "stored")
+        ? await get("/calls/voices", {}, signal).catch(() => null) : null;
+      if (signal.aborted) return null;
+    } while (reading !== version);
     const selected = found.calls.find((call) => same(itemOf(call), itemOf(found)));
     if (selected?.audio === "stored") ctx.canQueue();
-    const controls = found.calls.some((call) => call.audio === "stored") ? await get("/calls/voices", {}, signal).catch(() => null) : null;
-    if (signal.aborted) return null;
     const remembered = memory(item, about);
     if (selected?.copy_of) remembered.copies.add(selected.copy_of);
     const list = h("ol", { class: "talk", "aria-label": "Calls in time order" });
@@ -145,7 +157,6 @@ export default {
       }
     }));
 
-    let version = 0, refreshing;
     async function add(side) {
       // A page fetched under an older voice policy may still include deleted names.
       const current = version;
@@ -381,8 +392,7 @@ export default {
       if (shown?.play === whole) shown = undefined;
     });
     document.addEventListener("viewer:playing", draw, { signal });
-    async function refreshVoices() {
-      const mine = ++version;
+    async function refreshVoices(mine) {
       // Clear stale names immediately, even if the following read fails.
       for (const call of found.calls) delete call.turns;
       draw();
@@ -395,7 +405,7 @@ export default {
         if (!signal.aborted) status.textContent = error.message;
       }
     }
-    document.addEventListener("viewer:voices", () => { refreshing = refreshVoices(); }, { signal });
+    ready = true;
     const whole = () => play();
     shown = { item, play: whole };
     draw();
