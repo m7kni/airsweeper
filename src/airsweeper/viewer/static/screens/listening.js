@@ -169,7 +169,7 @@ function question(view, test, save) {
   const status = h("p", { class: "quiet small", role: "status" });
   let last = 0;
   const players = (audio ? names : ["Call"]).map((name, i) => h("audio", {
-    controls: true, preload: "auto", hidden: i !== 0, "aria-label": audio ? `Sound ${name}` : name,
+    controls: true, tabindex: 0, preload: "auto", hidden: i !== 0, "aria-label": audio ? `Sound ${name}` : name,
     src: `/api/v1${base(id)}/${place}/audio/${i+1}`,
     on: { error: () => {
       if (last === i) status.textContent = "Sound unavailable. Retry or skip this call.";
@@ -203,6 +203,7 @@ function question(view, test, save) {
       }
     });
   }
+  keys[" "] = () => players[last].paused ? play(last) : players[last].pause();
   keys.r = () => play(last, true);
   if (audio) card.append(h("div", { class: "acts", role: "group", "aria-label": "Sound versions" }, switches));
   card.append(...players);
@@ -420,6 +421,15 @@ async function render(view, ctx) {
         if (!reveal && [document.body, $("h1", view)].includes(document.activeElement)) $("h2", body).focus();
       } else {
         body.append(question(view, test, save));
+        // Claim Space before the queue shortcut, but leave native controls to the browser.
+        document.addEventListener("keydown", (event) => {
+          if (event.key !== " " || event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey ||
+              event.altKey || !active() || !singleKeysEnabled() || $("dialog[open]")) return;
+          if (event.target.isContentEditable || event.target.closest(
+            "#panel, #player, button, a, summary, input, select, textarea, audio, [tabindex='0']")) return;
+          event.preventDefault();
+          if (!event.repeat) view.shortcut(" ");
+        }, { capture: true, signal: ctx.signal });
         document.addEventListener("keydown", (event) => {
           if (!active() || event.defaultPrevented || event.repeat || event.isComposing || event.metaKey ||
               event.ctrlKey || $("dialog[open]") || event.target.closest("#panel, #player")) return;

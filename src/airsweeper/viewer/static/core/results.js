@@ -727,7 +727,8 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   }
 
   function resetList() {
-    if (run && (picks.size || lost)) restoring = place();
+    // Editing an open item refreshes the same search, even with no boxes ticked.
+    if (run && (picks.size || lost || (needsRefresh && run.shown))) restoring = place();
     if (needsRefresh) {
       needsRefresh = false;
       first = undefined;

@@ -2,6 +2,7 @@
 
 from playwright.sync_api import Page, expect
 
+from tools.viewer.check_player import until
 from tools.viewer.check_search import (
     HOLD,
     WAIT,
@@ -16,6 +17,8 @@ from tools.viewer.check_search import (
     visit,
 )
 from tools.viewer.run import Viewer
+
+EDITS = True
 
 
 def check(page: Page, viewer: Viewer) -> None:
@@ -45,6 +48,7 @@ def check(page: Page, viewer: Viewer) -> None:
     settled(page)
     page.get_by_role("button", name="Show more").click()
     expect(rows(page)).to_have_count(100)
+    _edit_one(page)
     picks = page.locator(".pick input")
     for i in (52, 55):
         picks.nth(i).check()
@@ -80,6 +84,29 @@ def check(page: Page, viewer: Viewer) -> None:
     page.reload()
     bar.get_by_role("button", name="Use all matches").click()
     expect(bar.locator("[data-name=tag]")).to_be_visible()
+
+
+def _edit_one(page: Page) -> None:
+    # No ticked rows: editing the open item must still keep the second page.
+    before = shown(page)
+    rows(page).nth(55).click()
+    expect(page.locator("#panel h2").first).to_be_visible()
+    y = page.evaluate("scrollY")
+    assert y > 0
+    page.keyboard.press("t")
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_role("textbox", name="Tag").fill("Example label")
+    dialog.get_by_role("button", name="Add tag", exact=True).click()
+    expect(page.locator("#panel")).to_contain_text("Example label")
+    settled(page)
+    expect(rows(page)).to_have_count(100)
+    assert shown(page) == before
+    opened = page.locator(".rows .open")
+    expect(opened).to_have_attribute("data-key", before[55])
+    expect(opened).to_contain_text("Example label")
+    until(page, "y => Math.abs(scrollY - y) < 5", arg=y)
+    page.keyboard.press("Escape")
+    expect(rows(page).nth(55)).to_be_focused()
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:

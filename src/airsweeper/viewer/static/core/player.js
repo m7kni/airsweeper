@@ -560,7 +560,7 @@ function build(box) {
     next: act("", next, { cls: "icon", icon: "next", aria: "Next call" }),
     title: h("button", { type: "button", class: "player-title", "data-tip": "Open this call", on: { click: () => openCall(itemOf(current)) } }),
     says: h("p", { class: "small quiet", role: "status" }),
-    seek: h("input", { type: "range", min: "0", step: "0.01", "aria-label": "Place in the call", on: { input: ({ target }) => {
+    seek: h("input", { type: "range", min: "0", step: "0.01", "aria-label": "Place in the call", on: { keydown: scrub, input: ({ target }) => {
       if (loaded) audio.currentTime = target.value;
       place = Number(target.value);
       if (!wanted) message = "";
@@ -626,6 +626,16 @@ function draw() {
   drawPlace();
 }
 
+// Keep fine pointer positioning and the native Home and End keys.
+function scrub(event) {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+  const by = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[event.key];
+  if (!by) return;
+  event.preventDefault();
+  event.target.valueAsNumber += by; // the range clamps to the ends of the call
+  event.target.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 /** The parts of the text with their times, or null when they are not known for all of it. */
 function timed({ segments }) {
   const good = segments?.length && segments.every(({ start, end }, i) =>
@@ -650,7 +660,7 @@ function drawPlace() {
   bar.seek.value = t;
   bar.seek.setAttribute("aria-valuetext", `${clock(t)} of ${clock(length)}`);
   bar.time.textContent = `${clock(t)} / ${clock(length)}`;
-  const line = ended || !t ? -1 : bar.parts.findLastIndex(({ start, end }) => t >= start && t < end);
+  const line = ended ? -1 : bar.parts.findLastIndex(({ start, end }) => t >= start && t < end);
   $$("span", bar.words).forEach((part, i) => {
     if ((i === line) === part.hasAttribute("aria-current")) return;
     if (i !== line) {

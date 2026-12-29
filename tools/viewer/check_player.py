@@ -506,6 +506,11 @@ def words(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     expect(marked).to_have_count(0, timeout=300)
     expect(marked).to_have_text("to EX-Mill")
     expect(line(page, key["three"])).to_have_class("mine now")
+    page.evaluate(f"{AUDIO}.pause()")
+    seek = player(page).get_by_role("slider", name="Place in the call")
+    seek.press("Home")
+    assert place(page) == 0
+    expect(marked).to_have_text("bring the lantern")
     for bad in (
         [],
         [{"start": 2, "end": 1, "text": "x"}],
@@ -650,6 +655,12 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     tab_to(bar.get_by_role("button", name="Pause"))
     page.keyboard.press("Space")
     says(page, "Paused 2 of 4")
+    tab_to(bar.get_by_role("slider", name="Place in the call"))
+    page.keyboard.press("Home")
+    for arrow, seconds in (("Right", 5), ("Left", 0), ("Left", 0), ("Up", 5), ("Down", 0)):
+        page.keyboard.press("Arrow" + arrow)
+        assert place(page) == seconds, f"Arrow{arrow} moved to {place(page)} instead of {seconds}"
+        assert paused(page)
     tab_to(bar.get_by_role("button", name="Queue: "))
     page.keyboard.press("Enter")
     rows = queue(page)
