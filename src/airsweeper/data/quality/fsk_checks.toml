@@ -6,7 +6,7 @@ weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "real"
-crosscheck = "Replay only. Length and body checked together."
+crosscheck = "Length and body checked together. One frame passed in a second independent session."
 
 [manchester-15625-crc10]
 experimental = false
