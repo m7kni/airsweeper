@@ -92,6 +92,30 @@ function draw(item) {
   else $("#panel").append(h("p", { class: "quiet" }, "Not built yet."));
 }
 
+// Match the shell breakpoints in core/style.css. A partial Details panel leaves the list usable.
+export const drawerOverlay = matchMedia("(max-width: 900px)");
+const detailsOverlay = matchMedia("(max-width: 640px)");
+
+/** Apply both layers' coverage whenever the drawer, Details or their layout changes. */
+export function syncOverlays() {
+  const panel = $("#panel");
+  const drawer = drawerOverlay.matches && document.body.classList.contains("menu-open");
+  const covered = drawer || (detailsOverlay.matches && !panel.hidden);
+  $("#main").inert = $("#skip").inert = covered;
+  panel.inert = $("#player").inert = $("#bottom").inert = drawer;
+}
+
+const focusDetails = (box) => {
+  if (!box.inert && !$("dialog[open]")) $("h2", box).focus({ preventScroll: true });
+};
+
+detailsOverlay.addEventListener("change", () => {
+  const box = $("#panel");
+  const covered = document.activeElement?.closest("#main, #skip");
+  syncOverlays();
+  if (covered && detailsOverlay.matches && !box.hidden) focusDetails(box);
+});
+
 /** Follow the address. opened: the owner did this just now, so the focus moves too. */
 export function showPanel({ item }, { opened, again } = {}) {
   const box = $("#panel");
@@ -104,18 +128,27 @@ export function showPanel({ item }, { opened, again } = {}) {
   shown = item;
   stop?.abort();
   stop = new AbortController();
-  if (!before && opened) from = mark();
   box.hidden = !item;
   if (item) {
+    if (!same && !opened) from = null;
+    else if (!same && !box.contains(document.activeElement)) from = mark();
     redraw(() => draw(item));
+    syncOverlays();
     if (!same) box.scrollTop = 0;
-    if (opened) $("h2", box).focus({ preventScroll: true });
+    if (opened || (!same && detailsOverlay.matches)) focusDetails(box);
     return;
   }
+  const place = from;
+  from = null;
+  syncOverlays();
   box.replaceChildren();
   if (!opened) return;
+  if (place?.el.isConnected) {
+    restore(place);
+    if (document.activeElement === place.el) return;
+  }
   const opener = rows.map((el) => holds(el, before) && $("[data-open]", el)).find(Boolean);
-  if (from?.key === before?.key && from?.el.isConnected) restore(from);
-  else if (opener) opener.focus({ preventScroll: true });
-  else restore(from);
+  if (opener) opener.focus({ preventScroll: true });
+  else if (place) restore(place);
+  else $("#view h1")?.focus({ preventScroll: true });
 }
