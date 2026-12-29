@@ -159,6 +159,7 @@ def keyring_input(name: str) -> bytes:
 _SCOPED_INPUTS = frozenset(
     {
         "data/packets/cc-50000.toml",
+        "data/packets/cc-76800.toml",
         "data/packets/e9ca.toml",
         "data/packets/fsk-2504.toml",
         "data/packets/fsk-length-30k.toml",
@@ -405,6 +406,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-fsk-30000": ("detectors/burst_formats.py", *length_fsk),
         "burst-formats": (*length_fsk, *ppm),
         "srd": (
+            "data/packets/cc-76800.toml",
             "data/packets/e9ca.toml",
             "data/packets/fsk-2504.toml",
             "data/packets/mbus-2400.toml",
@@ -421,6 +423,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-toyota-tpms": ("detectors/srd.py",),
         "packet-polled-20000": ("detectors/polled_fsk.py",),
         "cc50": ("data/packets/cc-50000.toml",),
+        "packet-cc-76800": ("data/packets/cc-76800.toml",),
         "packet-cc-50000": ("detectors/cc50.py", "data/packets/cc-50000.toml"),
         "packet-si443x": ("growatt_link.py", "data/packets/si443x.toml"),
         "packet-wmbus": ("listen_knx.py",),

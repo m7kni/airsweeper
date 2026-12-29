@@ -379,6 +379,13 @@ class _Paired(_Mode):
         return self.preamble + self.prefix_bits + 8 * (1 + self.size_octet)
 
 
+@dataclass(frozen=True, slots=True)
+class _SplitMode(_Mode):
+    split_width_hz: int
+    split_rate_hz: int
+
+
+CC_FAST = _SplitMode.packaged("cc-76800")
 E9CA = _SyncMode.packaged("e9ca")
 E9CA_SYNC = E9CA.sync_bits()
 PAIRED = _Paired.packaged("paired-fsk")
@@ -412,7 +419,7 @@ MODES = (
     PAIRED,
     SUM8,
     PATTERN,
-    _Mode("CC", "cc-76800", 76_800, 0.01, (60_000, 245_000)),
+    CC_FAST,
     _Mode("NB", "mbus-n-b", 2400, 0.01, (4_000, 26_000)),
     _Mode("NB", "mbus-n-b", 4800, 0.01, (4_000, 26_000)),
     _Mode("Hopper", "fhss-23000", 23_000, 0.01, (22_000, 110_000)),
@@ -2062,10 +2069,12 @@ class SplitShortRange:
             ),
             key=lambda c: -c.snr_db,
         )
-        for name, width, rate in (("E9CA", 80_000, 100_000), ("CC", 205_000, 250_000)):
+        for mode, width, rate in (
+            (E9CA, 80_000, 100_000),
+            (CC_FAST, CC_FAST.split_width_hz, CC_FAST.split_rate_hz),
+        ):
             if rate_hz < rate:
                 continue
-            mode = next(m for m in MODES if m.name == name)
             for c in nearby[:BURSTS]:
                 matched: list[Span] = []
                 found: list[tuple[_Frame, float]] = []
