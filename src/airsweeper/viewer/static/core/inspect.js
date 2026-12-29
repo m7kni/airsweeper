@@ -1,5 +1,8 @@
 import { encode } from "./address.js";
-import { get } from "./api.js";
+import { get, send } from "./api.js";
+import { bitBench } from "./bit-bench.js";
+import { clipSound } from "./clip-sound.js";
+import { button, field } from "./parts.js";
 import { h, svg } from "./dom.js";
 
 function chart(name, path, scatter = false) {
@@ -29,12 +32,47 @@ function scatter(name, dots) {
 
 /** Show the selected time and band. Fetch the whole retained clip only on request. */
 export function inspection({ clip, rate, path, query, one }, signal) {
-  const plots = h("div"), points = h("div");
-  const speed = h("input", { type: "number", min: 1, max: clip.rate_hz / 2, step: "any", placeholder: "Optional" });
+  const plots = h("div"), points = h("div"), bench = bitBench();
+  const scheme = field("Slicer", { options: [["FSK", "FSK"], ["ASK", "ASK"]] });
+  const speed = h("input", { type: "number", min: 1, max: clip.rate_hz / 2, step: "any", placeholder: "Auto" });
   const details = h("details", {}, h("summary", {}, "Inspect samples"),
-    h("p", { class: "quiet small" }, "IQ uses the whole clip download. Enter a rate to fold frequency over two periods."),
-    h("label", {}, "Eye rate (baud) ", speed), plots, points);
+    h("p", { class: "quiet small" }, "IQ uses the whole clip download. Check the suggested rate against the eye or enter your own."),
+    h("div", { class: "acts" }, scheme, h("label", {}, "Eye rate (baud) ", speed)), plots, points, bench.element);
+  const settings = field("Polarity", { options: [["normal", "Normal"], ["inverted", "Inverted"]] });
+  const packet = h("textarea", { rows: 3, maxlength: 4096, "aria-label": "Packet TOML" });
+  const results = h("div", { role: "status" });
+  function selection() {
+    const { start, stop, lower, upper } = one;
+    if (![start, stop, lower, upper].every(Number.isSafeInteger) || !(start >= one.first && stop <= one.first + one.samples && start < stop && lower >= one.low && upper <= one.high && lower < upper)) throw Error("Check the cursor range.");
+    const first = Math.floor((start - clip.first) * clip.rate_hz / rate);
+    const count = Math.ceil((stop - clip.first) * clip.rate_hz / rate) - first;
+    return { first, count, frequency: Math.round((lower + upper) / 2), params: { ...query, clip: clip.clip, first: start, samples: stop - start } };
+  }
+  const sound = clipSound(clip, path, selection, signal);
+  const decode = button("Run all readers", async () => {
+    const version = id;
+    decode.disabled = true;
+    results.textContent = "Reading the selected range…";
+    try {
+      const { params, frequency } = selection();
+      const guard = one.key || query.guard;
+      const location = new URLSearchParams({ first: params.first, samples: params.samples, frequency, clip: clip.clip });
+      if (guard) location.set("guard", guard);
+      const body = { mode: settings.querySelector("select").value, packet: packet.value };
+      const { readers, hits } = await send("POST", `/recordings/${encodeURIComponent(clip.recording)}/read-clip?${location}`, body);
+      if (signal.aborted || version !== id) return;
+      results.replaceChildren(h("p", {}, `Samples ${params.first} to ${params.first + params.samples} · ${readers.join(", ")} · ${hits.length} hits`),
+        ...hits.map((hit) => h("p", {}, `${hit.type} (${hit.certainty}) · ${Object.entries(hit.facts).map(([k, v]) => `${k}: ${v}`).join(" · ")}`)));
+    } catch (error) { if (!signal.aborted && version === id) results.textContent = error.message; }
+    finally { decode.disabled = false; }
+  });
   let worker, flight, id = 0, timer;
+  function clearSelection() {
+    sound.querySelector("audio").pause();
+    results.replaceChildren();
+    bench.set("");
+    points.replaceChildren();
+  }
   function stop() {
     clearTimeout(timer);
     flight?.abort();
@@ -42,7 +80,7 @@ export function inspection({ clip, rate, path, query, one }, signal) {
     worker = null;
     id++;
     plots.replaceChildren();
-    points.replaceChildren();
+    clearSelection();
   }
   function run() {
     if (!details.open || signal.aborted) return;
@@ -80,10 +118,13 @@ export function inspection({ clip, rate, path, query, one }, signal) {
         if (data.error) { points.textContent = data.error; return; }
         points.replaceChildren(scatter("IQ constellation", data.dots));
         if (data.eye.length) points.append(scatter("Eye diagram", data.eye));
-        else if (speed.value) points.append(h("p", {}, "No frequency variation or too few samples for this rate."));
+        if (data.bits) points.append(h("p", {}, `${Number(data.baud.toFixed(2))} baud · ${data.bits.length} candidate bits (up to 8192)`));
+        else points.append(h("p", {}, "No clear transitions or too few samples. Check the rate."));
+        bench.set(data.bits);
       };
     }
-    worker.postMessage({ id: ++id, url, clip, rate, start, stop: end, lower, upper, baud: Number(speed.value) });
+    worker.postMessage({ id: ++id, url, clip, rate, start, stop: end, lower, upper, baud: Number(speed.value),
+      modulation: scheme.querySelector("select").value });
   }
   function refresh() {
     if (!details.open) return;
@@ -91,11 +132,13 @@ export function inspection({ clip, rate, path, query, one }, signal) {
     flight?.abort();
     clearTimeout(timer);
     plots.textContent = "Measuring…";
-    points.replaceChildren();
+    clearSelection();
     timer = setTimeout(run, 150);
   }
   signal.addEventListener("abort", stop, { once: true });
   speed.addEventListener("input", refresh);
+  scheme.addEventListener("change", refresh);
   details.addEventListener("toggle", () => details.open ? run() : stop());
+  details.append(sound, h("div", { class: "acts" }, settings, h("label", {}, "Packet TOML (optional) ", packet), decode), results);
   return { element: details, refresh };
 }

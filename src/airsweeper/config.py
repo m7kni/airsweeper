@@ -113,6 +113,13 @@ class ViewerMCP:
 
 
 @dataclass(frozen=True, slots=True)
+class ViewerML:
+    """Local model tools, never part of the main Python environment."""
+
+    waveform_directory: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class Viewer:
     listen: str = "127.0.0.1"
     port: int = 8090
@@ -140,6 +147,7 @@ class Viewer:
     faro: Faro = field(default_factory=Faro)
     reference_plan: str = "generic"
     mcp: ViewerMCP = field(default_factory=ViewerMCP, kw_only=True)
+    ml: ViewerML = field(default_factory=ViewerML, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)

@@ -19,6 +19,38 @@ COPY src/ ./src/
 RUN UV_PROJECT_ENVIRONMENT=/opt/airsweeper UV_PYTHON=/usr/local/bin/python UV_PYTHON_DOWNLOADS=never \
     uv sync --locked --no-dev --extra otel --extra search --no-editable --no-cache --compile-bytecode
 
+# Build only the two offline helpers. Fetch the pinned trees without sample files.
+FROM python-tools AS decoders
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake git
+WORKDIR /sources
+RUN <<'EOF'
+set -eu
+source_tree() {
+    name=$1 repo=$2 commit=$3 tree=$4
+    shift 4
+    git init -q "$name"
+    git -C "$name" remote add origin "https://github.com/$repo.git"
+    git -C "$name" fetch -q --no-tags --depth=1 --filter=blob:none origin "$commit"
+    test "$(git -C "$name" rev-parse FETCH_HEAD^{tree})" = "$tree"
+    git -C "$name" checkout -q FETCH_HEAD -- "$@"
+}
+source_tree mc SarahRoseLives/MeshCoreSniffer 99a0590a6de8873d2622534996ecef2fd25b5b31 034ba716a167f7525aff4992903078511bad91bb LICENSE NOTICE.md src/lora.cpp src/lora.h src/fft.h
+source_tree ac szpajder/libacars 88402846bd0521627503e13c7c69e513f37979a0 1ab1399862d760f468ef8700356a97c821db5f37 LICENSE.md README.md CMakeLists.txt cmake_uninstall.cmake.in examples libacars
+EOF
+COPY tools/meshcore-phy.cpp ./
+RUN --network=none <<'EOF'
+set -eu
+mkdir -p /out/bin /out/lib /notices
+g++ -std=c++17 -O2 -Imc/src meshcore-phy.cpp -o /out/bin/meshcore-phy
+cmake -S ac -B ac/build -DCMAKE_BUILD_TYPE=Release -DZLIB=OFF -DLIBXML2=OFF -DJANSSON=OFF -DCMAKE_SKIP_RPATH=ON
+cmake --build ac/build --target decode_acars_apps -j 4
+install ac/build/examples/decode_acars_apps /out/bin/
+cp -a ac/build/libacars/libacars-2.so* /out/lib/
+strip /out/bin/* /out/lib/libacars-2.so
+cp --parents mc/LICENSE mc/NOTICE.md ac/LICENSE.md /notices/
+grep -A90 '^## Licenses' ac/README.md > /notices/ac/notices
+EOF
+
 # A small FFmpeg for sound files. Debian's brings about 200 packages, most of them for video.
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS ffmpeg
 RUN apt-get update && \
@@ -48,6 +80,9 @@ RUN apt-get update && \
     python -m pip uninstall -y --root-user-action=ignore pip && \
     rm -rf "$(python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')/ensurepip" && \
     install -d -o 10001 -g 10001 /data
+COPY --from=decoders /out/ /usr/local/
+COPY --from=decoders /notices/ /usr/share/doc/airsweeper/decoders/
+RUN ldconfig
 COPY --from=build /opt/airsweeper /opt/airsweeper
 COPY --from=ffmpeg /ffmpeg/ffmpeg /usr/local/bin/
 COPY --from=ffmpeg /ffmpeg/COPYING.LGPLv2.1 /ffmpeg/LICENSE.md /usr/share/doc/ffmpeg/

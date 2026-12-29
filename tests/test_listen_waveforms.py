@@ -80,7 +80,7 @@ def _slots(period, offsets, *, randomise=False):
     ("period", "offsets"), [(380, [0, 40, 119, 198]), (1220, [0, 169, 440, 779])]
 )
 def test_schedule_and_local_forms(tmp_path, period, offsets):
-    iq, words = _slots(period, offsets)
+    iq, _ = _slots(period, offsets)
     rows = _harvest(tmp_path, iq, 50000, 22000, "slotted-fsk")
     data = [row["decoded"] for row in rows]
     assert len(data) == 30
@@ -88,11 +88,34 @@ def test_schedule_and_local_forms(tmp_path, period, offsets):
     assert {v["slot"] for v in data} == set(range(4))
     assert {v["state"] for v in data if v["slot"] == 0} == ({0, 1} if period == 380 else {None})
     for v in data:
-        assert v["frame_bits"] == 156 and v["mismatch_count"] == 0
+        assert v["mismatch_count"] == 0
         state = "" if v["state"] is None else f"/{v['state']}"
         assert v["nearest_form"] == f"{period}/{v['slot']}{state}"
-        if v["slot"] != 0:
-            assert v["frame_hex"] == np.packbits(words[v["slot"]]).tobytes().hex()
+
+
+def test_measured_slots_store_only_measurements(tmp_path):
+    # The owner's privacy rule covers sign decisions that can reveal a unit number.
+    iq, _ = _slots(380, [0, 40, 119, 198])
+    rows = _harvest(tmp_path, iq, 50000, 22000, "slotted-fsk")
+    assert len(rows) == 30
+    with listen_store.run(tmp_path / "private.db", {}) as (db, run):
+        for _ in range(2):
+            listen_store.write(db, run, tmp_path, [("messages", row) for row in rows])
+        saved = db.execute(
+            "SELECT sample_offset, raw, fields FROM messages ORDER BY sample_offset"
+        ).fetchall()
+    assert [at for at, _, _ in saved] == [row["sample_offset"] for row in rows]
+    for _, raw, fields in saved:
+        assert raw is None
+        assert set(json.loads(fields)["decoded"]) == {
+            "type",
+            "confidence",
+            "schedule_ms",
+            "slot",
+            "nearest_form",
+            "state",
+            "mismatch_count",
+        }
 
 
 def _count(n):

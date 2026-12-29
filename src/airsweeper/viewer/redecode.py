@@ -97,12 +97,73 @@ def listen(data: bytes, spec: dict[str, Any]) -> str:
     return base64.b64encode((audio * 0.15).astype("<f4").tobytes()).decode("ascii")
 
 
+def _all(data: bytes, spec: dict[str, Any]) -> dict[str, Any]:
+    """Fixed in-process detectors inside the limited child. Only public facts leave it."""
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.detectors.dsc import DscVhf
+    from airsweeper.detectors.lj1200 import Tower
+    from airsweeper.detectors.packet import PacketRadio
+    from airsweeper.detectors.paging import Flex, Pocsag
+    from airsweeper.model import Candidate, Certainty, Span
+    from airsweeper.packet_spec import parse_packet_spec
+
+    rate = spec["rate_hz"]
+    iq = np.frombuffer(data, "<i2").astype(np.float32).view(np.complex64) / np.float32(32768)
+    if spec["offset_hz"]:
+        iq *= np.exp(-2j * np.pi * spec["offset_hz"] * np.arange(iq.size) / rate).astype("c8")
+    if spec["mode"] == "inverted":
+        iq = iq.conj()
+    hits: list[dict[str, Any]] = []
+    readers = []
+    if spec.get("packet"):
+        try:
+            rule = parse_packet_spec(spec["packet"])
+        except ValueError, RecursionError:
+            return {"error": "bad_packet"}
+        readers.append("packet")
+        for start, offset, length in rule.bursts(iq, rate):
+            hits.append(
+                {
+                    "reader": "packet",
+                    "type": "2-fsk-length-u8",
+                    "certainty": "measured",
+                    "facts": {"sample": start, "offset_hz": offset, "length": length},
+                }
+            )
+    seconds = iq.size / rate
+    times = (Span(0, seconds),)
+    source = Candidate(1, -6000, 6000, 0, 0, 0, 1, times)
+    channel = Channel(source, rate, iq, times, 0)
+    for reader in (
+        Pocsag(normal_only=True),
+        Flex(normal_only=True),
+        DscVhf(),
+        Tower(),
+        PacketRadio(),
+    ):
+        readers.append(reader.name)
+        for hit in reader.examine(channel, Context(0, rate, seconds)):
+            if hit.certainty == Certainty.DECODED:
+                hits.append(
+                    {
+                        "reader": reader.name,
+                        "type": hit.type,
+                        "certainty": "decoded",
+                        "facts": dict(hit.facts),
+                    }
+                )
+    return {"readers": readers, "hits": hits}
+
+
 def _read(data: bytes, spec: dict[str, Any], flex_tool: str) -> dict[str, Any]:
     from airsweeper.channel import Channel
     from airsweeper.detectors.base import Context
     from airsweeper.detectors.paging import Flex, Pocsag
     from airsweeper.model import Candidate, Certainty, Span
 
+    if spec.get("decoder") == "all":
+        return _all(data, spec)
     reader = {"pocsag": Pocsag, "flex": Flex}[spec["decoder"]](normal_only=True)
     iq = _tuned(data, spec)
     if spec["mode"] == "inverted":
@@ -147,9 +208,10 @@ print(json.dumps(_read(sys.stdin.buffer.read(), json.loads(sys.argv[1]), sys.arg
 async def decode(data: bytes, spec: dict[str, Any]) -> dict[str, Any]:
     """Run a bounded, single-threaded reader. A crash is not a negative reading."""
     spec = {"rate_hz": 48_000, **spec}
+    all_readers = spec.get("decoder") == "all"
     if (
-        not 16_000 <= spec["rate_hz"] <= MAX_RATE
-        or not 0 < len(data) <= 4 * spec["rate_hz"] * MAX_MS // 1000
+        not 16_000 <= spec["rate_hz"] <= (256_000 if all_readers else MAX_RATE)
+        or not 0 < len(data) <= 4 * min(524288, spec["rate_hz"] * MAX_MS // 1000)
         or len(data) % 4
     ):
         raise Problem("unsupported_clip", "Unsupported clip length or sample rate.")
@@ -168,7 +230,7 @@ async def decode(data: bytes, spec: dict[str, Any]) -> dict[str, Any]:
             {
                 k: v
                 for k, v in spec.items()
-                if k in ("decoder", "mode", "start_ms", "end_ms", "offset_hz", "rate_hz")
+                if k in ("decoder", "mode", "start_ms", "end_ms", "offset_hz", "rate_hz", "packet")
             }
         ),
         tool or "",
@@ -183,6 +245,8 @@ async def decode(data: bytes, spec: dict[str, Any]) -> dict[str, Any]:
         if child.returncode:
             raise Problem("decoder_failed", "The decoder stopped or reached its resource limit.")
         answer = json.loads(out)
+        if answer.get("error") == "bad_packet":
+            raise Problem("bad_packet", "Check the packet format and its bounds.")
         if answer.get("error") == "decoder_missing":
             raise Problem(
                 "decoder_missing", "Install multimon-ng with FLEX_NEXT to read FLEX text."

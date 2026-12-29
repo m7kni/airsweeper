@@ -16,7 +16,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import fft, signal
 
-from airsweeper.channel import Channel
+from airsweeper.channel import Channel, envelope_stats
 from airsweeper.detectors.base import Context
 from airsweeper.model import Candidate, Certainty, Evidence, Fact, FactValue, score_db
 
@@ -356,9 +356,32 @@ def _voice_facts(margin: float) -> dict[str, FactValue]:
 RHYTHM = Fact("dB", 0, 60)
 
 
+def _steady_transmissions(subject: Channel) -> bool:
+    """Allow distinct carrier levels, keeping the dips inside each transmission."""
+    spans = subject.candidate.spans
+    if len(spans) < 2 or any(span.seconds < 0.4 for span in spans):
+        return False
+    count = 0
+    for piece, time in zip(subject.pieces, subject.times, strict=True):
+        for span in spans:
+            start = max(0.0, span.start - time.start)
+            stop = min(time.seconds, span.stop - time.start)
+            if stop <= start:
+                continue
+            a, b = round(start * subject.rate_hz), round(stop * subject.rate_hz)
+            envelope = subject.envelope[piece][a:b]
+            if envelope.size < 0.4 * subject.rate_hz:
+                return False
+            _, cv = envelope_stats(envelope, subject.noise_power)
+            if cv > 0.17:
+                return False
+            count += 1
+    return count >= 2
+
+
 class NarrowFm:
     name = "nfm-voice"
-    version = 3
+    version = 4
     scope = "channel"
     types = ("nfm-voice",)
     needs: tuple[str, ...] = ()
@@ -376,7 +399,9 @@ class NarrowFm:
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         found = subject.measurements
-        if found.envelope_cv > 0.17 or subject.snr < 3 or found.occupied_hz > 30_000:
+        if subject.snr < 3 or found.occupied_hz > 30_000:
+            return
+        if found.envelope_cv > 0.17 and not _steady_transmissions(subject):
             return
         audio = subject.audio_fm(AUDIO_HZ)
         on = audio != 0

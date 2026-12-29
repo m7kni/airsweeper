@@ -17,6 +17,7 @@ from airsweeper.config import EXPORT_LIMIT_BYTES, ConfigError, Faro, Viewer
 from airsweeper.listen_search import private
 from airsweeper.viewer import auth as viewer_auth
 from airsweeper.viewer import webhook
+from airsweeper.viewer.signal_embedding import SignalEmbedding
 from airsweeper.web.app import authority
 
 
@@ -38,6 +39,8 @@ class Settings:
     cleaner: tuple[Path, ...]  # the Python and the model for cleaned copies, or empty
     live: str
     mcp_enabled: bool = field(default=False, kw_only=True)
+    waveform: SignalEmbedding | None = field(default=None, kw_only=True, repr=False)
+    waveform_error: str = field(default="", kw_only=True)
     alert_webhook: str = field(default="", kw_only=True)
     paging_key: bytes | None = field(default=None, kw_only=True, repr=False)
     alert_targets: tuple[webhook.Listener, ...] = field(default=(), kw_only=True)
@@ -207,8 +210,24 @@ def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Setting
             listen_embed.validate(embedding)
         except (OSError, TypeError, KeyError, ValueError, InvalidOperation) as error:
             raise ConfigError(message) from error
+    waveform = None
+    waveform_error = ""
+    if raw.ml.waveform_directory:
+        if "clips" not in roots:
+            raise ConfigError("viewer.ml.waveform_directory needs viewer.roots.clips")
+        try:
+            model = SignalEmbedding(base / raw.ml.waveform_directory)
+            if not model.script.is_file() or not os.access(model.python, os.X_OK):
+                raise FileNotFoundError
+            waveform = model
+        except OSError:
+            waveform_error = "Local waveform tools are missing. Run just setup-waveform."
+        except ValueError:
+            waveform_error = "The local waveform projection does not match this release."
     reference = raw.reference_plan
     return Settings(
+        waveform=waveform,
+        waveform_error=waveform_error,
         reference_plan=(
             packs.bandplan(reference)
             if reference in packs.available()
