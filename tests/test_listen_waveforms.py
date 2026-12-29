@@ -10,7 +10,7 @@ from airsweeper import listen_fields, listen_store
 from airsweeper.harvest import decode, parse
 from airsweeper.model import Certainty
 from airsweeper.synth import scene, srd
-from airsweeper.synth.base import bits_of, fm, gfsk, random_bits
+from airsweeper.synth.base import bits_of, crc, fm, gfsk, random_bits
 
 HZ = 200_000_000
 
@@ -118,12 +118,13 @@ def test_measured_slots_store_only_measurements(tmp_path):
         }
 
 
-def _count(n):
+def _count(n, *, damage=False):
     word = random_bits(np.random.default_rng(n), 128)
     word[:16] = bits_of(0x2504, 16)
     word[23] = int(n % 4 == 3)
     word[24:28] = bits_of(n, 4)
     word[30:32] = bits_of((n + 1) % 4, 2)
+    word[120:] = bits_of((crc(word[16:120], 0x1021, 16, 0xFFFF) >> 8) ^ int(damage), 8)
     return word, gfsk(np.r_[np.tile([0, 1], 16), word, 0, 0], 5, 500000, 45000, 0.5)
 
 
@@ -132,13 +133,14 @@ def test_countdown_crosses_windows_and_stays_private(tmp_path):
     iq = _noise(rate, 17.3)
     first, wave = _count(0)
     _add(iq, rate, 1.9995, wave)
-    _add(iq, rate, 17.0125, _count(15)[1])
+    _add(iq, rate, 17.0125, _count(15, damage=True)[1])
     rows = _harvest(tmp_path, iq, rate, 180000, "countdown-fsk")
     assert [v["sample_offset"] / rate for v in rows] == pytest.approx(
         [1.9995, 17.0125], abs=0.00001
     )
     a, b = [row["decoded"] for row in rows]
     assert (a["countdown"], b["countdown"]) == (0, 15)
+    assert a["crc_high_passed"] is True and b["crc_high_passed"] is False
     assert a["timing_error_ms"] == pytest.approx(13, abs=0.01) and b["timing_error_ms"] is None
     assert a["tail_bits"] == "".join(str(x) for x in first[86:])
     assert a["frame_hex"] == np.packbits(first).tobytes().hex()
