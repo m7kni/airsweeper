@@ -47,6 +47,10 @@ def check(page, viewer):
     expect(target.locator("summary")).to_have_count(0)
     expect(target.locator(".voice")).to_have_count(2)
     expect(target).to_contain_text("Voice matching is off for this call.")
+    page.reload()
+    expect(target).to_contain_text("Voice matching is off for this call.")
+    expect(target).not_to_contain_text("Example violet")
+    page.get_by_text("Voice settings for this call", exact=True).click()
     assert viewer.pg.execute("SELECT count(*) FROM radio.voice_profile").fetchone() == (0,)
     page.get_by_role("button", name="Delete profiles on this channel").scroll_into_view_if_needed()
 

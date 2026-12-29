@@ -4,7 +4,7 @@
 // who}], start}: the calls to play in order, and the index of the first one. A player that takes it
 // calls preventDefault(), as core/player.js does. If that did not load, the plain player of the browser
 // plays them here.
-import { get } from "../core/api.js";
+import { get, send } from "../core/api.js";
 import { h, styles } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
 import { count, mhz, seconds } from "../core/format.js";
@@ -15,6 +15,7 @@ import { question } from "../core/results.js";
 import { address, openItem } from "../core/router.js";
 import { date, dateOf, full, time } from "../core/time.js";
 import { lines, path } from "./shared/item.js";
+import { changeVoice, voiceSettings } from "./shared/voices.js";
 
 const AUDIO = {
   __proto__: null, // the state comes from the server
@@ -117,6 +118,8 @@ export default {
     }
     const selected = found.calls.find((call) => same(itemOf(call), itemOf(found)));
     if (selected?.audio === "stored") ctx.canQueue();
+    const controls = found.calls.some((call) => call.audio === "stored") ? await get("/calls/voices", {}, signal).catch(() => null) : null;
+    if (signal.aborted) return null;
     const remembered = memory(item, about);
     if (selected?.copy_of) remembered.copies.add(selected.copy_of);
     const list = h("ol", { class: "talk", "aria-label": "Calls in time order" });
@@ -243,6 +246,42 @@ export default {
       return `heard by ${copy.receiver || "another receiver"}${copy.freq_hz === null ? "" : ` at ${mhz(copy.freq_hz)}`}`;
     }
 
+    function voice(turn) {
+      const range = turn.first_sample === null ? "" : ` · ${seconds(turn.first_sample / 16000)} to ${seconds(turn.stop_sample / 16000)}`;
+      const even = Number(turn.label.split(" ")[1]) % 2 === 0;
+      const tag = h("span", { class: `badge voice${even ? " even" : ""}` }, turn.name || turn.label, range);
+      if (!turn.profile || !controls?.writable) return tag;
+      const input = h("input", { "aria-label": "Private voice name", maxlength: 80, value: turn.name || "", autocomplete: "off" });
+      const save = h("button", { class: "btn small" }, "Save name");
+      async function submit(event) {
+        event.preventDefault();
+        save.disabled = true;
+        try {
+          await send("POST", "/calls/voices", { profile: turn.profile, name: input.value });
+          if (signal.aborted) return;
+          for (const call of found.calls) {
+            for (const other of call.turns || []) if (other.profile === turn.profile) other.name = input.value.trim() || null;
+          }
+          status.textContent = "Private name saved.";
+          draw();
+        } catch (error) {
+          status.textContent = error.message;
+          save.disabled = false;
+        }
+      }
+      const forgetProfile = button("Delete this profile", async () => {
+        forgetProfile.disabled = true;
+        try {
+          await changeVoice({ purge: "profile", profile: turn.profile });
+          status.textContent = "Voice profile deleted. Recordings kept.";
+        } catch (error) {
+          status.textContent = error.message;
+          forgetProfile.disabled = false;
+        }
+      }, { cls: "small danger" });
+      return h("details", {}, h("summary", {}, tag), h("form", { class: "voice-form", on: { submit } }, input, save, forgetProfile));
+    }
+
     function line(call) {
       const mine = call.recording === found.recording ? found.key : undefined;
       const audible = call.audio === "stored" && !call.copy_of;
@@ -250,7 +289,7 @@ export default {
       const now = queue[at] === call || playing.now;
       const { transcript: said } = call;
       const problem = broken.get(call.key) || playing.problem;
-      const words = [called(call.speaker) || "Speaker not known", time(call.t), seconds(call.seconds)].join(", ");
+      const words = [called(call.speaker) || (call.turns?.length ? "Speaker turns" : "Speaker not known"), time(call.t), seconds(call.seconds)].join(", ");
       const spoken = said.state === "too_short" ? state(SAID.too_short)
         : said.state === "done" && h("span", { class: "said", "data-tip": said.model && `Automatic text by ${said.model}` }, said.text);
       const alt = said.alternative;
@@ -264,7 +303,9 @@ export default {
           : h("span", { class: "btn icon off", "aria-hidden": "true" }, icon(call.encrypted ? "lock" : "gap")),
         h("div", { class: "line" },
           button(words, () => openItem(itemOf(call)), { cls: "link", name: `open ${call.key}`, tip: `${full(call.t)}. Open this call` }),
-          call.key === mine && h("b", { class: "small" }, "This call"), text));
+          call.key === mine && h("b", { class: "small" }, "This call"),
+          call.voice_matching_off && h("small", {}, "Voice matching is off for this call."),
+          (call.turns || []).map(voice), text));
     }
 
     const early = (call) => Boolean(found.from) && call.t < found.from; // both are UTC in one form
@@ -312,6 +353,21 @@ export default {
       if (shown?.play === whole) shown = undefined;
     });
     document.addEventListener("viewer:playing", draw, { signal });
+    let version = 0;
+    document.addEventListener("viewer:voices", async () => {
+      const mine = ++version;
+      // Clear stale names immediately, even if the following read fails.
+      for (const call of found.calls) delete call.turns;
+      draw();
+      try {
+        const updated = await get(path(item, "conversation"), about, signal);
+        if (signal.aborted || version !== mine || updated.several || !updated.calls.length) return;
+        found = updated;
+        draw();
+      } catch (error) {
+        if (!signal.aborted) status.textContent = error.message;
+      }
+    }, { signal });
     const whole = () => play();
     shown = { item, play: whole };
     draw();
@@ -334,6 +390,6 @@ export default {
           button("Download cleaned", () => download("cleaned"), { cls: "small", icon: "down" })),
       player, status,
       found.calls.some((call) => call.transcript.state === "done") && h("p", { class: "quiet small" }, "The words are automatic text and may contain mistakes."),
-      top, list, bottom, reasons(found, remembered));
+      top, list, bottom, selected?.audio === "stored" && controls?.writable && voiceSettings(signal, selected, controls), reasons(found, remembered));
   },
 };

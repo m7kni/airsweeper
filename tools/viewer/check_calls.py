@@ -325,7 +325,7 @@ def check(page: Page, viewer: Viewer) -> None:
     assert list(dict.fromkeys(heard)) == [key[f"ex-lamp-{n}.mp3"] for n in ("one", "two", "three")]
 
     why = page.get_by_text("Why these calls are together")
-    reason = page.locator(".conversation > details")
+    reason = page.locator(".conversation > details").filter(has=why)
     expect(reason.get_by_text("Rule version")).to_be_hidden()
     why.click()
     expect(reason).to_contain_text("They are calls to one talkgroup")
@@ -896,9 +896,10 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     is_whole(page, key)
     has_edge(page, key)
     expect(status(page)).to_have_text("The end of the queue.", timeout=15_000)
-    viewer.tab_to(page, page.get_by_text("Why these calls are together"))
+    why = page.get_by_text("Why these calls are together")
+    viewer.tab_to(page, why)
     page.keyboard.press("Enter")
-    expect(page.locator(".conversation > details")).to_contain_text(
+    expect(page.locator(".conversation > details").filter(has=why)).to_contain_text(
         "They are calls to one talkgroup"
     )
     four = line(page, key["audio"]).get_by_role("button")
