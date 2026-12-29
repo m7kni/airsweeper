@@ -15,7 +15,9 @@ __all__ = ["bench", "world"]
 
 
 @pytest.mark.parametrize("mode", ["nfm", "cw", "wfm"])
-def test_live_processing_reaches_saved_items(bench: Bench, world: World, postgres, mode: str) -> None:
+def test_live_processing_reaches_saved_items(
+    bench: Bench, world: World, postgres, mode: str
+) -> None:
     _, dsn = postgres
     bench.env["AIRSWEEPER_LIVE_DSN_FILE"] = str(dsn)
     bench.start()
