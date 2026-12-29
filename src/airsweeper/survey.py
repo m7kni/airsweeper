@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -206,7 +207,13 @@ def minimum_samples(rate: int) -> int:
     return 3 * size * averages * per_row
 
 
-def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> Survey:
+def make_survey(
+    reader: Reader,
+    usable_hz: int = 0,
+    burst_map: bool = True,
+    *,
+    step: Callable[[str], None] | None = None,
+) -> Survey:
     """Survey a recording. Without the burst map, which is never stored, it takes half as long."""
     meta = reader.meta
     rate = meta.rate_hz
@@ -242,6 +249,8 @@ def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> S
         clipped += int(np.count_nonzero(np.abs(parts) >= limit))
         short = spectrum(iq[:block])
         waterfall[row] = short.mean(axis=0)
+        if step:
+            step("survey")
         if bursts is None:
             continue
         # the window hides what falls between two transforms, so a second set looks there

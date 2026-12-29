@@ -972,6 +972,7 @@ airsweeper fetch-register
 ## When something fails
 
 - **Recordings, "failed".** The page says why. A recording that takes too long or too much memory fails alone; the others go on. For examination failures, raise `time_factor` or `memory_mb` and run `reanalyse`.
+- **Preparation took too long.** Check disk space and whether the disk is responding before retrying. Survey rows, sample scaling, compression and archive checks all count as progress. The overall time limit still applies. If a preparation child stops, the analyser removes its own temporary archive when it collects the child. It leaves older temporary files alone. Do not delete files by suffix: another writer may still be using them.
 - **Detectors that failed.** A recording's page names them. If parallel examination crashes or stalls, the analyser retries on one thread with all selected detectors. A failure traced to one detector triggers a retry without it for that recording.
 - **"This host name is not allowed".** Add the name to `hosts` under `[web]`. The page only answers to names that it knows, so that a web site you visit cannot read it through your browser.
 - **Everything looks weak, or "overload" is everywhere.** See [gain](radios.md#gain).

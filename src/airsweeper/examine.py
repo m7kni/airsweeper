@@ -38,15 +38,29 @@ HELPER_DETECTORS = frozenset(
 )
 
 
-def prepare(folder: Path, meta: Meta, lossless: bool, *, keep_raw: bool = False) -> Meta:
+def prepare(
+    folder: Path,
+    meta: Meta,
+    lossless: bool,
+    *,
+    keep_raw: bool = False,
+    step: Step | None = None,
+    draft: tuple[int, Path] | None = None,
+) -> Meta:
     """Survey the raw samples and archive them."""
     recordings = folder / "recordings"
     with Reader(recordings, meta) as reader:
-        found = make_survey(reader, burst_map=False)
+        if step:
+            step("survey")
+        found = make_survey(reader, burst_map=False, step=step)
     path = survey_path(folder, meta.name)
     path.parent.mkdir(parents=True, exist_ok=True)
     found.save(path)
-    return archive(recordings, meta, found.noise_rms(), lossless, keep_raw=keep_raw)
+    if step:
+        step("archive")
+    return archive(
+        recordings, meta, found.noise_rms(), lossless, keep_raw=keep_raw, step=step, draft=draft
+    )
 
 
 def _on_clock(row: Observed, number: int, offset: float, share: float) -> Observed:
