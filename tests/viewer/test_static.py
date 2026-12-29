@@ -45,6 +45,8 @@ def test_the_page_works_under_its_own_policy(tmp_path: Path) -> None:
         policy = reply.headers["content-security-policy"]
         assert "default-src 'self'" in policy
         assert "unsafe" not in policy
+        directives = [part.strip() for part in policy.split(";")]
+        assert [part for part in directives if "blob:" in part] == ["media-src 'self' blob:"]
         page = Page(reply.text)
         assert page.inline == []
         kinds = {name: client.get(f"/{name}").headers["content-type"] for name in page.files}
