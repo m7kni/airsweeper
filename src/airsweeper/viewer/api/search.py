@@ -16,7 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import fields
+from airsweeper.viewer import fields, refresh
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.edits.store import copy_there
 from airsweeper.viewer.errors import Problem
@@ -133,11 +133,56 @@ async def show_fields(_: Request) -> JSONResponse:
     return JSONResponse({"names": NAMES, "types": fields.NAMED, "exact": sorted(fields.KNOWN)})
 
 
+async def _choices(conn: AsyncConnection) -> dict[str, list[dict[str, Any]]]:
+    if not await refresh.existing(conn, "radio.recording_activity"):
+        # A plain listen sync copy has no per-recording counts by check state. Its catalogues
+        # still have the names. Don't count historical events just to put names on buttons.
+        types = await conn.execute("SELECT name FROM radio.protocol WHERE name<>'' ORDER BY name")
+        receivers = await conn.execute(
+            "SELECT DISTINCT radio FROM radio.recording WHERE radio<>'' ORDER BY radio"
+        )
+        return {
+            "types": [{"type": name, "title": title(name)} async for (name,) in types],
+            "receivers": [{"receiver": radio} async for (radio,) in receivers],
+        }
+
+    # The harvest loader already counts each recording. Sum only the four dimensions Search
+    # shows. In particular do not build the hourly series or read faint bursts as Home does.
+    rows = await conn.execute(
+        """SELECT p.name,r.radio,a.kind::text,a.checked::text,sum(a.events)::bigint AS events
+        FROM radio.recording_activity a JOIN radio.recording r ON r.id=a.recording_id
+        LEFT JOIN radio.protocol p ON p.id=a.protocol_id
+        GROUP BY GROUPING SETS ((p.name),(r.radio),(a.kind),(a.checked))
+        ORDER BY events DESC,p.name,r.radio,a.kind,a.checked"""
+    )
+    found: dict[str, list[dict[str, Any]]] = {
+        key: [] for key in ("types", "receivers", "kinds", "checks")
+    }
+    async for name, receiver, kind, checked, events in rows:
+        if name:
+            found["types"].append({"type": name, "title": title(name), "events": events})
+        elif receiver:
+            found["receivers"].append({"receiver": receiver, "events": events})
+        elif kind:
+            found["kinds"].append({"kind": kind, "events": events})
+        elif checked:
+            found["checks"].append({"checked": checked, "events": events})
+    return found
+
+
+async def show_choices(request: Request) -> JSONResponse:
+    """List available filter names and any precomputed counts before filtering."""
+    async with tables(request.app.state.db.read()) as conn:
+        await _there(conn)
+        return JSONResponse(await _choices(conn))
+
+
 routes = [
     Route("/search", show),
     Route("/search/count", show_count),
     Route("/search/identities", show_identities),
     Route("/search/arrivals", show_arrivals),
     Route("/search/fields", show_fields),
+    Route("/search/choices", show_choices),
     Route("/search/freeze", freeze, methods=["POST"]),
 ]

@@ -237,6 +237,18 @@ OPERATIONS = {
     "GET /search/fields": op(
         obj(names=arr(S), types={"type": "object", "additionalProperties": arr(S)}, exact=arr(S))
     ),
+    "GET /search/choices": op(
+        obj(
+            types=arr(obj(type=S, title=S, optional={"events": I})),
+            receivers=arr(obj(receiver=S, optional={"events": I})),
+            optional={
+                "kinds": arr(obj(kind=S, events=I)),
+                "checks": arr(obj(checked=S, events=I)),
+            },
+        ),
+        description="Type and receiver choices for Search. Unfiltered counts are included only "
+        "when the search copy has per-recording totals.",
+    ),
     "POST /search/freeze": op(ref("Frozen"), body=ref("Freeze")),
     "GET /calls/conversations": op(
         obj(**_RESULT, items=arr(ref("ConversationCard"))),
