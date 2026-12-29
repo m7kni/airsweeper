@@ -140,6 +140,7 @@ def classify(
         (("tests/viewer/data/servers.py",), FULL),
         (("tests/conftest.py",), FULL),
         (("tests/test_listen_sensors.py",), {"ordinary", "image"}),
+        (("src/airsweeper/detectors/modes.py",), SMOKE),
         (("src/airsweeper/detectors/paging.py",), SMOKE),
         (("src/airsweeper/synth/alternation.py",), SMOKE),
         ((".github/workflows/ci.yml",), FULL),

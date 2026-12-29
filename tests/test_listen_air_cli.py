@@ -183,6 +183,30 @@ def test_crash_discounts_even_valid_output(install):
         events("acarsdec")
 
 
+def test_detector_probe_without_providers(tmp_path, monkeypatch, install):
+    import os
+    import subprocess
+
+    for key in tuple(os.environ):
+        if key.startswith("OTEL_"):
+            monkeypatch.delenv(key)
+    install("acarsdec")
+    code = """import sys
+from airsweeper.cli import main
+assert main(["detectors", "--data", sys.argv[1]]) == 0
+assert "airsweeper.telemetry" not in sys.modules
+assert not any(name.startswith("opentelemetry") for name in sys.modules)
+"""
+    probe = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)],
+        timeout=30,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "acarsdec: available" in probe.stdout
+
+
 def test_offline_cli_store(tmp_path, monkeypatch, install, capsys):
     import sqlite3
     from contextlib import closing
