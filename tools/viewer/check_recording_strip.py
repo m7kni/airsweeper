@@ -37,6 +37,35 @@ def check(page: Page, viewer: Viewer) -> None:
         expect(page.get_by_role("button", name="Stop A", exact=True)).to_be_enabled()
         assert page.url.endswith("#/home")
 
+        # A recording starts in another tab while the initial idle reply is in flight.
+        peer.recordings.clear()
+        peer.a.update(hz=None, mode=None, state="free", recording=None)
+        page.add_init_script("""window.EventSource = class extends EventTarget {
+            constructor() { super(); window.feed = this; }
+        };
+        const realFetch = window.fetch;
+        window.statusReads = 0;
+        window.fetch = async (...args) => {
+            if (args[0] !== '/api/v1/live' || ++statusReads !== 1) return realFetch(...args);
+            const reply = await realFetch(...args);
+            const idle = await reply.clone().json();
+            if (!idle.available || idle.recordings.length) throw new Error("expected idle service");
+            await new Promise(resolve => { window.releaseStatus = resolve; });
+            return reply;
+        };""")
+        page.reload()
+        until(page, "!!window.releaseStatus && !!window.feed")
+        start_recording(peer)
+        page.evaluate("""() => {
+            feed.dispatchEvent(new Event('ready'));
+            feed.dispatchEvent(new Event('recording'));
+            feed.dispatchEvent(new Event('recording'));
+        }""")
+        assert page.evaluate("statusReads") == 1
+        page.evaluate("releaseStatus()")
+        until(page, f"Boolean({TIMER})", timeout=4)
+        assert page.evaluate("statusReads") == 2
+
 
 def keyboard(page: Page, viewer: Viewer) -> None:
     slow, release, missing = Event(), Event(), Event()
