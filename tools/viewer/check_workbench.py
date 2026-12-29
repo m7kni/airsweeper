@@ -360,14 +360,12 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     expect(folded.get_by_role("button")).to_have_count(3)
     expect(folded.get_by_role("button").first).to_be_focused()
     plot = page.get_by_role("group", name="Waterfall", exact=True)
-    bounds = plot.bounding_box()
-    assert bounds
-    x, y = bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2
-    page.mouse.move(x, y)
+    # Focusing a folded frame can scroll the centre of the plot off screen.
+    plot.hover()
     expect(
         page.get_by_role("list", name="Items under the pointer").get_by_role("listitem")
     ).to_have_count(2)
-    page.mouse.click(x, y)
+    plot.click()
     expect(page.get_by_role("list", name="Items here").get_by_role("button")).to_have_count(2)
     expect(table.get_by_role("link", name="Example radio EX-W1")).to_have_attribute(
         "href", "#/identity?id=example-radio%3A%3AEX-W1"
