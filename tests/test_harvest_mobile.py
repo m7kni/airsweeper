@@ -82,7 +82,8 @@ def test_mobile_stops_after_first_checked_window(tmp_path, monkeypatch):
     assert row["facts"]["transmitters"][0]["plmn"] == "00101"
 
 
-def test_one_declaration_across_overlapping_windows(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("seconds", "count"), [(0.08, 1), (0.55, 3), (4, 3)])
+def test_one_declaration_across_overlapping_windows(tmp_path, monkeypatch, seconds, count):
     from airsweeper import station_search
 
     sizes = []
@@ -93,7 +94,8 @@ def test_one_declaration_across_overlapping_windows(tmp_path, monkeypatch):
 
     monkeypatch.setattr(station_search, "lte_cells", quiet)
     rate = 1_920_000
-    write_scene(tmp_path, "quiet", np.zeros(4 * rate, "c8"), CENTRE, rate, usable_hz=rate)
+    samples = round(seconds * rate)
+    write_scene(tmp_path, "quiet", np.zeros(samples, "c8"), CENTRE, rate, usable_hz=rate)
     row = run(tmp_path / "quiet.sigmf-meta", "lte", width=rate, offset=0)
-    assert sizes == [768_000] * 3
+    assert sizes == [min(samples, 768_000)] * count
     assert row["classification"] == "declared"

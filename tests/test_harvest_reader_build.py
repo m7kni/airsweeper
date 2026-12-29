@@ -77,13 +77,13 @@ def test_reader_input_selection(tmp_path, monkeypatch, capsys):
         ("viewer/layout.toml", set()),
         ("web/app.py", set()),
         ("live/service.py", set()),
-        ("config.py", None),
-        ("telemetry.py", None),
-        ("listen_sgb.py", {"beacon-406-sgb", "packet-beacon-406-sgb"}),
         ("harvest/mobile.py", {"metadata-lte", "metadata-nr"}),
         ("station_search.py", {"metadata-lte"}),
         ("nr_search.py", {"metadata-nr"}),
         ("lte_sib.py", {"metadata-lte", "metadata-nr"}),
+        ("config.py", None),
+        ("telemetry.py", None),
+        ("listen_sgb.py", {"beacon-406-sgb", "packet-beacon-406-sgb"}),
         pytest.param(
             "data/packets/ppm-24.toml", {"packet-repeated-ppm", "burst-formats"}, id="ppm24-rule"
         ),
