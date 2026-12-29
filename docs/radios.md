@@ -27,6 +27,12 @@ On 28 December 2026, airsweeper completed all 15 six-second recordings across tw
 
 On the same day, an Airspy Mini recorded 30 seconds at 6 MS/s with no dropped samples reported. The R2 uses the same library and driver code, but an earlier recorder made the 10 MS/s R2 files used to test readers.
 
+On 29 December, `doctor` found the Airspy Mini and its tuning range. A pass over 30 MHz made seven 20-second recordings at 6 MS/s. Two 60-second recordings followed. All nine were complete. The driver reported no drops or gaps.
+
+An Airspy Mini at 6 MS/s and an RTL-SDR at 2.4 MS/s also recorded together for about a minute on one computer while it was analysing recordings. Both recordings were complete. Neither check reported a loss, but the RTL-SDR check used the clock alone.
+
+Radios sharing a pass divide the work. If the wider radio covers the whole range, the other can finish normally without recording anything.
+
 Airspy R2 and Mini use a continuous callback for live and agent sessions. A reported loss fails
 the session rather than joining samples across the gap. The RTL-SDR program runs without a sample
 limit. It cannot change tuning or gain in place, so open another session for those changes. Neither
