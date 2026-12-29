@@ -127,7 +127,7 @@ def test_physical_call_lock(private):
         (keys(private)["ex-night-early.mp3"],),
     ).fetchone()
     lock = "SELECT id FROM radio.hot_event WHERE id=%s FOR UPDATE NOWAIT"
-    with psycopg.connect(pg.info.dsn, row_factory=dict_row) as writer:
+    with psycopg.Connection[dict].connect(pg.info.dsn, row_factory=dict_row) as writer:
         policy = writer.execute("SELECT * FROM radio.voice_policy").fetchone()
         rows = listen_profiles._calls(writer, group_id, policy, lock=True)
         assert event in [row["id"] for row in rows]

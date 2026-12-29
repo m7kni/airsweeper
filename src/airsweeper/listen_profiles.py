@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 import tomllib
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -16,17 +17,9 @@ from psycopg.rows import dict_row
 from airsweeper import config
 from airsweeper.listen.openvino_job import _root
 from airsweeper.listen_speakers import Speakers
+from airsweeper.listen_transcribe import EmptyAudio
 from airsweeper.viewer import content, db, files, settings
 from airsweeper.viewer.errors import Problem
-
-_CALLS = f"""SELECT e.id,e.event_key,r.uid,e.freq_hz,p.name,c.mp3,e.fields->>'source' AS source,
-    EXISTS (SELECT FROM radio.voice_forgotten f WHERE f.recording=r.uid
-        AND f.span && radio.voice_span(e.t,e.seconds,c.audio_seconds)) AS forgotten
-    FROM radio.conversation_members m JOIN radio.event e ON e.id=m.call
-    JOIN radio.call c ON c.event_id=e.id JOIN radio.protocol p ON p.id=e.protocol_id
-    JOIN radio.recording r ON r.id=e.recording_id
-    WHERE m.conversation=%s AND m.copy_of IS NULL AND NOT {content.ENCRYPTED}
-    AND c.mp3 IS NOT NULL AND p.name=ANY(%s) ORDER BY m.ordinal"""
 
 
 def allowed(policy, hz, protocol):
@@ -42,26 +35,56 @@ def allowed(policy, hz, protocol):
 
 
 def _calls(pg, group, policy, *, lock=False):
-    # Only the final recheck holds locks, so changes to eligibility cannot race the write.
-    query = _CALLS + (" FOR SHARE OF m,e,c" if lock else "")
+    # FOR SHARE on the monthly UNION view can leave the source row unlocked.
+    # Calls always live in hot_event there, and in event on ordinary copies.
+    event = "event"
+    if lock and pg.execute("SELECT to_regclass('radio.hot_event') AS hot").fetchone()["hot"]:
+        event = "hot_event"
+    query = f"""SELECT e.id,e.event_key,r.uid,e.freq_hz,p.name,c.mp3,e.fields->>'source' AS source,
+    EXISTS (SELECT FROM radio.voice_forgotten f WHERE f.recording=r.uid
+        AND f.span && radio.voice_span(e.t,e.seconds,c.audio_seconds)) AS forgotten
+    FROM radio.conversation_members m JOIN radio.{event} e ON e.id=m.call
+    JOIN radio.call c ON c.event_id=e.id JOIN radio.protocol p ON p.id=e.protocol_id
+    JOIN radio.recording r ON r.id=e.recording_id
+    WHERE m.conversation=%s AND m.copy_of IS NULL AND NOT {content.ENCRYPTED}
+    AND c.mp3 IS NOT NULL AND p.name=ANY(%s) ORDER BY m.ordinal"""
+    if lock:
+        query += " FOR SHARE OF m,e,c"
     rows = pg.execute(query, (group, list(files.AUDIBLE)))
     return [r for r in rows if allowed(policy, r["freq_hz"], r["name"]) and not r["forgotten"]]
 
 
-async def _analyse(pg, store, speakers, rows, revision):
+async def _analyse(pg, store, speakers, rows, revision, errors):
     measured = {}
+    failed = set()
     for row in rows:
         if speakers.known(row["name"], row["source"]):
             continue
         # Stop before opening another call if the operator opted out mid-conversation.
         if pg.execute("SELECT revision FROM radio.voice_policy").fetchone()["revision"] != revision:
             return None
-        audio = await store.audio(row["event_key"], row["uid"].hex)
+        try:
+            audio = await store.audio(row["event_key"], row["uid"].hex)
+        except Problem as error:
+            code = error.body["error"]["code"]
+            if code not in {"file_missing", "folder_missing", "file_unreadable", "file_changed"}:
+                raise
+            errors[code] += 1
+            failed.add(row["id"])
+            continue
         try:
             measured[row["id"]] = await asyncio.to_thread(speakers.measure, bytes(audio.data))
+        except EmptyAudio, subprocess.CalledProcessError:
+            errors["invalid_audio"] += 1
+            failed.add(row["id"])
         finally:
             audio.space.free()
-    inputs = [(r["id"], r["name"], r["source"], None, "automatic", r["freq_hz"]) for r in rows]
+    # A turn, even an unknown one, marks a call complete. Leave failed inputs retryable.
+    inputs = [
+        (r["id"], r["name"], r["source"], None, "automatic", r["freq_hz"])
+        for r in rows
+        if r["id"] not in failed
+    ]
     return list(speakers.segments(inputs, {}, measured=measured)), measured
 
 
@@ -163,7 +186,7 @@ async def sync(pg, store, speakers):
                 ),
             ).fetchone()
     if not speakers.model or not policy["enabled"]:
-        return 0
+        return {"turns": 0}
     groups = pg.execute(
         f"""SELECT DISTINCT m.conversation FROM radio.conversation_members m
         JOIN radio.event e ON e.id=m.call JOIN radio.call c ON c.event_id=e.id
@@ -181,12 +204,13 @@ async def sync(pg, store, speakers):
         ),
     )
     saved = 0
+    errors = Counter()
     for item in groups:
         group = item["conversation"]
         rows = _calls(pg, group, policy)
         if not rows:
             continue
-        result = await _analyse(pg, store, speakers, rows, policy["revision"])
+        result = await _analyse(pg, store, speakers, rows, policy["revision"], errors)
         if result is None:
             break
         turns, measured = result
@@ -199,7 +223,7 @@ async def sync(pg, store, speakers):
             profiles = _profiles(pg, speakers, rows, turns, measured)
             _save(pg, group, model, turns, profiles)
             saved += len(turns)
-    return saved
+    return {"turns": saved, "errors": errors} if errors else {"turns": saved}
 
 
 async def _run(args):
@@ -233,7 +257,10 @@ def command(argv):
     if len(args.root) > 2:
         parser.error("Give at most two audio roots")
     try:
-        print(json.dumps({"turns": asyncio.run(_run(args))}))
+        report = asyncio.run(_run(args))
+        print(json.dumps(report))
+        if report.get("errors"):
+            return 1
     except (
         psycopg.Error,
         Problem,

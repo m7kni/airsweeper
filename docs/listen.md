@@ -746,6 +746,8 @@ airsweeper listen speakers --config speech.toml --dsn-file writer.dsn --root /st
 
 Use the private search writer connection file, readable only by its owner. The root maps the audio path in the database to a mounted folder, as for viewer playback. No model is downloaded. Only clear originals of supported types with stored audio enter the pass. The command reports the number of turns written. Rerun it after new calls arrive or settings change.
 
+A missing or unreadable clip does not stop later calls. The command reports counts by error in `errors`, exits non-zero and leaves failed calls pending for the next pass. Model and service failures stop the pass.
+
 Use a 256-dimensional WeSpeaker model. The private pass compares anonymous voices across recordings by default, within the same channel, protocol and model version. A new profile needs at least 2.5 seconds in one TEN VAD speech region. A shorter reply can share a profile from its conversation but cannot create one. Matches are estimates, not proof of identity.
 
 The private conversation API returns `turns` on eligible calls. `GET /api/v1/calls/voices` shows the current policy. Use `POST /api/v1/calls/voices` with `enabled` and an optional `freq_hz` or `protocol` to change the policy. Switching off hides stored profiles and stops matching. The configuration file and viewer policy must both allow comparison. File changes take effect on the next pass.
