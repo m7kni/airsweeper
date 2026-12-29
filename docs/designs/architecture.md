@@ -421,9 +421,18 @@ the search copy cannot attach an old identification to a different event.
 PostgreSQL upgrades use [one runner](../../src/airsweeper/viewer/migrate.py) but two writers.
 The loader upgrades `radio` and, if provisioned for it, `control` together. The loader needs
 no right to create schemas. For a separate `control` schema, grant the viewer reader usage
-and permission to read `control.migration`. The existing harvest queue stays in `radio`.
+and permission to read `control.migration` and `control.agent`. The existing harvest queue stays in `radio`.
 The edit role runs `viewer migrate` for `viewer` and `viewer_derived` in one transaction.
-Neither writer needs permission to change the other writer's tables.
+Neither writer needs permission to migrate the other writer's tables.
+
+On a fresh cluster the loader owns `control`. To assign radios, grant the viewer editor
+usage on this schema, select on `control.agent` and update on only its `mode` and
+`revision` columns. The agent needs usage on the schema and select, insert and update on
+`control.agent`. On a disposable database try the synthetic source with
+`python -m airsweeper.control_agent --dsn-file FILE --slot 1` after running the loader.
+Nothing starts by default. The radio operations API reports the last tuning confirmed
+by the agent. A replacement session takes over the slot, and a silent agent goes
+offline after ten seconds. This tests assignments without operating a physical radio.
 
 Start with a new database, not one with untracked tables or a name-only migration history.
 Keep the original database, recordings and sidecars separate. Run the loader, then the viewer

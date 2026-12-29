@@ -13,6 +13,10 @@ END
 $$;
 
 CREATE SCHEMA radio AUTHORIZATION harvest_writer;
+CREATE SCHEMA control AUTHORIZATION harvest_writer;
+GRANT USAGE ON SCHEMA control TO harvest_reader;
+ALTER DEFAULT PRIVILEGES FOR ROLE harvest_writer IN SCHEMA control
+    GRANT SELECT ON TABLES TO harvest_reader;
 CREATE SCHEMA viewer AUTHORIZATION harvest_writer;
 CREATE SCHEMA viewer_derived AUTHORIZATION harvest_writer;
 GRANT CONNECT, TEMP ON DATABASE harvest TO harvest_writer;
