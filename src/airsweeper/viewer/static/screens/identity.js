@@ -6,12 +6,13 @@
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { heat } from "../core/chart.js";
+import { edit } from "../core/dialog.js";
 import { h } from "../core/dom.js";
-import { askName, editEvents } from "../core/editing.js";
+import { apply, askName, editEvents } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
 import { count } from "../core/format.js";
 import { roleName, schemeName } from "../core/names.js";
-import { anchor, button, exactIdentity, facts, note } from "../core/parts.js";
+import { anchor, button, exactIdentity, facts, field, note } from "../core/parts.js";
 import { identityParts, kindCount, KINDS, many, resultList } from "../core/results.js";
 import { message, region } from "../core/states.js";
 import { beside } from "../core/suggestions.js";
@@ -60,6 +61,19 @@ function activity(found, open) {
   ];
 }
 
+function station({ identity, entity, members, writable }, filters) {
+  const change = () => edit({
+    title: "Group identities",
+    body: field("Entity name", { name: "entity", value: entity || "", maxlength: 120,
+      hint: "Use the same name on each radio or device at this station. Leave blank to unlink this one." }),
+    onSave: ({ entity: value }) => apply({ kind: "entity", subject: identity.id, value, was: entity }),
+  });
+  return h("div", { class: "acts" }, entity && h("strong", {}, `Entity: ${entity}`),
+    members.filter((one) => one.id !== identity.id).map((one) =>
+      anchor(`${schemeName(one.scheme)}: ${one.value}`, page(one, filters), { cls: "" })),
+    writable && button(entity ? "Change entity" : "Group identities", change, { cls: "small" }));
+}
+
 function company(found, filters, showAll) {
   if (!found.met_count) return h("p", { class: "quiet" }, "No item names it together with another.");
   const rows = found.met.map((one) => cells(
@@ -68,6 +82,9 @@ function company(found, filters, showAll) {
     Object.entries(one.kinds).map(([kind, n]) => kindCount(n, kind)).join(", "), when(one.first), when(one.last)));
   const more = found.met_count > found.met.length;
   return [
+    h("details", {}, h("summary", {}, "Who talks to whom"),
+      h("ul", { "aria-label": "Direction of contact" }, found.met.map((one) => h("li", {},
+        `${called(found.identity)} → ${called(one)}: ${count(one.sent)} sent, ${count(one.received)} received, ${count(one.undirected)} unknown direction`)))),
     sheet("Heard with", ["Who", "System", "Together", "Of these", "First together", "Last together"], rows),
     more && h("p", { class: "small" }, `The ${count(found.met.length)} most frequent of ${count(found.met_count)}. `,
       found.met.length < MOST && button(found.met_count > MOST ? `Show ${count(MOST)}` : "Show all", showAll, { cls: "link", name: "show all others" })),
@@ -99,6 +116,7 @@ function overview(ctx, open) {
       facts([["Name", h("span", { class: "acts" }, h("span", {}, identity.name || "No name given"),
         found.writable && button(identity.name ? "Rename" : "Name this identity", () => askName(identity), { cls: "link", name: "Set identity name" }))],
       ["First heard", when(found.first)], ["Last heard", when(found.last)]]),
+      station(found, filters),
       beside({ identities: [identity] }, ctx),
       found.same_number.length > 0 && h("p", { class: "same" }, "The same number on another system is counted apart: ",
         found.same_number.flatMap((one, i) => [i > 0 && ", ", anchor(`${called(one)} on ${schemeName(one.scheme)}`, page(one, filters), { cls: "" })]), "."),
@@ -164,6 +182,7 @@ function one(view, ctx, id, who) {
     dates, numbers.box, h("h2", {}, "Matching items"), list.node);
   if (who.scheme.endsWith("-group")) view.querySelector("h1").textContent = schemeName(who.scheme);
   views.set(view, list);
+  editEvents.addEventListener("edited", numbers.ask, { signal: ctx.signal });
   numbers.ask();
 }
 
