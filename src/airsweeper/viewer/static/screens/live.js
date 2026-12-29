@@ -7,10 +7,10 @@ import { anchor, button, field, note } from "../core/parts.js";
 import { active, channel, processing, refresh, watch } from "../core/recording-strip.js";
 import { full } from "../core/time.js";
 import { toast } from "../core/toast.js";
-import { audible, changes, hearing, listenTo, stop } from "./live-mix.js";
-import { livePlot, socketFor, unpack } from "./live-plot.js";
+import { audible, changes, hearing, listenTo, stop } from "../core/live-mix.js";
+import { livePlot, socketFor, unpack } from "../core/live-plot.js";
 
-import { levels, modes, primarySquelch, receivers } from "./live-vfo.js";
+import { levels, modes, primarySquelch, receivers } from "../core/live-vfo.js";
 const path = (radio) => `/live/radios/${encodeURIComponent(radio)}`;
 const ready = (r) => ["listening", "recording"].includes(r?.state);
 const busy = (r) => r.owner === "plan" || ["planned", "busy", "opening"].includes(r.state);
@@ -198,6 +198,7 @@ function live(view, ctx) {
       event.preventDefault();
       if (off) return;
       const body = { hz: Math.round(form.elements.mhz.value * 1e6), mode: form.elements.mode.value };
+      if (ready(r) && body.mode === r.mode && r.width_hz != null) body.width_hz = r.width_hz;
       if (status.live_streams) Object.assign(body, { slot: 0, squelch_dbfs: Number(form.elements.squelch_dbfs.value) });
       if (!recording && form.elements.gain && draft.gain !== undefined) body.gain = Number(form.elements.gain.value);
       change(label, "tune", body);

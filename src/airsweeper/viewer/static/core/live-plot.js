@@ -1,8 +1,8 @@
-import { get } from "../core/api.js";
-import { h } from "../core/dom.js";
-import { mhz } from "../core/format.js";
-import { field } from "../core/parts.js";
-import { colours, palettes } from "../core/waterfall.js";
+import { get } from "./api.js";
+import { h } from "./dom.js";
+import { mhz } from "./format.js";
+import { field } from "./parts.js";
+import { colours, palettes } from "./waterfall.js";
 
 export function socketFor(path) {
   const url = new URL(`/api/v1${path}`, location.href);

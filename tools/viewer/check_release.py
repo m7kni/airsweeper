@@ -70,7 +70,8 @@ def viewer_settings(folder: Path, pg: psycopg.Connection) -> Iterator[str]:
         prepare(fixture)
         with ThreadPoolExecutor(1) as pool:
             assert pool.submit(bench.read).result(90)
-        live = check_live.viewer_settings(folder, pg)
+        # This journey exercises the default WAV player. The Live check covers local streams.
+        live = check_live.legacy_settings(folder, pg)
         with check_live.service():
             yield live + f"[viewer.roots.clips]\nprefix='/invented/sets'\nfolder='{bench.root}'\n"
 

@@ -1,5 +1,5 @@
-import { h } from "../core/dom.js";
-import { button, field, note } from "../core/parts.js";
+import { h } from "./dom.js";
+import { button, field, note } from "./parts.js";
 import { hearing, listenTo } from "./live-mix.js";
 
 export const modes = ["nfm", "am", "usb", "lsb", "cw", "wfm"].map((m) => [m, m === "wfm" ? "WFM (meter only)" : m.toUpperCase()]);

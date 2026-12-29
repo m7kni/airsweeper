@@ -1,6 +1,6 @@
-import { $, h } from "../core/dom.js";
-import { button } from "../core/parts.js";
-import { toast } from "../core/toast.js";
+import { $, h } from "./dom.js";
+import { button } from "./parts.js";
+import { toast } from "./toast.js";
 import { socketFor } from "./live-plot.js";
 
 // The page owns the mix. A screen only watches it while visible.
