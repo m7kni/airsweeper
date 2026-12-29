@@ -18,7 +18,7 @@ from uuid import UUID
 from psycopg import AsyncConnection, errors
 
 from airsweeper.viewer import content, files, paging, refresh
-from airsweeper.viewer.edits import bulk
+from airsweeper.viewer.edits import boundaries, bulk
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import COUNTED, stamp
 from airsweeper.viewer.query import match as matching
@@ -69,13 +69,18 @@ _PEOPLE = """SELECT o.id,o.first,q.scheme,q.value,x.role FROM (
     JOIN event_party x ON x.event_id=o.call JOIN party q ON q.id=x.party_id
     ORDER BY o.id,o.first,x.role,q.scheme,q.value"""
 _NO_MEMBERS = """(SELECT NULL::text AS conversation,NULL::int AS ordinal,NULL::bigint AS call,
-    NULL::bigint AS copy_of,NULL::text AS speaker WHERE false)"""
+    NULL::bigint AS copy_of,NULL::text AS speaker,NULL::float8 AS gap_seconds WHERE false)"""
 
 
 async def _members(conn: AsyncConnection) -> str:
     """The table of members. A copy that was never grouped has none."""
+    return (await membership(conn)).relation
+
+
+async def membership(conn: AsyncConnection) -> boundaries.Membership:
+    """Use the same effective groups for cards, searches and conversation playback."""
     there = await refresh.existing(conn, "radio.conversation_members")
-    return "radio.conversation_members" if there else _NO_MEMBERS
+    return await boundaries.overlay(conn, "radio.conversation_members" if there else _NO_MEMBERS)
 
 
 def _calls(given: Filter) -> Filter:

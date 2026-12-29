@@ -15,7 +15,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from airsweeper.viewer.edits import bulk, items, store
+from airsweeper.viewer.edits import boundaries, bulk, items, store
 from airsweeper.viewer.errors import Problem
 
 _MOST = 200  # items named one by one in a request; more need a frozen list
@@ -126,6 +126,13 @@ async def _make(conn: AsyncConnection, asked: dict[str, Any]) -> JSONResponse:
     if not isinstance(kind, str) or not isinstance(subject, str | None):
         raise Problem("bad_kind", "There is no such kind of change.")
     edit = store.Edit(kind, asked["value"], subject or "")
+    if kind == "boundary":
+        given = asked.get("items")
+        if "selection" in asked or not isinstance(given, list) or len(given) != 1:
+            raise Problem("bad_boundary", "Choose one call, not a selection.")
+        targets = await _items(conn, edit, asked)
+        change = await boundaries.save(conn, edit, targets, asked)
+        return JSONResponse(await store.details(conn, change))
     if "selection" in asked:
         was = {"was": asked["was"]} if "was" in asked else None
         change, job, replaces = await bulk.start(conn, edit, _uuid(asked["selection"]), was)

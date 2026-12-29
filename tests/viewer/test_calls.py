@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -439,6 +440,102 @@ def groups(world: World, where: str = "true") -> list[set[str]]:
         GROUP BY coalesce(m.conversation,e.id::text) HAVING bool_or({where}) ORDER BY newest DESC""".encode()
     )
     return [set(keys) for keys, _ in rows]
+
+
+def test_boundary_survives_regroup_and_undo(world: World, client: TestClient) -> None:
+    catch_up(world)
+    key = keys(world)
+    one, three = key["ex-lamp-one.mp3"], key["ex-lamp-three.mp3"]
+    old = ask(client, one)["calls"]
+    made = change(client, "boundary", "start", three, was=None)
+    group(world)
+    other = world.browser()
+    assert [row["key"] for row in ask(other, one)["calls"]] == [row["key"] for row in old[:3]]
+    assert ask(other, three)["calls"][0]["boundary"] == "start"
+    [card] = listed(other, q="lantern")
+    assert members(card) == {three, key["audio"]}
+    assert [m["sound"] for m in card["members"]] == [True, False]
+    assert client.post(f"{LIST}/freeze", json={"q": "lantern"}).json()["items"] == 2
+    assert client.get(f"{LIST}/count").json()["count"] == len(groups(world)) + 1
+    assert [members(row) for row in listed(client, 1)] == [members(row) for row in listed(other)]
+    join = {"key": one, "recording": old[0]["recording"]}
+    change(other, "boundary", join, three, was=None, status=409)
+    joined = change(other, "boundary", join, three, was="start")
+    assert ask(client, one)["total"] == 5
+    assert client.get(f"/api/v1/changes/{joined['id']}").json()["changes"][0]["before"] == "start"
+    for edit, action, total in ((joined, "undo", 3), (made, "undo", 5), (made, "redo", 3)):
+        assert client.post(f"/api/v1/changes/{edit['id']}/{action}", json={}).status_code == 200
+        assert ask(other, one)["total"] == total
+
+
+def test_download_follows_hand_grouping(world: World, client: TestClient) -> None:
+    from airsweeper.viewer import joined
+    from airsweeper.viewer.db import Database
+    from tests.viewer.test_refresh import on
+
+    key = keys(world)
+    one, three = key["ex-lamp-one.mp3"], key["ex-lamp-three.mp3"]
+
+    def download(call: str) -> list[str]:
+        async def turns(db: Database) -> list[str]:
+            async with db.read() as conn:
+                return [row[0] for row in await joined.turns(conn, call, "")]
+
+        return on(world, turns)
+
+    original = download(one)
+    assert len(original) == 4
+    change(client, "boundary", "start", three, was=None)
+    assert download(one) == original[:2], "download ignored split"
+    assert download(three) == original[2:]
+    pair = {"key": one, "recording": ask(client, one)["calls"][0]["recording"]}
+    change(client, "boundary", pair, three, was="start")
+    assert download(three) == original
+
+
+def test_boundary_join_keeps_its_pair(world: World, client: TestClient) -> None:
+    key = keys(world)
+    one, shut = key["ex-lamp-one.mp3"], key["encrypted-skip"]
+    call = ask(client, one)["calls"][0]
+    pair = {"key": one, "recording": call["recording"]}
+    change(client, "boundary", pair, key["ex-night-late.mp3"], was=None, status=400)
+    change(client, "boundary", pair, shut, was=None, status=409)
+    change(client, "boundary", pair, shut, was=None, confirm=True)
+    catch_up(world)
+    mixed = next(row for row in listed(client) if shut in members(row))
+    assert mixed["some_encrypted"] and mixed["sound"]
+    assert not next(row for row in mixed["members"] if row["key"] == shut)["sound"]
+    extra = calls.lamp(72, "between", source="EX-303")
+    load(world, calls.recordings(extra)[0], "2")
+    group(world)
+    after = ask(world.browser(), shut)["calls"]
+    assert [row["key"] for row in after][-2:] == [keys(world)["ex-lamp-between.mp3"], shut]
+    assert after[0]["key"] == one and after[-1]["audio"] == "encrypted"
+    without = calls.recordings(extra)[0]
+    without.rows[:] = [row for row in without.rows if row[1].get("file") != "ex-lamp-one.mp3"]
+    load(world, without, "3")
+    group(world)
+    assert ask(client, shut)["total"] == 1
+    change(client, "boundary", pair, shut, was=pair, confirm=True, status=404)
+    load(world, calls.recordings(extra)[0], "4")
+    group(world)
+    assert ask(client, shut)["total"] == len(after)
+
+
+def test_boundary_needs_write_access_and_one_visible_target(
+    world: World, client: TestClient
+) -> None:
+    key = keys(world)["ex-lamp-three.mp3"]
+    change(client, "boundary", "start", key, status=400)
+    change(client, "boundary", "start", key, was=None, selection="bad", status=400)
+    change(client, "boundary", "start", key, was=None, items=1, status=400)
+    change(client, "boundary", "start", key, was=None)
+    world.settings = replace(world.settings, edit_dsn="")
+    reader = world.browser()
+    change(reader, "boundary", None, key, was="start", status=403)
+    assert ask(reader, key)["total"] == 2
+    change(client, "boundary", None, key, was="start")
+    assert ask(reader, key)["total"] == 5
 
 
 @pytest.mark.parametrize("limit", [1, 2, 50])

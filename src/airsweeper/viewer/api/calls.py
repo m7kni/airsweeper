@@ -229,15 +229,20 @@ async def conversation(
     if item["kind"] != "call":
         return {"kind": item["kind"], "calls": []}
     # A call that failed, or that was loaded since the last grouping, is in no conversation.
-    group = None
+    membership = await conversations.membership(conn)
+    group = membership.groups.get(item["id"])
     tables = {"radio.conversations", "radio.conversation_members"}
-    if await refresh.existing(conn, *tables) == tables:
+    if not group and await refresh.existing(conn, *tables) == tables:
         group = next(iter(await _rows(conn, _GROUP, {"id": item["id"]})), None)
     low, high = {"before": (-2 * HALF, -1), "after": (1, 2 * HALF)}.get(side, (-HALF, HALF))
     values = {"id": item["id"], "low": low, "high": high}
     if group:
         values["conversation"] = group["conversation"]
-    line = _LINE.replace("{playback}", await receptions.playback(conn)) if group else _ALONE
+    line = (
+        _LINE.replace("{playback}", await receptions.playback(conn, membership.relation))
+        if group
+        else _ALONE
+    )
     rows = await _rows(conn, _CALLS.replace("{line}", line), values)
     readings: dict[int, list[Row]] = {}
     if await refresh.existing(conn, "radio.call_transcript"):
@@ -246,6 +251,9 @@ async def conversation(
     named = await names(conn) if await refresh.existing(conn, "viewer.name") else {}
     uncertain = bool(group and group["uncertain"])
     calls = [_call(row, uncertain, readings.get(row["id"], []), named) for row in rows]
+    for row, call in zip(rows, calls, strict=True):
+        if row["id"] in membership.decisions:
+            call["boundary"] = membership.decisions[row["id"]]
     _alternatives(rows, calls, readings)
     return {
         "kind": "call",
