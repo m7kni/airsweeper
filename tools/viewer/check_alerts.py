@@ -152,15 +152,19 @@ def reconnect(page: Page, viewer: Viewer) -> None:
     # viewer-smoke uses Chromium, which reports navigation as a request failure.
     browser = page.context.browser
     if browser and browser.browser_type.name == "chromium":
-        page.goto("about:blank")
+        with page.expect_event("requestfailed", lambda req: req.resource_type == "eventsource"):
+            page.goto("about:blank")
         faults: list[str] = []
         requests = Requests(page, viewer, faults)
         requests.open("#/alerts")
         until(page, "feeds[0]?.started")
+        # The stream can be ready before the badge and inbox. As in smoke,
+        # let the other requests finish before navigating away.
+        page.wait_for_load_state("networkidle", timeout=15000)
         with page.expect_event("requestfailed", lambda req: req.resource_type == "eventsource"):
             requests.open("#/analysis")
         until(page, "feeds[0]?.started")
-        assert not faults, "navigation reported a failed progress stream"
+        assert not faults, f"navigation reported a failed progress stream: {faults}"
         with page.expect_event("requestfailed", lambda req: req.resource_type == "eventsource"):
             page.evaluate("feeds[0].close()")
         assert faults == [f"Failed request: {viewer.url}api/v1/events"]
