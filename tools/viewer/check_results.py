@@ -138,6 +138,60 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(page.locator(".rbar .ck")).to_have_text("1 selected")
     expect(page.get_by_role("button", name="Export 1 item", exact=True)).to_be_visible()
     selection_targets(page)
+    quick_departure(page)
+
+
+def quick_departure(page: Page) -> None:
+    """Tab-like scrolling must leave history capacity for the very next shortcut."""
+    address = page.url
+    before = shown(page)
+    # Deliver the scroll completions and g,s in one turn, independent of machine speed.
+    # Count real History API writes, including the navigation, not synthetic events.
+    writes, y = rows(page).evaluate_all("""rows => {
+        let writes = 0;
+        for (const name of ['replaceState', 'pushState']) {
+            const original = history[name];
+            history[name] = function(...args) {
+                writes++;
+                return original.apply(this, args);
+            };
+        }
+        try {
+            for (const row of rows.slice(53, 93)) {
+                row.focus();
+                row.scrollIntoView({block: 'center'});
+                document.dispatchEvent(new Event('scrollend', {bubbles: true}));
+            }
+            const y = scrollY;
+            for (const key of ['g', 's']) {
+                document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true}));
+            }
+            return [writes, y];
+        } finally {
+            delete history.replaceState;
+            delete history.pushState;
+        }
+    }""")
+    assert y > 0
+    assert writes <= 3, f"A single burst and departure used {writes} history writes"
+    search = page.get_by_role("heading", level=1, name="Search")
+    expect(search).to_be_visible()
+
+    def back_to_calls() -> None:
+        page.go_back()
+        expect(page).to_have_url(address)
+        expect(rows(page)).to_have_count(100)
+        assert shown(page) == before
+        expect(page.locator(".pick input").nth(52)).to_be_checked()
+        expect(rows(page).nth(92)).to_be_focused()
+        until(page, "y => Math.abs(scrollY - y) < 5", arg=y)
+
+    page.reload()  # Lose the cached DOM. Back must now rebuild from the saved place.
+    expect(search).to_be_visible()
+    back_to_calls()
+    page.go_forward()
+    expect(search).to_be_visible()
+    back_to_calls()
 
 
 def selection_targets(page: Page) -> None:
