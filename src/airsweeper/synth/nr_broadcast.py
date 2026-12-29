@@ -10,7 +10,7 @@ from .cellular import _gold, _nr_primary, _nr_secondary, _qpsk
 # fmt: off
 _ROWS = np.array([
     247, 253, 254, 255, 367, 375, 379, 381, 382, 383, 415, 431, 439,
-    *range(442, 448), 463, 469, 470, 471, *range(473, 480), 483,
+    441, *range(443, 448), 463, 469, 470, 471, *range(473, 480), 483,
     485, 486, 487, *range(489, 496), *range(497, 512),
 ])
 _ORDER = np.array([
