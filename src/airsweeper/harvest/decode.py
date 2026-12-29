@@ -130,6 +130,9 @@ def reader_context(name: str) -> ReaderContext:
         from airsweeper.listen_dmr import DATA_LOOKAHEAD
 
         return ReaderContext(1, DATA_LOOKAHEAD, events.DmrJoin)
+    if name == "packet-si443x":
+        seconds = events.MultiPartPacketJoin.HISTORY_SECONDS
+        return ReaderContext(seconds, seconds, events.MultiPartPacketJoin)
     if ahead := events.LONG_PACKET_LOOKAHEAD.get(name):
         # The planner loads whole cuts; the join keeps only its short lead.
         return ReaderContext(1, ahead, events.LongPacketJoin)
@@ -181,6 +184,7 @@ _SCOPED_INPUTS = frozenset(
         "dvbt.py",
         "framing.py",
         "gen2.py",
+        "growatt_link.py",
         "harvest/amateur_policy.py",
         "harvest/signalling.py",
         "keying.py",
@@ -382,6 +386,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-toyota-tpms": ("detectors/srd.py",),
         "packet-polled-20000": ("detectors/polled_fsk.py",),
         "packet-cc-50000": ("detectors/cc50.py",),
+        "packet-si443x": ("growatt_link.py",),
         "packet-wmbus": ("listen_knx.py",),
         "packet-knx-rf": ("listen_knx.py",),
         "packet-zigbee-subghz": ("listen_sun.py",),
@@ -1111,7 +1116,12 @@ def _scan(
             if ctx.adjacent:
                 calls.add(req.tuning)
             if ctx.ahead:
-                needs = long_future if ctx.packet_history is events.LongPacketJoin else future
+                needs = (
+                    long_future
+                    if ctx.packet_history is not None
+                    and issubclass(ctx.packet_history, events.LongPacketJoin)
+                    else future
+                )
                 needs[req.tuning] = max(needs.get(req.tuning, 0.0), ctx.ahead)
         job.phase("process")
         tracks = {

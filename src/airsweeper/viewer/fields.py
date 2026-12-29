@@ -59,8 +59,8 @@ OTHER = frozenset(
     moisture mr ms_txpwr_max_cell msg_id msg_no multiframe n neighbour_cell_broadcast
     neighbour_count neighbours network_time offset offset_sign option option_bits optional_flag
     optional_value outbound packet_format padding padding_bits parameter_flags parameters
-    partition payload_bits payload_bytes pdu_type phase_corrected_bits phase_corrected_words
-    poll_final position_format priority_cell priority_hash priority_repeater psdu_bytes qos
+    partition parts payload_bits payload_bytes pdu_type phase_corrected_bits phase_corrected_words
+    poll_final position_format priority_cell priority_hash priority_repeater product psdu_bytes qos
     qualifier qualifier_bits random_access random_wait reason receive_sequence receiver
     register_high register_low registration registration_required repeated reserved
     reserved_frames response_class response_info response_type rest_slot resync retry

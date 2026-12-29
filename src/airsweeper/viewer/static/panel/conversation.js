@@ -4,7 +4,7 @@
 // who}], start}: the calls to play in order, and the index of the first one. A player that takes it
 // calls preventDefault(), as core/player.js does. If that did not load, the plain player of the browser
 // plays them here.
-import { get } from "../core/api.js";
+import { get, send } from "../core/api.js";
 import { h, styles } from "../core/dom.js";
 import { askName } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
@@ -19,6 +19,7 @@ import { date, dateOf, full, time } from "../core/time.js";
 import { editTranscript } from "./edits.js";
 import { compare } from "./shared/readings.js";
 import { lines, path } from "./shared/item.js";
+import { changeVoice, voiceSettings } from "./shared/voices.js";
 
 const AUDIO = {
   __proto__: null, // the state comes from the server
@@ -116,19 +117,34 @@ export default {
     signal.addEventListener("abort", forget); // Play can also be pressed while this loads
     styles("screens/calls.css");
     const about = { recording: item.rec, ...search() };
-    let found = await ctx.load(path(item, "conversation"), about);
-    if (signal.aborted || found.several || !found.calls.length) {
-      forget();
-      return null;
-    }
+    // A setting can change in Calls while either of the first two replies is in flight.
+    let version = 0, pages = 0, refreshing, ready = false;
+    document.addEventListener("viewer:voices", () => {
+      version++;
+      pages++;
+      if (ready) refreshing = refreshVoices(version);
+    }, { signal });
+    const endpoint = path(item, "conversation");
+    let found, controls, reading, editable, detail;
+    do {
+      reading = version;
+      found = reading ? await get(endpoint, about, signal) : await ctx.load(endpoint, about);
+      if (signal.aborted || found.several || !found.calls.length) {
+        forget();
+        return null;
+      }
+      [controls, editable, detail] = await Promise.all([
+        found.calls.some((call) => call.audio === "stored")
+          ? get("/calls/voices", {}, signal).catch(() => null) : null,
+        ctx.load(`/edits/items/${found.key}`, { recording: found.recording }).catch(() => null),
+        ctx.load(path(item), { recording: item.rec }).catch(() => null),
+      ]);
+      if (signal.aborted) return null;
+    } while (reading !== version);
     const selected = found.calls.find((call) => same(itemOf(call), itemOf(found)));
     if (selected?.audio === "stored") ctx.canQueue();
     const linked = address().screen === "calls" ? Number(address().filters.t?.[0]) : NaN;
     const remembered = memory(item, about);
-    const [editable, detail] = await Promise.all([
-      ctx.load(`/edits/items/${found.key}`, { recording: found.recording }).catch(() => null),
-      ctx.load(path(item), { recording: item.rec }).catch(() => null),
-    ]);
     const correction = detail?.corrections?.find((one) => one.field === "transcript")?.corrected;
     const colours = new Map();
     if (signal.aborted) return null;
@@ -168,10 +184,19 @@ export default {
     }));
 
     async function add(side) {
+      // Re-read a page that predates a name save or policy change.
+      const current = pages;
+      await refreshing;
+      signal.throwIfAborted();
+      if (current !== pages) return add(side);
       if (!(side === "before" ? found.earlier : found.later)) return;
       const next = await ask(side === "before" ? found.calls[0] : found.calls.at(-1), side);
+      if (current !== pages) return add(side);
       if (next.start !== found.start || next.total !== found.total) {
-        found = await get(path(item, "conversation"), about, signal); // it was grouped again meanwhile
+        const regrouped = await get(path(item, "conversation"), about, signal);
+        if (current !== pages) return add(side);
+        editors.clear();
+        found = regrouped;
       } else if (side === "before") found = { ...found, earlier: next.earlier, calls: [...next.calls, ...found.calls] };
       else found = { ...found, later: next.later, calls: [...found.calls, ...next.calls] };
       draw();
@@ -269,6 +294,67 @@ export default {
       return `heard by ${copy.receiver || "another receiver"}${copy.freq_hz === null ? "" : ` at ${mhz(copy.freq_hz)}`}`;
     }
 
+    // One editor per profile. Loading an earlier page must not move an open draft.
+    const editors = new Map();
+    function voice(turn) {
+      const profile = turn.profile;
+      const owner = editors.get(profile);
+      if (owner?.turn === turn) return owner.node;
+      const range = turn.first_sample === null ? "" : ` · ${seconds(turn.first_sample / 16000)} to ${seconds(turn.stop_sample / 16000)}`;
+      const even = Number(turn.label.split(" ")[1]) % 2 === 0;
+      const tag = h("span", { class: `badge voice${even ? " even" : ""}` }, turn.name || turn.label, range);
+      if (!profile || !controls?.writable) return tag;
+      if (owner) return h("span", {}, tag, " ", button("Edit voice name", () => {
+        // The editor may be in the folded copies of another reception.
+        for (let parent = owner.node; parent; parent = parent.parentElement) {
+          if (parent.tagName === "DETAILS") parent.open = true;
+        }
+        owner.input.focus();
+      }, { cls: "link small" }));
+
+      const input = h("input", { "aria-label": "Private voice name", maxlength: 80, value: turn.name || "", autocomplete: "off" });
+      const save = h("button", { class: "btn small" }, "Save name");
+      let latest;
+      async function submit(event) {
+        event.preventDefault();
+        if (save.disabled) return;
+        const submitted = input.value;
+        const request = latest = Symbol();
+        const current = () => !signal.aborted && editors.get(profile)?.node === editor && latest === request;
+        save.disabled = true;
+        try {
+          await send("POST", "/calls/voices", { profile, name: submitted });
+          if (!current()) return;
+          pages++;
+          const name = submitted.trim() || null;
+          for (const call of found.calls) {
+            for (const other of call.turns || []) if (other.profile === profile) other.name = name;
+          }
+          tag.textContent = (name || turn.label) + range;
+          if (input.value === submitted) input.value = name || "";
+          status.textContent = "Private name saved.";
+          draw();
+        } catch (error) {
+          if (current()) status.textContent = error.message;
+        } finally {
+          if (current()) save.disabled = false;
+        }
+      }
+      const forgetProfile = button("Delete this profile", async () => {
+        forgetProfile.disabled = true;
+        try {
+          await changeVoice({ purge: "profile", profile: turn.profile });
+          status.textContent = "Voice profile deleted. Recordings kept.";
+        } catch (error) {
+          status.textContent = error.message;
+          forgetProfile.disabled = false;
+        }
+      }, { cls: "small danger" });
+      const editor = h("details", {}, h("summary", {}, tag), h("form", { class: "voice-form", on: { submit } }, input, save, forgetProfile));
+      editors.set(profile, { turn, node: editor, input });
+      return editor;
+    }
+
     function transcript(call) {
       const parts = call.audio === "stored" && timed(call.transcript);
       if (!parts) return call.transcript.text;
@@ -287,7 +373,7 @@ export default {
       const problem = broken.get(call.key) || playing.problem;
       const speaker = called(call.speaker);
       if (speaker && !colours.has(speaker)) colours.set(speaker, colours.size % 4 + 1);
-      const words = [called(call.speaker) || "Speaker not known", time(call.t), seconds(call.seconds)].join(", ");
+      const words = [speaker || (call.turns?.length ? "Speaker turns" : "Speaker not known"), time(call.t), seconds(call.seconds)].join(", ");
       const spoken = said.state === "too_short" ? state(SAID.too_short)
         : said.state === "done" && h("span", { class: "said", "data-tip": said.model && `Automatic text by ${said.model}` }, transcript(call));
       const alt = said.alternative;
@@ -302,7 +388,9 @@ export default {
           : h("span", { class: "btn icon off", "aria-hidden": "true" }, icon(call.encrypted ? "lock" : "gap")),
         h("div", { class: "line" },
           button(words, () => openItem(itemOf(call)), { cls: speaker ? `link speaker voice-${colours.get(speaker)}` : "link", name: `open ${call.key}`, tip: `${full(call.t)}. Open this call` }),
-          call.key === mine && h("b", { class: "small" }, "This call"), text,
+          call.key === mine && h("b", { class: "small" }, "This call"),
+          call.voice_matching_off && h("small", {}, "Voice matching is off for this call."),
+          (call.turns || []).map(voice), text,
           call.key === mine && typeof correction === "string" && h("p", {}, h("b", {}, "Corrected: "), correction),
           editable?.writable && h("div", { class: "acts" },
             call.speaker?.id && button("Rename", () => askName(call.speaker), { cls: "link small", tip: `Rename ${called(call.speaker)}` }),
@@ -323,6 +411,11 @@ export default {
     }
 
     function draw() {
+      // Remember focus before moving an editor from the previous row.
+      redraw(renderRows);
+    }
+
+    function renderRows() {
       segments.clear();
       active = undefined;
       const rows = [];
@@ -341,11 +434,9 @@ export default {
         before = call;
       }
       const rest = (n, side, words) => (n ? [button(`${count(n)} ${words}`, () => press(side), { cls: "link", name: side })] : []);
-      redraw(() => {
-        top.replaceChildren(...rest(found.earlier, "before", "earlier calls"));
-        bottom.replaceChildren(...rest(found.later, "after", "later calls"));
-        list.replaceChildren(...rows);
-      });
+      top.replaceChildren(...rest(found.earlier, "before", "earlier calls"));
+      bottom.replaceChildren(...rest(found.later, "after", "later calls"));
+      list.replaceChildren(...rows);
     }
 
     player.addEventListener("ended", () => go(at + 1));
@@ -356,6 +447,21 @@ export default {
       if (shown?.play === whole) shown = undefined;
     });
     document.addEventListener("viewer:playing", draw, { signal });
+    async function refreshVoices(mine) {
+      // Clear stale names immediately, even if the following read fails.
+      editors.clear();
+      for (const call of found.calls) delete call.turns;
+      draw();
+      try {
+        const updated = await get(path(item, "conversation"), about, signal);
+        if (signal.aborted || version !== mine || updated.several || !updated.calls.length) return;
+        found = updated;
+        draw();
+      } catch (error) {
+        if (!signal.aborted) status.textContent = error.message;
+      }
+    }
+    ready = true;
     const whole = () => play();
     shown = { item, play: whole };
     draw();
@@ -382,6 +488,6 @@ export default {
       found.calls.some((call) => timed(call.transcript)) && check("Follow spoken words", { checked: settings.followWords,
         on: { change: ({ target }) => keep({ followWords: target.checked }) } }),
       found.calls.some((call) => call.transcript.state === "done") && h("p", { class: "quiet small" }, "The words are automatic text and may contain mistakes."),
-      top, list, bottom, reasons(found, remembered));
+      top, list, bottom, selected?.audio === "stored" && controls?.writable && voiceSettings(signal, selected, controls), reasons(found, remembered));
   },
 };

@@ -501,6 +501,7 @@ def test_helper_edits_make_completed_cuts_outstanding(
             },
         ),
         ("listen_srd.py", {"packet-zwave", "packet-wmbus", "packet-e9ca", "packet-telemetry-crc8"}),
+        ("growatt_link.py", {"packet-si443x"}),
         pytest.param(
             "packet_spec.py", {"packet-fsk-30000", "burst-formats"}, id="packet-spec-engine"
         ),

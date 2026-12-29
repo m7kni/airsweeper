@@ -1,7 +1,42 @@
 # airsweeper
 
-airsweeper sweeps a wide stretch of radio spectrum with one or more SDRs, keeps the samples, names every signal it can and shows the result on a web page.
-Read `docs/designs/architecture.md` before changing how the parts fit together, and update it in the same pull request when the build departs from it.
+airsweeper records radio spectrum with software-defined radios (SDRs) or reads saved SigMF recordings. It keeps the samples and shows what it found and how sure it is.
+
+## Run it for a user
+
+Start with invented data. Check that Git, `just` and `uv` are installed. From the clone in a POSIX shell, run the commands below in order. `uv` can fetch the required Python and packages. The no-web demo needs neither Docker nor a radio.
+
+```sh
+just --list
+uv sync --locked --no-dev
+cli="$PWD/.venv/bin/airsweeper"
+"$cli" --help
+work=$(mktemp -d)
+"$cli" demo --no-web --data "$work"
+```
+
+The help lists the commands. The demo prints `analysed N of N` and a list of signals. Keep the same shell and copy just one of its invented recordings into a separate catalogue:
+
+```sh
+for input in "$work"/demo/recordings/*.sigmf-meta; do break; done
+"$cli" import --data "$work/imported" "$input"
+"$cli" analyse --data "$work/imported" --once
+"$cli" quiet --data "$work/imported"
+```
+
+Import should print `imported` and a recording name. Analysis can be quiet even on failure; `quiet` must show a slice from the analysed recording. Use the same copy-first workflow for an [authorised SigMF recording](docs/operations.md#import-recordings).
+
+Only look for hardware after the offline check and with the user's agreement. In the [radio setup guide](docs/getting-started.md#set-up-for-a-radio), `doctor` probes the radios without recording. Look for the intended radio and its range, not just exit zero. Keep the output private.
+
+Ask the user before recording, sending data off the machine, deleting recordings or using a paid service. Have them confirm what they may receive, decode and share under [local law](docs/law-and-privacy.md#listening-and-telling). Report gaps with the version, command shape, redacted error and an invented reproduction. Do not attach recordings, decoded messages, sweep results, locations or serial numbers.
+
+### Where the parts meet
+
+- The sweep and analyser write a local SQLite catalogue beside the SigMF files. [The built-in web page](docs/web-page.md) reads that catalogue.
+- The [viewer](docs/viewer/setup.md) reads a PostgreSQL search copy, not the local catalogue. The [browser demo](docs/getting-started.md#try-the-demo) makes a disposable PostgreSQL database; it does not use your search copy.
+- [Listen](docs/listen.md) and [local harvest](docs/operations.md#check-known-channels) read saved samples. The `listen/` package runs the listen command; many channel readers live in `listen_*.py` in [the package root](src/airsweeper). Local harvest runs chosen readers and detectors on specified channels and writes private SQLite results. [Shared harvest](docs/shared-harvest.md) uses PostgreSQL for the queue and loads sealed worker results into the search copy.
+
+If docs disagree, trust the installed command's `--help`, `just --list` in the checkout and the code for that version. Read the [architecture design](docs/designs/architecture.md) before changing how the parts fit, and update it in the same pull request when the design changes.
 
 <!-- BEGIN vended: rknightion/.github -->
 ## Contributor rules (vended)
@@ -49,25 +84,18 @@ for recipes, CI and examples.
 
 ## Task interface
 
-`just check` is the gate before every commit. `just bench` runs the detection benchmark that CI also runs. `just --list` shows the rest.
+Run the narrowest relevant check locally. [CI](.github/workflows/ci.yml) runs the applicable parts of the `just check` gate and the detection benchmark (`just bench`) for changes in scope. Follow [LOOP.md](LOOP.md) in a maintainer run.
 
 ## Leak gate
 
-This repository is public and the subject is radio reception at somebody's home, so the rules are strict.
-
-- Never commit samples recorded off air, decoded messages, sweep results, coordinates, postcodes, radio serial numbers, host names or credentials. That covers issues, pull requests and commit messages too.
-- Every fixture is synthetic and made by `airsweeper.synth`. Recordings are git-ignored: tests and the demo generate them.
-- `bin/leak-scan` runs from the hooks (`just setup` installs them), `just check` and CI. Never use `--no-verify` and never set `core.hooksPath`.
-- Public patterns are in `leak-patterns.public.txt`. Private terms live outside the repository, and in CI in the secret `LEAK_TERMS`.
-- RadioReference data, and code for it, stay out: its terms do not allow it.
+- Keep off-air samples, decoded messages, sweep results, coordinates, postcodes, radio serial numbers, host names and credentials out of commits, issues and pull requests. Use `airsweeper.synth` for signal fixtures. Tests and the demo generate their recordings; Git ignores SigMF sample and metadata files.
+- `just setup` installs the mandatory [leak scanner](bin/leak-scan) hooks. The scanner also runs in `just check` and CI. Do not bypass the hooks with `--no-verify` or set `core.hooksPath`.
+- [Public patterns](leak-patterns.public.txt) are checked in. Supply private terms outside Git for contributor checks; CI uses `LEAK_TERMS` when available and checks public patterns on fork pull requests.
+- Keep RadioReference data and integration code out because of its terms.
 
 ## Detection
 
-- A family has five files: `detectors/<family>.py`, `synth/<family>.py`, `data/types/<family>.toml`, `data/quality/<family>.toml` and `tests/detectors/test_<family>.py`.
-- `decoded` needs a checksum or error-correcting code that noise passes less than once in a million recordings. A sync word alone is `measured` at best.
-- A detector never sees the band plan, never logs, and reports only the facts it declares. An identity (call sign, address, radio number, position) is never a fact. Message text goes in `content`, which is dropped by default.
-- Take constants from the standard and name it in the module's docstring.
-- A crash or non-zero exit of an outside program is an error, never "nothing heard".
+Follow [Add a detector](docs/adding-a-detector.md) for the usual layout and how to add a separate reader. Use declared or shared measurement fields for detector facts, never identities. Keep message text in `content`, which the sweep drops by default. A sync word alone is `measured` at best; `decoded` needs a check that noise passes less than once in a million recordings.
 
 ## Writing
 
