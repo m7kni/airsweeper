@@ -1,0 +1,23 @@
+[fsk-9600-crc8]
+label = "9600 baud FSK with CRC-8"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "Two tones with alternating training, sync 0x2DD4 and a CRC-8 over the length and body."
+widths_hz = [40000, 150000]
+
+[manchester-15625-crc10]
+label = "15625 chip/s Manchester with CRC-10"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "A 91-bit Manchester frame with sync 0x54CD and a ten-bit check."
+widths_hz = [10000, 90000]
+
+[manchester-16000-crc8]
+label = "16000 chip/s Manchester with CRC-8"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "Manchester frames starting with 0x4C or 0xB3. The check needs independent confirmation."
+widths_hz = [10000, 90000]

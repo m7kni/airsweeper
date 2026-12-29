@@ -35,6 +35,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import fft, ndimage, signal
 
+from airsweeper import fsk_checks
 from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.base import Context, SliceSubject
 from airsweeper.framing import burst_edges, crc8, crc16, manchester, reflected_crc
@@ -1806,6 +1807,45 @@ class ShortRange:
         return 0.1 * score_db(margin_db)
 
 
+class CheckedFsk:
+    """Identify empirical packet formats by timing, line code and check alone."""
+
+    name = "fsk-checks"
+    version = 1
+    scope: Literal["channel"] = "channel"
+    types = tuple(fsk_checks.RATES)
+    needs: tuple[str, ...] = ()
+    facts: Mapping[str, Fact] = {
+        "symbol_rate": Fact("Bd", 9600, 16000),
+        "frame_bits": Fact("bit", 48, 496),
+        "sync": Fact(words=frozenset({"0x2dd4", "0x54cd", "0x4c", "0xb3"})),
+        "check": Fact(words=frozenset({"crc8-0x07", "crc10-0x08f", "crc8-0x1d"})),
+    }
+
+    def wants(self, candidate: Candidate) -> bool:
+        return 10000 <= candidate.width_hz <= 150000 and candidate.on_air_s >= 0.008
+
+    def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
+        for mode, baud in fsk_checks.RATES.items():
+            for piece in subject.pieces:
+                hit = next(fsk_checks.frames(subject.iq[piece], subject.rate_hz, mode), None)
+                if hit:
+                    _, frame = hit
+                    yield Evidence(
+                        mode,
+                        fsk_checks.certainty(mode),
+                        0.95,
+                        {
+                            "symbol_rate": baud,
+                            "frame_bits": frame.size_bits,
+                            "sync": frame.sync,
+                            "check": frame.check,
+                        },
+                        content=(frame.body,),
+                    )
+                    break
+
+
 class SplitShortRange:
     """Find short-range packets again when the candidate search cut them in two.
 
@@ -1813,11 +1853,20 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 14
+    version = 15
     scope: Literal["slice"] = "slice"
-    types = (*PACKETS, "wmbus", "knx-rf", "zwave", "x3d", "zigbee-subghz", "fsk-device")
+    types = (
+        *PACKETS,
+        *CheckedFsk.types,
+        "wmbus",
+        "knx-rf",
+        "zwave",
+        "x3d",
+        "zigbee-subghz",
+        "fsk-device",
+    )
     needs: tuple[str, ...] = ()
-    facts = FACTS
+    facts: Mapping[str, Fact] = {**FACTS, **CheckedFsk.facts}
 
     def wants(self, candidate: Candidate) -> bool:
         return (
@@ -1847,6 +1896,8 @@ class SplitShortRange:
             channel = Channel(whole, rate, np.concatenate(parts), tuple(times), noise)
             bursts = _bursts(channel)
             named = ShortRange.named(channel, bursts)
+            if not named and 50_000 <= whole.width_hz <= 100_000:
+                named = next(CheckedFsk().examine(channel, context), None)
             if not named and adjacent:
                 # Only repeated two-tone packets justify joining unknown signals.
                 plain = ShortRange().plain(channel, bursts)
@@ -1976,4 +2027,4 @@ class Sigfox:
         return 0.0
 
 
-DETECTORS = (ShortRange(), SplitShortRange(), Sigfox())
+DETECTORS = (ShortRange(), SplitShortRange(), Sigfox(), CheckedFsk())

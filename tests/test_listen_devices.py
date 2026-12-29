@@ -10,7 +10,7 @@ from scipy import signal
 
 from airsweeper import cli
 from airsweeper.listen_devices import DEVICES, packets
-from airsweeper.synth import lora, polled_fsk, qam_packet, srd, telemetry
+from airsweeper.synth import generators, lora, polled_fsk, qam_packet, srd, telemetry
 from airsweeper.synth.scene import write_scene
 
 
@@ -37,11 +37,7 @@ def generated(mode):
         return np.pad(lora.packet(list(range(20)), 9, 250000, 43), 5000), 500000
     if mode == "wize-ld1200":
         return np.pad(telemetry.wize(np.random.default_rng(7)), (6000, 6000)), 48000
-    gen = (
-        srd.zigbee(checked=True)
-        if mode == "zigbee-subghz"
-        else next(g for g in srd.GENERATORS if g.type == mode)
-    )
+    gen = srd.zigbee(checked=True) if mode == "zigbee-subghz" else generators()[mode]
     return gen.make(np.random.default_rng(7), 1.0), int(gen.rate_hz)
 
 
