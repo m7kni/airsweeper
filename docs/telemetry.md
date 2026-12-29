@@ -6,7 +6,7 @@ reader: operator
 
 # Watch a command with OpenTelemetry
 
-Telemetry is off by default. Install `airsweeper[otel]` in your Python environment and set an OTLP HTTP endpoint to enable it. In a source checkout, use `uv run --locked --extra otel` before the command. Leaving the endpoint unset keeps the SDK out of the command. Set `OTEL_SDK_DISABLED=true` to turn off all three signals even if an endpoint is set.
+OpenTelemetry is off by default. Install `airsweeper[otel]` in your Python environment and set an OTLP HTTP endpoint to enable it. In a source checkout, use `uv run --locked --extra otel` before the command. Leaving the endpoint unset keeps the SDK out of the command. Set `OTEL_SDK_DISABLED=true` to turn off all three signals even if an endpoint is set. The separate [RF health metrics](#monitor-rf-health) use local text files.
 
 ## Try it on this computer
 
@@ -171,6 +171,23 @@ Structured log event names start with `radio.`. They include `start`, `phase`, `
 For timed child programs, `child` reports failures, restarts, diagnostics and runs lasting at least 60 seconds. Count all runs with the child metrics, not the log. The job span gives totals by program, for example `radio.child.python.runs`, `radio.child.python.failures` and `radio.child.python.seconds`. Unrecognised programs share the name `native`. Errors omit message text and command arguments. A recording name can still appear in `radio.recording`.
 
 The [job dashboard](job-dashboard.md) shows queues, reader outcomes and traces. Transcription, search and conversation jobs also report progress when telemetry is enabled. Transcription sends aggregate counts and timings, not transcript text.
+
+## Monitor RF health
+
+Set `AIRSWEEPER_RF_HEALTH_DIR` for `record` and `analyse` to an existing Prometheus node exporter textfile directory. The commands must be able to write it and the exporter must be able to read it. Use a separate directory for each catalogue. This export is independent of OpenTelemetry.
+
+Each gauge describes the latest capture in a comparable slice. The `radio_slot` label is the catalogue's radio row number; `slice_slot` follows the first insertion order for that radio. A change in gain, sample rate or usable width starts a different slice. Analysing an older recording does not replace a newer reading. The files contain capture times and slot numbers, not radio names, frequencies, recording names or decoded data.
+
+| Metric | Meaning |
+| --- | --- |
+| `airsweeper_rf_dropped` | Samples dropped during capture, omitted when the source cannot measure them. |
+| `airsweeper_rf_capture_timestamp_seconds` | Capture end time as Unix seconds. |
+| `airsweeper_rf_floor_db` | Noise floor in dB per survey bin. |
+| `airsweeper_rf_clip` | Fraction of clipped I and Q values. |
+| `airsweeper_rf_overload` | `1` if clipping exceeds the artefact detector's threshold, otherwise `0`. |
+| `airsweeper_rf_floor_timestamp_seconds` | End time of the capture used for the analysis, as Unix seconds. |
+
+Load the [RF rules](https://github.com/m7kni/airsweeper/blob/main/deploy/airsweeper-rf-health.rules.yml) in Prometheus to compare a fresh floor with its rolling history. Match the freshness window to your sweep revisit time and analysis delay. Check the radio and its gain before treating a shift as an aerial fault. If you see `Could not write RF health metrics`, check the directory and its permissions. To stop exporting, unset the variable and remove the `airsweeper-rf-*.prom` files. Clear those files before using the directory with a replacement catalogue.
 
 ## Profile CPU use on Linux
 

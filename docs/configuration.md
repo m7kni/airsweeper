@@ -145,6 +145,29 @@ The following settings use the table names shown above. There is no default loca
 | `viewer.cleaner` | `[]` | The Python program and the model file that make cleaned copies. Empty turns cleaning off. |
 | `viewer.live` | `""` | Address of a live radio service. See [Use live radio](viewer/live.md). |
 | `viewer.live_streams` | `false` | Enable [local streaming](viewer/live.md#local-streaming) for a browser, viewer and live service on the same computer. |
+| `viewer.ml.waveform_directory` | `""` | Trusted local tools directory for [waveform comparison](viewer/signal.md). Empty turns it off. |
+| `viewer.auth.mode` | omitted | Authentication mode, `proxy` or `token`. See [sharing the viewer](viewer/deploy.md#share-the-viewer). |
+| `viewer.auth.trusted_proxy` | omitted | Trusted proxy network in CIDR form for proxy mode. |
+| `viewer.auth.identity_header` | omitted | Header replaced by the trusted proxy in proxy mode. |
+| `viewer.auth.identities` | omitted | Map of proxy identities to `owner` or `reader`. |
+| `viewer.auth.owner_token_file` | omitted | Private owner token file for token mode. |
+| `viewer.auth.reader_token_file` | omitted | Private reader token file for token mode. |
+| `viewer.rate_limits` | `{}` | Per-client request limits by group. See [request limits](viewer/deploy.md#limit-expensive-requests). |
+| `viewer.rate_limits.audio` | omitted | Playback and audio request limit. |
+| `viewer.rate_limits.pictures` | omitted | Picture request limit. |
+| `viewer.rate_limits.redecode` | omitted | Clip redecoding request limit. |
+| `viewer.rate_limits.rules` | omitted | Rule preview request limit. |
+| `viewer.rate_limits.alerts` | omitted | Alert preview request limit. |
+| `viewer.rate_limits.meaning` | omitted | Meaning query limit. |
+| `viewer.rate_limits.live` | omitted | Live status and stream start limit. |
+| `viewer.faro.url` | `""` | Browser report collector URL. Empty turns reporting off. See [browser reports](viewer/deploy.md#browser-reports). |
+| `viewer.faro.name` | `"airsweeper"` | Application name in browser reports. |
+| `viewer.faro.environment` | `"production"` | Environment name in browser reports. |
+| `viewer.faro.sampling_rate` | `1.0` | Fraction of sessions selected for browser reports. |
+| `viewer.faro.tracing` | `false` | Include browser request spans. |
+| `viewer.faro.replay` | `false` | Include masked session replay. |
+| `viewer.faro.replay_sampling_rate` | `1.0` | Fraction of selected sessions to replay when enabled. |
+| `viewer.faro.full_text` | `false` | Include control and typed search text in replay. |
 | `live.listen` | `127.0.0.1` | Listen address of the live service. `AIRSWEEPER_LISTEN` overrides it. |
 | `live.port` | `8091` | Port of the live service. |
 | `live.hosts` | `[]` | Additional host names accepted by the live service. |
@@ -242,5 +265,6 @@ pass. Leave it off to resume an ordinary sweep.
 | `AIRSWEEPER_LISTEN` | overrides `listen` for the web page, viewer and live service |
 | `AIRSWEEPER_MESSAGES` | private Messages snapshot, absolute or relative to the data folder. Unset by default. See [Messages](web-page.md#messages). |
 | `AIRSWEEPER_PICTURES` | private satellite picture folder, absolute or relative to the data folder. Unset by default. See [Messages](web-page.md#messages). |
+| `AIRSWEEPER_RF_HEALTH_DIR` | optional directory for [RF health metrics](telemetry.md#monitor-rf-health). |
 
 `--data` on the command line overrides `AIRSWEEPER_DATA`.

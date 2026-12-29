@@ -146,6 +146,15 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | P25 phase 2 | good | synthetic recordings | - | The newer P25 public safety radio, with two calls sharing one channel by taking turns. |
 | System Fusion | good | synthetic recordings | - | Digital voice for radio amateurs, made by Yaesu and also called C4FM. |
 
+## fsk_checks
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| 24100 baud FSK with sum and CRC-16 | good | real and synthetic recordings | Six distinct frames in one recording. Four new bodies passed both checks after the rule was fixed. | Two tones with alternating training, sync 0x9AD3, an octet sum and CRC-16/CMS. |
+| 9600 baud FSK with CRC-8 | good | real and synthetic recordings | Length and body checked together. Seven frames passed in a second independent session. | Two tones with alternating training, sync 0x2DD4 and a CRC-8 over the length and body. |
+| 15625 chip/s Manchester with CRC-10 | good | real and synthetic recordings | All 14 frames used to infer the CRC came from one session of one transmitter. Replay only. | A 91-bit Manchester frame with sync 0x54CD and a ten-bit check. |
+| 16000 chip/s Manchester with CRC-8 | good | real and synthetic recordings | All five frames in a fresh recording passed, with two different bodies. Some clean frames in the first recording failed. | Manchester frames starting with 0x4C or 0xB3 and ending with a CRC-8. |
+
 ## gen2
 
 | Type | Status | Tested against | Also checked with | What it is |
@@ -352,7 +361,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Toyota-type tyre pressure sensor | good | synthetic recordings | rtl_433 | A tyre sensor report with a CRC and a second, inverted copy of the pressure field. The reading is discarded. |
 | V.23 data with CRC-16/KERMIT | good | synthetic recordings | - | A short serial frame at 1200 baud, sent as two audio tones on FM. Its checksum covers the data after the start character. |
 | Wireless M-Bus | good | synthetic recordings | - | Readings from a water, heat, gas or electricity meter, or a smoke alarm, sent every few seconds or minutes. |
-| Delta Dore X3D | good | synthetic recordings | - | Heating and home control: thermostats, window contacts and switches of the maker Delta Dore. |
+| Delta Dore X3D | good | real and synthetic recordings | Six distinct frames from one real session support the 0x30 CRC-16/XMODEM + 1 variant. No independent session yet. | Heating and home control: thermostats, window contacts and switches of the maker Delta Dore. |
 | Smart meter Zigbee | good | synthetic recordings | - | The home network of a smart meter. A matching marker and channel give a measurement. A decoded frame also passes the SUN-FSK length and CRC-16/KERMIT checks. |
 | Z-Wave | good | synthetic recordings | - | Home automation: switches, locks and sensors that talk to a controller in the house. The two slower rates require two separate checked frames. |
 
