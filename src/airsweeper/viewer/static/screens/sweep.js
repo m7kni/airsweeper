@@ -98,6 +98,49 @@ function events(freq, signal) {
       h("a", { href: search(freq) }, "Open in Search")), results, register(freq, signal));
 }
 
+function observation({ at, radio, detail: d }) {
+  const m = d.measurements;
+  return h("details", {},
+    h("summary", {}, `${full(at)} · ${radio} · ${d.type || "Unidentified"} · ${d.certainty}`,
+      d.disputed && " (disputed)"),
+    d.rivals.length > 0 && h("p", {}, "Rival names: ", d.rivals.join(", ")),
+    d.doubt && note(d.doubt),
+    d.capped && note("The detector is experimental. Confidence is limited to likely."),
+    !d.examined && note("This observation was not examined."),
+    facts([["Frequency", mhz(d.hz)], ["SNR", db(d.snr_db)], ["On air", percent(d.duty)],
+      ["Bursts", count(d.bursts)], ...m ? [
+        ["Occupied width", width(m.occupied_hz)], ["Burst length", seconds(m.burst_s)],
+        ["Repeat interval", seconds(m.repeat_s)], ["Deviation", width(m.deviation_hz)],
+        ["Levels", label(m.levels)], ["Carrier fraction", percent(m.carrier_fraction)],
+        ["Envelope variation", m.envelope_cv], ["Spectral line", width(m.line_hz)],
+        ["Line strength", db(m.line_db)], ["Shape", m.waveform.map((s) => s.replaceAll("_", " ")).join(", ")],
+      ] : []]),
+    d.findings.length > 0 && table("Detector readings", ["Detector", "Name", "Certainty", "Score"],
+      d.findings.map((f) => [f.detector, f.failed ? "Failed" : f.type || "No name",
+        f.certainty || "Unknown", f.score?.toFixed(2) ?? "Unknown"])));
+}
+
+function observations(url, signal) {
+  const rows = h("div", {});
+  const more = button("Show observations", async () => {
+    more.disabled = true;
+    try {
+      const page = await get(url, { after }, signal);
+      rows.append(...page.observations.map(observation));
+      if (!after && !page.observations.length) rows.append(note("No individual readings were saved."));
+      after = page.after;
+      if (after == null) more.remove();
+      else more.textContent = "More observations";
+    } catch (error) {
+      if (!signal.aborted) rows.append(note(error.message));
+    } finally {
+      more.disabled = false;
+    }
+  });
+  let after = 0;
+  return h("section", {}, h("h3", {}, "Individual observations"), rows, more);
+}
+
 function detail(key, root, signal) {
   const body = h("div", { class: "sweep-detail" });
   const box = inform("Signal history", body);
@@ -126,6 +169,7 @@ function detail(key, root, signal) {
         h("h3", {}, "Neighbours within 150 kHz"),
         data.neighbours.length ? h("div", { class: "acts" }, data.neighbours.map((n) =>
           button(`${mhz(n.hz)} · ${n.type} (${n.scan})`, () => load(n.key), { cls: "small" }))) : "No neighbours recorded.",
+        observations(`${root}/signals/${id}/observations`, active),
         events(r.hz, active));
       box.scrollTop = 0;
     } catch (error) {

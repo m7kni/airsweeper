@@ -215,6 +215,58 @@ OPERATIONS = {
         ),
         query={"peak": S},
     ),
+    "GET /sweep/{snapshot}/signals/{key}/observations": op(
+        obj(
+            observations=arr(
+                obj(
+                    observation=S,
+                    recording=I,
+                    at=T,
+                    radio=S,
+                    detail=obj(
+                        type=nullable(S),
+                        certainty=S,
+                        capped=B,
+                        disputed=B,
+                        examined=B,
+                        doubt=nullable(S),
+                        hz=_HZ,
+                        snr_db=N,
+                        bursts=I,
+                        duty=N,
+                        measurements=nullable(
+                            obj(
+                                occupied_hz=_LEVEL,
+                                burst_s=_LEVEL,
+                                repeat_s=_LEVEL,
+                                envelope_cv=_LEVEL,
+                                carrier_fraction=_LEVEL,
+                                deviation_hz=_LEVEL,
+                                levels=_LEVEL,
+                                line_hz=_LEVEL,
+                                line_db=_LEVEL,
+                                waveform=arr(S),
+                            )
+                        ),
+                        rivals=arr(S),
+                        findings=arr(
+                            obj(
+                                detector=S,
+                                type=nullable(S),
+                                certainty=nullable(S),
+                                score=_LEVEL,
+                                failed=B,
+                            )
+                        ),
+                    ),
+                )
+            )
+            | {"maxItems": 50},
+            after=nullable(S),
+        ),
+        query={"after": S},
+        description="Individual observations in import order. Continue with after until null.",
+    ),
     "GET /sweep/{snapshot}/plan": op(
         obj(
             plan=arr(

@@ -10,7 +10,7 @@ Open **Sweep history** under **Examine** in airsweeper. Enter a frequency in MHz
 
 You may see two kinds of evidence.
 
-* A **signal** is the survey's grouping of peaks across visits. Select its frequency for the visits, receiver levels and neighbours within 150 kHz. Escape returns to the list.
+* A **signal** is the survey's grouping of peaks across visits. Select its frequency for the visits, receiver levels and neighbours within 150 kHz. Escape returns to the list. Choose **Show observations** to see each reading, including weaker peaks from the same visit. Expand a reading for its measurements, detector scores and any rival names. These belong to that reading, not to every visit. Reimport older sweeps to add the details.
 * An **event** is an individual observation from the search copy. The page shows up to 20 recent events at that exact frequency, including frames. [Search](search.md) lets you explore other times and frequencies. A survey can round a frequency or group nearby peaks. Two entries at the same frequency can come from different sources.
 
 ## Explore the band
