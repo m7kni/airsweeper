@@ -29,14 +29,18 @@ def test_search_recording_work(postgres, monkeypatch: pytest.MonkeyPatch) -> Non
         INSERT INTO event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,
                           bandwidth_hz,protocol_id,decoder_id,kind,checked,encrypted)
         SELECT '2025-01-01Z',i,400000000,left(k,32)::uuid,decode(k,'hex'),
-            CASE WHEN i<=201 THEN 1 ELSE 2+i%98 END,12500,1,1,
-            (CASE WHEN i=201 OR i>5000 THEN 'frame' ELSE 'message' END)::event_kind,'passed',false
+            CASE WHEN i<=202 THEN 1 ELSE 2+i%98 END,12500,1,1,
+            (CASE WHEN i=202 THEN 'call' WHEN i=201 OR i>5000 THEN 'frame'
+                ELSE 'message' END)::event_kind,'passed',false
         FROM (SELECT i,encode(sha256(int8send(i)),'hex') k FROM generate_series(1,30000) i) a;
+        INSERT INTO call(event_id,status,observed_encrypted,observed_available,restricted)
+        SELECT id,'ok',false,true,false FROM event WHERE kind='call';
         INSERT INTO party(scheme,value) VALUES ('example','EX');
         INSERT INTO event_party SELECT id,1,'group',t FROM frame;
         INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
         SELECT e.event_key,r.uid,e.kind::text,'example',e.freq_hz,e.t,e.sample_start,e.id,true
-        FROM event e JOIN recording r ON r.id=e.recording_id WHERE e.sample_start IN (1,201);
+        -- The message and call qualify twice. The last frame belongs to another recording.
+        FROM event e JOIN recording r ON r.id=e.recording_id WHERE e.sample_start IN (1,201,202,5001);
         INSERT INTO viewer.edit(item,kind,subject,source,value)
         SELECT id,'note','','hand','"example note"' FROM viewer.item;
         ANALYZE hot_event; ANALYZE frame; ANALYZE recording;""",
@@ -77,6 +81,7 @@ def test_search_recording_work(postgres, monkeypatch: pytest.MonkeyPatch) -> Non
     asyncio.run(refresh())
     assert pg.execute("""SELECT recording,kind,note,count(*) FROM viewer_derived.search_item
         GROUP BY 1,2,3 ORDER BY 2,3""").fetchall() == [
+        (busy, "call", "example note", 1),
         (busy, "frame", "example note", 1),
         (busy, "message", "example note", 1),
         (busy, "message", None, 199),
