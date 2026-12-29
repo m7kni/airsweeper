@@ -55,6 +55,34 @@ gain = 7
     return ["--roving", str(path)]
 
 
+@pytest.mark.parametrize("by_rate", [True, False], ids=["rate", "coverage"])
+def test_dispatch_matches_tuning(
+    options: list[str], tmp_path: Path, by_rate: bool
+) -> None:
+    """An unsuitable first watch must not rule out the receiver for the second."""
+    radios = []
+    tuners = []
+    watches = []
+    expected = []
+    for i, label in enumerate(("first", "second")):
+        centre = 100_000_000 + i * 10_000
+        rate = 256_000 if not by_rate or not i else 128_000
+        radios.append(
+            f'[[radio]]\nlabel = "{label}"\ndriver = "synthetic"\nserial = "{label}"\nrate_hz = {rate}\n'
+        )
+        if not by_rate:
+            radios.append(f"low_hz = {centre - 4000}\nhigh_hz = {centre + 4000}\n")
+        tuners.append(f'[[tuner]]\nlabel = "{label}"\nantenna = "beam"\n')
+        watches.append(f"[[watch]]\ncentre_hz = {centre}\nrate_hz = {rate}\nchunks = 2\n")
+        expected.append((label, centre, rate))
+    (tmp_path / "config.toml").write_text("".join(radios))
+    plan = tmp_path / "mixed.toml"
+    plan.write_text("".join(tuners + watches[::-1]))
+    assert cli.main([*options, "--roving", str(plan)]) == 0
+    clips = [sigmf.read_meta(p) for p in (tmp_path / "recordings").glob("*.sigmf-meta")]
+    assert sorted((m.radio, m.centre_hz, m.rate_hz) for m in clips) == expected
+
+
 def test_inventory_rechecks_presence(
     options: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
