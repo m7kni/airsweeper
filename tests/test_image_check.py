@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("failure", ["", "demo", "tests", "viewer"])
+@pytest.mark.parametrize("failure", ["", "demo", "tests", "viewer", "decoders"])
 def test_image_check_launch(tmp_path: Path, failure: str) -> None:
     shutil.copyfile(Path(__file__).parents[1] / "justfile", tmp_path / "justfile")
     scripts = tmp_path / "scripts"
@@ -28,6 +28,7 @@ fi
     docker.write_text("""#!/bin/bash
 case "$*" in
     'run --rm '*'synthetic:check demo --no-web --check') leg=demo ;;
+    'run --rm '*'--entrypoint python synthetic:check /check_decoders.py') leg=decoders ;;
     'run --rm --user root '*'--entrypoint bash synthetic:check -ec '*'python -m pytest '*) leg=tests ;;
     *) exit 2 ;;
 esac
@@ -66,5 +67,7 @@ echo viewer
         check=False,
     )
     assert (run.returncode != 0) == bool(failure), run.stderr
-    expected = ["demo", "tests"] if failure == "tests" else ["demo", "tests", "viewer"]
+    expected = ["decoders", "demo", "tests"]
+    if failure != "tests":
+        expected.append("viewer")
     assert sorted(run.stdout.splitlines()) == expected, run.stderr

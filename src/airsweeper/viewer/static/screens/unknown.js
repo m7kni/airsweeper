@@ -188,6 +188,26 @@ function previews(data, ctx) {
   };
 }
 
+function similar(ctx, data, one) {
+  if (!data.waveforms?.some((item) => identity(item) === identity(one))) return null;
+  const results = h("div", { class: "small", role: "status" });
+  const find = button("Find similar waveforms", async () => {
+    find.disabled = true;
+    results.textContent = "Looking for similar shapes…";
+    try {
+      const { items } = await get("/unknown/similar", { recording: one.recording, key: one.key }, ctx.signal);
+      results.replaceChildren(items.length ? "Similar shapes (unverified)" : "No other indexed shapes.");
+      for (const item of items) results.append(h("div", {}, anchor(`${mhz(item.freq_hz)} · ${full(item.t)}`,
+        link("compare", { filters: { key: one.key, recording: one.recording, other: item.key, second: item.recording } }))));
+    } catch (error) {
+      if (!ctx.signal.aborted) results.textContent = error.message;
+    } finally {
+      find.disabled = false;
+    }
+  });
+  return h("div", {}, find, results);
+}
+
 function comparison() {
   const selected = new Map(), boxes = [];
   const status = h("div", { class: "acts", role: "status" }, "Choose two bursts to compare.");
@@ -224,6 +244,7 @@ function groups(ctx, data, merge, previewBurst, compare) {
         one.structured && h("span", { class: "tag" }, "Clear pattern"),
         one.best_snr_db != null && `Peak ${shown(one.best_snr_db)} dB`),
       statistics(one), h("p", { class: "small quiet" }, full(one.t)), overlap(one), compare.choose(one),
+      similar(ctx, data, one),
       h("details", {}, h("summary", {}, "Latest measurements"),
         facts([["Group", group.slice(0, 8)], ...Object.entries(labels).map(([key, label]) =>
           [key === "modulation" && filter ? "Filter by modulation" : label,
@@ -248,7 +269,7 @@ function table(data, ctx, select, openGroup) {
     return h("tr", { class: base && "unknown-base" }, select && h("td", {}, !extra && select(one)),
       h("th", { scope: "row" }, base && h("b", {}, "Reference burst"),
         one.key ? anchor(full(one.t), work(one), { cls: "" }) : full(one.t), overlap(one), one.noise && likelyNoise(one),
-        previewBurst(one, 96), compare && compare.choose(one)),
+        previewBurst(one, 96), compare && compare.choose(one), similar(ctx, data, one)),
       openGroup && h("td", {}, anchor(title(one.group, data.names), openGroup(one.group), { cls: "" })),
       Object.keys(labels).map((name) => h("td", {},
         name === "modulation" && one.modulation ? terms(one.modulation) : shown(one[name]),
@@ -420,6 +441,7 @@ function render(view, ctx) {
         out.append(h("datalist", { id: `unknown-${name}` }, [...values].map((v) =>
           h("option", { value: name === "freq_hz" ? v / 1e6 : v }))));
       }
+      if (data.waveform_error) out.append(h("p", { role: "status" }, data.waveform_error));
       if (mode === "faint") out.append(noiseLine(ctx, data.hidden));
       if (group && data.reference) return review(ctx, data, group, out, saved);
       if (merge) out.append(h("p", {}, "Choose the destination group. Preview before saving. ", anchor("Cancel", here({ group: merge }))));

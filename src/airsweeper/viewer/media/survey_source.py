@@ -11,8 +11,8 @@ import stat
 import zlib
 from collections.abc import Iterator
 from compression import zstd
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -20,7 +20,7 @@ from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 
-from airsweeper.sigmf import DTYPES, FULL_SCALE
+from airsweeper.sigmf import DTYPES, FULL_SCALE, Meta, _captures
 from airsweeper.survey import VERSION
 from airsweeper.viewer import files
 from airsweeper.viewer.errors import Problem
@@ -54,9 +54,37 @@ def _signature(fd: int) -> tuple[int, ...]:
     return (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_dev, info.st_ino)
 
 
+_RESCALE = {"cf32_le", "cf32_be", "ci32_le"}
+
+
+def _check_captures(captures: list[dict[str, Any]], info: dict[str, Any], meta: Meta) -> None:
+    """Check the recorder's gap index without reopening an untrusted sidecar by path."""
+    origin = captures[0].get("core:global_index")
+    reference = info.get("airsweeper:index_reference")
+    if (
+        reference not in (None, "hardware", "relative")
+        or (reference == "hardware" and origin is None)
+        or (origin is not None and (type(origin) is not int or origin < 0))
+    ):
+        raise ValueError
+    if len(captures) == 1 and reference != "relative":
+        return  # Older sidecars have placed gaps but no capture index.
+    if reference != "relative":
+        meta = replace(meta, global_index=origin)
+    expected = _captures(meta, index_gaps=True)
+    for entry, wanted in zip(captures, expected, strict=True):
+        if not isinstance(entry, dict):
+            raise TypeError
+        core = {key: value for key, value in entry.items() if key.startswith("core:")}
+        if core != wanted or any(
+            type(core[key]) is not type(value) for key, value in wanted.items()
+        ):
+            raise ValueError
+
+
 @dataclass(frozen=True, slots=True)
 class Archive:
-    """A single capture with a bounded, random-access frame index."""
+    """A single tuning with a bounded, random-access frame index."""
 
     root: Path
     name: str
@@ -85,7 +113,10 @@ class Archive:
         try:
             doc = json.loads(side)
             g = doc["global"]
-            [capture] = doc["captures"]
+            captures = doc["captures"]
+            if not isinstance(captures, list) or not captures or not isinstance(captures[0], dict):
+                raise ValueError
+            capture = captures[0]
             fmt = g["core:datatype"]
             rate, samples = g["core:sample_rate"], g["airsweeper:samples"]
             centre = capture["core:frequency"]
@@ -99,6 +130,7 @@ class Archive:
                 any(type(n) is not int for n in (rate, samples, centre, width))
                 or not (1000 <= rate <= 1 << 24 and 0 < samples <= (1 << 16) * rate)
                 or not (0 <= centre <= 1 << 53 and 0 < width <= rate)
+                or type(capture["core:sample_start"]) is not int
                 or capture["core:sample_start"] != 0
                 or start.utcoffset() is None
                 or g.get("core:num_channels", 1) != 1
@@ -119,6 +151,27 @@ class Archive:
                 )
             ):
                 raise ValueError
+            meta = Meta(
+                name,
+                fmt,
+                rate,
+                centre,
+                samples,
+                capture["core:datetime"],
+                g["airsweeper:file"],
+                gaps=gaps,
+            )
+            _check_captures(captures, g, meta)
+            if fmt in _RESCALE:
+                output_scale = 32767 / full
+            elif fmt == "cu8":
+                output_scale = scale * 2
+            elif fmt in ("ci8", "ci16_le", "ci16_be"):
+                output_scale = scale
+            else:
+                raise ValueError
+            if not math.isfinite(output_scale):
+                raise ValueError
         except ValueError, TypeError, KeyError, OverflowError, RecursionError:
             raise bad_source() from None
         fd = files._open(root, cls.parts(name), step)
@@ -129,7 +182,6 @@ class Archive:
         offsets = (*offsets, signature[0])
         if any(not 0 < b - a <= (80 << 20) for a, b in pairwise(offsets)):
             raise bad_source()
-        output_scale = 32767 / full if fmt == "cf32_le" else scale * (2 if fmt == "cu8" else 1)
         digest = hashlib.sha256(side).hexdigest()
         return cls(
             root,
@@ -149,6 +201,14 @@ class Archive:
             gaps,
         )
 
+    def utc_at(self, sample: int) -> datetime:
+        """Map a stored sample to the recorder clock, including loss at the boundary."""
+        lost = sum(count for at, count in self.gaps if at <= sample)
+        try:
+            return self.start + timedelta(seconds=(sample + lost) / self.rate)
+        except OverflowError:
+            raise bad_source() from None
+
     def continuous(self, first: int, stop: int) -> bool:
         return not any(first < at < stop for at, _ in self.gaps)
 
@@ -157,7 +217,7 @@ class Archive:
         for values in self._values(first, stop, step):
             if self.format == "cu8":
                 values = values.astype(np.int16) * 2 - 255
-            elif self.format == "cf32_le":
+            elif self.format in _RESCALE:
                 values = np.rint(
                     np.clip(values.astype(float) / (self.full_scale * self.input_scale), -1, 1)
                     * 32767
@@ -213,7 +273,7 @@ class Archive:
                 if _signature(fd) != self.signature:
                     raise files._changed()
                 values = np.frombuffer(raw, dtype)[2 * max(0, first - start) : 2 * (stop - start)]
-                if self.format == "cf32_le" and not np.isfinite(values).all():
+                if dtype.kind == "f" and not np.isfinite(values).all():
                     raise bad_source()
                 yield values
         finally:

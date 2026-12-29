@@ -375,7 +375,12 @@ SYNC_ZWAVE = _bits("01010101" * 4 + "11110000")
 SYNC_X3D = _bits(f"{0xAA8169967E:040b}")
 # the end of the preamble, two pairs that break the Manchester rule, then thirteen fixed bits
 SYNC_MANCHESTER = _bits("10" * 8 + "10110100" + "10100101101001010101011001")
-MANCHESTER_OCTETS = (17, 14)
+# With independent fair chips, at most 51 of 2**50 sync patterns pass.
+# Even the shortest frame needs 56 legal pairs and eight CRC bits. For
+# a day at 1 GS/s, charging every sample at a billion tunings, four phases,
+# both polarities and four overlapping reads gives a union bound below
+# 7e-9 (86400 * 1e18 * 32 * 51 / 2**114). The end fixes the length.
+MANCHESTER_OCTETS = (17, 14, 6)
 X3D_MESSAGES = ("sensor", "standard", "setup", "beacon")
 X3D_LONGEST = 64
 # the end of the preamble, the start marker, then a header that always says: one rate, short checksum, whitened,
@@ -1482,7 +1487,10 @@ def _phase_keyed(subject: Channel) -> tuple[float, float] | None:
         bent = np.abs(fft.fft((iq / np.sqrt(power.mean())) ** order * window)) ** 2
         if 10 * float(np.log10(bent.max() / np.median(bent))) > 30:
             plain = np.abs(fft.fft(iq * window)) ** 2
-            if plain.max() < 0.1 * plain.sum():  # a carrier would leave one as well
+            # Removing the phase steps should concentrate power in the carrier.
+            # A wandering tone can clear the noise floor but spreads further here.
+            share = plain.max() / plain.sum()
+            if share < 0.1 and bent.max() > share * bent.sum():
                 return top * hz, height
     return None
 
@@ -1552,7 +1560,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 17
+    version = 18
     scope: Literal["channel"] = "channel"
     types = (
         *PACKETS,
@@ -1780,7 +1788,9 @@ class ShortRange:
         }
         if steady:
             return Evidence("data", Certainty.MEASURED, self._low(best.line_db - 15), facts)
-        if best.levels != 2:
+        # Ripple on slow changes of tone gives a clock but hardly any transitions
+        # at that rate. Repeating the same drift is no evidence of a packet.
+        if best.levels != 2 or np.mean(best.bits[1:] != best.bits[:-1]) < 0.1:
             return None
         same = sum(_again(a.bits, b.bits) for a, b in itertools.combinations(keyed[:6], 2))
         level = Certainty.MEASURED if same else Certainty.LIKELY
@@ -1803,7 +1813,7 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 13
+    version = 14
     scope: Literal["slice"] = "slice"
     types = (*PACKETS, "wmbus", "knx-rf", "zwave", "x3d", "zigbee-subghz", "fsk-device")
     needs: tuple[str, ...] = ()

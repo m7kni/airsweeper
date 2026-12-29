@@ -250,7 +250,11 @@ export function signalCategory(s) {
 
 function signalReading(s) {
   const { name } = signalCategory(s);
-  return [s.type?.label ?? name, `${mhz(s.centre_hz)} MHz, ${width(s.width_hz)} wide`, s.type ? `${name}, ${s.certainty}` : s.certainty];
+  const title = s.type?.label ?? (s.hint ? `${name}, perhaps ${s.hint.label}` : name);
+  const certainty = s.certainty + (s.disputed ? " (disputed)" : "");
+  const lines = [title, `${mhz(s.centre_hz)} MHz, ${width(s.width_hz)} wide`, s.type ? `${name}, ${certainty}` : certainty];
+  if (s.suspect) lines.push(s.suspect);
+  return lines;
 }
 
 function drawSignalMark(pen, { x, y, w, h, s }) {

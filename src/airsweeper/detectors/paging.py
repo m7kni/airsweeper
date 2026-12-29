@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from itertools import groupby
 from typing import Literal
 
 import numpy as np
@@ -165,9 +166,25 @@ def _spaced(hits: list[_Hit], gaps: tuple[float, ...], slack: float) -> int:
     return int(near.any(axis=1).sum())
 
 
+def pocsag_idle_slots(words: list[int | None]) -> set[int]:
+    """Find standard idle words and repeated address fillers within one batch."""
+    idle = set()
+    start = 0
+    for word, group in groupby(words):
+        stop = start + sum(1 for _ in group)
+        if word is not None and not word >> 31:
+            # Three copies span distinct frames, hence distinct recipients.
+            # Preserve adjacent tone calls and an address followed by data.
+            follows = stop < len(words) and (words[stop] or 0) >> 31
+            if word == 0x7A89C197 or (stop - start >= 3 and not follows):
+                idle.update(range(start, stop))
+        start = stop
+    return idle
+
+
 class Pocsag:
     name = "pocsag"
-    version = 5
+    version = 6
     scope: Literal["channel"] = "channel"
     types = ("pocsag",)
     needs: tuple[str, ...] = ()
@@ -179,7 +196,6 @@ class Pocsag:
     }
 
     SYNC = f"{0x7CD215D8:032b}"
-    IDLE = np.array([int(c) for c in f"{0x7A89C197:032b}"], np.uint8)
     BATCH = 17 * 32
     WORDS_NEEDED = 8  # of 16; a random batch does it once in 10^10
 
@@ -303,29 +319,36 @@ class Pocsag:
         """The text of each message, without the pager it was for."""
         out: list[str] = []
         parts: list[Bits] = []
-        function = 3
+        function: int | None = None
         busy = False
         last = -np.inf
 
         def finish() -> None:
+            nonlocal function
             if parts:
                 text = _numbers(parts) if function == 0 else _letters(parts)
                 if text:
                     out.append(text)
             parts.clear()
+            function = None
 
         for hit, rows, good in zip(hits, words, passed, strict=True):
             if abs(hit.at - last - self.BATCH * symbol) > symbol:
                 finish()  # not the next batch of the same transmission
             last = hit.at
+            packed = np.packbits(rows, axis=1).view(">u4").ravel()
+            idle = pocsag_idle_slots(
+                [int(w) if ok else None for w, ok in zip(packed, good, strict=True)]
+            )
             for k, fine in enumerate(good.tolist()):
                 row: Bits = rows[k]
                 if fine and row[0] == 1:
-                    parts.append(row[1:21])
+                    if function is not None:
+                        parts.append(row[1:21])
                     busy = True
                     continue
                 finish()
-                if fine and not np.array_equal(row, self.IDLE):
+                if fine and k not in idle:
                     function = int(row[19] * 2 + row[20])
                     busy = True
         finish()

@@ -138,6 +138,20 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
             reaches(on, before + 0.2)
             press(player(on).get_by_role("button", name="Pause", exact=True))
 
+            if not keys:
+                panel = on.locator("#panel")
+                panel.locator("summary", has_text="Stored data").click()
+                panel.get_by_label("Listen mode").select_option("USB")
+                play(on, f"{call_key} {rec}")
+                reaches(on, 0.2)
+                panel.get_by_role("button", name="Listen to clip").click()
+                says(on, "Paused, because other sound is playing.")
+                expect(panel.get_by_text("USB preview", exact=False)).to_be_visible()
+                assert paused(on)
+                if folder_name := os.getenv("REDECODE_SHOTS"):
+                    on.screenshot(path=Path(folder_name) / f"preview-{env.theme}.png")
+                says(on, re.compile(r"^The other sound has stopped. Resume at"))
+                panel.locator("summary", has_text="Stored data").click()
             if keys:
                 focus(end)
                 on.keyboard.press("Enter")

@@ -66,9 +66,15 @@ def test_unknown_queue_result(tmp_path: Path, response: str, code: int) -> None:
     assert not lookup(tmp_path, response, code)
 
 
-def lookup(tmp_path: Path, response: str, code: int = 0, event: str = "push") -> str:
+def lookup(
+    tmp_path: Path, response: str, code: int = 0, event: str = "push", jobs: str = ""
+) -> str:
     gh = tmp_path / "gh"
-    gh.write_text('#!/bin/sh\necho "$@" > request\nprintf %s "$RESPONSE"\nexit "$CODE"\n')
+    gh.write_text(
+        '#!/bin/sh\ncase "$2" in\n'
+        f'  repos/{REPO}/actions/runs/42/attempts/2/jobs\\?per_page=100) printf %s "$JOBS" ;;\n'
+        '  *) echo "$@" > request; printf %s "$RESPONSE"; exit "$CODE" ;;\nesac\n'
+    )
     gh.chmod(0o700)
     output = tmp_path / "output"
     output.touch()
@@ -78,6 +84,8 @@ def lookup(tmp_path: Path, response: str, code: int = 0, event: str = "push") ->
         env={
             "PATH": str(tmp_path),
             "RESPONSE": response,
+            "JOBS": jobs,
+            "GITHUB_REF": MAIN,
             "CODE": str(code),
             "GITHUB_OUTPUT": str(output),
             "GITHUB_REPOSITORY": REPO,
@@ -92,6 +100,103 @@ def lookup(tmp_path: Path, response: str, code: int = 0, event: str = "push") ->
     want = "schedule" if event == "schedule" else "merge_group"
     assert f"event={want}" in request and f"head_sha={SHA}" in request
     return output.read_text().strip()
+
+
+def native_jobs() -> list[dict]:
+    passed = {"status": "completed", "conclusion": "success"}
+    job = passed | {"head_sha": SHA, "run_id": 42, "run_attempt": 2}
+    check = passed | {"name": "Test the native image"}
+    cluster = passed | {"name": "Check shared harvest recovery"}
+    return [
+        job | {"name": "image (amd64)", "labels": ["ubuntu-latest"], "steps": [check]},
+        job | {"name": "image (arm64)", "labels": ["ubuntu-24.04-arm"], "steps": [check, cluster]},
+    ]
+
+
+def queue_images(tmp_path: Path, jobs: list[dict], count: int = 2) -> dict[str, str]:
+    run = RUN | {"id": 42, "run_attempt": 2}
+    output = lookup(
+        tmp_path,
+        json.dumps({"total_count": 1, "workflow_runs": [run]}),
+        jobs=json.dumps({"total_count": count, "jobs": jobs}),
+    )
+    (tmp_path / "output").unlink()
+    return dict(line.split("=", 1) for line in output.splitlines())
+
+
+def test_reuse_native_images(tmp_path: Path) -> None:
+    output = queue_images(tmp_path, native_jobs())
+    proof = "success:" + output["sha"]
+    images = output.get("images", "")
+    selected = classify(tmp_path, ("src/example.py",), "push", proof=proof, image_proof=images)
+    assert selected == {"release"}
+    assert images == SHA
+    assert gate(PROOF=proof, IMAGE_PROOF=images, IMAGE="false:skipped")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"run_id": 43},
+        {"run_attempt": 1},
+        {"head_sha": "b" * 40},
+        {"labels": ["ubuntu-latest"]},
+        {"name": "image (amd64)"},
+        {"status": "in_progress"},
+        {"conclusion": "skipped"},
+        {"conclusion": "cancelled"},
+        {"conclusion": "failure"},
+    ],
+)
+def test_image_job_mismatch(tmp_path: Path, change: dict) -> None:
+    jobs = native_jobs()
+    jobs[1].update(change)
+    assert queue_images(tmp_path, jobs) == {"sha": SHA}
+
+
+def test_incomplete_native_checks(tmp_path: Path) -> None:
+    jobs = native_jobs()
+    assert queue_images(tmp_path, [], 0) == {"sha": SHA}
+    assert queue_images(tmp_path, jobs[:1], 1) == {"sha": SHA}
+    assert queue_images(tmp_path, jobs, 3) == {"sha": SHA}
+    assert queue_images(tmp_path, jobs + jobs[:1], 3) == {"sha": SHA}
+    jobs[1]["steps"][1]["conclusion"] = "skipped"
+    assert queue_images(tmp_path, jobs) == {"sha": SHA}
+    jobs = native_jobs()
+    jobs[0]["steps"] = []
+    assert queue_images(tmp_path, jobs) == {"sha": SHA}
+
+
+def test_uncertain_image_proof(tmp_path: Path) -> None:
+    run = RUN | {"id": 42, "run_attempt": 2}
+    response = json.dumps({"total_count": 1, "workflow_runs": [run]})
+    assert lookup(tmp_path, response, jobs="not json") == f"sha={SHA}"
+    (tmp_path / "output").unlink()
+    ambiguous = json.dumps({"total_count": 2, "workflow_runs": [run, run]})
+    jobs = json.dumps({"total_count": 2, "jobs": native_jobs()})
+    assert lookup(tmp_path, ambiguous, jobs=jobs) == f"sha={SHA}"
+
+
+def test_empty_push_keeps_images(tmp_path: Path) -> None:
+    assert classify(tmp_path, (), "push", proof=f"success:{SHA}", image_proof=SHA) == {"image"}
+    assert gate(IMAGE_PROOF=SHA, IMAGE="true:success")
+
+
+def test_independent_image_gate(tmp_path: Path) -> None:
+    skip = {"IMAGE_PROOF": SHA, "IMAGE": "false:skipped"}
+    assert not gate(**skip, VERSION="true")
+    assert not gate(**skip, PROOF="success:")
+    assert not gate(**skip, GITHUB_REF="refs/heads/other")
+    assert not gate(IMAGE_PROOF="b" * 40, IMAGE="false:skipped")
+    assert not gate(IMAGE_PROOF=SHA, IMAGE="false:cancelled")
+    assert not gate(IMAGE_PROOF=SHA, IMAGE="true:failure")
+    assert classify(
+        tmp_path,
+        (".release-please-manifest.json",),
+        "push",
+        proof=f"success:{SHA}",
+        image_proof=SHA,
+    ) == FULL | {"version", "release"}
 
 
 def gate(**changes: str) -> bool:

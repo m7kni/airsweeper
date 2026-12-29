@@ -14,7 +14,7 @@ from scipy import ndimage, signal
 
 from airsweeper import listen_pages
 from airsweeper.channel import Channel
-from airsweeper.detectors.paging import Flex
+from airsweeper.detectors.paging import Flex, Pocsag, pocsag_idle_slots
 from airsweeper.diagnostics import decoder_env, run_program
 from airsweeper.listen_bursts import bounds, spans
 from airsweeper.listen_fields import page
@@ -22,7 +22,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_paging"
-VERSION = 4
+VERSION = 5
 MODES = ("pocsag", "flex")
 
 TOLERANCE = 0.011
@@ -236,10 +236,10 @@ def _checked(word):
 
 
 def _batches(pcm, speed):
-    # Preserve the complete following batch, even for a sync at a DSP join.
+    # Include neighbouring syncs across joins, even at 512 bit/s.
     step = CHUNK_SECONDS * AUDIO_RATE
     for start in range(0, len(pcm), step):
-        left = max(0, start - AUDIO_RATE)
+        left = max(0, start - 2 * AUDIO_RATE)
         block = pcm[left : start + step + 2 * AUDIO_RATE]
         for at, batch in _block(block, speed):
             t = at - 32 + left // AUDIO_RATE * speed
@@ -248,7 +248,7 @@ def _batches(pcm, speed):
 
 
 def _block(pcm, speed):
-    """Lock to exact sync. Compare sampling phases on this batch alone."""
+    """Allow damaged sync only one batch either side of an exact match."""
     samples = _resample_audio(pcm.astype("f4"), speed * 8, AUDIO_RATE)
     bits = (ndimage.uniform_filter1d(samples, 8) < 0).astype("u1")
     sync = np.unpackbits(np.frombuffer((0x7CD215D8).to_bytes(4, "big"), "u1"))
@@ -256,8 +256,18 @@ def _block(pcm, speed):
     for phase in range(8):
         hard = bits[phase::8]
         for inv in (0, 1):
-            for match in re.finditer((sync ^ inv).tobytes(), hard.tobytes()):
-                i = match.end()
+            marker = sync ^ inv
+            exact_ends = {m.end() for m in re.finditer(marker.tobytes(), hard.tobytes())}
+            ends = exact_ends.copy()
+            for end in exact_ends:
+                for i in (end - Pocsag.BATCH, end + Pocsag.BATCH):
+                    if (
+                        32 <= i <= len(hard)
+                        and i not in ends
+                        and np.count_nonzero(hard[i - 32 : i] != marker) <= 2
+                    ):
+                        ends.add(i)
+            for i in sorted(ends):
                 n = min(16, (len(hard) - i) // 32)
                 rows = (hard[i : i + 32 * n] ^ inv).reshape(n, 32)
                 words = [_checked(int(w)) for w in np.packbits(rows, axis=1).view(">u4").ravel()]
@@ -323,6 +333,11 @@ def _body(parts, function):
 
 def _pocsag(pcm, clock_map):
     """Only a checked address and its contiguous checked message words form a page."""
+
+    def uncertain(item, output):
+        item.update(certainty="uncertain", text=None, type=None)
+        output.append(item)
+
     pages = defaultdict(list)
     counts = defaultdict(lambda: [0, 0])
     for speed in (512, 1200, 2400):
@@ -332,20 +347,20 @@ def _pocsag(pcm, clock_map):
         for at, ((exact, valid, _), words) in _batches(pcm, speed):
             counts[speed][0] += valid if exact >= 3 else 0
             counts[speed][1] += len(words) - (valid if exact >= 3 else 0)
-            if last is None or abs(at - last - 544) > 1:
+            if current is not None and (exact < 3 or abs(at - last - Pocsag.BATCH) > 1):
+                uncertain(current, pages[speed])
                 current = None
             last = at
             if exact < 3:
-                current = None
                 continue
+            idle = pocsag_idle_slots([w[0] if w and w[1] < 2 else None for w in words])
             for slot, checked in enumerate(words):
-                if checked is None:
+                # A random word falls within one bit in 33/2048 cases, but
+                # within two in 529/2048. Never use the latter as a boundary.
+                if checked is None or (checked[1] == 2 and not checked[0] >> 31):
                     if current is not None:
-                        # Keep the checked recipient but withhold all text when
-                        # a message or its terminator cannot be established.
-                        current.update(certainty="uncertain", text=None, type=None)
-                        pages[speed].append(current)
-                    current = None
+                        uncertain(current, pages[speed])
+                        current = None
                     continue
                 word, errors = checked
                 if word >> 31:
@@ -363,7 +378,7 @@ def _pocsag(pcm, clock_map):
                     )
                     pages[speed].append(current)
                 current = None
-                if word != 0x7A89C197:
+                if slot not in idle:
                     t = (at + slot * 32) / speed
                     current = {
                         "speed": speed,
@@ -375,6 +390,8 @@ def _pocsag(pcm, clock_map):
                         "corrected_bits": errors,
                     }
                     body = []
+        if current is not None:
+            uncertain(current, pages[speed])
     return pages, counts
 
 

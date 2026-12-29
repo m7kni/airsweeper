@@ -279,6 +279,15 @@ def test_explicit_mains_harvest(tmp_path, length, expected):
     ] == [(True, expected)]
 
 
+def test_short_myenergi_frequency_is_range_checked():
+    for value in (4998, 3200):
+        (hit,) = _read(mains.burst(np.random.default_rng(17), 30, short_frequency=value))
+        expected = {"frame_type": "short", "voltage_v": 230.1}
+        if value == 4998:
+            expected["frequency_hz"] = 49.98
+        assert hit.facts == expected
+
+
 def test_coherent_read_within_recording_budget():
     rng = np.random.default_rng(38)
     x = np.pad(_short(deviation=40000), 1200)

@@ -15,6 +15,7 @@ from typing import Any
 
 from airsweeper import taxonomy
 from airsweeper.model import FOUND_BY, NAMED_BY
+from airsweeper.receiver import Suspect
 from airsweeper.sigmf import RecordingError, meta_path
 from airsweeper.web.collection import (
     LEVELS,
@@ -60,13 +61,18 @@ def timestamp(value: str, offset: float = 0) -> str:
 def survey(path: Path) -> Iterator[Find]:
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
+        # A read-only build can still see a catalogue from before signal.suspect.
+        suspect = "s.suspect" if db.execute("PRAGMA user_version").fetchone()[0] >= 3 else "NULL"
         # One observation can have several detectors. Any positive flag wins,
         # and no flag is distinct from a detector reporting clear traffic.
-        for r in db.execute("""SELECT o.*,r.start,r.name,
+        for r in db.execute(f"""SELECT o.*,r.start,r.name,r.dropped,{suspect} AS suspect,a.clip,
+            json_array_length(a.errors) AS detector_failures,
             (SELECT max(CASE json_type(e.facts,'$.encrypted')
                 WHEN 'true' THEN 1 WHEN 'false' THEN 0 END) FROM evidence e
              WHERE e.observation=o.id) AS encrypted
             FROM observation o JOIN recording r ON r.id=o.recording
+            LEFT JOIN signal s ON s.id=o.signal
+            LEFT JOIN analysis a ON a.recording=r.id
             WHERE o.inside = 0 ORDER BY o.snr_db DESC"""):
             spans = json.loads(r["spans"])
             offset = spans[0][0] if spans else 0
@@ -74,6 +80,16 @@ def survey(path: Path) -> Iterator[Find]:
             if r["encrypted"] is not None:
                 facts["encrypted"] = bool(r["encrypted"])
             facts.update(duty=r["duty"], bursts=r["bursts"], snr_db=r["snr_db"])
+            # Keep warnings on the sighting, not the whole signal type. Detector
+            # exceptions may contain local paths, so export only the failure count.
+            for key in ("disputed", "capped"):
+                if r[key]:
+                    facts[key] = True
+            for key in ("hint", "clip", "dropped", "detector_failures"):
+                if r[key]:
+                    facts[key] = r[key]
+            if r["suspect"]:
+                facts["suspect"] = Suspect(**json.loads(r["suspect"])).reason()
             method = NAMED_BY.get(r["basis"]) or FOUND_BY.get(r["found"], "Energy above noise")
             yield Find(
                 identifier(

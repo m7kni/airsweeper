@@ -16,7 +16,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import fft, signal
 
-from airsweeper.channel import Channel
+from airsweeper.channel import Channel, envelope_stats
 from airsweeper.detectors.base import Context
 from airsweeper.model import Candidate, Certainty, Evidence, Fact, FactValue, score_db
 
@@ -191,6 +191,25 @@ def _signal_frames(
     return mask
 
 
+def _repeated_burst(
+    audio: NDArray[np.floating], level: NDArray[np.float64], frame: int
+) -> slice | None:
+    """Find a short repeating waveform that accounts for the apparent syllables."""
+    # Take frames within 10 dB of the peak, plus one at each edge. Require quieter
+    # audio on both sides and at most a second of loud modulation.
+    loud = np.flatnonzero(level > 0.1 * level.max())
+    first, stop = int(loud[0]) - 1, int(loud[-1]) + 2
+    if first < 1 or stop >= level.size or stop - first > min(level.size // 2, AUDIO_HZ // frame):
+        return None
+    # Look beyond one frame for a word that repeats at least four times.
+    burst = audio[first * frame : stop * frame]
+    burst = burst - burst.mean()
+    corr = signal.correlate(burst, burst)[burst.size - 1 :]
+    if np.any(corr[frame : burst.size // 4] > 0.6 * corr[0]):
+        return slice(first, stop)
+    return None
+
+
 def speech(
     audio: NDArray[np.floating], noise_shape: str, *, reject_signalling: bool = False
 ) -> Speech:
@@ -217,8 +236,12 @@ def speech(
     if not reject_signalling:
         return original
     excluded = _signal_frames(clean[:, voice], hz[voice], level)
-    # A few matching frames are not enough to overturn a weak call.
-    if 10 * np.count_nonzero(excluded) < count:
+    # A repeated waveform can dominate the rhythm even on a long carrier.
+    # Keep the minimum fraction for tones and packets judged by spectrum alone.
+    burst = _repeated_burst(audio, level, frame)
+    if burst is not None:
+        excluded[burst] = True
+    elif 10 * np.count_nonzero(excluded) < count:
         return original
     indices = np.flatnonzero(~excluded)
     if indices.size < 12:
@@ -356,9 +379,32 @@ def _voice_facts(margin: float) -> dict[str, FactValue]:
 RHYTHM = Fact("dB", 0, 60)
 
 
+def _steady_transmissions(subject: Channel) -> bool:
+    """Allow distinct carrier levels, keeping the dips inside each transmission."""
+    spans = subject.candidate.spans
+    if len(spans) < 2 or any(span.seconds < 0.4 for span in spans):
+        return False
+    count = 0
+    for piece, time in zip(subject.pieces, subject.times, strict=True):
+        for span in spans:
+            start = max(0.0, span.start - time.start)
+            stop = min(time.seconds, span.stop - time.start)
+            if stop <= start:
+                continue
+            a, b = round(start * subject.rate_hz), round(stop * subject.rate_hz)
+            envelope = subject.envelope[piece][a:b]
+            if envelope.size < 0.4 * subject.rate_hz:
+                return False
+            _, cv = envelope_stats(envelope, subject.noise_power)
+            if cv > 0.17:
+                return False
+            count += 1
+    return count >= 2
+
+
 class NarrowFm:
     name = "nfm-voice"
-    version = 3
+    version = 5
     scope = "channel"
     types = ("nfm-voice",)
     needs: tuple[str, ...] = ()
@@ -376,7 +422,9 @@ class NarrowFm:
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         found = subject.measurements
-        if found.envelope_cv > 0.17 or subject.snr < 3 or found.occupied_hz > 30_000:
+        if subject.snr < 3 or found.occupied_hz > 30_000:
+            return
+        if found.envelope_cv > 0.17 and not _steady_transmissions(subject):
             return
         audio = subject.audio_fm(AUDIO_HZ)
         on = audio != 0
