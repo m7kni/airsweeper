@@ -17,7 +17,6 @@ DETECTORS = {
     f"src/airsweeper/detectors/{name}.py"
     for name in [
         "alternation",
-        "cc50",
         "cellular",
         "dmr_short_lc",
         "fast_pair",
@@ -30,7 +29,6 @@ DETECTORS = {
         "polled_fsk",
         "qam_packet",
         "satellite",
-        "sensors",
         "sondes",
         "timing",
     ]
@@ -44,7 +42,6 @@ READERS = {
         "dme",
         "enocean",
         "ffsk_sync",
-        "home",
         "mesh",
         "meters",
         "nav_ident",
