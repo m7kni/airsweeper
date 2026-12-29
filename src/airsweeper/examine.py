@@ -50,12 +50,14 @@ def prepare(
     """Survey the raw samples and archive them."""
     recordings = folder / "recordings"
     with Reader(recordings, meta) as reader:
+        if step:
+            step("survey")
         found = make_survey(reader, burst_map=False, step=step)
     path = survey_path(folder, meta.name)
     path.parent.mkdir(parents=True, exist_ok=True)
     found.save(path)
     if step:
-        step("saved survey")
+        step("archive")
     return archive(
         recordings, meta, found.noise_rms(), lossless, keep_raw=keep_raw, step=step, draft=draft
     )

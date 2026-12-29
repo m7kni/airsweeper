@@ -737,9 +737,13 @@ def archive(
         Reader(folder, meta) as reader,
     ):
         if meta.format == "ci16_le" and not lossless:
+            if step:
+                step("scale")
             scale, reason = choose_scale(reader, noise_rms, step=step)
         elif meta.format != "ci16_le":
             reason = "stored as recorded"
+        if step:
+            step("compress")
         frames: list[int] = []
         sums: list[bytes] = []
         for start in range(0, meta.samples, meta.rate_hz):
@@ -766,6 +770,8 @@ def archive(
             scale_reason=reason if scale or not meta.scale_reason else meta.scale_reason,
             frames=tuple(frames),
         )
+        if step:
+            step("verify")
         with Reader(folder, replace(packed, file=path.name)) as check:
             for index, expected in enumerate(sums):
                 if (
@@ -777,6 +783,8 @@ def archive(
                     )
                 if step:
                     step("verify")
+        if step:
+            step("publish")
         # Publish without replacing an earlier recording, even after a crash.
         if not os.path.samestat(path.lstat(), os.fstat(fd)):
             raise RecordingError(f"{target}: temporary file changed; raw file kept")
