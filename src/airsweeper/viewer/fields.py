@@ -7,6 +7,8 @@ exact value, by typing its name and the value. Raw bytes and copies of a column 
 
 from __future__ import annotations
 
+from airsweeper.packet_protocols import registration
+
 
 def _names(text: str) -> tuple[str, ...]:
     return tuple(text.split())
@@ -23,36 +25,14 @@ NAMED: dict[str, tuple[str, ...]] = {
             corrected_bits mcc mnc key_id address_type encryption_mode"""
     ),
     "mpt": _names("variant category function ident1 prefix channel_low ident2 channel"),
-    "pocsag": _names("address corrected_bits function speed certainty"),
-    "si443x": _names("symbol_rate variant"),
-    "telemetry-crc8": _names("symbol_rate"),
-    "manchester-7812": _names("symbol_rate variant"),
-    "paired-fsk": _names("symbol_rate variant"),
+    **registration().named_fields,
     "nxdn-data": _names(
         """call_type destination opcode source variant cipher_type key_id ran function
             rf_channel encrypted status"""
     ),
-    "mbus-n-b": _names("address ci manufacturer medium symbol_rate variant version"),
-    "zigbee-subghz": _names("symbol_rate"),
-    "sensor-rtl433": _names("model id status subtype action network channel battery_ok"),
-    "fhss-23000": _names("symbol_rate variant"),
-    "pocsag-512-batch": _names("speed"),
-    "flex": _names("address service speed"),
-    "lora": _names("""factor payload_checked payload_crc_present profile_hint symbol_rate sync"""),
-    "il2p": _names("aprs destination path source speed pid"),
-    "e9ca": _names("symbol_rate variant"),
-    "x3d": _names("action id model network subtype"),
-    "toyota-tpms": _names("id model status"),
     "ysf": _names("cm dt variant destination_id source_id source"),
-    "ramses2": _names("opcode symbol_rate variant"),
-    "mbus-2400": _names("address manufacturer medium symbol_rate variant version"),
-    "tyre-rtl433": _names("id model status brand"),
-    "cc-76800": _names("symbol_rate variant"),
-    "ax25": _names("aprs destination path pid source speed"),
     "dmr-lrrp": _names("colour destination group kind response slot source"),
     "dcs": _names("dcs_code"),
-    "paired-2400": _names("symbol_rate variant"),
-    "v23-kermit": _names("symbol_rate variant"),
     # A signal that nothing reads. These are measurements, in columns of their own.
     "unknown": ("modulation", "symbol_rate", "signal_group"),
 }

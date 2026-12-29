@@ -1,0 +1,127 @@
+"""Packet metadata through the CLI, harvest, telemetry and viewer without receiving data."""
+
+import re
+import subprocess
+import sys
+
+import pytest
+
+from airsweeper import cli, listen_devices, listen_readers, telemetry
+from airsweeper.harvest import decode
+from airsweeper.packet_protocols import PacketProtocol, registration
+from airsweeper.viewer import fields
+from airsweeper.viewer.api import devices
+from tests import test_telemetry
+
+receiver = test_telemetry.receiver
+
+
+def test_ax25_registration_matches_existing_entry_points(capsys):
+    pilot = registration()
+    mode = "ax25"
+    assert pilot.readers[mode] == listen_readers.PACKET_READERS[mode] == "listen_packet"
+    assert mode in pilot.narrow_modes and mode in listen_readers.NARROW_MODES
+    assert mode not in listen_devices.DEVICES
+    assert all(mode not in rates for rates in pilot.device_families.values())
+    group = "packet and signalling"
+    assert mode in pilot.cli_groups[group]
+    assert cli.main(["listen", "modes"]) == 0
+    listing = capsys.readouterr().out
+    assert listing.split().count(mode) == 1
+    section = re.search(rf"^{group}:\n((?:  .+\n)+)", listing, re.MULTILINE)
+    assert section and mode in section[1].split()
+    assert "packet-ax25" in pilot.harvest_packets and "packet-ax25" in decode.PACKETS
+    assert decode.reader_version("packet-ax25") == listen_readers.reader(mode).VERSION
+    assert mode in pilot.decoder_labels
+    assert telemetry._decoder(mode, telemetry._DECODERS) == mode
+    assert pilot.named_fields[mode] == fields.NAMED[mode]
+    assert mode in pilot.ax25_modes and mode in devices._AX25 and mode in devices._PACKET_TYPES
+
+
+def test_discovery_advertises_only_available_declarations():
+    # Discovery runs at import. Start clean so the invented modes cannot leak to other tests.
+    program = """
+import sys
+from airsweeper import packet_protocols as packets
+
+packets.PROTOCOLS += (
+    packets.PacketProtocol('example', 'packet', narrow=True),
+    packets.PacketProtocol('absent', 'not_installed', narrow=True),
+)
+from airsweeper import cli, listen_readers
+
+assert 'airsweeper.listen_packet' not in sys.modules
+assert 'absent' not in listen_readers.PACKET_READERS
+assert listen_readers.reader('example') is listen_readers.reader('ax25')
+raise SystemExit(cli.main(['listen', 'modes']))
+"""
+    listing = subprocess.check_output([sys.executable, "-c", program], text=True, timeout=20)
+    assert listing.split().count("example") == 1
+    assert listing.split().count("ax25") == 1
+    assert "absent" not in listing.split()
+
+
+def test_one_device_declaration_reaches_consumers(receiver):
+    program = """
+from airsweeper import packet_protocols as packets
+packets.PROTOCOLS += (
+    packets.PacketProtocol('example', 'packet', narrow=True, device_rate=48000,
+                           named_fields=('speed',), ax25_routes=True),
+    packets.PacketProtocol('absent', 'not_installed', narrow=False, device_rate=24000),
+)
+from airsweeper import cli, diagnostics, listen_devices, listen_readers, telemetry
+from airsweeper.harvest import decode
+from airsweeper.viewer import fields
+from airsweeper.viewer.api import devices
+
+assert listen_devices.DEVICES['example'] == ('packet', 48000)
+assert 'absent' not in listen_devices.DEVICES
+assert listen_readers.reader('example') is listen_readers.reader('ax25')
+assert 'example' in listen_readers.NARROW_MODES
+assert 'packet-example' in decode.EXTRA
+assert decode.reader_version('packet-example') == listen_readers.reader('example').VERSION
+assert 'packet-absent' not in decode.EXTRA
+assert fields.NAMED['example'] == ('speed',)
+assert 'example' in devices._AX25 and 'example' in devices._PACKET_TYPES
+assert diagnostics.init('listen')
+job = telemetry.start()
+job.stage('decode', 0.1, 'example')
+job.finish()
+telemetry.shutdown()
+raise SystemExit(cli.main(['listen', 'modes']))
+"""
+    listing = subprocess.check_output([sys.executable, "-c", program], text=True, timeout=20)
+    assert listing.split().count("example") == 1
+    assert "absent" not in listing.split()
+    _, spans, _ = test_telemetry.signals(receiver)
+    assert any(
+        attr.key == "radio.decoder" and attr.value.string_value == "example"
+        for span in spans
+        for attr in span.attributes
+    )
+
+
+def test_one_device_declaration_supplies_all_views_without_global_registration():
+    protocol = PacketProtocol(
+        "example", "invented", narrow=True, device_rate=48000, named_fields=("speed",)
+    )
+    result = registration((protocol,))
+    assert result.readers == {"example": "listen_invented"}
+    assert result.narrow_modes == ["example"]
+    assert result.device_families == {"invented": {"example": 48000}}
+    assert result.cli_groups == {"invented": ["example"]}
+    assert result.harvest_packets == {"packet-example"}
+    assert result.decoder_labels == {"example"}
+    assert result.named_fields == {"example": ("speed",)}
+    assert not result.ax25_modes
+    assert "example" not in registration().readers
+
+
+def test_reject_ambiguous_or_unreachable_packet_modes():
+    first = PacketProtocol("example", "one", narrow=True)
+    with pytest.raises(ValueError, match="duplicate packet mode: example"):
+        registration((first, PacketProtocol("example", "two", narrow=True)))
+    with pytest.raises(ValueError, match="no listen path for example"):
+        registration((PacketProtocol("example", "one", narrow=False),))
+    with pytest.raises(ValueError, match="invalid device rate for example"):
+        registration((PacketProtocol("example", "one", narrow=False, device_rate=0),))
