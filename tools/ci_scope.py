@@ -23,7 +23,6 @@ DETECTORS = {
         "fast_pair",
         "gen2",
         "interference",
-        "lora",
         "modes",
         "ofdm",
         "packet",
