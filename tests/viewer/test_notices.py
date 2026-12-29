@@ -4,11 +4,13 @@ import asyncio
 import json
 from typing import Any
 
+import httpx
 import pytest
 
 from airsweeper.viewer import refresh, worker
 from airsweeper.viewer.app import create_app
 from airsweeper.viewer.db import Database
+from tests.viewer.data import servers
 from tests.viewer.test_edits import World, world
 from tests.viewer.test_refresh import catch_up, evening_in, on
 
@@ -102,6 +104,23 @@ def test_interrupted_refresh_wakes_idle_worker(world: World) -> None:
     reply = world.browser().get("/api/v1/search", params={"q": "lantern"})
     assert reply.status_code == 200
     assert reply.json()["items"]
+
+
+def test_idle_firefox_stream(world: World) -> None:
+    """Firefox checks for traffic for five seconds after a network link changes."""
+    folder = world.folder / "idle"
+    folder.mkdir()
+    headers = {"User-Agent": "Mozilla/5.0 Gecko/20100101 Firefox/162.0"}
+    with (
+        servers.viewer(folder, world.settings.read_dsn) as url,
+        httpx.stream("GET", url + "api/v1/events", headers=headers, timeout=5) as reply,
+    ):
+        reply.raise_for_status()
+        lines = reply.iter_lines()
+        assert next(lines) == "event: ready"
+        assert next(lines).startswith("data:")
+        assert next(lines) == ""
+        assert next(lines).startswith(":")  # Keep the connection alive without a change hint.
 
 
 def test_transcript_notice(world: World, evening_in: list, monkeypatch: pytest.MonkeyPatch) -> None:
