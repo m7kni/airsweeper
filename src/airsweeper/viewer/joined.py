@@ -14,6 +14,7 @@ from psycopg import AsyncConnection
 from airsweeper import listen_conversations
 from airsweeper.viewer import content, files, ids, receptions, refresh
 from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.query import conversations
 
 _rendering = threading.Lock()
 type Turn = tuple[str, str, str, float | None]
@@ -29,16 +30,17 @@ async def turns(conn: AsyncConnection, key: str, recording: str) -> list[Turn]:
     if not found["items"] or await refresh.existing(conn, *tables) != tables:
         raise missing
     [item] = found["items"]
+    membership = await conversations.membership(conn)
     group = await conn.execute(
-        """SELECT m.conversation FROM conversation_members m JOIN event e ON e.id=m.call
-        JOIN recording r ON r.id=e.recording_id WHERE e.uid=%s AND e.event_key=%s AND r.uid=%s""",
+        f"""SELECT m.conversation FROM {membership.relation} m JOIN event e ON e.id=m.call
+        JOIN recording r ON r.id=e.recording_id WHERE e.uid=%s AND e.event_key=%s AND r.uid=%s""".encode(),
         (item["key"][:32], item["key"], ids.recording(item["recording"])),
     )
     if not (row := await group.fetchone()):
         raise missing
     members = await conn.execute(
         f"""SELECT e.event_key,r.uid,e.t,c.audio_seconds,m.copy_of,{content.ENCRYPTED}
-        FROM ({await receptions.playback(conn)}) m JOIN event e ON e.id=m.call
+        FROM ({await receptions.playback(conn, membership.relation)}) m JOIN event e ON e.id=m.call
         JOIN recording r ON r.id=e.recording_id JOIN call c ON c.event_id=m.call
         ORDER BY m.ordinal""".encode(),
         {"conversation": row[0]},
