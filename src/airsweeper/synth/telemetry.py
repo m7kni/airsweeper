@@ -117,10 +117,38 @@ def four_level(
     return fm(deviation * shaped[:count], RATE)
 
 
+def ffsk_packet(body: bytes, *, fault: str = "") -> IQ:
+    """Wrap invented bytes in a telemetry packet, optionally breaking one check."""
+    check = crc(np.unpackbits(np.frombuffer(body, np.uint8)), 0x1021, 16)
+    packet = body + (check ^ int(fault == "crc")).to_bytes(2, "big")
+    wire = bytearray()
+    for start in range(0, len(packet), 3):
+        part = packet[start : start + 3]
+        last = start + len(part) == len(packet)
+        marker = len(part) if last and fault != "marker" else 0
+        data = part.ljust(3, b"\0")
+        info = bits_of(int.from_bytes(data, "little") << 2 | marker, 26)
+        header = marker << 6 | crc(info, 0x05, 5) << 1
+        wire.append(header)
+        wire.extend(data)
+    if fault == "block":
+        wire[4] ^= 2
+    if fault == "fixed":
+        wire[4] ^= 1
+    bits = np.r_[
+        np.tile([1, 0], 40), bits_of(0x3B28, 16), np.unpackbits(np.frombuffer(wire, np.uint8))
+    ]
+    return _ffsk_wave(bits)
+
+
 def ffsk(rng: np.random.Generator, *, bad: bool = False) -> IQ:
     bits = np.r_[
         np.tile([1, 0], 40), bits_of(0xC4D7 if bad else 0x3B28, 16), rng.integers(2, size=144)
     ]
+    return _ffsk_wave(bits)
+
+
+def _ffsk_wave(bits: np.ndarray) -> IQ:
     tones = np.repeat(np.where(bits, 1200, 1800), 40)
     return fm(1800 * np.sin(2 * np.pi * np.cumsum(tones) / RATE), RATE)
 

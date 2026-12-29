@@ -910,7 +910,11 @@ A mode's default rate is not a measured minimum. For example, `listen` selects 5
 
 For `tyre-rtl433`, keep the original recording if you might need a wider channel. The planner uses the observed width, which can cover only part of a burst. Resampling a clip cannot restore the missing frequencies. On a missed train of Renault tyre bursts, the reader can retry once at the channel's own 250 or 500 ksample/s. It requires matching readings from separate bursts. No checked result means no packet passed, not that the channel was silent. A missing or failed `rtl_433` is an error.
 
-Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-ppm`, `fsk-30000`, `fsk-2504`, `polled-20000`, `pulse-12` and `ffsk-3b28` modes retain framing observations only. The command writes them to the SQLite observations table and excludes them from checked messages.
+Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-ppm`, `fsk-30000`, `fsk-2504`, `polled-20000`, and `pulse-12` modes retain framing observations only. The command writes them to the SQLite observations table and excludes them from checked messages.
+
+In `ffsk-3b28` mode, look in messages for packets that pass every block check and CRC-16/XMODEM.
+The `frame_hex` field includes the final CRC and omits block headers and padding.
+Bursts without a passing packet remain in observations. The reader does not interpret the payload.
 
 Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each burst gives a row with its start and its measured length. A QPSK frame that passes its BCH code is a checked message. Every other burst, including all in 16QAM and 64QAM, is an observation. The rows hold the lengths from the header and the frame, never the contents. The maker and the meaning are unknown.
 

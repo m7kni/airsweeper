@@ -358,7 +358,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| FFSK with 3B28 sync | good | synthetic recordings | - | Audio tones at 1200 and 1800 Hz on FM, alternating training symbols and a 3B28 marker. The marker alone does not identify the service. |
+| FFSK with 3B28 sync | good | real and synthetic recordings | The packet reader passed block and CRC checks on real and synthetic recordings. | Audio tones at 1200 and 1800 Hz on FM, alternating training symbols and a 3B28 marker. The marker alone gives a measurement. The packet reader also checks each block and the packet CRC. |
 | Long PN9 test sequence | good | synthetic recordings | - | A fixed test pattern at 2400 baud. The receiver checks the start marker and 5360 following bits. There is no packet checksum. |
 | Repeated twelve-cell signalling | good | synthetic recordings | - | A short pulse and twelve pulse widths repeat on a fixed grid at least four times. There is no checksum. |
 | 4FSK telemetry | good | synthetic recordings | - | Continuous four-level data at 4800 symbols per second. The receiver checks HDLC frame boundaries and the frame check sequence. |

@@ -783,8 +783,11 @@ the continuous four-level telemetry channel from a chance HDLC checksum match. T
 bits after line decoding, so packet radio and telemetry can share the stuffing and checksum checks.
 The PN9 test pattern shares its marker with mode N. Only a match across the long sequence earns a
 measured name. The telemetry reader recognises 1200 baud FFSK by its two audio tones, alternating
-lead and 3B28 marker. It also measures twelve-cell pulse trains that repeat unchanged at least
-four times on a common grid. These two structures do not prove a protocol or verify a message.
+lead and 3B28 marker. The separate FFSK packet reader checks each block without correction,
+joins the valid bytes and checks CRC-16/XMODEM before returning a message. It keeps an unchecked
+burst as a measurement. The telemetry detector also measures twelve-cell pulse trains that
+repeat unchanged at least four times on a common grid. Neither the marker nor the pulse
+pattern alone verifies a message.
 None of these readers reports readings or identities.
 
 The QAM packet reader finds a burst by the changes between its known training symbols, so a tuning
