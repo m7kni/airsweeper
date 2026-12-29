@@ -1,6 +1,7 @@
 """Optional file adapters, using invented signals and offline stand-ins only."""
 
 import sys
+from datetime import UTC, datetime
 from importlib import import_module
 
 import numpy as np
@@ -56,11 +57,29 @@ def channel(request, tmp_path, monkeypatch):
         adapter = import_module("airsweeper.listen_space_sniffers")
         return list(adapter.read(iq, rate, mode, centre=hz))
 
-    return tool, install, decode
+    def listen():
+        from airsweeper.listen import decode_channel
+        from airsweeper.listen.recordings import Cut
+
+        cut = Cut(
+            tmp_path / "unused",
+            datetime(2026, 1, 1, tzinfo=UTC),
+            rate,
+            hz,
+            len(iq),
+            "ci8",
+            128,
+            0,
+            None,
+            (),
+        )
+        return decode_channel(cut, hz, iq, tool, work=tmp_path)
+
+    return tool, install, decode, listen
 
 
 def test_space_sniffer_public_headers_only(channel, tmp_path):
-    tool, install, decode = channel
+    tool, install, decode, listen = channel
     if tool == "iridium-sniffer":
         install(
             "print('RAW: invented 0910.0000 1624500000 N:01.00-01.00 I:00000000000 100% 1.0 2 0011')"
@@ -100,7 +119,8 @@ def test_space_sniffer_public_headers_only(channel, tmp_path):
             "    print(json.dumps(dict(source='inmarsat-sniffer', type=kind, descriptor='0xB1', "
             "service=service, priority=1, text='omitted', station='omitted')))\n"
         )
-        assert decode() == [
+        rows = decode()
+        assert rows == [
             (
                 0.0,
                 None,
@@ -116,10 +136,16 @@ def test_space_sniffer_public_headers_only(channel, tmp_path):
             )
         ]
 
+    batch = listen()
+    expected = batch.messages if tool == "iridium-sniffer" else batch.observations
+    assert [(row["check"], row["decoded"]) for row in expected] == [
+        (check, fields) for _, check, fields in rows
+    ]
+
 
 @pytest.mark.parametrize("failure", ["missing", "incompatible", "nonzero", "malformed"])
 def test_space_sniffer_errors(channel, failure):
-    tool, install, decode = channel
+    tool, install, decode, _ = channel
     if failure != "missing":
         body = "print('omitted')\n" + ("sys.exit(7)" if failure == "nonzero" else "")
         install(body, compatible=failure != "incompatible")

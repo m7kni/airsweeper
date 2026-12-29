@@ -74,6 +74,14 @@ print({json.dumps(dict(report, frame=10, encrypted=True))!r})
     )
     assert second[0] == 1 and "latitude" not in second[2]
 
+    from tests.test_listen_amateur import _decode
+
+    batch = _decode(folder, iq, mode, 48000)
+    [position] = batch.positions
+    assert (position["latitude"], position["longitude"], position["format"]) == (lat, lon, mode)
+    [message] = batch.messages
+    assert message["check"] == check and message["decoded"] == second[2]
+
 
 @pytest.mark.parametrize(
     ("body", "reason"),

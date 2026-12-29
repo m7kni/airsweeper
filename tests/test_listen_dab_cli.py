@@ -1,6 +1,9 @@
 """Invented DAB samples and an isolated welle-cli stand-in, never a receiver."""
 
+import json
+import sqlite3
 import sys
+from contextlib import closing
 from importlib import import_module
 
 import numpy as np
@@ -64,6 +67,38 @@ def test_dab_snapshot(install, samples, capsys):
         "measurements": [{"name": "dab_services", "value": 2, "unit": "count"}],
     }
     assert capsys.readouterr() == ("", "")
+
+
+def test_dab_offline_command(tmp_path, monkeypatch, install, samples):
+    from airsweeper import cli
+    from airsweeper.synth.scene import write_scene
+
+    install()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    write_scene(tmp_path / "recordings", "ensemble", samples, 200000000, 2048000)
+    db = tmp_path / "private.db"
+    args = [
+        "listen",
+        "200",
+        "--mode",
+        "dab-cli",
+        "--save-data",
+        "--database",
+        str(db),
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(tmp_path / "out"),
+    ]
+    assert cli.main(args) == 0
+    with closing(sqlite3.connect(db)) as conn:
+        [(raw,)] = conn.execute("SELECT fields FROM observations WHERE protocol='dab-cli'")
+        assert json.loads(raw)["decoded"]["measurements"] == [
+            {"name": "dab_services", "value": 2, "unit": "count"}
+        ]
+        assert "invented" not in raw and "private text" not in raw
+        assert not conn.execute("SELECT 1 FROM messages").fetchall()
 
 
 @pytest.mark.parametrize(
