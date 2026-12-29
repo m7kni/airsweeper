@@ -61,6 +61,31 @@ def test_initial_search_stays_current(
     assert not indexing()
 
 
+def test_revision_during_day_publication(world: World) -> None:
+    """A committed regroup must survive the publisher clearing an older request."""
+    pg = world.pg
+    pg.execute("INSERT INTO viewer_derived.day_page(day) VALUES (current_date)")
+
+    async def run(db: Database) -> None:
+        async with asyncio.timeout(10):
+            async with db.edit() as publisher:
+                # The final membership check has passed, but the page is not committed.
+                await publisher.execute("UPDATE viewer_derived.day_page SET due=NULL")
+                pg.execute("INSERT INTO radio.dirty_day VALUES (current_date,gen_random_uuid())")
+                drain = asyncio.create_task(refresh._drain(db))
+                while not drain.done() and pg.execute(
+                    "SELECT FROM pg_locks WHERE NOT granted AND %s=ANY(pg_blocking_pids(pid))",
+                    (publisher.info.backend_pid,),
+                ).fetchone() is None:
+                    await asyncio.sleep(0.01)
+            await drain
+
+    on(world, run)
+    assert pg.execute("""SELECT p.due IS NOT NULL FROM viewer_derived.day_page p
+        JOIN radio.dirty_day d USING(day) JOIN viewer_derived.day_seen_revision s USING(day,revision)
+        WHERE p.day=current_date""").fetchone() == (True,), "lost day revision"
+
+
 def test_interrupted_refresh_wakes_idle_worker(world: World) -> None:
     async def run(db: Database) -> None:
         await refresh._drain(db)
