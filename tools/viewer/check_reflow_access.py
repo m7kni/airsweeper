@@ -267,9 +267,33 @@ def exercise(page: Page, viewer: Viewer, keyboard_only: bool) -> None:
     print(f"Search reading area with the player at 320x256: {available} px", flush=True)
     fit(available >= 120, "Search with the player: less than 120 px of reading space")
     player = page.get_by_role("region", name="Player")
-    for control in (queue, player.get_by_role("button", name="Play", exact=True)):
+    play = player.get_by_role("button", name="Play", exact=True)
+    for control in (queue, play):
         fit(control.evaluate(HIT), "Player: a playback control is covered while reading results")
     shot("search-short-player", full=False)
+
+    # A non-overlay scrollbar and wider glyphs can change which controls share a row.
+    layout = player.evaluate("""node => {
+      const before = node.style.cssText;
+      node.style.scrollbarGutter = 'stable';
+      node.style.letterSpacing = '.12em';
+      return before;
+    }""")
+    for name, control in (("Queue", queue), ("Play", play)):
+        box = control.bounding_box()
+        visible = control.evaluate(HIT)
+        print(f"Player with wider labels: {name} bounds {box}, hit={visible}", flush=True)
+        fit(visible, f"Player with wider labels: {name} is covered while reading results")
+        fit(
+            bool(box and box["y"] >= 0 and box["y"] + box["height"] <= 256),
+            f"Player with wider labels: {name} extends past the viewport",
+        )
+    shot("search-short-player-wide-labels", full=False)
+    if keyboard_only:
+        close = player.get_by_role("button", name="Clear the queue and close the player")
+        viewer.tab_to(page, close, most=300)
+        fit(close.evaluate(HIT), "Player: tabbing to Close leaves it behind the dock edge")
+    player.evaluate("(node, before) => node.style.cssText = before", layout)
     # Put these controls in the reading area, above the player at the foot of the page.
     scroll_to(download, "start")
     fit(download.evaluate(HIT), "Exports: the download control is covered at short height")
