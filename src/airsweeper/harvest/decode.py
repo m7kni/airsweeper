@@ -360,6 +360,9 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-fsk-30000": ("detectors/burst_formats.py", *length_fsk),
         "burst-formats": length_fsk,
         "packet-fsk-2504": ("detectors/srd.py",),
+        # The two external readers can retry with the native tone decoder.
+        "packet-x3d": ("detectors/srd.py",),
+        "packet-toyota-tpms": ("detectors/srd.py",),
         "packet-polled-20000": ("detectors/polled_fsk.py",),
         "packet-cc-50000": ("detectors/cc50.py",),
         "packet-wmbus": ("listen_knx.py",),
@@ -418,6 +421,7 @@ def _scoped_inputs(name: str) -> set[str]:
             "packet_rules.py",
             "data/packets/repeated-fsk-header.toml",
         ),
+        "detectors/srd.py": ("framing.py",),
         "detectors/homematic.py": ("detectors/srd.py",),
         "detectors/navtex.py": ("detectors/dsc.py", "detectors/hdlc.py"),
         "detectors/cc50.py": ("detectors/srd.py",),
