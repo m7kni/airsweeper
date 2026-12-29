@@ -100,7 +100,12 @@ class Airspy(PushSource):
         self._check(self._library.airspy_get_samplerates(self._device, rates, count))
         best_first = tuple(sorted((int(r) for r in rates), reverse=True))
         gains = tuple(float(g) for g in range(MAX_GAIN + 1))
-        return RadioInfo("airspy", 24_000_000, 1_766_000_000, best_first, 0.8, gains, "ci16_le")
+        # The Mini's upper edge rolls off above +950 kHz at 3 MS/s. Keep the
+        # symmetric flat part only for the measured Mini rate pair, not the R2.
+        widths = ((3_000_000, 1_900_000),) if best_first == (6_000_000, 3_000_000) else ()
+        return RadioInfo(
+            "airspy", 24_000_000, 1_766_000_000, best_first, 0.8, gains, "ci16_le", widths_hz=widths
+        )
 
     def _tune(self, centre_hz: int) -> None:
         if not 24_000_000 <= centre_hz <= 1_766_000_000:

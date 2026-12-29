@@ -194,7 +194,7 @@ class Session:
         rate = self.radio.rate_hz or min(self.info.rates)
         gain = self._gain(order.get("gain"))
         now = self.tuning
-        room = rate * self.info.usable / 2 - dsp.WIDTHS[mode] / 2
+        room = (self.info.usable_hz(rate) - dsp.WIDTHS[mode]) / 2
         if room <= 0:
             raise Refusal("the rate of this radio is too low to listen")
         inside = bool(now) and abs(hz - now["centre_hz"]) <= room and gain == now["gain"]
@@ -233,7 +233,7 @@ class Session:
         return min(gains, key=lambda gain: abs(gain - wanted))
 
     def _facts(self) -> dict[str, Any]:
-        usable = round(self.tuning["rate_hz"] * self.info.usable)
+        usable = round(self.info.usable_hz(self.tuning["rate_hz"]))
         return self.tuning | {
             "usable_hz": usable,
             "format": self.info.format,

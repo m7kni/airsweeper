@@ -116,8 +116,7 @@ class SDRplay:
     def describe(self) -> RadioInfo:
         self._open()
         info, _ = self.request("describe")
-        info.update(driver="sdrplay", gains=tuple(info["gains"]), rates=tuple(info["rates"]))
-        return RadioInfo(**info)
+        return RadioInfo.from_dict(info | {"driver": "sdrplay"})
 
     def capture(
         self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path

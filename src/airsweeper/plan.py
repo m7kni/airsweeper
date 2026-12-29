@@ -143,7 +143,7 @@ def slices(
             radio, info = able[turn % len(able)]
             turn += 1
             rate = planned_rate(radio, info)
-            usable = round(rate * info.usable)
+            usable = round(info.usable_hz(rate))
             bottom, limit = reach(radio, info)
             if radio.driver == "ka9q":
                 out.append(Slice(radio.label, radio.ka9q_centre_hz, rate, usable, 0.0))
@@ -194,7 +194,7 @@ def _fill_aviation_gaps(
     for radio, info in radios:
         low, high = reach(radio, info)
         rate = planned_rate(radio, info)
-        usable = round(rate * info.usable)
+        usable = round(info.usable_hz(rate))
         if radio.driver != "ka9q":
             tunings.append((radio, low, high, rate, usable))
         if plan.aviation or warn:

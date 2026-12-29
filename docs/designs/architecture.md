@@ -1341,7 +1341,9 @@ the best signal-to-noise ratio without clipping. A fixed gain can be set in the 
 A **pass** is a named list of frequency ranges, a dwell time, how many times to visit each slice, and a gain rule
 (measured or fixed). The default is two passes: `quick` (10 seconds a slice over everything the radio reaches) and
 `dwell` (60 seconds a slice). A slice is as wide as the part of the radio's spectrum that is flat and free of aliases (8
-MHz of 10 on an Airspy R2, 2 MHz of 2.4 on an RTL-SDR). Slices overlap by at least 100 kHz, so a narrower signal
+MHz of 10 on an Airspy R2, 2 MHz of 2.4 on an RTL-SDR). A driver can give a width for a specific sample rate
+instead of its usual fraction. At 3 MS/s the Airspy Mini loses sensitivity sooner on the high side, so the planner
+and live tuner use the middle 1.9 MHz. Slices overlap by at least 100 kHz, so a narrower signal
 is whole in at least one of them. Wider ones are joined later (see "Signals wider than a slice"). Dwells longer than 60
 seconds are several recordings. Overlapping requested ranges are swept as one range on each visit. With several
 radios, each slice goes to a radio whose configured range covers it. Slices that more than one radio covers are dealt

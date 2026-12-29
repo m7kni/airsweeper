@@ -617,10 +617,8 @@ def _published(path: Path, *, wait: bool) -> RadioInfo | None:
             info = _holder(handle).get("info")
             if isinstance(info, dict):
                 try:
-                    known = {str(name): value for name, value in info.items()}
-                    known |= {name: tuple(known[name]) for name in ("rates", "gains")}
-                    return RadioInfo(**known)
-                except TypeError, KeyError:
+                    return RadioInfo.from_dict(info)
+                except TypeError, KeyError, ValueError:
                     return None
             if not wait or time.monotonic() > limit:
                 break

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import signal
 import threading
@@ -17,6 +18,10 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
+from airsweeper import sources
+from airsweeper.cli import main
+from airsweeper.config import PassPlan, Radio
+from airsweeper.plan import slices
 from airsweeper.sources import airspy, rtlsdr
 from airsweeper.sources.airspy import Airspy, _Transfer
 from airsweeper.sources.base import SETTLE_S, Pace, SourceError, Writer
@@ -93,6 +98,8 @@ def test_another_rate_than_asked_for_is_an_error(share: float) -> None:
 class Library:
     """Sends a rising count as samples, so that a missing or repeated one shows."""
 
+    rates = (2_500_000, 10_000_000)
+
     def __init__(self, refuse: str = "", drop: int = 0, *, stall: bool = False) -> None:
         self.refuse = refuse
         self.drop = drop
@@ -108,7 +115,7 @@ class Library:
         if count.value == 0:
             out._obj.value = 2
         else:
-            out[0], out[1] = 2_500_000, 10_000_000
+            out[0], out[1] = self.rates
         return 0
 
     def airspy_open(self, out: Any) -> int:
@@ -156,6 +163,68 @@ class Library:
             return -1 if name == self.refuse else 0
 
         return call
+
+
+class MiniLibrary(Library):
+    rates = (3_000_000, 6_000_000)
+
+
+def test_airspy_mini_shared_plan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(sources.FOUND, "[]")
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    info = Airspy(library=MiniLibrary()).describe()
+    radio = Radio("mini", "airspy", rate_hz=3_000_000)
+    sources.share([(radio, info)])
+    (tmp_path / "config.toml").write_text("""[storage]
+reserve_gb = 0
+[[pass]]
+name = "flat"
+ranges_mhz = [[40, 44]]
+""")
+    assert main(["plan", "--data", str(tmp_path)]) == 0
+    assert "pass flat: 3 slices" in capsys.readouterr().out
+    assert sources.shared() == [(radio, info)]
+    covered = 40_000_000
+    for item in slices(PassPlan("flat", ((40, 44),)), sources.shared()):
+        assert item.usable_hz == 1_900_000
+        assert item.centre_hz - 950_000 <= covered
+        covered = item.centre_hz + 950_000
+    assert covered >= 44_000_000
+
+
+def test_old_shared_description_uses_its_original_share(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(sources.FOUND, "[]")
+    info = Airspy(library=MiniLibrary()).describe()
+    sources.share([(Radio("mini", "airspy", rate_hz=3_000_000), info)])
+    saved = json.loads(os.environ[sources.FOUND])
+    del saved[0][1]["widths_hz"]
+    monkeypatch.setenv(sources.FOUND, json.dumps(saved))
+    (item,) = slices(PassPlan("flat", ((40, 41),)), sources.shared())
+    assert item.usable_hz == 2_400_000
+
+
+def test_airspy_mini_fixed_channel_at_edge() -> None:
+    info = Airspy(library=MiniLibrary()).describe()
+    radio = Radio("mini", "airspy", rate_hz=3_000_000)
+    # Mode S needs 700 kHz on each side, so the first tuning falls 50 kHz short.
+    made = slices(PassPlan("air", ((1089.3, 1090.1),)), [(radio, info)])
+    assert [(s.centre_hz, s.usable_hz) for s in made] == [
+        (1_089_700_000, 1_900_000),
+        (1_090_000_000, 1_900_000),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("library", "rate", "width"),
+    [(MiniLibrary, 0, 4_800_000), (Library, 0, 8_000_000), (Library, 2_500_000, 2_000_000)],
+)
+def test_other_airspy_widths(library: type[Library], rate: int, width: int) -> None:
+    info = Airspy(library=library()).describe()
+    radio = Radio("test", "airspy", rate_hz=rate)
+    (item,) = slices(PassPlan("flat", ((40, 41),)), [(radio, info)])
+    assert item.usable_hz == width
 
 
 def test_airspy_keeps_every_sample_after_settling(tmp_path: Path) -> None:
