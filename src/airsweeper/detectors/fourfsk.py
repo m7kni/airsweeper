@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from functools import cache, lru_cache, partial
 from itertools import pairwise
+from threading import Lock
 
 import numpy as np
 from numpy.typing import NDArray
@@ -94,7 +95,18 @@ class Hit:
 class Bank:
     """The busiest few seconds of a channel, at whatever rate a waveform needs."""
 
+    @staticmethod
+    def for_channel(channel: Channel) -> Bank:
+        """Share the default window only for the lifetime of this candidate's samples."""
+        # Digital voice can run on the helper while trunking runs on the caller.
+        state = vars(channel)
+        with state.setdefault("_fourfsk_lock", Lock()):
+            if "_fourfsk_bank" not in state:
+                state["_fourfsk_bank"] = Bank(channel)
+            return state["_fourfsk_bank"]
+
     def __init__(self, channel: Channel, seconds: float = SECONDS, *, mixed: bool = False) -> None:
+        self._lock = Lock()
         self.mixed = mixed
         self.rate = channel.rate_hz
         part = self._busiest(channel, seconds)
@@ -136,8 +148,10 @@ class Bank:
 
     def frequency(self, rate: int, half: float) -> tuple[Floats, NDArray[np.bool_]]:
         """Frequency against time at a new rate, in Hz from the centre."""
-        if (rate, half) in self._steps:
-            return self._steps[rate, half]
+        with self._lock:
+            return self._frequency(rate, half)
+
+    def _frequency(self, rate: int, half: float) -> tuple[Floats, NDArray[np.bool_]]:
         quantum = self.rate // int(np.gcd(self.rate, rate))
         size = quantum * int(fft.prev_fast_len(self.iq.size // quantum))
         if size not in self._spectra:
@@ -154,14 +168,19 @@ class Bank:
         step = np.angle(iq[1:] * np.conj(iq[:-1])) * np.float32(rate / (2 * np.pi))
         on = self.on[(np.arange(step.size) * (self.rate / rate)).astype(np.int64)]
         # between bursts there is only noise, and the receive filter would smear it into them
-        self._steps[rate, half] = np.where(on, step, np.float32(0)), on
-        return self._steps[rate, half]
+        return np.where(on, step, np.float32(0)), on
 
-    def symbols(self, wave: Waveform) -> Symbols:
-        if wave not in self._symbols:
-            step, on = self.frequency(wave.rate, wave.half_hz)
-            self._symbols[wave] = Symbols(wave, step, on)
-        return self._symbols[wave]
+    def symbols(self, wave: Waveform, *, reuse: bool = True) -> Symbols:
+        if not reuse:
+            # One-off trunking filters need not live alongside the voice filters.
+            return Symbols(wave, *self.frequency(wave.rate, wave.half_hz))
+        with self._lock:
+            if wave not in self._symbols:
+                key = wave.rate, wave.half_hz
+                if key not in self._steps:
+                    self._steps[key] = self._frequency(*key)
+                self._symbols[wave] = Symbols(wave, *self._steps[key])
+            return self._symbols[wave]
 
 
 @cache
@@ -183,6 +202,7 @@ class Symbols:
         taps = _taps(wave)
         enough = step.size > 2 * taps.size
         self.x = signal.oaconvolve(step, taps, mode="same") if enough else np.zeros(0, np.float32)
+        self._lock = Lock()
         self._spread: dict[int, tuple[Floats, Floats]] = {}
 
     def _match(self, levels: Floats) -> tuple[Floats, Floats, Floats]:
@@ -192,15 +212,16 @@ class Symbols:
         if count < 4 * sps:
             nothing = np.zeros(0, np.float32)
             return nothing, nothing, nothing
-        if length not in self._spread:
-            mean, power = np.zeros(count, np.float32), np.zeros(count, np.float32)
-            square = self.x**2
-            for index in range(length):
-                mean += self.x[index * sps : index * sps + count]
-                power += square[index * sps : index * sps + count]
-            mean /= length
-            self._spread[length] = mean, np.sqrt(np.maximum(power - length * mean**2, 1.0))
-        mean, spread = self._spread[length]
+        with self._lock:
+            if length not in self._spread:
+                mean, power = np.zeros(count, np.float32), np.zeros(count, np.float32)
+                square = self.x**2
+                for index in range(length):
+                    mean += self.x[index * sps : index * sps + count]
+                    power += square[index * sps : index * sps + count]
+                mean /= length
+                self._spread[length] = mean, np.sqrt(np.maximum(power - length * mean**2, 1.0))
+            mean, spread = self._spread[length]
         shape = (levels - levels.mean()).astype(np.float32)
         size = float(np.sqrt(np.sum(shape**2)))
         total = np.zeros(count, np.float32)
@@ -1477,7 +1498,7 @@ class DigitalVoice:
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
         if context.subchannel_seconds is not None and 18_000 < subject.candidate.width_hz <= 35_000:
             return _neighbours(subject, context)
-        bank = Bank(subject)
+        bank = Bank.for_channel(subject)
         if bank.iq.size < 0.025 * bank.rate:
             return ()
         if not wants_narrow(subject.candidate) or bank.iq.size < 0.1 * bank.rate:

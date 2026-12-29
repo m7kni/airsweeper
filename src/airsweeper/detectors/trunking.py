@@ -214,7 +214,7 @@ def _edacs(bank: Bank) -> tuple[Evidence, ...] | None:
     for wave in EDACS:
         if wave.rate / 2 > bank.rate:
             continue
-        symbols = bank.symbols(wave)
+        symbols = bank.symbols(wave, reuse=False)
         hits = evenly(symbols.hits(_signs(EDACS_SYNC, 48), 0.8), 288 * symbols.sps, symbols.sps)
         if len(hits) < 3:
             continue
@@ -252,7 +252,7 @@ def _smartnet_passes(bits: np.ndarray) -> bool:
 
 
 def _smartnet(bank: Bank) -> tuple[Evidence, ...] | None:
-    symbols = bank.symbols(SMARTNET)
+    symbols = bank.symbols(SMARTNET, reuse=False)
     hits = symbols.fold(_signs(0xAC, 8), 84)
     if len(hits) < 6:
         return None
@@ -290,7 +290,7 @@ class Trunking:
         return wants_narrow(candidate)
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
-        bank = Bank(subject)
+        bank = Bank.for_channel(subject)
         if bank.iq.size < 0.2 * bank.rate:
             return ()
         for reader in READERS:
