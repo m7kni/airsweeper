@@ -186,3 +186,65 @@ def test_the_standard_check_of_both_reads_comes_first():
     assert counts == (1, 0)
     assert fields["frame_hex"] == sent
     assert "access_restricted" not in fields
+
+
+def _standard_voice_header(opcode, feature_set, options, kind=fourfsk.LC_HEADER):
+    mask = 0x96 if kind == fourfsk.LC_HEADER else 0x99
+    control = [opcode, feature_set, options, *GROUP.to_bytes(3), *RADIO.to_bytes(3)]
+    words = fourfsk.reed_solomon(control, 3, 8, 0x11D)
+    words[9:] = [value ^ mask for value in words[9:]]
+    bits = np.concatenate([fourfsk.bits_of(word, 8) for word in words])
+    return fourfsk.dmr_data(kind, bits, fourfsk.BS_DATA)
+
+
+@pytest.mark.parametrize(
+    ("burst", "expected", "restricted"),
+    [
+        (
+            _standard_voice_header(0, 0, 0x00),
+            {"type": "voice link header", "group": True, "protected": False},
+            False,
+        ),
+        (
+            _standard_voice_header(0, 16, 0x40),
+            {"type": "voice link header", "group": True, "protected": True},
+            False,
+        ),
+        (
+            _standard_voice_header(3, 16, 0x00),
+            {"type": "voice link header", "group": False, "protected": False},
+            False,
+        ),
+        (
+            _burst(1, "00104074cbb112d68775a5ba"),
+            {"type": "voice link header", "group": True, "protected": True},
+            True,
+        ),
+        (
+            _burst(1, "03100074cbb112d6874143f1"),
+            {"type": "voice link header", "group": False, "protected": False},
+            True,
+        ),
+    ],
+    ids=[
+        "standard-fid0",
+        "standard-fid16-group-private",
+        "standard-fid16-unit-clear",
+        "restricted-fid16-group-private",
+        "restricted-fid16-unit-clear",
+    ],
+)
+def test_voice_header_with_repaired_slot_code_is_kept(burst, expected, restricted):
+    damaged = burst.copy()
+    damaged[99] ^= 1  # one wrong bit in the Golay(20,8) slot code
+    [fields], _ = _read(damaged)
+    assert fields["slot_check"] == "corrected"
+    assert {name: fields.get(name) for name in expected} == expected
+    assert (fields["destination"], fields["source"]) == (GROUP, RADIO)
+    assert bool(fields.get("access_restricted")) is restricted
+
+
+def test_unknown_feature_set_voice_header_with_repaired_slot_code_is_dropped():
+    damaged = _standard_voice_header(0, 99, 0x00)
+    damaged[99] ^= 1
+    assert _read(damaged) == ([], (0, 0))

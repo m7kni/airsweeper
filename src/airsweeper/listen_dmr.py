@@ -524,44 +524,16 @@ def _idle(dibits):
 
 _MASKS = {0: 0x6969, 3: 0xA5A5, 4: 0xAAAA, 6: 0xCCCC, 11: 0x3333}
 _REPAIR = {0: 3, 1: 3, 2: 3, 3: 2, 4: 2, 6: 2, 11: 2}  # wrong slot code bits by slot type
-# Motorola's Restricted Access to System keeps the message in clear. Its check also covers the first
-# octets of an access word, and all 104 bits are put in an order that the word sets. The reserved
-# bit R(2) marks such a block. Method: US patent 9071964 B2 and DSD-FME (ISC), whose public source
-# also gives this word: the vendor's default, not the choice of any one system. With another word
-# the check fails, and the block counts as failed, unless the owner's keyring holds that word.
-_ACCESS_WORD = bytes.fromhex("6df241bc4ae2ec")
-_RESTRICTED = [1, 0, 0]  # R(2), R(1) and R(0)
+# Shared with detectors/fourfsk.py; here the owner's keyring can also supply a site word.
+_ACCESS_WORD = radio.DMR_ACCESS_WORD
+_RESTRICTED = list(radio.DMR_RESTRICTED)
 _RESTRICTED_KINDS = (0, 3, 6)  # privacy header, CSBK and data header
-
-
-@lru_cache(maxsize=dmr_keyring.LIMIT + 1)
-def _access_order(word):
-    """Take the bits off a ring. The last four octets of the word give the step."""
-    step = int.from_bytes(word[3:])
-    ring = list(range(104))
-    order, at = [], 0
-    while ring:
-        at = (at + step) % len(ring)
-        order.append(ring.pop(at))
-    return np.array(order)
-
-
-def _access_data(message, word):
-    """The 13 octets that a restricted check covers."""
-    data = np.frombuffer(message + word[: 13 - len(message)], np.uint8)
-    return np.packbits(np.unpackbits(data)[_access_order(word)]).tobytes()
+_access_data = radio.dmr_access_data
+_restricted_control = radio.dmr_restricted_control
 
 
 def _crc_passes(data, raw, kind):
-    return binascii.crc_hqx(data, 0) ^ 0xFFFF ^ _MASKS[kind] == int.from_bytes(raw[10:])
-
-
-def _restricted_control(rows, word):
-    """The link control of a marked voice header, once its Reed-Solomon check passes."""
-    data = radio.number(rows[3:].reshape(12, 8))
-    covered = np.frombuffer(_access_data(data[:9].astype(np.uint8).tobytes(), word), np.uint8)
-    checked = np.r_[covered.astype(data.dtype), data[9:] ^ 0x96]
-    return data[:9] if radio.reed_solomon_passes(checked) else None
+    return radio.dmr_crc_passes(data, raw, _MASKS[kind])
 
 
 def _header_rows(dibits, kind):
