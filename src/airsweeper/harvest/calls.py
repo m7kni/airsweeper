@@ -28,6 +28,37 @@ class Part:
     link_bounds: tuple[int, int] | None = None
 
 
+def _join_runs(part: Part, item: dict, onset: int) -> None:
+    """Keep each observed run once, even when consecutive cores reuse a batch."""
+    incoming = item.get("voice_runs")
+    if not incoming or not part.row.get("voice_runs"):
+        # A partly untimed join has no complete run clock. Keep the old
+        # estimate rather than inventing boundaries for the missing part.
+        part.row.pop("voice_runs", None)
+        return
+    # Whole runs use recording time, not the gapless PCM clock. Only the
+    # maximum file length can split one item's audio across output parts.
+    runs = [] if part.end == part.first else list(part.row["voice_runs"])
+    cursor = onset
+    limit = part.first + MAX_SAMPLES
+    for start, end in incoming:
+        stop = cursor + round((end - start) * RATE)
+        if cursor < limit and stop > part.first:
+            runs.append(
+                [start + max(0, part.first - cursor) / RATE, end - max(0, stop - limit) / RATE]
+            )
+        cursor = stop
+    # A guard and the following batch can cover the same observation.
+    # Fold overlap only, not adjacent observations or a gap between them.
+    merged: list[list[float]] = []
+    for start, end in sorted(runs):
+        if merged and start < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    part.row["voice_runs"] = merged
+
+
 class Calls:
     """One recording, tuning and reader. A failed scan retries from its first core."""
 
@@ -149,6 +180,8 @@ class Calls:
                     result.append(("calls", row))
                 part = self.open[key]
                 until = min(end, part.first + MAX_SAMPLES)
+                if "voice_runs" in part.row:
+                    _join_runs(part, item, onset)
                 if item.get("encrypted"):
                     part.row.update(encrypted=True, status="encrypted-skip", file="")
                 else:

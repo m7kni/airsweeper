@@ -284,6 +284,18 @@ def test_voice_runs_cross_window_once(tmp_path, monkeypatch):
     assert following["voice_runs"] == [[66, 67]]
 
 
+def test_voice_runs_belong_to_one_output_part(tmp_path, monkeypatch):
+    rows = run(
+        tmp_path,
+        monkeypatch,
+        [call(start=1, seconds=4, voice_runs=[[1, 3], [5, 7]])],
+        split=2,
+    )
+    parts = [json.loads(row[6]) for row in rows]
+    assert [part["voice_runs"] for part in parts] == [[[1, 3]], [[5, 7]]]
+    assert [part["seconds"] for part in parts] == [2, 2]
+
+
 @pytest.mark.parametrize("kind", ["burst", "call", "clear"])
 def test_voice_runs_after_load(postgres, tmp_path, monkeypatch, kind):
     pg, _ = postgres

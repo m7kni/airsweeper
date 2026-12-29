@@ -90,7 +90,7 @@ def test_known_other_pair_excludes_first_run(tmp_path, monkeypatch):
     assert calls[0].sample == pytest.approx(155640, abs=10)
 
 
-def _harvest(tmp_path, monkeypatch, iq, tx):
+def _harvest(tmp_path, monkeypatch, iq, tx, *, start=0):
     from airsweeper import listen
     from airsweeper.channel import Channel
     from airsweeper.harvest import events
@@ -99,12 +99,23 @@ def _harvest(tmp_path, monkeypatch, iq, tx):
 
     hz = 440_000_000
     monkeypatch.setattr(listen, "transmissions", lambda *_: [tx])
-    meta = Meta("demo", "cf32_le", 48000, hz, len(iq), "2026-01-01T00:00:00Z", "demo")
-    spans = (Span(0, len(iq) / 48000),)
+    meta = Meta(
+        "demo", "cf32_le", 48000, hz, start * 48000 + len(iq), "2026-01-01T00:00:00Z", "demo"
+    )
+    spans = (Span(start, start + len(iq) / 48000),)
     candidate = Candidate(hz, hz - 5000, hz + 5000, hz, 10, 0, 1, spans)
     channel = Channel(candidate, 48000, iq, spans, 0)
     batch = events.voice(meta, channel, "dmr", tmp_path, tmp_path / meta.file, pcm=True)
     return [row for kind, row in batch if kind == "calls"]
+
+
+def test_voice_runs_use_recording_clock(tmp_path, monkeypatch):
+    iq, tx = _input(monkeypatch, [6, 54], [], [(1, 2, 0.72)])
+    [call] = _harvest(tmp_path, monkeypatch, iq, tx, start=7)
+    assert call["sample_offset"] == pytest.approx(7 * 48000 + 17400, abs=10)
+    assert np.array(call["voice_runs"]) == pytest.approx(
+        np.array([[7.3625, 7.7225], [10.2425, 10.6025]]), abs=0.001
+    )
 
 
 def test_harvest_retains_both_files_at_recording_times(tmp_path, monkeypatch):
