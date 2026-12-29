@@ -61,6 +61,51 @@ def test_search_costs_include_all_phases_on_failure(tmp_path: Path) -> None:
     assert "::" not in str(rows)
 
 
+def test_search_starts_long_modules_while_both_workers_are_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests import shares
+
+    monkeypatch.chdir(tmp_path)
+    folder = Path("tests/viewer")
+    folder.mkdir(parents=True)
+    names = [str(folder / f"test_{letter}.py") for letter in "abcd"]
+    for name in names:
+        Path(name).touch()
+    monkeypatch.setattr(shares, "SECONDS", {names[2]: 30, names[3]: 60})
+    # Starting the longest module last leaves one worker idle for most of
+    # its duration.
+    assert files(True, "1/1") == [names[3], names[2], names[0], names[1]]
+
+
+def test_loadfile_does_not_replace_the_plan_with_test_count_order(tmp_path: Path) -> None:
+    folder = tmp_path / "tests/viewer"
+    folder.mkdir(parents=True)
+    # Two new modules have equal weight. The first must still run first
+    # even though the second contains more tests. One worker removes races.
+    (folder / "test_first_new.py").write_text(
+        'from pathlib import Path\ndef test_first(): Path("started").touch()\n'
+    )
+    (folder / "test_second_new.py").write_text(
+        'from pathlib import Path\ndef test_second(): assert Path("started").exists()\n'
+        'def test_third(): assert Path("started").exists()\n'
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "tests.shares", "1/1", "-n", "1", "--dist", "loadfile"],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+            "TEST_PARADEDB": "1",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0 and "3 passed" in result.stdout, result.stdout + result.stderr
+
+
 def test_the_longest_file_gets_room() -> None:
     modules = ["a", "b", "c", "d"]
     times = {"a": 3}
