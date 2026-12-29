@@ -49,7 +49,9 @@ let errorNumber = 0;
 
 /** Link the current error to its controls without replacing their other descriptions. */
 export function fieldErrors(problem) {
-  const id = problem.id ||= `field-error-${++errorNumber}`;
+  const existing = problem.getAttribute("id");
+  const id = existing || `field-error-${++errorNumber}`;
+  if (!existing) problem.setAttribute("id", id);
   const descriptions = (input) => input.getAttribute("aria-describedby")?.match(/\S+/g) || [];
   let fields = [];
   function clear() {
