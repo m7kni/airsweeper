@@ -6,13 +6,22 @@ import os
 import re
 import socket
 from statistics import median
+from threading import Event
 from time import monotonic
 
 import pytest
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from starlette.testclient import TestClient
 
 from airsweeper import diagnostics
+from airsweeper.config import load
+from airsweeper.live.app import create_app
+from airsweeper.live.metrics import Metrics
+from airsweeper.live.records import Records
+from airsweeper.live.service import Refused, Station
 from tests.live.programs import Events
-from tests.live.simulated import RATE
+from tests.live.simulated import RADIO_COMMAND, RATE, VOICE_HZ
 from tests.live.waiting import until
 from tests.test_telemetry import signals
 from tests.viewer.test_live import viewer
@@ -78,6 +87,72 @@ def test_session_refusal_loss_and_delayed_save(receiver, bench):
     assert points(metrics, "radio.live.save.failures")[0].as_int >= 1
     assert points(metrics, "radio.live.captures.waiting")[0].as_int == 1
     assert points(metrics, "radio.live.oldest.age")[0].as_double > 0
+
+
+def test_pending_captures_and_final_outcomes(bench, monkeypatch):
+    """Both start requests lost the radio after the service allocated their files."""
+    for key in ("AIRSWEEPER_LOCKS", "SIMULATED"):
+        monkeypatch.setenv(key, bench.env[key])
+    config = load(bench.folder.config)
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    metrics = Metrics(provider.get_meter("capture-test"), config)
+
+    def ready(service):
+        service.metrics = metrics
+
+    def values(name):
+        data = reader.get_metrics_data()
+        return [
+            point
+            for resource in data.resource_metrics
+            for scope in resource.scope_metrics
+            for metric in scope.metrics
+            if metric.name == name
+            for point in metric.data.data_points
+        ]
+
+    ask, finish = Station._ask, Records.finish
+    saving, release = Event(), Event()
+
+    async def interrupted(station, do, **more):
+        if do == "record":
+            raise Refused("fault", "The radio stopped answering.")
+        return await ask(station, do, **more)
+
+    def slow(store, one):
+        saving.set()
+        assert release.wait(15)
+        finish(store, one)
+
+    monkeypatch.setattr(Station, "_ask", interrupted)
+    monkeypatch.setattr(Records, "finish", slow)
+    app = create_app(bench.folder, config, RADIO_COMMAND, ready)
+    try:
+        with TestClient(app, "http://localhost", headers={"X-Airsweeper-Viewer": "1"}) as page:
+            try:
+                for radio in ("a", "b"):
+                    path = f"/v1/radios/{radio}"
+                    tuned = page.post(f"{path}/tune", json={"hz": VOICE_HZ, "mode": "nfm"})
+                    tuned.raise_for_status()
+                for radio in ("a", "b"):
+                    reply = page.post(f"/v1/radios/{radio}/record", json={"seconds": 1})
+                    assert reply.status_code == 409
+                assert saving.wait(5)
+                active = page.get("/v1/status").json()["recordings"]
+                assert [one["state"] for one in active] == ["saving", "saving"]
+                waiting = values("radio.live.captures.waiting")[0].value
+            finally:
+                release.set()
+        outcomes = sorted(
+            (point.attributes["radio.outcome"], point.value)
+            for point in values("radio.live.captures")
+        )
+        assert (waiting, outcomes) == (2, [("failed", 1), ("failed", 1)])
+        assert values("radio.live.captures.waiting")[0].value == 0
+        assert sum(p.value for p in values("radio.live.refusals")) == 2
+    finally:
+        provider.shutdown()
 
 
 def test_control_trace_and_stream_first_byte(receiver, bench):
