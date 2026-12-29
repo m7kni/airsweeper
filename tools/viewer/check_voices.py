@@ -31,7 +31,10 @@ def _hold_reply(page, part):
           delete window.release;
           const real = window.fetch;
           window.fetch = async (url, options) => {
-            if (!url.includes(part)) return real(url, options);
+            // The list request to /calls/conversations can be cancelled when the panel opens.
+            const endpoint = new URL(url, location.href);
+            const matches = part.startsWith("/") ? endpoint.pathname.endsWith(part) : endpoint.search.includes(part);
+            if (!matches) return real(url, options);
             window.fetch = real;
             const reply = await real(url, options);
             const body = await reply.json();
