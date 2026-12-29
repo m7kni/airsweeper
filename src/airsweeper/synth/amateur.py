@@ -147,38 +147,50 @@ PARITY = """
 """  # 83 rows of 91 bits, in hexadecimal
 
 
-def ft8_symbols(message: str) -> NDArray[np.int64]:
-    """Free text of 13 letters, CRC-14, LDPC(174,91), Gray code and three Costas arrays."""
+def ft_codeword(message: str, *, ft4: bool = False) -> NDArray[np.int64]:
+    """Free text, FT4 whitening if requested, CRC-14 and LDPC(174,91) (QEX 2020)."""
     value = 0
     for letter in message.rjust(13):
         value = value * len(FREE_TEXT) + FREE_TEXT.index(letter)
     payload = np.concatenate([bits_of(value, 71), np.zeros(6, np.uint8)])  # n3 = 0, i3 = 0
+    if ft4:
+        payload ^= bits_of(0x4A5E89B4B08A7955BE28 >> 3, 77)
     check = crc(np.concatenate([payload, np.zeros(5, np.uint8)]), 0x2757, 14)
     word = np.concatenate([payload, bits_of(check, 14)])
     rows = np.array([bits_of(int(row, 16) >> 5, 91) for row in PARITY.split()])
     parity = (rows.astype(int) @ word.astype(int)) % 2
-    coded = np.concatenate([word, parity]).reshape(-1, 3)
+    return np.concatenate([word, parity])
+
+
+def ft8_symbols(message: str) -> NDArray[np.int64]:
+    """Add the FT8 Gray code and three Costas arrays."""
+    coded = ft_codeword(message).reshape(-1, 3)
     data = GRAY[coded[:, 0] * 4 + coded[:, 1] * 2 + coded[:, 2]]
     return np.concatenate([COSTAS, data[:29], COSTAS, data[29:], COSTAS])
 
 
 def ft8(rng: np.random.Generator, seconds: float) -> IQ:
     """One 12.64 s transmission in each 15 s slot, half a second into it."""
-    sps = round(0.16 * RATE)
-    tones = ft8_symbols(MESSAGE).astype(float)
+    return tone_slots(ft8_symbols(MESSAGE), seconds, 1920, 2.0, 3.5, 15)
+
+
+def tone_slots(
+    tones: NDArray, seconds: float, sps: int, bt: float, centre: float, period: float
+) -> IQ:
+    """Gaussian-shaped tones starting half a second into each slot at 12 kHz."""
     tones = np.concatenate([tones[:1], tones, tones[-1:]])
     t = np.arange(-1.5 * sps, 1.5 * sps) / sps
-    k = np.pi * np.sqrt(2 / np.log(2)) * 2.0  # bandwidth times symbol length is 2
+    k = np.pi * np.sqrt(2 / np.log(2)) * bt
     pulse = 0.5 * (special.erf(k * (t + 0.5)) - special.erf(k * (t - 0.5)))
     train = np.zeros(tones.size * sps)
     train[sps // 2 :: sps] = tones
-    freq = signal.fftconvolve(train, pulse, mode="same")[sps:-sps] - 3.5
-    burst = fm(freq * 6.25, RATE)
+    freq = signal.fftconvolve(train, pulse, mode="same")[sps:-sps] - centre
+    burst = fm(freq * (RATE / sps), RATE)
     ramp = 0.5 - 0.5 * np.cos(np.pi * np.arange(sps // 8) / (sps // 8))
     burst[: ramp.size] *= ramp
     burst[-ramp.size :] *= ramp[::-1]
     out = np.zeros(round(seconds * RATE), np.complex64)
-    for start in range(round(0.5 * RATE), out.size, round(15 * RATE)):
+    for start in range(round(0.5 * RATE), out.size, round(period * RATE)):
         part = burst[: out.size - start]
         out[start : start + part.size] = part
     return out
