@@ -187,7 +187,11 @@ def _mpt1327(bank: Bank) -> tuple[Evidence, ...] | None:
                 passed += _mpt_passes(word)
     if passed >= 3:
         return _named("mpt1327", passed, 3, 1200, deviation)
-    return _named("mpt1327", len(hits), 3, 1200, deviation, decoded=False)
+    # A weak control channel can still supply a checked word. Regular
+    # spacing alone also occurs by chance among short sync matches.
+    if passed:
+        return _named("mpt1327", len(hits), 3, 1200, deviation, decoded=False)
+    return None
 
 
 # ---------------------------------------------------------------- EDACS and SmartNet
@@ -276,7 +280,7 @@ class Trunking:
     """Signalling only. A call on a trunked system is named by the voice detector."""
 
     name = "trunking"
-    version = 3
+    version = 4
     scope = "channel"
     types = ("dmr-tier3", "p25-control", "mpt1327", "edacs", "smartnet")
     needs = ()

@@ -110,7 +110,12 @@ class Examiner:
         self.not_examined_windows: Counter[str] = Counter()
         self._lock = Lock()
         self.errors: set[str] = set()
-        self.context = Context(reader.meta.centre_hz, reader.meta.rate_hz, reader.meta.seconds)
+        self.context = Context(
+            reader.meta.centre_hz,
+            reader.meta.rate_hz,
+            reader.meta.seconds,
+            mains_hz=50 if self.plan.country == "uk" or country == "uk" else None,
+        )
 
     def ask(
         self, detector: Detector, subject: Channel | SliceSubject, *, parallel: bool = False

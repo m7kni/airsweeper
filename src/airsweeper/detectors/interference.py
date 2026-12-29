@@ -415,7 +415,7 @@ class EnvelopeTiming:
     """Pulse trains and video timing. Line totals follow CTA-861 video timings."""
 
     name = "envelope-timing"
-    version = 2
+    version = 3
     scope = "slice"
     types = ("display-timing", "mains-pulses")
     needs: tuple[str, ...] = ()
@@ -442,11 +442,13 @@ class EnvelopeTiming:
         ]
         used = set()
         for i, (first, (rate, _, a)) in enumerate(clocks):
-            if first.id in used or context.rate_hz < 400_000:
+            if first.id in used:
                 continue
             for second, (other, _, b) in clocks[i + 1 :]:
                 spacing = second.centre_hz - first.centre_hz
-                if spacing > 145_000:
+                # The envelope is real. Its line peak and search margin
+                # must fit below Nyquist before resampling the slice.
+                if spacing > 145_000 or spacing + 1800 >= context.rate_hz / 2:
                     break
                 if spacing < 24_000 or abs(other - rate) > 0.25 or second.id in used:
                     continue
@@ -478,6 +480,7 @@ class EnvelopeTiming:
         for c, (rate, pulsed, _) in clocks:
             if (
                 pulsed
+                and (context.mains_hz is None or abs(rate - context.mains_hz) <= 0.6)
                 and c.id not in used
                 and not any(
                     c.low_hz <= p.centre_hz <= c.high_hz or p.low_hz <= c.centre_hz <= p.high_hz

@@ -556,3 +556,19 @@ def test_slot_spans_relative_minute(monkeypatch):
     rows = list(listen_amateur.read(x, 12000, "ft8", start=start, hz=28074000))
     assert [r[0] for r in rows] == [8, 23, 38, 53]
     assert slots == [(start.timestamp() + offset, 180000) for offset in (8, 23, 38, 53)]
+
+
+def test_repeater_ident_after_digital_voice():
+    from scipy import signal
+
+    from airsweeper.synth.fourfsk import make_dmr_base
+
+    rng = np.random.default_rng(18)
+    digital = signal.resample_poly(make_dmr_base(rng, 6), 1, 4)
+    ident = np.pad(amateur.repeater_ident(rng, 6), 2400, constant_values=1)
+    [(_, _, expected)] = listen_amateur.read(ident, 12000, "cw-fm")
+    iq = np.concatenate([digital, ident, digital])
+    [(start, _, data)] = listen_amateur.read(iq, 12000, "cw-fm")
+    assert data["text"] == expected["text"]
+    assert start == pytest.approx(6, abs=0.5)
+    assert data["measurements"][-1]["value"] == pytest.approx(850, abs=1)

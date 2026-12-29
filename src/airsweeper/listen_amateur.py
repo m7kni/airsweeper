@@ -23,7 +23,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_amateur"
-VERSION = 5
+VERSION = 6
 SSTV_LOOKAHEAD_S = 296
 _TEXT = {"cw": amateur.Cw, "rtty": amateur.Rtty, "psk31": amateur.Psk31}
 _WSJT = {
@@ -84,6 +84,23 @@ def _text(iq, rate, mode):
             )
 
 
+def _tone_span(tone):
+    """Find the stretch where a single pitch dominates short frames, including key-up gaps."""
+    size = 480  # 40 ms at 12 kHz, giving 25 Hz bins
+    frames = tone[: len(tone) // size * size].reshape(-1, size)
+    power = abs(np.fft.fft(frames, axis=1)) ** 2
+    peak = int(np.argmax(power.sum(axis=0)))
+    if not 300 <= peak * 25 <= 2400:
+        return None
+    # Include adjacent bins for a pitch between bins. Digital voice spreads
+    # its power across the band even when it has a strong spectral line.
+    narrow = power[:, peak - 1 : peak + 2].sum(axis=1)
+    marks = np.flatnonzero(narrow > 0.6 * power.sum(axis=1))
+    if not marks.size:
+        return None
+    return slice(max(0, marks[0] - 1) * size, (marks[-1] + 1) * size)
+
+
 def _fm_ident(iq, rate):
     # FM repeater identifiers key a tone, leaving the RF carrier on.
     for pos in range(0, len(iq), 20 * rate):
@@ -96,7 +113,20 @@ def _fm_ident(iq, rate):
         audio = signal.resample_poly(step, 12000, rate)
         filt = signal.butter(4, (300, 2400), fs=12000, btype="bandpass", output="sos")
         tone = signal.hilbert(signal.sosfilt(filt, audio)).astype("c8")
-        for delay, _, data in _text(tone, 12000, "cw"):
+        start = pos / rate
+        hits = list(_text(tone, 12000, "cw"))
+        if not hits:
+            span = _tone_span(tone)
+            if span is None:
+                continue
+            # CW works in whole tenths and discards partial edge marks.
+            # Give it quiet edges without pulling in the next transmission.
+            tone = tone[span]
+            start += span.start / 12000
+            hits = list(_text(np.pad(tone, 1200), 12000, "cw"))
+            for _, _, data in hits:
+                data["duration_s"] = len(tone) / 12000
+        for delay, _, data in hits:
             freq = float(np.argmax(abs(np.fft.fft(tone))) * 12000 / len(tone))
             if not 300 <= freq <= 2400:
                 continue
@@ -107,7 +137,7 @@ def _fm_ident(iq, rate):
                 for word in dict.fromkeys(data["text"].split())
                 if re.fullmatch(r"[A-Z]{1,2}\d[A-Z]{1,4}", word)
             ]
-            yield pos / rate + delay, None, data
+            yield start + delay, None, data
 
 
 def _fldigi(iq, rate, mode):

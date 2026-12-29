@@ -44,6 +44,7 @@ class Context:
     rate_hz: int
     seconds: float
     packet_trials: PacketTrials | None = None  # only during a complete offline sweep
+    mains_hz: int | None = None
 
     def run_tool(self, argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> bytes:
         return run_tool(argv, data, suffix, timeout)
