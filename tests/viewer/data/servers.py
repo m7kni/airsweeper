@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
@@ -120,12 +120,19 @@ def _ready(url: str, process: subprocess.Popen) -> None:
 
 @contextmanager
 def viewer(
-    folder: Path, dsn: str, more: str = "", *, edit: str | None = None, copies: Path | None = None
+    folder: Path,
+    dsn: str,
+    more: str = "",
+    *,
+    edit: str | None = None,
+    copies: Path | None = None,
+    listener: socket.socket | None = None,
 ) -> Generator[str]:
     """Run "airsweeper viewer" on a free port, with "more" settings. Gives its address, with a slash.
 
     With "edit", a connection string that may write, migrate before starting the viewer
     and its worker. A browser check cannot prepare tables until the viewer is ready.
+    For a restart, the caller keeps the same loopback listener open across both runs.
     """
     secret = folder / "read.dsn"
     secret.write_text(dsn)
@@ -141,11 +148,12 @@ def viewer(
         text += f"copies = '{copies}'\n"
     environment = {k: v for k, v in os.environ.items() if not k.startswith("AIRSWEEPER_")}
     options = ["--config", str(config)]
-    # Reserve the port through migration and exec. Only Uvicorn starts listening,
-    # so readiness probes fail promptly if the command exits during startup.
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
+    # Reserve the port through migration and exec. Unless restarting, let Uvicorn
+    # start listening so readiness probes fail promptly if the command exits.
+    with socket.socket() if listener is None else nullcontext(listener) as bound:
+        if listener is None:
+            bound.bind(("127.0.0.1", 0))
+        port = bound.getsockname()[1]
         config.write_text(f"[viewer]\nport = {port}\n" + text + more)
         if edit:
             subprocess.run(
@@ -155,7 +163,7 @@ def viewer(
                 check=True,
                 timeout=60,
             )
-        fd = listener.fileno()
+        fd = bound.fileno()
         launcher = Path(__file__).with_name("bound_viewer.py")
         process = subprocess.Popen(
             [sys.executable, str(launcher), str(fd), *options],
