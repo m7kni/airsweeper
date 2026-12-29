@@ -173,6 +173,12 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(notice).to_be_hidden()
     expect(toolbar).to_be_focused()
 
+    page.evaluate("""async () => (await import('/core/toast.js')).toast('Example action.',
+        {label: 'Continue', run: () => { window.noticeContinued = true; }})""")
+    page.get_by_role("button", name="Dismiss notice", exact=True).click()
+    expect(page.locator("#toast")).to_be_hidden()
+    assert not page.evaluate("window.noticeContinued"), "Dismissing ran the notice action"
+
     job = f"/api/v1/jobs/{EXPORT}/cancel"
     status = f"/api/v1/exports/{EXPORT}"
     viewer.expected.update({f"503 for {job}", f"503 for {status}"})
@@ -293,5 +299,5 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(page.locator("#toast").get_by_text(re.compile("^Skipped:"))).to_be_in_viewport()
     viewer.tab_to(page, undo)
     expect(undo).to_be_in_viewport()
-    expect(page.get_by_role("button", name="Dismiss", exact=True)).to_be_in_viewport()
+    expect(page.get_by_role("button", name="Dismiss queue notice", exact=True)).to_be_in_viewport()
     assert not audio_requests, "This check must not request audio"
