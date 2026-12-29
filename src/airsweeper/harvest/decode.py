@@ -368,7 +368,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-dcs": ("detectors/analogue.py",),
         "packet-dme": ("detectors/aviation.py", "detectors/amateur.py"),
         "packet-nav-ident": ("detectors/aviation.py", "detectors/amateur.py"),
-        "packet-beacon-406-sgb": ("detectors/reed_solomon.py",),
+        "beacon-406-sgb": ("listen_sgb.py",),
         "packet-lrpt": ("detectors/reed_solomon.py",),
         "packet-hrpt": ("detectors/reed_solomon.py",),
         "packet-sat-telemetry": ("listen_packet.py",),
@@ -389,6 +389,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "listen_mesh.py": ("lora_body.py", "detectors/lora.py"),
         "listen_packet_fec.py": ("listen_packet.py", "detectors/packet.py"),
         "listen_satellite.py": ("detectors/satellite.py",),
+        "listen_sgb.py": ("detectors/reed_solomon.py",),
         "listen_srd.py": ("detectors/srd.py",),
         "detectors/sensors.py": ("data/rtl_433.toml",),
         "listen_sigfox.py": ("detectors/srd.py",),
@@ -409,6 +410,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "detectors/packet.py": ("detectors/hdlc.py", "detectors/reed_solomon.py"),
         "detectors/trunking.py": ("detectors/fourfsk.py",),
         "detectors/sondes.py": ("detectors/hdlc.py",),
+        "detectors/widechirp.py": ("detectors/lora.py",),
         "detectors/dsc.py": ("detectors/hdlc.py",),
     }
     pending = deque(path.relative_to(package).as_posix() for path in files)
