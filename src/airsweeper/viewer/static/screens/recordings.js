@@ -461,6 +461,7 @@ function drawOne(ctx, one) {
         ["Length", length(one.seconds)], ["Centre", one.centre_hz === null ? "Not known" : mhz(one.centre_hz)],
         ["Sample rate", one.rate === null ? "Not known" : hz(one.rate)], ["Usable width", set.usable_hz ? hz(set.usable_hz) : undefined],
         ["Gain", set.gain === null ? "Not known" : String(set.gain)], ["Format", set.format], ["Stage", one.stage], ["Pass", set.pass_name],
+        ["Dropped samples", Number.isInteger(set.dropped) && set.dropped >= 0 ? count(set.dropped) : "Not known"],
         ["Breaks inside", set.breaks === undefined ? "Not known" : `${count(set.breaks)}, ${seconds(set.lost_seconds)} lost`],
         ["Rows copied", count(one.rows)],
       ])),
