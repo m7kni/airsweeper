@@ -60,7 +60,21 @@ def test_listen_mode_parity(capsys):
     voice = listen.FLAGS.keys()
     data = set(listen.DATA_MODES)
     aviation = {"acarsdec", "dumpvdl2", "dumphfdl", "readsb"}
-    offline = {"ft4-lib", "ft8-lib", "freedv-rade", "rds2", "meshcore-soft", "acars-apps"}
+    offline = {
+        "ft4-lib",
+        "ft8-lib",
+        "freedv-rade",
+        "rds2",
+        "meshcore-soft",
+        "acars-apps",
+        "dab-cli",
+        "imet4",
+        "imet54",
+        "lms6",
+        "meisei",
+        "iridium-sniffer",
+        "inmarsat-sniffer",
+    }
     modes = {
         *offline,
         "auto",

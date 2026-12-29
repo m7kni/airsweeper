@@ -395,6 +395,30 @@ def expected(items: list[Item], given: dict[str, Any], *fits: Fits) -> list[tupl
     ]
 
 
+@pytest.mark.parametrize("order", ["newest", "oldest", "strongest", "frequency", "longest"])
+def test_search_order(client: Any, items: list[Item], order: str) -> None:
+    matching = [item for item in items if shown({}, item)]
+    if order == "oldest":
+        matching.reverse()
+    elif order != "newest":
+        field = {"strongest": "snr", "frequency": "freq", "longest": "seconds"}[order]
+        matching.sort(
+            key=lambda item: (
+                item.values[field] is None,
+                (item.values[field] or 0) * (1 if order == "frequency" else -1),
+            )
+        )
+    wanted = expected(matching, {})
+    first = ask(client, sort=order, limit=7)
+    assert first["after"]
+    other = "oldest" if order == "newest" else "newest"
+    ask(client, status=409, after=first["after"], sort=other)
+    second = ask(client, sort=order, limit=7, after=first["after"])
+    assert places(first["items"] + second["items"]) == wanted[:14]
+    assert places(everything(client, sort=order)) == wanted
+    ask(client, sort="unknown", status=400)
+
+
 @pytest.mark.parametrize("name", CASES)
 def test_each_filter_alone(client: Any, items: list[Item], name: str) -> None:
     given, fits = CASES[name]

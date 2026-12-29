@@ -356,6 +356,10 @@ class Soapy:
         rates = tuple(hz for hz in (2_000_000, 1_000_000) if self._supports_rate(hz, ranges))
         if not rates:
             rates = tuple(sorted({int(a) for a, b, _ in ranges if 0 < a <= b and a.is_integer()}))
+        # Preserve the preferred rates first, but also report a supported override.
+        requested = self._settings.rate_hz
+        if requested and requested not in rates and self._supports_rate(requested, ranges):
+            rates += (requested,)
         gain = lib.SoapySDRDevice_getGainRange(self._device, RX, self._channel)
         _check(lib.SoapySDRDevice_lastStatus(), "read the RX gain range")
         if (

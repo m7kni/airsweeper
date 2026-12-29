@@ -123,13 +123,14 @@ PACKET_LEAD_DIVISOR = 20
 
 def packets_with_checks(iq, rate, mode, **context):
     """Return standalone packets and available (passed, failed) frame totals."""
-    if mode != "ramses2":
+    if mode not in ("ramses2", "ffsk-3b28"):
         return packets(iq, rate, mode, **context), None
 
-    from airsweeper import listen_home
+    family, _ = LISTEN_DEVICES[mode]
+    module = import_module("airsweeper.listen_" + family)
 
     counts = Counter()
-    reports = list(_windows(iq, rate, mode, "home", listen_home, counts=counts))
+    reports = list(_windows(iq, rate, mode, family, module, counts=counts))
     return reports, (counts["passed"], counts["failed"])
 
 

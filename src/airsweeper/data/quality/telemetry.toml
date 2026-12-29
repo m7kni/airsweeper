@@ -29,8 +29,8 @@ experimental = false
 weak = false
 floor = 0.9
 false_limit = 0.01
-tested = "synthetic"
-crosscheck = ""
+tested = "real"
+crosscheck = "The packet reader passed block and CRC checks on real and synthetic recordings."
 
 [pulse-12]
 experimental = false

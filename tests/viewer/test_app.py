@@ -24,6 +24,9 @@ from airsweeper.web.app import HEADERS
 
 pytest_plugins = ["tests.test_listen_search"]
 
+MEDIA = "; media-src 'self' blob:"
+VIEWER_HEADERS = HEADERS | {"content-security-policy": HEADERS["content-security-policy"] + MEDIA}
+
 NOWHERE = "host=127.0.0.1 port=1 user=example dbname=example"
 EXTRA = '''
 from starlette.responses import JSONResponse
@@ -140,7 +143,8 @@ def test_invalid_faro(tmp_path: Path, field: str) -> None:
 
 
 def test_faro_origin(tmp_path: Path, client: TestClient) -> None:
-    baseline = client.get("/").headers["content-security-policy"]
+    baseline = HEADERS["content-security-policy"]
+    assert client.get("/").headers["content-security-policy"] == baseline + MEDIA
     assert client.get("/client.json").status_code == 200
     assert client.get("/client.json").json() is None
     options = "[viewer.faro]\nurl = 'https://collector.example:8443/path?key=public'\n"
@@ -149,13 +153,13 @@ def test_faro_origin(tmp_path: Path, client: TestClient) -> None:
         with TestClient(app, "http://localhost") as enabled:
             reply = enabled.get("/client.json")
             extra = "; connect-src 'self' https://collector.example:8443" if rate else ""
-            assert reply.headers["content-security-policy"] == baseline + extra
+            assert reply.headers["content-security-policy"] == baseline + extra + MEDIA
             if rate:
                 assert reply.json()["samplingRate"] == rate
                 assert reply.json()["tracing"] is reply.json()["replay"] is False
             else:
                 assert reply.json() is None
-    assert client.get("/").headers["content-security-policy"] == baseline
+    assert client.get("/").headers["content-security-policy"] == baseline + MEDIA
 
 
 def test_a_connection_file_must_be_private(tmp_path: Path) -> None:
@@ -271,7 +275,7 @@ def test_write_limit(client: TestClient) -> None:
 
     streamed = asyncio.run(send())
     assert (streamed.status_code, streamed.json()["error"]["code"]) == (413, "too_large")
-    assert HEADERS.items() <= dict(streamed.headers).items()
+    assert VIEWER_HEADERS.items() <= dict(streamed.headers).items()
 
 
 @pytest.mark.parametrize(
@@ -297,7 +301,7 @@ def test_errors(client: TestClient, path: str, host: str, status: int, code: str
 def test_headers_match_the_page(client: TestClient) -> None:
     for path in ("/healthz", "/api/v1/none", "/api/v1/invented-fail"):
         reply = client.get(path, headers={"host": "viewer.example"})
-        assert HEADERS.items() <= dict(reply.headers).items()
+        assert VIEWER_HEADERS.items() <= dict(reply.headers).items()
 
 
 @contextmanager

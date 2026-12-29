@@ -9,7 +9,7 @@ from airsweeper.listen_bursts import spans as transmissions
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_srd"
-VERSION = 5
+VERSION = 6
 MODES = {
     "cc-50000": ("CRC-16/CMS", "unwhitened length, body, big-endian CRC", 1),
     "fhss-23000": ("CRC-16/ARC", "58 octets, little-endian CRC", 0),
@@ -110,7 +110,19 @@ def frames(iq, rate, mode, *, ramses_counts=None, ramses_owned=None):
         return
     if mode == "e9ca":
         for a, b in transmissions(iq, rate):
-            for t, frame, baud in _fixed_frames(iq[a:b], rate, mode):
+            x = iq[a:b]
+            hits = list(_fixed_frames(x, rate, mode))
+            if not hits and len(x) >= rate * 0.007:
+                # A displaced tone can wrap in the phase discriminator.
+                # Estimate the mean phase step afresh for each transmission.
+                step = np.angle(np.vdot(x[:-1], x[1:]))
+                # Reject an adjacent channel. Both nominal 20 kHz tones
+                # must fit inside the original Nyquist interval.
+                if abs(step) * rate / (2 * np.pi) + 20_000 >= rate / 2:
+                    continue
+                centred = x * np.exp(-1j * step * np.arange(len(x)))
+                hits = _fixed_frames(centred, rate, mode)
+            for t, frame, baud in hits:
                 yield a / rate + t, frame, baud
         return
     yield from _fixed_frames(iq, rate, mode, ramses_counts=ramses_counts, ramses_owned=ramses_owned)
@@ -137,12 +149,33 @@ def _fixed_frames(iq, rate, mode, *, ramses_counts=None, ramses_owned=None):
             yield burst.start_s, retry, float(srd.R2.baud)
 
 
+def _homematic_pair(wire):
+    """Undo AskSin++ Message::decode chaining only through the address pair.
+
+    A checked long frame with this header suggests Homematic IP. Older
+    related eQ-3 systems may share it. Leave the counter and AES body alone.
+    """
+    length = wire[0]
+    if length != 6 and length < 14:
+        return None
+    header = bytearray([(~wire[1] ^ 0x89) & 255])
+    for i in range(2, min(length, 10)):
+        header.append(((wire[i - 1] + 0xDC) & 255) ^ wire[i])
+    if length == 6:
+        header.append(wire[6] ^ header[1])
+        return bytes(header)
+    if header[:3] == b"\x10\x00\x8e":
+        return bytes(header[3:])
+    return None
+
+
 def read(iq, rate, mode):
     if mode == "si443x":
         from airsweeper import growatt_link
 
         yield from growatt_link.read(iq, rate)
         return
+    recent = {}
     check, layout, skip = MODES[mode]
     for delay, frame, baud in frames(iq, rate, mode):
         b = frame.wire
@@ -174,6 +207,14 @@ def read(iq, rate, mode):
         }
         if start:
             data["length"] = b[start - 1]
+        if mode == "e9ca" and (pair := _homematic_pair(b)) is not None:
+            # Replies follow within about 50 ms. Keep pairs local to this read.
+            recent = {key: t for key, t in recent.items() if delay - t <= 0.1}
+            if b[0] != 6:
+                recent[pair] = delay
+                data.update(type="Homematic IP", body_encrypted=True)
+            elif pair in recent and recent[pair] < delay:
+                data["type"] = "Homematic IP"
         if start == 5:
             data.update(
                 header_hex=b[:4].hex(), layout="four header octets, length, body, big-endian CRC"

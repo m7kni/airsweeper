@@ -9,7 +9,7 @@ import { setActions } from "./core/actions.js";
 import { link } from "./core/address.js";
 import { get } from "./core/api.js";
 import { $, $$, h } from "./core/dom.js";
-import { editEvents, turn } from "./core/editing.js";
+import { editEvents, startEditSync, turn } from "./core/editing.js";
 import { icon } from "./core/icons.js";
 import { closePanel, drawerOverlay, setSections, showPanel, startOverlays, syncOverlays } from "./core/panel.js";
 import { button, head, tabs } from "./core/parts.js";
@@ -36,7 +36,7 @@ const TABS = {
   tags: ["What to manage", [["Tags", "tags"], ["Names", "tags", "names"], ["Corrections", "tags", "corrections"], ["Automatic rules", "rules"], ["History", "tags", "history"], ["Saved searches", "tags", "saved"], ["Needs a look", "tags", "review"]]],
 };
 const SECTIONS = ["conversation", "summary", "checks", "edits", "identities", "copies", "fields", "raw", "source", "redecode"];
-const ACTIONS = ["tag", "queue", "map", "export", "rule", "follow", "alert", "compare", "bookmark", "listening"];
+const ACTIONS = ["tag", "collection", "queue", "map", "export", "rule", "follow", "alert", "compare", "bookmark", "listening"];
 const BARS = { "recording-strip": "#strip", player: "#player", meaning: null };
 
 const screens = [...new Set(MENU.flatMap(([, list]) => list.map(([name]) => name))), ...Object.keys(UNDER)];
@@ -233,6 +233,7 @@ if (incomplete) $("#top").append(h("div", { role: "alert", class: "acts problem"
 setSections(sections);
 setActions(actions);
 for (const [name, bar] of bars) if (BARS[name]) bar?.start?.($(BARS[name]));
+startEditSync();
 editEvents.addEventListener("edited", () => showPanel(address(), { again: true }));
 startRouter({
   screens,

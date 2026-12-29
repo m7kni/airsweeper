@@ -289,3 +289,12 @@ def test_channel_keeps_lists_bounded(world: World) -> None:
     assert report["calls"] == report["unseen_calls"] == report["audible_calls"] == 150
     assert len(report["items"]) == 20 and len(report["queue"]) == 100
     assert report["queue"][0]["key"] == keys(world)["ex-long-149.mp3"]
+    params = {"queue_offset": 100, "marker": report["marker"]}
+    more = client.get(path, params=params).json()
+    expected = keys(world)
+    assert [item["key"] for item in more["queue"]] == [
+        expected[f"ex-long-{i}.mp3"] for i in reversed(range(50))
+    ]
+    assert client.get(path, params={"queue_offset": -1}).status_code == 400
+    assert client.post(path + "/seen", json={"marker": report["marker"]}).status_code == 200
+    assert client.get(path, params=params).status_code == 409

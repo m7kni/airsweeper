@@ -126,7 +126,8 @@ def _tile(url: str) -> bool:
 
 
 def _pixels(page: Page, x: int = 160, y: int = 110) -> list[int]:
-    return page.locator("canvas").evaluate(
+    # The same pixel check runs in Workbench and Measure, not in the player.
+    return page.locator("main canvas").evaluate(
         "(c, [x, y]) => [...c.getContext('2d').getImageData(x, y, 1, 8).data]", [x, y]
     )
 

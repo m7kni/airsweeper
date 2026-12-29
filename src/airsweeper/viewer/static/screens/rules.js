@@ -1,7 +1,7 @@
 // The editor uses the same address filters and question as Search. Only a successful
 // preview of this exact draft can arm Save. Late replies cannot re-arm a changed form.
 import { link } from "../core/address.js";
-import { get } from "../core/api.js";
+import { get, send } from "../core/api.js";
 import { edit } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { edited, editEvents, historyLink, itemLink, put } from "../core/editing.js";
@@ -176,6 +176,18 @@ function render(view, ctx) {
       trigger.removeAttribute("aria-disabled");
     }
   }
+  function remove(rule) {
+    let removed = false;
+    const dialog = edit({ title: `Remove ${rule.name}?`, save: "Remove rule",
+      body: h("p", {}, "This rule is off. Its history and previous edits will stay. You can undo this in History."),
+      onSave: async () => {
+        const { change } = await send("DELETE", `/rules/${rule.id}`, { version: rule.version });
+        removed = true;
+        edited();
+        toast("Rule removed.", { label: "History", run: () => ctx.go(historyLink(change)) });
+      } });
+    dialog.addEventListener("close", () => { if (removed && out.isConnected) load(); }, { once: true });
+  }
   async function load() {
     try {
       const { rules, writable } = await get("/rules", {}, ctx.signal);
@@ -193,6 +205,7 @@ function render(view, ctx) {
           return h("li", {},
             h("b", {}, `${one.name} · v${one.version}`), chip(one.tag), one.enabled ? "On" : "Off",
             writable && button(action, ({ currentTarget }) => toggle(one, action, currentTarget), { cls: "small", name: `Toggle rule ${one.id}` }),
+            writable && !one.enabled && button("Remove rule", () => remove(one), { cls: "small" }),
             writable && anchor("Create alert", link("alerts", { tab: "new", filters: one.filters }), { cls: "btn small", aria: `Create alert for ${one.name}` }),
             anchor("See matches", link("search", { filters: one.filters }), { cls: "btn small" }),
             writable && anchor("Edit", link("rules", { tab: "edit", filters: { rule: one.id } }), { cls: "btn small", aria: `Edit ${one.name}` }));

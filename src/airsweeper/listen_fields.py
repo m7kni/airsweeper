@@ -209,7 +209,7 @@ def packets_with_checks(iq, rate, mode, *, owned=None):
         return packets(iq, rate, mode), None
     if rate <= 0 or iq.ndim != 1:
         raise ValueError("expected one channel at a positive sample rate")
-    options = {"owned": owned} if mode in ("dsc-vhf", "dsc-mf") else {}
+    options = {"owned": owned} if mode in ("dsc-vhf", "dsc-mf", "ffsk-3b28") else {}
     rows, counts = module.read_counted(iq, rate, mode, **options)
     return _visible(mode, rows), counts
 
@@ -222,7 +222,7 @@ def _visible(mode, rows):
             if check is not None:
                 raise ValueError("partial packet cannot pass a check")
             yield delay, None, item
-        elif mode in MEASUREMENT_READERS:
+        elif mode in MEASUREMENT_READERS and not (mode == "ffsk-3b28" and check):
             if check is None and item.get("certainty") == "measured":
                 yield delay, None, item
         elif check or (mode == "pocsag" and item.get("certainty") == "uncertain"):

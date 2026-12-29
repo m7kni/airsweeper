@@ -56,6 +56,18 @@ test-search share="1/1":
 test-archive:
     TEST_PARADEDB=1 uv run --locked --extra archive python -m pytest -q tests/viewer/archive_duckdb.py
 
+# Check the rates of idle radios in an explicit local configuration
+[group('dev')]
+[positional-arguments]
+hil-check *args:
+    @.venv/bin/python -m tools.private_checks hil "$@"
+
+# Replay local SigMF recordings against an explicit list of expected types
+[group('dev')]
+[positional-arguments]
+corpus-check *args:
+    @.venv/bin/python -m tools.private_checks corpus "$@"
+
 # Start an isolated viewer with the invented evening and a synthetic live radio
 [group('dev')]
 viewer-dev:

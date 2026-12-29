@@ -87,6 +87,13 @@ _LISTEN_MODE_GROUPS = {
         "rds2",
         "meshcore-soft",
         "acars-apps",
+        "dab-cli",
+        "imet4",
+        "imet54",
+        "lms6",
+        "meisei",
+        "iridium-sniffer",
+        "inmarsat-sniffer",
     ),
     # Keep parsing other commands independent of the offline decoder stack.
     "offline aviation": ("dumpvdl2", "dumphfdl", "acarsdec", "readsb"),

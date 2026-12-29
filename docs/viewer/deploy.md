@@ -349,6 +349,16 @@ The command below writes one dated file to the copies folder, the only folder on
 docker compose run --rm viewer viewer backup /data --config /etc/airsweeper/viewer.toml
 ```
 
+For a native installation, the [service](../../deploy/airsweeper-backup.service) and [timer](../../deploy/airsweeper-backup.timer) are optional systemd templates. Check the command path, account and configuration path first. The service account must be able to read the edit connection file outside the home directories. Install both files under `/etc/systemd/system`, then run:
+
+```sh
+systemd-analyze verify /etc/systemd/system/airsweeper-backup.{service,timer}
+systemctl daemon-reload
+systemctl start airsweeper-backup.service
+```
+
+Check the ZIP under `/var/lib/airsweeper-backup` and rehearse a restore on a separate database. Only then run `systemctl enable --now airsweeper-backup.timer`. It runs daily and catches up after downtime. It never removes older copies. Monitor free space and copy backups off the machine. This saves viewer edits only, not the full database or the recordings.
+
 A restore needs a database without edits. To replace edits that are damaged, stop the viewer and move them aside as an administrator of the database:
 
 ```sh

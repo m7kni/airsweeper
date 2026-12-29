@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
+from pathlib import Path
 
 from playwright.sync_api import Page, expect
 
 from tests.viewer.data import calls
-from tools.viewer.check_calls import begin, load
+from tools.viewer.check_calls import begin, line, load
+from tools.viewer.check_player import AUDIO, place, player, press, reaches, tone, until
 from tools.viewer.check_search import count, prepare, stored, visit
 from tools.viewer.run import Viewer
 
@@ -27,7 +31,28 @@ def check(page: Page, viewer: Viewer) -> None:
     visit(page, viewer, f"#/calls?item={copy}&rec={recording.hex}")
     box = page.get_by_role("group", name="Compare receptions")
     expect(box).to_contain_text("2 receptions, 1 transmission")
-    box.get_by_text("(open)").locator("..").get_by_role("button").click()
+    assert viewer.audio
+    for name in ("ex-lamp-two.mp3", "ex-lamp-copy.mp3"):
+        tone(viewer.audio / name, 8)
+    page.locator(".talk").get_by_role("button", name="Play copy").click()
+    reaches(page, 0.3)
+    assert copy in page.evaluate(f"{AUDIO}.dataset.source")
+    row = box.get_by_role("group").filter(has_text="(open)")
+    row.get_by_role("button", name="Play").click()
+    reaches(page, 1.2)
+    switch = player(page).get_by_role("combobox", name="Switch reception")
+    before = place(page)
+    other = keys["ex-lamp-two.mp3"]
+    switch.select_option(label="EX-Receiver-1 · 451.000 MHz")
+    until(page, f"{AUDIO}.dataset.source?.includes('{other}') && {AUDIO}.readyState >= 2")
+    assert before <= place(page) < before + 1
+    press(page, "Pause")
+    stopped = place(page)
+    switch.select_option(label="EX-Receiver-2 · 451.000 MHz")
+    press(page, "Resume")
+    until(page, f"{AUDIO}.dataset.source?.includes('{copy}') && {AUDIO}.readyState >= 2")
+    assert stopped <= place(page) < stopped + 1
+    row.get_by_role("button", name="Prefer").click()
     expect(box).to_contain_text("Your choice")
     page.reload()
     expect(box).to_contain_text("Your choice")
@@ -39,6 +64,7 @@ def check(page: Page, viewer: Viewer) -> None:
         copy,
         keys["ex-lamp-three.mp3"],
     ]
+    transcript(page, viewer, keys["ex-lamp-three.mp3"], keys["ex-lamp-one.mp3"])
     visit(page, viewer, f"#/calls?item={keys['ex-tuned-first-400.mp3']}")
     expect(box).to_contain_text("1 reception, 1 transmission")
     expect(box).to_contain_text("3 tunings in 1 recording")
@@ -47,6 +73,62 @@ def check(page: Page, viewer: Viewer) -> None:
     box.get_by_role("button", name="Prefer tuning 451.1009 MHz").click()
     expect(box).to_contain_text("Your choice")
     box.scroll_into_view_if_needed()
+
+
+def transcript(page: Page, viewer: Viewer, key: str, neighbour: str) -> None:
+    """Seek a timed turn, correct and undo, then play the regrouped conversation."""
+    assert viewer.audio
+    tone(viewer.audio / "ex-lamp-three.mp3", 10)
+    parts = [
+        {"start": 0, "end": 3, "text": "bring the lantern"},
+        {"start": 4, "end": 9, "text": "to EX-Mill"},
+    ]
+    viewer.pg.execute(
+        "UPDATE transcript SET segments=%s WHERE event_key=%s", (json.dumps(parts), key)
+    )
+    viewer.pg.execute("""INSERT INTO transcript_model(model,version,settings,run_started,source)
+        VALUES('model-b','1','{}',now(),'example')""")
+    viewer.pg.execute(
+        """INSERT INTO transcript(event_key,model,version,state,text,attempts,priority,settings,
+            run_started,source,digest) VALUES(%s,'model-b','1','done','bring a lantern to EX-Mill',
+            1,2,'{}',now(),'example','example')""",
+        (key,),
+    )
+    visit(page, viewer, f"#/calls?item={key}")
+    turn = line(page, key)
+    target = turn.get_by_role("button", name="to EX-Mill")
+    target.click()
+    expect(target).to_have_attribute("aria-current", "true")
+    assert 4 <= place(page) < 6
+    press(page, "Pause")
+    if folder := os.getenv("PLAYER_SHOTS"):
+        page.screenshot(path=Path(folder) / f"turn-{viewer.theme}.png")
+    expect(page.locator("#panel .said mark")).to_have_text(["the", "a"])
+    turn.get_by_role("button", name="Edit transcript").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_role("textbox").fill("carry the lantern")
+    dialog.get_by_role("button", name="Save").click()
+    saved = page.locator("#panel .corrected")
+    expect(saved).to_contain_text("carry the lantern")
+    page.locator("#toast").get_by_role("button", name="Undo").click()
+    expect(saved).to_have_count(0)
+    expect(turn).to_contain_text("bring the lantern")
+
+    visit(page, viewer, f"#/calls?item={neighbour}")
+    expect(line(page, neighbour)).to_have_attribute("aria-current", "true")
+    turn.get_by_role("button", name="Edit transcript").click()
+    dialog.get_by_role("textbox").fill("carry another lantern")
+    dialog.get_by_role("button", name="Save").click()
+    expect(turn, "The neighbouring correction did not appear").to_contain_text(
+        "carry another lantern"
+    )
+    expect(turn).to_contain_text("bring the lantern")
+    page.locator("#toast").get_by_role("button", name="Undo").click()
+    expect(turn).not_to_contain_text("carry another lantern")
+    load(viewer)
+    page.reload()
+    page.locator("#panel").get_by_role("button", name="Play conversation", exact=True).click()
+    expect(player(page)).to_contain_text("Queue: 1 of 3")
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
@@ -88,3 +170,17 @@ def keyboard(page: Page, viewer: Viewer) -> None:
         assert bounds and min(bounds["width"], bounds["height"]) >= 24, (
             f"Undersized Kind filter: {bounds}"
         )
+
+    keys = begin(page, viewer)
+    copy = keys["ex-lamp-copy.mp3"]
+    assert viewer.audio
+    tone(viewer.audio / "ex-lamp-copy.mp3", 8)
+    visit(page, viewer, f"#/calls?id=dmr-group::{calls.GROUP}&item={copy}")
+    play = box.get_by_role("group").filter(has_text="(open)").get_by_role("button", name="Play")
+    viewer.tab_to(page, play, most=250)
+    page.keyboard.press("Enter")
+    reaches(page, 0.3)
+    assert copy in page.evaluate(f"{AUDIO}.dataset.source")
+    expect(play).to_be_focused()
+    if folder := os.getenv("PLAYER_SHOTS"):
+        page.screenshot(path=Path(folder) / f"play-copy-{viewer.theme}.png")

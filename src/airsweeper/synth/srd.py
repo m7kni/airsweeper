@@ -572,7 +572,11 @@ def telemetry_series(rng: np.random.Generator, seconds: float, *, step: int = 1)
 
 
 def _cc_body(rng: np.random.Generator, bad: bool, payload: int) -> list[int]:
-    body = [payload, *rng.bytes(payload)]
+    return _cc_encode(rng.bytes(payload), bad)
+
+
+def _cc_encode(data: bytes, bad: bool) -> list[int]:
+    body = [len(data), *data]
     check = crc(_bits(body), 0x8005, 16, 0xFFFF) ^ int(bad)
     frame = [*body, check >> 8, check & 255]
     mask = [int(f"{v:08b}"[::-1], 2) for v in ccitt_whitened([0] * len(frame))]
@@ -629,7 +633,21 @@ def cc_fast(
 
 
 def e9ca(rng: np.random.Generator, *, bad: bool = False, payload: int = 23) -> IQ:
-    coded = _cc_body(rng, bad, payload)
+    return _e9ca_packet(rng.bytes(payload), bad)
+
+
+def homematic_ip(pair: bytes, *, reply: bool = False, bad: bool = False) -> IQ:
+    """Synthetic AskSin++ chaining around an arbitrary address pair and filler."""
+    data = pair if reply else b"\x10\x00\x8e" + pair + bytes(range(14))
+    coded = bytearray([(~data[0] ^ 0x89) & 255])
+    for value in data[1:-1]:
+        coded.append(((coded[-1] + 0xDC) & 255) ^ value)
+    coded.append(data[-1] ^ data[1])
+    return _e9ca_packet(bytes(coded), bad)
+
+
+def _e9ca_packet(data: bytes, bad: bool) -> IQ:
+    coded = _cc_encode(data, bad)
     bits = _bits([0xAA] * 6 + [0xE9, 0xCA] * 2 + coded)
     return gfsk(bits, 24, 240_000, 20_000, 0.5)
 
@@ -652,16 +670,19 @@ def hopper_packet(
     length: int = 64,
     stuck_low: bool = False,
     uninterrupted: bool = False,
+    varied: bool = False,
 ) -> IQ:
     """One hop with a long low tone, sometimes interrupted by a single high symbol."""
     body = [*rng.bytes(3), *([0] * 55)]
     if not uninterrupted:
         body[17] = 1
+    if varied:
+        body = list(rng.bytes(58))
     if stuck_low:
         body = [0] * 58
     packet = hopper_bits([*rng.bytes(3), length], body, bad)
     bits = np.concatenate([_bits([0xAA] * 8 + [0x2D, 0xD4]), packet])
-    return gfsk(bits, 8, 184_000, 11_500, 0)
+    return gfsk(bits, 8, 184_000, 11_910, 0)
 
 
 def mbus_2400(

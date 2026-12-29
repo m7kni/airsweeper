@@ -52,7 +52,9 @@ OPERATIONS = {
     ),
     "GET /follows/{id}": op(
         ref("FollowReport"),
-        description="Reading leaves the shared position unchanged. Late imports predate the last mark. "
+        query={"queue_offset": I | {"minimum": 0, "maximum": 999999999}, "marker": S},
+        description="For the next 100 calls supply queue_offset with the first report's marker. "
+        "Reading leaves the shared position unchanged. Late imports predate the last mark. "
         "Use rec as the recording parameter for playback.",
     ),
     "POST /follows/{id}/seen": op(
@@ -92,7 +94,8 @@ SCHEMAS |= {
         when=_ALERT_WHEN,
         unread=nullable(ref("AlertSummary")),
         seen=nullable(ref("AlertSummary")),
-        optional=_ALERT_OPTIONS,
+        revision=S,
+        optional=_ALERT_OPTIONS | {"snoozed_until": T},
     ),
 }
 OPERATIONS |= {
@@ -109,20 +112,31 @@ OPERATIONS |= {
     "GET /alerts/count": op(obj(unread=I)),
     "POST /alerts/preview": op(
         obj(token=S, count=I, items=_EXAMPLES),
-        body=either(obj(name=_NAME, optional=_DRAFT), obj(follow=UUID, optional=_DRAFT)),
+        body=either(
+            obj(name=_NAME, optional=_DRAFT),
+            obj(follow=UUID, optional=_DRAFT),
+            obj(edit=UUID, revision=S, optional=_DRAFT | {"name": _NAME}),
+        ),
         description="A word needs word, a pause needs minutes and similarity needs group or source. "
         "Pass a follow ID to use its filters or resume a paused alert.",
     ),
     "POST /alerts/save": op(
         obj(id=UUID),
         body=either(
-            obj(name=_NAME, token=S, optional=_DRAFT), obj(follow=UUID, token=S, optional=_DRAFT)
+            obj(name=_NAME, token=S, optional=_DRAFT),
+            obj(follow=UUID, token=S, optional=_DRAFT),
+            obj(edit=UUID, revision=S, token=S, optional=_DRAFT | {"name": _NAME}),
         ),
         responses={"409": response(ref("Error"), description="Preview again.")},
     ),
     "POST /alerts/{id}/seen": op(
         obj(),
         body=obj(marker=UUID),
+        responses={"409": response(ref("Error"), description="Refresh the inbox.")},
+    ),
+    "POST /alerts/{id}/snooze": op(
+        obj(),
+        body=obj(revision=S, minutes=I | {"minimum": 0, "maximum": 525600}),
         responses={"409": response(ref("Error"), description="Refresh the inbox.")},
     ),
     "POST /alerts/{id}/off": op(obj(), body=obj()),
