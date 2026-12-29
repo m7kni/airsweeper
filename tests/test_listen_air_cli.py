@@ -207,6 +207,59 @@ assert not any(name.startswith("opentelemetry") for name in sys.modules)
     assert "acarsdec: available" in probe.stdout
 
 
+def test_acars_levels_across_windows(tmp_path, monkeypatch, install):
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper import cli
+    from airsweeper.synth.scene import write_scene
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    install(
+        "acarsdec",
+        check="""
+import array, json, math
+pcm = array.array('h', data)
+if sys.byteorder != 'little':
+    pcm.byteswap()
+peak = max(map(abs, pcm))
+if peak:
+    print(json.dumps({'error': 0, 'level': 20 * math.log10(peak / 32767)}))
+""",
+    )
+    # Identical AM bursts at different gains, followed by a silent final window.
+    rate = 48000
+    iq = np.zeros(61 * rate, dtype=np.complex64)
+    burst = samples() * 0.4
+    for start, gain in [(rate, 1), (31 * rate, 0.1)]:
+        iq[start : start + len(burst)] = gain * burst
+    write_scene(tmp_path / "recordings", "invented-levels", iq, 131550000, rate)
+    out = tmp_path / "private"
+    db = out / "listen.db"
+    args = [
+        "listen",
+        "131.55",
+        "--mode",
+        "acarsdec",
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(out),
+        "--database",
+        str(db),
+        "--save-data",
+    ]
+    assert cli.main(args) == 0
+    with closing(sqlite3.connect(db)) as connection:
+        strong, weak = [
+            json.loads(fields)["decoded"]["level_db"]
+            for (fields,) in connection.execute(
+                "SELECT fields FROM observations WHERE protocol='acarsdec' ORDER BY sample_offset"
+            )
+        ]
+    assert strong - weak == pytest.approx(20, abs=0.05)
+
+
 def test_offline_cli_store(tmp_path, monkeypatch, install, capsys):
     import sqlite3
     from contextlib import closing
