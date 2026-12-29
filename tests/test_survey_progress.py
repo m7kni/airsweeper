@@ -4,24 +4,29 @@ from __future__ import annotations
 
 import time
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from airsweeper import analyse
 from airsweeper.config import Config, Storage
+from airsweeper.sigmf import write_meta
 from airsweeper.storage import Folder
 from tests.helpers import record
 from tests.test_program import state
 
 
-@pytest.mark.parametrize("stall", [False, True])
+@pytest.mark.parametrize(("stall", "gap"), [(False, False), (False, True), (True, False)])
 def test_examine_survey_progress(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stall: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stall: bool, gap: bool
 ) -> None:
     folder = Folder(tmp_path)
     folder.make()
-    record(folder.recordings, [], seconds=2, rate_hz=50_000)[1].close()
+    meta, reader = record(folder.recordings, [], seconds=2, rate_hz=50_000)
+    reader.close()
+    if gap:
+        write_meta(folder.recordings, replace(meta, gaps=((50_000, 10),)))
     config = Config(storage=Storage(reserve_gb=0.001))
     with closing(analyse.Analyser(folder, config)) as runner:
         runner._start("prepare", "ready", "preparing", 1)
