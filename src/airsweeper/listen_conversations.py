@@ -783,7 +783,14 @@ def command(argv):
         "--vote", metavar="EVENT_KEY", help="write voted clear voice records for a primary call"
     )
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--audio-root",
+        type=Path,
+        help="folder containing clips for --play (default: database folder)",
+    )
     args = parser.parse_args(argv)
+    if args.audio_root is not None and args.play is None:
+        parser.error("--audio-root requires --play")
     query = args.list or args.words is not None or args.play is not None or args.vote is not None
     export = query or args.trunk_map is not None
     if export != bool(args.output) or (export and args.dsn_file):
@@ -842,7 +849,12 @@ def _run(args, query):
                 _vote(db, args.vote, args.output)
                 return 0
             if args.play is not None:
-                _render(db, args.play, args.output, args.database.resolve(strict=True).parent)
+                root = (
+                    args.audio_root.resolve(strict=True)
+                    if args.audio_root is not None
+                    else args.database.resolve(strict=True).parent
+                )
+                _render(db, args.play, args.output, root)
                 return 0
             if args.list or args.words is not None:
                 rows = _search(db, args.words)

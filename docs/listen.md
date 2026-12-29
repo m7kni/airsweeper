@@ -737,6 +737,8 @@ airsweeper listen conversations --database calls/listen.db --gap dmr=5
 
 Pause counts use half-second bins for consecutive calls on the same route, recording and channel. Overlaps and recording boundaries cannot establish silence. Repeat `--gap MODE=SECONDS` to save more limits and regroup. Use `--words PHRASE --output FILE` to find conversations by transcript, or `--play ID --output FILE.mp3` to join the clear clips with FFmpeg. Playback omits duplicate receptions and keeps at most one second of each gap. For a PostgreSQL search copy, use `--dsn-file` to regroup or inspect its separate pause limits.
 
+By default, `--play` reads MP3 clips under the database folder. `listen import` leaves clips in their original folder and records their absolute paths. If you imported `old-results` outside the database folder, add `--audio-root old-results` to `--play`. Choose a folder containing all the clips for that conversation. It replaces the default folder for this command only. Relative clip names start there, but absolute paths do not change.
+
 To enable the browser view, add one store to `[web]` in `config.toml`:
 
 ```toml
