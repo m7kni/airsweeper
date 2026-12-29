@@ -149,6 +149,7 @@ and GPL-3.0-or-later error correction in `src/fec.c`. No combined binary is dist
 | [dumphfdl 1.7.0](https://github.com/szpajder/dumphfdl/tree/v1.7.0#license) | Offline HF data link bit rates | GPL-3.0-or-later |
 | [acarsdec 4.7](https://github.com/f00b4r0/acarsdec/tree/v4.7#license) | Offline ACARS levels and error counts | GPL-2.0-only |
 | [readsb 3.16.23](https://github.com/wiedehopf/readsb/blob/v3.16.23/LICENSE) | Offline Mode S frames | GPL-3.0-or-later, with retained component notices |
+| [wmbusmeters 3.0.0](https://github.com/wmbusmeters/wmbusmeters/blob/3.0.0/LICENSE) | Optional local medium lookup for one clear wireless M-Bus telegram | GPL-3.0-or-later ([source notice](https://github.com/wmbusmeters/wmbusmeters/blob/3.0.0/src/config.cc)) |
 | [welle-cli 2.7](https://github.com/AlbrechtL/welle.io/blob/v2.7/src/welle-cli/welle-cli.cpp) | DAB service counts only | GPL-2.0-or-later |
 | [iridium-sniffer](https://github.com/alphafox02/iridium-sniffer/tree/727c1e9dbe0198a2f41659dea3da6e91ce7c764d#license) | Broadcast extraction for iridium-toolkit. Build with `ENABLE_VOICE=OFF` | GPL-3.0-or-later, excluding the optional AGPL voice codec |
 | [inmarsat-sniffer](https://github.com/alphafox02/inmarsat-sniffer/tree/015c64dab8f496f3f5fe8b04360c3956ebe334b6#license) | Public SafetyNET header measurements | GPL-3.0-or-later, with MIT DSP code |
