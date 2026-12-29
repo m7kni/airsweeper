@@ -24,6 +24,24 @@ def _open(page, viewer):
     return target
 
 
+def _hold_reply(page, part):
+    # Capture the actual server response before changing the draft or policy.
+    page.evaluate(
+        """part => {
+          const real = window.fetch;
+          window.fetch = async (url, options) => {
+            if (!url.includes(part)) return real(url, options);
+            window.fetch = real;
+            const reply = await real(url, options);
+            const body = await reply.json();
+            await new Promise(done => { window.release = done; });
+            return Response.json(body, {status: reply.status});
+          };
+        }""",
+        part,
+    )
+
+
 def check(page, viewer):
     target = _open(page, viewer)
     target.locator("summary").click()
@@ -34,8 +52,14 @@ def check(page, viewer):
     expect(draft).to_be_visible()
     expect(draft).to_be_focused()
     expect(draft).to_have_value("Example violet")
+    _hold_reply(page, "/calls/voices")
     target.get_by_role("button", name="Save name").click()
+    until(page, "typeof window.release === 'function'")
+    draft.fill("Example green")
+    page.evaluate("release()")
     expect(target.locator("summary")).to_contain_text("Example violet")
+    expect(draft).to_be_visible()
+    expect(draft).to_have_value("Example green")
     page.reload()
     expect(target.locator("summary")).to_contain_text("Example violet")
     page.get_by_text("Voice settings for this call", exact=True).click()
@@ -77,3 +101,24 @@ def keyboard(page, viewer):
     expect(target.locator(".voice")).to_have_count(0)
     page.keyboard.press("Enter")
     expect(target.locator("summary")).to_contain_text("Example amber")
+
+    load(viewer, calls.long())
+    files = keys(viewer)
+    first = files["ex-long-0.mp3"]
+    voices.seed(viewer.pg, first)
+    visit(page, viewer, f"#/calls?item={files['ex-long-225.mp3']}")
+    earlier = page.get_by_role("button", name="earlier calls")
+    expect(earlier).to_be_visible()
+    _hold_reply(page, "side=before")
+    viewer.tab_to(page, earlier, most=500)
+    page.keyboard.press("Enter")
+    until(page, "typeof window.release === 'function'")
+    viewer.tab_to(page, page.get_by_text("Private voice profiles", exact=True), most=500)
+    page.keyboard.press("Enter")
+    page.keyboard.press("Tab")
+    with page.expect_response(lambda r: "/conversation?" in r.url and "side=" not in r.url):
+        page.keyboard.press("Enter")
+    expect(page.get_by_role("button", name="Compare voices: off")).to_be_visible()
+    page.evaluate("release()")
+    expect(line(page, first)).to_be_attached()
+    expect(line(page, first).locator(".voice")).to_have_count(0)
