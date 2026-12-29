@@ -40,6 +40,11 @@ _EVENT = _ITEM | _HEARD
     ("name", "native", "safe"),
     [
         (
+            "get_item",
+            _PRIVATE | {"type": "Invented type", "source": [{"name": "type", "value": "invented"}]},
+            {"type": "invented"},
+        ),
+        (
             "search_items",
             {
                 "items": [

@@ -90,6 +90,34 @@ def test_read_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         assert "/mcp" not in client.get("/api/v1/openapi.json").json()["paths"]
 
 
+def test_mcp_search_continuation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cursor = "example-page.12.0." + "a" * 32
+
+    async def page(_: Any, given: Filter, after: str | None, limit: int) -> dict:
+        assert given == Filter(kinds=("signal",)) and limit == 2
+        if after is None:
+            return {"items": [], "after": cursor}
+        assert after == cursor
+        return {"items": [{"kind": "signal", "title": "Example"}], "after": None}
+
+    monkeypatch.setattr(search, "page", page)
+    viewer = app.create_app(settings(tmp_path, _ENABLED))
+    with TestClient(viewer, _LOCAL, client=_PEER) as client:
+        client.headers["accept"] = "application/json, text/event-stream"
+
+        def fetch(**kwargs: str) -> dict:
+            arguments = {"kind": "signal", "limit": 2, **kwargs}
+            body = _rpc("tools/call", name="search_items", arguments=arguments)
+            reply = client.post("/mcp", json=body).json()["result"]
+            return json.loads(reply["content"][0]["text"])
+
+        first = fetch()
+        assert first == {"items": [], "after": cursor}
+        assert fetch(after=first["after"]) == {"items": [{"kind": "signal"}]}
+        invalid = _rpc("tools/call", name="search_items", arguments={"after": "x" * 1024})
+        assert client.post("/mcp", json=invalid).json()["error"]["code"] == -32602
+
+
 def test_bundled_lookup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     data = {
         "invented": SimpleNamespace(label="Invented type", kind="signal"),
