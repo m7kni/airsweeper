@@ -1,5 +1,10 @@
 # airsweeper
 
+> [!WARNING]
+> **airsweeper is new and changes every day. Please don't rely on it end to end yet.** Commands, settings, stored data and pages can change without notice, and the documentation probably doesn't match the code in places. This warning will go when that is no longer true.
+>
+> You're welcome to try it by pointing your own coding agent at this repository. Have it start with [AGENTS.md](AGENTS.md), and trust the code where it and the documentation differ.
+
 airsweeper sweeps radio spectrum with one or more software-defined radios (SDRs) or analyses existing SigMF recordings. Its built-in web interface shows the signals it found, how it identified them and which ones are still unknown.
 
 [Try the demo without a radio](#try-it-without-a-radio) · [Import recordings](docs/operations.md#import-recordings) · [Set up an SDR](docs/getting-started.md#set-up-for-a-radio)
