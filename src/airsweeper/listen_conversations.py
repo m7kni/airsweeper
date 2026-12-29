@@ -6,6 +6,7 @@ import json
 import math
 import os
 import sqlite3
+import stat
 import subprocess
 import tempfile
 import time
@@ -679,7 +680,9 @@ def _vote(db, key, output):
         stream.write(data)
 
 
-def _render(db, key, output):
+def _render(db, key, output, root):
+    from airsweeper.listen_enhance import shared_original
+
     # Test the whole transmission before filtering playable rows. A primary
     # chosen from original observations can now have no published file.
     rows = db.execute(
@@ -699,13 +702,26 @@ def _render(db, key, output):
         ) SELECT mp3,utc,seconds FROM playable WHERE choice=1 ORDER BY ordinal""",
         (key,),
     )
-    render_parts(rows, output)
+    parts = []
+    for name, utc, seconds in rows:
+        if not isinstance(name, str) or not name.endswith(".mp3"):
+            raise ValueError("invalid audio path")
+        path = (root / name).resolve(strict=True)
+        if shared_original(str(path), root) is None:
+            raise ValueError("invalid audio path")
+        parts.append((path, utc, seconds))
+    render_parts(parts, output)
+
+
+def _open_part(name, flags):
+    return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
 
 def render_parts(rows, output):
     """Join ordered (local file, UTC, duration) rows and shorten long pauses."""
     end = None
     ffmpeg = ["ffmpeg", "-nostdin", "-loglevel", "error", "-xerror", "-threads", "1"]
+    ffmpeg.extend(["-protocol_whitelist", "pipe"])
     pcm = ["-ar", "16000", "-ac", "1", "-f", "s16le"]
     with tempfile.TemporaryFile() as audio:
         for file, utc, seconds in rows:
@@ -714,13 +730,17 @@ def render_parts(rows, output):
                 gap = min(1, max(0, (start - end).total_seconds()))
                 audio.write(bytes(2 * round(16000 * gap)))
                 audio.flush()
-            diagnostics.run_program(
-                [*ffmpeg, "-f", "mp3", "-i", file, *pcm, "pipe:1"],
-                stdout=audio,
-                stderr=subprocess.PIPE,
-                check=True,
-                timeout=180,
-            )
+            with open(file, "rb", opener=_open_part) as source:
+                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    raise ValueError("invalid audio file")
+                diagnostics.run_program(
+                    [*ffmpeg, "-f", "mp3", "-i", "pipe:0", *pcm, "pipe:1"],
+                    stdin=source,
+                    stdout=audio,
+                    stderr=subprocess.PIPE,
+                    check=True,
+                    timeout=180,
+                )
             end = start + timedelta(seconds=seconds or 0)
         if not audio.tell():
             raise ValueError("no playable parts")
@@ -822,7 +842,7 @@ def _run(args, query):
                 _vote(db, args.vote, args.output)
                 return 0
             if args.play is not None:
-                _render(db, args.play, args.output)
+                _render(db, args.play, args.output, args.database.resolve(strict=True).parent)
                 return 0
             if args.list or args.words is not None:
                 rows = _search(db, args.words)
