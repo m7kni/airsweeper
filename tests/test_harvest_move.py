@@ -108,6 +108,40 @@ def test_move_reader_inputs(tmp_path):
     bundles.verify(folder, digest)
 
 
+def test_move_fast_pair_inputs(tmp_path):
+    import numpy as np
+    from scipy.signal import resample_poly
+
+    from airsweeper.harvest.move import decide
+    from airsweeper.synth.fast_pair import bursts
+    from airsweeper.synth.scene import mix, write_scene
+
+    rng = np.random.default_rng(61)
+    wave = resample_poly(bursts(rng, 1), 500000, 614400)
+    iq = 0.4 * wave + mix([], 0, 500000, 1, rng, noise_rms=0.001)
+    write_scene(tmp_path, "pair", iq, 200000000, 500000)
+    row = {
+        "metadata": str(tmp_path / "pair.sigmf-meta"),
+        "channels": ["200000000:155000:fast-pair", "200200000:15000:observe"],
+        "memory_mib": 512,
+    }
+    folder = tmp_path / "sealed"
+    recording.record({"release": "old"}, row, folder, folder)
+    tools = {"runtime": {"python": "synthetic"}, "readers": {"fast-pair": {}, "observe": {}}}
+    old = inventory(tmp_path, "old", Path(harvest.__file__).parents[1], tools)
+    with bundles.immutable(folder / "harvest.db") as db:
+        for source in (
+            "detectors/fast_pair.py",
+            "framing.py",
+            "packet_rules.py",
+            "data/packets/repeated-fsk-header.toml",
+        ):
+            new = {**old, "release": "new", "files": {**old["files"], source: "a" * 64}}
+            report = decide(row, db, old, new, rerun=set(), keep={})
+            assert report["readers"]["fast-pair"] == {"action": "rerun", "reason": source}
+            assert report["readers"]["observe"]["action"] == "adopt", source
+
+
 def test_move_reader_inputs_exclude_planner(monkeypatch):
     from airsweeper.harvest import decode, move
 
