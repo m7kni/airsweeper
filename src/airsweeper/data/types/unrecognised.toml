@@ -16,22 +16,6 @@ recognition = "none"
 description = "Very weak and slow amateur beacons."
 reason = "A transmission lasts nearly two minutes, longer than a typical sweep recording. You can select WSPR when listening."
 
-[ft4]
-label = "FT4"
-kind = "signal"
-parent = "amateur"
-recognition = "none"
-description = "A faster relative of FT8, used in contests."
-reason = "You can select FT4 when listening. The sweep checks FT8 timing and tones, not the faster four-tone FT4 pattern."
-
-[js8]
-label = "JS8Call"
-kind = "signal"
-parent = "amateur"
-recognition = "none"
-description = "Keyboard messages based on FT8."
-reason = "You can select JS8 when listening. The sweep does not check the sync patterns for its different speeds."
-
 [olivia]
 label = "Olivia and other MFSK"
 kind = "signal"
@@ -54,7 +38,7 @@ kind = "signal"
 parent = "amateur"
 recognition = "none"
 description = "Digital voice for amateur radio."
-reason = "FreeDV has several modes. The sweep does not check their different frame patterns."
+reason = "The sweep checks the RADE V2 waveform separately, not other FreeDV modes."
 
 [tetrapol]
 label = "TETRAPOL"

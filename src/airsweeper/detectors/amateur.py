@@ -411,6 +411,7 @@ class Ft8:
     needs: tuple[str, ...] = ()
     facts: Mapping[str, Fact] = {"signals": Fact("signals", 1, 100)}
 
+    sync = COSTAS
     HITS = 13  # of the 14 tones of two arrays; noise does this in 7 channels of a million
     CONTRAST_DB = 6.0
 
@@ -437,7 +438,7 @@ class Ft8:
         rows = power.shape[0] - 4 * 6
         hits = np.zeros((rows, loudest.shape[1]), np.int16)
         contrast = np.zeros((rows, loudest.shape[1]), np.float32)
-        for k, tone in enumerate(COSTAS):
+        for k, tone in enumerate(self.sync):
             here = slice(4 * k, 4 * k + rows)
             right = tones[tone, here] >= loudest[here]
             hits += right
@@ -453,7 +454,7 @@ class Ft8:
         columns = np.flatnonzero(good.any(axis=0))
         signals = 1 + int(np.count_nonzero(np.diff(columns) > 8))  # one signal is 8 tones wide
         yield Evidence(
-            "ft8",
+            self.name,
             Certainty.MEASURED,
             score_db(float(depth[good].max()) - self.CONTRAST_DB),
             {"signals": signals, "carries": "data"},
