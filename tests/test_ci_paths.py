@@ -33,7 +33,12 @@ def classify(
 ) -> set[str]:
     """Compare a deletion and additions, reading exactly the outputs consumed by CI."""
     step = WORKFLOW.read_text().split("- id: paths\n", 1)[1].split("run: |\n", 1)[1]
-    script = dedent(step.split("\n      - ", 1)[0])
+    block = []
+    for line in step.splitlines():
+        if line.strip() and not line.startswith("          "):
+            break
+        block.append(line)
+    script = dedent("\n".join(block))
     env = {"PATH": os.environ["PATH"], "HOME": str(root), "GIT_CONFIG_NOSYSTEM": "1"}
 
     def git(*args: str) -> None:
