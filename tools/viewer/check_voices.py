@@ -101,6 +101,32 @@ def check(page, viewer):
     expect(target).not_to_contain_text("Example violet")
     page.get_by_text("Voice settings for this call", exact=True).click()
     assert viewer.pg.execute("SELECT count(*) FROM radio.voice_profile").fetchone() == (0,)
+
+    # Both pages refer to the same profile. The earlier page has already read
+    # the old name when the operator saves a new one on the visible page.
+    load(viewer, calls.long())
+    files = keys(viewer)
+    first, current = files["ex-long-0.mp3"], files["ex-long-225.mp3"]
+    voices.seed(viewer.pg, current)
+    viewer.pg.execute("""INSERT INTO radio.voice_turn(
+        event_id,ordinal,conversation,model,label,first_sample,stop_sample,profile)
+        SELECT e.id,1,m.conversation,'fixture','speaker 1',0,48000,p.id
+        FROM radio.event e JOIN radio.conversation_members m ON m.call=e.id
+        CROSS JOIN radio.voice_profile p WHERE e.event_key=%s""", (first,))
+    visit(page, viewer, f"#/calls?item={current}")
+    here = line(page, current)
+    expect(here.locator("summary")).to_be_visible()
+    _hold_reply(page, "side=before")
+    page.get_by_role("button", name="earlier calls").click()
+    until(page, "typeof window.release === 'function'")
+    here.locator("summary").click()
+    here.get_by_label("Private voice name").fill("Example blue")
+    here.get_by_role("button", name="Save name").click()
+    expect(here.locator("summary")).to_contain_text("Example blue")
+    page.evaluate("release()")
+    expect(line(page, first).locator("summary"), "An older page lost the saved name").to_contain_text(
+        "Example blue"
+    )
     page.get_by_role("button", name="Delete profiles on this channel").scroll_into_view_if_needed()
 
 
