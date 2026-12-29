@@ -9,7 +9,7 @@ from airsweeper.listen_bursts import spans as transmissions
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_srd"
-VERSION = 6
+VERSION = 7
 MODES = {
     "cc-50000": ("CRC-16/CMS", "unwhitened length, body, big-endian CRC", 1),
     "fhss-23000": ("CRC-16/ARC", "58 octets, little-endian CRC", 0),
@@ -85,6 +85,7 @@ def bursts(iq, rate, mode):
     narrow = mode in {"mbus-2400", "mbus-n-b", "v23-kermit", "wize-ld1200"}
     # A key is pressed at any distance, so its repeats can differ by 10 dB within a second.
     pad = {
+        "fhss-23000": 0.001,
         "paired-fsk": 0.001,
         "paired-2400": 0.001,
         "mbus-n-b": 0.003,
@@ -93,6 +94,10 @@ def bursts(iq, rate, mode):
     bursts = srd._bursts(
         channel, slow=narrow, background=bool(pad), pad_s=pad or 0.00015, maximum=None
     )
+    if mode == "fhss-23000":
+        # The background gate finds weak hops beside louder transmissions,
+        # but can join neighbouring bursts. Keep the original edges too.
+        bursts.extend(srd._bursts(channel, maximum=None))
     for burst in sorted(bursts, key=lambda b: b.start_s):
         if np.median(abs(burst.track)) > limit:
             continue
@@ -129,6 +134,7 @@ def frames(iq, rate, mode, *, ramses_counts=None, ramses_owned=None):
 
 
 def _fixed_frames(iq, rate, mode, *, ramses_counts=None, ramses_owned=None):
+    last_hop = {}
     for burst in bursts(iq, rate, mode):
         seen = set()
         for spec in srd.MODES:
@@ -141,6 +147,12 @@ def _fixed_frames(iq, rate, mode, *, ramses_counts=None, ramses_owned=None):
                     continue
                 lead = burst.lead_s if spec.name in {"Paired", "Sum8", "NB", "CC"} else 0
                 delay = max(0.0, burst.start_s - lead + frame.onset / baud)
+                if mode == "fhss-23000":
+                    # The two gates can place the same onset slightly apart.
+                    # A complete hop takes over 25 ms.
+                    if delay - last_hop.get(frame.wire, -1) < 0.012:
+                        continue
+                    last_hop[frame.wire] = delay
                 key = round(delay * rate), frame.wire
                 if key not in seen:
                     seen.add(key)
