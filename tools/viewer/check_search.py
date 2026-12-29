@@ -537,6 +537,41 @@ def times(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_role("heading", name="Nothing matched")).to_be_visible()
 
 
+def recorded_night(page: Page, viewer: Viewer) -> None:
+    """Eleven daytime recordings must not hide an older evening."""
+    from tools.viewer.check_player import until
+
+    page.clock.set_fixed_time(datetime(2025, 11, 14, 12, tzinfo=UTC))
+    viewer.pg.execute(
+        """INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
+        SELECT lpad(n::text,32,'0')::uuid,'/invented/day'||n,'EX-Receiver-1',
+            '2025-11-01T12:00Z'::timestamptz+n*interval '1 day'
+            + CASE WHEN n=0 THEN interval '8 hours' ELSE interval '0' END,
+            600,150000000,2400000 FROM generate_series(0,11) n"""
+    )
+    visit(page, viewer)
+    preset = page.get_by_role("button", name="Last recorded night", exact=True)
+    preset.press("Enter")
+    until(
+        page,
+        "location.hash.includes('from=') || document.body.innerText.includes('No recorded night')",
+    )
+    params = parse_qs(urlsplit(page.url).fragment.partition("?")[2])
+    assert "from" in params, "Daytime recordings hid the last recorded night"
+    assert datetime.fromisoformat(params["from"][0]) == datetime(2025, 11, 1, 18, tzinfo=UTC)
+    assert datetime.fromisoformat(params["to"][0]) == datetime(2025, 11, 2, 8, tzinfo=UTC)
+
+    # Before the first recording, keep the current query and allow another attempt.
+    page.clock.set_fixed_time(datetime(2025, 10, 1, 12, tzinfo=UTC))
+    visit(page, viewer, "#/search?q=kettle")
+    settled(page)
+    original = page.url
+    preset.press("Space")
+    expect(page.get_by_text("No recorded night was found.")).to_be_visible()
+    expect(preset).to_be_enabled()
+    assert page.url == original
+
+
 def query_aids(page: Page, viewer: Viewer) -> None:
     """Suggestions come from the viewer and shortcuts go through the ordinary results list."""
     from tools.viewer.check_player import until  # check_player uses this module's fixtures
@@ -560,6 +595,8 @@ def query_aids(page: Page, viewer: Viewer) -> None:
     completed = 'kettle tag:"sample marker"'
     until(page, suggestion, arg=completed)
     assert not page.evaluate(suggestion, 'kettle tag:"other marker"')
+    box(page).fill(completed + ' tag:"other m')
+    until(page, suggestion, arg=completed + ' tag:"other marker"')
     # Chromium's native popup is not in the page DOM. Submit its offered value the usual way.
     search(page, completed)
     expect(page.get_by_role("button", name="Remove the filter Tag: sample marker")).to_be_visible()
@@ -1272,6 +1309,7 @@ def check(page: Page, viewer: Viewer) -> None:
         news_after_coming_back,
         resized,
         times,
+        recorded_night,
         query_aids,
         states_of_the_count,  # last, because it adds ten thousand items
     ):
@@ -1319,3 +1357,20 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     page.go_back()  # as Alt and Left do. A browser without a window has no such key
     expect(count(page)).not_to_have_text("5 items")
     expect(box(page)).to_have_value("")
+    quoted_terms(page)
+
+
+def quoted_terms(page: Page) -> None:
+    from tools.viewer.check_player import until
+
+    box(page).focus()
+    for prefix in ('tag:"sample marker" ', '"blue kettle" '):
+        page.keyboard.type(prefix + "sn")
+        until(
+            page,
+            "value => [...document.querySelector('#q').list.options].some(o => o.value === value)",
+            arg=prefix + "snr>=",
+        )
+        expect(box(page)).to_be_focused()
+        page.keyboard.press("Control+a")
+        page.keyboard.press("Backspace")
