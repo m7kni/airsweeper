@@ -448,6 +448,8 @@ function waterfallView(picture, initial, recording, current, marks = []) {
     el("div", { class: "controls" }, el("label", {}, floorLabel, floor), el("label", {}, ceilingLabel, ceiling), resetScale,
       el("label", {}, "From (MHz)", from), el("label", {}, "To (MHz)", to),
       el("button", { type: "button", onclick: applyRange }, "Apply range"), resetZoom), host, status);
+  const gaps = initial.gaps;
+  if (gaps.length) picture.append(el("p", { class: "quiet" }, `Lines across mark where samples are missing: ${gaps.slice(0, 50).map(([at, lost]) => `${lasting(lost)} at ${at.toFixed(2)} s`).join(", ")}${gaps.length > 50 ? `, and ${gaps.length - 50} more` : ""}. Times after a gap are too early by its length.`));
   let data = initial, request = 0;
   const chart = waterfall(host, marks, zoom, Number(floor.value), Number(ceiling.value));
   resetZoom.disabled = true;
@@ -575,7 +577,7 @@ async function signal(mine, id) {
     el("section", { class: "panel" }, el("h2", {}, "Each time it was heard"), s.observations.map(reading)),
     el("div", { class: "two" },
       s.band_detail ? el("section", { class: "panel" }, el("h2", {}, "What the band plan says"), facts([["Band", s.band_detail.name], ["From", `${mhz(s.band_detail.low_hz)} MHz`], ["To", `${mhz(s.band_detail.high_hz)} MHz`], ["Expected", s.band_detail.types.map((t) => t.label).join(", ")], ["Channel spacing", s.band_detail.raster_hz ? width(s.band_detail.raster_hz) : ""], ["Channel", s.channel], ["Allocated to", s.allocated_to.join(", ")], ["Source", s.band_detail.source]])) : null,
-      s.neighbours.length ? el("section", { class: "panel" }, el("h2", {}, "Close by"), table([["Frequency (MHz)", { num: true }], ["Name"], ["Certainty"]], s.neighbours.map((n) => ({ href: `#/signal/${n.id}`, cells: [el("a", { href: `#/signal/${n.id}` }, mhz(n.centre_hz)), label(n), level(n.certainty)] })))) : null)].filter(Boolean));
+      s.neighbours.length ? el("section", { class: "panel" }, el("h2", {}, "Close by"), table([["Frequency (MHz)", { num: true }], ["Name"], ["Certainty"]], s.neighbours.map((n) => ({ href: `#/signal/${n.id}`, cells: [el("a", { href: `#/signal/${n.id}` }, mhz(n.centre_hz)), label(n), level(n.certainty, n.disputed)] })))) : null)].filter(Boolean));
   if (best) showWaterfall(best);
   capability.then((s) => {
     if (mine !== turn || !s?.conversation_search) return;
@@ -659,7 +661,6 @@ async function recordings(mine, id) {
       const data = await get(`waterfall/${id}`, { columns: waterfallColumns });
       if (mine !== turn) return;
       repaint = waterfallView(picture, data, id, () => mine === turn);
-      if (data.gaps.length) picture.after(el("p", { class: "quiet" }, `Lines across mark where samples are missing: ${data.gaps.slice(0, 50).map(([at, lost]) => `${lasting(lost)} at ${at.toFixed(2)} s`).join(", ")}${data.gaps.length > 50 ? `, and ${data.gaps.length - 50} more` : ""}. Times after a gap are too early by its length.`));
     } catch (error) {
       if (mine === turn) picture.replaceChildren(el("p", { class: "quiet" }, error.message));
     }

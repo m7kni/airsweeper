@@ -31,7 +31,18 @@ ROLES = {
     "thumb": ".png",
     "audio": ".mp3",
 }
+WARNINGS = {
+    "disputed": "Disputed identification",
+    "capped": "Experimental detector limited the name to likely",
+    "suspect": "Possible receiver interference",
+    "hint": "Possible type only",
+    "clip": "Clipped samples",
+    "dropped": "Samples lost",
+    "detector_failures": "Detector failures",
+}
 MEASUREMENTS = {
+    **{key: (label, "", 1) for key, label in WARNINGS.items()},
+    "clip": (WARNINGS["clip"], "%", 100),
     "width_hz": ("Width", " Hz", 1),
     "occupied_hz": ("Occupied width", " Hz", 1),
     "snr_db": ("Signal strength", " dB", 1),
@@ -177,6 +188,8 @@ def measurement(key: str, value: object) -> str:
     label, unit, scale = MEASUREMENTS.get(key, (key.replace("_", " "), "", 1))
     if isinstance(value, bool):
         text = "Yes" if value else "No"
+    elif key == "clip" and isinstance(value, (int, float)) and 0 < value < 0.00001:
+        text = "<0.001%"
     elif isinstance(value, (int, float)):
         text = display_number(value * scale) + unit
     elif key == "waveform" and isinstance(value, list):
@@ -360,6 +373,22 @@ def publish(db: sqlite3.Connection, site: Path) -> None:
             esc(f"{source} · {certainty_label(LEVELS[level])} · {method}")
             for source, level, method in identifications
         ]
+        # The measurements below describe only the best sighting. A weaker
+        # visit can still have a warning, even when it has no retained clip.
+        warnings = ""
+        if count > 1:
+            keys = ",".join("?" for _ in WARNINGS)
+            totals = dict(
+                db.execute(
+                    f"""SELECT j.key,count(*) FROM sightings s, json_each(s.measurements) j
+                        WHERE s.slug=? AND s.source IN ('Survey','Sensitive scan')
+                        AND j.key IN ({keys}) AND j.value != 0 GROUP BY j.key""",
+                    (slug, *WARNINGS),
+                )
+            )
+            notes = [f"{label}: {totals[k]:,}" for k, label in WARNINGS.items() if k in totals]
+            if notes:
+                warnings = f"<p>Sightings with warnings: {' · '.join(notes)}</p>"
         facts = json.loads(best["measurements"])
         if best["source"] != "Imported":
             facts["Frequencies (MHz)"] = ", ".join(
@@ -398,7 +427,7 @@ def publish(db: sqlite3.Connection, site: Path) -> None:
         pictures, examples = plates(db, site, slug, used)
         body = f"""<p>{summary}</p><p>{esc(display_time(first))} to {esc(display_time(last))}</p><p>Entry <code>{slug}</code></p>
 <blockquote>{esc(row["note"])}</blockquote>{earlier}<h2>Identification</h2><p>{"<br>".join(display_methods)}</p>
-{activity}<h2>Measurements</h2><dl>{details}</dl><h2>Examples</h2>{pictures or "<p>No clips kept.</p>"}"""
+{warnings}{activity}<h2>Measurements</h2><dl>{details}</dl><h2>Examples</h2>{pictures or "<p>No clips kept.</p>"}"""
         put(site / path, page(name, body, "../"))
         thumb = next((x["thumb"] for x in examples if x.get("thumb")), None)
         image = f'<img loading="lazy" alt="" src="{thumb}">' if thumb else ""
