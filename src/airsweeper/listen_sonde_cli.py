@@ -51,20 +51,21 @@ def records(lines, mode):
             fields = next(listen_sondes.records(line, kind.lower()), None)
         except RecursionError:
             fields = None
-        raw = fields["telemetry"] if fields else {}
+        if fields is None:
+            try:
+                item = json.loads(line)
+            except ValueError, RecursionError:
+                item = None
+            if isinstance(item, dict) and item.get("encrypted"):
+                continue
+            raise ReaderError(f"{IQ_PROGRAMS[mode][0]} incompatible JSON")
+        raw = fields["telemetry"]
         if not (
             raw.get("type") == kind
             and isinstance(raw.get("id"), str)
             and raw["id"].strip()
             and type(raw.get("frame")) is int
         ):
-            if fields is None:
-                try:
-                    item = json.loads(line)
-                except ValueError, RecursionError:
-                    item = None
-                if isinstance(item, dict) and item.get("encrypted"):
-                    continue
             raise ReaderError(f"{IQ_PROGRAMS[mode][0]} incompatible JSON")
         fields["type"] = mode
         if "position_format" in fields:
