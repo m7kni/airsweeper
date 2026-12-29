@@ -534,6 +534,10 @@ DF11, DF17 and DF18 frames with zero CRC remainder. None of these modes saves ai
 identities, positions or message text. The programs omit rejected frames, so failed
 frame counts are unavailable.
 
+`acarsdec` measures the AM envelope after carrier removal. The audio input uses the same
+scale in every window, clipping at unit amplitude. Compare levels at the same receiver
+gain. They are not calibrated radio power readings.
+
 Times mark the start of a window, not the instant of reception. Windows last up to two
 seconds for `readsb` and 30 seconds otherwise. A frame crossing a boundary can be missed.
 A failed process fails the stretch. Use the built-in readers for frame timing.

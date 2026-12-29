@@ -118,7 +118,10 @@ def _input(mode, hz, part):
         # AM envelope, four samples per 12 kHz input tick. Remove the carrier.
         samples = np.abs(part)
         samples -= samples.mean()
-        args = _ACARS
+        # acarsdec measures the PCM level. Keep unit amplitude at full scale
+        # across windows and saturate overloads rather than wrapping int16.
+        np.clip(samples, -1, 1, out=samples)
+        return _ACARS, np.rint(samples * 32767).astype("<i2").tobytes()
     else:
         samples = np.ascontiguousarray(part, dtype=np.complex64).view(np.float32)
         if mode == "readsb":
