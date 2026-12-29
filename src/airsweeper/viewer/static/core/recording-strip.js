@@ -6,6 +6,7 @@ import { redraw } from "./focus.js";
 import { mhz, seconds } from "./format.js";
 import { anchor, button } from "./parts.js";
 import { full } from "./time.js";
+import { watchChanges } from "./events.js";
 import { toast } from "./toast.js";
 
 let box, status, timer, request, update;
@@ -97,6 +98,7 @@ export async function refresh(started) {
     failed = { available: false, reason: signal.aborted ? "The radio service did not answer in time." : error.message };
   }
   if (current !== request) return;
+  request = null;
   checking = Boolean(failed) || !found?.available;
   // A missed poll or recording lookup is not proof that a radio's streams have ended.
   status = found ?? (status?.available ? status : failed);
@@ -113,7 +115,8 @@ export async function refresh(started) {
   const delay = failures > 1
     ? Math.min(interval * 2 ** (failures - 1), ceiling) * (0.8 + Math.random() * 0.2)
     : interval;
-  timer = setTimeout(refresh, delay);
+  // A radio can finish independently. Keep the timed check while busy or retrying.
+  if (frequent || failures) timer = setTimeout(refresh, delay);
   update?.(status);
 }
 
@@ -136,6 +139,7 @@ export default {
     }).observe(box);
     document.querySelector("#zone").addEventListener("change", () => { previous = null; draw(); });
     setInterval(() => { if (!box.hidden) elapsed(); }, 1000);
+    watchChanges("recording", () => { if (!request && !failures) refresh(); }, 15000);
     refresh();
   },
 };

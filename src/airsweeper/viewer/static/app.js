@@ -72,14 +72,23 @@ function top(at, title, sub, right) {
 
 // One badge for the whole inbox. Do not interrupt listening for every reception.
 const unread = h("span", { class: "badge", role: "status", hidden: true });
+let readingBadge = false;
+let badgeDue = false;
 async function refreshBadge() {
   if (document.hidden) return;
+  if (readingBadge) { badgeDue = true; return; }
+  readingBadge = true;
+  badgeDue = false;
   try {
     const response = await get("/alerts/count");
+    if (badgeDue) return;
     unread.hidden = !response.unread;
     unread.textContent = response.unread ? String(response.unread) : "";
   } catch {
-    unread.hidden = true;
+    if (!badgeDue) unread.hidden = true;
+  } finally {
+    readingBadge = false;
+    if (badgeDue) refreshBadge();
   }
 }
 const drawSidebar = startSidebar(unread);

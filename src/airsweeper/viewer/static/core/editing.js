@@ -3,6 +3,7 @@ import { link } from "./address.js";
 import { get, send } from "./api.js";
 import { edit } from "./dialog.js";
 import { h } from "./dom.js";
+import { watchChanges } from "./events.js";
 import { count } from "./format.js";
 import { schemeName } from "./names.js";
 import { button, field } from "./parts.js";
@@ -28,14 +29,24 @@ export async function finish(reply, status) {
     try { await put(`${path}/cancel`); } catch (error) { toast(error.message); cancel.disabled = false; }
   }, { cls: "small" });
   const by = Date.now() + 120_000;
-  let job;
   try {
     do {
-      job = await get(path);
-      const active = ["waiting", "running"].includes(job.state);
-      status?.replaceChildren(`${count(job.progress)} of ${count(job.total)} checked`, ...(active ? [" ", cancel] : []));
-      if (!active) return { ...await get(changePath(reply.id)), jobState: job.state, error: job.error };
-      await new Promise((done) => setTimeout(done, 350));
+      // Subscribe before reading: even ready during the GET means the reply may be stale.
+      let stop, deadline;
+      const changed = new Promise((wake) => {
+        stop = watchChanges("job", wake, 350);
+        deadline = setTimeout(wake, by - Date.now());
+      });
+      try {
+        const job = await get(path);
+        const active = ["waiting", "running"].includes(job.state);
+        status?.replaceChildren(`${count(job.progress)} of ${count(job.total)} checked`, ...(active ? [" ", cancel] : []));
+        if (!active) return { ...await get(changePath(reply.id)), jobState: job.state, error: job.error };
+        await changed;
+      } finally {
+        stop();
+        clearTimeout(deadline);
+      }
     } while (Date.now() < by);
     throw new Error("The job is still running.");
   } catch (error) {

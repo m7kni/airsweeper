@@ -1,5 +1,6 @@
 // A separate reading, never a replacement for the first. The server owns clip permission.
 import { get, send } from "../core/api.js";
+import { nextChange, version } from "../core/events.js";
 import { h, styles } from "../core/dom.js";
 import { apply, publicItem } from "../core/editing.js";
 import { button } from "../core/parts.js";
@@ -58,7 +59,7 @@ function form(item, path, state, signal) {
   const note = h("p", { class: "small", role: "status" });
   const result = h("div"), history = h("div"), progress = h("div", { class: "acts" });
   const interval = () => ({ start_ms: start.valueAsNumber, end_ms: end.valueAsNumber, offset_hz: offset.valueAsNumber, clip: clip.value });
-  let sound = null, timer;
+  let sound = null;
   const stop = () => {
     if (!sound) return;
     const context = sound;
@@ -70,7 +71,7 @@ function form(item, path, state, signal) {
   };
   // The player coordinates sound through in-page audio elements, not through Web Audio.
   const preview = h("audio", { hidden: true, on: { pause: () => { if (preview.paused) stop(); } } });
-  signal.addEventListener("abort", () => { clearTimeout(timer); stop(); }, { once: true });
+  signal.addEventListener("abort", stop, { once: true });
   const setEndMin = () => { end.min = start.validity.valid ? start.valueAsNumber + 100 : 100; };
   start.addEventListener("input", setEndMin);
   const setClip = () => {
@@ -126,12 +127,14 @@ function form(item, path, state, signal) {
     run.disabled = true;
     progress.replaceChildren(meter, cancel);
     const poll = async () => {
+      const before = version("job");
       const job = await get(`/jobs/${id}`, {}, signal);
       if (["running", "waiting"].includes(job.state)) {
         meter.max = job.total;
         meter.value = job.progress;
         note.textContent = job.state === "waiting" ? "Waiting for the decoder" : ["Preparing the decoder", "Reading samples", "Saving reading"][job.progress];
-        if (!signal.aborted) timer = setTimeout(() => poll().catch(fail), 400);
+        if (before === version("job")) await nextChange("job", signal, 400);
+        if (!signal.aborted) poll().catch(fail);
       } else {
         progress.replaceChildren();
         show(await get(path, {}, signal), id);
