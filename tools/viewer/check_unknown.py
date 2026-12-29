@@ -1,5 +1,6 @@
 """Review an invented family, leave out the weakest burst, then tag the rest."""
 
+import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -14,7 +15,7 @@ from playwright.sync_api import Page, expect
 
 from airsweeper import listen_search, listen_store
 from airsweeper.harvest import leases
-from airsweeper.viewer import migrate
+from airsweeper.viewer import migrate, signal_embedding
 from airsweeper.viewer.settings import Settings
 from tests.viewer import data
 from tests.viewer.data import servers
@@ -22,6 +23,7 @@ from tests.viewer.test_edits import World
 from tests.viewer.test_media_catalogue import CENTRE, RATE, digest
 from tests.viewer.test_signal import Bench, Cut
 from tests.viewer.test_unknown import family as make_family
+from tests.viewer.test_waveforms import local_tools
 from tools.viewer.check_edits import activate
 from tools.viewer.check_player import until
 from tools.viewer.check_recordings import _job
@@ -75,16 +77,22 @@ def viewer_settings(folder: Path, pg: psycopg.Connection) -> Iterator[str]:
     with TemporaryDirectory(dir=folder) as temp:
         world = World(pg, Path(temp), folder / "viewer.toml", cast(Settings, settings))
         bench = Bench(world, Path(temp) / "sets")
-        shape = {"modulation": "ook", "width_hz": 6000, "duration_s": 0.02, "repeat_seconds": 5}
+        shape = {"modulation": "ook", "width_hz": 6000, "duration_s": 0.25, "repeat_seconds": 5}
         bench.load(
             ("", "observations", "unknown", CENTRE, 20, shape | {"snr_db": 40}),
             ("", "observations", "unknown", CENTRE, 25, shape | {"snr_db": 50}),
             alone=True,
         )
-        bench.write([Cut(20, 0.04), Cut(25, 0.04)], info={"recording_uid": digest("recording 1")})
+        bench.write(
+            [Cut(20, 0.25, rate=48000), Cut(25, 0.25, rate=48000)],
+            info={"recording_uid": digest("recording 1")},
+        )
         with ThreadPoolExecutor(1) as pool:
             assert pool.submit(bench.read).result(90)
-        yield f"[viewer.roots.clips]\nprefix='/invented/sets'\nfolder='{bench.root}'\n"
+        yield (
+            f"[viewer.roots.clips]\nprefix='/invented/sets'\nfolder='{bench.root}'\n"
+            f"[viewer.ml]\nwaveform_directory='{local_tools(Path(temp))}'\n"
+        )
 
 
 def _waterfall(page: Page) -> None:
@@ -162,6 +170,16 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     )
     assert needed <= available, (needed, available)
 
+    # Supply a synthetic pair in the active space. The separate database integration
+    # test builds real vectors from longer cuts with the optional CPU interpreter.
+    viewer.pg.execute(
+        """INSERT INTO viewer_derived.signal_embedding
+            (recording,key,space,set_id,seal,clip_hash,vec)
+        SELECT u.recording,u.key,%s,s.id,s.seal,c.sha256,array_fill(0.1::real,ARRAY[132])::vector
+        FROM viewer_derived.unknown_signal u JOIN viewer_derived.clip_set s USING(recording)
+        JOIN viewer_derived.clip c ON c.set_id=s.id AND c.start=u.t WHERE u.modulation='ook'""",
+        ("waveform-v1:" + signal_embedding.MODEL_HASH,),
+    )
     visit(page, viewer, "#/unknown?modulation=ook")
     frequency_field = page.get_by_label("Frequency (MHz)")
     expect(page.locator('#unknown-freq_hz option[value="150"]')).to_have_count(1)
@@ -176,6 +194,17 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     expect(page.get_by_role("meter", name="1 to <10 s", exact=True)).to_have_attribute("value", "2")
     expect(page.get_by_text("Middle 50%: 42.5 to 47.5 dB")).to_be_visible()
     _waterfall(page)
+    press(button("Find similar waveforms"))
+    expect(page.get_by_text("Similar shapes (unverified)")).to_be_visible()
+    shape_link = page.locator('a[href^="#/compare?"]')
+    expect(shape_link).to_have_count(1)
+    if not keys and (shots := os.getenv("WAVEFORM_SHOTS")):
+        page.screenshot(path=Path(shots) / f"waveform-{viewer.theme}.png", full_page=True)
+    press(shape_link)
+    for side, second in zip("AB", (25, 20), strict=True):
+        panel = page.get_by_role("region", name=f"Signal {side}")
+        expect(panel.get_by_label("Start sample")).to_have_value(str(second * RATE))
+    visit(page, viewer, "#/unknown?modulation=ook")
     press(page.get_by_role("link", name="Clear signals", exact=True))
     pick = page.get_by_role("checkbox", name="Compare")
     expect(pick).to_have_count(2)

@@ -473,13 +473,12 @@ def block_rows(bits: Ints) -> Ints | None:
         columns = grid.T.copy()
         _fix(columns, HAMMING_COLUMNS)
         grid = columns.T.copy()
-        if not _fix(grid, HAMMING_ROWS).any():
-            break
-    if np.bitwise_xor.reduce(grid * HAMMING_ROWS, axis=1).any():
-        return None
-    if np.bitwise_xor.reduce(grid.T * HAMMING_COLUMNS, axis=1).any():
-        return None
-    return grid[:9, :11].ravel()
+        # Hamming (15,11) is perfect: after this every row passes, right or wrong.
+        # Only the columns can tell whether errors are left.
+        _fix(grid, HAMMING_ROWS)
+        if not np.bitwise_xor.reduce(grid.T * HAMMING_COLUMNS, axis=1).any():
+            return grid[:9, :11].ravel()
+    return None
 
 
 def block_decode(bits: Ints) -> Ints | None:
@@ -885,6 +884,12 @@ def _ysf(bank: Bank) -> tuple[Reading, ...] | None:
     hits = evenly(symbols.hits(levels_of(YSF_SYNC), 0.82), 480 * symbols.sps, symbols.sps)
     if len(hits) < 2:
         return None
+    # A frame clock alone can line up unrelated peaks. The signed level spacing
+    # should stay within a quarter of the typical spacing across a transmission.
+    inner = float(np.median([hit.inner for hit in hits]))
+    hits = [hit for hit in hits if abs(hit.inner - inner) <= 0.25 * abs(inner)]
+    if len(hits) < 2:
+        return None
     blocks = [block for hit in hits if (block := symbols.read(hit, 20, 100)) is not None]
     kinds: Counter[str] = Counter()
     if blocks:
@@ -901,7 +906,7 @@ def _ysf(bank: Bank) -> tuple[Reading, ...] | None:
             # header and end frames say nothing of the content until a call frame does
             kinds["data" if number(data[22:24]) == 1 else "voice"] += 1
     passed = sum(kinds.values())
-    if passed < 2 and len(hits) < 3:
+    if not passed or (passed < 2 and len(hits) < 3):
         return None
     facts: dict[str, float | str | bool] = {
         "symbol_rate": 4800,
@@ -1217,7 +1222,7 @@ class DigitalVoice:
     """One detector for all these modes, because "none of them" is a finding too."""
 
     name = "fourfsk"
-    version = 3
+    version = 4
     scope = "channel"
     types = ("dmr", "dpmr", "nxdn", "p25-1", "p25-2", "ysf", "dstar", "m17", "digital-voice")
     needs = ()

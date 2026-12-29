@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from airsweeper.catalogue import Observed
+from airsweeper.detectors import fourfsk as detector
 from airsweeper.model import Certainty
 from airsweeper.synth import fourfsk, generators
 from airsweeper.synth.base import IQ, Generator, fm, fsk4, speech, unit
@@ -186,6 +187,19 @@ def test_generators_match_published_words() -> None:
     assert fourfsk.reed_solomon([1] + [0] * 15, 8, 6, 0x43)[16:18] == [0o51, 0o45]
 
 
+def test_block_repair_continues_until_the_columns_pass() -> None:
+    # The first pass turns the two wrong bits in one column into a wrong row.
+    # Only a second look at the columns can put it right.
+    sent = np.random.default_rng(3).integers(0, 2, 96).astype(np.uint8)
+    air = fourfsk.bptc(sent)
+    places = np.arange(1, 196) * 181 % 196
+    for row, column in ((0, 0), (1, 0), (0, 1), (2, 1)):
+        air[places[15 * row + column]] ^= 1
+    read = detector.block_decode(air.astype(np.int64))
+    assert read is not None
+    assert read.tolist() == sent.tolist()
+
+
 @pytest.mark.parametrize("errors", [0, 2])
 def test_isolated_dmr_beacon_needs_exact_sync(errors: int) -> None:
     from functools import partial
@@ -216,3 +230,27 @@ def test_no_dmr_sync_on_noise() -> None:
     iq = mix([], 0, 48_000, 2, np.random.default_rng(42))
     channel = Channel(candidate, 48_000, iq, spans, 0.0001)
     assert not list(DigitalVoice().examine(channel, Context(0, 48_000, 2)))
+
+
+@pytest.mark.parametrize("case", ["unchecked", "polarity", "deviation", "consistent"])
+def test_fusion_needs_consistent_sync_and_a_checked_frame(case: str) -> None:
+    def make(rng: np.random.Generator, seconds: float) -> IQ:
+        frames = []
+        for index in range(5):
+            checked = index == 1 and case != "unchecked"
+            info = fourfsk.fich(index) if checked else fourfsk.random_bits(rng, 200)
+            bits = np.concatenate(
+                [fourfsk.hex_bits("D471C9634D"), info, fourfsk.random_bits(rng, 720)]
+            )
+            inner = {"polarity": -900, "deviation": 450}.get(case, 900) if checked else 900
+            frames.append(
+                fourfsk.four_level(bits, 10, 48_000, inner, fourfsk.rrc_taps(10, 0.2, 12))
+            )
+        return np.concatenate(frames)[: round(seconds * 48_000)]
+
+    observed = scene({"sync": variant("ysf", make)}, seconds=0.5)["sync"]
+    found = evidence(observed, "ysf")
+    if case == "consistent":
+        assert found is not None and found.certainty == Certainty.MEASURED
+    else:
+        assert found is None

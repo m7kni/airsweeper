@@ -196,6 +196,7 @@ _SCOPED_INPUTS = frozenset(
         "listen_dsc.py",
         "listen_enocean.py",
         "listen_ffsk_sync.py",
+        "listen_fx919.py",
         "listen_lj1200.py",
         "listen_modes.py",
         "listen_nav_ident.py",
@@ -320,6 +321,8 @@ def _scoped_inputs(name: str) -> set[str]:
             files.append(package / f"{family}.py")
         # Follow the active mode, not every import in a multi-mode reader.
         # For example, X3D shares the home reader but uses the external sensor path.
+        if name == "packet-slotted-fsk":
+            files.append(package / "listen_fx919.py")
         if name == "packet-x3d":
             files.append(package / "listen_sensors.py")
         elif family == "listen_home" or name == "packet-telemetry-crc8":

@@ -196,6 +196,8 @@ _UNKNOWN = obj(
     optional={
         "members": I,
         "membership": S,
+        "waveforms": arr(obj(recording=REC, key=_FULL)),
+        "waveform_error": S,
         "spectra": arr(REC)
         | {
             "description": "Recordings on this page with stored spectra, when clips are configured."
@@ -510,6 +512,11 @@ OPERATIONS = {
         query={"snapshot": UUID, "number": I, "after": I},
         description="Latest survey unless snapshot is supplied. Keep that snapshot for paging "
         "or give a group number with it to list member signals alongside sample frequencies.",
+    ),
+    "GET /unknown/similar": op(
+        obj(items=arr(obj(recording=REC, key=_FULL, t=T, freq_hz=I))),
+        query={"recording": required(REC), "key": required(_FULL)},
+        description="Up to five unverified shape matches in the active local model space.",
     ),
     "POST /unknown/preview": op(
         obj(selection=UUID, items=I, target=nullable(UUID)),

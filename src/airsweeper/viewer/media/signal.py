@@ -1948,6 +1948,34 @@ class Signals:
         await self._version(one)
         return one
 
+    @asynccontextmanager
+    async def reader_cut(self, where: Where) -> AsyncGenerator[tuple[bytes, int, int]]:
+        """Hold a compute slot through the isolated read. Never extend a requested range."""
+        async with _one_of(self._turns):
+            one, _ = await self._download(where)
+            clip = one.clip
+            if not one.complete or not where.clip or where.first is None:
+                raise Problem("clip_refused", "Choose an uninterrupted retained clip.", 403)
+            end = where.first + where.samples
+            low, high = one.flat()
+            if not (
+                clip.first <= where.first < end <= clip.first + clip.samples
+                and low <= where.freq_hz < high
+            ):
+                raise Problem("bad_range", "That range is outside the clip.")
+            first, stop = one.inside(where.first, end)
+            rate = clip.rate_hz
+            if not 16_000 <= rate <= 256_000 or not 64 <= stop - first <= min(8 * rate, 524288):
+                raise Problem(
+                    "unsupported_clip",
+                    "Choose 64 to 524288 samples at 16 to 256 kHz, up to 8 seconds.",
+                )
+            raw = await self._raw(one, self._heavy)
+            cut = await self._heavy.run(
+                lambda step: b"".join(_seconds(self._folder, one, raw.frames, first, stop, step))
+            )
+            yield cut, rate, where.freq_hz - clip.centre_hz
+
     async def data(self, where: Where) -> Download:
         """The whole SigMF file for a local reader."""
         one = await self.describe(where)
