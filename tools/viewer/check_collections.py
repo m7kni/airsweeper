@@ -97,7 +97,15 @@ def check(page: Page, viewer: Viewer) -> None:
         assert set(bundle.namelist()) == {"collection.md", "collection.json"}
         assert bundle.read("collection.md").decode() == text
         assert len(json.loads(bundle.read("collection.json"))["items"]) == 3
-    rows.first.drag_to(rows.last)
+    # Start dragging on the number before crossing another draggable row.
+    start = rows.first.locator("strong").first.bounding_box()
+    end = rows.last.locator("strong").first.bounding_box()
+    assert start and end
+    page.mouse.move(start["x"] + 2, start["y"] + 2)
+    page.mouse.down()
+    page.mouse.move(start["x"] + 12, start["y"] + 2, steps=5)
+    page.mouse.move(end["x"] + 2, end["y"] + 2, steps=20)
+    page.mouse.up()
     expect(rows.first).to_contain_text("Only a pattern")
     expect(rows.last.get_by_role("link").first).to_have_attribute(
         "href", "#/catalogue?entry=type%3Admr"
