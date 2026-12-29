@@ -13,7 +13,7 @@ from airsweeper.listen.sync import Transmission
 from airsweeper.synth import fourfsk as f
 
 
-def _input(monkeypatch, first, second, files, *, offset=0, mode="dmr", header=False):
+def _input(monkeypatch, first, second, files, *, offset=0, mode="dmr", header=False, code=None):
     rng = np.random.default_rng(21)
     idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
 
@@ -33,17 +33,20 @@ def _input(monkeypatch, first, second, files, *, offset=0, mode="dmr", header=Fa
 
     def silent_files(command, folder, seconds):
         (folder / "calls").mkdir()
-        (folder / "events").touch()
+        events = []
         log = []
         for n, (number, source, duration) in enumerate(files):
             target = f.TALKGROUP if source == f.SOURCE else 1
             log.append(f"SLOT {number} TGT={target} SRC={source}\n")
+            if code is not None:
+                events.append(f"TGT: {target}; SRC: {source}; CC: {code:02d}; Slot {number};\n")
             path = folder / f"calls/{n}_TGT_{target}_SRC_{source}.wav"
             with wave.open(str(path), "wb") as wav:
                 wav.setparams((1, 2, 8000, 0, "NONE", ""))
                 wav.writeframes(bytes(round(16000 * duration)))
             os.utime(path, (n, n))
         (folder / "diagnostics").write_text("".join(log))
+        (folder / "events").write_text("".join(events))
 
     monkeypatch.setattr(decoder, "run", silent_files)
     return iq, tx
@@ -155,6 +158,55 @@ def _harvest(tmp_path, monkeypatch, iq, tx, *, start=0):
     channel = Channel(candidate, 48000, iq, spans, 0)
     batch = events.voice(meta, channel, "dmr", tmp_path, tmp_path / meta.file, pcm=True)
     return [row for kind, row in batch if kind == "calls"]
+
+
+@pytest.mark.parametrize(
+    "case", ["late", "restricted", "zero", "conflict", "zero conflict", "missing", "other"]
+)
+def test_late_entry_colour(tmp_path, monkeypatch, case):
+    # Late entry: no data header. Ten voice syncs, nine checked embedded links.
+    code = 3 if case == "other" else 0
+    _input(monkeypatch, [6], [], [(1, f.SOURCE, 3.42)], code=code)
+    rng = np.random.default_rng(15)
+    idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
+    bursts = [idle]
+    for _ in range(10):
+        bursts.extend(f.dmr_superframe(rng, f.BS_VOICE))
+    bursts[2:7] = [f.random_bits(rng, 264) for _ in range(5)]
+    iq = f.dmr_iq(f.dmr_downlink(rng, bursts, [idle] * len(bursts)))[2479:]
+    tx = Transmission(0, len(iq), 0, "dmr")
+    read = listen_dmr.read
+
+    def observed(*args, **kwargs):
+        rows, counts = read(*args, **kwargs)
+        links = [link for _, check, link in rows if check and link["type"] == "voice link header"]
+        assert len(links) == 9
+        if case == "restricted":
+            links[-1]["protected"] = True
+        if case in ("conflict", "zero conflict"):
+            links[-1]["colour"] = 6 if case == "conflict" else 0
+        for link in links:
+            if case == "zero":
+                link["colour"] = 0
+            if case == "missing":
+                link["source"] = None
+        return rows, counts
+
+    monkeypatch.setattr(listen_dmr, "read", observed)
+    [call] = _harvest(tmp_path, monkeypatch, iq, tx)
+    assert call["seconds"] == 3.42
+    if case in ("late", "restricted"):
+        assert call["sample_offset"] == pytest.approx(521, abs=10)
+        assert call["code"] == "CC 05" and call["colour"] == 5
+        assert call["encrypted"] is (case == "restricted")
+        assert bool(call["file"]) == (case == "late")
+    elif case == "zero":
+        assert call["code"] == "CC 00" and call["colour"] == 0
+        assert call["encrypted"] is False and call["file"]
+    else:
+        assert call["sample_offset"] == 0 and call["time_basis"] == "onset"
+        assert call["code"] == f"CC {code:02d}" and call["colour"] == code
+        assert call["encrypted"] is None and call["file"]
 
 
 def test_voice_runs_use_recording_clock(tmp_path, monkeypatch):
