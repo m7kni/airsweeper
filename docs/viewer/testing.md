@@ -91,6 +91,19 @@ just viewer-check frame --axe ./node_modules/axe-core/axe.min.js
 
 The runner verifies the file's checksum. It fails on violations reported by the selected WCAG A and AA rules on the final page of each run. It does not audit every intermediate state or prove conformance. Check keyboard use and visual appearance separately.
 
+## Reproduce a nightly failure
+
+The **Viewer nightly** workflow checks `main` daily at 02:23 UTC, separately from pull request checks. Chromium runs the viewer checks with axe. A separate step checks the original pages in Chromium without axe. Firefox and WebKit run the `journeys` check, including audio playback. Each browser reports its own result.
+
+To repeat a job, check out the commit from the run and use the matching command:
+
+```sh
+just viewer-check --axe ./node_modules/axe-core/axe.min.js
+just check-waterfall check-recording-calls check-table-filters check-spectrum-bands
+just viewer-check journeys --browser firefox
+just viewer-check journeys --browser webkit
+```
+
 ## Add a browser check
 
 To add a check, add one file, `tools/viewer/check_NAME.py`. Nothing lists it. It needs two functions:
