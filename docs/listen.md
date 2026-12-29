@@ -371,7 +371,7 @@ failure totals. The decoder name and version travel with each row.
 ## Save paging data
 
 For authorised recordings, use `--mode pocsag` or `--mode flex` with both
-`--save-data` and `--database calls/listen.db`. POCSAG is built in and can correct up to two bits per word.
+`--save-data` and `--database calls/listen.db`. POCSAG is built in.
 For FLEX, install multimon-ng with the FLEX_NEXT demodulator. Tests used
 version 1.6.2. The reader saves private pages and recipient addresses in
 SQLite without printing decoder output.
@@ -384,6 +384,17 @@ compares a fixed clock with one fitted to the signal for each POCSAG
 address slot or FLEX phase. Conflicting text may be withheld. A word check
 does not guarantee every character. FLEX routing and service fields are
 kept separately from text.
+
+The POCSAG reader accepts a one-bit repair on an address or an idle word.
+It allows two-bit repairs only in message data. If the end is unclear, a batch
+fails, sync spacing changes or the recording stops mid-page, the reader keeps
+the checked recipient as `uncertain` and withholds the text. A sync word can
+have one or two wrong bits only one batch either side of an exact sync.
+
+Some transmitters fill spare slots with the same address word. The reader and
+detector treat three or more consecutive copies in one batch as idle unless
+message data follows in that batch. This can hide a run of identical tone
+calls across frames. A single high address or a pair of tone calls still counts.
 
 A FLEX system with nothing to send can stop each frame after its first block.
 The reader gives such a frame as `type=idle`, with its cycle and frame number and no
