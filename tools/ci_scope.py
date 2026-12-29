@@ -270,6 +270,7 @@ def consumers(path: str, change: str) -> set[str]:
             "src/airsweeper/listen_home.py",
             "src/airsweeper/listen_mpt.py",
             "src/airsweeper/listen_sensors.py",
+            "src/airsweeper/listen_slowlink.py",
             "src/airsweeper/listen_srd.py",
             "src/airsweeper/listen_tones.py",
         }
