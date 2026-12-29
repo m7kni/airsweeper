@@ -101,6 +101,9 @@ def check(page: Page, viewer: Viewer) -> None:
         VALUES(%s,'export','{"format":"json","items":1}','running',1,now()+interval '1 hour')""",
         (EXPORT,),
     )
+    # Exercise the fallback polls on the frozen clock. The synthetic radio and
+    # the held export do not send server hints. check_job_hints covers the stream.
+    page.add_init_script("delete window.EventSource")
     page.add_init_script(f"localStorage.setItem('airsweeper-export:{EXPORT}', '1')")
     go(page, viewer)
     toolbar = page.locator("#topq")

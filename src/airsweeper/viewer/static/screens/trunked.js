@@ -9,6 +9,7 @@ import { anchor, badge, button, facts, field, note, tabs } from "../core/parts.j
 import { table } from "../core/rows.js";
 import { message, region } from "../core/states.js";
 import { full } from "../core/time.js";
+import { version, watchChanges } from "../core/events.js";
 import { times } from "./search.js";
 import { channels as channelChart, scanner } from "../trunked/incident.js";
 import { called, groupPlayer, play, playable } from "../trunked/play.js";
@@ -236,7 +237,8 @@ function activity(view, ctx, selected, href, filters) {
     label,
     async load(signal) {
       try {
-        return await get("/trunked/items", query, signal);
+        const before = version("arrival");
+        return { ...await get("/trunked/items", query, signal), before };
       } catch (error) {
         if (error.code !== "list_expired") throw error;
         return { state: "error", text: error.message, actions: [button("Refresh list", ctx.reload)] };
@@ -249,6 +251,7 @@ function activity(view, ctx, selected, href, filters) {
       const news = h("div", { class: "trunk-news", "aria-live": "polite" });
       const arrivalText = h("span");
       let checking = false;
+      let seen = page.before;
       const finished = h("p", { class: "quiet small", role: "status", tabindex: "-1" });
       const failure = h("div", { role: "alert" });
       const incident = selected === "timeline" ? channelChart(ctx.callLink) : selected === "scanner" ? scanner() : null;
@@ -303,18 +306,26 @@ function activity(view, ctx, selected, href, filters) {
       async function poll() {
         if (checking || document.hidden || ctx.signal.aborted) return;
         checking = true;
+        seen = version("arrival");
         try {
-          arrivals(await get("/trunked/arrivals", { ...query, marker }, ctx.signal));
-        } catch {
-          // The old list is still valid. A restart may have expired the marker.
+          const found = await get("/trunked/arrivals", { ...query, marker }, ctx.signal);
+          if (!found.count && !news.contains(arrivalText)) news.replaceChildren();
+          arrivals(found);
+        } catch (error) {
+          // Keep checking after a network failure, but an expired marker cannot recover.
+          if (error.code === "list_expired") stop();
           if (!ctx.signal.aborted && !news.hasChildNodes()) news.replaceChildren(note("Could not check for new items. ", button("Refresh list", ctx.reload, { cls: "small" })));
-          stop();
         } finally {
           checking = false;
+          if (timer && seen !== version("arrival")) poll();
         }
       }
-      const stop = () => { clearInterval(timer); timer = undefined; };
-      const start = () => { if (!timer && view.isConnected) timer = setInterval(poll, 20_000); };
+      const stop = () => { timer?.(); timer = undefined; };
+      const start = () => {
+        if (timer || !view.isConnected) return;
+        timer = watchChanges("arrival", poll, 20_000);
+        if (seen !== version("arrival")) poll();
+      };
       run = { start, stop };
       ctx.signal.addEventListener("abort", stop, { once: true });
       start();

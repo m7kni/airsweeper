@@ -74,6 +74,9 @@ def paging(page: Page, viewer: Viewer) -> None:
     with browser.new_context(color_scheme=viewer.theme) as context:
         faults = _watch(context, viewer.url, viewer.expected)
         tab = context.new_page()
+        # The 30 second polling contract applies only without a stream. A connected
+        # page listens for hints and uses a slower safety timer instead.
+        tab.add_init_script("delete window.EventSource")
         tab.clock.install()
         polls: list[str] = []
         tab.on("request", lambda req: polls.append(req.url) if "/arrivals?" in req.url else None)
@@ -96,6 +99,34 @@ def paging(page: Page, viewer: Viewer) -> None:
         press(tab, "Next call")
         expect(player(tab)).to_contain_text("Playing 51 of 51")
         reaches(tab, 0.2)
+        tab.close()
+
+        # Check the same scroll guard with a real stream and an arrival hint.
+        live = context.new_page()
+        live.add_init_script("""window.EventSource = class extends EventSource {
+            constructor(url) {
+                super(url);
+                this.addEventListener('ready', () => window.feed = this);
+            }
+        }""")
+        visit(live, viewer, "#/calls?tab=calls&id=dmr-group::EX-TG-Long")
+        settled(live)
+        until(live, "window.feed?.readyState === EventSource.OPEN")
+        live.evaluate("""() => {
+            const real = window.fetch;
+            window.arrivals = 0;
+            window.fetch = (...args) => {
+                if (new URL(args[0], location.href).pathname.endsWith('/arrivals')) arrivals++;
+                return real(...args);
+            };
+        }""")
+        live.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+        assert live.evaluate("scrollY > 0")
+        live.evaluate("feed.dispatchEvent(new Event('arrival'))")
+        live.evaluate("scrollTo(0, 0)")
+        assert live.evaluate("arrivals") == 0
+        with live.expect_request(lambda req: "/arrivals?" in req.url):
+            live.evaluate("feed.dispatchEvent(new Event('arrival'))")
         assert not faults, faults
 
 
