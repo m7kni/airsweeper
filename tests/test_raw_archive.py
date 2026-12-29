@@ -14,7 +14,15 @@ from airsweeper.cli import main
 from airsweeper.config import Config, Storage
 from airsweeper.examine import prepare
 from airsweeper.maintain import bring_in
-from airsweeper.sigmf import Meta, Reader, RecordingError, archive, meta_path, read_meta
+from airsweeper.sigmf import (
+    Meta,
+    Reader,
+    RecordingError,
+    archive,
+    archive_draft,
+    meta_path,
+    read_meta,
+)
 from airsweeper.storage import GB, Folder, adopt, lacks_room, remove
 from airsweeper.synth.scene import mix, write_scene
 
@@ -23,6 +31,30 @@ def capture(folder: Folder) -> Meta:
     folder.make()
     iq = mix([], 100_000_000, 200_000, 2.25, np.random.default_rng(4))
     return write_scene(folder.recordings, "sweep", iq, 100_000_000, 200_000)
+
+
+def test_prepare_reports_work_through_each_sample_pass(tmp_path: Path) -> None:
+    folder = Folder(tmp_path)
+    meta = capture(folder)
+    steps: list[str] = []
+    prepare(folder.root, meta, lossless=False, step=steps.append)
+    for phase in ("survey", "scale", "compress", "verify"):
+        assert steps.count(phase) > 1, f"no progress within {phase}"
+
+
+def test_reused_draft_name_is_not_published_or_removed(tmp_path: Path) -> None:
+    folder = Folder(tmp_path)
+    meta = capture(folder)
+    with archive_draft(folder.recordings) as draft:
+        _, path = draft
+        path.unlink()
+        with path.open("xb") as writer:
+            with pytest.raises(RecordingError, match="temporary file"):
+                prepare(folder.root, meta, lossless=True, draft=draft)
+            writer.write(b"another writer")
+    assert path.read_bytes() == b"another writer"
+    assert not (folder.recordings / f"{meta.file}.zst").exists()
+    assert (folder.recordings / meta.file).exists()
 
 
 def test_archive_keeps_sidecar_fields(tmp_path: Path) -> None:

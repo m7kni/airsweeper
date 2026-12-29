@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from airsweeper.examine import Examiner, prepare
 from airsweeper.packs import BandPlan
 from airsweeper.receiver import mark
 from airsweeper.rf_health import RFHealth
-from airsweeper.sigmf import Reader, meta_path, read_meta
+from airsweeper.sigmf import Reader, archive_draft, meta_path, read_meta
 from airsweeper.storage import Folder, adopt, finish_archive, remove_oldest
 
 STALL_S = 120.0
@@ -31,6 +32,7 @@ MERGE_S = 30.0
 COMPARE_S = 600.0
 SHORTEST_LIMIT_S = 300.0
 PREPARE_MB = 1024
+_DRAFT = "_AIRSWEEPER_ARCHIVE_DRAFT"
 # each thread of the maths library sets aside memory that counts towards the limit, and gains little here
 ONE_THREAD = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
 
@@ -59,6 +61,7 @@ class _Child:
     name: str
     limit: float
     mhz: float
+    resources: ExitStack
     began: float = field(default_factory=time.monotonic)
     step: str = ""
     changed: float = field(default_factory=time.monotonic)
@@ -104,6 +107,7 @@ class Analyser:
         for child in self.children:
             child.process.kill()
             child.process.wait()
+            child.resources.close()
         self.children.clear()
         for active in self.jobs.values():
             active.error = "Interrupted"
@@ -190,13 +194,21 @@ class Analyser:
                 active = self.jobs[row["id"]]
                 active.job.phase("transform" if kind == "prepare" else "decode")
                 parent = active.job.token
-            process = subprocess.Popen(
-                argv,
-                stdin=subprocess.DEVNULL,
-                env=os.environ | ONE_THREAD | diagnostics.child_env(parent),
-            )
-            mhz = row["centre_hz"] / 1e6
-            self.children.append(_Child(process, kind, row["id"], row["name"], limit, mhz))
+            env = os.environ | ONE_THREAD | diagnostics.child_env(parent)
+            with ExitStack() as resources:
+                inherited: tuple[int, ...] = ()
+                if kind == "prepare":
+                    # Keep ownership here: a killed writer cannot run its own cleanup.
+                    fd, path = resources.enter_context(archive_draft(self.folder.recordings))
+                    inherited = (fd,)
+                    env[_DRAFT] = f"{fd}:{path.name}"
+                process = subprocess.Popen(
+                    argv, stdin=subprocess.DEVNULL, env=env, pass_fds=inherited
+                )
+                mhz = row["centre_hz"] / 1e6
+                self.children.append(
+                    _Child(process, kind, row["id"], row["name"], limit, mhz, resources.pop_all())
+                )
 
     def _watch(self, child: _Child, on_analysed: Callable[[], None] | None = None) -> None:
         code = child.process.poll()
@@ -214,6 +226,7 @@ class Analyser:
                 child.process.kill()
             return
         self.children.remove(child)
+        child.resources.close()
         if child.kind == "examine":
             path.with_suffix(".parallel").unlink(missing_ok=True)
         if active := self.jobs.get(child.recording):
@@ -309,8 +322,31 @@ def job(
     with diagnostics.phase("load"):
         meta = read_meta(meta_path(folder.recordings, name))
     if kind == "prepare":
+        draft = None
+        if given := os.environ.pop(_DRAFT, None):
+            fd, filename = given.split(":", 1)
+            if Path(filename).name != filename or not filename.endswith(".zst.tmp"):
+                raise ValueError("invalid temporary archive name")
+            draft = (int(fd), folder.recordings / filename)
+        last, reported = "", 0.0
+
+        def progress(phase: str) -> None:
+            # Only completed work calls this. Coalesce fast rows and scale blocks.
+            nonlocal last, reported
+            now = time.monotonic()
+            if phase != last or now - reported >= 0.25:
+                step(phase)
+                last, reported = phase, now
+
         with diagnostics.phase("transform"):
-            prepare(folder.root, meta, config.storage.lossless, keep_raw=config.storage.keep_raw)
+            prepare(
+                folder.root,
+                meta,
+                config.storage.lossless,
+                keep_raw=config.storage.keep_raw,
+                step=progress,
+                draft=draft,
+            )
         return
     with Reader(folder.recordings, meta) as reader:
         analysis = Examiner(

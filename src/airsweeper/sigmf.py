@@ -10,15 +10,15 @@ from __future__ import annotations
 import io
 import json
 import os
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from compression import zstd
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import file_digest, sha512
 from itertools import pairwise
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, mkstemp
 from typing import Any, Self
 
 import numpy as np
@@ -648,7 +648,9 @@ class _Section(Reader):
         """The owner of the full recording closes it."""
 
 
-def choose_scale(reader: Reader, noise_rms: float) -> tuple[float, str]:
+def choose_scale(
+    reader: Reader, noise_rms: float, *, step: Callable[[str], None] | None = None
+) -> tuple[float, str]:
     """Pick the factor from 16 to 8 bits. noise_rms is the quiet floor of one of I or Q, full scale 1.0.
 
     The floor must keep enough steps that rounding adds almost nothing, and strong bursts must not clip.
@@ -660,6 +662,8 @@ def choose_scale(reader: Reader, noise_rms: float) -> tuple[float, str]:
     worst = {6.0: 0.0, 3.0: 0.0}
     for start in range(0, reader.meta.samples, block):
         values = np.abs(reader.raw(start, block).astype(np.int32))
+        if step:
+            step("scale")
         if values.max(initial=0) * 3.0 / floor <= 127:
             if values.max(initial=0) * 6.0 / floor > 127:
                 worst[6.0] = max(worst[6.0], float(np.mean(values * (6.0 / floor) > 127)))
@@ -677,6 +681,23 @@ def _scaled(values: NDArray[Any], scale: float) -> NDArray[Any]:
     return np.clip(scaled, -127, 127).astype(np.int8)
 
 
+@contextmanager
+def archive_draft(folder: Path) -> Generator[tuple[int, Path]]:
+    """Own the temporary link until the writer exits, even if it dies mid-frame."""
+    fd, name = mkstemp(dir=folder, suffix=".zst.tmp")
+    path = Path(name)
+    try:
+        yield fd, path
+    finally:
+        try:
+            if os.path.samestat(path.lstat(), os.fstat(fd)):
+                path.unlink()
+        except FileNotFoundError:
+            pass
+        finally:
+            os.close(fd)
+
+
 def archive(
     folder: Path,
     meta: Meta,
@@ -684,6 +705,8 @@ def archive(
     lossless: bool,
     *,
     keep_raw: bool = False,
+    step: Callable[[str], None] | None = None,
+    draft: tuple[int, Path] | None = None,
 ) -> Meta:
     """Compress a plain recording, check it, and switch the metadata over to it."""
     if meta.frames:
@@ -703,9 +726,18 @@ def archive(
     scale, reason = 0.0, "lossless storage is on"
     lossless = lossless or info.get("airsweeper:moved", False)
     target = f"{meta.name}.sigmf-data.zst"
-    with NamedTemporaryFile(dir=folder, suffix=".zst.tmp") as out, Reader(folder, meta) as reader:
+    if draft:
+        fd, path = draft
+        opened = os.fstat(fd)
+        if opened.st_size or not os.path.samestat(path.lstat(), opened):
+            raise RecordingError(f"{target}: expected an empty temporary file; raw file kept")
+    with (
+        nullcontext(draft) if draft else archive_draft(folder) as (fd, path),
+        os.fdopen(fd, "wb", closefd=False) as out,
+        Reader(folder, meta) as reader,
+    ):
         if meta.format == "ci16_le" and not lossless:
-            scale, reason = choose_scale(reader, noise_rms)
+            scale, reason = choose_scale(reader, noise_rms, step=step)
         elif meta.format != "ci16_le":
             reason = "stored as recorded"
         frames: list[int] = []
@@ -719,6 +751,8 @@ def archive(
             frame = zstd.compress(raw, LEVEL)
             out.write(frame)
             digest.update(frame)
+            if step:
+                step("compress")
         out.flush()
         os.fsync(out.fileno())
         if info.get("core:sha512", original.hexdigest()) != original.hexdigest():
@@ -732,7 +766,7 @@ def archive(
             scale_reason=reason if scale or not meta.scale_reason else meta.scale_reason,
             frames=tuple(frames),
         )
-        with Reader(folder, replace(packed, file=Path(out.name).name)) as check:
+        with Reader(folder, replace(packed, file=path.name)) as check:
             for index, expected in enumerate(sums):
                 if (
                     sha512(check.raw(index * meta.rate_hz, meta.rate_hz).tobytes()).digest()
@@ -741,8 +775,12 @@ def archive(
                     raise RecordingError(
                         f"{target}: second {index} did not read back as written; raw file kept"
                     )
+                if step:
+                    step("verify")
         # Publish without replacing an earlier recording, even after a crash.
-        os.link(out.name, folder / target)
+        if not os.path.samestat(path.lstat(), os.fstat(fd)):
+            raise RecordingError(f"{target}: temporary file changed; raw file kept")
+        os.link(path, folder / target)
     sync_folder(folder)
     if sidecar.read_bytes() != snapshot:
         raise RecordingError(f"{sidecar.name} changed while archiving; raw file kept")
