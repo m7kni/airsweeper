@@ -381,7 +381,18 @@ def test_pulsed_carrier(seed: int) -> None:
 
 
 @pytest.mark.parametrize(
-    "change", ["reverse", "constant", "wrong-rhythm", "short", "no-trailer", "intact"]
+    "change",
+    [
+        "reverse",
+        "constant",
+        "pair",
+        "step",
+        "overlap",
+        "wrong-rhythm",
+        "short",
+        "no-trailer",
+        "intact",
+    ],
 )
 def test_pulsed_carrier_needs_rhythm_and_trailing_pulse(change: str) -> None:
     from airsweeper.trial import examine_iq
@@ -390,10 +401,20 @@ def test_pulsed_carrier_needs_rhythm_and_trailing_pulse(change: str) -> None:
     iq = generators()["pulsed-carrier"].make(rng, 12)
     if change == "reverse":
         iq = iq[::-1]
-    elif change == "constant":
+    elif change in {"constant", "pair", "step", "overlap"}:
         # Repeat one complete burst and trailer every 16 ms without phase slips.
         start = np.flatnonzero(iq)[0]
         iq = np.tile(iq[start : start + 640], iq.size // 640)
+        if change != "constant":
+            iq = iq[:240_000]
+        if change in {"step", "overlap"}:
+            # After three seconds the stronger train moves by four milliseconds.
+            iq[120_000:] = np.roll(iq[120_000:], 160)
+        if change in {"pair", "overlap"}:
+            iq += np.roll(iq, 240) * (1.0 if change == "pair" else 0.75)
+        if change == "overlap":
+            # One extra sample per 20,000 models a 50 ppm clock error.
+            iq = np.insert(iq, np.arange(0, iq.size, 20_000), iq[::20_000])
     elif change == "wrong-rhythm":
         # Preserve the burst shape but vary the spacing between bursts.
         blocks = np.split(iq, np.flatnonzero(np.diff(np.abs(iq) > 0))[::4] + 1)
@@ -405,9 +426,11 @@ def test_pulsed_carrier_needs_rhythm_and_trailing_pulse(change: str) -> None:
             if stop - start < 40:
                 iq[start:stop] = 0
     elif change == "short":
-        iq = iq[:240_000]
+        iq = iq[:160_000]
     iq = iq + 0.03 * rng.normal(size=2 * iq.size).astype(np.float32).view(np.complex64)
     found = examine_iq(iq, 150_000_000, 40_000, detectors=["pulsed-carrier"])
     assert found
     assert not any(f.error for o in found for f in o.findings)
-    assert any(o.named.type == "pulsed-carrier" for o in found) == (change == "intact")
+    assert any(o.named.type == "pulsed-carrier" for o in found) == (
+        change in {"intact", "step", "overlap"}
+    )

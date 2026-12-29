@@ -622,7 +622,7 @@ class DriftingHarmonics:
                     break
 
 
-def _pulse_rhythm(power: NDArray[np.float64]) -> bool:
+def _pulsed_bursts(power: NDArray[np.float64]) -> int:
     """Look for both sides of the split rhythm before testing the faster clock."""
     slow = power[: power.size // 10 * 10].reshape(-1, 10).mean(axis=1)
     spectrum = np.abs(fft.rfft((slow - slow.mean()) * np.hanning(slow.size), 1 << 17))
@@ -631,22 +631,50 @@ def _pulse_rhythm(power: NDArray[np.float64]) -> bool:
     # A single 62.5 Hz line can spill into both windows. Require a local maximum
     # on each side and at least a 3 dB dip across the whole central band.
     middle = spectrum[int(62.47 * bins) + 1 : int(62.57 * bins) + 1].max()
-    threshold = max(floor * 10 ** (18 / 20), middle * 10 ** (3 / 20))
+    resolved = True
     for low, high in ((62.18, 62.44), (62.60, 62.86)):
         start = int(low * bins) + 1
         index = start + np.argmax(spectrum[start : int(high * bins) + 1])
         peak = spectrum[index]
-        if peak < threshold or peak <= max(spectrum[index - 1], spectrum[index + 1]):
-            return False
+        if peak <= 0 or peak < floor * 10 ** (18 / 20):
+            return 0
+        if peak < middle * 10 ** (3 / 20) or peak <= max(spectrum[index - 1], spectrum[index + 1]):
+            resolved = False
 
     spectrum = np.abs(fft.rfft((power - power.mean()) * np.hanning(power.size), 1 << 19))
     bins = (1 << 19) / 20_000
     floor = np.median(spectrum[int(920 * bins) + 1 : int(980 * bins) + 1])
     clock = spectrum[int(999.7 * bins) + 1 : int(1000.3 * bins) + 1].max()
-    return bool(clock > 0 and clock >= floor * 10 ** (12 / 20))
+    if clock <= 0 or clock < floor * 10 ** (12 / 20):
+        return 0
+    return _pulse_train(power, resolved)
 
 
-def _pulse_train(power: NDArray[np.float64]) -> int:
+def _phase_step(starts: list[int], levels: list[float]) -> bool:
+    """Compare adjacent groups of 16 bursts on the 16 ms clock."""
+    # A weaker overlapping train can cancel the stronger one in the mean.
+    # Follow bursts within about 1.5 dB of the upper quartile or stronger.
+    times = np.asarray(starts)[np.asarray(levels) >= 0.7 * np.percentile(levels, 75)]
+    if times.size < 32:
+        return False
+    # Circular means handle wraparound. A fixed pair of interleaved trains
+    # has the same mean on both sides. At 50 ppm even two seconds of drift
+    # moves the phase by only 0.1 ms, well below the required 3.5 ms step.
+    phase = np.exp(2j * np.pi * (times % 320) / 320)
+    means = np.convolve(phase, np.full(16, 1 / 16), mode="valid")
+    left, right = means[:-16], means[16:]
+    shift = np.abs(np.angle(right * left.conj()))
+    return bool(
+        np.any(
+            (times[31:] - times[:-31] <= 40_000)
+            & (np.abs(left) >= 0.7)
+            & (np.abs(right) >= 0.7)
+            & (shift >= 2 * np.pi * 3.5 / 16)
+        )
+    )
+
+
+def _pulse_train(power: NDArray[np.float64], resolved: bool) -> int:
     """Count isolated bursts only if their median shape includes a gap and a trailer."""
     # At 20 kS/s each sample spans 50 microseconds. Merge gaps up to three samples.
     smooth = np.convolve(power, np.full(4, 0.25), mode="same")
@@ -664,6 +692,8 @@ def _pulse_train(power: NDArray[np.float64]) -> int:
     spacing = np.diff(starts, prepend=-300, append=power.size + 300)
     isolated = (spacing[:-1] >= 90) & (spacing[1:] >= 90)
 
+    onsets: list[int] = []
+    levels: list[float] = []
     widths, kurtoses, before, after = [], [], [], []
     for start, end in zip(starts[isolated], ends[isolated], strict=True):
         if not 48 <= end - start <= 68 or not 300 <= start <= power.size - 300:
@@ -677,6 +707,8 @@ def _pulse_train(power: NDArray[np.float64]) -> int:
             continue
         left, right = start - 3 + above[0], start - 2 + above[-1]
         inside = power[left + 4 : right - 4]
+        onsets.append(int(left))
+        levels.append(float(level))
         widths.append(right - left)
         kurtoses.append(np.mean(inside**2) / inside.mean() ** 2)
         before.append(power[left - 26 : left - 6] / level)
@@ -695,12 +727,12 @@ def _pulse_train(power: NDArray[np.float64]) -> int:
         return 0
     if trailer.max() < 0.35 or not 2 <= np.count_nonzero(trailer > 0.25) <= 9:
         return 0
-    return len(widths)
+    return len(widths) if resolved or _phase_step(onsets, levels) else 0
 
 
 class PulsedCarrier:
     name = "pulsed-carrier"
-    version = 2
+    version = 3
     scope = "channel"
     types = ("pulsed-carrier",)
     needs: tuple[str, ...] = ()
@@ -710,11 +742,10 @@ class PulsedCarrier:
         return candidate.width_hz <= 20_000
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
-        # Shorter windows often blend the two peaks into a single line.
-        if subject.rate_hz < 25_000 or subject.seconds < 12 or len(subject.pieces) != 1:
+        if subject.rate_hz < 25_000 or subject.seconds < 6 or len(subject.pieces) != 1:
             return
         power = np.abs(subject.resampled(20_000)).astype(float) ** 2
-        if _pulse_rhythm(power) and (count := _pulse_train(power)):
+        if count := _pulsed_bursts(power):
             yield Evidence(
                 "pulsed-carrier", Certainty.MEASURED, score_count(count, 25), {"bursts": count}
             )
