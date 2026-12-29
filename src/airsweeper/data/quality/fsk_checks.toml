@@ -1,0 +1,25 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[fsk-9600-crc8]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "real"
+crosscheck = "Replay only. Length and body checked together."
+
+[manchester-15625-crc10]
+experimental = false
+weak = false
+floor = 0.65
+false_limit = 0.01
+tested = "real"
+crosscheck = "All 14 frames used to infer the CRC came from one session of one transmitter. Replay only."
+
+[manchester-16000-crc8]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "real"
+crosscheck = "Measured only. Some clean frames failed the check. Needs a fresh recording."
