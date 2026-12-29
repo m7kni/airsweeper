@@ -468,12 +468,12 @@ test("undo finds the last hand edit beyond the first history page", async (t) =>
 
 test("item identities give readable kinds and roles", async () => {
   const panel = await load("panel/identities.js");
-  const identities = [{ id: "eui64::EX-1", value: "EX-1", scheme: "eui64", roles: ["join-server"], events: 1 }];
+  const identities = [{ id: "eui64::EX-1", value: "EX-1", scheme: "eui64", role: "join-server", events: 1 }];
   const view = await panel.default.render({ key: "item" }, { load: async () => ({ identities }) });
   const link = view.querySelector("a");
   assert.match(link.getAttribute("aria-label"), /EUI-64/);
   assert.match(link.getAttribute("href"), /eui64%3A%3AEX-1/);
-  assert.match(view.textContent, /join server/);
+  assert.match(view.textContent, /Join server/);
 });
 
 test("unlabelled filters flag missing names without exposing stored values", async (t) => {
@@ -490,16 +490,19 @@ test("unlabelled filters flag missing names without exposing stored values", asy
 test("identity controls include their visible label in the accessible name", async () => {
   const item = { key: "b".repeat(64), rec: "a".repeat(32) };
   const identities = [
-    { id: "1", value: "EX-1", scheme: "dmr-radio", roles: ["source"], events: 3 },
-    { id: "2", value: "EX-2", scheme: "dmr-radio", roles: ["target"], events: 1, name: "Lamp" },
+    { id: "1", value: "EX-1", scheme: "dmr-radio", role: "source", events: 3 },
+    { id: "1", value: "EX-1", scheme: "dmr-radio", role: "sender", events: 3 },
+    { id: "2", value: "EX-2", scheme: "dmr-radio", role: "target", events: 1, name: "Lamp" },
   ];
   const ctx = { load: async () => ({ ...item, identities, available: true, writable: true, tags: [] }) };
   const mismatches = [];
-  for (const panel of ["identities", "edits"]) {
-    const section = await load(`panel/${panel}.js`);
-    const view = await section.default.render(item, ctx);
-    const actions = view.querySelectorAll(panel === "edits" ? "li button" : "li a");
-    assert.equal(actions.length, identities.length);
+  const section = await load("panel/identities.js");
+  const view = await section.default.render(item, ctx);
+  assert.deepEqual(Array.from(view.querySelectorAll("dt"), (term) => term.textContent), ["Source, Sender", "Target"]);
+  assert.equal(view.querySelectorAll("dd").length, 2, "a single row per identity");
+  for (const [selector, count] of [["dd button", 2], ["dd a", 4]]) {
+    const actions = view.querySelectorAll(selector);
+    assert.equal(actions.length, count);
     for (const action of actions) {
       const name = action.getAttribute("aria-label");
       if (!name?.includes(action.textContent)) mismatches.push(`${action.textContent} missing from ${name}`);
