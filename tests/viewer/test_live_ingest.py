@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 
+import pytest
+
 from tests.live.programs import Bench
 from tests.live.simulated import VOICE_HZ
 from tests.live.waiting import until
@@ -12,7 +14,8 @@ pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["bench", "world"]
 
 
-def test_live_processing_reaches_saved_items(bench: Bench, world: World, postgres) -> None:
+@pytest.mark.parametrize("mode", ["nfm", "cw", "wfm"])
+def test_live_processing_reaches_saved_items(bench: Bench, world: World, postgres, mode: str) -> None:
     _, dsn = postgres
     bench.env["AIRSWEEPER_LIVE_DSN_FILE"] = str(dsn)
     bench.start()
@@ -20,7 +23,10 @@ def test_live_processing_reaches_saved_items(bench: Bench, world: World, postgre
     page = world.browser()
     base = "/api/v1/live"
     radio = f"{base}/radios/a"
-    assert page.post(f"{radio}/tune", json={"hz": VOICE_HZ, "mode": "nfm"}).is_success
+    order = {"hz": VOICE_HZ, "mode": mode}
+    if mode != "nfm":
+        order["slot"] = 0
+    assert page.post(f"{radio}/tune", json=order).is_success
     name = page.post(f"{radio}/record", json={"seconds": 3}).json()["recording"]["id"]
     assert bench.ended(name)["state"] == "complete"
     url = f"{base}/recordings/{name}"
