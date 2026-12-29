@@ -271,6 +271,13 @@ SCHEMAS = {
         obj(kind=enum("favourite"), value=_FLAG, optional=_TARGET) | _ON_ITEMS,
         obj(kind=enum("note"), value=nullable(S), optional=_TARGET) | _ON_ITEMS,
         obj(kind=enum("correction"), subject=S, value=ANY, optional=_TARGET) | _ON_ITEMS,
+        obj(
+            kind=enum("boundary"),
+            items=_ITEMS | {"minItems": 1, "maxItems": 1},
+            value=nullable(either(enum("start"), obj(key=KEY, recording=REC))),
+            was=ANY,
+            optional={"confirm": B},
+        ),
         obj(kind=enum("signal_group"), value=nullable(UUID), optional=_TARGET) | _ON_ITEMS,
         obj(
             kind=enum("name", "group_name"),
@@ -330,7 +337,10 @@ OPERATIONS = {
             "in was when replacing text or a correction. A selection queues a job and defaults to "
             "the values seen when frozen. Otherwise send up to 200 items. Include recording to "
             "resolve an ambiguous key. Names apply to an identity or group without items. "
-            "For group_name put the group UUID in subject. For signal_group put it in value."
+            "For group_name put the group UUID in subject. For signal_group put it in value. "
+            "For boundary, send one call, its boundary in was (null if absent), and start or "
+            "the earlier call's key and recording in value. After confirm_join, ask before "
+            "resending with confirm true."
         ),
         responses={
             "202": response(obj(id=UUID, job=UUID, replaces=I)),

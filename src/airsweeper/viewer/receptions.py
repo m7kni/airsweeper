@@ -127,9 +127,9 @@ async def available(conn: AsyncConnection) -> bool:
     return len(await refresh.existing(conn, *tables)) == len(tables)
 
 
-async def playback(conn: AsyncConnection) -> str:
+async def playback(conn: AsyncConnection, members: str = "conversation_members") -> str:
     """Members of this conversation with playback choices, without regrouping any call."""
-    original = "SELECT * FROM conversation_members WHERE conversation=%(conversation)s"
+    original = f"SELECT * FROM {members} WHERE conversation=%(conversation)s"
     if not await available(conn):
         return original
     matches = await links(conn, "SELECT call FROM ordered")

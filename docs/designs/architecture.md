@@ -73,6 +73,12 @@ changed, so a distant call does not rewrite an earlier conversation.
 A change to the pause limits or grouping version reconsiders every window.
 The source observations remain separate from these derived decisions.
 
+The viewer applies hand edits when reading those groups, not when rebuilding them.
+A boundary belongs to the later call. A join also names the earlier call by key and
+recording, so a late arrival cannot take its place. The edit history orders overlapping
+decisions. Missing calls suspend a decision without erasing it. Cards, filtered lists
+and playback share this membership, separate from the checks on each call's sound.
+
 Use `--list --output FILE` with the SQLite command for ordered JSON lines with the original
 times, channels, speakers, copy links and gaps. With the transcription reader installed,
 `--words PHRASE --output FILE` returns all parts when one accepted transcript contains the phrase.

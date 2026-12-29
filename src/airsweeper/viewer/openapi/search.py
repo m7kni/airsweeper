@@ -136,6 +136,7 @@ SCHEMAS = {
     )
     | {"description": "Opens at the first matching call. Members exclude duplicate receptions."},
     "ConversationCall": obj(
+        optional={"boundary": either(enum("start"), obj(key=KEY, recording=REC))},
         key=KEY,
         recording=REC,
         copy_of=nullable(KEY),

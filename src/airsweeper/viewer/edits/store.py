@@ -100,6 +100,7 @@ KINDS = {
     "tag": Kind(True, False, _needed, _flag),
     "favourite": Kind(True, False, _nothing, _flag),
     "note": Kind(True, True, _nothing, _text),
+    "boundary": Kind(True, True, _nothing, lambda value: value),
     "correction": Kind(True, True, _needed, lambda value: value),
     "name": Kind(False, True, lambda subject: str(Identity.parse(subject)), _text),
     "saved_search": Kind(False, True, _needed, lambda value: value),
