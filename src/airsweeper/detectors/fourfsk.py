@@ -473,13 +473,12 @@ def block_rows(bits: Ints) -> Ints | None:
         columns = grid.T.copy()
         _fix(columns, HAMMING_COLUMNS)
         grid = columns.T.copy()
-        if not _fix(grid, HAMMING_ROWS).any():
-            break
-    if np.bitwise_xor.reduce(grid * HAMMING_ROWS, axis=1).any():
-        return None
-    if np.bitwise_xor.reduce(grid.T * HAMMING_COLUMNS, axis=1).any():
-        return None
-    return grid[:9, :11].ravel()
+        # Hamming (15,11) is perfect: after this every row passes, right or wrong.
+        # Only the columns can tell whether errors are left.
+        _fix(grid, HAMMING_ROWS)
+        if not np.bitwise_xor.reduce(grid.T * HAMMING_COLUMNS, axis=1).any():
+            return grid[:9, :11].ravel()
+    return None
 
 
 def block_decode(bits: Ints) -> Ints | None:

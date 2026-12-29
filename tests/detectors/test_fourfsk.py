@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from airsweeper.catalogue import Observed
+from airsweeper.detectors import fourfsk as detector
 from airsweeper.model import Certainty
 from airsweeper.synth import fourfsk, generators
 from airsweeper.synth.base import IQ, Generator, fm, fsk4, speech, unit
@@ -184,6 +185,19 @@ def test_generators_match_published_words() -> None:
     # TS 102 361-1 table B.18 and TIA-102.BAAA-A table 5-6, first rows
     assert fourfsk.reed_solomon([1] + [0] * 8, 3, 8, 0x11D)[9:] == [0x1C, 0xBC, 0xFD]
     assert fourfsk.reed_solomon([1] + [0] * 15, 8, 6, 0x43)[16:18] == [0o51, 0o45]
+
+
+def test_block_repair_continues_until_the_columns_pass() -> None:
+    # The first pass turns the two wrong bits in one column into a wrong row.
+    # Only a second look at the columns can put it right.
+    sent = np.random.default_rng(3).integers(0, 2, 96).astype(np.uint8)
+    air = fourfsk.bptc(sent)
+    places = np.arange(1, 196) * 181 % 196
+    for row, column in ((0, 0), (1, 0), (0, 1), (2, 1)):
+        air[places[15 * row + column]] ^= 1
+    read = detector.block_decode(air.astype(np.int64))
+    assert read is not None
+    assert read.tolist() == sent.tolist()
 
 
 @pytest.mark.parametrize("errors", [0, 2])

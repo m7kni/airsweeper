@@ -452,21 +452,49 @@ peak represents the visit. Recording positions and merged signal keys have meani
 within that snapshot. The viewer reads search events independently by frequency, so reloading
 the search copy cannot attach an old identification to a different event.
 
-PostgreSQL upgrades use [one runner](../../src/airsweeper/viewer/migrate.py) but two writers.
+PostgreSQL upgrades use [one runner](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/viewer/migrate.py) but two writers.
 The loader upgrades `radio` and, if provisioned for it, `control` together. The loader needs
 no right to create schemas. For a separate `control` schema, grant the viewer reader usage
 and permission to read `control.migration` and `control.agent`. The existing harvest queue stays in `radio`.
+
+### Radio operations
+
+On a fresh cluster the loader owns `control`. For a separate viewer editor, grant usage on
+that schema, select on `control.agent` and update on only its `mode` and `revision` columns.
+Run the loader before starting the viewer. To try the synthetic source, run
+`airsweeper agent --synthetic --control-dsn-file FILE --slot 1` with a private connection file
+for a disposable database. The agent needs schema usage and select, insert and update on
+`control.agent`. Nothing starts or connects by default.
+
+In Recordings, choose Operations. Pin channel holds the invented stream at 100 MHz.
+Resume sweep cycles through three centres. Refresh radios shows the last tuning the agent
+confirmed, not merely the requested mode. A replacement session fences the previous one.
+A silent agent goes offline after ten seconds. This does not operate physical radios.
+
+The Queues panel counts work across the viewer, harvest, transcription and embedding stores.
+It can pause and resume a viewer job between committed steps. A pause puts the job back in
+waiting with a private marker in its input, so older clients still see a waiting job. Upgrade
+all workers before using pause. A failed local clip reading can start again from its inputs.
+This does not retry edits, send text or change a harvest plan.
+
+To exercise ingest, add `--spool DIRECTORY` to the synthetic agent command. Use a private
+local directory per slot and a disposable database with loader rights. Set both the prefix
+and folder of `viewer.roots.audio` to that absolute directory for playback on the same machine.
+This test mode produces a short FM tone burst per pinned step. It needs FFmpeg. Stop it with
+Ctrl+C when finished: every step keeps its SigMF recording, MP3 and result database.
+
+The agent commits a local SQLite WAL queue entry before acknowledging the capture. Each
+flush uses the normal search importer, with the sealed result as the source. The PostgreSQL
+transaction sends `NOTIFY airsweeper_pinned` without a payload when it adds an event. Only
+then can the local queue entry go. If the connection fails, the agent keeps the last pinned
+tuning until its heartbeat expires and retries queued events after reconnecting. The viewer
+can search and play imported calls immediately. A subscriber can use `LISTEN airsweeper_pinned`
+as a hint to repeat its search. This is not a speech, hardware or sustained load test.
+
+### Viewer upgrades
+
 The edit role runs `viewer migrate` for `viewer` and `viewer_derived` in one transaction.
 Neither writer needs permission to migrate the other writer's tables.
-
-On a fresh cluster the loader owns `control`. To assign radios, grant the viewer editor
-usage on this schema, select on `control.agent` and update on only its `mode` and
-`revision` columns. The agent needs usage on the schema and select, insert and update on
-`control.agent`. On a disposable database try the synthetic source with
-`python -m airsweeper.control_agent --dsn-file FILE --slot 1` after running the loader.
-Nothing starts by default. The radio operations API reports the last tuning confirmed
-by the agent. A replacement session takes over the slot, and a silent agent goes
-offline after ten seconds. This tests assignments without operating a physical radio.
 
 Start with a new database, not one with untracked tables or a name-only migration history.
 Keep the original database, recordings and sidecars separate. Run the loader, then the viewer
@@ -528,7 +556,7 @@ module. Neither runs in the recording or analysis process.
 
 ### Monthly telemetry on a dedicated replica
 
-The [monthly migration](../../src/airsweeper/viewer/sql/radio/0090_monthly-frames.sql)
+The [monthly migration](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/viewer/sql/radio/0090_monthly-frames.sql)
 registers `radio.install_monthly()` for a fresh dedicated replica. The loader
 initialises the radio schema and capture tables first, then creates the
 dedicated indexes and harvest tables. `replica.initialise` calls the installer
@@ -896,10 +924,8 @@ are these:
 
 ## Open Questions
 
-*   **Airspy drop counts.** The recorder reads libairspy's count of dropped samples. That path can only be proved on a
-    real Airspy R2, which is available later in the build.
-*   **RTL-SDR** cannot be tested on hardware by us. It ships marked "experimental: untested on hardware" until someone
-    reports a test.
+*   **Airspy drop counts.** The Mini reported no dropped samples. That does not test a real loss or prove recording on the R2.
+*   **RTL-SDR** passed the clock check on [two sticks](../radios.md). Short gaps can escape that check because `rtl_sdr` supplies no drop count.
 *   **Thresholds** come from generated signals and one site. They need trying elsewhere, which users can do with the
     local benchmark profile.
 
@@ -1231,7 +1257,8 @@ A core step failure counts towards the three attempts after which the recording 
 
 ### Sources
 
-`airsweeper agent --synthetic` uses an invented radio without opening a device or a network socket.
+`airsweeper agent --synthetic` uses an invented radio. By default it opens neither a device nor a
+network socket. Only [radio operations](#radio-operations) connects this source to PostgreSQL.
 It reads one command per line. `read 2` advances the sample clock by two chunks. `record`, `read 3`
 and `stop` save three more chunks plus available history to a SigMF pair in the recordings folder.
 `--pre-trigger-s` defaults to 30 seconds, limited by `--history-bytes` per stream. `tune HZ` and
@@ -1280,12 +1307,15 @@ format) and `capture(centre_hz, rate_hz, seconds, gain, path)`, which returns th
 plus counted drops exceeds 0.1% of the requested samples, the recorder makes up to three attempts and keeps the best.
 It reports known gaps even when the loss is too small to cause a retry.
 
-| Source | How it reads the radio | Why | Proof planned for version 1 |
+| Source | How it reads the radio | Why | Recording evidence |
 | --- | --- | --- | --- |
-| Airspy R2/Mini | libairspy (BSD) through ctypes | `airspy_rx` exits 0 after a short write and never reports dropped samples | a real R2 |
-| RTL-SDR | `rtl_sdr` as a subprocess; it reports no drops, so only the clock tells | librtlsdr is GPL, so it stays outside our process | none on hardware: marked experimental |
+| Airspy R2/Mini | libairspy (BSD) through ctypes | `airspy_rx` exits 0 after a short write and never reports dropped samples | Mini on hardware, not R2 |
+| RTL-SDR | `rtl_sdr` as a subprocess; it reports no drops, so only the clock tells | librtlsdr is GPL, so it stays outside our process | two sticks on hardware |
 | bladeRF | SoapySDR 0.8 C API through ctypes | receive only, with the Debian bladeRF module | generated IQ through a stand-in, untested on a real radio |
-| File | any SigMF recording | import, and re-running old data | tests in CI |
+| HF+ and HydraSDR | native libraries | separate receiver controls and tuning ranges | stand-ins only |
+| Other SoapySDR modules and SDRplay | explicit module selection | avoid probing arbitrary devices and networks | stand-ins only |
+| ka9q | existing radiod channel | tuning stays with the sender | generated samples only |
+| File | supported SigMF recordings | import, and re-running old data | tests in CI |
 | Synthetic | the generators in this repository | demo, tests, benchmark | tests in CI |
 
 `open_source()` is the only way to open a radio, and it takes the radio's lock from `sources/lock.py`. A planned use
@@ -1540,7 +1570,7 @@ against.
 | 2 | Amateur | CW, RTTY, PSK31, FT8, SSTV | own | measured |
 | 2 | Satellite | Meteor LRPT, Inmarsat STD-C, Iridium, 406 MHz beacons, amateur | own: symbol rate, burst timing | measured or likely |
 | 2 | Other | UAT, wireless microphones, L-band radar | own | UAT decoded, radar measured, microphones likely |
-| none | DECT, GSM 1800, and others listed in the type files | listed, not yet recognised | | |
+| none | types without a separate detector | see [current coverage](../detectors.md), including the distinction between GSM and a particular band | | |
 
 The DAB cyclic-prefix lag can also be strong where there is no DAB, so DAB also needs its null symbol every 96 ms.
 
@@ -1553,6 +1583,12 @@ frequency deviation, number of frequency levels and strongest symbol-rate line. 
 within the tolerances given under "Core methods". A new unknown joins the nearest matching group or starts one. The page
 lists groups by size. A signal too wide for a channel gets a simpler signature from a short stretch of full-rate
 samples. Grouping only sorts; it never gives a name.
+
+The viewer can also [compare narrow clips](../viewer/signal.md#find-similar-waveforms). Its worker centres a short
+cut and sends a spectrum to a separate local CPU process. It combines the returned projection with four physical
+measurements. A vector belongs to one model and one sealed clip set. A new model or a replacement set invalidates it.
+Only the worker runs the model. A page request checks that the clips are still available and returns neighbours,
+not vectors. This index never changes the survey, group membership or detector results.
 
 The page and `airsweeper cut` export any frequency range from any recording as a small SigMF file. It holds an
 annotation for each time on air of each signal found there: its edges, name and certainty, how it was found and what its
@@ -2183,7 +2219,7 @@ correlated in both polarities. Each lane adds its declared facts from the last c
 | 5 Program | `analyse.py`, `sources/__init__.py`, `sources/base.py`, `sources/file.py`, `sources/synthetic.py`, `plan.py`, `record.py`, `supervise.py`, `cli.py`, `web/__init__.py`, `web/app.py`, `web/queries.py`, `web/static/index.html`, `app.js`, `charts.js`, `style.css` | `tests/test_jobs.py`: a kill between each pair of steps in "Order of writing"; a detector that kills the child; a corrupt file. `tests/test_record.py`: short capture, retry, pause at the reserve. `tests/test_web.py`: every path, a foreign host, a cut from another address. `tests/test_demo.py`: the demo lists its known signals |
 | 6 Benchmark | `bench.py`, `data/quality/*.toml` for the families so far, `tests/test_privacy.py`, the `bench` job in `ci.yml` | CI profile passes; its run time is measured and the trial count set from it. Peak memory and time per recorded second are printed and compared with the targets. **The interfaces freeze here** |
 | 7 Breadth | the five files of each remaining family, in parallel lanes: broadcast and cellular; tetra and trunking; paging and tones; aviation and modes; hdlc, dsc and sondes; lora, srd and sensors; amateur, satellite and radar. Also `tests/crosscheck/Dockerfile` and `tests/crosscheck/test_crosscheck.py` | each lane: its test file, its benchmark rows, and the cross-check where an independent decoder exists |
-| 8 Radios | `sources/airspy.py`, `sources/rtlsdr.py` | `tests/test_sources.py` with a stand-in library and program. On an Airspy R2: 60 seconds with no dropped samples, and final disk use within the range that `plan` printed. This gate does not block phase 7 |
+| 8 Radios | `sources/airspy.py`, `sources/rtlsdr.py` | `tests/test_sources.py` with a stand-in library and program. See [hardware results](../radios.md). A 60-second R2 recording and comparison with the disk estimate remain unproved. This gate does not block phase 7 |
 | 9 Reference data | `reference.py`, `data/packs/uk/register.csv.zst`, `allocations.json`, `channels.toml`, `NOTICE.md`; possible users added to `web/queries.py` and `app.js` | `tests/test_reference.py`: only allowed columns, every name passes the word list, no position on a blanked row |
 | 10 Release | `Dockerfile`, `compose.yml`, `.dockerignore`, `THIRD_PARTY.md`, `.github/workflows/release-please.yml`, `publish.yml`, `release-please-config.json`, `.release-please-manifest.json`; `docs/index.md`, `getting-started.md`, `radios.md`, `configuration.md`, `detectors.md`, `benchmark.md`, `adding-a-detector.md`, `country-packs.md`, `law-and-privacy.md`, `operations.md` | the image builds on amd64 and arm64, runs `demo`, and lists the expected signals; the published image is pulled and run |
 
