@@ -11,7 +11,7 @@ from airsweeper.listen_gsm_broadcast import read_gsm_broadcast
 from airsweeper.synth import ofdm
 from airsweeper.synth.base import IQ
 from airsweeper.synth.gsm_broadcast import gsm_broadcast, gsm_si3
-from airsweeper.synth.lte_broadcast import lte_broadcast
+from airsweeper.synth.lte_broadcast import lte_broadcast, lte_sib1
 from airsweeper.synth.nr_broadcast import nr_broadcast
 
 
@@ -119,6 +119,50 @@ def test_lte_public_fields(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     path.write_bytes(lte_broadcast(131, 2, bad_crc=True).astype("<c8").tobytes())
     assert main(argv) == 1
     assert not capsys.readouterr().out
+
+
+def test_lte_station_sib1(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "lte.cf32"
+    args = ["listen", "station", "lte", "--rate-hz", "1920000", str(path)]
+    iq = lte_sib1(277, "00102", 42, 17)
+    path.write_bytes(iq.astype("<c8").tobytes())
+    assert main(args) == 1  # The default still takes exactly one millisecond.
+    assert not capsys.readouterr().out
+    args.append("--public-fields")
+    assert main(args) == 0
+    basic = {"pci": 277, "bandwidth_hz": 1_400_000}
+    assert json.loads(capsys.readouterr().out) == {
+        **basic,
+        "plmn": "00102",
+        "tac": 42,
+        "cell_id": 17,
+    }
+    for samples in (iq[:1921], iq[:-1], lte_sib1(277, "00102", 42, 17, bad_crc=True)):
+        path.write_bytes(samples.astype("<c8").tobytes())
+        assert main(args) == 0
+        assert json.loads(capsys.readouterr().out) == basic
+    iq[:1920] = lte_broadcast(277, 1, sfn=144)  # Unsupported width for this schedule.
+    path.write_bytes(iq.astype("<c8").tobytes())
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out) == {"pci": 277, "bandwidth_hz": 3_000_000}
+    iq[:1920] = lte_broadcast(277, 0, sfn=144, bad_crc=True)
+    path.write_bytes(iq.astype("<c8").tobytes())
+    assert main(args) == 1
+    assert not capsys.readouterr().out
+
+
+def test_lte_station_public_sample_bounds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "lte.cf32"
+    args = ["listen", "station", "lte", "--public-fields", "--rate-hz", "1920000", str(path)]
+    block = lte_sib1(277, "00102", 42, 17).astype("<c8").tobytes()
+    for invalid in (block[: 1919 * 8], block[:-1], block + b"!", block + bytes(8)):
+        path.write_bytes(invalid)
+        assert main(args) == 1
+        result = capsys.readouterr()
+        assert not result.out
+        assert "samples" in result.err
 
 
 def test_checked_dab_block(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
