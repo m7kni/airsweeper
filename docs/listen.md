@@ -782,6 +782,9 @@ JSON file. This invented example maps two DMR Tier III channels to voice frequen
 [{"protocol":"dmr-data","control_hz":440000000,"system_id":"demo","channels":{"3":441000000,"5":442000000}}]
 ```
 
+Enter nominal frequencies in Hz. Each measured control or voice frequency must be within
+2,000 Hz of the nearest entry. Keep distinct frequencies more than 4,000 Hz apart so their
+ranges cannot overlap. Map each traffic frequency only once per control channel.
 Use one entry per control frequency and protocol. Give unrelated systems different names.
 For `p25-data`, use the full decimal channel number including the identifier bits. For
 `mpt`, map GTC channels to `nfm` calls. Use a new file for the links:
@@ -790,13 +793,19 @@ For `p25-data`, use the full decimal channel number including the identifier bit
 airsweeper listen conversations --database calls/listen.db --trunk-map plan.json --output links.jsonl
 ```
 
-A clear call needs an unambiguous grant less than two seconds old on its exact frequency
-and slot. Digital group calls must agree with the granted destination. MPT 1327 replies
-must use the same pair of ordinary addresses. The usual pause and access checks still apply.
+A clear call needs a grant less than two seconds old on the matching channel and slot.
+Repeated copies of the same assignment count once. Conflicting assignments leave the call
+unlinked. Digital group calls must agree with the granted destination.
+
+For MPT 1327, the carrier can come up before the grant. When the recording includes a
+carrier onset, matching uses that onset instead of the start of the audio clip and allows
+the grant to follow by up to 80 ms. Replies must use the same pair of ordinary addresses.
+The usual pause and access checks still apply.
 Each JSON line links a voice `event_key` to the mapped `system_id` and the estimated
 `call_id` (the conversation key). Keep the links private. Regroup with the map again after
 an import or another rebuild: the store keeps the grouping, not the map or inferred identifiers.
-Tests use synthetic control signals and invented voice events, not speech or recordings from a radio.
+Automated tests use synthetic control signals and invented voice events. A separate check
+on private recordings matched MPT 1327 grants to clear analogue calls.
 
 ## Transcribe calls locally
 

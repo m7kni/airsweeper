@@ -11,6 +11,7 @@ import pytest
 from airsweeper import cli, listen_store
 from airsweeper.listen import decode_channel
 from airsweeper.listen.recordings import Cut, utc
+from airsweeper.listen_trunk import read_plans
 from airsweeper.synth import dmr_data
 from airsweeper.synth import trunking as tx
 from airsweeper.synth.base import fm
@@ -201,3 +202,90 @@ def test_trunk_duplicate_map_rejected_before_export(tmp_path):
             ]
         )
     assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "control,voice", [("dmr-data", "dmr"), ("p25-data", "p25"), ("mpt", "nfm")]
+)
+def test_measured_frequencies(tmp_path, control, voice):
+    rows = _control(tmp_path, control, 3, 0)
+    for _, row in rows:
+        row["frequency_hz"] = CONTROL + 2000
+    rows.append(("calls", _call(voice, 1, FIRST - 2000)))
+    [link] = _run(tmp_path, control, rows)
+    assert link["system_id"] == "demo"
+
+
+def test_control_copies_and_different_parties(tmp_path):
+    rows = []
+    for second, channel, peer in [(0, 3, 31), (2, 5, 31), (4, 3, 32)]:
+        for kind, row in _control(tmp_path, "mpt", channel, second, peer=peer):
+            for offset in (-600, 900):
+                rows.append((kind, dict(row, frequency_hz=CONTROL + offset)))
+        rows.append(("calls", _call("nfm", second + 1, FIRST if channel == 3 else REPLY)))
+    first, reply, other = _run(tmp_path, "mpt", rows)
+    assert first["call_id"] == reply["call_id"] == first["event_key"]
+    assert other["call_id"] == other["event_key"] != first["call_id"]
+
+
+@pytest.mark.parametrize("lead_us", [80_000, 80_001, -1_999_999, -2_000_000])
+def test_carrier_onset_with_audio_padding(tmp_path, lead_us):
+    grant = next(
+        row for _, row in _control(tmp_path, "mpt", 3, 3) if row["decoded"].get("channel") == 3
+    )
+    onset = utc(grant["utc"]) - timedelta(microseconds=lead_us)
+    call = _call("nfm", 1, FIRST) | {
+        "utc": (onset - timedelta(milliseconds=80)).isoformat(),
+        "onset_utc": onset.isoformat(),
+    }
+    links = _run(tmp_path, "mpt", [("messages", grant), ("calls", call)])
+    assert [link["system_id"] for link in links] == (
+        ["demo"] if -2_000_000 < lead_us <= 80_000 else []
+    )
+
+
+@pytest.mark.parametrize("offset", [0, 4000])
+def test_overlapping_traffic_channels(tmp_path, offset):
+    plan = tmp_path / "plan.json"
+    plan.write_text(
+        json.dumps(
+            [
+                {
+                    "protocol": "mpt",
+                    "system_id": "demo",
+                    "control_hz": CONTROL,
+                    "channels": {3: FIRST, 5: FIRST + offset},
+                }
+            ]
+        )
+    )
+    with pytest.raises(ValueError, match="spacing"):
+        read_plans(plan)
+
+
+@pytest.mark.parametrize("control_offset,voice_offset", [(2001, 0), (0, -2001)])
+def test_off_channel(tmp_path, control_offset, voice_offset):
+    rows = _control(tmp_path, "mpt", 3, 0)
+    for _, row in rows:
+        row["frequency_hz"] = CONTROL + control_offset
+    rows.append(("calls", _call("nfm", 1, FIRST + voice_offset)))
+    assert _run(tmp_path, "mpt", rows) == []
+
+
+def test_mpt_lookahead_cannot_supply_a_future_digital_grant(tmp_path):
+    rows = _control(tmp_path, "dmr-data", 3, 0)
+    grant = next(row for _, row in rows if row["decoded"].get("channel") == 3)
+    start = utc(grant["utc"]) - timedelta(milliseconds=50)
+    analogue = _call("nfm", 0, REPLY) | {"utc": start.isoformat(), "onset_utc": start.isoformat()}
+    digital = _call("dmr", 1, FIRST) | {"utc": (start + timedelta(milliseconds=10)).isoformat()}
+    assert (
+        _run(tmp_path, "dmr-data", [("messages", grant), ("calls", analogue), ("calls", digital)])
+        == []
+    )
+
+
+def test_conflicting_measured_controls(tmp_path):
+    rows = _control(tmp_path, "mpt", 3, 0)
+    for kind, row in _control(tmp_path, "mpt", 3, 0, peer=32):
+        rows.append((kind, dict(row, frequency_hz=CONTROL + 500)))
+    assert _run(tmp_path, "mpt", [*rows, ("calls", _call("nfm", 1, FIRST))]) == []

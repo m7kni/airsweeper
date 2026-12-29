@@ -7,14 +7,20 @@ logical channel, or mistake a DMR control slot for the granted traffic slot.
 """
 
 import json
+from bisect import bisect_left
 from collections import deque
 from datetime import datetime, timedelta
+from itertools import pairwise
 
 from airsweeper.listen_mpt import _user_ident
 
 # A conservative association window, not a network call timer. A new transmission
 # needs a fresh grant, even when the previous conversation is still open.
 _WINDOW = timedelta(seconds=2)
+_OFFSET_HZ = 2000
+# The carrier can rise during the system word before the GTC. Allow one
+# 64-bit word at 1200 bit/s plus a 20 ms squelch frame, rounded up.
+_MPT_LEAD = timedelta(milliseconds=80)
 _MODES = {"dmr-data": "dmr", "p25-data": "p25", "mpt": "nfm"}
 
 
@@ -35,6 +41,7 @@ def read_plans(path):
     if not isinstance(items, list) or not items:
         raise ValueError("expected a list of channel maps")
     plans = {}
+    frequencies = set()
     for item in items:
         if not isinstance(item, dict) or item.keys() != {
             "protocol",
@@ -64,8 +71,23 @@ def read_plans(path):
                 or frequency == hz
             ):
                 raise ValueError("expected a logical channel and traffic frequency")
+        if len(set(channels.values())) != len(channels):
+            raise ValueError("ambiguous channel spacing")
+        frequencies.update(channels.values())
+        frequencies.add(hz)
         plans[protocol, hz] = name, channels
-    return plans
+    ordered = sorted(frequencies)
+    if any(b - a <= 2 * _OFFSET_HZ for a, b in pairwise(ordered)):
+        raise ValueError("channel spacing must exceed 4000 Hz")
+    return plans, ordered
+
+
+def _nominal(frequencies, hz):
+    """Disjoint tolerance bands leave at most one planned frequency in range."""
+    index = bisect_left(frequencies, hz - _OFFSET_HZ)
+    if index < len(frequencies) and frequencies[index] <= hz + _OFFSET_HZ:
+        return frequencies[index]
+    return None
 
 
 def _assignments(protocol, fields):
@@ -122,13 +144,13 @@ def _assignments(protocol, fields):
         yield fields.get("channel"), None, pair, None
 
 
-def _controls(db, plans):
+def _controls(db, plans, frequencies):
     rows = db.execute("""SELECT utc,frequency_hz,protocol,fields FROM messages
         WHERE passed=1 AND encrypted=0 AND check_kind!='' AND protocol IN ('dmr','p25-data','mpt')
         ORDER BY utc,event_key""")
     for stamp, hz, mode, raw in rows:
         protocol = "dmr-data" if mode == "dmr" else mode
-        plan = plans.get((protocol, hz))
+        plan = plans.get((protocol, _nominal(frequencies, hz)))
         if not plan:
             continue
         name, channels = plan
@@ -143,7 +165,7 @@ def _controls(db, plans):
                     (_MODES[protocol], frequency, slot),
                     name,
                     audience,
-                    source,
+                    source if _positive(source) else None,
                 )
 
 
@@ -151,23 +173,39 @@ class Grants:
     """Consume controls once alongside UTC-ordered calls, retaining only recent grants."""
 
     def __init__(self, db, plans, output):
-        self.controls = _controls(db, plans)
+        controls, self.frequencies = plans
+        self.controls = _controls(db, controls, self.frequencies)
         self.next = next(self.controls, None)
         self.active = deque()
         self.output = output
 
     def match(self, start, mode, hz, slot, src, dst, fields):
         """Return a routing hint only when every recent assignment agrees."""
-        while self.next and self.next[0] <= start:
+        hz = _nominal(self.frequencies, hz)
+        if hz is None:
+            return None
+        onset = latest = start
+        if mode == "nfm" and fields.get("onset_utc"):
+            # The stored clip starts up to four frames before carrier detection.
+            onset = datetime.fromisoformat(fields["onset_utc"])
+            if not start <= onset <= start + timedelta(milliseconds=80):
+                return None
+            latest = onset + _MPT_LEAD
+        while self.next and self.next[0] <= latest:
             if start - self.next[0] < _WINDOW:
                 self.active.append(self.next)
             self.next = next(self.controls, None)
         while self.active and start - self.active[0][0] >= _WINDOW:
             self.active.popleft()
+        # Calls arrive in clip order. A previous lookahead can include future
+        # grants for this call. Count agreeing raster copies as one assignment.
+        assignments = {
+            (system, audience, sender)
+            for stamp, tuning, system, audience, sender in self.active
+            if tuning == (mode, hz, slot) and onset - _WINDOW < stamp <= latest
+        }
         match = None
-        for _, tuning, system, audience, sender in self.active:
-            if tuning != (mode, hz, slot):
-                continue
+        for system, audience, sender in assignments:
             if audience is None or (match and match != (system, audience)):
                 return None
             if mode != "nfm":
@@ -175,7 +213,7 @@ class Grants:
                     return None
                 if fields.get("talkgroup") is not None and str(fields["talkgroup"]) != dst:
                     return None
-                if _positive(sender):
+                if sender is not None:
                     if src and src != str(sender):
                         return None
                     src = str(sender)
