@@ -262,6 +262,28 @@ def test_weak_batch_rejects_neighbours_and_noise(offset: int | None) -> None:
     assert module.Pocsag()._tone_batch(channel) is None
 
 
+@pytest.mark.parametrize(("reverse", "normal_only"), [(False, True), (True, False), (True, True)])
+def test_weak_batch_at_the_last_partial_symbol(reverse: bool, normal_only: bool) -> None:
+    from airsweeper.synth.paging import weak_batch
+
+    # Five leading bits and a batch, clipped part way through the last bit.
+    # Only the early phases have all 544 samples. One sync error needs five good words.
+    iq = weak_batch(np.random.default_rng(11), 5, 1)[:51440]
+    if reverse:
+        iq = iq.conj()
+    spans = (Span(0, iq.size / 48000),)
+    candidate = Candidate(0, -6500, 6500, 0, 20, -30, 1, spans)
+    channel = Channel(candidate, 48000, iq, spans, 0.05)
+    detector = module.Pocsag(normal_only=normal_only)
+    hits = list(detector.examine(channel, Context(0, 48000, 2)))
+    if reverse and normal_only:
+        assert not hits
+    else:
+        (hit,) = hits
+        assert hit.certainty == Certainty.DECODED
+        assert hit.facts == {"rate": 512, "checked_words": 5, "batches": 1, "carries": "paging"}
+
+
 def test_tone_reader_recovers_a_word_between_coarse_phases() -> None:
     from airsweeper.synth.paging import weak_batch
 
