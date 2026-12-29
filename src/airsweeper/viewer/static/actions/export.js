@@ -70,9 +70,10 @@ function forget(id) {
 function box() {
   let found = $("#exports");
   if (!found) {
-    styles("actions/export.css");
-    found = h("section", { id: "exports", "aria-label": "Exports" });
+    // Without its positioning rules the tray would briefly take a column from the results.
+    found = h("section", { id: "exports", "aria-label": "Exports", hidden: true });
     document.body.append(found);
+    styles("actions/export.css").then(() => { found.hidden = false; });
     // The notice and the mobile page need the actual height as cards change or wrap.
     const exports = found;
     size = new ResizeObserver(() => {
