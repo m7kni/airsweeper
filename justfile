@@ -244,3 +244,8 @@ leak:
     if [ "${LEAK_SCAN_PUBLIC_ONLY:-}" = "1" ]; then flag=(--public-only); fi
     python3 bin/leak-scan --path . ${flag[@]+"${flag[@]}"}
     python3 bin/leak-scan --history ${flag[@]+"${flag[@]}"}
+
+# Check pinned CU8 counts with a private manifest (format in tools/reference_iq.py)
+[group('dev')]
+reference-iq manifest:
+    @uv run --locked --offline python -m tools.reference_iq {{ quote(manifest) }}
