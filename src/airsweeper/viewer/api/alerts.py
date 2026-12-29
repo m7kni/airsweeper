@@ -21,9 +21,9 @@ from airsweeper.viewer.query import Filter
 _MISSING = "This alert is no longer available."
 
 
-def _revision(name: str, filters: dict, rule: dict, enabled: bool, listed: bool) -> str:
-    # Independent of the read position and of incoming matches.
-    return hashlib.sha256(rules._fingerprint([name, filters, rule, enabled, listed])).hexdigest()
+def _revision(name: str, filters: dict, rule: dict, enabled: bool) -> str:
+    # Stopping Following, marking read and receiving a match do not edit the alert.
+    return hashlib.sha256(rules._fingerprint([name, filters, rule, enabled])).hexdigest()
 
 
 async def index(request: Request) -> JSONResponse:
@@ -39,7 +39,7 @@ async def index(request: Request) -> JSONResponse:
                 "listed": listed,
                 "filter": filters,
                 **rule,
-                "revision": _revision(name, filters, rule, enabled, listed),
+                "revision": _revision(name, filters, rule, enabled),
                 "enabled": enabled,
                 "unread": unread,
                 "seen": seen,
@@ -120,7 +120,9 @@ async def _run(request: Request, *, save: bool) -> JSONResponse:
                 raise Problem("gone", _MISSING, 404)
             name, filters, previous, enabled, listed = row
             if editing:
-                if not previous or asked.get("revision") != _revision(*row):
+                if not previous or asked.get("revision") != _revision(
+                    name, filters, previous, enabled
+                ):
                     raise rules.stale()
             elif enabled:
                 raise Problem("already_on", "This follow already has an alert.", 409)
@@ -227,7 +229,7 @@ async def snooze(request: Request) -> JSONResponse:
     key = request.path_params["id"]
     async with tables(request.app.state.db.edit()) as conn:
         rows = await conn.execute(
-            "SELECT name,filters,alert,alert_on,listed FROM viewer.follow WHERE id=%s AND alert_on FOR UPDATE",
+            "SELECT name,filters,alert,alert_on FROM viewer.follow WHERE id=%s AND alert_on FOR UPDATE",
             (key,),
         )
         row = await rows.fetchone()
