@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from airsweeper.listen_lte_broadcast import read_lte_broadcast
-from airsweeper.synth.lte_broadcast import lte_broadcast
+from airsweeper.synth.lte_broadcast import lte_broadcast, lte_sib1
 
 
 @pytest.mark.parametrize(
@@ -43,3 +43,59 @@ def test_damaged_broadcast_symbol() -> None:
     iq = lte_broadcast(68, 0)
     iq[970:1098] *= -1
     assert read_lte_broadcast(iq) is None
+
+
+# These three cases were also checked offline, not by this round-trip test.
+# pycrate-org/pycrate 5c35da0587416585d537de0d0b646f1ab9a57627 (LGPL-2.1)
+# encoded BCCH-DL-SCH-Message as UPER. Zero-pad to 18 bytes, then use
+# srsran/srsRAN_4G 9d2aac7dcbc65f3bce8b9f1dd77a6fe631fd477a (AGPL-3.0-or-later)
+# CRC24A, LTE turbo encoder and RV0 rate matching. All 1224 bits per case
+# matched the descrambled signs from subframe five. Neither tool ships here.
+@pytest.mark.parametrize(
+    ("pci", "plmn", "tac", "cell_id"),
+    [(0, "00101", 42, 0x1234567), (277, "00102", 0xABCD, 0xFAA0011), (503, "00103", 1, 3)],
+)
+def test_checked_sib1(pci: int, plmn: str, tac: int, cell_id: int) -> None:
+    iq = lte_sib1(pci, plmn, tac, cell_id) * np.complex64(0.5 - 0.2j)
+    assert read_lte_broadcast(iq, public_fields=True) == {
+        "pci": pci,
+        "bandwidth_hz": 1_400_000,
+        "plmn": plmn,
+        "tac": tac,
+        "cell_id": cell_id,
+    }
+    assert read_lte_broadcast(iq[:1920]) == {"pci": pci}
+    assert read_lte_broadcast(iq) is None
+
+
+def test_bad_sib1_crc_despite_valid_coding() -> None:
+    iq = lte_sib1(8, "00101", 9, 21, bad_crc=True)
+    assert read_lte_broadcast(iq, public_fields=True) == {"pci": 8, "bandwidth_hz": 1_400_000}
+
+
+def test_missing_truncated_or_damaged_sib1_keeps_mib() -> None:
+    iq = lte_sib1(8, "00101", 9, 21)
+    basic = {"pci": 8, "bandwidth_hz": 1_400_000}
+    assert read_lte_broadcast(iq[:1920], public_fields=True) == basic
+    assert read_lte_broadcast(iq[:-1], public_fields=True) == basic
+    iq[-128:] *= -1
+    assert read_lte_broadcast(iq, public_fields=True) == basic
+    iq[-1] = np.nan
+    assert read_lte_broadcast(iq, public_fields=True) == basic
+    # Leave both sync symbols in place but remove the scheduled data.
+    iq[9600 : 9600 + 5 * 137 + 1] = 0
+    iq[10560:] = 0
+    assert read_lte_broadcast(iq, public_fields=True) == basic
+
+
+def test_sib1_requires_matching_checked_mib_and_schedule() -> None:
+    iq = lte_sib1(8, "00101", 9, 21)
+    iq[:1920] = lte_broadcast(8, 0, sfn=144, bad_crc=True)
+    assert read_lte_broadcast(iq, public_fields=True) is None
+    for pci, index, sfn, width in (
+        (8, 1, 144, 3_000_000),
+        (11, 0, 144, 1_400_000),
+        (8, 0, 148, 1_400_000),
+    ):
+        iq[:1920] = lte_broadcast(pci, index, sfn=sfn)
+        assert read_lte_broadcast(iq, public_fields=True) == {"pci": pci, "bandwidth_hz": width}
