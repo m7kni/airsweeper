@@ -49,6 +49,13 @@ curl http://127.0.0.1:8090/readyz
 
 If `/readyz` says `database_unavailable`, check the connection file and that the database is running. If it says `wrong_schema`, the search copy is missing or belongs to another version of airsweeper.
 
+### Test the radio controls
+
+Use a **disposable test database** for the [synthetic agent](../designs/architecture.md#radio-operations).
+Running `airsweeper agent --synthetic` with both `--control-dsn-file` and `--spool` writes
+invented calls to the database named in the connection file. Never give it the connection
+file for your real search copy. Use a separate private spool directory for each test slot.
+
 ## Browse saved results
 
 Open `http://127.0.0.1:8090/` in a desktop browser. Under **Messages and data**, choose **Sensors** or **Meters** to compare devices and open their readings. Choose **Packets** to inspect individual packets and their checks. To see all the roles of [one radio or device](identities.md), open its identity instead. To follow a saved channel or talkgroup down to its frames, see [Trunked radio](trunked.md).

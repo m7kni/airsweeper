@@ -38,7 +38,7 @@ async def history(request: Request) -> JSONResponse:
         return JSONResponse({"why": why})
     async with tables(request.app.state.db.read()) as conn:
         rows = await conn.execute(
-            """SELECT j.id,j.spec,c.answer FROM viewer.clip_run c
+            """SELECT j.id,j.spec-'_control'-'_paused',c.answer FROM viewer.clip_run c
              JOIN viewer.job j ON c.job=j.id WHERE recording=%s AND item_key=%s
              AND j.spec->>'clip'=ANY(%s) ORDER BY c.made DESC LIMIT 10""",
             (ids.recording(where.recording), where.item, list(choices)),

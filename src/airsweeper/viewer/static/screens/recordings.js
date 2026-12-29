@@ -8,6 +8,7 @@ import { table, tableRow } from "../core/rows.js";
 import { message, region } from "../core/states.js";
 import { ago, date, dateOf, full, moment, moments as times, time, zoneLabel } from "../core/time.js";
 import { possibleMatches } from "../core/possible_matches.js";
+import { operations } from "./recordings/operations.js";
 
 const HOUR = 3600e3;
 const RECORDING = {
@@ -541,8 +542,10 @@ export default {
       return;
     }
     const work = ctx.tab === "jobs";
+    const control = ctx.tab === "operations";
     view.append(...ctx.head("What was recorded, what was read from it and what is missing"),
-      tabs("Recordings", [["Recordings", link("recordings"), !work], ["Processing", link("recordings", { tab: "jobs" }), work]]));
-    (work ? jobs : list)(view, ctx);
+      tabs("Recordings", [["Recordings", link("recordings"), !work && !control], ["Processing", link("recordings", { tab: "jobs" }), work],
+        ["Operations", link("recordings", { tab: "operations" }), control]]));
+    (control ? operations : work ? jobs : list)(view, ctx);
   },
 };
