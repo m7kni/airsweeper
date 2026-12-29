@@ -2143,16 +2143,21 @@ def _cut(root: Path, raw: _Raw, where: Where, low: int, high: int, step: Step) -
     data = io.BytesIO()
     # Match the catalogue's convolution boundaries where a second fits in memory.
     block = min(mixer.block(BLOCK_S), max(1, _BATCH // mixer.step) * mixer.step)
+    origin = clip.first if one.archive else 0
     for at in range(first, stop, block):
         step()
         # A step larger than the batch yields just one output sample.
         count = min(block if block <= _BATCH else 1, stop - at)
         begin = max(0, at - mixer.pad)
         limit = min(clip.stored, at + count + mixer.pad)
-        iq = np.concatenate(list(raw.samples(root, begin, limit, step)))
+        parts = (
+            one.archive.native(origin + begin, origin + limit, step)
+            if one.archive
+            else raw.samples(root, begin, limit, step)
+        )
+        iq = np.concatenate(list(parts))
         if len(iq) != limit - begin:
             raise _bad_format()
-        origin = clip.first if one.archive else 0
         values = mixer.mix(iq, origin + begin, origin + at, count)
         data.write(values.astype("<c8", copy=False).tobytes())
     if data.tell() != size:
