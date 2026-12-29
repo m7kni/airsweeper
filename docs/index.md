@@ -41,6 +41,13 @@ An unknown signal under 10 dB is listed apart, as "too weak to name", since hard
 A 25 ms hop is too short for a POCSAG or FLEX preamble. A series of such hops still leaves the pager
 name blank, unless the decoder finds a run of words that pass their error checks. An isolated DMR sync
 can establish the radio mode at the measured level. It says nothing about what the slot carried.
+A DMR terminator can end either voice or data. The detector checks its link control before
+using it to distinguish the two. Data blocks alone still count as data.
+
+Separate NXDN96 packets can start on different frame clocks. Each packet needs at least four
+regular sync words with checked link information. Four NXDN96 frames last as long as one dPMR
+sync interval, so the detector also checks for a valid dPMR channel code halfway between syncs.
+Tests used real and synthetic NXDN96 and DMR signals and synthetic dPMR signals.
 
 For heating controls, tyre sensors and packet radios, the evidence shows the frame count and the format
 that passed its checks. RAMSES II reports the usual zero byte sum separately from the less certain

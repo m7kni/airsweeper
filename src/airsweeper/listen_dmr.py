@@ -19,7 +19,7 @@ from airsweeper import listen_dmr_data as applications
 from airsweeper.detectors import fourfsk as radio
 
 NAME = "dmr-data"
-VERSION = 12
+VERSION = 13
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
 DATA_LOOKAHEAD = 8.25  # At most 127 blocks, each up to 64 ms from the last, plus the burst tail.
@@ -206,7 +206,7 @@ def _alias(frames):
         return None
 
 
-_VENDOR_LINKS = {(4, 16), (9, 104)}
+_VENDOR_LINKS = {(4, 16), (9, 104), (0, 0x68)}
 # Motorola's own group and unit calls, (0, 16) and (3, 16), keep the standard layout.
 _LINKS = {(0, 0), (3, 0), (48, 0), (0, 16), (3, 16), *_VENDOR_LINKS}
 
@@ -2191,6 +2191,9 @@ def _intervals(call):
 def _near(call, sample):
     # Allow two slot cycles for the vocoder's estimated WAV onset and end.
     margin = round(0.12 * RATE)
+    # Privacy can be signalled anywhere in the headers before the voice.
+    if call.signalled is not None and call.signalled - margin <= sample <= call.sample:
+        return True
     return (call.basis == "link" and sample == call.sample) or any(
         start - margin <= sample <= end + margin for start, end in _intervals(call)
     )
