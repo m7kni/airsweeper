@@ -435,7 +435,7 @@ def test_all_possible_runs(tmp_path, monkeypatch, case, withhold):
     # Without a length fit both runs remain possible. If two fit, the
     # longer third run must not decide the fate of either.
     source = 0 if case == "unknown file" else 2
-    cycles = [18, 24, 42, 48, 72, 78, 84]
+    cycles = [18, 24, 48, 54, 78, 84, 90]
     if case not in ("both fit", "eligible only"):
         cycles = [18, 24, 42, 48, 54]
     duration = 0.72 if case in ("both fit", "eligible only") else 0.12
@@ -466,7 +466,8 @@ def test_all_possible_runs(tmp_path, monkeypatch, case, withhold):
         elif case in ("other pair", "mixed identity"):
             later["source"] = 3
         if case not in ("unmarked", "both fit"):
-            rows.append((2.53375, "" if case == "unchecked" else "checked", later))
+            at = 2.89375 if case == "eligible only" else 2.53375
+            rows.append((at, "" if case == "unchecked" else "checked", later))
         if case == "clear":
             rows.append(
                 (3.49375, "checked", dict(mark, type="voice link terminator", protected=False))
