@@ -296,3 +296,24 @@ def test_lorawan_data_boundaries():
     assert not lorawan.public(options + bytes(5))
     assert not lorawan.public(options + bytes(8))
     assert not lorawan.public(b"\x20" + bytes(16))
+
+
+@pytest.mark.parametrize("sync, profile", [(0x2B, "meshtastic"), (0x12, "lora"), (0x34, "lorawan")])
+def test_signed_sync_on_mesh_preset(sync, profile):
+    iq = packet(list(range(20)), 11, 250000, sync)
+    if sync == 0x2B:
+        # Shift the second sync chirp from +88 to -40 bins.
+        iq[9 * 4096 : 10 * 4096] = np.roll(iq[:4096], 80)
+    ((_, _, row),) = listen_mesh.read(np.pad(iq, 5000), 500000, "lora")
+    assert row["sync"] == sync and row["profile_hint"] == profile
+    assert row["payload_checked"]
+
+
+@pytest.mark.parametrize("ppm", [-8, 8])
+def test_long_packet_clock_error(ppm):
+    iq = packet(list(range(48)), 11, 250000, 0x2B, 16)
+    n = np.arange(len(iq))
+    sampled = np.interp(n * (1 + ppm * 1e-6), n, iq)
+    shifted = sampled * np.exp(2j * np.pi * ppm * 870 * n / 500000)
+    ((_, _, row),) = listen_mesh.read(np.pad(shifted.astype("c8"), 5000), 500000, "lora")
+    assert row["payload_checked"] and row["payload_bytes"] == 48

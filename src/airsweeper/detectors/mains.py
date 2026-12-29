@@ -15,6 +15,7 @@ from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.ndimage import uniform_filter1d
 from scipy.signal import resample_poly
 
 from airsweeper.channel import Channel
@@ -28,19 +29,24 @@ _MAX_REPORTS = 16
 _OFFSETS = (0, -1000, 1000, -2000, 2000)
 _PREFIX = np.unpackbits(np.frombuffer(bytes.fromhex("aaaaaa69817e96"), dtype=np.uint8)).tobytes()
 _TYPES = {30: "short", 34: "medium", 38: "length-38", 56: "length-56", 61: "long"}
+_LENGTHS = range(30, 62)
 _VOLTAGE = Fact("V", 90, 265)
 _FREQUENCY = Fact("Hz", 45, 65)
 
 
-def _certainty(context: Context) -> Certainty:
+def _budget(context: Context) -> tuple[Certainty, bool]:
     # Under independent fair noise bits, each alignment needs 24 preamble,
     # 32 sync and 16 check bits, plus one of the supported lengths in eight bits.
     # Union bound, not assuming independent trials. Charge the entire recording
     # at every integer Hz of tuning, all phases and double for window overlap.
     trials = 2 * context.rate_hz * _PHASES * len(_OFFSETS) * math.ceil(context.seconds * BAUD)
+    # Only widen the length range and try a second demodulation when
+    # both fit. Preserve the original search on longer recordings.
+    if 0 < trials * len(_LENGTHS) * 2 * 1_000_000 < 2**80:
+        return Certainty.DECODED, True
     if 0 < trials * len(_TYPES) * 1_000_000 < 2**80:
-        return Certainty.DECODED
-    return Certainty.MEASURED
+        return Certainty.DECODED, False
+    return Certainty.MEASURED, False
 
 
 def _facts(frame: bytes) -> dict[str, FactValue]:
@@ -49,6 +55,8 @@ def _facts(frame: bytes) -> dict[str, FactValue]:
         return (frame[i] ^ (0x7F - i)) + ((frame[i + 1] ^ (0x7E - i)) << 8)
 
     length = frame[0]
+    if length not in _TYPES:
+        return {}
     result: dict[str, FactValue] = {"frame_type": _TYPES[length]}
     if length == 30:
         voltage = word(26) / 10
@@ -65,27 +73,53 @@ def _facts(frame: bytes) -> dict[str, FactValue]:
     return result
 
 
-def _checked(high: NDArray, low: NDArray) -> Iterator[tuple[int, bytes]]:
+def _valid(bits: NDArray, power: NDArray, extended: bool) -> bytes | None:
+    # No trailing partial octet may be zero-filled by packbits.
+    available = (len(bits) - len(_PREFIX)) // 8
+    wire = np.packbits(bits[len(_PREFIX) : len(_PREFIX) + 8 * available]).tobytes()
+    if not wire or wire[0] not in (_LENGTHS if extended else _TYPES) or available < wire[0] + 3:
+        return None
+    end = wire[0] + 1
+    check = binascii.crc_hqx(wire[:end], 0x1D0F) ^ 0xFFFF
+    if check.to_bytes(2, "big") != wire[end : end + 2]:
+        return None
+    # Filter tails into a silent gap must not supply missing bits.
+    power = power[: len(_PREFIX) + 8 * (end + 2)]
+    level = np.median(power)
+    if min(power[0], power[-1]) > level / 2 and np.all(power > 0.05 * level):
+        return wire[:end]
+    return None
+
+
+def _coherent(cells: NDArray, taps: NDArray) -> bytes | None:
+    # Both tones advance by nearly half a turn per symbol. Remove
+    # alternating signs and average locally to track the common phase.
+    high, low = taps @ cells.T
+    signs = np.ones(len(high), dtype=np.float32)
+    signs[1::2] = -1
+    reference = uniform_filter1d((high + low) * signs, 13) * signs
+    bits = ((high - low) * reference.conj()).real > 0
+    if bits[: len(_PREFIX)].tobytes() != _PREFIX:
+        return None
+    return _valid(bits, np.maximum(abs(high), abs(low)) ** 2, True)
+
+
+def _checked(
+    high: NDArray, low: NDArray, samples: NDArray, taps: NDArray | None
+) -> Iterator[tuple[int, bytes]]:
     for phase in range(_PHASES):
         ones = high[phase::_PHASES] > low[phase::_PHASES]
         bits = ones.tobytes()
         start = bits.find(_PREFIX)
         while start >= 0:
-            first = start + len(_PREFIX)
-            # No trailing partial octet may be zero-filled by packbits.
-            available = min(64, (len(bits) - first) // 8)
-            wire = np.packbits(ones[first : first + 8 * available]).tobytes()
-            if wire and wire[0] in _TYPES and available >= wire[0] + 3:
-                end = wire[0] + 1
-                check = binascii.crc_hqx(wire[:end], 0x1D0F) ^ 0xFFFF
-                stop = first + 8 * (end + 2)
-                if check.to_bytes(2, "big") == wire[end : end + 2]:
-                    # Filter tails into a silent gap must not supply missing bits.
-                    cells = slice(phase + _PHASES * start, phase + _PHASES * stop, _PHASES)
-                    power = np.maximum(high[cells], low[cells])
-                    level = np.median(power)
-                    if min(power[0], power[-1]) > level / 2 and np.all(power > 0.05 * level):
-                        yield cells.start, wire[:end]
+            at = phase + _PHASES * start
+            window = ones[start : start + len(_PREFIX) + 64 * 8]
+            cells = slice(at, at + len(window) * _PHASES, _PHASES)
+            frame = _valid(window, np.maximum(high[cells], low[cells]), taps is not None)
+            if frame is None and taps is not None:
+                frame = _coherent(samples[at : cells.stop].reshape(-1, _PHASES), taps)
+            if frame is not None:
+                yield at, frame
             start = bits.find(_PREFIX, start + 1)
 
 
@@ -97,7 +131,9 @@ class MainsBurst(Evidence):
     duration: float
 
 
-def _frames(x: NDArray[np.complex64], rate: int, seen: set[bytes]) -> Iterator[tuple[float, bytes]]:
+def _frames(
+    x: NDArray[np.complex64], rate: int, seen: set[bytes], extended: bool
+) -> Iterator[tuple[float, bytes]]:
     if rate < 200_000 or len(x) < 320 * rate / BAUD:
         return
     # Several symbol clocks can read the same burst. Keep the earliest
@@ -113,7 +149,11 @@ def _frames(x: NDArray[np.complex64], rate: int, seen: set[bytes]) -> Iterator[t
         tones = (offset + np.array([0.5, -0.5]) * BAUD)[:, None]
         taps = np.exp(-2j * np.pi * tones * times).astype(np.complex64)
         high, low = (abs(np.convolve(samples, tap[::-1], "valid")) ** 2 for tap in taps)
-        for at, frame in _checked(high, low):
+        coherent = None
+        if extended:
+            tones = (offset + np.array([40000, -40000]))[:, None]
+            coherent = np.exp(-2j * np.pi * tones * times).astype(np.complex64)
+        for at, frame in _checked(high, low, samples, coherent):
             if frame not in seen:
                 starts[frame] = min(at, starts.get(frame, at))
                 if len(starts) + len(seen) > _MAX_REPORTS:
@@ -124,7 +164,7 @@ def _frames(x: NDArray[np.complex64], rate: int, seen: set[bytes]) -> Iterator[t
 
 class MainsEnergy:
     name = "mains-energy"
-    version = 3
+    version = 4
     types = ("mains-energy",)
     scope: Literal["channel"] = "channel"
     needs = ()
@@ -141,10 +181,10 @@ class MainsEnergy:
         return 60_000 <= candidate.width_hz <= 260_000 and candidate.on_air_s >= 0.004
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
-        certainty = _certainty(context)
+        certainty, extended = _budget(context)
         seen: set[bytes] = set()
         for span, piece in zip(subject.times, subject.pieces, strict=True):
-            for at, frame in _frames(subject.iq[piece], subject.rate_hz, seen):
+            for at, frame in _frames(subject.iq[piece], subject.rate_hz, seen, extended):
                 if certainty != Certainty.DECODED:
                     yield Evidence(self.types[0], certainty, 1.0)
                     return
