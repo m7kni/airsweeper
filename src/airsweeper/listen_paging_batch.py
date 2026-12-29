@@ -10,6 +10,7 @@ COUNTED_MODES = frozenset(MODES)
 
 
 def read(iq, rate, mode):
+    """ITU-R M.584. Preserve only uncorrected words and their places in one batch."""
     yield from _batches(iq, rate, mode)
 
 
@@ -18,11 +19,6 @@ def read_counted(iq, rate, mode, **options):
     counts = [0, 0]
     rows = list(_batches(iq, rate, mode, counts, **options))
     return rows, (counts[0], counts[1])
-
-
-def exact_batches(iq, rate):
-    """ITU-R M.584. Preserve only uncorrected words and their places in one batch."""
-    yield from _batches(iq, rate, NAME)
 
 
 def _batches(iq, rate, mode, counts=None):
