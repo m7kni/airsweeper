@@ -1,6 +1,8 @@
 """An offline helper edit makes both hit and no-hit intervals eligible for replay."""
 
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -79,6 +81,34 @@ def test_reader_input_transitive_helper(monkeypatch):
         assert changed == {"packet-ax25", "packet-fx25"}, "wrong APRS helper consumers"
     finally:
         build.cache_clear()
+
+
+def test_reader_modules_do_not_load_services():
+    """The stamp excludes services. Import readers without the test runner's own imports."""
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from importlib import import_module
+from airsweeper.harvest import decode
+
+for path in sorted(decode._SCOPED_INPUTS):
+    if path.endswith(".py"):
+        import_module("airsweeper." + path[:-3].replace("/", "."))
+for name in ("harvest.stream", "harvest.calls", "harvest.store", "listen.decoder",
+             "listen.bank", "channel"):
+    import_module("airsweeper." + name)
+services = {"airsweeper.viewer", "airsweeper.web", "airsweeper.live"}
+unexpected = services.intersection(sys.modules)
+if unexpected:
+    raise RuntimeError(f"Reader imported excluded services: {sorted(unexpected)}")
+""",
+        ],
+        check=True,
+        timeout=60,
+    )
 
 
 def test_reader_input_imports():
