@@ -515,6 +515,34 @@ Use the private database and data export options together, as in the `mpt` examp
 
 `vdl2` keeps checked link addresses and frame details, including XID groups, ISO 8208 headers and ACARS envelope lengths. These addresses are not verified aircraft identities. It does not read application messages or positions.
 
+### Optional offline aviation readers
+
+`airsweeper detectors` shows which optional programs on PATH pass the offline probe.
+Supply them separately. They are not in the image. Only an explicit mode runs a reader,
+never automatic listening or the harvest. No radio or network feed is needed.
+
+```console
+airsweeper listen 131.55 --mode acarsdec --data recordings --out private --save-data --database private/listen.db
+```
+
+Give the channel frequency in MHz, not the centre of the wide recording.
+Use `acarsdec` (f00b4r0 version 4.7 with libsndfile and cJSON) for AM ACARS signal level
+and error count, `dumpvdl2` 2.7.0 for VDL Mode 2 burst length or `dumphfdl` 1.7.0 for
+bit rate at the published HF data link frequency. For 1090 MHz use `readsb` with file
+input and raw output (reference version 3.16.23). It keeps only the downlink format of
+DF11, DF17 and DF18 frames with zero CRC remainder. None of these modes saves aircraft
+identities, positions or message text. The programs omit rejected frames, so failed
+frame counts are unavailable.
+
+`acarsdec` measures the AM envelope after carrier removal. The audio input uses the same
+scale in every window, clipping at unit amplitude. Compare levels at the same receiver
+gain. They are not calibrated radio power readings.
+
+Times mark the start of a window, not the instant of reception. Windows last up to two
+seconds for `readsb` and 30 seconds otherwise. A frame crossing a boundary can be missed.
+A failed process fails the stretch. Use the built-in readers for frame timing.
+Tests used stand-ins and invented inputs, not installed binaries or hardware.
+
 ### Writing results from a recording
 
 The harvest and listen writers share SQLite. Use a stable recording UID or the checksum of the complete input. When neither is known the writer includes the resolved input path. This keeps two recordings with matching clocks and sample counts apart. A move without a checksum can create another recording.

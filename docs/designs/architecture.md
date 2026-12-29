@@ -62,7 +62,16 @@ updates membership in its import transaction. An unchanged sync can skip an up-t
 To regroup without decoding, run `airsweeper listen conversations --database PATH` locally or
 `airsweeper listen conversations --dsn-file FILE` for the search copy.
 The first event key names the conversation. Earlier events added later can change that key. Membership points to local call
-rows and cascades on deletion. No reader runs during grouping.
+rows and cascades on deletion. A surviving copy loses its link to a removed
+primary, not its membership. No reader runs during grouping.
+
+In PostgreSQL each changed recording marks its old and new conversation
+spans for regrouping. Overlapping recordings and gaps within the protocol's
+pause limit form one window. The writer compares the new groups and their
+members with the old rows in that window. It replaces only groups that
+changed, so a distant call does not rewrite an earlier conversation.
+A change to the pause limits or grouping version reconsiders every window.
+The source observations remain separate from these derived decisions.
 
 Use `--list --output FILE` with the SQLite command for ordered JSON lines with the original
 times, channels, speakers, copy links and gaps. With the transcription reader installed,
@@ -412,9 +421,18 @@ the search copy cannot attach an old identification to a different event.
 PostgreSQL upgrades use [one runner](../../src/airsweeper/viewer/migrate.py) but two writers.
 The loader upgrades `radio` and, if provisioned for it, `control` together. The loader needs
 no right to create schemas. For a separate `control` schema, grant the viewer reader usage
-and permission to read `control.migration`. The existing harvest queue stays in `radio`.
+and permission to read `control.migration` and `control.agent`. The existing harvest queue stays in `radio`.
 The edit role runs `viewer migrate` for `viewer` and `viewer_derived` in one transaction.
-Neither writer needs permission to change the other writer's tables.
+Neither writer needs permission to migrate the other writer's tables.
+
+On a fresh cluster the loader owns `control`. To assign radios, grant the viewer editor
+usage on this schema, select on `control.agent` and update on only its `mode` and
+`revision` columns. The agent needs usage on the schema and select, insert and update on
+`control.agent`. On a disposable database try the synthetic source with
+`python -m airsweeper.control_agent --dsn-file FILE --slot 1` after running the loader.
+Nothing starts by default. The radio operations API reports the last tuning confirmed
+by the agent. A replacement session takes over the slot, and a silent agent goes
+offline after ten seconds. This tests assignments without operating a physical radio.
 
 Start with a new database, not one with untracked tables or a name-only migration history.
 Keep the original database, recordings and sidecars separate. Run the loader, then the viewer
@@ -1230,6 +1248,16 @@ A slice is done when the pass has a recording for that radio, centre, visit and 
 it stopped. When all slices are done the pass is marked finished and `record` ends; `run` keeps analysing and serving.
 
 ### Analysis of one recording
+
+A loss marker starts a new run at the named stored sample. The survey measures
+the floor and clipping across the capture, but each continuous run gets its own
+detector input and clock. Results return to the stored sample clock. Runs too
+short for three waterfall rows count as skipped. A loss count without a position
+warns of missing samples without inventing a boundary.
+
+When clipping crosses the overload threshold, each other observation carries
+a warning that it may be an overload product. This applies even if the artefact
+detector is off. It does not change a check result or assign a new signal type.
 
 ```text
  prepare:  samples --> 1 survey --> 2 archive

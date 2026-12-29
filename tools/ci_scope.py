@@ -21,7 +21,6 @@ DETECTORS = {
         "fast_pair",
         "gen2",
         "interference",
-        "modes",
         "packet",
         "polled_fsk",
         "qam_packet",

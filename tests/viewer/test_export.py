@@ -1004,6 +1004,7 @@ MARKED = {
     },
     "conversations": {
         "id": "conversation.key",
+        "protocol_id": f"no: {_LINK}",
         "start_utc": "conversation.start",
         **{name: f"conversation.{name}" for name in ("version", "reason", "uncertain")},
         "end_utc": "conversation.end",

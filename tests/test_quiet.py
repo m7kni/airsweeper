@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import weakref
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +17,7 @@ from airsweeper.analyse import Analyser
 from airsweeper.catalogue import Catalogue
 from airsweeper.cli import main
 from airsweeper.config import Config, Storage
+from airsweeper.model import Span
 from airsweeper.receiver import Seen, Suspect, Tuned, harmonics, mark, offsets
 from airsweeper.storage import Folder, survey_path
 from airsweeper.survey import Survey, make_survey
@@ -185,6 +187,26 @@ def test_a_signal_confirmed_once_is_not_doubted_for_its_weaker_visits(tmp_path: 
     assert mark(catalogue) == 7
     assert [r["centre_hz"] for r in catalogue.rows(marked)] == [c + LEAK_HZ for c in centres[1:]]
     catalogue.close()
+
+
+@pytest.mark.parametrize("visits", ["sections", "overlapping", "separate"])
+def test_clock_duty_counts_distinct_sections_of_one_recording(tmp_path: Path, visits: str) -> None:
+    with closing(Catalogue(tmp_path / "catalogue.db")) as catalogue:
+        for n in range(5, 13):
+            centre = round(n * CLOCK_HZ / STEP) * STEP
+            line = heard(n * CLOCK_HZ, width=1200)
+            parts = []
+            for section in range(3):
+                start = 3 * section if visits != "overlapping" else 0
+                candidate = replace(line.candidate, duty=0.3, spans=(Span(start, start + 3),))
+                parts.append(replace(line, candidate=candidate))
+            batches = [[part] for part in parts] if visits == "separate" else [parts]
+            for i, batch in enumerate(batches):
+                key = recording(catalogue, n * 3 + i, centre)
+                catalogue.db.execute("UPDATE recording SET dropped=2 WHERE id=?", (key,))
+                catalogue.store(key, analysed(*batch))
+        expected = 8 if visits == "sections" else 0
+        assert mark(catalogue) == expected, "wrong number of steady clock lines"
 
 
 def test_many_visits_to_one_signal_do_not_hide_the_lines_of_a_clock() -> None:

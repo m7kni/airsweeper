@@ -550,6 +550,7 @@ async function signal(mine, id) {
   }));
   const reading = (o) => el("details", { open: o === best }, el("summary", {}, `${when(o.start)}: `, o.radio && `${o.radio}, `, o.type ? o.type.label : "unknown", ", ", o.certainty, `, ${o.snr_db} dB`, o.disputed ? ", disputed" : ""),
     el("p", {}, "Recording: ", el("a", { href: `#/recordings/${o.recording}` }, o.recording_name)),
+    o.possible_overload ? el("p", { class: "warning" }, "Capture clipped. This observation may be an overload product.") : null,
     facts(captureFacts(o)),
     el("p", {}, visits.get(o).button),
     visits.get(o).search,

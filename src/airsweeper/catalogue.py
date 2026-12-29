@@ -15,9 +15,10 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
+from airsweeper.detectors.artefact import CLIPPED
 from airsweeper.model import Candidate, Finding, Measurements
 from airsweeper.naming import Named
-from airsweeper.sigmf import Meta, RecordingError
+from airsweeper.sigmf import Meta, RecordingError, known_loss
 
 SCHEMA = 4
 CHANGES = {  # what brings a catalogue to each version from the one before
@@ -39,6 +40,7 @@ class Observed:
     findings: tuple[Finding, ...]
     examined: bool
     inside: bool = False
+    possible_overload: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +54,9 @@ class Analysis:
     turned_off: tuple[str, ...]
     observations: tuple[Observed, ...]
     errors: tuple[str, ...] = ()  # "detector: what went wrong", each once
+    dropped: int | None = None
+    gaps: tuple[tuple[int, int], ...] = ()
+    skipped_runs: int = 0
 
 
 def now() -> str:
@@ -217,7 +222,7 @@ class Catalogue:
             if row:
                 keep = state == "prepared" and row["state"] in ("examining", "done", "failed")
                 self.db.execute(
-                    "UPDATE recording SET start = ?, format = ?, scale = ?, bytes = ?, state = ?"
+                    "UPDATE recording SET start = ?, format = ?, scale = ?, bytes = ?, state = ?, dropped = ?"
                     " WHERE id = ?",
                     (
                         start,
@@ -225,6 +230,7 @@ class Catalogue:
                         meta.scale,
                         size,
                         row["state"] if keep else state,
+                        known_loss(meta),
                         row["id"],
                     ),
                 )
@@ -244,7 +250,7 @@ class Catalogue:
                     meta.seconds,
                     meta.format,
                     meta.gain,
-                    meta.dropped,
+                    known_loss(meta),
                     state,
                     size,
                     int(meta.synthetic),
@@ -331,6 +337,18 @@ class Catalogue:
                 "UPDATE recording SET state = 'done', attempts = 0, error = NULL WHERE id = ?",
                 (recording,),
             )
+
+    def observations(self, signal: int) -> list[sqlite3.Row]:
+        """The latest visits, including capture warnings for older catalogues."""
+        return self.rows(
+            """SELECT o.*, r.name AS recording_name, r.start, r.seconds, r.state, q.label AS radio,
+                r.rate_hz, r.gain, r.dropped, r.error, a.clip, a.turned_off, a.errors,
+                a.clip > ? AND o.type IS NOT 'overload' AS possible_overload
+            FROM observation o JOIN recording r ON r.id = o.recording
+            JOIN radio q ON q.id = r.radio LEFT JOIN analysis a ON a.recording = r.id
+            WHERE o.signal = ? ORDER BY r.start DESC LIMIT 200""",
+            (CLIPPED, signal),
+        )
 
     def _observation(self, recording: int, item: Observed) -> None:
         c, named = item.candidate, item.named

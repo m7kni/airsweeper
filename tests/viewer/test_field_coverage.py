@@ -78,8 +78,28 @@ INTERNAL = {
     "transcript.source": "a stored place",
     "transcript.digest": "work of the transcriber",
 }
+# Migration 0088 installs these at startup rather than at the first regroup.
+# The first group describes a conversation or repeats the event, not an item field.
+# The second group tracks work to do and does not describe a reception.
+GROUPING = {
+    "conversations": "id version reason uncertain start_utc end_utc protocol_id",
+    "conversation_members": "conversation ordinal call copy_of speaker gap_seconds",
+    "conversation_parts": (
+        "id version start_utc end_utc reason uncertain ordinal call copy_of speaker "
+        "gap_seconds t seconds freq_hz mp3"
+    ),
+    "conversation_limits": "mode seconds",
+    "conversation_gaps": "mode reason half_seconds total",
+    "dirty_recording": "recording revision words calls",
+    "regroup": "recording_id",
+    "conversation_build": "one version limits",
+    "conversation_window": "protocol_id first_t last_t recordings counts gaps",
+    "model_change": "one revision",
+    "dirty_day": "day revision",
+}
 # Tables and views that say nothing about one item, or that repeat what other tables hold.
 OTHER = {
+    *GROUPING,
     "archived_fact", "archived_month", "frame", "hot_event",
     "activity_hour", "batch", "budget", "burst", "burst_activity", "call_transcript",
     "channel_level", "embedding", "embedding_control", "embedding_model", "embedding_send", "harvest_control", "harvest_job",
@@ -134,6 +154,8 @@ def test_every_column_is_shown_once_or_internal(world: World) -> None:
     def fields(table: str) -> set[str]:
         return {name.split(".")[1] for name in columns if name.startswith(table + ".")}
 
+    for table, names in GROUPING.items():
+        assert fields(table) == set(names.split()), table
     event_fields = fields("event") - {"xmin", "ctid"}
     assert fields("hot_event") == fields("archived_fact") == event_fields
     # The frame reader also projects these fields from the stored JSON for indexing.

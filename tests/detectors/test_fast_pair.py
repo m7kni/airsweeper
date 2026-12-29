@@ -44,6 +44,16 @@ def test_fractional_clock_and_controls(rate: int) -> None:
     assert not measure(shifted.astype("c8"), rate)
 
 
+@pytest.mark.parametrize(
+    ("baud", "expected"), [(76450, False), (76540, True), (77000, True), (77100, False)]
+)
+def test_repeated_header_clock_range(baud: int, expected: bool) -> None:
+    # Eight samples per symbol. Move the lines and preamble together to probe
+    # the low end of the mains clock and the high end of the nominal clock.
+    iq = bursts(np.random.default_rng(61), 0.55)
+    assert measure(iq, 8 * baud) is expected
+
+
 def test_require_distinct_halves_and_repetition() -> None:
     rng = np.random.default_rng(8)
     assert not measure(bursts(rng, 0.12))

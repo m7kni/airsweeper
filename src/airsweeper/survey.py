@@ -194,14 +194,24 @@ def check_float_samples(name: str, iq: NDArray[np.complex64]) -> None:
         )
 
 
+def _layout(rate: int) -> tuple[int, int, int]:
+    size = transform_size(rate)
+    averages = max(1, round(BURST_S * rate / size))
+    return size, averages, max(1, round(ROW_S / (averages * size / rate)))
+
+
+def minimum_samples(rate: int) -> int:
+    """A survey needs three complete waterfall rows."""
+    size, averages, per_row = _layout(rate)
+    return 3 * size * averages * per_row
+
+
 def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> Survey:
     """Survey a recording. Without the burst map, which is never stored, it takes half as long."""
     meta = reader.meta
     rate = meta.rate_hz
-    size = transform_size(rate)
-    averages = max(1, round(BURST_S * rate / size))
+    size, averages, per_row = _layout(rate)
     burst_row_s = averages * size / rate
-    per_row = max(1, round(ROW_S / burst_row_s))
     window = np.hanning(size + 1)[:-1].astype(np.float32)
     norm = np.float32(1.0 / window.sum() ** 2)
     block = size * averages * per_row  # one waterfall row

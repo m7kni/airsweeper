@@ -154,7 +154,21 @@ SCHEMAS = {
     "LiveRecording": obj(**_LIVE),
 }
 
+_ASSIGNMENT = {"slot": I, "generation": I, "revision": I, "mode": enum("pinned", "roving")}
+_RADIO_SLOT = obj(
+    **_ASSIGNMENT,
+    current=B,
+    centre_hz=nullable(I),
+    low_hz=I,
+    high_hz=I,
+    rates=arr(I),
+    usable=N,
+    health=enum("online", "degraded", "offline"),
+)
+
 OPERATIONS = {
+    "GET /operations/radios": op(obj(radios=arr(_RADIO_SLOT), writable=B)),
+    "POST /operations/radios": op(obj(revision=I), body=obj(**_ASSIGNMENT)),
     "GET /recordings": op(
         obj(**_AGE, recordings=arr(ref("Recording")), after=nullable(AFTER), unchecked=I),
         query={**_PERIOD, **_FILTERS, "state": _STATE, "after": AFTER, "limit": _LIMIT},

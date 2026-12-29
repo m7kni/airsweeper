@@ -79,6 +79,8 @@ _LISTEN_MODE_GROUPS = {
     ),
     **FAMILIES,
     "offline pictures": tuple(OFFLINE_PICTURE_READERS),
+    # Keep parsing other commands independent of the offline decoder stack.
+    "offline aviation": ("dumpvdl2", "dumphfdl", "acarsdec", "readsb"),
 }
 
 
@@ -981,6 +983,11 @@ class App:
         from airsweeper.report import markdown, plain
 
         print(markdown() if self.args.markdown else plain())
+        if not self.args.markdown:
+            from airsweeper.listen_air_cli import status
+
+            for mode in _LISTEN_MODE_GROUPS["offline aviation"]:
+                print(f"Optional listen reader {mode}: {status(mode)}")
         return OK
 
     def bench(self) -> int:

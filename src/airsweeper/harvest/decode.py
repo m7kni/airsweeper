@@ -156,6 +156,7 @@ def keyring_input(name: str) -> bytes:
 _SCOPED_INPUTS = frozenset(
     {
         "data/packets/fsk-length-30k.toml",
+        "data/packets/repeated-fsk-header.toml",
         "data/rtl_433.toml",
         "detectors/amateur.py",
         "detectors/analogue.py",
@@ -164,6 +165,7 @@ _SCOPED_INPUTS = frozenset(
         "detectors/burst_formats.py",
         "detectors/cc50.py",
         "detectors/dsc.py",
+        "detectors/fast_pair.py",
         "detectors/hdlc.py",
         "detectors/lora.py",
         "detectors/modes.py",
@@ -176,6 +178,7 @@ _SCOPED_INPUTS = frozenset(
         "detectors/telemetry.py",
         "detectors/tones.py",
         "dvbt.py",
+        "framing.py",
         "gen2.py",
         "harvest/amateur_policy.py",
         "harvest/signalling.py",
@@ -205,6 +208,7 @@ _SCOPED_INPUTS = frozenset(
         "listen_vdlreader.py",
         "listen_wefax.py",
         "lora_body.py",
+        "packet_rules.py",
         "packet_spec.py",
         "varicode.py",
     }
@@ -404,6 +408,11 @@ def _scoped_inputs(name: str) -> set[str]:
         ),
         "listen_packet.py": aprs,
         "detectors/calling.py": ("detectors/aviation.py",),
+        "detectors/fast_pair.py": (
+            "framing.py",
+            "packet_rules.py",
+            "data/packets/repeated-fsk-header.toml",
+        ),
         "detectors/homematic.py": ("detectors/srd.py",),
         "detectors/navtex.py": ("detectors/dsc.py", "detectors/hdlc.py"),
         "detectors/cc50.py": ("detectors/srd.py",),

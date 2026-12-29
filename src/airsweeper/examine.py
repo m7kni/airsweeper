@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from copy import copy
 from dataclasses import replace
 from pathlib import Path
 from threading import Lock
@@ -16,12 +17,13 @@ from airsweeper import __version__, candidates, diagnostics, packs, survey
 from airsweeper.catalogue import Analysis, Observed
 from airsweeper.channel import WIDEST_HZ, Channel, Channeliser, measure
 from airsweeper.detectors import detectors, missing_programs
+from airsweeper.detectors.artefact import CLIPPED, Artefacts
 from airsweeper.detectors.base import Context, Detector, SliceSubject, ToolError
 from airsweeper.detectors.burst_formats import LENGTH_FORMAT, BurstFormats
 from airsweeper.model import Candidate, Certainty, Finding, Measurements, Span, overlap_s
 from airsweeper.naming import Named, check, from_findings
 from airsweeper.packet_spec import PacketTrials
-from airsweeper.sigmf import Meta, Reader, archive
+from airsweeper.sigmf import Meta, Reader, archive, known_loss
 from airsweeper.storage import survey_path
 from airsweeper.survey import Survey, make_survey
 from airsweeper.taxonomy import Taxonomy, load
@@ -45,6 +47,25 @@ def prepare(folder: Path, meta: Meta, lossless: bool, *, keep_raw: bool = False)
     path.parent.mkdir(parents=True, exist_ok=True)
     found.save(path)
     return archive(recordings, meta, found.noise_rms(), lossless, keep_raw=keep_raw)
+
+
+def _on_clock(row: Observed, number: int, offset: float, share: float) -> Observed:
+    """Translate local detector times to stored time, without filling in lost samples."""
+
+    def shift(candidate: Candidate) -> Candidate:
+        spans = tuple(Span(s.start + offset, s.stop + offset) for s in candidate.spans)
+        # The survey measures duty before it limits the number of stored spans.
+        return replace(candidate, id=number, spans=spans, duty=candidate.duty * share)
+
+    findings = []
+    for finding in row.findings:
+        evidence = finding.evidence
+        if evidence and evidence.candidate:
+            finding = replace(
+                finding, evidence=replace(evidence, candidate=shift(evidence.candidate))
+            )
+        findings.append(finding)
+    return replace(row, candidate=shift(row.candidate), findings=tuple(findings))
 
 
 class Examiner:
@@ -267,12 +288,76 @@ class Examiner:
         # Channels run in sequence, including the helper finishing each one.
         # Discard the distinct packet set even on an interrupted examination.
         self.not_examined_windows.clear()
-        original = self.context
-        self.context = replace(original, packet_trials=PacketTrials())
-        try:
-            return self._run()
-        finally:
-            self.context = original
+        meta = self.reader.meta
+        dropped = known_loss(meta)
+        cuts = sorted({at for at, _ in meta.gaps if 0 < at < meta.samples})
+        if cuts:
+            result = self._sections(cuts, dropped)
+        else:
+            original = self.context
+            self.context = replace(original, packet_trials=PacketTrials())
+            try:
+                result = self._run()
+            finally:
+                self.context = original
+        if result.clip > CLIPPED:
+            result = replace(
+                result,
+                observations=tuple(
+                    replace(o, possible_overload=True) if o.named.type != "overload" else o
+                    for o in result.observations
+                ),
+            )
+        return replace(result, dropped=dropped, gaps=meta.gaps)
+
+    def _sections(self, cuts: list[int], dropped: int | None) -> Analysis:
+        """Survey the whole capture for levels, but decode each continuous run alone."""
+        began = time.monotonic()
+        meta = self.reader.meta
+        self.step("survey")
+        whole = make_survey(self.reader, burst_map=False)
+        minimum = survey.minimum_samples(meta.rate_hz)
+        rows: list[Observed] = []
+        skipped = 0
+        for first, stop in zip([0, *cuts], [*cuts, meta.samples], strict=True):
+            if stop - first < minimum or time.monotonic() > self.deadline:
+                skipped += 1
+                continue
+            # Keep diagnostics, settings and the deadline. The reader, detector
+            # context, survey and channel bank never span a loss marker.
+            part = copy(self)
+            part.reader = self.reader.section(first, stop, dropped=dropped)
+            part.context = replace(
+                self.context, seconds=part.reader.meta.seconds, packet_trials=PacketTrials()
+            )
+            result = part._run()
+            share = (stop - first) / meta.samples
+            for row in result.observations:
+                if row.named.type != "overload":
+                    rows.append(_on_clock(row, len(rows), first / meta.rate_hz, share))
+        # The overload observation describes the capture, not each short run.
+        if whole.clip > CLIPPED:
+            for detector in self.detectors:
+                if isinstance(detector, Artefacts):
+                    for finding in self.ask(detector, SliceSubject(whole, (), self.reader)):
+                        if finding.evidence and (target := finding.evidence.candidate):
+                            candidate = replace(target, id=len(rows), origin="detector")
+                            named = from_findings(
+                                candidate, None, (finding,), self.plan, self.taxonomy
+                            )
+                            rows.append(Observed(candidate, named, None, (finding,), True))
+        return Analysis(
+            code_version=__version__,
+            survey_version=survey.VERSION,
+            took_s=time.monotonic() - began,
+            floor_db=float(whole.floor_db[whole.usable].mean()),
+            clip=whole.clip,
+            not_examined=sum(not o.examined and not o.inside for o in rows),
+            turned_off=tuple(sorted(self.off)),
+            observations=tuple(rows),
+            errors=tuple(sorted(self.errors)),
+            skipped_runs=skipped,
+        )
 
     def _run(self) -> Analysis:
         began = time.monotonic()

@@ -127,9 +127,8 @@ def test_rebuild_requires_layout(replica, capsys):
     assert snapshot(pg) == before
 
 
-def test_random_rebuild(replica, monkeypatch):
+def test_random_rebuild(replica):
     pg, _ = replica
-    monkeypatch.setattr(listen_conversations, "_REPLICA_BATCH_ROWS", 2)
     rng = random.Random(198)
 
     def load(rows, *, incremental=False):
@@ -160,6 +159,8 @@ def test_random_rebuild(replica, monkeypatch):
                 }
                 for i in range(4, 12)
             )
+            # A separate span crosses a COPY boundary, even on the first build.
+            rows.append({"key": 12, "receiver": 5, "ms": 60000, "slot": 1, "marked": False})
             expected = load(rows)
             after = load([row for row in rows if not row["marked"]])
             rng.shuffle(rows)
