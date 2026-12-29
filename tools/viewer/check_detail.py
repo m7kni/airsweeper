@@ -107,6 +107,21 @@ def _addressed(page: Page, viewer: Viewer, direct: list[tuple[str, str]]) -> Non
         about = panel.locator("section", has_text="Radios and devices").locator("dl")
         expect(about.locator("dt")).to_have_text(["Sender", "Recipient"])
         expect(panel.get_by_text("Receiver", exact=True)).to_have_count(0)
+    # A radio can be both sender and relay. The names belong beside both roles.
+    viewer.pg.execute(
+        """INSERT INTO event_party(event_id,party_id,role,t)
+        SELECT x.event_id,x.party_id,'relay',x.t FROM event_party x JOIN event e ON e.id=x.event_id
+        WHERE e.event_key=%s AND x.role='sender'""",
+        (direct[0][0],),
+    )
+    panel = _open(page, viewer.url, direct[0])
+    people = panel.locator("section", has_text="Radios and devices")
+    expect(people.locator("dd")).to_have_count(2)
+    expect(people).to_contain_text("Relay")
+    first, second = people.locator("dd").evaluate_all(
+        "(cells) => cells.map(cell => cell.getBoundingClientRect().left)"
+    )
+    assert first == second, "Multiple roles pushed one identity into the label column"
     pager = viewer.pg.execute("SELECT min(value) FROM party WHERE scheme='pocsag'").fetchone()
     assert pager
     for who, name, scheme in (
