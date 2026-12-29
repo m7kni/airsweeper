@@ -9,11 +9,13 @@ import pytest
 from scipy.signal import resample_poly
 
 from airsweeper.cli import main
+from airsweeper.harvest import decode
 from airsweeper.harvest.decode import build, reader_inputs
 from airsweeper.harvest.move import differences
 from airsweeper.harvest.store import fingerprint
 from airsweeper.synth import amateur, polled_fsk, pulses, srd, telemetry
 from airsweeper.synth.scene import mix, write_scene
+from tests.test_ci_dependencies import imports
 
 HZ = 144_144_000
 
@@ -79,6 +81,102 @@ def test_reader_input_transitive_helper(monkeypatch):
         build.cache_clear()
 
 
+def test_reader_input_imports():
+    """Walk static imports from registered clear readers, including lazy imports."""
+    package = Path(decode.__file__).parents[1]
+    sources = {
+        path.relative_to(package).with_suffix("").as_posix().replace("/", "."): path
+        for path in package.rglob("*.py")
+    }
+    roots = {
+        name: detector.examine.__module__.removeprefix("airsweeper.")
+        for name, detector in decode.registry().items()
+    }
+    roots.update({f"packet-{mode}": module for mode, module in decode.MODULES.items()})
+    roots.update(
+        {
+            name: module.__name__.removeprefix("airsweeper.")
+            for name, module in decode.signalling.MODULES.items()
+        }
+    )
+    roots.update({f"listen-{mode}": "listen.analogue" for mode in decode.events.ANALOGUE})
+    roots.update({"listen-dstar": "listen.dstar", "listen-dstar-data": "listen.dstar"})
+
+    # Stop at shared infrastructure and opaque implementations. Check the
+    # dependency on the module itself, without opening it or invoking readers.
+    leaves = {
+        "channel",
+        "model",
+        "candidates",
+        "survey",
+        "slicing",
+        "detectors.base",
+        "listen.bank",
+        "listen.decoder",
+        "listen.recordings",
+        "listen.sync",
+        "listen.positions",
+        "listen_store",
+        "detectors.alternation",
+        "detectors.cellular",
+        "detectors.dmr_short_lc",
+        "detectors.fourfsk",
+        "detectors.mains",
+        "detectors.qam_packet",
+        "detectors.srd",
+        "detectors.telemetry",
+        "detectors.tetra",
+        "detectors.trunking",
+        "listen_dmr",
+        "listen_ffsk_sync",
+        "listen_home",
+        "listen_mesh",
+        "listen_meters",
+        "listen_paging",
+        "listen_pulse_train",
+        "listen_pulses",
+        "listen_qam_packet",
+        "listen_sensors",
+        "listen_sigfox",
+        "listen_sondes",
+        "listen_space",
+        "listen_srd",
+        "listen_waveforms",
+    }
+    # Shared modules implement multiple independent modes. Only follow a
+    # conditional import for the modes which actually use that helper.
+    modes = {
+        ("detectors.amateur", "varicode"): {"psk31"},
+        ("detectors.aviation", "detectors.amateur"): {"ils", "packet-dme", "packet-nav-ident"},
+        ("detectors.aviation", "detectors.reed_solomon"): {"vdl2", "packet-vdl2", "packet-uat"},
+        ("detectors.satellite", "listen_sgb"): {"beacon-406-sgb"},
+    }
+    missing = {}
+    for reader, root in roots.items():
+        pending = [root]
+        if reader == "listen-nfm":
+            pending.extend(("listen.calling", "listen.tones"))
+        seen = set()
+        while pending:
+            module = pending.pop()
+            if module in seen:
+                continue
+            seen.add(module)
+            if module in leaves:
+                continue
+            for imported in imports(f"airsweeper.{module}", sources[module], False):
+                if not imported.startswith("airsweeper."):
+                    continue
+                child = imported.removeprefix("airsweeper.")
+                active = modes.get((module, child))
+                if child in sources and (active is None or reader in active):
+                    pending.append(child)
+        expected = {sources[module].relative_to(package).as_posix() for module in seen}
+        if absent := expected - reader_inputs(reader, expected):
+            missing[reader] = sorted(absent)
+    assert not missing, f"reader imports missing from fingerprints: {missing}"
+
+
 def test_unclassified_release_inputs_are_shared():
     unknown = {"future/reader.py", "data/new-rule.toml", "extra.py"}
     inventory = unknown | {"listen_pulses.py", "listen_aprs.py", "model.py"}
@@ -92,8 +190,16 @@ def test_unclassified_release_inputs_are_shared():
 @pytest.mark.parametrize(
     ("dependency", "affected"),
     [
+        pytest.param("detectors/lora.py", {"lora", "widechirp"}, id="widechirp"),
+        pytest.param(
+            "listen_sgb.py", {"beacon-406-sgb", "packet-beacon-406-sgb"}, id="beacon-helper"
+        ),
+        pytest.param(
+            "detectors/reed_solomon.py",
+            {"packet-uat", "packet-vdl2", "vdl2", "beacon-406-sgb", "packet-beacon-406-sgb"},
+            id="beacon-fec",
+        ),
         ("detectors/aviation.py", {"packet-acars", "packet-uat", "packet-vdl2", "vdl2"}),
-        ("detectors/reed_solomon.py", {"packet-uat", "packet-vdl2", "vdl2"}),
         pytest.param(
             "detectors/hdlc.py",
             {"packet-vdl2", "listen-aprs", "packet-ax25", "listen-dstar", "listen-dstar-data"},
@@ -111,6 +217,11 @@ def test_unclassified_release_inputs_are_shared():
 )
 def test_reader_input_families(monkeypatch, dependency, affected):
     readers = {
+        "lora",
+        "widechirp",
+        "beacon-406-sgb",
+        "packet-beacon-406-sgb",
+        "beacon-406",
         "packet-acars",
         "packet-uat",
         "packet-vdl2",
