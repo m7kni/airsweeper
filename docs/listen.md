@@ -589,9 +589,14 @@ seconds for `readsb` and 30 seconds otherwise. A frame crossing a boundary can b
 A failed process fails the stretch. Use the built-in readers for frame timing.
 Tests used stand-ins and invented inputs, not installed binaries or hardware.
 
-### Offline file adapters for Python
+### Optional offline file adapters
 
-These adapters are not command-line modes. Call `read` with a tuned complex IQ array,
+Use `airsweeper listen` with the channel in MHz, the chosen `--mode`, `--save-data` and a private `--database`.
+The modes are `dab-cli`, `imet4`, `imet54`, `lms6`, `meisei`, `iridium-sniffer` and `inmarsat-sniffer`.
+The last two select the alternative file readers without changing the default satellite readers.
+Installing these programs does not enable them in a harvest.
+
+From Python, call `read` with a tuned complex IQ array,
 its sample rate in Hz and the mode below. Each result gives the delay in seconds,
 the check name or `None`, and the fields. You supply the programs on `PATH`.
 The [licence table](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md)
