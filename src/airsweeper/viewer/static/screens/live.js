@@ -7,73 +7,36 @@ import { anchor, button, field, note } from "../core/parts.js";
 import { active, channel, processing, refresh, watch } from "../core/recording-strip.js";
 import { full } from "../core/time.js";
 import { toast } from "../core/toast.js";
-import { colours, palettes } from "../core/waterfall.js";
+import { audible, changes, hearing, listenTo, stop } from "./live-mix.js";
+import { livePlot, socketFor, unpack } from "./live-plot.js";
 
-const modes = ["nfm", "am", "usb", "lsb"].map((m) => [m, m.toUpperCase()]);
+import { levels, modes, primarySquelch, receivers } from "./live-vfo.js";
 const path = (radio) => `/live/radios/${encodeURIComponent(radio)}`;
 const ready = (r) => ["listening", "recording"].includes(r?.state);
 const busy = (r) => r.owner === "plan" || ["planned", "busy", "opening"].includes(r.state);
 const views = new WeakMap();
 
-/** The highest bin in each pixel wins. Older services only send the peak trace. */
-function spectrum(canvas, { low_hz, high_hz, db, mean }, hz, scale) {
-  const c = canvas.getContext("2d");
-  const { width, height } = canvas;
-  const top = 110;
-  c.drawImage(canvas, 0, top, width, height - top - 3, 0, top + 3, width, height - top - 3);
-  c.clearRect(0, 0, width, top);
-  const row = c.createImageData(width, 3);
-  for (const [values, colour] of [[db, "#66baff"], [mean, "#71ebbb"]]) {
-    if (!values?.length) continue;
-    c.beginPath();
-    for (let x = 0; x < width; x++) {
-      const first = Math.floor(x * values.length / width);
-      const end = Math.floor((x + 1) * values.length / width);
-      let power = values[first];
-      for (let i = first + 1; i < end; i++) power = Math.max(power, values[i]);
-      const level = (power - scale.floor) / (scale.ceiling - scale.floor);
-      c.lineTo(x, top * (1 - Math.max(0, Math.min(1, level))));
-      if (values === db) row.data.set(scale.colours[Math.max(0, Math.min(255, Math.round(power) + 255))], x * 4);
-    }
-    c.strokeStyle = colour;
-    c.stroke();
-  }
-  row.data.copyWithin(width * 4, 0, width * 4);
-  row.data.copyWithin(width * 8, 0, width * 4);
-  c.putImageData(row, 0, top);
-  c.fillStyle = "#ffba42";
-  c.fillRect(width * (hz - low_hz) / (high_hz - low_hz), 0, 2, top);
-}
-
 function live(view, ctx) {
   const id = ctx.filters.processing?.[0];
+  const meter = h("div", { class: "num", "aria-label": "Signal strength", role: "group" });
+  const wall = h("div", { class: "live-wall" });
+  let together = false;
+  const others = new Map();
   const detail = h("section", { class: "card", hidden: true });
   const panel = h("div", { class: "live-panel" });
   const controls = h("div");
   const heard = h("b", { role: "status" });
   const history = h("section", { class: "card" });
-  const canvas = h("canvas", { width: 1100, height: 330, role: "img", "aria-label": "Live spectrum and waterfall" });
-  const limits = h("figcaption", { class: "acts num quiet small" });
-  const scale = { palette: "Viridis", floor: -110, ceiling: -10, contrast: 1 };
-  function setScale() {
-    scale.colours = colours(scale, { level_low: -255, level_step: 1 });
-    canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
-  }
-  setScale();
-  const levels = h("div", { class: "live-controls controls", on: {
-    change: ({ target }) => {
-      scale[target.name] = target.name === "palette" ? target.value : Number(target.value);
-      setScale();
-    },
-  } },
-    field("Live palette", { name: "palette", options: palettes.map((p) => [p, p]), value: scale.palette }),
-    field("Floor (dBFS)", { name: "floor", options: [-160, -130, -110, -90, -70].map((n) => [n, n]), value: scale.floor }),
-    field("Ceiling (dBFS)", { name: "ceiling", options: [-60, -40, -20, -10, 0].map((n) => [n, String(n)]), value: scale.ceiling }));
-  const plot = h("figure", { hidden: true }, canvas, limits, levels);
+  const { plot, reset, paint } = livePlot(() => radio(selected), (hz, width_hz) => {
+    const r = radio(selected);
+    if (ready(r) && !r.warning) change(selected, "tune", { hz, mode: r.mode, width_hz,
+      ...(status.live_streams ? { slot: 0, squelch_dbfs: r.squelch_dbfs } : {}) });
+  });
   const audio = h("audio");
-  panel.append(controls, plot, history);
+  wall.append(plot);
+  panel.append(controls, meter, wall, history);
   view.append(...ctx.head("Select a radio to control it. Listening and recording are separate.", heard), audio, detail, panel);
-  let status, selected, listening, pending, stream, band, previous, lookup, shown;
+  let status, selected, listening, pending, stream, previous, lookup, shown;
   let finished = false;
   let here = false;
   const radio = (label) => status?.radios?.find((r) => r.radio === label);
@@ -92,6 +55,7 @@ function live(view, ctx) {
   audio.addEventListener("playing", () => draw());
 
   function listen(label) {
+    if (status.live_streams) return listenTo(label);
     if (listening === label) return silence();
     listening = label;
     audio.src = `/api/v1${path(label)}/sound`;
@@ -103,25 +67,64 @@ function live(view, ctx) {
 
   function closeStream() {
     stream?.close();
-    stream = band = undefined;
-    plot.hidden = true;
-    canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+    stream = undefined;
+    reset();
+  }
+
+  function showWall() {
+    const labels = together && status.live_streams ? status.radios.filter((r) => ready(r) && r.radio !== selected).map((r) => r.radio) : [];
+    for (const [label, { card, socket }] of others) {
+      if (labels.includes(label)) continue;
+      socket.close();
+      card.remove();
+      others.delete(label);
+    }
+    for (const label of labels) {
+      if (others.has(label)) {
+        const { record, sound } = others.get(label), r = radio(label);
+        record.disabled = Boolean(pending || r.recording || r.warning);
+        sound.disabled = r.mode === "wfm";
+        continue;
+      }
+      const { plot, paint, reset: resetPlot } = livePlot(() => radio(label), (hz, width_hz) => {
+        const r = radio(label);
+        if (ready(r) && !r.warning) change(label, "tune", { hz, mode: r.mode, width_hz, slot: 0, squelch_dbfs: r.squelch_dbfs });
+      });
+      const sound = button(`Toggle sound ${label}`, () => listenTo(label), { disabled: radio(label).mode === "wfm" });
+      const record = button(`Record ${label}`, () => change(label, "record", { seconds: Math.min(60, status.longest_s) }),
+        { disabled: Boolean(pending || radio(label).recording || radio(label).warning) });
+      const card = h("section", {}, h("h3", {}, label), plot, sound, record);
+      drafts.set(label, drafts.get(label) ?? {});
+      wall.append(card);
+      const socket = socketFor(`${path(label)}/waterfall`);
+      others.set(label, { card, socket, record, sound });
+      socket.onmessage = ({ data }) => { if (others.get(label)?.socket === socket) paint(unpack(data)); };
+      socket.onclose = () => {
+        if (others.get(label)?.socket !== socket) return;
+        resetPlot();
+        card.remove();
+        others.delete(label);
+      };
+    }
   }
 
   function monitor(r) {
+    showWall();
     if (!ready(r)) return closeStream();
     if (stream) return;
+    if (status.live_streams) {
+      const socket = stream = socketFor(`${path(selected)}/waterfall`);
+      socket.onmessage = ({ data }) => { if (socket === stream) paint(unpack(data)); };
+      socket.onclose = () => {
+        if (socket !== stream) return;
+        closeStream();
+        toast("Live spectrum disconnected. Checking the radio.");
+      };
+      return;
+    }
     const events = stream = new EventSource(`/api/v1${path(selected)}/events`);
     events.addEventListener("spectrum", (event) => {
-      if (events !== stream) return;
-      const row = JSON.parse(event.data);
-      if (!band || band.low_hz !== row.low_hz || band.high_hz !== row.high_hz) {
-        band = row;
-        canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
-        limits.replaceChildren(mhz(row.low_hz), h("span", { class: "grow center" }, row.mean ? "Peak and mean · newest at the top" : "Spectrum and waterfall · newest at the top"), mhz(row.high_hz));
-      }
-      plot.hidden = false;
-      spectrum(canvas, row, radio(selected).hz, scale);
+      if (events === stream) paint(JSON.parse(event.data));
     });
     events.addEventListener("warning", () => {
       if (events === stream && !radio(selected).warning) refresh();
@@ -147,7 +150,12 @@ function live(view, ctx) {
       if (action === "record") {
         started = reply.recording;
         delete draft.seconds;
+      } else if (action === "tune" && body.slot === 1) {
+        delete draft.second;
+        if (body.remove || body.mode === "wfm") stop(label, 1);
       } else if (action === "tune") {
+        if (body.mode === "wfm") stop(label);
+        delete draft.squelch_dbfs;
         delete draft.mhz;
         delete draft.mode;
         delete draft.gain;
@@ -166,6 +174,7 @@ function live(view, ctx) {
     drafts.set(label, draft);
     const off = busy(r) || Boolean(r.warning) || Boolean(pending);
     const recording = Boolean(r.recording);
+    const playing = hearing(label) || listening === label;
     const range = r.usable_hz && r.centre_hz
       ? `${mhz(r.centre_hz - r.usable_hz / 2)} to ${mhz(r.centre_hz + r.usable_hz / 2)}` : "the current band";
     const reason = busy(r) ? r.state === "opening" ? "The radio is opening." : "This radio is busy with a plan."
@@ -176,18 +185,20 @@ function live(view, ctx) {
     } },
       field("Frequency (MHz)", { id: "live-mhz", name: "mhz", type: "number", required: true, min: 0.000001, max: 100000, step: 0.000001,
         disabled: off, value: draft.mhz ?? (r.hz ? r.hz / 1e6 : "") }),
-      field("Mode", { id: "live-mode", name: "mode", options: modes, value: draft.mode ?? r.mode, disabled: off }),
+      field("Mode", { id: "live-mode", name: "mode", options: status.live_streams ? modes : modes.slice(0, 4), value: draft.mode ?? r.mode, disabled: off }),
+      status.live_streams && primarySquelch(r, draft, off),
       ready(r) && r.gains?.length > 0 && field("RF gain", { id: "live-gain", name: "gain", options: r.gains.map((g) => [g, String(g)]),
         value: recording ? r.gain : draft.gain ?? r.gain, disabled: off || recording }),
       h("button", { type: "submit", class: "btn", disabled: off }, "Tune"),
       button("Release", () => change(label, "release"), { disabled: off || recording || !ready(r) }),
-      button(listening === label ? "Stop listening" : "Listen", () => listen(label),
-        { cls: "main", icon: listening === label ? "pause" : "play", disabled: !ready(r) || Boolean(pending) }),
+      button(playing ? "Stop listening" : "Listen", () => listen(label),
+        { cls: "main", icon: playing ? "pause" : "play", disabled: !ready(r) || r.mode === "wfm" || Boolean(pending) }),
       h("span", { class: "grow" }));
     form.onsubmit = (event) => {
       event.preventDefault();
       if (off) return;
       const body = { hz: Math.round(form.elements.mhz.value * 1e6), mode: form.elements.mode.value };
+      if (status.live_streams) Object.assign(body, { slot: 0, squelch_dbfs: Number(form.elements.squelch_dbfs.value) });
       if (!recording && form.elements.gain && draft.gain !== undefined) body.gain = Number(form.elements.gain.value);
       change(label, "tune", body);
     };
@@ -200,15 +211,18 @@ function live(view, ctx) {
     }, { disabled: cannot }));
     const notices = [r.reason, r.warning?.message || (r.next_planned && `Next plan: ${full(r.next_planned)}.`), reason,
       pending && `Waiting for ${pending}…`].filter(Boolean);
-    return [notices.length ? note(notices.join(" ")) : "", form];
+    return [notices.length ? note(notices.join(" ")) : "", form,
+      ...(status.live_streams && r.vfo ? receivers(r, draft, off, (body) => change(label, "tune", body)).filter(Boolean) : [])];
   }
 
   function draw() {
-    if (!here) return;
+    if (!here || !status) return;
     const r = radio(selected);
-    const sound = listening ? `${audio.readyState < 2 ? "Connecting to" : "Hearing"} ${listening}` : "Live sound off";
+    const sound = audible().length ? `Hearing ${audible().join(", ")}` : listening ? `${audio.readyState < 2 ? "Connecting to" : "Hearing"} ${listening}` : "Live sound off";
     if (heard.textContent !== sound) heard.textContent = sound;
-    const key = JSON.stringify([status.available, status.reason, status.radios, status.recordings, status.longest_s, selected, listening, pending]);
+    meter.textContent = levels(r);
+    const key = JSON.stringify([status.available, status.reason, status.radios, status.recordings, status.longest_s, selected, listening, pending, hearing(selected), hearing(selected, 1), together],
+      (name, value) => ["levels", "overload"].includes(name) ? undefined : value);
     if (key === previous) return;
     previous = key;
     if (!r) {
@@ -229,6 +243,7 @@ function live(view, ctx) {
     redraw(() => {
       controls.replaceChildren(h("div", { class: "cards live-radios" }, cards),
         h("div", { class: "acts" }, h("h2", {}, `Selected: ${selected}`),
+          status.live_streams && status.radios.length > 1 && button("Show tuned radios together", () => { together = !together; showWall(); draw(); }, { pressed: together }),
           listening && listening !== selected && button(`Stop listening to ${listening}`, () => silence(), { cls: "small" })), ...tuner(r));
       history.hidden = !status.recordings.length;
       history.replaceChildren(h("h2", {}, "Recent recordings"), ...status.recordings.map((one) =>
@@ -272,6 +287,7 @@ function live(view, ctx) {
 
   function resume() {
     here = true;
+    changes.addEventListener("change", draw);
     watch((found) => {
       status = found;
       if (found.available && !radio(selected)) {
@@ -283,6 +299,10 @@ function live(view, ctx) {
           drafts.set(selected, { mhz: hz / 1e6 });
         }
       }
+      if (found.available) for (const r of found.radios) {
+        if (!ready(r) || r.mode === "wfm") stop(r.radio);
+        if (!ready(r) || !r.second || r.second.mode === "wfm") stop(r.radio, 1);
+      }
       if (listening && !ready(radio(listening))) silence();
       draw();
       monitor(radio(selected));
@@ -291,10 +311,13 @@ function live(view, ctx) {
   }
   function leave() {
     here = false;
+    changes.removeEventListener("change", draw);
     watch(null);
     lookup?.abort();
     lookup = null;
     closeStream();
+    for (const { card, socket } of others.values()) { card.remove(); socket.close(); }
+    others.clear();
     if (listening) silence();
   }
   ctx.signal.addEventListener("abort", () => { if (here) leave(); });

@@ -44,11 +44,25 @@ The [hardware tests](../radios.md) cover ordinary recording, not live use from t
 !!! warning "There is no login"
     The service refuses browsers, but any program that can reach the port can use the radios. Let only the viewer reach it.
 
+## Local streaming
+
+When the browser, viewer and live service run on the same machine, use loopback for both listeners and the `live` address. Set `live_streams = true` under `[viewer]` and restart the viewer. The default is off. Local streams require the viewer's own origin and the same live grant and request allowance as HTTP. The browser cannot send commands over a stream.
+
+**Tune live** in a Search or Calls item, Sweep history or the Signal workbench fills the frequency box. Press **Tune** to apply it. Opening a shared address never changes a radio by itself.
+
+The waterfall shows peak power in blue and mean power in green. The shaded edges fall outside the usable band. Hover for frequency and power, click to tune, or drag an amber edge to set the passband. The sliders below the plot also work with the keyboard. Zoom and pan change only the display.
+
+The UK plan supplies band names and boundaries. Pink marks show up to 100 decoded or measured signals from the latest saved sweep. They do not identify what is on air now.
+
+After tuning, set **VFO 2 MHz** to a second channel in the usable band and press **Tune VFO 2**. Both receivers share one wideband input. Remove the second before moving the radio outside that band or changing gain. Use the squelch sliders and press the corresponding **Tune** button to silence channels below the chosen level. The meters show power relative to full scale, not calibrated antenna power. A near-overload warning means a sample came within one per cent of the converter limit. CW produces a 700 Hz tone. WFM shows strength and squelch only, never programme audio.
+
+Choose **Show tuned radios together** to see the other active radios beside the selected one. Their recording buttons use up to 60 seconds. Select a radio to choose another duration.
+
 ## Listen and record in the viewer
 
 With no service set up, **Live radio** links to saved items instead. The rest of the viewer works without a radio.
 
-Choose a radio, enter the frequency in MHz, choose the mode and press **Tune**. **Listen** pauses the saved player. Selecting another radio changes the controls, not what you hear. Leaving the screen stops live sound but not a recording.
+Choose a radio, enter the frequency in MHz, choose the mode and press **Tune**. **Listen** pauses the saved player. Selecting another radio changes the controls, not what you hear. With local streaming, live sound stays in the player when you leave the screen. Playing a saved call lowers live sound until the call pauses or ends. Use **Mute**, **Solo** or **Pan** to mix receivers. Without local streaming, leaving the screen stops live sound. Neither stops a recording.
 
 After tuning, choose **RF gain** from the steps the radio offers and press **Tune** again to apply it. While recording, you can change the frequency and mode if the whole channel fits inside the band shown. You cannot change the gain or release the radio until recording ends.
 
@@ -111,16 +125,19 @@ The others start with `/api/v1/live` as well. A change is a `POST` with JSON.
 | Address | What it does |
 | --- | --- |
 | `GET /api/v1/live` | State of each radio and the newest recordings. `available` is false when the service is off |
+| `WebSocket /radios/{radio}/waterfall` | Binary peak and mean rows. Local streaming only |
+| `GET /marks?low=99000000&high=101000000` | UK bands and the latest sweep marks in a range of up to 10 MHz |
 | `GET /radios/{radio}/events` | Server-sent events: `status`, `spectrum`, `warning`, `released` and `lost` |
+| `WebSocket /radios/{radio}/audio` | Mono PCM frames tagged by receiver. Local streaming only |
 | `GET /radios/{radio}/sound` | Sound as WAV without an end |
-| `POST /radios/{radio}/tune` | `hz`, `mode` (`am`, `nfm`, `usb` or `lsb`) and optionally `gain` |
+| `POST /radios/{radio}/tune` | `hz`, `mode` (`am`, `nfm`, `usb` or `lsb`) and optionally `gain` and `width_hz`. Specify `slot` 0 or 1 for VFO operation, including `cw`, `wfm` and optional `squelch_dbfs`. Send only `slot` 1 and `remove` true to remove the second receiver |
 | `POST /radios/{radio}/record` | `seconds`, up to `longest_s` |
 | `POST /radios/{radio}/release` | Gives the radio back |
 | `GET /recordings/{id}` | How it ended, and how far its processing is |
 | `GET /recordings/{id}/saved` | Public keys of the parts in the viewer's search copy |
 | `POST /recordings/{id}/stop` | Stops this recording only, and says which it was |
 
-The spectrum covers 200 ms of samples per row. The blue trace and waterfall show peak power.
+The spectrum covers 200 ms of samples per row by default. Tuning a VFO with `slot` switches to 16 rows per second. The blue trace and waterfall show peak power.
 The green trace shows mean power, averaged before conversion to dBFS. Change the palette,
 floor or ceiling to redraw new rows without changing the gain. The newest row is at the top.
 Recording takes priority if the radio falls behind. A slow viewer sees only the latest row.

@@ -29,8 +29,9 @@ class Observed(Session):
 
 
 @pytest.mark.parametrize("rate", [2_400_000, 10_000_000])
+@pytest.mark.parametrize(("rows_per_second", "mean_db"), [(5, -28), (16, -23)])
 def test_burst_between_receiver_reads(
-    rate: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    rate: int, rows_per_second: int, mean_db: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An isolated 5 ms burst near the end of a row, with unaligned pipe reads."""
     from tests.live.test_dsp import _carrier
@@ -49,10 +50,13 @@ def test_burst_between_receiver_reads(
 
     session = Listener(radio, driver, held)
     try:
-        session.tune({"hz": carrier, "mode": "nfm"})
+        order: dict[str, Any] = {"hz": carrier, "mode": "nfm"}
+        if rows_per_second == 16:
+            order["slot"] = 0
+        session.tune(order)
         assert session.stream is not None
         monkeypatch.setattr(session.stream, "ahead", lambda speed: 0)
-        iq = np.zeros(rate // 5, dtype=np.complex64)
+        iq = np.zeros(rate // rows_per_second, dtype=np.complex64)
         iq[-rate // 200 :] = _carrier(rate // 200, rate)
         raw = (iq.view(np.float32) * 32768).astype("<i2").tobytes()
         for start in range(0, len(raw), 131071):
@@ -60,7 +64,7 @@ def test_burst_between_receiver_reads(
         peak = max(row["db"][832] for row in rows)
         assert peak >= -18, "short burst missing from the live spectrum"
         assert len(rows) == 1
-        assert -30 <= rows[0]["mean"][832] <= -26
+        assert mean_db - 2 <= rows[0]["mean"][832] <= mean_db + 2
     finally:
         session._quiet()
         driver.close()

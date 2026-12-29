@@ -41,6 +41,7 @@ class Settings:
     mcp_enabled: bool = field(default=False, kw_only=True)
     waveform: SignalEmbedding | None = field(default=None, kw_only=True, repr=False)
     waveform_error: str = field(default="", kw_only=True)
+    live_streams: bool = field(default=False, kw_only=True)
     alert_webhook: str = field(default="", kw_only=True)
     paging_key: bytes | None = field(default=None, kw_only=True, repr=False)
     alert_targets: tuple[webhook.Listener, ...] = field(default=(), kw_only=True)
@@ -183,6 +184,11 @@ def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Setting
             if not auth:
                 raise ConfigError("The alert authorization file is empty.")
         targets.append(webhook.Listener(target.url, target.ntfy_viewer, auth))
+    if raw.live_streams and (
+        raw.listen not in ("127.0.0.1", "::1", "localhost")
+        or urlsplit(raw.live).hostname not in ("127.0.0.1", "::1", "localhost")
+    ):
+        raise ConfigError("viewer.live_streams needs a loopback viewer and live service")
     if raw.live:
         address = urlsplit(raw.live)
         if address.scheme not in ("http", "https") or not address.hostname:
@@ -247,6 +253,7 @@ def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Setting
         copies=copies,
         cleaner=tuple(base / part for part in raw.cleaner),
         live=raw.live,
+        live_streams=raw.live_streams,
         export_limit_bytes=raw.export_limit_bytes,
         map_file=base / raw.map_file if raw.map_file else None,
         embedding=embedding,

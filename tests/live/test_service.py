@@ -10,6 +10,7 @@ import signal
 import time
 from contextlib import closing
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +21,7 @@ from starlette.testclient import TestClient
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Radio, load
 from airsweeper.live.app import create_app
+from airsweeper.live.waterfall import decode_frame
 from airsweeper.sigmf import read_meta
 from airsweeper.sources import lock
 from airsweeper.storage import Folder
@@ -189,6 +191,69 @@ def test_each_radio_has_its_own_state(bench: Bench) -> None:
     assert (code, again["recording"]["id"]) == (200, on_b)
     assert bench.recording(on_a)["state"] == "running"
     assert bench.get("/recordings/no-such-recording")[0] == 404
+
+
+def test_two_live_receivers(bench: Bench) -> None:
+    bench.start()
+    path = "/radios/a/tune"
+    code, first = bench.post(path, {"slot": 0, "hz": VOICE_HZ, "mode": "nfm"})
+    assert code == 200
+    second = {"slot": 1, "hz": AIR_HZ, "mode": "cw", "squelch_dbfs": -120}
+    code, both = bench.post(path, second)
+    assert code == 200 and both["hz"] == VOICE_HZ and both["second"]["hz"] == AIR_HZ
+    assert both["centre_hz"] == first["centre_hz"]
+    assert bench.post(path, second | {"hz": AIR_HZ + RATE})[0] == 409
+
+    def packets() -> dict[int, bytes]:
+        with closing(http.client.HTTPConnection("127.0.0.1", bench.port, timeout=10)) as link:
+            link.request("GET", "/v1/radios/a/audio", headers={"X-Airsweeper-Viewer": "1"})
+            reply = link.getresponse()
+            assert reply.status == 200
+            samples = {0: b"", 1: b""}
+            for _ in range(24):
+                data = reply.read(int.from_bytes(reply.read(4), "little"))
+                assert int.from_bytes(data[1:5], "little") == 16000
+                samples[data[0]] += data[5:]
+            return samples
+
+    heard = packets()
+    for slot, pitch in enumerate((1000, 700)):
+        pcm = np.frombuffer(heard[slot], "<i2")[640:]
+        peak = np.argmax(np.abs(np.fft.rfft(pcm * np.hanning(len(pcm)))))
+        assert abs(peak * 16000 / len(pcm) - pitch) < 8
+    assert bench.post(path, second | {"squelch_dbfs": 0})[0] == 200
+    quiet = packets()
+    assert any(quiet[0]) and quiet[1] and not any(quiet[1])
+    levels = until(lambda: bench.radio("a")["levels"], what="both S-meters")
+    assert levels[1]["squelched"] and -80 < levels[1]["dbfs"] < 0
+    assert not levels[0]["squelched"]
+    code, wide = bench.post(path, second | {"mode": "wfm", "hz": first["centre_hz"]})
+    assert code == 200 and wide["second"]["mode"] == "wfm"
+    metadata = packets()
+    assert any(metadata[0]) and not metadata[1]
+    assert bench.post(path, {"slot": 1, "remove": True})[1]["second"] is None
+
+
+def test_binary_waterfall(bench: Bench) -> None:
+    bench.start()
+    code, tuned = bench.post("/radios/a/tune", {"slot": 0, "hz": VOICE_HZ, "mode": "nfm"})
+    assert code == 200
+    with closing(http.client.HTTPConnection("127.0.0.1", bench.port, timeout=10)) as link:
+        link.request("GET", "/v1/radios/a/waterfall", headers={"X-Airsweeper-Viewer": "1"})
+        reply = link.getresponse()
+        assert reply.status == 200
+        rows = []
+        for _ in range(17):
+            size = int.from_bytes(reply.read(4), "little")
+            rows.append((time.monotonic(), decode_frame(reply.read(size))))
+        assert rows[-1][0] - rows[0][0] <= 1.6
+        assert all(b[1].sequence > a[1].sequence for a, b in pairwise(rows))
+        last = rows[-1][1]
+        assert last.centre_hz == tuned["centre_hz"]
+        assert all(p >= m for p, m in zip(last.peak, last.mean, strict=True))
+        assert last.peak != last.mean
+    code, result = bench.post("/radios/a/tune", {"hz": VOICE_HZ, "mode": "am", "width_hz": 8000})
+    assert code == 200 and result["width_hz"] == 8000
 
 
 def test_sound_and_spectrum_are_of_the_chosen_channel(bench: Bench) -> None:
