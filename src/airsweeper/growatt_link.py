@@ -280,9 +280,9 @@ def assemble(
                 prev_delay = first_delay
                 for stop in range(index, min(count, index + MAX_PARTS)):
                     part_delay, part_frame, part_baud = group[stop]
-                    if stop > index and (
-                        part_delay - prev_delay > MAX_PART_GAP_S
-                        or part_delay - first_delay > MAX_SPAN_S
+                    end_s = part_delay + _air_seconds(len(part_frame.wire), part_baud)
+                    if end_s - first_delay > MAX_SPAN_S or (
+                        stop > index and part_delay - prev_delay > MAX_PART_GAP_S
                     ):
                         break
                     part_body = part_frame.wire[5:-2]
@@ -291,7 +291,6 @@ def assemble(
                     chunks.extend(part_body)
                     prev_delay = part_delay
                     if decoded := _decode_message(bytes(chunks)):
-                        end_s = part_delay + _air_seconds(len(part_frame.wire), part_baud)
                         decoded["symbol_rate"] = first_baud
                         decoded["header_hex"] = header.hex()
                         decoded["parts"] = stop - index + 1

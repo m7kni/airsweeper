@@ -413,3 +413,115 @@ def test_harvest_and_listen_window_boundary(tmp_path):
     assert check == "CRC-16/BUYPASS and CRC-16/MODBUS"
     assert data["product"] == PRODUCT and data["parts"] == 4
     _assert_no_serial_leak(json.dumps(data))
+
+
+def _five_part_parts(sequence: int) -> list[bytes]:
+    msg = srd.growatt_message(b"\x20" + bytes(1221), serials=INVENTED_SERIALS, sequence=sequence)
+    parts = srd.growatt_parts(msg, part_size=250)
+    assert [len(p) for p in parts] == [250, 250, 250, 250, 250]
+    return parts
+
+
+def test_harvest_span_limit_at_window_edge(tmp_path):
+    # Five 250-byte parts at 9,600 baud (0.2175 s airtime, 0.2208 s burst).
+    # Gap 1.20 s -> total start-to-end ~5.90 s <= 6.0 s; starts late at 3.92 s (4 s window).
+    fits_parts = _five_part_parts(sequence=21)
+    fits_iq = srd.growatt_wave(
+        fits_parts, header=INVENTED_HEADER, gaps_s=(1.20,) * 4, lead_s=3.92, tail_s=1.0
+    )
+    rng = np.random.default_rng(41)
+    fits_iq = fits_iq + np.complex64(0.002) * (
+        rng.standard_normal(fits_iq.size) + 1j * rng.standard_normal(fits_iq.size)
+    ).astype(np.complex64)
+    write_scene(tmp_path, "fits", fits_iq, HZ, RATE)
+
+    fits_out = tmp_path / "fits_out"
+    assert (
+        cli.main(
+            [
+                "harvest",
+                "--data",
+                str(fits_out),
+                "--jobs",
+                "1",
+                "--retain",
+                "--channel",
+                f"{HZ}:120000:packet-si443x",
+                str(tmp_path / "fits.sigmf-meta"),
+            ]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(fits_out / "harvest.db")) as db:
+        rows = db.execute("SELECT variant, check_kind, raw, fields FROM messages").fetchall()
+    assert len(rows) == 1
+    variant, check_kind, raw, fields_text = rows[0]
+    assert (variant, check_kind, raw) == ("growatt", "CRC-16/BUYPASS and CRC-16/MODBUS", None)
+    stored = json.loads(fields_text)
+    assert stored["decoded"]["product"] == PRODUCT and stored["decoded"]["parts"] == 5
+    _assert_no_serial_leak(fields_text)
+
+    # Gap 1.26 s -> onset span ~5.92 s <= 6.0 s, but total start-to-end ~6.14 s > 6.0 s.
+    # Never accepted as Growatt (whether starting early or late in a window), and no part is lost.
+    long_parts = _five_part_parts(sequence=22)
+    for stem, lead_s in (("too_long_early", 0.5), ("too_long_late", 3.92)):
+        iq = srd.growatt_wave(
+            long_parts, header=INVENTED_HEADER, gaps_s=(1.26,) * 4, lead_s=lead_s, tail_s=1.0
+        )
+        iq = iq + np.complex64(0.002) * (
+            rng.standard_normal(iq.size) + 1j * rng.standard_normal(iq.size)
+        ).astype(np.complex64)
+        write_scene(tmp_path, stem, iq, HZ, RATE)
+        out_dir = tmp_path / f"{stem}_out"
+        assert (
+            cli.main(
+                [
+                    "harvest",
+                    "--data",
+                    str(out_dir),
+                    "--jobs",
+                    "1",
+                    "--retain",
+                    "--channel",
+                    f"{HZ}:120000:packet-si443x",
+                    str(tmp_path / f"{stem}.sigmf-meta"),
+                ]
+            )
+            == 0
+        )
+        with closing(sqlite3.connect(out_dir / "harvest.db")) as db:
+            rows = db.execute("SELECT variant, check_kind, fields FROM messages").fetchall()
+        assert len(rows) == 5, stem
+        assert all(var == "length" and chk == "CRC-16/BUYPASS" for var, chk, _ in rows), stem
+        assert all("product" not in json.loads(f)["decoded"] for _, _, f in rows), stem
+        for _, _, f in rows:
+            _assert_no_serial_leak(f)
+
+
+def test_listen_span_limit_at_window_edge():
+    # listen_devices._windows uses an 8 s step and 6 s lookahead (cutoff at 14.0 s).
+    # Gap 1.20 s -> total ~5.90 s <= 6.0 s; starting late at 7.92 s finishes around 13.82 s.
+    fits_parts = _five_part_parts(sequence=31)
+    fits_iq = srd.growatt_wave(
+        fits_parts, header=INVENTED_HEADER, gaps_s=(1.20,) * 4, lead_s=7.92, tail_s=1.0
+    )
+    fits_rows = list(listen_devices.packets(fits_iq, RATE, "si443x"))
+    assert len(fits_rows) == 1
+    delay, check, data, _, _ = fits_rows[0]
+    assert delay == pytest.approx(7.92, abs=0.02)
+    assert check == "CRC-16/BUYPASS and CRC-16/MODBUS"
+    assert data["product"] == PRODUCT and data["parts"] == 5
+    _assert_no_serial_leak(json.dumps(data))
+
+    # Gap 1.26 s -> onset span ~5.92 s <= 6.0 s, but total ~6.14 s > 6.0 s.
+    long_parts = _five_part_parts(sequence=32)
+    for label, lead_s in (("early", 0.5), ("late", 7.92)):
+        iq = srd.growatt_wave(
+            long_parts, header=INVENTED_HEADER, gaps_s=(1.26,) * 4, lead_s=lead_s, tail_s=1.0
+        )
+        rows = list(listen_devices.packets(iq, RATE, "si443x"))
+        assert len(rows) == 5, label
+        assert all(chk == "CRC-16/BUYPASS" and "product" not in d for _, chk, d, _, _ in rows), (
+            label
+        )
+        _assert_no_serial_leak(json.dumps([d for _, _, d, _, _ in rows]))
