@@ -174,6 +174,30 @@ def test_a_leak_and_a_clock_are_told_from_signals(tmp_path: Path) -> None:
     assert {kind(hz) for hz in real} == {None}
 
 
+@pytest.mark.parametrize("another_radio", [False, True])
+def test_offset_mark_clears_after_retuning(tmp_path: Path, another_radio: bool) -> None:
+    centres = [430_000_000 + n * STEP for n in range(8)]
+    with closing(Catalogue(tmp_path / "catalogue.db")) as catalogue:
+        for n, centre in enumerate(centres):
+            catalogue.store(recording(catalogue, n, centre), analysed(heard(centre + LEAK_HZ)))
+        assert mark(catalogue) == 8
+
+        # The first line stays put after retuning. The second is seen again at the leak offset.
+        for n, shift in enumerate((50_000, 0)):
+            key = recording(catalogue, 10 + n, centres[n] + shift)
+            if another_radio:
+                radio = catalogue.radio("other", "file")
+                catalogue.db.execute("UPDATE recording SET radio=? WHERE id=?", (radio, key))
+            catalogue.store(key, analysed(heard(centres[n] + LEAK_HZ)))
+        mark(catalogue)
+        rows = catalogue.rows("SELECT centre_hz, suspect FROM signal ORDER BY centre_hz")
+        assert [row["centre_hz"] for row in rows] == [c + LEAK_HZ for c in centres]
+        assert rows[0]["suspect"] is None
+        for row in rows[1:]:
+            suspect = Suspect(**json.loads(row["suspect"]))
+            assert (suspect.kind, suspect.hz) == ("offset", LEAK_HZ)
+
+
 def test_a_signal_confirmed_once_is_not_doubted_for_its_weaker_visits(tmp_path: Path) -> None:
     catalogue = Catalogue(tmp_path / "catalogue.db")
     centres = [430_000_000 + n * STEP for n in range(8)]
