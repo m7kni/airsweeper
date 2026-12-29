@@ -9,6 +9,7 @@ from tools.viewer.check_edits import activate
 from tools.viewer.check_player import until
 from tools.viewer.check_search import arrive, catch_up, prepare, settled, visit
 from tools.viewer.run import Viewer
+from tools.viewer.smoke import Requests
 
 EDITS = True
 
@@ -148,6 +149,21 @@ def reconnect(page: Page, viewer: Viewer) -> None:
     expect(page.locator("#side .badge .sr")).to_have_text("1 unread alert")
     until(page, "document.querySelector('#view [data-name=\"load again\"]') !== null", timeout=4)
     assert page.evaluate("feeds.length === 2 && feeds[1].readyState === EventSource.OPEN")
+    # viewer-smoke uses Chromium, which reports navigation as a request failure.
+    browser = page.context.browser
+    if browser and browser.browser_type.name == "chromium":
+        page.goto("about:blank")
+        faults: list[str] = []
+        requests = Requests(page, viewer, faults)
+        requests.open("#/alerts")
+        until(page, "feeds[0]?.started")
+        with page.expect_event("requestfailed", lambda req: req.resource_type == "eventsource"):
+            requests.open("#/analysis")
+        until(page, "feeds[0]?.started")
+        assert not faults, "navigation reported a failed progress stream"
+        with page.expect_event("requestfailed", lambda req: req.resource_type == "eventsource"):
+            page.evaluate("feeds[0].close()")
+        assert faults == [f"Failed request: {viewer.url}api/v1/events"]
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
