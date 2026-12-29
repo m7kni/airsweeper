@@ -334,7 +334,7 @@ class Examiner:
         began = time.monotonic()
         meta = self.reader.meta
         self.step("survey")
-        whole = make_survey(self.reader, burst_map=False)
+        whole = make_survey(self.reader, burst_map=False, step=self.step)
         minimum = survey.minimum_samples(meta.rate_hz)
         rows: list[Observed] = []
         skipped = 0
@@ -382,7 +382,7 @@ class Examiner:
         began = time.monotonic()
         self.step("survey")
         with diagnostics.phase("transform"):
-            made = make_survey(self.reader)
+            made = make_survey(self.reader, step=self.step)
         self.step("candidates")
         with diagnostics.phase("gate"):
             found = candidates.find(made)
