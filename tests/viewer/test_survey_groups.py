@@ -68,4 +68,6 @@ def test_survey_groups(world: World) -> None:
     members = world.pg.execute(
         "SELECT number,signal FROM viewer_derived.survey_member WHERE sweep=%s", (snapshot,)
     )
-    assert set(members) == {(group["id"], signal_key(snapshot, row["id"])) for row in group["signals"]}
+    assert set(members) == {
+        (group["id"], signal_key(snapshot, row["id"])) for row in group["signals"]
+    }

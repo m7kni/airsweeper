@@ -19,6 +19,7 @@ from airsweeper.model import NAMED_BY, Certainty
 from airsweeper.storage import Folder, survey_path
 from airsweeper.survey import Survey
 from airsweeper.viewer import survey_faults, survey_quiet, sweep_sources
+from airsweeper.viewer.import_groups import import_groups
 from airsweeper.viewer.settings import resolve
 from airsweeper.viewer.sweep_sources import signal_key
 
@@ -273,6 +274,7 @@ def import_sweep(pg: psycopg.Connection, folder: Folder) -> UUID:
         positions = sweep_sources.register(pg, snapshot, visits, present)
         _signals(pg, db, snapshot, visits, plan, positions)
         sweep_sources.observations(pg, db, snapshot, positions)
+        import_groups(pg, db, snapshot, signal_key)
         _spectrum(pg, db, folder, snapshot, visits, low, cell, markers)
     return snapshot
 
