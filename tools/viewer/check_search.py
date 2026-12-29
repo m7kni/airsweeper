@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import subprocess
 import sys
@@ -572,6 +573,51 @@ def recorded_night(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_text("No recorded night was found.")).to_be_visible()
     expect(preset).to_be_enabled()
     assert page.url == original
+
+
+def ordering(page: Page, viewer: Viewer) -> None:
+    visit(page, viewer)
+    settled(page)
+    newest = stored(viewer, ORDINARY)
+    order = page.get_by_role("combobox", name="Sort by")
+    order.select_option("oldest")
+    expect(rows(page).first.locator("..")).to_have_attribute("data-key", newest[-1])
+    settled(page)
+    page.get_by_role("button", name="Show more").click()
+    expect(rows(page)).to_have_count(100)
+    assert shown(page) == newest[::-1][:100]
+    height = rows(page).first.bounding_box()["height"]
+    compact = page.get_by_role("checkbox", name="Compact rows")
+    compact.check()
+    assert rows(page).first.bounding_box()["height"] < height
+    rows(page).first.focus()
+    page.keyboard.press("x")
+    checkboxes = page.locator("#view .pick input")
+    expect(checkboxes.first).to_be_checked()
+    checkboxes.nth(3).click(modifiers=["Shift"])
+    assert (
+        page.locator("#view .pick input:checked").evaluate_all(
+            "boxes => boxes.map(b => b.closest('[data-key]').dataset.key)"
+        )
+        == newest[::-1][:4]
+    )
+    expect(page.get_by_role("button", name="Add selected to collection")).to_be_visible()
+    if folder := os.getenv("DISCOVER_SHOTS"):
+        page.screenshot(path=Path(folder) / f"compact-{viewer.theme}.png")
+    page.reload()
+    expect(order).to_have_value("oldest")
+    expect(compact).to_be_checked()
+    compact.uncheck()
+    # An edit notification from a different tab must reload the current order too.
+    other = page.context.new_page()
+    try:
+        visit(other, viewer)
+        settled(other)
+        with page.expect_request(lambda req: urlsplit(req.url).path == SEARCH) as reload:
+            other.evaluate("import('./core/editing.js').then(m => m.edited())")
+        assert parse_qs(urlsplit(reload.value.url).query)["sort"] == ["oldest"]
+    finally:
+        other.close()
 
 
 def query_aids(page: Page, viewer: Viewer) -> None:
@@ -1313,6 +1359,7 @@ def check(page: Page, viewer: Viewer) -> None:
         times,
         recorded_night,
         query_aids,
+        ordering,
         states_of_the_count,  # last, because it adds ten thousand items
     ):
         try:
