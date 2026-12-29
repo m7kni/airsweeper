@@ -106,6 +106,21 @@ class MarginCalibrator:
 type Cuts = Mapping[str, Iterable[NDArray[np.complex64]]]
 
 
+def _windows(channel: Channel, size: int) -> Iterable[NDArray[np.complex64]]:
+    """Intersect the two ordered timelines. Never fill a window across a gap."""
+    spans = iter(channel.candidate.spans)
+    air = next(spans, None)
+    for time, part in zip(channel.times, channel.pieces, strict=True):
+        while air and air.start < time.stop:
+            start = part.start + max(0, round((air.start - time.start) * channel.rate_hz))
+            stop = min(part.stop, part.start + round((air.stop - time.start) * channel.rate_hz))
+            if start + size <= stop:
+                yield channel.iq[start : start + size]
+            if air.stop > time.stop:
+                break
+            air = next(spans, None)
+
+
 class ModulationAdvisor:
     """Explicitly constructed channel detector. No automatic registration or model loading.
 
@@ -157,10 +172,7 @@ class ModulationAdvisor:
             return
         rate = subject.rate_hz
         size = (SAMPLES * rate + SAMPLE_RATE_HZ - 1) // SAMPLE_RATE_HZ
-        for part in subject.pieces:
-            iq = subject.iq[part][:size]
-            if iq.size < size:
-                continue
+        for iq in _windows(subject, size):
             if rate != SAMPLE_RATE_HZ:
                 iq = signal.resample(iq, SAMPLES)
             if not np.isfinite(iq).all() or not iq.any():

@@ -88,6 +88,18 @@ def test_only_explicit_examination_gives_hints(tmp_path: Path, advisor: ChannelD
         assert not examiner.errors
 
 
+@pytest.mark.parametrize("start", [0, 5])
+def test_hint_uses_airtime_within_retained_piece(advisor: ChannelDetector, start: int) -> None:
+    iq = np.zeros(2 * RATE, dtype=np.complex64)
+    iq[RATE : RATE + 8192] = _example("fsk-device", 250)
+    spans = (Span(start + 1, start + 1.5),)
+    candidate = Candidate(1, CENTRE - 6000, CENTRE + 6000, CENTRE, 20, 22, 1, spans)
+    times = (Span(start, start + 2),)
+    channel = Channel(candidate, RATE, iq, times, 0.0001)
+    hints = list(advisor.examine(channel, Context(CENTRE, RATE, start + 2)))
+    assert hints == [Evidence("fsk-device", Certainty.LIKELY)]
+
+
 def test_detector_meets_negative_gate(advisor: ChannelDetector) -> None:
     results = []
     for seed in range(300, 320):
