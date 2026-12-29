@@ -186,6 +186,7 @@ _SCOPED_INPUTS = frozenset(
         "keying.py",
         "listen_acars.py",
         "listen_amateur.py",
+        "listen_announcement.py",
         "listen_aprs.py",
         "listen_dme.py",
         "listen_dsc.py",
@@ -345,7 +346,12 @@ def _scoped_inputs(name: str) -> set[str]:
             folder = Path(listen_fields.__file__).parent
             files.extend(
                 folder / f"{module}.py"
-                for module in ("listen_dmr", "listen_dmr_data", "listen_metadata")
+                for module in (
+                    "listen_dmr",
+                    "listen_dmr_data",
+                    "listen_metadata",
+                    "listen_announcement",
+                )
             )
     elif name != "observe" and name not in DECLARED:
         files.append(Path(inspect.getfile(registry()[name].examine)))
@@ -384,7 +390,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-e9ca": ("listen_bursts.py",),
         "packet-pocsag": ("listen_bursts.py", "listen_pages.py"),
         "packet-flex": ("listen_bursts.py",),
-        "packet-dmr": ("listen_dmr_data.py", "listen/positions.py"),
+        "packet-dmr": ("listen_dmr_data.py", "listen_announcement.py", "listen/positions.py"),
         "packet-pocsag-512-batch": ("detectors/paging.py",),
         "packet-dcs": ("detectors/analogue.py",),
         "packet-dme": ("detectors/aviation.py", "detectors/amateur.py"),
