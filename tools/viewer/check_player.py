@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -129,7 +130,8 @@ def watch(page: Page) -> None:
     page.evaluate(
         f"""() => {{ window.starts = []; const audio = {AUDIO};
         audio.addEventListener('playing', () => window.starts.push(
-            [audio.src.split('/items/')[1].split('/')[0], audio.playbackRate, audio.src.includes('copy=cleaned')])) }}"""
+            [audio.dataset.source.split('/items/')[1].split('/')[0], audio.playbackRate,
+             audio.dataset.source.includes('copy=cleaned')])) }}"""
     )
 
 
@@ -162,7 +164,9 @@ def check(page: Page, viewer: Viewer) -> None:
     another_tuning(page, viewer)
     end_and_seek(page, viewer, key)
     screens_and_reload(page, viewer, key)
+    long_call(page, viewer, key)
     silence(page, viewer, key)
+    controls(page, viewer, key)
     cleaned(page, viewer, key)
     other_sound(page, viewer, key)
     words(page, viewer, key)
@@ -283,7 +287,15 @@ def twice(page: Page, key: dict[str, str]) -> None:
     queue_all.click()
     expect(ask).to_contain_text("1 of these 5 calls is in the queue already.")
     ask.get_by_role("button", name="Add only the others").click()
-    expect(page.locator("#toast")).to_have_text("Added 4 calls to the queue.")
+    cleared = page.get_by_role("group", name="Queue change", exact=True)
+    expect(cleared.get_by_text("The queue was cleared.", exact=True)).to_be_visible()
+    expect(cleared.get_by_role("button", name="Undo", exact=True)).to_be_enabled()
+    added = "Added 4 calls to the queue."
+    announcement = page.get_by_role("status").filter(has_text=added)
+    expect(announcement).to_have_text(added)
+    notice = page.get_by_role("group", name="Notice", exact=True)
+    expect(notice).to_have_text(added)
+    expect(notice).to_be_visible()
     open_queue(page)
     assert times(page) == ["17:59:50", "17:59:45", "17:59:55", "17:59:55", "18:00:01"]
     shut(page)
@@ -345,7 +357,8 @@ def end_and_seek(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     says(page, "Playing 2 of 2")
     until(page, f"!{AUDIO}.paused && {AUDIO}.currentTime > 0")
     assert 3 <= place(page) < 4
-    assert key["ex-night-early"] in page.evaluate(f"{AUDIO}.src")
+    assert key["ex-night-early"] in page.evaluate(f"{AUDIO}.dataset.source")
+    assert round(page.evaluate(f"{AUDIO}.duration")) == 30
 
 
 def screens_and_reload(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
@@ -388,18 +401,57 @@ def screens_and_reload(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     expect(player(page)).to_be_hidden()
 
 
+def long_call(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
+    """A large sound still uses the media element's range requests, not a full download."""
+    assert viewer.audio
+    path = viewer.audio / "ex-night-early.mp3"
+    original = path.read_bytes()
+    try:
+        path.write_bytes(original * ((10 << 20) // len(original) + 1))
+        with page.expect_request(lambda req: "/audio?" in req.url) as request:
+            play(page, where(viewer, key["ex-night-early"]))
+        reaches(page, 0.2)
+        assert request.value.headers.get("range", "").startswith("bytes=")
+        press(page, "Clear the queue and close the player")
+    finally:
+        path.write_bytes(original)
+
+
 def silence(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     """Six silent seconds of eight are left out when that is chosen."""
     late = where(viewer, key["ex-night-late"])
     show(page, viewer, key["three"])
+    requests: list[str] = []
+    page.on("request", lambda one: requests.append(one.url) if "/audio?" in one.url else None)
+    page.evaluate("""() => {
+        window.released = [];
+        window.violations = [];
+        document.addEventListener("securitypolicyviolation", e => violations.push(e.violatedDirective));
+        const release = URL.revokeObjectURL;
+        URL.revokeObjectURL = url => { released.push(url); release.call(URL, url); };
+    }""")
     play(page, late)
     reaches(page, 2.5)
+    first = page.evaluate(f"{AUDIO}.src")
+    assert first.startswith("blob:")
+    until(
+        page,
+        """() => {
+          const c = document.querySelector('#player canvas');
+          if (!c || !c.width || !c.height) return false;
+          const alpha = x => c.getContext('2d').getImageData(x * c.width, c.height / 4, 1, 1).data[3];
+          return alpha(.5) > 0 && alpha(.05) > alpha(.5);
+        }""",
+    )
     began, at = time.monotonic(), place(page)
     page.wait_for_timeout(1000)
     assert place(page) - at < time.monotonic() - began + 0.4, "it skipped without being asked"
     press(page, "Skip silence")
     reaches(page, 6.5, timeout=2)
     says(page, "The end of the queue.")
+    assert len(requests) == 1
+    assert f"/api/v1/items/{key['ex-night-late']}/audio?" in requests[0]
+    assert first in page.evaluate("released"), "the last call must release its audio at the end"
     began = time.monotonic()
     press(page, "Play from the start")
     says(page, "The end of the queue.")
@@ -411,6 +463,71 @@ def silence(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     )
     assert found == [[[2.15, 4.85]], [], []]
     press(page, "Skip silence")
+    play(page, where(viewer, key["ex-night-early"]))
+    reaches(page, 0.2)
+    second = page.evaluate(f"{AUDIO}.src")
+    assert second.startswith("blob:") and second != first
+    play(page, late)
+    reaches(page, 0.2)
+    third = page.evaluate(f"{AUDIO}.src")
+    assert third.startswith("blob:") and third != second
+    assert second in page.evaluate("released"), "changing call must release the old audio"
+    press(page, "Clear the queue and close the player")
+    expect(player(page)).to_be_hidden()
+    assert third in page.evaluate("released"), "closing the player must release its audio"
+    assert page.evaluate("violations") == []
+
+
+def controls(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
+    """Replay the previous call, then keep the listening choices over a reload."""
+    play(page, where(viewer, key["ex-night-early"]))
+    reaches(page, 0.3)
+    assert (
+        page.evaluate("navigator.mediaSession.metadata.title")
+        == player(page).locator(".player-title").inner_text()
+    )
+    player(page).get_by_role("slider").fill("5")
+    press(page, "Audio controls")
+    dialog = page.get_by_role("dialog")
+    href = dialog.get_by_role("link", name="Link at").get_attribute("href")
+    assert href and "&t=5." in href
+    with page.expect_download() as downloaded:
+        dialog.get_by_role("link", name="Download MP3").click()
+    assert viewer.audio
+    assert (
+        downloaded.value.path().read_bytes() == (viewer.audio / "ex-night-early.mp3").read_bytes()
+    )
+    dialog.get_by_role("button", name="Loop this call").click()
+    if folder := os.getenv("PLAYER_SHOTS"):
+        page.screenshot(path=Path(folder) / f"audio-{viewer.theme}.png")
+    shut(page)
+    watch(page)
+    player(page).get_by_role("slider").press("End")
+    until(page, f"window.starts.length > 0 && {AUDIO}.currentTime < 2")
+    assert starts(page) == [key["ex-night-early"]]
+    press(page, "Replay Last")
+    dialog.get_by_role("button").filter(has_text=re.compile(r"\d:\d\d:")).nth(1).click()
+    reaches(page, 0.3)
+    assert round(page.evaluate(f"{AUDIO}.duration")) == 8
+    press(page, "Audio controls")
+    for option in dialog.get_by_role("checkbox").all():
+        option.check()
+    volume = dialog.get_by_role("slider", name="Volume")
+    volume.fill("42")
+    page.reload()
+    press(page, "Audio controls")
+    expect(volume).to_have_value("42")
+    for name in ("Mute", "High-pass", "Low-pass", "Automatic gain"):
+        option = dialog.get_by_role("checkbox", name=name)
+        expect(option).to_be_checked()
+        option.uncheck()
+    volume.fill("100")
+    shut(page)
+    visit(page, viewer, href)
+    settled(page)
+    page.locator("#panel").get_by_role("button", name=re.compile(r"^Play from 5")).click()
+    until(page, f"{AUDIO}.readyState >= 2 && !{AUDIO}.paused")
+    assert 5 <= place(page) < 7
 
 
 def cleaned(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
@@ -554,6 +671,7 @@ def never_encrypted(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     press(page, "Play from the start")
     says(page, "The end of the queue. 1 call could not be played.")
     assert not asked
+    assert not page.evaluate(f"{AUDIO}.getAttribute('src')")
     viewer.pg.execute("UPDATE event SET encrypted=false WHERE event_key=%s", (key["one"],))
     # And when it was only paused, so that its sound is still in the page.
     for by in ("the button", "a key of the keyboard for sound"):

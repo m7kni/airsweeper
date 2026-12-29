@@ -132,6 +132,9 @@ def keyboard(page, viewer):
     viewer.tab_to(page, earlier, most=500)
     page.keyboard.press("Enter")
     until(page, "typeof window.release === 'function'")
+    # Jump back to the filters instead of tabbing past every call's editing controls.
+    page.keyboard.press("/")
+    expect(page.get_by_role("searchbox", name="Search the calls")).to_be_focused()
     viewer.tab_to(page, page.get_by_text("Private voice profiles", exact=True), most=500)
     page.keyboard.press("Enter")
     page.keyboard.press("Tab")

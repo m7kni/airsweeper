@@ -723,6 +723,19 @@ a reader or a way back. A reader can still use a result from the first release
 after several moves. The procedure does not transfer clip stores. Do not use
 the ordinary loader or the single-plan browser export for a moved queue.
 
+### Change over to reader stamps without service files
+
+Finish the active pass on its pinned build. When you first switch from a
+release that counted service files, expect every reader stamp to change once.
+Keep the originals and sealed results. Preview the move below or run `backfill`
+without applying it before scheduling another pass. Do not rewrite stored
+stamps. Keep results without originals rather than scheduling a new read.
+
+After the switch, changes confined to the `viewer/`, `web/` and `live/`
+packages no longer make recorded intervals stale. Shared files such as
+`config.py` still count in full, even for an edit to a viewer setting.
+Check runtime and tool versions too.
+
 ### Check the two releases
 
 Run on a machine that can see the original files under their plan paths.

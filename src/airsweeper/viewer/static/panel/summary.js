@@ -1,11 +1,12 @@
 // What the item is, who it is from and what it says.
 import { link } from "../core/address.js";
 import { h } from "../core/dom.js";
-import { roleHeading, schemeName, statusName } from "../core/names.js";
+import { roleHeading, statusName } from "../core/names.js";
 import { anchor, button, exactIdentity, note } from "../core/parts.js";
 import { openItem } from "../core/router.js";
 import { date, full, time } from "../core/time.js";
-import { about, line, lines, show, words } from "./shared/item.js";
+import { compare } from "./shared/readings.js";
+import { about, lines, words } from "./shared/item.js";
 
 const KINDS = { __proto__: null, call: ["Call", "call"], message: ["Message", "msg"], frame: ["Control frame", "packet"], signal: ["Signal", "q"] };
 const FROM = ["sender", "source", "device"];
@@ -71,14 +72,9 @@ const corrected = (list, call) => [
       h("td", {}, call && ["status", "field.status"].includes(one.field) && typeof one.original === "string" ? statusName(one.original) : plain(one.original)), h("td", { "data-tip": `Changed ${full(one.at)}` }, plain(one.corrected)))))),
 ];
 
-const said = (one) => h("div", { class: "said" },
+const said = (one, _, readings) => h("div", { class: "said" },
   one.model && h("p", { class: "quiet small" }, `${one.model}, version ${one.version}${one.language ? `, ${one.language}` : ""}`),
-  h("p", {}, one.text ?? (one.state === "failed" ? `This model failed: ${one.failure}` : "This model heard no speech.")));
-
-const people = (list) => h("dl", {}, list.map((who) => {
-  const more = [who.name && who.value, schemeName(who.scheme)].filter(Boolean).join(", ");
-  return line(role(who), show({ label: role(who), value: called(who), find: who.find }), h("small", { class: "quiet" }, ` ${more}`));
-}));
+  h("p", {}, compare(readings.find((other) => other !== one && other.state === "done")?.text, one.text) ?? (one.state === "failed" ? `This model failed: ${one.failure}` : "This model heard no speech.")));
 
 export default {
   async render(item, ctx) {
@@ -105,7 +101,6 @@ export default {
       // The conversation above shows the words of a call. Here is what each of several models heard.
       transcripts.length > (kind === "call" ? 1 : 0) && [h("h3", {}, "What was said"), h("p", { class: "quiet small" }, "Automatic, and may contain mistakes."), transcripts.map(said)],
       corrections.length > 0 && corrected(corrections, kind === "call"),
-      identities.length > 0 && people(identities),
       lines([...found.heard, ...found.call, ...found.signal],
         (part) => part.name === "status" && found.call.includes(part) ? statusName(part.value) : explain(part),
         identities.map((who) => h("li", {}, role(who), " ", exactIdentity(who.id, who.scheme), " ", h("code", {}, `role:${who.role}`)))),

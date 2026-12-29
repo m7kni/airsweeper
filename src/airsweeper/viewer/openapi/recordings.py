@@ -316,6 +316,7 @@ OPERATIONS = {
                         field=S,
                         date=_DAY,
                         passage=S,
+                        passage_id=S,
                         count=I,
                         first=T,
                         last=T,

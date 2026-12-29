@@ -443,6 +443,8 @@ the other calls. Memory pressure defers the affected recording without using an 
 
 ## Optional private search
 
+The viewer's optional [local MCP adapter](../viewer/api.md#connect-a-local-mcp-client) uses the viewer's browse grant and reads the search copy through existing handlers in process. Only projected metadata goes back to the client. The adapter opens no connection to a model or radio.
+
 The viewer also reads [saved sweeps](../viewer/sweep.md). An importer writes a separate
 snapshot to the viewer's derived schema. A unique digest makes a repeat import reuse
 that snapshot. Every observation keeps its recording's plan position, even if another
@@ -2164,7 +2166,7 @@ Named entries come first, then matching emissions, then nearer sites when a loca
 
 ### Verification Plan
 
-*   **Every change**: `just check` and the CI benchmark profile.
+*   **Every change**: `just check` and the CI benchmark profile, which runs in the merge queue.
 *   **Detectors**: each type that has a detector and is not experimental is named at its aimed level at 20 dB, and noise
     gives no name.
 *   **Privacy**: marker text and marker numbers from every generator appear nowhere in the catalogue, spectra, logs or

@@ -89,8 +89,8 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     page.keyboard.press("Escape")
     expect(panel).to_be_hidden()
 
-    # Keep the narrow menu layout, but fit its links so tabbing does not scroll it.
-    # Scroll dismisses hints itself, so finish laying out Analysis before testing Escape.
+    # The narrow drawer covers the Analysis tip's trigger. Check Escape for each
+    # in turn, after Analysis has finished laying out.
     page.set_viewport_size({"width": 900, "height": 1100})
     visit(page, viewer, "#/analysis")
     until(
@@ -106,14 +106,17 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     links = page.get_by_role("navigation", name="Main").get_by_role("link")
     expect(links.first).to_be_focused()
     expect(links.last).to_be_in_viewport(ratio=1)
+    page.keyboard.press("Shift+Tab")
+    expect(links.last, "Shift+Tab must stay inside the open drawer").to_be_focused()
+    expect(tip).to_be_hidden()
+    page.keyboard.press("Escape")
+    expect(menu).to_have_attribute("aria-expanded", "false")
+    expect(menu).to_be_focused()
     viewer.tab_to(page, trigger)
     shown(page)
     page.keyboard.press("Escape")
     expect(tip).to_be_hidden()
-    expect(menu).to_have_attribute("aria-expanded", "true")
     expect(trigger).to_be_focused()
-    page.keyboard.press("Escape")
-    expect(menu).to_have_attribute("aria-expanded", "false")
 
     page.set_viewport_size({"width": 1440, "height": 900})
     visit(page, viewer, analysis)

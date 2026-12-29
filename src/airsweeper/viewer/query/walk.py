@@ -213,7 +213,7 @@ class Positions(_Smaller):
 
     def propose(self, place: Place) -> tuple[str, dict[str, Any], str]:
         before, values = _before(place, "e", "e.uid", "r.uid")
-        scope = ""
+        scope = f" AND {self.match.position}" if self.match.position else ""
         if self.match.filter.start:
             scope += " AND o.t>=%(_start)s"
             values["_start"] = self.match.filter.start
@@ -322,7 +322,7 @@ async def tables(
         return []
     if match.edits:
         return [Edits(match, chosen=" AND ".join(match.edits))]
-    if "position" in match.filter.has:
+    if match.position:
         return [Positions(match)]
     if match.terms:
         found: list[Table] = []

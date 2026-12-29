@@ -100,9 +100,20 @@ function comparison(source, url, filters, signal, initial) {
     const first = Math.min(...items.map((one) => Date.parse(one.t)));
     const recordings = [...new Set(items.map((one) => one.recording))];
     const row = (one) => {
-      const here = one.recording === source.recording && one.key === source.key;
       const name = found.recordings === 1 ? "Tuning" : `Recording ${recordings.indexOf(one.recording) + 1} ·`;
       const label = `${name} ${mhz(one.freq_hz)}`;
+      const info = summary(one, name, label);
+      if (source.kind !== "call") return info;
+      const play = () => {
+        const calls = [{ key: one.key, rec: one.recording, t: one.t, seconds: one.seconds }];
+        document.dispatchEvent(new CustomEvent("viewer:play", { cancelable: true, detail: { calls } }));
+      };
+      // The display order may change when a late recording arrives. Keep focus on this copy.
+      return h("div", { class: "reception-play", role: "group", "aria-label": label },
+        button("Play", play, { cls: "small", icon: "play", name: `play:${one.recording}:${one.key}`, aria: `Play ${label}` }), info);
+    };
+    const summary = (one, name, label) => {
+      const here = one.recording === source.recording && one.key === source.key;
       const delay = Date.parse(one.t) - first;
       const heard = [one.receiver && `Receiver ${one.receiver}`, full(one.t), delay > 0 && `${delay} ms later`,
         one.seconds !== null && seconds(one.seconds), one.snr_db !== null && `SNR ${one.snr_db} dB`,

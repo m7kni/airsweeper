@@ -2,14 +2,16 @@
 import { change, link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { edit } from "../core/dialog.js";
+import { savedViews } from "../core/palette.js";
 import { h } from "../core/dom.js";
 import { saveSearch } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
 import { count } from "../core/format.js";
 import { roleName, schemeName } from "../core/names.js";
 import { askMeaning, gaps, meaning } from "../core/meaning.js";
-import { anchor, button, check, choice, field } from "../core/parts.js";
+import { anchor, button, check, choice, field, FieldError, fieldErrors } from "../core/parts.js";
 import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, STATES } from "../core/results.js";
+import { keep as saveSettings, settings } from "../core/settings.js";
 import { dateOf, day, moment, moments, time, zone, zoneLabel } from "../core/time.js";
 import { completeQuery } from "../core/search-complete.js";
 
@@ -51,7 +53,9 @@ function askTimes(filters, open) {
     save: "Search",
     onSave({ from, to }) {
       const next = { from: read("from", from, (all) => all[0]), to: read("to", to, (all) => all.at(-1)) };
-      if (next.from && next.to && Date.parse(next.from) >= Date.parse(next.to)) throw new Error("The start must be before the end.");
+      if (next.from && next.to && Date.parse(next.from) >= Date.parse(next.to)) {
+        throw new FieldError("The start must be before the end.", "from", "to");
+      }
       open((now_) => ({ ...now_, ...next }));
     },
   });
@@ -137,22 +141,28 @@ export function band(filters, open, quick = false) {
   const [, low = exact, high = exact] = /^(\d*)\.\.(\d*)$/.exec(value) || [];
   const shown = (hertz) => (hertz ? hertz / 1e6 : "");
   const problem = h("p", { class: "problem", role: "alert", hidden: true });
-  const submit = (event) => {
-    event.preventDefault();
-    const [a, b] = ["low", "high"].map((name) => new FormData(event.target).get(name).trim());
-    try {
-      const [from, to] = [a, b].map((text) => (text ? megahertz(text) : ""));
-      if (a && b && from > to) throw new Error("The first frequency must be the lower one.");
-      open((now) => ({ ...now, freq: from === to ? String(from) : `${from}..${to}` }));
-    } catch (error) {
-      problem.textContent = error.message;
-      problem.hidden = false;
-    }
-  };
+  const errors = fieldErrors(problem);
   const edge = (name, label, value) =>
     h("input", { name, id: `f-${name}`, inputmode: "decimal", placeholder: label, "aria-label": `${label}, in MHz`, autocomplete: "off", value: shown(value) });
-  return h("form", { on: { submit } }, h("fieldset", {}, h("legend", {}, "Frequency (MHz)"),
-    h("div", { class: "pair" }, edge("low", "From", low), edge("high", "Below", high), h("button", { class: "btn small", id: "f-band" }, "Set")),
+  const start = edge("low", "From", low), end = edge("high", "Below", high);
+  const submit = (event) => {
+    event.preventDefault();
+    errors.clear();
+    const values = [];
+    for (const input of [start, end]) {
+      const text = input.value.trim();
+      try {
+        values.push(text ? megahertz(text) : "");
+      } catch (error) {
+        return errors.show(error.message, input);
+      }
+    }
+    const [from, to] = values;
+    if (from !== "" && to !== "" && from > to) return errors.show("The first frequency must be the lower one.", start, end);
+    open((now) => ({ ...now, freq: from === to ? String(from) : `${from}..${to}` }));
+  };
+  return h("form", { on: { submit, input: errors.edited } }, h("fieldset", {}, h("legend", {}, "Frequency (MHz)"),
+    h("div", { class: "pair" }, start, end, h("button", { class: "btn small", id: "f-band" }, "Set")),
     h("span", { class: "quiet small" }, "For one channel, enter the same frequency in both boxes."),
     quick && h("div", { class: "acts", role: "group", "aria-label": "UK bands" }, UK_BANDS.map(([label, range]) =>
       button(label, () => open((now) => ({ ...now, freq: String(now.freq ?? "") === range ? "" : range })),
@@ -208,7 +218,7 @@ function identities(filters, open) {
     }
     if (filter.words || filter.identities) {
       try {
-        const found = await get("/search/identities", question(filters), signal);
+        const found = await get("/search/identities", question(one(filters, "mode") === "meaning" ? { ...filters, mode: "exact" } : filters), signal);
         const all = found.identities;
         if (all.length) parts.push(h("fieldset", {}, h("legend", {}, all.length > 1 ? "Identities with this name" : "Identity"), all.map((who) => person(who, all.length > 1)),
           found.more && h("p", { class: "quiet small" }, "There are more."),
@@ -301,7 +311,7 @@ function render(view, ctx) {
     section.setAttribute("aria-busy", "true");
     let reply;
     try {
-      reply = firstPage(next, AbortSignal.any([signal, ctx.signal]));
+      reply = firstPage(next, AbortSignal.any([signal, ctx.signal]), { path: "/search", sort: ctx.address.sort });
       await reply;
     } catch (error) {
       if (signal.aborted || ctx.signal.aborted) return;
@@ -331,22 +341,33 @@ function render(view, ctx) {
   const who = identities(filters, open);
   const warning = h("div", { role: "status" });
   const mode = one(filters, "mode") || "exact";
-  const list = mode === "meaning" ? meaning(ctx, settled, mine) : resultList(ctx, {
-    first: mine, open,
+  const ranked = mode === "meaning";
+  const list = resultList(ctx, {
+    first: mine, open, of: ranked ? meaning(ctx) : undefined,
     refused: (error) => wrong(error, typed),
     answered(reply, signal) {
       settled();
       who.load(reply, signal);
-      if (!reply.items.length && !reply.after && reply.filter.words) gaps(warning, reply.filter, signal);
+      if (!ranked && !reply.items.length && !reply.after && reply.filter.words) gaps(warning, reply.filter, signal);
     },
   });
   const section = h("section", { "aria-label": "Results" }, warning, list.node);
+  section.classList.toggle("compact", Boolean(settings.compact));
+  const density = check("Compact rows", { checked: settings.compact, on: { change({ target }) {
+    section.classList.toggle("compact", target.checked);
+    saveSettings({ compact: target.checked });
+  } } });
+  const order = ranked ? check("Hybrid ranking", { checked: one(filters, "hybrid") !== "no", on: {
+    change: ({ target }) => open((now) => ({ ...now, hybrid: target.checked ? "" : "no" })),
+  } }) : field("Sort by", { value: ctx.address.sort || "newest", options: [
+    ["newest", "Newest"], ["oldest", "Oldest"], ["strongest", "Strongest"], ["frequency", "Frequency"], ["longest", "Longest"],
+  ], on: { change: ({ target }) => ctx.go(link("search", { filters, sort: target.value })) } });
   const submit = (event) => {
     event.preventDefault();
     open((now) => now, true);
   };
   const keep = (name) => filters[name] || [];
-  const number = Object.entries(filters).filter(([name]) => name !== "q" && name !== "mode").flatMap(([, list_]) => list_).length;
+  const number = Object.entries(filters).filter(([name]) => !["q", "mode", "hybrid"].includes(name)).flatMap(([, list_]) => list_).length;
   const nightStatus = h("span", { class: "quiet small", role: "status", hidden: true });
   const nightButton = button("Last recorded night", async () => {
     if (night) return;
@@ -409,11 +430,12 @@ function render(view, ctx) {
     choosing.open = !narrow.matches || (active !== summary && choosing.contains(active));
   }, { signal: ctx.signal });
   view.append(...ctx.head(undefined, h("div", { class: "acts" }, anchor("Create alert", link("alerts", { tab: "new", filters }), { icon: "bell" }),
-    button("Save this search", () => saveSearch(ctx.address), { icon: "plus" }))),
+    button("Saved views", savedViews), button("Save this search", () => saveSearch(ctx.address), { icon: "plus" }))),
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search"), box, h("button", { class: "btn main" }, "Search")),
     problem,
     h("div", { class: "sbar" },
-      choice("How to match", [["exact", "Exact"], ["fuzzy", "Fuzzy"], ["meaning", "Meaning"]], mode, (value) => open((now) => ({ ...now, mode: value === "exact" ? "" : value }))),
+      choice("How to match", [["exact", "Exact"], ["fuzzy", "Fuzzy"], ["meaning", "Meaning"]], mode, (value) => open((now) => ({ ...now, mode: value === "exact" ? "" : value, hybrid: value === "meaning" ? now.hybrid : "" }))),
+      order, density,
       h("span", { class: "quiet small" }, MODES[mode]), anchor("Search coverage", link("coverage", { filters }), { cls: "" })),
     h("div", { class: "split" }, choosing, section));
   completeQuery(box, ctx.signal);

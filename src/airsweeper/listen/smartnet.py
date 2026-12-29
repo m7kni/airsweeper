@@ -49,7 +49,10 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
         data = pairs[:, 0].copy()
         wrong = pairs[:, 1] ^ data ^ np.append(0, data[:-1])
         data[:-1] ^= wrong[:-1] & wrong[1:]
-        address = int(radio.number(data[:16])) ^ 0x33C7
+        # OP25 rx_smartnet.h and rx_smartnet.cc: the fields are inverted on air.
+        # Complement 0x33C7 over 16 bits and 0x32A over 10. Keep the corrected
+        # wire bits in frame_hex, including the active-low group flag and CRC.
+        address = int(radio.number(data[:16])) ^ 0xCC38
         group = not bool(data[16])
         found.append(
             (
@@ -58,7 +61,7 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
                     "type": "osw",
                     "address": address,
                     "group": group,
-                    "command": int(radio.number(data[17:27])) ^ 0x32A,
+                    "command": int(radio.number(data[17:27])) ^ 0x0D5,
                     "frame_hex": np.packbits(data[:37]).tobytes().hex(),
                     "frame_bits": 37,
                     "parties": [

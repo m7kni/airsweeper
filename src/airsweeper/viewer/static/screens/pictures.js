@@ -1,8 +1,9 @@
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
+import { inform } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { count, mhz } from "../core/format.js";
-import { anchor } from "../core/parts.js";
+import { anchor, button } from "../core/parts.js";
 import { message } from "../core/states.js";
 import { full } from "../core/time.js";
 
@@ -23,6 +24,36 @@ function thumbnail(one, alt, view = "colour", preview = false) {
   return { img, words };
 }
 
+const quality = (one) => one.frames ? `${count(one.frames)} checked frames` : "Measured image, no frame check";
+const download = (img) => h("a", { href: img.src, download: "picture.png", class: "btn small" }, "Download PNG");
+
+function enlarge(one, view, alt) {
+  const { img, words } = thumbnail(one, alt, view);
+  const pane = h("div", { class: "picture-pan", tabindex: 0, role: "region", "aria-label": "Pan picture with arrow keys or drag" }, img);
+  let start;
+  pane.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    pane.setPointerCapture(event.pointerId);
+    start = [event.clientX + pane.scrollLeft, event.clientY + pane.scrollTop];
+  });
+  pane.addEventListener("pointermove", (event) => {
+    if (start && pane.hasPointerCapture(event.pointerId)) pane.scrollTo(start[0] - event.clientX, start[1] - event.clientY);
+  });
+  img.draggable = false;
+  let zoom = 1;
+  const amount = h("output", {}, "100%");
+  function scale(value) {
+    zoom = Math.max(0.25, Math.min(value, 8));
+    img.width = Math.round(one.width * zoom);
+    img.height = Math.round(one.height * zoom);
+    amount.textContent = `${zoom * 100}%`;
+  }
+  const box = inform("Full resolution", h("div", { class: "acts" }, button("Zoom out", () => scale(zoom / 2)),
+    amount, button("Zoom in", () => scale(zoom * 2)), button("Actual size", () => scale(1)), download(img)), words, pane);
+  box.classList.add("picture-lightbox");
+  pane.focus();
+}
+
 const time = (one) => h("time", { datetime: one.t }, full(one.t));
 const figure = (one, view, title) => {
   const alt = `${title}: ${source(one)}, ${channel(one.channel)}, ${full(one.t)}`;
@@ -30,7 +61,9 @@ const figure = (one, view, title) => {
   const lineName = (line) => `Line ${count(line.row + 1)}`;
   const pairs = [
     ["Source", source(one)], ["Channel", `${channel(one.channel)} · ${mhz(one.frequency)}`],
-    ["Captured", time(one)], ["Quality", `${count(one.frames)} checked frames in sequence`],
+    ["Captured", time(one)], ["Quality", quality(one)],
+    ...[["Satellite", one.satellite], ["NORAD", one.norad], ["Elevation", one.elevation_deg != null ? `${one.elevation_deg}°` : null],
+      ["SNR", one.snr_db != null ? `${one.snr_db} dB` : null]].filter(([, value]) => value != null),
     ["Processing version", h("span", { title: one.version }, one.version)],
   ];
   return h("figure", { class: "picture-run", "aria-label": title },
@@ -40,7 +73,7 @@ const figure = (one, view, title) => {
         one.lines?.map((line) => h("a", {
           class: "picture-mark", href: where(one, line), tabindex: "-1", "aria-hidden": "true",
           title: lineName(line), style: { top: `${(line.row + 0.5) * 100 / one.height}%` },
-        }))), words),
+        }))), words, h("div", { class: "acts" }, button("Full resolution", () => enlarge(one, view, alt), { cls: "small" }), download(img))),
       h("figcaption", {}, h("dl", {}, pairs.map(([label, value]) => h("div", {}, h("dt", {}, label), h("dd", {}, value)))),
         anchor("Open recording", where(one), { cls: "small" }),
         h("div", { class: "picture-lines" }, one.lines?.length ? [h("b", {}, "Missing lines"),
@@ -116,7 +149,7 @@ function gallery({ items, after }, ctx, selection) {
         "aria-current": current(one) ? "true" : undefined,
         "aria-label": `${full(one.t)}, ${channel(one.channel)}, processing version ${one.version}`,
       }, img, words, time(one)),
-      h("small", { class: "quiet" }, `${source(one)} · ${channel(one.channel)} · ${count(one.frames)} checked frames`));
+      h("small", { class: "quiet" }, `${source(one)} · ${channel(one.channel)} · ${quality(one)}`));
     })),
     after && anchor("Older pictures", link("pictures", { filters: { before: after.key, within: after.recording } })));
 }

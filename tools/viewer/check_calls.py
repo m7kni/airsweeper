@@ -902,7 +902,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(page.locator(".conversation > details").filter(has=why)).to_contain_text(
         "They are calls to one talkgroup"
     )
-    four = line(page, key["audio"]).get_by_role("button")
+    four = line(page, key["audio"]).get_by_role("button", name="EX-302, 18:00:07")
     viewer.tab_to(page, four, most=300)  # round the whole page, with its player
     page.keyboard.press("Enter")
     expect(line(page, key["audio"])).to_have_attribute("aria-current", "true")

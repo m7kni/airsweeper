@@ -9,7 +9,7 @@
 //
 // open() is the one way to a call, and load() the one place that gives the sound its address. open()
 // asks the server about the call first, and the server decides again whether the call may be heard.
-import { encode } from "./address.js";
+import { encode, link } from "./address.js";
 import { get, send } from "./api.js";
 import { inform } from "./dialog.js";
 import { $, $$, h, styles } from "./dom.js";
@@ -18,10 +18,16 @@ import { count, mhz, seconds } from "./format.js";
 import { icon } from "./icons.js";
 import { openCall } from "./panel.js";
 import { badge, button, field } from "./parts.js";
+import { mixer } from "./player-mixer.js";
+import { allowed, markPlayed, scanner } from "./player-scan.js";
+import { measure, waveform } from "./player-wave.js";
 import { keep, settings } from "./settings.js";
 import { command } from "./shortcuts.js";
 import { date, time } from "./time.js";
 import { toast } from "./toast.js";
+
+export { silentParts } from "./player-wave.js";
+export { timed };
 
 const LIST = "airsweeper-viewer-queue"; // both are for this tab only, so two tabs do not mix
 const PLACE = "airsweeper-viewer-place";
@@ -29,8 +35,7 @@ const SPEEDS = [0.75, 1, 1.25, 1.5, 2, 3];
 const LOOK_AHEAD = 20; // files to look for when the queue is opened. Each one is read by the server
 const BIG = 8 << 20; // bytes of a file that is searched for silence
 const RATE = 8000; // samples a second for that
-const SILENCE = 0.7; // seconds. A shorter pause belongs to the speech
-const EDGE = 0.15; // seconds of it to keep on each side
+const recent = []; // last five distinct calls heard in this tab; never save audio
 const NO_SOUND = {
   __proto__: null, // the state comes from the server
   encrypted: "It is encrypted, so only its details are kept.",
@@ -39,6 +44,8 @@ const NO_SOUND = {
 };
 
 let queue = []; // {id, key, rec, info, problem}. info is what the server said about the call
+let looping;
+let more; // Play all's next page, never written to storage
 let current; // the entry that plays, or would play
 let wanted = false; // it shall be heard now, also while it still loads
 let ended = false;
@@ -47,6 +54,9 @@ let place = 0; // where to start it when it is not loaded
 let copy = "original"; // what is loaded
 let states; // whether the original and the cleaned copy of the current call can be played
 let gaps = []; // its silent parts, as [start, end]
+let mix;
+let paint;
+let source;
 let message = "";
 let run = new AbortController(); // everything that is going on for the current call
 let other; // an audio element of another part of the page that can be heard
@@ -132,19 +142,55 @@ function stop() {
   run = new AbortController();
   loaded = false;
   gaps = [];
+  bar.receiver.hidden = true;
   audio.pause();
   audio.removeAttribute("src");
   audio.load(); // gives the old sound back
+  delete audio.dataset.source;
+  if (source) URL.revokeObjectURL(source);
+  source = undefined;
+  paint();
+  if (navigator.mediaSession) navigator.mediaSession.metadata = null;
 }
 
 const problemWords = (error) => (error.retry === undefined ? "The sound could not be loaded." : error.message);
 
-/** Go to this entry. Everything that plays comes through here. */
-async function open(one, { from = 0, play = true, says = "", over = false } = {}) {
+/** Look up the other recordings too, even when this call has not been grouped yet. */
+async function receivers(one, signal) {
+  let found;
+  try {
+    found = await get(path(one, "receptions"), { recording: itemOf(one).rec }, signal);
+  } catch {
+    return; // Comparison is optional. The call still has its own audio checks.
+  }
+  if (signal.aborted || found.transmissions !== 1 || !found.items?.length) return;
+  const mine = found.items.findIndex((item) => nameOf(item) === nameOf(itemOf(one)));
+  if (mine < 0) return;
+  const choice = found.items.find((item) => item.preferred);
+  if (one.prefer && found.decided && choice && choice !== found.items[mine]) return choice;
+  const select = bar.receiver;
+  select.replaceChildren(...found.items.map((item, i) => h("option", { value: i, selected: i === mine },
+    `${item.receiver || `Reception ${i + 1}`} · ${mhz(item.freq_hz)}`)));
+  select.onchange = () => {
+    if (signal.aborted) return;
+    const { key, recording } = found.items[select.selectedIndex];
+    const replacement = entry({ key, rec: recording });
+    queue[at()] = replacement;
+    open(replacement, { from: now(), play: wanted });
+  };
+  select.hidden = false;
+}
+
+/** Only automatic queue choices use Hold and Avoid. Replay and seeking pick a specific call. */
+async function open(one, { from = 0, play = true, says = "", over = false, scan = false } = {}) {
+  if (play) mix.start();
   const same = one === current;
   stop();
   const { signal } = run;
-  if (!same) states = undefined;
+  if (!same) {
+    states = undefined;
+    looping = undefined;
+  }
   one.problem = "";
   current = one;
   place = from;
@@ -156,14 +202,28 @@ async function open(one, { from = 0, play = true, says = "", over = false } = {}
   try {
     const why = await learn(one, play); // it can have moved, gone or turned out to be encrypted
     if (signal.aborted) return;
+    if (scan && more && play && !why && !allowed(one.info)) return next();
+    if (!why && !over) {
+      const options = receivers(one, signal);
+      if (one.prefer) {
+        const choice = await options;
+        if (signal.aborted) return;
+        one.prefer = false;
+        if (choice) {
+          const replacement = entry({ key: choice.key, rec: choice.recording });
+          queue[at()] = replacement;
+          return open(replacement, { from, play, scan });
+        }
+      }
+    }
     if (!play) {
       changed();
       if (!why) await look(one, signal);
     } else if (why) skip(why);
     else if (settings.cleaned) await loadCleaned(one, signal);
     else {
-      load("original");
       await look(one, signal);
+      if (!signal.aborted) await load("original");
     }
   } catch (error) {
     if (signal.aborted) return;
@@ -192,8 +252,8 @@ async function loadCleaned(one, signal) {
     if (signal.aborted) return;
     states = made;
   }
-  if (states.cleaned.state === "available") load("cleaned");
-  else load("original", `This is the original. ${states.cleaned.message || ""}`.trim());
+  if (states.cleaned.state === "available") await load("cleaned");
+  else await load("original", `This is the original. ${states.cleaned.message || ""}`.trim());
 }
 
 async function clean(one, signal) {
@@ -208,20 +268,40 @@ async function clean(one, signal) {
   return states;
 }
 
-function load(kind, says = "") {
+async function load(kind, says = "") {
   const { key, rec } = itemOf(current);
+  const { signal } = run;
+  const url = `/api/v1/items/${encodeURIComponent(key)}/audio?${encode({ recording: rec, copy: kind === "cleaned" ? kind : undefined })}`;
   copy = kind;
   message = says;
+  // Keep native range playback for files too big to decode for the waveform.
+  let file;
+  if (states[kind].bytes > BIG) message ||= "This call is too long to look for silence.";
+  else {
+    try {
+      const reply = await fetch(url, { signal });
+      if (signal.aborted) return;
+      if (!reply.ok) return failed();
+      file = await reply.blob();
+    } catch {
+      if (!signal.aborted) hold("The sound could not be loaded.");
+      return;
+    }
+    if (signal.aborted) return;
+    source = URL.createObjectURL(file);
+  }
   loaded = true;
-  audio.src = `/api/v1/items/${encodeURIComponent(key)}/audio?${encode({ recording: rec, copy: kind === "cleaned" ? kind : undefined })}`;
+  audio.dataset.source = url;
+  audio.src = source || url;
   audio.currentTime = place;
   sound();
-  findSilence();
   changed();
+  if (file) analyse(file, signal);
 }
 
 /** The one place that starts the sound. */
 function sound() {
+  mix.start();
   other?.pause();
   interrupted = false;
   audio.defaultPlaybackRate = audio.playbackRate = speed();
@@ -244,9 +324,11 @@ function hold(says = "") {
 function toggle() {
   if (!current) return;
   if (wanted) hold();
-  else if (ended) open(queue[0]);
-  else if (loaded) resume();
-  else open(current, { from: place });
+  else if (ended) open(queue[0], { scan: true });
+  else if (loaded) {
+    mix.start();
+    resume();
+  } else open(current, { from: place });
 }
 
 /** Go on with the sound that is here. Since then the call can have gone or turned out to be encrypted. */
@@ -276,8 +358,29 @@ function skip(why) {
 
 function next() {
   const after = queue[at() + 1];
-  if (after) open(after);
+  if (after) open(after, { scan: true });
+  else if (more) continueScan();
   else finish();
+}
+
+async function continueScan() {
+  stop();
+  const { signal } = run;
+  message = "Looking for more calls.";
+  draw();
+  try {
+    const calls = await more(signal);
+    if (signal.aborted) return;
+    if (!calls.length) {
+      finish();
+      return;
+    }
+    const entries = calls.map((item) => ({ ...entry(item), prefer: true }));
+    queue.push(...entries);
+    open(entries[0], { scan: true });
+  } catch (error) {
+    if (!signal.aborted) hold(`Play all stopped. ${problemWords(error)}`);
+  }
 }
 
 function finish() {
@@ -301,8 +404,10 @@ async function failed() {
     const { original, cleaned } = states;
     if (original.retry) hold(original.message);
     else if (original.state !== "available") skip(original.message);
-    else if (copy === "cleaned") load("original", `This is the original. ${cleaned.message || "The cleaned sound did not play."}`);
-    else skip("The sound did not play.");
+    else if (copy === "cleaned") {
+      stop();
+      await load("original", `This is the original. ${cleaned.message || "The cleaned sound did not play."}`);
+    } else skip("The sound did not play.");
   } catch (error) {
     if (signal.aborted) return;
     if (error.retry === false) skip(error.message);
@@ -312,47 +417,21 @@ async function failed() {
 
 // ---- Silence
 
-/** The silent parts, as [start, end] in seconds. Silent means far below the loudest part. */
-export function silentParts(samples, rate) {
-  const size = Math.round(rate / 50);
-  const levels = [];
-  for (let from = 0; from < samples.length; from += size) {
-    const part = samples.subarray(from, from + size);
-    levels.push(Math.sqrt(part.reduce((sum, v) => sum + v * v, 0) / part.length));
-  }
-  const loudest = levels.reduce((a, b) => Math.max(a, b), 0);
-  if (loudest < 0.001) return []; // all of it is silent, and then nothing tells what to leave out
-  const parts = [];
-  let start = null;
-  for (let i = 0; i <= levels.length; i++) {
-    const silent = i < levels.length && levels[i] < loudest / 20;
-    if (silent) start ??= i;
-    else if (start !== null) {
-      const [from, to] = [(start * size) / rate, Math.min(samples.length, i * size) / rate];
-      const edges = [from + (start ? EDGE : 0), to - (i < levels.length ? EDGE : 0)];
-      if (to - from >= SILENCE) parts.push(edges);
-      start = null;
-    }
-  }
-  return parts;
-}
-
-async function findSilence() {
-  gaps = [];
-  if (!settings.silence || !loaded) return;
-  const { signal } = run;
+async function analyse(file, signal) {
   try {
-    const reply = await fetch(audio.src, { signal });
-    if (!reply.ok) return; // the audio element says why
-    if (Number(reply.headers.get("content-length")) > BIG) {
-      await reply.body.cancel();
-      message ||= "This call is too long to look for silence.";
-    } else {
-      const made = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await reply.arrayBuffer());
-      if (!signal.aborted && settings.silence) gaps = silentParts(made.getChannelData(0), made.sampleRate);
+    if (file.size > BIG) message ||= "This call is too long to look for silence.";
+    else {
+      const bytes = await file.arrayBuffer();
+      if (signal.aborted) return;
+      const made = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(bytes);
+      if (signal.aborted) return;
+      const wave = measure(made.getChannelData(0), made.sampleRate);
+      gaps = wave.gaps;
+      paint(wave);
+      return;
     }
   } catch {
-    if (!signal.aborted) message ||= "Silence is not skipped in this call.";
+    if (!signal.aborted) message ||= "The waveform and silence skipping are unavailable for this call.";
   }
   if (!signal.aborted) draw();
 }
@@ -360,10 +439,12 @@ async function findSilence() {
 function moved() {
   if (!loaded) return;
   const t = audio.currentTime;
-  const gap = wanted && gaps.find(([from, to]) => t >= from && t < to - 0.05);
+  const gap = wanted && settings.silence && gaps.find(([from, to]) => t >= from && t < to - 0.05);
   if (gap) audio.currentTime = gap[1];
   keepPlace();
   drawPlace();
+  // The browser already throttles timeupdate. Never redraw the whole conversation for a tick.
+  document.dispatchEvent(new CustomEvent("viewer:time", { detail: { ...itemOf(current), seconds: audio.currentTime } }));
 }
 
 // ---- Choices
@@ -381,13 +462,15 @@ function choose(cleaned) {
 
 /** Put something else in the place of the queue. Undo brings the old one back, stopped. */
 function swap(calls, says) {
-  const old = { queue, current, ended, from: now() };
+  const old = { queue, current, ended, more, from: now() };
   queue = calls;
+  more = undefined;
   if (!says) return;
   toast(says, { label: "Undo", run: () => {
     queue = old.queue;
+    more = old.more;
     open(old.current, { from: old.from, play: false, over: old.ended });
-  } });
+  } }, { queueUndo: true });
 }
 
 function close() {
@@ -398,12 +481,14 @@ function close() {
   changed();
 }
 
-function playAll({ calls, start = 0 }) {
+function playAll({ calls, start = 0, prefer = false, more: read }) {
   if (!calls.length) return;
-  const made = calls.map((one) => entry(one, { t: one.t, seconds: one.seconds, speaker: { value: one.who } }));
+  const made = calls.map((one) => entry(one, one.t ? { t: one.t, seconds: one.seconds, speaker: { value: one.who } } : undefined));
+  if (prefer) for (const one of made) one.prefer = true;
   const lost = !ended && queue.some((one) => !made.some((each) => nameOf(itemOf(each)) === nameOf(itemOf(one))));
   swap(made, lost && "This took the place of your queue.");
-  open(made[start] || made[0]);
+  more = read;
+  open(made[start] || made[0], { scan: true });
 }
 
 function move(one, to) {
@@ -429,8 +514,9 @@ function remove(one) {
     if (!queue.length) {
       stop();
       current = undefined;
+      more = undefined;
       wanted = false;
-    } else if (queue[from] && !ended) open(queue[from], { play: wanted });
+    } else if (queue[from] && !ended) open(queue[from], { play: wanted, scan: true });
     else {
       current = queue.at(-1);
       finish();
@@ -506,6 +592,24 @@ export function heard(call) {
   return { now: Boolean(current) && !ended && mine(current), problem: queue.find((one) => one.problem && mine(one))?.problem };
 }
 
+/** Seek a timed turn without replacing the rest of the queue when it is already there. */
+export function seekTurn(call, seconds) {
+  const item = { key: call.key, rec: call.recording };
+  if (heard(call).now) {
+    place = seconds;
+    if (loaded) audio.currentTime = seconds;
+    if (!wanted) toggle();
+    return;
+  }
+  let one = queued(item);
+  if (!one) {
+    one = entry(item, call);
+    queue.splice(at() + 1, 0, one);
+  }
+  one.prefer = false; // This phrase belongs to this specific reception.
+  open(one, { from: seconds });
+}
+
 function keepPlace() {
   try {
     sessionStorage.setItem(PLACE, JSON.stringify({ at: at(), from: now(), ended }));
@@ -553,6 +657,51 @@ function act(label, press, { off, ...more } = {}) {
 }
 const turn = (made, on) => made.setAttribute("aria-disabled", String(!on));
 
+function remember() {
+  if (!loaded || audio.paused) return;
+  const item = itemOf(current);
+  markPlayed(item);
+  const index = recent.findIndex((one) => nameOf(one) === nameOf(item));
+  if (index >= 0) recent.splice(index, 1);
+  recent.unshift({ ...item, label: title(current) });
+  if (recent.length > 5) recent.pop();
+  turn(bar.replay, true);
+  if (navigator.mediaSession && window.MediaMetadata) {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: title(current), artist: "Calls" });
+  }
+}
+
+function replay() {
+  const box = inform("Replay Last", ...recent.map((item) => button(item.label, () => {
+    box.close();
+    const existing = queued(item);
+    if (existing) {
+      existing.prefer = false;
+      open(existing);
+    } else {
+      const one = entry(item);
+      queue.splice(at() + 1, 0, one);
+      open(one);
+    }
+  })));
+}
+
+/** Capture the link when the dialog opens, not after the next call starts. */
+function controls() {
+  if (!loaded) return mix.show();
+  const one = current;
+  const t = now().toFixed(2);
+  const href = link("calls", { item: itemOf(one), filters: { mode: "exact", t } });
+  const repeat = button("Loop this call", () => {
+    looping = looping === one ? undefined : one;
+    repeat.setAttribute("aria-pressed", String(looping === one));
+  }, { pressed: looping === one });
+  run.signal.addEventListener("abort", () => { repeat.disabled = true; }, { once: true });
+  mix.show(h("div", { class: "acts" }, repeat,
+    h("a", { class: "btn", href: audio.dataset.source, download: "call.mp3" }, "Download MP3"),
+    h("a", { class: "btn", href }, `Link at ${clock(t)}`)));
+}
+
 function build(box) {
   const part = {
     prev: act("", () => open(queue[at() - 1]), { cls: "icon", icon: "prev", aria: "Previous call" }),
@@ -580,9 +729,12 @@ function build(box) {
     } } }),
     silence: button("Skip silence", () => {
       keep({ silence: !settings.silence });
-      findSilence();
+      moved();
       draw();
     }, { cls: "small", pressed: settings.silence }),
+    replay: act("Replay Last", replay, { cls: "small", off: true }),
+    scan: scanner(() => more && !ended && current?.info?.key && current.info, next),
+    receiver: h("select", { "aria-label": "Switch reception", hidden: true }),
     original: button("Original", () => choose(false), { cls: "small" }),
     cleaned: act("Cleaned", () => choose(true), { cls: "small" }),
     why: h("p", { class: "small quiet", id: "player-why" }),
@@ -592,9 +744,10 @@ function build(box) {
   };
   part.cleaned.setAttribute("aria-describedby", "player-why");
   box.append(audio, part.prev, part.play, part.next, h("div", { class: "player-what" }, part.title, part.says),
-    part.seek, part.time, part.speed, part.silence,
+    h("div", { class: "player-wave" }, h("canvas", { "aria-hidden": "true" }), part.seek),
+    part.time, part.speed, part.silence,
     h("div", { class: "seg", role: "group", "aria-label": "Sound" }, part.original, part.cleaned), part.count, part.close,
-    h("div", { class: "player-more" }, part.words, part.why));
+    h("div", { class: "player-more" }, button("Audio controls", controls, { cls: "small" }), part.replay, part.receiver, part.scan.node, part.words, part.why));
   return { box, ...part };
 }
 
@@ -610,7 +763,8 @@ function draw() {
   }
   const n = `${count(at() + 1)} of ${count(queue.length)}`;
   turn(bar.prev, at() > 0);
-  turn(bar.next, at() < queue.length - 1);
+  turn(bar.next, at() < queue.length - 1 || Boolean(more && !ended));
+  bar.scan.draw();
   bar.title.textContent = title(current);
   const says = message || `${wanted ? loaded ? "Playing" : "Loading" : "Paused"} ${n}`;
   if (bar.says.textContent !== says) bar.says.textContent = says;
@@ -745,12 +899,21 @@ export default {
       document.documentElement.style.setProperty("--player-height", `${box.offsetHeight}px`);
     }).observe(box);
     audio = h("audio", { preload: "auto" });
+    mix = mixer(audio);
     bar = build(box);
+    paint = waveform($("canvas", box));
+    audio.addEventListener("playing", remember);
     bar.parts = [];
     audio.addEventListener("timeupdate", moved);
     audio.addEventListener("durationchange", () => current && drawPlace());
     // An event can come late, when the next call is there already. So each looks at how it is now.
-    audio.addEventListener("ended", () => loaded && audio.ended && next());
+    audio.addEventListener("ended", () => {
+      if (!loaded || !audio.ended) return;
+      if (current !== looping) return next();
+      audio.currentTime = 0;
+      wanted = false;
+      resume(); // recheck whether the call may still play, without fetching the file again
+    });
     audio.addEventListener("error", () => loaded && audio.error && failed());
     audio.addEventListener("pause", () => loaded && wanted && audio.paused && !audio.ended && !audio.error && hold());
     audio.addEventListener("play", () => { // a key of the keyboard can start it without this page

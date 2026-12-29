@@ -13,6 +13,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from airsweeper import packs
 from airsweeper.listen_metadata import unconfirmed_sensor
 from airsweeper.viewer import content, ids, refresh
 from airsweeper.viewer.api.items import known_length, place
@@ -108,6 +109,14 @@ async def source(request: Request) -> JSONResponse:
             "high_hz": high,
             "item": anchored,
             "storage": storage,
+            "uk_bands": [
+                {"low_hz": band.low_hz, "high_hz": band.high_hz, "name": band.name}
+                for band in packs.bandplan("uk").bands
+                if low is not None
+                and high is not None
+                and band.low_hz < high
+                and band.high_hz > low
+            ],
         }
     )
 

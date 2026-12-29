@@ -68,8 +68,16 @@ def _action(method: str, group: str) -> Action:
 class Access:
     """One fixed minute per client and group, on the viewer's single event loop."""
 
-    def __init__(self, app: ASGIApp, policy: Policy | None, limits: dict[str, int]) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        policy: Policy | None,
+        limits: dict[str, int],
+        *,
+        mcp_enabled: bool = False,
+    ) -> None:
         self.app = app
+        self.mcp_enabled = mcp_enabled
         self.policy = policy
         self.limits = limits
         self.windows: dict[tuple[str, str], tuple[float, int]] = {}
@@ -99,6 +107,14 @@ class Access:
         path = request.scope["path"].removeprefix(request.scope.get("root_path", ""))
         if path == "/healthz" and request.method in ("GET", "HEAD"):
             return None  # The container liveness probe carries no secrets.
+        # Only the exact read-only transport may use POST for a browse operation.
+        mcp = request.scope["path"] == "/mcp"
+        if mcp:
+            if not self.mcp_enabled:
+                return Problem("not_found", "There is nothing at this address.", 404).reply()
+            if self.policy and self.policy.identity_header:
+                # MCP requires a direct peer, so never trust a proxy identity here.
+                return Problem("direct_only", "MCP is unavailable with proxy access.", 403).reply()
         role, client = _grant(request, self.policy)
         if role is None:
             reply = Problem("unauthenticated", "Sign in to use the viewer.", 401).reply()
@@ -107,7 +123,10 @@ class Access:
             return reply
         prefix = api.PREFIX + "/"
         group = _group(path[len(prefix) :]) if path.startswith(prefix) else ""
-        if not permits(role, _action(request.method, group)):
+        action = (
+            Action.BROWSE if mcp and request.method == "POST" else _action(request.method, group)
+        )
+        if not permits(role, action):
             return Problem("owner_required", "Only the owner can do that.", 403).reply()
         if seconds := self._retry(client, group):
             reply = Problem("rate_limited", "Try again later.", 429, retry=True).reply()

@@ -255,6 +255,11 @@ def test_a_tile_reads_only_its_own_bytes(bench: Bench, monkeypatch: pytest.Monke
     monkeypatch.undo()
     [length] = [tile[5] for tile in bench.tiles if tile[:4] == [0, "mean", 1, 2]]
     assert sum(map(len, read)) == length < (folder / "spectrum/tiles.bin").stat().st_size / 5
+    assert reply.headers.get_list("cache-control") == ["private, no-cache"]
+    checked = bench.world.browser().get(
+        f"/api/v1{base}/0/mean/1/2", headers={"if-none-match": reply.headers["etag"]}
+    )
+    assert checked.status_code == 304 and not checked.content
     said = json.loads(reply.headers["signal"])
     cells = np.frombuffer(reply.content, np.uint8).reshape(said["rows"], said["columns"])
     assert np.array_equal(cells, bench.cells[0, "mean"][256:512, 512:768])

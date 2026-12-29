@@ -36,6 +36,12 @@ function share(book) {
   box.querySelector("input").select();
 }
 
+function reorder(book, from, to) {
+  const items = book.items.toSpliced(from, 1);
+  items.splice(to, 0, book.items[from]);
+  return saveBook({ ...book, items });
+}
+
 function controls(book, i) {
   const item = book.items[i];
   const replace = (next) => saveBook({ ...book, items: book.items.with(i, next) });
@@ -49,19 +55,20 @@ function controls(book, i) {
   });
   const move = (offset) => async (event) => {
     const trigger = event.currentTarget;
-    const items = book.items.toSpliced(i, 1);
-    items.splice(i + offset, 0, item);
     try {
-      await saveBook({ ...book, items });
+      await reorder(book, i, i + offset);
       // At either end only the reverse move will be enabled when this row is redrawn.
       if (i + offset === 0) trigger.dataset.name = "Move down";
-      if (i + offset === items.length - 1) trigger.dataset.name = "Move up";
+      if (i + offset === book.items.length - 1) trigger.dataset.name = "Move up";
     } catch (error) { toast(error.message); }
   };
   return h("div", { class: "acts" },
     button("Edit evidence", change, small),
     button("Move up", move(-1), { ...small, disabled: !i }),
     button("Move down", move(1), { ...small, disabled: i + 1 === book.items.length }),
+    button("Set position", () => edit({ title: "Move item", body: field("Position", {
+      name: "position", type: "number", required: true, min: 1, max: book.items.length, value: i + 1,
+    }), onSave: ({ position }) => reorder(book, i, Number(position) - 1) }), small),
     button("Remove", remove, { cls: "link small" }));
 }
 
@@ -73,7 +80,20 @@ function member(book, item, i) {
   const href = item.entry ? entryLink(item.entry) : itemLink({ ...item, kind: row?.kind });
   const old = row?.examples?.[0];
   const audio = old?.files.audio;
-  return h("li", { class: "card", "data-key": item.entry || item.key + item.recording },
+  const drag = "application/x-collection-position";
+  const on = book.writable ? {
+    dragstart(event) { event.dataTransfer.setData(drag, `${book.revision}:${i}`); },
+    dragover(event) { if (event.dataTransfer.types.includes(drag)) event.preventDefault(); },
+    drop(event) {
+      event.preventDefault();
+      const [revision, position] = event.dataTransfer.getData(drag).split(":");
+      const from = Number(position);
+      if (revision === book.revision && Number.isInteger(from) && book.items[from] && from !== i) {
+        reorder(book, from, i).catch((error) => toast(error.message));
+      }
+    },
+  } : {};
+  return h("li", { class: "card", "data-key": item.entry || item.key + item.recording, draggable: String(book.writable), on },
     h("div", { class: "acts" }, h("strong", { class: "quiet num" }, i + 1),
       h("h3", {}, row ? anchor(name, href, { cls: "" }) : name),
       badge(state, { tone: item.verified ? "good" : "" })),
@@ -111,7 +131,8 @@ function detail(ctx, book) {
   return h("section", { class: "collection" },
     h("div", { class: "head" }, h("h2", {}, book.name),
       h("div", { class: "acts" }, book.writable && button("Rename", rename, small), button("Share link", () => share(book), small),
-        anchor("Export JSON", `/api/v1/collections/${book.id}/export`, { cls: "btn small", icon: "down" }))),
+        [["JSON", "json"], ["Markdown", "md"], ["ZIP", "zip"]].map(([label, format]) =>
+          anchor(`Export ${label}`, `/api/v1/collections/${book.id}/export?format=${format}`, { cls: "btn small", icon: "down" })))),
     tabs("Show receptions", views.map((view) =>
       [`${view[0]} (${book.items.filter(view[2]).length})`, collectionLink(book.id, view[1]), view === current])),
     rows.length ? h("ol", {}, rows) : note(book.items.length ? "No items in this view." : "This collection is empty."),

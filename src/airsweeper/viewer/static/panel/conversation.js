@@ -6,14 +6,18 @@
 // plays them here.
 import { get, send } from "../core/api.js";
 import { h, styles } from "../core/dom.js";
+import { askName } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
 import { count, mhz, seconds } from "../core/format.js";
 import { icon } from "../core/icons.js";
-import { badge, button } from "../core/parts.js";
-import { heard } from "../core/player.js";
+import { badge, button, check } from "../core/parts.js";
+import { heard, seekTurn, timed } from "../core/player.js";
 import { question } from "../core/results.js";
 import { address, openItem } from "../core/router.js";
+import { keep, settings } from "../core/settings.js";
 import { date, dateOf, full, time } from "../core/time.js";
+import { editTranscript } from "./edits.js";
+import { compare } from "./shared/readings.js";
 import { lines, path } from "./shared/item.js";
 import { changeVoice, voiceSettings } from "./shared/voices.js";
 
@@ -45,6 +49,7 @@ const REASONS = {
 const same = (a, b) => a?.key === b?.key && a?.rec === b?.rec;
 const itemOf = (call) => ({ key: call.key, rec: call.recording });
 const called = (who) => who?.name || who?.value;
+const identity = (call) => `${call.key} ${call.recording}`;
 
 let wanted; // the call whose conversation shall play as soon as it is here
 const KEEP = 20;
@@ -62,7 +67,8 @@ export const playButton = (item, title) =>
 /** The time range of the search on this screen, which may also be in what was typed. */
 function search() {
   try {
-    return question(address().filters);
+    const { t, ...filters } = address().filters;
+    return question(filters);
   } catch {
     return {}; // another screen's own filters
   }
@@ -118,7 +124,7 @@ export default {
       if (ready) refreshing = refreshVoices(version);
     }, { signal });
     const endpoint = path(item, "conversation");
-    let found, controls, reading;
+    let found, controls, reading, editable, detail;
     do {
       reading = version;
       found = reading ? await get(endpoint, about, signal) : await ctx.load(endpoint, about);
@@ -126,13 +132,32 @@ export default {
         forget();
         return null;
       }
-      controls = found.calls.some((call) => call.audio === "stored")
-        ? await get("/calls/voices", {}, signal).catch(() => null) : null;
+      [controls, editable, detail] = await Promise.all([
+        found.calls.some((call) => call.audio === "stored")
+          ? get("/calls/voices", {}, signal).catch(() => null) : null,
+        ctx.load(`/edits/items/${found.key}`, { recording: found.recording }).catch(() => null),
+        ctx.load(path(item), { recording: item.rec }).catch(() => null),
+      ]);
       if (signal.aborted) return null;
     } while (reading !== version);
     const selected = found.calls.find((call) => same(itemOf(call), itemOf(found)));
     if (selected?.audio === "stored") ctx.canQueue();
+    const linked = address().screen === "calls" ? Number(address().filters.t?.[0]) : NaN;
     const remembered = memory(item, about);
+    const correction = detail?.corrections?.find((one) => one.field === "transcript")?.corrected;
+    const colours = new Map();
+    if (signal.aborted) return null;
+    const segments = new Map();
+    let active;
+    document.addEventListener("viewer:time", ({ detail }) => {
+      const parts = segments.get(`${detail.key} ${detail.rec}`);
+      const next = parts?.findLast(({ start, end }) => detail.seconds >= start && detail.seconds < end)?.node;
+      if (active === next) return;
+      active?.removeAttribute("aria-current");
+      active = next;
+      active?.setAttribute("aria-current", "true");
+      if (active && settings.followWords) active.scrollIntoView({ block: "nearest" });
+    }, { signal });
     if (selected?.copy_of) remembered.copies.add(selected.copy_of);
     const list = h("ol", { class: "talk", "aria-label": "Calls in time order" });
     const top = h("div");
@@ -186,20 +211,21 @@ export default {
 
     /** Play from this call on, or from the start. All of it is loaded first. */
     async function play(from) {
+      const audition = from?.copy_of;
       try {
-        while (found.earlier || found.later) await more(found.earlier ? "before" : "after");
+        while (!audition && (found.earlier || found.later)) await more(found.earlier ? "before" : "after");
       } catch (error) {
         if (signal.aborted) return;
         status.textContent = error.retry === undefined ? "The rest of the conversation did not load." : error.message;
         return;
       }
-      const calls = found.calls.filter((call) => call.audio === "stored" && !call.copy_of);
+      const calls = audition ? [from] : found.calls.filter((call) => call.audio === "stored" && !call.copy_of);
       if (!calls.length) {
         status.textContent = "There is no sound to play.";
         return;
       }
-      const first = Math.max(0, calls.findIndex((call) => call.key === from));
-      const detail = { calls: calls.map((call) => ({ ...itemOf(call), t: call.t, seconds: call.seconds, who: called(call.speaker) })), start: first };
+      const first = Math.max(0, calls.findIndex((call) => from && same(itemOf(call), itemOf(from))));
+      const detail = { calls: calls.map((call) => ({ ...itemOf(call), t: call.t, seconds: call.seconds, who: called(call.speaker) })), start: first, prefer: !audition };
       if (!document.dispatchEvent(new CustomEvent("viewer:play", { cancelable: true, detail }))) return;
       queue = calls;
       broken.clear();
@@ -318,30 +344,46 @@ export default {
       return editor;
     }
 
+    function transcript(call) {
+      const parts = call.audio === "stored" && timed(call.transcript);
+      if (!parts) return call.transcript.text;
+      const buttons = parts.map(({ start, end, text }) => ({ start, end,
+        node: button(text, () => seekTurn(call, start), { cls: "link small", tip: `Play from ${seconds(start)}` }) }));
+      segments.set(identity(call), buttons);
+      return buttons.flatMap(({ node }) => [node, " "]);
+    }
+
     function line(call) {
       const mine = call.recording === found.recording ? found.key : undefined;
-      const audible = call.audio === "stored" && !call.copy_of;
+      const audible = call.audio === "stored";
       const playing = heard(call);
       const now = queue[at] === call || playing.now;
       const { transcript: said } = call;
       const problem = broken.get(call.key) || playing.problem;
-      const words = [called(call.speaker) || (call.turns?.length ? "Speaker turns" : "Speaker not known"), time(call.t), seconds(call.seconds)].join(", ");
+      const speaker = called(call.speaker);
+      if (speaker && !colours.has(speaker)) colours.set(speaker, colours.size % 4 + 1);
+      const words = [speaker || (call.turns?.length ? "Speaker turns" : "Speaker not known"), time(call.t), seconds(call.seconds)].join(", ");
       const spoken = said.state === "too_short" ? state(SAID.too_short)
-        : said.state === "done" && h("span", { class: "said", "data-tip": said.model && `Automatic text by ${said.model}` }, said.text);
+        : said.state === "done" && h("span", { class: "said", "data-tip": said.model && `Automatic text by ${said.model}` }, transcript(call));
       const alt = said.alternative;
       const text = call.copy_of ? [call.key === mine && spoken, badge(`Copy: the same call, ${other(call)}`)]
         : [spoken || !call.encrypted && state(SAID[said.state] || SAID.none),
-          alt && h("span", { class: "said" }, h("small", {}, `Alternative from ${alt.agreeing} of ${alt.tunings} tunings. `), alt.text),
+          alt && h("span", { class: "said" }, h("small", {}, `Alternative from ${alt.agreeing} of ${alt.tunings} tunings. `), compare(said.text, alt.text)),
           AUDIO[call.audio] && state(AUDIO[call.audio]), problem && state(["warn", problem], "bad")];
       const cls = [call.key === mine && "mine", now && "now", call.copy_of && "copy"].filter(Boolean).join(" ");
       return h("li", { class: cls || undefined, "aria-current": call.key === mine && "true", "data-call": call.key },
-        audible ? button("", () => play(call.key), { cls: "icon", icon: "play", name: `play ${call.key}`, aria: `Play from the call at ${time(call.t)}` })
+        audible ? button("", () => play(call), { cls: "icon", icon: "play", name: `play ${call.key}`,
+          aria: call.copy_of ? `Play copy ${other(call)}` : `Play from the call at ${time(call.t)}` })
           : h("span", { class: "btn icon off", "aria-hidden": "true" }, icon(call.encrypted ? "lock" : "gap")),
         h("div", { class: "line" },
-          button(words, () => openItem(itemOf(call)), { cls: "link", name: `open ${call.key}`, tip: `${full(call.t)}. Open this call` }),
+          button(words, () => openItem(itemOf(call)), { cls: speaker ? `link speaker voice-${colours.get(speaker)}` : "link", name: `open ${call.key}`, tip: `${full(call.t)}. Open this call` }),
           call.key === mine && h("b", { class: "small" }, "This call"),
           call.voice_matching_off && h("small", {}, "Voice matching is off for this call."),
-          (call.turns || []).map(voice), text));
+          (call.turns || []).map(voice), text,
+          call.key === mine && typeof correction === "string" && h("p", {}, h("b", {}, "Corrected: "), correction),
+          editable?.writable && h("div", { class: "acts" },
+            call.speaker?.id && button("Rename", () => askName(call.speaker), { cls: "link small", tip: `Rename ${called(call.speaker)}` }),
+            said.state === "done" && button("Edit transcript", () => editTranscript(itemOf(call), ctx), { cls: "link small" }))));
     }
 
     const early = (call) => Boolean(found.from) && call.t < found.from; // both are UTC in one form
@@ -363,6 +405,8 @@ export default {
     }
 
     function renderRows() {
+      segments.clear();
+      active = undefined;
       const rows = [];
       let before;
       // A preferred copy can come after another tuning, or on the next page.
@@ -426,7 +470,11 @@ export default {
         h("div", { class: "acts", role: "group", "aria-label": "Download conversation as MP3" },
           button("Download original", () => download("original"), { cls: "small", icon: "down" }),
           button("Download cleaned", () => download("cleaned"), { cls: "small", icon: "down" })),
+      selected?.audio === "stored" && Number.isFinite(linked) && linked >= 0 &&
+        button(`Play from ${seconds(linked)}`, () => seekTurn(selected, linked), { cls: "small" }),
       player, status,
+      found.calls.some((call) => timed(call.transcript)) && check("Follow spoken words", { checked: settings.followWords,
+        on: { change: ({ target }) => keep({ followWords: target.checked }) } }),
       found.calls.some((call) => call.transcript.state === "done") && h("p", { class: "quiet small" }, "The words are automatic text and may contain mistakes."),
       top, list, bottom, selected?.audio === "stored" && controls?.writable && voiceSettings(signal, selected, controls), reasons(found, remembered));
   },

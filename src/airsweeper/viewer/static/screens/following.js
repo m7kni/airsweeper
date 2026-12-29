@@ -6,6 +6,7 @@ import { confirm } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { count } from "../core/format.js";
 import { anchor, badge, button, facts, field, note } from "../core/parts.js";
+import { playAllButton, playedMarker, readingList } from "../core/player-scan.js";
 import { add } from "../core/player.js";
 import { region } from "../core/states.js";
 import { full } from "../core/time.js";
@@ -36,18 +37,24 @@ function activity(ctx, id, data, reload) {
   };
   const rows = data.week.map(({ date, count: n }) => ({ label: date, short: date.slice(5), values: [n] }));
   const queue = data.audible_calls > data.queue.length ? `Queue newest ${data.queue.length} calls with sound` : "Queue unheard calls";
+  const all = playAllButton(async (offset = 0, signal) => {
+    const page = offset ? await get(path, { queue_offset: offset, marker: data.marker }, signal) : data;
+    const next = offset + page.queue.length;
+    return { calls: page.queue, after: next < page.audible_calls && page.queue.length ? next : null };
+  }, ctx.signal, !data.queue.length);
   const sound = data.unseen_calls && !data.audible_calls
     ? "None of the unseen calls has sound to queue."
     : "The queue includes late calls with sound.";
   return h("div", {},
     data.loading && note("Recordings are still being indexed. Refresh to check for more matches."),
-    h("div", { class: "tiles" }, tile("New calls", data.calls), tile("Other new items", data.new - data.calls),
+    h("div", { class: "tiles" }, tile("Unread items", data.new + data.late),
+      tile("New calls", data.calls), tile("Other new items", data.new - data.calls),
       tile("New participants", data.total_participants), tile("Imported late", data.late)),
     h("div", { class: "two" },
       h("div", {}, h("section", { class: "card" }, h("h2", {}, "Since the last mark"),
         facts([["Last heard", data.last ? full(data.last) : "Nothing yet"], ["Marked seen", data.marked ? full(data.marked) : "Not yet"]]),
         h("div", { class: "acts" }, button("Mark all as seen", mark, { cls: "main" }),
-          button(queue, () => add(data.queue), { disabled: !data.queue.length })),
+          all, button(queue, () => add(data.queue), { disabled: !data.queue.length })),
         h("p", { class: "quiet small", style: { marginTop: "10px" } }, sound, " Marking covers all matches on every browser.")),
       h("section", { class: "card" }, h("h2", {}, "New participants"),
         data.participants.length ? h("div", { class: "acts" }, data.participants.map((who) =>
@@ -60,7 +67,7 @@ function activity(ctx, id, data, reload) {
       h("section", { class: "card" }, h("h2", {}, "Unseen items"),
         data.items.length ? h("ul", { class: "plain" }, data.items.map((item) => h("li", {},
           anchor(full(item.t), link("following", { filters: { id }, item }), { cls: "" }),
-          h("span", {}, item.kind), badge(item.late ? "Imported late" : "New", { tone: item.late ? "" : "good" }))))
+          h("span", {}, item.kind), item.kind === "call" && playedMarker([item], ctx.signal), badge(item.late ? "Imported late" : "New", { tone: item.late ? "" : "good" }))))
           : h("p", { class: "quiet" }, "Nothing unseen."),
         data.new + data.late > data.items.length && h("p", { class: "quiet small" }, "Only the latest twenty are shown.")))));
 }
@@ -91,5 +98,5 @@ export default {
     view.append(...ctx.head("New matches since you last marked them as seen.", anchor("Home", link("home"))), list.node);
     list.reload();
   },
-  resume: (view) => view.refreshFollows?.(),
+  resume: (view) => { if (!readingList()) view.refreshFollows?.(); },
 };

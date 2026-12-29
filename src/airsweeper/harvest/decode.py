@@ -244,15 +244,25 @@ _NON_READER_INPUTS = frozenset(
 )
 
 
+def _reader_files(available: Iterable[str]) -> set[str]:
+    # These services consume results or supply recordings, not reader code.
+    # Keep shared modules such as config.py outside the service packages.
+    return {
+        path
+        for path in available
+        if path not in _NON_READER_INPUTS and not path.startswith(("viewer/", "web/", "live/"))
+    }
+
+
 def _shared_inputs(available: Iterable[str]) -> set[str]:
-    return set(available) - _NON_READER_INPUTS - _SCOPED_INPUTS
+    return _reader_files(available) - _SCOPED_INPUTS
 
 
 def reader_inputs(name: str, available: Iterable[str]) -> set[str]:
     """Select package-relative inputs, including every unclassified path supplied."""
     if name not in EXTRA and name not in registry():
         # A retired reader has no input list in this release.
-        return set(available) - _NON_READER_INPUTS
+        return _reader_files(available)
     return _scoped_inputs(name) | _shared_inputs(available)
 
 
@@ -360,6 +370,9 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-fsk-30000": ("detectors/burst_formats.py", *length_fsk),
         "burst-formats": length_fsk,
         "packet-fsk-2504": ("detectors/srd.py",),
+        # The two external readers can retry with the native tone decoder.
+        "packet-x3d": ("detectors/srd.py",),
+        "packet-toyota-tpms": ("detectors/srd.py",),
         "packet-polled-20000": ("detectors/polled_fsk.py",),
         "packet-cc-50000": ("detectors/cc50.py",),
         "packet-wmbus": ("listen_knx.py",),
@@ -418,6 +431,7 @@ def _scoped_inputs(name: str) -> set[str]:
             "packet_rules.py",
             "data/packets/repeated-fsk-header.toml",
         ),
+        "detectors/srd.py": ("framing.py",),
         "detectors/homematic.py": ("detectors/srd.py",),
         "detectors/navtex.py": ("detectors/dsc.py", "detectors/hdlc.py"),
         "detectors/cc50.py": ("detectors/srd.py",),

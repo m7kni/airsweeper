@@ -62,7 +62,7 @@ _WORDS = {
     "correction": "corrections",
 }
 _TIMES = ("from", "to", "on")
-NAMES = ("freq", "id", *_LISTS, *_EACH, *_NUMBERS, *_FLAGS, *_WORDS, *_TIMES)
+NAMES = ("freq", "id", "bbox", "near", *_LISTS, *_EACH, *_NUMBERS, *_FLAGS, *_WORDS, *_TIMES)
 
 
 class Syntax(Problem):
@@ -82,6 +82,7 @@ class _Part:
     sign: str = ""
     value: str = ""
     quoted: bool = False
+    exclude: bool = False
 
     def wrong(self, message: str) -> NoReturn:
         raise Syntax(message, self.start, self.end)
@@ -103,11 +104,15 @@ class _Reader:
             if self.text[at].isspace():
                 at += 1
                 continue
+            start = at
+            exclude = self.text[at] == "-"
+            if exclude:
+                at += 1
             named = _NAME.match(self.text, at)
             # scheme:network:value is an identity and not a filter.
             if named and self._identity(at) and named[1] not in NAMES:
                 named = None
-            start, begin = at, named.end() if named else at
+            begin = named.end() if named else at
             quoted = self.text[begin : begin + 1] == '"'
             if quoted:
                 stop = self.text.find('"', begin + 1)
@@ -124,8 +129,16 @@ class _Reader:
                     raise Syntax("A quote can only stand at the start.", place, place + 1)
             name, sign = (named[1], named[2]) if named else ("", "")
             part = _Part(
-                start, at, name.lower() if name.lower() in NAMES else name, sign, value, quoted
+                start,
+                at,
+                name.lower() if name.lower() in NAMES else name,
+                sign,
+                value,
+                quoted,
+                exclude,
             )
+            if exclude and (not value or part.name not in ("", "type", "tag", *_WORDS)):
+                part.wrong("A minus sign can exclude a word, tag or type.")
             if named and not value.strip():
                 part.wrong(f"Say what {name} should be.")
             found.append(part)
@@ -160,6 +173,11 @@ class _Reader:
 
     def put(self, part: _Part, name: str, value: Any, says: str) -> None:
         """Add one piece, checked by the filter itself, and say how it was read."""
+        if name == "words" and not part.quoted and any(c in part.value for c in "*?"):
+            value[0]["wildcard"] = True
+        if part.exclude:
+            name = f"exclude_{name}"
+            says = f"Not {says}"
         try:
             if name != "roles":  # a role is checked with its identity at the end
                 Filter.read({name: value})
@@ -192,6 +210,12 @@ class _Reader:
             part.wrong(
                 f"Only {part.name}: works here. Numbers are {', '.join(('freq', *_NUMBERS))}."
             )
+        elif part.name in ("bbox", "near"):
+            try:
+                area = [float(number) for number in part.value.split(",")]
+            except ValueError:
+                part.wrong(f"Use comma-separated numbers for {part.name}.")
+            self.put(part, part.name, tuple(area), f"{part.name}: {part.value}")
         elif part.name in _LISTS:
             name, says = _LISTS[part.name]
             values = [part.value] if part.quoted else part.value.split(",")
@@ -230,8 +254,9 @@ class _Reader:
             part.wrong(
                 f"{text} does nothing here. All words must fit. Use quotes to search for it."
             )
-        if text[0] == "-" and len(text) > 1:
-            part.wrong("Leaving something out is not possible. Use quotes to search for this text.")
+        if part.exclude:
+            self.put(part, "words", [{"text": text}], f"the word {text}")
+            return
         whole = re.fullmatch(r"\d+", text) and int(text) in _BARE_HERTZ
         if whole or re.fullmatch(rf"\d+\.\d+|\d+(\.\d+)?({'|'.join(_HERTZ)})", text, re.IGNORECASE):
             self.frequency(part)

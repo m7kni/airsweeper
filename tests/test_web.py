@@ -206,7 +206,10 @@ def test_a_cut_of_nothing_is_refused(client: TestClient) -> None:
 
 def test_the_page_loads_nothing_from_elsewhere(client: TestClient) -> None:
     answer = client.get("/")
-    assert "default-src 'self'" in answer.headers["content-security-policy"]
+    assert answer.headers["content-security-policy"] == (
+        "default-src 'self'; img-src 'self' data:; style-src 'self';"
+        " frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    )
     static = Path(__file__).parents[1] / "src/airsweeper/web/static"
     for path in static.iterdir():
         text = path.read_text("utf-8").replace("http://www.w3.org/2000/svg", "")
