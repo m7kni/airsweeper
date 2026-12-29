@@ -10,6 +10,7 @@ import pytest
 
 from airsweeper.catalogue import Observed
 from airsweeper.detectors import fourfsk as detector
+from airsweeper.listen.sync import receive
 from airsweeper.model import Certainty
 from airsweeper.synth import fourfsk, generators
 from airsweeper.synth.base import IQ, Generator, fm, fsk4, speech, unit
@@ -232,6 +233,67 @@ def test_no_dmr_sync_on_noise() -> None:
     assert not list(DigitalVoice().examine(channel, Context(0, 48_000, 2)))
 
 
+@pytest.mark.parametrize("frames", [3, 4])
+def test_separate_nxdn_packets(frames: int) -> None:
+    from airsweeper.detectors.fourfsk import SYNC_READERS
+
+    rng = np.random.default_rng(40)
+    taps = fourfsk.spectrum_taps(fourfsk.rrc_sinc(4800), 10, 4800)
+    parts = []
+    for gap in (1000, 1700, 2400):
+        bits = fourfsk.nxdn_bits(rng, frames)
+        packet = fourfsk.four_level(bits, 10, 48000, 800, taps)
+        parts.append(np.pad(packet, (gap, 500)))
+    bank = receive(np.concatenate(parts))
+    found = SYNC_READERS["nxdn96"](bank)
+    if frames == 3:
+        assert not found
+    else:
+        assert found and len(found[0].hits) == 12
+    assert not SYNC_READERS["dpmr"](bank)
+
+
+@pytest.mark.parametrize("code", ["FDFD77", "555555"])
+def test_dpmr_needs_a_channel_code(code: str) -> None:
+    from airsweeper.detectors.fourfsk import SYNC_READERS
+
+    rng = np.random.default_rng(9)
+    parts = []
+    for _ in range(7):
+        for word in ("5FF77D", code):
+            parts.extend([fourfsk.hex_bits(word), fourfsk.random_bits(rng, 360)])
+    taps = fourfsk.spectrum_taps(fourfsk.rrc_sinc(2400), 20, 2400)
+    iq = fourfsk.four_level(np.concatenate(parts), 20, 48000, 350, taps)
+    assert bool(SYNC_READERS["dpmr"](receive(iq))) is (code == "FDFD77")
+
+
+@pytest.mark.parametrize(
+    ("opcode", "block", "expected"),
+    [
+        (48, 9, "data"),
+        (0, 9, "voice"),
+        (48, 8, "data"),
+        (0, 8, "mixed"),
+        (None, 8, "data"),
+        (None, 9, None),
+    ],
+)
+def test_dmr_terminator(
+    monkeypatch: pytest.MonkeyPatch, opcode: int | None, block: int, expected: str | None
+) -> None:
+    from airsweeper.detectors.fourfsk import SYNC_READERS
+
+    rng = np.random.default_rng(18)
+    monkeypatch.setattr(fourfsk, "link_control", lambda options: [opcode or 0] + [0] * 8)
+    end = fourfsk.dmr_header(fourfsk.TERMINATOR, fourfsk.BS_DATA)
+    if opcode is None:  # Intact slot type, unreadable link control.
+        end[:80] ^= 1
+    other = fourfsk.dmr_data(block, fourfsk.IDLE, fourfsk.BS_DATA)
+    iq = fourfsk.dmr_iq(fourfsk.dmr_downlink(rng, [end] * 5, [other] * 5))
+    found = SYNC_READERS["dmr"](receive(iq))
+    assert found and found[0].evidence.facts.get("carries") == expected
+
+
 @pytest.mark.parametrize("case", ["unchecked", "polarity", "deviation", "consistent"])
 def test_fusion_needs_consistent_sync_and_a_checked_frame(case: str) -> None:
     def make(rng: np.random.Generator, seconds: float) -> IQ:
@@ -254,3 +316,29 @@ def test_fusion_needs_consistent_sync_and_a_checked_frame(case: str) -> None:
         assert found is not None and found.certainty == Certainty.MEASURED
     else:
         assert found is None
+
+
+@pytest.mark.parametrize("checked", [False, True])
+@pytest.mark.parametrize("inverted", [False, True])
+def test_dmr_polarity_with_repeated_false_colour_votes(checked: bool, inverted: bool) -> None:
+    from airsweeper.detectors.fourfsk import SYNC_READERS
+    from airsweeper.synth import fourfsk as tx
+
+    rng = np.random.default_rng(2)
+    if checked:
+        payload = tx.csbk(17, np.zeros(64, np.uint8))
+        burst = tx.dmr_data(tx.CSBK, payload, tx.BS_DATA)
+    else:
+        burst = tx.dmr_data(tx.DATA_IDLE, tx.IDLE, tx.BS_DATA)
+    blocks = [burst.copy() for _ in range(20)]
+    for block in blocks[:8]:
+        block[98:102] ^= 1  # Leave twelve readable slot types.
+    # Distort the ends of three sync words to resemble embedded signalling
+    # upside down. Each contributes five votes, giving 15/70 against 12/20.
+    # With checked control blocks even 30/70 must lose.
+    for block in blocks[12 : 18 if checked else 15]:
+        block[[111, 152, 153]] ^= 1
+    iq = tx.dmr_iq(tx.dmr_downlink(rng, blocks[::2], blocks[1::2]))
+    found = SYNC_READERS["dmr"](receive(iq.conj() if inverted else iq))
+    assert found and found[0].evidence.certainty == Certainty.DECODED
+    assert found[0].evidence.facts["carries"] == ("control" if checked else "idle")

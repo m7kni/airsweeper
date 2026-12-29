@@ -199,9 +199,9 @@ def _good_blocks(step: Complex, match: Complex) -> int:
 
 class Tetra:
     name = "tetra"
-    version = 2
+    version = 3
     scope: Literal["channel"] = "channel"
-    types = ("tetra-down", "tetra-up", "tetra-dmo")
+    types = ("tetra-down", "tetra-up", "tetra-dmo", "image")
     needs: tuple[str, ...] = ()
     facts = {  # noqa: RUF012 - the interface asks for a plain attribute
         "bursts": Fact("bursts", 1, 10_000),
@@ -221,7 +221,15 @@ class Tetra:
         if iq.size < 0.1 * subject.rate_hz:
             return
         step = _changes(iq, subject.rate_hz)
-        found = self._down(step) or self._radio(step, subject, piece)
+        found = self._down(step)
+        # An inverted training sequence can still fold at a nearby symbol.
+        # Only checked broadcast blocks justify replacing a weak downlink.
+        if not found or found.certainty != Certainty.DECODED:
+            mirror = self._down(step.conj())
+            if mirror and mirror.certainty == Certainty.DECODED:
+                yield Evidence("image", Certainty.MEASURED, mirror.score, mirror.facts)
+                return
+        found = found or self._radio(step, subject, piece)
         if found:
             yield found
 

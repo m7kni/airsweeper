@@ -93,7 +93,20 @@ def check(page: Page, viewer: Viewer) -> None:
     # Items that arrive after the list are in neither the number nor the file.
     arrive(viewer, "arrived", "invented and late")
     catch_up(viewer)
+    # A late stylesheet can put the first card in the page grid for one layout.
+    # Measure on insertion, not just once the download has finished.
+    width = page.evaluate("""() => {
+        const bar = document.querySelector("#view .rbar");
+        const observer = new MutationObserver(() => {
+            if (!document.querySelector("#exports")) return;
+            window.firstExportWidth = bar.offsetWidth;
+            observer.disconnect();
+        });
+        observer.observe(document.body, {childList: true});
+        return bar.offsetWidth;
+    }""")
     file = fetch(page, "Export 15 matches", "json")
+    assert page.evaluate("window.firstExportWidth") == width > 0, "first export resized results"
     assert keys(file) == wanted
     link = read(file)[0]["links"]["item"]
     assert link.startswith(viewer.url)

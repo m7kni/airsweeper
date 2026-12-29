@@ -156,6 +156,7 @@ _run: _Run | None = None
 _INIT_ERRORS = (OSError, RuntimeError, ValueError, TypeError)
 _SDK_ERRORS = (ImportError, AttributeError, *_INIT_ERRORS)
 _STARTUP_TIMEOUT = 2.5
+_METRIC_INTERVAL_S = 10
 
 
 def _instance(role, pairs):
@@ -626,7 +627,7 @@ class _Run:
                         self.lost += 1
                 if time.monotonic() >= due:
                     sdk.measure(self.lost)
-                    due = time.monotonic() + 10
+                    due = time.monotonic() + _METRIC_INTERVAL_S
             sdk.close(self.lost)
         except _SDK_ERRORS:
             self.closed = True

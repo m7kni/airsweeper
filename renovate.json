@@ -22,6 +22,10 @@
   ],
   "packageRules": [
     {
+      "matchFileNames": ["tools/waveform/pyproject.toml", "tools/waveform/requirements.lock"],
+      "prBodyNotes": ["Update the waveform CPU manifest and the reviewed wheel hashes in tools/waveform/requirements.lock together. Run just setup-waveform and just check-waveform."]
+    },
+    {
       "matchPackageNames": ["@grafana/faro-**"],
       "groupName": "Faro browser bundles",
       "prBodyNotes": ["Replace the three local IIFEs, check licences and refresh the bundle checksums before merging."]

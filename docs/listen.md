@@ -164,6 +164,10 @@ when the slot or both identifiers match and the transmission has one matching
 call. Conflicting matches leave the missing fields unknown. Omit `--save-data`
 to keep only the call records and audio.
 
+The reader recognises Hytera group voice calls in both full and embedded link control.
+Tests used real and synthetic calls. Synthetic calls also checked that a privacy header
+or an embedded privacy indication overrides clear service options.
+
 Both `dmr` and `auto` save audio when a recording starts mid-call and no
 link control passes its check. A checked encryption indication for the call
 takes precedence over a clear link, in either order. It can come from the

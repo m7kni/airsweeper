@@ -19,7 +19,7 @@ from scipy import signal
 from airsweeper import diagnostics
 from airsweeper.channel import Channel
 from airsweeper.diagnostics import run_program
-from airsweeper.model import Candidate, Evidence, Fact
+from airsweeper.model import Candidate, Certainty, Evidence, Fact
 from airsweeper.sigmf import Reader
 from airsweeper.survey import Survey
 
@@ -38,12 +38,20 @@ class ToolError(Exception):
         self.reason = reason
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Inventory(Evidence):
+    """A tag reader, with the candidates that are only copies of its modulation."""
+
+    sidebands: Mapping[int, Certainty]
+
+
 @dataclass(frozen=True, slots=True)
 class Context:
     centre_hz: int
     rate_hz: int
     seconds: float
     packet_trials: PacketTrials | None = None  # only during a complete offline sweep
+    mains_hz: int | None = None
 
     def run_tool(self, argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> bytes:
         return run_tool(argv, data, suffix, timeout)

@@ -78,7 +78,7 @@ def _number(text: str, digits: int) -> int:
 
 
 def _scope(
-    request: Request, *, frames: bool = False, hourly: bool = False
+    request: Request, *, frames: bool = False, hourly: bool = False, linked: str | None = None
 ) -> tuple[LiteralString, dict[str, Any]]:
     asked = request.query_params
     controls = {"view", "after", "marker", "limit", "all", "before", "through"}
@@ -156,7 +156,7 @@ def _scope(
                 pair.append(f"{name} IN ({person})")
             elif hourly:
                 conditions.append(f"ARRAY({person}) && e.who")
-            else:
+            elif name != linked:
                 conditions.append(
                     f"EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id AND x.party_id IN ({person}) OFFSET 0)"
                 )
@@ -170,9 +170,11 @@ def _scope(
     return " AND ".join(conditions), values
 
 
-def _matching(where: LiteralString, values: dict[str, Any]) -> LiteralString:
+def _matching(
+    where: LiteralString, values: dict[str, Any], *, candidate: LiteralString | None = None
+) -> LiteralString:
     # Rank the matching tunings before cutting a section out of the list.
-    chosen = hours.one(where)
+    chosen = hours.one(where, candidate=candidate)
     for name, comparison in (("before", "<"), ("through", ">=")):
         if name in values:
             chosen += (
@@ -236,7 +238,7 @@ async def _window(
     floor = max((values[key] for key in ("from", "through") if key in values), default=None)
     given = Filter(start=floor, end=values.get("to"), routine=True)
     match = Match(given, number, {**values, "marker": number}, lookup_recording=view == "frames")
-    match.add(_matching(f"e.id<=%(marker)s AND ({where})", values))
+    candidate: LiteralString | None = None
     # Every matching event must have this link. Prefer a handset to a potentially busy
     # group. The full predicate still checks roles, ambiguous directions and other filters.
     for key in ("radio", "sender", "recipient", "group"):
@@ -244,15 +246,21 @@ async def _window(
             value = values[f"{key}_value"]
             parties = await _rows(
                 conn,
-                "SELECT id FROM party WHERE scheme=%(scheme)s AND value=%(value)s",
+                f"SELECT p.id FROM party p WHERE p.scheme=%(scheme)s AND p.value=%(value)s AND {_ID_FILTERS[key]}",
                 {"scheme": scheme, "value": value},
             )
             if parties:
                 people = [Person(row["id"], None, scheme, value, None) for row in parties]
                 match.terms.append(Term(Who(id=people[0].id), people))
+                # The party index proves membership for this candidate, not for
+                # competing tunings. Directional filters still need both roles.
+                if key in ("radio", "group"):
+                    indexed, _ = _scope(request, frames=view == "frames", linked=key)
+                    candidate = f"e.id<=%(marker)s AND ({indexed})"
             else:
                 match.nothing = True
             break
+    match.add(_matching(f"e.id<=%(marker)s AND ({where})", values, candidate=candidate))
     place = Place(start.t, start.uid, start.recording) if start else None
     # Leave time in the first second for ranking or fetching item detail.
     clock = Clock(0.65)

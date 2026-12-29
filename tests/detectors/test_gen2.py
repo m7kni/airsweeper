@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -12,7 +13,9 @@ from starlette.testclient import TestClient
 
 from airsweeper.cli import main
 from airsweeper.config import Config
-from airsweeper.model import Certainty
+from airsweeper.detectors.base import SliceSubject
+from airsweeper.detectors.gen2 import _sidebands
+from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.storage import Folder
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator
@@ -201,3 +204,28 @@ def test_fixed_query_train_reaches_page(tmp_path: Path) -> None:
             s for s in ofdm if abs(s["centre_hz"] - (_CENTRE + 2 * _RATE - 480_000)) < 6_000
         ]
         assert nearby["certainty"] == "measured"
+
+
+def test_wide_sideband_checks_share_short_reads_in_common_airtime():
+    rate = 10_000_000
+    spans = (Span(4, 5), Span(25, 26), Span(56, 57))
+    reader = Candidate(0, -10000, 10000, 0, 50, -10, 1, (Span(3, 58),))
+    right = Candidate(1, 290000, 310000, 300000, 20, -20, 0.05, spans)
+    left = replace(right, id=2, low_hz=-310000, high_hz=-290000, centre_hz=-300000)
+    source = Mock()
+
+    def read(start, count):
+        assert count <= rate // 10
+        assert any(s.start <= start / rate < s.stop for s in spans)
+        t = np.arange(count) / rate
+        marks = t % 0.004 < 0.001
+        # Two pairs of sidebands with the same edges on one carrier.
+        return (
+            1 + 0.2 * marks * (np.cos(2 * np.pi * 40000 * t) + np.cos(2 * np.pi * 300000 * t))
+        ).astype(np.complex64)
+
+    source.read.side_effect = read
+    survey = Mock(rate_hz=rate, seconds=60, centre_hz=0)
+    subject = SliceSubject(survey, (reader, left, right), source)
+    assert set(_sidebands(subject, reader, 0)) == {1, 2}
+    assert source.read.call_count == 3

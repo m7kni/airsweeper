@@ -297,3 +297,16 @@ def test_coherent_read_within_recording_budget():
     (hit,) = _read(wave, seconds=1200)
     assert hit.facts == {"frame_type": "short", "voltage_v": 230.1}
     assert not _read(wave, seconds=1400)
+
+
+def test_filtered_read_within_recording_budget():
+    rng = np.random.default_rng(27)
+    wave = resample_poly(np.pad(mains.burst(rng, 30), 1000), 25, 64)
+    noise = rng.normal(size=len(wave)) + 1j * rng.normal(size=len(wave))
+    neighbour = 0.55 * np.exp(2j * np.pi * 0.465 * np.arange(len(wave)))
+    channel = _channel((wave + 0.4 * noise + neighbour).astype("c8"), 250000)
+    # At 2.4 MS/s three attempts on 32 lengths cross the bound near 855 s.
+    reader = MainsEnergy()
+    (hit,) = reader.examine(channel, Context(0, 2400000, 850))
+    assert hit.certainty == Certainty.DECODED and hit.facts["frame_type"] == "short"
+    assert not list(reader.examine(channel, Context(0, 2400000, 860)))

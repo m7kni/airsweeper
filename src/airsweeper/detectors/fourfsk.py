@@ -14,6 +14,7 @@ the level spacing, the centre and the polarity for reading the symbols that foll
 from __future__ import annotations
 
 import binascii
+import math
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -448,8 +449,10 @@ class DmrReading:
     hits: list[Hit]
     votes: int  # code words that agree on the colour code
     tries: int
+    checked: int
     kinds: Counter[int]
     voice: int
+    data_ends: int
     slots: int
     private: bool | None
     controls: Counter[tuple[int, int]]  # opcode and maker of blocks that pass their checksum
@@ -561,10 +564,10 @@ def _dmr_csbk_passes(rows: Ints) -> bool:
     )
 
 
-def _header_control(info: Ints) -> Ints | None:
-    """The nine bytes of link control in a voice header, if the Reed-Solomon check passes."""
+def _header_control(info: Ints, mask: int = 0x96) -> Ints | None:
+    """The nine bytes of link control in a header or terminator, if the Reed-Solomon check passes."""
     data = number(info.reshape(12, 8))
-    data[9:] ^= 0x96
+    data[9:] ^= mask
     return data[:9] if reed_solomon_passes(data) else None
 
 
@@ -581,9 +584,10 @@ def _embedded_control(parts: list[Ints]) -> Ints | None:
 def _is_private(control: Ints) -> bool | None:
     """The privacy bit in the service options of a group or unit call (TS 102 361-2 7.2.1).
 
-    Motorola's own group and unit calls (feature set 16) keep the standard layout.
+    Motorola group and unit calls and Hytera group calls keep the standard layout.
     """
-    if control[0] & 0x3F not in (0, 3) or control[1] not in (0, 16):
+    op = control[0] & 0x3F
+    if (op, control[1]) not in ((0, 0), (3, 0), (0, 16), (3, 16), (0, 0x68)):
         return None
     return bool(control[2] & 0x40)
 
@@ -595,7 +599,7 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
     controls: Counter[tuple[int, int]] = Counter()
     private: list[bool | None] = []
     busy: set[int] = set()
-    tries = voice = 0
+    tries = voice = data_ends = checked = 0
     for hit in hits:
         speech = (hit.inner > 0) == (sign > 0)
         level = hit.as_level(sign)
@@ -604,6 +608,7 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
             voice += 1
             busy.add(slot)
             parts = []
+            fragments = []
             for step in range(1, 6):
                 middle = symbols.read(level, 288 * step, 24)
                 if middle is None:
@@ -613,10 +618,18 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
                 tries += 1
                 if apart <= 1:
                     colours[word >> 3] += 1
+                    if step < 5:
+                        fragments.append(word)
                 if step < 5:
                     parts.append(bits[8:40])
             control = _embedded_control(parts) if len(parts) == 4 else None
             if control is not None:
+                # Repeated data syncs can pass the embedded sum upside down.
+                # Count only a complete B to E sequence on one colour.
+                if len(fragments) == 4 and fragments == [
+                    (fragments[0] & ~3) | part for part in (1, 3, 3, 2)
+                ]:
+                    checked += 1
                 private.append(_is_private(control))
             continue
         burst = symbols.read(level, -54, 132)
@@ -632,7 +645,7 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
         kinds[kind] += 1
         if kind != 9:
             busy.add(slot)
-        if kind not in (1, 3) or sum(controls.values()) > 60:
+        if kind not in (1, 2, 3) or (kind != 2 and sum(controls.values()) > 60):
             continue
         rows = block_rows(np.append(bits[:98], bits[166:]))
         if rows is None:
@@ -643,8 +656,21 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
             if header is None and tuple(rows[:3].tolist()) == DMR_RESTRICTED:
                 header = dmr_restricted_control(rows)
             if header is not None:
+                checked += 1
                 private.append(_is_private(header))
+        elif kind == 2:
+            # TS 102 361-1 clauses 7.1.1 and 9.3. Only use standard, checked LC.
+            if rows[:3].any():
+                continue
+            end = _header_control(info, 0x99)
+            if end is not None:
+                checked += 1
+                if tuple(end[:2]) == (0x30, 0):
+                    data_ends += 1
+                elif end[0] in (0, 3) and _is_private(end) is not None:
+                    voice += 1
         elif _dmr_csbk_passes(rows):
+            checked += 1
             controls[int(number(info[2:8])), int(number(info[8:16]))] += 1
     known = [value for value in private if value is not None]
     if kinds[0]:  # a header that exists only to carry the settings of a cipher
@@ -654,12 +680,25 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
         hits=hits,
         votes=colours.most_common(1)[0][1] if colours else 0,
         tries=tries,
+        checked=checked,
         kinds=kinds,
         voice=voice,
+        data_ends=data_ends,
         slots=len(busy),
         private=any(known) if known else None,
         controls=controls,
     )
+
+
+def _polarity_score(reading: DmrReading) -> tuple[int, float]:
+    """Prefer checked blocks, then colour votes above chance in units of random spread."""
+    # One data sync gives one slot test, its inverse up to five embedded tests.
+    # For one colour, 16 Golay words accept up to two errors in 20 bits.
+    # This also bounds the embedded chance (8 words, one error in 16 bits).
+    chance = 16 * (1 + 20 + 190) / 2**20
+    # The common sqrt(p * (1 - p)) cancels when comparing the two scores.
+    excess = reading.votes - chance * reading.tries
+    return reading.checked, excess / math.sqrt(max(1, reading.tries))
 
 
 def read_dmr(bank: Bank) -> DmrReading | None:
@@ -693,7 +732,7 @@ def read_dmr(bank: Bank) -> DmrReading | None:
     if not best[1]:
         return None
     readings = [_dmr_as(symbols, *best, sign) for sign in (1, -1)]
-    return max(readings, key=lambda reading: reading.votes)
+    return max(readings, key=_polarity_score)
 
 
 # TS 102 361-4 table B.1: only a control channel announces itself with Aloha or a broadcast.
@@ -718,13 +757,15 @@ def _dmr(bank: Bank) -> tuple[Reading, ...] | None:
         return None
     if tier3_blocks(reading) >= 2:
         return ()
-    data = sum(reading.kinds[kind] for kind in (6, 7, 8, 10))
+    data = reading.data_ends + sum(reading.kinds[kind] for kind in (6, 7, 8, 10))
     if reading.voice and data:
         carries = "mixed"
-    elif reading.voice or reading.kinds[1] or reading.kinds[2]:
+    elif reading.voice or reading.kinds[1]:
         carries = "voice"
     elif data:
         carries = "data"
+    elif reading.kinds[2]:
+        carries = None
     else:
         carries = "control" if reading.kinds[3] else "idle"
     # A random word passes the slot check one time in 20 and the embedded check one time in 30, and
@@ -738,7 +779,8 @@ def _dmr(bank: Bank) -> tuple[Reading, ...] | None:
         "syncs": len(reading.hits),
     }
     if decoded:
-        facts["carries"] = carries
+        if carries is not None:
+            facts["carries"] = carries
         facts["slots"] = max(1, reading.slots)
         if reading.private is not None:
             facts["encrypted"] = reading.private
@@ -1060,19 +1102,45 @@ def _nxdn_signs() -> Floats:
     return np.array(signs, float)
 
 
+def _nxdn_link(symbols: Symbols, hit: Hit) -> int | None:
+    levels = symbols.read(hit, 10, 8)
+    # Link information uses only the outer levels and ends with parity.
+    if levels is None or np.abs(levels).min() < 1.6:
+        return None
+    bits = (levels * _nxdn_signs() < 0).astype(np.int64)
+    return int(number(bits[:7])) if bits[:4].sum() % 2 == bits[7] else None
+
+
+def _nxdn_packets(symbols: Symbols, sync: Floats) -> list[Hit]:
+    """Each packet must hold its own clock, polarity and four checked links."""
+    period = 192 * symbols.sps
+    runs: list[list[Hit]] = []
+    for hit in symbols.hits(sync, 0.9):
+        if _nxdn_link(symbols, hit) is None:
+            continue
+        if runs:
+            run = runs[-1]
+            expected = run[0].at + len(run) * period
+            if abs(hit.at - expected) <= 2 and hit.inner * run[0].inner > 0:
+                run.append(hit)
+                continue
+        runs.append([hit])
+    packets = [run for run in runs if len(run) >= 4]
+    # A single run still has to pass the original whole-probe density test.
+    return [hit for run in packets for hit in run] if len(packets) >= 2 else []
+
+
 def _nxdn(bank: Bank, *, wave: Waveform) -> tuple[Reading, ...] | None:
     symbols = bank.symbols(wave)
-    hits = symbols.fold(levels_of(NXDN_SYNC), 192, mixed=bank.mixed)
+    sync = levels_of(NXDN_SYNC)
+    hits = symbols.fold(sync, 192, mixed=bank.mixed)
+    if wave == NXDN_WIDE:
+        hits = max(hits, _nxdn_packets(symbols, sync), key=len)
     links: Counter[int] = Counter()
     verified: list[Hit] = []
     for hit in hits:
-        levels = symbols.read(hit, 10, 8)
-        # link information uses only the outer levels, and the last bit is a parity bit
-        if levels is None or np.abs(levels).min() < 1.6:
-            continue
-        bits = (levels * _nxdn_signs() < 0).astype(np.int64)
-        if bits[:4].sum() % 2 == bits[7]:
-            links[int(number(bits[:7]))] += 1
+        if (link := _nxdn_link(symbols, hit)) is not None:
+            links[link] += 1
             verified.append(hit)
     good = sum(links.values())
     if good < max(4, 0.4 * len(hits)):
@@ -1095,6 +1163,9 @@ def _nxdn(bank: Bank, *, wave: Waveform) -> tuple[Reading, ...] | None:
 
 
 DPMR_SYNC = "5FF77D"
+# TS 102 658 table 6.1, keeping just the signs of the twelve outer symbols.
+# Code zero XOR the changes for each of the six bits of the code number.
+_DPMR_CODES = 0x135 ^ Code((0x838, 0x41C, 0x236, 0x123, 0x091, 0x070)).words
 
 
 def _dpmr(bank: Bank) -> tuple[Reading, ...] | None:
@@ -1116,7 +1187,10 @@ def _dpmr(bank: Bank) -> tuple[Reading, ...] | None:
         return None
     # The frames between carry a channel code instead: the same outer levels every time.
     signs = np.sign(np.stack(codes))
-    steady = np.abs(signs.mean(axis=0)).mean()
+    majority = signs.mean(axis=0)
+    if number((majority < 0).astype(np.int64)) not in _DPMR_CODES:
+        return None
+    steady = np.abs(majority).mean()
     if steady < 0.8 or np.median(np.abs(np.stack(codes))) < 2.2:
         return None
     facts: dict[str, float | str | bool] = {
@@ -1222,7 +1296,7 @@ class DigitalVoice:
     """One detector for all these modes, because "none of them" is a finding too."""
 
     name = "fourfsk"
-    version = 4
+    version = 5
     scope = "channel"
     types = ("dmr", "dpmr", "nxdn", "p25-1", "p25-2", "ysf", "dstar", "m17", "digital-voice")
     needs = ()

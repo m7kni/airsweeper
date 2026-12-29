@@ -209,10 +209,13 @@ def dates(page: Page, viewer: Viewer) -> None:
     # The dates go along to the other page, and All times brings every number back.
     page.get_by_role("link", name="EX-TG8", exact=True).click()
     expect(total(page)).to_contain_text("in the chosen time")
+    # A refresh may return the same tallies in another order. Move the frame
+    # rows without changing any of the counts before revisiting the page.
+    viewer.pg.execute("UPDATE viewer_derived.met_hour SET events=events WHERE kind='frame'")
     page.go_back()
     page.get_by_role("button", name="All times").click()
     expect(total(page)).to_have_text(SUM)
-    assert numbers() == before
+    assert numbers() == before, "All times changed the identity breakdown"
     page.get_by_role("button", name="Last 24 hours").click()
     expect(total(page)).to_have_text("0 items in the chosen time")
 

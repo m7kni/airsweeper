@@ -352,6 +352,7 @@ def job(
         analysis = Examiner(
             reader,
             plan=plan,
+            country=config.country,
             store_content_for=config.content.store_for,
             off=off,
             serial=serial,

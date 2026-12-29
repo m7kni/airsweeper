@@ -1142,3 +1142,47 @@ def test_a_slot_that_becomes_busy_ends_the_idle_stretch(busy):
     found = [(at, fields["duration_s"]) for at, _, fields in rows if fields["type"] == "idle"]
     assert [length for _, length in found] == pytest.approx([2, 2], abs=0.1)
     assert found[1][0] == pytest.approx((34 + busy) * 0.06, abs=0.1)
+
+
+@pytest.mark.parametrize("privacy_source", ["clear", "PI header", "EMB indication"])
+def test_hytera_group_call(tmp_path, monkeypatch, privacy_source):
+    from airsweeper.detectors.fourfsk import read_dmr
+    from airsweeper.listen.decoder import Call
+    from airsweeper.listen.sync import Transmission, receive
+    from airsweeper.synth import fourfsk as f
+
+    rng = np.random.default_rng(32)
+    monkeypatch.setattr(f, "link_control", lambda options: [0, 0x68, options, 0, 1, 3, 0, 2, 4])
+    header = f.dmr_header(f.LC_HEADER, f.BS_DATA, 2)
+    bursts = f.dmr_superframe(rng, f.BS_VOICE, 2)
+    if privacy_source == "EMB indication":
+        pi = f.by_rows(f.bits_of(f.COLOUR << 3 | 4 | 2, 7), f.RESIDUE_16_7, 9)
+        bursts[4][108:116], bursts[4][148:156] = pi[:8], pi[8:]
+    idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
+    first = [idle, header, *bursts, idle]
+    if privacy_source == "PI header":
+        bits = np.zeros(80, np.uint8)
+        check = f.crc(bits, 0x1021, 16) ^ 0xFFFF ^ 0x6969
+        first.insert(1, f.dmr_data(0, np.r_[bits, f.bits_of(check, 16)], f.BS_DATA))
+    iq = f.dmr_iq(f.dmr_downlink(rng, first, [idle] * len(first)))
+    privacy = []
+    rows, _ = listen_dmr.read(iq, 48000, privacy=privacy)
+    if privacy_source == "PI header":
+        assert rows[0][2]["type"] == "privacy header"
+    if privacy_source == "clear":
+        reading = read_dmr(receive(iq))
+        assert reading and reading.private is False
+    links = [link for _, _, link in rows if link["type"] == "voice link header"]
+    assert [link["kind"] for link in links] == (
+        ["data"] if privacy_source == "EMB indication" else ["data", "voice"]
+    )
+    for link in links:
+        assert link["group"]
+        assert (link["service_options"], link["destination"], link["source"]) == (2, 259, 516)
+    tx = Transmission(0, len(iq), 0, "dmr")
+    call = Call(tmp_path / "voice.wav", 0, len(iq) / 48000, slot=1)
+    [(voice, fields)] = listen_dmr.voice_calls([call], rows, tx, privacy)
+    assert voice.encrypted is (privacy_source != "clear")
+    assert voice.wav == (call.wav if privacy_source == "clear" else None)
+    if privacy_source != "clear":
+        assert fields["privacy_evidence"] == privacy_source
