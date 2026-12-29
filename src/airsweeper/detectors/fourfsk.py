@@ -14,6 +14,7 @@ the level spacing, the centre and the polarity for reading the symbols that foll
 from __future__ import annotations
 
 import binascii
+import math
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -448,6 +449,7 @@ class DmrReading:
     hits: list[Hit]
     votes: int  # code words that agree on the colour code
     tries: int
+    checked: int
     kinds: Counter[int]
     voice: int
     data_ends: int
@@ -597,7 +599,7 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
     controls: Counter[tuple[int, int]] = Counter()
     private: list[bool | None] = []
     busy: set[int] = set()
-    tries = voice = data_ends = 0
+    tries = voice = data_ends = checked = 0
     for hit in hits:
         speech = (hit.inner > 0) == (sign > 0)
         level = hit.as_level(sign)
@@ -606,6 +608,7 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
             voice += 1
             busy.add(slot)
             parts = []
+            fragments = []
             for step in range(1, 6):
                 middle = symbols.read(level, 288 * step, 24)
                 if middle is None:
@@ -615,10 +618,18 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
                 tries += 1
                 if apart <= 1:
                     colours[word >> 3] += 1
+                    if step < 5:
+                        fragments.append(word)
                 if step < 5:
                     parts.append(bits[8:40])
             control = _embedded_control(parts) if len(parts) == 4 else None
             if control is not None:
+                # Repeated data syncs can pass the embedded sum upside down.
+                # Count only a complete B to E sequence on one colour.
+                if len(fragments) == 4 and fragments == [
+                    (fragments[0] & ~3) | part for part in (1, 3, 3, 2)
+                ]:
+                    checked += 1
                 private.append(_is_private(control))
             continue
         burst = symbols.read(level, -54, 132)
@@ -645,6 +656,7 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
             if header is None and tuple(rows[:3].tolist()) == DMR_RESTRICTED:
                 header = dmr_restricted_control(rows)
             if header is not None:
+                checked += 1
                 private.append(_is_private(header))
         elif kind == 2:
             # TS 102 361-1 clauses 7.1.1 and 9.3. Only use standard, checked LC.
@@ -652,11 +664,13 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
                 continue
             end = _header_control(info, 0x99)
             if end is not None:
+                checked += 1
                 if tuple(end[:2]) == (0x30, 0):
                     data_ends += 1
                 elif end[0] in (0, 3) and _is_private(end) is not None:
                     voice += 1
         elif _dmr_csbk_passes(rows):
+            checked += 1
             controls[int(number(info[2:8])), int(number(info[8:16]))] += 1
     known = [value for value in private if value is not None]
     if kinds[0]:  # a header that exists only to carry the settings of a cipher
@@ -666,6 +680,7 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
         hits=hits,
         votes=colours.most_common(1)[0][1] if colours else 0,
         tries=tries,
+        checked=checked,
         kinds=kinds,
         voice=voice,
         data_ends=data_ends,
@@ -673,6 +688,17 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
         private=any(known) if known else None,
         controls=controls,
     )
+
+
+def _polarity_score(reading: DmrReading) -> tuple[int, float]:
+    """Prefer checked blocks, then colour votes above chance in units of random spread."""
+    # One data sync gives one slot test, its inverse up to five embedded tests.
+    # For one colour, 16 Golay words accept up to two errors in 20 bits.
+    # This also bounds the embedded chance (8 words, one error in 16 bits).
+    chance = 16 * (1 + 20 + 190) / 2**20
+    # The common sqrt(p * (1 - p)) cancels when comparing the two scores.
+    excess = reading.votes - chance * reading.tries
+    return reading.checked, excess / math.sqrt(max(1, reading.tries))
 
 
 def read_dmr(bank: Bank) -> DmrReading | None:
@@ -706,7 +732,7 @@ def read_dmr(bank: Bank) -> DmrReading | None:
     if not best[1]:
         return None
     readings = [_dmr_as(symbols, *best, sign) for sign in (1, -1)]
-    return max(readings, key=lambda reading: reading.votes)
+    return max(readings, key=_polarity_score)
 
 
 # TS 102 361-4 table B.1: only a control channel announces itself with Aloha or a broadcast.
@@ -1270,7 +1296,7 @@ class DigitalVoice:
     """One detector for all these modes, because "none of them" is a finding too."""
 
     name = "fourfsk"
-    version = 4
+    version = 5
     scope = "channel"
     types = ("dmr", "dpmr", "nxdn", "p25-1", "p25-2", "ysf", "dstar", "m17", "digital-voice")
     needs = ()
