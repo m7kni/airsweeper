@@ -397,6 +397,41 @@ def test_whole_archive_rankings_survive_replacement_and_removal(
     assert answers() == original
 
 
+def test_trunked_group_partition_reads(world: World) -> None:
+    """A busy group's links should not probe a different month for every event."""
+    old = trunked.recording("ex-december", trunked.START - timedelta(days=9))
+    old.heard("dmr", 0, decoded={"type": "other"})
+    trunked.install(world.pg, world.folder, old, replica=True)
+    current = trunked.recording("ex-january")
+    for i in range(300):
+        current.heard("dmr", i / 100, decoded={"type": "busy", **trunked.GROUP_FIELDS})
+    trunked.install(world.pg, world.folder, current, replica=True)
+    world.pg.execute("ANALYSE")
+    client = world.browser()
+    execute = AsyncCursor.execute
+    scans: Counter[str] = Counter()
+
+    async def explain(cursor: AsyncCursor, query: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(query, bytes) and b"event_party" in query:
+            async with cursor.connection.cursor() as probe:
+                await execute(
+                    probe, b"EXPLAIN (ANALYSE, TIMING OFF, FORMAT JSON) " + query, *args, **kwargs
+                )
+                [[plan]] = await probe.fetchall()
+                nodes = [plan[0]["Plan"]]
+                for node in nodes:
+                    nodes.extend(node.get("Plans", []))
+                    if table := node.get("Relation Name"):
+                        scans[table] += node["Actual Loops"]
+        return await execute(cursor, query, *args, **kwargs)
+
+    with patch.object(AsyncCursor, "execute", explain):
+        page = ask(client, "summary", view="frames", group=trunked.GROUP)
+    assert page["events"] == 300
+    assert scans["frame_202501"]
+    assert scans["frame_202412"] < 10, "unrelated frame partition probed for each group event"
+
+
 def test_trunked_busy_history(world: World) -> None:
     """Before the first refresh, each section is bounded and repeatable."""
     made = trunked.recording("ex-busy")
