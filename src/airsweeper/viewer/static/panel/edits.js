@@ -6,6 +6,7 @@ import { $, h } from "../core/dom.js";
 import { apply, askName, edited, publicItem, put, turn } from "../core/editing.js";
 import { schemeName, statusName } from "../core/names.js";
 import { anchor, button, chip, field } from "../core/parts.js";
+import { address, openItem } from "../core/router.js";
 import { command } from "../core/shortcuts.js";
 import { beside } from "../core/suggestions.js";
 import { toast } from "../core/toast.js";
@@ -31,7 +32,14 @@ export async function editTranscript(item, ctx) {
       title: "Correct transcript",
       body: [h("p", {}, original.text), field("Corrected transcript", { name: "words", rows: 4, value: was ?? original.text,
         maxlength: 3000, hint: "Leave blank to use the automatic transcript." })],
-      onSave: ({ words }) => apply({ kind: "correction", subject: "transcript", items: [publicItem(found)], value: words.trim() || null, was }),
+      onSave: async ({ words }) => {
+        const before = address().item;
+        const reply = await apply({ kind: "correction", subject: "transcript", items: [publicItem(found)], value: words.trim() || null, was });
+        // The panel loads corrections for its selected turn. Do not move a reader who left during the save.
+        if (reply.counts?.done && before && address().item === before &&
+            (before.key !== item.key || (before.rec && before.rec !== item.rec))) openItem(item);
+        return reply;
+      },
     });
   });
 }
