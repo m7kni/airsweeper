@@ -358,6 +358,22 @@ def test_short_packet_noise(mode):
     assert not list(listen_fields.packets(_noise(100000, 2), 100000, mode))
 
 
+def test_hopper_beside_a_louder_chirp():
+    rate = 100000
+    iq = _noise(rate, 1)
+    rng = np.random.default_rng(40)
+    wave = resample_poly(srd.hopper_packet(rng), 25, 46)
+    _add(iq, rate, 0.2, wave)
+    _add(iq, rate, 0.4, resample_poly(srd.hopper_packet(rng, bad=True), 25, 46))
+    t = np.arange(5000) / rate
+    _add(iq, rate, 0.6, 10 * np.exp(2j * np.pi * (600000 * t**2 - 30000 * t)))
+    # Both gates see this louder repeat. It must appear exactly once.
+    _add(iq, rate, 0.8, 10 * wave)
+    rows = list(listen_fields.packets(iq, rate, "fhss-23000"))
+    assert [t for t, _, _ in rows] == pytest.approx([0.2, 0.8], abs=0.001)
+    assert all(check == "CRC-16/ARC" and row["body_length"] == 58 for _, check, row in rows)
+
+
 def test_hopper_with_varied_data_at_offset():
     wave = srd.hopper_packet(np.random.default_rng(51), varied=True)
     iq = _noise(184000, 1)
