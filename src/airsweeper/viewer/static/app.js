@@ -11,7 +11,7 @@ import { get } from "./core/api.js";
 import { $, $$, h } from "./core/dom.js";
 import { editEvents, turn } from "./core/editing.js";
 import { icon } from "./core/icons.js";
-import { closePanel, drawerOverlay, setSections, showPanel, syncOverlays } from "./core/panel.js";
+import { closePanel, drawerOverlay, setSections, showPanel, startOverlays, syncOverlays } from "./core/panel.js";
 import { button, head, tabs } from "./core/parts.js";
 import { address, go, reset, startRouter } from "./core/router.js";
 import { keep, settings, watchSettings } from "./core/settings.js";
@@ -138,6 +138,7 @@ function drawTheme() {
 }
 
 function startHeader() {
+  startOverlays();
   $("#menub").append(icon("more"));
   $("#menub").addEventListener("click", (event) => menu(!menuOpen(), event.currentTarget));
   $("#shade").addEventListener("click", () => menu(false));

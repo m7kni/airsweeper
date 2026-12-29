@@ -92,9 +92,22 @@ function draw(item) {
   else $("#panel").append(h("p", { class: "quiet" }, "Not built yet."));
 }
 
-// Match the shell breakpoints in core/style.css. A partial Details panel leaves the list usable.
-export const drawerOverlay = matchMedia("(max-width: 900px)");
-const detailsOverlay = matchMedia("(max-width: 640px)");
+export let drawerOverlay;
+let detailsOverlay;
+
+/** Start breakpoint tracking once, when the browser shell is ready. */
+export function startOverlays() {
+  if (drawerOverlay) return;
+  // Match core/style.css. A partial Details panel leaves the list usable.
+  drawerOverlay = matchMedia("(max-width: 900px)");
+  detailsOverlay = matchMedia("(max-width: 640px)");
+  detailsOverlay.addEventListener("change", () => {
+    const box = $("#panel");
+    const covered = document.activeElement?.closest("#main, #skip");
+    syncOverlays();
+    if (covered && detailsOverlay.matches && !box.hidden) focusDetails(box);
+  });
+}
 
 /** Apply both layers' coverage whenever the drawer, Details or their layout changes. */
 export function syncOverlays() {
@@ -108,13 +121,6 @@ export function syncOverlays() {
 const focusDetails = (box) => {
   if (!box.inert && !$("dialog[open]")) $("h2", box).focus({ preventScroll: true });
 };
-
-detailsOverlay.addEventListener("change", () => {
-  const box = $("#panel");
-  const covered = document.activeElement?.closest("#main, #skip");
-  syncOverlays();
-  if (covered && detailsOverlay.matches && !box.hidden) focusDetails(box);
-});
 
 /** Follow the address. opened: the owner did this just now, so the focus moves too. */
 export function showPanel({ item }, { opened, again } = {}) {
