@@ -81,11 +81,13 @@ def _block(bits: NDArray[np.uint8]) -> bytes | None:
     return None
 
 
-def read_lte_broadcast(iq: NDArray[np.complex64]) -> dict[str, int] | None:
+def read_lte_broadcast(
+    iq: NDArray[np.complex64], *, public_fields: bool = False
+) -> dict[str, int] | None:
     """Check one generated 1 ms subframe at 1.92 MS/s, normal prefix, one port.
 
-    Input starts at the first frame of the 40 ms BCH period. Return only the
-    physical cell ID, never a sync-only result.
+    Input starts at the first frame of the 40 ms BCH period. Return the
+    physical cell ID and optionally nominal bandwidth, never a sync-only result.
     """
     if iq.shape != (1920,) or not np.isfinite(iq).all():
         return None
@@ -114,6 +116,11 @@ def read_lte_broadcast(iq: NDArray[np.complex64]) -> dict[str, int] | None:
     if block is None or crc_hqx(block, 0) != 0:
         return None
     # Reject reserved bandwidth codes and non-zero Release 8 spare bits.
-    if block[0] >> 5 >= 6 or int.from_bytes(block[:3]) & 0x3FF:
+    widths = (1_400_000, 3_000_000, 5_000_000, 10_000_000, 15_000_000, 20_000_000)
+    index = block[0] >> 5
+    if index >= len(widths) or int.from_bytes(block[:3]) & 0x3FF:
         return None
-    return {"pci": pci}
+    result = {"pci": pci}
+    if public_fields:
+        result["bandwidth_hz"] = widths[index]
+    return result

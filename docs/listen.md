@@ -45,6 +45,15 @@ The mobile modes report a GSM frame number or an LTE or NR physical cell ID.
 They do not read user traffic. GSM timing was checked on private real recordings.
 The other checks used invented signals.
 
+For extra public broadcast fields, add `--public-fields` to the offline station command:
+
+- For GSM, supply 20592 samples instead of 592, from the start of the synchronisation
+  burst to the end of the fourth following slot-zero burst. The checked synchronisation
+  block gives the frame number and BSIC. Only a scheduled, checked System Information
+  Type 3 block adds MCC, MNC, location area code and cell ID.
+- For LTE, use the same input as before. A checked master information block also gives
+  the nominal bandwidth in Hz. This does not read LTE or NR system information blocks.
+
 ## Save analogue transmissions
 
 Choose a mode explicitly, for example `airsweeper listen 440 --mode amateur-fm`.
