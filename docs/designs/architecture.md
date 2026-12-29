@@ -2166,7 +2166,7 @@ Named entries come first, then matching emissions, then nearer sites when a loca
 
 ### Verification Plan
 
-*   **Every change**: `just check` and the CI benchmark profile.
+*   **Every change**: `just check` and the CI benchmark profile, which runs in the merge queue.
 *   **Detectors**: each type that has a detector and is not experimental is named at its aimed level at 20 dB, and noise
     gives no name.
 *   **Privacy**: marker text and marker numbers from every generator appear nowhere in the catalogue, spectra, logs or
