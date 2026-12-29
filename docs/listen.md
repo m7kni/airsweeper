@@ -1008,6 +1008,18 @@ A checked QPSK message gives `data_bytes` after removing parity. BCH can repair 
 Where present, `crc_ok` reports the frame check. For uncoded 16QAM and 64QAM the reader tries the received symbols once, without changing bits. A random frame passes once in 65,536 tries on average, so these bursts remain observations even when the check passes. The reader has recovered checked QPSK frames from recordings. Uncoded CRC passes have only been verified on invented signals.
 
 
+#### Look up a clear meter telegram
+
+For a one-off check, install [wmbusmeters 3.0.0](https://github.com/wmbusmeters/wmbusmeters/tree/3.0.0) separately on your `PATH`. The image does not include it. From the source checkout, pass one authorised, clear wireless M-Bus format A frame as binary, including its block checksums:
+
+```sh
+uv run --locked python tools/listen_meter_cli.py < clear-frame.bin
+```
+
+The tool checks the frame with the built-in meter reader before passing a clear reading to the local program. It uses a temporary profile, not your meter settings. It prints only the medium, for example `{"media":"water"}`, or `{"media":null}` if no driver replies. A bad frame, missing program or failed lookup gives an error and a non-zero exit. Neither `listen` nor harvest runs this tool automatically.
+
+Tests used invented readings and a stand-in, not an installed decoder or a recording.
+
 #### Test a local packet rule
 
 To try a rule without installing it, copy the [length-prefixed 2-FSK example](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/data/packets/fsk-length-30k.toml) to `trial.toml`. Set the sync bytes and bounds for your signal. Omit `crc` if the packet has no check. Both commands run the same test:
