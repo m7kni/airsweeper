@@ -7,7 +7,7 @@ The other rules describe measured patterns without identifying their sources.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cache
 from itertools import islice
@@ -113,16 +113,125 @@ def _idle_match(subject: SliceSubject) -> tuple[float, float] | None:
     return score, float(phases[best])
 
 
+def _steady_teeth(teeth: list[Candidate], spacing: float) -> Iterator[Evidence]:
+    facts = {"spacing": round(spacing, 1), "teeth": len(teeth)}
+    score = score_count(len(teeth), TEETH)
+    for target in (_comb(teeth), *teeth):
+        yield Evidence("comb-steady", Certainty.MEASURED, score, facts, target)
+
+
+def _line_spectra(subject: SliceSubject) -> NDArray[np.float32]:
+    """One Hz bins at four times. A faint continuous line can look intermittent in the survey."""
+    survey = subject.survey
+    window = np.hanning(survey.rate_hz).astype(np.float32)
+    return np.stack(
+        [
+            fft.fftshift(np.abs(fft.fft(subject.read(float(t), 1) * window)) ** 2)
+            for t in np.linspace(0, survey.seconds - 1, 4)
+        ]
+    )
+
+
+def _persistent_lines(
+    power: NDArray[np.float32], candidates: list[Candidate], zero: int
+) -> dict[Candidate, NDArray[np.int64]]:
+    """Track the strongest narrow line in each patch, rejecting bursts and broad peaks."""
+    tracks = {}
+    for c in candidates:
+        low, high = max(0, c.low_hz - zero), min(power.shape[1], c.high_hz - zero)
+        if high - low < 100:
+            continue
+        band = power[:, low:high]
+        # A survey patch can contain several lines. Follow the same one
+        # when another briefly overtakes it.
+        middle = int(band.mean(axis=0).argmax())
+        start = max(0, middle - 100)
+        peaks = start + band[:, start : middle + 101].argmax(axis=1)
+        if np.ptp(peaks) > 100:
+            continue
+        floor = np.median(band, axis=1)
+        if np.any(band[np.arange(4), peaks] < 15 * floor) or np.any(floor <= 0):
+            continue
+        tracks[c] = peaks + low
+    return tracks
+
+
+def _spurs(
+    power: NDArray[np.float32], tracks: dict[Candidate, NDArray[np.int64]], zero: int
+) -> Iterator[Evidence]:
+    """Look for independently moving lines or hum, with quiet spectrum between them."""
+    if len(tracks) < 3:
+        return
+    anchor = max(tracks, key=lambda c: c.snr_db)
+    middle = anchor.centre_hz - zero
+    low, high = (
+        max(power.shape[1] // 10, middle - 16_000),
+        min(9 * power.shape[1] // 10, middle + 16_000),
+    )
+    windows = power[:, low:high]
+    band = windows.mean(axis=0)
+    if band.size < 8000:
+        return
+    # Medians in small blocks see the noise under the lines. A raised section
+    # of the floor may be a weaker modulated station beside a strong line.
+    blocks = np.median(band[: band.size // 250 * 250].reshape(-1, 250), axis=1)
+    floor = float(np.median(blocks))
+    if floor <= 0 or np.percentile(blocks, 95) > 2 * np.percentile(blocks, 5):
+        return
+    hot = band > 10 * floor
+    if hot.mean() > 0.025 or band[hot].sum() < 0.55 * band.sum():
+        return
+    energy = windows[:, hot].sum(axis=1)
+    if energy.max() > 3 * energy.min():
+        return
+    lines = [c for c, p in tracks.items() if low + 150 <= p.min() and p.max() < high - 150]
+    if anchor not in lines or len(lines) < 3 or sum(c.duty > 0.85 for c in lines) < 2:
+        return
+    ref = tracks[anchor]
+    # A pilot can carry power-supply hum as well. Look for persistent
+    # mirror lines stronger than one per cent of the carrier on each side.
+    reach = min(3000, int(ref.min()), power.shape[1] - 1 - int(ref.max()))
+    offsets = np.arange(6, reach + 1)
+    rows = np.arange(power.shape[0])[:, None]
+    mirrors = np.minimum(power[rows, ref[:, None] - offsets], power[rows, ref[:, None] + offsets])
+    # A wandering peak has broad skirts. A tone stands above its neighbours.
+    peaks = mirrors[:, 4:-4]
+    isolated = peaks > 5 * np.maximum(mirrors[:, :-8], mirrors[:, 8:])
+    if np.any(np.all(isolated & (peaks > 0.01 * power[rows, ref[:, None]]), axis=0)):
+        return
+    drift = max(int(np.ptp(tracks[c] - ref)) for c in lines)
+    if drift < 8 and not any(_hum(power, tracks[c], floor) for c in lines):
+        return
+    facts = {"teeth": len(lines), "relative_drift": drift}
+    for target in (_comb(lines), *lines):
+        yield Evidence("local-spurs", Certainty.MEASURED, 0.9, facts, target)
+
+
+def _hum(power: NDArray[np.float32], track: NDArray[np.int64], floor: float) -> bool:
+    """Symmetric mains sidebands and their second harmonic must follow the line."""
+    for hz in (50, 60):
+        if all(
+            np.all(
+                power[np.arange(4)[:, None], track[:, None] + offset + np.arange(-2, 3)].max(axis=1)
+                > 15 * floor
+            )
+            for offset in (-2 * hz, -hz, hz, 2 * hz)
+        ):
+            return True
+    return False
+
+
 class SteadyComb:
     name = "steady-comb"
-    version = 4
+    version = 5
     scope = "slice"
-    types = ("comb-steady", "ethernet-100tx")
+    types = ("comb-steady", "ethernet-100tx", "local-spurs")
     needs: tuple[str, ...] = ()
     facts: Mapping[str, Fact] = {
         "correlation": Fact("", 0, 1),
         "spacing": Fact("Hz", *SPACING_HZ),
-        "teeth": Fact("", TEETH, 1000),
+        "teeth": Fact("", 3, 1000),
+        "relative_drift": Fact("Hz", 0, 200),
     }
 
     def wants(self, candidate: Candidate) -> bool:
@@ -131,6 +240,9 @@ class SteadyComb:
     def examine(self, subject: SliceSubject, context: Context) -> Iterator[Evidence]:
         everything = sorted(subject.candidates, key=lambda c: c.centre_hz)
         left = [c for c in everything if c.duty > 0.85]
+        if len(left) < TEETH and context.rate_hz <= 2_500_000 and context.seconds >= 4:
+            yield from self._fine_lines(subject, everything)
+            return
         if len(everything) >= TEETH and (idle := _idle_match(subject)):
             score, phase = idle
             step = 2 * IDLE_HZ
@@ -165,7 +277,7 @@ class SteadyComb:
                     yield Evidence("ethernet-100tx", Certainty.MEASURED, score, facts, target)
                 taken = {c.id for c in teeth}
                 left = [c for c in left if c.id not in taken]
-        width = 2 * subject.survey.usable_hz / 2
+        width = subject.survey.usable_hz
         while len(left) >= TEETH:
             found = self._best(left, width)
             if not found:
@@ -173,13 +285,35 @@ class SteadyComb:
             teeth, spacing = found
             slack = min(TOOTH_SLACK_HZ, 0.04 * spacing)
             teeth = self._weak_teeth(everything, teeth, spacing, teeth[0].centre_hz, slack)
-            facts = {"spacing": round(spacing, 1), "teeth": len(teeth)}
-            score = score_count(len(teeth), TEETH)
-            comb = _comb(teeth)
-            for target in (comb, *teeth):
-                yield Evidence("comb-steady", Certainty.MEASURED, score, facts, target)
+            yield from _steady_teeth(teeth, spacing)
             taken = {c.id for c in teeth}
             left = [c for c in left if c.id not in taken]
+
+    def _fine_lines(self, subject: SliceSubject, everything: list[Candidate]) -> Iterator[Evidence]:
+        """Resolve weak teeth and irregular clusters when no coarse comb was found."""
+        survey = subject.survey
+        # Bound the cost of four one-second transforms to narrow recordings
+        # and ordinary survey rates. Require at least two steady anchors.
+        narrow = [c for c in everything if c.width_hz <= 5000 and not c.teeth]
+        if len(narrow) < 3 or sum(c.duty > 0.85 for c in narrow) < 2:
+            return
+        power = _line_spectra(subject)
+        zero = survey.centre_hz - survey.rate_hz // 2
+        tracks = _persistent_lines(power, narrow, zero)
+        # The survey bins are much wider than these lines. Use the same
+        # tolerance for following the fine peaks and estimating chance hits.
+        precise = [
+            replace(c, centre_hz=zero + round(float(np.mean(p))))
+            for c, p in tracks.items()
+            if np.ptp(p) <= 20
+        ]
+        if len(precise) >= TEETH and (grid := self._best(precise, survey.usable_hz, slack=8)):
+            matched, spacing = grid
+            ids = {c.id for c in matched}
+            teeth = [c for c in narrow if c.id in ids]
+            yield from _steady_teeth(teeth, spacing)
+        else:
+            yield from _spurs(power, tracks, zero)
 
     def _weak_teeth(
         self,
@@ -198,10 +332,12 @@ class SteadyComb:
                 chosen.add(c.id)
         return [c for c in items if c.id in chosen]
 
-    def _best(self, items: list[Candidate], width: float) -> tuple[list[Candidate], float] | None:
+    def _best(
+        self, items: list[Candidate], width: float, slack: int = TOOTH_SLACK_HZ
+    ) -> tuple[list[Candidate], float] | None:
         centres = np.array([c.centre_hz for c in items], float)
         # the chance that some line lies near any given place, if lines were scattered at random
-        chance = 1 - np.exp(-centres.size / width * 2 * TOOTH_SLACK_HZ)
+        chance = 1 - np.exp(-centres.size / width * 2 * slack)
         best: tuple[int, list[int], float] | None = None
         trials = max(1, centres.size * 8)
         for i in range(centres.size):
@@ -209,7 +345,7 @@ class SteadyComb:
                 spacing = centres[j] - centres[i]
                 if not SPACING_HZ[0] <= spacing <= SPACING_HZ[1]:
                     continue
-                hits, steps, exact = self._walk(centres, i, spacing)
+                hits, steps, exact = self._walk(centres, i, spacing, slack)
                 if len(hits) < TEETH or (best and len(hits) <= best[0]):
                     continue
                 if any(
@@ -223,12 +359,12 @@ class SteadyComb:
         return ([items[k] for k in best[1]], best[2]) if best else None
 
     def _walk(
-        self, centres: NDArray[np.float64], start: int, spacing: float
+        self, centres: NDArray[np.float64], start: int, spacing: float, slack: float
     ) -> tuple[list[int], int, float]:
         """Follow a comb upwards from one line, correcting the spacing as teeth are found."""
         hits, numbers, step, missed = [start], [0], spacing, 0
         k = 0
-        slack = min(TOOTH_SLACK_HZ, 0.1 * spacing)
+        slack = min(slack, 0.1 * spacing)
         while missed < 2:
             k += 1
             expected = centres[start] + k * step
@@ -755,7 +891,7 @@ class Carrier:
     """A line with no modulation for at least a second. Any measured signal type beats it; see naming.py."""
 
     name = "carrier"
-    version = 1
+    version = 2
     scope = "channel"
     types = ("carrier",)
     needs: tuple[str, ...] = ()
@@ -786,6 +922,17 @@ class Carrier:
             # a tone or data on the carrier shows as a line in the envelope
             envelope = np.abs(iq)
             wobble = np.abs(fft.rfft((envelope / envelope.mean() - 1) * np.hanning(size)))
+            offset = 8 + int(np.argmax(wobble[8:]))
+            # A neighbouring line beats against the carrier. Ignore only its
+            # narrow beat, and only if the mirror sideband is absent.
+            if 30 <= offset < min(top, size - top) - 5:
+                sides = [spectrum[k - 4 : k + 5].sum() for k in (top - offset, top + offset)]
+                if (
+                    max(sides) > 5 * min(sides)
+                    and min(sides) < max(0.0002 * line, 20 * subject.noise_density)
+                    and max(sides) < 0.02 * line
+                ):
+                    wobble[offset - 4 : offset + 5] = 0
             tones.append(20 * np.log10(wobble[8:].max() / (size / 4) + 1e-12))
         snr_db = 10 * float(np.log10(min(snrs)))
         doubt = 0.12 / min(snrs)  # the noise level is only known to about 12%
