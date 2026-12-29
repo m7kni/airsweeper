@@ -22,6 +22,11 @@
   ],
   "packageRules": [
     {
+      "description": "Change waveform CPU pins and reviewed wheel hashes together by hand.",
+      "matchFileNames": ["tools/waveform/pyproject.toml", "tools/waveform/requirements.lock"],
+      "enabled": false
+    },
+    {
       "matchPackageNames": ["@grafana/faro-**"],
       "groupName": "Faro browser bundles",
       "prBodyNotes": ["Replace the three local IIFEs, check licences and refresh the bundle checksums before merging."]

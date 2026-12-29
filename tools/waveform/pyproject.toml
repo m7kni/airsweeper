@@ -4,7 +4,7 @@ version = "1.0.0"
 requires-python = "==3.12.*"
 dependencies = [
     "onnxruntime==1.32.0",
-    "numpy==2.6.0",
+    "numpy==2.5.5",
     "flatbuffers==26.12.11",
     "packaging==26.4",
     "protobuf==7.37.1",
