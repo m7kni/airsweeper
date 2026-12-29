@@ -21,6 +21,10 @@ from airsweeper.listen_transcribe import EmptyAudio
 from airsweeper.viewer import content, db, files, settings
 from airsweeper.viewer.errors import Problem
 
+# Use the same interval test for discovery, inference and the final locked check.
+_REMEMBERED = """NOT EXISTS (SELECT FROM radio.voice_forgotten f WHERE f.recording=r.uid
+    AND f.span && radio.voice_span(e.t,e.seconds,c.audio_seconds))"""
+
 
 def allowed(policy, hz, protocol):
     """An exclusion from either operator interface wins."""
@@ -40,18 +44,16 @@ def _calls(pg, group, policy, *, lock=False):
     event = "event"
     if lock and pg.execute("SELECT to_regclass('radio.hot_event') AS hot").fetchone()["hot"]:
         event = "hot_event"
-    query = f"""SELECT e.id,e.event_key,r.uid,e.freq_hz,p.name,c.mp3,e.fields->>'source' AS source,
-    EXISTS (SELECT FROM radio.voice_forgotten f WHERE f.recording=r.uid
-        AND f.span && radio.voice_span(e.t,e.seconds,c.audio_seconds)) AS forgotten
+    query = f"""SELECT e.id,e.event_key,r.uid,e.freq_hz,p.name,c.mp3,e.fields->>'source' AS source
     FROM radio.conversation_members m JOIN radio.{event} e ON e.id=m.call
     JOIN radio.call c ON c.event_id=e.id JOIN radio.protocol p ON p.id=e.protocol_id
     JOIN radio.recording r ON r.id=e.recording_id
     WHERE m.conversation=%s AND m.copy_of IS NULL AND NOT {content.ENCRYPTED}
-    AND c.mp3 IS NOT NULL AND p.name=ANY(%s) ORDER BY m.ordinal"""
+    AND c.mp3 IS NOT NULL AND p.name=ANY(%s) AND {_REMEMBERED} ORDER BY m.ordinal"""
     if lock:
         query += " FOR SHARE OF m,e,c"
     rows = pg.execute(query, (group, list(files.AUDIBLE)))
-    return [r for r in rows if allowed(policy, r["freq_hz"], r["name"]) and not r["forgotten"]]
+    return [r for r in rows if allowed(policy, r["freq_hz"], r["name"])]
 
 
 async def _analyse(pg, store, speakers, rows, revision, errors):
@@ -191,7 +193,9 @@ async def sync(pg, store, speakers):
         f"""SELECT DISTINCT m.conversation FROM radio.conversation_members m
         JOIN radio.event e ON e.id=m.call JOIN radio.call c ON c.event_id=e.id
         JOIN radio.protocol p ON p.id=e.protocol_id
+        JOIN radio.recording r ON r.id=e.recording_id
         WHERE m.copy_of IS NULL AND NOT {content.ENCRYPTED} AND c.mp3 IS NOT NULL
+        AND {_REMEMBERED}
         AND p.name=ANY(%s) AND e.freq_hz<>ALL(%s) AND p.name<>ALL(%s)
         AND NOT EXISTS (SELECT FROM radio.voice_turn t
           WHERE t.event_id=m.call AND t.conversation=m.conversation AND t.model=%s)
