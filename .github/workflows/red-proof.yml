@@ -9,10 +9,15 @@ on:
         type: string
         required: true
       suite:
-        description: Run ordinary pytest, pytest with ParadeDB, or one Chromium check
+        description: Run ordinary pytest, pytest with ParadeDB, or one browser check
         type: choice
         options: [pytest, paradedb, browser]
         default: pytest
+      browser:
+        description: Engine for the browser suite
+        type: choice
+        options: [chromium, webkit]
+        default: chromium
       package:
         description: Relative Python test file or tools/viewer/check_NAME.py
         type: string
@@ -35,6 +40,7 @@ jobs:
     env:
       PROOF_REF: ${{ inputs.ref }}
       PROOF_SUITE: ${{ inputs.suite }}
+      PROOF_BROWSER: ${{ inputs.browser || 'chromium' }}
       PROOF_PACKAGE: ${{ inputs.package }}
       PROOF_PATTERN: ${{ inputs.run_pattern }}
       OPENBLAS_NUM_THREADS: '1'
@@ -105,15 +111,21 @@ jobs:
           image=paradedb/paradedb@sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
           docker pull "$image"
           docker tag "$image" paradedb/paradedb:18-v0.28.0
-      - name: Install Chromium
+      - name: Install the selected browser
         if: inputs.suite == 'browser'
-        run: uv run --locked --with playwright==1.66.1 playwright install --with-deps --only-shell chromium
+        run: |
+          case "$PROOF_BROWSER" in
+            chromium) browser=(--only-shell chromium) ;;
+            webkit) browser=(webkit) ;;
+            *) echo '::error::Unknown browser'; exit 1 ;;
+          esac
+          uv run --locked --with playwright==1.66.1 playwright install --with-deps "${browser[@]}"
       - name: Run selected browser check
         if: inputs.suite == 'browser'
         run: |
           report=$(mktemp)
           trap 'rm -f -- "$report"' EXIT
-          uv run --locked --extra search --with playwright==1.66.1 python -m tools.viewer.run "$PROOF_PATTERN" | tee "$report"
+          uv run --locked --extra search --with playwright==1.66.1 python -m tools.viewer.run "$PROOF_PATTERN" --browser "$PROOF_BROWSER" | tee "$report"
           for theme in light dark; do
             for path in check keyboard; do
               grep -Fxq "passed  $PROOF_PATTERN $theme $path" "$report"
