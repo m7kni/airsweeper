@@ -7,7 +7,8 @@ import { redraw } from "../core/focus.js";
 import { conversations } from "../core/conversations.js";
 import { statusName, systemName } from "../core/names.js";
 import { button, check, choice, field } from "../core/parts.js";
-import { firstPage, resultList } from "../core/results.js";
+import { playAllButton, playedMarker, readingList } from "../core/player-scan.js";
+import { firstPage, question, resultList } from "../core/results.js";
 import { band, ticks, times } from "./search.js";
 
 const callFilters = (filters) => ({ kind: "call", call_visibility: filters.call_visibility || "visible" });
@@ -112,6 +113,11 @@ function person(label, name, filters, open, signal) {
 }
 
 function render(view, ctx) {
+  // A time in the linked call is not a date or a filter on the results.
+  if (ctx.address.filters.t) {
+    const { t, ...rest } = ctx.address.filters;
+    ctx = { ...ctx, filters: rest, address: { ...ctx.address, filters: rest } };
+  }
   const { filters } = ctx.address;
   const CALLS = callFilters(filters);
   const typed = (filters.q || []).join(" ").trim();
@@ -195,7 +201,16 @@ function render(view, ctx) {
       redraw(() => types.replaceChildren(h("p", { class: "quiet small" }, "The types did not load. "), button("Load the types", () => choose(reply, signal), { cls: "link" })));
     }
   }
+  const all = playAllButton(async (after, signal) => {
+    const url = of?.path || "/search";
+    const page = await get(url, { ...question({ ...filters, ...CALLS }), after, limit: 50 }, signal);
+    const calls = page.items.flatMap((row) => row.members || [row]).filter((one) => one.sound)
+      .map(({ key, recording }) => ({ key, rec: recording }));
+    return { calls, after: page.after };
+  }, ctx.signal);
   const list = resultList(ctx, {
+    pauseArrivals: readingList,
+    decorate: (row, items) => row.querySelector(".row-sub").append(playedMarker(items, ctx.signal)),
     fixed: CALLS, first: mine, open, refused: wrong, of,
     answered: choose, // the choices come after the rows
   });
@@ -254,7 +269,7 @@ function render(view, ctx) {
         on: { change: ({ target }) => open((now) => ({ ...now, call_visibility: target.checked ? "all" : "" })) },
       }),
       choice("What to list", [["", "Conversations"], ["calls", "Calls"]], each ? "calls" : "", (tab) => open((now) => now, tab)),
-      h("span", { class: "quiet small" }, each ? "Every call on its own." : "One card for each conversation with a call that fits.")),
+      all, h("span", { class: "quiet small" }, each ? "Every call on its own." : "One card for each conversation with a call that fits.")),
     h("div", { class: "split" },
       side,
       h("section", { "aria-label": "Results" }, list.node)));

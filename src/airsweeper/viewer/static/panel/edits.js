@@ -16,6 +16,26 @@ const securely = async (work) => {
 };
 const tagLink = (tag) => link("search", { filters: { tag, routine: "yes" } });
 
+const reading = (found) => found.transcripts.find((one) => one.state === "done" && one.text);
+
+/** Use the same guarded change and undo as the item editor, even on a neighbouring turn. */
+export async function editTranscript(item, ctx) {
+  await securely(async () => {
+    const found = await about(item, ctx);
+    if (!found || ctx.signal.aborted) return;
+    const original = reading(found);
+    if (!original) return toast("No automatic transcript is available.");
+    const was = found.corrections.find((one) => one.field === "transcript")?.corrected ?? null;
+    if (was !== null && typeof was !== "string") return toast("The saved correction is not visible.");
+    edit({
+      title: "Correct transcript",
+      body: [h("p", {}, original.text), field("Corrected transcript", { name: "words", rows: 4, value: was ?? original.text,
+        maxlength: 3000, hint: "Leave blank to use the automatic transcript." })],
+      onSave: ({ words }) => apply({ kind: "correction", subject: "transcript", items: [publicItem(found)], value: words.trim() || null, was }),
+    });
+  });
+}
+
 function correct(found, save) {
   // The detail API has already removed hidden parts. They are not offered in the editor.
   const message = found.texts.find((text) => text.part === "message" && !text.hidden);
@@ -32,7 +52,9 @@ function correct(found, save) {
   add(found.call);
   add(found.signal);
   const corrections = new Map(found.corrections.map((one) => [one.field, one]));
-  const initial = message ? "text" : "type";
+  const transcript = reading(found);
+  if (transcript) options.set("transcript", ["Transcript", transcript.text]);
+  const initial = transcript ? "transcript" : message ? "text" : "type";
   const value = field("Corrected value", { name: "value", maxlength: 3000, hint: "Leave blank to use the decoded original." });
   const input = $("input", value);
   const original = h("p", { class: "quiet" });

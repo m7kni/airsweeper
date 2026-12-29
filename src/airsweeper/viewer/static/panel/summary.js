@@ -5,6 +5,7 @@ import { roleHeading, schemeName, statusName } from "../core/names.js";
 import { anchor, button, exactIdentity, note } from "../core/parts.js";
 import { openItem } from "../core/router.js";
 import { date, full, time } from "../core/time.js";
+import { compare } from "./shared/readings.js";
 import { about, line, lines, show, words } from "./shared/item.js";
 
 const KINDS = { __proto__: null, call: ["Call", "call"], message: ["Message", "msg"], frame: ["Control frame", "packet"], signal: ["Signal", "q"] };
@@ -71,9 +72,9 @@ const corrected = (list, call) => [
       h("td", {}, call && ["status", "field.status"].includes(one.field) && typeof one.original === "string" ? statusName(one.original) : plain(one.original)), h("td", { "data-tip": `Changed ${full(one.at)}` }, plain(one.corrected)))))),
 ];
 
-const said = (one) => h("div", { class: "said" },
+const said = (one, _, readings) => h("div", { class: "said" },
   one.model && h("p", { class: "quiet small" }, `${one.model}, version ${one.version}${one.language ? `, ${one.language}` : ""}`),
-  h("p", {}, one.text ?? (one.state === "failed" ? `This model failed: ${one.failure}` : "This model heard no speech.")));
+  h("p", {}, compare(readings.find((other) => other !== one && other.state === "done")?.text, one.text) ?? (one.state === "failed" ? `This model failed: ${one.failure}` : "This model heard no speech.")));
 
 const people = (list) => h("dl", {}, list.map((who) => {
   const more = [who.name && who.value, schemeName(who.scheme)].filter(Boolean).join(", ");

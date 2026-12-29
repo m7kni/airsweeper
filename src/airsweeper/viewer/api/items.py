@@ -538,6 +538,8 @@ def _correction(item: _Item, row: dict[str, Any]) -> dict[str, Any]:
 
 def _original(item: _Item, name: str) -> Any:
     """What the decoder said in this field, as it is stored."""
+    if name == "transcript" and item.kind == "call":
+        return next((t["text"] for t in _transcripts(item) if t["state"] == "done"), None)
     if name == "text":
         return next((d["text"] for d in item.more["texts"] if d["part"] == "message"), None)
     if name == "type":
