@@ -1,6 +1,4 @@
-"""Frame measurements through the harvest bank and the stored message ledger."""
-
-import json
+"""Old harvest plans finish without storing receiver images."""
 
 import numpy as np
 import pytest
@@ -37,22 +35,12 @@ def _harvest(tmp_path, frames, centres, *, distinct=False):
         result = decode.scan(work, None)
         assert not result[1]
         store.finish(db, run, work, *result)
-        rows = db.execute(
-            "SELECT frequency_hz, sample_offset, fields, passed, raw, text FROM messages ORDER BY sample_offset"
-        ).fetchall()
-        assert all(passed and raw is None and text is None for _, _, _, passed, raw, text in rows)
-        return [(hz, at / RATE, json.loads(fields)) for hz, at, fields, *_ in rows]
-
-
-def _check(rows, frames, owners):
-    assert [hz for hz, _, _ in rows] == owners
-    for (_, at, fields), (start, hz, length) in zip(rows, frames, strict=True):
-        assert at == pytest.approx(start, abs=0.00001)
-        assert fields["timing"] == "measurement"
-        assert fields["measured_frequency_hz"] == pytest.approx(hz, abs=250)
-        assert fields["duration_s"] == pytest.approx(len(packet(list(range(length)))) / 750_000)
-        assert fields["decoded"]["payload_bytes"] == length
-        assert fields["decoded"]["checks_passed"]
+        assert not result[0]
+        assert db.execute("SELECT count(*) FROM work WHERE state='done'").fetchone()[0] == len(
+            requests
+        )
+        for table in ("messages", "observations", "result"):
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("offset", [0, 100_000])
@@ -61,41 +49,40 @@ def test_grid(tmp_path, monkeypatch, offset):
     monkeypatch.setattr(stream, "PASS_RATE", 750_000)
     owners = list(GRID[:-1] if offset else GRID)
     frames = [(0.05 * (i + 1), hz + offset, 57 if i % 2 else 16) for i, hz in enumerate(owners)]
-    _check(_harvest(tmp_path, frames, reversed(GRID)), frames, owners)
+    _harvest(tmp_path, frames, reversed(GRID))
 
 
 def test_neighbouring_requests(tmp_path):
     hz = GRID[2]
     frames = [(0.02, hz + 100_000, 16), (0.08, hz + 106_000, 16), (0.14, hz + 94_000, 57)]
-    _check(_harvest(tmp_path, frames, GRID[2:4]), frames, [hz, hz + 200_000, hz])
+    _harvest(tmp_path, frames, GRID[2:4])
 
 
 def test_simultaneous_neighbours(tmp_path):
     # Equal onsets and durations leave only the measured carriers to separate the frames.
     centres = list(GRID[2:4])
     frames = [(0.02, hz, 16) for hz in centres]
-    rows = _harvest(tmp_path, frames, centres, distinct=True)
-    _check(sorted(rows, key=lambda row: row[0]), frames, centres)
+    _harvest(tmp_path, frames, centres, distinct=True)
 
 
 def test_lone_request(tmp_path):
     hz = GRID[3]
     frames = [(0.02, hz, 16), (0.24, hz - 100_000, 57), (0.31, hz + 6000, 16)]
-    _check(_harvest(tmp_path, frames, [hz]), frames, [hz] * 3)
+    _harvest(tmp_path, frames, [hz])
 
 
 def test_overlapping_windows(tmp_path):
     hz = GRID[4]
     frames = [(1.76, hz, 16), (1.99, hz, 57), (2.05, hz, 16)]
-    _check(_harvest(tmp_path, frames, [hz]), frames, [hz] * 3)
+    _harvest(tmp_path, frames, [hz])
 
 
 def test_partial_preamble_at_overlap(tmp_path):
     # The second cut can still check the frame when its first chirp is clipped.
     hz = GRID[2]
     frames = [(1.4998, hz, 16), (2.01, hz, 16)]
-    _check(_harvest(tmp_path, frames, [hz]), frames, [hz] * 2)
+    _harvest(tmp_path, frames, [hz])
 
 
 def test_noise(tmp_path):
-    assert _harvest(tmp_path, [], GRID) == []
+    _harvest(tmp_path, [], GRID)

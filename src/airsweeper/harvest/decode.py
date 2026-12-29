@@ -26,7 +26,6 @@ from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import ChannelDetector, Context
 from airsweeper.detectors.broadcast import BroadcastFm, RdsChecks, Service
 from airsweeper.detectors.mains import MainsBurst
-from airsweeper.detectors.widechirp import WideChirp, WideFrame
 from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Certainty, Evidence
 from airsweeper.naming import check
@@ -799,43 +798,6 @@ class _ScanFailure(Exception):
     """A bank failed outside a reader. Only the exception class may cross worker IPC."""
 
 
-def _widechirp_messages(rows: Results, rate: int) -> None:
-    """Choose among checked copies only, after all passes and restrictions."""
-    results = [row for (request, _), row in rows.items() if request.decoder == WideChirp.name]
-    messages = [item for row in results for kind, item in row.output if kind == "messages"]
-    messages.sort(key=lambda item: item["sample_offset"])
-    grouped = set()
-    owners = set()
-    for i, first in enumerate(messages):
-        if i in grouped:
-            continue
-        copies = [first]
-        for j in range(i + 1, len(messages)):
-            other = messages[j]
-            # A cut can miss two 256 us preamble chirps and still pass.
-            # Allow those plus grid rounding, well below the 16 ms frame.
-            if other["sample_offset"] - first["sample_offset"] > rate * 0.00053:
-                break
-            if (
-                j not in grouped
-                and other["duration_s"] == first["duration_s"]
-                and abs(other["measured_frequency_hz"] - first["measured_frequency_hz"]) <= 500
-            ):
-                copies.append(other)
-                grouped.add(j)
-        # Resolve midpoint ties to the lower tuning at 100 Hz resolution.
-        hz = round(sum(m["measured_frequency_hz"] for m in copies) / len(copies), -2)
-        owner = min(
-            copies,
-            key=lambda m: (abs(m["frequency_hz"] - hz), m["frequency_hz"], m["window_first"]),
-        )
-        owners.add(id(owner))
-    for row in results:
-        row.output = [
-            (kind, item) for kind, item in row.output if kind != "messages" or id(item) in owners
-        ]
-
-
 def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str | None]:
     # A narrow reader can finish before the wide classifier. Publish
     # nothing from an overlapping passband before the entire input is done.
@@ -944,8 +906,6 @@ def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, s
             for cut in row.cuts:
                 if cut.get("sigmf"):
                     publish_pair(staging, work, cut)
-        if work.retain and any(r.decoder == WideChirp.name for r in work.requests):
-            _widechirp_messages(rows, work.meta.rate_hz)
         neighbours.join(rows)
         if len(groups) > 1 and not errors:
             # The final (narrow) bank owns the join. Its frequency traces
@@ -1035,7 +995,9 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
             raise RecordingError("recording changed between channel passes")
         # A pass with only failed readers still consumed its share of the input.
         # Keep the individual errors and continue with the other tunings.
-        covered.update({r.tuning for r, _ in found} | {r.tuning for r in failed})
+        # A retired reader also completes its tuning without producing rows.
+        retired = {r.tuning for r in part.requests if r.decoder == "widechirp"}
+        covered.update({r.tuning for r, _ in found} | {r.tuning for r in failed} | retired)
         if index == 1:
             digest = checksum
         if not saved and not failed and index < len(groups):
@@ -1078,6 +1040,9 @@ def _scan(
         by_tune: dict[Tuning, list[Request]] = {}
         key_histories: dict[Tuning, signalling.KeyHistory] = defaultdict(signalling.KeyHistory)
         for request in work.requests:
+            # Keep old plans valid. The sweep alone reports receiver images.
+            if request.decoder == "widechirp":
+                continue
             if request.decoder not in EXTRA and missing_programs(readers[request.decoder]):
                 job.outcome(request.decoder, 0, failed=True)
                 errors[request] = "MissingTool"
@@ -1433,9 +1398,7 @@ def _scan(
                             onsets: list[int] = []
                             service: Service = {}
                             rds_checks = None
-                            if isinstance(detector, WideChirp):
-                                evidence_rows = detector.frames(channel)
-                            elif isinstance(detector, BroadcastFm):
+                            if isinstance(detector, BroadcastFm):
                                 rds_checks = RdsChecks()
                                 evidence_rows = detector.examine(
                                     channel, context, service=service, checks=rds_checks
@@ -1475,18 +1438,7 @@ def _scan(
                                     for kind, message in events.messages(
                                         meta, channel, name, evidence, work.retain
                                     ):
-                                        if isinstance(item, WideFrame):
-                                            message.update(
-                                                events.stamp(
-                                                    meta, channel, item.type, name, item.delay
-                                                )
-                                            )
-                                            message.update(
-                                                timing="measurement",
-                                                duration_s=item.duration,
-                                                measured_frequency_hz=item.measured_frequency_hz,
-                                            )
-                                        elif isinstance(item, MainsBurst):
+                                        if isinstance(item, MainsBurst):
                                             message.update(
                                                 events.stamp(meta, channel, name, name, item.delay)
                                             )
@@ -1674,7 +1626,7 @@ def _scan(
                         collector.finish()
                 except Exception as exc:  # noqa: BLE001 - same request boundary as feed
                     errors[req] = type(exc).__name__
-        if not rows and (by_tune or not errors):
+        if not rows and (by_tune or not work.requests):
             raise RecordingError("no complete samples")
         rows = {k: r for k, r in rows.items() if k[0] not in errors}
         errors = window_errors | errors
