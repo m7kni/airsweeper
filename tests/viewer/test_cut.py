@@ -3,10 +3,14 @@
 import hashlib
 import io
 import json
+import subprocess
+import sys
 import tarfile
 from contextlib import closing
 from dataclasses import replace
+from pathlib import Path
 
+import numpy as np
 import pytest
 from starlette.testclient import TestClient
 
@@ -112,6 +116,64 @@ def test_cut_matches_catalogue(shelf: Shelf, first: int, samples: int) -> None:
         metadata = tar.getmember("cut.sigmf-meta").size
     overhead = 4 * 512 + 512 * ((metadata + 511) // 512)
     assert len(response.content) == ((len(actual) + overhead + 10239) // 10240) * 10240
+
+
+@pytest.mark.parametrize("width", [RATE, 8000])
+def test_cut_preserves_float_archive(shelf: Shelf, tmp_path: Path, width: int) -> None:
+    rec, _, iq = prepared(shelf, message(0, seconds=0.04), float_scale=1.5)
+    folder = catalogue(shelf)
+    first, samples = RATE * 3 // 4, RATE // 2
+    low, high = CENTRE - width // 2, CENTRE + width // 2
+    out = tmp_path / "cut"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "airsweeper.cli",
+            "cut",
+            "--data",
+            str(shelf.root),
+            "--out",
+            str(out),
+            "--low",
+            str(low / 1e6),
+            "--high",
+            str(high / 1e6),
+            "--start",
+            "0.75",
+            "--seconds",
+            "0.5",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=20,
+    )
+    (file,) = out.glob("*.sigmf-data")
+    with TestClient(
+        create_app(folder, Config()), base_url="http://localhost", client=("127.0.0.1", 50000)
+    ) as client:
+        response = client.get(
+            "/api/cut",
+            params={"recording": 1, "low": low, "high": high, "start": 0.75, "seconds": 0.5},
+        )
+        assert response.status_code == 200, response.text
+        before, expected = pair(response.content)
+    assert file.read_bytes() == expected
+    if width == RATE:
+        assert (
+            expected == (iq[first : first + samples] * np.float32(1 / 1.5)).astype("<c8").tobytes()
+        )
+    query = {"first": first, "samples": samples, "low": low, "high": high, "frequency": CENTRE}
+    response = shelf.world.browser().get(f"{rec}/cut.tar", params=query)
+    assert response.status_code == 200, response.text
+    after, actual = pair(response.content)
+    for key in ("core:datatype", "core:sample_rate", "airsweeper:usable_hz"):
+        assert after["global"][key] == before["global"][key]
+    for key in ("core:sample_start", "core:frequency", "core:datetime"):
+        assert after["captures"][0][key] == before["captures"][0][key]
+    assert after["annotations"] == before["annotations"] == []
+    assert actual == expected
+    assert after["global"]["core:sha512"] == hashlib.sha512(expected).hexdigest()
 
 
 def test_cut_keeps_only_known_labels_for_the_same_visit(shelf: Shelf) -> None:

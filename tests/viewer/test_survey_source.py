@@ -25,11 +25,16 @@ FIRST = 1024
 COUNT = 4096
 
 
-def prepared(shelf: Shelf, *items: tuple) -> tuple[str, str, np.ndarray]:
+def prepared(
+    shelf: Shelf, *items: tuple, float_scale: float | None = None
+) -> tuple[str, str, np.ndarray]:
     shelf.load(*items)
     folder = shelf.root / "recordings"
     iq = carrier(np.random.default_rng(27), 2) * 0.25
     meta = Meta(NAME, "ci8", RATE, CENTRE, 0, START.isoformat(), "", synthetic=True)
+    if float_scale is not None:
+        meta = replace(meta, format="cf32_le", scale=float_scale)
+        iq[RATE - 1] = 1e-6 - 1e-6j
     prepare(shelf.root, write_iq(folder, meta, iq), lossless=True)
     rec = shelf.recording()
     shelf.world.pg.execute(
