@@ -348,12 +348,28 @@ to check signalling on the same channel as voice. The signalling reader
 uses the shared 48 kS/s input and can return messages and positions without
 starting the audio encoder. Include the voice reader separately for calls.
 
+After a valid checksum, `packet-e9ca` names a matching long header
+Homematic IP. Older eQ-3 systems may share it. The reader marks the body
+with `body_encrypted` and leaves it unread. It names a six-byte reply only
+when the same address pair appeared in such a frame in the previous
+100 ms of this read. It reports neither the addresses nor the counter
+as separate fields. The hopping reader estimates the centre from the
+alternating preamble, even when one tone dominates the payload.
+Both packet readers have been tested on real and synthetic recordings.
+
 Three FSK readers keep private partial messages with no check. Use
 `packet-slotted-fsk` for repeated slots, `packet-countdown-fsk` for a descending
 four-bit count and `packet-repeated-block-fsk` for repeated six-byte blocks.
 Choose a channel width of 22, 180 and 49 kHz respectively. They report no
 identity or physical reading. A missing interval means the reader could not
 confirm the next packet in the expected window.
+
+The repeated block reader names a weekly heating programmer when all
+seven days contain three valid on/off pairs in time order, or when at most
+92 of the 336 programme bits differ from a published factory setting.
+It keeps the result measured and reports no timetable or maker. Real and
+synthetic recordings tested the factory setting. Synthetic recordings
+also tested other valid programmes.
 
 The slotted reader learns forms within a cut. Slots start at zero. Only the
 first slot of the short schedule has two states. They are labels for a bit
