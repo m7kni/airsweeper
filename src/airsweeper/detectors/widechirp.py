@@ -148,7 +148,11 @@ def _frame(iq: NDArray, turn: int) -> tuple[int, int] | None:
     coarse = (
         np.median(lora._apart(up, 0, 2 * width)) + np.median(lora._apart(down, 0, 2 * width))
     ) / 4
-    fraction = float(advance) / (2 * np.pi)
+    # A simultaneous neighbour contributes its own phase advance to the
+    # unfiltered preamble. Measure only the component matching the checked
+    # reference, removing the within-symbol correction from the template.
+    pilots = pre @ (reference.conj() * phase[0])
+    fraction = float(np.angle(np.vdot(pilots[:-1], pilots[1:]))) / (2 * np.pi)
     offset = (round(coarse - fraction) + fraction) * SWEEP / SIZE
     return length, round(offset)
 

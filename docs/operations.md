@@ -275,6 +275,11 @@ The reader can use samples from later cuts to finish one. A saved-cut
 replay uses adjacent cuts as context without replacing their results. A gap
 can leave a packet incomplete.
 
+For `widechirp`, `frequency_hz` is the requested centre that owns the row.
+Use `fields.measured_frequency_hz` for the measured carrier. If several requests
+check the same frame, the nearest centre owns it. At the midpoint the lower
+centre wins, so the two values can differ by 100 kHz on a 200 kHz grid.
+
 Explicit and automatic voice readers decode once per minute with one second
 of context on either side when available. Busy banks share this read across
 their four-second intervals. Above 128 MiB of pending channel samples the
