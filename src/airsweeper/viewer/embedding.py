@@ -216,6 +216,7 @@ def _result(rows: list[dict]) -> dict:
         "date": str(latest["day"]),
         "field": latest["field"],
         "passage": latest["text"],
+        "passage_id": latest["digest"].hex(),
         "count": len(hearings),
         "first": hearings[-1]["t"],
         "last": hearings[0]["t"],

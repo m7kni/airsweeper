@@ -99,6 +99,7 @@ export function meaning(ctx) {
   }
   return {
     page, header, more: "More", one: ["likely match", "likely matches"], title: (item) => item.passage,
+    selectionId: (item) => item.passage_id,
     picked: (n) => ` (${count(n)} ${n === 1 ? "item" : "items"})`, picks: (item) => item.hearings.map(addressOf),
     row: (item, { before }) => result(ctx.address, item, before),
   };

@@ -440,8 +440,12 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   /** What an action gets. The marker lets it freeze the very list that is on the page. */
   function target() {
     if (picks.size) {
-      const items = [...picks.values()].flat();
-      return { items, count: items.length, address };
+      // Different readings can include the same hearing. Act on it only once.
+      const unique = new Map();
+      for (const group of picks.values()) {
+        for (const item of group) unique.set(`${item.key} ${item.rec}`, item);
+      }
+      return { items: [...unique.values()], count: unique.size, address };
     }
     // Only a list of items knows how many items all its matches are.
     const known = of === ITEMS && run.count.state === "exact";
@@ -496,7 +500,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   }
 
   function pickBox(row) {
-    const id = `${row.key} ${row.recording}`; // one key can be in two recordings
+    const id = of.selectionId ? of.selectionId(row) : `${row.key} ${row.recording}`;
     const box = h("input", {
       type: "checkbox", value: id, "aria-label": `Select: ${of.title(row).slice(0, 60)}`, "data-name": "select",
       disabled: Boolean(restoring),
