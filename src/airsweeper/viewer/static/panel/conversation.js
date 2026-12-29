@@ -246,7 +246,11 @@ export default {
       return `heard by ${copy.receiver || "another receiver"}${copy.freq_hz === null ? "" : ` at ${mhz(copy.freq_hz)}`}`;
     }
 
+    // Keep the editing control, its draft and selection while playback redraws the list.
+    // A policy refresh replaces the turns, so it cannot revive a forgotten name.
+    const editors = new WeakMap();
     function voice(turn) {
+      if (editors.has(turn)) return editors.get(turn);
       const range = turn.first_sample === null ? "" : ` · ${seconds(turn.first_sample / 16000)} to ${seconds(turn.stop_sample / 16000)}`;
       const even = Number(turn.label.split(" ")[1]) % 2 === 0;
       const tag = h("span", { class: `badge voice${even ? " even" : ""}` }, turn.name || turn.label, range);
@@ -260,7 +264,10 @@ export default {
           await send("POST", "/calls/voices", { profile: turn.profile, name: input.value });
           if (signal.aborted) return;
           for (const call of found.calls) {
-            for (const other of call.turns || []) if (other.profile === turn.profile) other.name = input.value.trim() || null;
+            for (const other of call.turns || []) if (other.profile === turn.profile) {
+              other.name = input.value.trim() || null;
+              editors.delete(other);
+            }
           }
           status.textContent = "Private name saved.";
           draw();
@@ -279,7 +286,9 @@ export default {
           forgetProfile.disabled = false;
         }
       }, { cls: "small danger" });
-      return h("details", {}, h("summary", {}, tag), h("form", { class: "voice-form", on: { submit } }, input, save, forgetProfile));
+      const editor = h("details", {}, h("summary", {}, tag), h("form", { class: "voice-form", on: { submit } }, input, save, forgetProfile));
+      editors.set(turn, editor);
+      return editor;
     }
 
     function line(call) {
@@ -322,6 +331,11 @@ export default {
     }
 
     function draw() {
+      // Remember focus before moving an editor from the previous row.
+      redraw(renderRows);
+    }
+
+    function renderRows() {
       const rows = [];
       let before;
       // A preferred copy can come after another tuning, or on the next page.
@@ -338,11 +352,9 @@ export default {
         before = call;
       }
       const rest = (n, side, words) => (n ? [button(`${count(n)} ${words}`, () => press(side), { cls: "link", name: side })] : []);
-      redraw(() => {
-        top.replaceChildren(...rest(found.earlier, "before", "earlier calls"));
-        bottom.replaceChildren(...rest(found.later, "after", "later calls"));
-        list.replaceChildren(...rows);
-      });
+      top.replaceChildren(...rest(found.earlier, "before", "earlier calls"));
+      bottom.replaceChildren(...rest(found.later, "after", "later calls"));
+      list.replaceChildren(...rows);
     }
 
     player.addEventListener("ended", () => go(at + 1));
