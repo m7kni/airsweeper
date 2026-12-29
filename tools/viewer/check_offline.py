@@ -146,6 +146,19 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
         return button.contains(document.elementFromPoint(left + width / 2, top + height / 2));
     }"""), "The Radio filter button is obscured after opening Stored data"
 
+    # As a checkbox scrolls under the toolbar, the centre of its exposed part can
+    # approach the toolbar edge. A 24px disc there must not hit another action.
+    assert page.locator(".results .pick input").first.evaluate("""box => {
+        const {left, width} = box.getBoundingClientRect();
+        const x = left + width / 2;
+        const bar = document.querySelector('.results .rbar');
+        const y = bar.getBoundingClientRect().bottom;
+        return [...bar.querySelectorAll('button, a[href], input')].every(action => {
+            const r = action.getBoundingClientRect();
+            return Math.hypot(Math.max(r.left - x, x - r.right, 0), y - r.bottom) >= 12;
+        });
+    }"""), "A toolbar action crowds the selection column as results scroll"
+
 
 def check(page: Page, viewer: Viewer) -> None:
     exercise(page, viewer, False)
