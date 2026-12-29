@@ -12,14 +12,17 @@
 .trunked-timeline .timeline-axis span {
   position: absolute; left: var(--at); translate: -50% 0; font-variant-numeric: tabular-nums;
 }
+/* Marks share one grid cell so their labels size the lane without moving their time positions. */
 .trunked-timeline .timeline-track {
-  position: relative; height: 2rem; border-right: 1px solid var(--grid);
+  display: grid; grid-template-columns: minmax(0, 1fr); min-height: 2rem; padding-block: 3px;
+  border-right: 1px solid var(--grid);
   background: linear-gradient(to right, var(--grid) 1px, transparent 1px) 0 / 25% 100%;
 }
 .trunked-timeline .timeline-mark {
-  position: absolute; left: var(--at); top: 3px; width: var(--length); min-width: 3px; height: 26px;
+  grid-area: 1 / 1; align-self: start; position: relative; left: var(--at);
+  width: var(--length); min-width: 3px; min-height: 26px;
   border: 1px solid var(--link); border-radius: 5px; color: var(--link); background: var(--surface);
-  font-size: .875rem; line-height: 24px; text-decoration: none;
+  font-size: .875rem; line-height: max(24px, 1.5em); text-decoration: none;
 }
 .trunked-timeline .timeline-mark > span:not(.sr) {
   display: block; padding-inline: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

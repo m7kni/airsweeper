@@ -23,6 +23,9 @@
 .rbar .rline > .btn, .rbar .news { margin-left: auto; }
 .rbar .ck { padding-left: 8px; }
 .rbar .with { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 40px; padding: 3px 0 3px 8px; }
+@media (max-width: 640px), (max-height: 480px) {
+  .rbar { position: static; }
+}
 .results .row { scroll-margin-top: 150px; }
 .results [data-open] { scroll-margin-top: 150px; }
 .hidden-count { font-size: 14px; color: var(--ink-2); }
