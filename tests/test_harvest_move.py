@@ -59,6 +59,72 @@ def test_move_inventory(tmp_path):
     assert differences(new, changed, "observe") == []
 
 
+def test_move_reader_inputs(tmp_path):
+    from airsweeper.harvest.move import decide, differences
+
+    row = example(tmp_path, 3)
+    row["channels"] = ["200000000:15000:observe", "200015000:6000:metadata-dab"]
+    folder = tmp_path / "sealed"
+    recording.record({"release": "old"}, row, folder, folder)
+    digest = bundles.sha(folder / "manifest.json")
+    package = tmp_path / "package"
+    for source in (
+        "harvest/decode.py",
+        "harvest/store.py",
+        "harvest/events.py",
+        "detectors/broadcast.py",
+    ):
+        path = package / source
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# original\n")
+    tools = {
+        "runtime": {"python": "synthetic"},
+        "readers": {"metadata-dab": {}, "observe": {}, "former-reader": {}},
+    }
+    old = inventory(tmp_path, "old", package, tools)
+    (package / "detectors/broadcast.py").write_text("# changed\n")
+    scoped = inventory(tmp_path, "scoped", package, tools)
+    (package / "future.py").write_text("# new helper\n")
+    shared = inventory(tmp_path, "shared", package, tools)
+    assert differences(old, scoped, "former-reader") == ["detectors/broadcast.py"]
+    for name in ("observe", "metadata-dab"):
+        assert differences(scoped, shared, name) == ["future.py"]
+        assert differences(shared, scoped, name) == ["future.py"]
+    with bundles.immutable(folder / "harvest.db") as db:
+        report = decide(row, db, old, scoped, rerun=set(), keep={})
+        assert report["dependencies"] == []
+        assert report["readers"]["observe"] == {
+            "action": "rerun",
+            "reason": "detectors/broadcast.py",
+        }
+        assert report["readers"]["metadata-dab"]["action"] == "adopt", (
+            "unrelated reader marked stale"
+        )
+        Path(row["metadata"]).rename(tmp_path / "offline")
+        gone = decide(row, db, old, shared, rerun=set(), keep={})
+        assert gone["dependencies"] == []
+        for name in ("observe", "metadata-dab"):
+            assert gone["readers"][name] == {"action": "unavailable", "reason": "missing original"}
+    bundles.verify(folder, digest)
+
+
+def test_move_reader_inputs_exclude_planner(monkeypatch):
+    from airsweeper.harvest import decode, move
+
+    # The inventory and the saved build must agree about planner-only edits.
+    path = Path(move.__file__)
+    read = Path.read_bytes
+    old = decode.build("observe")
+    decode.build.cache_clear()
+    try:
+        monkeypatch.setattr(
+            Path, "read_bytes", lambda p: read(p) + (b"# edit" if p == path else b"")
+        )
+        assert decode.build("observe") == old, "move-only edit invalidated saved reader work"
+    finally:
+        decode.build.cache_clear()
+
+
 def test_move_overlap_and_disappearance(tmp_path):
     from airsweeper.harvest.move import decide
 
