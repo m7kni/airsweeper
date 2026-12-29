@@ -14,6 +14,10 @@ Every reply names its `source`: `stored` or `raw`.
 
 ## Unknown signals
 
+Choose **Survey groups** to see groups from the latest [saved survey](sweep.md). Select a group, then a frequency to see its visits. Follow a recording link to the observations. The totals count signals, not visits. The **Groups** tab instead compares recorded bursts. Its filters and manual changes do not affect the survey.
+
+`/api/v1/unknown/survey` returns groups by size and the count of ungrouped signals. Keep the returned `snapshot` when following `after` or opening a group by `number`. A group number belongs to one snapshot. Publishing the same survey again reuses its links. A null `ungrouped` means the import did not include group data, not that every signal had a match.
+
 `/api/v1/unknown` lists clear unidentified signals. Run `airsweeper viewer migrate` with your viewer configuration and let the worker index the recordings first. While `loading` is true you may see only part of the list. The separate `view=faint` lists energy bursts from the harvest, not empty windows or items you can tag.
 
 For an existing harvest, run `python -m airsweeper.harvest.cluster NODE.json indexes` as the loader to build the time index for faint energy. Replace `NODE.json` with your node configuration. Stop the old viewer and worker before running `airsweeper viewer migrate`. The migration releases the space used by the old copy of faint bursts and keeps clear signals and membership changes. Start the updated viewer and worker together.
