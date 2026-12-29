@@ -15,6 +15,14 @@ The separate server over the search copy has its own page, [the viewer's server]
 
 --------------------------------------------------------------------------------
 
+## Optional offline readers
+
+Explicit offline modes can run a local helper on a single channel. They use the
+same private output path as other data modes but are not part of the harvest
+registry. Installing a helper does not change which decoder reads an existing
+mode. A failed helper is an error, not an empty observation. See the
+[listen guide](../listen.md#choose-an-offline-decoder-explicitly).
+
 ## Offline voice export
 
 `listen` is an explicit offline operation outside the recorder, examiner, catalogue and web page.

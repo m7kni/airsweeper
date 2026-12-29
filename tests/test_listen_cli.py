@@ -60,7 +60,9 @@ def test_listen_mode_parity(capsys):
     voice = listen.FLAGS.keys()
     data = set(listen.DATA_MODES)
     aviation = {"acarsdec", "dumpvdl2", "dumphfdl", "readsb"}
+    offline = {"ft4-lib", "ft8-lib", "freedv-rade", "rds2", "meshcore-soft", "acars-apps"}
     modes = {
+        *offline,
         "auto",
         "aprs",
         "rds",
@@ -99,9 +101,9 @@ def test_listen_mode_parity(capsys):
     assert packet_names <= decode.PACKETS
     listen_names = {f"listen-{mode}" for mode in decode.AUDIO | amateur.AMATEUR | decode.SIGNALLING}
     assert listen_names | packet_names <= decode.EXTRA
-    assert {f"{prefix}-{name}" for name in aviation for prefix in ("listen", "packet")}.isdisjoint(
-        decode.EXTRA
-    )
+    for name in aviation | offline:
+        assert {f"listen-{name}", f"packet-{name}"}.isdisjoint(decode.EXTRA)
+        assert name not in data
     assert {"listen-broadcast-fm", "listen-wefax", "packet-wefax"}.isdisjoint(decode.EXTRA)
 
     assert cli.main(["listen", "modes"]) == 0

@@ -17,7 +17,7 @@ MIN_CHIPS = MIN_SYMBOLS << min(lora.FACTORS)
 MIN_LINE_SHARE = 0.025
 
 
-def read(iq, rate, mode, *, owned=None):
+def read(iq, rate, mode, *, owned=None, soft=None):
     """Use all the samples for power and packet tails, but only own onsets in [start, stop)."""
     if mode not in MODES:
         raise ValueError("unknown mesh profile")
@@ -82,7 +82,8 @@ def read(iq, rate, mode, *, owned=None):
         # Only a neighbour whose preamble reaches this cut can duplicate a weak onset.
         if not first <= a < stop and (header is None or header < first):
             continue
-        row = _frame(iq[a : b + round(rate / best.bandwidth_hz * 4)], rate, mode, best, inverted, a)
+        samples = iq[a : b + round(rate / best.bandwidth_hz * 4)]
+        row = _frame(samples, rate, mode, best, inverted, a, soft=soft)
         if row:
             if first <= a < stop:
                 rows.append(row)
@@ -101,7 +102,7 @@ def read(iq, rate, mode, *, owned=None):
         pos = bisect_left(headers, header - margin)
         if pos < len(headers) and headers[pos] <= header + margin:
             continue
-        row = _frame(iq[a:], rate, mode, best, inverted, a, start=start)
+        row = _frame(iq[a:], rate, mode, best, inverted, a, start=start, soft=soft)
         if row and row[2]["type"] == "PHY frame":
             seen.add(start)
             rows.append(row)
@@ -163,7 +164,7 @@ def _weak(iq, rate, first, stop):
                                 )
 
 
-def _frame(samples, rate, mode, best, inverted, a, *, start=None):
+def _frame(samples, rate, mode, best, inverted, a, *, start=None, soft=None):
     if start is None:
         start = a
     bw, sf = best.bandwidth_hz, best.factor
@@ -178,9 +179,11 @@ def _frame(samples, rate, mode, best, inverted, a, *, start=None):
         return None
     assert best.header is not None
     length, code, flag = best.header
-    body = lora_body.payload(samples, best, rate=rate, inverted=inverted)
+    if soft is not None and (mode != "meshcore" or not flag or sf != 8):
+        return None
+    body = lora_body.payload(samples, best, rate=rate, inverted=inverted, soft=soft)
     retry = False
-    if body is None and flag and sf >= 7:
+    if body is None and flag and sf >= 7 and soft is None:
         body = lora_body.payload(samples, best, rate=rate, inverted=inverted, retry=True)
         retry = body is not None
     checked = flag and body is not None

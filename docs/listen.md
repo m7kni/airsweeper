@@ -525,6 +525,23 @@ Use the private database and data export options together, as in the `mpt` examp
 
 `vdl2` keeps checked link addresses and frame details, including XID groups, ISO 8208 headers and ACARS envelope lengths. These addresses are not verified aircraft identities. It does not read application messages or positions.
 
+### Choose an offline decoder explicitly
+
+These modes need `--save-data` and `--database`. They do not change the ordinary
+readers, even when both programs are installed. The harvest does not select them.
+Keep the database private. A missing or failed program makes the command fail.
+
+| Mode | Program on PATH | Result |
+| --- | --- | --- |
+| `ft4-lib`, `ft8-lib` | `decode_ft8` from ft8_lib | Checked slots at the USB dial frequency. The sync score is not a signal-to-noise ratio. |
+| `freedv-rade` | `rade_rx_iq` | RADE V2 modem output counts only. No features or speech are saved. |
+| `rds2` | `redsea` | Multiplex stream, group, programme code and transfer size when present. No audio, text or transferred files. |
+| `acars-apps` | `decode_acars_apps` from libacars | Application type only, from a complete checked ACARS block with a passing application CRC. |
+| `meshcore-soft` | `meshcore-phy` | SF8 frame measurements with soft symbol decisions and a passing payload CRC. |
+
+Supply the programs separately. The adapter checks used invented signals and
+stand-in programs, not real recordings or an installed decoder image.
+
 ### Optional offline aviation readers
 
 `airsweeper detectors` shows which optional programs on PATH pass the offline probe.

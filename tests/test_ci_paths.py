@@ -193,6 +193,11 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
         (("src/airsweeper/listen_tones.py",), SMOKE),
         (("src/airsweeper/detectors/cc50.py",), SMOKE),
         (("src/airsweeper/detectors/sensors.py",), SMOKE),
+        # The command now imports these readers through the offline adapters.
+        pytest.param(("src/airsweeper/listen_acars.py",), SMOKE - {"bench"}, id="apps-acars"),
+        pytest.param(("src/airsweeper/listen_mesh.py",), SMOKE - {"bench"}, id="soft-mesh"),
+        pytest.param(("src/airsweeper/lora_body.py",), SMOKE, id="soft-body"),
+        pytest.param(("src/airsweeper/lorawan.py",), SMOKE, id="soft-header"),
         (
             (
                 "src/airsweeper/listen_mesh.py",
@@ -200,7 +205,7 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
                 "src/airsweeper/lorawan.py",
                 "tests/test_listen_mesh.py",
             ),
-            {"ordinary", "image"},
+            SMOKE,
         ),
         (
             ("src/airsweeper/live/dsp.py", "tests/live/test_dsp.py"),

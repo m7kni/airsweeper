@@ -192,8 +192,56 @@ def _fldigi(iq, rate, mode):
         )
 
 
+def _rade(iq, rate):
+    """Count RADE V2 modem outputs. Never save features or synthesise speech."""
+    from airsweeper import diagnostics
+
+    samples = signal.resample_poly(iq, 8000, rate).astype(np.complex64)
+    # rade_rx_iq creates eoo_rx.f32 even with stdout discarded. Unlike
+    # capture(), this job must never collect the modem's feature stream.
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            result = diagnostics.run_program(
+                ["rade_rx_iq", "--v2", "-v", "0"],
+                input=samples.tobytes(),
+                cwd=folder,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=45,
+                check=True,
+                env=diagnostics.decoder_env(HOME=folder),
+            )
+        except FileNotFoundError:
+            raise ReaderError("FreeDV RADE needs rade_rx_iq on PATH") from None
+        except OSError, subprocess.SubprocessError:
+            raise ReaderError("FreeDV RADE modem failed") from None
+    summary = re.search(
+        rb"(?m)^Processed (\d+) input OFDM symbols, (\d+) valid outputs$", result.stderr
+    )
+    if (
+        not summary
+        or len(summary[1]) > 9
+        or len(summary[2]) > 9
+        or int(summary[2]) > int(summary[1])
+    ):
+        raise ReaderError("unexpected rade_rx_iq summary")
+    if count := int(summary[2]):
+        yield (
+            0.0,
+            None,
+            {
+                "type": "freedv-rade",
+                "variant": "v2",
+                "certainty": "measured",
+                "modulation": "ofdm",
+                "duration_s": len(iq) / rate,
+                "measurements": [_measure("valid_outputs", count, "frames")],
+            },
+        )
+
+
 def _run(audio, slot, mode, hz):
-    flag, period = _WSJT[mode]
+    flag, period = _WSJT[mode.removesuffix("-lib")]
     stamp = "%y%m%d_%H%M.wav" if mode == "wspr" else "%y%m%d_%H%M%S.wav"
     filename = datetime.fromtimestamp(slot, UTC).strftime(stamp)
     args = (
@@ -203,11 +251,15 @@ def _run(audio, slot, mode, hz):
     )
     if mode.startswith("js8"):
         args = ["js8", "-8", "-b", flag, "-m", "1"]
+    if mode.endswith("-lib"):
+        args = ["decode_ft8", "-ft4"] if mode == "ft4-lib" else ["decode_ft8"]
     with tempfile.TemporaryDirectory() as folder:
         wavfile.write(Path(folder) / filename, 12000, audio)
         try:
             result = capture([*args, filename], cwd=folder, timeout=45, OMP_NUM_THREADS="1")
         except OSError, subprocess.SubprocessError:
+            if mode.endswith("-lib"):
+                raise ReaderError("decode_ft8 failed") from None
             raise ReaderError("WSJT-X decoder failed") from None
         return result.stdout.decode("ascii", errors="replace").splitlines()
 
@@ -282,7 +334,8 @@ def _wspr_message(words):
 
 
 def _slots(iq, rate, mode, start, hz):
-    period = _WSJT[mode][1]
+    lightweight = mode.endswith("-lib")
+    period = _WSJT[mode.removesuffix("-lib")][1]
     epoch = start.timestamp()
     slot = epoch - epoch % period
     while slot < epoch + len(iq) / rate:
@@ -303,14 +356,17 @@ def _slots(iq, rate, mode, start, hz):
         part = sound[: len(audio) - a]
         audio[a : a + len(part)] = part * (30000 / max(1e-12, float(abs(part).max())))
         for index, line in enumerate(_run(audio, when, mode, hz)):
+            if lightweight and "while unpacking!" in line:
+                continue
             row = line.split()
             if len(row) < 6 or not re.fullmatch(r"\d{4,6}", row[0]) or line.rstrip().endswith("?"):
                 continue
             try:
-                snr, dt, freq = int(row[1]), float(row[2]), float(row[3])
+                snr = float(row[1]) if lightweight else int(row[1])
+                dt, freq = float(row[2]), float(row[3])
             except ValueError:
                 continue
-            if not np.isfinite([dt, freq]).all():
+            if not np.isfinite([snr, dt, freq]).all():
                 continue
             parties = []
             metrics = [_measure("snr", snr, "dB"), _measure("time_offset", dt, "s")]
@@ -366,6 +422,13 @@ def _slots(iq, rate, mode, start, hz):
             check = (
                 "WSJT-X LDPC and CRC" if mode in ("ft8", "ft4", "msk144", "fst4", "fst4w") else None
             )
+            if lightweight:
+                # ft8_lib prints half the sync score, not a calibrated SNR.
+                check = "ft8_lib LDPC and CRC-14"
+                metrics[:2] = [
+                    _measure("sync_score", 2 * snr, "points"),
+                    _measure("slot_offset", dt, "s"),
+                ]
             if mode.startswith("js8"):
                 check = "JS8 LDPC and CRC-12"
             yield (
@@ -374,7 +437,7 @@ def _slots(iq, rate, mode, start, hz):
                 {
                     "text": text,
                     "type": mode,
-                    "snr_db": snr,
+                    **({} if lightweight else {"snr_db": snr}),
                     "parties": parties,
                     "frequency_hz": hz + freq,
                     "slot_index": index,
@@ -406,7 +469,7 @@ def _wsjt(iq, rate, mode, start, hz):
                 contacts[pair] = (delay, chain)
                 item["contact_slots"] = chain
             yield delay, check, item
-        if found or mode not in ("ft8", "ft4", "msk144", "fst4", "fst4w"):
+        if found or mode.removesuffix("-lib") not in ("ft8", "ft4", "msk144", "fst4", "fst4w"):
             break
 
 

@@ -34,11 +34,9 @@ DETECTORS = {
 READERS = {
     f"src/airsweeper/listen_{name}.py"
     for name in [
-        "acars",
         "dme",
         "enocean",
         "ffsk_sync",
-        "mesh",
         "meters",
         "nav_ident",
         "packet_fec",
@@ -48,7 +46,7 @@ READERS = {
         "satellite",
         "vdlreader",
     ]
-} | {"src/airsweeper/lora_body.py", "src/airsweeper/lorawan.py"}
+}
 
 # Includes indirect fixture imports from tools.viewer and tests.viewer.data.
 SHARED = {
@@ -120,6 +118,8 @@ BACKEND = {
     "folding.py",
     "gen2.py",
     "keying.py",
+    "lora_body.py",
+    "lorawan.py",
     "maintain.py",
     "merge.py",
     "model.py",
