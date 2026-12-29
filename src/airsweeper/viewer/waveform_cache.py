@@ -104,6 +104,20 @@ async def store(
     return result.rowcount == 1
 
 
+async def indexed(
+    conn: AsyncConnection, items: list[tuple[UUID, str]], space: str
+) -> list[dict[str, str]]:
+    """Intersect a bounded result page with the current sealed index."""
+    if not items:
+        return []
+    rows = await conn.execute(
+        f"""SELECT e.recording,e.key {_CURRENT}
+        AND (e.recording,e.key) IN (SELECT * FROM unnest(%s::uuid[],%s::text[]))""",
+        (space, [rec for rec, _ in items], [key for _, key in items]),
+    )
+    return [{"recording": rec.hex, "key": key} async for rec, key in rows]
+
+
 async def neighbours(
     conn: AsyncConnection, recording: UUID, key: str, space: str | None
 ) -> list[Candidate]:

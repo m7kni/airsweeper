@@ -77,14 +77,17 @@ const unread = h("span", { class: "badge", hidden: true }, digits, unreadLabel);
 // The sidebar can be closed on a phone. This status stays in the accessibility tree.
 const unreadStatus = h("div", { id: "unread-status", class: "sr", role: "status", "aria-atomic": "true" });
 document.body.append(unreadStatus);
-let badgeRequest = 0;
+let readingBadge = false;
+let badgeDue = false;
 let lastUnread = 0;
 async function refreshBadge() {
   if (document.hidden) return;
-  const request = ++badgeRequest;
+  if (readingBadge) { badgeDue = true; return; }
+  readingBadge = true;
+  badgeDue = false;
   try {
     const { unread: count } = await get("/alerts/count");
-    if (request !== badgeRequest) return;
+    if (badgeDue) return;
     unread.hidden = !count;
     if (count === lastUnread) return;
     const words = `${count} unread ${count === 1 ? "alert" : "alerts"}`;
@@ -93,9 +96,12 @@ async function refreshBadge() {
     unreadStatus.textContent = words;
     lastUnread = count;
   } catch {
-    if (request !== badgeRequest) return;
+    if (badgeDue) return;
     unread.hidden = true;
     if (unreadStatus.textContent) unreadStatus.textContent = "";
+  } finally {
+    readingBadge = false;
+    if (badgeDue) refreshBadge();
   }
 }
 const drawSidebar = startSidebar(unread);

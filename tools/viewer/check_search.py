@@ -1214,11 +1214,14 @@ def news_after_coming_back(page: Page, viewer: Viewer) -> None:
     settled(page)
     page.evaluate(QUIET)
     before, news = page.evaluate(STATE)["keys"], page.locator(".news")
-    arrive(viewer, "news one", "Just now: one")
+    # Hold the request before the commit. Its hint wakes the list without a timer tick.
+    from tools.viewer.check_player import until
+
     page.evaluate(HOLD_THESE, ["arrivals"])
-    page.clock.fast_forward(31_000)
-    wait_for(page, lambda: page.evaluate("window.open_.arrivals") > 0, "nobody looked")
+    arrive(viewer, "news one", "Just now: one")
+    until(page, "window.open_.arrivals > 0")
     leave(page)
+    page.clock.fast_forward(31_000)
     page.evaluate("window.letGo('go')")
     come_back(page)
     expect(news).to_contain_text("1 new item")
@@ -1228,12 +1231,16 @@ def news_after_coming_back(page: Page, viewer: Viewer) -> None:
     page.clock.fast_forward(31_000)
     come_back(page)
     expect(news).to_contain_text("2 new items")
-    # Before that time nobody asks again, and what was said stays.
+    # With no change the previous notice stays. A hint while away wakes the
+    # list on return even before the next poll, without replacing any rows.
     leave(page)
-    arrive(viewer, "news three", "Just now: three")
     come_back(page)
     page.evaluate(QUIET)
     expect(news).to_contain_text("2 new items")
+    leave(page)
+    arrive(viewer, "news three", "Just now: three")
+    come_back(page)
+    expect(news).to_contain_text("3 new items")
     assert page.evaluate(STATE)["keys"] == before
     settled(page)
     catch_up(viewer)

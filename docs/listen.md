@@ -8,7 +8,7 @@ reader: operator
 
 Run `listen` only on recordings you have authority to decode. It saves speech, identifiers, times and positions in a private folder. Read [law and privacy](law-and-privacy.md) first.
 
-Install airsweeper beside the recordings. The container includes [FFmpeg](https://ffmpeg.org/) with MP3 and AAC encoders. Outside the container, put FFmpeg with libmp3lame or AAC on your PATH. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) separately with per-call WAV files, the event journal and Codec2 for M17. Check the [licences and patent notice](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md). APRS needs neither program.
+[Install airsweeper](getting-started.md#install-from-source) on the machine that can read the recordings. The container includes [FFmpeg](https://ffmpeg.org/) with MP3 and AAC encoders. Outside the container, put FFmpeg with libmp3lame or AAC on your PATH. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) separately with per-call WAV files, the event journal and Codec2 for M17. Check the [licences and patent notice](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md). APRS needs neither program.
 
 External radio decoders use your `PATH` and the settings supplied for that decoder. Install their libraries where the system can find them without extra shell variables. The standalone and pooled voice readers still accept `AIRSWEEPER_VOCODER=legacy`.
 
@@ -271,13 +271,29 @@ reader tries this form only on a marked block that fails the standard check, and
 vendor’s default word, which [DSD-FME](https://github.com/lwvmobile/dsd-fme/blob/audio_work/src/crypt-md5.c)
 publishes. It covers control blocks, data headers, privacy headers, voice headers and terminators.
 Such a row has `access_restricted`. This is not encryption, which is still read from the message
-itself. Embedded link control and multi-block headers of this form are not read. The data, privacy
-and voice headers have only been tested on made-up transmissions.
+itself. Embedded link control, multi-block control headers and confirmed data blocks of this form
+are not read, as neither DSD-FME nor US patent 8,914,699 B2 confirms their check. The data,
+privacy and voice headers have only been tested on made-up transmissions.
 
 On a system with a word of its own, every such message counts as a failed CRC, and the reader
 saves nothing of it. Clear signals with failures only point to this. Weak signals fail now and
 then and pass in between. If you run that system, or may test it, and you were given its word,
 put the word in a keyring.
+
+### Unverified data announcements
+
+Where a system uses a custom access word or a signalling CRC fails, the reader still keeps
+corroborated `data preamble` and IP `packet header` announcements as failed partial rows
+(`partial_decode` with `reason="check_failed"` and `passed=false`). Every kept burst must pass its
+sync, slot code and BPTC(196,96) product code with zero bit errors, carry either clear reserved
+bits or Motorola’s restricted-access mark (`R(2)=1`, stored as `access_restricted`), and match an
+adjacent repeat, preamble countdown or following header on the same slot and colour.
+
+Only announcement fields (`type`, `slot`, `colour`, `group`, `blocks`, plus `packet_format`, `sap`
+and `access_restricted` where set) are kept. Radio addresses, raw check bytes and the data blocks
+that follow are never unpacked, and no party, link, position, measurement or alert comes from such
+a row. Checked bursts always take precedence over partial rows. `listen_dmr.announcement_candidates`
+runs this check on its own, and `listen_dmr.read(..., partial_announcements=False)` turns it off.
 
 ### Use your own access words
 
@@ -355,7 +371,7 @@ failure totals. The decoder name and version travel with each row.
 ## Save paging data
 
 For authorised recordings, use `--mode pocsag` or `--mode flex` with both
-`--save-data` and `--database calls/listen.db`. POCSAG is built in and can correct up to two bits per word.
+`--save-data` and `--database calls/listen.db`. POCSAG is built in.
 For FLEX, install multimon-ng with the FLEX_NEXT demodulator. Tests used
 version 1.6.2. The reader saves private pages and recipient addresses in
 SQLite without printing decoder output.
@@ -368,6 +384,17 @@ compares a fixed clock with one fitted to the signal for each POCSAG
 address slot or FLEX phase. Conflicting text may be withheld. A word check
 does not guarantee every character. FLEX routing and service fields are
 kept separately from text.
+
+The POCSAG reader accepts a one-bit repair on an address or an idle word.
+It allows two-bit repairs only in message data. If the end is unclear, a batch
+fails, sync spacing changes or the recording stops mid-page, the reader keeps
+the checked recipient as `uncertain` and withholds the text. A sync word can
+have one or two wrong bits only one batch either side of an exact sync.
+
+Some transmitters fill spare slots with the same address word. The reader and
+detector treat three or more consecutive copies in one batch as idle unless
+message data follows in that batch. This can hide a run of identical tone
+calls across frames. A single high address or a pair of tone calls still counts.
 
 A FLEX system with nothing to send can stop each frame after its first block.
 The reader gives such a frame as `type=idle`, with its cycle and frame number and no
@@ -488,6 +515,8 @@ execution after a pool error.
 
 ## What it reads
 
+Run `airsweeper listen modes` for the names accepted by `--mode`, grouped by family. This lists readers, not installed programs or successful tests. A [sweep detector](detectors.md) can recognise a waveform without reading a message. A test with invented samples or a stand-in program does not prove reception on a real signal. See [amateur mode tests](#what-has-worked) for examples of that distinction.
+
 Use one-channel SigMF at 12 kS/s to 1 GS/s with a frequency and start time. Keep the data beside its metadata. The reader follows links and accepts plain or zstd-compressed `ci8`, `cu8`, `ci16_le` and `cf32_le`. The `listen.sqlite` index in the data folder caches folder listings and recording headers. You can remove it between runs.
 
 The reader prefers a narrow recording that covers the whole requested interval. It takes simultaneous channels from one transform of each block. For the largest recording, allow eight scratch bytes per channel sample plus decoder files. That is 384 kB/s at 48 kS/s, 1.92 MB/s for broadcast FM and 64 MB/s at 8 MS/s for television.
@@ -517,7 +546,7 @@ The command creates a private output folder. If you supply an existing folder, o
 
 Keep the private `.listen.jsonl` checkpoint with the reports. It includes sensitive data such as positions. Database exports keep checkpoints in SQLite. Repeat the command to retry failures and skip completed stretches, including silent channels. You can add recordings or frequencies. Changing inputs, time limits, mode or format can export a call twice. Start a new folder if the checkpoint is missing.
 
-Synthetic tests cover sync for all listed voice modes, output handling and the M17 audio path. The DMR timeout retry is tested with a synthetic channel and a simulated voice reader. The optional FreeDV test exercises the Codec2 modem separately. FreeDV is not yet a listen mode.
+Synthetic tests cover sync for all listed voice modes, output handling and the M17 audio path. The DMR timeout retry is tested with a synthetic channel and a simulated voice reader. The optional FreeDV test exercises the Codec2 modem separately. The explicit `freedv-rade` mode reports modem output counts, not speech.
 
 ## Keep results in a private database
 
@@ -564,8 +593,10 @@ Keep the database private. A missing or failed program makes the command fail.
 | `acars-apps` | `decode_acars_apps` from libacars | Application type only, from a complete checked ACARS block with a passing application CRC. |
 | `meshcore-soft` | `meshcore-phy` | SF8 frame measurements with soft symbol decisions and a passing payload CRC. |
 
-Supply the programs separately. The adapter checks used invented signals and
-stand-in programs, not real recordings or an installed decoder image.
+The image supplies `meshcore-phy` and `decode_acars_apps` for the last two modes.
+The image check runs the installed command on invented recordings and verifies the
+results in a disposable database. It does not use a radio. For the other modes,
+[build the optional programs locally](operator-decoders.md).
 
 ### Optional offline aviation readers
 
@@ -952,7 +983,7 @@ Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. E
 
 #### Test a local packet rule
 
-To try a rule without installing it, copy the [length-prefixed 2-FSK example](../src/airsweeper/data/packets/fsk-length-30k.toml) to `trial.toml`. Set the sync bytes and bounds for your signal. Omit `crc` if the packet has no check. Both commands run the same test:
+To try a rule without installing it, copy the [length-prefixed 2-FSK example](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/data/packets/fsk-length-30k.toml) to `trial.toml`. Set the sync bytes and bounds for your signal. Omit `crc` if the packet has no check. Both commands run the same test:
 
 ```sh
 airsweeper analyse packet trial.toml burst.sigmf-meta
@@ -1060,7 +1091,7 @@ Readings are of one call when they share type, both parties, slot, carrier and
 at least half of the shorter reading's time. Audio stays when that is not
 certain, such as with an unknown party. Checked DSD positions use matching native frames or a
 transmission range. Tests of this attribution use synthetic input and decoder
-stand-ins. FreeDV has a Codec2 loopback test only in this tree.
+stand-ins. The Codec2 loopback test does not establish FreeDV speech reception.
 
 ## Voice synthesis on Linux
 

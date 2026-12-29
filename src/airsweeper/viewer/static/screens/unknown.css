@@ -1,7 +1,7 @@
 .unknown-body { margin-top: 1rem; }
 .unknown-body .acts { margin-block: .7rem; }
 .unknown-body :is(p, h2) { margin: 0; overflow-wrap: anywhere; }
-.unknown-body .cards { grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); margin-block: .75rem; align-items: start; }
+.unknown-body .cards { grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr)); margin-block: .75rem; align-items: start; }
 .unknown-body .cards p:not(.quiet) { min-height: 3em; }
 .unknown-body .cards .card { display: grid; gap: .5rem; min-width: 0; height: auto; }
 .unknown-title { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
@@ -24,6 +24,10 @@
 .unknown-table :is(small, b) { display: block; }
 .unknown-table .unknown-base { background: var(--wash); }
 .unknown-hidden { margin-bottom: .75rem; }
-.unknown-noise p { width: 15rem; margin-block: .35rem; }
+.unknown-noise p { width: min(15rem, 100%); margin-block: .35rem; }
 .unknown-delta { color: var(--link); font-weight: 650; }
 .unknown-body li { overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  .unknown-fields { grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr)); }
+}

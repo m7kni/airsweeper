@@ -68,7 +68,7 @@ def test_paging_export(tmp_path, monkeypatch, mode, capsys):
     with closing(sqlite3.connect(db)) as conn:
         rows = conn.execute("select fields from messages where passed=1").fetchall()
     item = json.loads(rows[0][0])
-    assert item["decoder"] == "listen_paging" and item["decoder_version"] == 4
+    assert item["decoder"] == "listen_paging" and item["decoder_version"] == 5
     if mode == "flex":
         assert len(rows) == 2
         assert item["decoded"]["text"] == "example"
@@ -579,3 +579,50 @@ def test_flex_restart_keeps_whole_and_burst_phases(monkeypatch):
         "01.001.B",
         "01.001.C",
     ]
+
+
+def _page_rows(*blocks):
+    bits = np.concatenate([np.tile([1, 0], 288), *blocks, np.tile([1, 0], 32)])
+    iq = fm(paging._hold(4500 * (1 - 2.0 * bits), 1200), paging.RATE)
+    rows, _ = listen_paging.read(iq, paging.RATE, "pocsag")
+    return [(bool(check), row["text"], row.get("certainty")) for _, check, row in rows]
+
+
+def test_filler_ends_a_page_but_a_high_address_pair_still_rings():
+    high = paging._bch(bits_of((1 << 20) - 1, 21))
+    filler = paging._bch(bits_of((1 << 20) - 9, 21))
+    _, words = paging._pocsag_message(np.random.default_rng(3), 0)
+    rows = _page_rows(bits_of(paging.POCSAG_SYNC, 32), high, high, *words, *[filler] * 11)
+    assert rows == [(True, "", None)] * 2 + [(True, paging.DIGITS.ljust(10), None)]
+
+
+@pytest.mark.parametrize("end", ["gap", "failed", "eof", "address", "idle"])
+def test_unproven_end_keeps_only_the_recipient(end):
+    sync = bits_of(paging.POCSAG_SYNC, 32)
+    idle = bits_of(paging.POCSAG_IDLE, 32)
+    _, words = paging._pocsag_message(np.random.default_rng(3), 0)
+    first = [sync, *[idle] * (16 - len(words)), *words]
+    damaged = (idle if end == "idle" else words[0]).copy()
+    damaged[:2] ^= 1
+    tail = {
+        "gap": [idle, sync, *[idle] * 16],
+        "failed": [sync, *[np.zeros(32)] * 16],
+        "eof": [],
+        "address": [sync, damaged, *[idle] * 15],
+        "idle": [sync, damaged, *[idle] * 15],
+    }
+    assert _page_rows(*first, *tail[end]) == [(False, None, "uncertain")]
+
+
+@pytest.mark.parametrize("errors", [1, 2])
+def test_damaged_sync_needs_an_exact_neighbour(errors):
+    sync = bits_of(paging.POCSAG_SYNC, 32)
+    damaged = bits_of(paging.POCSAG_SYNC ^ ((1 << errors) - 1), 32)
+    idle = bits_of(paging.POCSAG_IDLE, 32)
+    _, words = paging._pocsag_message(np.random.default_rng(3), 0)
+    page = [damaged, *words, *[idle] * 13]
+    empty = [sync, *[idle] * 16]
+    assert _page_rows(*page) == []
+    expected = [(True, paging.DIGITS.ljust(10), None)]
+    assert _page_rows(*empty, *page) == expected
+    assert _page_rows(*page, *empty) == expected

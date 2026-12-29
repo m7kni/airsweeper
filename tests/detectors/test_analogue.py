@@ -137,3 +137,22 @@ def test_pulsed_comb_edges_are_not_speech(seed: int, centre: int) -> None:
     found = analyse(_scene("comb-pulsed", seed), centre, 3.0, seed, detectors=[*OWN, "pulsed-comb"])
     assert any(o.named.type == "comb-pulsed" for o in found)
     assert not [o.named.type for o in found if o.named.type in OWN]
+
+
+@pytest.mark.parametrize("modulation", ["steady", "pulsed", "am"])
+def test_separate_fm_transmissions(modulation: str) -> None:
+    def make(rng: np.random.Generator, seconds: float) -> np.ndarray:
+        iq = nfm(rng, seconds, "ctcss")
+        t = np.arange(iq.size) / 48_000
+        iq[t < 1] *= 0.55
+        iq[(t >= 1) & (t < 2)] = 0
+        if modulation == "am":
+            iq *= 1 + 0.6 * np.sin(2 * np.pi * 400 * t)
+        if modulation == "pulsed":
+            iq[np.sin(2 * np.pi * 500 * t) < 0] = 0
+        return iq
+
+    voice = Generator("v", 48_000, 9000, (0, 0), make)
+    found = analyse([Placement(voice, 446_050_000, 25)], 446_000_000, 3.0, detectors=OWN)
+    assert found
+    assert any(evidence(o, "nfm-voice") for o in found) == (modulation == "steady")

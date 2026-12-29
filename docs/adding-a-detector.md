@@ -1,12 +1,12 @@
 ---
-description: The five files that teach airsweeper a new signal, and the rules for each.
+description: Where sweep detectors, synthetic signals and measured quality belong when you teach airsweeper a new signal.
 kind: guide
 reader: contributor
 ---
 
 # Add a detector
 
-A family of signals has five files, and nothing else has to change:
+A standalone sweep detector family usually has the files below. A family can share a module with related signals. Reading individual packets needs a [separate reader](#add-a-packet-reader-too).
 
 | File | Holds |
 | --- | --- |
@@ -45,7 +45,7 @@ class Example:
 
 - **Decoded** needs a checksum or an error-correcting code that noise passes less than once in a million recordings. A sync word alone is **measured** at best. What only fits is **likely**.
 - **Never look at the band plan.** A detector must find a signal where nobody expects it.
-- **Facts are measurements.** Declare each fact in `facts` unless it is a shared field such as `carries` or `encrypted`. A call sign, address, number or position is never a fact. Message text goes in `content`, which is dropped unless the user asked for it.
+- **Facts are measurements.** Declare each fact in `facts` unless it is a field from `SHARED_FACTS` in `model.py`. A call sign, address, number or position is never a fact. Message text goes in `content`, which is dropped unless the user asked for it.
 - **A type that only says when a signal is on air** gets `timing = true` in its types file. Any other type is then a better name.
 - **Say what a name rests on.** Each type has `told_by` in its types file, one of the words in `NAMED_BY` in `model.py`, such as `marker` or `rate`. The page shows it. Decoded results show `checksum` unless the basis is `decoder`.
 - **A type told from its parent only by its settings**, such as a network on LoRa, gets `settings = true` and is **likely**. Report the parent as well. The page then shows the network, as likely.

@@ -97,7 +97,7 @@ label = "Si443x packet radio"
 kind = "signal"
 told_by = "marker"
 parent = "short-range-device"
-description = "Packets with a RadioHead RH_RF22 layout at 9600 or 4800 baud. The slower format can have a fixed length. The product is unknown."
+description = "Packets with a Si443x layout at 9600 or 4800 baud, with four header bytes, none, or a fixed length. The 9600-baud layout can carry Growatt inverter radio link messages."
 
 [telemetry-crc8]
 label = "433.916 MHz telemetry sensor"

@@ -23,3 +23,15 @@
 .ms-freq { cursor: ew-resize; stroke: #ffb85f; }
 .ms-time path:last-child, .ms-freq path:last-child { stroke-width: 2.5; filter: drop-shadow(0 0 2px #000); }
 .ms-plot .ms-hit { stroke: transparent; stroke-width: 14; }
+
+@media (max-width: 720px) {
+  .ms-body, .ms-pair { grid-template-columns: minmax(0, 1fr); }
+  .ms-labels { flex-wrap: wrap; gap: 4px 10px; }
+  .ms-axis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+  .ms-axis span { overflow-wrap: anywhere; }
+  .ms-axis span:nth-child(2) { text-align: center; }
+  .ms-axis span:last-child { text-align: end; }
+}
+@media (max-width: 480px) {
+  .ms-inputs, .ms-pair .ms-inputs { grid-template-columns: minmax(0, 1fr); }
+}

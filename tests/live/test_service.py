@@ -197,6 +197,8 @@ def test_sound_and_spectrum_are_of_the_chosen_channel(bench: Bench) -> None:
     with Events(bench.port, "/v1/radios/a/events") as events:
         [(_, seen), *_] = until(lambda: events.of("spectrum"), what="a spectrum")
     db = np.array(seen["db"])
+    mean = np.array(seen["mean"])
+    assert mean.shape == db.shape and (mean <= db).all()
     step = (seen["high_hz"] - seen["low_hz"]) / len(db)
     strongest = seen["low_hz"] + step * int(np.argmax(db))
     assert abs(strongest - VOICE_HZ) < 5_000

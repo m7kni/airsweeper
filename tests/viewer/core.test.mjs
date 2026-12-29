@@ -127,6 +127,13 @@ globalThis.FormData = class {
     return this.fields[Symbol.iterator]();
   }
 };
+// The stand-in has no layout, so its elements never deliver resize notifications.
+globalThis.ResizeObserver = class {
+  observe(target) {
+    assert.ok(target instanceof Element);
+  }
+  disconnect() {}
+};
 Object.defineProperty(globalThis, "localStorage", { value: { getItem: () => null, setItem() {} } });
 
 const load = (path) => import(new URL(path, STATIC));
@@ -169,6 +176,21 @@ test("a small complete waterfall level needs one paint per adjustment, including
   assert.equal((await read("mean")).bytes, first.bytes, "reusing a level should not invalidate its R8 texture");
   assert.equal(requests, 6);
   assert.deepEqual([...(await read("peak")).bytes], Array.from({ length: 15 }, (_, i) => 100 + i));
+});
+
+test("passive bit operations use complete octets and distinguish candidate checks", async () => {
+  const { transform, annotate, matches } = await load("core/bit-bench.js");
+  const digits = [..."123456789"].map((c) => c.charCodeAt(0).toString(2).padStart(8, "0")).join("");
+  assert.deepEqual(matches(digits + "11110100"), ["CRC-8/SMBUS"]);
+  assert.ok(matches(digits + "0011000111000011").includes("CRC-16/XMODEM"));
+  assert.deepEqual(matches(digits + "1111010"), []);
+  assert.equal(annotate("00111111", "A:4h B:4s"), "A = 0x3 · B = -1");
+  assert.throws(() => annotate("000", "A:4h"), /Not enough/);
+  assert.equal(transform("00000001", "Reflect bytes"), "10000000");
+  assert.equal(transform("010011", "Differential"), "11010");
+  assert.equal(transform("0110", "Manchester"), "01");
+  assert.throws(() => transform("11", "Manchester"), /opposite/);
+  assert.equal(transform(transform(digits, "PN9"), "PN9"), digits);
 });
 
 test("the waterfall uses logical pixels without a display scale", async () => {

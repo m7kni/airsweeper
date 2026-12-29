@@ -62,7 +62,11 @@ The command also lists signals that were perhaps made in the receiver or by elec
 
 ```sh
 airsweeper import /path/to/folder
+airsweeper analyse --once
+airsweeper quiet
 ```
+
+Import copies the pairs and queues them. Use a folder of pairs or give it one `.sigmf-meta` file to import a single recording. Run analysis against the same data folder. In a fresh catalogue, `quiet` should show a slice for the analysed input. A zero exit from `analyse --once` alone only means the queue has stopped.
 
 Use one SigMF channel and tuning, with at least 0.1 seconds of samples beside the metadata. Rates from 1 kS/s to 1 GS/s and formats `ci8`, `cu8`, `ci16_le`, `ci16_be`, `ci32_le`, `cf32_le` and `cf32_be` are accepted. For plain pairs, import can also centre `cu16_le` on zero and supply a zero Q component for real `ri16_le` or `rf32_le` samples. These conversions keep the original pair. Import keeps recognised fields such as gain, scale and gaps. It omits the author and position.
 
@@ -222,6 +226,8 @@ Use `--retain` for `observe`, any `listen-` reader or `--from-cache`.
 Channels for `packet-pocsag`, `packet-flex`, `packet-dmr`, `packet-dcs` and
 long amateur slots must be at most 25 kHz wide.
 
+These are examples for `--channel`, not the names you pass to `listen --mode`. See [what listen reads](listen.md#what-it-reads) for the mode list and how to interpret test evidence. A reader being available does not mean its external decoder is installed.
+
 | Input | Readers to request |
 | --- | --- |
 | Unclassified | `observe` for measurements and interval offsets |
@@ -230,9 +236,9 @@ long amateur slots must be at most 25 kHz wide.
 | Digital signalling | `packet-dmr` for DMR data and counts. For the remaining signalling modes use the list below. |
 | Paging, squelch and packet radio | `packet-pocsag`, `packet-flex`, `packet-pocsag-512-batch`, `packet-dcs`, `packet-ax25`, `packet-il2p`, `packet-fx25`, `listen-aprs` |
 | Narrow data | `mpt`, `telemetry-4fsk`, `packet-v23-kermit` |
-| Short-range and telemetry | Prefix `packet-` to `fhss-23000`, `e9ca`, `si443x`, `paired-fsk`, `paired-2400`, `cc-50000`, `cc-76800`, `telemetry-crc8`, `manchester-7812`, `toyota-tpms`, `ffsk-3b28`, `sensor-rtl433` or `eurochron` |
-| Metering and home devices | Prefix `packet-` to `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200`, `zigbee-subghz`, `zwave`, `ramses2` or `x3d` |
-| Chirps and mesh | `packet-lora`, `packet-meshtastic`, `packet-meshcore` |
+| Short-range and telemetry | Prefix `packet-` to `fhss-23000`, `e9ca`, `si443x`, `paired-fsk`, `paired-2400`, `cc-50000`, `cc-76800`, `telemetry-crc8`, `manchester-7812`, `toyota-tpms`, `ffsk-3b28`, `sensor-rtl433`, `tyre-rtl433` or `eurochron` |
+| Metering and home devices | Prefix `packet-` to `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200`, `knx-rf`, `enocean`, `zigbee-subghz`, `zwave`, `ramses2` or `x3d` |
+| Chirps and mesh | `packet-lora`, `packet-lorawan`, `packet-meshtastic`, `packet-meshcore` |
 | QAM packet radio | `packet-qam-10000` |
 | Pulse measurements | `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`, `packet-polled-20000`, `packet-pulse-12` |
 | Navigation measurements | `packet-dme` needs at least 2 MS/s. Use `packet-nav-ident` for identifiers. |
@@ -369,7 +375,14 @@ active setpoint in °C. The `mains-energy` reader recognises the myenergi
 link. It reports plausible voltage and frequency where the layout is
 known. The power fields remain uncertain.
 
-Three FSK readers keep private partial messages without a full check. Use
+Use `packet-slotted-fsk` on a 22 kHz channel for portable traffic lights.
+A checked reply gives the light's position from 1 to 8 within its set,
+its mode and, when known, its colour and elapsed seconds in that colour.
+The reader checks each burst separately. A weak burst may yield only a
+slot measurement. Neither checked replies nor measurements keep unit
+numbers, raw bytes or bit decisions.
+
+Three FSK readers can keep private partial messages without a full check. Use
 `packet-slotted-fsk` for repeated slots, `packet-countdown-fsk` for a descending
 four-bit count and `packet-repeated-block-fsk` for repeated six-byte blocks.
 Choose a channel width of 22, 180 and 49 kHz respectively. They report no
@@ -388,15 +401,17 @@ It keeps the result measured and reports no timetable or maker. Real and
 synthetic recordings tested the factory setting. Synthetic recordings
 also tested other valid programmes.
 
-The slotted reader learns forms within a cut. Slots start at zero. Only the
+For partial messages the slotted reader learns forms within a cut. Slots
+start at zero and do not identify light positions. Only the
 first slot of the short schedule has two states. They are labels for a bit
 pattern. Confidence is the fraction of bits matching the nearest form, the
 fraction of alternating training bits in the countdown packet, or the
 normalised correlation with the repeated block packet's opening symbols.
 These scores describe fit. They cannot give the probability of a correct message.
 The length is a candidate even if individual hard decisions disagree.
-The raw bits keep those decisions, with one for the high tone, packed most
-significant bit first. Use `frame_bits` to discard final padding.
+Only the countdown and repeated block readers in this group keep raw
+decisions, with one for the high tone, packed most significant bit first.
+Use `frame_bits` to discard final padding.
 
 Two more partial readers need an explicit channel. Choose
 `packet-short-sync-fsk` with a 100 kHz width for the short two-tone burst.

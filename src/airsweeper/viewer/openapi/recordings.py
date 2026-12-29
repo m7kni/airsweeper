@@ -6,6 +6,7 @@ from airsweeper.viewer.openapi.schema import (
     BINARY,
     KEY,
     REC,
+    UUID,
     B,
     I,
     N,
@@ -154,6 +155,8 @@ SCHEMAS = {
     "LiveRecording": obj(**_LIVE),
 }
 
+_QUEUE = nullable({"type": "object", "additionalProperties": I})
+_ACTION = {"version": S, "action": enum("pause", "resume", "retry")}
 _ASSIGNMENT = {"slot": I, "generation": I, "revision": I, "mode": enum("pinned", "roving")}
 _RADIO_SLOT = obj(
     **_ASSIGNMENT,
@@ -167,6 +170,19 @@ _RADIO_SLOT = obj(
 )
 
 OPERATIONS = {
+    "GET /operations/queues": op(
+        obj(
+            queues=obj(
+                viewer=_QUEUE,
+                harvest=_QUEUE,
+                harvest_control=_QUEUE,
+                transcription=_QUEUE,
+                embeddings=_QUEUE,
+            ),
+            jobs=arr(obj(id=UUID, kind=S, **_ACTION)),
+        )
+    ),
+    "POST /operations/jobs/{id}": op(obj(accepted=B), body=obj(**_ACTION)),
     "GET /operations/radios": op(obj(radios=arr(_RADIO_SLOT), writable=B)),
     "POST /operations/radios": op(obj(revision=I), body=obj(**_ASSIGNMENT)),
     "GET /recordings": op(

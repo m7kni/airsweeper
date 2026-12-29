@@ -363,6 +363,12 @@ def command(settings: Settings, action: str, path: Path | None) -> str:
 def _run(settings: Settings, action: str, path: Path | None) -> str:
     from airsweeper.viewer.edits import backup
 
+    if action == "waveforms":
+        import asyncio
+
+        from airsweeper.viewer.waveforms import rebuild
+
+        return asyncio.run(rebuild(settings))
     if action == "migrate":
         ran = migrate(settings)
         return f"added {', '.join(ran)}" if ran else "the viewer's tables are up to date"

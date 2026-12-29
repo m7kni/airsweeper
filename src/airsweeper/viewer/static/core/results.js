@@ -25,6 +25,7 @@ import { ApiError, get } from "./api.js";
 import { edit } from "./dialog.js";
 import { h, styles } from "./dom.js";
 import { editEvents } from "./editing.js";
+import { nextChange, version } from "./events.js";
 import { redraw } from "./focus.js";
 import { count, hz, mhz, seconds } from "./format.js";
 import { roleName, schemeName, statusName } from "./names.js";
@@ -258,13 +259,6 @@ const COUNTS = (one, items = (n) => many(n, one)) => ({
   failed: () => "Not counted",
 });
 
-/** Resolves after ms, or at once when the signal stops. */
-const rest = (ms, signal) =>
-  new Promise((done) => {
-    const timer = setTimeout(done, ms);
-    signal.addEventListener("abort", () => { clearTimeout(timer); done(); }, { once: true });
-  });
-
 /**
  * fixed: filters that the screen itself sets, such as {kind: "message"}.
  * endpoint: a Search-compatible address for rows; counts and arrivals still use Search.
@@ -308,6 +302,10 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   const rows = grid ? list.querySelector("tbody") : list;
   const foot = h("div", { class: "foot" });
   const node = h("div", { class: "results" }, chips, notes, of.header, bar, list, foot);
+  // Counts, notices and actions can wrap independently of the viewport width.
+  const size = new ResizeObserver(() => node.style.setProperty("--rbar-height", `${bar.offsetHeight}px`));
+  size.observe(bar, { box: "border-box" });
+  ctx.signal.addEventListener("abort", () => size.disconnect(), { once: true });
 
   const picks = new Map();
   const playable = new WeakSet();
@@ -319,7 +317,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
 
   const begin = () => ({
     after: undefined, shown: 0, want: restoring?.depth || PAGE, held: false, back: null, behind: false, loading: false, empty: null, reply: null, trouble: null,
-    historical: { state: "pending" }, omitted: { state: "pending" }, count: { state: "pending" }, routine: { state: "pending" }, news: "", due: Date.now() + LOOK_AGAIN,
+    historical: { state: "pending" }, omitted: { state: "pending" }, count: { state: "pending" }, routine: { state: "pending" }, news: "", due: Date.now() + LOOK_AGAIN, arrivals: version("arrival"),
   });
 
   // ---- The filters in use
@@ -719,8 +717,9 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     if (!mine || mine.watching) return;
     mine.watching = true;
     while (!mine.signal.aborted) {
-      await rest(run.due - Date.now(), mine.signal); // the time goes on while another screen is open
+      if (run.arrivals === version("arrival")) await nextChange("arrival", mine.signal, run.due - Date.now());
       if (mine.signal.aborted) return;
+      run.arrivals = version("arrival");
       if (document.hidden || pauseArrivals?.()) {
         run.due = Date.now() + LOOK_AGAIN;
         continue;

@@ -1,5 +1,10 @@
 # airsweeper
 
+> [!WARNING]
+> **airsweeper is new and changes every day. Please don't rely on it end to end yet.** Commands, settings, stored data and pages can change without notice, and the documentation probably doesn't match the code in places. This warning will go when that is no longer true.
+>
+> You're welcome to try it by pointing your own coding agent at this repository. Have it start with [AGENTS.md](AGENTS.md), and trust the code where it and the documentation differ.
+
 airsweeper sweeps radio spectrum with one or more software-defined radios (SDRs) or analyses existing SigMF recordings. Its built-in web interface shows the signals it found, how it identified them and which ones are still unknown.
 
 [Try the demo without a radio](#try-it-without-a-radio) · [Import recordings](docs/operations.md#import-recordings) · [Set up an SDR](docs/getting-started.md#set-up-for-a-radio)
@@ -27,22 +32,29 @@ A personal collection keeps examples of each kind of signal over time.
 
 ![The signal collection, with a small spectrogram for each entry](docs/images/collection.png)
 
-[See every view](docs/web-page.md).
+The [built-in web page](docs/web-page.md) reads the local sweep catalogue. The separate [viewer](docs/viewer/setup.md) reads a PostgreSQL search copy. See [how to open a saved sweep in the viewer](docs/viewer/replacing-old-pages.md).
 
 For authorised recordings, [export digital voice calls and checked positions](docs/listen.md) with the separate `airsweeper listen` command.
 
 ## Try it, without a radio
 
-You need [Docker](https://docs.docker.com/get-started/get-docker/).
+With Git and [uv](https://docs.astral.sh/uv/), try the analysis in a POSIX shell. This needs neither Docker nor a database server.
 
-[Start the demo](docs/getting-started.md#try-the-demo) with the installed command or in two containers. The viewer opens an invented sweep on a temporary PostgreSQL server. Press Ctrl+C to stop and remove the database.
+```sh
+git clone https://github.com/m7kni/airsweeper.git
+cd airsweeper
+uv run --locked --no-dev airsweeper demo --no-web --data "$(mktemp -d)"
+```
+
+Look for `analysed N of N` and a list of signals. To explore them in a browser, [run the viewer demo](docs/getting-started.md#try-the-demo) with Docker. It uses temporary PostgreSQL storage. Press Ctrl+C to stop and remove the database.
 
 ## Use your radio
 
-On a fresh data volume, save `country = "uk"` so `plan` and `up` use the same country pack. The `printf` command replaces any existing `/data/config.toml` in the volume. To keep other settings, edit your config file and follow [Choose the settings](docs/getting-started.md#choose-the-settings) instead.
+Use [Docker](https://docs.docker.com/get-started/get-docker/) on Linux and [check the image version](docs/getting-started.md#choose-the-image) before connecting a radio. On a fresh data volume, save `country = "uk"` so `plan` and `up` use the same country pack. The `printf` command replaces any existing `/data/config.toml` in the volume. To keep other settings, edit your config file and follow [Choose the settings](docs/getting-started.md#choose-the-settings) instead.
 
 ```sh
-curl -O https://raw.githubusercontent.com/m7kni/airsweeper/main/compose.yml
+mkdir radio-setup && cd radio-setup
+curl -fO https://raw.githubusercontent.com/m7kni/airsweeper/main/compose.yml
 docker compose run --rm airsweeper doctor
 printf '%s\n' 'country = "uk"' | docker compose run --rm --no-deps -T --entrypoint sh airsweeper -c 'cat > /data/config.toml'
 docker compose run --rm airsweeper plan
@@ -58,10 +70,13 @@ docker compose up -d
 
 | Radio | State |
 | --- | --- |
-| Airspy R2, Airspy Mini | written against the real driver library; not yet run with a radio by this version |
-| RTL-SDR sticks | written against the real program; not yet run with a radio |
-| bladeRF through SoapySDR | experimental, tested with generated samples and a stand-in, untested on a real radio |
+| Airspy Mini | Recorded on hardware at 6 MS/s |
+| RTL-SDR | Recorded on two sticks at 2.4 MS/s |
+| Airspy R2 | Readers tested on earlier recordings, not recorded with this driver |
+| bladeRF, other SoapySDR modules, SDRplay, HF+, HydraSDR and ka9q | Experimental, not proved on hardware |
 | Recordings from other radios | [Import supported SigMF recordings](docs/operations.md#import-recordings) |
+
+See [radio test results](docs/radios.md) for the limits of those checks. They do not cover live use from the viewer.
 
 ## What it needs
 
@@ -73,13 +88,14 @@ In the United Kingdom it is an offence to tell others what was in a message that
 
 ## How good is it?
 
-Every detector is measured with generated signals at several strengths, in noise and among interference, and CI repeats a short form of that for every change. See the [benchmark](docs/benchmark.md) and [what each detector was tested against](docs/detectors.md). A few have also been run on real recordings, and the table says which.
+The detector benchmark uses generated signals at several strengths, in noise and among interference. See the [benchmark](docs/benchmark.md) and [what each detector was tested against](docs/detectors.md). A few have also been run on real recordings, and the table says which.
 
 ## More
 
 - [Getting started](docs/getting-started.md)
 - [Radios](docs/radios.md) and [settings](docs/configuration.md)
-- [Running it day to day](docs/operations.md)
+- [Running it day to day](docs/operations.md) and [sharing a harvest across machines](docs/shared-harvest.md)
+- [Search and play saved results in the viewer](docs/viewer/everyday-tasks.md)
 - [Add a detector](docs/adding-a-detector.md) and [add a country](docs/country-packs.md)
 - [Optional traces, metrics and logs](docs/telemetry.md)
 - [How it is built](docs/designs/architecture.md)

@@ -9,6 +9,7 @@ from tools.viewer.check_edits import activate
 from tools.viewer.check_player import until
 from tools.viewer.check_search import arrive, catch_up, prepare, settled, visit
 from tools.viewer.run import Viewer
+from tools.viewer.smoke import Requests
 
 EDITS = True
 
@@ -90,6 +91,83 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
 
 def check(page: Page, viewer: Viewer) -> None:
     exercise(page, viewer, keys=False)
+    reconnect(page, viewer)
+
+
+def reconnect(page: Page, viewer: Viewer) -> None:
+    """Hold real replies across a lost stream. No further hint follows the new ready frame."""
+    page.add_init_script("""window.feeds = [];
+        window.EventSource = class extends EventSource {
+          constructor(url) {
+            super(url);
+            feeds.push(this);
+            this.addEventListener('ready', () => this.started = true);
+          }
+        };""")
+    visit(page, viewer, "#/search?q=text%3Athimble&kind=message")
+    until(
+        page,
+        "feeds[0]?.started && document.querySelector('#view .count')?.dataset.state === 'exact'",
+    )
+    page.evaluate("""() => {
+        const real = window.fetch;
+        const gate = new Promise(resolve => window.release = resolve);
+        window.reads = {badge: 0, arrivals: 0};
+        window.held = 0;
+        window.fetch = async (...args) => {
+          const path = new URL(args[0], location.href).pathname;
+          const kind = path.endsWith('/alerts/count') ? 'badge' : path.endsWith('/arrivals') ? 'arrivals' : null;
+          if (!kind || ++reads[kind] > 1) return real(...args);
+          const reply = await real(...args);
+          await reply.clone().json();
+          held++;
+          await gate;
+          return reply;
+        };
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    until(page, "held === 2")
+    page.evaluate("feeds[0].close()")
+    arrive(viewer, "missed", "another blue thimble")
+    catch_up(viewer)
+    page.evaluate("""async () => {
+        const {nextChange, version} = await import('./core/events.js');
+        const before = version('job');
+        window.jobChanged = () => version('job') !== before;
+        feeds[0].dispatchEvent(new Event('error'));
+        feeds[0].dispatchEvent(new Event('error'));
+        nextChange('job', new AbortController().signal, 100).then(() => window.polled = true);
+    }""")
+    until(page, "window.polled && !jobChanged()", timeout=2)
+    until(page, "feeds[1]?.started", timeout=8)
+    assert page.evaluate("jobChanged()")
+    assert page.evaluate("reads") == {"badge": 1, "arrivals": 1}
+    page.evaluate("release()")
+    until(
+        page, "document.querySelector('#side .badge [aria-hidden]')?.innerText === '1'", timeout=4
+    )
+    expect(page.locator("#side .badge .sr")).to_have_text("1 unread alert")
+    until(page, "document.querySelector('#view [data-name=\"load again\"]') !== null", timeout=4)
+    assert page.evaluate("feeds.length === 2 && feeds[1].readyState === EventSource.OPEN")
+    # viewer-smoke uses Chromium, which reports navigation as a request failure.
+    browser = page.context.browser
+    if browser and browser.browser_type.name == "chromium":
+        with page.expect_event("requestfailed", lambda req: req.resource_type == "eventsource"):
+            page.goto("about:blank")
+        faults: list[str] = []
+        requests = Requests(page, viewer, faults)
+        requests.open("#/alerts")
+        until(page, "feeds[0]?.started")
+        # The stream can be ready before the badge and inbox. As in smoke,
+        # let the other requests finish before navigating away.
+        page.wait_for_load_state("networkidle", timeout=15000)
+        with page.expect_event("requestfailed", lambda req: req.resource_type == "eventsource"):
+            requests.open("#/analysis")
+        until(page, "feeds[0]?.started")
+        assert not faults, f"navigation reported a failed progress stream: {faults}"
+        with page.expect_event("requestfailed", lambda req: req.resource_type == "eventsource"):
+            page.evaluate("feeds[0].close()")
+        assert faults == [f"Failed request: {viewer.url}api/v1/events"]
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:

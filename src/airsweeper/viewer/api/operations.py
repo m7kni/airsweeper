@@ -10,6 +10,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from airsweeper.heartbeats import Capabilities, Heartbeat, Registration
+from airsweeper.viewer import operations, redecode
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.refresh import existing
@@ -92,4 +93,41 @@ async def assign(request: Request) -> JSONResponse:
     return JSONResponse({"revision": row[0]})
 
 
-routes = [Route("/operations/radios", fleet), Route("/operations/radios", assign, methods=["POST"])]
+async def queues(request: Request) -> JSONResponse:
+    """Count jobs by state and list available viewer actions, paused jobs first."""
+    settings = request.app.state.settings
+    async with tables(request.app.state.db.read()) as conn:
+        counts = await operations.queue_counts(conn)
+        jobs = []
+        if settings.edit_dsn and counts["viewer"] is not None:
+            jobs = await operations.actionable(conn, clips=redecode.enabled(settings))
+    return JSONResponse({"queues": counts, "jobs": jobs})
+
+
+async def change(request: Request) -> JSONResponse:
+    """Pause or resume a viewer job, or retry a failed local clip reading."""
+    data = await body(request)
+    action = data.get("action")
+    version = data.get("version")
+    if (
+        set(data) != {"action", "version"}
+        or action not in ("pause", "resume", "retry")
+        or not isinstance(version, str)
+        or not version.isascii()
+        or not version.isdigit()
+        or len(version) > 10
+    ):
+        raise Problem("bad_action", "Choose an action on a listed job.")
+    if action == "retry" and not redecode.enabled(request.app.state.settings):
+        raise Problem("disabled", "Reading clips again is not enabled.", 403)
+    async with tables(request.app.state.db.edit()) as conn:
+        await operations.change_job(conn, request.path_params["id"], action, version)
+    return JSONResponse({"accepted": True})
+
+
+routes = [
+    Route("/operations/radios", fleet),
+    Route("/operations/radios", assign, methods=["POST"]),
+    Route("/operations/queues", queues),
+    Route("/operations/jobs/{id:uuid}", change, methods=["POST"]),
+]

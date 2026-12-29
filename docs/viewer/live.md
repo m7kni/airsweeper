@@ -10,7 +10,7 @@ reader: operator
 
 The browser only talks to the viewer. The viewer passes everything on to this service.
 
-It is tested with simulated radios only. Do the [test with a real radio](#test-it-with-a-real-radio) before you rely on it.
+The [hardware tests](../radios.md) cover ordinary recording, not live use from the viewer. Tests of live listening, recording triggers, in-place retuning and sharing an agent input used simulated radios only. Do the [test with a real radio](#test-it-with-a-real-radio) before you rely on the service.
 
 ## Before you start
 
@@ -119,6 +119,14 @@ The others start with `/api/v1/live` as well. A change is a `POST` with JSON.
 | `GET /recordings/{id}` | How it ended, and how far its processing is |
 | `GET /recordings/{id}/saved` | Public keys of the parts in the viewer's search copy |
 | `POST /recordings/{id}/stop` | Stops this recording only, and says which it was |
+
+The spectrum covers 200 ms of samples per row. The blue trace and waterfall show peak power.
+The green trace shows mean power, averaged before conversion to dBFS. Change the palette,
+floor or ceiling to redraw new rows without changing the gain. The newest row is at the top.
+Recording takes priority if the radio falls behind. A slow viewer sees only the latest row.
+
+Each `spectrum` event keeps the peak array `db` and adds `mean` in the same frequency order.
+Older services send only `db`.
 
 While a radio records, another channel can be chosen inside what it receives already. Anything else would spoil the recording and is refused with the reason.
 

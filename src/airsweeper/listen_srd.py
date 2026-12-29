@@ -176,6 +176,11 @@ def _homematic_pair(wire):
 
 
 def read(iq, rate, mode):
+    if mode == "si443x":
+        from airsweeper import growatt_link
+
+        yield from growatt_link.read(iq, rate)
+        return
     recent = {}
     check, layout, skip = MODES[mode]
     for delay, frame, baud in frames(iq, rate, mode):

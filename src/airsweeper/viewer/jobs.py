@@ -109,7 +109,8 @@ async def claim(
                 state=CASE WHEN tries>={TRIES} THEN 'failed' ELSE 'running' END,
                 error=CASE WHEN tries>={TRIES} THEN 'It stopped the worker again and again.' END,
                 finished=CASE WHEN tries>={TRIES} THEN now() END
-            WHERE seq=(SELECT seq FROM viewer.job WHERE kind=ANY(%s) AND (state='waiting'
+            WHERE seq=(SELECT seq FROM viewer.job WHERE kind=ANY(%s)
+                AND NOT (spec ? '_paused') AND (state='waiting'
                 OR state='running' AND lease<clock_timestamp()) ORDER BY seq
                 LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id,kind,state,tries,progress,total""",
             (worker, kinds),
@@ -128,7 +129,7 @@ async def step(
     await conn.execute("SELECT set_config('idle_in_transaction_session_timeout','60s',true)")
     async with conn.cursor(row_factory=class_row(Job)) as cursor:
         await cursor.execute(
-            """SELECT id,kind,spec,cancel,progress,total,place,result FROM viewer.job
+            """SELECT id,kind,spec-'_control' AS spec,cancel,progress,total,place,result FROM viewer.job
             WHERE id=%s AND worker=%s AND state='running' FOR UPDATE""",
             (number, worker),
         )
