@@ -415,6 +415,13 @@ def silence(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     show(page, viewer, key["three"])
     requests: list[str] = []
     page.on("request", lambda one: requests.append(one.url) if "/audio?" in one.url else None)
+    page.evaluate("""() => {
+        window.released = [];
+        window.violations = [];
+        document.addEventListener("securitypolicyviolation", e => violations.push(e.violatedDirective));
+        const release = URL.revokeObjectURL;
+        URL.revokeObjectURL = url => { released.push(url); release.call(URL, url); };
+    }""")
     play(page, late)
     reaches(page, 2.5)
     until(
@@ -432,7 +439,10 @@ def silence(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     press(page, "Skip silence")
     reaches(page, 6.5, timeout=2)
     says(page, "The end of the queue.")
-    assert len(requests) == 1 and key["ex-night-late"] in requests[0]
+    assert len(requests) == 1
+    assert f"/api/v1/items/{key['ex-night-late']}/audio?" in requests[0]
+    first = page.evaluate(f"{AUDIO}.src")
+    assert first.startswith("blob:")
     began = time.monotonic()
     press(page, "Play from the start")
     says(page, "The end of the queue.")
@@ -444,6 +454,15 @@ def silence(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     )
     assert found == [[[2.15, 4.85]], [], []]
     press(page, "Skip silence")
+    play(page, where(viewer, key["ex-night-early"]))
+    reaches(page, 0.2)
+    second = page.evaluate(f"{AUDIO}.src")
+    assert second.startswith("blob:") and second != first
+    assert first in page.evaluate("released")
+    press(page, "Clear the queue and close the player")
+    expect(player(page)).to_be_hidden()
+    assert second in page.evaluate("released")
+    assert page.evaluate("violations") == []
 
 
 def controls(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
@@ -639,6 +658,7 @@ def never_encrypted(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     press(page, "Play from the start")
     says(page, "The end of the queue. 1 call could not be played.")
     assert not asked
+    assert not page.evaluate(f"{AUDIO}.getAttribute('src')")
     viewer.pg.execute("UPDATE event SET encrypted=false WHERE event_key=%s", (key["one"],))
     # And when it was only paused, so that its sound is still in the page.
     for by in ("the button", "a key of the keyboard for sound"):
