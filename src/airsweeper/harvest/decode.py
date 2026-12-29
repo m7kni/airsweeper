@@ -157,6 +157,7 @@ def keyring_input(name: str) -> bytes:
 # not silently narrow the set of readers affected by an unclassified change.
 _SCOPED_INPUTS = frozenset(
     {
+        "data/packets/fsk-2504.toml",
         "data/packets/fsk-length-30k.toml",
         "data/packets/ppm-24.toml",
         "data/packets/repeated-fsk-header.toml",
@@ -385,7 +386,8 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-repeated-ppm": ("detectors/burst_formats.py", *ppm),
         "packet-fsk-30000": ("detectors/burst_formats.py", *length_fsk),
         "burst-formats": (*length_fsk, *ppm),
-        "packet-fsk-2504": ("detectors/srd.py",),
+        "srd": ("data/packets/fsk-2504.toml",),
+        "packet-fsk-2504": ("detectors/srd.py", "data/packets/fsk-2504.toml"),
         # The two external readers can retry with the native tone decoder.
         "packet-x3d": ("detectors/srd.py",),
         "packet-toyota-tpms": ("detectors/srd.py",),

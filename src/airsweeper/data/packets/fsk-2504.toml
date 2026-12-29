@@ -1,0 +1,11 @@
+# Empirical 2-FSK timing. The alternating preamble precedes the frame.
+# No checksum: the structural test can only report a measurement.
+name = "Pattern"
+baud = 100000
+tolerance = 0.01
+widths_hz = [70000, 245000]
+sync = "2504"
+preamble = 32
+preamble_errors = 2
+max_offset_hz = 15000
+frame_bits = 128
