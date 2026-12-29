@@ -11,7 +11,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from airsweeper.harvest.evidence import LOADER
-from airsweeper.listen_devices import FAMILIES
+from airsweeper.packet_protocols import registration
 from airsweeper.viewer import content, ids, paging, refresh
 from airsweeper.viewer.api.items import _all, _flag, _Item, _placeless
 from airsweeper.viewer.api.search import _there
@@ -25,11 +25,19 @@ from airsweeper.viewer.refresh import devices as totals
 
 Row = dict[str, Any]
 _METERS = totals.METERS
-_MESH = tuple(FAMILIES["mesh"])
-_AX25 = ("ax25", "il2p", "fx25", "packet-300", "packet-2400", "packet-2400-j",
-         "packet-4800", "packet-19200", "packet-38400")  # fmt: skip
-_PACKET_TYPES = ("aprs", "sigfox", *_AX25, *_MESH, *_METERS, *FAMILIES["srd"], *FAMILIES["home"],
-                 "enocean", "knx-rf", "zigbee-subghz", "telemetry-crc8")  # fmt: skip
+# Include stored results even when this host lacks the optional reader.
+_PACKETS = registration()
+_MESH = tuple(_PACKETS.device_families["mesh"])
+_AMATEUR_PACKET = (
+    "packet-300",
+    "packet-2400",
+    "packet-2400-j",
+    "packet-4800",
+    "packet-19200",
+    "packet-38400",
+)
+_AX25 = (*_PACKETS.ax25_modes, *_AMATEUR_PACKET)
+_PACKET_TYPES = ("aprs", *_PACKETS.packet_types, *_AMATEUR_PACKET, "wmbus-c", "wmbus-t")
 _TIME = """(%(start)s::timestamptz IS NULL OR e.t>=%(start)s)
     AND (%(end)s::timestamptz IS NULL OR e.t<%(end)s)"""
 

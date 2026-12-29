@@ -3,7 +3,8 @@
 from collections import Counter
 from importlib import import_module
 
-from airsweeper.listen_readers import OFFLINE_PICTURE_READERS
+from airsweeper.listen_readers import OFFLINE_PICTURE_READERS, PACKET_READERS
+from airsweeper.packet_protocols import registration
 
 # fldigi 4.2.10 globals.h modem IDs. Other releases can renumber them.
 _FL_PROFILES = (
@@ -56,8 +57,13 @@ FLDIGI = {
     **{f"throb{s}": i for i, s in enumerate((1, 2, 4, "x1", "x2", "x4"), 132)},
 }
 
+_DEVICES = {
+    family: rates
+    for family, rates in registration().device_families.items()
+    if rates.keys() <= PACKET_READERS.keys()
+}
 FAMILIES = {
-    "sigfox": {"sigfox": 250000},
+    **{k: v for k, v in _DEVICES.items() if k == "sigfox"},
     "amateur": {
         **dict.fromkeys(
             (
@@ -97,57 +103,7 @@ FAMILIES = {
         "packet-19200": 96000,
         "packet-38400": 192000,
     },
-    "sondes": dict.fromkeys(("rs41", "dfm", "m10", "m20"), 48000),
-    "space": {
-        "lrpt": 1000000,
-        "hrpt": 6000000,
-        "orbcomm": 48000,
-        "inmarsat-c": 12000,
-        "iridium": 1000000,
-        "sat-telemetry": 96000,
-    },
-    "satellite": {"beacon-406": 48000, "beacon-homing": 48000},
-    "srd": {
-        "fhss-23000": 100000,
-        "e9ca": 100000,
-        "cc-76800": 250000,
-        "cc-50000": 250000,
-        "si443x": 250000,
-        "paired-fsk": 250000,
-        "paired-2400": 250000,
-        "v23-kermit": 48000,
-        "manchester-7812": 250000,
-    },
-    "pulses": {
-        "repeated-ppm": 250000,
-        "fsk-30000": 250000,
-        "fsk-2504": 500000,
-        "polled-20000": 100000,
-    },
-    "pulse_train": {"pulse-12": 25000},
-    "ffsk_sync": {"ffsk-3b28": 24000},
-    "mesh": {"lora": 500000, "lorawan": 500000, "meshtastic": 500000, "meshcore": 250000},
-    "qam_packet": {"qam-10000": 25000},
-    "enocean": {"enocean": 500000},
-    "meters": {
-        "mbus-2400": 48000,
-        "mbus-n-b": 48000,
-        "wmbus": 500000,
-        "knx-rf": 500000,
-        "wize-ld1200": 48000,
-        "zigbee-subghz": 500000,
-    },
-    "sensors": {
-        "telemetry-crc8": 150000,
-        "toyota-tpms": 500000,
-        "sensor-rtl433": 1000000,
-        "tyre-rtl433": 1000000,
-        "eurochron": 250000,
-    },
-    "sgb": {"beacon-406-sgb": 153600},
-    "modes": {"ads-b": 4_000_000, "mode-s": 4_000_000},
-    "uat": {"uat": 2_500_000},
-    "home": {"ramses2": 500000, "zwave": 250000, "x3d": 500000},
+    **_DEVICES,
 }
 # Observation readers handle whole cuts rather than packet windows. Keep VOR's
 # 9960 Hz subcarrier outside the 48 kHz voice bank's tapered shoulder.

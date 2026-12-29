@@ -65,7 +65,7 @@ just bench --family example --trials 4
 ```
 
 Write the quality file first. This runs in the image so the same outside programs are available as in CI.
-Then check the family with the short profile. CI checks all families in four shards. It uses four trials per level or at least eight for a low positive floor. Types needing over ten seconds run only in the full profile.
+Then check the family with the short profile. CI checks all families in six shards. It uses four trials per level or at least eight for a low positive floor. Types needing over ten seconds run only in the full profile.
 
 `bench --update-quality` refuses to write anything when a program is missing. A type that is given wrongly in more than 1% of trials is marked experimental, and its name is then shown as "likely" at most. One that is right in fewer than 90% of trials at 15 dB is listed as "misses some".
 
@@ -84,6 +84,15 @@ To try it among your own real signals, without printing anything about them:
 ```sh
 uv run airsweeper bench --family example --profile local --background FOLDER
 ```
+
+## Add a packet reader too
+
+A sweep detector names signals. Reading individual packets also needs a single-channel reader.
+
+1. Implement the family in `src/airsweeper/listen_<family>.py`. Test its version, checked frames, noise and incomplete frames with invented samples.
+2. Add a `PacketProtocol` to `src/airsweeper/packet_protocols.py`. Give device readers their input rate and mark narrow modes only when the file bank can carry them. Mark measurements that can lack a check. Choose public filter names, not received values.
+3. Run `airsweeper listen modes` and try the mode on an invented channel. Check the `packet-<mode>` harvest reader on the same signal. The listen and harvest commands supply the registered names to telemetry. Never add decoded data to a label.
+4. Check the viewer's packet list and field filters. Run `uv run pytest tests/test_packet_protocols.py` for registration parity. A new protocol still needs its own signal tests.
 
 ## Before you open a pull request
 

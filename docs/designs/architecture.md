@@ -634,6 +634,10 @@ and [Settings](../configuration.md). The following notes describe departures fro
 *   **Tests.** Survey, candidate and channel tests are in `test_signal_path.py` and those of the program in
     `test_program.py`.
 
+### Packet reader discovery
+
+`packet_protocols.py` declares the single-channel packet readers, their rates and their viewer metadata without importing the demodulators. Listen and harvest discover installed readers. The CLI and telemetry use those same mode lists. The viewer can still describe stored packets without the reader installed. Aviation measurements and the amateur modem profiles have separate selection rules.
+
 ### Packet radio with forward error correction
 
 The packet detector checks IL2P header and payload blocks and the outer FX.25 codeword.
