@@ -283,7 +283,13 @@ def twice(page: Page, key: dict[str, str]) -> None:
     queue_all.click()
     expect(ask).to_contain_text("1 of these 5 calls is in the queue already.")
     ask.get_by_role("button", name="Add only the others").click()
-    expect(page.locator("#toast")).to_have_text("Added 4 calls to the queue.")
+    cleared = page.get_by_role("group", name="Queue change", exact=True)
+    expect(cleared.get_by_text("The queue was cleared.", exact=True)).to_be_visible()
+    expect(cleared.get_by_role("button", name="Undo", exact=True)).to_be_enabled()
+    added = "Added 4 calls to the queue."
+    announcement = page.get_by_role("status").filter(has_text=added)
+    expect(announcement).to_have_text(added)
+    expect(page.locator("#toast")).to_have_text(added)
     open_queue(page)
     assert times(page) == ["17:59:50", "17:59:45", "17:59:55", "17:59:55", "18:00:01"]
     shut(page)
