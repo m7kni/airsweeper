@@ -22,7 +22,7 @@ def _name(charset: int, text: bytes) -> str | None:
     # subset. In particular several ASCII punctuation positions are letters.
     if charset == 0 and any(c not in _COMMON for c in text):
         return None
-    codec = {0: "ascii", 6: "utf-16-be", 7: "utf-8"}.get(charset)
+    codec = {0: "ascii", 6: "utf-16-be", 15: "utf-8"}.get(charset)
     if codec is None:
         return None
     try:
