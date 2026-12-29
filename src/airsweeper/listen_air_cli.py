@@ -9,7 +9,9 @@ import math
 import re
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 
+from airsweeper import diagnostics
 from airsweeper.listen_readers import ReaderError
 
 VERSION = 1
@@ -49,19 +51,32 @@ class _Missing(ReaderError):
 
 
 def _invoke(mode, args, data=None):
-    from airsweeper.listen.decoder import capture
-
     if not shutil.which(mode):
         raise _Missing(f"{mode} missing from PATH; install it separately")
     try:
-        done = capture([mode, *args], input=data, timeout=3 if data is None else 60)
+        if data is None:
+            # Listing detectors must not initialise listen or its telemetry providers.
+            with TemporaryDirectory() as folder:
+                done = diagnostics.run_program(
+                    [mode, *args],
+                    check=True,
+                    cwd=folder,
+                    env=diagnostics.decoder_env(HOME=folder),
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=3,
+                )
+            return done.stdout + done.stderr
+
+        from airsweeper.listen.decoder import capture
+
+        return capture([mode, *args], input=data, timeout=60).stdout
     except subprocess.CalledProcessError as error:
         raise ReaderError(f"{mode} failed (exit {error.returncode})") from None
     except subprocess.TimeoutExpired:
         raise ReaderError(f"{mode} timed out") from None
     except OSError:
         raise ReaderError(f"{mode} could not start") from None
-    return done.stdout + done.stderr if data is None else done.stdout
 
 
 def require(mode):

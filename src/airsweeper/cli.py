@@ -16,8 +16,6 @@ from typing import TYPE_CHECKING
 
 from airsweeper import __version__, diagnostics, dmr_keyring, packs
 from airsweeper.config import ConfigError, PassPlan, load
-from airsweeper.listen_air_cli import OFFLINE_AVIATION
-from airsweeper.listen_air_cli import status as aviation_status
 from airsweeper.listen_devices import DEVICES, FAMILIES
 from airsweeper.listen_readers import NARROW_MODES, OFFLINE_PICTURE_READERS
 from airsweeper.storage import GB, Folder
@@ -81,7 +79,8 @@ _LISTEN_MODE_GROUPS = {
     ),
     **FAMILIES,
     "offline pictures": tuple(OFFLINE_PICTURE_READERS),
-    "offline aviation": tuple(OFFLINE_AVIATION),
+    # Keep parsing other commands independent of the offline decoder stack.
+    "offline aviation": ("dumpvdl2", "dumphfdl", "acarsdec", "readsb"),
 }
 
 
@@ -980,8 +979,10 @@ class App:
 
         print(markdown() if self.args.markdown else plain())
         if not self.args.markdown:
-            for mode in OFFLINE_AVIATION:
-                print(f"Optional listen reader {mode}: {aviation_status(mode)}")
+            from airsweeper.listen_air_cli import status
+
+            for mode in _LISTEN_MODE_GROUPS["offline aviation"]:
+                print(f"Optional listen reader {mode}: {status(mode)}")
         return OK
 
     def bench(self) -> int:

@@ -24,7 +24,6 @@ DETECTORS = {
         "gen2",
         "interference",
         "lora",
-        "modes",
         "ofdm",
         "packet",
         "polled_fsk",
