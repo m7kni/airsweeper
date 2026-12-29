@@ -8,6 +8,22 @@ default:
 setup: hooks
     uv sync --locked --group dev
 
+# Install the optional waveform CPU environment separately from the viewer
+[group('dev')]
+setup-waveform:
+    uv venv --allow-existing --python 3.12 tools/waveform/.venv
+    uv pip sync --python tools/waveform/.venv/bin/python --only-binary :all: --require-hashes tools/waveform/requirements.lock
+
+# Refit the local waveform projection on invented samples
+[group('build')]
+build-waveform:
+    OPENBLAS_NUM_THREADS=1 uv run --locked python -m tools.waveform.model export
+
+# Compare held-out synthetic matches with physical descriptors alone
+[group('check')]
+check-waveform:
+    OPENBLAS_NUM_THREADS=1 uv run --locked python -m tools.waveform.model check
+
 # Format Python and this file
 [group('dev')]
 fmt:

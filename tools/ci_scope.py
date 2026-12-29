@@ -59,6 +59,7 @@ SHARED = {
     "tests/viewer/test_search.py",
     "tests/viewer/test_signal.py",
     "tests/viewer/test_unknown.py",
+    "tests/viewer/test_waveforms.py",
     "tests/test_listen_trunked_readers.py",
     "tests/test_harvest_cluster.py",
     "tests/test_harvest_move_pg.py",

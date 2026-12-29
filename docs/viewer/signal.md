@@ -56,6 +56,17 @@ The viewer keeps a recorded signature. For unlabelled signals it starts with fre
 
 `view=moves` compares each recording with its last load, using the item key and recording. Rebuilding the derived tables starts a fresh baseline. Hand moves and names belong to [edit history](edits-and-backup.md), so rebuilding does not erase them. A preview freezes the members for a one-off edit. A rule instead uses search conditions and can include signals outside the group.
 
+### Find similar waveforms
+
+This optional check compares short stretches of raw signal, not names or identities. It runs on the local CPU. It is off by default and is not installed in the container.
+
+1. In a source checkout on Linux, run `just setup-waveform` to download the pinned wheels into a separate Python 3.12 environment. Run `just check-waveform` to check the model with invented signals.
+2. [Prepare narrow clips](clip-format.md#prepare-clips-for-unknown-signals) and set `viewer.roots.clips`. In the configuration used by the viewer and its worker, set `waveform_directory` under `[viewer.ml]` to the absolute path of `tools/waveform` in that checkout. This is a program directory. Only use a copy you trust.
+3. Restart both processes. The worker indexes up to 16 bursts at a time. To catch up by hand instead, stop the worker and run `airsweeper viewer waveforms --config viewer.toml` with your configuration file.
+4. In **Unknown signals**, choose **Find similar waveforms** on an indexed burst. The list shows up to five neighbours. A similar shape is not a confirmed match and does not change a group or a label.
+
+A burst needs a complete, available clip and at least 8,192 usable samples at 48 kS/s. The worker retries missing cuts after a day or when the clip set changes. It stores vectors in the local viewer database. Samples never go to a service. Remove the setting and restart both processes to stop indexing and hide the suggestions. This does not erase the index.
+
 ## Places
 
 A place is an item, or a frequency and a range of a recording. The same addresses exist below both.

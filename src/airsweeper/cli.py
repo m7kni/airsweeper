@@ -291,6 +291,7 @@ def _parser() -> argparse.ArgumentParser:
             "backup",
             "restore",
             "import-suggestions",
+            "waveforms",
             "mqtt",
             "cot",
             "satnogs",

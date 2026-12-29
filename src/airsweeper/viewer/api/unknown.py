@@ -13,7 +13,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import ids, refresh, unknown
+from airsweeper.viewer import ids, refresh, unknown, waveform_cache, waveforms
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.api.survey_groups import survey_groups
 from airsweeper.viewer.edits import bulk
@@ -266,6 +266,13 @@ async def index(request: Request) -> JSONResponse:
                 (list({row["recording"] for row in page}),),
             )
             state["spectra"] = [uid.hex async for (uid,) in spectra]
+        settings = request.app.state.settings
+        if settings.waveform_error:
+            state["waveform_error"] = settings.waveform_error
+        elif mode in ("clear", "groups") and settings.waveform:
+            state["waveforms"] = await waveform_cache.indexed(
+                conn, [(row["recording"], row["key"]) for row in page], settings.waveform.space
+            )
         if mode == "clear" and group:
             membership = await (
                 await conn.execute(_MEMBERSHIP.format(unknown.members(include)), args)
@@ -363,8 +370,22 @@ async def preview(request: Request) -> JSONResponse:
     return JSONResponse({"selection": str(selected), "items": total, "target": target})
 
 
+async def similar(request: Request) -> JSONResponse:
+    """Look up similar shapes without serving samples or model vectors."""
+    model = request.app.state.settings.waveform
+    if not model:
+        raise Problem("waveforms_off", "Local waveform indexing is off.", 404)
+    params = request.query_params
+    rec = ids.recording(params.get("recording", ""))
+    key = ids.item(params.get("key", ""))
+    async with tables(request.app.state.db.read()) as conn:
+        items = await waveforms.similar(conn, rec, key, model.space)
+    return JSONResponse({"items": items})
+
+
 routes = [
     Route("/unknown", index),
+    Route("/unknown/similar", similar),
     Route("/unknown/survey", survey_groups),
     Route("/unknown/preview", preview, methods=["POST"]),
 ]
