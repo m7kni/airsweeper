@@ -56,7 +56,8 @@ def fill(pg: Connection) -> None:
             (SNAPSHOT,),
         )
         pg.execute(
-            """INSERT INTO sweep_source VALUES (%s,2,'complete',true,4000000,3000000)""",
+            """INSERT INTO sweep_source(sweep,position,state,samples_present,rate_hz)
+            VALUES (%s,2,'complete',true,4000000)""",
             (SNAPSHOT,),
         )
         pg.execute(
