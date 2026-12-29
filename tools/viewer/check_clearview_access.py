@@ -38,11 +38,31 @@ PARK = """(node, [cover, scroller]) => {
   }
 }"""
 STACK = """() => {
-  const rect = id => document.getElementById(id).getBoundingClientRect();
-  return {exportBottom: rect('exports').bottom, playerTop: rect('player').top,
-    playerBottom: rect('player').bottom, playerHeight: rect('player').height,
-    navTop: rect('bottom').top};
+  const [exports, player, nav] = ['exports', 'player', 'bottom']
+    .map(id => document.getElementById(id));
+  const [cards, bar, bottom] = [exports, player, nav].map(node => node.getBoundingClientRect());
+  const fit = (r) => r.left >= 0 && r.right <= innerWidth && r.left < r.right &&
+    r.top >= 0 && r.bottom <= innerHeight && r.top < r.bottom;
+  return {exportBottom: cards.bottom, playerTop: bar.top, playerBottom: bar.bottom,
+    playerHeight: bar.height, navTop: bottom.top, fit: [cards, bar, bottom].every(fit)};
 }"""
+FIRST_MOBILE_LAYOUT = f"""width => {{
+  const read = {READ};
+  const stack = {STACK};
+  const resized = () => {{
+    if (innerWidth !== width) return;
+    removeEventListener('resize', resized);
+    // This frame's layout, before any ResizeObserver callbacks. Keep the sample even if
+    // a later frame fixes the overlap before Playwright can inspect it.
+    requestAnimationFrame(() => {{
+      const target = document.activeElement;
+      target.scrollIntoView({{block: 'end'}});
+      window.firstDockLayout = {{stack: stack(), footer: read(target, '#exports'),
+        player: read(document.querySelector('#player-play'), '#exports')}};
+    }});
+  }};
+  addEventListener('resize', resized);
+}}"""
 
 
 def park(target: Locator, cover: str, *, scroller: str | None = None) -> None:
@@ -129,8 +149,25 @@ def docks(page: Page, viewer: Viewer, call: str, problems: list[str], *, keys_on
     clear(more, "#exports", problems, "Desktop footer scroll to end", top=False)
     shot(page, viewer, mode, "desktop")
 
+    page.evaluate(FIRST_MOBILE_LAYOUT, 390)
     page.set_viewport_size({"width": 390, "height": 950})
-    until(page, "() => document.querySelector('#bottom').getBoundingClientRect().height > 0")
+    first = until(page, "() => window.firstDockLayout")
+    opening = first["stack"]
+    assert opening["playerHeight"] > layout["playerHeight"], "the mobile player did not wrap more"
+    if not opening["exportBottom"] <= opening["playerTop"]:
+        problems.append(f"Mobile first layout: export overlaps player: {opening}")
+    if (
+        not opening["fit"]
+        or not opening["playerTop"] < opening["playerBottom"] <= opening["navTop"]
+    ):
+        problems.append(f"Mobile first layout: dock does not fit: {opening}")
+    footer = first["footer"]
+    if not (footer["focus"] and footer["hit"] and footer["bottom"] <= footer["coverTop"] + 1):
+        problems.append(f"Mobile first layout: footer focus obscured: {footer}")
+    player = first["player"]
+    if not player["hit"]:
+        problems.append(f"Mobile first layout: player button obscured: {player}")
+
     layout = page.evaluate(STACK)
     if (
         not layout["exportBottom"]
