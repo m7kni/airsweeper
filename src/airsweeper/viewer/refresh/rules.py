@@ -97,17 +97,18 @@ async def _visibility(conn: AsyncConnection, recording: UUID) -> None:
     wanted = _trial(search_items._EDITED.encode()) + b" AND v.recording=%(rec)s"
     await conn.execute(
         b"""DELETE FROM viewer_derived.search_item WHERE recording=%(rec)s
-        AND kind IN ('frame','signal') AND event NOT IN ("""
+        AND kind IN ('frame','signal') AND event NOT IN (SELECT id FROM ("""
         + search_items._WORTH.encode()
-        + b" AND r.uid=%(rec)s UNION "
+        + b" AND r.uid=%(rec)s UNION ALL "
         + wanted
-        + b")",
+        + b") AS visible)",
         {"rec": recording},
     )
     await conn.execute(
         b"WITH wanted AS MATERIALIZED ("
         + wanted
-        + b" EXCEPT SELECT event FROM viewer_derived.search_item WHERE recording=%(rec)s) "
+        + b""" AND NOT EXISTS (SELECT FROM viewer_derived.search_item s
+            WHERE s.recording=%(rec)s AND s.event=e.id)) """
         + (await search_items._insert(conn)).encode(),
         {"rec": recording} | content.SHORT_PARAMS,
     )

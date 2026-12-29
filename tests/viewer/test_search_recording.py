@@ -1,0 +1,90 @@
+"""Bound the work of making one recording searchable on a monthly replica."""
+
+import asyncio
+
+import pytest
+from psycopg import AsyncConnection
+
+from airsweeper.harvest import leases, replica
+from airsweeper.viewer import migrate
+from airsweeper.viewer.refresh import search_items
+
+pytest_plugins = ["tests.test_listen_search"]
+
+
+def test_search_recording_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg, dsn = postgres
+    pg.execute(leases.SCHEMA, prepare=False)
+    replica.initialise(pg)
+    with pg.transaction():
+        for group in migrate.SCHEMAS:
+            migrate.apply(pg, group)
+    pg.execute(
+        """SET search_path=radio,public;
+        INSERT INTO protocol(name,family) VALUES ('example','example');
+        INSERT INTO decoder(name,version) VALUES ('example','1');
+        INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
+        SELECT md5('recording '||i)::uuid,'/invented/'||i,'EX','2025-01-01Z',3600,400000000,2400000
+        FROM generate_series(1,100) i;
+        INSERT INTO event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,
+                          bandwidth_hz,protocol_id,decoder_id,kind,checked,encrypted)
+        SELECT '2025-01-01Z',i,400000000,left(k,32)::uuid,decode(k,'hex'),
+            CASE WHEN i<=202 THEN 1 ELSE 2+i%98 END,12500,1,1,
+            (CASE WHEN i=202 THEN 'call' WHEN i=201 OR i>5000 THEN 'frame'
+                ELSE 'message' END)::event_kind,'passed',false
+        FROM (SELECT i,encode(sha256(int8send(i)),'hex') k FROM generate_series(1,30000) i) a;
+        INSERT INTO call(event_id,status,observed_encrypted,observed_available,restricted)
+        SELECT id,'ok',false,true,false FROM event WHERE kind='call';
+        INSERT INTO party(scheme,value) VALUES ('example','EX');
+        INSERT INTO event_party SELECT id,1,'group',t FROM frame;
+        INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
+        SELECT e.event_key,r.uid,e.kind::text,'example',e.freq_hz,e.t,e.sample_start,e.id,true
+        -- The message and call qualify twice. The last frame belongs to another recording.
+        FROM event e JOIN recording r ON r.id=e.recording_id WHERE e.sample_start IN (1,201,202,5001);
+        INSERT INTO viewer.edit(item,kind,subject,source,value)
+        SELECT id,'note','','hand','"example note"' FROM viewer.item;
+        ANALYZE hot_event; ANALYZE frame; ANALYZE recording;""",
+        prepare=False,
+    )
+    busy, empty = [
+        r[0] for r in pg.execute("SELECT uid FROM recording WHERE id IN (1,100) ORDER BY id")
+    ]
+    execute = AsyncConnection.execute
+    visits = 0
+
+    def count(node):
+        nonlocal visits
+        if node.get("Relation Name") == "hot_event":
+            visits += node["Actual Loops"] * (
+                node["Actual Rows"] + node.get("Rows Removed by Filter", 0)
+            )
+        for child in node.get("Plans", []):
+            count(child)
+
+    async def measure(conn, query, *args, **kwargs):
+        if "INSERT INTO viewer_derived.search_item(" in str(query):
+            cursor = await execute(
+                conn, "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query, *args, **kwargs
+            )
+            row = await cursor.fetchone()
+            assert row is not None, "EXPLAIN returned no plan"
+            count(row[0][0]["Plan"])
+            return cursor
+        return await execute(conn, query, *args, **kwargs)
+
+    async def refresh():
+        async with await AsyncConnection.connect(dsn.read_text()) as conn:
+            await search_items._recording(conn, busy)
+            await search_items._recording(conn, empty)
+
+    monkeypatch.setattr(AsyncConnection, "execute", measure)
+    asyncio.run(refresh())
+    assert pg.execute("""SELECT recording,kind,note,count(*) FROM viewer_derived.search_item
+        GROUP BY 1,2,3 ORDER BY 2,3""").fetchall() == [
+        (busy, "call", "example note", 1),
+        (busy, "frame", "example note", 1),
+        (busy, "message", "example note", 1),
+        (busy, "message", None, 199),
+    ]
+    # Allow several full passes even over frame anchors, never one per returned item.
+    assert 0 < visits <= 4 * 30000, "search reread event history per item"

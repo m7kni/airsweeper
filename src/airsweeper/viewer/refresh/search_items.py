@@ -23,10 +23,14 @@ _EDITS = "edits"  # its row in "refreshed"
 BATCH = 20_000  # rows that get a new name in one transaction
 Place = tuple[UUID, UUID]  # the recording and the short key of an item
 
-_EDITED: LiteralString = """SELECT e.id FROM viewer.item v JOIN radio.recording r ON r.uid=v.recording
+# Carry the columns we need through the union. Looking each id up again in the monthly
+# event view can scan the entire non-frame history once per search result.
+_EVENT: LiteralString = """e.id,e.recording_id,e.uid,e.t,e.freq_hz,e.kind,e.protocol_id,e.checked,
+    e.encrypted,e.fields,e.seconds,e.event_key"""
+_EDITED: LiteralString = f"""SELECT {_EVENT} FROM viewer.item v JOIN radio.recording r ON r.uid=v.recording
     JOIN radio.event e ON e.recording_id=r.id AND e.uid=left(v.key,32)::uuid AND e.event_key=v.key
     WHERE EXISTS(SELECT FROM viewer.edit d WHERE d.item=v.id)"""
-_WORTH: LiteralString = """SELECT e.id FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
+_WORTH: LiteralString = f"""SELECT {_EVENT} FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
     LEFT JOIN radio.protocol p ON p.id=e.protocol_id
     WHERE (e.kind IN ('message','call') OR e.kind='signal' AND p.name<>'unknown')"""
 _HEARD: LiteralString = """(SELECT string_agg(concat(d.part,d.text_hash),',' ORDER BY d.part)
@@ -45,7 +49,7 @@ _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,e
         CASE WHEN e.fields->'partial_decode' IS NULL THEN
             nullif(concat_ws(' ',f.v->>'place',f.v->>'area',f.v->>'station',f.v->>'locator'),'') END,
         {heard}
-    FROM wanted JOIN radio.event e USING(id) JOIN radio.recording r ON r.id=e.recording_id
+    FROM wanted e JOIN radio.recording r ON r.id=e.recording_id
     LEFT JOIN radio.protocol p ON p.id=e.protocol_id LEFT JOIN radio.call c ON c.event_id=e.id
     CROSS JOIN LATERAL (SELECT coalesce(e.fields,'{}')||CASE jsonb_typeof(e.fields->'decoded')
         WHEN 'object' THEN e.fields->'decoded' ELSE '{}' END AS v) f
@@ -79,9 +83,11 @@ async def _recording(conn: AsyncConnection, recording: UUID) -> None:
     if await _restored(conn):
         await edits(conn)  # or the new rows would get names that are no longer there
     await conn.execute("DELETE FROM viewer_derived.search_item WHERE recording=%s", (recording,))
+    # A scalar id lets PostgreSQL restrict each branch of the view before the joins.
+    here: LiteralString = "e.recording_id=(SELECT id FROM radio.recording WHERE uid=%(recording)s)"
     await conn.execute(
-        f"""WITH wanted AS MATERIALIZED ({_WORTH} AND r.uid=%(recording)s
-            UNION {_EDITED} AND v.recording=%(recording)s) {await _insert(conn)}""",
+        f"""WITH wanted AS MATERIALIZED ({_WORTH} AND {here}
+            UNION {_EDITED} AND {here} AND v.recording=%(recording)s) {await _insert(conn)}""",
         {"recording": recording} | content.SHORT_PARAMS,
     )
 
