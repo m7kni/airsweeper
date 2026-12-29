@@ -21,6 +21,7 @@ jobs:
     permissions: {actions: read}
     outputs:
       sha: ${{ steps.lookup.outputs.sha }}
+      images: ${{ steps.lookup.outputs.images }}
     steps:
       - id: lookup
         env: {GH_TOKEN: '${{ github.token }}'}
@@ -43,15 +44,58 @@ jobs:
                       and run['head_sha'] == sha
                       and run['status'] == 'completed' and run['conclusion'] == 'success')
 
+          def get(path):
+              return json.loads(subprocess.check_output(['gh', 'api', path], timeout=30))
+
+          def passed(item):
+              return item['status'] == 'completed' and item['conclusion'] == 'success'
+
+          def native_images(data, runs):
+              # Never combine jobs from different queue entries or reruns. An
+              # incomplete page cannot rule out a duplicate, so rebuild instead.
+              if (os.environ['GITHUB_EVENT_NAME'] != 'push' or os.environ['GITHUB_REF'] != 'refs/heads/main'
+                      or not re.fullmatch('[0-9a-f]{40}', sha)
+                      or len(runs) != 1 or type(data['total_count']) is not int or data['total_count'] != 1):
+                  return False
+              run_id, attempt = runs[0]['id'], runs[0]['run_attempt']
+              if not all(type(n) is int and n > 0 for n in (run_id, attempt)):
+                  return False
+              page = get(f'repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100')
+              jobs = page['jobs']
+              if (not isinstance(jobs, list) or type(page['total_count']) is not int
+                      or page['total_count'] != len(jobs)):
+                  return False
+              for arch, runner in [('amd64', 'ubuntu-latest'), ('arm64', 'ubuntu-24.04-arm')]:
+                  job, = [j for j in jobs if j['name'] == f'image ({arch})']
+                  if (type(job['run_id']) is not int or type(job['run_attempt']) is not int
+                          or job['run_id'] != run_id or job['run_attempt'] != attempt or job['head_sha'] != sha
+                          or job['labels'] != [runner] or not passed(job)):
+                      return False
+                  required = ['Test the native image']
+                  if arch == 'arm64':
+                      required.append('Check shared harvest recovery')
+                  for name in required:
+                      step, = [s for s in job['steps'] if s['name'] == name]
+                      if not passed(step):
+                          return False
+              return True
+
           try:
-              data = subprocess.check_output(['gh', 'api', endpoint], timeout=30)
-              runs = json.loads(data)['workflow_runs']
+              data = get(endpoint)
+              runs = data['workflow_runs']
               proved = isinstance(runs, list) and any(matches(run) for run in runs)
           except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
               proved = False
           if proved:
+              try:
+                  images = native_images(data, runs)
+              except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+                  images = False
               with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                   print(f'sha={sha}', file=output)
+                  if images:
+                      print(f'images={sha}', file=output)
+                      print('Both native image tests passed on this queue attempt.')
               print(f'{event} passed for {sha}')
           else:
               print(f'No confirmed {event} success. Running the full gate.')
@@ -344,6 +388,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.merge_group.base_sha }}
           BEFORE: ${{ github.event.before }}
+          IMAGE_PROOF: ${{ needs.queue-proof.outputs.images }}
           PROOF: ${{ needs.queue-proof.result }}:${{ needs.queue-proof.outputs.sha }}
         run: |
           python3 -I tools/ci_scope.py >> "$GITHUB_OUTPUT"
@@ -478,8 +523,9 @@ jobs:
       - *verify-db
       - name: Export the locked runner outside the runtime image
         run: docker build --target image-test-tools --output type=local,dest=.venv/image-test .
-      # A proved push still populates both architecture caches and scans the images.
-      - if: github.event_name != 'push' || needs.changes.outputs.ordinary != 'false'
+      # A push with queue proof but no native proof still fills caches and scans.
+      - name: Test the native image
+        if: github.event_name != 'push' || needs.changes.outputs.ordinary != 'false'
         run: just image-check airsweeper:ci
       - name: Check shared harvest recovery
         if: matrix.arch == 'arm64' && (github.event_name != 'push' || needs.changes.outputs.ordinary != 'false')
@@ -542,6 +588,7 @@ jobs:
     steps:
       - env:
           PROOF: ${{ needs.queue-proof.result }}:${{ needs.queue-proof.outputs.sha }}
+          IMAGE_PROOF: ${{ needs.queue-proof.outputs.images }}
           QUICK: ${{ needs.quick.result }}
           VERSION: ${{ needs.changes.outputs.version }}
           TOOLS: ${{ needs.test-tools.result }}
@@ -586,6 +633,10 @@ jobs:
               browser=none:skipped:skipped
               if [ "$EVENT" = push ]; then
                 quick=skipped
+                # The paths step can still require fresh images on uncertain history.
+                if [ "$IMAGE" = false:skipped ] && [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] && [ "$IMAGE_PROOF" = "$GITHUB_SHA" ]; then
+                  image=false:skipped
+                fi
               else
                 image=false:skipped
                 tools=skipped
