@@ -9,68 +9,23 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from psycopg import AsyncConnection
 
 from airsweeper.viewer import rules
-from airsweeper.viewer.edits import store
+from airsweeper.viewer.edits import store, tag_refs
 from airsweeper.viewer.errors import Problem
-from airsweeper.viewer.query.parse import _LONGEST, _Reader
 from airsweeper.viewer.refresh import search_items
 
 
 def _replace(value: dict, old: str, new: str | None) -> dict:
-    """Change only exact references, never arbitrary words or quoted message text."""
-
-    def replace(name: str) -> str:
-        if name.strip().lower() != old.lower():
-            return name
-        if new is None:
-            raise Problem(
-                "tag_used",
-                "Change the rule, follow, alert or saved search using this tag before deleting it.",
-                409,
-            )
-        return new
-
-    def query(text: str) -> str:
-        if "tag" not in text.lower() or old.lower() not in text.lower():
-            return text
-        for part in reversed(_Reader(text, ZoneInfo("UTC")).split()):
-            if part.name != "tag":
-                continue
-            name = replace(part.value.strip())
-            if name == part.value.strip():
-                continue
-            if '"' in name:
-                raise Problem("bad_tag", "A tag in a typed search cannot contain a double quote.")
-            token = ("-" if part.exclude else "") + f'tag:"{name}"'
-            text = text[: part.start] + token + text[part.end :]
-        if len(text) > _LONGEST:
-            raise Problem("bad_filter", "This change would make a saved search too long.")
-        return text
-
-    def replace_list(names: list[str]) -> list[str]:
-        changed = list(map(replace, names))
-        return list(dict.fromkeys(changed)) if changed != names else names
-
-    changed = value.copy()
-    if "tag" in value:
-        changed["tag"] = replace(value["tag"])
-    if "filters" in value:
-        address = value["filters"].copy()
-        if "tag" in address:
-            address["tag"] = replace_list(address["tag"])
-        if "q" in address:
-            address["q"] = list(map(query, address["q"]))
-        changed["filters"] = address
-    if "filter" in value:
-        given = value["filter"].copy()
-        for key in ("tags", "exclude_tags"):
-            if key in given:
-                given[key] = replace_list(given[key])
-        changed["filter"] = given
+    changed = tag_refs.rewrite(value, {old.lower()}, new)
+    if changed is None:
+        raise Problem(
+            "tag_used",
+            "Change the rule, follow, alert or saved search using this tag before deleting it.",
+            409,
+        )
     return changed
 
 

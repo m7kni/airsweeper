@@ -16,6 +16,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from airsweeper.viewer.edits import tag_refs
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
 from airsweeper.viewer.paging import stamp
@@ -503,7 +504,31 @@ async def turn(
     there = await _there(conn, set(needs.values()))
     gone = [number for number, place in needs.items() if place not in there]
     later = [row[0] for row in rows if not row[-1] and row[0] not in set(gone)]
-    held = {*gone, *later}
+    # A definition absent during a tag change got no later slot write. Consult
+    # the shared change log under the same lock, not today's dictionary: a
+    # newly created tag may have the retired name but not its exclusions.
+    restoring = [
+        (number, value)
+        for number, kind, _, _, value, _, free_slot in rows
+        if free_slot and kind in ("rule", "saved_search") and value is not None
+    ]
+    stale = []
+    if restoring:
+        changes = await conn.execute(
+            """SELECT edit->'value'->>'old',edit->'value'->>'new' FROM viewer.change_set
+            WHERE seq>%s AND edit->>'kind'='tag_management'""",
+            (seq,),
+        )
+        retired = {
+            name.lower()
+            async for name, replacement in changes
+            if not replacement or name.lower() != replacement.lower()
+        }
+        if retired:
+            stale = [
+                number for number, value in restoring if tag_refs.rewrite(value, retired) is None
+            ]
+    held = {*gone, *later, *stale}
     free = [row[0] for row in rows if row[0] not in held]
     values = {"free": free, "new": new}
     await conn.execute(
@@ -524,7 +549,13 @@ async def turn(
     await conn.execute(
         "UPDATE viewer.change SET result=%(new)s,problem=NULL WHERE id=ANY(%(free)s)", values
     )
-    for problem, numbers in ((GONE, gone), (LATER, later)):
+    for problem, numbers in (
+        (GONE, gone),
+        (LATER, later),
+        ("A tag in this definition was renamed, merged or deleted.", stale),
+    ):
+        if not numbers:
+            continue
         await conn.execute(
             "UPDATE viewer.change SET problem=%s WHERE id=ANY(%s)", (problem, numbers)
         )
