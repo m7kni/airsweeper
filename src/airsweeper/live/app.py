@@ -18,7 +18,9 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from airsweeper import diagnostics
 from airsweeper.config import Config
+from airsweeper.live.metrics import Metrics
 from airsweeper.live.records import shown
 from airsweeper.live.service import COMMAND, Refused, Service
 from airsweeper.storage import Folder
@@ -185,8 +187,12 @@ async def sound(request: Request) -> Response:
     return StreamingResponse(pieces(), media_type="audio/wav")
 
 
-async def _refused(_: Request, error: Exception) -> JSONResponse:
+async def _refused(request: Request, error: Exception) -> JSONResponse:
     assert isinstance(error, Refused)
+    if metrics := _service(request).metrics:
+        metrics.refused(
+            request.path_params.get("radio"), error.code, request.scope["endpoint"] is record
+        )
     return _refusal(error.code, str(error), error.status)
 
 
@@ -201,9 +207,17 @@ def create_app(
     command: tuple[str, ...] = COMMAND,
     ready: Callable[[Service], None] | None = None,
 ) -> ASGIApp:
+    process = diagnostics.token()
+    signals = None
+    if process:
+        from airsweeper.telemetry import request_signals
+
+        signals = request_signals("airsweeper.live")
+
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncGenerator[None]:
-        service = app.state.service = Service(folder, config, command)
+        metrics = Metrics(signals[1], config) if signals else None
+        service = app.state.service = Service(folder, config, command, metrics=metrics)
         await service.start()
         if ready:
             ready(service)
@@ -213,21 +227,26 @@ def create_app(
             await service.end()
 
     radio = "/v1/radios/{radio}"
-    app = Starlette(
-        routes=[
-            Route("/v1/status", status),
-            Route(f"{radio}/events", events),
-            Route(f"{radio}/sound", sound),
-            Route(f"{radio}/tune", tune, methods=["POST"]),
-            Route(f"{radio}/release", release, methods=["POST"]),
-            Route(f"{radio}/record", record, methods=["POST"]),
-            Route("/v1/recordings/{id}", recording),
-            Route("/v1/recordings/{id}/stop", stop, methods=["POST"]),
-        ],
+    routes = [
+        Route("/v1/status", status),
+        Route(f"{radio}/events", events),
+        Route(f"{radio}/sound", sound),
+        Route(f"{radio}/tune", tune, methods=["POST"]),
+        Route(f"{radio}/release", release, methods=["POST"]),
+        Route(f"{radio}/record", record, methods=["POST"]),
+        Route("/v1/recordings/{id}", recording),
+        Route("/v1/recordings/{id}/stop", stop, methods=["POST"]),
+    ]
+    application: ASGIApp = Starlette(
+        routes=routes,
         exception_handlers={Refused: _refused, HTTPException: _http},
         lifespan=lifespan,
     )
-    return Guard(ViewerOnly(app), config.live.hosts)
+    if signals and process:
+        from airsweeper.live.requests import LiveRequests
+
+        application = LiveRequests(application, routes, process, signals, {events, sound})
+    return Guard(ViewerOnly(application), config.live.hosts)
 
 
 def serve(

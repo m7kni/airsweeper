@@ -71,6 +71,15 @@ If you use the telemetry wrapper with `--phase record`, replace it with `--phase
 
 Keep the collector private. Recording file names can contain a frequency, a time or a radio label. They may appear in spans and logs. Use plain names for imported recordings. File names and frequencies never become metric labels. Leave endpoint credentials out of command arguments, file names and service settings. The [privacy rules](law-and-privacy.md) also apply to exported diagnostics.
 
+## Follow live radio
+
+Enable OTLP in both the viewer and `airsweeper live` to follow a control request across the two processes. Only control requests carry `traceparent`. The service reads it after its usual viewer header check. Live signals use route templates and `radio.slot`, the position in the configured radio list starting at one. They omit radio labels, serials, frequencies, plan names, recording names and file paths.
+
+- Compare `radio.live.open.duration` with `radio.live.session.duration` in seconds. Group session length by `radio.reason` to distinguish release, idle timeout, shutdown, a plan taking over and a lost radio. `radio.live.refusals` counts refused requests by reason.
+- `radio.live.samples.lost` counts drops the driver reports on completed sample runs. An interrupted run or a driver that cannot count drops gives no reading, not a measured zero.
+- `radio.live.captures` counts live recording requests by outcome: `made`, `partial`, `failed` or `refused`. `radio.live.save.failures` counts attempts, so one capture may cause several failures. Check `radio.live.captures.waiting` and `radio.live.oldest.age` in seconds for captures still awaiting storage. The age uses the recorded end time if available, otherwise the request time. These gauges cover the service, not a separate scheduled recorder.
+- For sound and events, `radio.live.stream.first_byte.duration` measures seconds to the first body bytes while the stream is open. The viewer also marks the first bytes received on its request span. The service does not hold a span for the stream.
+
 ## Check a scheduled listening copy pass
 
 For `listen enhance`, filter on `radio.role=enhance`. At the end of the pass, `radio.job.files.done` counts new copies and `radio.job.files.errors` counts failed attempts. `radio.job.files.waiting` includes failed files and any files the program did not reach. An empty pass reports three zeros and starts no child. A non-empty pass times one batch in `radio.job.child.duration`. File names and program output stay out of all three signals.
