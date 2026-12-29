@@ -132,6 +132,86 @@ def _pixels(page: Page, x: int = 160, y: int = 110) -> list[int]:
     )
 
 
+def _tile_colours(page: Page) -> None:
+    """Compare a narrow edge tile before and after losing the real WebGL context."""
+    result = page.evaluate("""async () => {
+      const { profile, spectrumSlice } = await import('/core/spectrum-slice.js');
+      const { painter, WIDTH, HEIGHT } = await import('/core/waterfall.js');
+      const canvas = document.createElement('canvas');
+      canvas.width = WIDTH;
+      canvas.height = HEIGHT;
+      const paint = painter(canvas), ctx = canvas.getContext('2d');
+      const tile = {bytes: Uint8Array.of(0, 50, 100, 150, 200, 250), about: {
+        rows: 2, columns: 3, low_hz: 1, bin_hz: 2, first_row_second: 1, row_seconds: 2,
+        level_low: -125, level_step: 0.5
+      }};
+      const view = {f0: 0, f1: 8, t0: 0, t1: 4};
+      const slice = spectrumSlice(null);
+      slice.draw(view, [tile], {palette: 'Grey', floor: -125, ceiling: 0, contrast: 1});
+      slice.point(250, 110, true);
+      slice.point(300, 330);
+      const markers = slice.reference.getAttribute('d');
+      const scaled = document.createElement('canvas');
+      const ratio = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+      Object.defineProperty(window, 'devicePixelRatio', {value: 2, configurable: true});
+      try { painter(scaled); } finally {
+        if (ratio) Object.defineProperty(window, 'devicePixelRatio', ratio);
+        else delete window.devicePixelRatio;
+      }
+      function draw(settings) {
+        paint(null);
+        paint(tile, view, settings);
+        return [110, 330].flatMap(y => [125, 375, 625, 875].flatMap(x =>
+          [...ctx.getImageData(x, y, 1, 1).data]));
+      }
+      const settings = [
+        {palette: 'Grey', floor: -125, ceiling: 0, contrast: 1},
+        {palette: 'Grey', floor: -110, ceiling: -30, contrast: 2},
+        ...['Amber', 'Turbo', 'Magma', 'Plasma'].map(palette =>
+          ({palette, floor: -110, ceiling: -30, contrast: 2}))
+      ];
+      const proto = WebGL2RenderingContext.prototype, upload = proto.texImage2D;
+      const uploads = [];
+      let context, before;
+      const sources = [], copy = ctx.drawImage.bind(ctx);
+      ctx.drawImage = (source, ...args) => {
+        sources.push(source === context?.canvas ? 'gpu' : 'cpu');
+        copy(source, ...args);
+      };
+      try {
+        proto.texImage2D = function(...args) {
+          if (args[2] === this.R8) {
+            uploads.push(args.slice(3, 5));
+            context = this;
+          }
+          return upload.apply(this, args);
+        };
+        before = settings.map(draw);
+      } finally {
+        proto.texImage2D = upload;
+      }
+      if (!context) throw Error('No WebGL2 R8 tile upload');
+      context.getExtension('WEBGL_lose_context').loseContext();
+      return {uploads, before, after: settings.map(draw), sources, markers,
+        scale: [scaled.width, scaled.height, scaled.getContext('2d').getTransform().a],
+        column: profile([tile], view)[0]};
+    }""")
+    assert result["scale"] == [2000, 880, 2]
+    assert result["column"]["peak"] == -50
+    assert abs(result["column"]["mean"] + 53.0103) < 0.001
+    ticks = [float(n) for n in re.findall(r"M([\d.]+) 0V", result["markers"])]
+    assert sorted(round(n) for n in ticks) == [150, 200, 250, 350, 500, 750]
+    assert result["sources"] == ["gpu"] * 6 + ["cpu"] * 6
+    assert result["uploads"] == [[3, 2]]
+    original, adjusted, amber, turbo, magma, plasma = result["before"]
+    assert len({tuple(row) for row in (adjusted, amber, turbo, magma, plasma)}) == 5
+    assert original[::4] == [13, 59, 106, 0, 152, 199, 245, 0]
+    assert original[3::4] == [255, 255, 255, 0] * 2
+    assert original != adjusted != amber
+    for gpu, cpu in zip(result["before"], result["after"], strict=True):
+        assert all(abs(a - b) <= 2 for a, b in zip(gpu, cpu, strict=True)), (gpu, cpu)
+
+
 def _shot(page: Page, viewer: Viewer, state: str) -> None:
     if path := os.environ.get("WORKBENCH_SHOTS"):
         page.evaluate("window.scrollTo(0, 0)")
@@ -233,9 +313,44 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     expect(page.get_by_role("status").filter(has_text="Stored spectrum")).to_be_visible()
     expect(page.get_by_text(f"{DENSE + 3:,} item starts in this view", exact=False)).to_be_visible()
     assert _pixels(page)[3] == 255
+    expect(page.get_by_text("48000 samples missing", exact=False)).to_be_visible()
+    page.get_by_label("UK band plan").check()
+    expect(page.get_by_text("Satellites", exact=True)).to_be_visible()
+    page.get_by_role("group", name="Waterfall", exact=True).hover()
+    expect(page.get_by_text(re.compile(r"MHz · Δf .*Z · .*dBFS"))).to_be_visible()
+    profile = page.get_by_role("img", name="Visible spectrum mean and peak hold")
+    expect(profile.locator("path").first).to_have_attribute("d", re.compile("L"))
+    page.get_by_role("button", name="Reference", exact=True).click()
+    waterfall = page.get_by_role("group", name="Waterfall", exact=True)
+    box = waterfall.bounding_box()
+    assert box
+    waterfall.click(position={"x": box["width"] / 2, "y": box["height"] / 2})
+    waterfall.hover(position={"x": box["width"] * 0.6, "y": box["height"] * 0.75})
+    reading = page.get_by_label("Pointer reading").inner_text()
+    delta = re.search(r"Δf ([\d.]+) Hz .*Δt ([\d.]+) s", reading)
+    assert delta, reading
+    assert abs(float(delta[1]) - RATE / 10) <= 2 * RATE / box["width"]
+    assert abs(float(delta[2]) - DURATION / 4) <= 2 * DURATION / box["height"]
     _shot(page, viewer, "stored")
+    waterfall.press("Space")
+    waterfall.press("ArrowRight")
+    waterfall.press("ArrowDown")
+    expect(page.get_by_label("Pointer reading")).to_contain_text("Δf 96.0 Hz")
+    expect(page.get_by_label("Pointer reading")).to_contain_text("Δt 16.36364 s")
+    page.get_by_role("button", name="Move", exact=True).click()
     _scroll(page, viewer, recording)
     _shift_wheel(page, recording)
+    for axis, unchanged in (("Time", ("low", "high")), ("Frequency", ("first", "samples"))):
+        before_zoom = _params(page)
+        page.get_by_label("Zoom axis").select_option(axis)
+        page.get_by_role("button", name="Zoom in", exact=True).click()
+        after_zoom = _params(page)
+        assert all(before_zoom[k] == after_zoom[k] for k in unchanged)
+        if axis == "Time":
+            assert int(after_zoom["samples"][0]) < int(before_zoom["samples"][0])
+        else:
+            assert float(after_zoom["low"][0]) > float(before_zoom["low"][0])
+    _tile_colours(page)
 
     page.goto("about:blank")
     page.goto(f"{viewer.url}#/workbench?recording={recording}&key={key}")
@@ -246,14 +361,12 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     expect(folded.get_by_role("button")).to_have_count(3)
     expect(folded.get_by_role("button").first).to_be_focused()
     plot = page.get_by_role("group", name="Waterfall", exact=True)
-    bounds = plot.bounding_box()
-    assert bounds
-    x, y = bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2
-    page.mouse.move(x, y)
+    # Focusing a folded frame can scroll the centre of the plot off screen.
+    plot.hover()
     expect(
         page.get_by_role("list", name="Items under the pointer").get_by_role("listitem")
     ).to_have_count(2)
-    page.mouse.click(x, y)
+    plot.click()
     expect(page.get_by_role("list", name="Items here").get_by_role("button")).to_have_count(2)
     expect(table.get_by_role("link", name="Example radio EX-W1")).to_have_attribute(
         "href", "#/identity?id=example-radio%3A%3AEX-W1"
@@ -298,9 +411,50 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
         page.get_by_label("Averaging").select_option("5")
     assert redrawn.value.json()["settings"]["average"] == 5
     expect(page.get_by_role("status").filter(has_text="Raw samples")).to_be_visible()
+    for label, value in (("Window", "blackman"), ("FFT size", "1024"), ("Overlap", "0.25")):
+        with page.expect_response(lambda r: "/redraw?" in r.url) as drawing:
+            page.get_by_label(label, exact=True).select_option(value)
+        expect(page.get_by_role("status").filter(has_text="Raw samples")).to_be_visible()
+    chosen = drawing.value.json()["settings"]
+    assert (chosen["window"], chosen["size"], chosen["overlap"]) == ("blackman", 1024, 0.25)
+    page.get_by_role("button", name="Auto-range").click()
+    assert int(page.get_by_role("slider", name="Brightest").input_value()) < 20
     _shot(page, viewer, "raw")
+    page.get_by_text("Inspect samples").click()
+    expect(page.get_by_role("img", name="IQ constellation")).to_be_visible()
+    expect(page.get_by_role("img", name="Amplitude")).to_be_visible()
+    with (
+        page.expect_download() as download,
+        page.expect_response(lambda r: "/cut.tar?" in r.url) as cut,
+    ):
+        page.get_by_role("button", name="Download visible range").click()
+    assert download.value.suggested_filename == "cut.tar"
+    selection = parse_qs(urlsplit(cut.value.url).query)
+    for field in ("first", "samples", "low", "high"):
+        assert selection[field] == _params(page)[field]
+    _shot(page, viewer, "samples")
+    page.get_by_text("Inspect samples").click()
     _pan_to_clip(page, viewer, plot, recording, offered["clips"][1]["clip"])
     _round_trip(page, plot)
+    # A recording bookmark has a clip and frequency but no item.
+    linked = urlencode(
+        {
+            "recording": recording,
+            "first": 26 * RATE,
+            "samples": RATE // 2,
+            "clip": offered["clips"][1]["clip"],
+            "frequency": CENTRE,
+            "low": CENTRE - 6000,
+            "high": CENTRE + 6000,
+        }
+    )
+    page.goto(f"{viewer.url}#/workbench?{linked}")
+    expect(page.get_by_role("status").filter(has_text="Raw samples")).to_be_visible()
+    page.get_by_text("Inspect samples").click()
+    expect(
+        page.get_by_role("img", name="IQ constellation"),
+        "the recording bookmark did not load its samples",
+    ).to_be_visible()
     _one_hz(page, viewer, recording)
 
     page.goto("about:blank")
@@ -364,7 +518,17 @@ def _round_trip(page: Page, plot: Locator) -> None:
                 ).click()
         expect(page.get_by_role("status").filter(has_text="Raw samples")).to_be_visible()
         current = parse_qs(urlsplit(restored.value.url).query)
-        for key in ("first", "samples", "clip", "average", "low", "high"):
+        for key in (
+            "first",
+            "samples",
+            "clip",
+            "average",
+            "low",
+            "high",
+            "size",
+            "overlap",
+            "window",
+        ):
             assert current[key] == params[key]
         expect(page.get_by_label("Colours")).to_have_value("Amber")
         expect(page.get_by_label("Averaging")).to_have_value("5")

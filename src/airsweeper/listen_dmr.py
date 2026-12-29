@@ -1,9 +1,11 @@
 """Checked DMR data. ETSI TS 102 361-1 clauses 8, 9 and annex B, parts 2 to 4.
 
+ETSI TS 102 361-1 V2.6.1 clauses 9.3.2 and 6 define the Reverse Channel indication.
 Sync and the slot code locate a burst. Neither validates its content.
 """
 
 import binascii
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -149,7 +151,11 @@ def _hits(fm):
 
 
 def _embedded(dibits):
-    """Require B through E in order, four matching EMB codes and valid LC."""
+    """Require B through E in order, four matching EMB codes and valid LC.
+
+    ETSI TS 102 361-1 V2.6.1 clauses 9.3.2 and 6: PI set with LCSS 0
+    in F signals the Reverse Channel, not privacy on the preceding link.
+    """
     parts: list[radio.Ints] = []
     colour = None
     corrected = False
@@ -160,7 +166,9 @@ def _embedded(dibits):
         bits = np.unpackbits(middle[:, None], axis=1)[:, -2:].ravel()
         word, distance = radio.residue_16_7().nearest(int(radio.number(np.r_[bits[:8], bits[40:]])))
         if not distance and word & 4 and word & 3 == lcss:
-            # An exact privacy indication vetoes audio even if the LC is incomplete.
+            if step == 5:  # Single-fragment Reverse Channel. Keep the B to E link.
+                continue
+            # Keep the legacy veto for an exact indication on an LC fragment.
             return word >> 3, None, step
         # QR(16,7,6) uniquely corrects two bits. A zero PI bit alone says
         # nothing about voice privacy. Require the full checked service options.
@@ -429,7 +437,7 @@ def _nominal_clear(levels, expected=None, measured=None):
     return slot, bits, raw
 
 
-def _bursts(x, fs):
+def _bursts(x, fs, voice_sync=None):
     if len(x) < 0.030 * fs:
         return
     fm = _discriminator(x, fs)
@@ -466,6 +474,12 @@ def _bursts(x, fs):
                         # Retry only Short LC at nominal TS 102 361-1 deviation,
                         # retaining the measured centre and all four fragment checks.
                         short = _short_link(partial(dibits, threshold=2 * 648), b)
+        if (
+            voice_sync is not None
+            and attrs["kind"] == "voice"
+            and ("slot" in attrs or name == "mobile voice")
+        ):
+            voice_sync(j, attrs.get("slot"))
         if attrs["kind"] == "voice" and (embedded := _embedded(dibits)):
             attrs.update(colour=embedded[0], slot_type=None)
             if embedded[2]:
@@ -962,7 +976,15 @@ def _fields(raw, kind):
     return info
 
 
-def _timed_bursts(iq, rate, data_before, data_after):
+class _Rows(list):
+    """Keep sync observations beside checked rows, never in the message stream."""
+
+    def __init__(self):
+        super().__init__()
+        self.voice_sync = {1: [], 2: [], None: []}  # mobile sync carries no slot
+
+
+def _timed_bursts(iq, rate, data_before, data_after, voice_sync):
     # A sync timestamp lies 11.25 ms after the burst starts; the CACH starts
     # earlier still. Only recover data bursts clipped by an outer cut here.
     edge = round(rate * DATA_EDGE)
@@ -983,9 +1005,15 @@ def _timed_bursts(iq, rate, data_before, data_after):
     for start in range(0, len(iq), 4 * rate):
         pad = min(start, rate // 16)
         part = iq[start - pad : start + 4 * rate + rate // 3]
+
+        def remember(j, slot, start=start, pad=pad):
+            delay = j / RATE - pad / rate
+            if 0 <= delay < 4:
+                voice_sync[slot].append(round((start / rate + delay) * RATE))
+
         bursts = (
             (start / rate + delay, attrs, bits)
-            for j, attrs, bits in _bursts(part, rate)
+            for j, attrs, bits in _bursts(part, rate, remember)
             if 0 <= (delay := j / RATE - pad / rate) < 4
         )
         local = [hit for hit in supplement if start / rate <= hit[0] < start / rate + 4]
@@ -1303,13 +1331,13 @@ def read(
     The channel's frequency lets the keyring's entries with a range be tried."""
     if mode not in ("dmr", NAME) or rate <= 0:
         raise ValueError("expected DMR mode and positive sample rate")
-    rows = []
+    rows = _Rows()
     good = bad = 0
     packets = []
     controls = {}
     calls, aliases, activity = {}, {}, {}
     idle = {}
-    chunks = _timed_bursts(iq, rate, data_before, data_after)
+    chunks = _timed_bursts(iq, rate, data_before, data_after, rows.voice_sync)
     bound = {}
     if entries := [entry for entry in dmr_keyring.load().entries if entry.covers(hz)]:
         chunks = [list(bursts) for bursts in chunks]
@@ -1896,11 +1924,240 @@ def _payload(header, pdu, extended=None):
     return result
 
 
-def _can_take_link(call, sample, link):
+def _voice_runs(syncs, rows, slot):
+    # One A sync per six 60 ms cycles (ETSI TS 102 361-1). A checked
+    # header can precede A, or be carried by the same superframe.
+    links = defaultdict(list)
+    ends = []
+    for delay, check, link in rows:
+        if not check or link.get("slot") != slot:
+            continue
+        sample = round(delay * RATE)
+        if link.get("type") == "voice link terminator":
+            ends.append(sample)
+        if link.get("type") != "voice link header":
+            continue
+        i = bisect_left(syncs, sample - round(0.004 * RATE))
+        if i < len(syncs) and syncs[i] - sample <= round(0.184 * RATE):
+            links[syncs[i]].append(link)
+    runs = []
+    for sample in syncs:
+        if not runs or abs(sample - runs[-1][-1] - round(0.36 * RATE)) > round(0.004 * RATE):
+            runs.append([])
+        runs[-1].append(sample)
+    # One or two missed A syncs do not establish a call boundary. Keep
+    # their capacity separate from the count of observed superframes.
+    result = []
+    previous = None
+    for run in runs:
+        missed = 0
+        if previous is not None:
+            delta = run[0] - previous
+            period = round(0.36 * RATE)
+            steps = round(delta / period)
+            if (
+                steps in (2, 3)
+                and abs(delta - steps * period) <= round(0.004 * RATE)
+                and not any(previous < end < run[0] for end in ends)
+            ):
+                missed = steps - 1
+        result.append((run[0], len(run), [link for s in run for link in links[s]], missed))
+        previous = run[-1]
+    return result
+
+
+def corroborate(call, rows, *, timed=False, origin=0):
+    """Resolve a late-entry zero only from checked links naming the file on its slot.
+
+    Zero is also a real colour. Conflicting observations give no candidate,
+    not permission to choose the first colour or to match by slot alone.
+    """
+    if (
+        call.code not in ("CC 0", "CC 00")
+        or call.slot not in (1, 2)
+        or call.source in ("", "0")
+        or call.talkgroup in ("", "0")
+        or call.basis == "range"
+    ):
+        return call
+    colours = {
+        link["colour"]
+        for delay, check, link in rows
+        if check
+        and link.get("type") in ("voice link header", "voice link terminator")
+        and link.get("slot") == call.slot
+        and str(link.get("source")) == call.source
+        and str(link.get("destination")) == call.talkgroup
+        and link.get("colour") is not None
+        and (not timed or _near(call, origin + round(delay * RATE)))
+    }
+    if len(colours) > 1:
+        return None
+    if not colours or 0 in colours:
+        return call
+    return replace(call, code=f"CC {colours.pop():02d}", reported_zero=True)
+
+
+def _placements(call, runs, first):
+    # A file may join consecutive runs across silence. Count the audio,
+    # not the gaps. The last superframe may end after just one cycle.
+    for start, (sync, _, _, follows) in enumerate(runs):
+        if follows:
+            continue
+        sample = first + sync - 54 * SPS  # sync is 11.25 ms into burst A
+        if sample < first:
+            continue
+        if call.basis == "link" and not -0.2 * RATE <= call.sample - sample <= 0.36 * RATE:
+            continue
+        frames = missed = 0
+        for end in range(start, len(runs)):
+            _, count, links, gap = runs[end]
+            missed += gap
+            if not all(matches_identity(call, link) for link in links):
+                break
+            frames += count
+            difference = round((frames * 0.36 - call.seconds) * RATE)
+            if difference > round(0.30 * RATE):
+                break
+            if end + 1 < len(runs) and runs[end + 1][3]:
+                continue
+            for used in range(missed + 1):
+                delta = difference + used * round(0.36 * RATE)
+                if delta > round(0.30 * RATE):
+                    break
+                if delta >= -round(0.06 * RATE):
+                    yield start, end + 1, sample, used
+
+
+def _voice_spans(call, runs, rows, tx, used):
+    # A link may precede burst A. Count audio from the burst, not the link.
+    spans = []
+    for sync, count, _, gap in runs:
+        at = tx.first + sync - 54 * SPS
+        stop = min(tx.stop, at + round(count * 0.36 * RATE))
+        if used and gap:
+            spans[-1] = (spans[-1][0], stop)
+        else:
+            spans.append((at, stop))
+    audio = round(call.seconds * RATE)
+    if len(spans) == 1:
+        [(at, stop)] = spans
+        return ((at, min(stop, at + audio)),)
+
+    # Any joined run could have ended early. Only shorten one when a
+    # checked terminator on its slot and cycle names this call. Never
+    # subtract a gap or guess which run accounts for missing audio.
+    if sum(stop - at for at, stop in spans) <= audio:
+        return tuple(spans)
+    ends = [
+        tx.first + round(delay * RATE) - 54 * SPS
+        for delay, check, link in rows
+        if check
+        and link.get("type") == "voice link terminator"
+        and link.get("slot") == call.slot
+        and link.get("source")
+        and str(link["source"]) == call.source
+        and link.get("destination")
+        and str(link["destination"]) == call.talkgroup
+        and matches_identity(call, link)
+    ]
+    bounded = []
+    cycle = round(0.06 * RATE)
+    for at, stop in spans:
+        end = stop
+        for observed in ends:
+            boundary = at + round((observed - at) / cycle) * cycle
+            if at < boundary < end and abs(boundary - observed) <= round(0.004 * RATE):
+                end = boundary
+        bounded.append((at, end))
+    if sum(end - at for at, end in bounded) < audio:
+        return tuple(spans)  # inconsistent evidence: retain every upper bound
+    return tuple(bounded)
+
+
+def locate_voice(calls, rows, tx):
+    """Move only WAVs with one possible start in every ordered placement on their slot."""
+    if not isinstance(rows, _Rows):
+        return calls
+    clocks = rows.voice_sync
+    mobile = clocks[None]
+    if mobile:
+        # A mobile sync cannot choose a slot or distinguish a second clock.
+        slots = {c.slot for c in calls if c.basis != "range"}
+        if clocks[1] or clocks[2] or slots not in ({1}, {2}):
+            return calls
+        clocks = {slots.pop(): mobile}
+    for slot, syncs in clocks.items():
+        # The decoder can already have withheld a file. Its place in the
+        # sequence still belongs to that call, never to its neighbour.
+        indices = [i for i, c in enumerate(calls) if c.basis != "range" and c.slot == slot]
+        if not indices or not syncs:
+            continue
+        runs = _voice_runs(syncs, rows, None if mobile else slot)
+        # Earliest possible end of the prefix and latest start of the suffix
+        # bound all solutions. Unmatched runs need not have produced a file.
+        choices = []
+        earliest = 0
+        for i in indices:
+            candidate = corroborate(calls[i], rows)
+            if candidate is None:
+                continue
+            options = list(_placements(candidate, runs, tx.first))
+            if not options:
+                continue  # no placement at all: this file cannot bound its neighbours
+            options = [p for p in options if p[0] >= earliest]
+            if not options:
+                break  # individually possible, but file order contradicts the clock
+            earliest = min(p[1] for p in options)
+            choices.append((i, candidate, options))
+        else:
+            latest = len(runs)
+            for i, call, options in reversed(choices):
+                possible = [p for p in options if p[1] <= latest]
+                latest = max(p[0] for p in possible)
+                if len(possible) != 1:
+                    continue
+                start, end, sample, used = possible[0]
+                if used and used != sum(run[3] for run in runs[start:end]):
+                    continue  # the missing audio cannot be located within the gaps
+                if call.basis in ("elapsed", "onset"):
+                    call = replace(call, sample=sample, basis="frame")
+                placed = replace(
+                    call, voice_runs=_voice_spans(call, runs[start:end], rows, tx, used)
+                )
+                if call.reported_zero and not calls[i].reported_zero:
+                    # A different file of the same pair can be far away on
+                    # this transmission. It cannot supply this file's colour.
+                    original = replace(placed, code=calls[i].code, reported_zero=False)
+                    local = corroborate(original, rows, timed=True, origin=tx.first)
+                    if local is None or not local.reported_zero:
+                        continue
+                calls[i] = placed
+    return calls
+
+
+def _intervals(call):
+    return call.voice_runs or ((call.sample, call.sample + round(call.seconds * RATE)),)
+
+
+def _near(call, sample):
     # Allow two slot cycles for the vocoder's estimated WAV onset and end.
     margin = round(0.12 * RATE)
-    if not call.sample - margin <= sample <= call.sample + round(call.seconds * RATE) + margin:
+    return (call.basis == "link" and sample == call.sample) or any(
+        start - margin <= sample <= end + margin for start, end in _intervals(call)
+    )
+
+
+def _can_take_link(call, sample, link):
+    if not _near(call, sample):
         return False
+    if (
+        call.reported_zero
+        and link.get("colour") == 0
+        and (link["type"] == "privacy header" or link.get("protected"))
+    ):
+        # A corroborated colour must not discard an existing zero-colour veto.
+        return matches_identity(replace(call, code="CC 00"), link)
     return matches_identity(call, link)
 
 
@@ -2075,13 +2332,26 @@ def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
     """
     from airsweeper.listen.decoder import Call
 
+    # Direct callers can supply timed files without going through _locate.
+    # A conflict must not turn a literal zero into positive clear evidence.
+    resolved = [
+        corroborate(
+            call,
+            (row for row in rows if tx.first <= round(row[0] * RATE) < tx.stop),
+            timed=True,
+        )
+        for call in decoded
+    ]
+    decoded = [one or call for one, call in zip(resolved, decoded, strict=True)]
     assigned = [[] for _ in decoded]
     separate = []
     # Every checked link and decoded call boundary interrupts a run unless
     # there is exactly one unowned, fully identified header at that sample.
     timeline = {}
     for call in decoded:
-        timeline[call.sample] = timeline[call.sample + round(call.seconds * RATE)] = None
+        timeline[call.sample] = None
+        for start, end in _intervals(call):
+            timeline[start] = timeline[end] = None
 
     def assign(delay, link, candidates):
         sample = round(delay * RATE)
@@ -2090,7 +2360,9 @@ def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
         owners = [
             i
             for i, call in enumerate(candidates)
-            if call.basis != "range" and _can_take_link(call, sample, link)
+            if call.basis != "range"
+            and (resolved[i] is not None or link["type"] == "privacy header" or link["protected"])
+            and _can_take_link(call, sample, link)
         ]
         unique = sample not in timeline
         timeline[sample] = None

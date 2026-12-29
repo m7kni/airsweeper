@@ -26,6 +26,14 @@ class Element extends EventTarget {
     this.children = [];
     this.append(...nodes);
   }
+  after(node) {
+    if (!this.parent) return;
+    node.parent = this.parent;
+    this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, node);
+  }
+  contains(node) {
+    return this === node || this.all().includes(node);
+  }
   remove() {
     this.parent.children = this.parent.children.filter((child) => child !== this);
     this.parent = null;
@@ -59,7 +67,10 @@ class Element extends EventTarget {
   // Only the forms that the shared parts use: tags and attributes, with ancestors and lists.
   matches(query) {
     return query.split(",").some((one) => {
-      const steps = one.trim().replace(/:not\(.*?\)/g, "").split(/\s+/);
+      const selector = one.trim();
+      if (selector === ":hover") return false; // This stand-in has no pointer.
+      if (selector === ":focus-within") return this.contains(document.activeElement);
+      const steps = selector.replace(/:not\(.*?\)/g, "").split(/\s+/);
       const own = (el, step) => {
         const [, tag, id, attribute, value] = /^([a-z0-9]*)(?:#(\w+))?(?:\[([\w-]+)(?:=(\w+))?\])?$/.exec(step);
         if ((tag && el.tag !== tag) || (id && el.id !== id)) return false;
@@ -129,6 +140,49 @@ const { button, field } = await load("core/parts.js");
 const { region } = await load("core/states.js");
 
 const settle = () => new Promise((done) => setTimeout(done));
+
+test("a small complete waterfall level needs one paint per adjustment, including ragged edges", async (t) => {
+  const { tileReader } = await load("core/waterfall.js");
+  const level = { rows: 5, bins: 3, row_seconds: 2, bin_hz: 4, low_hz: 102, planes: ["mean", "peak"] };
+  const loadView = tileReader("/spectrum", { levels: [level], tile: 2 });
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async (path) => {
+    requests++;
+    const [plane, row, col] = path.split("/").slice(-3);
+    const rows = Math.min(2, 5 - 2 * row), columns = Math.min(2, 3 - 2 * col);
+    const about = { rows, columns, first_row_second: 1 + 4 * row, low_hz: 102 + 8 * col,
+      row_seconds: 2, bin_hz: 4, level_low: -100, level_step: 0.5 };
+    const bytes = Uint8Array.from({ length: rows * columns }, (_, i) =>
+      (plane === "peak" ? 100 : 0) + 6 * row + 2 * col + 3 * Math.floor(i / columns) + i % columns);
+    return new Response(bytes, { headers: { signal: JSON.stringify(about) } });
+  });
+  async function read(plane) {
+    const tiles = [];
+    await loadView({ t0: 0, t1: 10, f0: 100, f1: 112 }, new AbortController().signal, (tile) => tiles.push(tile), plane);
+    assert.equal(tiles.length, 1, "the complete level still needs separate tile paints");
+    return tiles[0];
+  }
+  const first = await read("mean");
+  assert.deepEqual([...first.bytes], Array.from({ length: 15 }, (_, i) => i));
+  assert.deepEqual(first.about, { rows: 5, columns: 3, first_row_second: 1, low_hz: 102,
+    row_seconds: 2, bin_hz: 4, level_low: -100, level_step: 0.5 });
+  assert.equal((await read("mean")).bytes, first.bytes, "reusing a level should not invalidate its R8 texture");
+  assert.equal(requests, 6);
+  assert.deepEqual([...(await read("peak")).bytes], Array.from({ length: 15 }, (_, i) => 100 + i));
+});
+
+test("the waterfall uses logical pixels without a display scale", async () => {
+  const { painter, WIDTH, HEIGHT } = await load("core/waterfall.js");
+  let cleared;
+  const canvas = { getContext: () => ({ clearRect(...bounds) { cleared = bounds; } }) };
+  const create = document.createElement;
+  document.createElement = (tag) => tag === "canvas" ? canvas : create(tag);
+  try {
+    painter(canvas)(null);
+    assert.deepEqual(cleared, [0, 0, WIDTH, HEIGHT]);
+    assert.deepEqual([canvas.width, canvas.height], [WIDTH, HEIGHT]);
+  } finally { document.createElement = create; }
+});
 
 test("the workbench requests the linked sample interval", { timeout: 2500 }, async (t) => {
   const { default: screen } = await load("screens/workbench.js");
@@ -421,7 +475,8 @@ test("a paused result list is refreshed on return after an edit", async (t) => {
 
 test("undo finds the last hand edit beyond the first history page", async (t) => {
   const { turn } = await load("core/editing.js");
-  const notice = h("div", { id: "toast" });
+  // The shell arrived after the modules were imported. Notice rendering must still work.
+  const notice = h("div", { id: "toast", role: "status", hidden: true });
   document.body.replaceChildren(notice);
   // The service's regular history page contains only automatic or already undone changes.
   const changes = Array.from({ length: 105 }, (_, i) => ({
@@ -445,18 +500,23 @@ test("undo finds the last hand edit beyond the first history page", async (t) =>
   await turn(undefined, "undo");
   assert.equal(last.counts.done, 0, "the shortcut missed a hand edit beyond the first history page");
   assert.match(notice.textContent, /1 of 1 undone/);
+  const announcement = document.getElementById("toast-status");
+  assert.equal(announcement?.getAttribute("role"), "status");
+  assert.match(announcement.textContent, /1 of 1 undone/);
   await turn(undefined, "undo");
   assert.match(notice.textContent, /There is nothing to undo/);
+  assert.equal(document.getElementById("toast-status"), announcement);
+  assert.match(announcement.textContent, /There is nothing to undo/);
 });
 
 test("item identities give readable kinds and roles", async () => {
   const panel = await load("panel/identities.js");
-  const identities = [{ id: "eui64::EX-1", value: "EX-1", scheme: "eui64", roles: ["join-server"], events: 1 }];
+  const identities = [{ id: "eui64::EX-1", value: "EX-1", scheme: "eui64", role: "join-server", events: 1 }];
   const view = await panel.default.render({ key: "item" }, { load: async () => ({ identities }) });
   const link = view.querySelector("a");
   assert.match(link.getAttribute("aria-label"), /EUI-64/);
   assert.match(link.getAttribute("href"), /eui64%3A%3AEX-1/);
-  assert.match(view.textContent, /join server/);
+  assert.match(view.textContent, /Join server/);
 });
 
 test("unlabelled filters flag missing names without exposing stored values", async (t) => {
@@ -473,16 +533,19 @@ test("unlabelled filters flag missing names without exposing stored values", asy
 test("identity controls include their visible label in the accessible name", async () => {
   const item = { key: "b".repeat(64), rec: "a".repeat(32) };
   const identities = [
-    { id: "1", value: "EX-1", scheme: "dmr-radio", roles: ["source"], events: 3 },
-    { id: "2", value: "EX-2", scheme: "dmr-radio", roles: ["target"], events: 1, name: "Lamp" },
+    { id: "1", value: "EX-1", scheme: "dmr-radio", role: "source", events: 3 },
+    { id: "1", value: "EX-1", scheme: "dmr-radio", role: "sender", events: 3 },
+    { id: "2", value: "EX-2", scheme: "dmr-radio", role: "target", events: 1, name: "Lamp" },
   ];
   const ctx = { load: async () => ({ ...item, identities, available: true, writable: true, tags: [] }) };
   const mismatches = [];
-  for (const panel of ["identities", "edits"]) {
-    const section = await load(`panel/${panel}.js`);
-    const view = await section.default.render(item, ctx);
-    const actions = view.querySelectorAll(panel === "edits" ? "li button" : "li a");
-    assert.equal(actions.length, identities.length);
+  const section = await load("panel/identities.js");
+  const view = await section.default.render(item, ctx);
+  assert.deepEqual(Array.from(view.querySelectorAll("dt"), (term) => term.textContent), ["Source, Sender", "Target"]);
+  assert.equal(view.querySelectorAll("dd").length, 2, "a single row per identity");
+  for (const [selector, count] of [["dd button", 2], ["dd a", 4]]) {
+    const actions = view.querySelectorAll(selector);
+    assert.equal(actions.length, count);
     for (const action of actions) {
       const name = action.getAttribute("aria-label");
       if (!name?.includes(action.textContent)) mismatches.push(`${action.textContent} missing from ${name}`);

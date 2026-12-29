@@ -41,4 +41,11 @@ path.wb-mark { fill: none; }
 .wb-table { overflow: auto; max-height: 310px; }
 .wb-table th { text-align: start; }
 .wb-table td a { display: inline-block; margin-inline-end: 10px; }
-EOF
+.wb-chart > :last-child { grid-column: 2; min-width: 0; }
+.wb-chart > :last-child > div { min-height: 20px; font-variant-numeric: tabular-nums; }
+.wb-settings fieldset { margin-top: 10px; min-width: 0; border: 0; padding: 0; }
+.wb-settings legend { font-size: 13px; padding: 0; }
+@media (max-width: 640px) {
+  .wb-frequency span:nth-child(even) { display: none; }
+  .wb-frequency { flex-wrap: wrap; }
+}

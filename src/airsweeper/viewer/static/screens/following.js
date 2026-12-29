@@ -47,7 +47,8 @@ function activity(ctx, id, data, reload) {
     : "The queue includes late calls with sound.";
   return h("div", {},
     data.loading && note("Recordings are still being indexed. Refresh to check for more matches."),
-    h("div", { class: "tiles" }, tile("New calls", data.calls), tile("Other new items", data.new - data.calls),
+    h("div", { class: "tiles" }, tile("Unread items", data.new + data.late),
+      tile("New calls", data.calls), tile("Other new items", data.new - data.calls),
       tile("New participants", data.total_participants), tile("Imported late", data.late)),
     h("div", { class: "two" },
       h("div", {}, h("section", { class: "card" }, h("h2", {}, "Since the last mark"),

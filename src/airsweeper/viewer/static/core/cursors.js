@@ -111,7 +111,7 @@ export function cursors(one, rate, trace, image, appearance) {
     }
   }
   update();
-  const axis = h("div", { class: "ms-axis" }, [0, 0.5, 1].map((f) => h("span", {}, `${scale.hz(f * WIDTH)} Hz`)));
+  const axis = h("div", { class: "ms-axis" }, [0, 0.5, 1].map((f) => h("span", {}, `${Number(scale.hz(f * WIDTH).toFixed(1))} Hz`)));
   const element = h("div", { class: "ms-body" },
     h("div", {}, h("div", { class: "ms-labels small" }, "Waterfall", h("span", {}, "Frequency trace")),
       h("div", { class: "ms-plot" }, plot, wave, lines), axis,

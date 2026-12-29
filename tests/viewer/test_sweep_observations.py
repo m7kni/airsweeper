@@ -49,6 +49,20 @@ def test_observation_parity(
     ]
     assert all(row.get("detail") for row in rows), "missing observation details"
     assert "omit-me" not in str(rows)
+    client = world.browser()
+    base = f"/api/v1/sweep/{snapshot}/signals/{signal_key(snapshot, listed['id'])}"
+    history = client.get(base).raise_for_status().json()
+    assert history["signal"]["type"] == listed["type"]["label"]
+    assert len(history["visits"]) == 3
+    response = client.get(f"{base}/observations")
+    assert response.status_code == 200, "missing individual readings"
+    assert "omit-me" not in response.text
+    by_number = {row["observation"]: row["detail"] for row in rows}
+    rows = response.json()["observations"]
+    assert {int(row["observation"]): row["detail"] for row in rows} == by_number
+    next_page = client.get(f"{base}/observations", params={"after": rows[0]["observation"]})
+    assert next_page.raise_for_status().json()["observations"] == rows[1:]
+    assert client.get(f"{base}/observations?after=-1").status_code == 400
     assert len(rows) == len(saved["observations"]) == 4
     original = {o["id"]: o for o in saved["observations"]}
     for row in rows:

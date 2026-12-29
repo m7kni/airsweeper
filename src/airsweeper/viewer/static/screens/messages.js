@@ -20,6 +20,10 @@ const FORM = {
 };
 const STATE = { __proto__: null, complete: "Complete", incomplete: "Incomplete", encrypted: "Encrypted" };
 
+const PAGER_TYPES = ["pocsag", "flex"];
+const isPager = (type) => PAGER_TYPES.includes(type);
+const onlyPagers = (types = []) => types.length > 0 && types.every(isPager);
+
 function controls(ctx, group) {
   const now = ctx.address.filters;
   const names = (name) => name === "q" ? now.q?.join(" ") : now[name]?.[0];
@@ -43,14 +47,22 @@ function controls(ctx, group) {
     if (filters.mode === "exact") delete filters.mode;
     ctx.go(link("messages", { tab: ctx.tab, filters }), { replace: true });
   }
-  return h("form", { class: "message-controls controls", "aria-label": "Filter messages", on: { submit: apply } },
+  const pager = (group === "messages" || group === "pages") &&
+    h("fieldset", { hidden: true, disabled: true }, h("legend", {}, "Pager filters"),
+      PAGER.map(([label, key]) => field(label, { name: `field.${key}`, value: names(`field.${key}`), ...FORM[key] })));
+  const node = h("form", { class: "message-controls controls", "aria-label": "Filter messages", on: { submit: apply } },
     group === "messages" && field("Words", { name: "q", type: "search", value: names("q") }),
     group === "messages" && field("Match", { name: "mode", "aria-label": "Match", value: names("mode"), options: [["exact", "Exact"], ["fuzzy", "Fuzzy"]] }),
     field("Check", { name: "check", "aria-label": "Check", value: clear ? "clear" : names("check"),
       options: reports ? [...CHECK, ["clear", "Checked and clear"]] : CHECK }),
-    (group === "messages" || group === "pages") && h("fieldset", {}, h("legend", {}, "Pager filters"),
-      PAGER.map(([label, key]) => field(label, { name: `field.${key}`, value: names(`field.${key}`), ...FORM[key] }))),
-    h("button", { class: "btn main", type: "submit" }, "Apply filters"));
+    pager, h("button", { class: "btn main", type: "submit" }, "Apply filters"));
+  function scope(types) {
+    if (!pager) return;
+    // The service already limits address-only pages to pagers.
+    const show = group === "pages" ? !types.length || types.some(isPager) : onlyPagers(types);
+    pager.hidden = pager.disabled = !show;
+  }
+  return { node, scope };
 }
 
 const when = (row) => h("time", { datetime: row.t, "data-tip": full(row.t) }, h("span", {}, date(row.t)), h("span", {}, time(row.t)));
@@ -89,7 +101,15 @@ function columns(group) {
 
 function render(view, ctx) {
   const group = Object.hasOwn(MESSAGE_GROUPS, ctx.tab) ? ctx.tab : "messages";
+  const form = controls(ctx, group);
+  const shortcut = group === "messages" && h("span", { hidden: true }, " ",
+    anchor("Pager messages only", link("messages", { filters: { ...ctx.address.filters, type: PAGER_TYPES } }), { cls: "" }));
   const list = resultList(ctx, {
+    answered({ filter: { types = [] } }) {
+      // Include type restrictions in Words, not just those in the address.
+      form.scope(types);
+      if (shortcut) shortcut.hidden = types.length > 0;
+    },
     fixed: { message_group: group }, endpoint: "/messages", grid: { label: MESSAGE_GROUPS[group], columns: columns(group) },
   });
   const words = {
@@ -106,14 +126,14 @@ function render(view, ctx) {
       delete filters.mode;
     }
     if (tab === "batches" || tab === "reports") {
+      if (onlyPagers(filters.type)) delete filters.type;
       for (const [, key] of PAGER) delete filters[`field.${key}`];
     }
-    if (tab === "reports" && filters.type?.every((type) => ["pocsag", "flex"].includes(type))) delete filters.type;
     return link("messages", { tab: tab === "messages" ? undefined : tab, filters });
   }
   view.append(...ctx.head(), h("section", { class: "message-list", "aria-label": MESSAGE_GROUPS[group] },
     tabs("Message lists", Object.entries(MESSAGE_GROUPS).map(([value, label]) => [label, address(value), value === group])),
-    h("p", { class: "quiet" }, words[group]), controls(ctx, group), list.node));
+    h("p", { class: "quiet" }, words[group], shortcut), form.node, list.node));
   views.set(view, list);
 }
 

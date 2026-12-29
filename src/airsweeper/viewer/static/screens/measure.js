@@ -5,6 +5,7 @@ import { get } from "../core/api.js";
 import { h, styles } from "../core/dom.js";
 import { anchor, field, note } from "../core/parts.js";
 import { cursors } from "../core/cursors.js";
+import { inspection } from "../core/inspect.js";
 import { rememberFilters } from "../core/router.js";
 import { palettes } from "../core/waterfall.js";
 
@@ -41,7 +42,7 @@ function pictureSettings({ palette, floor, ceiling }) {
   if (palette && (palette.length !== 1 || !palettes.includes(palette[0]))) {
     throw new Error("Check the linked picture settings.");
   }
-  return { palette: palette?.[0] ?? "Viridis", floor: db(floor, -115, -150, -80), ceiling: db(ceiling, -40, -75, 0) };
+  return { palette: palette?.[0] ?? "Viridis", floor: db(floor, -115, -200, -80), ceiling: db(ceiling, -40, -75, 20) };
 }
 
 function endpoint({ recording, key, frequency }, saved) {
@@ -130,10 +131,13 @@ function panel(data, side, signal, change, picture, appearance, remember) {
         }
       }
       drawn = cursors(one, rate, trace, image, appearance);
+      const inspect = inspection(data, active);
+      drawn.element.addEventListener("input", inspect.refresh);
+      drawn.element.addEventListener("pointerup", inspect.refresh);
       body.replaceChildren(drawn.element,
         cut("Download between cursors (SigMF tar)", one.recording, one.key, () => drawn.valid() && ({
           first: one.start, samples: one.stop - one.start, low: one.lower, high: one.upper, clip: one.clip,
-        }), active));
+        }), active), inspect.element);
       actions.replaceChildren(back,
         ...["data", "meta"].map((type) => h("a", { class: "btn small", download: true,
           href: `/api/v1${path}/clip.sigmf-${type}?${new URLSearchParams(params)}` }, `SigMF ${type === "data" ? "samples" : "metadata"} · whole clip`)));
@@ -182,7 +186,7 @@ export async function render(view, ctx, places, switches) {
     const saved = id && await get(`/bookmarks/${encodeURIComponent(id)}`, {}, signal);
     if (saved && saved.views.length !== places.length) throw new Error("Use the original bookmark link to open all its signals.");
     const locks = { time: false, span: false, width: false, contrast: false, ...saved?.locks };
-    const picture = Object.fromEntries(["average", "palette", "floor", "ceiling", "type", "id", "check", "frames"]
+    const picture = Object.fromEntries(["average", "palette", "floor", "ceiling", "window", "size", "overlap", "plane", "type", "id", "check", "frames"]
       .map((k) => [k, ctx.filters[k]]));
     const appearance = pictureSettings(picture);
     // Paint whichever signal arrives first. Scale locks need both sets of bounds.

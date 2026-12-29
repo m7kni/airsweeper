@@ -470,7 +470,7 @@ function swap(calls, says) {
     queue = old.queue;
     more = old.more;
     open(old.current, { from: old.from, play: false, over: old.ended });
-  } });
+  } }, { queueUndo: true });
 }
 
 function close() {
