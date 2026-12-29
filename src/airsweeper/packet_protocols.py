@@ -53,6 +53,7 @@ PROTOCOLS = (
         "flex", "paging", True, named_fields=("address", "service", "speed"), packet_view=False
     ),
     PacketProtocol("lj1200", "lj1200", True, packet_view=False),
+    PacketProtocol("slowlink", "slowlink", True, packet_view=False),
     PacketProtocol(
         "pocsag-512-batch", "paging_batch", True, named_fields=("speed",), packet_view=False
     ),
