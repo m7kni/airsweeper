@@ -87,6 +87,15 @@ def exercise(page: Page, viewer: Viewer, keys_only: bool) -> None:
         shot(f"search-{width}")
 
     size(375)
+    visit(page, viewer, "#/home?night=2025-10-25")
+    hours = page.get_by_role("figure", name="Records in each hour").get_by_role("link")
+    expect(hours.first).to_be_visible()
+    fit(
+        hours.evaluate_all("links => links.every(a => a.getBoundingClientRect().width >= 24)"),
+        "Home at 375 px: adjacent hour links are too narrow",
+    )
+    horizontal("Home at 375 px")
+    shot("hours")
     visit(
         page,
         viewer,
@@ -170,6 +179,16 @@ def exercise(page: Page, viewer: Viewer, keys_only: bool) -> None:
     else:
         press(panel.get_by_role("button", name="Close details"))
     expect(panel).to_be_hidden()
+    # Leave enough of a row below the header to show the whole selection target.
+    pick = page.locator("#view .rows .pick input").nth(5)
+    pick.evaluate("""box => {
+        const header = document.querySelector('#top').getBoundingClientRect();
+        window.scrollBy(0, box.getBoundingClientRect().top - header.bottom + 6);
+    }""")
+    fit(
+        box(pick)[1] >= box(page.locator("#top"))[3],
+        "Mobile: the header covers a selection box with room to show it",
+    )
     page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
     fit(
         box(page.locator("#view .foot"))[3] <= box(exports)[1],
