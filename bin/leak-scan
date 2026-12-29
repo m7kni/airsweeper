@@ -35,6 +35,7 @@ import binascii
 import contextlib
 import fnmatch
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -441,11 +442,109 @@ def validate_worktree_control(path: Path) -> None:
         raise error from None
 
 
+REAL = "tests/real"
+MANIFEST = "manifest.json"
+SAMPLE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*\.(?:cu8|sigmf-data|sigmf-meta)")
+
+
+def unique_fields(pairs: list[tuple[str, object]]) -> dict:
+    if len(dict(pairs)) != len(pairs):
+        raise ScanError("duplicate recording manifest field")
+    return dict(pairs)
+
+
+def check_recordings(files: dict[str, bytes]) -> set[str]:
+    """Check one complete snapshot. Only sample bytes may be binary, never metadata."""
+    if not files:
+        return set()
+    if any(not 0 < len(data) <= 1_000_000 for data in files.values()):
+        raise ScanError("empty or oversized recording file")
+    if sum(len(data) for name, data in files.items() if name != MANIFEST) > 20_000_000:
+        raise ScanError("recording collection exceeds 20 MB")
+    try:
+        rows = json.loads(files[MANIFEST].decode("utf-8"), object_pairs_hook=unique_fields)
+    except (KeyError, ValueError):
+        raise ScanError("missing or malformed recording manifest") from None
+    if not isinstance(rows, list):
+        raise ScanError("expected a list of recording approvals")
+    seen = {MANIFEST}
+    binaries = set()
+    required = {"path", "source", "author", "licence", "privacy_reason", "sha256"}
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != required | {"coordinator_approved"}
+                or any(not isinstance(row[k], str) or not row[k].strip() for k in required)
+                or row["coordinator_approved"] is not True
+                or row["licence"] not in ("CC0-1.0", "CC-BY-4.0")):
+            raise ScanError("incomplete recording approval or unsupported licence")
+        name = row["path"]
+        if not SAMPLE_NAME.fullmatch(name) or name in seen or name not in files:
+            raise ScanError("unsafe, duplicate or missing recording file")
+        seen.add(name)
+        if hashlib.sha256(files[name]).hexdigest() != row["sha256"]:
+            raise ScanError("recording checksum mismatch")
+        if as_text(files[name]) is None:
+            if name.endswith(".sigmf-meta"):
+                raise ScanError("binary recording metadata")
+            binaries.add(name)
+    if seen != files.keys():
+        raise ScanError("unlisted recording file")
+    return binaries
+
+
+def scan_recordings(scanner: Scanner, files: dict[str, bytes]) -> None:
+    binaries = check_recordings(files)
+    for name, data in files.items():
+        rel = f"{REAL}/{name}"
+        if name in binaries:
+            scanner.scan_name(rel)
+        else:
+            scanner.scan_blob(rel, data)
+
+
+def recording_blobs(top: Path, entries: dict[str, str]) -> dict[str, bytes]:
+    if not entries:
+        return {}
+    specs = list(entries.values())
+    sizes = git(["cat-file", "--batch-check=%(objecttype) %(objectsize)"], top,
+                ("\n".join(specs) + "\n").encode()).splitlines()
+    total = 0
+    for name, line in zip(entries, sizes):
+        kind, size = line.split()
+        if kind != b"blob" or int(size) > 1_000_000:
+            raise ScanError("invalid or oversized recording file")
+        if name != MANIFEST:
+            total += int(size)
+    if total > 20_000_000:
+        raise ScanError("recording collection exceeds 20 MB")
+    return dict(zip(entries, read_blobs(top, specs)))
+
+
 def scan_path(scanner: Scanner, target: Path) -> str:
     if not target.is_dir():
         raise ScanError("--path must name a directory")
     count = 0
+    folder = target / REAL
+    if folder.parent.is_symlink():
+        raise ScanError("invalid recording directory parent")
+    if folder.exists() or folder.is_symlink():
+        if folder.is_symlink() or not folder.is_dir():
+            raise ScanError("invalid recording directory")
+        files = {}
+        total = 0
+        for path in folder.iterdir():
+            if (path.is_symlink() or not path.is_file() or path.stat().st_size > 1_000_000
+                    or path.stat().st_mode & 0o111):
+                raise ScanError("invalid or oversized recording file")
+            files[path.name] = path.read_bytes()
+            total += len(files[path.name])
+            if total > 21_000_000:
+                raise ScanError("oversized recording collection")
+        scan_recordings(scanner, files)
+        count += len(files)
     for dirpath, dirnames, filenames in os.walk(target):
+        if Path(dirpath) == folder:
+            dirnames.clear()
+            continue
         if ".git" in dirnames and (Path(dirpath) / ".git").is_symlink():
             raise ScanError("invalid linked worktree control metadata")
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
@@ -470,6 +569,16 @@ def scan_path(scanner: Scanner, target: Path) -> str:
 
 def scan_staged(scanner: Scanner, cwd: Path) -> str:
     top = git_toplevel(cwd)
+    entries = {}
+    for record in git(["ls-files", "--stage", "-z", "--", REAL], top).split(b"\0"):
+        if not record:
+            continue
+        head, path = record.split(b"\t", 1)
+        mode, sha, stage = head.split()
+        if mode != b"100644" or stage != b"0" or not path.startswith(b"tests/real/"):
+            raise ScanError("invalid recording index entry")
+        entries[path.split(b"/", 2)[2].decode()] = sha.decode()
+    scan_recordings(scanner, recording_blobs(top, entries))
     names = [n for n in git(["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRT"], top)
              .decode("utf-8", "surrogateescape").split("\0") if n]
     if not names:
@@ -479,7 +588,8 @@ def scan_staged(scanner: Scanner, cwd: Path) -> str:
         if quiet.returncode != 1:
             raise ScanError("git diff --cached failed")
         return "0 added or modified files staged"
-    for name, data in zip(names, read_blobs(top, [f":{n}" for n in names])):
+    ordinary = [n for n in names if not n.startswith(REAL + "/")]
+    for name, data in zip(ordinary, read_blobs(top, [f":{n}" for n in ordinary])):
         scanner.scan_blob(name, data)
     return f"{len(names)} staged files"
 
@@ -503,8 +613,8 @@ def commit_records(top: Path, commits: list[str]) -> list[tuple[str, str]]:
     return [(tree.decode(), meta.decode("utf-8", "replace")) for _, tree, meta in records]
 
 
-def tree_entries(data: bytes, id_bytes: int) -> list[tuple[bytes, str, bool]]:
-    """(name, object id, is a directory) for each entry of a raw tree object."""
+def tree_entries(data: bytes, id_bytes: int) -> list[tuple[bytes, str, bytes]]:
+    """(name, object id, mode) for each entry of a raw tree object."""
     entries, pos = [], 0
     while pos < len(data):
         end = data.index(b"\0", pos)
@@ -512,27 +622,49 @@ def tree_entries(data: bytes, id_bytes: int) -> list[tuple[bytes, str, bool]]:
         pos = end + 1 + id_bytes
         if pos > len(data) or not name:
             raise ScanError("git returned a malformed tree")
-        entries.append((name, data[end + 1:pos].hex(), int(mode, 8) & 0o170000 == 0o040000))
+        if int(mode, 8) & 0o170000 == 0o040000:
+            mode = b"40000"
+        entries.append((name, data[end + 1:pos].hex(), mode))
     return entries
 
 
-def path_names(top: Path, roots: set[str]) -> set[str]:
-    """Every path `git ls-tree -r` lists for these root trees, reading each distinct tree once."""
-    trees: dict[str, list[tuple[bytes, str, bool]]] = {}
+def path_names(top: Path, roots: set[str], approved: set[str]) -> set[str]:
+    """Check each distinct recording snapshot and collect every historical path."""
+    trees: dict[str, list[tuple[bytes, str, bytes]]] = {}
     wanted = set(roots)
     while wanted:
         batch = sorted(wanted)
         for tree, data in zip(batch, read_blobs(top, batch)):
             trees[tree] = tree_entries(data, len(tree) // 2)
-        wanted = {sha for tree in batch for _, sha, is_dir in trees[tree] if is_dir} - trees.keys()
+        wanted = {sha for tree in batch for _, sha, mode in trees[tree] if mode == b"40000"} - trees.keys()
+    tests = {sha for root in roots for name, sha, mode in trees[root] if name == b"tests" and mode == b"40000"}
+    snapshots = set()
+    for tree in tests:
+        for name, sha, mode in trees[tree]:
+            if name == b"real":
+                if mode != b"40000":
+                    raise ScanError("invalid recording directory in history")
+                snapshots.add(sha)
+    for tree in snapshots:
+        entries = {}
+        for name, sha, mode in trees[tree]:
+            if mode != b"100644" or name.decode() in entries:
+                raise ScanError("invalid recording file in history")
+            entries[name.decode()] = sha
+        binaries = check_recordings(recording_blobs(top, entries))
+        approved.update(entries[name] for name in binaries)
     names: set[bytes] = set()
     seen = {(root, b"") for root in roots}
     todo = list(seen)
     while todo:
         tree, prefix = todo.pop()
-        for name, sha, is_dir in trees[tree]:
-            if not is_dir:
+        for name, sha, mode in trees[tree]:
+            if mode != b"40000":
                 names.add(prefix + name)
+                # rev-list prints only one name per blob. A copy outside the
+                # reviewed folder must not inherit the binary exception.
+                if prefix != b"tests/real/":
+                    approved.discard(sha)
             elif (sha, prefix + name + b"/") not in seen:
                 seen.add((sha, prefix + name + b"/"))
                 todo.append((sha, prefix + name + b"/"))
@@ -621,7 +753,8 @@ def scan_history(scanner: Scanner, cwd: Path, use_cache: bool) -> str:
     for commit, (_, meta) in zip(commits, records):
         for _, label in scanner.text_hits(meta):
             scanner.report(f"{commit[:12]}: commit metadata", label, (commit[:12], "commit-metadata:0"))
-    for name in sorted(path_names(top, {tree for tree, _ in records})):
+    approved: set[str] = set()
+    for name in sorted(path_names(top, {tree for tree, _ in records}, approved)):
         scanner.scan_name(name)
     blobs: dict[str, str] = {}
     for line in git(["rev-list", "--objects", "--all"], top).decode("utf-8", "surrogateescape").splitlines():
@@ -642,7 +775,7 @@ def scan_history(scanner: Scanner, cwd: Path, use_cache: bool) -> str:
             rel = blobs[sha] or sha[:12]
             text = as_text(data)
             if text is None:
-                if not any(fnmatch.fnmatch(rel, glob) for glob in scanner.allow):
+                if sha not in approved and not any(fnmatch.fnmatch(rel, glob) for glob in scanner.allow):
                     scanner.report(f"{rel}@{sha[:12]}:0", "binary-not-allowed", (sha[:12], f"{rel}:0"))
                 continue
             hits = scanner.text_hits(text)
