@@ -23,8 +23,10 @@
 .rbar .rline > .btn, .rbar .news { margin-left: auto; }
 .rbar .ck { padding-left: 8px; }
 .rbar .with { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 40px; padding: 3px 0 3px 8px; }
-.results .row { scroll-margin-top: 150px; }
-.results [data-open] { scroll-margin-top: 150px; }
+/* The page already reserves the header and, when present, the recording strip. */
+.results .rbar:not([hidden]) ~ :is(.rows, .scroll, .foot) :is(.row, a[href], button, input, select, textarea, summary, [tabindex]) {
+  scroll-margin-top: var(--rbar-height, 0px);
+}
 .hidden-count { font-size: 14px; color: var(--ink-2); }
 .news:not(:empty) { font-size: 14px; background: var(--wash); border: 1px solid var(--s1); border-radius: 20px; padding: 0 10px; }
 .count { display: inline-flex; align-items: center; gap: 6px; }

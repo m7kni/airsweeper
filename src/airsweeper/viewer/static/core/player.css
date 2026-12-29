@@ -12,8 +12,6 @@
 .player-words [aria-current] { background: var(--wash); box-shadow: 0 2px 0 var(--s1); font-weight: 640; }
 .btn[aria-disabled=true] { opacity: .5; cursor: default; }
 @media (width > 640px) {
-  html:has(#player:not([hidden])), body:has(#player:not([hidden])) #panel { scroll-padding-bottom: calc(var(--player-height, 134px) + 10px); }
-  body:has(#player:not([hidden])) :is(#main, #panel) { padding-bottom: calc(var(--player-height, 134px) + 32px); }
   body:has(#player:not([hidden])) #toast { bottom: calc(var(--player-height, 134px) + 8px); }
 }
 
