@@ -342,6 +342,8 @@ class Session:
         if stream.problem:
             self.why = stream.problem
             return
+        if stream.result and stream.result.dropped is not None:
+            self.say("loss", dropped=stream.result.dropped)
         if self.files:
             self._recorded("", stream.result)
         self._listen(restart=True)
