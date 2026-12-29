@@ -182,7 +182,10 @@ SCHEMAS = {
                 parts=arr(obj(what=S, **_TALLY, roles=_COUNTS)),
             )
         ),
-        met=arr(obj(**_IDENTITY, **_TALLY, kinds=_COUNTS)),
+        met=arr(obj(**_IDENTITY, **_TALLY, kinds=_COUNTS, sent=I, received=I, undirected=I)),
+        entity=nullable(S),
+        members=arr(obj(id=S, scheme=S, value=S, network=nullable(S))),
+        writable=B,
         met_count=I,
         same_number=arr(obj(**_IDENTITY)),
         state=_STATE,

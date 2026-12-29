@@ -75,6 +75,13 @@ def _text(value: Any) -> Any:
     return value.strip() or None
 
 
+def _entity(value: Any) -> str | None:
+    name = _text(value)
+    if name and len(name) > 120:
+        raise Problem("bad_value", "Use at most 120 characters for an entity name.")
+    return name
+
+
 def _needed(subject: str) -> str:
     if not subject:
         raise Problem("bad_subject", "Say which tag or field to change.")
@@ -103,6 +110,7 @@ KINDS = {
     "boundary": Kind(True, True, _nothing, lambda value: value),
     "correction": Kind(True, True, _needed, lambda value: value),
     "name": Kind(False, True, lambda subject: str(Identity.parse(subject)), _text),
+    "entity": Kind(False, True, lambda subject: str(Identity.parse(subject)), _entity),
     "saved_search": Kind(False, True, _needed, lambda value: value),
     "bookmark": Kind(False, True, _needed, lambda value: value),
     "catalogue": Kind(False, True, _needed, lambda value: value),
