@@ -3,10 +3,12 @@
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from airsweeper.cli import main
 from airsweeper.listen_gsm_broadcast import read_gsm_broadcast
+from airsweeper.synth import ofdm
 from airsweeper.synth.base import IQ
 from airsweeper.synth.gsm_broadcast import gsm_broadcast
 from airsweeper.synth.lte_broadcast import lte_broadcast
@@ -71,6 +73,23 @@ def test_checked_station_block(
     for invalid in (block[:-8], block + b"\x00", bad.astype("<c8").tobytes(), bytes(len(block))):
         path.write_bytes(invalid)
         assert main(argv) == 1
+        assert not capsys.readouterr().out
+
+
+def test_checked_dab_block(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "mode-i.cf32"
+    args = ["listen", "station", "dab", "--rate-hz", "2048000", str(path)]
+    samples = ofdm.dab(np.random.default_rng(7), 0.2)
+    block = samples[:209471].astype("<c8").tobytes()
+    path.write_bytes(block)
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "eid": ofdm.ENSEMBLE,
+        "ensemble_label": ofdm.LABEL,
+    }
+    for invalid in (block[:-8], block + b"!", bytes(len(block))):
+        path.write_bytes(invalid)
+        assert main(args) == 1
         assert not capsys.readouterr().out
 
 
