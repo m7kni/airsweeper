@@ -42,7 +42,7 @@ export function spectrumSlice(start) {
   const reference = svg("path", { stroke: "#ffce48", fill: "none" });
   const cursor = svg("path", { stroke: "currentColor" });
   const lines = svg("g");
-  const readout = h("div", { class: "small", "aria-label": "Pointer reading" });
+  const readout = h("div", { class: "small", role: "group", "aria-label": "Pointer reading" });
   const strip = h("span", { style: { display: "inline-block", width: "120px", height: "10px" } });
   const low = h("span"), high = h("span");
   const plot = svg("svg", { viewBox: `0 0 ${WIDTH} 80`, preserveAspectRatio: "none", role: "img",
