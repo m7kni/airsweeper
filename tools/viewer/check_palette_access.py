@@ -103,6 +103,17 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
             wash = contrast(before[0][-1], after[0][-1])
             print(f"{viewer.theme} {name} row wash alone: {wash:.2f}:1", flush=True)
         measure(f"{mode} open {name} row", cue(before, after))
+        if not keys and mode == "normal" and name == "list":
+            main = row.locator("[data-open]")
+            main.hover()
+            fill = edge(main)[0][-1]
+            text = main.locator(".row-sub").evaluate("""node => {
+                const ctx = document.createElement("canvas").getContext("2d");
+                ctx.fillStyle = getComputedStyle(node).color;
+                ctx.fillRect(0, 0, 1, 1);
+                return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+            }""")
+            measure("text on hovered open result", contrast(luminance(text), fill), 4.5)
         capture(page, viewer, keys, f"{mode}-{name}")
 
     for mode in ("normal", "forced"):
