@@ -23,6 +23,7 @@ import math
 import tomllib
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from importlib.resources import files
 from itertools import pairwise
 from typing import Literal
@@ -147,16 +148,11 @@ def _ppm_carriers(x: IQ, fs: int, win: NDArray[np.float32]) -> list[float]:
     return carriers
 
 
-def _ppm_slice(
-    spectrum: NDArray[np.complex64],
-    length: int,
-    fs: int,
-    shift_hz: float,
-    cutoff_hz: float,
-    target_dec: int,
-) -> tuple[IQ, float, int]:
-    n_fft = spectrum.size
-    k_shift = round(shift_hz * n_fft / fs)
+@lru_cache(maxsize=2)
+def _ppm_passband(
+    n_fft: int, fs: int, cutoff_hz: float, target_dec: int
+) -> tuple[NDArray[np.float32], int]:
+    """Keep the narrow and wide responses for successive equal-sized windows."""
     half_tr = max(_PPM_TRANSITION_HZ, 0.30 * cutoff_hz) * 0.5
     f_lo = max(0.0, cutoff_hz - half_tr)
     f_hi = min(0.49 * fs, cutoff_hz + half_tr)
@@ -167,13 +163,44 @@ def _ppm_slice(
     in_tr = (f_abs > f_lo) & (f_abs < f_hi)
     gain[in_tr] = 0.5 * (1.0 + np.cos(np.pi * (f_abs[in_tr] - f_lo) / (f_hi - f_lo)))
     gain[f_abs >= f_hi] = 0.0
-    gain[np.abs(ks + k_shift) > n_fft // 2] = 0.0
     dec = target_dec
     while dec > 1 and (n_fft % dec != 0 or k_hi >= (n_fft // dec) // 2):
         dec //= 2
-    n_out = n_fft // dec
-    sliced = np.zeros(n_out, dtype=np.complex64)
-    sliced[ks % n_out] = spectrum[(ks + k_shift) % n_fft] * (gain / dec)
+    gain /= dec
+    gain.flags.writeable = False
+    return gain, dec
+
+
+def _ppm_slice(
+    spectrum: NDArray[np.complex64],
+    length: int,
+    fs: int,
+    shift_hz: float,
+    cutoff_hz: float,
+    target_dec: int,
+) -> tuple[IQ, float, int]:
+    n_fft = spectrum.size
+    k_shift = round(shift_hz * n_fft / fs)
+    gain, dec = _ppm_passband(n_fft, fs, cutoff_hz, target_dec)
+    k_hi = gain.size // 2
+    excess = abs(k_shift) + k_hi - n_fft // 2
+    if excess > 0:
+        gain = gain.copy()
+        if k_shift < 0:
+            gain[:excess] = 0
+        else:
+            gain[-excess:] = 0
+
+    # Read consecutive bins, wrapping only where the passband crosses DC.
+    start = (k_shift - k_hi) % n_fft
+    stop = start + gain.size
+    bins = spectrum[start:stop]
+    if stop > n_fft:
+        bins = np.concatenate((bins, spectrum[: stop - n_fft]))
+    filtered = bins * gain
+    sliced = np.zeros(n_fft // dec, dtype=np.complex64)
+    sliced[: k_hi + 1] = filtered[k_hi:]
+    sliced[sliced.size - k_hi :] = filtered[:k_hi]
     y = np.asarray(fft.ifft(sliced)[: length // dec], dtype=np.complex64)
     return y, fs / dec, dec
 
