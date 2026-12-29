@@ -74,6 +74,21 @@ the band, advertised network codes, tracking area and cell identity. Otherwise
 the `sib1` field explains the gap. No checked cell means no output and a non-zero
 exit. This search was tested on saved real signals and invented samples.
 
+## Find 5G NR cells in a recording
+
+Use `airsweeper listen station nr-search capture.sigmf-meta` with the same
+file formats as the LTE search. This checks Case A synchronisation blocks
+below 3 GHz. The frequency locates the block and may differ from the carrier
+centre. A checked MIB gives the physical cell ID and control configuration.
+
+The SIB1 reader supports 15 kHz spacing, CORESET zero indices 6 and 7,
+search space zero indices 2 and 8, and a localised 28-block QPSK allocation
+with default A row 12 and MCS zero. Missing control resources count as erasures.
+If the scheduled data falls outside the recording, the command keeps the MIB
+and reports the gap. Only checked SIB1 data can add the first network group,
+tracking area, cell identity, band and bandwidth. Some optional layouts leave
+out band and bandwidth. Tested on saved real broadcasts and invented samples.
+
 ## Save analogue transmissions
 
 Choose a mode explicitly, for example `airsweeper listen 440 --mode amateur-fm`.

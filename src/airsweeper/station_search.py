@@ -53,10 +53,13 @@ def lte_cells(iq, rate, centre):
         }
 
 
-def command(argv):
+def command(argv, mode):
+    from airsweeper.nr_sib import nr_cells
+
+    cells = nr_cells if mode == "nr-search" else lte_cells
     parser = argparse.ArgumentParser(
-        prog="airsweeper listen station lte-search",
-        description="Search the first 400 ms of a saved FDD tuning. Print JSON for each checked broadcast.",
+        prog=f"airsweeper listen station {mode}",
+        description="Search the first 400 ms of a saved tuning. Print JSON for each checked broadcast.",
     )
     parser.add_argument("file", type=Path, help="SigMF metadata or raw little-endian IQ")
     parser.add_argument("--rate-hz", type=int)
@@ -69,7 +72,7 @@ def command(argv):
         print(f"Cannot read recording: {error}", file=sys.stderr)
         return 1
     found = False
-    for cell in lte_cells(*samples):
+    for cell in cells(*samples):
         print(json.dumps(cell))
         found = True
     return 0 if found else 1
