@@ -151,6 +151,11 @@ class Bench:
     def record(self, *words: str) -> subprocess.Popen[str]:
         return self.program("record", "--data", str(self.plan.root), "--radio", "a", *words)
 
+    def claimed(self) -> float:
+        """Wait for a plan to claim a radio and return the time. Starting its program does not count."""
+        until(lambda: any((self.root / "locks").glob("*.plan-*")), what="the claim of the plan")
+        return time.time()
+
     def planned(self) -> list[dict[str, Any]]:
         """The finished recordings of the plan."""
         paths = sorted(self.plan.recordings.glob("*.sigmf-meta"))

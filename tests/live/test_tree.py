@@ -119,10 +119,9 @@ def test_a_plan_gets_the_radio_from_a_driver_with_a_program(
     bench: Bench, how: str, kind: str
 ) -> None:
     service, child = listen(bench, kind, how)
-    began = time.time()
     with watched(bench):
         plan = bench.record()
-        until(lambda: lock_claimed(bench), what="the claim of the plan")
+        began = bench.claimed()
         # the service may have given the radio up for the plan just before
         if alive(child) and how != "release":
             act(bench, service, how)
@@ -148,10 +147,6 @@ def test_without_a_list_of_processes_the_group_is_stopped(monkeypatch: pytest.Mo
     assert top.wait(5) == -signal.SIGKILL
     until(lambda: not alive(child), what="the end of the child")
     top.stdout.close()
-
-
-def lock_claimed(bench: Bench) -> bool:
-    return any((bench.root / "locks").glob("*.plan-*"))
 
 
 @pytest.mark.parametrize("kind", ["silent", "stray"])

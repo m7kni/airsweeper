@@ -87,8 +87,8 @@ def test_a_live_process_that_is_stuck_cannot_hold_up_a_plan(bench: Bench) -> Non
     # normally if we stop only the guard.
     service.send_signal(signal.SIGSTOP)
     os.killpg(guard, signal.SIGSTOP)
-    began = time.time()
     plan = bench.record()
+    began = bench.claimed()
     assert plan.wait(40) == 0, plan.stdout and plan.stdout.read()
     [meta] = bench.planned()
     assert started(meta) - began < lock.GRACE_S + 5
