@@ -24,7 +24,7 @@ import numpy as np
 from scipy import ndimage, signal
 
 NAME = "listen_ffsk_sync"
-VERSION = 2
+VERSION = 3
 MODES = ("ffsk-3b28",)
 COUNTED_MODES = MODES
 _MAX_BLOCKS = 8  # Twice the observed four blocks, well inside the one-second lookahead
@@ -148,7 +148,10 @@ def _on_air(power, floor, first, stop):
 
 
 def read(iq, rate, mode):
-    """Yield checked packets or one measurement for an unchecked burst."""
+    """Time each checked packet at its 3B28 word and an unchecked burst at carrier onset.
+
+    The duration_s and complete fields describe the carrier visible in this window.
+    """
     if mode not in MODES or rate < 16_000:
         raise ValueError("expected ffsk-3b28 at 16 kS/s or more")
     x = np.asarray(iq, dtype=np.complex64)
@@ -191,12 +194,11 @@ def read(iq, rate, mode):
             # False where the samples begin or end during the burst.
             "complete": begin > 0 and end < size,
         }
-        delay = begin * _STEP / _FS
         found = False
         for start in words:
             if packet := _decode(clipped, start) or _retry(x, start):
                 yield (
-                    delay if not found else start / _FS,
+                    (start + _TRAINING * _BIT) / _FS,
                     "Hamming(31,26) + CRC-16/XMODEM",
                     {
                         **fields,
@@ -207,7 +209,7 @@ def read(iq, rate, mode):
                 )
                 found = True
         if not found:
-            yield delay, None, fields
+            yield begin * _STEP / _FS, None, fields
 
 
 def read_counted(iq, rate, mode, *, owned=None):

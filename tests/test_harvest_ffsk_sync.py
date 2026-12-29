@@ -8,7 +8,9 @@ import pytest
 from scipy.signal import resample_poly
 
 from airsweeper import listen_devices, listen_ffsk_sync
-from airsweeper.harvest import decode, parse
+from airsweeper.channel import Channel
+from airsweeper.harvest import decode, events, parse
+from airsweeper.model import Candidate, Span
 from airsweeper.synth import telemetry
 from airsweeper.synth.base import bits_of, fm
 from airsweeper.synth.scene import mix, write_scene
@@ -178,3 +180,60 @@ def test_listen_counts_each_burst_once_across_window():
     reports, counts = listen_devices.packets_with_checks(iq, rate, "ffsk-3b28")
     assert counts == (1, 1)
     assert [fields["certainty"] for _, _, fields, _, _ in reports] == ["decoded", "measured"]
+
+
+def _joined_packets(tmp_path, iq, boundary):
+    # Two adjoining harvest cuts, with lookahead on the first and a short lead on the second.
+    rate = telemetry.RATE
+    meta = write_scene(tmp_path, "joined", iq, HZ, rate)
+
+    def cut(first, stop):
+        spans = (Span(first / rate, stop / rate),)
+        candidate = Candidate(-1, HZ - 6250, HZ + 6250, HZ, 0, 0, 0, spans)
+        return Channel(candidate, rate, iq[first:stop], spans, 0)
+
+    history = events.LongPacketJoin()
+    reports = []
+    passed = failed = 0
+    for channel, extra in [(cut(0, boundary), cut(0, len(iq))), (cut(boundary, len(iq)), None)]:
+        history.feed(channel)
+        output, counts = history.packets(meta, channel, READER, True, extra)
+        passed += counts[0]
+        failed += counts[1]
+        for kind, item in output:
+            assert kind == "messages" and item["passed"]
+            reports.append((item["sample_offset"] / rate, item["decoded"]["frame_hex"]))
+    return reports, (passed, failed)
+
+
+@pytest.mark.parametrize("reader", ["listen", "harvest"])
+@pytest.mark.parametrize("split", ["before", "inside", "after", "bad then good"])
+def test_shared_carrier_window(tmp_path, reader, split):
+    rate = telemetry.RATE
+    bodies = [bytes([n]) * 8 for n in (1, 2, 3)]
+    waves = [telemetry.ffsk_packet(body) for body in bodies]
+    length = waves[0].size
+    if split == "bad then good":
+        waves = [telemetry.ffsk_packet(bodies[0], fault="crc"), waves[1]]
+    # Put the boundary just before training, in the body or just after the second packet.
+    offset = {
+        "before": -rate // 50,
+        "inside": length // 2,
+        "after": length + rate // 50,
+        "bad then good": 0,
+    }[split]
+    boundary = 8 * rate
+    first = boundary - length - offset
+    iq = np.pad(np.concatenate(waves), (first, rate // 2))
+    if reader == "listen":
+        rows, counts = listen_devices.packets_with_checks(iq, rate, "ffsk-3b28")
+        reports = [(delay, fields["frame_hex"]) for delay, check, fields, _, _ in rows if check]
+        assert len(rows) == len(reports)
+    else:
+        reports, counts = _joined_packets(tmp_path, iq, boundary)
+    indices = [1] if split == "bad then good" else [0, 1, 2]
+    assert counts == (len(indices), 0)
+    assert [bytes.fromhex(frame)[:-2] for _, frame in reports] == [bodies[i] for i in indices]
+    # Each 3B28 word follows 80 training bits, even on an uninterrupted carrier.
+    expected = [(first + i * length) / rate + 80 / 1200 for i in indices]
+    assert [delay for delay, _ in reports] == pytest.approx(expected, abs=0.0002)
