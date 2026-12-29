@@ -59,6 +59,9 @@ class Notices:
     async def stream(self, request: Request) -> AsyncIterator[bytes]:
         if self.closed:
             return
+        # After a network link changes, Firefox aborts even a healthy loopback
+        # stream if it sees no traffic for five seconds. Leave room for jitter.
+        heartbeat = 3 if "Firefox/" in request.headers.get("user-agent", "") else 15
         wake = asyncio.Event()
         pending = self.pages[wake] = set()
         if self.listener is None or self.listener.done():
@@ -69,7 +72,7 @@ class Notices:
         try:
             while True:
                 try:
-                    async with asyncio.timeout(15):
+                    async with asyncio.timeout(heartbeat):
                         await wake.wait()
                 except TimeoutError:
                     yield b": keep alive\n\n"
