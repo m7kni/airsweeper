@@ -67,6 +67,13 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     target = page.locator(f"#view [data-key='{key}'] [data-open]")
     if keys:
         viewer.tab_to(page, target, most=250)
+        toggle = page.get_by_role("button", name="Collapse sidebar")
+        expect(toggle).to_be_in_viewport()
+        assert toggle.evaluate("""button => {
+            const {left, top, width, height} = button.getBoundingClientRect();
+            return !document.elementsFromPoint(left + width / 2, top + height / 2)
+                .some(el => el.closest('#side a'));
+        }"""), "The sidebar toggle overlaps a navigation link"
         page.keyboard.press("Enter")
     else:
         target.click()
