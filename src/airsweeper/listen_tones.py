@@ -117,7 +117,7 @@ def _x3d(bits):
     if frame and frame.checked:
         return (
             key,
-            "CRC-16",
+            "CRC-16/XMODEM + 1" if frame.mode == "XMODEM+1" else "CRC-16",
             {"model": "DeltaDore-X3D", **fields, "frame_hex": data[: data[0]].hex()},
         )
     reason = "truncated" if len(data) < data[0] else "check_failed"

@@ -178,3 +178,20 @@ def test_no_read_on_noise_or_unrelated_packet(mode):
         noise[20000:24000] *= 6
         assert not read(noise)
     assert not read(channel(srd.si443x(rng)))
+
+
+@pytest.mark.parametrize(
+    ("header", "increment", "check"),
+    [(0x30, 1, "CRC-16/XMODEM + 1"), (0x30, 0, None), (0xFF, 1, None), (0x30, 2, None)],
+)
+def test_x3d_variant_uses_only_its_own_check(header, increment, check):
+    from binascii import crc_hqx
+
+    frame = srd.x3d_frame(np.random.default_rng(73), 1)
+    frame[1] = header
+    crc = (crc_hqx(bytes(frame[:-2]), 0) + increment) & 0xFFFF
+    frame[-2:] = [crc >> 8, crc & 255]
+    wire = [0xAA] * 4 + [0x81, 0x69, 0x96, 0x7E, *srd.ccitt_whitened(frame)]
+    wave = srd.gfsk(srd._bits(wire), 20, 800_000, 80_000, 0.0)
+    rows = list(listen_fields.packets(channel(wave), 800_000, "x3d"))
+    assert [row[1] for row in rows] == ([check] if check else [])

@@ -891,3 +891,69 @@ def test_periodic_ripple_is_not_data(kind: str) -> None:
     channel = Channel(candidate, AUDIO, iq.astype(np.complex64), spans, 0.001)
     found = srd.ShortRange().examine(channel, srd.Context(0, AUDIO, 1))
     assert not [e.type for e in found if e.type in ("data", "fsk-device")]
+
+
+def test_quiet_ramses_packet_in_another_piece() -> None:
+    rng = np.random.default_rng(571)
+    rate = 460_800
+    iq = np.concatenate(
+        [level * np.pad(synth_srd.ramses(rng), (2000, 2000)) for level in (1, 0.15)]
+    )
+    iq += 0.001 * rng.standard_normal(2 * len(iq)).view(complex)
+    duration = len(iq) / (2 * rate)
+    spans = (Span(0, duration), Span(1, 1 + duration))
+    candidate = Candidate(1, -80000, 80000, 0, 25, -10, 0.05, spans)
+    channel = Channel(candidate, rate, iq, spans, 0.000002)
+    (hit,) = srd.ShortRange().examine(channel, srd.Context(0, rate, 2))
+    assert (hit.type, hit.certainty, hit.facts["frames"]) == ("ramses2", Certainty.DECODED, 2)
+
+
+@pytest.mark.parametrize("name", ["cc-76800", "e9ca"])
+@pytest.mark.parametrize("bad", [False, True])
+def test_only_checked_neighbours_escape_a_split_packet(name: str, bad: bool) -> None:
+    from unittest.mock import Mock
+
+    from scipy.signal import resample_poly
+
+    from airsweeper.detectors.base import SliceSubject
+    from airsweeper.model import Evidence
+
+    rng = np.random.default_rng(55)
+    make, rate = (synth_srd.cc_fast, 384000) if name == "cc-76800" else (synth_srd.e9ca, 240000)
+    wave = resample_poly(make(rng, bad=bad), 500000, rate)
+    iq = np.pad(wave, (2500, 2500))
+    iq += 0.002 * rng.standard_normal(2 * len(iq)).view(complex)
+    shared = Span(0, 0.01)
+    separate = Span(1, 1 + len(wave) / 500000 + 0.002)
+    owner = Candidate(0, -85000, 85000, 0, 25, -10, 0.01, (shared,))
+    other = Candidate(1, -25000, 25000, 0, 15, -20, 0.02, (shared, separate))
+    survey = Mock(rate_hz=500000, centre_hz=0)
+    survey.noise_density.return_value = 1e-11
+    reader = Mock()
+    reader.read.return_value = iq
+    subject = SliceSubject(survey, (other,), reader)
+    proof = Evidence("ramses2", Certainty.DECODED, covers=(-145000, 145000))
+    hits = list(srd.SplitShortRange._neighbours(subject, owner, proof, 500000))
+    if bad:
+        assert not hits
+    else:
+        (hit,) = hits
+        assert (hit.type, hit.certainty) == (name, Certainty.DECODED)
+        assert hit.candidate and hit.candidate.spans == (separate,)
+
+
+def test_split_lobes_do_not_own_an_unrelated_middle_burst() -> None:
+    from unittest.mock import Mock
+
+    from airsweeper.detectors.base import SliceSubject
+
+    spans = (Span(0.1, 0.13), Span(0.2, 0.22), Span(0.3, 0.32))
+    whole = Candidate(-1, -80000, 80000, 0, 20, -10, 0.07, spans)
+    first = Candidate(0, -80000, -60000, -70000, 15, -15, 0.03, spans[:1])
+    last = Candidate(1, -70000, -50000, -60000, 15, -15, 0.02, spans[2:])
+    subject = SliceSubject(Mock(burst_row_s=0.001, seconds=1), (first, last), Mock())
+    paired = srd.SplitShortRange._coincident(whole, -80000, subject)
+    assert len(paired.spans) == 2
+    assert paired.spans[0].start < spans[0].start < paired.spans[0].stop < spans[1].start
+    assert spans[1].stop < paired.spans[1].start < spans[2].start < paired.spans[1].stop
+    assert paired.duty == pytest.approx(0.054)

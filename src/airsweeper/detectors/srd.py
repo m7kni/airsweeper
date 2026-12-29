@@ -36,6 +36,7 @@ from numpy.typing import NDArray
 from scipy import fft, ndimage, signal
 
 from airsweeper import fsk_checks
+from airsweeper.candidates import merge_spans
 from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.base import Context, SliceSubject
 from airsweeper.framing import burst_edges, crc8, crc16, manchester, reflected_crc
@@ -546,9 +547,12 @@ def _x3d(bits: Bits) -> Iterator[_Frame]:
         if len(data) < 4 or not 10 <= data[0] <= X3D_LONGEST:
             continue
         frame = data[: data[0]]
-        good = len(frame) == data[0] and crc16(frame[:-2], 0x1021, 0) == frame[-2] << 8 | frame[-1]
+        increment = frame[1] == 0x30
+        expected = (crc16(frame[:-2], 0x1021, 0) + int(increment)) & 0xFFFF
+        good = len(frame) == data[0] and expected == int.from_bytes(frame[-2:], "big")
+        mode = "XMODEM+1" if increment else "X3D"
         message = X3D_MESSAGES[frame[3]] if frame[3] < len(X3D_MESSAGES) else "other"
-        yield _Frame("x3d", "X3D", good, message=message if good else None)
+        yield _Frame("x3d", mode, good, message=message if good else None)
 
 
 def _sun_psdu(bits: Bits) -> bytes | None:
@@ -1522,6 +1526,7 @@ FACTS: Mapping[str, Fact] = {
                 "IBM-3740",
                 "B",
                 "CMS",
+                "XMODEM+1",
                 "2504",
                 "sum8",
                 "A",
@@ -1561,7 +1566,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 18
+    version = 19
     scope: Literal["channel"] = "channel"
     types = (
         *PACKETS,
@@ -1632,10 +1637,23 @@ class ShortRange:
             if narrow and slow is None:
                 slow = _bursts(subject, slow=True)
             selected = slow if narrow and slow is not None else bursts
-            if mode.name in {"Paired", "Sum8", "Pattern"}:
+            if mode.name in {"Paired", "Sum8", "Pattern"} or (
+                mode.name == "RAMSES" and len(subject.times) > 1
+            ):
                 if paired is None:
                     paired = _bursts(subject, background=True, pad_s=0.001)
                 selected = paired
+                if mode.name == "RAMSES":
+                    # A background threshold can join loud bursts. Keep their
+                    # original edges and add only disjoint quiet bursts.
+                    selected = list(bursts)
+                    for b in paired:
+                        if all(
+                            b.start_s >= old.start_s + old.seconds
+                            or old.start_s >= b.start_s + b.seconds
+                            for old in selected
+                        ):
+                            selected.append(b)
             if mode.name == "NB":
                 if format_b is None:
                     format_b = _bursts(subject, slow=True, background=True, pad_s=0.003)
@@ -1741,8 +1759,10 @@ class ShortRange:
             facts["good_blocks"] = first.good_blocks
         if first.size is not None:
             facts["bytes"] = first.size
-        if first.type in ("wmbus", "knx-rf", "zwave", *PACKETS) or (
-            first.type == "zigbee-subghz" and decoded
+        if (
+            (first.mode == "XMODEM+1" and decoded)
+            or first.type in ("wmbus", "knx-rf", "zwave", *PACKETS)
+            or (first.type == "zigbee-subghz" and decoded)
         ):
             facts["mode"] = first.mode
         if messages := Counter(item[1].message for item in kept if item[1].message):
@@ -1879,7 +1899,7 @@ class SplitShortRange:
     def examine(self, subject: SliceSubject, context: Context) -> Iterable[Evidence]:
         joined = sorted(self._joined(subject.candidates), key=lambda pair: -pair[0].snr_db)
         done: list[Candidate] = []
-        for whole, adjacent in joined[:12]:
+        for whole, adjacent, opposite in joined[:12]:
             if any(whole.low_hz < c.high_hz and c.low_hz < whole.high_hz for c in done):
                 continue
             rate = min(500_000, context.rate_hz)
@@ -1904,11 +1924,106 @@ class SplitShortRange:
                 if plain and plain.type == "fsk-device" and plain.certainty == Certainty.MEASURED:
                     named = replace(plain, covers=(whole.low_hz, whole.high_hz))
             if named:
+                if named.type == "ramses2":
+                    whole = self._coincident(whole, opposite, subject)
+                    yield from self._neighbours(subject, whole, named, context.rate_hz)
                 done.append(whole)
                 yield replace(named, candidate=whole)
 
     @staticmethod
-    def _joined(candidates: Sequence[Candidate]) -> Iterator[tuple[Candidate, bool]]:
+    def _coincident(whole: Candidate, opposite: int, subject: SliceSubject) -> Candidate:
+        # The far tone can split into several patches at different strengths.
+        # Discard unpaired spans. Allow one survey row at each edge so a
+        # separate patch of the same preamble stays inside the guard.
+        other = merge_spans(
+            [
+                s
+                for c in subject.candidates
+                if abs(c.centre_hz - opposite) <= whole.width_hz / 4
+                for s in c.spans
+            ],
+            0,
+        )
+        row = subject.survey.burst_row_s
+        paired = [
+            Span(max(0.0, s.start - row), min(subject.survey.seconds, s.stop + row))
+            for s in whole.spans
+            if overlap_s((s,), other)
+        ]
+        if not paired or len(paired) == len(whole.spans):
+            return whole
+        spans = tuple(merge_spans(paired, 0))
+        duty = sum(s.seconds for s in spans) / subject.survey.seconds
+        return replace(whole, spans=spans, duty=duty)
+
+    @staticmethod
+    def _neighbours(
+        subject: SliceSubject, owner: Candidate, named: Evidence, rate_hz: int
+    ) -> Iterator[Evidence]:
+        """Check shorter packets before the split signal claims its sidebands.
+
+        The stronger lobe can contain spans from another transmitter. A
+        narrow patch may show only its training, so tune the full packet
+        bandwidth. Only a checked frame can override the sideband guard.
+        """
+        if not named.covers:
+            return
+        low, high = named.covers
+        nearby = sorted(
+            (
+                c
+                for c in subject.candidates
+                if low <= c.centre_hz <= high
+                and 30_000 <= c.width_hz <= 110_000
+                and overlap_s(c.spans, owner.spans)
+            ),
+            key=lambda c: -c.snr_db,
+        )
+        for name, width, rate in (("E9CA", 80_000, 100_000), ("CC", 205_000, 250_000)):
+            if rate_hz < rate:
+                continue
+            mode = next(m for m in MODES if m.name == name)
+            for c in nearby[:BURSTS]:
+                matched: list[Span] = []
+                found: list[tuple[_Frame, float]] = []
+                noise = subject.survey.noise_density(c.low_hz, c.high_hz) * width
+                same_band = c.low_hz < owner.high_hz and owner.low_hz < c.high_hz
+                for span in c.spans[:BURSTS]:
+                    if same_band and overlap_s((span,), owner.spans):
+                        continue
+                    start = max(0.0, span.start - 0.004)
+                    iq = subject.tune(c.centre_hz, width, start, span.seconds + 0.008, rate)
+                    channel = Channel(c, rate, iq, (Span(start, start + iq.size / rate),), noise)
+                    for burst in _bursts(channel, background=True, pad_s=0.001):
+                        if not span.start <= burst.start_s + burst.seconds / 2 < span.stop:
+                            continue
+                        hits = list(_fixed(burst, rate, mode))
+                        if hits:
+                            found.extend(hits)
+                            if not matched or matched[-1] != span:
+                                matched.append(span)
+                if found:
+                    frame, baud = found[0]
+                    assert frame.size is not None
+                    duty = c.duty * sum(s.seconds for s in matched) / c.on_air_s
+                    target = replace(c, id=-1, spans=tuple(matched), duty=duty)
+                    yield Evidence(
+                        mode.type,
+                        Certainty.DECODED,
+                        score_count(len(found), 1),
+                        {
+                            "rate": round(baud),
+                            "frames": len(found),
+                            "carries": "data",
+                            "bytes": frame.size,
+                            "mode": frame.mode,
+                        },
+                        candidate=target,
+                    )
+                    break
+
+    @staticmethod
+    def _joined(candidates: Sequence[Candidate]) -> Iterator[tuple[Candidate, bool, int]]:
         """Neighbours that are on air at the same times, as one candidate."""
         for first, second in itertools.combinations(sorted(candidates, key=lambda c: c.low_hz), 2):
             low, high = first.low_hz, max(first.high_hz, second.high_hz)
@@ -1931,7 +2046,7 @@ class SplitShortRange:
                 and shared >= 0.9 * max(first.on_air_s, second.on_air_s)
             )
             whole = replace(strong, id=-1, low_hz=low, high_hz=high, centre_hz=(low + high) // 2)
-            yield whole, adjacent
+            yield whole, adjacent, high if strong is first else low
 
 
 # Sigfox

@@ -263,3 +263,26 @@ def test_one_moment(symbols: int) -> None:
     assert not measure(np.random.default_rng(2).permutation(pulse))
     assert not measure(np.tile(pulse, 3))
     assert not measure(np.zeros_like(pulse))
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_recheck_narrow_burst_on_the_full_pulse_band(interrupted: bool) -> None:
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    from airsweeper.detectors.alternation import NarrowAlternation
+    from airsweeper.detectors.base import SliceSubject
+
+    wave = pair(np.random.default_rng(65), interrupted=interrupted)
+    spans = (Span(0.001, 0.003), Span(0.1, 0.102))
+    core = Candidate(1, -4000, 4000, 0, 15, -10, 0.004, spans, origin="burst")
+    side = replace(core, id=2, centre_hz=2000, low_hz=-2000, high_hz=6000, snr_db=10)
+    detector = NarrowAlternation()
+    assert detector.wants(core)
+    reader = Mock()
+    reader.read.side_effect = lambda start, count: wave[:count].copy()
+    subject = SliceSubject(Mock(rate_hz=512000, centre_hz=0), (side, core), reader)
+    hits = list(detector.examine(subject, Context(0, 512000, 1)))
+    assert [(h.type, h.candidate) for h in hits] == (
+        [] if interrupted else [("alternating-pulse", core)]
+    )

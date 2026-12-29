@@ -157,8 +157,8 @@ experimental = false
 weak = false
 floor = 0.9
 false_limit = 0.01
-tested = "synthetic"
-crosscheck = ""
+tested = "real"
+crosscheck = "Six distinct frames from one real session support the 0x30 CRC-16/XMODEM + 1 variant. No independent session yet."
 
 [zigbee-subghz]
 experimental = false
