@@ -167,6 +167,21 @@ def test_incomplete_native_checks(tmp_path: Path) -> None:
     assert queue_images(tmp_path, jobs) == {"sha": SHA}
 
 
+def test_uncertain_image_proof(tmp_path: Path) -> None:
+    run = RUN | {"id": 42, "run_attempt": 2}
+    response = json.dumps({"total_count": 1, "workflow_runs": [run]})
+    assert lookup(tmp_path, response, jobs="not json") == f"sha={SHA}"
+    (tmp_path / "output").unlink()
+    ambiguous = json.dumps({"total_count": 2, "workflow_runs": [run, run]})
+    jobs = json.dumps({"total_count": 2, "jobs": native_jobs()})
+    assert lookup(tmp_path, ambiguous, jobs=jobs) == f"sha={SHA}"
+
+
+def test_empty_push_keeps_images(tmp_path: Path) -> None:
+    assert classify(tmp_path, (), "push", proof=f"success:{SHA}", image_proof=SHA) == {"image"}
+    assert gate(IMAGE_PROOF=SHA, IMAGE="true:success")
+
+
 def test_independent_image_gate(tmp_path: Path) -> None:
     skip = {"IMAGE_PROOF": SHA, "IMAGE": "false:skipped"}
     assert not gate(**skip, VERSION="true")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from contextlib import suppress
 from functools import cache
 from pathlib import Path
 
@@ -315,7 +316,16 @@ def scope() -> set[str]:
         # Release Please owns this marker. Require fresh full CI on the exact
         # release push even when the final queue entry only needed smoke.
         version = b".release-please-manifest.json" in files.split(b"\0")
-        selected = {"image"} if proved and not version else FULL.copy()
+        selected = FULL.copy()
+        if proved and not version:
+            selected = {"image"}
+            sha = os.environ["GITHUB_SHA"]
+            if files and re.fullmatch("[0-9a-f]{40}", sha) and os.environ.get("IMAGE_PROOF") == sha:
+                # A rewrite can put an already tested SHA back on main. Keep the
+                # ordinary image gate unless this push advances the previous tip.
+                with suppress(OSError, subprocess.SubprocessError):
+                    git("merge-base", "--is-ancestor", os.environ["BEFORE"], "HEAD")
+                    selected.clear()
         if version:
             selected.add("version")
         if any(
