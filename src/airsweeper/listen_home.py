@@ -2,12 +2,13 @@
 
 from collections import Counter
 
+from airsweeper import listen_tones
 from airsweeper.listen_fields import fields
 from airsweeper.listen_sensors import external
 from airsweeper.listen_srd import frames
 
 NAME = "listen_home"
-VERSION = 3
+VERSION = 4
 COUNTED_MODES = frozenset({"ramses2"})
 MODES = ("zwave", "ramses2", "x3d")
 
@@ -24,6 +25,15 @@ def temperatures(data):
         if -27315 < raw < 32767:
             values.append({"name": f"{key}_{body[n]}_{n // 3}", "value": raw / 100, "unit": "°C"})
     return values
+
+
+def _describe(data):
+    data["parties"] = [
+        {"scheme": "ramses2", "value": address, "role": f"address-{i}"}
+        for i, address in enumerate(data["addresses"])
+    ]
+    if data["variant"] == "sum-zero" and data["type"] != "request":
+        data["measurements"] = temperatures(data)
 
 
 def read(iq, rate, mode):
@@ -47,6 +57,8 @@ def _read(iq, rate, mode, *, ramses_counts=None, ramses_owned=None):
     if mode == "x3d":
         yield from external(iq, rate, "DeltaDore-X3D")
         return
+    if ramses_counts is None:
+        ramses_counts = Counter()
     for delay, frame, baud in frames(
         iq, rate, mode, ramses_counts=ramses_counts, ramses_owned=ramses_owned
     ):
@@ -62,12 +74,7 @@ def _read(iq, rate, mode, *, ramses_counts=None, ramses_owned=None):
                 address_mode=b[0] >> 2 & 3,
                 parameter_flags=b[0] & 3,
             )
-            data["parties"] = [
-                {"scheme": "ramses2", "value": address, "role": f"address-{i}"}
-                for i, address in enumerate(data["addresses"])
-            ]
-            if frame.mode == "sum-zero" and frame.message != "request":
-                data["measurements"] = temperatures(data)
+            _describe(data)
             check = "sum8 " + frame.mode
         else:
             stop = -2 if frame.mode == "R3" else -1
@@ -92,3 +99,11 @@ def _read(iq, rate, mode, *, ramses_counts=None, ramses_owned=None):
                 for i, role in ((4, "sender"), (8, "receiver"))
             ]
         yield delay, check, data
+    # A primary verdict, including a failed checksum, already owns its trial.
+    if mode == "ramses2" and not any(ramses_counts.values()):
+        for delay, check, data in listen_tones.ramses(
+            iq, rate, counts=ramses_counts, owned=ramses_owned
+        ):
+            if check:
+                _describe(data)
+            yield delay, check, data
