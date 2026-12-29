@@ -46,6 +46,10 @@ def test_reader_input_selection(tmp_path, monkeypatch, capsys):
             assert f"{expected} outstanding cuts" in capsys.readouterr().out, dependency
 
     try:
+        outstanding("viewer/app.py", 0)
+        outstanding("web/app.py", 0)
+        outstanding("live/service.py", 0)
+        outstanding("config.py", 2)
         outstanding("listen_pulses.py", 2)
         outstanding("listen_aprs.py", 0)
         outstanding("model.py", 2)
@@ -62,6 +66,73 @@ def test_reader_input_selection(tmp_path, monkeypatch, capsys):
             ).fetchall() == [("found",), ("empty",)]
     finally:
         build.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("dependency", "affected"),
+    [
+        ("viewer/app.py", set()),
+        ("viewer/layout.toml", set()),
+        ("web/app.py", set()),
+        ("live/service.py", set()),
+        ("config.py", None),
+        ("telemetry.py", None),
+        ("listen_sgb.py", {"beacon-406-sgb", "packet-beacon-406-sgb"}),
+    ],
+)
+def test_service_edits_preserve_installed_reader_stamps(monkeypatch, dependency, affected):
+    package = Path(decode.__file__).parents[1]
+    readers = set(decode.registry()) | decode.EXTRA
+    assert {"observe", "packet-repeated-ppm", "vdl2"} <= readers
+    expected = readers if affected is None else affected
+    before = {name: build(name) for name in readers}
+    # No viewer TOML ships yet. Include one in the installed file listing
+    # without writing into the package under test.
+    listing = Path.rglob
+    read = Path.read_bytes
+    table = package / "viewer" / "layout.toml"
+
+    def installed(path, pattern):
+        yield from listing(path, pattern)
+        if path == package and pattern == "*" and package / dependency == table:
+            yield table
+
+    def edited(path):
+        if path == table:
+            return b"columns = 2"
+        return read(path) + (b"# edit" if path == package / dependency else b"")
+
+    build.cache_clear()
+    try:
+        monkeypatch.setattr(Path, "rglob", installed)
+        monkeypatch.setattr(Path, "read_bytes", edited)
+        changed = {name for name in readers if build(name) != before[name]}
+        assert changed == expected, (
+            "viewer-only changes invalidated installed readers"
+            if dependency.startswith("viewer/")
+            else dependency
+        )
+    finally:
+        build.cache_clear()
+
+    tools = {"runtime": {"python": "synthetic"}, "readers": {name: {} for name in readers}}
+    old = {"files": {dependency: "a" * 64}, "tools": tools}
+    new = {"files": {dependency: "b" * 64}, "tools": tools}
+    assert {name for name in readers if dependency in differences(old, new, name)} == expected
+
+
+def test_service_release_inputs_do_not_hide_unknown_or_runtime_changes():
+    services = {"viewer/api/new.py", "web/layout.toml", "live/rules.toml", "web/static/app.js"}
+    shared = {"viewer_config.py", "livefeed/reader.py", "data/web/rules.toml", "config.py"}
+    for name in ("observe", "retired-reader"):
+        tools = {"runtime": {"python": "one"}, "readers": {name: {}}}
+        old = {"files": {}, "tools": tools}
+        new = {
+            "files": dict.fromkeys(services | shared, "a" * 64),
+            "tools": {**tools, "runtime": {"python": "two"}},
+        }
+        assert differences(old, new, name) == sorted(shared | {"runtime:python"})
+        assert differences(new, old, name) == differences(old, new, name)
 
 
 def test_reader_input_transitive_helper(monkeypatch):
