@@ -357,6 +357,11 @@ class _Sum8(_Mode):
 
 
 @dataclass(frozen=True, slots=True)
+class _DualRate(_Mode):
+    alternate_baud: float
+
+
+@dataclass(frozen=True, slots=True)
 class _Paired(_Mode):
     tone_hz: int
     preamble: int
@@ -393,6 +398,7 @@ PACKETS = (
     "v23-kermit",
     "manchester-7812",
 )
+SI443X = _DualRate.packaged("si443x")
 R2 = _Mode("R2", "zwave", 40_000, 0.01, (40_000, 170_000))
 MODES = (
     _Mode("E9CA", "e9ca", 10_000, 0.01, (30_000, 110_000)),
@@ -408,8 +414,8 @@ MODES = (
     _Mode("RAMSES", "ramses2", 38_400, 0.01, (65_000, 270_000)),
     _Mode("Toyota", "toyota-tpms", 19_230, 0.01, (45_000, 180_000)),
     _Mode("Toyota", "toyota-tpms", 20_000, 0.01, (45_000, 180_000)),
-    _Mode("Si443x", "si443x", 9600, 0.01, (55_000, 170_000)),
-    _Mode("Si443x", "si443x", 4800, 0.01, (55_000, 170_000)),
+    SI443X,
+    replace(SI443X, baud=SI443X.alternate_baud),
     _Mode("Telemetry", "telemetry-crc8", 2420.25, 0.01, (45_000, 140_000)),
     _Mode("Manchester", "manchester-7812", 15_625, 0.01, (60_000, 180_000)),
     _Mode("T/C", "wmbus", 100_000, 0.12, (60_000, 400_000)),
@@ -747,7 +753,7 @@ def _si443x(bits: Bits, baud: float) -> Iterator[_Frame]:
         if len(data) < 7:
             continue
         candidates = [("length", 5 + data[4])]
-        if baud == 4800:
+        if baud == SI443X.alternate_baud:
             if data[0] >= 4:
                 candidates.append(("no-header", 1 + data[0]))
             candidates.extend(("fixed", n) for n in (len(data) - 2, len(data) - 3) if n >= 8)
@@ -1214,7 +1220,10 @@ def _fixed(
     elif mode.name == "V.23":
         track = _box(_v23_track(burst.track, rate_hz), 0.5 * nominal)
     elif (
-        mode.name == "Si443x" and mode.baud == 4800 and rate_hz > 120_000 and burst.lead_s >= 0.0005
+        mode.name == SI443X.name
+        and mode.baud == SI443X.alternate_baud
+        and rate_hz > 120_000
+        and burst.lead_s >= 0.0005
     ):
         clean = signal.oaconvolve(
             burst.iq, signal.firwin(33, 60_000, fs=rate_hz).astype(np.float32), mode="same"
