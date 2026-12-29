@@ -25,11 +25,14 @@ BATCH = 500
 # An item may move this far and still be the same one. It is "alone" when nothing like it is
 # within twice that, so two moved items can never both claim the one that is left.
 NEAR = "interval '0.25 seconds'"
-_LIKE = """o.recording_id={e}.recording_id AND o.freq_hz={e}.freq_hz AND o.kind={e}.kind
-    AND o.protocol_id IS NOT DISTINCT FROM {e}.protocol_id"""
-_ALONE = f"""NOT EXISTS(SELECT FROM radio.event o WHERE {_LIKE.format(e="e")} AND o.id<>e.id
-    AND o.t BETWEEN e.t-2*{NEAR} AND e.t+2*{NEAR})"""
-_SAME = "e.uid=left({w}.key,32)::uuid AND e.event_key={w}.key"
+# Give the planner a constant kind restriction for non-frames. Otherwise it
+# builds a bitmap of possible neighbours in every frame partition per item.
+_NEIGHBOUR = f"""o.recording_id=e.recording_id AND o.freq_hz=e.freq_hz AND o.kind=e.kind
+    AND o.protocol_id IS NOT DISTINCT FROM e.protocol_id AND o.id<>e.id
+    AND o.t BETWEEN e.t-2*{NEAR} AND e.t+2*{NEAR}"""
+_ALONE = f"""CASE WHEN e.kind='frame' THEN NOT EXISTS(
+        SELECT FROM radio.event o WHERE {_NEIGHBOUR})
+    ELSE NOT EXISTS(SELECT FROM radio.event o WHERE o.kind<>'frame' AND {_NEIGHBOUR}) END"""
 
 
 _WANTED = "unnest(%(keys)s::text[],%(recordings)s::uuid[]) w(key,recording)"
@@ -76,7 +79,7 @@ async def _refresh(conn: AsyncConnection, wanted: Sequence[tuple[str, UUID]]) ->
         f"""SELECT k.item FROM {_WANTED} JOIN viewer.known_key k
             ON k.key=w.key AND k.recording=w.recording
         UNION SELECT i.id FROM {_WANTED} JOIN radio.recording r ON r.uid=w.recording
-        JOIN radio.event e ON e.recording_id=r.id AND {_SAME.format(w="w")}
+        JOIN {store.KEYED_EVENT.format(w="w")}
         JOIN viewer.item i ON i.recording=w.recording AND i.freq_hz=e.freq_hz
             AND i.t BETWEEN e.t-{NEAR} AND e.t+{NEAR}""",
         _pairs(wanted),
@@ -99,7 +102,7 @@ async def locate(
             f"""INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
             SELECT e.event_key,r.uid,e.kind::text,p.name,e.freq_hz,e.t,e.sample_start,e.id,{_ALONE}
             FROM {_WANTED} JOIN radio.recording r ON r.uid=w.recording
-            JOIN radio.event e ON e.recording_id=r.id AND {_SAME.format(w="w")}
+            JOIN {store.KEYED_EVENT.format(w="w")}
             LEFT JOIN radio.protocol p ON p.id=e.protocol_id
             ON CONFLICT(key,recording) DO NOTHING""",
             _pairs(wanted),
@@ -153,8 +156,9 @@ async def _link(conn: AsyncConnection, links: list[tuple[int, dict, dict]], sour
     # Note where the items are now, so that the next load can move them again.
     await conn.execute(
         f"""UPDATE viewer.item i SET event=e.id,alone={_ALONE}
-        FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
-        WHERE i.event=0 AND r.uid=i.recording AND {_SAME.format(w="i")}"""
+        FROM viewer.item moved JOIN radio.recording r ON r.uid=moved.recording
+        JOIN {store.KEYED_EVENT.format(w="moved")}
+        WHERE i.id=moved.id AND moved.event=0"""
     )
     return moved
 
@@ -181,7 +185,7 @@ async def reconcile(conn: AsyncConnection, numbers: Sequence[int]) -> None:
                 near.taken
             FROM viewer.item i
             LEFT JOIN radio.recording r ON r.uid=i.recording
-            LEFT JOIN radio.event e ON e.recording_id=r.id AND {_SAME.format(w="i")}
+            LEFT JOIN {store.KEYED_EVENT.format(w="i")}
             LEFT JOIN LATERAL (
                 SELECT count(*) AS number,min(o.event_key) AS key,min(o.t) AS t,
                     min(o.sample_start) AS sample,bool_or(EXISTS(SELECT FROM viewer.item x

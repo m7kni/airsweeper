@@ -37,8 +37,9 @@ async def _moves(conn: AsyncConnection, recording: UUID) -> dict[int, str]:
     """Preview key moves, including refusals. Roll back any link lock before scanning."""
     rows = await conn.execute(
         """SELECT i.id FROM viewer.item i WHERE i.recording=%s AND i.state='linked'
-        AND NOT EXISTS(SELECT FROM recording r JOIN event e ON e.recording_id=r.id
-            WHERE r.uid=i.recording AND e.uid=left(i.key,32)::uuid AND e.event_key=i.key)""",
+        AND NOT EXISTS(SELECT FROM event e
+            WHERE e.recording_id=(SELECT id FROM recording WHERE uid=i.recording)
+            AND e.uid=left(i.key,32)::uuid AND e.event_key=i.key OFFSET 0)""",
         (recording,),
     )
     missing = [number async for (number,) in rows]
@@ -125,7 +126,8 @@ async def _project(
         """INSERT INTO rule_item(id,key,recording,kind,freq_hz,t,event)
         SELECT -e.id,e.event_key,r.uid,e.kind::text,e.freq_hz,e.t,e.id
         FROM recording r JOIN event e ON e.recording_id=r.id
-        WHERE r.uid=%s AND e.event_key=ANY(%s) ON CONFLICT DO NOTHING""",
+        WHERE e.recording_id=(SELECT id FROM recording WHERE uid=%s)
+            AND e.event_key=ANY(%s) ON CONFLICT DO NOTHING""",
         (recording, list(keys)),
     )
     await conn.execute(

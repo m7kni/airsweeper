@@ -69,13 +69,15 @@ async def _plan(
     query = f"""WITH target AS (SELECT id::text AS tag FROM viewer.tag WHERE lower(name)=lower(%(tag)s)),
         hits AS (SELECT e.event_key AS key,r.uid AS recording,e.kind::text,e.t,e.freq_hz
             FROM event e JOIN recording r ON r.id=e.recording_id
-            WHERE (%(rec)s::uuid IS NULL OR r.uid=%(rec)s) AND {condition}),
+            WHERE (%(rec)s::uuid IS NULL OR e.recording_id=(SELECT id FROM recording WHERE uid=%(rec)s))
+                AND {condition}),
         owned AS (SELECT i.key,i.recording,i.kind,i.t,i.freq_hz,d.subject,d.value
             FROM viewer.edit d JOIN viewer.item i ON i.id=d.item
             WHERE d.kind='tag' AND d.source=%(rule)s
             AND (%(rec)s::uuid IS NULL OR i.recording=%(rec)s)
-            AND EXISTS(SELECT FROM recording r JOIN event e ON e.recording_id=r.id
-                WHERE r.uid=i.recording AND e.uid=left(i.key,32)::uuid AND e.event_key=i.key))
+            AND EXISTS(SELECT FROM event e
+                WHERE e.recording_id=(SELECT id FROM recording WHERE uid=i.recording)
+                AND e.uid=left(i.key,32)::uuid AND e.event_key=i.key OFFSET 0))
         SELECT key,recording,coalesce(h.kind,o.kind),coalesce(h.t,o.t),coalesce(h.freq_hz,o.freq_hz),
             h.key IS NOT NULL,o.subject,o.value,o.subject=(SELECT tag FROM target),
             EXISTS(SELECT FROM viewer.edit d WHERE d.item=i.id AND d.kind='tag'

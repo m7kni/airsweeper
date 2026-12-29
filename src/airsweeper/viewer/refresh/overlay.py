@@ -22,7 +22,7 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
         FROM (SELECT r.uid,r.seconds,e.id,e.freq_hz,e.protocol_id,e.kind='frame' AS frame,
                 e.checked::text AS checked,{AT} AS at,e.seconds AS duration,e.bandwidth_hz AS width
             FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
-            WHERE r.uid=%s AND r.rate>0) starts
+            WHERE e.recording_id=(SELECT id FROM radio.recording WHERE uid=%s) AND r.rate>0) starts
         GROUP BY 1,2,3,4,5,floor(at/nullif(seconds,0)*{ROWS})""",
         (recording,),
     )

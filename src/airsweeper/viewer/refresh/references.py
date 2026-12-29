@@ -13,10 +13,10 @@ _ALIASES = """WITH history AS (
     SELECT DISTINCT ON (key) key,item FROM viewer.known_key
     WHERE recording=%(recording)s AND link IS NOT NULL ORDER BY key,link DESC)
     SELECT h.key,i.key FROM history h JOIN viewer.item i ON i.id=h.item
-    JOIN radio.recording r ON r.uid=i.recording
-    JOIN radio.event e ON e.id=i.event AND e.recording_id=r.id AND e.event_key=i.key
+    JOIN radio.event e ON e.id=i.event AND e.event_key=i.key
+        AND e.recording_id=(SELECT id FROM radio.recording WHERE uid=%(recording)s)
     WHERE i.recording=%(recording)s AND h.key<>i.key AND i.state='linked'
-        AND NOT EXISTS(SELECT FROM radio.event old WHERE old.recording_id=r.id
+        AND NOT EXISTS(SELECT FROM radio.event old WHERE old.recording_id=e.recording_id
             AND old.uid=left(h.key,32)::uuid AND old.event_key=h.key)"""
 _MOVED: LiteralString = """moved AS MATERIALIZED (
     SELECT old,key,old||%(recording)s::text AS old_ref,key||%(recording)s::text AS ref

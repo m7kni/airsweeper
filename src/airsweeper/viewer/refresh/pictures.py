@@ -57,7 +57,7 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
         FROM recording r JOIN event e ON e.recording_id=r.id
         JOIN protocol p ON p.id=e.protocol_id JOIN decoder d ON d.id=e.decoder_id
         LEFT JOIN call c ON c.event_id=e.id
-        WHERE r.uid=%s AND NOT {content.ENCRYPTED}
+        WHERE e.recording_id=(SELECT id FROM recording WHERE uid=%s) AND NOT {content.ENCRYPTED}
           AND ((e.kind='frame' AND e.checked='passed' AND p.name=ANY(%s) AND e.fields->'decoded' ? 'image')
             OR (e.kind='signal' AND p.name IN ('sstv','wefax') AND d.name='listen_amateur'))
           AND octet_length((e.fields->'decoded')::text)<=65536""",

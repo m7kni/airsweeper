@@ -34,7 +34,8 @@ _INDEX = f"""WITH facts AS MATERIALIZED (
     JOIN radio.protocol p ON p.id=e.protocol_id LEFT JOIN radio.call c ON c.event_id=e.id
     CROSS JOIN LATERAL (SELECT jsonb_object_agg(d.part,d.text) AS words,
         CASE WHEN e.kind='call' THEN {_DOCUMENT_STAMP} END AS stamp {_DOCUMENTS}) d
-    WHERE r.uid=%s AND e.kind IN ('message','call') AND NOT {content.ENCRYPTED}
+    WHERE e.recording_id=(SELECT id FROM radio.recording WHERE uid=%s)
+        AND e.kind IN ('message','call') AND NOT {content.ENCRYPTED}
 ), evidence AS (
     SELECT *,CASE WHEN words IS NOT NULL THEN 'words'
         WHEN length(raw)>0 THEN 'bytes'
