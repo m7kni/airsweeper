@@ -88,6 +88,7 @@ def test_reader_input_selection(tmp_path, monkeypatch, capsys):
         pytest.param("data/packets/e9ca.toml", {"packet-e9ca", "srd"}, id="e9ca-rule"),
         pytest.param("data/packets/fhss-23000.toml", {"packet-fhss-23000", "srd"}, id="hop-rule"),
         pytest.param("data/packets/fsk-2504.toml", {"packet-fsk-2504", "srd"}, id="pattern-rule"),
+        pytest.param("data/packets/mbus-n-b.toml", {"packet-mbus-n-b", "srd"}, id="nb-rule"),
         pytest.param("data/packets/mbus-2400.toml", {"packet-mbus-2400", "srd"}, id="n24-rule"),
         pytest.param(
             "data/packets/paired-fsk.toml", {"packet-paired-fsk", "srd"}, id="paired-rule"
