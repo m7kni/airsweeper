@@ -987,7 +987,11 @@ In `ffsk-3b28` mode, look in messages for packets that pass every block check an
 The `frame_hex` field includes the final CRC and omits block headers and padding.
 Bursts without a passing packet remain in observations. The reader does not interpret the payload.
 
-Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each burst gives a row with its start and its measured length. A QPSK frame that passes its BCH code is a checked message. Every other burst, including all in 16QAM and 64QAM, is an observation. The rows hold the lengths from the header and the frame, never the contents. The maker and the meaning are unknown.
+Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each row gives the start and measured duration. On data bursts, `length` counts bytes before the two check bytes, including any parity. A filler burst has `filler` set and no byte count. The reader discards the contents, including the inner header.
+
+A checked QPSK message gives `data_bytes` after removing parity. BCH can repair up to four bits per word even if the trailing check bytes are damaged. Five to nine repairs in any word also need CRC-16/X-25 to pass on the repaired frame. For the shortest coded frame of 15 bytes, random bits pass either route about once in 396 million attempts.
+
+Where present, `crc_ok` reports the frame check. For uncoded 16QAM and 64QAM the reader tries the received symbols once, without changing bits. A random frame passes once in 65,536 tries on average, so these bursts remain observations even when the check passes. The reader has recovered checked QPSK frames from recordings. Uncoded CRC passes have only been verified on invented signals.
 
 
 #### Test a local packet rule

@@ -12,7 +12,7 @@ from airsweeper.cli import main
 from airsweeper.harvest.decode import build
 from airsweeper.listen_devices import packets
 from airsweeper.listen_qam_packet import read
-from airsweeper.synth import interference, qam_packet
+from airsweeper.synth import interference, qam_packet, telemetry
 from airsweeper.synth.scene import resample, write_scene
 
 MODE = "qam-10000"
@@ -64,7 +64,7 @@ def test_the_length_is_measured_and_not_taken_from_the_header():
 def test_only_the_lengths_leave_the_reader():
     iq, _ = _scene()
     rows = [row for *_, row in read(iq, RATE, MODE)]
-    measured = {"modulation", "symbol_rate", "duration_s", "offset_hz", "length"}
+    measured = {"modulation", "symbol_rate", "duration_s", "offset_hz", "length", "crc_ok"}
     assert set(rows[0]) == measured | {"data_bytes"} and rows[0]["data_bytes"] == 64
     assert set(rows[1]) == measured | {"certainty"} and rows[1]["certainty"] == "measured"
 
@@ -168,3 +168,54 @@ def test_an_edit_of_the_reader_leaves_other_readers_alone(monkeypatch):
             assert [name for name in names if build(name) != before[name]] == [names[0]]
     finally:
         build.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "errors, damaged, passed",
+    [(4, True, True), (5, True, False), (5, False, True), (9, False, True), (10, False, False)],
+)
+def test_outer_check_controls_extra_repairs(errors, damaged, passed):
+    options = {"data": 8, "errors": errors, "fault": "crc" if damaged else ""}
+    iq, _ = _scene([(0.1, options)], 0.3)
+    ((_, check, row),) = read(iq, RATE, MODE)
+    assert bool(check) == passed
+    assert row["length"] == 15
+    assert row["crc_ok"] == (passed and not damaged)
+    assert row.get("data_bytes") == (8 if passed else None)
+
+
+@pytest.mark.parametrize("qam", [16, 64])
+def test_uncoded_crc_is_measured_without_trying_bit_flips(qam):
+    iq, _ = _scene([(0.1, {"qam": qam}), (0.3, {"qam": qam, "errors": 1})], 0.5)
+    rows = list(read(iq, RATE, MODE))
+    assert [row["crc_ok"] for _, _, row in rows] == [True, False]
+    assert all(check is None and row["certainty"] == "measured" for _, check, row in rows)
+
+
+def test_filler_has_no_byte_count_or_check():
+    iq, _ = _scene([(0.1, {"filler": True})], 0.3)
+    ((_, check, row),) = read(iq, RATE, MODE)
+    assert row["filler"] and check is None
+    assert "length" not in row and "crc_ok" not in row
+
+
+def test_weak_training_still_finds_a_checked_frame():
+    rng = np.random.default_rng(3)
+    wave = np.pad(qam_packet.frame(rng, data=40), (5000, 5000))
+    iq = wave + rng.normal(size=wave.size) + 1j * rng.normal(size=wave.size)
+    ((_, check, row),) = read(iq, RATE, MODE)
+    assert check and row["data_bytes"] == 40
+
+
+def test_other_signals_do_not_pass_the_weaker_training_match():
+    for seed in range(4):
+        iq = telemetry.four_level(np.random.default_rng(seed), 2.0)
+        assert not list(read(iq, telemetry.RATE, MODE))
+
+
+def test_uncoded_frame_between_carrier_search_steps():
+    wave = qam_packet.frame(np.random.default_rng(1), data=47, qam=16)
+    iq = resample(np.pad(wave, 4000), RATE, 32_000)
+    shifted = iq * np.exp(2j * np.pi * 300 * np.arange(iq.size) / 32_000)
+    ((_, check, row),) = read(shifted, 32_000, MODE)
+    assert check is None and row["crc_ok"] and row["length"] == 47

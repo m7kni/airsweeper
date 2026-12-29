@@ -2,17 +2,18 @@
 
 No published standard describes this format and the maker is unknown. The training,
 header, scrambler, byte order and code below were measured on recordings. A burst
-starts with a steady carrier, 15 sync symbols and a short steady part. Nine QPSK
-symbols then give the modulation of the rest and its length.
+starts with a steady carrier, 15 sync symbols and a short steady part. On a data burst, nine
+QPSK symbols then give the modulation of the rest and its length.
 
-Only QPSK frames carry a code that can be checked: bytes are spread over codewords
-of a shortened binary BCH(127,71) code. It has the primitive polynomial x^7 + x + 1
-and the roots a^1 to a^18, so it could correct nine errors. This reader accepts four.
-A random word then passes about once in 10^10. Frames in 16QAM and 64QAM have no
-known check, so they are only measured.
+Every data frame ends with CRC-16/X-25. Only QPSK spreads its bytes over
+shortened BCH(127,71) words with primitive polynomial x^7 + x + 1 and roots
+a^1 to a^18. Accept up to four repairs per word alone, nine with the CRC.
+For the shortest frame, 120 transmitted bits and 56 parity bits, the chance
+of an independent random word passing within t errors is
+P(t) = sum(comb(120,i) for i in range(t+1)) / 2^56. Including the fallback,
+P(4) + (P(9) - P(4)) / 65536 is about 2.52e-9 per attempt.
 
-The contents are discarded. They look like whole cipher blocks and nothing in them
-is interpreted. Of the header only the length leaves this module.
+Discard all contents, including the inner header.
 
 The sweep detector imports this module, not the other way round. The harvest compares
 the bytes of this file to decide which cuts to read again, so all of the reader is here.
@@ -20,6 +21,7 @@ the bytes of this file to decide which cuts to read again, so all of the reader 
 
 from __future__ import annotations
 
+from binascii import crc_hqx
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -28,7 +30,7 @@ from numpy.typing import NDArray
 from scipy import signal
 
 NAME = "qam-packet"
-VERSION = 1
+VERSION = 2
 MODES = ("qam-10000",)
 
 type IQ = NDArray[np.complex128]
@@ -38,6 +40,7 @@ BAUD = 10_000
 SPS = 4
 RATE = BAUD * SPS
 SYNC = (0, 0, 3, 0, 2, 2, 1, 1, 2, 2, 0, 3, 0, 2, 0)  # quarter turns
+QUARTER_TURNS = np.array(SYNC) % 2 == 1
 TRAINING = np.concatenate(
     [np.full(10, 1.07), 0.76 * 1j ** np.array(SYNC), np.full(11, 1.07), np.full(4, 0.48)]
 )
@@ -56,7 +59,7 @@ QPSK = np.array([[1, 0], [0, 0], [0, 1], [1, 1]], np.uint8)  # by quarter turns
 MATCH = 0.8  # share of the training's amplitude that fits
 WRONG = 2  # sync symbols. A steady carrier fits most of the training, so they count alone.
 SMALLEST = 15  # bytes in the shortest coded frame seen
-REPAIRS = 4
+REPAIRS = 9
 PARITY = 7  # bytes in each codeword
 DEPTH = 15  # most bytes in each codeword
 
@@ -94,7 +97,7 @@ def _scrambler(size: int) -> Bits:
     return np.array(register[17:], np.uint8)
 
 
-SCRAMBLER = _scrambler(9 * 511)
+SCRAMBLER = 1 ^ _scrambler(9 * (511 + 2))
 
 
 def _times(a: int, b: int) -> int:
@@ -102,7 +105,7 @@ def _times(a: int, b: int) -> int:
 
 
 def _repair(word: Bits) -> Bits | None:
-    """Put up to four errors right. Index is the power of x."""
+    """Put up to nine errors right. Index is the power of x."""
     found = np.bitwise_xor.reduce(np.where(word, ROOTS, 0), axis=1).tolist()
     if not any(found):
         return word
@@ -133,29 +136,55 @@ def _repair(word: Bits) -> Bits | None:
         if c:
             value ^= EXP[(LOG[c] - i * places) % 127]
     fixed = word ^ (value == 0)
-    # The other ten roots were not used above. They must agree as well.
-    if np.bitwise_xor.reduce(np.where(fixed, ROOTS, 0), axis=1).any():
+    # Reject incomplete sets of roots and words outside the code.
+    if (
+        np.count_nonzero(value == 0) != length
+        or np.bitwise_xor.reduce(np.where(fixed, ROOTS, 0), axis=1).any()
+    ):
         return None
     return fixed.astype(np.uint8)
 
 
-def _checked(coded: NDArray[np.uint8]) -> int:
-    """Data bytes in a frame, or 0 unless every codeword passes."""
-    words = -(-coded.size // DEPTH)
-    data = coded.size - PARITY * words
+def _crc(frame: Bits) -> bool:
+    # We pack the first wire bit high for BCH. In this order X-25 is the
+    # forward CCITT polynomial with residue 0x1d0f including the two check bytes.
+    return crc_hqx(frame.tobytes(), 0xFFFF) == 0x1D0F
+
+
+def _checked(frame: Bits, size: int) -> tuple[int | None, bool]:
+    """Repair the interleaved bytes in wire order before checking the trailing CRC."""
+    words = -(-size // DEPTH)
+    data = size - PARITY * words
     if data < words:
-        return 0
-    bits = np.unpackbits(coded[:, None], axis=1)
+        return None, False
+    bits = np.unpackbits(frame[:size, None], axis=1)
+    needs_crc = False
     for word in range(words):
-        block = np.ones(127, np.uint8)  # unused places hold ones
-        body = bits[word:data:words].ravel()
-        used = np.arange(119, 119 - body.size, -1)
-        block[used] = body
-        block[55::-1] = bits[data + word :: words].ravel()
+        block = np.zeros(127, np.uint8)
+        body = bits[word:data:words]
+        parity = bits[data + word :: words]
+        used = slice(119, 119 - body.size, -1)
+        block[used] = body.ravel()
+        block[55::-1] = parity.ravel()
         fixed = _repair(block)
-        if fixed is None or not fixed[np.r_[56 : 120 - body.size, 120:127]].all():
-            return 0
-    return data
+        if fixed is None or fixed[120:].any() or fixed[56 : 120 - body.size].any():
+            return None, False
+        needs_crc |= np.count_nonzero(fixed != block) > 4
+        body[:] = fixed[used].reshape(-1, 8)
+        parity[:] = fixed[55::-1].reshape(-1, 8)
+    frame[:size] = np.packbits(bits)
+    passed = frame.size == size + 2 and _crc(frame)
+    return (data if passed or not needs_crc else None), passed
+
+
+def _qam(symbols: IQ, mode: int) -> Bits:
+    """Slice each Gray-labelled axis once, in units of the outer corner."""
+    axes = np.column_stack((symbols.real, -symbols.imag)).ravel()
+    magnitude = abs(axes)
+    labels = [axes > 0, magnitude < (2 / 3 if mode == 1 else 4 / 7)]
+    if mode == 2:
+        labels.append((magnitude > 2 / 7) & (magnitude < 6 / 7))
+    return np.column_stack(labels).astype(np.uint8).ravel()
 
 
 def _at(iq: IQ, positions: NDArray[np.float64]) -> IQ:
@@ -178,25 +207,46 @@ def _turns(symbols: IQ, phase: float, slope: float) -> NDArray[np.int64]:
         nearest = round(turn)
         out.append(nearest)
         error = (turn - nearest) * (np.pi / 2)
-        slope += 0.004 * error
-        phase += slope + 0.12 * error
+        slope += 0.001 * error
+        phase += slope + 0.04 * error
     return np.array(out, np.int64)
 
 
+def _correlate(samples: IQ, template: IQ) -> IQ:
+    """Normalised complex match, ignoring near-silence."""
+    power = np.convolve(abs(samples) ** 2, np.ones(template.size), mode="valid")
+    floor = max(power.max() * 1e-6, 1e-30)
+    total = np.correlate(samples, template, mode="valid")
+    return total / np.sqrt(np.maximum(power, floor) * np.sum(abs(template) ** 2))
+
+
 def _starts(iq: IQ) -> list[tuple[int, float]]:
-    """Where the training may begin, and its frequency. Uses only changes from symbol to symbol."""
+    """Match the training at the dominant carrier, and use steps for other offsets."""
     wave = signal.oaconvolve(iq, TAPS, mode="same")
-    change = wave[SPS:] * wave[:-SPS].conj()
-    comb = np.zeros((STEPS.size - 1) * SPS + 1, complex)
-    comb[::SPS] = STEPS
-    if change.size < comb.size:
-        return []
-    total = signal.oaconvolve(change, comb[::-1].conj(), mode="valid")
-    power = signal.oaconvolve(abs(change) ** 2, (comb != 0)[::-1].astype(float), mode="valid")
-    floor = 1e-6 * float(power.max())
-    fit = abs(total) / np.sqrt(np.maximum(power, floor) * np.sum(abs(STEPS) ** 2))
+    # The steady lead-in gives a narrow peak. One template at this frequency
+    # avoids a bank of filters across the channel.
+    freq, spectrum = signal.welch(
+        wave, RATE, nperseg=min(512, wave.size), noverlap=0, detrend=False, return_onesided=False
+    )
+    hz = float(freq[np.argmax(spectrum)])
+    template = TRAINING * np.exp(2j * np.pi * hz * SYMBOLS / BAUD)
+    size = wave.size - (TRAINING.size - 1) * SPS
+    fit = np.zeros(size)
+    offsets = np.full(size, hz)
+    # A second transmitter can be far from that peak. Use the stronger
+    # match at each half-symbol, then refine the timing in _burst.
+    for phase in range(0, SPS, 2):
+        x = wave[phase::SPS]
+        coherent = abs(_correlate(x, template))
+        coherent[coherent < 0.67] = 0
+        steps = _correlate(x[1:] * x[:-1].conj(), STEPS)
+        score = abs(steps)
+        use = (score >= 0.55) & (coherent == 0)
+        score[score < 0.55] = 0
+        fit[phase::SPS] = np.maximum(score, coherent)
+        offsets[phase::SPS][use] = np.angle(steps[use]) * BAUD / (2 * np.pi)
     peaks, _ = signal.find_peaks(fit, height=0.55, distance=20 * SPS)
-    return [(int(p), float(np.angle(total[p])) * BAUD / (2 * np.pi)) for p in peaks]
+    return [(int(p), float(offsets[p])) for p in peaks]
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,7 +254,9 @@ class Burst:
     start: float  # seconds, where the steady carrier begins
     seconds: float
     offset_hz: float
-    length: int | None  # from the header: twice the bytes sent, or 1 in the shortest bursts
+    length: int | None  # bytes before the CRC
+    filler: bool
+    crc_ok: bool | None
     data: int | None = None  # bytes in a frame that passes the check
 
 
@@ -238,46 +290,77 @@ def _burst(iq: IQ, start: int, hz: float, *, follow: bool) -> Burst | None:
     fits = seen @ ROTATIONS
     share = abs(fits) / np.maximum(size, 1e-30)[:, None]
     row, column = np.unravel_index(int(np.argmax(share)), share.shape)
-    if share[row, column] < MATCH:
+    if share[row, column] < 0.72:
         return None
     slope = float(SLOPES[column])
     turned = seen[row] * np.exp(-1j * (slope * SYMBOLS + np.angle(fits[row, column])))
-    if np.count_nonzero(turned.real[10:25] <= abs(turned.imag[10:25])) > WRONG:
+    # A mirrored sync differs only at quarter turns. It must fit less well.
+    if turned.real[10:25][QUARTER_TURNS].sum() <= 0:
         return None
+    wrong = np.count_nonzero(turned.real[10:25] <= abs(turned.imag[10:25]))
+    if wrong > 5:
+        return None
+    weak = share[row, column] < MATCH or wrong > WRONG
     phase = float(np.angle(fits[row, column])) + slope * count
     at = late[row] + SPS * count
     bits = _bits(_turns(_at(head, at + SPS * np.arange(HEADER)), phase, slope))
     mode = 2 * int(bits[0]) + int(bits[1])
-    length = int(bits[2:12] @ (1 << np.arange(10)))
-    if mode == 3 or not (length == 1 or (length and length % 2 == 0)):
+    filler = bool(bits[2])
+    length = int(bits[3:12] @ (1 << np.arange(9)))
+    if mode == 3 or filler != (length == 0) or (filler and mode):
         return None
-    coded = length // 2
-    symbols = HEADER + -(-9 * coded // (2 * mode + 2)) if coded else 0
-    cut = iq[first : start + (count + HEADER + 9 * 511 // 2 + SPARE + 10) * SPS]
-    cut = cut * np.exp(shift * np.arange(cut.size))
-    wave = signal.oaconvolve(cut, TAPS, mode="same")
+    per = 2 * mode + 2
+    symbols = HEADER + -(-9 * (length + 2) // per)
     level = (abs(fits[row, column]) / TRAINING_POWER) ** 2
-    power = np.convolve(abs(wave) ** 2 / level, np.full(SPS, 1 / SPS), mode="same")
-    noise = np.convolve(power, np.full(12 * SPS, 1 / (12 * SPS)), mode="valid")
-    floor = min(0.6, float(noise.min()))
     data_at = round(at)
     lead = data_at - (count - 10) * SPS
+    # Most bursts end early. If the power stays up, measure again over the
+    # longest possible frame so a bad header cannot cut a burst short.
+    for span in (max(240, symbols + 32), HEADER + 9 * (511 + 2) // 2 + 32):
+        cut = iq[first : start + (count + span) * SPS]
+        wave = signal.convolve(cut * np.exp(shift * np.arange(cut.size)), TAPS, mode="same")
+        power = np.convolve(abs(wave) ** 2 / level, np.full(SPS, 1 / SPS), mode="same")
+        noise = np.convolve(power, np.full(12 * SPS, 1 / (12 * SPS)), mode="valid")
+        floor = min(0.6, float(noise.min()))
+        end = data_at + _lasting(power[data_at:], floor)
+        if end + 16 * SPS < wave.size or first + cut.size == iq.size:
+            break
     begin = lead - _lasting(power[:lead][::-1], floor)
-    end = data_at + _lasting(power[data_at:], floor)
     # Nothing protects the header. Trust its length only if the burst lasts as long.
-    fits_header = length == 1 or -3 <= (end - data_at) / SPS - symbols <= SPARE
-    data = None
-    if not mode and coded >= SMALLEST and follow and at + SPS * symbols < cut.size - 3:
-        bits = _bits(_turns(_at(wave, at + SPS * np.arange(symbols)), phase, slope))
-        clear = bits[2 * HEADER :][: 9 * coded] ^ SCRAMBLER[: 9 * coded]
-        # Each byte follows one constant bit, which the code does not cover.
-        data = _checked(np.packbits(clear.reshape(-1, 9)[:, 1:], axis=1).ravel()) or None
+    fits_header = not filler and -3 <= (end - data_at) / SPS - symbols <= SPARE
+    data, crc_ok = None, None
+    available = min(symbols, int((cut.size - 3 - at) / SPS) + 1)
+    if follow and not filler and available >= HEADER and (mode or length >= SMALLEST):
+        samples = _at(wave, at + SPS * np.arange(available))
+        if mode:
+            # Interpolate the training peak. An error of half a frequency
+            # step can rotate the last QAM symbols across a decision boundary.
+            if 0 < column < SLOPES.size - 1:
+                left, peak, right = share[row, column - 1 : column + 2]
+                slope += (SLOPES[1] - SLOPES[0]) * (right - left) / (2 * (2 * peak - left - right))
+                phase = np.angle(seen[row] @ np.exp(-1j * slope * SYMBOLS)) + slope * count
+            carrier = np.exp(1j * (np.pi / 4 - phase - slope * np.arange(available)))
+            bits = _qam((samples * carrier)[HEADER:] * np.sqrt(2 / level) / 1.07, mode)
+        else:
+            bits = _bits(_turns(samples, phase, slope))[2 * HEADER :]
+        count_bytes = min(length + 2, bits.size // 9)
+        clear = bits[: 9 * count_bytes] ^ SCRAMBLER[: 9 * count_bytes]
+        frame = np.packbits(clear.reshape(-1, 9)[:, 1:])
+        if mode and available == symbols:
+            crc_ok = _crc(frame)
+        elif not mode and count_bytes >= length:
+            data, crc_ok = _checked(frame, length)
+    # For a weaker sync, require a plausible header or a passing code.
+    if weak and not (data or fits_header or filler):
+        return None
     offset = hz + slope * BAUD / (2 * np.pi)
     return Burst(
         (first + begin) / RATE,
         (end - begin) / RATE,
         offset,
         length if data or fits_header else None,
+        filler,
+        crc_ok,
         data,
     )
 
@@ -314,6 +397,10 @@ def read(iq, rate, mode):
                 "duration_s": round(burst.seconds, 4),  # to the nearest symbol
                 "offset_hz": round(burst.offset_hz),
             }
+            if burst.filler:
+                fields["filler"] = True
+            if burst.crc_ok is not None:
+                fields["crc_ok"] = burst.crc_ok
             if burst.length is not None:
                 fields["length"] = burst.length
             if burst.data is None:

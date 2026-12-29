@@ -7,6 +7,7 @@ from functools import partial
 import numpy as np
 
 from airsweeper.synth.base import IQ, Bits, Generator, bits_of, rrc_taps, shape, unit
+from airsweeper.synth.hdlc import fcs
 from airsweeper.synth.srd import repeat
 
 RATE = 80_000
@@ -15,10 +16,10 @@ GENERATOR = 1 << 56 | 0x2B7F8913932C11  # of the BCH(127,71) code
 
 
 def _code(data: bytes) -> bytes:
-    """Seven parity bytes for up to eight data bytes. Every unused data bit is a one."""
-    word = (1 << 71) - 1
+    """Seven parity bytes for up to eight data bytes. Every unused data bit is zero."""
+    word = 0
     for i, byte in enumerate(data):
-        word ^= (byte ^ 0xFF) << (56 - 8 * i)
+        word ^= byte << (56 - 8 * i)
     rest = word << 56
     for power in range(126, 55, -1):
         if rest >> power & 1:
@@ -55,31 +56,63 @@ def _qpsk(bits: Bits) -> np.ndarray:
     return 1j ** np.array([1, 2, 0, 3])[2 * pairs[:, 0] + pairs[:, 1]]
 
 
-def _qam64(bits: Bits) -> np.ndarray:
-    """Gray labels on eight levels each way, turned back by an eighth."""
-    level = np.array([-7, -5, -1, -3, 7, 5, 1, 3])
-    high, low = (bits.reshape(-1, 2, 3) @ np.array([4, 2, 1])).T
-    return 0.115 * (level[high] - 1j * level[low]) * np.exp(-0.25j * np.pi)
+def _qam(bits: Bits, mode: int) -> np.ndarray:
+    """Gray labels on each axis, with the outer corner at the carrier level."""
+    levels = np.array([-3, -1, 3, 1] if mode == 1 else [-7, -5, -1, -3, 7, 5, 1, 3])
+    high, low = (bits.reshape(-1, 2, mode + 1) @ (1 << np.arange(mode, -1, -1))).T
+    return 1.07 * (levels[high] - 1j * levels[low]) * (1 - 1j) / (2 * levels.max())
 
 
-def frame(rng: np.random.Generator, *, data: int = 64, qam: bool = False, fault: str = "") -> IQ:
-    """One burst. A QPSK frame is coded. A 64QAM frame carries its bytes as they are."""
+def _packet(
+    rng: np.random.Generator, data: int, qam: bool | int, fault: str, errors: int
+) -> np.ndarray:
+    mode = 1 if qam == 16 else 2 if qam else 0
     body = rng.bytes(data)
-    sent = bytearray(body if qam else coded(body))
+    sent = body if mode else coded(body)
+    length = len(sent)
+    # The BCH encoder works with the first bit at the high end of each byte.
+    # The frame check takes that same bit first, at the low end.
+    bits = np.unpackbits(np.frombuffer(sent, np.uint8))
+    crc = fcs(np.packbits(bits, bitorder="little").tobytes())
+    if fault in ("crc", "parity"):
+        crc = bytes([crc[0] ^ 1, crc[1]])
     if fault == "parity":
-        # Five wrong bits in the first codeword are one more than the reader puts right.
-        for i in range(5):
-            sent[i * -(-data // 8)] ^= 1
-    marked = np.insert(
-        np.unpackbits(np.frombuffer(bytes(sent), np.uint8)), range(0, 8 * len(sent), 8), 1
-    )
-    scrambled = marked ^ _mask(marked.size)
+        errors = 5
+    # Damage the first word after computing the frame check.
+    words = 1 if mode else -(-data // 8)
+    for i in range(errors):
+        bits[(i // 8) * words * 8 + i % 8] ^= 1
+    bits = np.r_[bits, np.unpackbits(np.frombuffer(crc, np.uint8), bitorder="little")]
+    marked = np.insert(bits, range(0, bits.size, 8), 0)
+    scrambled = marked ^ _mask(marked.size) ^ 1
     if fault == "scrambler":
         scrambled = marked
-    per = 6 if qam else 2
-    scrambled = np.r_[scrambled, rng.integers(0, 2, -scrambled.size % per + 3 * per, np.uint8)]
-    length = bits_of(2 * len(sent), 10)[::-1]
-    header = np.r_[[int(qam), 0], length, bits_of(3 if qam else 0, 6)].astype(np.uint8)
+    per = 2 * (mode + 1)
+    scrambled = np.r_[scrambled, rng.integers(0, 2, -scrambled.size % per, np.uint8)]
+    flags = [int(mode == 2 and length in (17, 38, 46, 70)), int(bool(mode))]
+    header = np.r_[bits_of(mode, 2), 0, bits_of(length, 9)[::-1], np.zeros(4), flags].astype(
+        np.uint8
+    )
+    payload = _qam(scrambled, mode) if mode else _qpsk(scrambled)
+    return np.r_[_qpsk(header), payload]
+
+
+def frame(
+    rng: np.random.Generator,
+    *,
+    data: int = 64,
+    qam: bool | int = False,
+    fault: str = "",
+    errors: int = 0,
+    filler: bool = False,
+) -> IQ:
+    """One burst. True selects 64QAM. Use 16 for 16QAM or False for coded QPSK."""
+    if filler:
+        fill = _mask(2 * int(rng.integers(42, 142)) - 3)
+        fill[-5:] ^= np.array([1, 0, 1, 1, 1], np.uint8)
+        packet = _qpsk(np.r_[np.array([0, 0, 1], np.uint8), fill])
+    else:
+        packet = _packet(rng, data, qam, fault, errors)
     turns = [0, 0, 3, 0, 2, 2, 1, 1, 2, 2, 0, 3, 0, 2, 0]
     if fault == "mirror":
         turns = [-turn for turn in turns]
@@ -91,8 +124,7 @@ def frame(rng: np.random.Generator, *, data: int = 64, qam: bool = False, fault:
             0.76 * 1j ** np.array(turns),
             np.full(11, 1.07),
             np.full(4, 0.48),
-            _qpsk(header),
-            _qam64(scrambled) if qam else _qpsk(scrambled),
+            packet,
         ]
     )
     padded = np.r_[np.zeros(6), symbols, np.zeros(6)]
