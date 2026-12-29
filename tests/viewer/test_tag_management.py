@@ -5,7 +5,7 @@ from starlette.testclient import TestClient
 from tests.viewer.test_alerts import enable, inbox
 from tests.viewer.test_edit_api import pair
 from tests.viewer.test_edits import World, change, world
-from tests.viewer.test_refresh import catch_up
+from tests.viewer.test_refresh import catch_up, follow_edits
 from tests.viewer.test_rules import DRAFT, save
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -74,6 +74,31 @@ def test_shared_tag_rename_and_merge_preserve_sources(world: World) -> None:
     world.load("later", ("later rain", 3))
     catch_up(world)
     assert tags(client)["Weather"]["items"] == 3 and len(tags(client)) == 1
+
+
+def test_shared_tag_search_rows_follow_memberships_through_refresh(world: World) -> None:
+    client = world.browser()
+    keys = world.load("example", ("rain", 1), ("sun", 2))
+    catch_up(world)
+    change(client, "tag", True, keys["rain"], tag="Review")
+    change(client, "tag", True, keys["sun"], tag="Weather")
+    follow_edits(world)
+
+    def indexed():
+        return world.pg.execute(
+            "SELECT tags FROM viewer_derived.search_item WHERE kind='message' ORDER BY t"
+        ).fetchall()
+
+    assert indexed() == [(["Review"],), (["Weather"],)]
+    old, target = tags(client)["Review"], tags(client)["Weather"]
+    apply(client, old, preview(client, old, action="merge", target=target["id"]))
+    assert indexed() == [(["Weather"],), (["Weather"],)]
+    follow_edits(world)
+    assert indexed() == [(["Weather"],), (["Weather"],)]
+    merged = tags(client)["Weather"]
+    apply(client, merged, preview(client, merged, action="delete"))
+    follow_edits(world)
+    assert indexed() == [([],), ([],)]
 
 
 def test_merged_slot_survives_undo_without_protecting_unrelated_items(world: World) -> None:
