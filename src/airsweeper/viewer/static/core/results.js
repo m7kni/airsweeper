@@ -275,11 +275,12 @@ const rest = (ms, signal) =>
  * answered(reply, signal): told about the first page, once its rows are drawn, and again each time
  *   the list goes on after pause(), because that stopped the signal and all that was asked with it.
  * of: what the list holds, such as conversations. Without it, items.
+ * decorate(element, items): add an indicator to a new row. pauseArrivals(): defer polling.
  *
  * Call pause() from the screen's leave() and resume() from its resume(). A list that was thrown away
  * stops on its own.
  */
-export function resultList(ctx, { fixed = {}, first, open, refused, answered, of = ITEMS, endpoint = of.path, grid } = {}) {
+export function resultList(ctx, { fixed = {}, first, open, refused, answered, of = ITEMS, endpoint = of.path, grid, decorate, pauseArrivals } = {}) {
   styles("screens/search.css");
   const counts = COUNTS(of.one);
   const callList = ctx.address.screen === "calls";
@@ -590,6 +591,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     const made = reply.items.map((row) => grid
       ? tableRow(row, columns, { key: row.key, rec: row.recording })
       : of.row(row, { before: pickBox(row) }));
+    if (decorate) made.forEach((element, i) => decorate(element, of.picks(reply.items[i])));
     rows.append(...made);
     if (run.asked && made.length) made[0].querySelector("[data-open]").focus({ preventScroll: true });
     if (made.length) run.asked = false;
@@ -688,7 +690,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     while (!mine.signal.aborted) {
       await rest(run.due - Date.now(), mine.signal); // the time goes on while another screen is open
       if (mine.signal.aborted) return;
-      if (document.hidden) {
+      if (document.hidden || pauseArrivals?.()) {
         run.due = Date.now() + LOOK_AGAIN;
         continue;
       }

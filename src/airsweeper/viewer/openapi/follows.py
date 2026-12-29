@@ -52,7 +52,9 @@ OPERATIONS = {
     ),
     "GET /follows/{id}": op(
         ref("FollowReport"),
-        description="Reading leaves the shared position unchanged. Late imports predate the last mark. "
+        query={"queue_offset": I | {"minimum": 0, "maximum": 999999999}, "marker": S},
+        description="For the next 100 calls supply queue_offset with the first report's marker. "
+        "Reading leaves the shared position unchanged. Late imports predate the last mark. "
         "Use rec as the recording parameter for playback.",
     ),
     "POST /follows/{id}/seen": op(

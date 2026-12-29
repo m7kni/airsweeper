@@ -15,7 +15,7 @@ def open_viewer(page: Page, viewer: Viewer) -> None:
     assert response is not None
     assert response.headers["content-security-policy"] == (
         "default-src 'self'; img-src 'self' data:; style-src 'self';"
-        " frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        " frame-ancestors 'none'; base-uri 'none'; form-action 'none'; media-src 'self' blob:"
     )
     # The sidebar can appear before the router has a current address.
     until(page, "document.querySelector('#view h1')?.textContent === 'Home'")
