@@ -16,7 +16,7 @@ Faro, OpenTelemetry and web-vitals use Apache-2.0. The SDK uses ua-parser-js 1.0
 
 ## Programs in the image
 
-airsweeper runs these as separate programs, or loads them as separate libraries. Apart from FFmpeg, they are unmodified Debian packages. Their licence texts are in the image under `/usr/share/doc/<package>/copyright`.
+airsweeper runs these as separate programs, or loads them as separate libraries. The table lists unmodified Debian packages. Their licence texts are in the image under `/usr/share/doc/<package>/copyright`.
 
 | Package | Used for | Licence |
 | --- | --- | --- |
@@ -34,6 +34,28 @@ airsweeper runs these as separate programs, or loads them as separate libraries.
 The base is the official Python image on Debian 13, with Debian's own packages and licences.
 
 Every release has the file `debian-sources.tar` attached: the Debian source packages of the rows above and the FFmpeg source, in the versions that the image holds.
+
+### Offline decoders built from source
+
+The image checks the source commits and Git trees in the Dockerfile. It installs
+the following programs separately from the Python package. The notices are under
+`/usr/share/doc/airsweeper/decoders/`.
+
+- `meshcore-phy` builds the soft decision code from
+  [MeshCoreSniffer](https://github.com/SarahRoseLives/MeshCoreSniffer/tree/99a0590a6de8873d2622534996ecef2fd25b5b31)
+  with the [MIT licence](https://github.com/SarahRoseLives/MeshCoreSniffer/blob/99a0590a6de8873d2622534996ecef2fd25b5b31/LICENSE).
+  It uses only the LoRa source and headers, not the application, GUI or radio drivers.
+- `decode_acars_apps` uses the shared library from
+  [libacars](https://github.com/szpajder/libacars/tree/88402846bd0521627503e13c7c69e513f37979a0).
+  The image includes its MIT licence, Rocksoft attribution and the BSD-2-Clause terms
+  for the asn1c runtime from the [upstream notices](https://github.com/szpajder/libacars/blob/88402846bd0521627503e13c7c69e513f37979a0/README.md#licenses).
+  The build disables zlib, libxml2 and Jansson.
+
+The programs use the base system's dynamic C and maths libraries
+([glibc](https://github.com/bminor/glibc/blob/04e750e75b73957cf1c791535a3f4319534a52fc/COPYING.LIB), LGPL-2.1 or later).
+The C++ helper also uses libstdc++ and libgcc, under GPLv3 with the
+[GCC Runtime Library Exception](https://github.com/gcc-mirror/gcc/blob/0ac2fdf3604123f4fa77a972300cbfc6e5b9bb77/COPYING.RUNTIME).
+Debian supplies the installed versions and package notices. Neither helper includes a vocoder.
 
 ## Python packages in the image
 
@@ -56,6 +78,27 @@ use the MIT licence. Neither is bundled in the application image.
 ## Offline map
 
 The viewer ships the unmodified main and worker modules from [MapLibre GL JS 6.23.1](https://github.com/maplibre/maplibre-gl-js/releases/tag/v6.23.1) (BSD-3-Clause). The release archive `dist.zip` has SHA-256 `d53d30e7a87847a9a68e9ec5fe6cdfe23e9432bd73c6c4e4612366f905b19acd`. The [notices](src/airsweeper/viewer/static/vendor/maplibre-LICENSE) include the licence texts for code in both source maps, using the release lockfile for versions and the upstream licence files for terms. For MLT we use the MIT option. No map data ships with the viewer.
+
+## Decoders supplied by the operator
+
+None of these programs ships in the image. See the [local build recipes](docs/operator-decoders.md)
+for pinned sources, dependency checks and the reader's choice of program.
+
+- Redsea has an [MIT licence](https://github.com/windytan/redsea/blob/4cc27df9939798e800c4ff7cb484be6d9bf68b4d/LICENSE),
+  ISC notices in [the main program](https://github.com/windytan/redsea/blob/4cc27df9939798e800c4ff7cb484be6d9bf68b4d/src/redsea.cc)
+  and [input header](https://github.com/windytan/redsea/blob/4cc27df9939798e800c4ff7cb484be6d9bf68b4d/src/io/input.hh),
+  and a [BSD-3-Clause iconvpp wrapper](https://github.com/windytan/redsea/blob/4cc27df9939798e800c4ff7cb484be6d9bf68b4d/ext/iconvpp/iconv.hpp).
+  Its dependencies include [liquid-dsp](https://github.com/jgaeddert/liquid-dsp/blob/edae350e2973d706620608c7aeee7a91ca792219/LICENSE)
+  (MIT) and libsndfile. These builds can include speech codecs.
+- ft8_lib has an [MIT licence](https://github.com/kgoba/ft8_lib/blob/50ee0c06361388a992c80a1af9c1189652b72e51/LICENSE)
+  and includes [KISS FFT](https://github.com/kgoba/ft8_lib/blob/50ee0c06361388a992c80a1af9c1189652b72e51/fft/kiss_fft.c)
+  (BSD-3-Clause). Redistribution rights for the adaptation in
+  [the CRC implementation](https://github.com/kgoba/ft8_lib/blob/50ee0c06361388a992c80a1af9c1189652b72e51/ft8/crc.c)
+  have not been established here.
+- FreeDV RADE [links neural vocoders into the library](https://github.com/freedv/rade_c/blob/e60b1b3dea671853856b3c95f2b965c293f888a2/src/CMakeLists.txt).
+  The [upstream licence notes](https://github.com/freedv/rade_c/blob/e60b1b3dea671853856b3c95f2b965c293f888a2/README.md#licence)
+  require binary distributors to include both the BSD-2-Clause notice for rade_c
+  and the BSD-3-Clause notice for Opus.
 
 ## Optional noise reduction
 

@@ -5,4 +5,5 @@
 !LICENSE
 !THIRD_PARTY.md
 !src
+!tools/meshcore-phy.cpp
 **/__pycache__

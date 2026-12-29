@@ -207,10 +207,18 @@ image-test tag="airsweeper:dev":
     '
     tools/viewer/image_smoke.sh {{ quote(tag) }}
 
+# Use the installed CLI and both offline helpers with invented recordings.
+[group('build')]
+[script("bash")]
+image-decoders tag="airsweeper:dev":
+    set -euo pipefail
+    docker run --rm --network none --pull never --mount "type=bind,src=$PWD/tools/check_decoders.py,dst=/check_decoders.py,readonly" \
+        --entrypoint python {{ quote(tag) }} /check_decoders.py
+
 # Prove the demo and the installed tools in separate containers on the same image
 [group('build')]
 [parallel]
-image-check tag: (image-demo tag) (image-test tag)
+image-check tag: (image-demo tag) (image-test tag) (image-decoders tag)
 
 # Fetch the source of the programs in an image, for a release
 [group('release')]
