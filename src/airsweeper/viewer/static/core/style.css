@@ -293,10 +293,10 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
 .colg.n1 .hit { max-width: none; justify-content: center; }
 .hit i { flex: 1; max-width: 24px; border-radius: 4px 4px 0 0; }
 .hit:hover { background-color: var(--wash); }
-.xax { display: flex; margin-left: 34px; font-size: 12px; color: var(--ink-2); height: 20px; }
-.xax span { flex: 1; white-space: nowrap; min-width: 0; }
+.xax { display: flex; margin-left: 34px; font-size: 12px; color: var(--ink-2); min-height: 20px; }
+.xax span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .xax.ends { justify-content: space-between; }
-.xax.ends span { flex: none; }
+.xax.ends span { flex: none; max-width: 33.33%; }
 .line .plot { display: block; }
 .line svg { width: 100%; height: 100%; display: block; overflow: visible; }
 .line path { fill: none; stroke: var(--s1); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
@@ -336,7 +336,7 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   #side { position: fixed; left: 0; top: 56px; bottom: 0; width: 250px; z-index: 50; height: auto; visibility: hidden; transform: translateX(-100%); }
   .menu-open #side { visibility: visible; transform: none; box-shadow: var(--shadow); }
   .menu-open #shade { display: block; position: fixed; inset: 56px 0 0; background: #0006; z-index: 45; }
-  #top { height: 56px; }
+  #top { min-height: 56px; }
   #player { left: 0; }
   .two { grid-template-columns: minmax(0, 1fr); }
 }
@@ -353,9 +353,9 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   html:has(#toast:not([hidden])) { --mobile-notice: calc(var(--mobile-toast-limit) + 12px); }
   #topf { display: none; }
   .zone span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  #top { gap: 6px; padding: 0 8px; }
+  #top { flex-wrap: wrap; gap: 6px; padding: 6px 8px; }
   .zone { margin-left: auto; }
-  .brand { font-size: 16px; }
+  .brand { font-size: 16px; overflow-wrap: anywhere; }
   #main { padding: 16px 14px calc(var(--mobile-dock) + var(--mobile-notice, 0px) + 32px); }
   #panel {
     left: 0; width: auto; border: 0; height: auto; bottom: var(--mobile-foot);
@@ -367,6 +367,7 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   .row-main { gap: 9px; padding: 9px 4px; }
   .str { display: none; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .btn:not(.icon) { white-space: normal; overflow-wrap: anywhere; }
   .btn.small, .btn.tiny, .btn.link { min-height: 36px; }
   #bottom {
     display: grid; grid-template-columns: repeat(5, 1fr); position: fixed; left: 0; right: 0; bottom: 0; z-index: 42;
@@ -374,6 +375,7 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   }
   #bottom a, #bottom button {
     all: unset; box-sizing: border-box; display: grid; justify-items: center; align-content: center;
+    min-width: 0; text-align: center; overflow-wrap: anywhere;
     font-size: 12px; color: var(--ink-2); cursor: pointer;
   }
   #bottom a[aria-current] { color: var(--link); font-weight: 640; }
@@ -401,5 +403,24 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
     outline-style: double;
     outline-offset: -5px;
   }
+}
+@media (max-width: 480px) {
+  .keys > div { grid-template-columns: minmax(0, 1fr); gap: 2px; overflow-wrap: anywhere; }
+  .keys kbd { display: inline-block; max-width: 100%; white-space: normal; line-height: 1.5; }
+}
+@media (max-height: 480px) and (max-width: 640px) {
+  #top { position: relative; }
+}
+/* Give the page the short viewport. Only the active player keeps a dock. */
+@media (max-height: 480px), (max-width: 360px) {
+  body:has(#player:not([hidden])) { padding-bottom: var(--player-height, 134px); }
+  #player { max-height: 50dvh; overflow: auto; align-content: start; }
+}
+@media (max-height: 480px) and (max-width: 640px), (max-width: 360px) {
+  /* The fixed details panel covers in-flow navigation. Keep More reachable above it. */
+  html:has(#panel[hidden]) { --bottom-height: 0px; }
+  html:has(#exports) { --open-exports: 0px; }
+  html:has(#panel[hidden]) #bottom { position: static; min-height: 58px; height: auto; }
+  #main { padding-bottom: calc(var(--mobile-notice, 0px) + 32px); }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }

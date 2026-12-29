@@ -36,3 +36,10 @@ dialog.picture-lightbox { width: 96vw; max-width: 96vw; }
 .picture-pan { height: 65vh; overflow: auto; margin-top: 12px; cursor: grab; touch-action: none; }
 .picture-pan:active { cursor: grabbing; }
 .picture-pan img { display: block; max-width: none; max-height: none; margin: auto; }
+
+@media (max-width: 640px) {
+  .picture-runs.comparing, .picture-run-body, .comparing .picture-run dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .picture-run dl > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
