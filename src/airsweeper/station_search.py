@@ -19,8 +19,10 @@ def recording(args):
         if args.rate_hz is not None or args.centre_hz is not None:
             raise RecordingError("Use the rate and centre from the recording")
         meta = read_meta(args.file, sequential=True, allow_missing_data=True)
-        if not (args.file.parent / meta.file).exists() and meta.format == "ci16_le":
-            meta = replace(meta, file=args.file.with_suffix(".ci16").name)
+        if not (args.file.parent / meta.file).exists() and args.file.with_suffix(".ci16").is_file():
+            meta = replace(
+                meta, file=args.file.with_suffix(".ci16").name, format="ci16_le", samples=0
+            )
     else:
         if args.rate_hz is None or args.centre_hz is None:
             raise RecordingError("Raw IQ needs --rate-hz and --centre-hz")
