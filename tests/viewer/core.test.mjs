@@ -116,6 +116,13 @@ globalThis.FormData = class {
     return this.fields[Symbol.iterator]();
   }
 };
+// The stand-in has no layout, so its elements never deliver resize notifications.
+globalThis.ResizeObserver = class {
+  observe(target) {
+    assert.ok(target instanceof Element);
+  }
+  disconnect() {}
+};
 Object.defineProperty(globalThis, "localStorage", { value: { getItem: () => null, setItem() {} } });
 
 const load = (path) => import(new URL(path, STATIC));
