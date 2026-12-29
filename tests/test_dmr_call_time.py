@@ -13,7 +13,18 @@ from airsweeper.listen.sync import Transmission
 from airsweeper.synth import fourfsk as f
 
 
-def _input(monkeypatch, first, second, files, *, offset=0, mode="dmr", header=False, code=None):
+def _input(
+    monkeypatch,
+    first,
+    second,
+    files,
+    *,
+    offset=0,
+    mode="dmr",
+    header=False,
+    code=None,
+    terminator=None,
+):
     rng = np.random.default_rng(21)
     idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
 
@@ -26,6 +37,8 @@ def _input(monkeypatch, first, second, files, *, offset=0, mode="dmr", header=Fa
                 bursts[cycle + step] = f.random_bits(rng, 264)
         if header and syncs:
             bursts[syncs[0] - 1] = f.dmr_header(f.LC_HEADER, f.BS_DATA)
+        if terminator is not None and syncs:
+            bursts[terminator] = f.dmr_header(f.TERMINATOR, f.BS_DATA)
         return bursts
 
     iq = np.pad(f.dmr_iq(f.dmr_downlink(rng, slot(first), slot(second))), (offset, 0))
@@ -249,9 +262,103 @@ def test_harvest_retains_both_files_at_recording_times(tmp_path, monkeypatch):
             assert wav.getnframes() == 2880
 
 
+def _stored_call(tmp_path, call, stop):
+    from airsweeper import listen_store
+
+    with listen_store.run(tmp_path / "listen.db", {}) as (db, run):
+        listen_store.replace(
+            db,
+            run,
+            tmp_path / "audio",
+            [("calls", call)],
+            {"path": str(tmp_path / "demo")},
+            frequency_hz=440_000_000,
+            decoder="listen-dmr",
+            generation=1,
+            stop=stop,
+        )
+        return json.loads(db.execute("SELECT fields FROM calls").fetchone()[0])
+
+
+@pytest.mark.parametrize("header", [False, True])
+@pytest.mark.parametrize("joined", [False, True])
+def test_short_final_run_clock(tmp_path, monkeypatch, header, joined):
+    from airsweeper.harvest import copies
+
+    cycles = [6, 30] if joined else [6]
+    duration = 0.48 if joined else 0.06
+    files = [(1, f.SOURCE, duration)]
+    iq, tx = _input(
+        monkeypatch, cycles, [], files, header=header, terminator=32 if joined else None
+    )
+    late = 2.12 if joined else 0.65
+    read = listen_dmr.read
+
+    def timed_mark(*args, **kwargs):
+        if kwargs.get("privacy") is not None:
+            mark = {"type": "privacy header", "slot": 1, "protected": True}
+            kwargs["privacy"].append((late, mark))
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(listen_dmr, "read", timed_mark)
+    call, burst = _harvest(tmp_path, monkeypatch, iq, tx)
+    assert burst["burst"] and burst["encrypted"] and burst["sample_offset"] == round(late * 48000)
+    assert call["time_basis"] == ("link" if header else "frame")
+    assert not call["encrypted"] and call["seconds"] == duration
+    with wave.open(str(tmp_path / "audio" / call["file"]), "rb") as wav:
+        assert wav.getnframes() == round(duration * 8000)
+    saved = _stored_call(tmp_path, call, len(iq))
+    expected = [[0.3625, 0.7225], [1.8025, 1.9225]] if joined else [[0.3625, 0.4225]]
+    assert np.array(saved["voice_runs"]) == pytest.approx(np.array(expected), abs=0.001)
+    reading = copies.reading(saved, 48000)
+    for at, match in [(late, set()), (expected[-1][1] - 0.01, {0})]:
+        other = dict(
+            burst,
+            source=call["source"],
+            destination=call["destination"],
+            sample_offset=round(at * 48000),
+            frequency_hz=440_001_000,
+        )
+        assert copies.twins([reading, copies.reading(other, 48000)]) == match
+
+
+def test_short_final_run_margin(tmp_path, monkeypatch):
+    [call], tx = _read(tmp_path, monkeypatch, [6, 12, 18, 24, 30, 36], [], [(1, 2, 1.86)])
+    [(first, stop)] = call.voice_runs
+    assert stop - first == 89280 and call.seconds == 1.86
+    mark = {"type": "privacy header", "slot": 1, "protected": True}
+    for at in (first + 1, stop - 1, stop + 5760):
+        [(withheld, _)] = listen_dmr.voice_calls([call], [], tx, [(at / 48000, mark)])
+        assert withheld.encrypted and not withheld.wav
+    (kept, _), (separate, _) = listen_dmr.voice_calls(
+        [call], [], tx, [((stop + 5761) / 48000, mark)]
+    )
+    assert kept.wav == call.wav and separate.burst
+
+
+@pytest.mark.parametrize("terminator", [None, 13])
+def test_short_final_run_is_not_assumed(tmp_path, monkeypatch, terminator):
+    # One complete superframe plus a single burst, then four full
+    # superframes. The last run must not lose 300 ms from the first.
+    [call], tx = _read(
+        tmp_path,
+        monkeypatch,
+        [6, 12, 30, 36, 42, 48],
+        [],
+        [(1, f.SOURCE, 1.86)],
+        terminator=terminator,
+    )
+    (first, end), (last, stop) = call.voice_runs
+    assert end - first == (20160 if terminator else 34560)
+    assert stop - last == 69120 and call.seconds == 1.86
+    mark = {"type": "privacy header", "slot": 1, "protected": True}
+    for at in (first + 19000, last + 67000):
+        [(withheld, _)] = listen_dmr.voice_calls([call], [], tx, [(at / 48000, mark)])
+        assert withheld.encrypted and not withheld.wav
+
+
 @pytest.mark.parametrize("layout", ["joined", "link", "pause", "neighbours"])
 def test_disjoint_voice_times(tmp_path, monkeypatch, layout):
-    from airsweeper import listen_store
     from airsweeper.harvest import copies
 
     separate = layout == "neighbours"
@@ -286,19 +393,7 @@ def test_disjoint_voice_times(tmp_path, monkeypatch, layout):
     [call] = calls
     assert call["encrypted"] and not call["file"] and call["seconds"] == 3.6
     assert call["time_basis"] == ("link" if header else "frame")
-    with listen_store.run(tmp_path / "listen.db", {}) as (db, run):
-        listen_store.replace(
-            db,
-            run,
-            tmp_path / "audio",
-            [("calls", call)],
-            {"path": str(tmp_path / "demo")},
-            frequency_hz=440_000_000,
-            decoder="listen-dmr",
-            generation=1,
-            stop=len(iq),
-        )
-        saved = json.loads(db.execute("SELECT fields FROM calls").fetchone()[0])
+    saved = _stored_call(tmp_path, call, len(iq))
     assert np.asarray(saved["voice_runs"]) == pytest.approx(
         np.array([[0.9625, 2.7625], [19.9825, 21.7825]]), abs=0.001
     )
