@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Generator
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
@@ -130,10 +130,8 @@ def viewer(
     secret = folder / "read.dsn"
     secret.write_text(dsn)
     secret.chmod(0o600)
-    with closing(socket.create_server(("127.0.0.1", 0))) as free:
-        port = free.getsockname()[1]
     config = folder / "viewer.toml"
-    text = f"[viewer]\nport = {port}\nread_dsn_file = 'read.dsn'\n"
+    text = "read_dsn_file = 'read.dsn'\n"
     if edit:
         other = folder / "edit.dsn"
         other.write_text(edit)
@@ -141,19 +139,30 @@ def viewer(
         text += "edit_dsn_file = 'edit.dsn'\n"
     if copies:
         text += f"copies = '{copies}'\n"
-    config.write_text(text + more)
     environment = {k: v for k, v in os.environ.items() if not k.startswith("AIRSWEEPER_")}
-    command = [sys.executable, "-m", "airsweeper.cli", "viewer"]
     options = ["--config", str(config)]
-    if edit:
-        subprocess.run(
-            [*command, "migrate", *options],
+    # Reserve the port through migration and exec. Only Uvicorn starts listening,
+    # so readiness probes fail promptly if the command exits during startup.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        config.write_text(f"[viewer]\nport = {port}\n" + text + more)
+        if edit:
+            subprocess.run(
+                [sys.executable, "-m", "airsweeper.cli", "viewer", "migrate", *options],
+                env=environment,
+                stdout=subprocess.DEVNULL,
+                check=True,
+                timeout=60,
+            )
+        fd = listener.fileno()
+        launcher = Path(__file__).with_name("bound_viewer.py")
+        process = subprocess.Popen(
+            [sys.executable, str(launcher), str(fd), *options],
+            pass_fds=(fd,),
             env=environment,
             stdout=subprocess.DEVNULL,
-            check=True,
-            timeout=60,
         )
-    process = subprocess.Popen([*command, *options], env=environment, stdout=subprocess.DEVNULL)
     try:
         url = f"http://127.0.0.1:{port}/"
         _ready(url, process)
