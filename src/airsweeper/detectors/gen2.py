@@ -1,7 +1,6 @@
 """GS1 EPC Gen2 v2.1 reader measurements (Figure 6-4, Table 6-32 and Annex F)."""
 
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Iterator
 from typing import ClassVar, Literal
 
 import numpy as np
@@ -10,7 +9,7 @@ from scipy.ndimage import binary_closing, binary_opening, maximum_filter1d, unif
 
 from airsweeper import gen2
 from airsweeper.candidates import merge_spans
-from airsweeper.detectors.base import Context, SliceSubject
+from airsweeper.detectors.base import Context, Inventory, SliceSubject
 from airsweeper.model import Candidate, Certainty, Evidence, Fact, Span, overlap_s, score_count
 
 _RATE = 2_000_000
@@ -65,11 +64,6 @@ def _calibrated(iq: NDArray[np.complex64], start: int) -> tuple[float, float] | 
     cw = local[: falls[0] - 3]
     offset = float(np.angle(np.vdot(cw[:-3], cw[3:])) * (_RATE / (6 * np.pi)))
     return float(tari), offset
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Inventory(Evidence):
-    sidebands: Mapping[int, Certainty]
 
 
 def _sidebands(subject: SliceSubject, reader: Candidate, carrier: float) -> dict[int, Certainty]:

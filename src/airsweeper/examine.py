@@ -18,9 +18,8 @@ from airsweeper.catalogue import Analysis, Observed
 from airsweeper.channel import WIDEST_HZ, Channel, Channeliser, measure
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.artefact import CLIPPED, Artefacts
-from airsweeper.detectors.base import Context, Detector, SliceSubject, ToolError
+from airsweeper.detectors.base import Context, Detector, Inventory, SliceSubject, ToolError
 from airsweeper.detectors.burst_formats import LENGTH_FORMAT, BurstFormats
-from airsweeper.detectors.gen2 import Inventory
 from airsweeper.model import Candidate, Certainty, Finding, Measurements, Span, overlap_s
 from airsweeper.naming import Named, check, from_findings
 from airsweeper.packet_spec import PacketTrials
