@@ -8,11 +8,14 @@ from pathlib import Path
 
 import numpy as np
 
+from airsweeper import dab_fic
+from airsweeper.listen_dab_metadata import read_dab_broadcast
 from airsweeper.listen_gsm_broadcast import read_gsm_broadcast
 from airsweeper.listen_lte_broadcast import read_lte_broadcast
 from airsweeper.listen_nr_broadcast import read_nr_broadcast
 
 _MODES = {
+    "dab": (str(dab_fic.RATE), dab_fic.FRAME + dab_fic.PREFIX - 1, read_dab_broadcast),
     "gsm": ("13000000/12", 592, read_gsm_broadcast),
     "lte": ("1920000", 1920, read_lte_broadcast),
     "nr": ("7680000", 2192, read_nr_broadcast),
@@ -25,6 +28,7 @@ def command(argv: Sequence[str]) -> int:
         prog="airsweeper listen station",
         description=__doc__,
         epilog=(
+            "DAB: 209471 samples at 2048000 Hz, Mode I (ensemble and service labels). "
             "GSM: 592 samples at 13000000/12 Hz, SCH without guard time (frame number). "
             "LTE: 1920 samples at 1920000 Hz, FDD subframe zero starting a 40 ms BCH period, "
             "normal prefix, one port (PCI). NR: 2192 samples at 7680000 Hz, case A first "

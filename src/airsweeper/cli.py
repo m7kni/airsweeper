@@ -148,7 +148,7 @@ def _parser() -> argparse.ArgumentParser:
   import         import listen reports into a private database
   query          export results from a private database
   modes          list accepted modes by family
-  station        check one aligned GSM, LTE or NR broadcast block offline"""
+  station        check one DAB, GSM, LTE or NR broadcast block offline"""
     command.add_argument("frequencies", nargs="+", type=_mhz, metavar="MHZ")
     command.add_argument(
         "--in", dest="inputs", action="append", type=Path, default=[], metavar="FILE_OR_FOLDER"
