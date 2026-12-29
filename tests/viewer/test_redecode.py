@@ -380,6 +380,54 @@ def test_only_authorised_stored_clips(bench: Bench, monkeypatch: pytest.MonkeyPa
     assert client.post(path(30), json=spec).status_code == 403
 
 
+def test_range_packet_rule() -> None:
+    from airsweeper.synth.burst_formats import framed
+    from airsweeper.viewer import redecode
+    from tests.test_packet_spec import SPEC
+
+    data = pcm_bytes(framed(np.random.default_rng(19), 1, sync=0x0ABC))
+    spec = {"mode": "normal", "rate_hz": 240000, "offset_hz": 0, "decoder": "all", "packet": SPEC}
+    reply = asyncio.run(redecode.decode(data, spec))
+    packets = [hit for hit in reply["hits"] if hit["reader"] == "packet"]
+    assert len(packets) > 1
+    assert all(hit["certainty"] == "measured" for hit in packets)
+    assert {hit["facts"]["length"] for hit in packets} <= {25, 28}
+    assert len({hit["facts"]["sample"] for hit in packets}) == len(packets)
+
+
+def test_range_readers(bench: Bench) -> None:
+    """Two rates in one cut, independent of the original message's family."""
+    from tests.test_packet_spec import SPEC
+    from tests.viewer.test_signal import RATE
+
+    bench.load(message(20))
+    fs = paging.RATE
+    iq = np.concatenate([paging.crossing_pages(speed)[29 * fs : 31 * fs] for speed in (1200, 2400)])
+    bench.set(Cut(20, 4, rate=fs, wave=lambda t: iq[np.rint((t - 20) * fs).astype(int)]))
+    key = bench.keys[f"{CENTRE} 20"]
+    client = bench.world.browser()
+    path = f"/api/v1/recordings/{bench.recording().hex}"
+    params = {"frequency": CENTRE, "first": 20 * RATE, "samples": 4 * RATE, "guard": key}
+    [clip] = client.get(path + "/clips", params=params).json()["clips"]
+    params["clip"] = clip["clip"]
+    request = {"mode": "normal"}
+    url = path + "/read-clip"
+    reply = client.post(url, params=params, json=request)
+    assert reply.status_code == 200, reply.text
+    assert reply.headers["cache-control"] == "no-store"
+    assert set(reply.json()["readers"]) == {"pocsag", "flex", "packet-fec", "lj1200", "dsc-vhf"}
+    hits = reply.json()["hits"]
+    assert [h["facts"]["rate"] for h in hits if h["reader"] == "pocsag"] == [1200, 2400]
+    assert paging.TEXT not in reply.text
+    half = params | {"samples": 2 * RATE}
+    reply = client.post(url, params=half, json=request | {"packet": SPEC})
+    assert "packet" in reply.json()["readers"]
+    assert [h["facts"]["rate"] for h in reply.json()["hits"]] == [1200]
+    assert client.post(url, params=params, json=request | {"packet": "oops"}).status_code == 400
+    bench.world.pg.execute("UPDATE event SET encrypted=true WHERE event_key=%s", (key,))
+    assert client.post(url, params=params, json=request).status_code == 403
+
+
 def test_excluded_clip(bench: Bench) -> None:
     bench.load(page_item(20))
     bench.set(generated(), skipped=(("message", "pocsag", CENTRE, "format not wanted: pocsag", 1),))

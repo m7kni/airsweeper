@@ -872,3 +872,22 @@ def test_r2_fractional_samples() -> None:
         Candidate(0, -60000, 60000, 0, 20, -30, 1, spans), rate, iq, spans, 2 * 0.45**2
     )
     assert sum(srd._r2_retry(b, rate) is not None for b in srd._bursts(channel)) == 2
+
+
+@pytest.mark.parametrize("kind", ["slow-shift", "wandering-carrier"])
+def test_periodic_ripple_is_not_data(kind: str) -> None:
+    t = np.arange(AUDIO) / AUDIO
+    if kind == "slow-shift":
+        # A single change of tone with a much faster ripple, repeated in bursts.
+        t = t[: AUDIO // 10]
+        shift = 3000 * np.sign(np.sin(2 * np.pi * 10 * t))
+        burst = fm(shift + 1000 * np.cos(2 * np.pi * 1200 * t), AUDIO)
+        iq = np.tile(np.pad(burst, (0, burst.size)), 5)
+    else:
+        drift = np.random.default_rng(17).normal(size=AUDIO)
+        iq = fm(1000 * drift, AUDIO) * (1 + 0.24 * np.cos(2 * np.pi * 6000 * t))
+    spans = (Span(0, 1),)
+    candidate = Candidate(0, -10_000, 10_000, 0, 20, 20, 1, spans)
+    channel = Channel(candidate, AUDIO, iq.astype(np.complex64), spans, 0.001)
+    found = srd.ShortRange().examine(channel, srd.Context(0, AUDIO, 1))
+    assert not [e.type for e in found if e.type in ("data", "fsk-device")]

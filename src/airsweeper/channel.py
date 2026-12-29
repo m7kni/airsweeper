@@ -264,6 +264,13 @@ def _occupied(channel: Channel) -> tuple[float, float]:
     return width, float(net[max(0, top - near) : top + near + 1].sum()) / total
 
 
+def envelope_stats(envelope: NDArray[np.float32], noise: float) -> tuple[float, float]:
+    """Mean envelope and its relative variation after allowing for noise."""
+    mean = max(float(envelope.mean()), 1e-12)
+    wobble = max(0.0, float(envelope.var()) - noise / 2) / mean**2
+    return mean, float(np.sqrt(wobble))
+
+
 def measure(channel: Channel) -> Measurements:
     """Describe a signal without naming it."""
     iq = channel.active_iq
@@ -272,9 +279,7 @@ def measure(channel: Channel) -> Measurements:
     full = iq.size == channel.iq.size
     noise = channel.noise_power
     envelope = channel.envelope if full else np.abs(iq)
-    mean = max(float(envelope.mean()), 1e-12)
-    # noise alone makes the envelope wobble; take that part out
-    wobble = max(0.0, float(envelope.var()) - noise / 2) / mean**2
+    mean, cv = envelope_stats(envelope, noise)
     occupied, carrier = _occupied(channel)
     smooth = max(1, round(channel.rate_hz / max(8 * occupied, 8000)))
     if full and smooth == 1:
@@ -288,7 +293,6 @@ def measure(channel: Channel) -> Measurements:
     step = step[weight] if weight.any() else step
     middle = float(np.median(step))
     deviation = float(percentile(np.abs(step - middle), 90))
-    cv = float(np.sqrt(wobble))
     constant = cv < 0.25 and carrier < 0.9
     spans = channel.candidate.spans
     lengths = np.array([s.seconds for s in spans]) if spans else np.zeros(1)

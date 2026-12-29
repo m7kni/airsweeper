@@ -10,8 +10,8 @@ reader: operator
 
 ## Before you start
 
-- Install airsweeper with the `search` extra, which has the PostgreSQL driver.
-- Fill the search copy with `airsweeper listen sync` or a shared harvest.
+- [Install from source](../getting-started.md#install-from-source) with the `search` extra, which has the PostgreSQL driver.
+- Fill the search copy with [`airsweeper listen sync`](../listen.md#search-a-private-copy) or a [shared harvest](../shared-harvest.md). For an existing database, check the [upgrade requirements](deploy.md#upgrade) first.
 - Create a database user that can only read the `radio` schema.
 
 !!! warning "Access is unrestricted by default"

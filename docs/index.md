@@ -14,7 +14,8 @@ The recorder saves samples as it tunes across the band. A separate analyser look
 
 - New here: [getting started](getting-started.md).
 - [Which radios work](radios.md), and [every setting](configuration.md).
-- [The web page](web-page.md), in pictures.
+- [The built-in web page](web-page.md) reads a local SQLite catalogue.
+- [Set up the viewer](viewer/setup.md) to search PostgreSQL, or [bring an existing sweep across](viewer/replacing-old-pages.md).
 - [Running it day to day](operations.md): disk space, analysing again, taking samples out.
 - [Try a shared harvest](shared-harvest.md) with generated recordings and two workers.
 - [Export and search calls](listen.md) from recordings you are authorised to use.

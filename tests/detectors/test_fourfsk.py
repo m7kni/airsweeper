@@ -292,3 +292,27 @@ def test_dmr_terminator(
     iq = fourfsk.dmr_iq(fourfsk.dmr_downlink(rng, [end] * 5, [other] * 5))
     found = SYNC_READERS["dmr"](receive(iq))
     assert found and found[0].evidence.facts.get("carries") == expected
+
+
+@pytest.mark.parametrize("case", ["unchecked", "polarity", "deviation", "consistent"])
+def test_fusion_needs_consistent_sync_and_a_checked_frame(case: str) -> None:
+    def make(rng: np.random.Generator, seconds: float) -> IQ:
+        frames = []
+        for index in range(5):
+            checked = index == 1 and case != "unchecked"
+            info = fourfsk.fich(index) if checked else fourfsk.random_bits(rng, 200)
+            bits = np.concatenate(
+                [fourfsk.hex_bits("D471C9634D"), info, fourfsk.random_bits(rng, 720)]
+            )
+            inner = {"polarity": -900, "deviation": 450}.get(case, 900) if checked else 900
+            frames.append(
+                fourfsk.four_level(bits, 10, 48_000, inner, fourfsk.rrc_taps(10, 0.2, 12))
+            )
+        return np.concatenate(frames)[: round(seconds * 48_000)]
+
+    observed = scene({"sync": variant("ysf", make)}, seconds=0.5)["sync"]
+    found = evidence(observed, "ysf")
+    if case == "consistent":
+        assert found is not None and found.certainty == Certainty.MEASURED
+    else:
+        assert found is None
