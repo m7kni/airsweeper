@@ -28,7 +28,7 @@ import itertools
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import cache, lru_cache
+from functools import lru_cache
 from typing import Literal
 
 import numpy as np
@@ -37,6 +37,8 @@ from scipy import fft, ndimage, signal
 
 from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.base import Context, SliceSubject
+from airsweeper.framing import burst_edges, crc8, crc16, manchester, reflected_crc
+from airsweeper.framing import pn9_whiten as _whitening
 from airsweeper.model import (
     Candidate,
     Certainty,
@@ -241,7 +243,7 @@ def _bursts(
         threshold = min(threshold, 1.4 * max(floor, subject.noise_power))
     active = power > threshold
     for piece, time in zip(subject.pieces, subject.times, strict=True):
-        edges = np.flatnonzero(np.diff(active[piece], prepend=False, append=False)).reshape(-1, 2)
+        edges = burst_edges(active[piece])
         for a, b in (edges + piece.start).tolist():
             if runs and runs[-1][3] == piece and a - runs[-1][1] < gap * rate:
                 runs[-1] = (runs[-1][0], b, runs[-1][2], piece)
@@ -287,24 +289,6 @@ def _find(bits: Bits, pattern: Bits, errors: int) -> list[int]:
         return []
     score = np.correlate(bits * 2.0 - 1.0, pattern * 2.0 - 1.0, "valid")
     return (np.flatnonzero(score >= pattern.size - 2 * errors - 0.5) + pattern.size).tolist()
-
-
-@cache
-def _crc_table(polynomial: int) -> tuple[int, ...]:
-    out = []
-    for value in range(256):
-        value <<= 8
-        for _ in range(8):
-            value = (value << 1 ^ polynomial if value & 0x8000 else value << 1) & 0xFFFF
-        out.append(value)
-    return tuple(out)
-
-
-def _crc(data: bytes, polynomial: int, start: int) -> int:
-    table = _crc_table(polynomial)
-    for byte in data:
-        start = (start << 8 & 0xFFFF) ^ table[start >> 8 ^ byte]
-    return start
 
 
 # Frames with a checksum
@@ -405,7 +389,7 @@ ZIGBEE_OFF_HZ = 25_000  # the other plan with this frame lies 50 kHz beside this
 
 
 def _mbus_good(data: bytes) -> bool:
-    return _crc(data[:-2], 0x3D65, 0) ^ 0xFFFF == data[-2] << 8 | data[-1]
+    return crc16(data[:-2], 0x3D65, 0) ^ 0xFFFF == data[-2] << 8 | data[-1]
 
 
 def _format_b_good(data: bytes) -> bool:
@@ -473,10 +457,7 @@ def _mbus_tc(bits: Bits) -> Iterator[_Frame]:
 
 def _mbus_s(bits: Bits) -> Iterator[_Frame]:
     for at in _sync_ends(bits, SYNC_S):
-        halves = bits[at : at + 16 * 300]
-        halves = halves[: halves.size // 2 * 2].reshape(-1, 2)
-        wrong = np.flatnonzero(halves[:, 0] == halves[:, 1])
-        data = halves[: int(wrong[0]) if wrong.size else halves.shape[0], 1]
+        data = manchester(bits[at : at + 16 * 300], chip=1)
         if f := _mbus(_pack(data), "S", "A"):
             yield replace(f, onset=at - len(SYNC_S))
 
@@ -490,7 +471,7 @@ def _zwave_frame(bits: Bits, mode: str) -> tuple[_Frame, bytes] | None:
     if len(frame) < data[7]:
         good = False
     elif mode == "R3":
-        good = _crc(frame[:-2], 0x1021, 0x1D0F) == frame[-2] << 8 | frame[-1]
+        good = crc16(frame[:-2], 0x1021, 0x1D0F) == frame[-2] << 8 | frame[-1]
     else:
         total = 0xFF
         for byte in frame:
@@ -551,15 +532,6 @@ def _r2_retry(burst: _Burst, rate: int) -> _Frame | None:
     return None
 
 
-@cache
-def _whitening(count: int) -> Bits:
-    """The sequence of x^9 + x^5 + 1 that starts with nine ones."""
-    out = [1] * 9
-    while len(out) < count:
-        out.append(out[-9] ^ out[-4])
-    return np.array(out[:count], np.uint8)
-
-
 def _x3d(bits: Bits) -> Iterator[_Frame]:
     for at in _find(bits, SYNC_X3D, 1):
         rest = bits[at : at + 8 * X3D_LONGEST]
@@ -568,7 +540,7 @@ def _x3d(bits: Bits) -> Iterator[_Frame]:
         if len(data) < 4 or not 10 <= data[0] <= X3D_LONGEST:
             continue
         frame = data[: data[0]]
-        good = len(frame) == data[0] and _crc(frame[:-2], 0x1021, 0) == frame[-2] << 8 | frame[-1]
+        good = len(frame) == data[0] and crc16(frame[:-2], 0x1021, 0) == frame[-2] << 8 | frame[-1]
         message = X3D_MESSAGES[frame[3]] if frame[3] < len(X3D_MESSAGES) else "other"
         yield _Frame("x3d", "X3D", good, message=message if good else None)
 
@@ -584,7 +556,7 @@ def _sun_psdu(bits: Bits) -> bytes | None:
     # SUN-FSK sends PN9 feedback first. In transmission order the
     # reflected KERMIT check has zero remainder including the FCS.
     plain = body ^ _whitening(body.size + 9)[9:]
-    if _crc(_pack(plain), 0x1021, 0):
+    if crc16(_pack(plain), 0x1021, 0):
         return None
     return np.packbits(plain, bitorder="little").tobytes()
 
@@ -651,10 +623,10 @@ def _ramses(bits: Bits, rejected: set[int] | None = None) -> Iterator[_Frame]:
         end = int(ends[0])
         if end < 16 or end % 2 or rows[: end + 1, 0].any() or not rows[: end + 1, 9].all():
             continue
-        pairs = np.unpackbits(serial[:end]).reshape(-1, 2)
-        if (pairs[:, 0] == pairs[:, 1]).any():
+        decoded = manchester(np.unpackbits(serial[:end]), chip=1)
+        if decoded.size != 4 * end:
             continue
-        data = _pack(pairs[:, 1])
+        data = _pack(decoded)
         # evofw3 get_hdr_flags: header, three bytes per address, optional
         # one-byte parameters, then the two-byte opcode and payload length.
         addresses = (3, 1, 2, 2)[data[0] >> 2 & 3]
@@ -692,12 +664,7 @@ def _toyota(bits: Bits, baud: float) -> Iterator[_Frame]:
         pressure = ((data[4] << 1) & 255) | (data[5] >> 7)
         if pressure ^ data[7] != 255:
             continue
-        check = 0x80
-        for byte in data[:8]:
-            check ^= byte
-            for _ in range(8):
-                check = ((check << 1) ^ (7 if check & 128 else 0)) & 255
-        if check == data[8]:
+        if crc8(data[:8], 0x07, 0x80) == data[8]:
             yield _Frame("toyota-tpms", "CRC-8", True, size=9)
 
 
@@ -723,7 +690,7 @@ def _si443x(bits: Bits, baud: float) -> Iterator[_Frame]:
                 continue
             check = int.from_bytes(data[end : end + 2], "big")
             body = data[:end]
-            if _has_transitions(body) and _crc(body, 0x8005, 0) == check:
+            if _has_transitions(body) and crc16(body, 0x8005, 0) == check:
                 yield _Frame(
                     "si443x",
                     "length" if end == ends[0] else "fixed",
@@ -738,18 +705,13 @@ def _si443x(bits: Bits, baud: float) -> Iterator[_Frame]:
 def _telemetry(bits: Bits) -> Iterator[_Frame]:
     # A sustained low tone ends at the first Manchester pair.
     for at in _find(bits, _bits("0" * 40 + "10" * 16), 0):
-        chips = bits[at : at + 144]
-        if chips.size != 144 or (chips[::2] == chips[1::2]).any():
+        decoded = manchester(bits[at : at + 144], chip=0)
+        if decoded.size != 72:
             continue
-        data = _pack(chips[::2])
+        data = _pack(decoded)
         if data[0] not in (0xAA, 0x55):
             continue
-        check = 0
-        for byte in data[1:8]:
-            check ^= byte
-            for _ in range(8):
-                check = (check >> 1) ^ (0x8C if check & 1 else 0)
-        if check == data[8]:
+        if reflected_crc(data[1:8], 0x8C) == data[8]:
             yield _Frame(
                 "telemetry-crc8",
                 "MAXIM-DOW",
@@ -766,21 +728,16 @@ def _manchester(bits: Bits) -> Iterator[_Frame]:
     for at in _find(bits, SYNC_MANCHESTER, 1):
         most = 16 * (MANCHESTER_OCTETS[0] + 1) + 2
         chips = bits[at : at + most]
-        pairs = chips[: chips.size // 2 * 2].reshape(-1, 2)
-        broken = np.flatnonzero(pairs[:, 0] == pairs[:, 1])
-        if not broken.size and chips.size == most:
+        decoded = manchester(chips, chip=0)
+        if 2 * decoded.size == most:
             continue  # the pairs go on, so this is a longer packet
-        size = (int(broken[0]) if broken.size else len(pairs)) // 8 - 1
+        size = decoded.size // 8 - 1
         # The length must come from the end of the pairs, so that the check gets one trial.
-        if size not in MANCHESTER_OCTETS or (broken.size and broken[0] % 8):
+        broken = decoded.size < chips.size // 2
+        if size not in MANCHESTER_OCTETS or (broken and decoded.size % 8):
             continue
-        data = _pack(pairs[: 8 * (size + 1), 0])
-        check = 0xFF
-        for byte in data:
-            check ^= byte
-            for _ in range(8):
-                check = (check << 1 ^ (0x07 if check & 0x80 else 0)) & 0xFF
-        if check == 0 and _has_transitions(data):
+        data = _pack(decoded)
+        if crc8(data, 0x07, 0xFF) == 0 and _has_transitions(data):
             start = _training(bits, at - SYNC_MANCHESTER.size + 16)
             yield _Frame("manchester-7812", "CRC-8", True, size=size, wire=data, onset=start)
 
@@ -796,7 +753,7 @@ def _cc_packet(bits: Bits) -> bytes | None:
     # PN9 sends the low bit of the register first within each byte.
     mask = _whitening(count).reshape(-1, 8)[:, ::-1].ravel()
     data = _pack(bits[:count] ^ mask)
-    return data if _crc(data, 0x8005, 0xFFFF) == 0 else None
+    return data if crc16(data, 0x8005, 0xFFFF) == 0 else None
 
 
 def _training(bits: NDArray, sync: int) -> int:
@@ -902,15 +859,6 @@ def _mode_n_b(bits: Bits) -> Iterator[_Frame]:
             )
 
 
-def _reflected(data: bytes, polynomial: int) -> int:
-    value = 0
-    for byte in data:
-        value ^= byte
-        for _ in range(8):
-            value = (value >> 1) ^ (polynomial if value & 1 else 0)
-    return value
-
-
 def _hopper_packet(bits: Bits) -> bool:
     packet = _pack(bits)
     # The four header bytes are outside the check. The last holds the size.
@@ -918,7 +866,7 @@ def _hopper_packet(bits: Bits) -> bool:
         len(packet) == 64
         and packet[3] == 64
         and _has_transitions(packet[4:-2])
-        and _reflected(packet[4:-2], 0xA001) == int.from_bytes(packet[-2:], "little")
+        and reflected_crc(packet[4:-2], 0xA001) == int.from_bytes(packet[-2:], "little")
     )
 
 
@@ -1042,7 +990,7 @@ def _v23(bits: Bits) -> Iterator[_Frame]:
         data = _pack(rows[:, 1:9][:, ::-1].ravel())
         check = int.from_bytes(data[-2:], "little")
         body = data[1:-2]
-        if _has_transitions(body) and _reflected(body, 0x8408) == check:
+        if _has_transitions(body) and reflected_crc(body, 0x8408) == check:
             yield _Frame("v23-kermit", "KERMIT", True, size=len(data), wire=data[1:], onset=at - 1)
 
 
@@ -1059,7 +1007,7 @@ def _paired(bits: Bits) -> Iterator[_Frame]:
         if np.count_nonzero(np.diff(bits[start : start + 40])) < 34:
             continue
         packet = _pack(bits[after - 8 : after + 336])
-        if _crc(packet[:-2], 0x1021, 0xFFFF) == int.from_bytes(packet[-2:], "little"):
+        if crc16(packet[:-2], 0x1021, 0xFFFF) == int.from_bytes(packet[-2:], "little"):
             yield _Frame("paired-fsk", "IBM-3740", True, size=len(packet), wire=packet, onset=start)
 
 
@@ -1315,7 +1263,7 @@ def _pulses(subject: Channel, smooth_s: float) -> tuple[Floats, Floats, NDArray[
         return None
     envelope = np.sqrt(power)
     on = envelope > floor + 0.45 * (level - floor)
-    edges = np.flatnonzero(np.diff(np.concatenate([[0], on.view(np.int8), [0]]))).reshape(-1, 2)
+    edges = burst_edges(on)
     # noise makes a few weak or very short pulses, and very short gaps
     least = 0.3 * float(np.median(edges[:, 1] - edges[:, 0]))
     tops = np.maximum.reduceat(envelope, edges[:, 0])
