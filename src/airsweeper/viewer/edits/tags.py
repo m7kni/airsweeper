@@ -112,14 +112,26 @@ async def _move(conn: AsyncConnection, seq: int, old: str, target: str | None) -
             raise Problem(
                 "tag_conflict", "Resolve conflicting rule tags or exclusions before merging.", 409
             )
+        # History must own every incoming slot, even when the target already
+        # has its value. Otherwise an older Undo can remove the merged copy.
+        # A rule exclusion owns two slots: the veto and the absence of its tag.
         await conn.execute(
-            """WITH added AS (
-            INSERT INTO viewer.edit(kind,subject,source,item,value,at)
-            SELECT kind,%s,source,item,value,at FROM viewer.edit WHERE kind IN ('tag','veto') AND subject=%s
-            ON CONFLICT DO NOTHING RETURNING *)
-            INSERT INTO viewer.change(change_set,kind,subject,source,item,after,result)
-            SELECT %s,kind,subject,source,item,value,'done' FROM added""",
-            (target, old, seq),
+            """WITH incoming AS MATERIALIZED (
+                SELECT kind,source,item,value,at FROM viewer.edit
+                WHERE kind IN ('tag','veto') AND subject=%(old)s),
+            added AS (
+                INSERT INTO viewer.edit(kind,subject,source,item,value,at)
+                SELECT kind,%(target)s,source,item,value,at FROM incoming ON CONFLICT DO NOTHING),
+            slots AS (
+                SELECT kind,source,item,value FROM incoming
+                UNION ALL SELECT 'tag',v.source,v.item,NULL FROM incoming v WHERE v.kind='veto'
+                    AND NOT EXISTS(SELECT FROM incoming t WHERE t.kind='tag'
+                        AND t.source=v.source AND t.item=v.item))
+            INSERT INTO viewer.change(change_set,kind,subject,source,item,before,after,result)
+            SELECT %(seq)s,s.kind,%(target)s,s.source,s.item,e.value,s.value,'done'
+            FROM slots s LEFT JOIN viewer.edit e ON e.subject=%(target)s AND e.kind=s.kind
+                AND e.source=s.source AND e.item=s.item""",
+            {"target": target, "old": old, "seq": seq},
         )
     await conn.execute(
         """WITH removed AS (
