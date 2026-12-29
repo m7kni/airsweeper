@@ -209,6 +209,7 @@ _SCOPED_INPUTS = frozenset(
         "listen_srd.py",
         "listen_uat.py",
         "listen_vdlreader.py",
+        "listen_waveforms.py",
         "listen_wefax.py",
         "lora_body.py",
         "packet_rules.py",

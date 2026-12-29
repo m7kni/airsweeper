@@ -1,0 +1,16 @@
+[Unit]
+Description=Back up airsweeper viewer edits
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=airsweeper
+UMask=0077
+StateDirectory=airsweeper-backup
+StateDirectoryMode=0700
+ExecStart=/usr/bin/env airsweeper viewer backup /var/lib/airsweeper-backup --config /etc/airsweeper/viewer.toml
+TimeoutStartSec=1h
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes

@@ -120,6 +120,23 @@ recording rather than reporting silence. Neither changes the samples to make
 them fit. Check the exporting program's scale and correct the metadata on a copy
 before trying again. Integer recordings keep their declared scales.
 
+## Check local radios and recordings
+
+After `just setup`, run `just hil-check CONFIG` with a private configuration file.
+The check opens each configured idle radio and compares its advertised rates with
+the requested rate. It does not tune or record. A busy radio fails the check.
+Give each receiver an unambiguous selection.
+
+For a local regression check, run `just corpus-check MANIFEST`. The manifest is
+a private UTF-8 text file. Put one expected signal type, a tab and the path to
+its SigMF metadata on each line. Relative paths start at the manifest folder.
+Keep both the recordings and the list outside the checkout. The check runs the
+detectors again without changing the saved results. A missing type, unreadable
+recording or reader error fails that row.
+
+Both commands print only pass and failure counts. A failure or an empty list
+returns a non-zero exit status. Neither command runs as part of `just check`.
+
 ## Check known channels
 
 Use `airsweeper harvest` when you already know which detectors to try at which
@@ -213,11 +230,11 @@ long amateur slots must be at most 25 kHz wide.
 | Digital signalling | `packet-dmr` for DMR data and counts. For the remaining signalling modes use the list below. |
 | Paging, squelch and packet radio | `packet-pocsag`, `packet-flex`, `packet-pocsag-512-batch`, `packet-dcs`, `packet-ax25`, `packet-il2p`, `packet-fx25`, `listen-aprs` |
 | Narrow data | `mpt`, `telemetry-4fsk`, `packet-v23-kermit` |
-| Short-range and telemetry | Prefix `packet-` to `fhss-23000`, `e9ca`, `si443x`, `paired-fsk`, `paired-2400`, `cc-50000`, `cc-76800`, `telemetry-crc8`, `manchester-7812`, `toyota-tpms`, `sensor-rtl433` or `eurochron` |
+| Short-range and telemetry | Prefix `packet-` to `fhss-23000`, `e9ca`, `si443x`, `paired-fsk`, `paired-2400`, `cc-50000`, `cc-76800`, `telemetry-crc8`, `manchester-7812`, `toyota-tpms`, `ffsk-3b28`, `sensor-rtl433` or `eurochron` |
 | Metering and home devices | Prefix `packet-` to `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200`, `zigbee-subghz`, `zwave`, `ramses2` or `x3d` |
 | Chirps and mesh | `packet-lora`, `packet-meshtastic`, `packet-meshcore` |
 | QAM packet radio | `packet-qam-10000` |
-| Pulse measurements | `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`, `packet-polled-20000`, `packet-pulse-12`, `packet-ffsk-3b28` |
+| Pulse measurements | `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`, `packet-polled-20000`, `packet-pulse-12` |
 | Navigation measurements | `packet-dme` needs at least 2 MS/s. Use `packet-nav-ident` for identifiers. |
 
 Use the canonical names `ysf`, `p25-1`, `p25-2` and `x2-tdma` for
@@ -331,11 +348,21 @@ to check signalling on the same channel as voice. The signalling reader
 uses the shared 48 kS/s input and can return messages and positions without
 starting the audio encoder. Include the voice reader separately for calls.
 
+After a valid checksum, `packet-e9ca` names a matching long header
+Homematic IP. Older eQ-3 systems may share it. The reader marks the body
+with `body_encrypted` and leaves it unread. It names a six-byte reply only
+when the same address pair appeared in such a frame in the previous
+100 ms of this read. It reports neither the addresses nor the counter
+as separate fields. The hopping reader estimates the centre from the
+alternating preamble, even when one tone dominates the payload.
+Both packet readers have been tested on real and synthetic recordings.
+
 Use `packet-slotted-fsk` on a 22 kHz channel for portable traffic lights.
 A checked reply gives the light's position from 1 to 8 within its set,
 its mode and, when known, its colour and elapsed seconds in that colour.
-Checked replies keep no unit number or raw bytes. The reader checks
-each burst separately. A weak burst may yield only a slot measurement.
+The reader checks each burst separately. A weak burst may yield only a
+slot measurement. Neither checked replies nor measurements keep unit
+numbers, raw bytes or bit decisions.
 
 Three FSK readers can keep private partial messages with no check. Use
 `packet-slotted-fsk` for repeated slots, `packet-countdown-fsk` for a descending
@@ -343,6 +370,13 @@ four-bit count and `packet-repeated-block-fsk` for repeated six-byte blocks.
 Choose a channel width of 22, 180 and 49 kHz respectively. They report no
 identity or physical reading. A missing interval means the reader could not
 confirm the next packet in the expected window.
+
+The repeated block reader names a weekly heating programmer when all
+seven days contain three valid on/off pairs in time order, or when at most
+92 of the 336 programme bits differ from a published factory setting.
+It keeps the result measured and reports no timetable or maker. Real and
+synthetic recordings tested the factory setting. Synthetic recordings
+also tested other valid programmes.
 
 For partial messages the slotted reader learns forms within a cut. Slots
 start at zero and do not identify light positions. Only the
@@ -352,8 +386,9 @@ fraction of alternating training bits in the countdown packet, or the
 normalised correlation with the repeated block packet's opening symbols.
 These scores describe fit. They cannot give the probability of a correct message.
 The length is a candidate even if individual hard decisions disagree.
-The raw bits keep those decisions, with one for the high tone, packed most
-significant bit first. Use `frame_bits` to discard final padding.
+Only the countdown and repeated block readers in this group keep raw
+decisions, with one for the high tone, packed most significant bit first.
+Use `frame_bits` to discard final padding.
 
 Two more partial readers need an explicit channel. Choose
 `packet-short-sync-fsk` with a 100 kHz width for the short two-tone burst.
@@ -366,13 +401,14 @@ clock. Neither reader assigns meaning to the bits.
 For short-range packets choose `packet-` followed by a mode from an installed
 reader's `MODES`, for example `packet-cc-50000` or `packet-wmbus`. The
 `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`,
-`packet-polled-20000`, `packet-pulse-12` and `packet-ffsk-3b28` readers supply
+`packet-polled-20000` and `packet-pulse-12` readers supply
 measurements without a check. Find them under observations. `packet-pulse-12`
 gives one row for each time the transmitter is on the air, with the measured
 length. A carrier that runs on for more than six seconds after its interval is
 measured up to there, and its row says `complete: false`.
-`packet-ffsk-3b28` does the same for each 1200 baud burst with the word 3B28.
-It returns none of the bits. Use `mpt` for checked MPT 1327 codewords.
+`packet-ffsk-3b28` reports a checked message when every block and the packet
+CRC pass. Otherwise the burst remains an observation with its duration and
+no packet bytes. Use `mpt` for checked MPT 1327 codewords.
 `packet-qam-10000` gives a checked message where the code of a burst passes
 and an observation where it does not. When `observe` runs in the same pass,
 both take the place of the unknown burst on that channel. Run the reader

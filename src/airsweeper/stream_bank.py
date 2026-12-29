@@ -246,11 +246,13 @@ class Bank:
         budget: int = 64 << 20,
         response: Response = _response,
         bin_grid: tuple[int, int] | None = None,
+        forward: Callable[[IQ], IQ] | None = None,
     ) -> None:
         if not 0 < rate <= 50_000_000 or rate % 1000 or not cuts or workers < 1:
             raise ValueError("expected whole kS/s up to 50 MS/s, cuts and positive workers")
         self.rate = rate
         self.workers = workers
+        self._forward = forward
         # Keep both ends on the same sample grid at every rate. A fast length
         # that breaks that grid would lose a fraction of a sample on every hop.
         ms = rate // 1000
@@ -329,7 +331,7 @@ class Bank:
     def _transform(
         self, frame: IQ, first: int, length: int, *, final: bool = False
     ) -> Iterator[Batch]:
-        spectrum = fft.fft(frame)
+        spectrum = self._forward(frame) if self._forward else fft.fft(frame)
         power = float(np.median(np.abs(spectrum[::17]) ** 2)) / (self.size * math.log(2))
         period = self.size if self._bin_grid else self.rate
         for group in self._groups:

@@ -2,7 +2,7 @@
 import { follow } from "../actions/follow.js";
 import { link } from "../core/address.js";
 import { get, send } from "../core/api.js";
-import { edit } from "../core/dialog.js";
+import { confirm, edit } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { askName, edited, editEvents, historyLink, itemLink, notice, publicItem, put, turn } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
@@ -11,6 +11,7 @@ import { schemeName } from "../core/names.js";
 import { anchor, button, chip, exactIdentity, field } from "../core/parts.js";
 import { message } from "../core/states.js";
 import { full } from "../core/time.js";
+import { toast } from "../core/toast.js";
 import { path as suggestions, target } from "../core/suggestions.js";
 import { review as reviewNames } from "./tags/suggestions.js";
 
@@ -27,10 +28,47 @@ const savedLink = (id) => link("tags", { tab: "saved", filters: { saved: id } })
 const part = (id, key, text) => anchor(text, historyLink(id), { cls: "btn small", aria: `${text}: ${key}` });
 
 async function tags(_, signal) {
-  const list = (await get("/edits/tags", {}, signal)).tags;
+  const { tags: list, writable } = await get("/edits/tags", {}, signal);
+  function manage(one, action) {
+    const path = `/edits/tags/${one.id}`;
+    const label = { rename: "Rename tag", merge: "Merge tags", delete: "Delete tag" }[action];
+    async function preview(values, dialog) {
+      const draft = { action, ...values };
+      const result = await put(`${path}/preview`, draft);
+      if (signal.aborted || (dialog && !dialog.open)) return;
+      if (result.old !== one.name || (draft.target && list.find((t) => t.id === draft.target)?.name !== result.new)) {
+        throw new Error("A tag was renamed. Refresh before continuing.");
+      }
+      const title = action === "delete" ? `Delete ${one.name}?`
+        : action === "merge" ? `Merge ${one.name} into ${result.new}?` : `Rename ${one.name} to ${result.new}?`;
+      const text = `This affects ${plural(result.items, "item")} and ${plural(result.references, "saved reference")}. `
+        + "History keeps a record, but you cannot undo this change. Check any export settings that use tag names.";
+      const ask = () => {
+        if (signal.aborted) return;
+        confirm({ title, text, action: label, onConfirm: async () => {
+          try {
+            await put(`${path}/save`, { ...draft, token: result.token });
+          } finally { edited(); }
+        } });
+      };
+      if (dialog) dialog.addEventListener("close", ask, { once: true });
+      else ask();
+    }
+    if (action === "delete") {
+      preview({}).catch((error) => toast(error.message));
+      return;
+    }
+    const body = action === "rename" ? field("New name", { name: "name", value: one.name, required: true, maxlength: 120 })
+      : field("Merge into", { name: "target", options: list.filter((t) => t.id !== one.id).map((t) => [t.id, t.name]) });
+    const dialog = edit({ title: `${label}: ${one.name}`, body, save: "Preview", onSave: (values) => preview(values, dialog) });
+  }
   return list.length ? h("ul", { class: "plain card edit-list" }, list.map((one) => h("li", {},
     chip(one.name, { href: link("search", { filters: { tag: one.name, routine: "yes" } }) }),
-    h("span", { class: "quiet" }, plural(one.items, "item")))))
+    h("span", { class: "quiet" }, plural(one.items, "item")),
+    writable && h("div", { class: "acts" },
+      button("Rename", () => manage(one, "rename"), { ...small, aria: `Rename ${one.name}` }),
+      list.length > 1 && button("Merge", () => manage(one, "merge"), { ...small, aria: `Merge ${one.name}` }),
+      button("Delete", () => manage(one, "delete"), { ...small, aria: `Delete ${one.name}` })))))
     : empty("No tags yet", "Open an item and press T, or tag a list of results.");
 }
 
@@ -122,6 +160,11 @@ async function searches(ctx, signal) {
 
 function heading(one) {
   const { edit, source } = one;
+  if (edit.kind === "tag_management") {
+    const { action, old, new: name } = edit.value;
+    return `${{ rename: "Rename", merge: "Merge", delete: "Delete" }[action]} tag: ${old}${name ? ` → ${name}` : ""}`;
+  }
+  if (edit.kind === "rule" && edit.removed) return `Remove rule: ${edit.name} v${edit.version}`;
   if (edit.kind === "rule" || edit.kind === "veto") return `${edit.kind === "veto" ? "Exclude from" : "Run"} rule: ${edit.name} v${edit.version}`;
   if (["catalogue", "collection"].includes(edit.kind) && edit.value?.name) return `${labels[edit.kind]} · ${edit.value.name}`;
   const label = edit.tag ? `Tag: ${edit.tag}` : labels[edit.kind] || edit.kind;
@@ -129,6 +172,7 @@ function heading(one) {
 }
 
 function actions(one, status) {
+  if (one.edit.kind === "tag_management") return [];
   const action = (text, how) => button(text, () => turn(one.id, how, status), { ...small, aria: `${text}: ${heading(one)}` });
   const saved = one.edit.kind === "bookmark" && one.counts.done > 0 && one.edit.value;
   return [saved && anchor(saved.note.slice(0, 48) || "Open bookmark", link(saved.views.length === 2 ? "compare" : "measure",

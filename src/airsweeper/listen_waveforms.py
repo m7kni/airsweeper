@@ -1,6 +1,10 @@
 """Empirical burst formats. Slotted FSK also carries checked light replies.
 
-The high tone or mark is one. Decisions are packed MSB first with the exact
+The seven daily blocks match the factory programme in the EPH Controls
+R37-RF manual. The approximate match only targets units on that factory
+programme. One distinct programme cannot establish the maker.
+
+The high tone or mark is one. Retained decisions are packed MSB first with the exact
 bit count.
 """
 
@@ -10,7 +14,7 @@ import numpy as np
 from scipy import ndimage, signal
 
 NAME = "listen_waveforms"
-VERSION = 2
+VERSION = 5
 MODES = (
     "slotted-fsk",
     "countdown-fsk",
@@ -32,6 +36,11 @@ _STATE = [34, 38, 39, 52, 56, 68, 72, 92, 110]
 
 
 def _partial(start, wave, bits, name, confidence, **fields):
+    frame = (
+        {}
+        if bits is None
+        else {"frame_hex": np.packbits(bits).tobytes().hex(), "frame_bits": len(bits)}
+    )
     return (
         start,
         None,
@@ -47,8 +56,7 @@ def _partial(start, wave, bits, name, confidence, **fields):
             "decoded": {
                 "type": name,
                 "confidence": float(confidence),
-                "frame_hex": np.packbits(bits).tobytes().hex(),
-                "frame_bits": len(bits),
+                **frame,
                 **fields,
             },
         },
@@ -137,7 +145,7 @@ def _slotted(x):
         yield _partial(
             start / 50000,
             x[start : start + 1400],
-            bits,
+            None,  # Even sign decisions can reveal a unit number.
             "Slotted FSK",
             1 - errors / 156,
             schedule_ms=label[0],
@@ -186,6 +194,23 @@ def _countdown(x):
         if hits:
             _, at, bits, n, confidence = max(hits, key=lambda hit: hit[0])
             yield at, bits, n, confidence
+
+
+# EPH Controls R37-RF manual, factory settings in ten-minute steps.
+_WEEKEND = [73, 100, 120, 120, 170, 230]
+_WEEKDAY = [63, 83, 120, 120, 163, 223]
+_FACTORY = np.unpackbits(np.array(_WEEKEND + _WEEKDAY * 5 + _WEEKEND, dtype="u1"))
+
+
+def _weekly_programme(bits):
+    # After training, sync and 14 header octets come seven days of three
+    # on/off pairs. The tens give the hour, the units count ten-minute steps.
+    days = np.packbits(bits[192:]).reshape(7, 6)
+    # Under one in 10,000 random repeated patterns matched this closely
+    # in simulation, even with the same six bytes on all seven days.
+    if np.count_nonzero(bits[192:] != _FACTORY) <= 92:
+        return True
+    return np.all(days <= 235) and np.all(days % 10 <= 5) and np.all(days[:, 1:] >= days[:, :-1])
 
 
 def _blocks(x):
@@ -415,7 +440,7 @@ def read(iq, rate, mode, *, owned=None):
                 at / rate,
                 iq[at : at + round(0.0528 * rate)],
                 bits,
-                "Repeated block FSK",
+                "Weekly heating programmer" if _weekly_programme(bits) else "Repeated block FSK",
                 confidence,
                 candidate_length=55,
                 repeat_agreement=value / 240,

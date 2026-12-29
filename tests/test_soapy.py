@@ -94,6 +94,15 @@ def test_registry_does_not_assume_a_fixed_tuning_range(
     }
 
 
+@pytest.mark.parametrize(("rate", "supported"), [(1_500_000, True), (2_500_000, False)])
+def test_private_rate_check(library: c.CDLL, tmp_path: Path, rate: int, supported: bool) -> None:
+    from tools.private_checks import _hil
+
+    path = tmp_path / "radio.toml"
+    path.write_text(f'[[radio]]\nlabel="test"\ndriver="soapy"\nserial="standin"\nrate_hz={rate}\n')
+    assert list(_hil(path)) == [supported]
+
+
 def test_doctor_and_record_bladerf(
     library: c.CDLL,
     tmp_path: Path,

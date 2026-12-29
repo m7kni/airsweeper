@@ -1,6 +1,7 @@
 """Synthetic portable light replies through the slotted FSK harvest reader."""
 
 import json
+import re
 
 import numpy as np
 import pytest
@@ -45,7 +46,8 @@ def test_light_status(tmp_path):
         assert len(saved) == 6
         for row in saved:
             stored = str(tuple(row)).lower()
-            assert "cafe" not in stored and "51966" not in stored
+            # A short substring can occur in the build or event hash by chance.
+            assert not re.search(r"(?<![0-9a-f])(?:0x)?(?:cafe|51966)(?![0-9a-f])", stored)
         fields = db.execute("SELECT raw,fields FROM messages ORDER BY id").fetchall()
         assert all(raw is None for raw, _ in fields)
         facts = [json.loads(value)["decoded"] for _, value in fields]

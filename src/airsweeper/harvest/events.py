@@ -326,7 +326,7 @@ class LongPacketJoin:
             # LoRa can reject other cuts' onsets before searching every chirp rate.
             owned = (self.prefix.size + self.owned, self.prefix.size + size)
             counts = None
-            if decoder in ("packet-dsc-vhf", "packet-dsc-mf"):
+            if decoder in ("packet-dsc-vhf", "packet-dsc-mf", "packet-ffsk-3b28"):
                 # Assign failed calls by onset too, before discarding their rows.
                 rows, counts = listen_fields.packets_with_checks(iq, rate, decoder[7:], owned=owned)
             else:

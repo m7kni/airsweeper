@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import re
 import time
+from collections.abc import Callable
 from contextlib import closing
 from ctypes import CFUNCTYPE, POINTER, byref, c_char_p, c_int, c_uint8, c_uint32, c_uint64, c_void_p
 from ctypes.util import find_library
@@ -18,6 +19,8 @@ from pathlib import Path
 from typing import Any
 
 from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
+from airsweeper.sources.push import MAX_BLOCK, PushSource
+from airsweeper.sources.session import SessionConfig
 
 INT16_IQ = 2
 OK = 0
@@ -57,7 +60,7 @@ def serials() -> list[str]:
     return [f"{found[i]:016x}" for i in range(max(0, count))]
 
 
-class Airspy:
+class Airspy(PushSource):
     def __init__(
         self, serial: str = "", library: Any = None, *, bias_t: bool | None = None
     ) -> None:
@@ -98,6 +101,48 @@ class Airspy:
         best_first = tuple(sorted((int(r) for r in rates), reverse=True))
         gains = tuple(float(g) for g in range(MAX_GAIN + 1))
         return RadioInfo("airspy", 24_000_000, 1_766_000_000, best_first, 0.8, gains, "ci16_le")
+
+    def _tune(self, centre_hz: int) -> None:
+        if not 24_000_000 <= centre_hz <= 1_766_000_000:
+            raise SourceError("frequency outside Airspy range")
+        self._check(self._library.airspy_set_freq(self._device, c_uint32(centre_hz)))
+
+    def _gain(self, gain: float) -> None:
+        if not 0 <= gain <= MAX_GAIN or not float(gain).is_integer():
+            raise SourceError("Airspy needs a whole gain step from 0 to 21")
+        self._check(self._library.airspy_set_linearity_gain(self._device, c_uint8(int(gain))))
+
+    def _begin(self, config: SessionConfig, deliver: Callable[[bytes], None]) -> None:
+        library, device = self._library, self._device
+        self._check(library.airspy_set_samplerate(device, c_uint32(config.rate_hz)))
+        self._gain(config.gain)
+        self._tune(config.centre_hz)
+
+        def receive(pointer: Any) -> int:
+            transfer = pointer.contents
+            size = transfer.sample_count * 4
+            if transfer.dropped_samples or not transfer.samples or not 0 < size <= MAX_BLOCK:
+                deliver(b"")  # wake the consumer with a terminal loss, never bridge the gap
+                return -1
+            deliver(ctypes.string_at(transfer.samples, size))
+            return 0
+
+        self._callback = _Callback(receive)
+        if self._bias_t:
+            self._check(library.airspy_set_rf_bias(device, c_uint8(1)))
+        try:
+            self._check(library.airspy_start_rx(device, self._callback, None))
+        except BaseException:
+            if self._bias_t:
+                self._check(library.airspy_set_rf_bias(device, c_uint8(0)))
+            raise
+
+    def _end(self) -> None:
+        try:
+            self._check(self._library.airspy_stop_rx(self._device))
+        finally:
+            if self._bias_t:
+                self._check(self._library.airspy_set_rf_bias(self._device, c_uint8(0)))
 
     def capture(
         self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
