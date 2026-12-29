@@ -3,7 +3,7 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { mhz, seconds } from "../core/format.js";
-import { button, field, note } from "../core/parts.js";
+import { button, field, FieldError, fieldErrors, note } from "../core/parts.js";
 import { describe, megahertz, question, retype } from "../core/results.js";
 import { date, dateOf, day, full, moments, time, zone, zoneName } from "../core/time.js";
 
@@ -30,7 +30,7 @@ function band(text) {
   return edges.map((v) => v ? megahertz(v) : "").join("..");
 }
 
-function controls(filters, { latest, receivers }, ctx, status) {
+function controls(filters, { latest, receivers }, ctx) {
   const { from, to, receiver, freq, secondFrom, secondTo, secondReceiver, secondFreq, independent, q, ...rest } = filters;
   if ([from, to, secondFrom, secondTo].some((v) => v?.length > 1)) throw new Error("Give each time only once.");
   const last = dateOf(latest || Date.now());
@@ -40,7 +40,9 @@ function controls(filters, { latest, receivers }, ctx, status) {
     { from: secondFrom?.[0] || ranges[1][0], to: secondTo?.[0] || ranges[1][1],
       receiver: secondReceiver || (independent ? undefined : receiver), freq: secondFreq || (independent ? undefined : freq) },
   ];
-  const form = h("form", { class: "card periods" });
+  const problem = h("p", { class: "problem", role: "alert", hidden: true });
+  const errors = fieldErrors(problem);
+  const form = h("form", { class: "card periods", on: { input: errors.edited } });
   const options = [["", "All receivers"], ...receivers.map((v) => [v, v])];
   const rows = periods.map((p, i) => {
     const title = i ? "Second" : "First";
@@ -53,31 +55,44 @@ function controls(filters, { latest, receivers }, ctx, status) {
         if (!start.value) return start.reportValidity();
         const [a, b] = evening(start.value.slice(0, 10));
         start.value = local(a);
-        form.elements[`to${i}`].value = local(b);
+        const end = form.elements[`to${i}`];
+        end.value = local(b);
+        errors.edited({ target: start });
+        errors.edited({ target: end });
       }, { aria: `${title} evening`, tip: `18:00 to midnight in ${zone()}` }),
       radios ? field("Receiver", { name: `receiver${i}`, options, value: p.receiver?.[0], disabled: receivers.length < 2 }) : p.receiver.join(", "),
       simple ? field("Band in MHz", { name: `freq${i}`, placeholder: "All, e.g. 150..151", value: p.freq?.[0].split("..").map((v) => v && v / 1e6).join("..") }) : p.freq.map((v) => describe("freq", v)).join(", "));
   });
   function submit(event) {
     event.preventDefault();
+    errors.clear();
     const value = (name) => form.elements[name]?.value.trim();
+    const read = (name, parse) => {
+      try { return parse(value(name)); }
+      catch (error) { throw new FieldError(error.message, name); }
+    };
+    let a, b;
     try {
-      const [a, b] = periods.map((p, i) => ({
-        from: moment(value(`from${i}`), p.from, false), to: moment(value(`to${i}`), p.to, true),
-        receiver: value(`receiver${i}`) ?? p.receiver, freq: value(`freq${i}`) === undefined ? p.freq : band(value(`freq${i}`)),
-      }));
-      ctx.go(link("analysis", { filters: { ...rest, q: value("q"), ...a, independent: true,
-        secondFrom: b.from, secondTo: b.to, secondReceiver: b.receiver, secondFreq: b.freq } }));
+      [a, b] = periods.map((p, i) => {
+        const from = read(`from${i}`, (text) => moment(text, p.from, false));
+        const to = read(`to${i}`, (text) => moment(text, p.to, true));
+        if (Date.parse(from) >= Date.parse(to)) throw new FieldError("The start must be before the end.", `from${i}`, `to${i}`);
+        return { from, to, receiver: value(`receiver${i}`) ?? p.receiver,
+          freq: form.elements[`freq${i}`] ? read(`freq${i}`, band) : p.freq };
+      });
     } catch (error) {
-      status.textContent = error.message;
+      if (!(error instanceof FieldError)) throw error;
+      return errors.show(error.message, ...error.fields.map((name) => form.elements[name]));
     }
+    ctx.go(link("analysis", { filters: { ...rest, q: value("q"), ...a, independent: true,
+      secondFrom: b.from, secondTo: b.to, secondReceiver: b.receiver, secondFreq: b.freq } }));
   }
   form.addEventListener("submit", submit);
   form.append(...rows, h("div", { class: "acts" },
     field("Search both periods", { name: "q", value: q?.join(" "), placeholder: "Words or filters, e.g. kind:call" }),
     h("button", { class: "btn main" }, "Compare"),
     receivers.length < 2 && h("small", { class: "quiet" }, receivers.length ? "Only one receiver recorded. Receiver comparison is off." : "No receivers recorded."),
-    Object.entries(rest).flatMap(([name, values]) => values.map((v) => h("span", { class: "tag" }, describe(name, v))))));
+    Object.entries(rest).flatMap(([name, values]) => values.map((v) => h("span", { class: "tag" }, describe(name, v))))), problem);
   return { form, questions: periods.map((p) => ({ ...rest, q, ...p })) };
 }
 
@@ -148,7 +163,7 @@ async function render(view, ctx) {
   try {
     const choices = await get("/analysis/choices", {}, ctx.signal);
     const filters = { ...ctx.address.filters };
-    const { form, questions } = controls(filters, choices, ctx, status);
+    const { form, questions } = controls(filters, choices, ctx);
     view.insertBefore(form, status);
     const slots = ["First", "Second"].map((title) => h("div", { class: "card period", role: "status" }, `${title}: reading the recordings…`));
     const pair = h("div", { class: "comparisons" }, slots);

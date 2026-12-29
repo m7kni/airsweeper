@@ -5,7 +5,7 @@ import { inform } from "../core/dialog.js";
 import { h, svg } from "../core/dom.js";
 import { keepSortFocus, redraw } from "../core/focus.js";
 import { count, hz, mhz, seconds } from "../core/format.js";
-import { anchor, badge, button, check, facts, field, note, tabs } from "../core/parts.js";
+import { anchor, badge, button, check, facts, field, fieldErrors, note, tabs } from "../core/parts.js";
 import { megahertz } from "../core/results.js";
 import { message } from "../core/states.js";
 import { dateOf, full, time } from "../core/time.js";
@@ -28,7 +28,7 @@ const label = (v) => v == null ? "Unknown" : count(v);
 function table(name, headings, rows) {
   return h("div", { class: "sweep-scroll", tabindex: "0", role: "region", "aria-label": name },
     h("table", { "aria-label": name, class: "num" },
-      h("thead", {}, h("tr", {}, headings.map((title) => h("th", { scope: "col" }, title)))),
+      h("thead", {}, h("tr", {}, headings.map((title) => typeof title === "string" ? h("th", { scope: "col" }, title) : title))),
       h("tbody", {}, rows.map((row) => h("tr", {}, row.map((value) => h("td", {}, value)))))));
 }
 
@@ -222,7 +222,9 @@ function filters(params, radios, url) {
   const form = h("form", { class: "controls sweep-filters" });
   const pick = (name, title, options) => field(title, { name, options, value: params[name] });
   const radioOptions = radios.map((name) => [name, name]);
-  const problem = h("span", { class: "problem", role: "alert" });
+  const problem = h("span", { class: "problem", role: "alert", hidden: true });
+  const errors = fieldErrors(problem);
+  form.addEventListener("change", errors.edited);
   form.append(field("Type, method, band or MHz", { name: "q", type: "search", value: params.q, maxlength: 100 }),
     pick("scan", "Scan", [["", "Both, without repeats"], ["main", "Main"], ["sensitive", "Sensitive"],
       ["new", "Only new from sensitive"], ["compare", "Side by side"]]),
@@ -236,11 +238,9 @@ function filters(params, radios, url) {
   if (radios.length > 2) form.append(pick("a", "First radio", radioOptions), pick("b", "Second radio", radioOptions));
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    errors.clear();
     const values = Object.fromEntries(new FormData(form));
-    if (values.a && values.a === values.b) {
-      problem.textContent = "Choose two different radios.";
-      return;
-    }
+    if (values.a && values.a === values.b) return errors.show("Choose two different radios.", form.elements.a, form.elements.b);
     const next = url({ ...values, hidden: values.hidden });
     form.reset();
     location.hash = next;
@@ -250,10 +250,12 @@ function filters(params, radios, url) {
 
 function signals(rows, root, ctx, p, url, radios, compact) {
   if (!rows.length) return note("No signals match. Try a wider band or clear the filters.");
-  const sort = (name, text) => h("a", {
-    href: url({ order: p.order === name ? `-${name}` : name }), "data-name": `sort ${compact || "signals"} ${name}`,
-  },
-    text, p.order === name ? " ↑" : p.order === `-${name}` ? " ↓" : "");
+  const sort = (name, text) => {
+    const state = p.order === name ? "ascending" : p.order === `-${name}` ? "descending" : undefined;
+    return h("th", { scope: "col", "aria-sort": state }, h("a", {
+      href: url({ order: p.order === name ? `-${name}` : name }), "data-name": `sort ${compact || "signals"} ${name}`,
+    }, text, state && h("span", { "aria-hidden": "true" }, state === "ascending" ? " ↑" : " ↓")));
+  };
   const pair = [p.a, p.b].filter(Boolean);
   const headings = [sort("frequency", "MHz"), sort("type", "Type"), sort("confidence", "Confidence"),
     sort("check", "Check"), sort("share", "Visits"), sort("first", "First heard"), sort("last", "Last heard"),

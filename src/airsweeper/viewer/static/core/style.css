@@ -348,7 +348,8 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   html:has(#player:not([hidden])) { --open-player: var(--player-height, 134px); }
   html:has(#exports) { --open-exports: calc(var(--export-height, 0px) + 12px); }
   html:has(#toast:not([hidden])) { --mobile-notice: calc(var(--mobile-toast-limit) + 12px); }
-  #topf, .zone span { display: none; }
+  #topf { display: none; }
+  .zone span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   #top { gap: 6px; padding: 0 8px; }
   .zone { margin-left: auto; }
   .brand { font-size: 16px; }

@@ -6,7 +6,7 @@ import { h } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
 import { conversations } from "../core/conversations.js";
 import { statusName, systemName } from "../core/names.js";
-import { button, check, choice, field } from "../core/parts.js";
+import { button, check, choice, field, fieldErrors } from "../core/parts.js";
 import { firstPage, resultList } from "../core/results.js";
 import { band, ticks, times } from "./search.js";
 
@@ -28,29 +28,30 @@ function pick(label, name, options, filters, open) {
 
 function form(submit, ...parts) {
   const problem = h("p", { class: "problem", role: "alert", hidden: true });
-  const say = (text) => {
-    problem.textContent = text;
-    problem.hidden = !text;
-  };
+  const errors = fieldErrors(problem);
   const send = (event) => {
     event.preventDefault();
-    say("");
-    submit(new FormData(event.target), say);
+    errors.clear();
+    submit(new FormData(event.target), errors.show);
   };
-  return h("form", { on: { submit: send } }, parts, problem);
+  return h("form", { on: { submit: send, input: errors.edited } }, parts, problem);
 }
 
 function lengths(filters, open) {
   const [, low = "", high = ""] = /^([\d.]*)\.\.([\d.]*)$/.exec(one(filters, "length")) || [];
   const edge = (name, label, value) =>
     h("input", { name, id: `c-${name}`, inputmode: "decimal", placeholder: label, "aria-label": `Length ${label.toLowerCase()}, in seconds`, autocomplete: "off", value });
+  const start = edge("shortest", "From", low), end = edge("longest", "Below", high);
   return form((data, say) => {
-    const [from, to] = ["shortest", "longest"].map((name) => data.get(name).trim().replace(",", "."));
-    if ([from, to].some((text) => text && !/^\d+(\.\d+)?$/.test(text))) return say("Write the length as a number of seconds.");
-    if (from && to && Number(from) >= Number(to)) return say("The first length must be the shorter one.");
+    const inputs = [start, end];
+    const values = inputs.map(({ name }) => data.get(name).trim().replace(",", "."));
+    const invalid = inputs.filter((_, i) => values[i] && !/^\d+(\.\d+)?$/.test(values[i]));
+    if (invalid.length) return say("Write the length as a number of seconds.", ...invalid);
+    const [from, to] = values;
+    if (from && to && Number(from) >= Number(to)) return say("The first length must be the shorter one.", start, end);
     return open((now) => ({ ...now, length: from || to ? `${from}..${to}` : "" }));
   }, h("fieldset", {}, h("legend", {}, "Length (seconds)"),
-    h("div", { class: "pair" }, edge("shortest", "From", low), edge("longest", "Below", high), h("button", { class: "btn small", id: "c-length" }, "Set"))));
+    h("div", { class: "pair" }, start, end, h("button", { class: "btn small", id: "c-length" }, "Set"))));
 }
 
 /** A talkgroup or a radio, by its number or its name. One number on two systems is two, so it asks. */
