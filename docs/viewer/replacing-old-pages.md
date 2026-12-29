@@ -8,7 +8,7 @@ reader: user
 
 Keep using the [catalogue pages](../web-page.md) in `airsweeper web` if you have no PostgreSQL database.
 The [private viewer](setup.md) reads a search copy, not the catalogue or the web page's optional SQLite snapshots.
-Old bookmarks still open the old pages. They do not redirect to the viewer.
+To bring a survey across, [import the analysed catalogue](sweep.md#where-the-history-comes-from). This publishes a snapshot, not a live connection. Old bookmarks still open the old pages. They do not redirect to the viewer.
 
 ## Find the same item
 
@@ -22,7 +22,7 @@ Keep both sets of links private. Filters can contain names or message text.
 ## Catalogue tasks
 
 - **Spectrum** (`#/`). With an imported survey, viewer [Sweep history](sweep.md) has the chart, band names, visits and receiver comparisons. Without one, use the catalogue. Its sorted CSV of filtered, loaded signals exists only there. In the catalogue, **Radio** limits the curve, marks and rows, but names, strengths and visit counts still cover all radios. Viewer **Search** and [Export](export.md) work on items, not those signal rows.
-- **One signal** (`#/signal/ID`). Keep this page for the identification evidence, rival names, nearby signals and visits with capture and detector faults. **Find calls in this recording interval** gives candidates, not a recording link. Use the search above to look for them in the viewer.
+- **One signal** (`#/signal/ID`). In [Sweep history](sweep.md), select a signal and choose **Show observations** for the measurements, detector scores and rival names. Use **Slices** to check detector failures. **Find calls in this recording interval** gives candidates, not a recording link. Use the search above to look for them in the viewer.
 - **Unknown** (`#/unknown` and `#/unknown/ID`). The catalogue groups similar shapes and links to all unknown signals, including isolated ones. The viewer groups saved readings independently in [Unknown signals](signal.md#unknown-signals). Compare measurements, not group numbers.
 - **Recordings** (`#/recordings` and `#/recordings/ID`). Filter the catalogue list even for empty recordings. Keep the detail page for sample loss, storage, quiet averages and signals heard across the range. In viewer **Recordings**, open a start time and choose **See its items** for that recording alone or **See its spectrum** for the [Workbench](signal.md#workbench).
 - **Waterfalls and samples**. The catalogue lets you switch visits, zoom, adjust colours and cut a timed SigMF archive from retained samples. The viewer can zoom and adjust contrast on available spectra. [SigMF downloads](signal.md#sigmf-files) need a raw clip. They do not recover the original recording from a picture.

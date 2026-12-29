@@ -8,7 +8,7 @@ reader: operator
 
 Run `listen` only on recordings you have authority to decode. It saves speech, identifiers, times and positions in a private folder. Read [law and privacy](law-and-privacy.md) first.
 
-Install airsweeper beside the recordings. The container includes [FFmpeg](https://ffmpeg.org/) with MP3 and AAC encoders. Outside the container, put FFmpeg with libmp3lame or AAC on your PATH. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) separately with per-call WAV files, the event journal and Codec2 for M17. Check the [licences and patent notice](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md). APRS needs neither program.
+[Install airsweeper](getting-started.md#install-from-source) on the machine that can read the recordings. The container includes [FFmpeg](https://ffmpeg.org/) with MP3 and AAC encoders. Outside the container, put FFmpeg with libmp3lame or AAC on your PATH. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) separately with per-call WAV files, the event journal and Codec2 for M17. Check the [licences and patent notice](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md). APRS needs neither program.
 
 External radio decoders use your `PATH` and the settings supplied for that decoder. Install their libraries where the system can find them without extra shell variables. The standalone and pooled voice readers still accept `AIRSWEEPER_VOCODER=legacy`.
 
@@ -504,6 +504,8 @@ execution after a pool error.
 
 ## What it reads
 
+Run `airsweeper listen modes` for the names accepted by `--mode`, grouped by family. This lists readers, not installed programs or successful tests. A [sweep detector](detectors.md) can recognise a waveform without reading a message. A test with invented samples or a stand-in program does not prove reception on a real signal. See [amateur mode tests](#what-has-worked) for examples of that distinction.
+
 Use one-channel SigMF at 12 kS/s to 1 GS/s with a frequency and start time. Keep the data beside its metadata. The reader follows links and accepts plain or zstd-compressed `ci8`, `cu8`, `ci16_le` and `cf32_le`. The `listen.sqlite` index in the data folder caches folder listings and recording headers. You can remove it between runs.
 
 The reader prefers a narrow recording that covers the whole requested interval. It takes simultaneous channels from one transform of each block. For the largest recording, allow eight scratch bytes per channel sample plus decoder files. That is 384 kB/s at 48 kS/s, 1.92 MB/s for broadcast FM and 64 MB/s at 8 MS/s for television.
@@ -533,7 +535,7 @@ The command creates a private output folder. If you supply an existing folder, o
 
 Keep the private `.listen.jsonl` checkpoint with the reports. It includes sensitive data such as positions. Database exports keep checkpoints in SQLite. Repeat the command to retry failures and skip completed stretches, including silent channels. You can add recordings or frequencies. Changing inputs, time limits, mode or format can export a call twice. Start a new folder if the checkpoint is missing.
 
-Synthetic tests cover sync for all listed voice modes, output handling and the M17 audio path. The DMR timeout retry is tested with a synthetic channel and a simulated voice reader. The optional FreeDV test exercises the Codec2 modem separately. FreeDV is not yet a listen mode.
+Synthetic tests cover sync for all listed voice modes, output handling and the M17 audio path. The DMR timeout retry is tested with a synthetic channel and a simulated voice reader. The optional FreeDV test exercises the Codec2 modem separately. The explicit `freedv-rade` mode reports modem output counts, not speech.
 
 ## Keep results in a private database
 
@@ -970,7 +972,7 @@ Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. E
 
 #### Test a local packet rule
 
-To try a rule without installing it, copy the [length-prefixed 2-FSK example](../src/airsweeper/data/packets/fsk-length-30k.toml) to `trial.toml`. Set the sync bytes and bounds for your signal. Omit `crc` if the packet has no check. Both commands run the same test:
+To try a rule without installing it, copy the [length-prefixed 2-FSK example](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/data/packets/fsk-length-30k.toml) to `trial.toml`. Set the sync bytes and bounds for your signal. Omit `crc` if the packet has no check. Both commands run the same test:
 
 ```sh
 airsweeper analyse packet trial.toml burst.sigmf-meta
@@ -1078,7 +1080,7 @@ Readings are of one call when they share type, both parties, slot, carrier and
 at least half of the shorter reading's time. Audio stays when that is not
 certain, such as with an unknown party. Checked DSD positions use matching native frames or a
 transmission range. Tests of this attribution use synthetic input and decoder
-stand-ins. FreeDV has a Codec2 loopback test only in this tree.
+stand-ins. The Codec2 loopback test does not establish FreeDV speech reception.
 
 ## Voice synthesis on Linux
 

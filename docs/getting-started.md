@@ -18,17 +18,34 @@ Compose and the radio and viewer examples use `ghcr.io/rknightion/airsweeper`. P
 
 To roll back, use the saved digest rather than `latest`. Check data compatibility before restarting with `docker compose up -d`. The [viewer rollback steps](viewer/deploy.md#roll-back) explain when to rebuild the search copy.
 
-## Try the demo
+## Install from source
 
-From a checkout with Git and `uv`, run the analysis-only demo first. It writes into `demo/` under the data folder, so give each run a fresh folder. It needs no Docker or search extra.
+For commands in these guides that start with `airsweeper`, use Git and [uv](https://docs.astral.sh/uv/) in a POSIX shell. From a new checkout:
 
 ```sh
-uv run --locked --no-dev airsweeper demo --no-web --data "$(mktemp -d)"
+git clone https://github.com/m7kni/airsweeper.git
+cd airsweeper
+uv sync --locked --no-dev
+. .venv/bin/activate
+airsweeper --help
+```
+
+The virtual environment holds the Python packages, not radio drivers or separate decoder programs. For the viewer or PostgreSQL tools, include `--extra search` when you run `uv sync`. Repeat the activation step when you open a new shell in the checkout.
+
+## Try the demo
+
+Run the analysis-only demo first. It writes into `demo/` under the data folder, so give each run a fresh folder. It needs no Docker or search extra.
+
+```sh
+work=$(mktemp -d)
+uv run --locked --no-dev airsweeper demo --no-web --data "$work"
 ```
 
 Check that the analysed count reaches the total and that the summary lists named signals. Add `--check` to require all expected names and no stored messages. Install `rtl_433` first for that check because the weather sensor detector needs it.
 
-For the browser demo from a checkout, run these commands on the Docker host:
+To inspect that same catalogue in the [built-in web page](web-page.md), run `airsweeper web --data "$work/demo"` in the same shell and stop it with Ctrl+C before using the same port again.
+
+For a fresh sweep in the separate viewer, run these commands from the checkout on the Docker host:
 
 ```sh
 docker pull paradedb/paradedb@sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
