@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 
 from airsweeper.sources.base import Capture, RadioInfo
+from airsweeper.sources.session import SessionConfig, SourceSession
+from airsweeper.sources.synthetic_session import SyntheticStream
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator, gfsk, random_bits
 from airsweeper.synth.scene import Placement, mix
@@ -86,6 +88,16 @@ def _around(group: list[tuple[float, float]]) -> tuple[float, float]:
 
 
 class Synthetic:
+    def __init__(self, stream: SyntheticStream | None = None) -> None:
+        self._stream = stream or SyntheticStream(113_600_000)
+        self._session: SourceSession | None = None
+
+    def start(self, config: SessionConfig) -> SourceSession:
+        """Stream the invented carrier, not the batch demo's multi-signal scene."""
+        self.close()
+        self._session = self._stream.start(config)
+        return self._session
+
     def describe(self) -> RadioInfo:
         return RadioInfo("synthetic", 24_000_000, 1_766_000_000, (RATE,), 0.83, (0.0,), "ci16_le")
 
@@ -111,4 +123,6 @@ class Synthetic:
         return Capture(done, 0, start, seconds)
 
     def close(self) -> None:
-        pass
+        if self._session is not None:
+            self._session.stop()
+            self._session = None

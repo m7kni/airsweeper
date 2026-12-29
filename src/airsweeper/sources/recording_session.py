@@ -41,6 +41,7 @@ class RecordingSession(Iterator[IQChunk]):
         *,
         epoch: datetime,
         synthetic: bool,
+        label: str = "",
         pre_trigger_s: float = DEFAULT_PRE_TRIGGER_S,
         max_bytes: int = DEFAULT_MAX_BYTES,
     ) -> None:
@@ -56,6 +57,7 @@ class RecordingSession(Iterator[IQChunk]):
         self._config = applied_config(stream, config)
         self._epoch = epoch.astimezone(UTC)
         self._synthetic = synthetic
+        self._label = label or ("synthetic" if synthetic else "stream")
         self._end = self._held = 0
         self._settling = False
         self._out: BinaryIO | None = None
@@ -132,14 +134,17 @@ class RecordingSession(Iterator[IQChunk]):
             self._end += iq.size
             return chunk
         except SourceError, OSError, ValueError, MemoryError:
-            # Never publish a truncated file as a successful gap-free clip.
-            try:
-                if self._out is not None:
-                    self._out.close()
-            finally:
-                self._out = None
-                self.stop()
+            self.abort()
             raise
+
+    def abort(self) -> None:
+        """Keep the partial file but never publish it as a successful gap-free clip."""
+        try:
+            if self._out is not None:
+                self._out.close()
+        finally:
+            self._out = None
+            self.stop()
 
     def start_recording(self, folder: Path) -> None:
         """Write available history, then append each subsequent read exactly once."""
@@ -185,7 +190,7 @@ class RecordingSession(Iterator[IQChunk]):
             samples=samples,
             start=start.isoformat(),
             file=data.name,
-            radio="synthetic" if self._synthetic else "stream",
+            radio=self._label,
             gain=self._config.gain,
             dropped=0 if self._synthetic else None,
             synthetic=self._synthetic,
