@@ -1,5 +1,6 @@
 """Rates for private packet readers. Keep optional DSP imports out of CLI help."""
 
+from collections import Counter
 from importlib import import_module
 
 from airsweeper.listen_readers import OFFLINE_PICTURE_READERS
@@ -164,6 +165,18 @@ PACKET_LOOKAHEAD = {"mesh": 10, "sigfox": 3, "pulse_train": 6, "ffsk_sync": 1}
 PACKET_LEAD_DIVISOR = 20
 
 
+def packets_with_checks(iq, rate, mode, **context):
+    """Return standalone packets and available (passed, failed) frame totals."""
+    if mode != "ramses2":
+        return packets(iq, rate, mode, **context), None
+
+    from airsweeper import listen_home
+
+    counts = Counter()
+    reports = list(_windows(iq, rate, mode, "home", listen_home, counts=counts))
+    return reports, (counts["passed"], counts["failed"])
+
+
 def packets(iq, rate, mode, **context):
     family, _ = LISTEN_DEVICES[mode]
     module = import_module("airsweeper.listen_" + family)
@@ -183,7 +196,7 @@ def packets(iq, rate, mode, **context):
         yield delay, check, data, module.NAME, module.VERSION
 
 
-def _windows(iq, rate, mode, family, module):
+def _windows(iq, rate, mode, family, module, *, counts=None):
     # Bound working memory on long captures. Assign a frame to the window
     # containing its onset, including when it ends in the next window.
     step = rate * (8 if family in PACKET_LOOKAHEAD else 1)
@@ -196,8 +209,16 @@ def _windows(iq, rate, mode, family, module):
     for pos in range(0, len(iq), step):
         start = max(0, pos - lead)
         part = iq[start : pos + step + pad]
-        options = {"owned": (pos - start, pos + step - start)} if family == "mesh" else {}
-        for delay, check, data in module.read(part, rate, mode, **options):
+        if counts is not None:
+            # Failed trials can have no row. Count them at the reader, where
+            # their onsets are still available, not from the retained reports.
+            owned = (pos - start, min(pos + step, len(iq)) - start)
+            rows, (passed, failed) = module.read_counted(part, rate, mode, owned=owned)
+            counts.update(passed=passed, failed=failed)
+        else:
+            options = {"owned": (pos - start, pos + step - start)} if family == "mesh" else {}
+            rows = module.read(part, rate, mode, **options)
+        for delay, check, data in rows:
             at = start + round(delay * rate)
             if pos <= at < min(pos + step, len(iq)):
                 yield at / rate, check, data, module.NAME, module.VERSION
