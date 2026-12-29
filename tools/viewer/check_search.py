@@ -620,6 +620,43 @@ def ordering(page: Page, viewer: Viewer) -> None:
         other.close()
 
 
+def discover(page: Page, viewer: Viewer) -> None:
+    viewer.pg.execute("""
+        INSERT INTO viewer.edit(kind,subject,source,value) VALUES
+          ('name','dmr-radio::EX-101','owner','"Example depot"'),
+          ('saved_search',gen_random_uuid()::text,'hand',
+           '{"name":"Example pages","filters":{"q":["kettle"]},"sort":null}')
+    """)
+    visit(page, viewer)
+    settled(page)
+    page.get_by_role("button", name="Saved views").click()
+    drawer = page.get_by_role("dialog", name="Saved views")
+    saved = drawer.get_by_role("link", name="Example pages")
+    expect(saved).to_be_visible()
+    if folder := os.getenv("DISCOVER_SHOTS"):
+        page.screenshot(path=Path(folder) / f"drawer-{viewer.theme}.png")
+    saved.click()
+    expect(box(page)).to_have_value("kettle")
+    settled(page)
+    page.keyboard.press("Control+k")
+    command = page.get_by_role("searchbox", name="Find a command")
+    command.fill("Example")
+    dialog = page.get_by_role("dialog", name="Command palette")
+    expect(dialog.get_by_role("link", name="View: Example pages")).to_have_attribute(
+        "href", "#/search?q=kettle"
+    )
+    identity = dialog.get_by_role("link", name="Identity: Example depot (EX-101)")
+    expect(identity).to_be_visible()
+    if folder:
+        page.screenshot(path=Path(folder) / f"palette-{viewer.theme}.png")
+    identity.click()
+    expect(page.locator("#who")).to_have_text("EX-101")
+    page.keyboard.press("Control+k")
+    command.fill("Example pages")
+    dialog.get_by_role("link", name="View: Example pages").click()
+    expect(box(page)).to_have_value("kettle")
+
+
 def query_aids(page: Page, viewer: Viewer) -> None:
     """Suggestions come from the viewer and shortcuts go through the ordinary results list."""
     from tools.viewer.check_player import until  # check_player uses this module's fixtures
@@ -1360,6 +1397,7 @@ def check(page: Page, viewer: Viewer) -> None:
         recorded_night,
         query_aids,
         ordering,
+        discover,
         states_of_the_count,  # last, because it adds ten thousand items
     ):
         try:

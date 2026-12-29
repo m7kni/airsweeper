@@ -833,6 +833,13 @@ def decode_channel(
                         metadata = {
                             k: v for k, v in metadata.items() if k in FIELDS or k == "_link_run"
                         }
+                    if database and call.voice_runs:
+                        # Unlike audio duration, these boundaries use the recording clock.
+                        origin = cut.first / cut.rate
+                        metadata["voice_runs"] = [
+                            [origin + start / fs, origin + end / fs]
+                            for start, end in call.voice_runs
+                        ]
                     when = start_utc + timedelta(seconds=call.sample / fs)
                     status = "audio"
                     if call.encrypted:

@@ -24,9 +24,15 @@ READINGS = """SELECT e.id,e.event_key,{loaded},p.name,e.freq_hz,
   coalesce(e.fields->>'source',''),coalesce(e.fields->>'destination',''),e.fields->>'time_basis',
   (e.fields->>'headers')::int,(e.fields->>'burst')::boolean,(e.fields->>'previous_part_sample')::float8/r.rate,
   c.mp3 IS NOT NULL,e.encrypted,c.colour,e.fields->'group',e.fields->>'privacy_evidence',
-  e.fields->'encrypted'='null'::jsonb AND NOT e.fields ? 'privacy_evidence'
+  e.fields->'encrypted'='null'::jsonb AND NOT e.fields ? 'privacy_evidence',e.fields->'voice_runs'
   FROM event e JOIN call c ON c.event_id=e.id JOIN recording r ON r.id=e.recording_id
   JOIN protocol p ON p.id=e.protocol_id {marks} WHERE r.uid=%s AND e.kind='call' ORDER BY e.id"""
+
+
+def _reading(row):
+    # The JSON already holds seconds from the start of this recording.
+    runs = tuple((start, end) for start, end in row[20] or ())
+    return copies.Reading(*row[2:14], *row[16:19], voice_runs=runs)
 
 
 def _found(pg, recording):
@@ -34,7 +40,7 @@ def _found(pg, recording):
     marks = "LEFT JOIN encrypted_copy m ON m.recording=r.uid AND m.event_key=e.event_key"
     query = READINGS.format(loaded="coalesce(m.encrypted,e.encrypted)", marks=marks)
     rows = pg.execute(query, (recording,)).fetchall()
-    places = copies.twins(copies.Reading(*row[2:14]) for row in rows)
+    places = copies.twins(_reading(row) for row in rows)
     return [
         (row[0], row[1], row[6], row[14])
         for n, row in enumerate(rows)
@@ -63,7 +69,7 @@ def _clear(pg, recording, undo):
         marks="AND p.name='dmr'",
     )
     rows = pg.execute(query, (recording,)).fetchall()
-    readings = [copies.Reading(*row[2:14], *row[16:19]) for row in rows]
+    readings = [_reading(row) for row in rows]
     if undo:
         places = {i for i, one in enumerate(readings) if one.evidence == "stored clear copy"}
     else:

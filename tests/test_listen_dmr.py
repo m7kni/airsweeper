@@ -624,9 +624,61 @@ def test_only_checked_encryption_blocks_voice(tmp_path):
     assert saved.encrypted is False and saved.wav == call.wav
 
 
+@pytest.mark.parametrize(
+    "evidence", ["clear", "PI header", "embedded LC", "decoder event", "damaged"]
+)
+def test_reverse_channel_in_burst_f(tmp_path, evidence):
+    """ETSI TS 102 361-1 V2.6.1 clauses 9.3.2 and 6: single-fragment RC in F."""
+    import wave
+
+    from airsweeper.listen.decoder import Call
+    from airsweeper.listen.sync import Transmission
+    from airsweeper.synth import fourfsk as f
+
+    rng = np.random.default_rng(42)
+    bursts = f.dmr_superframe(rng, f.BS_VOICE, 0x40 if evidence == "embedded LC" else 0)
+    rc = f.by_rows(f.bits_of(f.COLOUR << 3 | 4, 7), f.RESIDUE_16_7, 9)
+    bursts[5][108:116], bursts[5][148:156] = rc[:8], rc[8:]
+    if evidence == "damaged":
+        bursts[2][116:148] ^= 1
+    idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
+    first = [idle, *bursts, idle]
+    iq = f.dmr_iq(f.dmr_downlink(rng, first, [idle] * len(first)))
+    privacy = []
+    rows, _ = listen_dmr.read(iq, 48000, privacy=privacy)
+    assert not privacy
+    if evidence == "damaged":
+        assert not rows
+    else:
+        [(_, check, link)] = rows
+        assert check and link["kind"] == "voice" and link["type"] == "voice link header"
+        assert link["protected"] is (evidence == "embedded LC")
+    if evidence == "PI header":
+        rows.append(
+            (0.42, "checked", {"type": "privacy header", "slot": 1, "colour": 5, "protected": True})
+        )
+    path = tmp_path / "silent.wav"
+    with wave.open(str(path), "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", ""))
+        audio.writeframes(bytes(5760))
+    tx = Transmission(0, len(iq), 0, "dmr")
+    call = Call(path, 2880, 0.36, slot=1, encrypted=True if evidence == "decoder event" else None)
+    [(voice, fields)] = listen_dmr.voice_calls([call], rows, tx, privacy)
+    if evidence == "damaged":
+        assert voice.encrypted is None and voice.wav == path
+    elif evidence == "clear":
+        assert voice.encrypted is False and voice.wav == path
+        assert fields["privacy_evidence"] == "embedded LC"
+        assert (voice.source, voice.talkgroup) == (str(f.SOURCE), str(f.TALKGROUP))
+    else:
+        assert voice.encrypted is True and voice.wav is None
+        assert fields["privacy_evidence"] == evidence
+
+
+@pytest.mark.parametrize("step,lcss", [(1, 1), (2, 3), (3, 3), (4, 2)])
 @pytest.mark.parametrize("colour", [5, 6])
 @pytest.mark.parametrize("code", ["CC 05", ""])
-def test_late_emb_privacy_after_damaged_fragment(tmp_path, colour, code):
+def test_late_emb_privacy_after_damaged_fragment(tmp_path, colour, code, step, lcss):
     from airsweeper.listen.decoder import Call
     from airsweeper.listen.sync import Transmission
     from airsweeper.synth import fourfsk as f
@@ -634,8 +686,12 @@ def test_late_emb_privacy_after_damaged_fragment(tmp_path, colour, code):
     rng = np.random.default_rng(9)
     bursts = f.dmr_superframe(rng, f.BS_VOICE)
     bursts[1][108] ^= 1
-    private = f.by_rows(f.bits_of(colour << 3 | 4, 7), f.RESIDUE_16_7, 9)
-    bursts[5][108:116], bursts[5][148:156] = private[:8], private[8:]
+    # Check every LC fragment in B through E. Single-fragment F is Reverse
+    # Channel signalling under ETSI TS 102 361-1 V2.6.1 clauses 9.3.2 and 6.
+    private = f.by_rows(f.bits_of(colour << 3 | 4 | lcss, 7), f.RESIDUE_16_7, 9)
+    bursts[step][108:116], bursts[step][148:156] = private[:8], private[8:]
+    rc = f.by_rows(f.bits_of(f.COLOUR << 3 | 4, 7), f.RESIDUE_16_7, 9)
+    bursts[5][108:116], bursts[5][148:156] = rc[:8], rc[8:]
     idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
     first = [idle, f.dmr_header(f.LC_HEADER, f.BS_DATA), *bursts, idle]
     iq = f.dmr_iq(f.dmr_downlink(rng, first, [idle] * len(first)))
@@ -653,8 +709,8 @@ def test_late_emb_privacy_after_damaged_fragment(tmp_path, colour, code):
         assert voice.encrypted is False and voice.wav == call.wav
         [(event, info)] = separate
         assert event.encrypted and event.slot == 1 and info["colour"] == 6
-        # The indication is on burst F, six slot cycles after the link header.
-        assert abs(event.sample / 48000 - rows[0][0] - 0.36) < 0.001
+        # Burst A follows the link header by one 60 ms slot cycle.
+        assert abs(event.sample / 48000 - rows[0][0] - (step + 1) * 0.06) < 0.001
 
 
 def test_slotless_anonymous_wav_cannot_take_another_calls_link(tmp_path):

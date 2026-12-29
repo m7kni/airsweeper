@@ -50,3 +50,22 @@ def fill(pg: Connection) -> None:
             (%(id)s,1,150000000,'EX-A','long',3,1),(%(id)s,2,154000000,'EX-B','long',2,0)""",
             {"id": SNAPSHOT},
         )
+        pg.execute(
+            """UPDATE sweep_plan SET start_t='2025-01-01T09:00Z'
+            WHERE sweep=%s AND position=2""",
+            (SNAPSHOT,),
+        )
+        pg.execute(
+            """INSERT INTO sweep_source(sweep,position,state,samples_present,rate_hz)
+            VALUES (%s,2,'complete',true,4000000)""",
+            (SNAPSHOT,),
+        )
+        pg.execute(
+            """INSERT INTO sweep_observation VALUES
+            (%(id)s,1,2,%(pager)s,150002000,false,
+            '{"type":"EX pager","certainty":"measured","disputed":true,"examined":true,
+            "doubt":null,"capped":false,"hz":150002000,"snr_db":11,"bursts":2,"duty":0.1,
+            "measurements":null,"rivals":["EX pulse"],"findings":[{"detector":"invented",
+            "type":"EX pulse","score":0.7,"failed":false,"certainty":"measured"}]}')""",
+            {"id": SNAPSHOT, "pager": PAGER},
+        )

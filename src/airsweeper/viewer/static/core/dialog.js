@@ -1,7 +1,7 @@
 // Dialogs. Each one is named by its heading, closes on Escape and gives the focus back.
 import { $, h } from "./dom.js";
 import { mark, restore } from "./focus.js";
-import { button } from "./parts.js";
+import { button, FieldError, fieldErrors } from "./parts.js";
 import { toast } from "./toast.js";
 
 let number = 0;
@@ -46,24 +46,26 @@ export const inform = (title, ...body) => open(title, body);
  */
 export function edit({ title, body, save = "Save", onSave }) {
   const problem = h("p", { class: "problem", role: "alert", hidden: true });
+  const errors = fieldErrors(problem);
   const submit = h("button", { type: "submit", class: "btn main" }, save);
   const run = async (event) => {
     event.preventDefault();
     if (submit.disabled) return;
+    const form = event.currentTarget;
     submit.disabled = true;
-    problem.hidden = true;
+    errors.clear();
     try {
-      await onSave(Object.fromEntries(new FormData(event.target)));
+      await onSave(Object.fromEntries(new FormData(form)));
       box.close();
     } catch (error) {
-      problem.textContent = error.message;
-      problem.hidden = false;
+      const fields = error instanceof FieldError ? error.fields.map((name) => form.elements[name]) : [];
+      errors.show(error.message, ...fields);
       if (!box.open) toast(`Not saved. ${error.message}`);
     } finally {
       submit.disabled = false;
     }
   };
-  const box = open(title, [body, problem], (close) => [button("Cancel", close), submit], { tag: "form", on: { submit: run } });
+  const box = open(title, [body, problem], (close) => [button("Cancel", close), submit], { tag: "form", on: { submit: run, input: errors.edited } });
   const first = $("input:not([type=hidden]), textarea, select", box);
   (first || submit).focus();
   first?.select?.();

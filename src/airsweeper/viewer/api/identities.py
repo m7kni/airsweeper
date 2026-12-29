@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from psycopg import AsyncConnection, errors
@@ -138,15 +138,18 @@ class Reader:
                 self.complete = False
         return found
 
-    async def uses(self) -> list[Row]:
-        """How many items of each identity there are, by its roles in them, their kind and what they are."""
+    async def uses(self, *, hourly: bool = False) -> list[Row]:
+        """Count items by identity, role and kind, keeping their UTC hours for the activity plot."""
+        stored_hour = ",h.hour" if hourly else ""
+        direct_hour = ",date_trunc('hour',e.t,'UTC') AS hour" if hourly else ""
+        group_hour = ",9" if hourly else ""
         return await self._read(
-            """SELECT i.scheme,i.value,h.roles,h.kind,h.what,h.events,h.first_t,h.last_t
+            f"""SELECT i.scheme,i.value,h.roles,h.kind,h.what,h.events,h.first_t,h.last_t{stored_hour}
             FROM viewer_derived.identity_hour h JOIN viewer_derived.identity i ON i.id=h.identity
             WHERE h.identity=ANY(%(numbers)s)""",
             f"""SELECT x.scheme,x.value,x.roles,e.kind::text AS kind,{WHAT} AS what,
-                count(*) AS events,min(e.t) AS first_t,max(e.t) AS last_t
-                FROM {{}} GROUP BY 1,2,3,4,5""",
+                count(*) AS events,min(e.t) AS first_t,max(e.t) AS last_t{direct_hour}
+                FROM {{}} GROUP BY 1,2,3,4,5{group_hour}""",
         )
 
     async def met(self) -> list[Row]:
@@ -218,7 +221,10 @@ async def one(conn: AsyncConnection, given: Filter, marker: str | None, most: in
     kinds: dict[str, Tally] = {}
     parts: dict[tuple[str, str], Tally] = {}
     roles: dict[tuple[str, ...], dict[str, int]] = {}
-    for row in await reader.uses():
+    hourly = [[0] * 24 for _ in range(7)]
+    for row in await reader.uses(hourly=True):
+        hour = row["hour"].astimezone(UTC)
+        hourly[hour.weekday()][hour.hour] += row["events"]
         kind, what = row["kind"], row["what"]
         for tally in (
             total,
@@ -272,6 +278,7 @@ async def one(conn: AsyncConnection, given: Filter, marker: str | None, most: in
         "marker": paging._seal(paging._Place(reader.marker)),
         **total.json(),
         "routine": routine,
+        "hourly": hourly,
         "roles": roles.get((), {}),
         "kinds": [
             {"kind": kind, **tally.json(), "roles": roles[(kind,)], "parts": [
