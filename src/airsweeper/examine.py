@@ -115,7 +115,6 @@ class Examiner:
             reader.meta.rate_hz,
             reader.meta.seconds,
             mains_hz=50 if self.plan.country == "uk" or country == "uk" else None,
-            allow_subchannels=True,
         )
 
     def ask(
@@ -378,6 +377,7 @@ class Examiner:
         found, findings = self.slice_step(made, found)
         inside = self._covered(found, findings) | self._explained(found, findings)
         inside |= candidates.companions([c for c in found if c.id not in inside], made.burst_row_s)
+        self.context = replace(self.context, subchannel_seconds=made.seconds)
         neighbours: dict[int, list[Finding]] = {}
         measured: dict[int, Measurements] = {}
         examined: set[int] = set()

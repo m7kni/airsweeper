@@ -129,6 +129,23 @@ def _runs(mask: NDArray[np.bool_], join: int = 1) -> list[tuple[int, int]]:
     return runs
 
 
+def active_spans(
+    active: NDArray[np.bool_],
+    pieces: Sequence[slice],
+    times: Sequence[Span],
+    rate: int,
+    seconds: float,
+) -> tuple[tuple[Span, ...], float]:
+    """Map a filtered channel's activity to the recording clock, never joining across cuts."""
+    spans = [
+        Span(time.start + a / rate, time.start + b / rate)
+        for piece, time in zip(pieces, times, strict=True)
+        for a, b in _runs(active[piece], join=round(0.005 * rate))
+    ]
+    duty = sum(span.seconds for span in spans) / seconds
+    return _limit_spans(spans), min(1.0, duty)
+
+
 def _split(level_db: NDArray[np.floating], start: int, stop: int) -> list[tuple[int, int]]:
     """Cut a wide run where its profile dips well below the peaks on both sides."""
     out: list[tuple[int, int]] = []

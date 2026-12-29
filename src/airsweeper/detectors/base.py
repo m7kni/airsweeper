@@ -52,7 +52,7 @@ class Context:
     seconds: float
     packet_trials: PacketTrials | None = None  # only during a complete offline sweep
     mains_hz: int | None = None
-    allow_subchannels: bool = False  # a fixed tune can only report on its requested centre
+    subchannel_seconds: float | None = None  # survey duration, absent for a fixed tune
 
     def run_tool(self, argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> bytes:
         return run_tool(argv, data, suffix, timeout)

@@ -25,6 +25,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import fft, ndimage, signal
 
+from airsweeper import candidates, survey
 from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context
 from airsweeper.model import Candidate, Certainty, Evidence, Fact, score_count
@@ -1371,8 +1372,38 @@ FACTS = {
 }
 
 
-def _neighbours(subject: Channel) -> Iterable[Evidence]:
+def _cell_peak(channel: Channel, input_rate: int) -> float:
+    """Strongest waterfall bin in the retained pieces, in dB relative to full scale."""
+    # Match the survey's bin width after the channeliser changes the sample rate.
+    rate = channel.rate_hz
+    size = round(survey.transform_size(input_rate) * rate / input_rate)
+    row = max(1, round(survey.ROW_S * rate / size)) * size
+    peak = 0.0
+    for piece in channel.pieces:
+        iq = channel.iq[piece]
+        if iq.size < size:
+            continue
+        width = min(row, iq.size // size * size)
+        rows = iq[: iq.size // width * width].reshape(-1, width)
+        if iq.size % width:
+            # The end of a retained piece can hold the strongest part of a call.
+            rows = np.vstack((rows, iq[-width:]))
+        _, power = signal.welch(
+            rows,
+            rate,
+            nperseg=size,
+            noverlap=0,
+            detrend=False,
+            scaling="spectrum",
+            return_onesided=False,
+        )
+        peak = max(peak, float(power.max()))
+    return 10 * math.log10(peak + 1e-20)
+
+
+def _neighbours(subject: Channel, context: Context) -> Iterable[Evidence]:
     """Try the 12.5 kHz cells in a merged patch, without another recording read."""
+    assert context.subchannel_seconds is not None
     c = subject.candidate
     rate = subject.rate_hz
     step = 12_500
@@ -1384,11 +1415,17 @@ def _neighbours(subject: Channel) -> Iterable[Evidence]:
             continue
         phase = (-2j * np.pi * offset / rate) * np.arange(subject.iq.size)
         shifted = subject.iq * np.exp(phase).astype(np.complex64)
-        iq = signal.oaconvolve(shifted, taps, mode="same")
-        cell = replace(
-            c, id=-1, low_hz=hz - 5250, high_hz=hz + 5250, centre_hz=hz, origin="detector"
+        for piece in subject.pieces:
+            shifted[piece] = signal.oaconvolve(shifted[piece], taps, mode="same")
+        channel = Channel(
+            c,
+            rate,
+            shifted,
+            subject.times,
+            subject.noise_density * 10_500,
+            hz,
+            noise_density=subject.noise_density,
         )
-        channel = Channel(cell, rate, iq, subject.times, subject.noise_density * 10_500)
         bank = Bank(channel, seconds=1.5, mixed=True)
         if bank.iq.size < 0.1 * rate or abs(bank.centre) > 3125:
             continue
@@ -1398,6 +1435,24 @@ def _neighbours(subject: Channel) -> Iterable[Evidence]:
                 continue
             for match in matches:
                 if match.evidence.certainty == Certainty.DECODED:
+                    spans, duty = candidates.active_spans(
+                        channel.active,
+                        channel.pieces,
+                        channel.times,
+                        rate,
+                        context.subchannel_seconds,
+                    )
+                    cell = Candidate(
+                        id=-1,
+                        low_hz=hz - 5250,
+                        high_hz=hz + 5250,
+                        centre_hz=hz,
+                        snr_db=10 * math.log10(max(channel.snr, 1e-3)),
+                        peak_db=_cell_peak(channel, context.rate_hz),
+                        duty=duty,
+                        spans=spans,
+                        origin="detector",
+                    )
                     yield replace(match.evidence, candidate=cell)
             break
 
@@ -1406,7 +1461,7 @@ class DigitalVoice:
     """One detector for all these modes, because "none of them" is a finding too."""
 
     name = "fourfsk"
-    version = 6
+    version = 7
     scope = "channel"
     types = ("dmr", "dpmr", "nxdn", "p25-1", "p25-2", "ysf", "dstar", "m17", "digital-voice")
     needs = ()
@@ -1420,8 +1475,8 @@ class DigitalVoice:
         )
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
-        if context.allow_subchannels and 18_000 < subject.candidate.width_hz <= 35_000:
-            return _neighbours(subject)
+        if context.subchannel_seconds is not None and 18_000 < subject.candidate.width_hz <= 35_000:
+            return _neighbours(subject, context)
         bank = Bank(subject)
         if bank.iq.size < 0.025 * bank.rate:
             return ()

@@ -396,3 +396,35 @@ def test_fixed_tune_does_not_report_a_neighbour():
     merged = Candidate(0, CENTRE - 17500, CENTRE + 17500, CENTRE, 20, -10, 1, (Span(0, 1),))
     channel = Channel(merged, 48000, iq, merged.spans, 0)
     assert not list(detector.DigitalVoice().examine(channel, Context(CENTRE, 48000, 1)))
+
+
+def test_neighbour_levels_and_times(tmp_path, monkeypatch):
+    """A short call falls in the second retained piece of a longer recording."""
+    rng = np.random.default_rng(64)
+    rate = 48000
+    seconds = 24
+    shift = np.exp(2j * np.pi * 6250 * np.arange(seconds * rate) / rate)
+    iq = 0.4 * fourfsk.make_dmr_base(rng, seconds) * shift.conj()
+    short = slice(18 * rate, 19 * rate)
+    iq[short] += 0.08 * fourfsk.make_ysf(rng, 1) * shift[short]
+    iq += 0.002 * (rng.normal(size=iq.size) + 1j * rng.normal(size=iq.size))
+    centre = CENTRE + 6250
+    meta = write_scene(tmp_path, "demo", iq.astype("c8"), centre, rate)
+    merged = Candidate(
+        0, centre - 12000, centre + 12000, centre, 35, -12, 0.25, (Span(2, 5), Span(17, 20))
+    )
+    monkeypatch.setattr(candidates, "find", lambda _: [merged])
+    with Reader(tmp_path, meta) as reader:
+        result = Examiner(reader, only=ONLY).run()
+    assert not result.errors
+    channels = {o.named.type: o.candidate for o in result.observations}
+    assert set(channels) == {"dmr", "ysf"}
+    steady, burst = channels["dmr"], channels["ysf"]
+    assert steady.snr_db - burst.snr_db == pytest.approx(14, abs=2)
+    assert steady.peak_db > burst.peak_db + 8
+    assert len(steady.spans) == 2
+    assert steady.duty == pytest.approx(7.2 / seconds, abs=0.005)
+    (span,) = burst.spans
+    assert span.start == pytest.approx(18, abs=0.01)
+    assert span.stop == pytest.approx(19, abs=0.01)
+    assert burst.duty == pytest.approx(1 / seconds, abs=0.001)
