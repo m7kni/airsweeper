@@ -532,7 +532,7 @@ class Vor:
     """
 
     name = "vor"
-    version = 2
+    version = 3
     scope: Literal["slice"] = "slice"
     types = ("vor",)
     needs: tuple[str, ...] = ()
@@ -545,6 +545,15 @@ class Vor:
 
     RATE = 48_000
     SLOW = 2400
+    # The cutoff is halfway through the transition. Keep both sidebands flat
+    # through 11.5 kHz, then roll off over the next 2 kHz.
+    _TAPS = signal.firwin(101, VOR_REACH_HZ + 1000, fs=RATE).astype(np.float32)
+
+    def _cut(self, subject: SliceSubject, carrier: float, start: float, seconds: float) -> Complex:
+        # Let tune's resampler handle aliasing. Apply the channel filter at a fixed
+        # rate: the wideband filter's transition can span the subcarrier itself.
+        iq = subject.tune(carrier, subject.survey.rate_hz, start, seconds, self.RATE)
+        return signal.oaconvolve(iq, self._TAPS, mode="same")
 
     def wants(self, candidate: Candidate) -> bool:
         return (
@@ -560,13 +569,13 @@ class Vor:
             if carrier is None:
                 continue
             seconds = min(2.0, subject.survey.seconds)
-            iq = subject.tune(carrier, 60_000, 0.0, seconds, self.RATE)
+            iq = self._cut(subject, carrier, 0.0, seconds)
             found = self._measure(iq)
             if found is not None:
                 if subject.survey.seconds >= 12:
                     # Each tune reads wideband samples, so bound its working set.
                     envelopes = [
-                        np.abs(subject.tune(carrier, 60000, t, 1, self.RATE))
+                        np.abs(self._cut(subject, carrier, t, 1))
                         for t in range(min(60, int(subject.survey.seconds)))
                     ]
                     letters = ident_length(np.concatenate(envelopes), self.RATE)

@@ -97,6 +97,48 @@ def test_neighbours_keep_their_own_names() -> None:
     assert claimed == {"acars", "vdl2", "vor", "ils"}
 
 
+@pytest.mark.parametrize(
+    ("neighbour", "snr", "offset"),
+    [
+        ("ils", 15, 20_000),
+        ("nfm-voice", 25, 22_000),
+        ("ils", 15, 30_000),
+        ("nfm-voice", 25, 30_000),
+        ("ils", 15, 50_000),
+        ("nfm-voice", 25, 50_000),
+    ],
+)
+def test_vor_neighbour(neighbour: str, snr: int, offset: int) -> None:
+    made = generators()
+    carrier = 109_600_000
+    scene = [Placement(made["vor"], carrier, 15), Placement(made[neighbour], carrier + offset, snr)]
+    observed = analyse(scene, carrier + 100_000, 2, rate_hz=600_000, detectors=["vor", "ils"])
+    assert not _errors(observed)
+    names = [(o.candidate.centre_hz - carrier, o.named.type) for o in observed if o.named.type]
+    assert [hz for hz, name in names if name == "vor"] == [pytest.approx(0, abs=500)]
+    if neighbour == "ils":
+        assert [hz for hz, name in names if name == "ils"] == [pytest.approx(offset, abs=500)]
+
+
+def test_vor_neighbour_identification() -> None:
+    made = generators()
+    scene = [Placement(made["vor"], 109_600_000, 15), Placement(made["nfm-voice"], 109_622_000, 25)]
+    observed = analyse(scene, 109_700_000, 16, rate_hz=600_000, detectors=["vor"])
+    assert not _errors(observed)
+    hits = [hit for o in observed if (hit := evidence(o, "vor"))]
+    assert [hit.facts.get("ident_letters") for hit in hits] == [3]
+
+
+@pytest.mark.parametrize(
+    ("neighbour", "snr", "hz"), [("ils", 15, 109_620_000), ("nfm-voice", 25, 109_622_000)]
+)
+def test_lone_neighbour_is_not_vor(neighbour: str, snr: int, hz: int) -> None:
+    scene = [Placement(generators()[neighbour], hz, snr)]
+    observed = analyse(scene, 109_700_000, 2, rate_hz=600_000, detectors=["vor", "ils"])
+    assert not _errors(observed)
+    assert not any(evidence(o, "vor") for o in observed)
+
+
 @pytest.mark.parametrize("centre", [110_000_000, 978_300_000])
 def test_noise_is_nothing(centre: int) -> None:
     observed = analyse([], centre, 2.0, seed=5, detectors=NAMES)
