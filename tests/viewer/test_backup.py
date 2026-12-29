@@ -101,6 +101,32 @@ def test_restore_into_an_empty_database(
     assert world.edits() == edits
 
 
+def test_restored_edit_words(world: World, destination: World, tmp_path: Path) -> None:
+    keys = nine(world)
+    change(world.browser(), "correction", {"canopy": ["parasol", None]}, keys[0], subject="fields")
+    change(world.browser(), "tag", True, keys[1], tag="lantern")
+    assert run(world, "backup", tmp_path) == cli.OK
+    [path] = tmp_path.glob("*.zip")
+    assert run(destination, "restore", path) == cli.OK
+    assert nine(destination) == keys
+    change(destination.browser(), "note", "compass", keys[2])
+
+    def hits(word: str) -> list[str]:
+        return [
+            kind
+            for (kind,) in destination.pg.execute(
+                "SELECT kind FROM viewer.edit WHERE search_text ### %s", (word,)
+            )
+        ]
+
+    assert hits("parasol") == ["correction"]
+    assert hits("canopy") == []  # JSON keys are not words in the correction.
+    assert hits("compass") == ["note"]
+    assert destination.pg.execute(
+        "SELECT name FROM viewer.tag WHERE name ### 'lantern'"
+    ).fetchall() == [("lantern",)]
+
+
 def test_restore_before_the_loader(world: World, destination: World, tmp_path: Path) -> None:
     change(world.browser(), "note", "saved", nine(world)[0])
     assert run(world, "backup", tmp_path) == cli.OK
