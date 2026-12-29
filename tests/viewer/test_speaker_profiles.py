@@ -1,6 +1,8 @@
 """Private speaker data through the viewer and its local search copy. No speech."""
 
+import json
 import os
+import subprocess
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,6 +12,7 @@ from airsweeper import cli
 from airsweeper.listen_speakers import Speakers
 from airsweeper.synth.base import random_bits
 from airsweeper.viewer import files
+from airsweeper.viewer.errors import Problem
 from tests.viewer.data import AUDIO, Recording, calls, voices
 from tests.viewer.test_calls import ask, client, database, group, keys, world
 from tests.viewer.test_refresh import load
@@ -115,6 +118,9 @@ def compare(private, monkeypatch):
 
 def test_speaker_sync_cli(private, client, compare):
     run, _ = compare
+    assert private.pg.execute("SELECT to_regclass('radio.hot_event') IS NOT NULL").fetchone() == (
+        True,
+    )
     assert run() == 0
     key = keys(private)["ex-night-early.mp3"]
     turns = next(c for c in ask(client, key)["calls"] if c["key"] == key)["turns"]
@@ -147,6 +153,60 @@ def _extra(private, spans):
         spans[file] = [(8000, 8000 + size, spans["ex-night-late.mp3"][0][2])]
     load(private, another)
     group(private)
+
+
+def test_audio_failures_leave_calls_pending(private, compare, monkeypatch, capsys):
+    run, spans = compare
+    _extra(private, spans)
+    missing = keys(private)["ex-night-early.mp3"]
+    corrupt = keys(private)["match.mp3"]
+    audio = files.Files.audio
+    measure = Speakers.measure
+
+    async def read(self, key, recording):
+        if key == missing:
+            raise Problem("file_missing", "private detail", 404)
+        return await audio(self, key, recording)
+
+    def decode(self, label):
+        if label == b"match.mp3":
+            raise subprocess.CalledProcessError(1, "ffmpeg")
+        return measure(self, label)
+
+    def done():
+        return {
+            key
+            for (key,) in private.pg.execute(
+                "SELECT event_key FROM radio.voice_turn JOIN radio.event ON event_id=id"
+            )
+        }
+
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        patch.setattr(files.Files, "audio", read)
+        patch.setattr(Speakers, "measure", decode)
+        assert run() == 1
+    completed = done()
+    assert keys(private)["ex-night-late.mp3"] in completed, "lost valid call"
+    assert keys(private)["other.mp3"] in completed
+    assert not {missing, corrupt} & completed
+    report = capsys.readouterr()
+    assert json.loads(report.out)["errors"] == {"file_missing": 1, "invalid_audio": 1}
+    assert "private detail" not in report.err
+    assert run() == 0
+    assert {missing, corrupt} <= done()
+
+
+def test_inference_failure_is_not_silence(private, compare, monkeypatch, capsys):
+    run, _ = compare
+
+    def broken(self, label):
+        raise RuntimeError("private detail")
+
+    monkeypatch.setattr(Speakers, "measure", broken)
+    assert run() == 1
+    assert "Speaker comparison stopped (RuntimeError)" in capsys.readouterr().err
+    assert private.pg.execute("SELECT count(*) FROM radio.voice_turn").fetchone() == (0,)
 
 
 def test_voice_matching_partitions(private, client, compare):
