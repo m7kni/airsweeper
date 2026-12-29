@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
@@ -84,7 +85,11 @@ class Handler(BaseHTTPRequestHandler):
             with suppress(ConnectionError):
                 while not peer.closed.wait(0.1) and not peer.off:
                     db = [-90 + (i * 7 + n) % 11 + (55 if i % 43 < 3 else 0) for i in range(512)]
+                    db = [level for level in db for _ in range(4)]
+                    db[1024:1026] = [-10, -110]  # the same display pixel must retain the peak
                     row = {"low_hz": 99000000, "high_hz": 101000000, "db": db}
+                    if n % 2:
+                        row["mean"] = [level - 16 for level in db]
                     self.wfile.write(f"event: spectrum\ndata: {json.dumps(row)}\n\n".encode())
                     n += 1
         else:
@@ -216,6 +221,26 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         page.keyboard.type("100.125")
         press("Tune")
         expect(page.locator("#view canvas")).to_be_visible()
+        palette = page.get_by_label("Live palette")
+        expect(palette).to_be_visible()
+        if keyboard:
+            viewer.tab_to(page, palette)
+            page.keyboard.press("g")
+            page.keyboard.press("Enter")
+        else:
+            palette.select_option("Grey")
+        until(
+            page,
+            """() => {
+                const c = document.querySelector('#view canvas').getContext('2d');
+                const [r, g, b] = c.getImageData(550, 111, 1, 1).data;
+                return r > 235 && g > 235 && b > 235;
+            }""",
+        )
+        if folder := os.getenv("LIVE_BURST_SHOTS"):
+            page.locator("#view figure").screenshot(
+                path=Path(folder) / f"{viewer.theme}-live-{keyboard}.png"
+            )
         play(page, saved)
         reaches(page, 0.1)
         duration = page.get_by_label("Seconds", exact=True)
