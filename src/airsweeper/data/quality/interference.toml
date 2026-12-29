@@ -56,6 +56,14 @@ false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""
 
+[pulsed-carrier]
+experimental = false
+weak = false
+floor = 0.82
+false_limit = 0.01
+tested = "real"
+crosscheck = "Tested at one site only, on three channels with two receivers. The number of sources is unknown."
+
 [pulses]
 experimental = true
 weak = false

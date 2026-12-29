@@ -154,7 +154,20 @@ def harmonics(rng: np.random.Generator, seconds: float, *, fault: str = "", coun
     return out
 
 
+def pulsed_carrier(rng: np.random.Generator, seconds: float) -> IQ:
+    """A train that slips by half a period after each group of 156 pulses."""
+    samples = np.zeros(round(seconds * 40_000), np.complex64)
+    start = int(rng.integers(640))
+    for number in range(samples.size // 640 + 1):
+        phase = np.exp(2j * np.pi * rng.random())
+        samples[start : start + 116] = phase
+        samples[start + 144 : start + 154] = phase
+        start += 960 if number % 156 == 155 else 640
+    return samples
+
+
 GENERATORS = (
+    Generator("pulsed-carrier", 40_000, 5000, (100_000_000, 900_000_000), pulsed_carrier, 6.0),
     Generator("display-timing", 400_000, 150_000, (100_000_000, 600_000_000), display),
     Generator("mains-pulses", 48_000, 5000, (100_000_000, 600_000_000), mains),
     Generator(

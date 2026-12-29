@@ -622,6 +622,135 @@ class DriftingHarmonics:
                     break
 
 
+def _pulsed_bursts(power: NDArray[np.float64]) -> int:
+    """Look for both sides of the split rhythm before testing the faster clock."""
+    slow = power[: power.size // 10 * 10].reshape(-1, 10).mean(axis=1)
+    spectrum = np.abs(fft.rfft((slow - slow.mean()) * np.hanning(slow.size), 1 << 17))
+    bins = (1 << 17) / 2000
+    floor = np.median(spectrum[int(45 * bins) + 1 : int(58 * bins) + 1])
+    # A single 62.5 Hz line can spill into both windows. Require a local maximum
+    # on each side and at least a 3 dB dip across the whole central band.
+    middle = spectrum[int(62.47 * bins) + 1 : int(62.57 * bins) + 1].max()
+    resolved = True
+    for low, high in ((62.18, 62.44), (62.60, 62.86)):
+        start = int(low * bins) + 1
+        index = start + np.argmax(spectrum[start : int(high * bins) + 1])
+        peak = spectrum[index]
+        if peak <= 0 or peak < floor * 10 ** (18 / 20):
+            return 0
+        if peak < middle * 10 ** (3 / 20) or peak <= max(spectrum[index - 1], spectrum[index + 1]):
+            resolved = False
+
+    spectrum = np.abs(fft.rfft((power - power.mean()) * np.hanning(power.size), 1 << 19))
+    bins = (1 << 19) / 20_000
+    floor = np.median(spectrum[int(920 * bins) + 1 : int(980 * bins) + 1])
+    clock = spectrum[int(999.7 * bins) + 1 : int(1000.3 * bins) + 1].max()
+    if clock <= 0 or clock < floor * 10 ** (12 / 20):
+        return 0
+    return _pulse_train(power, resolved)
+
+
+def _phase_step(starts: list[int], levels: list[float]) -> bool:
+    """Compare adjacent groups of 16 bursts on the 16 ms clock."""
+    # A weaker overlapping train can cancel the stronger one in the mean.
+    # Follow bursts within about 1.5 dB of the upper quartile or stronger.
+    times = np.asarray(starts)[np.asarray(levels) >= 0.7 * np.percentile(levels, 75)]
+    if times.size < 32:
+        return False
+    # Circular means handle wraparound. A fixed pair of interleaved trains
+    # has the same mean on both sides. At 50 ppm even two seconds of drift
+    # moves the phase by only 0.1 ms, well below the required 3.5 ms step.
+    phase = np.exp(2j * np.pi * (times % 320) / 320)
+    means = np.convolve(phase, np.full(16, 1 / 16), mode="valid")
+    left, right = means[:-16], means[16:]
+    shift = np.abs(np.angle(right * left.conj()))
+    return bool(
+        np.any(
+            (times[31:] - times[:-31] <= 40_000)
+            & (np.abs(left) >= 0.7)
+            & (np.abs(right) >= 0.7)
+            & (shift >= 2 * np.pi * 3.5 / 16)
+        )
+    )
+
+
+def _pulse_train(power: NDArray[np.float64], resolved: bool) -> int:
+    """Count isolated bursts only if their median shape includes a gap and a trailer."""
+    # At 20 kS/s each sample spans 50 microseconds. Merge gaps up to three samples.
+    smooth = np.convolve(power, np.full(4, 0.25), mode="same")
+    background, high = np.percentile(smooth, [20, 95])
+    threshold = max(4 * background, background + 0.35 * (high - background))
+    edges = np.flatnonzero(np.diff(smooth > threshold, prepend=False, append=False))
+    starts, ends = edges[::2], edges[1::2]
+    if not starts.size:
+        return 0
+    separate = starts[1:] - ends[:-1] > 3
+    starts, ends = starts[np.r_[True, separate]], ends[np.r_[separate, True]]
+    # Only neighbours at least 1.8 ms long count towards the 4.5 ms separation.
+    long = ends - starts >= 36
+    starts, ends = starts[long], ends[long]
+    spacing = np.diff(starts, prepend=-300, append=power.size + 300)
+    isolated = (spacing[:-1] >= 90) & (spacing[1:] >= 90)
+
+    onsets: list[int] = []
+    levels: list[float] = []
+    widths, kurtoses, before, after = [], [], [], []
+    for start, end in zip(starts[isolated], ends[isolated], strict=True):
+        if not 48 <= end - start <= 68 or not 300 <= start <= power.size - 300:
+            continue
+        level = power[start + 4 : end - 4].mean()
+        if level <= 4 * background:
+            continue
+        # Refine both edges relative to this burst, excluding ramps from the flatness test.
+        above = np.flatnonzero(power[start - 3 : end + 3] > 0.35 * level)
+        if above.size < 40:
+            continue
+        left, right = start - 3 + above[0], start - 2 + above[-1]
+        inside = power[left + 4 : right - 4]
+        onsets.append(int(left))
+        levels.append(float(level))
+        widths.append(right - left)
+        kurtoses.append(np.mean(inside**2) / inside.mean() ** 2)
+        before.append(power[left - 26 : left - 6] / level)
+        after.append(power[right : right + 25] / level)
+
+    if len(widths) < max(25, int(4.5 * power.size / 20_000)):
+        return 0
+    # Median duration 2.65 to 3.25 ms, with nearly constant interior power.
+    if not 53 <= np.median(widths) <= 65 or np.median(kurtoses) > 1.35:
+        return 0
+    # Align on the falling edge. Look for quiet at 0.15 to 0.55 ms and
+    # a 100 to 450 microsecond trailer in the next overlapping window.
+    profile = np.median(after, axis=0)
+    trailer = profile[9:25]
+    if np.median(before, axis=0).max() > 0.15 or profile[3:11].min() > 0.15:
+        return 0
+    if trailer.max() < 0.35 or not 2 <= np.count_nonzero(trailer > 0.25) <= 9:
+        return 0
+    return len(widths) if resolved or _phase_step(onsets, levels) else 0
+
+
+class PulsedCarrier:
+    name = "pulsed-carrier"
+    version = 3
+    scope = "channel"
+    types = ("pulsed-carrier",)
+    needs: tuple[str, ...] = ()
+    facts: Mapping[str, Fact] = {"bursts": Fact("", 25, 5000)}
+
+    def wants(self, candidate: Candidate) -> bool:
+        return candidate.width_hz <= 20_000
+
+    def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
+        if subject.rate_hz < 25_000 or subject.seconds < 6 or len(subject.pieces) != 1:
+            return
+        power = np.abs(subject.resampled(20_000)).astype(float) ** 2
+        if count := _pulsed_bursts(power):
+            yield Evidence(
+                "pulsed-carrier", Certainty.MEASURED, score_count(count, 25), {"bursts": count}
+            )
+
+
 class Carrier:
     """A line with no modulation for at least a second. Any measured signal type beats it; see naming.py."""
 
@@ -681,4 +810,12 @@ class Carrier:
         return subject.iq[start + trim : max(start + trim, stop - trim)]
 
 
-DETECTORS = (SteadyComb(), PulsedComb(), Pulses(), Carrier(), EnvelopeTiming(), DriftingHarmonics())
+DETECTORS = (
+    SteadyComb(),
+    PulsedComb(),
+    Pulses(),
+    Carrier(),
+    PulsedCarrier(),
+    EnvelopeTiming(),
+    DriftingHarmonics(),
+)

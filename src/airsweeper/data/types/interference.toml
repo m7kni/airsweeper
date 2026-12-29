@@ -48,3 +48,9 @@ label = "Drifting harmonics"
 kind = "interference"
 told_by = "chirp"
 description = "Short simultaneous sweeps at multiples of one oscillator frequency. The receiver compares their timing, direction and fractional drift."
+
+[pulsed-carrier]
+label = "Pulsed carrier with a 16 ms rhythm"
+kind = "interference"
+told_by = "shape"
+description = "A split rhythm and a millisecond clock accompany nearly constant bursts lasting about 2.9 ms. A quiet gap and a short pulse follow each burst."
