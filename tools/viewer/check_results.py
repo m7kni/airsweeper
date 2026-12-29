@@ -192,6 +192,47 @@ def quick_departure(page: Page) -> None:
     page.go_forward()
     expect(search).to_be_visible()
     back_to_calls()
+    native_departure(page, "forward", 71)
+    page.go_forward()
+    expect(search).to_be_visible()
+    native_departure(page, "back", 37)
+    page.go_back()
+    expect(rows(page)).to_have_count(100)
+    expect(page.locator(".pick input").nth(52)).to_be_checked()
+    expect(rows(page).nth(71)).to_be_focused()
+
+
+def native_departure(page: Page, direction: str, index: int) -> None:
+    """Leave via browser history, then discard the cached list before returning."""
+    settled(page)
+    address = page.url
+    before = shown(page)
+    target = rows(page).nth(index)
+    y = target.evaluate(
+        """(row, direction) => {
+            row.focus();
+            row.scrollIntoView({block: 'center'});
+            document.dispatchEvent(new Event('scrollend', {bubbles: true}));
+            const y = scrollY;
+            history[direction]();
+            return y;
+        }""",
+        direction,
+    )
+    assert y > 0
+    expect(page).not_to_have_url(address)
+    settled(page)
+    page.reload()
+    settled(page)
+    if direction == "forward":
+        page.go_back()
+    else:
+        page.go_forward()
+    expect(page).to_have_url(address)
+    expect(rows(page)).to_have_count(len(before))
+    assert shown(page) == before
+    expect(target).to_be_focused()
+    until(page, "y => Math.abs(scrollY - y) < 5", arg=y)
 
 
 def selection_targets(page: Page) -> None:
