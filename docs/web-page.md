@@ -39,6 +39,13 @@ The waterfall names the selected recording and time, and reports an error if it 
 Each observation names the radio. Expand it to see the recording link, gain, sample loss, clipping
 and any detectors that failed or were turned off.
 
+If the capture clipped badly, the observation warns that the receiver may have made the
+signal. This warning can appear on older results too. When the recorder marked where samples
+went missing, analysis now examines each side separately. The times are positions in the
+stored recording. A loss count alone cannot say where to split it. To check old results again
+you need the samples and a full [reanalysis](operations.md), not just a change of names.
+These checks used synthetic recordings.
+
 ![The page of a DMR signal, with its facts above a waterfall](images/signal.png)
 
 For an observation with samples still kept, enter **From (s)** as the time since the start of its

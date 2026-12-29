@@ -119,6 +119,17 @@ def meta_path(folder: Path, name: str) -> Path:
     return folder / f"{name}.sigmf-meta"
 
 
+def known_loss(meta: Meta) -> int | None:
+    """A reported total can include losses whose positions were not recorded."""
+    if meta.dropped is not None and meta.dropped < 0:
+        raise RecordingError("negative sample loss")
+    if not meta.gaps:
+        return meta.dropped
+    if any(not 0 <= at <= meta.samples or count <= 0 for at, count in meta.gaps):
+        raise RecordingError("invalid sample loss marker")
+    return max(meta.dropped or 0, sum(count for _, count in meta.gaps))
+
+
 def _captures(meta: Meta, *, index_gaps: bool) -> list[dict[str, Any]]:
     first: dict[str, Any] = {
         "core:sample_start": 0,
@@ -579,6 +590,12 @@ class Reader:
         self._cached = (index, data)
         return data
 
+    def section(self, start: int, stop: int, *, dropped: int | None) -> Reader:
+        """Borrow a bounded view, with sample zero at the first retained sample."""
+        if not 0 <= start < stop <= self.meta.samples:
+            raise ValueError("invalid recording interval")
+        return _Section(self, start, stop, dropped)
+
     def raw(self, start: int, count: int) -> NDArray[Any]:
         """Stored values, I and Q interleaved. Short at the end of the recording."""
         start = max(0, start)
@@ -612,6 +629,23 @@ class Reader:
     def blocks(self, size: int) -> Iterator[NDArray[np.complex64]]:
         for start in range(0, self.meta.samples, size):
             yield self.read(start, size)
+
+
+class _Section(Reader):
+    """Read through the parent so compressed frame offsets stay on the file clock."""
+
+    def __init__(self, parent: Reader, start: int, stop: int, dropped: int | None) -> None:
+        self.parent = parent
+        self.start = start
+        self.folder = parent.folder
+        self.meta = replace(parent.meta, samples=stop - start, frames=(), gaps=(), dropped=dropped)
+
+    def raw(self, start: int, count: int) -> NDArray[Any]:
+        start = min(self.meta.samples, max(0, start))
+        return self.parent.raw(self.start + start, min(count, self.meta.samples - start))
+
+    def close(self) -> None:
+        """The owner of the full recording closes it."""
 
 
 def choose_scale(reader: Reader, noise_rms: float) -> tuple[float, str]:

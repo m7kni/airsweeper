@@ -1249,6 +1249,16 @@ it stopped. When all slices are done the pass is marked finished and `record` en
 
 ### Analysis of one recording
 
+A loss marker starts a new run at the named stored sample. The survey measures
+the floor and clipping across the capture, but each continuous run gets its own
+detector input and clock. Results return to the stored sample clock. Runs too
+short for three waterfall rows count as skipped. A loss count without a position
+warns of missing samples without inventing a boundary.
+
+When clipping crosses the overload threshold, each other observation carries
+a warning that it may be an overload product. This applies even if the artefact
+detector is off. It does not change a check result or assign a new signal type.
+
 ```text
  prepare:  samples --> 1 survey --> 2 archive
  examine:  3 candidates --> 4 slice detectors --> 5 channels --> 6 channel detectors --> 7 naming --> 8 merge and group
