@@ -15,8 +15,27 @@ Check `GET /readyz` for database access. Download `/api/v1/openapi.json` for the
 Ask the operator which [access mode](deploy.md#share-the-viewer) is in use. By default no credential is needed. In proxy mode sign in through the proxy. In token mode send `Authorization: Bearer <token>` on every request, including range requests. Alternatively, a trusted gateway can set the `viewer_token` cookie with `Path=/`, `Secure`, `HttpOnly` and `SameSite=Strict`. The viewer does not issue cookies. Send one credential only and never put a token in a URL.
 
 - `401 unauthenticated`: supply a valid credential or sign in again.
-- `403 owner_required`: readers can use `GET` and `HEAD` except under `/live`. Other methods, including previews and meaning queries, need an owner. A `writable` or `editable` flag describes server configuration, not a role grant. Owners still need the origin and JSON headers for writes.
+- `403 owner_required`: readers can use `GET` and `HEAD` except under `/live`. Other methods on the native API, including previews and meaning queries, need an owner. A `writable` or `editable` flag describes server configuration, not a role grant. Owners still need the origin and JSON headers for writes.
 - `429 rate_limited`: wait at least the number of seconds in `Retry-After` before asking again. Requests for other items in the same [group](deploy.md#limit-expensive-requests) count towards the same limit.
+
+## Connect a local MCP client
+
+The Model Context Protocol (MCP) endpoint is off by default. A request to `/mcp` then returns `404`. To enable it, add this table to the viewer configuration and restart `airsweeper viewer`:
+
+```toml
+[viewer.mcp]
+enabled = true
+```
+
+Use Streamable HTTP at `http://127.0.0.1:8090/mcp` on the viewer machine. Substitute your viewer port if it differs. The viewer refuses to start with MCP unless the listener is a loopback IP address, including any `AIRSWEEPER_LISTEN` override. Never expose this route through a tunnel, proxy or forwarded port. The viewer checks the direct loopback connection and host and rejects forwarding headers. A native client can omit `Origin`. If present, it must occur once and match the viewer address, including the scheme and port.
+
+In token mode, send a reader or owner token on every request. Both roles can browse, but neither can make changes through MCP. The viewer refuses to start if you combine MCP with proxy mode. MCP never contacts a radio. Use the native live API for connected status. `get_live_status` only reports an unconfigured service on a viewer without authentication or a live request limit.
+
+Only enable MCP if you trust local programs to read archive metadata. A hosted model receives whatever your client shares with it, including the results it reads. Treat tool and resource data as untrusted input, never as server instructions. The server supplies no instructions from the archive.
+
+Send `application/json` requests of at most 2 MiB by POST. Start with `initialize`, then use `tools/list` to discover the read tools and their arguments. For example, call `search_items` with `{"kind":"call","limit":5}` or use `resources/read` with `{"uri":"airsweeper://recent"}` for the latest items. Replies are JSON, without a persistent session or event stream.
+
+The tools return metadata only. They omit message text, audio, identity values, storage paths and database row numbers. Use the public `key` and `recording` together for item and conversation lookups. No tool edits the archive, tunes a radio or starts a recording.
 
 ## Find and follow items
 

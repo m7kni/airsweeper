@@ -37,6 +37,7 @@ class Settings:
     copies: Path | None
     cleaner: tuple[Path, ...]  # the Python and the model for cleaned copies, or empty
     live: str
+    mcp_enabled: bool = field(default=False, kw_only=True)
     alert_webhook: str = field(default="", kw_only=True)
     alert_targets: tuple[webhook.Listener, ...] = field(default=(), kw_only=True)
     allow_redecode: bool | None = field(default=None, kw_only=True)  # None: loopback only
@@ -113,6 +114,13 @@ def _overlapping(copies: Path, roots: dict[str, Root]) -> str | None:
 
 def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Settings:
     """Resolve paths beside the settings file. Only an enforcing caller may opt into auth."""
+    if raw.mcp.enabled:
+        from airsweeper.viewer.mcp_http import loopback
+
+        if not loopback(os.environ.get("AIRSWEEPER_LISTEN") or raw.listen):
+            raise ConfigError("viewer.mcp needs a loopback IP listener")
+        if raw.auth and raw.auth.mode == "proxy":
+            raise ConfigError("viewer.mcp cannot use proxy mode")
     policy = None
     collector_origin(raw.faro)
     if raw.auth is not None:
@@ -192,6 +200,7 @@ def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Setting
         hosts=raw.hosts,
         read_dsn=_dsn("read_dsn_file", raw.read_dsn_file, base),
         edit_dsn=_dsn("edit_dsn_file", raw.edit_dsn_file, base) if raw.edit_dsn_file else "",
+        mcp_enabled=raw.mcp.enabled,
         alert_webhook=raw.alert_webhook,
         alert_targets=tuple(targets),
         allow_redecode=None if allow_redecode is None else allow_redecode == "true",
