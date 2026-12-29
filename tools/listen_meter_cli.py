@@ -10,7 +10,44 @@ from tempfile import TemporaryDirectory
 
 from airsweeper.listen_meters import meter
 
-_MEDIA = ("water", "cold water", "warm water", "heat", "gas", "electricity", "other")
+# Exact JSON labels from wmbusmeters 3.0.0, src/wmbus.cc:mediaTypeJSON.
+# Both spellings of unknown occur. Never echo a free-form driver label.
+_MEDIA = (
+    "a/d converter",
+    "breaker",
+    "bus/system component",
+    "cold water",
+    "compressed air",
+    "cooling load volume at inlet",
+    "cooling load volume at outlet",
+    "customer unit (display device)",
+    "electricity",
+    "garbage",
+    "gas",
+    "gas detector",
+    "heat",
+    "heat cost allocation",
+    "heat cost allocator",
+    "heat volume at inlet",
+    "heat/cooling load",
+    "hot water",
+    "hot/cold water",
+    "oil",
+    "other",
+    "pressure",
+    "radio converter (meter side)",
+    "radio converter (system side)",
+    "reserved",
+    "room sensor",
+    "smoke detector",
+    "steam",
+    "unknown",
+    "Unknown",
+    "valve",
+    "warm water",
+    "waste water",
+    "water",
+)
 
 
 class MeterError(Exception):
