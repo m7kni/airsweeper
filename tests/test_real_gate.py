@@ -53,7 +53,7 @@ def corpus(tmp_path: Path) -> Path:
     git(tmp_path, "init", "-q")
     git(tmp_path, "config", "user.name", "Example")
     git(tmp_path, "config", "user.email", "example")
-    (tmp_path / "leak-patterns.public.txt").write_text("marker\tlit:forbiddenmarker\n")
+    (tmp_path / "leak-patterns.public.txt").write_text("marker\tre:^forbiddenmarker$\n")
     folder = tmp_path / "tests/real"
     folder.mkdir(parents=True)
     data = fm(np.zeros(8), 8000).tobytes()
