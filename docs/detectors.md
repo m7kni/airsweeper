@@ -434,6 +434,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Olivia and other MFSK | You can select an Olivia tone count and bandwidth when listening. Those settings alone do not identify the mode. | Keyboard modes with many tones. |
 | ProVoice | The EDACS check identifies the control channel, not the voice format on a traffic channel. | Digital voice on EDACS networks. |
 | RDS2 | The FM broadcast check reads the original RDS carrier, not the extra RDS2 carriers. | More data carriers beside RDS on FM stations. |
+| Receiver image of LoRa SF5 (old name) | The sweep now reports this copy as a receiver image. | Older catalogues used this name for a LoRa chirp whose sweep the receiver tripled. New analyses no longer give it this name. |
 | Small satellite telemetry | Satellites use several formats. A packet radio frame alone does not identify a satellite. | Many different formats, mostly at 145 and 435 MHz. |
 | Spread-spectrum links | The sweep does not search for arbitrary spreading codes in the noise. | Signals spread so thin that they look like noise. |
 | TETRAPOL | TETRAPOL uses different signalling from TETRA. The TETRA sync check does not identify it. | Trunked radio for public safety and military use. |

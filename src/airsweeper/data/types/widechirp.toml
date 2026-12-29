@@ -1,0 +1,7 @@
+[lora-sf5-threefold]
+label = "Receiver image of LoRa SF5 (old name)"
+kind = "artefact"
+parent = "image"
+recognition = "none"
+reason = "The sweep now reports this copy as a receiver image."
+description = "Older catalogues used this name for a LoRa chirp whose sweep the receiver tripled. New analyses no longer give it this name."

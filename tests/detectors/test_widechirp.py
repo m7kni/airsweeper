@@ -1,16 +1,24 @@
 """Checked threefold SF5 on invented samples only."""
 
+from contextlib import closing
+from pathlib import Path
+
 import numpy as np
 import pytest
 
+from airsweeper.analyse import Analyser
 from airsweeper.channel import Channel
+from airsweeper.config import Config
 from airsweeper.detectors.base import Context
 from airsweeper.detectors.widechirp import WideChirp
 from airsweeper.model import Candidate, Certainty, Span
+from airsweeper.storage import Folder
 from airsweeper.synth.base import IQ, Generator
-from airsweeper.synth.scene import Placement
+from airsweeper.synth.scene import Placement, mix, write_scene
 from airsweeper.synth.widechirp import packet, transmissions
+from airsweeper.taxonomy import load
 from tests import harness
+from tests.test_catalogue import analysed, heard
 
 
 def _read(iq: IQ):
@@ -142,3 +150,36 @@ def test_both_sweeps_on_one_channel_give_one_name() -> None:
         [Placement(wave, 868_100_000, 25.0)], 868_400_000, 1.0, detectors=["lora", "widechirp"]
     )
     assert [o.named.type for o in seen if o.named.type] == ["image"]
+
+
+def test_reanalyse_old_threefold_observation(tmp_path: Path) -> None:
+    folder = Folder(tmp_path)
+    folder.make()
+    wave = Generator("image", 750_000, 375_000, (0, 0), transmissions)
+    iq = mix(
+        [Placement(wave, 868_100_000, 20.0)], 868_400_000, 2_400_000, 1.0, np.random.default_rng(1)
+    )
+    meta = write_scene(folder.recordings, "copy", iq, 868_400_000, 2_400_000)
+    with closing(Analyser(folder, Config())) as analyser:
+        catalogue = analyser.catalogue
+        visit = catalogue.add_recording(meta, iq.nbytes)
+        old = "lora-sf5-threefold"
+        catalogue.store(
+            visit, analysed(heard(868_100_000, old, 375_000, Certainty.DECODED)), recompute=False
+        )
+        analyser.run(once=True)
+        assert [r["type"] for r in catalogue.rows("SELECT type FROM signal")] == [old]
+
+        assert load()[old].kind == "artefact"
+        assert load().is_a(old, "image")
+        assert load()[old].recognition == "none"
+
+        catalogue.set_state(visit, "ready")
+        analyser.run(once=True)
+        assert catalogue.count("done") == 1
+        assert [
+            r["type"] for r in catalogue.rows("SELECT type FROM observation WHERE type IS NOT NULL")
+        ] == ["image"]
+        assert [
+            r["type"] for r in catalogue.rows("SELECT type FROM signal WHERE type IS NOT NULL")
+        ] == ["image"]
