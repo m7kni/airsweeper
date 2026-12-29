@@ -145,11 +145,20 @@ export default {
       }
     }));
 
+    let version = 0, refreshing;
     async function add(side) {
+      // A page fetched under an older voice policy may still include deleted names.
+      const current = version;
+      await refreshing;
+      signal.throwIfAborted();
+      if (current !== version) return add(side);
       if (!(side === "before" ? found.earlier : found.later)) return;
       const next = await ask(side === "before" ? found.calls[0] : found.calls.at(-1), side);
+      if (current !== version) return add(side);
       if (next.start !== found.start || next.total !== found.total) {
-        found = await get(path(item, "conversation"), about, signal); // it was grouped again meanwhile
+        const regrouped = await get(path(item, "conversation"), about, signal);
+        if (current !== version) return add(side);
+        found = regrouped;
       } else if (side === "before") found = { ...found, earlier: next.earlier, calls: [...next.calls, ...found.calls] };
       else found = { ...found, later: next.later, calls: [...found.calls, ...next.calls] };
       draw();
@@ -250,7 +259,7 @@ export default {
     // A policy refresh replaces the turns, so it cannot revive a forgotten name.
     const editors = new WeakMap();
     function voice(turn) {
-      if (editors.has(turn)) return editors.get(turn);
+      if (editors.has(turn)) return editors.get(turn).node;
       const range = turn.first_sample === null ? "" : ` · ${seconds(turn.first_sample / 16000)} to ${seconds(turn.stop_sample / 16000)}`;
       const even = Number(turn.label.split(" ")[1]) % 2 === 0;
       const tag = h("span", { class: `badge voice${even ? " even" : ""}` }, turn.name || turn.label, range);
@@ -259,16 +268,23 @@ export default {
       const save = h("button", { class: "btn small" }, "Save name");
       async function submit(event) {
         event.preventDefault();
+        if (save.disabled) return;
+        const submitted = input.value;
+        const current = version;
         save.disabled = true;
         try {
-          await send("POST", "/calls/voices", { profile: turn.profile, name: input.value });
-          if (signal.aborted) return;
+          await send("POST", "/calls/voices", { profile: turn.profile, name: submitted });
+          if (signal.aborted || current !== version) return;
           for (const call of found.calls) {
             for (const other of call.turns || []) if (other.profile === turn.profile) {
-              other.name = input.value.trim() || null;
-              editors.delete(other);
+              const control = editors.get(other);
+              const original = other === turn ? submitted : other.name || "";
+              other.name = submitted.trim() || null;
+              if (control && control.input.value !== original) control.update();
+              else editors.delete(other);
             }
           }
+          save.disabled = false;
           status.textContent = "Private name saved.";
           draw();
         } catch (error) {
@@ -287,7 +303,7 @@ export default {
         }
       }, { cls: "small danger" });
       const editor = h("details", {}, h("summary", {}, tag), h("form", { class: "voice-form", on: { submit } }, input, save, forgetProfile));
-      editors.set(turn, editor);
+      editors.set(turn, { node: editor, input, update: () => { tag.textContent = (turn.name || turn.label) + range; } });
       return editor;
     }
 
@@ -365,8 +381,7 @@ export default {
       if (shown?.play === whole) shown = undefined;
     });
     document.addEventListener("viewer:playing", draw, { signal });
-    let version = 0;
-    document.addEventListener("viewer:voices", async () => {
+    async function refreshVoices() {
       const mine = ++version;
       // Clear stale names immediately, even if the following read fails.
       for (const call of found.calls) delete call.turns;
@@ -379,7 +394,8 @@ export default {
       } catch (error) {
         if (!signal.aborted) status.textContent = error.message;
       }
-    }, { signal });
+    }
+    document.addEventListener("viewer:voices", () => { refreshing = refreshVoices(); }, { signal });
     const whole = () => play();
     shown = { item, play: whole };
     draw();
