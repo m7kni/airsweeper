@@ -297,6 +297,9 @@ def _parser() -> argparse.ArgumentParser:
         help="maintenance DSN file, backup folder, private suggestions, CoT input export or offline reference JSON",
     )
     add("live", "lend radios to the viewer, until a planned recording needs them")
+    from airsweeper.agent import options as agent_options
+
+    agent_options(add("agent", "run a local tuner pool with invented or configured radios"))
     command = add("demo", "try it with invented signals and no radio")
     command.add_argument("--seconds", type=float, default=6.0, help="length of each recording")
     command.add_argument("--port", type=int, default=8080, help="demo viewer port")
@@ -740,6 +743,16 @@ class App:
             return OK
         with listen_service_metrics.command():
             serve(self.config.viewer, self.config_path.parent)
+        return OK
+
+    def agent(self) -> int:
+        from airsweeper.agent import run
+        from airsweeper.sources import SourceError
+
+        try:
+            run(self.args, self.folder.recordings, self.config.radios)
+        except (ValueError, OSError, SourceError) as error:
+            raise Failure(str(error)) from error
         return OK
 
     def live(self) -> int:

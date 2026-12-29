@@ -12,9 +12,9 @@ import json
 import os
 import select
 import signal
-import tempfile
 import threading
 import time
+from collections import deque
 from contextlib import suppress
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -23,9 +23,11 @@ from typing import Any, BinaryIO
 
 from airsweeper.config import Radio
 from airsweeper.live import dsp, guard
+from airsweeper.live.continuous import Continuous
 from airsweeper.plan import BYTES, reach
 from airsweeper.sources import Locked, SourceError, lock, open_source
 from airsweeper.sources.base import Capture
+from airsweeper.sources.session import SessionConfig
 
 LISTEN_S = 600.0  # rtl_sdr can only count so far, so listening goes on in pieces
 STALL_S = 10.0  # without samples: the radio was unplugged, or its driver hangs
@@ -51,10 +53,11 @@ class Stream:
         self.first = 0.0  # when the samples began to arrive
         self._seen = time.monotonic()
         self._began = 0.0
-        self._folder = tempfile.TemporaryDirectory(prefix="airsweeper-live-")
-        self._path = path = Path(self._folder.name) / "samples"
-        os.mkfifo(path, 0o600)
-        self.handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        # Only file-only sources use this adapter. Holding the write descriptor
+        # removes the race between a delayed open and a reader closing.
+        self.handle, writer = os.pipe()
+        os.set_blocking(self.handle, False)
+        path = Path(f"/dev/fd/{writer}")
         if hasattr(fcntl, "F_SETPIPE_SZ"):
             with suppress(OSError):
                 fcntl.fcntl(self.handle, fcntl.F_SETPIPE_SZ, CHUNK)
@@ -66,6 +69,8 @@ class Stream:
                 )
             except (SourceError, OSError, ValueError) as error:
                 self.problem = str(error) or type(error).__name__
+            finally:
+                os.close(writer)
 
         self._thread = threading.Thread(target=work, daemon=True)
         self._thread.start()
@@ -85,8 +90,8 @@ class Stream:
     def ended(self) -> bool:
         return not self._thread.is_alive()
 
-    def stalled(self) -> bool:
-        return time.monotonic() - self._seen > STALL_S
+    def stalled(self, timeout: float) -> bool:
+        return time.monotonic() - self._seen > timeout
 
     def ahead(self, bytes_a_second: float) -> float:
         """Seconds of samples beyond what the clock allows; below zero when reading is late."""
@@ -94,16 +99,10 @@ class Stream:
             return 0.0
         return self.bytes / bytes_a_second - (time.monotonic() - self._began)
 
-    def close(self) -> bool:
+    def close(self, timeout: float) -> bool:
         """Stop the driver, which finds its file closed. False when it does not stop."""
         os.close(self.handle)
-        limit = time.monotonic() + STOP_S
-        while not self.ended() and time.monotonic() < limit:
-            with suppress(OSError):  # a driver that has not opened its file yet waits for a reader
-                os.close(os.open(self._path, os.O_RDONLY | os.O_NONBLOCK))
-            self._thread.join(0.05)
-        with suppress(OSError):
-            self._folder.cleanup()
+        self._thread.join(timeout)
         return self.ended()
 
 
@@ -118,6 +117,20 @@ class Files:
         self._stem = order["stem"]
         self._part_bytes: int = order["part_bytes"]
         self._out: BinaryIO | None = None
+        self.pending: deque[bytes] = deque()
+        self.remaining = 0
+
+    def append(self, data: bytes) -> bool:
+        # Drain history incrementally so starting a clip never waits for the
+        # entire ring to reach disk. The backlog only shrinks after triggering.
+        self.pending.append(data[: self.remaining])
+        self.remaining -= len(self.pending[-1])
+        budget = 2 * len(data)
+        while self.pending and (budget > 0 or not self.remaining):
+            block = self.pending.popleft()
+            self.write(block)
+            budget -= len(block)
+        return not self.remaining
 
     def write(self, data: bytes) -> None:
         view = memoryview(data)
@@ -146,7 +159,7 @@ class Session:
         held.publish(self.info)
         self.unit = BYTES[self.info.format]
         self.tuning: dict[str, Any] = {}
-        self.stream: Stream | None = None
+        self.stream: Stream | Continuous | None = None
         self.files: Files | None = None
         self.sound: dsp.Sound | None = None
         self.rest = b""
@@ -235,15 +248,31 @@ class Session:
         if order["centre_hz"] != self.tuning["centre_hz"]:
             raise Refusal("the radio was tuned again meanwhile")
         self.files = Files(order)
-        # A capture of exactly this length, so that the driver's count of lost samples is about this recording.
-        self._listen(restart=True)
+        if isinstance(self.stream, Continuous):
+            samples = round(self.files.seconds * self.tuning["rate_hz"])
+            # Keep the requested duration and disk reservation. At least half
+            # of even a short recording is new input after the click.
+            history = min(self.stream.held, samples // 2 * self.unit)
+            self.files.pending.extend(self.stream.history(history))
+            self.files.remaining = samples * self.unit - history
+            if history:
+                self.files.told = True
+                began = self.stream.first + (self.stream.bytes - history) / (
+                    self.unit * self.tuning["rate_hz"]
+                )
+                self.say(
+                    "began", id=self.files.id, start=datetime.fromtimestamp(began, UTC).isoformat()
+                )
+        else:
+            self._listen(restart=True)
         return self._facts()
 
     def stop(self, order: dict[str, Any]) -> dict[str, Any]:
         if not self.files or self.files.id != order["id"]:
             raise Refusal("that recording is not running")
         self._recorded(order["why"])
-        self._listen(restart=True)
+        if not isinstance(self.stream, Continuous):
+            self._listen(restart=True)
         return {}
 
     def close(self, order: dict[str, Any]) -> dict[str, Any]:
@@ -255,8 +284,15 @@ class Session:
     def _listen(self, *, restart: bool) -> None:
         if restart:
             self._quiet()
-            seconds = self.files.seconds if self.files else LISTEN_S
-            self.stream = Stream(self.source, self.tuning, seconds)
+            if self.source.streaming:
+                config = SessionConfig(
+                    self.tuning["centre_hz"], self.tuning["rate_hz"], self.tuning["gain"]
+                )
+                self.stream = Continuous(self.source, config, self.info, self.radio)
+                self.tuning["gain"] = self.stream.tuning(STALL_S).gain
+            else:
+                seconds = self.files.seconds if self.files else LISTEN_S
+                self.stream = Stream(self.source, self.tuning, seconds)
             self.rest = b""
         rate = self.tuning["rate_hz"]
         self.sound = dsp.Sound(
@@ -266,7 +302,7 @@ class Session:
 
     def _quiet(self) -> None:
         stream, self.stream = self.stream, None
-        if stream and not stream.close():
+        if stream and not stream.close(STOP_S):
             self._recorded("the radio's driver hangs")
             self.say("gone", why="the radio's driver hangs", planned=False)
             os._exit(1)
@@ -275,7 +311,13 @@ class Session:
         files, self.files = self.files, None
         if not files:
             return
-        files.close()
+        try:
+            while files.pending:
+                files.write(files.pending.popleft())
+        except OSError as error:
+            why = f"the disk refused the samples: {error.strerror}"
+        finally:
+            files.close()
         self.say(
             "recorded",
             id=files.id,
@@ -291,13 +333,24 @@ class Session:
             if not self.files.told:
                 self.files.told = True
                 began = self.stream.first - len(data) / (self.unit * self.tuning["rate_hz"])
+                if isinstance(self.stream, Continuous):
+                    began = self.stream.first + (self.stream.bytes - len(data)) / (
+                        self.unit * self.tuning["rate_hz"]
+                    )
                 start = datetime.fromtimestamp(began, UTC).isoformat()
                 self.say("began", id=self.files.id, start=start)
             try:
-                self.files.write(data)
+                if isinstance(self.stream, Continuous):
+                    if self.files.append(data):
+                        self._recorded("")
+                else:
+                    self.files.write(data)
             except OSError as error:
+                if self.files:
+                    self.files.pending.clear()
                 self._recorded(f"the disk refused the samples: {error.strerror}")
-                self._listen(restart=True)
+                if not isinstance(self.stream, Continuous):
+                    self._listen(restart=True)
                 return
         if self.stream.ahead(self.unit * self.tuning["rate_hz"]) < -BEHIND_S:
             self.rest = b""
@@ -329,16 +382,18 @@ class Session:
             return
         ended = stream.ended()  # looked at before reading, so that nothing is left behind
         if data := stream.read():
+            if isinstance(stream, Continuous):
+                stream.remember(data)
             self._samples(data)
             self._commands(0)
         elif ended:
             self._finished(stream)
-        elif stream.stalled():
+        elif stream.stalled(STALL_S):
             self.why = "the radio stopped giving samples"
         else:
             self._commands(0.005)
 
-    def _finished(self, stream: Stream) -> None:
+    def _finished(self, stream: Stream | Continuous) -> None:
         if stream.problem:
             self.why = stream.problem
             return
