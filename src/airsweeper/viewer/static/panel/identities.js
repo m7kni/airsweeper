@@ -15,7 +15,7 @@ function row(one, roles, totals, writable) {
   const action = one.name ? "Rename" : "Name";
   const count = totals?.identities.find((who) => who.id === one.id)?.events;
   const prefix = totals?.state === "stale" ? "at least " : "";
-  return h("div", {}, roles.map((role) => h("dt", {}, roleHeading(role, one.scheme))),
+  return h("div", {}, h("dt", {}, roles.map((role) => roleHeading(role, one.scheme)).join(", ")),
     h("dd", {},
       anchor(label, path, { cls: "", aria: `${label} on ${system}` }),
       h("small", { class: "quiet" }, ` on ${system} `),

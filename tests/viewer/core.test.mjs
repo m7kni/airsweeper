@@ -481,7 +481,7 @@ test("identity controls include their visible label in the accessible name", asy
   const mismatches = [];
   const section = await load("panel/identities.js");
   const view = await section.default.render(item, ctx);
-  assert.equal(view.querySelectorAll("dt").length, 3, "all three roles remain");
+  assert.deepEqual(Array.from(view.querySelectorAll("dt"), (term) => term.textContent), ["Source, Sender", "Target"]);
   assert.equal(view.querySelectorAll("dd").length, 2, "a single row per identity");
   for (const [selector, count] of [["dd button", 2], ["dd a", 4]]) {
     const actions = view.querySelectorAll(selector);
