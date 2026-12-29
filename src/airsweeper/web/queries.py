@@ -314,14 +314,7 @@ class Queries:
             raise NotFound("no such signal")
         row = rows[0]
         heard = self._heard([signal_id]).get(signal_id, [])
-        observations = self._rows(
-            "SELECT o.*, r.name AS recording_name, r.start, r.seconds, r.state, q.label AS radio,"
-            " r.rate_hz, r.gain, r.dropped, r.error, a.clip, a.turned_off, a.errors"
-            " FROM observation o JOIN recording r ON r.id = o.recording"
-            " JOIN radio q ON q.id = r.radio LEFT JOIN analysis a ON a.recording = r.id"
-            " WHERE o.signal = ? ORDER BY r.start DESC LIMIT 200",
-            (signal_id,),
-        )
+        observations = self.catalogue.observations(signal_id)
         evidence: dict[int, list[dict[str, Any]]] = {}
         content: dict[int, list[str]] = {}
         if observations:
@@ -383,6 +376,7 @@ class Queries:
                     "dropped": o["dropped"],
                     "error": o["error"],
                     "clip": o["clip"],
+                    "possible_overload": bool(o["possible_overload"]),
                     "turned_off": json.loads(o["turned_off"] or "[]"),
                     "errors": json.loads(o["errors"] or "[]"),
                     "start": o["start"],
