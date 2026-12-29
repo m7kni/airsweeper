@@ -1,0 +1,195 @@
+"""Keep the keyboard out of covered viewer regions without disabling visible rows."""
+
+import os
+from pathlib import Path
+
+from playwright.sync_api import Locator, Page, expect
+
+from tools.viewer.check_player import until
+from tools.viewer.check_search import prepare, rows, settled, visit
+from tools.viewer.run import Viewer
+
+
+def exercise(page: Page, viewer: Viewer, keys_only: bool) -> None:
+    prepare(viewer)
+    failures: list[str] = []
+    drawer = page.locator("#side")
+    panel = page.locator("#panel")
+    heading = panel.get_by_role("heading", level=2)
+    close = panel.get_by_role("button", name="Close details")
+    more = page.locator("#bottom").get_by_role("button", name="More", include_hidden=True)
+    menu = page.get_by_role("button", name="Menu", exact=True, include_hidden=True)
+    first, second = rows(page).first, rows(page).nth(1)
+
+    def require(ok: bool, symptom: str) -> None:
+        if not ok:
+            failures.append(symptom)
+
+    def focused(target: Locator) -> bool:
+        return target.evaluate("el => document.activeElement === el")
+
+    def reach(target: Locator) -> None:
+        if not focused(target):
+            viewer.tab_to(page, target, most=400)
+
+    def press(target: Locator) -> None:
+        if keys_only:
+            reach(target)
+            page.keyboard.press("Enter")
+        else:
+            target.click()
+
+    def size(width: int) -> None:
+        page.set_viewport_size({"width": width, "height": 640})
+        until(page, "async () => { await new Promise(requestAnimationFrame); return true; }")
+
+    def shot(name: str) -> None:
+        if folder := os.getenv("OVERLAY_ACCESS_SHOTS"):
+            path = Path(folder)
+            path.mkdir(parents=True, exist_ok=True)
+            variant = "keyboard" if keys_only else "pointer"
+            page.screenshot(path=path / f"{viewer.theme}-{variant}-{name}.png", full_page=True)
+
+    def drawer_state(expanded: bool) -> None:
+        value = str(expanded).lower()
+        require(
+            more.get_attribute("aria-controls") == "side"
+            and more.get_attribute("aria-expanded") == value
+            and menu.get_attribute("aria-expanded") == value,
+            f"More does not report the {'open' if expanded else 'closed'} drawer",
+        )
+
+    size(320)
+    visit(page, viewer, "#/search?q=kettle")
+    settled(page)
+    press(more)
+    expect(drawer).to_be_visible()
+    drawer_state(True)
+    shot("drawer")
+    for key in ("Shift+Tab", "Tab"):
+        reach(drawer.get_by_role("link", name="Home", exact=True))
+        for _ in range(drawer.get_by_role("link").count() + 1):
+            page.keyboard.press(key)
+            if not drawer.evaluate("el => el.contains(document.activeElement)"):
+                failures.append(f"{key} escapes the open drawer")
+                break
+    reach(drawer.get_by_role("link", name="Home", exact=True))
+    page.keyboard.press("Escape")
+    expect(drawer).to_be_hidden()
+    drawer_state(False)
+    require(focused(more), "Escape from the drawer does not return to More")
+
+    press(menu)
+    expect(drawer).to_be_visible()
+    if keys_only:
+        page.keyboard.press("Escape")
+    else:
+        page.locator("#shade").click(position={"x": 310, "y": 100})
+    expect(drawer).to_be_hidden()
+    require(focused(menu), "Closing the drawer does not return to the header Menu")
+
+    # Focus Close before the real item reply supplies the panel title and controls.
+    page.evaluate("""() => {
+        const fetch = window.fetch;
+        const ready = new Promise(resolve => { window.releaseItem = resolve; });
+        window.fetch = async (...args) => {
+            if (String(args[0]).includes("/items/")) await ready;
+            return fetch(...args);
+        };
+    }""")
+    press(first)
+    expect(heading).to_be_focused()
+    expect(heading).to_have_text("Details")
+    page.keyboard.press("Shift+Tab")
+    expect(close).to_be_focused()
+    page.evaluate("window.releaseItem()")
+    expect(heading).not_to_have_text("Details")
+    expect(close).to_be_focused()
+    shot("details")
+    behind = False
+    for _ in range(5):
+        page.keyboard.press("Shift+Tab")
+        behind |= page.locator("#main").evaluate("el => el.contains(document.activeElement)")
+    require(not behind, "Shift+Tab from Close details reaches the covered list")
+
+    # A native action dialog closes first; the Details remain open and keep their focus.
+    tag = panel.get_by_role("button", name="Tag", exact=True)
+    press(tag)
+    dialog = page.get_by_role("dialog", name="Add a tag")
+    expect(dialog.get_by_role("textbox", name="Tag")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    expect(tag).to_be_focused()
+
+    press(more)
+    expect(drawer).to_be_visible()
+    require(panel.get_attribute("inert") is not None, "Drawer leaves Details interactive")
+    page.keyboard.press("Escape")
+    expect(drawer).to_be_hidden()
+    expect(close).to_be_visible()
+    require(focused(more), "Escape above Details does not return to More")
+    require(
+        page.locator("#main").get_attribute("inert") is not None,
+        "Closing the drawer re-enables covered rows",
+    )
+
+    for width in (641, 1024, 1180, 1181):
+        size(width)
+        expect(close).to_be_visible()
+        reach(second)
+    size(640)
+    require(focused(heading), "Narrowing Details leaves focus outside the full-width panel")
+    size(1024)
+    if keys_only:
+        press(second)
+    else:
+        second.click(position={"x": 10, "y": 10})
+    shot("partial")
+    expect(heading).to_be_focused()
+    size(320)
+    if keys_only:
+        page.keyboard.press("Escape")
+    else:
+        press(close)
+    expect(panel).to_be_hidden()
+    require(focused(second), "Closing Details does not return to the row that opened it")
+
+    press(more)
+    size(900)
+    expect(drawer).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(drawer).to_be_hidden()
+    require(focused(menu), "Closing a widened drawer loses focus when More is hidden")
+    press(menu)
+    size(901)
+    expect(drawer).to_be_visible()  # the desktop sidebar is not an overlay
+    drawer_state(False)
+    reach(first)
+    size(320)
+    require(not drawer.is_visible(), "Returning to mobile reopens the old drawer")
+    if drawer.is_visible():  # close it on the base so the route check still runs
+        page.keyboard.press("Escape")
+    press(first)
+    press(more)
+    press(drawer.get_by_role("link", name="Calls", exact=True))
+    expect(page.get_by_role("heading", name="Calls", level=1)).to_be_focused()
+    expect(drawer).to_be_hidden()
+    expect(panel).to_be_hidden()
+    drawer_state(False)
+    reach(more)
+
+    # Back restores the open Details, not the row now covered by them.
+    page.go_back()
+    expect(heading).to_be_visible()
+    require(focused(heading), "Back to full-width Details leaves focus behind the panel")
+    expect(drawer).to_be_hidden()
+
+    assert not failures, "Overlay focus failures:\n" + "\n".join(failures)
+
+
+def check(page: Page, viewer: Viewer) -> None:
+    exercise(page, viewer, False)
+
+
+def keyboard(page: Page, viewer: Viewer) -> None:
+    exercise(page, viewer, True)

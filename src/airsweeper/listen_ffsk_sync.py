@@ -1,20 +1,33 @@
-"""Time on the air of 1200 baud FFSK bursts with the word 3B28, the type `ffsk-3b28`.
+"""Measure 1200 baud FFSK bursts and check the empirical telemetry format after 3B28.
 
-A one is a cycle of 1200 Hz, a zero one and a half cycles of 1800 Hz, on FM. The word follows
-alternating bits. MPT 1327 uses it on traffic channels, but these bursts need not hold its
-codewords and no check is known for them. So this module matches the training and the word, measures
-the burst that holds them, and returns none of the bits that follow. The mode `mpt` reads and checks
-MPT 1327 itself.
+The FM tones (1200 Hz for one, 1800 Hz for zero), alternating lead and traffic sync
+follow MPT 1327. The blocks that follow are observed, not MPT codewords. They use
+Hamming(31,26) with x^5 + x^2 + 1, a fixed zero bit and a two-bit length marker.
+We detect errors without correcting any. The packet ends in CRC-16/XMODEM (0x1021,
+initial zero, big endian). The separate mpt reader checks MPT 1327 codewords.
+
+For independent fair noise bits, at most 529/2^32 match training and sync within
+two errors. Each specified marker and its six check bits cost 1/256 per block.
+Six bytes require two blocks with markers 0,3. For n >= 3 there are three possible
+final markers. Including the CRC, the conditional chance is bounded by
+(256^-2 + 3 * 256^-3 / (1 - 1/256)) / 65536 < 2.36e-10.
+Timing retries still test at most every sample alignment. At 24 kHz for 24 hours,
+even counting two filters and three overlapping windows per position, the union
+bound is 86400 * 24000 * 2 * 3 * 529 / 2^32 * 2.36e-10 < 3.7e-7.
+This model does not cover structured interference.
 """
 
+import binascii
 import math
 
 import numpy as np
 from scipy import ndimage, signal
 
 NAME = "listen_ffsk_sync"
-VERSION = 1
+VERSION = 3
 MODES = ("ffsk-3b28",)
+COUNTED_MODES = MODES
+_MAX_BLOCKS = 8  # Twice the observed four blocks, well inside the one-second lookahead
 _FS = 24_000
 _BIT = _FS // 1200
 _WORD = 0x3B28
@@ -45,13 +58,74 @@ def _fit(track, wave):
     return found * math.sqrt(2) / (size * np.sqrt(np.maximum(power, 1.0)))
 
 
+_TONES = np.exp(2j * np.pi * np.outer(np.arange(_BIT) / _FS, (1200, 1800)))
+
+
+def _bits(samples, offset):
+    one, zero = abs((samples.reshape(-1, _BIT) - offset) @ _TONES).T
+    return one > zero
+
+
+def _packet(data):
+    packet = bytearray()
+    for start in range(0, len(data), 4):
+        block = data[start : start + 4]
+        header = block[0]
+        if header & 1:
+            return None
+        # Octets arrive MSB first, least significant octet of the codeword first.
+        word = int.from_bytes(block, "little") >> 1
+        while word.bit_length() > 5:
+            word ^= 0x25 << (word.bit_length() - 6)
+        if word:
+            return None
+        valid = header >> 6
+        packet.extend(block[1 : 1 + (valid or 3)])
+        if valid:
+            if len(packet) >= 6 and any(packet) and binascii.crc_hqx(packet, 0) == 0:
+                return packet
+            return None
+    return None
+
+
+def _decode(track, start):
+    # The waveform peak can be a few samples off the best symbol boundary.
+    for shift in (0, -1, 1, -2, 2, -3, 3):
+        first = start + shift
+        body = first + _WAVE.size
+        count = min(_MAX_BLOCKS, (track.size - body) // (32 * _BIT))
+        if first < 0 or count < 2:
+            continue
+        lead = track[first:body]
+        offset = lead.mean()
+        if np.count_nonzero(_bits(lead, offset) != _BITS) > 2:
+            continue
+        bits = _bits(track[body : body + count * 32 * _BIT], offset)
+        if packet := _packet(np.packbits(bits).tobytes()):
+            return packet
+    return None
+
+
+_NARROW = signal.firwin(81, 2500, fs=_FS).astype("f4")
+
+
+def _retry(x, start):
+    # Reduce FM clicks on weak bursts without changing the carrier measurements.
+    # Only filter the candidate and enough guard samples for the FIR and timing search.
+    guard = _NARROW.size // 2 + 3
+    first = max(start - guard, 0)
+    stop = start + _WAVE.size + _MAX_BLOCKS * 32 * _BIT + guard
+    narrow = np.convolve(x[first:stop], _NARROW, mode="same")
+    track = np.angle(narrow[1:] * narrow[:-1].conj()) * (_FS / (2 * np.pi))
+    return _decode(np.clip(track, -5000, 5000), start - first)
+
+
 def _errors(track, start):
     """Bits of the word that come out wrong, each decided by its stronger tone."""
     first = start + _TRAINING * _BIT
-    cells = track[first : first + 16 * _BIT].reshape(16, _BIT)
-    turns = np.exp(2j * np.pi * np.outer(np.arange(_BIT) / _FS, (1200, 1800)))
-    one, zero = abs((cells - track[start : first + 16 * _BIT].mean()) @ turns).T
-    return np.count_nonzero((one > zero) != np.array(_BITS[_TRAINING:], bool))
+    stop = first + 16 * _BIT
+    bits = _bits(track[first:stop], track[start:stop].mean())
+    return np.count_nonzero(bits != _BITS[_TRAINING:])
 
 
 def _starts(track):
@@ -74,7 +148,10 @@ def _on_air(power, floor, first, stop):
 
 
 def read(iq, rate, mode):
-    """Yield one measurement for each burst that holds the training and the word."""
+    """Time each checked packet at its 3B28 word and an unchecked burst at carrier onset.
+
+    The duration_s and complete fields describe the carrier visible in this window.
+    """
     if mode not in MODES or rate < 16_000:
         raise ValueError("expected ffsk-3b28 at 16 kS/s or more")
     x = np.asarray(iq, dtype=np.complex64)
@@ -86,36 +163,63 @@ def read(iq, rate, mode):
     x = signal.oaconvolve(x, signal.firwin(161, 6000, fs=_FS).astype("f4"), mode="same")
     track = np.angle(x[1:] * x[:-1].conj()) * (_FS / (2 * np.pi))
     # Clicks in weak signals reach half the sample rate. The tones deviate far less.
-    starts = _starts(np.clip(track, -5000, 5000))
+    clipped = np.clip(track, -5000, 5000)
+    starts = _starts(clipped)
     if not starts:
         return
     size = x.size // _STEP
     power = np.mean(np.abs(x[: size * _STEP].reshape(size, _STEP)) ** 2, axis=1)
     smooth = ndimage.uniform_filter1d(power, 5)
     floor = max(0.0, float(np.percentile(smooth, 10)))  # a running sum can end below zero
-    bursts = []
+    bursts: list[tuple[int, int, list[int]]] = []
     for start in starts:
         begin, end = _on_air(
             smooth, floor, start // _STEP, min(size, start // _STEP + len(_BITS) * 1000 // 1200)
         )
         if bursts and begin < bursts[-1][1]:
-            bursts[-1][1] = max(bursts[-1][1], end)
-            bursts[-1][2] += 1
+            left, right, words = bursts[-1]
+            words.append(start)
+            bursts[-1] = left, max(right, end), words
         else:
-            bursts.append([begin, end, 1])
+            bursts.append((begin, end, [start]))
     for begin, end, words in bursts:
-        yield (
-            begin * _STEP / _FS,
-            None,
-            {
-                "certainty": "measured",
-                "modulation": "FFSK",
-                "symbol_rate": 1200,
-                "sync_words": words,
-                "offset_hz": round(float(np.median(track[begin * _STEP : end * _STEP]))),
-                "duration_s": (end - begin) * _STEP / _FS,
-                "level_db": 10 * math.log10(max(float(np.mean(power[begin:end])), 1e-20)),
-                # False where the samples begin or end during the burst.
-                "complete": begin > 0 and end < size,
-            },
-        )
+        fields = {
+            "certainty": "measured",
+            "modulation": "FFSK",
+            "symbol_rate": 1200,
+            "sync_words": len(words),
+            "offset_hz": round(float(np.median(track[begin * _STEP : end * _STEP]))),
+            "duration_s": (end - begin) * _STEP / _FS,
+            "level_db": 10 * math.log10(max(float(np.mean(power[begin:end])), 1e-20)),
+            # False where the samples begin or end during the burst.
+            "complete": begin > 0 and end < size,
+        }
+        found = False
+        for start in words:
+            if packet := _decode(clipped, start) or _retry(x, start):
+                yield (
+                    (start + _TRAINING * _BIT) / _FS,
+                    "Hamming(31,26) + CRC-16/XMODEM",
+                    {
+                        **fields,
+                        "certainty": "decoded",
+                        "frame_hex": packet.hex(),
+                        "layout": "joined data bytes including final big-endian CRC-16",
+                    },
+                )
+                found = True
+        if not found:
+            yield begin * _STEP / _FS, None, fields
+
+
+def read_counted(iq, rate, mode, *, owned=None):
+    """Count checked packets and failed bursts once, in the window owning their onset."""
+    rows = list(read(iq, rate, mode))
+    passed = failed = 0
+    for delay, check, _ in rows:
+        if owned is None or owned[0] <= round(delay * rate) < owned[1]:
+            if check:
+                passed += 1
+            else:
+                failed += 1
+    return rows, (passed, failed)

@@ -15,6 +15,7 @@ from starlette.routing import Route
 
 from airsweeper.viewer import ids, refresh, unknown
 from airsweeper.viewer.api.changes import body, tables
+from airsweeper.viewer.api.survey_groups import survey_groups
 from airsweeper.viewer.edits import bulk
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
@@ -362,4 +363,8 @@ async def preview(request: Request) -> JSONResponse:
     return JSONResponse({"selection": str(selected), "items": total, "target": target})
 
 
-routes = [Route("/unknown", index), Route("/unknown/preview", preview, methods=["POST"])]
+routes = [
+    Route("/unknown", index),
+    Route("/unknown/survey", survey_groups),
+    Route("/unknown/preview", preview, methods=["POST"]),
+]

@@ -56,6 +56,18 @@ test-search share="1/1":
 test-archive:
     TEST_PARADEDB=1 uv run --locked --extra archive python -m pytest -q tests/viewer/archive_duckdb.py
 
+# Check the rates of idle radios in an explicit local configuration
+[group('dev')]
+[positional-arguments]
+hil-check *args:
+    @.venv/bin/python -m tools.private_checks hil "$@"
+
+# Replay local SigMF recordings against an explicit list of expected types
+[group('dev')]
+[positional-arguments]
+corpus-check *args:
+    @.venv/bin/python -m tools.private_checks corpus "$@"
+
 # Start an isolated viewer with the invented evening and a synthetic live radio
 [group('dev')]
 viewer-dev:
@@ -244,3 +256,8 @@ leak:
     if [ "${LEAK_SCAN_PUBLIC_ONLY:-}" = "1" ]; then flag=(--public-only); fi
     python3 bin/leak-scan --path . ${flag[@]+"${flag[@]}"}
     python3 bin/leak-scan --history ${flag[@]+"${flag[@]}"}
+
+# Check pinned CU8 counts with a private manifest (format in tools/reference_iq.py)
+[group('dev')]
+reference-iq manifest:
+    @uv run --locked --offline python -m tools.reference_iq {{ quote(manifest) }}

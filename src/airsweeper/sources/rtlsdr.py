@@ -6,12 +6,15 @@ lost, so they are counted by the clock. Written from its documentation; not yet 
 
 from __future__ import annotations
 
+import math
+import os
 import re
 import select
 import signal
 import subprocess
 import time
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime
 from os import SEEK_END
 from pathlib import Path
@@ -19,8 +22,11 @@ from shutil import which
 from tempfile import TemporaryFile
 from typing import BinaryIO
 
+import numpy as np
+
 from airsweeper import diagnostics
 from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
+from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession
 
 PROGRAM = "rtl_sdr"
 PATIENCE_S = 15.0
@@ -94,6 +100,20 @@ def _stderr_hint(stderr: BinaryIO) -> str:
     return next((hint for line, hint in _STDERR_HINTS.items() if line in lines), "")
 
 
+def _controls(messages: list[bytes], mode: int | None, ppm: float | None) -> dict[str, object]:
+    chain: dict[str, object] = {}
+    if mode is not None:
+        expected = f"Enabled direct sampling mode, input {mode}/{'I' if mode == 1 else 'Q'}."
+        if mode and expected.encode() not in messages:
+            raise SourceError("rtl_sdr did not confirm direct sampling mode")
+        chain["direct_sampling"] = mode
+    if ppm is not None:
+        if ppm and f"Tuner error set to {int(ppm)} ppm.".encode() not in messages:
+            raise SourceError("rtl_sdr did not confirm frequency correction")
+        chain["ppm"] = ppm
+    return chain
+
+
 class RtlSdr:
     def __init__(
         self, serial: str = "", *, direct_sampling: int | None = None, ppm: float | None = None
@@ -132,6 +152,27 @@ class RtlSdr:
         return RadioInfo(
             "rtlsdr", 24_000_000, 1_766_000_000, (2_400_000, 2_048_000), 0.83, GAINS, "cu8"
         )
+
+    def start(self, config: SessionConfig) -> SourceSession:
+        """Omitting -n keeps rtl_sdr running without a 32-bit sample counter."""
+        info = self.describe()
+        if (
+            not info.low_hz <= config.centre_hz <= info.high_hz
+            or not math.isfinite(config.gain)
+            or config.rate_hz <= 0
+        ):
+            raise SourceError("invalid RTL-SDR settings")
+        argv = [
+            PROGRAM,
+            "-f",
+            str(config.centre_hz),
+            "-s",
+            str(config.rate_hz),
+            "-g",
+            f"{config.gain:.1f}",
+        ]
+        argv += [*self._args, *(("-d", self.serial) if self.serial else ()), "-"]
+        return _Session(config, argv, self._mode, self._ppm)
 
     def capture(
         self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
@@ -205,21 +246,7 @@ class RtlSdr:
             if self._mode is not None or self._ppm is not None:
                 stderr.seek(0)
                 messages = stderr.read(65536).splitlines()
-                if self._mode is not None:
-                    if (
-                        self._mode
-                        and f"Enabled direct sampling mode, input {self._mode}/{'I' if self._mode == 1 else 'Q'}.".encode()
-                        not in messages
-                    ):
-                        raise SourceError("rtl_sdr did not confirm direct sampling mode")
-                    chain["direct_sampling"] = self._mode
-                if self._ppm is not None:
-                    if (
-                        self._ppm
-                        and f"Tuner error set to {int(self._ppm)} ppm.".encode() not in messages
-                    ):
-                        raise SourceError("rtl_sdr did not confirm frequency correction")
-                    chain["ppm"] = self._ppm
+                chain = _controls(messages, self._mode, self._ppm)
         start = datetime.fromtimestamp(first, UTC)
         dropped, gaps = pace.finish()
         return Capture(
@@ -228,3 +255,76 @@ class RtlSdr:
 
     def close(self) -> None:
         pass
+
+
+class _Session(Iterator[IQChunk]):
+    """Stream complete pairs. This executable has no command channel for retuning."""
+
+    def __init__(
+        self, config: SessionConfig, argv: list[str], mode: int | None, ppm: float | None
+    ) -> None:
+        self.config = config
+        self._mode, self._ppm = mode, ppm
+        self._first = 0
+        self._skip = 2 * round(SETTLE_S * config.rate_hz)
+        self._pending = b""
+        self._stopped = False
+        with ExitStack() as stack:
+            self._stderr = stack.enter_context(TemporaryFile())
+            self._process = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=self._stderr,
+                bufsize=0,
+            )
+            self._resources = stack.pop_all()
+
+    def __next__(self) -> IQChunk:
+        if self._stopped:
+            raise StopIteration
+        pipe = self._process.stdout
+        assert pipe is not None
+        deadline = time.monotonic() + 4
+        while (left := deadline - time.monotonic()) > 0:
+            if not select.select([pipe], [], [], left)[0]:
+                break
+            data = pipe.read(262_144)
+            if not data:
+                hint = _stderr_hint(self._stderr)
+                self.stop()
+                raise SourceError(hint or "rtl_sdr stopped giving samples")
+            skip = min(len(data), self._skip)
+            self._skip -= skip
+            data = self._pending + data[skip:]
+            whole = len(data) // 2 * 2
+            self._pending = data[whole:]
+            if not whole:
+                continue
+            if not self._first and (self._mode or self._ppm):
+                # Read without moving the child's shared file offset.
+                messages = os.pread(self._stderr.fileno(), 65536, 0).splitlines()
+                _controls(messages, self._mode, self._ppm)
+            iq = np.frombuffer(data, np.uint8, count=whole).astype(np.float32)
+            iq -= 127.5
+            iq /= 127.5
+            iq.flags.writeable = False
+            chunk = IQChunk(self._first, self.config, iq.view(np.complex64))
+            self._first += whole // 2
+            return chunk
+        raise SourceError("rtl_sdr timed out")
+
+    def retune(self, centre_hz: int) -> None:
+        raise SourceError("rtl_sdr needs a new session to change frequency")
+
+    def set_gain(self, gain: float) -> None:
+        raise SourceError("rtl_sdr needs a new session to change gain")
+
+    def stop(self) -> None:
+        if not self._stopped:
+            self._stopped = True
+            with self._resources, self._process:
+                code, stopped = _finish(self._process, False)
+                diagnostics.log("child", code=code)
+                if code != 0 and not stopped:
+                    raise SourceError(f"rtl_sdr exited with code {code}")

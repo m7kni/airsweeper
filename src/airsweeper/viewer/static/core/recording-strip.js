@@ -6,10 +6,12 @@ import { redraw } from "./focus.js";
 import { mhz, seconds } from "./format.js";
 import { anchor, button } from "./parts.js";
 import { full } from "./time.js";
+import { version, watchChanges } from "./events.js";
 import { toast } from "./toast.js";
 
-let box, status, timer, request, update;
+let box, notice, status, timer, request, update;
 const tracked = new Map();
+const states = new Map();
 const stopping = new Set();
 let checkedAt, received, previous;
 let checking = true, failures = 0;
@@ -30,8 +32,20 @@ function draw() {
   const key = JSON.stringify([checking, ...tracked.values(), ...stopping]);
   if (key === previous) return;
   previous = key;
+  const changes = [];
+  for (const id of states.keys()) if (!tracked.has(id)) states.delete(id);
+  for (const one of tracked.values()) {
+    const words = checking && active(one) ? "checking recording status" : `recording ${one.state}`;
+    if (states.get(one.id) === words) continue;
+    states.set(one.id, words);
+    changes.push(`Radio ${one.radio}: ${words}.`);
+  }
+  if (changes.length) notice.textContent = changes.join(" ");
   box.hidden = !tracked.size;
-  if (box.hidden) return;
+  if (box.hidden) {
+    if (notice.textContent) notice.textContent = "";
+    return;
+  }
   styles("screens/live.css");
   redraw(() => box.replaceChildren(...Array.from(tracked.values(), (one) => {
     const { id, radio, began, state, reason } = one;
@@ -41,7 +55,7 @@ function draw() {
       h("b", {}, stale ? "Checking recording status" : `Recording: ${state}`),
       h("strong", {}, radio), h("span", {}, channel(one)),
       began && h("span", {}, `Started ${full(began)}`),
-      running && began && h("time", { role: "timer", datetime: began }),
+      running && began && h("time", { role: "timer", datetime: began, "aria-label": `Elapsed recording time for radio ${radio}` }),
       state !== "running" && seconds(one.recorded_s), reason && h("span", {}, reason),
       !checking && one.save_note && h("span", {}, one.save_note),
       h("span", { class: "grow" }),
@@ -77,6 +91,7 @@ export async function refresh(started) {
   request = new AbortController();
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(6000)]);
   const current = request;
+  const before = version("recording");
   let found, failed;
   try {
     const reply = await get("/live", {}, signal);
@@ -97,6 +112,7 @@ export async function refresh(started) {
     failed = { available: false, reason: signal.aborted ? "The radio service did not answer in time." : error.message };
   }
   if (current !== request) return;
+  request = null;
   checking = Boolean(failed) || !found?.available;
   // A missed poll or recording lookup is not proof that a radio's streams have ended.
   status = found ?? (status?.available ? status : failed);
@@ -113,8 +129,11 @@ export async function refresh(started) {
   const delay = failures > 1
     ? Math.min(interval * 2 ** (failures - 1), ceiling) * (0.8 + Math.random() * 0.2)
     : interval;
-  timer = setTimeout(refresh, delay);
+  // A radio can finish independently. Keep the timed check while busy or retrying.
+  if (frequent || failures) timer = setTimeout(refresh, delay);
   update?.(status);
+  // A reconnect or recording hint during this read can make an idle reply stale.
+  if (!request && !failures && version("recording") !== before) refresh();
 }
 
 /** Only Live needs frequent updates while idle. */
@@ -129,6 +148,8 @@ export function watch(listener) {
 export default {
   start(element) {
     box = element;
+    notice = h("div", { id: "recording-status", class: "sr", role: "status", "aria-atomic": "true" });
+    document.body.append(notice);
     box.setAttribute("role", "region");
     box.setAttribute("aria-label", "Live recordings");
     new ResizeObserver(() => {
@@ -136,6 +157,7 @@ export default {
     }).observe(box);
     document.querySelector("#zone").addEventListener("change", () => { previous = null; draw(); });
     setInterval(() => { if (!box.hidden) elapsed(); }, 1000);
+    watchChanges("recording", () => { if (!request && !failures) refresh(); }, 15000);
     refresh();
   },
 };

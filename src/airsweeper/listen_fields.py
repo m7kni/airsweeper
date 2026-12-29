@@ -1,5 +1,5 @@
 """Optional offline outputs. MPT1327 sections 3 and 5, ETSI TS 102 361-1/-4,
-EN 13757-4, ITU-R M.584. No plain bytes from failed checks or protected control blocks.
+ITU-R M.584. No plain bytes from failed checks or protected control blocks.
 """
 
 import binascii
@@ -29,19 +29,6 @@ __all__ = [
 ]
 
 LAYOUT = {
-    "telemetry_4fsk": "HDLC octets LSB first, final two octets X.25 FCS",
-    "fhss_865": "58 data, 2 CRC-16/ARC little-endian. Four unchecked leading octets omitted",
-    "e9ca_868": "unwhitened length, body, CRC-16 big-endian",
-    "si443x_packet": "post-sync body, final 2 CRC-16 big-endian",
-    "paired_434": "length, body, CRC-16 little-endian",
-    "paired_868": "11 data, trailing sum8",
-    "wize_ld1200": "LDPC blocks joined, final CRC-8",
-    "sensor_433916_crc8": "7 data, CRC-8. Three unchecked leading octets omitted",
-    "gb_sun_fsk": "unwhitened PSDU including KERMIT FCS, LSB first",
-    "cc_packet_76k": "unwhitened length, body and CRC-16/CMS",
-    "v23_kermit": "data and KERMIT FCS little-endian, unprotected start omitted",
-    "mbus_2400": "format A link block and CRC, full body only when all blocks pass",
-    "wmbus": "format B link frame with CRCs",
     "zwave_r2": "home, source, flags, length, destination, body, XOR",
     "ramses2": "header, addresses, parameters, opcode, length, body, sum",
 }
@@ -63,20 +50,6 @@ def fields(mode: str, item: dict) -> dict:
             body_length=b[p + 2],
             body_hex=b[p + 3 : -1].hex(),
         )
-    elif mode == "si443x_packet" and len(b) >= 7 and b[4] == len(b) - 7:
-        result.update(header_hex=b[:4].hex(), body_length=b[4], body_hex=b[5:-2].hex())
-    elif mode in ("wmbus", "mbus_2400"):
-        result.update(
-            length=b[0],
-            control=b[1],
-            manufacturer=int.from_bytes(b[2:4], "little"),
-            address=b[4:8][::-1].hex(),
-            version=b[8],
-            medium=b[9],
-        )
-        i = 10 if mode == "wmbus" else 12
-        if len(b) > i + 2:
-            result["ci"] = b[i]
     elif mode == "zwave_r2":
         result.update(home=b[:4].hex(), source=b[4], flags=b[5:7].hex(), destination=b[8])
     return result
@@ -236,7 +209,7 @@ def packets_with_checks(iq, rate, mode, *, owned=None):
         return packets(iq, rate, mode), None
     if rate <= 0 or iq.ndim != 1:
         raise ValueError("expected one channel at a positive sample rate")
-    options = {"owned": owned} if mode in ("dsc-vhf", "dsc-mf") else {}
+    options = {"owned": owned} if mode in ("dsc-vhf", "dsc-mf", "ffsk-3b28") else {}
     rows, counts = module.read_counted(iq, rate, mode, **options)
     return _visible(mode, rows), counts
 
@@ -249,7 +222,7 @@ def _visible(mode, rows):
             if check is not None:
                 raise ValueError("partial packet cannot pass a check")
             yield delay, None, item
-        elif mode in MEASUREMENT_READERS:
+        elif mode in MEASUREMENT_READERS and not (mode == "ffsk-3b28" and check):
             if check is None and item.get("certainty") == "measured":
                 yield delay, None, item
         elif check or (mode == "pocsag" and item.get("certainty") == "uncertain"):

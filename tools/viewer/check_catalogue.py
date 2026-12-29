@@ -85,18 +85,28 @@ def check(page: Page, viewer: Viewer) -> None:
     page.get_by_label("Your note").fill("Check the longer burst")
     page.get_by_role("button", name="Save", exact=True).click()
     expect(page.get_by_role("heading", name="Green shed")).to_be_visible()
-    key, uid = viewer.pg.execute(
-        "SELECT e.event_key,r.uid FROM event e JOIN recording r ON r.id=e.recording_id LIMIT 1"
-    ).fetchone()
     page.get_by_role("button", name="Match to item").first.click()
-    page.get_by_label("Full item key").fill(key)
-    page.get_by_label("Recording identifier").fill(uid.hex)
+    picker = page.get_by_role("dialog", name="Match this example")
+    picker.get_by_label("Search items").fill("type:pocsag")
+    picker.get_by_role("button", name="Find items").click()
+    picker.get_by_role("radio").first.check()
+    chosen = picker.get_by_role("link", name="Inspect item").first.get_attribute("href")
+    assert chosen
+    from urllib.parse import parse_qs, urlsplit
+
+    item = parse_qs(urlsplit(chosen).fragment.partition("?")[2])
+    key = item["item"][0]
+    assert viewer.pg.execute(
+        """SELECT p.name FROM event e JOIN protocol p ON e.protocol_id=p.id
+        JOIN recording r ON r.id=e.recording_id WHERE e.event_key=%s AND r.uid=%s""",
+        (key, item["rec"][0]),
+    ).fetchone() == ("pocsag",)
     page.get_by_role("button", name="Confirm match").click()
     matched = page.get_by_role("link", name="Open matched item")
     expect(matched).to_be_visible()
     page.reload()
     expect(matched).to_have_count(1)
-    assert key in (matched.get_attribute("href") or "")
+    assert matched.get_attribute("href") == chosen
     expect(page.get_by_text("Needs a match", exact=True)).to_have_count(1)
     expect(page.get_by_text("Check the longer burst")).to_be_visible()
     expect(page.locator("main audio")).to_have_count(1)

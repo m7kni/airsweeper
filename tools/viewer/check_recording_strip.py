@@ -37,6 +37,35 @@ def check(page: Page, viewer: Viewer) -> None:
         expect(page.get_by_role("button", name="Stop A", exact=True)).to_be_enabled()
         assert page.url.endswith("#/home")
 
+        # A recording starts in another tab while the initial idle reply is in flight.
+        peer.recordings.clear()
+        peer.a.update(hz=None, mode=None, state="free", recording=None)
+        page.add_init_script("""window.EventSource = class extends EventTarget {
+            constructor() { super(); window.feed = this; }
+        };
+        const realFetch = window.fetch;
+        window.statusReads = 0;
+        window.fetch = async (...args) => {
+            if (args[0] !== '/api/v1/live' || ++statusReads !== 1) return realFetch(...args);
+            const reply = await realFetch(...args);
+            const idle = await reply.clone().json();
+            if (!idle.available || idle.recordings.length) throw new Error("expected idle service");
+            await new Promise(resolve => { window.releaseStatus = resolve; });
+            return reply;
+        };""")
+        page.reload()
+        until(page, "!!window.releaseStatus && !!window.feed")
+        start_recording(peer)
+        page.evaluate("""() => {
+            feed.dispatchEvent(new Event('ready'));
+            feed.dispatchEvent(new Event('recording'));
+            feed.dispatchEvent(new Event('recording'));
+        }""")
+        assert page.evaluate("statusReads") == 1
+        page.evaluate("releaseStatus()")
+        until(page, f"Boolean({TIMER})", timeout=4)
+        assert page.evaluate("statusReads") == 2
+
 
 def keyboard(page: Page, viewer: Viewer) -> None:
     slow, release, missing = Event(), Event(), Event()
@@ -66,7 +95,8 @@ def keyboard(page: Page, viewer: Viewer) -> None:
         expect(listen).to_be_enabled()
         viewer.tab_to(page, listen)
         page.keyboard.press("Enter")
-        expect(page.locator("canvas")).to_be_visible()
+        spectrum = page.locator("#view canvas")
+        expect(spectrum).to_be_visible()
         until(page, f"{AUDIO}.currentTime > 0")
         until(page, f"Boolean({TIMER})")
 
@@ -77,7 +107,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
                 slow.set()
             assert not slow.is_set(), "the deliberately slow poll did not arrive"
             until(page, f"!{TIMER}")  # the strip must not offer stale recording controls
-            assert page.locator("canvas").is_visible(), "Status timeout closed the live spectrum"
+            assert spectrum.is_visible(), "Status timeout closed the live spectrum"
             audio_time = page.evaluate(f"{AUDIO}.currentTime")
             until(page, f"{AUDIO}.currentTime > {audio_time}")
         finally:
@@ -92,7 +122,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
             peer.recordings.clear()
             peer.a.update(hz=100250000)
         expect(page.get_by_label("Frequency (MHz)")).to_have_value("100.25")
-        assert page.locator("canvas").is_visible(), "Missing recording detail closed the spectrum"
+        assert spectrum.is_visible(), "Missing recording detail closed the spectrum"
         peer.recordings.append(recording)
         until(page, f"Boolean({TIMER})")
         assert sorted(opened) == [stream + "events", stream + "sound"], "A stream was reopened"

@@ -4,11 +4,12 @@ import json
 
 import numpy as np
 import pytest
+from scipy.signal import resample_poly
 
 from airsweeper import listen_fields, listen_store
 from airsweeper.harvest import decode, parse
 from airsweeper.model import Certainty
-from airsweeper.synth import scene
+from airsweeper.synth import scene, srd
 from airsweeper.synth.base import bits_of, fm, gfsk, random_bits
 
 HZ = 200_000_000
@@ -130,12 +131,14 @@ def test_countdown_crosses_windows_and_stays_private(tmp_path):
     assert not _harvest(tmp_path / "summary", iq[:2_000_000], rate, 180000, "countdown-fsk", False)
 
 
-def _block(*, repeat=True, length=55):
+def _block(*, repeat=True, length=55, programme=None):
     body = random_bits(np.random.default_rng(32), 448).reshape(56, 8)
     body[0] = bits_of(length, 8)
     if repeat:
         body[20:50] = np.tile(body[20:26], (5, 1))
         body[50:] = body[14:20]
+    if programme is not None:
+        body[14:] = np.unpackbits(np.array(programme, dtype="u1")).reshape(42, 8)
     bits = np.r_[np.tile([1, 0], 32), bits_of(0x2DD4, 16), body.ravel()]
     return bits, gfsk(bits, 10, 100000, 20000, 0)
 
@@ -285,3 +288,83 @@ def test_burst_controls(mode, rate, wave, shift):
         wave * np.exp(2j * np.pi * shift * np.arange(len(wave)) / rate),
     )
     assert not list(listen_fields.packets(x, rate, mode))
+
+
+@pytest.mark.parametrize("last", [235, 236, 240, 76, 3])
+def test_weekly_programme_requires_every_day_in_order(last):
+    day = [0, 5, 5, 34, 71, 235]
+    iq = _noise(100000, 1)
+    _add(iq, 100000, 0.2, _block(programme=day * 6 + day[:-1] + [last])[1])
+    [(_, check, row)] = listen_fields.packets(iq, 100000, "repeated-block-fsk")
+    assert check is None and row["certainty"] == "measured"
+    assert row["decoded"]["type"] == (
+        "Weekly heating programmer" if last == 235 else "Repeated block FSK"
+    )
+    assert set(row["partial_decode"]["fields"]) <= {
+        "candidate_length",
+        "repeat_agreement",
+        "period_s",
+    }
+
+
+def test_homematic_ip_needs_a_checked_header_and_a_recent_matching_pair():
+    pair = bytes(range(6))
+    reply = srd.homematic_ip(pair, reply=True)
+    iq = _noise(240000, 1)
+    for start, wave in [
+        (0.05, reply),
+        (0.15, srd.homematic_ip(pair)),
+        (0.20, reply),
+        (0.23, srd.homematic_ip(pair[:-1] + b"X", reply=True)),
+        (0.35, reply),
+        (0.45, srd.e9ca(np.random.default_rng(4))),
+        (0.6, srd.homematic_ip(pair, bad=True)),
+    ]:
+        _add(iq, 240000, start, wave)
+    rows = [row for _, check, row in listen_fields.packets(iq, 240000, "e9ca") if check]
+    assert [r.get("type") for r in rows] == [None, "Homematic IP", "Homematic IP", None, None, None]
+    assert rows[1]["body_encrypted"] is True and "body_encrypted" not in rows[2]
+    assert rows[1].keys() - rows[-1].keys() == {"type", "body_encrypted"}
+    assert rows[2].keys() - rows[0].keys() == {"type"}
+
+
+@pytest.mark.parametrize("mode", ["e9ca", "fhss-23000"])
+def test_short_packet_noise(mode):
+    assert not list(listen_fields.packets(_noise(100000, 2), 100000, mode))
+
+
+def test_hopper_with_varied_data_at_offset():
+    wave = srd.hopper_packet(np.random.default_rng(51), varied=True)
+    iq = _noise(184000, 1)
+    _add(iq, 184000, 0.2, wave * np.exp(2j * np.pi * 11500 * np.arange(len(wave)) / 184000))
+    [(_, check, row)] = listen_fields.packets(iq, 184000, "fhss-23000")
+    assert check == "CRC-16/ARC" and row["body_length"] == 58
+
+
+def test_e9ca_recentres_a_displaced_transmission():
+    iq = _noise(100000, 0.2)
+    wave = resample_poly(srd.e9ca(np.random.default_rng(4)), 5, 12)
+    _add(iq, 100000, 0.05, wave * np.exp(2j * np.pi * 27000 * np.arange(len(wave)) / 100000))
+    [(_, check, row)] = listen_fields.packets(iq, 100000, "e9ca")
+    assert check == "CRC-16/CMS" and row["body_length"] == 23 and "type" not in row
+
+
+@pytest.mark.parametrize("errors", [84, 92, 93])
+def test_noisy_factory_programme(errors):
+    # R37-RF manual, default weekend and weekday programmes.
+    weekend = [73, 100, 120, 120, 170, 230]
+    weekday = [63, 83, 120, 120, 163, 223]
+    bits, _ = _block(programme=weekend + weekday * 5 + weekend)
+    # Repeat twelve wrong decisions per day so the repetition gate
+    # still sees a strong signal. Add independent errors at the limit.
+    days = bits[192:].reshape(7, 48)
+    indexes = np.random.default_rng(54).permutation(48)
+    days[:, indexes[:12]] ^= 1
+    days[-1, indexes[12 : 12 + errors - 84]] ^= 1
+    iq = _noise(100000, 1)
+    _add(iq, 100000, 0.2, gfsk(bits, 10, 100000, 20000, 0))
+    [(_, check, row)] = listen_fields.packets(iq, 100000, "repeated-block-fsk")
+    assert check is None and row["certainty"] == "measured"
+    assert row["decoded"]["type"] == (
+        "Weekly heating programmer" if errors <= 92 else "Repeated block FSK"
+    )

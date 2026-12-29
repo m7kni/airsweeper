@@ -77,3 +77,62 @@ def test_mpt_traffic(damaged: bool) -> None:
     hits = list(Trunking().examine(channel, Context(0, 48000, 1)))
     assert [hit.type for hit in hits] == ([] if damaged else ["mpt1327"])
     assert all(hit.certainty == Certainty.DECODED for hit in hits)
+
+
+def _restricted_dmr_channel(block_hex: str, *, reserved: tuple[int, int, int] = (1, 0, 0)):
+    import numpy as np
+
+    from airsweeper.synth import fourfsk
+
+    def make(rng: np.random.Generator, seconds: float):
+        bits = np.unpackbits(np.frombuffer(bytes.fromhex(block_hex), np.uint8))
+        control = [
+            fourfsk.dmr_data(fourfsk.CSBK, bits, fourfsk.BS_DATA, reserved)
+            for _ in range(int(seconds / 0.06) + 3)
+        ]
+        idle = [fourfsk.dmr_data(fourfsk.DATA_IDLE, fourfsk.IDLE, fourfsk.BS_DATA)] * len(control)
+        return fourfsk.cut(
+            rng, fourfsk.dmr_iq(fourfsk.dmr_downlink(rng, control, idle)), seconds, 48_000, 2880
+        )
+
+    return Generator("dmr-tier3", 48_000, 7600, (CENTRE, CENTRE), make, 1.0)
+
+
+@pytest.mark.parametrize(
+    "block_hex",
+    [
+        "99000c07165555000000c751",  # Tier III C_ALOHA (feature set 0), default restricted word
+        "99100c07165555000000c30b",  # Capacity Max C_ALOHA (feature set 16), default restricted word
+    ],
+    ids=["tier3-fid0", "capmax-fid16"],
+)
+def test_restricted_dmr_tier3_control_channel(block_hex: str) -> None:
+    """A restricted Tier III control channel is named dmr-tier3, and fourfsk leaves it alone."""
+    placed = [Placement(_restricted_dmr_channel(block_hex), CENTRE, 20)]
+    seen = analyse(placed, CENTRE + 20_000, 2.0, detectors=["trunking", "fourfsk"])
+    [observed] = [o for o in seen if abs(o.candidate.centre_hz - CENTRE) < 20_000]
+    assert observed.named.type == "dmr-tier3"
+    assert observed.named.certainty == Certainty.DECODED
+    assert not observed.named.disputed
+    found = evidence(observed, "dmr-tier3")
+    assert found is not None
+    assert found.facts["carries"] == "control"
+
+
+@pytest.mark.parametrize(
+    ("block_hex", "reserved"),
+    [
+        ("99100c07165555000000d340", (1, 0, 0)),  # different access word
+        ("99000c07165555000000c751", (0, 0, 0)),  # unmarked reserved bits
+        ("b100123874cbb112d6873b48", (1, 0, 0)),  # voice grant CSBK, not a control announcement
+    ],
+    ids=["other-word", "unmarked", "not-control-announcement"],
+)
+def test_non_matching_restricted_dmr_stays_dmr(
+    block_hex: str, reserved: tuple[int, int, int]
+) -> None:
+    placed = [Placement(_restricted_dmr_channel(block_hex, reserved=reserved), CENTRE, 20)]
+    seen = analyse(placed, CENTRE + 20_000, 2.0, detectors=["trunking", "fourfsk"])
+    [observed] = [o for o in seen if abs(o.candidate.centre_hz - CENTRE) < 20_000]
+    assert observed.named.type == "dmr"
+    assert evidence(observed, "dmr-tier3") is None

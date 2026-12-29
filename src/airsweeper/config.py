@@ -108,6 +108,11 @@ class Faro:
 
 
 @dataclass(frozen=True, slots=True)
+class ViewerMCP:
+    enabled: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class Viewer:
     listen: str = "127.0.0.1"
     port: int = 8090
@@ -133,6 +138,8 @@ class Viewer:
     auth: ViewerAuth | None = field(default=None, repr=False)
     rate_limits: dict = field(default_factory=dict)
     faro: Faro = field(default_factory=Faro)
+    reference_plan: str = "generic"
+    mcp: ViewerMCP = field(default_factory=ViewerMCP, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +205,8 @@ class Radio:
     acq_scale_factor: float | None = None
     attenuation_db: float | None = None
     antenna_type: str = ""
+    pre_trigger_s: float = 30.0
+    history_bytes: int = 512_000_000
 
     def __post_init__(self) -> None:
         # The recorder and live guard reconstruct Radio from JSON, where tuples become lists.
@@ -338,6 +347,12 @@ def _check(config: Config) -> None:
     if len(set(labels)) != len(labels):
         raise ConfigError("two radios have the same label")
     for radio in config.radios:
+        if (
+            not math.isfinite(radio.pre_trigger_s)
+            or radio.pre_trigger_s < 0
+            or radio.history_bytes < 0
+        ):
+            raise ConfigError(f"radio {radio.label}: invalid pre-trigger duration or byte limit")
         if not radio.label.replace("-", "").isalnum():
             raise ConfigError(f"radio label {radio.label!r}: use letters, digits and hyphens")
         if radio.rate_hz < 0:

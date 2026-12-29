@@ -6,6 +6,7 @@ exist below both.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from collections.abc import AsyncIterator
@@ -112,7 +113,15 @@ async def show_tile(request: Request) -> Response:
     _only(request)
     place = [request.path_params[name] for name in ("level", "plane", "row", "column")]
     tile = await _signals(request).tile(ids.recording(request.path_params["uid"]), *place)
-    return Response(tile.data, 200, {"signal": json.dumps(tile.about)}, "application/octet-stream")
+    about = json.dumps(tile.about)
+    digest = hashlib.sha256(about.encode())
+    digest.update(tile.data)
+    etag = f'"{digest.hexdigest()}"'
+    headers = {"etag": etag, "cache-control": "private, no-cache"}
+    tags = request.headers.get("if-none-match", "").split(",")
+    if any(tag.strip().removeprefix("W/") in ("*", etag) for tag in tags):
+        return Response(status_code=304, headers=headers)
+    return Response(tile.data, 200, {**headers, "signal": about}, "application/octet-stream")
 
 
 async def show_clips(request: Request) -> JSONResponse:

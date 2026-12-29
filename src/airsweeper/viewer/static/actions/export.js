@@ -7,6 +7,7 @@
 import { ApiError, get, send } from "../core/api.js";
 import { edit } from "../core/dialog.js";
 import { $, h, styles } from "../core/dom.js";
+import { watchChanges } from "../core/events.js";
 import { count } from "../core/format.js";
 import { roleHeading, statusName } from "../core/names.js";
 import { button, field } from "../core/parts.js";
@@ -25,9 +26,17 @@ const OVER = ["done", "failed", "cancelled", "expired"];
 
 const cards = new Map(); // by the id of the export
 const mine = new Set(); // started in this page, so the file is fetched as soon as it is there
-let timer;
+let stop, retry;
 let size;
 let asking = false;
+let again = false;
+const active = () => [...cards.values()].some((card) => !OVER.includes(card.state));
+
+function unwatch() {
+  stop?.();
+  stop = null;
+  clearTimeout(retry);
+}
 
 /** The id of an export in a key of the storage, if the key is one of ours. */
 const named = (key) => key?.startsWith(KEY) && /^[0-9a-f-]{36}$/.test(key.slice(KEY.length)) && key.slice(KEY.length);
@@ -92,6 +101,7 @@ function drop(id) {
   const had = card.node.contains(document.activeElement);
   card.node.remove();
   cards.delete(id);
+  if (!active()) unwatch();
   if (!cards.size) {
     size.disconnect();
     document.documentElement.style.removeProperty("--export-height");
@@ -105,15 +115,23 @@ function dismiss(id) {
   drop(id);
 }
 
+// Use the mounted status for errors too, without reading out the row count on every poll.
+function describe(card, message, problem = false) {
+  if (!card.node.isConnected) return;
+  if (card.text.textContent !== message) card.text.textContent = message;
+  card.text.classList.toggle("problem", problem);
+}
+
 async function cancel(id, pressed) {
-  pressed.disabled = true;
+  if (pressed.hasAttribute("aria-disabled")) return;
+  pressed.setAttribute("aria-disabled", "true"); // Keep focus while the request is in flight.
   const card = cards.get(id);
   try {
     await send("POST", `/jobs/${id}/cancel`);
     look();
   } catch (error) {
-    card.rows.textContent = `Not cancelled. ${error.message}`;
-    pressed.disabled = false;
+    describe(card, `Not cancelled. ${error.message}`, true);
+    pressed.removeAttribute("aria-disabled");
   }
 }
 
@@ -127,13 +145,11 @@ async function download(id, pressed) {
   let refused = false;
   try {
     const { file } = await get(`/exports/${id}/check`);
-    card.text.textContent = card.said;
-    card.text.classList.remove("problem");
+    describe(card, card.said);
     const link = h("a", { href: file, download: true });
     link.click(); // the server checks again before it sends anything
   } catch (error) {
-    card.text.textContent = error.message;
-    card.text.classList.add("problem");
+    describe(card, error.message, true);
     refused = error.status === 410; // for good. Any other trouble may pass
   }
   card.rows.textContent = "";
@@ -150,14 +166,16 @@ function draw(id, found) {
   card.bar.value = found.share;
   card.bar.hidden = OVER.includes(state);
   card.rows.textContent = OVER.includes(state) ? "" : `${count(written)} of ${count(n)} rows written`;
-  if (card.state === state) return;
+  if (card.state === state) {
+    describe(card, card.said); // Clear a temporary error on the first successful poll.
+    return;
+  }
   card.state = state;
   const had = card.acts.contains(document.activeElement);
   // Only a change of the state is read out, and not each step.
   card.said = found.message ||
-    { waiting: "It waits for its turn.", running: "It is being written.", done: `The file has ${many(n, ["row", "rows"])}. It is kept for a day.` }[state];
-  card.text.textContent = card.said;
-  card.text.classList.toggle("problem", state === "failed" || state === "expired");
+    { waiting: "It waits for its turn.", running: "It is being written.", done: `The file has ${many(n, ["row", "rows"])}. It is kept for a day.` }[state] || "";
+  describe(card, card.said, state === "failed" || state === "expired");
   const done = found.file && button("Download", (event) => download(id, event.currentTarget), { cls: "small main", icon: "down" });
   card.acts.replaceChildren(...(OVER.includes(state)
     ? [done, button("Dismiss", () => dismiss(id), { cls: "small", aria: `Dismiss the export of ${items(n)}` })].filter(Boolean)
@@ -168,10 +186,14 @@ function draw(id, found) {
 
 /** Ask for every export that is not over. While one is left, a next time is always planned. */
 async function look() {
-  if (asking) return;
+  if (!active()) return;
+  // A hint, reconnect or new card during the reads needs just one more pass.
+  if (asking) { again = true; return; }
   asking = true;
-  clearTimeout(timer);
-  let pause = PAUSE;
+  again = false;
+  clearTimeout(retry);
+  stop ??= watchChanges("job", look, PAUSE);
+  let failed = false;
   for (const [id, card] of [...cards]) {
     if (OVER.includes(card.state)) continue;
     try {
@@ -179,13 +201,18 @@ async function look() {
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) dismiss(id); // the viewer has other tables now
       else {
-        card.rows.textContent = `${error.message} The export goes on without this page.`;
-        pause = LONG_PAUSE;
+        describe(card, `${error.message} The export goes on without this page.`, true);
+        failed = true;
       }
     }
   }
   asking = false;
-  if ([...cards.values()].some((card) => !OVER.includes(card.state))) timer = setTimeout(look, pause);
+  if (!active()) unwatch();
+  else if (again) look();
+  else if (failed) {
+    unwatch();
+    retry = setTimeout(look, LONG_PAUSE);
+  }
 }
 
 /** Another tab started or dismissed an export. A storage that was emptied (no key) ends no export. */

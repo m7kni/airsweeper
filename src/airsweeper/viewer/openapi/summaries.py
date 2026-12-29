@@ -482,6 +482,35 @@ OPERATIONS = {
         "before paging. Faint checks up to 1,000 matching rows for likely noise to show up to 50. "
         "The moves view ignores measurements.",
     ),
+    "GET /unknown/survey": op(
+        obj(
+            survey=nullable(obj(snapshot=UUID, imported=T, ungrouped=nullable(I), total=I)),
+            groups=arr(
+                obj(
+                    number=I,
+                    size=I,
+                    signature=obj(
+                        occupied_hz=N,
+                        burst_s=N,
+                        repeat_s=nullable(N),
+                        envelope_cv=N,
+                        carrier_fraction=N,
+                        deviation_hz=N,
+                        levels=I,
+                        line_hz=nullable(N),
+                        line_db=N,
+                        waveform=arr(S),
+                    ),
+                    frequencies=arr(I),
+                    optional={"signals": arr(obj(key=UUID, hz=I, heard=I))},
+                )
+            ),
+            after=nullable(I),
+        ),
+        query={"snapshot": UUID, "number": I, "after": I},
+        description="Latest survey unless snapshot is supplied. Keep that snapshot for paging "
+        "or give a group number with it to list member signals alongside sample frequencies.",
+    ),
     "POST /unknown/preview": op(
         obj(selection=UUID, items=I, target=nullable(UUID)),
         body=either(

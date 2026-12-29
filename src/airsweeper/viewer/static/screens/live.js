@@ -251,6 +251,11 @@ function live(view, ctx) {
       if (found.available && !radio(selected)) {
         closeStream();
         selected = status.radios[0]?.radio;
+        // A frequency jump proposes a draft. Only pressing Tune can change the radio.
+        const hz = Number(ctx.filters.hz?.[0]);
+        if (selected && !drafts.size && Number.isInteger(hz) && hz > 0 && hz <= 1e11) {
+          drafts.set(selected, { mhz: hz / 1e6 });
+        }
       }
       if (listening && !ready(radio(listening))) silence();
       draw();

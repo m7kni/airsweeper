@@ -325,7 +325,7 @@ def _worker(
         count = sum(map(len, (batch.calls, batch.positions, batch.messages, batch.observations)))
         active.job.rows(count)
         passed, failed = 0, 0
-        if mode in ("rds", "ramses2"):
+        if mode in ("rds", "ramses2", "ffsk-3b28"):
             passed, failed = batch.checks if batch.checks is not None else (0, None)
         active.job.stage(
             "decode",
@@ -546,6 +546,10 @@ def decode_channel(
                         "dfm",
                         "m10",
                         "m20",
+                        "imet4",
+                        "imet54",
+                        "lms6",
+                        "meisei",
                         "ads-b",
                         "mode-s",
                         "uat",
@@ -604,6 +608,19 @@ def decode_channel(
         rows = listen_dmr.read(iq, RATE, hz=hz, privacy=privacy)[0]
         for delay, check, fields in rows:
             if previous is not None and previous.data_saved and not upgrade:
+                continue
+            if "partial_decode" in fields:
+                row = {
+                    "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
+                    "sample_offset": cut.first + round(delay * cut.rate),
+                    "frequency_hz": hz,
+                    "mode": "dmr",
+                    "decoder": listen_dmr.NAME,
+                    "decoder_version": str(listen_dmr.VERSION),
+                }
+                if check is not None or fields.keys() & row.keys():
+                    raise ValueError("invalid partial packet")
+                batch.messages.append(partial_event({**row, **fields}))
                 continue
             if "position_format" in fields:
                 positions.append(
@@ -815,8 +832,8 @@ def decode_channel(
                                 "at": delay,
                             },
                         )
-                        for delay, _, fields in dmr_rows or ()
-                        if "position_format" in fields
+                        for delay, check, fields in dmr_rows or ()
+                        if check and "position_format" in fields
                     ):
                         position(fix, tx.onset)
                 if data_only:
@@ -833,6 +850,13 @@ def decode_channel(
                         metadata = {
                             k: v for k, v in metadata.items() if k in FIELDS or k == "_link_run"
                         }
+                    if database and call.voice_runs:
+                        # Unlike audio duration, these boundaries use the recording clock.
+                        origin = cut.first / cut.rate
+                        metadata["voice_runs"] = [
+                            [origin + start / fs, origin + end / fs]
+                            for start, end in call.voice_runs
+                        ]
                     when = start_utc + timedelta(seconds=call.sample / fs)
                     status = "audio"
                     if call.encrypted:

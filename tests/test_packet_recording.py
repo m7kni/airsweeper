@@ -1,26 +1,97 @@
 """One recording-wide decision, including overlapping and failed packet trials."""
 
+import json
+
 import numpy as np
 import pytest
 
-from airsweeper import candidates, diagnostics
+from airsweeper import candidates, cli, diagnostics
 from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.synth.base import bits_of, crc, gfsk
-from airsweeper.synth.scene import mix, resample
+from airsweeper.synth.scene import mix, resample, write_scene
 from airsweeper.telemetry import Job
 from airsweeper.trial import examine_iq
 
 
-def packet(seed, *, damaged=False, short=False, header=0):
+def packet(seed, *, damaged=False, short=False, header=0, sync=(45, 212)):
     # Invent the body independently of the reader. Only complete terminal
     # octets are trials, including the ones with the wrong check.
     body = np.random.default_rng(seed).integers(256, size=23, dtype=np.uint8)
     reflected = np.unpackbits(body, bitorder="little")
     check = bits_of(crc(reflected, 0x31, 8), 8)[::-1]
     check[-1] ^= int(damaged)
-    start = np.unpackbits(np.array([85] * 8 + [45, 212, 25, header], np.uint8))
+    start = np.unpackbits(np.array([85] * 8 + [*sync, 25, header], np.uint8))
     bits = np.concatenate([start, np.unpackbits(body), check[:3] if short else check])
     return resample(gfsk(bits, 8, 240000, 18000, 0), 240000, 500000)
+
+
+LOCAL = """
+version = 1
+format = "2-fsk-length-u8"
+baud = 30000
+deviation_hz = [12000, 27000]
+max_offset_hz = 9000
+burst_symbols = [260, 330]
+preamble_symbols = [58, 70]
+missed_transitions = 2
+sync = "0ABC"
+lengths = [25]
+tail_tolerance_bits = 6
+"""
+
+
+def test_local_packet_commands(tmp_path, capsys):
+    rule = tmp_path / "local.toml"
+    capture = tmp_path / "burst.sigmf-meta"
+
+    def run(document):
+        rule.write_text(document)
+        reports = []
+        for command in ("analyse", "listen"):
+            assert cli.main([command, "packet", str(rule), str(capture)]) == 0
+            reports.append(json.loads(capsys.readouterr().out))
+        assert reports[0] == reports[1]
+        return reports[0]
+
+    def record(seeds, failures=0):
+        iq = mix([], 440000000, 500000, 0.5, np.random.default_rng(741))
+        for index, seed in enumerate(seeds):
+            wave = packet(seed, sync=(10, 188), damaged=index < failures)
+            start = 10000 + index * 35000
+            iq[start : start + len(wave)] += 0.15 * wave
+        write_scene(tmp_path, "burst", iq, 440000000, 500000)
+
+    checked = LOCAL + 'crc = "CRC-8/MAXIM-DOW"\n'
+    record(range(3))
+    assert run(checked) == {"bursts": 3, "matches": 3, "trials": 3, "certainty": "DECODED"}
+    assert run(LOCAL) == {"bursts": 3, "matches": 0, "trials": 0, "certainty": "MEASURED"}
+    assert run(checked.replace("0ABC", "2DD4"))["certainty"] == "UNKNOWN"
+    record([0, 0, 0])
+    assert run(checked) == {"bursts": 3, "matches": 1, "trials": 1, "certainty": "MEASURED"}
+    record(range(6), failures=3)
+    assert run(checked) == {"bursts": 6, "matches": 3, "trials": 6, "certainty": "MEASURED"}
+
+
+def test_local_packet_refuses_insufficient_rate(tmp_path, capsys):
+    rule = tmp_path / "local.toml"
+    rule.write_text(LOCAL)
+    noise = mix([], 440000000, 48000, 0.5, np.random.default_rng(741))
+    write_scene(tmp_path, "slow", noise, 440000000, 48000)
+    for command in ("analyse", "listen"):
+        assert cli.main([command, "packet", str(rule), str(tmp_path / "slow.sigmf-meta")]) == 1
+        output = capsys.readouterr()
+        assert not output.out
+        assert "sample rate" in output.err
+
+
+def test_local_packet_cannot_claim_certainty(tmp_path, capsys):
+    rule = tmp_path / "local.toml"
+    rule.write_text(LOCAL + 'certainty = "DECODED"\n')
+    for command in ("analyse", "listen"):
+        assert cli.main([command, "packet", str(rule), "burst.sigmf-meta"]) == 2
+        output = capsys.readouterr()
+        assert not output.out
+        assert "unknown packet spec key: certainty" in output.err
 
 
 def sweep(monkeypatch, groups, *, extra_sample=False, other_width=None):

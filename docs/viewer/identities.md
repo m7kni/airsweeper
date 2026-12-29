@@ -10,6 +10,16 @@ One page shows everything that one identity did, whatever its role: `#/identity?
 
 Link to this address wherever an identity is shown. `from` and `to` in it limit the page to a time. Without `id` the page lists the identities that have a name. A bare number, `id=EX-101`, lists the systems that use it.
 
+## Group identities at one station
+
+Choose **Group identities** on each identity page and enter the same entity name, including capitals.
+The links take you between systems without merging counts. **Change entity** moves one identity.
+Clear the name to unlink it. These edits have undo and are included in the viewer backup.
+
+Open **Who talks to whom** under **Heard with** to see sent and received counts for each pair.
+Unknown direction means the reported roles do not point one way. The counts describe items, not
+confirmed deliveries.
+
 ## What the numbers mean
 
 - The total counts each item once, also if the item names the identity in two roles. The numbers by role can therefore add up to more.

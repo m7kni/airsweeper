@@ -7,6 +7,8 @@ import { anchor, button, field, note } from "../core/parts.js";
 import { identityLabel } from "../core/results.js";
 import { openItem, rememberFilters } from "../core/router.js";
 import { full } from "../core/time.js";
+import { spectrumSlice } from "../core/spectrum-slice.js";
+import { inspection } from "../core/inspect.js";
 import { HEIGHT, WIDTH, axes, fitView, painter, palettes, panView, rawPicture, tileReader, zoomView } from "../core/waterfall.js";
 
 const title = "Signal workbench";
@@ -44,17 +46,21 @@ function linkedRange({ first, samples, low, high }, { seconds, rate, low_hz, hig
 }
 
 function pictureSettings(filters) {
-  const settings = { palette: "Viridis", contrast: 1, average: 1, floor: -115, ceiling: -55 };
+  const settings = { palette: "Viridis", contrast: 1, average: 1, floor: -115, ceiling: -55,
+    size: 512, overlap: 0.5, window: "hann", plane: "peak" };
   for (const key of Object.keys(settings)) {
     if (!filters[key]) continue;
     if (filters[key].length !== 1) throw new Error("Give each picture setting once.");
-    settings[key] = key === "palette" ? filters[key][0] : Number(filters[key][0]);
+    settings[key] = typeof settings[key] === "string" ? filters[key][0] : Number(filters[key][0]);
   }
   const { palette, contrast, average, floor, ceiling } = settings;
-  if (!palettes.includes(palette) || ![1, 3, 5, 9].includes(average)
+  if (![64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536].includes(settings.size)
+      || ![0, 0.25, 0.5, 0.75, 0.875].includes(settings.overlap)
+      || !["hann", "hamming", "blackman", "rectangular"].includes(settings.window)
+      || !["peak", "mean"].includes(settings.plane) || !palettes.includes(palette) || ![1, 3, 5, 9].includes(average)
       || !(contrast >= 0.4 && contrast <= 2.5 && Number.isInteger(contrast * 10))
-      || !Number.isInteger(floor) || floor < -150 || floor > -80
-      || !Number.isInteger(ceiling) || ceiling < -75 || ceiling > 0) throw new Error("Check the linked picture settings.");
+      || !Number.isInteger(floor) || floor < -200 || floor > -80
+      || !Number.isInteger(ceiling) || ceiling < -75 || ceiling > 20) throw new Error("Check the linked picture settings.");
   return settings;
 }
 
@@ -194,7 +200,8 @@ function build(view, ctx, source) {
   const canvas = h("canvas", { width: WIDTH, height: HEIGHT, "aria-hidden": "true" });
   const svgPlot = svg("svg", { viewBox: `0 0 ${WIDTH} ${HEIGHT}`, preserveAspectRatio: "none", "aria-hidden": "true" });
   const picture = painter(canvas);
-  const bitmap = h("canvas", { width: WIDTH, height: HEIGHT });
+  const slice = spectrumSlice(start);
+  const bitmap = h("canvas", { width: canvas.width, height: canvas.height });
   const saved = bitmap.getContext("2d"), display = canvas.getContext("2d");
   display.imageSmoothingEnabled = false;
   let pieces = [], painted;
@@ -208,7 +215,7 @@ function build(view, ctx, source) {
   const hover = h("div", { class: "wb-hover quiet small" });
   const picked = h("div", { class: "wb-picked" });
   const list = h("div", { class: "wb-table" });
-  const help = h("p", { id: "wb-keys", class: "quiet small" }, "Drag to move or choose Zoom box. Scroll to pan; Shift + scroll to zoom. Use arrow keys to pan, + or − to zoom, and Enter to reach the visible items.");
+  const help = h("p", { id: "wb-keys", class: "quiet small" }, "Drag to move or choose Zoom box. With Reference, click then move to compare times, harmonics and sidebands. Or press Space to pin, then use arrows. Scroll to pan; Shift + scroll to zoom. Use arrow keys to pan, + or − to zoom, and Enter to reach the visible items.");
   const plot = h("div", { class: "wb-plot", tabindex: "0", role: "group", "aria-label": "Waterfall", "aria-describedby": help.id }, canvas, svgPlot);
   const rawButton = button("Open raw clip", () => {
     const one = clipInfo?.areas.find((one) => !one.silent);
@@ -223,11 +230,11 @@ function build(view, ctx, source) {
       on: { change: (event) => apply(event.target.value) }, ...extra });
   }
 
-  function adjust(name, input) {
+  function adjust(name, input, redraw = true) {
     settings = { ...settings, [name]: Number(input.value) };
     const out = input.parentElement.querySelector("output");
     out.value = `${input.value}${name === "contrast" ? "" : " dB"}`;
-    colour();
+    if (redraw) colour();
   }
 
   function slider(label, name, min, max, step) {
@@ -254,37 +261,77 @@ function build(view, ctx, source) {
   } });
   const identities = h("datalist", { id: "wb-identities" });
   const tools = h("div", { class: "seg", role: "group", "aria-label": "Pointer tool" });
-  let tool = "Move";
-  for (const name of ["Move", "Zoom box"]) {
+  let tool = "Move", zoomAxis = "Both", uk = false;
+  let cursor = [WIDTH / 2, HEIGHT / 2];
+  function zoom(factor, ...point) {
+    const next = zoomView(area, factor, ...point);
+    if (zoomAxis === "Frequency") Object.assign(next, { t0: area.t0, t1: area.t1 });
+    if (zoomAxis === "Time") Object.assign(next, { f0: area.f0, f1: area.f1 });
+    move(next);
+  }
+  for (const name of ["Move", "Zoom box", "Reference"]) {
     tools.append(button(name, (event) => {
       tool = name;
+      cursor = [WIDTH / 2, HEIGHT / 2];
+      slice.reset();
       for (const node of tools.children) node.setAttribute("aria-pressed", String(node === event.currentTarget));
     }, { pressed: name === tool }));
   }
 
+  function transform(label, key, choices) {
+    return control(label, choices.map((v) => [v, String(v)]), settings[key], (value) => {
+      settings[key] = typeof settings[key] === "number" ? Number(value) : value;
+      remember();
+      update(false);
+    });
+  }
+  const stft = h("fieldset", { class: "wb-controls", disabled: true }, h("legend", {}, "Raw transforms"),
+    transform("FFT size", "size", [64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]),
+    transform("Overlap", "overlap", [0, 0.25, 0.5, 0.75, 0.875]),
+    transform("Window", "window", ["hann", "hamming", "blackman", "rectangular"]));
+  const dark = slider("Darkest", "floor", -200, -80, 1), bright = slider("Brightest", "ceiling", -75, 20, 1);
+  const auto = button("Auto-range", () => {
+    let min = Infinity, max = -Infinity;
+    for (const { about, bytes } of pieces) for (const n of bytes) {
+      const level = about.level_low + n * about.level_step;
+      min = Math.min(min, level);
+      max = Math.max(max, level);
+    }
+    if (!Number.isFinite(min)) return;
+    for (const [wrap, key, value] of [[dark, "floor", Math.floor(min)], [bright, "ceiling", Math.ceil(max)]]) {
+      const input = wrap.querySelector("input");
+      input.value = value;
+      adjust(key, input, false);
+    }
+    colour();
+    remember();
+  });
+  const gaps = h("div", { class: "small" }), lab = h("div");
   view.replaceChildren(...ctx.head(item ? `${label(item)} · ${mhz(item.freq_hz)} · ${full(start)}` : `Recording from ${full(start)}`,
     anchor("Recording details", link("recordings", { filters: { recording } }), { cls: "btn small" })),
   h("div", { class: "wb-toolbar acts" }, tools,
     h("div", { class: "seg", role: "group", "aria-label": "Zoom" },
-      button("+", () => move(zoomView(area, 0.5)), { aria: "Zoom in" }),
-      button("−", () => move(zoomView(area, 2)), { aria: "Zoom out" }),
+      button("+", () => zoom(0.5), { aria: "Zoom in" }),
+      button("−", () => zoom(2), { aria: "Zoom out" }),
       button("Everything", () => move(bounds))),
+    control("Zoom axis", [["Both", "Both"], ["Frequency", "Frequency"], ["Time", "Time"]], zoomAxis, (value) => { zoomAxis = value; }),
+    h("label", {}, h("input", { type: "checkbox", on: { change: (e) => { uk = e.target.checked; paintMarks(); } } }), " UK band plan"),
     (item || range) && button(range ? "Back to the linked range" : "Back to the item", () => move(startView)), rawButton, measure),
   h("details", { class: "card wb-settings", open: true }, h("summary", {}, "Picture settings"),
     h("div", { class: "wb-controls" },
       control("Colours", palettes.map((name) => [name, name]), settings.palette, (palette) => { settings = { ...settings, palette }; colour(); remember(); }),
-      slider("Contrast", "contrast", 0.4, 2.5, 0.1), slider("Darkest", "floor", -150, -80, 1),
-      slider("Brightest", "ceiling", -75, 0, 1), avg), rawReason),
+      slider("Contrast", "contrast", 0.4, 2.5, 0.1), dark, bright, auto, avg,
+      transform("Stored plane", "plane", ["peak", "mean"])), stft, rawReason),
   h("section", { class: "card wb-pane", "aria-label": "Signal picture" },
     h("div", { class: "wb-head" }, windowText, spectrumState),
-    h("div", { class: "wb-chart" }, scaleT, plot, scaleF, hover),
+    h("div", { class: "wb-chart" }, scaleT, plot, scaleF, hover, slice.element), gaps,
     h("div", { class: "wb-legend small" }, h("span", {}, "Frequency (MHz) · time from recording start (s)"),
       h("span", { class: "wb-raw-key" }, "Raw clip outline"), h("span", { class: "wb-density-key" }, "Item density")),
     message, help,
     source.storage && rate && cut("Download visible range (SigMF tar)", recording, item?.key, () => ({
       ...samples(area, rate), low: Math.ceil(area.f0), high: Math.floor(area.f1),
       clip: area === startView && linkedClip ? linkedClip : settingClip?.id,
-    }), ctx.signal), picked),
+    }), ctx.signal), picked, lab),
   h("section", { class: "card wb-items", "aria-label": "Recorded items" }, h("h2", {}, "Recorded items"),
     h("div", { class: "wb-controls" }, type,
       control("Check", [["", "All checks"], ...Object.entries(CHECKS)], layers.check, (check) => filter({ check })),
@@ -293,9 +340,11 @@ function build(view, ctx, source) {
 
   function colour() {
     picture(null);
+    slice.draw(area, pieces, settings);
+    auto.disabled = !pieces.length;
     if (pieces.length) {
       for (const tile of pieces) picture(tile, area, settings);
-      saved.clearRect(0, 0, WIDTH, HEIGHT);
+      saved.clearRect(0, 0, bitmap.width, bitmap.height);
       saved.drawImage(canvas, 0, 0);
       painted = area;
     } else if (painted && overlaps(area, painted)) {
@@ -320,7 +369,17 @@ function build(view, ctx, source) {
       const [x, y] = drag.point, [xx, yy] = drag.to;
       nodes.push(svg("rect", { x: Math.min(x, xx), y: Math.min(y, yy), width: Math.abs(x - xx), height: Math.abs(y - yy), class: "wb-zoom-box" }));
     }
-    svgPlot.replaceChildren(...nodes);
+    const scale = axes(area);
+    if (uk) for (const band of source.uk_bands || []) {
+      const left = Math.max(0, scale.x(band.low_hz)), right = Math.min(WIDTH, scale.x(band.high_hz));
+      if (right <= left) continue;
+      nodes.push(svg("rect", { x: left, width: right - left, height: 24, fill: "#192239", stroke: "white" }),
+        svg("text", { x: left + 4, y: 17, fill: "white" }, band.name));
+    }
+    const lost = (metadata?.gaps || []).filter(({ second }) => second >= area.t0 && second < area.t1);
+    gaps.textContent = lost.length ? `${lost.length} gaps · ${lost.reduce((n, g) => n + g.samples, 0)} samples missing` : "";
+    for (const { second } of lost) nodes.push(svg("path", { stroke: "#ff8877", "stroke-dasharray": "8 4", d: `M0 ${scale.y(second)}H${WIDTH}` }));
+    svgPlot.replaceChildren(...nodes, slice.reference, slice.pointer);
   }
 
   function remember(initial = false, ready = !measure.hidden) {
@@ -340,6 +399,7 @@ function build(view, ctx, source) {
     settingClip = one;
     if (one) remember(area === startView && !linkedClip, true);
     else measure.hidden = true;
+    stft.disabled = !one;
     avg.querySelector("select").disabled = !one;
     rawReason.textContent = one ? "Averaging combines successive transforms of the raw samples." : reason || NO_RAW;
   }
@@ -354,7 +414,7 @@ function build(view, ctx, source) {
   function regions(found, clipPath, filters) {
     // The clip endpoint, not the overlay, decides what samples could be shown.
     const areas = found.clips.filter((one) => one.state === "available").map((one) => ({
-      id: one.clip, area: extent(one, rate), rate: one.rate_hz, silent: one.partly_silent, path: clipPath,
+      retained: one, id: one.clip, area: extent(one, rate), rate: one.rate_hz, silent: one.partly_silent, path: clipPath,
       filters: filters || { frequency: one.centre_hz },
     }));
     const why = found.why[0]?.message || (found.complete === false ? "Zoom in to check more raw clip areas."
@@ -505,6 +565,7 @@ function build(view, ctx, source) {
         metadataWork = get(`${path}/spectrum`, undefined, lifetime).then((found) => {
           if (lifetime.aborted) return;
           metadata = found;
+          paintMarks();
           readTiles = tileReader(`${path}/spectrum`, found);
           mediaError = "";
         }).catch((error) => {
@@ -521,10 +582,11 @@ function build(view, ctx, source) {
       if (clip) {
         const { low, high } = scope(at);
         const inside = samples(at, rate);
-        const size = 512, overlap = 0.5;
+        const { size, overlap, window } = settings;
         // Keep the user's requested averaging unless the tile budget needs more.
-        const average = Math.max(settings.average, Math.ceil((at.t1 - at.t0) * clip.rate / (size * (1 - overlap) * 1024)));
-        const params = { ...clip.filters, first: inside.first, samples: inside.samples, clip: clip.id, low, high, average, size, overlap };
+        const rows = Math.min(1024, Math.floor(2097152 / size));
+        const average = Math.max(settings.average, Math.ceil((at.t1 - at.t0) * clip.rate / (size * (1 - overlap) * rows)));
+        const params = { ...clip.filters, first: inside.first, samples: inside.samples, clip: clip.id, low, high, average, size, overlap, window, level_low: -200, level_high: 20 };
         try {
           const redrawn = await get(`${clip.path}/redraw`, params, signal);
           if (signal.aborted) return;
@@ -533,6 +595,23 @@ function build(view, ctx, source) {
             spectrumState.textContent = SOURCE.raw;
             message.textContent = "This view is drawn from raw samples, not the stored spectrum.";
             setRaw(clip);
+            const band = measureBand(at, clip.area, bounds);
+            if (band) {
+              const one = { ...inside, ...band, start: inside.first, stop: inside.first + inside.samples,
+                lower: band.low, upper: band.high, key: clip.path === itemPath ? item?.key : clip.filters.guard };
+              const inspect = inspection({ one, rate, path: clip.path, query: clip.filters, clip: clip.retained }, signal);
+              const rail = (key, label) => {
+                const value = h("output", {}, String(one[key]));
+                return h("label", {}, label, h("input", { type: "range", min: band.low, max: band.high,
+                  "aria-label": label, value: one[key], on: { input(e) {
+                    one[key] = e.target.valueAsNumber;
+                    value.value = e.target.value;
+                    inspect.refresh();
+                  } } }), value);
+              };
+              inspect.element.querySelector("summary").after(h("div", { class: "acts" }, rail("lower", "Lower Hz"), rail("upper", "Upper Hz")));
+              lab.replaceChildren(inspect.element);
+            }
             return;
           }
           info.why = redrawn.why?.[0]?.message || NO_RAW;
@@ -545,15 +624,17 @@ function build(view, ctx, source) {
         info.why = "These clips contain parts stored as silence. Raw redraw is off here.";
       }
       setRaw(null, info.why);
+      // An FFT can be longer than the selected interval. Keep the options editable.
+      if (clip) stft.disabled = false;
       await metadataWork;
       if (signal.aborted) return;
       if (metadata) {
         const tiles = [];
-        const found = await readTiles(at, signal, (one) => tiles.push(one));
+        const found = await readTiles(at, signal, (one) => tiles.push(one), settings.plane);
         if (signal.aborted) return;
         showPicture(tiles);
         spectrumState.textContent = found ? SOURCE.stored : SOURCE.none;
-        message.textContent = found ? "Fixed resolution from stored tiles." : "No stored tiles fit this view.";
+        message.textContent = found ? `Fixed resolution from stored tiles. Plane: ${found}.` : "No stored tiles fit this view.";
       } else {
         showPicture();
         spectrumState.textContent = SOURCE.none;
@@ -588,6 +669,7 @@ function build(view, ctx, source) {
     clearTimeout(timer);
     flight = new AbortController();
     clipInfo = undefined;
+    lab.replaceChildren();
     rawButton.hidden = true;
     measure.hidden = true;
     pieces = [];
@@ -620,6 +702,7 @@ function build(view, ctx, source) {
 
   function point(event) {
     const at = coordinates(event, plot);
+    slice.point(...at, tool === "Reference" && event.type === "pointerdown");
     const under = hit(...at);
     const keys = under.map((one) => one.key).join();
     if (keys !== previousHits) {
@@ -634,6 +717,7 @@ function build(view, ctx, source) {
   plot.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
     const at = point(event);
+    if (tool === "Reference") return;
     drag = { point: at, to: at, before: area, box: tool === "Zoom box" };
     plot.setPointerCapture(event.pointerId);
   });
@@ -660,20 +744,24 @@ function build(view, ctx, source) {
     }
     paintMarks();
   });
-  plot.addEventListener("pointerleave", () => { previousHits = ""; hover.replaceChildren(); });
+  plot.addEventListener("pointerleave", () => { slice.clear(); previousHits = ""; hover.replaceChildren(); });
   plot.addEventListener("wheel", (event) => {
     event.preventDefault();
     // Browsers can turn Shift + vertical scroll into a horizontal wheel event.
     if (event.shiftKey || event.ctrlKey) {
       const delta = event.shiftKey && Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
-      if (delta) move(zoomView(area, delta > 0 ? 1.5 : 1 / 1.5, ...coordinates(event, plot)));
+      if (delta) zoom(delta > 0 ? 1.5 : 1 / 1.5, ...coordinates(event, plot));
     } else move(panView(area, event.deltaX / 850, event.deltaY / 850));
   }, { passive: false });
   plot.addEventListener("keydown", (event) => {
     const pans = { ArrowUp: [0, -0.2], ArrowDown: [0, 0.2], ArrowLeft: [-0.2, 0], ArrowRight: [0.2, 0] };
-    if (Object.hasOwn(pans, event.key)) move(panView(area, ...pans[event.key]));
-    else if (event.key === "+" || event.key === "=") move(zoomView(area, 0.5));
-    else if (event.key === "-" || event.key === "−") move(zoomView(area, 2));
+    if (tool === "Reference" && (event.key === " " || Object.hasOwn(pans, event.key))) {
+      const [dx, dy] = pans[event.key] || [0, 0];
+      cursor = [Math.max(0, Math.min(WIDTH - 1, cursor[0] + dx * 5)), Math.max(0, Math.min(HEIGHT - 1, cursor[1] + dy * 5))];
+      slice.point(...cursor, event.key === " ");
+    } else if (Object.hasOwn(pans, event.key)) move(panView(area, ...pans[event.key]));
+    else if (event.key === "+" || event.key === "=") zoom(0.5);
+    else if (event.key === "-" || event.key === "−") zoom(2);
     else if (event.key === "Enter") list.querySelector("button")?.focus();
     else return;
     event.preventDefault();

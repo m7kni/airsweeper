@@ -25,6 +25,7 @@ import { ApiError, get } from "./api.js";
 import { edit } from "./dialog.js";
 import { h, styles } from "./dom.js";
 import { editEvents } from "./editing.js";
+import { nextChange, version } from "./events.js";
 import { redraw } from "./focus.js";
 import { count, hz, mhz, seconds } from "./format.js";
 import { roleName, schemeName, statusName } from "./names.js";
@@ -32,6 +33,7 @@ import { icon } from "./icons.js";
 import { anchor, badge, button, check, CHECKS, chip, field, note } from "./parts.js";
 import { itemList, itemRow, table, tableRow } from "./rows.js";
 import { message } from "./states.js";
+import { singleKeysEnabled } from "./shortcuts.js";
 import { date, dateOf, day, full, time, zone } from "./time.js";
 import { playButton } from "../panel/conversation.js";
 
@@ -89,7 +91,7 @@ export function question(filters) {
     made[key] = value;
   };
   for (const [name, given] of Object.entries(filters)) {
-    for (const value of name === "q" || name === "mode" ? [] : values(given)) {
+    for (const value of ["q", "mode", "hybrid"].includes(name) ? [] : values(given)) {
       if (Object.hasOwn(LISTS, name)) add(LISTS[name], value);
       else if (Object.hasOwn(RANGES, name)) once(name, RANGES[name], range(name, value));
       else if (PLACES.includes(name)) add("words", { text: value, place: name });
@@ -117,7 +119,7 @@ const ITEMS = {
   row: (row, extra) => asRow(row, extra), title: (row) => title(row), picks: (row) => [{ key: row.key, rec: row.recording }],
 };
 
-export const firstPage = (filters, signal, { path } = ITEMS) => get(path, { ...question(filters), limit: PAGE }, signal);
+export const firstPage = (filters, signal, { path, sort } = ITEMS) => get(path, { ...question(filters), sort, limit: PAGE }, signal);
 
 const titles = new Map(); // the plain names of types, as the service gave them
 const typeName = (type) => titles.get(type) || type;
@@ -257,13 +259,6 @@ const COUNTS = (one, items = (n) => many(n, one)) => ({
   failed: () => "Not counted",
 });
 
-/** Resolves after ms, or at once when the signal stops. */
-const rest = (ms, signal) =>
-  new Promise((done) => {
-    const timer = setTimeout(done, ms);
-    signal.addEventListener("abort", () => { clearTimeout(timer); done(); }, { once: true });
-  });
-
 /**
  * fixed: filters that the screen itself sets, such as {kind: "message"}.
  * endpoint: a Search-compatible address for rows; counts and arrivals still use Search.
@@ -275,14 +270,16 @@ const rest = (ms, signal) =>
  * answered(reply, signal): told about the first page, once its rows are drawn, and again each time
  *   the list goes on after pause(), because that stopped the signal and all that was asked with it.
  * of: what the list holds, such as conversations. Without it, items.
+ * decorate(element, items): add an indicator to a new row. pauseArrivals(): defer polling.
  *
  * Call pause() from the screen's leave() and resume() from its resume(). A list that was thrown away
  * stops on its own.
  */
-export function resultList(ctx, { fixed = {}, first, open, refused, answered, of = ITEMS, endpoint = of.path, grid } = {}) {
+export function resultList(ctx, { fixed = {}, first, open, refused, answered, of = ITEMS, endpoint = of.path, grid, decorate, pauseArrivals } = {}) {
   styles("screens/search.css");
   const counts = COUNTS(of.one);
   const callList = ctx.address.screen === "calls";
+  const sort = ctx.address.screen === "search" ? ctx.address.sort : undefined;
   const address = change(ctx.address, { item: undefined, filters: fixed });
   const { filters } = address;
   const to = (screen, next) => link(screen, { ...address, tab: undefined, filters: next });
@@ -304,7 +301,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   const list = grid ? table({ label: grid.label, columns, rows: [] }) : itemList([]);
   const rows = grid ? list.querySelector("tbody") : list;
   const foot = h("div", { class: "foot" });
-  const node = h("div", { class: "results" }, chips, notes, bar, list, foot);
+  const node = h("div", { class: "results" }, chips, notes, of.header, bar, list, foot);
   // Counts, notices and actions can wrap independently of the viewport width.
   const size = new ResizeObserver(() => node.style.setProperty("--rbar-height", `${bar.offsetHeight}px`));
   size.observe(bar, { box: "border-box" });
@@ -320,7 +317,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
 
   const begin = () => ({
     after: undefined, shown: 0, want: restoring?.depth || PAGE, held: false, back: null, behind: false, loading: false, empty: null, reply: null, trouble: null,
-    historical: { state: "pending" }, omitted: { state: "pending" }, count: { state: "pending" }, routine: { state: "pending" }, news: "", due: Date.now() + LOOK_AGAIN,
+    historical: { state: "pending" }, omitted: { state: "pending" }, count: { state: "pending" }, routine: { state: "pending" }, news: "", due: Date.now() + LOOK_AGAIN, arrivals: version("arrival"),
   });
 
   // ---- The filters in use
@@ -347,7 +344,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       const write = (centre, tolerance) => show((now) => ({ ...now, q: retype(q, at, `freq:${mhz(centre).replace(" MHz", "")}${tolerance ? `~${tolerance / 1e3}kHz` : ""}`) }));
       return pill(label, () => show((now) => ({ ...now, q: retype(q, at) })), exact && (() => editFrequency(exact, write)));
     });
-    const set = Object.entries(own).filter(([name]) => name !== "q" && !Object.hasOwn(fixed, name)).flatMap(([name, list]) =>
+    const set = Object.entries(own).filter(([name]) => name !== "q" && name !== "hybrid" && !Object.hasOwn(fixed, name)).flatMap(([name, list]) =>
       list.map((value) => {
         const others = (now) => (now[name] || []).filter((one) => one !== value);
         const exact = name === "freq" && /^\d+(~\d+)?$/.test(value) && frequency(value);
@@ -416,7 +413,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     const again = (name, aria) => run[name].state === "failed" && run.trouble?.code !== "list_expired" &&
       button("Count again", () => { run[name] = { state: "pending" }; tally(); }, { cls: "link", name: `count again: ${name}`, aria });
     redraw(() => total.replaceChildren(...[counts[state](progress), again("count")].flat().filter(Boolean)));
-    total.dataset.state = state;
+    total.dataset.state = run.reply?.preview ? "preview" : state;
     const left = callList ? run.omitted : run.routine;
     const words = left.count > 0 && left.state in counts && left.state !== "failed" && left.state !== "pending";
     const more = left.state === "at least" ? "+" : "";
@@ -442,8 +439,12 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   /** What an action gets. The marker lets it freeze the very list that is on the page. */
   function target() {
     if (picks.size) {
-      const items = [...picks.values()].flat();
-      return { items, count: items.length, address };
+      // Different readings can include the same hearing. Act on it only once.
+      const unique = new Map();
+      for (const group of picks.values()) {
+        for (const item of group) unique.set(`${item.key} ${item.rec}`, item);
+      }
+      return { items: [...unique.values()], count: unique.size, address };
     }
     // Only a list of items knows how many items all its matches are.
     const known = of === ITEMS && run.count.state === "exact";
@@ -470,13 +471,23 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       const items = given.items.filter((item) => playable.has(item));
       targets.queue = items.length ? { ...given, items, count: items.length } : null;
     }
-    const buttons = run.shown ? actionButtons(given, { targets }) : [];
+    // Relevance-ranked groups are not the ordinary search freeze target.
+    const buttons = run.shown && (!of.page || given.items) ? actionButtons(given, { targets }) : [];
     const words = given.items ? "With the selected items" : given.count === null ? "With every match, however many" : `With all ${many(given.count, of.one)}`;
     redraw(() => acts.replaceChildren(h("span", { class: "quiet small" }, words), ...buttons));
     acts.hidden = !buttons.length;
   }
 
+  let lastPick;
+  rows.addEventListener("keydown", (event) => {
+    if (event.key !== "x" || event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.isComposing ||
+      !singleKeysEnabled() || !event.target.closest("[data-open], .pick")) return;
+    event.preventDefault();
+    event.target.closest("[data-key]")?.querySelector(".pick input")?.click();
+  });
+
   function pickAll(on) {
+    lastPick = undefined;
     lost = false;
     picks.clear();
     for (const box of boxes()) {
@@ -488,14 +499,24 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   }
 
   function pickBox(row) {
-    const id = `${row.key} ${row.recording}`; // one key can be in two recordings
+    const id = of.selectionId ? of.selectionId(row) : `${row.key} ${row.recording}`;
     const box = h("input", {
       type: "checkbox", value: id, "aria-label": `Select: ${of.title(row).slice(0, 60)}`, "data-name": "select",
       disabled: Boolean(restoring),
-      on: { change: () => {
+      on: { click: (event) => {
         lost = false;
-        if (box.checked) picks.set(id, box.items);
-        else picks.delete(id);
+        let range = [box];
+        if (event.shiftKey && lastPick && rows.contains(lastPick)) {
+          const shown = boxes();
+          const start = shown.indexOf(lastPick), end = shown.indexOf(box);
+          range = shown.slice(Math.min(start, end), Math.max(start, end) + 1);
+        }
+        lastPick = box;
+        for (const one of range) {
+          one.checked = box.checked;
+          if (one.checked) picks.set(one.value, one.items);
+          else picks.delete(one.value);
+        }
         remember();
         drawPicks();
       } },
@@ -547,6 +568,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   function footer() {
     if (run.trouble) return trouble(run.trouble);
     if (!run.reply) return message("loading");
+    if (run.reply.preview) return h("div");
     if (run.after === null) {
       if (!run.shown) return nothing();
       const more = run.behind || run.loading;
@@ -558,7 +580,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       return h("div", { class: "center quiet looking" }, run.shown ? "" : "Nothing found yet. ", `${looked()} Still looking. `, stop);
     }
     const next = () => { run.want = run.shown + PAGE; run.asked = true; look(); };
-    return h("div", { class: "center" }, button("Show more", next, { name: "more" }), h("span", { class: "quiet small" }, ` ${count(run.shown)} shown`));
+    return h("div", { class: "center" }, button(of.more || "Show more", next, { name: "more" }), h("span", { class: "quiet small" }, ` ${count(run.shown)} shown`));
   }
 
   function trouble(error) {
@@ -587,20 +609,21 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       picks.clear();
       redraw(() => rows.replaceChildren());
       node.removeAttribute("aria-busy");
-      bar.hidden = false;
+      bar.hidden = Boolean(reply.preview);
       drawChips();
       notes.replaceChildren(...reply.notes.map((text) => note(text)));
     }
     const made = reply.items.map((row) => grid
       ? tableRow(row, columns, { key: row.key, rec: row.recording })
       : of.row(row, { before: pickBox(row) }));
+    if (decorate) made.forEach((element, i) => decorate(element, of.picks(reply.items[i])));
     rows.append(...made);
     if (run.asked && made.length) made[0].querySelector("[data-open]").focus({ preventScroll: true });
     if (made.length) run.asked = false;
     Object.assign(run, { shown: run.shown + made.length, after: reply.after, back: reply.searched_back_to, loading: reply.loading, empty: run.empty || reply.empty });
     run.behind ||= reply.indexing;
     // At the end the list itself is the count.
-    if (run.after === null) run.count = { state: run.behind ? "stale" : "exact", count: run.shown };
+    if (run.after === null || of.page) run.count = { state: run.after ? "at least" : run.behind ? "stale" : "exact", count: run.shown };
     drawCounts();
     if (restoring && (run.shown >= run.want || run.after === null)) recover();
     else if (made.length && run.shown > PAGE) remember();
@@ -617,7 +640,9 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
         const early = first;
         first = undefined;
         const { reply: known, after } = run;
-        const reply = await (early || (known ? get(endpoint, { ...question(filters), after, limit: run.want - run.shown }, signal) : firstPage(filters, signal, { path: endpoint })));
+        const reply = await (of.page ? of.page(early, after, signal) : early || (known
+          ? get(endpoint, { ...question(filters), sort, after, limit: run.want - run.shown }, signal)
+          : firstPage(filters, signal, { path: endpoint, sort })));
         if (signal.aborted) return;
         took(reply);
         if (!known) answered?.(reply, signal);
@@ -646,6 +671,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   /** Counts come after the rows, so that a slow one never holds them up. They are of this very list:
    *  what arrives later is news, and in no number here. */
   function tally() {
+    if (of.page) return;
     drawCounts();
     reckon("count");
     reckon(callList ? "omitted" : "routine");
@@ -686,13 +712,15 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
 
   /** New arrivals are only announced. The rows stay where they are until the reader asks. */
   async function watch() {
+    if (of.page) return;
     const mine = live;
     if (!mine || mine.watching) return;
     mine.watching = true;
     while (!mine.signal.aborted) {
-      await rest(run.due - Date.now(), mine.signal); // the time goes on while another screen is open
+      if (run.arrivals === version("arrival")) await nextChange("arrival", mine.signal, run.due - Date.now());
       if (mine.signal.aborted) return;
-      if (document.hidden) {
+      run.arrivals = version("arrival");
+      if (document.hidden || pauseArrivals?.()) {
         run.due = Date.now() + LOOK_AGAIN;
         continue;
       }

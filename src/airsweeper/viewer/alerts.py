@@ -7,6 +7,7 @@ time indexes. No event number leaves the statement that resolves the copies.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -230,7 +231,15 @@ async def evaluate(
     deferred = items.DEFERRED if follow else "ARRAY[]::jsonb[]"
     sample = f"""jsonb_build_object('key',key,'recording',replace(recording::text,'-',''),
         'kind',kind,'t',t,'freq_hz',freq_hz,'type',protocol,'first',{labels})"""
-    if local:
+    # While snoozed keep the ordinary receipts, but do not add even a copy
+    # to the unread set: separating it later must not resurrect a match.
+    if (
+        local
+        and (until := rule.get("snoozed_until"))
+        and datetime.fromisoformat(until) > datetime.now(UTC)
+    ):
+        unseen = "WHERE FALSE"
+    elif local:
         # A receipt can belong to a baseline, a seen item or a still unread one.
         # Only the last can gain a matching copy. Keep it for later choices or
         # splits, inheriting the original's delivery state even before the next tick.

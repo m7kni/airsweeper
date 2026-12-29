@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
+from airsweeper import telemetry
 from airsweeper.viewer.errors import Problem
 
 HEADER = "X-Airsweeper-Viewer"  # the service answers nobody else
@@ -44,7 +45,9 @@ class Live:
     def __init__(self, address: str) -> None:
         self._address = urlsplit(address)
 
-    async def _send(self, method: str, path: str, body: bytes = b"") -> _Reply:
+    async def _send(
+        self, method: str, path: str, body: bytes = b"", *, control: bool = False
+    ) -> _Reply:
         host = self._address.hostname
         if not host:
             raise off("No live radio service is set up.")
@@ -65,6 +68,15 @@ class Live:
                 "Content-Type: application/json",
                 f"Content-Length: {len(body)}",
             ]
+            if control and telemetry.enabled():
+                from opentelemetry.trace.propagation.tracecontext import (
+                    TraceContextTextMapPropagator,
+                )
+
+                carrier: dict[str, str] = {}
+                TraceContextTextMapPropagator().inject(carrier)
+                if parent := carrier.get("traceparent"):
+                    lines.append(f"traceparent: {parent}")
             writer.write("\r\n".join([*lines, "", ""]).encode("ascii") + body)
             async with asyncio.timeout(REPLY_S):
                 await writer.drain()
@@ -105,7 +117,9 @@ class Live:
         raise Problem(code, message, reply.status)
 
     async def ask(self, method: str, path: str, body: Any = None) -> dict[str, Any]:
-        reply = await self._send(method, path, b"" if body is None else json.dumps(body).encode())
+        reply = await self._send(
+            method, path, b"" if body is None else json.dumps(body).encode(), control=True
+        )
         return await self._read(reply)
 
     async def stream(self, path: str, kind: str) -> AsyncIterator[bytes]:
@@ -117,6 +131,7 @@ class Live:
         return self._pieces(reply)
 
     async def _pieces(self, reply: _Reply) -> AsyncIterator[bytes]:
+        first = telemetry.enabled()
         try:
             with suppress(OSError, TimeoutError):
                 while True:
@@ -124,6 +139,11 @@ class Live:
                         piece = await reply.reader.read(65_536)
                     if not piece:
                         return
+                    if first:
+                        from opentelemetry.trace import get_current_span
+
+                        get_current_span().add_event("radio.live.stream.first_byte")
+                        first = False
                     yield piece
         finally:
             reply.close()

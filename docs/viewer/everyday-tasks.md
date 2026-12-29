@@ -16,6 +16,14 @@ Open **Calls** and choose **Calls** rather than **Conversations**. Choose **Yest
 
 The player starts with the conversation, not necessarily the matching call. Look for the line where your time range starts. A reply with no stored sound can still appear in the list.
 
+Choose a timed phrase to hear it again. **Edit transcript** keeps your correction beside the automatic reading. Choose **Undo** to remove your change.
+
+To compare receivers, choose **Play** beside a reception. **Switch reception** keeps your place in the call. **Prefer** changes which copy the conversation uses. Under **Audio controls** you can repeat a call, download its sound or copy the link to a particular moment. Only share it with someone who should have access to the viewer. The filters and volume apply in this browser, not to the stored sound. Long files play without the waveform or silence skipping.
+
+## Catch up on calls
+
+Choose **Play all** in **Calls** or **Following**. **Hold** keeps the same group or channel. **Avoid** leaves it out for the time you choose. **Clear scanner choices** removes both restrictions. These choices and the **Played** marks belong to this tab. Hearing a call does not mark it as seen for anyone else.
+
 ## Find everything one radio did
 
 In **Search**, enter an identity such as `dmr-radio::EX-101`. Choose **All activity** for the right system. The same number on another system can belong to a different radio. Compare the total with the list and choose **Show them** to include hidden routine frames. See [One radio or device](identities.md) for how the viewer separates identities.

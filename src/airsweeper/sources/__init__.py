@@ -33,6 +33,11 @@ class Locked:
         self._source, self.held = source, held
         self._session: SourceSession | None = None
 
+    @property
+    def streaming(self) -> bool:
+        """Only file-only drivers need the legacy live capture adapter."""
+        return isinstance(self._source, _Streaming)
+
     def start(self, config: SessionConfig) -> SourceSession:
         """Start a continuous stream under this radio's existing claim."""
         if not isinstance(self._source, _Streaming):

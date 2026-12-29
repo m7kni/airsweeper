@@ -43,7 +43,7 @@ _HISTORY = {
     "edit": either(
         obj(kind=S, subject=S, value=ANY, optional={"tag": S, "was": ANY}),
         obj(kind=enum("link")),
-        obj(kind=enum("rule", "veto"), name=S, version=I),
+        obj(kind=enum("rule", "veto"), name=S, version=I, optional={"removed": B}),
     ),
     "job": nullable(UUID),
     "summary": S,
@@ -96,6 +96,8 @@ _FILTERS = {
     "description": "Viewer address fields, each with its list of values.",
 }
 _SAVED = {"name": _NAME, "filters": _FILTERS}
+_TAG_ACTION = enum("rename", "merge", "delete")
+_TAG_OPTIONS = {"name": _NAME, "target": UUID}
 _RULE = {"name": _NAME, "tag": _NAME, "enabled": B}
 _DRAFT = {
     **_RULE,
@@ -364,7 +366,25 @@ OPERATIONS = {
     "POST /changes/{id}/undo": op(ref("Turn"), responses=_TURN),
     "POST /changes/{id}/redo": op(ref("Turn"), responses=_TURN),
     "POST /changes/{id}/retry": op(_QUEUED, status=202),
-    "GET /edits/tags": op(obj(tags=arr(obj(id=UUID, name=S, items=I)))),
+    "GET /edits/tags": op(obj(tags=arr(obj(id=UUID, name=S, items=I)), writable=B)),
+    "POST /edits/tags/{id}/preview": op(
+        obj(
+            token=S,
+            action=_TAG_ACTION,
+            old=S,
+            new=nullable(S),
+            target=nullable(UUID),
+            items=I,
+            references=I,
+        ),
+        body=obj(action=_TAG_ACTION, optional=_TAG_OPTIONS),
+        description="Rename with name, merge into target, or delete an unreferenced tag.",
+    ),
+    "POST /edits/tags/{id}/save": op(
+        obj(change=UUID),
+        body=obj(action=_TAG_ACTION, token=S, optional=_TAG_OPTIONS),
+        description="Repeat the preview with its token. Shared changes cannot be undone in parts.",
+    ),
     "GET /edits/names": op(obj(names=arr(obj(id=S, scheme=S, network=S, value=S, name=S)))),
     "GET /edits/suggestions": op(
         obj(writable=B, suggestions=arr(ref("NameSuggestion"))),
@@ -442,6 +462,11 @@ OPERATIONS = {
         ref("RuleResult"),
         body=obj(**_DRAFT, id=UUID, token=S, optional=_OPTIONS),
         description="Repeat your draft with the preview's rule id and token. Preview again on 409.",
+    ),
+    "DELETE /rules/{id}": op(
+        obj(change=UUID),
+        body=obj(version=I),
+        description="Remove a disabled rule at its displayed version. Undo through History.",
     ),
     "POST /rules/{id}/exclude": op(
         obj(change=UUID),

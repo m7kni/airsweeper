@@ -169,6 +169,8 @@ The following settings use the table names shown above. There is no default loca
 | `radio.ka9q_ssrc` | required for `ka9q` | Positive 32-bit RTP source number. |
 | `radio.ka9q_centre_hz` | required for `ka9q` | Fixed centre frequency of the incoming stream. Set `rate_hz` to its complex sample rate too. |
 | `radio.serial` | `""` | Radio serial. |
+| `radio.pre_trigger_s` | `30.0` | Seconds of IQ history for live clips and the interactive agent. Zero disables history. Live clips include up to half their requested duration from history. |
+| `radio.history_bytes` | `512000000` | Maximum bytes of IQ history on this radio. The agent stores eight bytes per sample. Live use keeps the native sample format. |
 | `radio.rate_hz` | `0` | Sample rate; zero selects the radio's best rate. |
 | `radio.gain` | `"auto"` | Automatic or numeric gain. |
 | `radio.antenna_type` | empty | Generic antenna type: `dipole`, `monopole`, `biconical`, `loop`, `discone`, `yagi` or `vertical`. No identifying model text. |

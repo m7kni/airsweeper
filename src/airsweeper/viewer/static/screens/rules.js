@@ -1,9 +1,11 @@
 // The editor uses the same address filters and question as Search. Only a successful
 // preview of this exact draft can arm Save. Late replies cannot re-arm a changed form.
 import { link } from "../core/address.js";
-import { get } from "../core/api.js";
+import { get, send } from "../core/api.js";
+import { edit } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { edited, editEvents, historyLink, itemLink, put } from "../core/editing.js";
+import { redraw } from "../core/focus.js";
 import { count, mhz } from "../core/format.js";
 import { anchor, button, check, chip, field } from "../core/parts.js";
 import { describe, question } from "../core/results.js";
@@ -144,6 +146,48 @@ function editor(ctx, rule) {
 function render(view, ctx) {
   const out = h("section", { class: "rule-body" }, message("loading"));
   view.append(...ctx.head("Preview the effect on existing items. Active rules also check new recordings."), out);
+  async function toggle(rule, action, trigger) {
+    if (trigger.hasAttribute("aria-disabled")) return;
+    trigger.setAttribute("aria-disabled", "true");
+    // Use the exact saved predicate, not a new interpretation of the displayed search.
+    const { id, version, name, tag, filters, filter, zone } = rule;
+    const draft = { id, version, name, tag, filters, enabled: !rule.enabled, search: { filter, zone } };
+    try {
+      const { token, lists } = await put("/rules/preview", draft);
+      if (!trigger.isConnected || ctx.signal.aborted) return;
+      const matches = lists.add.count + lists.already.count + lists.excluded.count;
+      const amount = (n, label) => `${count(n)} ${label}${n === 1 ? "" : "s"}`;
+      const summary = draft.enabled ? `${amount(matches, "matching item")}; ${amount(lists.add.count, "tag")} to add.`
+        : `${amount(lists.remove.count, "tag")} to remove. Other sources keep their tags.`;
+      let saved = false;
+      const dialog = edit({ title: `${action}: ${name}`, body: h("p", {}, summary), save: action, onSave: async () => {
+        const reply = await put("/rules/save", { ...draft, token });
+        saved = true;
+        edited();
+        toast(draft.enabled ? "Rule turned on." : "Rule turned off.",
+          reply.change && { label: "History", run: () => ctx.go(historyLink(reply.change)) });
+      } });
+      dialog.addEventListener("close", () => { if (saved && out.isConnected) load(); }, { once: true });
+    } catch (error) {
+      if (ctx.signal.aborted) return;
+      toast(error.message);
+      if (error.status === 409) load();
+    } finally {
+      trigger.removeAttribute("aria-disabled");
+    }
+  }
+  function remove(rule) {
+    let removed = false;
+    const dialog = edit({ title: `Remove ${rule.name}?`, save: "Remove rule",
+      body: h("p", {}, "This rule is off. Its history and previous edits will stay. You can undo this in History."),
+      onSave: async () => {
+        const { change } = await send("DELETE", `/rules/${rule.id}`, { version: rule.version });
+        removed = true;
+        edited();
+        toast("Rule removed.", { label: "History", run: () => ctx.go(historyLink(change)) });
+      } });
+    dialog.addEventListener("close", () => { if (removed && out.isConnected) load(); }, { once: true });
+  }
   async function load() {
     try {
       const { rules, writable } = await get("/rules", {}, ctx.signal);
@@ -155,13 +199,17 @@ function render(view, ctx) {
         out.replaceChildren(edit.body);
         return;
       }
-      out.replaceChildren(h("div", { class: "acts" }, writable ? anchor("New rule", link("rules", { tab: "new" }), { cls: "btn main" }) : "Editing is not set up.", anchor("Open Search", link("search"))),
-        rules.length ? h("ul", { class: "plain card rule-list" }, rules.map((one) => h("li", {},
-          h("b", {}, `${one.name} · v${one.version}`), chip(one.tag), one.enabled ? "On" : "Off",
-          writable && anchor("Create alert", link("alerts", { tab: "new", filters: one.filters }), { cls: "btn small", aria: `Create alert for ${one.name}` }),
-          anchor("See matches", link("search", { filters: one.filters }), { cls: "btn small" }),
-          writable && anchor("Edit", link("rules", { tab: "edit", filters: { rule: one.id } }), { cls: "btn small", aria: `Edit ${one.name}` }))))
-          : message("empty", { title: "No automatic rules yet", text: "Try a search, then choose Make a rule above the results." }));
+      redraw(() => out.replaceChildren(h("div", { class: "acts" }, writable ? anchor("New rule", link("rules", { tab: "new" }), { cls: "btn main" }) : "Editing is not set up.", anchor("Open Search", link("search"))),
+        rules.length ? h("ul", { class: "plain card rule-list" }, rules.map((one) => {
+          const action = one.enabled ? "Turn off" : "Turn on";
+          return h("li", {},
+            h("b", {}, `${one.name} · v${one.version}`), chip(one.tag), one.enabled ? "On" : "Off",
+            writable && button(action, ({ currentTarget }) => toggle(one, action, currentTarget), { cls: "small", name: `Toggle rule ${one.id}` }),
+            writable && !one.enabled && button("Remove rule", () => remove(one), { cls: "small" }),
+            writable && anchor("Create alert", link("alerts", { tab: "new", filters: one.filters }), { cls: "btn small", aria: `Create alert for ${one.name}` }),
+            anchor("See matches", link("search", { filters: one.filters }), { cls: "btn small" }),
+            writable && anchor("Edit", link("rules", { tab: "edit", filters: { rule: one.id } }), { cls: "btn small", aria: `Edit ${one.name}` }));
+        })) : message("empty", { title: "No automatic rules yet", text: "Try a search, then choose Make a rule above the results." })));
     } catch (error) {
       if (!ctx.signal.aborted) out.replaceChildren(message("error", { text: error.message, actions: [button("Try again", load)] }));
     }

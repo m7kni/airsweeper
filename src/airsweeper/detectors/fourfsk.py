@@ -1,9 +1,10 @@
 """Digital voice on 4-level FSK and its relatives: DMR, dPMR, NXDN, P25, YSF, D-STAR and M17.
 
-Standards: ETSI TS 102 361-1 V2.5.1 and 102 361-2 (DMR), ETSI TS 102 658 V2.6.1 (dPMR), NXDN TS 1-A
-version 1.3, TIA-102.BAAA-A (P25 phase 1), JARL D-STAR technical requirements, Yaesu Amateur Radio
-Digital Specifications 1.02 (YSF) and the M17 specification 2.2. The sync word and slot order of P25
-phase 2 are as op25 documents them.
+Standards: ETSI TS 102 361-1 V2.5.1, 102 361-2 and 102 361-4 (DMR), ETSI TS 102 658 V2.6.1 (dPMR),
+NXDN TS 1-A version 1.3, TIA-102.BAAA-A (P25 phase 1), JARL D-STAR technical requirements, Yaesu
+Amateur Radio Digital Specifications 1.02 (YSF) and the M17 specification 2.2. The sync word and
+slot order of P25 phase 2 are as op25 documents them. Motorola's Restricted Access to System check
+and default word follow US patent 8,914,699 B2 (application 2013/0288643) and DSD-FME.
 
 A few seconds of the channel are turned into frequency against time. A sync word is found by
 correlation that ignores level and offset, so a tuning error does no harm. Each sync word then gives
@@ -12,10 +13,11 @@ the level spacing, the centre and the polarity for reading the symbols that foll
 
 from __future__ import annotations
 
+import binascii
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from functools import cache, partial
+from functools import cache, lru_cache, partial
 from itertools import pairwise
 
 import numpy as np
@@ -509,6 +511,57 @@ def reed_solomon_passes(data: Ints) -> bool:
     return True
 
 
+# Motorola's Restricted Access to System keeps the message in clear. Its check also covers the first
+# octets of an access word, and all 104 bits are put in an order that the word sets. The reserved
+# bit R(2) marks such a block. Method: US patent 8,914,699 B2 (application 2013/0288643) and
+# DSD-FME (ISC), whose public source also gives this word: the vendor's default, not the choice of
+# any one system.
+DMR_ACCESS_WORD = bytes.fromhex("6df241bc4ae2ec")
+DMR_RESTRICTED = (1, 0, 0)  # R(2), R(1) and R(0)
+
+
+@lru_cache(maxsize=32)
+def _dmr_access_order(word: bytes) -> NDArray[np.intp]:
+    """Take the bits off a ring. The last four octets of the word give the step."""
+    step = int.from_bytes(word[3:])
+    ring = list(range(104))
+    order: list[int] = []
+    at = 0
+    while ring:
+        at = (at + step) % len(ring)
+        order.append(ring.pop(at))
+    return np.array(order, dtype=np.intp)
+
+
+def dmr_access_data(message: bytes, word: bytes = DMR_ACCESS_WORD) -> bytes:
+    """The 13 octets that a restricted check covers."""
+    data = np.frombuffer(message + word[: 13 - len(message)], np.uint8)
+    return np.packbits(np.unpackbits(data)[_dmr_access_order(word)]).tobytes()
+
+
+def dmr_crc_passes(data: bytes, raw: bytes, mask: int) -> bool:
+    """Whether the CRC-16 of data matches the masked check in the last two octets of raw."""
+    return binascii.crc_hqx(data, 0) ^ 0xFFFF ^ mask == int.from_bytes(raw[10:])
+
+
+def dmr_restricted_control(rows: Ints, word: bytes = DMR_ACCESS_WORD) -> Ints | None:
+    """The link control of a marked voice header, once its Reed-Solomon check passes."""
+    data = number(rows[3:].reshape(12, 8))
+    covered = np.frombuffer(dmr_access_data(data[:9].astype(np.uint8).tobytes(), word), np.uint8)
+    checked = np.concatenate([covered.astype(data.dtype), data[9:] ^ 0x96])
+    return data[:9] if reed_solomon_passes(checked) else None
+
+
+def _dmr_csbk_passes(rows: Ints) -> bool:
+    """Whether a CSBK passes the standard CRC-16, or the default restricted check when marked."""
+    raw = np.packbits(rows[3:]).tobytes()
+    if dmr_crc_passes(raw[:10], raw, 0xA5A5):
+        return True
+    return tuple(rows[:3].tolist()) == DMR_RESTRICTED and dmr_crc_passes(
+        dmr_access_data(raw[:10]), raw, 0xA5A5
+    )
+
+
 def _header_control(info: Ints) -> Ints | None:
     """The nine bytes of link control in a voice header, if the Reed-Solomon check passes."""
     data = number(info.reshape(12, 8))
@@ -527,8 +580,11 @@ def _embedded_control(parts: list[Ints]) -> Ints | None:
 
 
 def _is_private(control: Ints) -> bool | None:
-    """The privacy bit in the service options of a group or unit call (TS 102 361-2 7.2.1)."""
-    if control[0] & 0x3F not in (0, 3) or control[1] != 0:
+    """The privacy bit in the service options of a group or unit call (TS 102 361-2 7.2.1).
+
+    Motorola's own group and unit calls (feature set 16) keep the standard layout.
+    """
+    if control[0] & 0x3F not in (0, 3) or control[1] not in (0, 16):
         return None
     return bool(control[2] & 0x40)
 
@@ -579,14 +635,17 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
             busy.add(slot)
         if kind not in (1, 3) or sum(controls.values()) > 60:
             continue
-        info = block_decode(np.append(bits[:98], bits[166:]))
-        if info is None:
+        rows = block_rows(np.append(bits[:98], bits[166:]))
+        if rows is None:
             continue
+        info = rows[3:]
         if kind == 1:
             header = _header_control(info)
+            if header is None and tuple(rows[:3].tolist()) == DMR_RESTRICTED:
+                header = dmr_restricted_control(rows)
             if header is not None:
                 private.append(_is_private(header))
-        elif crc16(info[:80]) ^ 0xFFFF ^ 0xA5A5 == number(info[80:]):
+        elif _dmr_csbk_passes(rows):
             controls[int(number(info[2:8])), int(number(info[8:16]))] += 1
     known = [value for value in private if value is not None]
     if kinds[0]:  # a header that exists only to carry the settings of a cipher
@@ -638,12 +697,13 @@ def read_dmr(bank: Bank) -> DmrReading | None:
     return max(readings, key=lambda reading: reading.votes)
 
 
-# TS 102 361-4 table B.1: only a control channel announces itself with Aloha or a broadcast
+# TS 102 361-4 table B.1: only a control channel announces itself with Aloha or a broadcast.
+# Motorola Capacity Max uses feature set 16 on its Aloha control blocks.
 ALOHA, BROADCAST = 0x19, 0x28
 
 
 def tier3_blocks(reading: DmrReading) -> int:
-    return reading.controls[ALOHA, 0] + reading.controls[BROADCAST, 0]
+    return reading.controls[ALOHA, 0] + reading.controls[ALOHA, 16] + reading.controls[BROADCAST, 0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1157,7 +1217,7 @@ class DigitalVoice:
     """One detector for all these modes, because "none of them" is a finding too."""
 
     name = "fourfsk"
-    version = 2
+    version = 3
     scope = "channel"
     types = ("dmr", "dpmr", "nxdn", "p25-1", "p25-2", "ysf", "dstar", "m17", "digital-voice")
     needs = ()

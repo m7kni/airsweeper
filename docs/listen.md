@@ -169,6 +169,13 @@ An untimed decoder event needs a known source and destination and one
 matching WAV. The reader also checks the event’s slot and colour code
 where available.
 
+In burst F, the EMB field with PI set and LCSS zero signals a single Reverse
+Channel fragment (ETSI TS 102 361-1 V2.6.1, clauses 9.3.2 and 6). It does not
+indicate encryption or replace the checked link from bursts B through E.
+The reader keeps the older, conservative interpretation of an exact indication
+on those link fragments. A privacy header, a protected link or the decoder’s
+own encryption indication still withholds the audio.
+
 The DMR call field `privacy_evidence` names the checked link, indication or
 copy that decided the verdict. A complete voice superframe can carry a
 checked link after late entry. The privacy header is optional, so its absence
@@ -264,13 +271,29 @@ reader tries this form only on a marked block that fails the standard check, and
 vendor’s default word, which [DSD-FME](https://github.com/lwvmobile/dsd-fme/blob/audio_work/src/crypt-md5.c)
 publishes. It covers control blocks, data headers, privacy headers, voice headers and terminators.
 Such a row has `access_restricted`. This is not encryption, which is still read from the message
-itself. Embedded link control and multi-block headers of this form are not read. The data, privacy
-and voice headers have only been tested on made-up transmissions.
+itself. Embedded link control, multi-block control headers and confirmed data blocks of this form
+are not read, as neither DSD-FME nor US patent 8,914,699 B2 confirms their check. The data,
+privacy and voice headers have only been tested on made-up transmissions.
 
 On a system with a word of its own, every such message counts as a failed CRC, and the reader
 saves nothing of it. Clear signals with failures only point to this. Weak signals fail now and
 then and pass in between. If you run that system, or may test it, and you were given its word,
 put the word in a keyring.
+
+### Unverified data announcements
+
+Where a system uses a custom access word or a signalling CRC fails, the reader still keeps
+corroborated `data preamble` and IP `packet header` announcements as failed partial rows
+(`partial_decode` with `reason="check_failed"` and `passed=false`). Every kept burst must pass its
+sync, slot code and BPTC(196,96) product code with zero bit errors, carry either clear reserved
+bits or Motorola’s restricted-access mark (`R(2)=1`, stored as `access_restricted`), and match an
+adjacent repeat, preamble countdown or following header on the same slot and colour.
+
+Only announcement fields (`type`, `slot`, `colour`, `group`, `blocks`, plus `packet_format`, `sap`
+and `access_restricted` where set) are kept. Radio addresses, raw check bytes and the data blocks
+that follow are never unpacked, and no party, link, position, measurement or alert comes from such
+a row. Checked bursts always take precedence over partial rows. `listen_dmr.announcement_candidates`
+runs this check on its own, and `listen_dmr.read(..., partial_announcements=False)` turns it off.
 
 ### Use your own access words
 
@@ -563,7 +586,8 @@ stand-in programs, not real recordings or an installed decoder image.
 ### Optional offline aviation readers
 
 `airsweeper detectors` shows which optional programs on PATH pass the offline probe.
-Supply them separately. They are not in the image. Only an explicit mode runs a reader,
+Supply them separately. They are not in the image. `acarsdec` is GPL-2.0-only.
+`dumpvdl2`, `dumphfdl` and `readsb` are GPL-3.0-or-later. Only an explicit mode runs a reader,
 never automatic listening or the harvest. No radio or network feed is needed.
 
 ```console
@@ -588,6 +612,36 @@ seconds for `readsb` and 30 seconds otherwise. A frame crossing a boundary can b
 A failed process fails the stretch. Use the built-in readers for frame timing.
 Tests used stand-ins and invented inputs, not installed binaries or hardware.
 
+### Optional offline file adapters
+
+Use `airsweeper listen` with the channel in MHz, the chosen `--mode`, `--save-data` and a private `--database`.
+The modes are `dab-cli`, `imet4`, `imet54`, `lms6`, `meisei`, `iridium-sniffer` and `inmarsat-sniffer`.
+The last two select the alternative file readers without changing the default satellite readers.
+Installing these programs does not enable them in a harvest.
+
+From Python, call `read` with a tuned complex IQ array,
+its sample rate in Hz and the mode below. Each result gives the delay in seconds,
+the check name or `None`, and the fields. You supply the programs on `PATH`.
+The [licence table](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md)
+links to the upstream versions. Tests used invented signals and stand-ins only.
+
+* `airsweeper.listen_dab_cli` uses `welle-cli` 2.7 (GPL-2.0-or-later) for `dab-cli`
+  at 2048000 samples per second. It counts services in the first ten seconds at most.
+  It selects no programme and returns no labels or audio.
+* `airsweeper.listen_sonde_cli` uses the GPL-3.0 radiosonde_auto_rx 1.9.1 programs
+  `imet4iq`, `imet54mod`, `lms6Xmod` and `meisei100mod` for `imet4`, `imet54`,
+  `lms6` and `meisei` respectively. Supply 48000 samples per second. You can set
+  `AUTORX_DIR` to the program directory instead. Reports may contain positions and
+  transmitter identifiers. Keep them private.
+* `airsweeper.listen_space_sniffers` takes an extra `centre` keyword in Hz.
+  For `iridium`, use `centre=1624500000` and 1000000 samples per second.
+  `iridium-sniffer` (GPL-3.0-or-later) replaces GNU Radio for broadcast timing.
+  Set `IRIDIUM_PARSER` to the iridium-toolkit parser. For `inmarsat-c`, use
+  12000 samples per second at 1537100000, 1537700000 or 1541450000 Hz.
+  `inmarsat-sniffer` (GPL-3.0-or-later) reports only public SafetyNET service and
+  priority. Its output cannot establish that a checksum was present. Do not use
+  these measurements for safety decisions.
+
 ### Writing results from a recording
 
 The harvest and listen writers share SQLite. Use a stable recording UID or the checksum of the complete input. When neither is known the writer includes the resolved input path. This keeps two recordings with matching clocks and sample counts apart. A move without a checksum can create another recording.
@@ -600,7 +654,7 @@ With both `--database` and `--save-data`, use `--mode ax25` for packet radio, in
 
 With private database output and data saving enabled, `dme` measures pulse pairs and `nav-ident` measures repeated Morse identifiers. These are observations, not navigation advice. For `dvbt-tps`, centre an 8 MHz DVB-T multiplex. The reader saves signalling observations, never programme data.
 
-For `lrpt` and `hrpt`, install SatDump and select a compatible pipeline with `SATDUMP_WEATHER` if needed. The command saves verified PNGs in the private output folder. An explicit private `SATDUMP_PICTURES` folder still takes precedence. A picture without enough checked transfer frames is not published.
+For `lrpt` and `hrpt`, install SatDump (GPL-3.0) and select a compatible pipeline with `SATDUMP_WEATHER` if needed. These modes and `orbcomm` use the SatDump 2.0 `pipeline` command by default. Set `SATDUMP_PIPELINE_STYLE=direct` for the older syntax. The command saves verified PNGs in the private output folder. An explicit private `SATDUMP_PICTURES` folder still takes precedence. A picture without enough checked transfer frames is not published.
 
 The sweep recognises second-generation 406 MHz beacons but reports only the self-test flag. Only the private `beacon-406-sgb` reader unpacks identity and position. First-generation beacons can recover three wrong bits in the first protected word and two in the second when sync is exact. RDS programme codes, alternative FM frequencies and RadioText are never detector facts.
 
@@ -903,10 +957,27 @@ A mode's default rate is not a measured minimum. For example, `listen` selects 5
 
 For `tyre-rtl433`, keep the original recording if you might need a wider channel. The planner uses the observed width, which can cover only part of a burst. Resampling a clip cannot restore the missing frequencies. On a missed train of Renault tyre bursts, the reader can retry once at the channel's own 250 or 500 ksample/s. It requires matching readings from separate bursts. No checked result means no packet passed, not that the channel was silent. A missing or failed `rtl_433` is an error.
 
-Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-ppm`, `fsk-30000`, `fsk-2504`, `polled-20000`, `pulse-12` and `ffsk-3b28` modes retain framing observations only. The command writes them to the SQLite observations table and excludes them from checked messages.
+Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-ppm`, `fsk-30000`, `fsk-2504`, `polled-20000`, and `pulse-12` modes retain framing observations only. The command writes them to the SQLite observations table and excludes them from checked messages.
+
+In `ffsk-3b28` mode, look in messages for packets that pass every block check and CRC-16/XMODEM.
+The `frame_hex` field includes the final CRC and omits block headers and padding.
+Bursts without a passing packet remain in observations. The reader does not interpret the payload.
 
 Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each burst gives a row with its start and its measured length. A QPSK frame that passes its BCH code is a checked message. Every other burst, including all in 16QAM and 64QAM, is an observation. The rows hold the lengths from the header and the frame, never the contents. The maker and the meaning are unknown.
 
+
+#### Test a local packet rule
+
+To try a rule without installing it, copy the [length-prefixed 2-FSK example](../src/airsweeper/data/packets/fsk-length-30k.toml) to `trial.toml`. Set the sync bytes and bounds for your signal. Omit `crc` if the packet has no check. Both commands run the same test:
+
+```sh
+airsweeper analyse packet trial.toml burst.sigmf-meta
+airsweeper listen packet trial.toml burst.sigmf-meta
+```
+
+Supply one centred SigMF recording with no known gaps, at most four million samples and at least ten samples per three symbols. The command reads the whole file as one channel. It prints JSON with the number of framed bursts, distinct complete CRC trials, matches and certainty. It saves no packet, changes no installed rule and writes no catalogue or listen rows.
+
+No framing match gives `UNKNOWN`. Framing alone gives `MEASURED`. Only a rule with CRC-8/MAXIM-DOW can reach `DECODED`, using the distinct-trial test below. That result applies to the format in this file only, not to individual packets or a wider recording. Choose the rule before testing on a fresh recording. Trying different rules on the same data invalidates the single-test probability bound. The CLI checks used synthetic recordings only.
 
 #### How much does a 30 kbaud match tell you?
 
@@ -966,12 +1037,37 @@ one-in-a-million rate.
 
 rtl_433 gives a relative packet time. The reader subtracts its leading pad and
 adds the channel offset. M17 data uses the sample of the checked setup frame.
-For dsd-fme the first call follows RF onset or the first sync after a long
-carrier. A unique checked DMR link header takes precedence (`time_basis=link`).
-Without one, later WAVs in a slot use elapsed audio. Their `time_basis=elapsed`
-is an estimate within the transmission from `onset_utc` for `time_window_s`,
-since audio can omit pauses. An untimed encryption indication that cannot be
-matched to one call gets a separate metadata row with `time_basis=range`.
+For dsd-fme a unique checked DMR link header takes precedence (`time_basis=link`).
+Otherwise the reader uses the first voice burst (`time_basis=frame`) when the
+slot, file order, audio length and any known caller details give just one start.
+On late entry the decoder may report colour zero. Zero is a valid colour, so
+only checked links agreeing on the slot, both addresses and one other colour
+can correct it. A slot alone is not enough.
+
+A WAV can cover several runs separated by pauses. It stays one file timed from
+the first run. Its duration counts audio, not the gaps. For a unique placement
+the database also keeps `voice_runs`, pairs of start and stop times in seconds
+from the start of the recording. One run ends no later than its audio length
+from the first voice burst. For several runs the audio length alone cannot say
+which ended early. The reader keeps each upper bound unless a checked
+terminator identifies the shorter run. It checks timed indications against
+each run separately. An indication on any run applies to the whole file.
+The harvest compares copies by overlap between runs, not across the pauses.
+It also uses that clock to keep only the audio and run times owned by each
+processing window. If the run lengths are upper bounds, it apportions the
+audio by their lengths, using the same sample boundary on both sides.
+One or two missing syncs on the same voice clock can belong to the call if
+its length fits and no checked terminator separates the runs. A file that
+fits nowhere does not set a time limit on its neighbours.
+
+Rows without run times keep the original start and duration estimate.
+
+Where the start is uncertain, and for other dsd-fme modes, the first call
+follows RF onset or the first sync after a long carrier. Later WAVs in a slot
+use elapsed audio. Their `time_basis=elapsed` is an estimate within the
+transmission from `onset_utc` for `time_window_s`, since audio can omit pauses.
+An untimed encryption indication that cannot be matched to one call gets a
+separate metadata row with `time_basis=range`.
 Its time marks the transmission window start, not a call onset, and
 `time_window_s` gives the window length. Audio whose encryption state is
 unknown is kept. A harvest first compares every tuning of the recording: if one

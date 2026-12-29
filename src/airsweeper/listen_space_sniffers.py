@@ -1,0 +1,188 @@
+"""Offline open signalling. Keep external tools separate and discard their logs."""
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from airsweeper import diagnostics
+from airsweeper.listen_readers import ReaderError
+
+NAME = "listen_space_sniffers"
+VERSION = 1
+# alphafox02 options.c and satellites.c. Neither CLI publishes versioned tags.
+# Check the actual interface before handing it a file: --feed on the wrong
+# executable can mean a network connection instead of JSON on stdout.
+SNIFFERS = ("iridium-sniffer", "inmarsat-sniffer")
+_STDC = {1537700000: "4F3", 1541450000: "3F5", 1537100000: "AF1"}
+
+
+def _run(args, work):
+    probe = args[1] == "--help"
+    try:
+        if probe:
+            done = diagnostics.run_program(
+                args,
+                cwd=work,
+                env=diagnostics.decoder_env(HOME=str(work)),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=5,
+                check=True,
+            )
+        else:
+            from airsweeper.listen.decoder import capture
+
+            done = capture(args, cwd=work, timeout=150)
+    except FileNotFoundError:
+        raise ReaderError(f"{args[0]} not installed") from None
+    except subprocess.CalledProcessError as exc:
+        raise ReaderError(f"{args[0]} exited with status {exc.returncode}") from None
+    except OSError, subprocess.SubprocessError:
+        raise ReaderError(f"{args[0]} failed") from None
+    if probe:
+        return done.stdout + done.stderr
+    if args[0] == "inmarsat-sniffer" and not (
+        b"Active channels: 1 " in done.stderr and b"STD-C EGC decoder: active" in done.stderr
+    ):
+        raise ReaderError("inmarsat-sniffer did not start the STD-C channel")
+    return done.stdout
+
+
+def check_sniffer(tool):
+    """Check the optional file interface without opening a recording or radio."""
+    if tool not in SNIFFERS:
+        raise ReaderError("unknown satellite sniffer")
+    if not shutil.which(tool):
+        raise ReaderError(f"{tool} not installed")
+    with TemporaryDirectory() as tmp:
+        help_text = _run([tool, "--help"], Path(tmp))
+    required = [f"Usage: {tool} ".encode(), b"--file", b"--format", b"cf32", b"--sample-rate"]
+    if tool == "iridium-sniffer":
+        required.extend([b"--center-freq", b"RAW"])
+    else:
+        required.extend([b"--mode", b"stdc", b"--satellite", b"--feed", b"JSON lines to stdout"])
+    if not all(token in help_text for token in required):
+        raise ReaderError(f"incompatible {tool} file interface")
+
+
+def _sniff(tool, source, work, rate, centre):
+    check_sniffer(tool)
+    args = [tool, "-f", str(source), "--format=cf32", "-r", str(rate), "-c", str(centre)]
+    if tool == "inmarsat-sniffer":
+        if centre not in _STDC:
+            raise ReaderError("inmarsat-sniffer needs a supported STD-C channel centre")
+        args.extend(["--mode=stdc", f"--satellite={_STDC[centre]}", "--feed"])
+    output = _run(args, work)
+    if tool == "iridium-sniffer" and any(
+        not row.startswith(b"RAW: ") for row in output.splitlines()
+    ):
+        raise ReaderError("incompatible iridium-sniffer output")
+    return output
+
+
+def _headers(rows, tool):
+    for row in rows.splitlines():
+        try:
+            item = json.loads(row)
+        except ValueError, RecursionError:
+            raise ReaderError(f"invalid {tool} output") from None
+        if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+            raise ReaderError(f"invalid {tool} header")
+        yield item
+
+
+def _safetynet(rows, duration):
+    # stdc_decode.c accepts packets with an absent (zero) checksum and feed.c
+    # does not expose that distinction. Never claim a checked message.
+    for item in _headers(rows, "inmarsat-sniffer"):
+        if item.get("source") != "inmarsat-sniffer":
+            raise ReaderError("incompatible inmarsat-sniffer output")
+        service, priority = item.get("service"), item.get("priority")
+        if (
+            item["type"] == "egc"
+            and item.get("descriptor") in ("0xB1", "0xB2")
+            and "mes_id" not in item
+            and type(service) is int
+            and service in (0x04, 0x13, 0x24, 0x31)
+            and type(priority) is int
+            and 0 <= priority <= 3
+        ):
+            yield (
+                0.0,
+                None,
+                {
+                    "type": "inmarsat-c",
+                    "variant": "SafetyNET",
+                    "service": service,
+                    "priority": priority,
+                    "timing": "window",
+                    "time_window_s": duration,
+                    "certainty": "measured",
+                },
+            )
+
+
+def _broadcasts(parser, bursts, work, duration):
+    from airsweeper.listen_space import _parse
+
+    # iridium-toolkit bitsparser.py: keep only the public timing and channel
+    # fields, never the paging list, spacecraft identifiers or coordinates.
+    for variant, kind, limits in (
+        ("IBC", "IridiumBCMessage", {"slot": 1}),
+        ("IRA", "IridiumRAMessage", {"ra_int": 127, "ra_ts": 1, "ra_bc_sb": 31}),
+    ):
+        rows = _parse([parser, "-e", "-p", "--filter", kind, "-o", "json"], work, bursts)
+        for item in _headers(rows, "iridium-sniffer parser"):
+            if item["type"] != kind or (variant == "IBC" and "slot" not in item):
+                continue
+            timestamp = item.get("timestamp")
+            if (
+                type(timestamp) not in (float, int)
+                or not 0 <= timestamp < (duration + 1) * 1000
+                or not all(
+                    type(item.get(k)) is int and 0 <= item[k] <= limit
+                    for k, limit in limits.items()
+                )
+            ):
+                raise ReaderError("invalid iridium-sniffer parser fields")
+            fields = {k: item[k] for k in limits}
+            # frame_output.c rounds the first burst down to whole seconds to
+            # establish its clock. It does not give the offset of sample zero.
+            yield (
+                0.0,
+                f"{variant} BCH and parity",
+                dict(
+                    fields,
+                    type="iridium",
+                    variant=variant,
+                    timing="window",
+                    time_window_s=duration,
+                    burst_clock_ms=timestamp,
+                ),
+            )
+
+
+def read(iq, rate, mode, *, centre):
+    """Use the explicit listen channel, never a harvest reader selection."""
+    if not len(iq) or mode not in ("iridium", "inmarsat-c"):
+        raise ReaderError("expected a tuned satellite channel")
+    if mode == "iridium" and (centre != 1624500000 or rate != 1000000):
+        raise ReaderError("iridium-sniffer needs the broadcast channel at 1 MS/s")
+    if mode == "inmarsat-c" and rate != 12000:
+        raise ReaderError("inmarsat-sniffer needs a 12 kS/s channel")
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        source = work / "input.c64"
+        iq.astype("<c8", copy=False).tofile(source)
+        if mode == "inmarsat-c":
+            output = _sniff("inmarsat-sniffer", source, work, rate, centre)
+            yield from _safetynet(output, len(iq) / rate)
+            return
+        bursts = _sniff("iridium-sniffer", source, work, rate, centre)
+        parser = os.getenv("IRIDIUM_PARSER", "/usr/src/iridium-toolkit/iridium-parser.py")
+        if not Path(shutil.which(parser) or parser).is_file():
+            raise ReaderError("iridium-toolkit parser missing: check IRIDIUM_PARSER")
+        yield from _broadcasts(parser, bursts, work, len(iq) / rate)

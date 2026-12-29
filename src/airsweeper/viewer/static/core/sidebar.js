@@ -3,6 +3,7 @@
 import { link } from "./address.js";
 import { $, h, styles } from "./dom.js";
 import { icon } from "./icons.js";
+import { startPalette } from "./palette.js";
 import { keep, settings } from "./settings.js";
 import { command } from "./shortcuts.js";
 import { hideTip } from "./tips.js";
@@ -47,6 +48,7 @@ export const MENU = [
  * and the current tab to the returned function on each address change. */
 export function startSidebar(unread) {
   styles("core/sidebar.css");
+  startPalette(MENU);
   const desktop = matchMedia("(width > 900px)");
   const links = new Map();
   const toggle = h("button", { type: "button", class: "btn rail-toggle", on: { click: switchWidth } });

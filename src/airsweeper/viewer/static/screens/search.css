@@ -23,9 +23,14 @@
 .rbar .rline > .btn, .rbar .news { margin-left: auto; }
 .rbar .ck { padding-left: 8px; }
 .rbar .with { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 40px; padding: 3px 0 3px 8px; }
-/* The page already reserves the header and, when present, the recording strip. */
-.results .rbar:not([hidden]) ~ :is(.rows, .scroll, .foot) :is(.row, a[href], button, input, select, textarea, summary, [tabindex]) {
-  scroll-margin-top: var(--rbar-height, 0px);
+@media (max-width: 640px), (max-height: 480px) {
+  .rbar { position: static; }
+}
+@media (width > 640px) and (height > 480px) {
+  /* The page already reserves the header and, when present, the recording strip. */
+  .results .rbar:not([hidden]) ~ :is(.rows, .scroll, .foot) :is(.row, a[href], button, input, select, textarea, summary, [tabindex]) {
+    scroll-margin-top: var(--rbar-height, 0px);
+  }
 }
 .hidden-count { font-size: 14px; color: var(--ink-2); }
 .news:not(:empty) { font-size: 14px; background: var(--wash); border: 1px solid var(--s1); border-radius: 20px; padding: 0 10px; }
@@ -63,7 +68,10 @@
 .row.conv .words small { color: var(--ink-2); }
 .row.conv mark { background: var(--wash); color: inherit; font-weight: 640; text-decoration: underline 2px var(--s1); text-underline-offset: 3px; }
 
-.passage { border-top: 1px solid var(--grid); overflow-wrap: anywhere; }
+.compact .results .row-main, .compact .results .passage summary { padding-block: 3px; }
+.compact .results .row-title { -webkit-line-clamp: 1; }
+.compact .results .pick { padding-block: 2px; }
+.passage { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .passage summary { padding: 12px 0; cursor: pointer; }
 .passage summary > span { white-space: pre-wrap; }
 .passage summary > small { display: block; margin: 4px 0 0 1.25rem; font-weight: 400; }
