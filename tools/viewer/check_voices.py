@@ -27,7 +27,13 @@ def _open(page, viewer):
 def check(page, viewer):
     target = _open(page, viewer)
     target.locator("summary").click()
-    target.get_by_label("Private voice name").fill("Example violet")
+    draft = target.get_by_label("Private voice name")
+    draft.fill("Example violet")
+    # Moving playback to the next call asks the conversation to redraw.
+    page.evaluate("document.dispatchEvent(new CustomEvent('viewer:playing'))")
+    expect(draft).to_be_visible()
+    expect(draft).to_be_focused()
+    expect(draft).to_have_value("Example violet")
     target.get_by_role("button", name="Save name").click()
     expect(target.locator("summary")).to_contain_text("Example violet")
     page.reload()
