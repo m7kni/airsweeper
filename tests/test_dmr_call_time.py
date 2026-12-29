@@ -432,8 +432,8 @@ def test_disjoint_voice_times(tmp_path, monkeypatch, layout):
     ],
 )
 def test_all_possible_runs(tmp_path, monkeypatch, case, withhold):
-    # Both runs are much longer than the WAV. Length must neither identify
-    # the file nor remove a possible run from this conservative test.
+    # Without a length fit both runs remain possible. If two fit, the
+    # longer third run must not decide the fate of either.
     source = 0 if case == "unknown file" else 2
     cycles = [18, 24, 42, 48, 72, 78, 84]
     if case not in ("both fit", "eligible only"):
@@ -489,7 +489,7 @@ def test_all_possible_runs(tmp_path, monkeypatch, case, withhold):
 
 @pytest.mark.parametrize("missing,terminator", [(1, False), (2, False), (3, False), (1, True)])
 def test_missing_clock_cycles(tmp_path, monkeypatch, missing, terminator):
-    files = [(1, f.SOURCE, (missing + 2) * 0.36)]
+    files = [(1, f.SOURCE, (missing + 2) * 360 / 1000)]
     [call], tx = _read(
         tmp_path,
         monkeypatch,
