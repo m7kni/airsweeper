@@ -982,6 +982,9 @@ which ended early. The reader keeps each upper bound unless a checked
 terminator identifies the shorter run. It checks timed indications against
 each run separately. An indication on any run applies to the whole file.
 The harvest compares copies by overlap between runs, not across the pauses.
+It also uses that clock to keep only the audio and run times owned by each
+processing window. If the run lengths are upper bounds, it apportions the
+audio by their lengths, using the same sample boundary on both sides.
 One or two missing syncs on the same voice clock can belong to the call if
 its length fits and no checked terminator separates the runs. A file that
 fits nowhere does not set a time limit on its neighbours.

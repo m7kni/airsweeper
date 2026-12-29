@@ -26,37 +26,54 @@ class Part:
     row: dict
     audio: list[tuple[Path, int, int]] = field(default_factory=list)
     link_bounds: tuple[int, int] | None = None
+    samples: int = 0
+    through: int = 0  # hold open across pauses inside the same file
 
 
-def _join_runs(part: Part, item: dict, onset: int) -> None:
-    """Keep each observed run once, even when consecutive cores reuse a batch."""
-    incoming = item.get("voice_runs")
-    if not incoming or not part.row.get("voice_runs"):
-        # A partly untimed join has no complete run clock. Keep the old
-        # estimate rather than inventing boundaries for the missing part.
-        part.row.pop("voice_runs", None)
+class _RunClock:
+    """Map the recording clock to a gapless WAV without counting guard samples twice."""
+
+    def __init__(self, item):
+        self.runs = [(round(a * RATE), round(b * RATE)) for a, b in item["voice_runs"]]
+        self.length = sum(b - a for a, b in self.runs)
+        self.samples = round(item["seconds"] * RATE)
+
+    def offset(self, tick):
+        # If the observed lengths are upper bounds, apportion the PCM by
+        # duration. Round a shared boundary once, never each piece's length.
+        elapsed = sum(max(0, min(tick, b) - a) for a, b in self.runs)
+        return round(elapsed * self.samples / self.length)
+
+    def pieces(self, start, stop, left, right):
+        # A recording boundary wins over a round trip through the WAV
+        # clock. Otherwise a fractional sample can open a hole at a join.
+        first = 0 if start == self.offset(left) else round(start * self.length / self.samples)
+        last = (
+            self.length if stop == self.offset(right) else round(stop * self.length / self.samples)
+        )
+        cursor = 0
+        for a, b in self.runs:
+            begin = max(left, a, a + first - cursor)
+            end = min(right, b, a + last - cursor)
+            if begin < end:
+                yield begin, end, begin > a
+            cursor += b - a
+
+
+def _join_runs(part, pieces):
+    if "voice_runs" not in part.row:
         return
-    # Whole runs use recording time, not the gapless PCM clock. Only the
-    # maximum file length can split one item's audio across output parts.
-    runs = [] if part.end == part.first else list(part.row["voice_runs"])
-    cursor = onset
-    limit = part.first + MAX_SAMPLES
-    for start, end in incoming:
-        stop = cursor + round((end - start) * RATE)
-        if cursor < limit and stop > part.first:
-            runs.append(
-                [start + max(0, part.first - cursor) / RATE, end - max(0, stop - limit) / RATE]
-            )
-        cursor = stop
-    # A guard and the following batch can cover the same observation.
-    # Fold overlap only, not adjacent observations or a gap between them.
-    merged: list[list[float]] = []
-    for start, end in sorted(runs):
-        if merged and start < merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], end)
+    if not pieces:
+        part.row.pop("voice_runs")  # no complete clock for a partly untimed join
+        return
+    if not part.samples:
+        part.row["voice_runs"] = []
+    runs = part.row["voice_runs"]
+    for start, end, continued in pieces:
+        if continued and runs and round(runs[-1][1] * RATE) == start:
+            runs[-1][1] = end / RATE
         else:
-            merged.append([start, end])
-    part.row["voice_runs"] = merged
+            runs.append([start / RATE, end / RATE])
 
 
 class Calls:
@@ -146,9 +163,12 @@ class Calls:
                     self.present = True
                     result.append(("calls", {**item, "file": ""}))
                 continue
-            start = max(left, onset)
+            clock = _RunClock(item) if item.get("voice_runs") else None
+            # start and end are offsets in the file. Part boundaries and
+            # the core bounds are on the recording clock, both at PCM rate.
             burst_end = onset + round(item["seconds"] * RATE)
-            end = min(right, burst_end)
+            start = clock.offset(left) if clock else max(0, left - onset)
+            end = clock.offset(right) if clock else min(right, burst_end) - onset
             if end <= start:
                 continue
             self.present = True
@@ -158,41 +178,50 @@ class Calls:
                 # A late positive covering the *same* onset applies to that
                 # transmission. A new call can follow with no silence at all.
                 confirmed = item.get("encrypted") and onset <= previous.first
-                if previous.end < start or (changed and not confirmed):
+                at = next(clock.pieces(start, end, left, right))[0] if clock else onset + start
+                continuous = previous.end >= at or (clock and previous.through > at)
+                if not continuous or (changed and not confirmed):
                     self._close(key)
                 else:
-                    start = max(start, self.open[key].end)
+                    start = max(
+                        start, clock.offset(previous.end) if clock else previous.end - onset
+                    )
             link = None
             while start < end:
-                if key in self.open and start - self.open[key].first >= MAX_SAMPLES:
+                if key in self.open and self.open[key].samples >= MAX_SAMPLES:
                     link = self.open[key].row["sample_offset"]
                     self._close(key)
                 if key not in self.open:
                     if self.owned is False or (self.owned and onset < left and link is None):
                         break
-                    at = round(start * self.meta.rate_hz / RATE)
-                    utc = datetime.fromisoformat(self.meta.start) + timedelta(seconds=start / RATE)
+                    stamp = onset + start
+                    if clock and (start or onset < left):
+                        stamp = next(clock.pieces(start, end, left, right))[0]
+                    at = round(stamp * self.meta.rate_hz / RATE)
+                    utc = datetime.fromisoformat(self.meta.start) + timedelta(seconds=stamp / RATE)
                     row = {**item, "sample_offset": at, "utc": utc.isoformat(), "file": ""}
                     if link is not None:
                         row["previous_part_sample"] = link
                     bounds = (onset, burst_end) if "_link_run" in item else None
-                    self.open[key] = Part(start, start, row, link_bounds=bounds)
+                    self.open[key] = Part(stamp, stamp, row, link_bounds=bounds)
                     result.append(("calls", row))
                 part = self.open[key]
-                until = min(end, part.first + MAX_SAMPLES)
-                if "voice_runs" in part.row:
-                    _join_runs(part, item, onset)
+                until = min(end, start + MAX_SAMPLES - part.samples)
+                pieces = list(clock.pieces(start, until, left, right)) if clock else []
+                _join_runs(part, pieces)
                 if item.get("encrypted"):
                     part.row.update(encrypted=True, status="encrypted-skip", file="")
                 else:
                     if item.get("encrypted") is False and not part.row.get("encrypted"):
                         part.row["encrypted"] = False
-                    part.audio.append((self.root / item["file"], start - onset, until - start))
+                    part.audio.append((self.root / item["file"], start, until - start))
                 reason = item.get("privacy_evidence")
                 if reason and part.row.get("encrypted") is item.get("encrypted"):
                     part.row["privacy_evidence"] = reason
-                part.end = until
-                seconds = (part.end - part.first) / RATE
+                part.end = pieces[-1][1] if pieces else onset + until
+                part.through = clock.runs[-1][1] if clock else part.end
+                part.samples += until - start
+                seconds = part.samples / RATE
                 part.row.update(
                     seconds=seconds,
                     duration_s=seconds,
@@ -200,7 +229,7 @@ class Calls:
                 )
                 start = until
         for key in list(self.open):
-            if self.open[key].end < right:
+            if self.open[key].through < right:
                 self._close(key)
         return result
 

@@ -266,7 +266,9 @@ def test_copy_order_after_store(postgres):
             assert outcomes == ([[second.event_key]] * 2 if start == 2 else [[], []])
 
 
-@pytest.mark.parametrize("layout", ["guard", "overlap", "pause", "left", "split", "withheld"])
+@pytest.mark.parametrize(
+    "layout", ["guard", "overlap", "pause", "later", "left", "split", "withheld", "short"]
+)
 def test_pcm_run_ownership(tmp_path, monkeypatch, layout):
     from airsweeper.sigmf import Meta
 
@@ -301,12 +303,21 @@ def test_pcm_run_ownership(tmp_path, monkeypatch, layout):
 
     continuous = layout in ("guard", "overlap")
     runs = [[58, 62]] if continuous else [[58, 59], [61, 64]]
+    if layout == "short":
+        # The total audio is known but either run could have ended early.
+        # Keep both upper bounds, and send each PCM sample once.
+        runs = [[58, 59], [59.5, 60.66]]
+        pcm = pcm[:14880]
     original = batch("one.wav", runs, pcm)
     if layout == "split":
         monkeypatch.setattr(assembly, "MAX_SAMPLES", 2 * 8000)
     rows = [] if layout == "left" else calls.feed(original, 56 * RATE, 60 * RATE)
     if layout != "guard":
-        next_batch = batch("two.wav", [[59, 62]], pcm[8000:]) if layout == "overlap" else original
+        next_batch = original
+        if layout == "overlap":
+            next_batch = batch("two.wav", [[59, 62]], pcm[8000:])
+        if layout == "later":
+            next_batch = batch("two.wav", [[61, 64]], pcm[8000:])
         rows += calls.feed(next_batch, 60 * RATE, 66 * RATE)
     calls.finish()
     expected = {
