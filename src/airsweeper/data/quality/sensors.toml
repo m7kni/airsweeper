@@ -13,8 +13,8 @@ experimental = false
 weak = true
 floor = 0.32
 false_limit = 0.01
-tested = "real"
-crosscheck = ""
+tested = "synthetic"
+crosscheck = "The latest check did not confirm more than one meter packet."
 
 [sensor-other]
 experimental = false
