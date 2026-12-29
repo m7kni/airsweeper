@@ -1,0 +1,6 @@
+# Si443x packet handler (Silicon Labs AN440). Try the header mode first.
+name = "Si443x"
+baud = 9600
+alternate_baud = 4800
+tolerance = 0.01
+widths_hz = [55000, 170000]
