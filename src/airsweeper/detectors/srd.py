@@ -333,9 +333,16 @@ class _Mode:
 
 
 @dataclass(frozen=True, slots=True)
-class _Pattern(_Mode):
+class _SyncMode(_Mode):
     sync: str
     preamble: int
+
+    def sync_bits(self) -> Bits:
+        return np.unpackbits(np.frombuffer(bytes.fromhex(self.sync), dtype=np.uint8))
+
+
+@dataclass(frozen=True, slots=True)
+class _Pattern(_SyncMode):
     preamble_errors: int
     max_offset_hz: int
     frame_bits: int
@@ -346,13 +353,11 @@ class _Pattern(_Mode):
 
 
 @dataclass(frozen=True, slots=True)
-class _Sum8(_Mode):
+class _Sum8(_SyncMode):
     tone_hz: int
     filter_hz: int
-    preamble: int
     min_transitions: int
     min_contrast: float
-    sync: str
     octets: int
 
 
@@ -369,12 +374,14 @@ class _Paired(_Mode):
         return self.preamble + self.prefix_bits + 8 * (1 + self.size_octet)
 
 
+E9CA = _SyncMode.packaged("e9ca")
+E9CA_SYNC = E9CA.sync_bits()
 PAIRED = _Paired.packaged("paired-fsk")
 PAIRED_SIZE = _bits(f"{PAIRED.size_octet:08b}")
 SUM8 = _Sum8.packaged("paired-2400")
-SUM8_SYNC = np.unpackbits(np.frombuffer(bytes.fromhex(SUM8.sync), dtype=np.uint8))
+SUM8_SYNC = SUM8.sync_bits()
 PATTERN = _Pattern.packaged("fsk-2504")
-PATTERN_SYNC = np.unpackbits(np.frombuffer(bytes.fromhex(PATTERN.sync), dtype=np.uint8))
+PATTERN_SYNC = PATTERN.sync_bits()
 
 
 PACKETS = (
@@ -395,7 +402,7 @@ PACKETS = (
 )
 R2 = _Mode("R2", "zwave", 40_000, 0.01, (40_000, 170_000))
 MODES = (
-    _Mode("E9CA", "e9ca", 10_000, 0.01, (30_000, 110_000)),
+    E9CA,
     PAIRED,
     SUM8,
     PATTERN,
@@ -830,12 +837,13 @@ def _training(bits: NDArray, sync: int) -> int:
 
 
 def _e9ca(bits: Bits) -> Iterator[_Frame]:
-    for at in _find(bits, _bits(f"{0xE9CAE9CA:032b}"), 0):
-        if at < 44 or (np.diff(bits[at - 44 : at - 32]) == 0).any():
+    for at in _find(bits, E9CA_SYNC, 0):
+        sync = at - E9CA_SYNC.size
+        if sync < E9CA.preamble or (np.diff(bits[sync - E9CA.preamble : sync]) == 0).any():
             continue
         if data := _cc_packet(bits[at:]):
             yield _Frame(
-                "e9ca", "PN9", True, size=data[0], wire=data, onset=_training(bits, at - 32)
+                E9CA.type, "PN9", True, size=data[0], wire=data, onset=_training(bits, sync)
             )
 
 
