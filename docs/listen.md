@@ -580,8 +580,10 @@ Keep the database private. A missing or failed program makes the command fail.
 | `acars-apps` | `decode_acars_apps` from libacars | Application type only, from a complete checked ACARS block with a passing application CRC. |
 | `meshcore-soft` | `meshcore-phy` | SF8 frame measurements with soft symbol decisions and a passing payload CRC. |
 
-Supply the programs separately. The adapter checks used invented signals and
-stand-in programs, not real recordings or an installed decoder image.
+The image supplies `meshcore-phy` and `decode_acars_apps` for the last two modes.
+The image check runs the installed command on invented recordings and verifies the
+results in a disposable database. It does not use a radio. For the other modes,
+[build the optional programs locally](operator-decoders.md).
 
 ### Optional offline aviation readers
 

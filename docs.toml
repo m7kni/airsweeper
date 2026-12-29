@@ -42,6 +42,9 @@ Telemetry = "telemetry.md"
 "Export calls" = "listen.md"
 
 [[site.nav]]
+"Build optional decoders" = "operator-decoders.md"
+
+[[site.nav]]
 Viewer = [
     { "Set up the viewer" = "viewer/setup.md" },
     { "Connect an app" = "viewer/api.md" },
