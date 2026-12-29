@@ -461,12 +461,22 @@ def _burst(page: Page, viewer: Viewer) -> None:
     marker = None
     counted = 0
     before = trunked.END
+    # Exercise a real busy response mid-count in one run. Leave the other uninterrupted.
+    interrupt = viewer.theme == "light"
     while True:
-        with page.expect_response(summary) as reply:
-            if marker is None:
-                page.reload()
-            else:
-                page.keyboard.press("Enter")
+        if marker is not None and interrupt:
+            with viewer.pg.transaction():
+                viewer.pg.execute("LOCK TABLE protocol IN ACCESS EXCLUSIVE MODE")
+                with page.expect_response(summary) as reply:
+                    page.keyboard.press("Enter")
+                assert reply.value.status == 503, reply.value.text()
+            interrupt = False
+        else:
+            with page.expect_response(summary) as reply:
+                if marker is None:
+                    page.reload()
+                else:
+                    page.keyboard.press("Enter")
         assert reply.value.ok, reply.value.text()
         data = reply.value.json()
         if marker is None:
