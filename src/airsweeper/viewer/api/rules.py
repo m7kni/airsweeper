@@ -34,6 +34,9 @@ def _draft(asked: dict[str, Any], old: rules.Rule | None, source: str) -> rules.
     if not isinstance(question, dict) or question.keys() - {"q", "mode", "zone", "filter"}:
         raise Problem("bad_filter", "Give a search for this rule.")
     given, _ = _filter(question)
+    # Adding a tag must never invalidate a match on a later pass of the rules.
+    if given.exclude_tags or any(word.place in ("", "tag") for word in given.exclude_words):
+        raise Problem("bad_filter", "Automatic rules cannot exclude tags or unqualified words.")
     version = old["version"] if old else 0
     if asked.get("version", 0) != version:
         raise Problem("stale_preview", "The rule changed. Reopen it and preview again.", 409)
