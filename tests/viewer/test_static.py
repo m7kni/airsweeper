@@ -7,9 +7,11 @@ import subprocess
 from html.parser import HTMLParser
 from pathlib import Path
 
+from starlette.responses import Response
 from starlette.testclient import TestClient
 
 from airsweeper.viewer import create_app
+from airsweeper.web.app import Guard
 from tests.viewer.test_app import settings
 
 
@@ -36,6 +38,29 @@ class Page(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self.script and data.strip():
             self.inline.append(data)
+
+
+def test_single_cache_policy(tmp_path: Path) -> None:
+    explicit = Response(headers={"Cache-Control": "private, no-store"})
+    probe = TestClient(Guard(explicit, ()), "http://localhost")
+    try:
+        assert probe.get("/").headers.get_list("cache-control") == ["private, no-store"]
+    finally:
+        probe.close()
+
+    (tmp_path / "map.pmtiles").write_bytes(b"PMTiles\x03" + bytes(32))
+    with TestClient(
+        create_app(settings(tmp_path, "map_file = 'map.pmtiles'")), "http://localhost"
+    ) as client:
+        assert client.get("/healthz").headers.get_list("cache-control") == ["no-store"]
+        for url in ("/app.js", "/api/v1/map.pmtiles"):
+            reply = client.get(url)
+            assert reply.status_code == 200 and reply.headers["etag"]
+            assert reply.headers.get_list("cache-control") == ["private, no-cache"]
+        etag = client.get("/app.js").headers["etag"]
+        checked = client.get("/app.js", headers={"if-none-match": etag})
+        assert checked.status_code == 304 and not checked.content
+        assert checked.headers.get_list("cache-control") == ["private, no-cache"]
 
 
 def test_the_page_works_under_its_own_policy(tmp_path: Path) -> None:

@@ -169,6 +169,13 @@ An untimed decoder event needs a known source and destination and one
 matching WAV. The reader also checks the event’s slot and colour code
 where available.
 
+In burst F, the EMB field with PI set and LCSS zero signals a single Reverse
+Channel fragment (ETSI TS 102 361-1 V2.6.1, clauses 9.3.2 and 6). It does not
+indicate encryption or replace the checked link from bursts B through E.
+The reader keeps the older, conservative interpretation of an exact indication
+on those link fragments. A privacy header, a protected link or the decoder’s
+own encryption indication still withholds the audio.
+
 The DMR call field `privacy_evidence` names the checked link, indication or
 copy that decided the verdict. A complete voice superframe can carry a
 checked link after late entry. The privacy header is optional, so its absence
@@ -966,12 +973,37 @@ one-in-a-million rate.
 
 rtl_433 gives a relative packet time. The reader subtracts its leading pad and
 adds the channel offset. M17 data uses the sample of the checked setup frame.
-For dsd-fme the first call follows RF onset or the first sync after a long
-carrier. A unique checked DMR link header takes precedence (`time_basis=link`).
-Without one, later WAVs in a slot use elapsed audio. Their `time_basis=elapsed`
-is an estimate within the transmission from `onset_utc` for `time_window_s`,
-since audio can omit pauses. An untimed encryption indication that cannot be
-matched to one call gets a separate metadata row with `time_basis=range`.
+For dsd-fme a unique checked DMR link header takes precedence (`time_basis=link`).
+Otherwise the reader uses the first voice burst (`time_basis=frame`) when the
+slot, file order, audio length and any known caller details give just one start.
+On late entry the decoder may report colour zero. Zero is a valid colour, so
+only checked links agreeing on the slot, both addresses and one other colour
+can correct it. A slot alone is not enough.
+
+A WAV can cover several runs separated by pauses. It stays one file timed from
+the first run. Its duration counts audio, not the gaps. For a unique placement
+the database also keeps `voice_runs`, pairs of start and stop times in seconds
+from the start of the recording. One run ends no later than its audio length
+from the first voice burst. For several runs the audio length alone cannot say
+which ended early. The reader keeps each upper bound unless a checked
+terminator identifies the shorter run. It checks timed indications against
+each run separately. An indication on any run applies to the whole file.
+The harvest compares copies by overlap between runs, not across the pauses.
+It also uses that clock to keep only the audio and run times owned by each
+processing window. If the run lengths are upper bounds, it apportions the
+audio by their lengths, using the same sample boundary on both sides.
+One or two missing syncs on the same voice clock can belong to the call if
+its length fits and no checked terminator separates the runs. A file that
+fits nowhere does not set a time limit on its neighbours.
+
+Rows without run times keep the original start and duration estimate.
+
+Where the start is uncertain, and for other dsd-fme modes, the first call
+follows RF onset or the first sync after a long carrier. Later WAVs in a slot
+use elapsed audio. Their `time_basis=elapsed` is an estimate within the
+transmission from `onset_utc` for `time_window_s`, since audio can omit pauses.
+An untimed encryption indication that cannot be matched to one call gets a
+separate metadata row with `time_basis=range`.
 Its time marks the transmission window start, not a call onset, and
 `time_window_s` gives the window length. Audio whose encryption state is
 unknown is kept. A harvest first compares every tuning of the recording: if one

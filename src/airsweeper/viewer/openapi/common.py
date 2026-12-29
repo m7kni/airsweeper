@@ -27,8 +27,12 @@ from airsweeper.viewer.query.message import GROUPS
 _TEXT = S | {"minLength": 1, "maxLength": 500}
 _HZ = I | {"minimum": 0, "maximum": 10**13 - 1}
 _RANGE = ref("Range")
+_WORD = obj(text=_TEXT, optional={"place": enum(*filters.PLACES), "wildcard": B})
 _LISTS = {
-    "words": obj(text=_TEXT, optional={"place": enum(*filters.PLACES)}),
+    "words": _WORD,
+    "exclude_words": _WORD,
+    "exclude_tags": _TEXT,
+    "exclude_types": _TEXT,
     "identities": either(obj(id=_TEXT), obj(value=_TEXT)),
     "frequencies": either(obj(hz=_HZ, optional={"tolerance": _HZ}), _RANGE),
     "kinds": enum(*filters.KINDS),
@@ -51,10 +55,15 @@ _LISTS = {
     ),
 }
 _FILTER = {
-    name: arr(schema) | {"maxItems": 10 if name in ("words", "identities") else 100}
+    name: arr(schema)
+    | {"maxItems": 10 if name in ("words", "exclude_words", "identities") else 100}
     for name, schema in _LISTS.items()
 } | {
     "mode": enum(*filters.MODES),
+    "bbox": arr(N)
+    | {"minItems": 4, "maxItems": 4, "description": "West, south, east, north in degrees."},
+    "near": arr(N)
+    | {"minItems": 3, "maxItems": 3, "description": "Latitude, longitude, radius in km."},
     "from": T,
     "to": T,
     "snr_db": _RANGE,

@@ -71,15 +71,31 @@ function top(at, title, sub, right) {
 }
 
 // One badge for the whole inbox. Do not interrupt listening for every reception.
-const unread = h("span", { class: "badge", role: "status", hidden: true });
+const digits = h("span", { "aria-hidden": "true" });
+const unreadLabel = h("span", { class: "sr" });
+const unread = h("span", { class: "badge", hidden: true }, digits, unreadLabel);
+// The sidebar can be closed on a phone. This status stays in the accessibility tree.
+const unreadStatus = h("div", { id: "unread-status", class: "sr", role: "status", "aria-atomic": "true" });
+document.body.append(unreadStatus);
+let badgeRequest = 0;
+let lastUnread = 0;
 async function refreshBadge() {
   if (document.hidden) return;
+  const request = ++badgeRequest;
   try {
-    const response = await get("/alerts/count");
-    unread.hidden = !response.unread;
-    unread.textContent = response.unread ? String(response.unread) : "";
+    const { unread: count } = await get("/alerts/count");
+    if (request !== badgeRequest) return;
+    unread.hidden = !count;
+    if (count === lastUnread) return;
+    const words = `${count} unread ${count === 1 ? "alert" : "alerts"}`;
+    digits.textContent = count ? String(count) : "";
+    unreadLabel.textContent = count ? words : "";
+    unreadStatus.textContent = words;
+    lastUnread = count;
   } catch {
+    if (request !== badgeRequest) return;
     unread.hidden = true;
+    if (unreadStatus.textContent) unreadStatus.textContent = "";
   }
 }
 const drawSidebar = startSidebar(unread);
