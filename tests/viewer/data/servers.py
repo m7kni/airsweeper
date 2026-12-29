@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Generator
-from contextlib import closing, contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
@@ -120,20 +120,25 @@ def _ready(url: str, process: subprocess.Popen) -> None:
 
 @contextmanager
 def viewer(
-    folder: Path, dsn: str, more: str = "", *, edit: str | None = None, copies: Path | None = None
+    folder: Path,
+    dsn: str,
+    more: str = "",
+    *,
+    edit: str | None = None,
+    copies: Path | None = None,
+    listener: socket.socket | None = None,
 ) -> Generator[str]:
     """Run "airsweeper viewer" on a free port, with "more" settings. Gives its address, with a slash.
 
     With "edit", a connection string that may write, migrate before starting the viewer
     and its worker. A browser check cannot prepare tables until the viewer is ready.
+    For a restart, the caller keeps the same loopback listener open across both runs.
     """
     secret = folder / "read.dsn"
     secret.write_text(dsn)
     secret.chmod(0o600)
-    with closing(socket.create_server(("127.0.0.1", 0))) as free:
-        port = free.getsockname()[1]
     config = folder / "viewer.toml"
-    text = f"[viewer]\nport = {port}\nread_dsn_file = 'read.dsn'\n"
+    text = "read_dsn_file = 'read.dsn'\n"
     if edit:
         other = folder / "edit.dsn"
         other.write_text(edit)
@@ -141,19 +146,31 @@ def viewer(
         text += "edit_dsn_file = 'edit.dsn'\n"
     if copies:
         text += f"copies = '{copies}'\n"
-    config.write_text(text + more)
     environment = {k: v for k, v in os.environ.items() if not k.startswith("AIRSWEEPER_")}
-    command = [sys.executable, "-m", "airsweeper.cli", "viewer"]
     options = ["--config", str(config)]
-    if edit:
-        subprocess.run(
-            [*command, "migrate", *options],
+    # Reserve the port through migration and exec. Unless restarting, let Uvicorn
+    # start listening so readiness probes fail promptly if the command exits.
+    with socket.socket() if listener is None else nullcontext(listener) as bound:
+        if listener is None:
+            bound.bind(("127.0.0.1", 0))
+        port = bound.getsockname()[1]
+        config.write_text(f"[viewer]\nport = {port}\n" + text + more)
+        if edit:
+            subprocess.run(
+                [sys.executable, "-m", "airsweeper.cli", "viewer", "migrate", *options],
+                env=environment,
+                stdout=subprocess.DEVNULL,
+                check=True,
+                timeout=60,
+            )
+        fd = bound.fileno()
+        launcher = Path(__file__).with_name("bound_viewer.py")
+        process = subprocess.Popen(
+            [sys.executable, str(launcher), str(fd), *options],
+            pass_fds=(fd,),
             env=environment,
             stdout=subprocess.DEVNULL,
-            check=True,
-            timeout=60,
         )
-    process = subprocess.Popen([*command, *options], env=environment, stdout=subprocess.DEVNULL)
     try:
         url = f"http://127.0.0.1:{port}/"
         _ready(url, process)

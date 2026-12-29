@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import socket
 import sqlite3
+import subprocess
+import tomllib
 from collections import Counter
 from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -30,6 +35,30 @@ def test_the_same_rows_every_time(tmp_path: Path) -> None:
     first = _stored(tmp_path / "a")
     assert len(first) == len({key for key, *_ in first})
     assert first == _stored(tmp_path / "b")
+
+
+def test_viewer_reserves_port_until_startup(
+    evening: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = subprocess.Popen
+    contested = []
+
+    def compete(*args, **kwargs):
+        port = tomllib.loads((tmp_path / "viewer.toml").read_text())["viewer"]["port"]
+        contested.append(port)
+        try:
+            rival.bind(("127.0.0.1", port))
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+        return launch(*args, **kwargs)
+
+    # Take the selected port just before launch if the viewer has left a gap.
+    with socket.socket() as rival:
+        monkeypatch.setattr(subprocess, "Popen", compete)
+        with servers.viewer(tmp_path, evening) as url:
+            assert contested == [urlsplit(url).port]
+            assert rival.getsockname()[1] == 0
 
 
 def _count(pg, sql: str) -> int:

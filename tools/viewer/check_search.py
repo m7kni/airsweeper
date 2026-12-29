@@ -5,8 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
-import subprocess
-import sys
+import socket
 import time
 from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
@@ -942,12 +941,12 @@ def mistakes(page: Page, viewer: Viewer) -> None:
 
 def restarted_viewer(page: Page, viewer: Viewer) -> None:
     """A list from before a restart cannot go on. The page says so and keeps the search."""
-    with TemporaryDirectory() as folder:
+    with TemporaryDirectory() as folder, socket.create_server(("127.0.0.1", 0)) as listener:
         dsn = servers.as_reader(viewer.pg.info.dsn)
         own = page.context.browser.new_context()  # this other server is another site to the runner
         try:
             other = own.new_page()
-            with servers.viewer(Path(folder), dsn) as url:
+            with servers.viewer(Path(folder), dsn, listener=listener) as url:
                 other.goto(url + "#/search?type=pocsag")
                 settled(other)
                 before = shown(other)
@@ -955,17 +954,8 @@ def restarted_viewer(page: Page, viewer: Viewer) -> None:
                 counting.add_init_script(HOLD + ";" + WAIT)
                 counting.goto(url + "#/search?type=pocsag")
                 expect(rows(counting)).to_have_count(50)
-            command = [
-                sys.executable,
-                "-m",
-                "airsweeper.cli",
-                "viewer",
-                "--config",
-                folder + "/viewer.toml",
-            ]
-            again = subprocess.Popen(command, stdout=subprocess.DEVNULL)
-            try:
-                servers._ready(url, again)
+            with servers.viewer(Path(folder), dsn, listener=listener) as restarted:
+                assert restarted == url
                 other.get_by_role("button", name="Show more").click()
                 expect(other.get_by_role("heading", name="This list has expired")).to_be_visible()
                 assert shown(other) == before, "the rows went away"
@@ -977,9 +967,6 @@ def restarted_viewer(page: Page, viewer: Viewer) -> None:
                 assert shown(counting) == before
                 counting.get_by_role("button", name="Load the list again").click()
                 settled(counting)
-            finally:
-                again.terminate()
-                again.wait(10)
         finally:
             own.close()
 
