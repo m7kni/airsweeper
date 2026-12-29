@@ -132,6 +132,16 @@ A redraw or trace with more than 65,536 silent parts gets `too_much`.
 
 Rows and columns count tiles from 0. A tile is compared with its own digest, so only its bytes are read. A set without `tile_digests` gets the answer `spectrum_unchecked`.
 
+## Download a timed channel
+
+For a timed cut, zoom the **Workbench** to the signal and choose **Download visible range**. For precise edges, open **Measure this range**, set the start and stop samples and the lower and upper frequencies, then choose **Download between cursors**. The stop sample is not included. A picture alone is not enough. The range must fit in one continuous original or one complete retained clip. The viewer checks the whole source band before cutting.
+
+Unpack `cut.tar` and keep `cut.sigmf-meta` and `cut.sigmf-data` together. The 100 MB limit includes the plain tar headers and padding. The viewer shifts the channel to zero and filters and resamples it as complex 32-bit floats. The metadata gives the usable channel width in `airsweeper:usable_hz`, which can be less than the sample rate. The capture starts at sample zero and gives the centre frequency and start time of the cut.
+
+A timed download includes the time and frequency bounds of each overlapping signal with a recognised type label. For an original, the viewer reads the matching visit from the survey catalogue beside the recording folder, if present. For a retained clip, it uses the clip’s saved annotations. Without those sources the annotation list is empty. The cut contains no recording name, receiver details, identities, message text or notes.
+
+For the API use `/api/v1/recordings/UID/cut.tar` with `first` and `samples` on the recording clock, `low` and `high` in whole Hz and `frequency` inside the channel. Supply `clip` to require a particular retained clip and `guard` to keep the restrictions of a selected item.
+
 ## SigMF files
 
 Use `HEAD` on `clip.sigmf-data` to get the size and ETag without downloading samples. To resume a transfer, send one `Range` in bytes of the uncompressed file and the ETag in `If-Range`. A different clip gives a fresh whole file rather than a piece of the wrong one.

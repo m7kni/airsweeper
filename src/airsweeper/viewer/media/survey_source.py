@@ -154,6 +154,29 @@ class Archive:
 
     def blocks(self, first: int, stop: int, step: Step) -> Iterator[bytes]:
         """Give interleaved CI16, never reading beyond the selected archive frames."""
+        for values in self._values(first, stop, step):
+            if self.format == "cu8":
+                values = values.astype(np.int16) * 2 - 255
+            elif self.format == "cf32_le":
+                values = np.rint(
+                    np.clip(values.astype(float) / (self.full_scale * self.input_scale), -1, 1)
+                    * 32767
+                )
+            yield values.astype("<i2", copy=False).tobytes()
+
+    def native(self, first: int, stop: int, step: Step) -> Iterator[np.ndarray]:
+        """Normalise original samples for the cut mixer without a CI16 preview conversion."""
+        for values in self._values(first, stop, step):
+            scaled = values.astype(np.float32)
+            if self.format == "cu8":
+                scaled -= 127.5
+            scaled *= 1.0 / (self.input_scale * self.full_scale)
+            if not np.isfinite(scaled).all():
+                raise bad_source()
+            yield scaled.view(np.complex64)
+
+    def _values(self, first: int, stop: int, step: Step) -> Iterator[np.ndarray]:
+        """Read the checked interleaved values of the selected range in their stored type."""
         if not 0 <= first < stop <= self.samples or stop - first > MAX_CUT:
             raise bad_source()
         side = _read(self.root, ("recordings", f"{self.name}.sigmf-meta"), 1 << 20, step)
@@ -190,16 +213,9 @@ class Archive:
                 if _signature(fd) != self.signature:
                     raise files._changed()
                 values = np.frombuffer(raw, dtype)[2 * max(0, first - start) : 2 * (stop - start)]
-                if self.format == "cu8":
-                    values = values.astype(np.int16) * 2 - 255
-                elif self.format == "cf32_le":
-                    if not np.isfinite(values).all():
-                        raise bad_source()
-                    values = np.rint(
-                        np.clip(values.astype(float) / (self.full_scale * self.input_scale), -1, 1)
-                        * 32767
-                    )
-                yield values.astype("<i2", copy=False).tobytes()
+                if self.format == "cf32_le" and not np.isfinite(values).all():
+                    raise bad_source()
+                yield values
         finally:
             os.close(fd)
 

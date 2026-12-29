@@ -329,6 +329,17 @@ OPERATIONS = {
     ),
     "POST /bookmarks": op(obj(id=UUID), body=ref("Bookmark")),
     "GET /bookmarks/{public}": op(ref("Bookmark")),
+    "GET /recordings/{uid}/cut.tar": op(
+        BINARY,
+        query={
+            **_RECORDING,
+            "low": required(_FIRST | {"description": "Lower edge in Hz."}),
+            "high": required(_COUNT),
+        },
+        media="application/x-tar",
+        headers=_ATTACHMENT,
+        description="Select a complete interval on the recording clock and channel in Hz containing frequency. Plain SigMF tar, at most 100 MB.",
+    ),
     "GET /bookmarks/{public}/{side}/clip.sigmf-meta": op(ref("SigMF"), headers=_ATTACHMENT),
     "GET /redecode/{recording}/{key}": op(
         either(

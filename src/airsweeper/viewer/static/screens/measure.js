@@ -1,3 +1,4 @@
+import { cut } from "../core/cut.js";
 import { bookmarks } from "../actions/bookmark.js";
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
@@ -129,7 +130,10 @@ function panel(data, side, signal, change, picture, appearance, remember) {
         }
       }
       drawn = cursors(one, rate, trace, image, appearance);
-      body.replaceChildren(drawn.element);
+      body.replaceChildren(drawn.element,
+        cut("Download between cursors (SigMF tar)", one.recording, one.key, () => drawn.valid() && ({
+          first: one.start, samples: one.stop - one.start, low: one.lower, high: one.upper, clip: one.clip,
+        }), active));
       actions.replaceChildren(back,
         ...["data", "meta"].map((type) => h("a", { class: "btn small", download: true,
           href: `/api/v1${path}/clip.sigmf-${type}?${new URLSearchParams(params)}` }, `SigMF ${type === "data" ? "samples" : "metadata"} · whole clip`)));

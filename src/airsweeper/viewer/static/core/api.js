@@ -33,6 +33,10 @@ export function get(path, filters, signal) {
   return request(query ? `${path}?${query}` : path, {}, signal);
 }
 
+/** Check a download for a refusal before saving its bytes. */
+export const download = (path, filters, signal) =>
+  request(`${path}?${encode(filters)}`, {}, signal, (reply) => reply.blob());
+
 /** A typed array and its geometry from the stored spectrum tile endpoint. */
 export const getTile = (path, signal) => request(path, {}, signal, async (reply) => ({
   about: JSON.parse(reply.headers.get("signal")),

@@ -160,6 +160,19 @@ def _named(name: str) -> dict[str, str]:
     return {"content-disposition": f'attachment; filename="{name}"'}
 
 
+async def cut(request: Request) -> Response:
+    """Download the chosen time and channel as a plain tar of two SigMF files."""
+    _only(request, *_PLACE, "low", "high")
+    where = _where(request)
+    low, high = _count(request, "low", 0), _count(request, "high")
+    if low is None or high is None or not low <= where.freq_hz <= high or low >= high:
+        raise Problem(
+            "bad_range", "Give a channel from low to high in Hz containing the frequency."
+        )
+    body = await _signals(request).cut(where, low, high)
+    return _sent(request, body, "application/x-tar", _named("cut.tar"))
+
+
 async def data(request: Request) -> Response:
     """Download the samples of a clip as a SigMF data file."""
     _only(request, *_PLACE)
@@ -184,6 +197,7 @@ async def meta(request: Request) -> Response:
 
 
 routes = [
+    Route("/recordings/{uid}/cut.tar", cut),
     Route("/recordings/{uid}/spectrum", show_spectrum),
     Route("/recordings/{uid}/spectrum/{level:int}/{plane}/{row:int}/{column:int}", show_tile),
     *(

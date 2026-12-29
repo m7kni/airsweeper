@@ -116,7 +116,7 @@ Repeat the option for more modes. The search copy keeps its own settings, so rep
 
 ### Prepared survey media
 
-For recordings already in the search copy, the viewer can also read [prepared survey media](../viewer/signal.md) from a mapped clips root. A clip set takes precedence. Without one, bounded cuts of the original archive pass the same whole-band sample policy before the viewer reads any samples. The viewer never opens the survey catalogue on this path.
+For recordings already in the search copy, the viewer can also read [prepared survey media](../viewer/signal.md) from a mapped clips root. A clip set takes precedence. Without one, bounded cuts of the original archive pass the same whole-band sample policy before the viewer reads any samples. Only a timed SigMF download from an original reads the survey catalogue. It opens the catalogue read only, when present, to recover burst spans for the matching visit. Previews and whole clips do not need it.
 
 ### Live recordings in the search copy
 
