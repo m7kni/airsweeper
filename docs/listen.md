@@ -51,8 +51,13 @@ For extra public broadcast fields, add `--public-fields` to the offline station 
   burst to the end of the fourth following slot-zero burst. The checked synchronisation
   block gives the frame number and BSIC. Only a scheduled, checked System Information
   Type 3 block adds MCC, MNC, location area code and cell ID.
-- For LTE, use the same input as before. A checked master information block also gives
-  the nominal bandwidth in Hz. This does not read LTE or NR system information blocks.
+- For LTE, supply 1920 to 11520 whole samples at 1920000 Hz. A checked master
+  information block gives the physical cell ID and nominal bandwidth in Hz.
+  With 11520 samples, the command also checks System Information Block 1 (SIB1)
+  in subframe five. It supports one fixed 1.4 MHz FDD schedule starting at a
+  system frame number divisible by eight. Only a checked SIB1 adds the network
+  code (`plmn`), tracking area code (`tac`) and cell ID (`cell_id`). If SIB1 is
+  missing, incomplete, damaged or unsupported, you still get the checked basic fields.
 
 ## Save analogue transmissions
 
