@@ -292,7 +292,7 @@ def _locate(
     if tx.mode == "dmr":
         if dmr_rows is None:
             dmr_rows = listen_dmr.read(part, RATE)[0]
-        frames = ((round(delay * RATE), data) for delay, _, data in dmr_rows)
+        frames = ((round(delay * RATE), data) for delay, check, data in dmr_rows if check)
     elif fixes and tx.mode in ("dstar", "ysf", "m17"):
         frames = {"dstar": dstar.frames, "ysf": fusion.frames, "m17": m17.frames}[tx.mode](part)
     else:

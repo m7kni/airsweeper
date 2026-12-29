@@ -605,6 +605,19 @@ def decode_channel(
         for delay, check, fields in rows:
             if previous is not None and previous.data_saved and not upgrade:
                 continue
+            if "partial_decode" in fields:
+                row = {
+                    "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
+                    "sample_offset": cut.first + round(delay * cut.rate),
+                    "frequency_hz": hz,
+                    "mode": "dmr",
+                    "decoder": listen_dmr.NAME,
+                    "decoder_version": str(listen_dmr.VERSION),
+                }
+                if check is not None or fields.keys() & row.keys():
+                    raise ValueError("invalid partial packet")
+                batch.messages.append(partial_event({**row, **fields}))
+                continue
             if "position_format" in fields:
                 positions.append(
                     dict(
@@ -815,8 +828,8 @@ def decode_channel(
                                 "at": delay,
                             },
                         )
-                        for delay, _, fields in dmr_rows or ()
-                        if "position_format" in fields
+                        for delay, check, fields in dmr_rows or ()
+                        if check and "position_format" in fields
                     ):
                         position(fix, tx.onset)
                 if data_only:

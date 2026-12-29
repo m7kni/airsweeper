@@ -279,6 +279,21 @@ saves nothing of it. Clear signals with failures only point to this. Weak signal
 then and pass in between. If you run that system, or may test it, and you were given its word,
 put the word in a keyring.
 
+### Unverified data announcements
+
+Where a system uses a custom access word or a signalling CRC fails, the reader still keeps
+corroborated `data preamble` and IP `packet header` announcements as failed partial rows
+(`partial_decode` with `reason="check_failed"` and `passed=false`). Every kept burst must pass its
+sync, slot code and BPTC(196,96) product code with zero bit errors, carry either clear reserved
+bits or Motorola’s restricted-access mark (`R(2)=1`, stored as `access_restricted`), and match an
+adjacent repeat, preamble countdown or following header on the same slot and colour.
+
+Only announcement fields (`type`, `slot`, `colour`, `group`, `blocks`, plus `packet_format`, `sap`
+and `access_restricted` where set) are kept. Radio addresses, raw check bytes and the data blocks
+that follow are never unpacked, and no party, link, position, measurement or alert comes from such
+a row. Checked bursts always take precedence over partial rows. `listen_dmr.announcement_candidates`
+runs this check on its own, and `listen_dmr.read(..., partial_announcements=False)` turns it off.
+
 ### Use your own access words
 
 The keyring is for systems you run or may test. Read [law and privacy](law-and-privacy.md) first.

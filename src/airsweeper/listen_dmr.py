@@ -437,7 +437,30 @@ def _nominal_clear(levels, expected=None, measured=None):
     return slot, bits, raw
 
 
-def _bursts(x, fs, voice_sync=None):
+def announcement_candidates(iq, rate):
+    """Analyse one channel for corroborated unverified data announcements at 48 kHz."""
+    from .listen_announcement import PublicBurst, partials
+
+    if rate <= 0:
+        raise ValueError("expected positive sample rate")
+    return partials(
+        [
+            PublicBurst(
+                j,
+                0,
+                a.get("slot"),
+                a["colour"],
+                a["slot_type"],
+                a["slot_check"],
+                a["sync_errors"],
+                d,
+            )
+            for j, a, d in _bursts(iq, rate, announcements_only=True)
+        ]
+    )
+
+
+def _bursts(x, fs, voice_sync=None, *, announcements_only=False):
     if len(x) < 0.030 * fs:
         return
     fm = _discriminator(x, fs)
@@ -452,6 +475,8 @@ def _bursts(x, fs, voice_sync=None):
             ):
                 continue
         attrs = {"kind": "voice" if "voice" in name else "data", "sync_errors": errors}
+        if announcements_only and attrs["kind"] != "data":
+            continue
         if "slot" in name:
             attrs["slot"] = int(name.split()[2])
 
@@ -467,7 +492,7 @@ def _bursts(x, fs, voice_sync=None):
             a, b, c, d, p, q, r = map(int, bits[[0, 4, 8, 12, 14, 18, 22]])
             if (p, q, r) == (a ^ b ^ c, b ^ c ^ d, a ^ b ^ d):
                 attrs["slot"] = 1 + b
-                if (c, d) == (0, 1):
+                if not announcements_only and (c, d) == (0, 1):
                     short = _short_link(dibits, b)
                     if short is None:
                         # One noisy sync sets the threshold for all four fragments.
@@ -488,6 +513,8 @@ def _bursts(x, fs, voice_sync=None):
         if attrs["kind"] == "data" and j >= 50 and j + 290 < len(fm):
             slot_levels = fm[j + _SLOT_TYPE * SPS] - offset
             slot = _slot_code(_decide(slot_levels, 2 * gain))
+            if announcements_only and (slot is None or (slot[0] & 15) not in (3, 6)):
+                continue
             if slot:
                 attrs["colour"] = slot[0] >> 4  # Keep the original colour for Short LC.
             if j >= 540 and j + 780 < len(fm):
@@ -1325,18 +1352,25 @@ def read(
     data_before=None,
     data_after=None,
     data_owned=0.0,
+    partial_announcements=True,
 ):
     """Return sync-timed rows and CRC totals. Optional guards belong only to packet data.
+
+    Corroborated unverified data announcements are emitted in the partial
+    packet envelope with check=None and never alter checked rows or CRC counts.
 
     The channel's frequency lets the keyring's entries with a range be tried."""
     if mode not in ("dmr", NAME) or rate <= 0:
         raise ValueError("expected DMR mode and positive sample rate")
+    from airsweeper.listen_announcement import PublicBurst, partials
+
     rows = _Rows()
     good = bad = 0
     packets = []
     controls = {}
     calls, aliases, activity = {}, {}, {}
     idle = {}
+    announcement_bursts: list[PublicBurst] = []
     chunks = _timed_bursts(iq, rate, data_before, data_after, rows.voice_sync)
     bound = {}
     if entries := [entry for entry in dmr_keyring.load().entries if entry.covers(hz)]:
@@ -1429,6 +1463,19 @@ def read(
                     idle.setdefault(key[1], []).append(t)
                 continue
             if kind == 6 and t < data_owned:
+                if partial_announcements:
+                    announcement_bursts.append(
+                        PublicBurst(
+                            round(t * RATE),
+                            0,
+                            attrs.get("slot"),
+                            attrs["colour"],
+                            kind,
+                            attrs["slot_check"],
+                            attrs["sync_errors"],
+                            dibits,
+                        )
+                    )
                 continue
             if kind in (None, 1, 2):
                 check = "EMB, BPTC and LC sum"
@@ -1474,10 +1521,24 @@ def read(
                 if kind not in _MASKS:
                     continue
                 raw = _checked(dibits, kind, access and access.value)
+                retry = None
                 if raw is None and levels is not None:
                     retry = _nominal_clear(levels, key[1] << 4 | kind, dibits)
                     if retry is not None:
                         raw = retry[2]
+                if partial_announcements and kind in (3, 6):
+                    announcement_bursts.append(
+                        PublicBurst(
+                            round(t * RATE),
+                            0,
+                            attrs.get("slot"),
+                            attrs["colour"],
+                            kind,
+                            attrs["slot_check"],
+                            attrs["sync_errors"],
+                            retry[1] if retry is not None else dibits,
+                        )
+                    )
                 if raw is None:
                     bad += not repaired
                     continue
@@ -1596,6 +1657,13 @@ def read(
                     {"scheme": "dmr-group", "role": "group", "value": str(active["destination"])}
                 )
         fields["parties"] = parties
+    if partial_announcements and announcement_bursts:
+        # Keep unverified announcements out of checked projections and the packet assembler.
+        words = {colour: entry.value for colour, entry in bound.items()}
+        for candidate in partials(announcement_bursts, words=words):
+            delay = candidate.pop("sample_offset") / RATE
+            if delay >= data_owned:
+                rows.append((delay, None, candidate))
     return rows, (good, bad)
 
 
