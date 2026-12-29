@@ -340,6 +340,21 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   #player { left: 0; }
   .two { grid-template-columns: minmax(0, 1fr); }
 }
+/* Reserve both the scroll target area and space to reach it at the end of the page or pane. */
+@media (width > 640px) {
+  html {
+    --desktop-export-gap: 16px;
+    --desktop-dock: calc(var(--open-player, 0px) + var(--open-exports, 0px));
+    scroll-padding-bottom: max(90px, calc(var(--desktop-dock) + 10px));
+  }
+  html:has(#player:not([hidden])) {
+    --open-player: var(--player-height, 134px);
+    --desktop-export-gap: 12px;
+  }
+  html:has(#exports) { --open-exports: calc(var(--export-height, 0px) + var(--desktop-export-gap)); }
+  #panel { scroll-padding-bottom: calc(var(--desktop-dock) + 10px); }
+  :is(#main, #panel) { padding-bottom: max(110px, calc(var(--desktop-dock) + 32px)); }
+}
 @media (max-width: 640px) {
   html {
     --bottom-height: 58px;

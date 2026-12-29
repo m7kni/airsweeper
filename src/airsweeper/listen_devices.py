@@ -159,7 +159,9 @@ def _windows(iq, rate, mode, family, module, *, counts=None, soft=None):
     step = rate * (8 if family in PACKET_LOOKAHEAD else 1)
     pad = rate * PACKET_LOOKAHEAD.get(family, 1)
     lead = rate // PACKET_LEAD_DIVISOR
-    if mode in ("e9ca", "x3d", "toyota-tpms"):
+    if mode == "si443x":
+        step, lead, pad = rate * 8, rate * 6, rate * 6
+    elif mode in ("e9ca", "x3d", "toyota-tpms"):
         # Burst readers set gain and timing locally. Bound the worst case
         # (an uninterrupted carrier) without restarting every second.
         step, lead, pad = rate * 8, rate, rate

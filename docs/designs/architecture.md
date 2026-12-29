@@ -456,17 +456,45 @@ PostgreSQL upgrades use [one runner](../../src/airsweeper/viewer/migrate.py) but
 The loader upgrades `radio` and, if provisioned for it, `control` together. The loader needs
 no right to create schemas. For a separate `control` schema, grant the viewer reader usage
 and permission to read `control.migration` and `control.agent`. The existing harvest queue stays in `radio`.
+
+### Radio operations
+
+On a fresh cluster the loader owns `control`. For a separate viewer editor, grant usage on
+that schema, select on `control.agent` and update on only its `mode` and `revision` columns.
+Run the loader before starting the viewer. To try the synthetic source, run
+`airsweeper agent --synthetic --control-dsn-file FILE --slot 1` with a private connection file
+for a disposable database. The agent needs schema usage and select, insert and update on
+`control.agent`. Nothing starts or connects by default.
+
+In Recordings, choose Operations. Pin channel holds the invented stream at 100 MHz.
+Resume sweep cycles through three centres. Refresh radios shows the last tuning the agent
+confirmed, not merely the requested mode. A replacement session fences the previous one.
+A silent agent goes offline after ten seconds. This does not operate physical radios.
+
+The Queues panel counts work across the viewer, harvest, transcription and embedding stores.
+It can pause and resume a viewer job between committed steps. A pause puts the job back in
+waiting with a private marker in its input, so older clients still see a waiting job. Upgrade
+all workers before using pause. A failed local clip reading can start again from its inputs.
+This does not retry edits, send text or change a harvest plan.
+
+To exercise ingest, add `--spool DIRECTORY` to the synthetic agent command. Use a private
+local directory per slot and a disposable database with loader rights. Set both the prefix
+and folder of `viewer.roots.audio` to that absolute directory for playback on the same machine.
+This test mode produces a short FM tone burst per pinned step. It needs FFmpeg. Stop it with
+Ctrl+C when finished: every step keeps its SigMF recording, MP3 and result database.
+
+The agent commits a local SQLite WAL queue entry before acknowledging the capture. Each
+flush uses the normal search importer, with the sealed result as the source. The PostgreSQL
+transaction sends `NOTIFY airsweeper_pinned` without a payload when it adds an event. Only
+then can the local queue entry go. If the connection fails, the agent keeps the last pinned
+tuning until its heartbeat expires and retries queued events after reconnecting. The viewer
+can search and play imported calls immediately. A subscriber can use `LISTEN airsweeper_pinned`
+as a hint to repeat its search. This is not a speech, hardware or sustained load test.
+
+### Viewer upgrades
+
 The edit role runs `viewer migrate` for `viewer` and `viewer_derived` in one transaction.
 Neither writer needs permission to migrate the other writer's tables.
-
-On a fresh cluster the loader owns `control`. To assign radios, grant the viewer editor
-usage on this schema, select on `control.agent` and update on only its `mode` and
-`revision` columns. The agent needs usage on the schema and select, insert and update on
-`control.agent`. On a disposable database try the synthetic source with
-`python -m airsweeper.control_agent --dsn-file FILE --slot 1` after running the loader.
-Nothing starts by default. The radio operations API reports the last tuning confirmed
-by the agent. A replacement session takes over the slot, and a silent agent goes
-offline after ten seconds. This tests assignments without operating a physical radio.
 
 Start with a new database, not one with untracked tables or a name-only migration history.
 Keep the original database, recordings and sidecars separate. Run the loader, then the viewer
@@ -1231,7 +1259,8 @@ A core step failure counts towards the three attempts after which the recording 
 
 ### Sources
 
-`airsweeper agent --synthetic` uses an invented radio without opening a device or a network socket.
+`airsweeper agent --synthetic` uses an invented radio. By default it opens neither a device nor a
+network socket. Only [radio operations](#radio-operations) connects this source to PostgreSQL.
 It reads one command per line. `read 2` advances the sample clock by two chunks. `record`, `read 3`
 and `stop` save three more chunks plus available history to a SigMF pair in the recordings folder.
 `--pre-trigger-s` defaults to 30 seconds, limited by `--history-bytes` per stream. `tune HZ` and

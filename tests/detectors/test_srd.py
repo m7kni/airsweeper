@@ -442,6 +442,9 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
     elif name == "si443x":
         (fixed,) = read(packet(partial(synth.si443x, baud=4800, length=False)))
         assert fixed.facts["mode"] == "fixed" and fixed.facts["rate"] == 4800
+        (short,) = read(packet(partial(synth.si443x_no_header, baud=4800, payload=13)))
+        assert short.facts["mode"] == "no-header" and short.facts["bytes"] == 14
+        assert not read(packet(partial(synth.si443x_no_header, baud=4800, payload=13, bad=True)))
         assert not read(packet(partial(synth.si443x, length=False)))
     elif name == "manchester-7812":
         (short,) = read(packet(partial(synth.manchester, size=14)))

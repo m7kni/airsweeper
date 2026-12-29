@@ -9,6 +9,7 @@ import pytest
 
 from airsweeper import cli, listen_automatic, listen_store, listen_transcribe
 from airsweeper.listen_speakers import Speakers
+from airsweeper.synth.base import random_bits
 
 
 def test_speaker_inspection_without_media(tmp_path, capsys):
@@ -84,6 +85,33 @@ def test_automatic_refresh_replaces_no_speech(change):
         db.execute("UPDATE automatic_transcripts SET failure='failed'")
         assert speakers.update(db) == 1
         assert db.execute(reason).fetchone() == ("no_speech",)
+
+
+@pytest.mark.parametrize("change", [False, True])
+def test_timed_turns_inside_one_speech_region(monkeypatch, change):
+    """Exercise the split and clustering together, using sample indices instead of audio."""
+    speakers = Speakers("local", ten_vad="local")
+    start = 3200
+    middle = start + 3 * 16000
+    stop = middle + 3 * 16000
+    axis = random_bits(np.random.default_rng(7), 256).astype(float)
+    other = 1 - axis if change else axis
+
+    def embedding(indices):
+        # A window crossing the boundary contains a mixture of the two vectors.
+        return (indices < middle).sum() * axis + (indices >= middle).sum() * other
+
+    monkeypatch.setattr(listen_transcribe, "_pcm", lambda data, rate: np.arange(stop + start))
+    monkeypatch.setattr(speakers, "_regions", lambda indices: [(start, stop)])
+    monkeypatch.setattr(speakers, "_embed", embedding)
+    spans = speakers.measure(b"")
+    turns = speakers.segments([(1, "nfm", None, None, "automatic")], {}, measured={1: spans})
+    expected = (
+        [("speaker 1", start, middle), ("speaker 2", middle, stop)]
+        if change
+        else [("speaker 1", start, stop)]
+    )
+    assert [(turn.label, turn.start, turn.end) for turn in turns] == expected
 
 
 def test_repeat_in_similarity_gap_gets_a_distinct_label(monkeypatch):

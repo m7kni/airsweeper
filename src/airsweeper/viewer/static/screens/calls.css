@@ -22,6 +22,12 @@
 .talk .line { display: grid; justify-items: start; min-width: 0; gap: 2px; }
 .talk .line > .btn { text-align: left; white-space: normal; font-size: 13px; }
 .talk .badge { white-space: normal; }
+.talk .voice { border-left: 4px solid var(--s1); overflow-wrap: anywhere; }
+.talk .voice.even { border-left-color: var(--s2); }
+.talk .voice-form { display: flex; gap: 4px; flex-wrap: wrap; }
+.talk .voice-form input { min-width: 0; max-width: 100%; }
+.voice-options { display: grid; justify-items: start; gap: 6px; margin-top: 8px; }
+.voice-options .btn { white-space: normal; text-align: left; }
 .talk > .join { padding: 0 0 0 18px; font-size: 12px; color: var(--ink-2); border-left: 3px solid var(--grid); margin-left: 16px; }
 .talk > .guess { border-left-style: dashed; border-left-color: var(--axis); }
 .talk > .day { font-size: 13px; font-weight: 640; padding-top: 8px; }

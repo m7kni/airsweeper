@@ -24,6 +24,14 @@ To compare receivers, choose **Play** beside a reception. **Switch reception** k
 
 Choose **Play all** in **Calls** or **Following**. **Hold** keeps the same group or channel. **Avoid** leaves it out for the time you choose. **Clear scanner choices** removes both restrictions. These choices and the **Played** marks belong to this tab. Hearing a call does not mark it as seen for anyone else.
 
+## Name or forget a speaker
+
+In **Calls**, open a call and look for a speaker badge with a time range. Where a private profile is available and you can edit it, open the badge to save a name or delete the profile. Each profile has one editor. On another turn, **Edit voice name** takes you to it. The name is local to the search database. A match is an estimate, not proof of who spoke.
+
+Comparison is on by default. Use **Private voice profiles** in **Calls** to turn it off everywhere, or **Voice settings for this call** for a channel or protocol. The viewer cannot override a setting disabled in the configuration file. Turning comparison off hides the profiles without deleting them.
+
+You can also delete all profiles or just those on a channel. Deletion cannot be undone. The viewer marks affected calls where voice matching is off, so processing them again cannot recreate the deleted profile. Recordings and transcripts stay available.
+
 ## Find everything one radio did
 
 In **Search**, enter an identity such as `dmr-radio::EX-101`. Choose **All activity** for the right system. The same number on another system can belong to a different radio. Compare the total with the list and choose **Show them** to include hidden routine frames. See [One radio or device](identities.md) for how the viewer separates identities.

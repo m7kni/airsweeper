@@ -302,6 +302,10 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   const rows = grid ? list.querySelector("tbody") : list;
   const foot = h("div", { class: "foot" });
   const node = h("div", { class: "results" }, chips, notes, of.header, bar, list, foot);
+  // Counts, notices and actions can wrap independently of the viewport width.
+  const size = new ResizeObserver(() => node.style.setProperty("--rbar-height", `${bar.offsetHeight}px`));
+  size.observe(bar, { box: "border-box" });
+  ctx.signal.addEventListener("abort", () => size.disconnect(), { once: true });
 
   const picks = new Map();
   const playable = new WeakSet();
