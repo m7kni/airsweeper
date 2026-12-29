@@ -77,11 +77,13 @@ async def save(
 
 # Resolve both ends anew. A missing end suspends a decision without deleting it.
 _DECISIONS = """SELECT e.id,p.id,b.value FROM viewer.conversation_boundary b
-    JOIN radio.recording r ON r.uid=b.recording JOIN radio.event e ON e.recording_id=r.id
-        AND e.uid=left(b.key,32)::uuid AND e.event_key=b.key AND e.kind='call'
+    JOIN radio.recording r ON r.uid=b.recording
+    CROSS JOIN LATERAL (SELECT id,protocol_id FROM radio.event WHERE recording_id=r.id
+        AND uid=left(b.key,32)::uuid AND event_key=b.key AND kind='call' OFFSET 0) e
     LEFT JOIN radio.recording s ON s.uid=b.within_recording
-    LEFT JOIN radio.event p ON p.recording_id=s.id AND p.uid=left(b.previous,32)::uuid
-        AND p.event_key=b.previous AND p.kind='call' AND p.protocol_id=e.protocol_id
+    LEFT JOIN LATERAL (SELECT id FROM radio.event WHERE recording_id=s.id
+        AND uid=left(b.previous,32)::uuid AND event_key=b.previous
+        AND kind='call' AND protocol_id=e.protocol_id OFFSET 0) p ON true
     WHERE b.value='"start"' OR p.id IS NOT NULL ORDER BY b.priority"""
 
 
