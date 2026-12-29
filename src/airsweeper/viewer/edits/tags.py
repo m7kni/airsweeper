@@ -12,17 +12,12 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from psycopg import AsyncConnection
-from psycopg.types.json import Jsonb
 
 from airsweeper.viewer import rules
 from airsweeper.viewer.edits import store
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.query.parse import _LONGEST, _Reader
 from airsweeper.viewer.refresh import search_items
-
-
-def _stale() -> Problem:
-    return Problem("stale_tag", "The tag or its uses changed. Refresh and preview again.", 409)
 
 
 def _replace(value: dict, old: str, new: str | None) -> dict:
@@ -98,51 +93,6 @@ async def _references(conn: AsyncConnection, old: str, new: str | None, save: bo
     return refs
 
 
-async def _move(conn: AsyncConnection, seq: int, old: str, target: str | None) -> None:
-    # These are existing memberships, including ones awaiting relinking. Move
-    # them without looking up an event or changing the original source and time.
-    if target:
-        clashes = await conn.execute(
-            """SELECT 1 FROM viewer.edit a JOIN viewer.edit b USING(item,source)
-            WHERE a.subject=%s AND b.subject=%s AND a.kind IN ('tag','veto') AND b.kind IN ('tag','veto')
-            AND (a.kind<>b.kind OR a.value<>b.value) LIMIT 1""",
-            (old, target),
-        )
-        if await clashes.fetchone():
-            raise Problem(
-                "tag_conflict", "Resolve conflicting rule tags or exclusions before merging.", 409
-            )
-        # History must own every incoming slot, even when the target already
-        # has its value. Otherwise an older Undo can remove the merged copy.
-        # A rule exclusion owns two slots: the veto and the absence of its tag.
-        await conn.execute(
-            """WITH incoming AS MATERIALIZED (
-                SELECT kind,source,item,value,at FROM viewer.edit
-                WHERE kind IN ('tag','veto') AND subject=%(old)s),
-            added AS (
-                INSERT INTO viewer.edit(kind,subject,source,item,value,at)
-                SELECT kind,%(target)s,source,item,value,at FROM incoming ON CONFLICT DO NOTHING),
-            slots AS (
-                SELECT kind,source,item,value FROM incoming
-                UNION ALL SELECT 'tag',v.source,v.item,NULL FROM incoming v WHERE v.kind='veto'
-                    AND NOT EXISTS(SELECT FROM incoming t WHERE t.kind='tag'
-                        AND t.source=v.source AND t.item=v.item))
-            INSERT INTO viewer.change(change_set,kind,subject,source,item,before,after,result)
-            SELECT %(seq)s,s.kind,%(target)s,s.source,s.item,e.value,s.value,'done'
-            FROM slots s LEFT JOIN viewer.edit e ON e.subject=%(target)s AND e.kind=s.kind
-                AND e.source=s.source AND e.item=s.item""",
-            {"target": target, "old": old, "seq": seq},
-        )
-    await conn.execute(
-        """WITH removed AS (
-        DELETE FROM viewer.edit WHERE kind IN ('tag','veto') AND subject=%s RETURNING *)
-        INSERT INTO viewer.change(change_set,kind,subject,source,item,before,result)
-        SELECT %s,kind,subject,source,item,value,'done' FROM removed""",
-        (old, seq),
-    )
-    await conn.execute("DELETE FROM viewer.tag WHERE id=%s", (old,))
-
-
 async def manage(conn: AsyncConnection, key: UUID, draft: dict[str, Any], *, save: bool) -> dict:
     """Preview or apply the same dependencies under the regular rule and edit locks."""
     if save:
@@ -151,7 +101,7 @@ async def manage(conn: AsyncConnection, key: UUID, draft: dict[str, Any], *, sav
     names = {subject: name async for subject, name in rows}
     subject = str(key)
     if subject not in names:
-        raise _stale()
+        raise store.stale_tag()
     old = names[subject]
     action = draft.get("action")
     target = new = None
@@ -193,7 +143,7 @@ async def manage(conn: AsyncConnection, key: UUID, draft: dict[str, Any], *, sav
     if not save:
         return {"token": token, **about}
     if token != draft.get("token"):
-        raise _stale()
+        raise store.stale_tag()
     pending = await conn.execute(
         """SELECT 1 FROM viewer.change_set s JOIN viewer.job j ON j.id=s.job
         WHERE j.state IN ('waiting','running') AND s.edit->>'kind'='tag'
@@ -202,25 +152,11 @@ async def manage(conn: AsyncConnection, key: UUID, draft: dict[str, Any], *, sav
     )
     if await pending.fetchone():
         raise Problem("tag_busy", "Wait for the tag edit to finish, then preview again.", 409)
-    seq, public = await store.new_set(
-        conn, {"kind": "tag_management", "subject": subject, "value": about}, "hand"
-    )
-    for kind, ref, before, after in refs:
-        if kind == "follow":
-            await conn.execute(
-                "UPDATE viewer.follow SET filters=%s,revision=gen_random_uuid() WHERE id=%s",
-                (Jsonb(after), ref),
-            )
-        elif await store.write(conn, seq, store.Edit(kind, after, ref), {None: before}):
-            raise _stale()
     places = await conn.execute(
         """SELECT DISTINCT i.recording,left(i.key,32)::uuid FROM viewer.edit d
         JOIN viewer.item i ON d.item=i.id WHERE d.kind='tag' AND d.subject=%s""",
         (subject,),
     )
-    if action == "rename":
-        await conn.execute("UPDATE viewer.tag SET name=%s WHERE id=%s", (new, key))
-    else:
-        await _move(conn, seq, subject, target)
+    public = await store.change_tag(conn, subject, about, refs)
     await search_items._items(conn, await places.fetchall())
     return {"change": str(public)}

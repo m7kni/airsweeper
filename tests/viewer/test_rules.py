@@ -216,6 +216,10 @@ def test_frame_tag_write_updates_its_search_row() -> None:
             cursor.__aiter__.return_value = [(key, rec, 7)]
         elif "SELECT id FROM viewer.tag" in query:
             cursor.fetchone.return_value = (UUID(int=2),)
+        elif "SELECT 1 FROM viewer.tag WHERE id::text=" in query:
+            # The store rechecks that the tag just resolved still exists.
+            assert params == (str(UUID(int=2)),)
+            cursor.fetchone.return_value = (1,)
         elif "INSERT INTO viewer.change(" in query:
             cursor.__aiter__.return_value = [(7,)]
         elif "INSERT INTO viewer_derived.search_item" in query:

@@ -163,6 +163,77 @@ async def tag(conn: AsyncConnection, name: Any) -> str:
     return str(row[0])
 
 
+def stale_tag() -> Problem:
+    return Problem("stale_tag", "The tag or its uses changed. Refresh and preview again.", 409)
+
+
+async def change_tag(
+    conn: AsyncConnection, subject: str, about: dict[str, Any], refs: list[tuple]
+) -> UUID:
+    """Apply a checked shared tag change under the lock held since its preview was rechecked."""
+    seq, public = await new_set(
+        conn, {"kind": "tag_management", "subject": subject, "value": about}, "hand"
+    )
+    for kind, ref, before, after in refs:
+        if kind == "follow":
+            await conn.execute(
+                "UPDATE viewer.follow SET filters=%s,revision=gen_random_uuid() WHERE id=%s",
+                (Jsonb(after), ref),
+            )
+        elif await write(conn, seq, Edit(kind, after, ref), {None: before}):
+            raise stale_tag()
+    if about["action"] == "rename":
+        await conn.execute("UPDATE viewer.tag SET name=%s WHERE id=%s", (about["new"], subject))
+    else:
+        await _retire_tag(conn, seq, subject, about["target"])
+    return public
+
+
+async def _retire_tag(conn: AsyncConnection, seq: int, old: str, target: str | None) -> None:
+    # These are existing memberships, including ones awaiting relinking. Move
+    # them without looking up an event or changing the original source and time.
+    if target:
+        clashes = await conn.execute(
+            """SELECT 1 FROM viewer.edit a JOIN viewer.edit b USING(item,source)
+            WHERE a.subject=%s AND b.subject=%s AND a.kind IN ('tag','veto') AND b.kind IN ('tag','veto')
+            AND (a.kind<>b.kind OR a.value<>b.value) LIMIT 1""",
+            (old, target),
+        )
+        if await clashes.fetchone():
+            raise Problem(
+                "tag_conflict", "Resolve conflicting rule tags or exclusions before merging.", 409
+            )
+        # History must own every incoming slot, even when the target already
+        # has its value. Otherwise an older Undo can remove the merged copy.
+        # A rule exclusion owns two slots: the veto and the absence of its tag.
+        await conn.execute(
+            """WITH incoming AS MATERIALIZED (
+                SELECT kind,source,item,value,at FROM viewer.edit
+                WHERE kind IN ('tag','veto') AND subject=%(old)s),
+            added AS (
+                INSERT INTO viewer.edit(kind,subject,source,item,value,at)
+                SELECT kind,%(target)s,source,item,value,at FROM incoming ON CONFLICT DO NOTHING),
+            slots AS (
+                SELECT kind,source,item,value FROM incoming
+                UNION ALL SELECT 'tag',v.source,v.item,NULL FROM incoming v WHERE v.kind='veto'
+                    AND NOT EXISTS(SELECT FROM incoming t WHERE t.kind='tag'
+                        AND t.source=v.source AND t.item=v.item))
+            INSERT INTO viewer.change(change_set,kind,subject,source,item,before,after,result)
+            SELECT %(seq)s,s.kind,%(target)s,s.source,s.item,e.value,s.value,'done'
+            FROM slots s LEFT JOIN viewer.edit e ON e.subject=%(target)s AND e.kind=s.kind
+                AND e.source=s.source AND e.item=s.item""",
+            {"target": target, "old": old, "seq": seq},
+        )
+    await conn.execute(
+        """WITH removed AS (
+        DELETE FROM viewer.edit WHERE kind IN ('tag','veto') AND subject=%s RETURNING *)
+        INSERT INTO viewer.change(change_set,kind,subject,source,item,before,result)
+        SELECT %s,kind,subject,source,item,value,'done' FROM removed""",
+        (old, seq),
+    )
+    await conn.execute("DELETE FROM viewer.tag WHERE id=%s", (old,))
+
+
 async def new_set(
     conn: AsyncConnection, edit: dict[str, Any], source: str, selection: UUID | None = None
 ) -> tuple[int, UUID]:
