@@ -11,6 +11,7 @@ import { message } from "../core/states.js";
 import { full } from "../core/time.js";
 import { toast } from "../core/toast.js";
 import { HEIGHT, WIDTH, painter, tileReader } from "../core/waterfall.js";
+import { sourceLink } from "./sweep/sources.js";
 
 const labels = {
   freq_hz: "Frequency (Hz)", bandwidth_hz: "Width (Hz)", seconds: "Length (s)", snr_db: "Strength (dB)",
@@ -320,6 +321,44 @@ function review(ctx, data, group, out, saved) {
   show(data);
 }
 
+// Survey groups are read-only. Their numbers, signal keys and page boundaries belong to one import.
+async function surveyGroups(ctx, out, version) {
+  const { snapshot, number, after, member: [member] = [], visit } = ctx.filters;
+  const data = await get("/unknown/survey", { snapshot, number, after }, ctx.signal);
+  if (!ctx.active() || ctx.signal.aborted || version !== ctx.version) return;
+  const saved = data.survey;
+  if (!saved || saved.ungrouped == null) {
+    out.replaceChildren(message("empty", { title: "No survey groups saved",
+      text: saved ? "Import the survey again to include its groups." : "Import a survey to see its groups here." }));
+    return;
+  }
+  const here = (params) => link("unknown", { filters: { view: "survey", snapshot: saved.snapshot, ...params } });
+  const total = `${count(saved.total)} ${saved.total === 1 ? "group" : "groups"} · ${count(saved.ungrouped)} ungrouped`;
+  out.replaceChildren(h("div", { class: "acts" }, h("b", {}, `Survey · ${full(saved.imported)} · ${total}`),
+    number && anchor("All survey groups", here({})), snapshot && anchor("Latest survey", link("unknown", { filters: { view: "survey" } }))),
+  h("p", { class: "quiet" }, "These signals look alike in the survey. They are separate from editable groups of recorded bursts."));
+  if (!saved.total) out.append(h("p", {}, "No two unknown signals look alike."));
+  out.append(h("div", { class: "cards" }, data.groups.map((g) => {
+    const s = g.signature;
+    const bursts = s.burst_s ? `${shown(1000 * s.burst_s)} ms${s.repeat_s ? ` every ${shown(s.repeat_s)} s` : ""}` : "Steady";
+    const name = `Survey group ${g.number} · ${count(g.size)} signals`;
+    return h("article", { class: "card" }, h("h2", {}, number ? name : anchor(name, here({ number: g.number }), { cls: "" })),
+      facts([["Width", hz(s.occupied_hz)], ["Shape", s.waveform.map((w) => w.replaceAll("_", " ")).join(", ")],
+        ["Bursts", bursts], ["Symbols/s", shown(s.line_hz)]]),
+      !number && h("p", {}, g.frequencies.map((f) => mhz(f)).join(", "), g.size > g.frequencies.length && " and more"),
+      g.signals && h("div", { class: "acts" }, g.signals.map((r) => anchor(`${mhz(r.hz)} · ${count(r.heard)} ${r.heard === 1 ? "visit" : "visits"}`,
+        here({ number, after, member: r.key })))));
+  })));
+  if (data.after != null) out.append(anchor(number ? "Next signals" : "Next survey groups", here({ number, after: data.after })));
+  if (!member || !data.groups[0]?.signals?.some((s) => s.key === member)) return;
+  const history = await get(`/sweep/${saved.snapshot}/signals/${member}`, { after: visit }, ctx.signal);
+  if (!ctx.active() || ctx.signal.aborted || version !== ctx.version) return;
+  out.append(h("h2", {}, `Survey observations at ${mhz(history.signal.hz)}`),
+    h("ul", {}, history.visits.map((v) => h("li", {}, sourceLink(saved.snapshot, v.recording),
+      ` · ${full(v.at)} · ${v.radio} · ${mhz(v.hz)}`, v.snr_db != null && ` · ${v.snr_db.toFixed(1)} dB`))));
+  if (history.after != null) out.append(anchor("Next observations", here({ number, after, member, visit: history.after })));
+}
+
 function render(view, ctx) {
   const here = links(ctx);
   ctx.active = () => view.isConnected;
@@ -331,10 +370,10 @@ function render(view, ctx) {
   ctx.list = (view) => group && (prior.view?.[0] || "clear") === view ? origin : here({ view, ...criteria });
   ctx.openGroup = (group) => here({ group, from: origin === here() ? null : origin });
   const out = h("div");
-  const choices = [["clear", "Groups"], ["signals", "Clear signals"], ["faint", "Faint energy"], ["moves", "Membership changes"]];
+  const choices = [["clear", "Groups"], ["survey", "Survey groups"], ["signals", "Clear signals"], ["faint", "Faint energy"], ["moves", "Membership changes"]];
   view.append(...ctx.head("Review signals by likeness. Faint energy is listed separately."),
     tabs("Unknown signals", choices.map(([id, name]) => [name, ctx.list(id), mode === id])),
-    h("section", { class: "unknown-body" }, !group && mode !== "moves" && filters(ctx, mode), out));
+    h("section", { class: "unknown-body" }, !group && mode !== "moves" && mode !== "survey" && filters(ctx, mode), out));
   ctx.version = 0;
   ctx.changed = (source) => {
     ++ctx.version;
@@ -351,6 +390,10 @@ function render(view, ctx) {
     const mine = ++ctx.version;
     redraw(() => out.replaceChildren(message("loading")));
     try {
+      if (mode === "survey") {
+        await surveyGroups(ctx, out, mine);
+        return;
+      }
       const reviewGroup = group && mode === "clear";
       const saved = reviewGroup && history.state?.unknown?.group === group ? history.state.unknown : null;
       const query = reviewGroup ? { group, after: saved?.after, explained: ctx.filters.explained } :
@@ -388,7 +431,7 @@ function render(view, ctx) {
       else if (ranked) {
         const compare = comparison();
         out.append(h("p", { class: "small quiet" },
-          "Repeating signals come first, then clear patterns, higher peak strength and more matching bursts."),
+          "Recording groups: repeating signals come first, then clear patterns, higher peak strength and more matching bursts."),
           compare.status, groups(ctx, data, merge, previews(data, ctx), compare));
       } else out.append(table(data, ctx, null, mode === "signals" && ctx.openGroup));
       if (data.after) out.append(anchor(ranked ? "Next groups" : `Continue before ${full(data.through)}`, here({ ...ctx.filters, after: data.after })));

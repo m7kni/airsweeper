@@ -187,8 +187,9 @@ def smartnet_checks(data: Bits) -> int:
 
 
 def smartnet_word(address: int, group: int, command: int) -> Bits:
-    data = np.concatenate(
-        [bits_of(address ^ 0x33C7, 16), bits_of(group ^ 1, 1), bits_of(command ^ 0x32A, 10)]
+    # Invert all 27 data bits before computing the check (OP25 SmartNet OSW).
+    data = 1 - np.concatenate(
+        [bits_of(address ^ 0x33C7, 16), bits_of(group, 1), bits_of(command ^ 0x32A, 10)]
     )
     checks = bits_of(smartnet_checks(data), 10) ^ 1
     plain = np.concatenate([data, checks, np.zeros(1, np.uint8)])

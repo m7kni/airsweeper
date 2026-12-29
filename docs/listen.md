@@ -915,6 +915,19 @@ Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-p
 Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each burst gives a row with its start and its measured length. A QPSK frame that passes its BCH code is a checked message. Every other burst, including all in 16QAM and 64QAM, is an observation. The rows hold the lengths from the header and the frame, never the contents. The maker and the meaning are unknown.
 
 
+#### Test a local packet rule
+
+To try a rule without installing it, copy the [length-prefixed 2-FSK example](../src/airsweeper/data/packets/fsk-length-30k.toml) to `trial.toml`. Set the sync bytes and bounds for your signal. Omit `crc` if the packet has no check. Both commands run the same test:
+
+```sh
+airsweeper analyse packet trial.toml burst.sigmf-meta
+airsweeper listen packet trial.toml burst.sigmf-meta
+```
+
+Supply one centred SigMF recording with no known gaps, at most four million samples and at least ten samples per three symbols. The command reads the whole file as one channel. It prints JSON with the number of framed bursts, distinct complete CRC trials, matches and certainty. It saves no packet, changes no installed rule and writes no catalogue or listen rows.
+
+No framing match gives `UNKNOWN`. Framing alone gives `MEASURED`. Only a rule with CRC-8/MAXIM-DOW can reach `DECODED`, using the distinct-trial test below. That result applies to the format in this file only, not to individual packets or a wider recording. Choose the rule before testing on a fresh recording. Trying different rules on the same data invalidates the single-test probability bound. The CLI checks used synthetic recordings only.
+
 #### How much does a 30 kbaud match tell you?
 
 Both the sweep and `fsk-30000` keep a size measurement when the framing fits,

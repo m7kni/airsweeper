@@ -28,15 +28,15 @@ A saved catalogue keeps its original sightings, measurements and methods. The sa
 
 Choose **Favourite** to save the entry or **Name and note** to describe it in your own words. These choices belong to the entry. They leave the original intact. Use the item's own detail panel for a favourite or note on one reception in Search.
 
-**Needs a match** lists examples without a confirmed link. Searching the frequency can help you find candidates. Another receiver or another transmission can match both time and frequency. Check the recording and sample interval before choosing **Match to item**. Enter the full item key and recording identifier from the item's source details. If you cannot establish the match, leave it open. The original text and clip remain available either way.
+**Needs a match** lists examples without a confirmed link. Searching the frequency can help you find candidates. Another receiver or another transmission can match both time and frequency. Check the recording and sample interval before choosing **Match to item**. Use **Find items** with search words or filters. Choose **Inspect item** to open a candidate in a new tab before you confirm the match. If you cannot establish the match, leave it open. The original text and clip remain available either way.
 
 ## Collect the evidence
 
-1. Open an item in Search or an entry in a saved catalogue. Choose **Add to collection**. Select an existing list or give a new one a name.
+1. Open an item in Search, the type guide or a saved catalogue. Choose **Add to collection**. For several items, select the rows in Search and choose **Add selected to collection**. Select an existing list or give a new one a name. Each collection holds up to 500 items. An item already in the collection keeps its position and evidence.
 2. Write down what convinced you and choose a verdict. Use **Unverified** if you still have doubts. A verdict records your judgement. It does not change the decoder's checks.
-3. In **Collections**, choose the list. Use **Edit evidence** to revise a verdict and **Move up** or **Move down** to change the order. Moves apply to the whole list, including items hidden by a filter. **Unverified** shows the outstanding verdicts. **Needs a match** is a separate question about the link to a recording.
+3. In **Collections**, choose the list. Use **Edit evidence** to revise a verdict and **Move up**, **Move down** or **Set position** to change the order. You can also drag one item onto another to take its position. Moves apply to the whole list, including items hidden by a filter. **Unverified** shows the outstanding verdicts. **Needs a match** is a separate question about the link to a recording.
 4. Use **Share link** to select an address you can copy. It opens the current collection on the same viewer. Anyone with access to that viewer can see the evidence. Keep the link private.
 
-**Export JSON** downloads the complete list, even when you are looking at one verdict. It includes written evidence, item keys and references to original files. Download the files separately. The catalogue export includes all entries from the type guide and saved catalogues. Keep both exports private.
+**Export JSON** downloads the complete list, even when you are looking at one verdict. It includes written evidence, item keys and references to original files. **Export Markdown** makes a readable list of the evidence and verdicts. **Export ZIP** bundles both documents, without the recordings or decoded message content. Check your own notes for private information before sharing. Download the files separately. The catalogue export includes all entries from the type guide and saved catalogues. Keep both exports private.
 
 If editing is off, ask the operator to [set up edits](edits-and-backup.md). To undo a change, press **u** or use **History** under **Tags and rules**. If another window saved first, copy your unsaved text before refreshing.

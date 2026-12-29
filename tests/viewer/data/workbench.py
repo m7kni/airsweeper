@@ -84,7 +84,7 @@ class LongSpectrum(Bench):
                     "levels": levels,
                     "tiles": tiles,
                     "tile_digests": digests,
-                    "gaps": [],
+                    "gaps": [[3600, RATE // 2]],
                 }
             )
         )
