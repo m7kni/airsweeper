@@ -26,6 +26,14 @@ class Element extends EventTarget {
     this.children = [];
     this.append(...nodes);
   }
+  after(node) {
+    if (!this.parent) return;
+    node.parent = this.parent;
+    this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, node);
+  }
+  contains(node) {
+    return this === node || this.all().includes(node);
+  }
   remove() {
     this.parent.children = this.parent.children.filter((child) => child !== this);
     this.parent = null;
@@ -59,7 +67,10 @@ class Element extends EventTarget {
   // Only the forms that the shared parts use: tags and attributes, with ancestors and lists.
   matches(query) {
     return query.split(",").some((one) => {
-      const steps = one.trim().replace(/:not\(.*?\)/g, "").split(/\s+/);
+      const selector = one.trim();
+      if (selector === ":hover") return false; // This stand-in has no pointer.
+      if (selector === ":focus-within") return this.contains(document.activeElement);
+      const steps = selector.replace(/:not\(.*?\)/g, "").split(/\s+/);
       const own = (el, step) => {
         const [, tag, id, attribute, value] = /^([a-z0-9]*)(?:#(\w+))?(?:\[([\w-]+)(?:=(\w+))?\])?$/.exec(step);
         if ((tag && el.tag !== tag) || (id && el.id !== id)) return false;
@@ -421,7 +432,8 @@ test("a paused result list is refreshed on return after an edit", async (t) => {
 
 test("undo finds the last hand edit beyond the first history page", async (t) => {
   const { turn } = await load("core/editing.js");
-  const notice = h("div", { id: "toast" });
+  // The shell arrived after the modules were imported. Notice rendering must still work.
+  const notice = h("div", { id: "toast", role: "status", hidden: true });
   document.body.replaceChildren(notice);
   // The service's regular history page contains only automatic or already undone changes.
   const changes = Array.from({ length: 105 }, (_, i) => ({
@@ -445,8 +457,13 @@ test("undo finds the last hand edit beyond the first history page", async (t) =>
   await turn(undefined, "undo");
   assert.equal(last.counts.done, 0, "the shortcut missed a hand edit beyond the first history page");
   assert.match(notice.textContent, /1 of 1 undone/);
+  const announcement = document.getElementById("toast-status");
+  assert.equal(announcement?.getAttribute("role"), "status");
+  assert.match(announcement.textContent, /1 of 1 undone/);
   await turn(undefined, "undo");
   assert.match(notice.textContent, /There is nothing to undo/);
+  assert.equal(document.getElementById("toast-status"), announcement);
+  assert.match(announcement.textContent, /There is nothing to undo/);
 });
 
 test("item identities give readable kinds and roles", async () => {
