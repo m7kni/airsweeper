@@ -130,6 +130,49 @@ const { region } = await load("core/states.js");
 
 const settle = () => new Promise((done) => setTimeout(done));
 
+test("a small complete waterfall level needs one paint per adjustment, including ragged edges", async (t) => {
+  const { tileReader } = await load("core/waterfall.js");
+  const level = { rows: 5, bins: 3, row_seconds: 2, bin_hz: 4, low_hz: 102, planes: ["mean", "peak"] };
+  const loadView = tileReader("/spectrum", { levels: [level], tile: 2 });
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async (path) => {
+    requests++;
+    const [plane, row, col] = path.split("/").slice(-3);
+    const rows = Math.min(2, 5 - 2 * row), columns = Math.min(2, 3 - 2 * col);
+    const about = { rows, columns, first_row_second: 1 + 4 * row, low_hz: 102 + 8 * col,
+      row_seconds: 2, bin_hz: 4, level_low: -100, level_step: 0.5 };
+    const bytes = Uint8Array.from({ length: rows * columns }, (_, i) =>
+      (plane === "peak" ? 100 : 0) + 6 * row + 2 * col + 3 * Math.floor(i / columns) + i % columns);
+    return new Response(bytes, { headers: { signal: JSON.stringify(about) } });
+  });
+  async function read(plane) {
+    const tiles = [];
+    await loadView({ t0: 0, t1: 10, f0: 100, f1: 112 }, new AbortController().signal, (tile) => tiles.push(tile), plane);
+    assert.equal(tiles.length, 1, "the complete level still needs separate tile paints");
+    return tiles[0];
+  }
+  const first = await read("mean");
+  assert.deepEqual([...first.bytes], Array.from({ length: 15 }, (_, i) => i));
+  assert.deepEqual(first.about, { rows: 5, columns: 3, first_row_second: 1, low_hz: 102,
+    row_seconds: 2, bin_hz: 4, level_low: -100, level_step: 0.5 });
+  assert.equal((await read("mean")).bytes, first.bytes, "reusing a level should not invalidate its R8 texture");
+  assert.equal(requests, 6);
+  assert.deepEqual([...(await read("peak")).bytes], Array.from({ length: 15 }, (_, i) => 100 + i));
+});
+
+test("the waterfall uses logical pixels without a display scale", async () => {
+  const { painter, WIDTH, HEIGHT } = await load("core/waterfall.js");
+  let cleared;
+  const canvas = { getContext: () => ({ clearRect(...bounds) { cleared = bounds; } }) };
+  const create = document.createElement;
+  document.createElement = (tag) => tag === "canvas" ? canvas : create(tag);
+  try {
+    painter(canvas)(null);
+    assert.deepEqual(cleared, [0, 0, WIDTH, HEIGHT]);
+    assert.deepEqual([canvas.width, canvas.height], [WIDTH, HEIGHT]);
+  } finally { document.createElement = create; }
+});
+
 test("the workbench requests the linked sample interval", { timeout: 2500 }, async (t) => {
   const { default: screen } = await load("screens/workbench.js");
   const recording = "a".repeat(32), key = "b".repeat(64);

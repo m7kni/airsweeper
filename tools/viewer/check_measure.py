@@ -129,6 +129,28 @@ def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
             expect(side_panel.locator("canvas")).to_be_in_viewport(ratio=1)
             expect(side_panel.get_by_role("button", name="Apply")).to_be_in_viewport(ratio=1)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    reads = []
+    page.on("request", lambda r: reads.append(r.url) if "/clip.sigmf-data?" in r.url else None)
+    a.get_by_text("Inspect samples").click()
+    a.get_by_label("Eye rate (baud)").fill("1200")
+    for title in (
+        "Amplitude",
+        "Instantaneous frequency",
+        "Phase",
+        "IQ constellation",
+        "Eye diagram",
+    ):
+        expect(a.get_by_role("img", name=title)).to_be_visible()
+    with page.expect_response(lambda r: "/trace?" in r.url and "width=9000" in r.url) as filtered:
+        a.get_by_label("Lower Hz").fill(str(CENTRE - 3000))
+    assert filtered.value.json()["width_hz"] == 9000
+    expect(a.get_by_role("img", name="Amplitude")).to_be_visible()
+    assert len(reads) == 1
+    if path := os.getenv("MEASURE_SHOTS"):
+        page.screenshot(path=Path(path) / f"plots-{viewer.theme}.png", full_page=True)
+    a.get_by_text("Inspect samples").click()
+    a.get_by_label("Lower Hz").fill(str(CENTRE - 6000))
+    page.evaluate("window.scrollTo(0, 0)")
     b.get_by_label("Span (ms)").fill("28")
     b.get_by_role("button", name="Apply").click()
     expect(b.get_by_label("Stop sample")).to_have_value(str(25 * RATE + 2688))
