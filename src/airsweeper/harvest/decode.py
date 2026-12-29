@@ -159,6 +159,7 @@ _SCOPED_INPUTS = frozenset(
     {
         "data/packets/fsk-length-30k.toml",
         "data/packets/ppm-24.toml",
+        "data/packets/ppm-36.toml",
         "data/packets/repeated-fsk-header.toml",
         "data/rtl_433.toml",
         "detectors/amateur.py",
@@ -366,9 +367,9 @@ def _scoped_inputs(name: str) -> set[str]:
     if name in {"psk31", "listen-psk31"}:
         files.append(Path(listen_fields.__file__).with_name("varicode.py"))
     # Helpers used by individual modes, including lazy imports.
-    # The detector uses both rules, but each packet reader applies only its own.
+    # The detector uses both families, but each packet reader applies only its own.
     length_fsk = ("packet_spec.py", "data/packets/fsk-length-30k.toml")
-    ppm = ("data/packets/ppm-24.toml",)
+    ppm = ("data/packets/ppm-24.toml", "data/packets/ppm-36.toml")
     # Both D-Star paths use the APRS helper and HDLC frame checks.
     aprs = ("listen_aprs.py", "detectors/hdlc.py")
     by_reader = {

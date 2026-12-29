@@ -55,7 +55,7 @@ def _ppm_format(bits: int) -> _Format:
     return _Format(bits=bits, **tomllib.loads(path.read_text(encoding="utf-8")))
 
 
-_FORMATS = (_Format(36, 490, 980, 1950, 3900, 180), _ppm_format(24))
+_FORMATS = (_ppm_format(36), _ppm_format(24))
 
 
 _PPM_MAX_OFFSET_HZ = 24_000
