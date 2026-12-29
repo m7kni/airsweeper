@@ -1,0 +1,103 @@
+"""Check the viewer vocabulary against the schemes written by channel readers."""
+
+import ast
+import json
+import subprocess
+from pathlib import Path
+
+from airsweeper import listen_metadata, listen_sgb, listen_uat
+from airsweeper.synth import uat
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _uat_schemes() -> set[str]:
+    schemes = set()
+    for qualifier in range(8):  # all three address qualifier bits, including reserved values
+        iq = uat.aircraft(qualifier=qualifier, fix=False)
+        ((_, _, fields),) = listen_uat.read(iq, uat.RATE, "uat")
+        schemes.update(party["scheme"] for party in fields.get("parties", []))
+    return schemes
+
+
+def _inferred_schemes() -> set[str]:
+    fields = dict.fromkeys(("source", "talkgroup", "address", "mmsi", "icao"), "EX-1")
+    schemes = set()
+    for mode in (
+        "dmr",
+        "p25",
+        "p25p1",
+        "p25p2",
+        "nxdn",
+        "nxdn48",
+        "nxdn96",
+        "pocsag",
+        "flex",
+        "aprs",
+        "ais",
+        "ads-b",
+    ):
+        row = listen_metadata.normalise(fields, mode, "messages")
+        schemes.update(party["scheme"] for party in row["parties"])
+    return schemes
+
+
+def _reader_schemes() -> set[str]:
+    # Readers also build schemes from addresses, protocol names or field tables.
+    # Cover these explicitly and require a case for each new dynamic writer.
+    dynamic = {
+        "listen_uat.py": _uat_schemes(),
+        "listen_metadata.py": _inferred_schemes(),
+        "listen_sgb.py": set(listen_sgb.MODES),
+        "listen_dmr.py": {"dmr-radio", "dmr-group"},
+        "listen_mpt.py": {"mpt-radio", "mpt-group"},
+        "listen_sensors.py": {"rtl433/Example"},
+        "edacs.py": {"edacs-radio", "edacs-group"},
+        "fusion.py": {"callsign", "ysf-radio", "ysf-group"},
+        "p25.py": {"p25-radio", "p25-group", "p25-system"},
+    }
+    schemes = set().union(*dynamic.values())
+    package = ROOT / "src/airsweeper"
+    for path in [*package.glob("*.py"), *package.joinpath("listen").rglob("*.py")]:
+        source = path.read_text()
+        if "scheme" not in source:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, ast.Dict):
+                continue
+            for key, value in zip(node.keys, node.values, strict=True):
+                if not isinstance(key, ast.Constant) or key.value != "scheme":
+                    continue
+                choices = (value.body, value.orelse) if isinstance(value, ast.IfExp) else (value,)
+                for choice in choices:
+                    if isinstance(choice, ast.Constant):
+                        schemes.add(choice.value)
+                    else:
+                        assert path.name in dynamic, f"Exercise dynamic scheme in {path.name}"
+    return schemes
+
+
+def test_reader_identity_schemes_have_names() -> None:
+    schemes = _reader_schemes()
+    assert {"avlc", "registration", "flight", "wize", "uat-1", "uat-3", "uat-4", "uat-5"} <= schemes
+    script = """
+        import { schemeName } from './src/airsweeper/viewer/static/core/names.js';
+        for (const scheme of JSON.parse(process.argv[1])) {
+          let warned = false;
+          console.warn = () => { warned = true; };
+          const label = schemeName(scheme);
+          if (warned || !label || label === scheme || label === 'Unknown identity kind') {
+            console.error('Missing readable name:', scheme);
+            process.exitCode = 1;
+          }
+        }
+    """
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script, json.dumps(sorted(schemes))],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
