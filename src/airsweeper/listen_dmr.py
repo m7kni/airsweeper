@@ -467,8 +467,12 @@ def _bursts(x, fs, voice_sync=None):
                         # Retry only Short LC at nominal TS 102 361-1 deviation,
                         # retaining the measured centre and all four fragment checks.
                         short = _short_link(partial(dibits, threshold=2 * 648), b)
-        if voice_sync is not None and attrs["kind"] == "voice" and "slot" in attrs:
-            voice_sync(j, attrs["slot"])
+        if (
+            voice_sync is not None
+            and attrs["kind"] == "voice"
+            and ("slot" in attrs or name == "mobile voice")
+        ):
+            voice_sync(j, attrs.get("slot"))
         if attrs["kind"] == "voice" and (embedded := _embedded(dibits)):
             attrs.update(colour=embedded[0], slot_type=None)
             if embedded[2]:
@@ -970,7 +974,7 @@ class _Rows(list):
 
     def __init__(self):
         super().__init__()
-        self.voice_sync = {1: [], 2: []}
+        self.voice_sync = {1: [], 2: [], None: []}  # mobile sync carries no slot
 
 
 def _timed_bursts(iq, rate, data_before, data_after, voice_sync):
@@ -1917,10 +1921,15 @@ def _voice_runs(syncs, rows, slot):
     # One A sync per six 60 ms cycles (ETSI TS 102 361-1). A checked
     # header can precede A, or be carried by the same superframe.
     links = defaultdict(list)
+    ends = []
     for delay, check, link in rows:
-        if not check or link.get("slot") != slot or link.get("type") != "voice link header":
+        if not check or link.get("slot") != slot:
             continue
         sample = round(delay * RATE)
+        if link.get("type") == "voice link terminator":
+            ends.append(sample)
+        if link.get("type") != "voice link header":
+            continue
         i = bisect_left(syncs, sample - round(0.004 * RATE))
         if i < len(syncs) and syncs[i] - sample <= round(0.184 * RATE):
             links[syncs[i]].append(link)
@@ -1929,13 +1938,27 @@ def _voice_runs(syncs, rows, slot):
         if not runs or abs(sample - runs[-1][-1] - round(0.36 * RATE)) > round(0.004 * RATE):
             runs.append([])
         runs[-1].append(sample)
-    return [(run[0], len(run), [link for s in run for link in links[s]]) for run in runs]
+    # One missed A sync is not evidence of a new call. Without a checked
+    # terminator keep the observations separate but require one owner.
+    result = []
+    previous = None
+    for run in runs:
+        follows = (
+            previous is not None
+            and abs(run[0] - previous - round(0.72 * RATE)) <= round(0.004 * RATE)
+            and not any(previous < end < run[0] for end in ends)
+        )
+        result.append((run[0], len(run), [link for s in run for link in links[s]], follows))
+        previous = run[-1]
+    return result
 
 
 def _placements(call, runs, first):
     # A file may join consecutive runs across silence. Count the audio,
     # not the gaps. The last superframe may end after just one cycle.
-    for start, (sync, _, _) in enumerate(runs):
+    for start, (sync, _, _, follows) in enumerate(runs):
+        if follows:
+            continue
         sample = first + sync - 54 * SPS  # sync is 11.25 ms into burst A
         if sample < first:
             continue
@@ -1943,13 +1966,15 @@ def _placements(call, runs, first):
             continue
         frames = 0
         for end in range(start, len(runs)):
-            _, count, links = runs[end]
+            _, count, links, _ = runs[end]
             if not all(matches_identity(call, link) for link in links):
                 break
             frames += count
             difference = round((frames * 0.36 - call.seconds) * RATE)
             if difference > round(0.30 * RATE):
                 break
+            if end + 1 < len(runs) and runs[end + 1][3]:
+                continue
             if difference >= -round(0.06 * RATE):
                 yield start, end + 1, sample
                 break
@@ -1959,13 +1984,21 @@ def locate_voice(calls, rows, tx):
     """Move only WAVs with one possible start in every ordered placement on their slot."""
     if not isinstance(rows, _Rows):
         return calls
-    for slot, syncs in rows.voice_sync.items():
+    clocks = rows.voice_sync
+    mobile = clocks[None]
+    if mobile:
+        # A mobile sync cannot choose a slot or distinguish a second clock.
+        slots = {c.slot for c in calls if c.basis != "range"}
+        if clocks[1] or clocks[2] or slots not in ({1}, {2}):
+            return calls
+        clocks = {slots.pop(): mobile}
+    for slot, syncs in clocks.items():
         # The decoder can already have withheld a file. Its place in the
         # sequence still belongs to that call, never to its neighbour.
         indices = [i for i, c in enumerate(calls) if c.basis != "range" and c.slot == slot]
         if not indices or not syncs:
             continue
-        runs = _voice_runs(syncs, rows, slot)
+        runs = _voice_runs(syncs, rows, None if mobile else slot)
         # Earliest possible end of the prefix and latest start of the suffix
         # bound all solutions. Unmatched runs need not have produced a file.
         choices = []
@@ -1990,7 +2023,7 @@ def locate_voice(calls, rows, tx):
                 # Keep the exact same non-overlapping assignment for timing and
                 # attribution. A link may time the file before its first A burst.
                 spans = []
-                for sync, count, _ in runs[start:end]:
+                for sync, count, _, _ in runs[start:end]:
                     at = tx.first + sync - 54 * SPS
                     stop = min(tx.stop, at + round(count * 0.36 * RATE))
                     spans.append((at, stop))
