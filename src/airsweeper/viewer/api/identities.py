@@ -152,14 +152,16 @@ class Reader:
     async def met(self) -> list[Row]:
         """The other identities that these items name."""
         return await self._read(
-            """SELECT i.scheme,i.value,h.kind,h.events,h.first_t,h.last_t
+            """SELECT i.scheme,i.value,h.kind,h.events,h.first_t,h.last_t,h.roles,h.other_roles
             FROM viewer_derived.met_hour h JOIN viewer_derived.identity i ON i.id=h.other
             WHERE h.identity=ANY(%(numbers)s)""",
-            """SELECT o.scheme,o.value,m.kind,count(*) AS events,min(m.t) AS first_t,max(m.t) AS last_t
-                FROM (SELECT e.id,e.kind::text AS kind,e.t,x.scheme,x.value FROM {}) m CROSS JOIN LATERAL
-                    (SELECT DISTINCT p.scheme,p.value FROM event_party a JOIN party p ON p.id=a.party_id
-                     WHERE event_id=m.id AND (p.scheme,p.value)<>(m.scheme,m.value)) o
-                GROUP BY 1,2,3""",
+            """SELECT o.scheme,o.value,m.kind,m.roles,o.other_roles,count(*) AS events,
+                    min(m.t) AS first_t,max(m.t) AS last_t
+                FROM (SELECT e.id,e.kind::text AS kind,e.t,x.scheme,x.value,x.roles FROM {}) m CROSS JOIN LATERAL
+                    (SELECT p.scheme,p.value,array_agg(DISTINCT role ORDER BY role) AS other_roles
+                     FROM event_party a JOIN party p ON p.id=a.party_id
+                     WHERE event_id=m.id AND (p.scheme,p.value)<>(m.scheme,m.value) GROUP BY 1,2) o
+                GROUP BY 1,2,3,4,5""",
         )
 
     async def edited(self) -> int:
@@ -229,12 +231,30 @@ async def one(conn: AsyncConnection, given: Filter, marker: str | None, most: in
             for role in row["roles"]:
                 by_role[role] = by_role.get(role, 0) + row["events"]
     met: dict[Identity, tuple[Tally, dict[str, int]]] = {}
+    directions: dict[Identity, dict[str, int]] = {}
     for row in await reader.met():
-        tally, by_kind = met.setdefault(Identity(row["scheme"], row["value"]), (Tally(), {}))
+        other = Identity(row["scheme"], row["value"])
+        tally, by_kind = met.setdefault(other, (Tally(), {}))
+        edge = directions.setdefault(other, {"sent": 0, "received": 0, "undirected": 0})
+        here, there = set(row["roles"]), set(row["other_roles"])
+        sender, receiver = {"sender", "source"}, {"receiver", "destination", "group"}
+        sent = bool(here & sender and there & receiver)
+        received = bool(there & sender and here & receiver)
+        key = "undirected" if sent == received else "sent" if sent else "received"
+        edge[key] += row["events"]
         tally.add(row)
         by_kind[row["kind"]] = by_kind.get(row["kind"], 0) + row["events"]
     often = sorted(met.items(), key=lambda pair: (-pair[1][0].events, str(pair[0])))
-    others = [_shown(other) | tally.json() | {"kinds": by} for other, (tally, by) in often[:most]]
+    others = [
+        _shown(other) | tally.json() | {"kinds": by, **directions[other]}
+        for other, (tally, by) in often[:most]
+    ]
+    members = await _rows(
+        conn,
+        """SELECT name,identity FROM viewer.entity WHERE name=(
+        SELECT name FROM viewer.entity WHERE identity=%(who)s) ORDER BY identity""",
+        {"who": str(who)},
+    )
     same = await _rows(
         conn,
         "SELECT DISTINCT scheme,value FROM party WHERE value=%(value)s AND scheme<>%(scheme)s ORDER BY scheme LIMIT 20",
@@ -247,6 +267,8 @@ async def one(conn: AsyncConnection, given: Filter, marker: str | None, most: in
     routine = max(0, frames - await reader.edited())
     return {
         "identity": shown,
+        "entity": members[0]["name"] if members else None,
+        "members": [_shown(Identity.parse(row["identity"])) for row in members],
         "marker": paging._seal(paging._Place(reader.marker)),
         **total.json(),
         "routine": routine,
@@ -288,7 +310,7 @@ async def show(request: Request) -> JSONResponse:
         await _there(conn)
         found = await one(conn, given, request.query_params.get("marker"), min(int(text), 1000))
         state = await refresh.status(conn, STEP)
-    return JSONResponse(found | state)
+    return JSONResponse(found | state | {"writable": bool(request.app.state.settings.edit_dsn)})
 
 
 async def show_list(request: Request) -> JSONResponse:

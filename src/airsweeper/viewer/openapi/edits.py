@@ -280,7 +280,7 @@ SCHEMAS = {
         ),
         obj(kind=enum("signal_group"), value=nullable(UUID), optional=_TARGET) | _ON_ITEMS,
         obj(
-            kind=enum("name", "group_name"),
+            kind=enum("name", "group_name", "entity"),
             subject=S,
             value=nullable(S),
             optional={"was": nullable(S), "items": _ITEMS},
@@ -337,6 +337,7 @@ OPERATIONS = {
             "in was when replacing text or a correction. A selection queues a job and defaults to "
             "the values seen when frozen. Otherwise send up to 200 items. Include recording to "
             "resolve an ambiguous key. Names apply to an identity or group without items. "
+            "For entity use the identity as subject and the shared station name as value. "
             "For group_name put the group UUID in subject. For signal_group put it in value. "
             "For boundary, send one call, its boundary in was (null if absent), and start or "
             "the earlier call's key and recording in value. After confirm_join, ask before "

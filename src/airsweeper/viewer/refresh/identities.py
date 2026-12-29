@@ -55,13 +55,15 @@ async def _identities(conn: AsyncConnection, recording: UUID) -> None:
             FROM people GROUP BY id,scheme='ip'),
         directed AS (SELECT id,sender,receiver FROM named
             WHERE sender=other_sender AND receiver=other_receiver AND sender<>receiver)
+        -- The role columns can arrive before or after the directed counts.
+        -- Attach direction to the event, not the hour: the same pair can change roles.
         INSERT INTO viewer_derived.met_hour
-            (recording,hour,identity,other,kind,events,first_t,last_t,directed,sent_first,sent_last)
-        SELECT %(recording)s,h.hour,h.identity,o.identity,h.kind,
+            (recording,hour,identity,other,kind,roles,other_roles,events,first_t,last_t,directed,sent_first,sent_last)
+        SELECT %(recording)s,h.hour,h.identity,o.identity,h.kind,h.roles,o.roles,
             count(*),min(h.t),max(h.t),count(d.id),
             min(h.t) FILTER (WHERE d.id IS NOT NULL),max(h.t) FILTER (WHERE d.id IS NOT NULL)
         FROM people h JOIN people o ON o.id=h.id AND o.identity<>h.identity
         LEFT JOIN directed d ON d.id=h.id AND d.sender=h.identity AND d.receiver=o.identity
-        GROUP BY 2,3,4,5""",
+        GROUP BY 2,3,4,5,6,7""",
         values,
     )

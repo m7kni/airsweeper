@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -11,10 +12,12 @@ from typing import Any
 import pytest
 
 from airsweeper.listen.nxdn import _fields
+from airsweeper.viewer import migrate
+from airsweeper.viewer.edits import backup
 from airsweeper.viewer.refresh import identities as step
 from tests.viewer import data
 from tests.viewer.test_edits import World, change, world
-from tests.viewer.test_refresh import catch_up, faint, frames_for_many, load, remove
+from tests.viewer.test_refresh import catch_up, faint, frames_for_many, get, load, remove, undo
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
@@ -152,6 +155,174 @@ def said(found: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _upgrade_contacts(world: World, late: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Install the other migration first. Seed its former layout with a real recording's
+    # contacts and completed work. The later release must notice the missing projection.
+    prior = shutil.copytree(
+        migrate._FOLDER, world.folder / "prior", ignore=shutil.ignore_patterns(late + ".sql")
+    )
+    pg = world.pg
+    pg.execute("DROP SCHEMA viewer_derived CASCADE")
+    with monkeypatch.context() as patch:
+        patch.setattr(migrate, "_FOLDER", prior)
+        migrate.migrate(world.settings)
+    pg.execute("""INSERT INTO viewer_derived.identity(scheme,value)
+        SELECT DISTINCT scheme,value FROM radio.party""")
+    pg.execute("""INSERT INTO viewer_derived.met_hour
+        (recording,hour,identity,other,kind,events,first_t,last_t)
+        SELECT r.uid,date_trunc('hour',e.t),a.id,b.id,'frame',count(*),min(e.t),max(e.t)
+        FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
+        CROSS JOIN viewer_derived.identity a CROSS JOIN viewer_derived.identity b
+        WHERE a.id<>b.id GROUP BY 1,2,3,4""")
+    pg.execute("""INSERT INTO viewer_derived.loaded(step,recording,stamp,failed,retry)
+        SELECT step,uid,'prior','prior',now() + interval '1 day' FROM radio.recording
+        CROSS JOIN (VALUES ('parties'),('identities')) x(step)""")
+    pg.execute("INSERT INTO viewer_derived.refreshed(step) VALUES ('parties'),('identities')")
+    ledger = "SELECT name,checksum FROM viewer_derived.migration"
+    before = set(pg.execute(ledger))
+    assert migrate.migrate(world.settings) == [late]
+    assert before < set(pg.execute(ledger))
+    assert migrate.migrate(world.settings) == []
+    assert not pg.execute("""SELECT FROM viewer_derived.loaded WHERE step IN ('parties','identities')
+        AND (stamp IS NOT NULL OR failed IS NOT NULL OR retry IS NOT NULL)""").fetchall()
+    assert not pg.execute(
+        "SELECT FROM viewer_derived.refreshed WHERE step IN ('parties','identities')"
+    ).fetchall()
+
+
+@pytest.mark.parametrize("late", [None, "0085_directional-met-hour", "0089_conversation-progress"])
+def test_contact_install_order(
+    world: World, late: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = data.Recording("networks", "EX-Receiver", datetime(2025, 1, 1, tzinfo=UTC), data.TRUNKED)
+    for second, (network, source, target) in enumerate(
+        (
+            ("first", "sender", "receiver"),
+            ("second", "sender", "receiver"),
+            ("first", "source", "destination"),
+            ("third", "receiver", "sender"),
+        ),
+        1,
+    ):
+        made.heard("dmr", second, decoded={"type": "status", "network": network}, parties=[
+            {"scheme": "dmr-radio", "value": "EX-A", "role": source},
+            {"scheme": "dmr-radio", "value": "EX-B", "role": target},
+        ])  # fmt: skip
+    load(world, made)
+    pg = world.pg
+    assert pg.execute("SELECT count(*) FROM radio.party").fetchone() == (6,)
+    if late:
+        _upgrade_contacts(world, late, monkeypatch)
+    client = world.browser()
+    who = "dmr-radio::EX-A"
+    change(client, "entity", "Workshop", subject=who)
+    direct = ask(client, id=who)
+    catch_up(world)
+    found = ask(client, id=who)
+    assert found["state"] == "exact" and not found["loading"]
+    assert found["entity"] == "Workshop" and found["events"] == 4
+    assert found["met"] == direct["met"]
+    [edge] = found["met"]
+    assert (edge["id"], edge["sent"], edge["received"], edge["events"]) == (
+        "dmr-radio::EX-B",
+        3,
+        1,
+        4,
+    )
+    assert (
+        pg.execute("""SELECT roles,other_roles,events,directed FROM viewer_derived.met_hour m
+        JOIN viewer_derived.identity i ON i.id=m.identity WHERE i.value='EX-A' ORDER BY roles""").fetchall()
+        == [
+            (["receiver"], ["sender"], 1, 0),
+            (["sender"], ["receiver"], 2, 2),
+            (["source"], ["destination"], 1, 1),
+        ]
+    )
+    pairs = get(client, "pairs", **{"from": "2025-01-01T00:00:00Z", "to": "2025-01-01T01:00:00Z"})[
+        "pairs"
+    ]
+    assert [(p["from"]["id"], p["events"], p["first"], p["last"]) for p in pairs] == [
+        (who, 3, "2025-01-01T00:00:01.000000Z", "2025-01-01T00:00:03.000000Z"),
+        ("dmr-radio::EX-B", 1, "2025-01-01T00:00:04.000000Z", "2025-01-01T00:00:04.000000Z"),
+    ]
+    params = {"filter": json.dumps({"identities": [{"id": who}], "routine": True})}
+    assert len(client.get("/api/v1/search", params=params).json()["items"]) == 4
+
+
+@pytest.mark.parametrize("late", [None, "0085_directional-met-hour", "0089_conversation-progress"])
+def test_public_event_roles_combined(
+    world: World, late: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Roles from two networks form one public meeting, in either migration order."""
+    made = data.Recording("roles", "EX-Receiver", datetime(2025, 1, 1, tzinfo=UTC), data.TRUNKED)
+    for second, roles in enumerate(
+        (
+            ("sender", "source", "group", "destination"),
+            ("sender", "sender", "group", "group"),
+            ("receiver", "destination", "sender", "source"),
+        ),
+        1,
+    ):
+        parties = [
+            {"scheme": scheme, "value": "EX-A", "network": network, "role": role}
+            for scheme, pair in (("dmr-radio", roles[:2]), ("dmr-group", roles[2:]))
+            for network, role in zip(("one", "two"), pair, strict=True)
+        ]
+        made.heard("dmr", second, decoded={"type": "status"}, parties=parties)
+    load(world, made)
+    assert world.pg.execute("SELECT count(*) FROM radio.event_party").fetchone() == (12,)
+    if late:
+        _upgrade_contacts(world, late, monkeypatch)
+    client = world.browser()
+
+    def meetings(**params: Any) -> list[dict[str, Any]]:
+        result = ask(client, id="dmr-radio::EX-A", **params)
+        assert result["events"] == 3
+        assert result["roles"] == {"sender": 2, "source": 1, "receiver": 1, "destination": 1}
+        [peer] = result["met"]
+        assert peer["id"] == "dmr-group::EX-A"
+        assert (peer["events"], peer["sent"], peer["received"], peer["undirected"]) == (3, 2, 1, 0)
+        return [peer]
+
+    direct = meetings()
+    catch_up(world)
+    assert meetings() == direct
+    assert meetings(to="2025-01-01T00:00:04Z") == direct
+    stored = world.pg.execute("""SELECT roles,other_roles,events,directed FROM viewer_derived.met_hour m
+        JOIN viewer_derived.identity i ON m.identity=i.id WHERE i.scheme='dmr-radio' ORDER BY roles""")
+    assert stored.fetchall() == [
+        (["destination", "receiver"], ["sender", "source"], 1, 0),
+        (["sender"], ["group"], 1, 1),
+        (["sender", "source"], ["destination", "group"], 1, 1),
+    ]
+    pairs = get(client, "pairs", **{"from": "2025-01-01T00:00:00Z", "to": "2025-01-01T01:00:00Z"})[
+        "pairs"
+    ]
+    assert [(p["from"]["id"], p["events"]) for p in pairs] == [
+        ("dmr-radio::EX-A", 2),
+        ("dmr-group::EX-A", 1),
+    ]
+
+
+def test_entity_membership_survives_backup_and_undo(full: World) -> None:
+    client = full.browser()
+    other = "nxdn-radio::EX-101"
+    change(client, "entity", "North workshop", subject=RADIO)
+    made = change(client, "entity", "North workshop", subject=other)
+    change(client, "entity", "Elsewhere", subject=other, was=None, status=409)
+    dsn = full.settings.edit_dsn
+    saved = backup.write(dsn, full.folder)
+    full.pg.execute("DROP SCHEMA viewer CASCADE")
+    migrate.command(full.settings, "restore", saved)
+    client = full.browser()
+    station = ask(client, id=RADIO)
+    assert station["entity"] == "North workshop"
+    assert [one["id"] for one in station["members"]] == [RADIO, other]
+    undo(client, made)
+    assert ask(client, id=other)["entity"] is None
+    assert [one["id"] for one in ask(client, id=RADIO)["members"]] == [RADIO]
+
+
 def test_every_number_of_every_identity(full: World) -> None:
     client = full.browser()
     who = everybody(full)
@@ -180,6 +351,11 @@ def test_the_radio_with_eight_ordinary_and_26_routine_items(full: World) -> None
     assert parts == {"call": 5, "text": 3, "registration": 26}
     [group] = found["met"]
     assert (group["id"], group["events"]) == ("dmr-group::EX-TG8", 34)
+    assert (group["sent"], group["received"], group["undirected"]) == (34, 0, 0)
+    full.pg.execute("UPDATE viewer_derived.loaded SET stamp=NULL WHERE step=%s", (step.STEP,))
+    reverse = ask(client, id=group["id"], most=1000)["met"]
+    pair = next(edge for edge in reverse if edge["id"] == RADIO)
+    assert (pair["sent"], pair["received"], pair["undirected"]) == (0, 34, 0)
     # The same number on another system is another identity.
     assert [one["id"] for one in found["same_number"]] == ["nxdn-radio::EX-101"]
     other = ask(client, id="nxdn-radio::EX-101")
