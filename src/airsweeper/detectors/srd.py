@@ -16,7 +16,7 @@ RH_RF22. The unnamed telemetry format is empirical, with CRC-8/MAXIM-DOW from th
 E9CA uses the CC1101 packet format with a repeated sync word.
 CC1101 framing follows the TI datasheet and design note DN509. The 2.4 kBd paired format
 is empirical. Mode N format B follows EN 13757-4. The paired 19.2 kBd format uses CRC-16/IBM-3740 from the RevEng catalogue.
-The 23 kBd hopping format has Si443x sync and CRC-16/ARC. The V.23 tones follow ITU-T V.23 and the
+The 23 kBd hopping format has Si443x sync, measured ±11.91 kHz tones and CRC-16/ARC. The V.23 tones follow ITU-T V.23 and the
 serial frame uses CRC-16/KERMIT. Both reflected CRCs follow the RevEng catalogue. The 2400 baud
 meter format follows EN 13757-4 format A with mode N sync. The Manchester message at 7812.5 bit/s is
 empirical, with CRC-8 polynomial 0x07 and start value 0xFF. These layouts identify no product.
@@ -880,8 +880,8 @@ def _hopper(burst: _Burst, rate_hz: int, mode: _Mode) -> tuple[_Frame, float] | 
     # dominates the rest of the packet. Skip the leading power ramp.
     middle = float(burst.track[round(8 * nominal) : round(56 * nominal)].mean())
     phase = -2j * np.pi * np.arange(burst.iq.size) / rate_hz
-    upper = burst.iq * np.exp((middle + 11_500) * phase)
-    lower = burst.iq * np.exp((middle - 11_500) * phase)
+    upper = burst.iq * np.exp((middle + 11_910) * phase)
+    lower = burst.iq * np.exp((middle - 11_910) * phase)
 
     def tones(size: int) -> tuple[Floats, Floats]:
         high = np.abs(ndimage.uniform_filter1d(upper, size)) ** 2
@@ -1539,7 +1539,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 16
+    version = 17
     scope: Literal["channel"] = "channel"
     types = (
         *PACKETS,
@@ -1790,7 +1790,7 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 12
+    version = 13
     scope: Literal["slice"] = "slice"
     types = (*PACKETS, "wmbus", "knx-rf", "zwave", "x3d", "zigbee-subghz", "fsk-device")
     needs: tuple[str, ...] = ()

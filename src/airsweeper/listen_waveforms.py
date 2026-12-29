@@ -1,4 +1,7 @@
-"""Empirical burst formats. No integrity check or application meaning is known.
+"""Empirical burst formats. No integrity check is known.
+
+The seven daily blocks match the factory programme in the EPH Controls
+R37-RF manual. One distinct programme cannot establish the maker.
 
 The high tone or mark is one. Decisions are packed MSB first with the exact
 bit count.
@@ -10,7 +13,7 @@ import numpy as np
 from scipy import ndimage, signal
 
 NAME = "listen_waveforms"
-VERSION = 2
+VERSION = 3
 MODES = (
     "slotted-fsk",
     "countdown-fsk",
@@ -186,6 +189,13 @@ def _countdown(x):
         if hits:
             _, at, bits, n, confidence = max(hits, key=lambda hit: hit[0])
             yield at, bits, n, confidence
+
+
+def _weekly_programme(bits):
+    # After training, sync and 14 header octets come seven days of three
+    # on/off pairs. The tens give the hour, the units count ten-minute steps.
+    days = np.packbits(bits[192:]).reshape(7, 6)
+    return np.all(days <= 235) and np.all(days % 10 <= 5) and np.all(days[:, 1:] >= days[:, :-1])
 
 
 def _blocks(x):
@@ -413,7 +423,7 @@ def read(iq, rate, mode, *, owned=None):
                 at / rate,
                 iq[at : at + round(0.0528 * rate)],
                 bits,
-                "Repeated block FSK",
+                "Weekly heating programmer" if _weekly_programme(bits) else "Repeated block FSK",
                 confidence,
                 candidate_length=55,
                 repeat_agreement=value / 240,
