@@ -313,7 +313,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| Vehicle tracking system, slow format | good | synthetic recordings | - | Two repeated markers and an exact code check identify the slow two-tone format. A reception says nothing about the sender or about a theft. |
+| Vehicle tracking system, slow format | good | real and synthetic recordings | - | One or both framing markers and an exact code check identify the slow two-tone format. A reception says nothing about the sender or about a theft. |
 
 ## sondes
 
