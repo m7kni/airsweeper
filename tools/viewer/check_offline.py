@@ -130,7 +130,10 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     press(rows(page).first)
     panel = page.locator("#panel")
     expect(panel).to_contain_text("EX-TG7")
+    # Tabbing through the detail pane must not scroll the list behind the page header.
+    results_top = page.evaluate("scrollY")
     press(panel.locator("summary", has_text="Stored data"))
+    assert page.evaluate("scrollY") == results_top, "Opening Stored data scrolled the results"
     expect(
         panel.get_by_text("No folder is set for the place where this file was stored.")
     ).to_be_visible()
