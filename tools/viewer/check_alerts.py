@@ -90,6 +90,61 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
 
 def check(page: Page, viewer: Viewer) -> None:
     exercise(page, viewer, keys=False)
+    reconnect(page, viewer)
+
+
+def reconnect(page: Page, viewer: Viewer) -> None:
+    """Hold real replies across a lost stream. No further hint follows the new ready frame."""
+    page.add_init_script("""window.feeds = [];
+        window.EventSource = class extends EventSource {
+          constructor(url) {
+            super(url);
+            feeds.push(this);
+            this.addEventListener('ready', () => this.started = true);
+          }
+        };""")
+    visit(page, viewer, "#/search?q=text%3Athimble&kind=message")
+    until(
+        page,
+        "feeds[0]?.started && document.querySelector('#view .count')?.dataset.state === 'exact'",
+    )
+    page.evaluate("""() => {
+        const real = window.fetch;
+        const gate = new Promise(resolve => window.release = resolve);
+        window.reads = {badge: 0, arrivals: 0};
+        window.held = 0;
+        window.fetch = async (...args) => {
+          const path = new URL(args[0], location.href).pathname;
+          const kind = path.endsWith('/alerts/count') ? 'badge' : path.endsWith('/arrivals') ? 'arrivals' : null;
+          if (!kind || ++reads[kind] > 1) return real(...args);
+          const reply = await real(...args);
+          await reply.clone().json();
+          held++;
+          await gate;
+          return reply;
+        };
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    until(page, "held === 2")
+    page.evaluate("feeds[0].close()")
+    arrive(viewer, "missed", "another blue thimble")
+    catch_up(viewer)
+    page.evaluate("""async () => {
+        const {nextChange, version} = await import('./core/events.js');
+        const before = version('job');
+        window.jobChanged = () => version('job') !== before;
+        feeds[0].dispatchEvent(new Event('error'));
+        feeds[0].dispatchEvent(new Event('error'));
+        nextChange('job', new AbortController().signal, 100).then(() => window.polled = true);
+    }""")
+    until(page, "window.polled && !jobChanged()", timeout=2)
+    until(page, "feeds[1]?.started", timeout=8)
+    assert page.evaluate("jobChanged()")
+    assert page.evaluate("reads") == {"badge": 1, "arrivals": 1}
+    page.evaluate("release()")
+    until(page, "document.querySelector('#side .badge')?.innerText === '1'", timeout=4)
+    until(page, "document.querySelector('#view [data-name=\"load again\"]') !== null", timeout=4)
+    assert page.evaluate("feeds.length === 2 && feeds[1].readyState === EventSource.OPEN")
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
