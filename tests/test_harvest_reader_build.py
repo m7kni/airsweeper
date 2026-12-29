@@ -64,6 +64,37 @@ def test_reader_input_selection(tmp_path, monkeypatch, capsys):
         build.cache_clear()
 
 
+def test_service_edits_preserve_installed_reader_stamps(monkeypatch):
+    package = Path(decode.__file__).parents[1]
+    readers = set(decode.registry()) | decode.EXTRA
+    assert {"observe", "packet-repeated-ppm", "vdl2"} <= readers
+    before = {name: build(name) for name in readers}
+    # No viewer TOML ships yet. Include one in the installed file listing
+    # without writing into the package under test.
+    listing = Path.rglob
+    read = Path.read_bytes
+    table = package / "viewer" / "layout.toml"
+
+    def installed(path, pattern):
+        yield from listing(path, pattern)
+        if path == package and pattern == "*":
+            yield table
+
+    def edited(path):
+        if path == table:
+            return b"columns = 2"
+        return read(path) + (b"# edit" if path == package / "viewer/app.py" else b"")
+
+    build.cache_clear()
+    try:
+        monkeypatch.setattr(Path, "rglob", installed)
+        monkeypatch.setattr(Path, "read_bytes", edited)
+        changed = {name for name in readers if build(name) != before[name]}
+        assert not changed, "viewer-only changes invalidated installed readers"
+    finally:
+        build.cache_clear()
+
+
 def test_reader_input_transitive_helper(monkeypatch):
     readers = {"packet-ax25", "packet-fx25", "observe", "packet-repeated-ppm"}
     read = Path.read_bytes
