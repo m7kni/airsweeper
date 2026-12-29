@@ -5,5 +5,5 @@ experimental = false
 weak = false
 floor = 0.9
 false_limit = 0.01
-tested = "real"
-crosscheck = "Measured advertising on public examples. No independent recall baseline."
+tested = "synthetic"
+crosscheck = "No off-air advertising sample was available for the latest check."
