@@ -28,6 +28,44 @@ class Observed(Session):
             time.sleep(patience)
 
 
+@pytest.mark.parametrize("rate", [2_400_000, 10_000_000])
+def test_burst_between_receiver_reads(
+    rate: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An isolated 5 ms burst near the end of a row, with unaligned pipe reads."""
+    from tests.live.test_dsp import _carrier
+
+    monkeypatch.setenv("AIRSWEEPER_LOCKS", str(tmp_path / "locks"))
+    radio = Radio("test", "synthetic", rate_hz=rate)
+    held = lock.Live(radio)
+    carrier = 100_000_000
+    driver = Locked(Synthetic(SyntheticStream(carrier)), held)
+    rows: list[dict[str, Any]] = []
+
+    class Listener(Observed):
+        def say(self, kind: str, data: bytes = b"", **more: Any) -> None:
+            if kind == "spectrum":
+                rows.append(more)
+
+    session = Listener(radio, driver, held)
+    try:
+        session.tune({"hz": carrier, "mode": "nfm"})
+        assert session.stream is not None
+        monkeypatch.setattr(session.stream, "ahead", lambda speed: 0)
+        iq = np.zeros(rate // 5, dtype=np.complex64)
+        iq[-rate // 200 :] = _carrier(rate // 200, rate)
+        raw = (iq.view(np.float32) * 32768).astype("<i2").tobytes()
+        for start in range(0, len(raw), 131071):
+            session._samples(raw[start : start + 131071])
+        peak = max(row["db"][832] for row in rows)
+        assert peak >= -18, "short burst missing from the live spectrum"
+        assert len(rows) == 1
+        assert -30 <= rows[0]["mean"][832] <= -26
+    finally:
+        session._quiet()
+        driver.close()
+
+
 def test_live_recording_keeps_the_input_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
