@@ -26,7 +26,7 @@ waveform = ["constant_envelope"]
 label = "FFSK with 3B28 sync"
 kind = "signal"
 told_by = "marker"
-description = "Audio tones at 1200 and 1800 Hz on FM, alternating training symbols and a 3B28 marker. The marker alone does not identify the service."
+description = "Audio tones at 1200 and 1800 Hz on FM, alternating training symbols and a 3B28 marker. The marker alone gives a measurement. The packet reader also checks each block and the packet CRC."
 widths_hz = [2000, 18000]
 waveform = ["constant_envelope"]
 

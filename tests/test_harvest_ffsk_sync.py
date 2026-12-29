@@ -1,12 +1,13 @@
 """One harvest row for each generated FFSK burst that holds the training and the word 3B28."""
 
+import binascii
 from pathlib import Path
 
 import numpy as np
 import pytest
 from scipy.signal import resample_poly
 
-from airsweeper import listen_ffsk_sync
+from airsweeper import listen_devices, listen_ffsk_sync
 from airsweeper.harvest import decode, parse
 from airsweeper.synth import telemetry
 from airsweeper.synth.base import bits_of, fm
@@ -26,7 +27,7 @@ def _burst(seed=3, *, word=0x3B28, training=80):
     return fm(1800 * np.sin(2 * np.pi * np.cumsum(tones) / telemetry.RATE), telemetry.RATE)
 
 
-def _rows(folder: Path, placements, *, width=12_500, seconds=6.0, noise=0.005):
+def _scan(folder: Path, placements, *, width=12_500, seconds=6.0, noise=0.005):
     iq = mix([], CENTRE, RATE, seconds, np.random.default_rng(6), noise_rms=noise, tilt_db=0)
     for onset, wave in placements:
         first = round(onset * RATE)
@@ -39,9 +40,13 @@ def _rows(folder: Path, placements, *, width=12_500, seconds=6.0, noise=0.005):
     work = decode.Work(path, meta, requests, 0, False, folder, True, raise_scan_errors=True)
     rows, errors, _, _ = decode.scan(work, None)
     assert not errors
+    return [row for _, row in sorted(rows.items(), key=lambda entry: entry[0][1])]
+
+
+def _rows(folder, placements, **options):
     return [
         item
-        for _, row in sorted(rows.items(), key=lambda entry: entry[0][1])
+        for row in _scan(folder, placements, **options)
         for kind, item in row.output
         if kind == "observations" and item["mode"] == "ffsk-3b28"
     ]
@@ -100,7 +105,9 @@ def test_weak_burst_keeps_its_length(tmp_path):
 def test_same_training_with_another_word(tmp_path, word):
     """The second fits the waveform of 3B28 at 0.8 of its own fit. The last differs in four bits."""
     placements = [(0.5 + n, _burst(n, word=word)) for n in range(5)]
-    assert _rows(tmp_path, placements) == []
+    for result in _scan(tmp_path, placements):
+        assert result.checked_words == 0
+        assert not any(item["mode"] == "ffsk-3b28" for _, item in result.output)
 
 
 @pytest.mark.parametrize("kind", ["noise", "carrier", "training", "no training", "pulse train"])
@@ -118,9 +125,56 @@ def test_no_row_without_the_pattern(tmp_path, kind):
             placements = [(0.5 + n, _burst(n, training=0)) for n in range(5)]
         case _:
             placements = [(1, telemetry.pulse_train(np.random.default_rng(3)))]
-    assert _rows(tmp_path, placements) == []
+    for result in _scan(tmp_path, placements):
+        assert result.checked_words == 0
+        assert not any(item["mode"] == "ffsk-3b28" for _, item in result.output)
 
 
 def test_refuses_what_it_cannot_measure():
     with pytest.raises(ValueError, match="16 kS/s"):
         list(listen_ffsk_sync.read(np.zeros(8000, "c8"), 8000, "ffsk-3b28"))
+
+
+@pytest.mark.parametrize("length", [6, 10, 11, 12])
+def test_checked_packet(tmp_path, length):
+    body = bytes(range(length - 2))
+    [result] = _scan(tmp_path, [(0.6, telemetry.ffsk_packet(body))], seconds=2)
+    assert (result.checked_words, result.failures) == (1, 0)
+    [(kind, row)] = result.output
+    assert kind == "messages" and row["passed"]
+    assert row["check"] == "Hamming(31,26) + CRC-16/XMODEM"
+    frame = body + binascii.crc_hqx(body, 0).to_bytes(2, "big")
+    assert row["decoded"]["frame_hex"] == frame.hex()
+    assert row["decoded"]["certainty"] == "decoded"
+
+
+@pytest.mark.parametrize(
+    ("body", "fault"),
+    [
+        (bytes(range(10)), "block"),
+        (bytes(range(10)), "fixed"),
+        (bytes(range(10)), "crc"),
+        (bytes(range(10)), "marker"),
+        (bytes(range(3)), ""),
+        (bytes(10), ""),
+        (bytes(range(73)), ""),
+    ],
+)
+def test_rejected_packet_stays_measured(tmp_path, body, fault):
+    wave = telemetry.ffsk_packet(body, fault=fault)
+    [result] = _scan(tmp_path, [(0.5, wave)], seconds=2)
+    assert (result.checked_words, result.failures) == (0, 1)
+    [(kind, row)] = result.output
+    assert kind == "observations" and row["facts"]["certainty"] == "measured"
+    assert "frame_hex" not in row["facts"]
+
+
+def test_listen_counts_each_burst_once_across_window():
+    rate = telemetry.RATE
+    body = bytes(range(8))
+    good = telemetry.ffsk_packet(body)
+    bad = telemetry.ffsk_packet(body, fault="crc")
+    iq = np.r_[np.zeros(round(7.9 * rate)), good, np.zeros(rate // 4), bad, np.zeros(rate // 4)]
+    reports, counts = listen_devices.packets_with_checks(iq, rate, "ffsk-3b28")
+    assert counts == (1, 1)
+    assert [fields["certainty"] for _, _, fields, _, _ in reports] == ["decoded", "measured"]

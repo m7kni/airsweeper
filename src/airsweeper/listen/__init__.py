@@ -325,7 +325,7 @@ def _worker(
         count = sum(map(len, (batch.calls, batch.positions, batch.messages, batch.observations)))
         active.job.rows(count)
         passed, failed = 0, 0
-        if mode in ("rds", "ramses2"):
+        if mode in ("rds", "ramses2", "ffsk-3b28"):
             passed, failed = batch.checks if batch.checks is not None else (0, None)
         active.job.stage(
             "decode",
