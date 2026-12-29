@@ -1,0 +1,238 @@
+"""Switch a running synthetic stream through the real Operations tab."""
+
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
+
+import psycopg
+from playwright.sync_api import Page, expect
+from psycopg.types.json import Jsonb
+
+from airsweeper import listen_search
+from airsweeper.control_agent import SyntheticAgent
+from airsweeper.harvest import leases
+from airsweeper.synth.paging import TEXT
+from tests.viewer.test_edits import World
+from tests.viewer.test_media_catalogue import CENTRE, digest
+from tests.viewer.test_redecode import Bench, generated, page_item, paging_spec
+from tools.viewer.check_player import show, until, watch
+from tools.viewer.run import Viewer
+
+EDITS = True
+
+
+def viewer_settings(_folder: Path, pg: psycopg.Connection) -> str:
+    pg.execute("CREATE SCHEMA control")
+    listen_search.initialise(pg)
+    pg.execute(
+        "GRANT USAGE ON SCHEMA control TO viewer_read; GRANT SELECT ON control.migration,control.agent TO viewer_read"
+    )
+    pg.execute(leases.SCHEMA, prepare=False)
+    pg.execute("""GRANT SELECT ON radio.harvest_control, radio.harvest_job TO viewer_read;
+        INSERT INTO radio.harvest_plan(plan) VALUES('example');
+        INSERT INTO radio.harvest_job(plan,ordinal,cost,memory_mib,threads,state)
+        VALUES('example',1,1,1,1,'ready')""")
+    folder = _folder / "spool"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    (_folder / "sets").mkdir(exist_ok=True)
+    return (
+        f"[viewer.roots.audio]\nprefix='{folder}'\nfolder='{folder}'\n"
+        "[viewer.roots.clips]\nprefix='/invented/sets'\nfolder='sets'\n"
+    )
+
+
+def _retry(page: Page, viewer: Viewer) -> None:
+    """Retry a failed job against a generated clip, all the way to a new answer."""
+    assert viewer.copies
+    pg = viewer.pg
+    settings = SimpleNamespace(read_dsn=pg.info.dsn, edit_dsn=pg.info.dsn)
+    world = cast(World, SimpleNamespace(pg=pg, folder=viewer.copies, settings=settings))
+    bench = Bench(world, viewer.copies.parent / "sets")
+    bench.load(page_item(20), alone=True)
+    if not bench.place().exists():  # the themes share the same immutable clip
+        bench.write([generated()], info={"recording_uid": digest("recording 1")})
+    with ThreadPoolExecutor(1) as other:
+        assert other.submit(bench.read).result(60)
+    key = bench.keys[f"{CENTRE} 20"]
+    rec = bench.recording()
+    path = f"{viewer.url}api/v1/redecode/{rec.hex}/{key}"
+    history = page.request.get(path).json()
+    [clip] = history["clips"]
+    spec = paging_spec("pocsag", 2) | history["formats"][clip]
+    spec.update(recording=rec.hex, key=key, clip=clip)
+    [(job,)] = pg.execute(
+        """INSERT INTO viewer.job(kind,spec,state,progress,total,tries)
+           VALUES ('clip_decode',%s,'failed',2,3,5) RETURNING id""",
+        (Jsonb(spec),),
+    ).fetchall()
+    pg.execute(
+        "INSERT INTO viewer.clip_run(job,recording,item_key,answer) VALUES(%s,%s,%s,'{}')",
+        (job, rec, key),
+    )
+    page.get_by_role("button", name="Refresh queues").click()
+    retry = page.get_by_role("button", name=f"Retry clip reading {job.hex[:8]}")
+    expect(retry).to_be_visible()
+    if shots := os.getenv("OPERATIONS_SHOTS"):
+        page.screenshot(path=Path(shots) / f"retry-{viewer.theme}.png", full_page=True)
+    retry.click()
+    expect(retry).to_be_hidden()
+    until(
+        page, "async path => (await (await fetch(path)).json()).runs[0].state === 'done'", 20, path
+    )
+    [run] = page.request.get(path).json()["runs"]
+    assert run["id"] == str(job) and run["input"] == spec
+    assert run["answer"]["text"] == TEXT
+    page.get_by_role("button", name="Refresh queues").click()
+    expect(page.get_by_text("1 done", exact=False)).to_be_visible()
+    print("Retried the failed clip and read the generated page with the original job inputs")
+
+
+@contextmanager
+def _agent(folder: Path, spool: Path) -> Iterator[subprocess.Popen]:
+    agent = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "airsweeper.cli",
+            "agent",
+            "--synthetic",
+            "--data",
+            str(folder),
+            "--control-dsn-file",
+            str(folder / "edit.dsn"),
+            "--slot",
+            "1",
+            "--spool",
+            str(spool),
+        ],
+        stdin=subprocess.DEVNULL,
+        env={k: v for k, v in os.environ.items() if not k.startswith("AIRSWEEPER_")},
+    )
+    try:
+        yield agent
+    finally:
+        agent.terminate()
+        try:
+            agent.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            agent.kill()
+            agent.wait(timeout=5)
+
+
+def check(page: Page, viewer: Viewer) -> None:
+    viewer.pg.execute("INSERT INTO viewer.job(kind,spec) VALUES ('example','{}')")
+    assert viewer.copies
+    folder = viewer.copies.parent
+    viewer.pg.execute("LISTEN airsweeper_pinned")
+    spool = folder / "spool" / viewer.theme
+    with _agent(folder, spool) as agent:
+        page.goto(viewer.url + "#/recordings")
+        until(
+            page,
+            """async () => {
+          const {radios} = await (await fetch('/api/v1/operations/radios')).json();
+          return radios.some(r => r.current && r.mode === 'roving' && r.generation === 1);
+        }""",
+        )
+        page.get_by_role("link", name="Operations").click()
+        started = time.monotonic()
+        page.get_by_role("button", name="Pin channel").click()
+        expect(page.get_by_role("button", name="Resume sweep")).to_be_visible()
+        assert next(viewer.pg.notifies(timeout=8, stop_after=1)).channel == "airsweeper_pinned"
+        page.get_by_role("button", name="Refresh radios").click()
+        until(page, "document.body.innerText.includes('Pinned monitoring · Last tuned to 100 MHz')")
+        hits = page.request.get(viewer.url + "api/v1/search?kind=call&limit=1").json()["items"]
+        [hit] = hits
+        assert viewer.pg.execute(
+            "SELECT freq_hz FROM radio.event WHERE event_key=%s", (hit["key"],)
+        ).fetchone() == (100_000_000,)
+        show(page, viewer, hit["key"])
+        watch(page)
+        page.get_by_role("button", name="Play call", exact=True).first.click()
+        until(page, "key => window.starts.some(([id]) => id === key)", arg=hit["key"])
+        elapsed = time.monotonic() - started
+        print(f"Pin request to viewer playback: {elapsed:.3f} s")
+        assert elapsed < 10
+        page.goto(viewer.url + "#/recordings?tab=operations")
+        page.get_by_role("button", name="Resume sweep").click()
+        expect(page.get_by_role("button", name="Pin channel")).to_be_visible()
+        until(
+            page,
+            """async () => {
+          const {radios} = await (await fetch('/api/v1/operations/radios')).json();
+          return radios.some(r => r.current && r.mode === 'roving' && r.generation === 1 && r.centre_hz > 100000000);
+        }""",
+        )
+        assert agent.poll() is None
+        page.get_by_role("button", name="Refresh radios").click()
+        until(page, "document.body.innerText.includes('Roving sweep · Last tuned to')")
+        for queue in ("Viewer", "Harvest", "Transcription", "Embeddings"):
+            expect(page.get_by_text(queue, exact=True).first).to_be_visible()
+        expect(page.get_by_text("1 ready", exact=True)).to_be_visible()
+        pause = page.get_by_role("button", name="Pause job")
+        pause.click()
+        expect(page.get_by_text("1 paused", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Resume job").click()
+        expect(pause).to_be_visible()
+        assert viewer.pg.execute(
+            "SELECT state,spec FROM viewer.job WHERE kind='example'"
+        ).fetchone() == ("waiting", {})
+        # Stop the agent after sealing another call but before it can publish it.
+        with viewer.pg.transaction():
+            viewer.pg.execute("LOCK TABLE radio.event IN SHARE MODE")
+            page.get_by_role("button", name="Pin channel").click()
+            until(
+                page,
+                """async () => {
+                const {radios} = await (await fetch('/api/v1/operations/radios')).json();
+                return radios.some(r => r.current && r.mode === 'pinned');
+            }""",
+            )
+            agent.terminate()
+            agent.wait(timeout=5)
+            with closing(sqlite3.connect(spool / "outbox.sqlite")) as db:
+                [(pending,)] = db.execute("SELECT name FROM pending").fetchall()
+    # Request roving before restart so a fresh capture cannot stand in for the lost one.
+    page.get_by_role("button", name="Resume sweep").click()
+    expect(page.get_by_role("button", name="Pin channel")).to_be_visible()
+    with _agent(folder, spool):
+        # The next tuning follows the first transfer, not just its acknowledgement.
+        until(
+            page,
+            """async () => {
+            const {radios} = await (await fetch('/api/v1/operations/radios')).json();
+            return radios.some(r => r.current && r.mode === 'roving' && r.generation === 2 && r.centre_hz > 100000000);
+        }""",
+        )
+        with closing(sqlite3.connect(spool / "outbox.sqlite")) as db:
+            assert not db.execute("SELECT name FROM pending").fetchall()
+        [latest] = page.request.get(viewer.url + "api/v1/search?kind=call&limit=1").json()["items"]
+        assert latest["key"] != hit["key"]
+        audio = page.request.get(f"{viewer.url}api/v1/items/{latest['key']}/audio")
+        assert audio.ok and audio.body() == next((spool / pending).glob("*.mp3")).read_bytes()
+        print("Restarted the synthetic agent and retrieved the interrupted call intact")
+        page.get_by_role("button", name="Refresh radios").click()
+        _retry(page, viewer)
+
+
+def keyboard(page: Page, viewer: Viewer) -> None:
+    agent = SyntheticAgent(viewer.pg, 2)
+    try:
+        agent.step(viewer.pg)
+        page.goto(viewer.url + "#/recordings?tab=operations")
+        pin = page.get_by_role("button", name="Pin channel")
+        expect(pin).to_be_visible()
+        viewer.tab_to(page, pin)
+        page.keyboard.press("Enter")
+        expect(page.get_by_role("button", name="Resume sweep")).to_be_visible()
+        assert agent.step(viewer.pg).config.centre_hz == 100_000_000
+    finally:
+        agent.session.stop()

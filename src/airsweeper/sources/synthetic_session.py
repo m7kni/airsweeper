@@ -37,6 +37,7 @@ class SyntheticStream:
 
     carrier_hz: int
     chunk_samples: int = 16_384
+    test_burst: bool = False
 
     def start(self, config: SessionConfig) -> SourceSession:
         """Start an independent stream at sample zero."""
@@ -103,8 +104,16 @@ class _Session(Iterator[IQChunk]):
             # fm integrates from the first element. Seed it with the phase at
             # the boundary, then advance one frequency step per sample.
             steps = np.full(count, offset, dtype=np.float64)
+            if self._source.test_burst:
+                # A bounded, non-speech FM test burst with quiet guard intervals.
+                t = np.arange(count) / config.rate_hz
+                for hz in (450, 700, 950, 1200, 1450, 1700):
+                    steps += 420 * np.sin(2 * np.pi * hz * t)
             steps[0] = self._phase
             iq = fm(steps, config.rate_hz)
+            if self._source.test_burst:
+                iq[: count // 4] = 0
+                iq[count // 2 :] = 0
             iq *= 0.1 * 10 ** (config.gain / 20)
         else:
             iq = np.zeros(count, dtype=np.complex64)

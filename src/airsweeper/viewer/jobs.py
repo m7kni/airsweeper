@@ -109,7 +109,8 @@ async def claim(
                 state=CASE WHEN tries>={TRIES} THEN 'failed' ELSE 'running' END,
                 error=CASE WHEN tries>={TRIES} THEN 'It stopped the worker again and again.' END,
                 finished=CASE WHEN tries>={TRIES} THEN now() END
-            WHERE seq=(SELECT seq FROM viewer.job WHERE kind=ANY(%s) AND (state='waiting'
+            WHERE seq=(SELECT seq FROM viewer.job WHERE kind=ANY(%s)
+                AND NOT (spec ? '_paused') AND (state='waiting'
                 OR state='running' AND lease<clock_timestamp()) ORDER BY seq
                 LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id,kind,state,tries,progress,total""",
             (worker, kinds),
