@@ -263,7 +263,9 @@ def test_overview_scans_each_projection_once(world: World) -> None:
             # One check for competing tunings, then one pass over the matching hours.
             assert scans["trunked_hour"] == 2
         else:
-            assert scans["trunked_channel"] == scans["trunked_party"] == 1
+            # The whole-archive projections now share one physical table.
+            assert scans["trunked_total"] == 1
+            assert not scans["trunked_channel"] and not scans["trunked_party"]
 
 
 def test_frames_count_progress_under_load(world: World) -> None:
@@ -341,7 +343,22 @@ def test_whole_archive_rankings_survive_replacement_and_removal(
     # The small archive fits in one page of original events. Its full replies,
     # including ties, names and time bounds, must survive the change of source.
     original = answers()
+    # A network filter can distinguish source parties. The public pair key
+    # without that filter is scheme, value and kind, just as after refresh.
+    pairs = original["pairs"]["rows"]
+    assert [
+        row["events"]
+        for row in pairs
+        if row["kind"] == "frame"
+        and row["from"]["id"] == trunked.RADIO
+        and row["to"]["id"] == trunked.GROUP
+    ] == [134]
+    # Avoid accidental equality with the source's disposable party numbers.
+    world.pg.execute("ALTER TABLE viewer_derived.identity ALTER COLUMN id RESTART WITH 1000000")
     catch_up(world)
+    assert world.pg.execute(
+        "SELECT min(party_id)>=1000000 FROM viewer_derived.trunked_party"
+    ).fetchone() == (True,)
     world.pg.execute("REVOKE SELECT ON viewer_derived.trunked_hour FROM example_read")
     assert answers() == original
     first = trunked.recording("extra")

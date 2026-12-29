@@ -43,13 +43,20 @@ _CHOICES = """saved_refs AS (SELECT DISTINCT unnest(members) AS ref FROM viewer.
         JOIN current_refs a ON a.ref=saved.ref GROUP BY d.members
         HAVING count(DISTINCT a.current)=cardinality(d.members))"""
 
+BANDS = """SELECT uid,radio,int8range(centre_hz-rate/2,centre_hz+(rate+1::bigint)/2) AS band,
+    tstzrange(start,start+seconds*interval '1 second') AS span
+    FROM radio.recording WHERE seconds>0 AND rate>0 AND centre_hz IS NOT NULL"""
+
+
 # Permit clock error, not a chain of successively later repeats. Reject a set
 # if any member could also match an item outside that set. One reception
 # per recording, and overlapping recording windows if both lengths are known.
 _LINKS = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
     neighbours AS (
         SELECT w.id AS call,e.id AS peer,b.t,b.recording,b.evidence,b.signature,
-            e.snr_db,band.span FROM wanted w {resolve}
+            e.snr_db,CASE WHEN r.seconds>0 AND r.rate>0 AND r.centre_hz IS NOT NULL
+                THEN tstzrange(r.start,r.start+r.seconds*interval '1 second') END AS span
+        FROM wanted w {resolve}
         -- Start with each requested key, never join every possible pair to
         -- every target. Single recordings cannot pass the distinct test.
         CROSS JOIN LATERAL (SELECT a.signature,a.t FROM viewer_derived.reception a
@@ -62,7 +69,6 @@ _LINKS = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
         JOIN recording r ON r.uid=b.recording
         JOIN event e ON e.recording_id=r.id AND e.uid=left(b.key,32)::uuid AND e.event_key=b.key
         LEFT JOIN call c ON c.event_id=e.id
-        LEFT JOIN viewer_derived.recorded_band band ON band.recording=b.recording
         WHERE NOT EXISTS(SELECT FROM known k WHERE k.call=w.id)
             AND NOT {encrypted} {exclude}),
     candidates AS (

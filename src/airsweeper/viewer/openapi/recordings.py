@@ -343,6 +343,12 @@ OPERATIONS = {
         "By default combine word and vector rankings. Set hybrid to false for vectors alone. "
         "Returns up to 50 different texts. Pass after with the same search for more.",
     ),
+    "GET /events": op(
+        S,
+        media="text/event-stream",
+        description="Ready and alert carry an unread count. Job carries progress for the newest 20 jobs. "
+        "Arrival and recording prompt a list or recording strip check. Poll while disconnected.",
+    ),
     "GET /live": op(
         obj(
             available=B,

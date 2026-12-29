@@ -154,10 +154,10 @@ async def _coverage(
     # One union of overlapping spans for the selected bands together and one
     # per busy channel. Never add up the hours of simultaneous recordings.
     rows = await conn.execute(
-        """WITH recorded AS MATERIALIZED (
-        SELECT b.band,b.span * tstzrange(%(start)s,%(end)s) AS span
-        FROM viewer_derived.recorded_band b JOIN recording r ON r.uid=b.recording
-        WHERE b.span && tstzrange(%(start)s,%(end)s) AND b.band && ANY(%(bands)s::int8range[])
+        f"""WITH recorded AS MATERIALIZED (
+        SELECT r.band,r.span * tstzrange(%(start)s,%(end)s) AS span
+        FROM ({receptions.BANDS}) r
+        WHERE r.span && tstzrange(%(start)s,%(end)s) AND r.band && ANY(%(bands)s::int8range[])
           AND (%(all)s OR r.radio=ANY(%(receivers)s::text[]))
           AND (%(every)s OR r.uid=ANY(%(recordings)s::uuid[])))
         SELECT hz,lower(t),upper(t) FROM unnest(%(hz)s::bigint[]) hz

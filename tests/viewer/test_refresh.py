@@ -192,13 +192,19 @@ def check(world: World) -> None:
 def versions(world: World) -> dict[str, dict]:
     """Which transaction wrote each row, by recording. A row that was left alone keeps its own."""
     return {
-        table: {
+        projection: {
             key: sorted(written)
             for key, written in world.pg.execute(
                 f"SELECT {key},array_agg(xmin::text||ctid::text) FROM viewer_derived.{table} GROUP BY 1"
             )
         }
-        for table, key in zip(TABLES, ("freq_hz", *["recording"] * 3), strict=True)
+        # Compare the physical rows, not the role and direction views.
+        for projection, table, key in zip(
+            TABLES,
+            ("channel", "identity_hour", "met_hour", "search_item"),
+            ("freq_hz", *["recording"] * 3),
+            strict=True,
+        )
     }
 
 

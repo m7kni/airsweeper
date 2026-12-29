@@ -43,12 +43,12 @@ def _start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, table: str) -> ASGIA
     )
     apps = []
 
-    def run(app: ASGIApp, **options: object) -> None:
+    def run(server: uvicorn.Server) -> None:
         if table == PROXY:
-            assert options.get("proxy_headers") is False
-        apps.append(app)
+            assert server.config.proxy_headers is False
+        apps.append(server.config.app)
 
-    monkeypatch.setattr(uvicorn, "run", run)
+    monkeypatch.setattr(uvicorn.Server, "run", run)
     assert cli.main(["viewer", "--config", str(path)]) == cli.OK
     return apps[0]
 

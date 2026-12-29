@@ -452,6 +452,20 @@ stay in their own group. Older viewer summaries still group by scheme and value.
 
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
 in batches, copies changed rows to staging tables and removes missing events after a complete scan.
+A recording or transcript change leaves a revision in `radio.dirty_recording`.
+The viewer records the revisions it has scheduled in its own schema. The worker
+listens for `viewer_load` and also checks for missed work on its ordinary tick.
+Clients can follow `GET /api/v1/events` for changes to alerts, jobs and recordings.
+The events carry hints, not recording or message content. After a break in the
+stream, read the current state rather than trying to reconstruct missed changes.
+
+The viewer stores an identity's roles together so one item can have several
+roles without counting twice. Directed pairs are the unambiguous subset of
+meetings. Trunked totals use the stable identity numbers of the hourly rows,
+not the temporary party numbers in one search copy. Frequency coverage comes
+from recordings. Day pages keep local calendar boundaries, verified position
+counts and old dates needed to withdraw a recording.
+
 PostgreSQL stores each full key in `event_key_bytes` and computes `event_key` in hex on read.
 Its first 128 bits identify the event within a recording. Links and exports keep their original keys.
 The import replaces affected events and their dependent rows together. Typed tables link parties,

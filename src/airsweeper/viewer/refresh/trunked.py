@@ -84,6 +84,15 @@ PEOPLE: LiteralString = f"""SELECT array_agg(person ORDER BY person) AS who,
         FROM event_party x JOIN party p ON p.id=x.party_id
         WHERE x.event_id=e.id AND {WHO} GROUP BY p.scheme,p.value) named"""
 
+# Stored summaries must use the stable public id rather than a network's local party number.
+_STABLE: LiteralString = f"""SELECT array_agg(DISTINCT i.id ORDER BY i.id) AS who,
+    CASE WHEN count(DISTINCT i.id) FILTER (WHERE {SEND})=1
+        THEN min(i.id) FILTER (WHERE {SEND}) END AS sender,
+    CASE WHEN count(DISTINCT i.id) FILTER (WHERE {RECEIVE})=1
+        THEN min(i.id) FILTER (WHERE {RECEIVE}) END AS recipient
+    FROM event_party x JOIN party p ON p.id=x.party_id JOIN viewer_derived.identity i USING(scheme,value)
+    WHERE x.event_id=e.id AND {WHO}"""
+
 
 @refresh.step(STEP)
 async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
@@ -104,7 +113,7 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
         SELECT %(recording)s::uuid,date_trunc('hour',e.t),e.protocol_id,e.freq_hz,e.kind::text,
             e.encrypted,e.frame_type,{ACTIVITY},{SLOT},p.who,p.sender,p.recipient,
             count(*),min(e.t),max(e.t),array_agg(e.t),e.has_copies
-        FROM ranked e CROSS JOIN LATERAL ({PEOPLE}) p WHERE e.kept
+        FROM ranked e CROSS JOIN LATERAL ({_STABLE}) p WHERE e.kept
         GROUP BY 1,2,3,4,5,6,7,8,9,10,11,12,e.has_copies""".encode(),
         {"recording": recording, "protocols": list(PROTOCOLS)},
     )
@@ -113,33 +122,24 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
 @refresh.step(TOTALS, depends=(STEP,))
 async def totals(conn: AsyncConnection, recording: UUID) -> None:
     """Fold the same winning copies into whole-recording totals, including on upgrade."""
-    for table in ("trunked_channel", "trunked_party", "trunked_pair", "trunked_activity"):
-        await conn.execute(f"DELETE FROM viewer_derived.{table} WHERE recording=%s", (recording,))
+    await conn.execute("DELETE FROM viewer_derived.trunked_total WHERE recording=%s", (recording,))
+    # Project each distinct identity once. Do not multiply channel counts by
+    # the number of identities, or discard anonymous events.
     await conn.execute(
-        """INSERT INTO viewer_derived.trunked_channel
-        SELECT recording,freq_hz,%s::jsonb->>p.name,kind,sum(n),min(first_t),max(last_t)
-        FROM viewer_derived.trunked_hour h JOIN protocol p ON p.id=h.protocol_id
-        WHERE recording=%s GROUP BY 1,2,3,4""",
+        """WITH hours AS MATERIALIZED (
+            SELECT h.*, %s::jsonb->>p.name AS system FROM viewer_derived.trunked_hour h
+            JOIN protocol p ON p.id=h.protocol_id WHERE recording=%s)
+        INSERT INTO viewer_derived.trunked_total
+        SELECT recording,'channel',kind,sum(n),min(first_t),max(last_t),freq_hz,system,
+            NULL::bigint,NULL::boolean,NULL::bigint,NULL::bigint,NULL::text,NULL::text
+            FROM hours GROUP BY recording,kind,freq_hz,system
+        UNION ALL SELECT recording,'party',kind,sum(n),min(first_t),max(last_t),NULL,NULL,
+            party_id,encrypted,NULL,NULL,NULL,NULL
+            FROM hours CROSS JOIN LATERAL unnest(who) x(party_id) GROUP BY recording,kind,party_id,encrypted
+        UNION ALL SELECT recording,'pair',kind,sum(n),min(first_t),max(last_t),NULL,NULL,
+            NULL,NULL,sender,recipient,NULL,NULL
+            FROM hours WHERE sender<>recipient GROUP BY recording,kind,sender,recipient
+        UNION ALL SELECT recording,'activity',kind,sum(n),NULL,NULL,NULL,NULL,
+            NULL,NULL,NULL,NULL,frame_type,activity FROM hours GROUP BY recording,kind,frame_type,activity""",
         (Jsonb(PROTOCOLS), recording),
-    )
-    # Each identity occurs once in who even when it has several roles.
-    await conn.execute(
-        """INSERT INTO viewer_derived.trunked_party
-        SELECT recording,party_id,kind,encrypted,sum(n),min(first_t),max(last_t)
-        FROM viewer_derived.trunked_hour CROSS JOIN LATERAL unnest(who) x(party_id)
-        WHERE recording=%s GROUP BY 1,2,3,4""",
-        (recording,),
-    )
-    await conn.execute(
-        """INSERT INTO viewer_derived.trunked_pair
-        SELECT recording,sender,recipient,kind,sum(n),min(first_t),max(last_t)
-        FROM viewer_derived.trunked_hour
-        WHERE recording=%s AND sender<>recipient GROUP BY 1,2,3,4""",
-        (recording,),
-    )
-    await conn.execute(
-        """INSERT INTO viewer_derived.trunked_activity
-        SELECT recording,frame_type,activity,kind,sum(n) FROM viewer_derived.trunked_hour
-        WHERE recording=%s GROUP BY 1,2,3,4""",
-        (recording,),
     )

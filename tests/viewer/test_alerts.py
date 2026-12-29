@@ -53,6 +53,37 @@ def inbox(client: TestClient) -> dict:
     return {one["name"]: one for one in result.json()["alerts"]}
 
 
+def test_target_only_digest_survives_restart(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    url = "http://127.0.0.1/topic"
+    with world.config.open("a") as file:
+        file.write(f"[[viewer.alert_targets]]\nurl='{url}'\n")
+    world.settings = resolve(config(world.config).viewer, world.folder)
+    monkeypatch.setattr(jobs, "settings", world.settings)
+    client = world.browser()
+    enable(client, name="Pages", when="word", word="lantern")
+    world.load("batch", ("red lantern", 1), ("blue lantern", 2))
+    catch_up(world)
+
+    def interrupted(destination: str, count: int, path: str) -> None:
+        raise RuntimeError("worker stopped before sending")
+
+    monkeypatch.setattr(alerts.webhook, "send", interrupted)
+    with pytest.raises(RuntimeError, match="worker stopped"):
+        on(world, alerts.notify)
+    assert client.get(ROOT).json()["delivery"] == {"targets": 1, "queued": 1, "retrying": 0}
+    assert world.pg.execute("SELECT pending FROM viewer.follow").fetchall() == [(0,)]
+    sent = []
+    monkeypatch.setattr(alerts.webhook, "send", lambda url, count, path: sent.append((url, count)))
+    world.pg.execute("UPDATE viewer.alert_delivery SET due=now()")
+    on(world, alerts.deliver)
+    catch_up(world)
+    on(world, alerts.notify)
+    on(world, alerts.deliver)
+    assert sent == [(url, 2)]
+    assert client.get(ROOT).json()["delivery"]["queued"] == 0
+    assert inbox(client)["Pages"]["unread"]["count"] == 2
+
+
 def test_preview_rechecks_and_only_future_matches_reach_the_inbox(world: World) -> None:
     world.load("old", ("a red lantern", 1), ("a light", 2))
     catch_up(world)

@@ -132,7 +132,8 @@ def _scope(
             group = talkgroup
         else:
             values["talkgroup"] = talkgroup
-            groups = f"SELECT p.id FROM party p WHERE p.value=%(talkgroup)s AND {hours.GROUP}"
+            lookup = "viewer_derived.identity" if hourly else "party"
+            groups = f"SELECT p.id FROM {lookup} p WHERE p.value=%(talkgroup)s AND {hours.GROUP}"
             conditions.append(
                 f"e.who && ARRAY({groups})"
                 if hourly
@@ -148,7 +149,8 @@ def _scope(
                     "Leave the network in the identity empty. Use Network to filter it.",
                 )
             values[f"{name}_scheme"], values[f"{name}_value"] = who.scheme, who.value
-            person = f"""SELECT p.id FROM party p WHERE p.scheme=%({name}_scheme)s
+            lookup = "viewer_derived.identity" if hourly else "party"
+            person = f"""SELECT p.id FROM {lookup} p WHERE p.scheme=%({name}_scheme)s
                 AND p.value=%({name}_value)s AND {schemes}"""
             if name in ("sender", "recipient"):
                 pair.append(f"{name} IN ({person})")
@@ -430,6 +432,12 @@ _PERSON_ACTIVITY: LiteralString = f"""{_ACTIVITY},
     coalesce(sum(n) FILTER (WHERE encrypted),0)::bigint AS encrypted"""
 
 
+def _lookup(values: dict[str, Any]) -> LiteralString:
+    # Only stored results have the skipped-recording mask. Live walks still
+    # use the source party numbers and work without the derived schema.
+    return "viewer_derived.identity" if "skipped" in values else "party"
+
+
 async def _overview(
     conn: AsyncConnection, scope: LiteralString | None, values: dict[str, Any]
 ) -> dict[str, Any]:
@@ -437,21 +445,22 @@ async def _overview(
     if scope:
         channels = "scoped e"
         people = "scoped e CROSS JOIN LATERAL unnest(e.who) x(party_id)"
-        current = "true"
     else:
-        channels = "viewer_derived.trunked_channel e"
-        people = "viewer_derived.trunked_party e"
-        current = _current(values)
+        scope = f"""WITH totals AS MATERIALIZED (
+            SELECT * FROM viewer_derived.trunked_total e WHERE {_current(values)}
+            AND projection IN ('channel','party'))"""
+        channels = "(SELECT * FROM totals WHERE projection='channel') e"
+        people = "(SELECT * FROM totals WHERE projection='party') e"
     # Count systems on the grouped channels, before limiting the list. A party
     # join here would multiply frames with several identities and lose anonymous ones.
     rows = await _rows(
         conn,
-        f"""{scope + "," if scope else "WITH"} channels AS (
-            SELECT freq_hz,system,{_ACTIVITY} FROM {channels} WHERE {current} GROUP BY 1,2),
+        f"""{scope}, channels AS (
+            SELECT freq_hz,system,{_ACTIVITY} FROM {channels} GROUP BY 1,2),
         people AS (
             SELECT CASE WHEN {hours.GROUP} THEN 'groups' ELSE 'handsets' END AS part,
-                p.scheme,p.value,{_PERSON_ACTIVITY} FROM {people} JOIN party p ON p.id=party_id
-            WHERE {current} AND {hours.WHO} GROUP BY 1,2,3),
+                p.scheme,p.value,{_PERSON_ACTIVITY} FROM {people} JOIN {_lookup(values)} p ON p.id=party_id
+            WHERE {hours.WHO} GROUP BY 1,2,3),
         ranked AS (
             SELECT *,count(*) OVER (PARTITION BY part) AS total,
                 row_number() OVER (PARTITION BY part ORDER BY events DESC,scheme,value) AS pos
@@ -508,7 +517,7 @@ async def _rank(
             f"""{scoped}
             SELECT p.scheme,p.value,{_PERSON_ACTIVITY},
                 count(*) OVER () AS total FROM scoped e
-            {people} JOIN party p ON p.id=party_id WHERE {schemes}
+            {people} JOIN {_lookup(values)} p ON p.id=party_id WHERE {schemes}
             GROUP BY 1,2 ORDER BY events DESC,1,2 LIMIT %(most)s""",
             values,
         )
@@ -523,11 +532,11 @@ async def _rank(
             conn,
             f"""{scoped}, latest AS (
                 SELECT DISTINCT ON (sender) sender,p.scheme,p.value,e.last_t AS last
-                FROM scoped e JOIN party p ON p.id=e.recipient
+                FROM scoped e JOIN {_lookup(values)} p ON p.id=e.recipient
                 WHERE sender<>recipient AND {hours.GROUP}
                 ORDER BY sender,e.last_t DESC,p.scheme,p.value)
             SELECT a.scheme AS unit_scheme,a.value AS unit_value,l.scheme,l.value,l.last,
-                count(*) OVER () AS total FROM latest l JOIN party a ON a.id=l.sender
+                count(*) OVER () AS total FROM latest l JOIN {_lookup(values)} a ON a.id=l.sender
             ORDER BY l.last DESC,a.scheme,a.value LIMIT %(most)s""",
             values,
         )
@@ -547,7 +556,7 @@ async def _rank(
             SELECT a.scheme,a.value,b.scheme AS to_scheme,b.value AS to_value,
                 sum(events)::bigint AS events,kind::text,min(first) AS first,max(last) AS last,
                 count(*) OVER () AS total
-            FROM counted JOIN party a ON a.id=sender JOIN party b ON b.id=recipient
+            FROM counted JOIN {_lookup(values)} a ON a.id=sender JOIN {_lookup(values)} b ON b.id=recipient
             GROUP BY a.scheme,a.value,b.scheme,b.value,kind
             ORDER BY events DESC,a.scheme,a.value,b.scheme,b.value,kind LIMIT %(most)s""",
             values,

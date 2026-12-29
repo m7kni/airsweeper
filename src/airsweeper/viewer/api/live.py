@@ -64,7 +64,9 @@ async def _pass(request: Request, path: str) -> JSONResponse:
         body = json.loads(raw or b"{}")
     except ValueError as error:
         raise Problem("not_json", "A change must be sent as JSON.") from error
-    return JSONResponse(await _live(request).ask("POST", path, body))
+    result = await _live(request).ask("POST", path, body)
+    request.app.state.notices.send("recording")
+    return JSONResponse(result)
 
 
 async def status(request: Request) -> JSONResponse:

@@ -396,7 +396,10 @@ def test_summaries_follow_edits_and_independent_readings(world, browser):
         assert report()["loading"]
         catch_up(world)
         late = lambda: next(row for row in report()["rows"] if row["model"] == "late")
-        assert late()["waiting"] == 1
+        # The transcript revision now schedules search before coverage in this
+        # refresh, without waiting for a separate transcript comparison.
+        assert late()["waiting"] == 0
+        assert late()["ready"] == 1
         on(world, search_items.transcripts)
         on(world, coverage._compare)
         catch_up(world)

@@ -16,10 +16,12 @@ import sys
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from functools import wraps
 from graphlib import TopologicalSorter
 from importlib import import_module
 from typing import Any
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
@@ -188,8 +190,8 @@ async def _clip_stamp(conn: AsyncConnection, recording: UUID) -> str | None:
 async def _due(conn: AsyncConnection) -> tuple[list[tuple[str, UUID, str | None]], str]:
     """Removed files first, then newest loads. Order steps before cutting the batch.
 
-    Keep the combined stamp even when nothing is due. This is the only pass over
-    the loader's tables on a quiet tick, before taking the refresh lock.
+    Keep the combined stamp even when nothing is due. A changed snapshot needs
+    just one pass over the loader's tables to establish that nothing is due.
     """
     graph = _graph()
     signals = work_signals.work
@@ -213,11 +215,12 @@ async def _due(conn: AsyncConnection) -> tuple[list[tuple[str, UUID, str | None]
                 LEFT JOIN viewer_derived.loaded l ON l.step=x.step AND l.recording=s.recording
                 LEFT JOIN ({_CLIP_STAMPS}) c ON c.parent=s.recording AND x.step='{unknown.STEP}'
                 WHERE l.stamp IS DISTINCT FROM s.stamp OR l.clips IS DISTINCT FROM c.clips
-                    OR l.failed=s.stamp), eligible AS (
-                SELECT p.*, deferred IS NOT TRUE AND NOT EXISTS(
-                    SELECT FROM pending d WHERE d.deferred AND d.recording=p.recording
-                    AND (%(graph)s::jsonb->p.step) ? d.step) AS runnable
-                FROM pending p)
+                    OR l.failed=s.stamp), delayed AS (
+                SELECT recording,array_agg(step) AS steps FROM pending WHERE deferred GROUP BY recording
+            ), eligible AS (
+                SELECT p.*, p.deferred IS NOT TRUE AND
+                    ((%(graph)s::jsonb->p.step) ?| d.steps) IS NOT TRUE AS runnable
+                FROM pending p LEFT JOIN delayed d USING(recording))
             SELECT step,recording,stamp,combined,{columns}
             FROM (SELECT {_COMBINED} AS combined FROM loads) summary {totals}
             LEFT JOIN (SELECT * FROM eligible WHERE runnable) due ON true
@@ -326,6 +329,40 @@ async def _over_all(db: Database, before: str, *, quiet: bool) -> bool:
     return complete
 
 
+async def _snapshot(conn: AsyncConnection) -> tuple:
+    """A conservative change detector, not a durable cursor.
+
+    Compare the full visibility boundary, including transactions still open. A loader
+    committing out of order changes it too. Take it *before* each check, so a concurrent
+    commit (including our own writes) always buys another pass. Unrelated writes can
+    also cost a pass. Never reuse across pools, server restarts or database replacements.
+    """
+    row = await (
+        await conn.execute("""SELECT pg_current_snapshot()::text,
+        pg_postmaster_start_time(),oid FROM pg_database WHERE datname=current_database()""")
+    ).fetchone()
+    assert row
+    return row
+
+
+def on_change(work: jobs.Tick) -> jobs.Tick:
+    """Skip a completed comparison only if all its inputs depend on database rows alone."""
+    seen: WeakKeyDictionary[Database, tuple] = WeakKeyDictionary()
+
+    @wraps(work)
+    async def check(db: Database) -> None:
+        async with writing(db) as conn:
+            before = await _snapshot(conn)
+        if seen.get(db) != before:
+            await work(db)
+            seen[db] = before
+
+    return check
+
+
+_caught_up: WeakKeyDictionary[Database, tuple] = WeakKeyDictionary()
+
+
 async def refresh(db: Database, seconds: float = _BUDGET) -> bool:
     """Catch up with the search copy for about so long. Return whether everything was read."""
     discover()
@@ -334,12 +371,22 @@ async def refresh(db: Database, seconds: float = _BUDGET) -> bool:
         async with writing(db) as conn:
             if not await ready(conn):
                 return False
+            snapshot = (await _snapshot(conn), _graph(), tuple(_WHOLE))
+            if _caught_up.get(db) == snapshot:
+                return True
+            # A direct refresh may run before the worker's first tick. Consume the
+            # revisions before building rows, or the worker will invalidate those
+            # same rows again. Never acknowledge a revision after doing the work.
+            if not await alone(conn):
+                return False
+            if await _recordings(conn) == _BATCH:
+                if time.monotonic() >= end:
+                    return False
+                continue
             begun = await _value(conn, "SELECT now()")
             due, combined = await _due(conn)
             if not due or time.monotonic() >= end:
                 break
-            if not await alone(conn):
-                return False
             await _know(conn)
         for name, recording, before in due:
             if time.monotonic() >= end:
@@ -357,34 +404,41 @@ async def refresh(db: Database, seconds: float = _BUDGET) -> bool:
                 await _failed(db, name, recording, before, error)
             finally:
                 work_signals.work.refresh_step(name, started, outcome)
-    whole_complete = await _over_all(db, combined, quiet=not due)
+    finished = await _over_all(db, combined, quiet=not due)
     if due:
         return False
-    noted = False
+    cacheable = False
     async with db.edit() as conn:
         if await alone(conn):
             await _note(conn, begun, combined)
-            noted = True
-    if noted and whole_complete and not work_signals.work.aside:
-        work_signals.work.completed = time.monotonic()
+            # A retry can become due without anyone writing to the database.
+            cacheable = finished and not await _value(
+                conn, "SELECT EXISTS(SELECT FROM viewer_derived.loaded WHERE retry IS NOT NULL)"
+            )
+    if cacheable:
+        _caught_up[db] = snapshot
+        if not work_signals.work.aside:
+            work_signals.work.completed = time.monotonic()
     return True
 
 
 async def _note(conn: AsyncConnection, at: Any, combined: str) -> None:
-    """Every step that has read everything matched the search copy at this time."""
+    """Record a new load set or a rebuild of the same load, never a heartbeat.
+
+    Whole steps record their own match when they rebuild. For recording steps the
+    combined stamp also catches the last removal, when no loaded row remains.
+    """
     graph = _graph()
     await conn.execute(
-        """INSERT INTO viewer_derived.refreshed(step,at)
-        SELECT step,%(at)s FROM unnest(%(steps)s::text[]) given(step)
-        WHERE NOT EXISTS(SELECT FROM viewer_derived.loaded l WHERE (l.failed IS NOT NULL OR l.retry>now())
+        """INSERT INTO viewer_derived.refreshed(step,stamp,at)
+        SELECT given.step,%(stamp)s,%(at)s FROM unnest(%(steps)s::text[]) given(step)
+        LEFT JOIN viewer_derived.refreshed old USING(step)
+        WHERE (old.stamp IS DISTINCT FROM %(stamp)s OR EXISTS(
+            SELECT FROM viewer_derived.loaded l WHERE l.step=given.step AND l.at>old.at))
+        AND NOT EXISTS(SELECT FROM viewer_derived.loaded l WHERE (l.failed IS NOT NULL OR l.retry>now())
             AND (l.step=given.step OR (%(graph)s::jsonb->given.step) ? l.step))
-        ON CONFLICT(step) DO UPDATE SET at=excluded.at""",
-        {"steps": list(graph), "graph": Jsonb(graph), "at": at},
-    )
-    await conn.execute(
-        """UPDATE viewer_derived.refreshed SET at=%s
-        WHERE step=ANY(%s) AND stamp=%s""",
-        (at, list(_WHOLE), combined),
+        ON CONFLICT(step) DO UPDATE SET stamp=excluded.stamp,at=excluded.at""",
+        {"steps": list(graph), "graph": Jsonb(graph), "at": at, "stamp": combined},
     )
 
 
@@ -406,9 +460,67 @@ def beside(name: str, work: Callable[[Database], Awaitable[Any]], db: Database) 
         before.result()  # the worker reports what went wrong
 
 
+_quiet: WeakKeyDictionary[Database, UUID] = WeakKeyDictionary()
+_BATCH = 1000
+
+
+async def _recordings(conn: AsyncConnection) -> int:
+    """Commit recording revisions and their invalidations together under the refresh lock."""
+    changed = await conn.execute(
+        """WITH pending AS MATERIALIZED (
+            SELECT d.*,d.calls IS DISTINCT FROM s.calls AS rebuild,d.words IS DISTINCT FROM s.words AS reindex
+            FROM radio.dirty_recording d LEFT JOIN viewer_derived.recording_seen s USING(recording)
+            WHERE d.revision IS DISTINCT FROM s.revision ORDER BY d.recording LIMIT %s),
+            reset AS (UPDATE viewer_derived.loaded l SET stamp=NULL,failed=NULL,retry=NULL
+                FROM pending p WHERE l.recording=p.recording AND (p.rebuild OR p.reindex AND l.step='search'))
+            INSERT INTO viewer_derived.recording_seen(recording,revision,words,calls)
+            SELECT recording,revision,words,calls FROM pending
+            ON CONFLICT(recording) DO UPDATE SET revision=excluded.revision,words=excluded.words,calls=excluded.calls""",
+        (_BATCH,),
+    )
+    if changed.rowcount:
+        # A new recording has no loaded rows to wake another worker. If this
+        # refresh stops here, its acknowledgement must not leave that worker idle.
+        await conn.execute("UPDATE viewer_derived.refresh_clock SET revision=gen_random_uuid()")
+    return changed.rowcount
+
+
+async def _drain(db: Database) -> None:
+    """Acknowledge only the revisions whose invalidation commits with this transaction.
+
+    A later commit leaves another mismatch. A crash after acknowledgement still
+    leaves the pending work in loaded, including the downstream dependency chain.
+    """
+    async with writing(db) as conn:
+        if not await ready(conn) or not await alone(conn):
+            return
+        await conn.execute("""WITH seen AS (
+            INSERT INTO viewer_derived.day_seen_revision SELECT d.* FROM radio.dirty_day d
+            LEFT JOIN viewer_derived.day_seen_revision s USING(day) WHERE s.revision IS DISTINCT FROM d.revision
+            ON CONFLICT(day) DO UPDATE SET revision=excluded.revision RETURNING day)
+            -- Lock even a queued page. Its publisher may be clearing the old
+            -- request in an uncommitted transaction. Keep any existing retry.
+            UPDATE viewer_derived.day_page SET due=coalesce(due,now()) WHERE day IN (TABLE seen)""")
+        await conn.execute("""WITH changed AS (
+            UPDATE viewer_derived.refresh_clock s SET models=m.revision FROM radio.model_change m
+            WHERE s.models IS DISTINCT FROM m.revision RETURNING true)
+            UPDATE viewer_derived.loaded SET stamp=NULL WHERE step='text-coverage'
+            AND EXISTS(TABLE changed)""")
+        changed = await _recordings(conn)
+        clock = await _value(conn, "SELECT revision FROM viewer_derived.refresh_clock")
+        if not changed and _quiet.get(db) == clock:
+            # The worker verified a quiet copy without writing a heartbeat.
+            work_signals.work.completed = time.monotonic()
+            return
+        _quiet.pop(db, None)
+        _caught_up.pop(db, None)
+    if await refresh(db) and db in _caught_up:
+        _quiet[db] = clock
+
+
 @jobs.every(1)
 async def _tick(db: Database) -> None:
-    beside("recordings", refresh, db)
+    beside("recordings", _drain, db)
 
 
 async def _arriving(conn: AsyncConnection) -> bool:

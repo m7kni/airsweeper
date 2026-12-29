@@ -10,7 +10,7 @@ from tests.viewer.data import calls
 from tests.viewer.test_search import transcribe
 from tools.viewer.check_calls import begin
 from tools.viewer.check_player import until
-from tools.viewer.check_search import settled, visit
+from tools.viewer.check_search import catch_up, settled, visit
 from tools.viewer.check_shortcuts import activate, close_help, help_button, option
 from tools.viewer.run import Viewer
 
@@ -31,6 +31,9 @@ def prepare(page: Page, viewer: Viewer) -> None:
         elif name == "two":
             transcribe(viewer, key, "model-a", calls.WORDS)
         transcribe(viewer, key, "model-b", "Bring the lantern")
+    # These transcript writes now invalidate the search rows immediately.
+    # Finish the fixture before taking the comparison's fixed search snapshot.
+    catch_up(viewer)
     visit(page, viewer, f"#/search?id=dmr-group::{calls.GROUP}&kind=call")
     settled(page)
 
