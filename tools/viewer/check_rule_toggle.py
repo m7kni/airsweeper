@@ -57,6 +57,15 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     press(dialog.get_by_role("button", name="Turn off", exact=True))
     expect(turn_on).to_be_visible()
     assert page.request.get(api).json()["rules"] == [{**before, "version": before["version"] + 2}]
+    remove = row.get_by_role("button", name="Remove rule")
+    assert remove.is_visible(), "No removal action for a disabled rule"
+    press(remove)
+    press(dialog.get_by_role("button", name="Cancel"))
+    expect(row).to_be_visible()
+    press(remove)
+    press(dialog.get_by_role("button", name="Remove rule"))
+    expect(page.get_by_role("heading", name="No automatic rules yet")).to_be_visible()
+    assert page.request.get(api).json()["rules"] == []
 
 
 def check(page: Page, viewer: Viewer) -> None:

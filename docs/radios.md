@@ -21,6 +21,11 @@ reader: operator
 
 Use `rate_hz` to override the preferred rate. It need not be a listed rate. The clock check can detect a rate error over 10% after four whole seconds of measurements excluding the final second. Shorter recordings may reveal only larger errors.
 
+Airspy R2 and Mini use a continuous callback for live and agent sessions. A reported loss fails
+the session rather than joining samples across the gap. The RTL-SDR program runs without a sample
+limit. It cannot change tuning or gain in place, so open another session for those changes. Neither
+driver restarts for a recording trigger. These paths have only been tested with stand-ins.
+
 Airspy R2, Mini and RTL-SDR in tuner mode cover 24 MHz to 1,766 MHz. For unsupported radios, [import](operations.md#import-recordings) what other programs record as SigMF.
 
 ## Native receivers

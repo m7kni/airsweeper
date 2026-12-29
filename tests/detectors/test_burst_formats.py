@@ -7,6 +7,7 @@ import pytest
 from scipy import signal
 
 from airsweeper.channel import Channel
+from airsweeper.detectors import burst_formats
 from airsweeper.detectors.base import Context
 from airsweeper.detectors.burst_formats import BurstFormats
 from airsweeper.model import Candidate, Certainty, Span
@@ -87,3 +88,47 @@ def test_length_burst_with_split_tones(seed: int) -> None:
         "fsk-length-30k", Certainty.MEASURED, seed=seed, detectors=["burst-formats"]
     )
     assert observed.candidate.width_hz > 50000
+
+
+@pytest.mark.parametrize("size", [24, 36])
+def test_ppm_short_final_pulse_and_silence_break(size: int) -> None:
+    rng = np.random.default_rng(77)
+    iq = ppm(rng, 1.0, size=size, copies=3)
+    active = np.flatnonzero(abs(iq) > 0)
+    # Trim the final stop pulse to half its width while keeping earlier pulses intact.
+    start = int(np.flatnonzero(np.diff(abs(iq) > 0))[-2]) + 1
+    iq[(start + int(active[-1]) + 1) // 2 :] = 0
+    assert measure(iq, 100000, 10000) == [f"ppm-{size}"]
+    # Two two-copy bursts separated by silence must not bridge across the gap.
+    two = ppm(np.random.default_rng(78), 0.4, size=size, copies=2)
+    assert not measure(np.concatenate([two, np.zeros(20000, np.complex64), two]), 100000, 10000)
+
+
+@pytest.mark.parametrize("size", [24, 36])
+def test_ppm_narrow_carrier_and_drift(size: int) -> None:
+    rng = np.random.default_rng(88)
+    rate = 100000
+    iq = ppm(rng, 1.0, size=size, copies=3)
+    t = np.arange(iq.size) / rate
+    # Offset carrier beside a +25 dB adjacent tone 7 kHz away.
+    shifted = iq * np.exp(2j * np.pi * (-3000) * t)
+    tone = 18.0 * np.exp(2j * np.pi * 4000 * t)
+    assert measure((shifted + tone).astype(np.complex64), rate, 50000) == [f"ppm-{size}"]
+    # Strongly drifting burst (12 kHz sweep) still passes via the wideband fallback.
+    active = np.flatnonzero(abs(iq) > 0)
+    span = max(1, int(active[-1] - active[0]))
+    f_inst = 12000.0 * np.clip((np.arange(iq.size) - active[0]) / span - 0.5, -0.5, 0.5)
+    drifted = (iq * np.exp(2j * np.pi * np.cumsum(f_inst) / rate)).astype(np.complex64)
+    assert measure(drifted, rate, 50000) == [f"ppm-{size}"]
+
+
+def test_ppm_drifting_train_beside_a_steady_one() -> None:
+    rate = 100000
+    steady = ppm(np.random.default_rng(88), 1.0, size=36, copies=3)
+    drift = ppm(np.random.default_rng(89), 1.0, size=24, copies=3)
+    active = np.flatnonzero(abs(drift) > 0)
+    turn = np.clip((np.arange(drift.size) - active[0]) / (active[-1] - active[0]) - 0.5, -0.5, 0.5)
+    drift = drift * np.exp(2j * np.pi * np.cumsum(20000.0 * turn) / rate)
+    window = np.concatenate([steady[: rate // 2], drift[: rate // 4]]).astype(np.complex64)
+    found = list(burst_formats._ppm_bursts(window, rate, burst_formats._ppm_taps(rate)))
+    assert sorted(bits for _, bits, _ in found) == [24, 36]

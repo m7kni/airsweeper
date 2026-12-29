@@ -92,10 +92,17 @@ and GPL-3.0-or-later error correction in `src/fec.c`. No combined binary is dist
 | [Codec2](https://github.com/drowe67/codec2) | M17 voice, optional FreeDV modem test | LGPL-2.1 |
 | [multimon-ng](https://github.com/EliasOenal/multimon-ng) | Optional external POCSAG and FLEX_NEXT reader | GPL-2.0 |
 | [FFmpeg](https://ffmpeg.org/legal.html) | Audio encoding | LGPL-2.1 or later, or GPL depending on the build. Check the configuration and the external libraries in the installed version. |
+| [dumpvdl2 2.7.0](https://github.com/szpajder/dumpvdl2/tree/v2.7.0#license) | Offline VDL Mode 2 burst lengths | GPL-3.0-or-later |
+| [dumphfdl 1.7.0](https://github.com/szpajder/dumphfdl/tree/v1.7.0#license) | Offline HF data link bit rates | GPL-3.0-or-later |
+| [acarsdec 4.7](https://github.com/f00b4r0/acarsdec/tree/v4.7#license) | Offline ACARS levels and error counts | GPL-2.0-only |
+| [readsb 3.16.23](https://github.com/wiedehopf/readsb/blob/v3.16.23/LICENSE) | Offline Mode S frames | GPL-3.0-or-later, with retained component notices |
+| [welle-cli 2.7](https://github.com/AlbrechtL/welle.io/blob/v2.7/src/welle-cli/welle-cli.cpp) | DAB service counts only | GPL-2.0-or-later |
+| [iridium-sniffer](https://github.com/alphafox02/iridium-sniffer/tree/727c1e9dbe0198a2f41659dea3da6e91ce7c764d#license) | Broadcast extraction for iridium-toolkit. Build with `ENABLE_VOICE=OFF` | GPL-3.0-or-later, excluding the optional AGPL voice codec |
+| [inmarsat-sniffer](https://github.com/alphafox02/inmarsat-sniffer/tree/015c64dab8f496f3f5fe8b04360c3956ebe334b6#license) | Public SafetyNET header measurements | GPL-3.0-or-later, with MIT DSP code |
 | [SatDump](https://github.com/SatDump/SatDump) | Optional weather imagery, ORBCOMM STX and Inmarsat-C demodulation | [GPL-3.0](https://github.com/SatDump/SatDump/blob/master/LICENSE) |
 | [gr-satellites](https://github.com/daniestevez/gr-satellites) | Optional SatYAML telemetry deframers | GPL-3.0 |
 | [gr-iridium](https://github.com/muccc/gr-iridium) and [iridium-toolkit](https://github.com/muccc/iridium-toolkit) | Optional broadcast signalling extraction | GPL-3.0 or later and BSD-2-Clause respectively |
-| [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) and [RS](https://github.com/rs1729/RS) | Separate radiosonde decoders | GPL-3.0 |
+| [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) and [RS](https://github.com/rs1729/RS) | Separate radiosonde decoders. The IQ adapters use `imet4iq`, `imet54mod`, `lms6Xmod` and `meisei100mod` from [auto_rx 1.9.1](https://github.com/projecthorus/radiosonde_auto_rx/blob/v1.9.1/LICENSE) | GPL-3.0 |
 | [LAME](https://lame.sourceforge.io/) | MP3 encoder used by FFmpeg | LGPL |
 
 A copyright licence alone does not establish permission to use patented technology in every jurisdiction. Apart from FFmpeg and LAME in the image, the operator chooses and installs the decoder and codec builds after checking the applicable rights. The public image makes no assumption about patent expiry.

@@ -177,6 +177,10 @@ To check new results automatically, choose **Create alert** in Search or **Creat
 
 The number beside **Alerts** counts rules with unread matches. The viewer checks about once a minute. Open **Unread** for one summary per rule, even after a large load. Its total counts transmissions and it keeps up to five examples. The viewer uses [reception choices](receptions.md) and groups other tunings. A reload with the same item keys cannot repeat an alert. A new decode can change an item key.
 
+**Edit alert** lets you preview a new condition without losing the unread or seen summary. For a standalone alert you can also rename it or replace the search. If you still follow the search, Following sets the name and scope. Saving keeps the rule on or off as before and sets aside existing matches.
+
+**Snooze for 1 hour** skips matches the worker checks during that hour, even with the browser closed. The worker remembers them so they do not appear on a later check. It resumes automatically, or choose **Resume now**. Snoozing clears pending counts for this rule but cannot recall a digest already queued for delivery.
+
 **Mark seen** moves the displayed summary to **Seen** on all browsers. Each rule keeps the last summary marked seen. If another match has arrived, refresh and check it first. **Turn off** pauses the rule. Open **Off** and preview again to resume without a backlog. **Remove alert** under **Rule details** forgets the alert and its matches. It keeps the original follow if you still follow it. Stopping a follow keeps its alert and alert history. Alerts and follows share a limit of 50 and the same backup.
 
 ### Local webhook
@@ -197,11 +201,19 @@ Marking a summary seen or turning it off clears matches that the worker has not 
 
 A listener can receive the same count twice if its reply is lost, the worker stops before recording success or you restore a backup with queued counts. Treat the notification as a prompt to check the inbox, not a running total.
 
+## Shared tags
+
+In **Tags and rules**, choose **Rename**, **Merge** or **Delete** beside a tag. Check the number of affected items and saved references before confirming. An item with a rule exclusion counts even if it no longer carries the tag. Refresh and preview again if someone changed the tag in the meantime.
+
+Renaming keeps the same tag. Merging keeps the destination tag and brings across hand edits, automatic sources and exclusions. An item with both tags keeps a single copy from each source. Exact tag conditions in rules, follows, alerts and saved searches change with the tag. Ordinary words do not. Review any separate export settings that refer to tag names.
+
+Deletion removes the tag from all its items. Change any rule or saved search that uses it first, including follows and alerts. Otherwise removing a condition could widen a search without your knowledge. History records the owner's action and when it happened. You cannot undo a shared change one item at a time or through History.
+
 ## Automatic rules
 
 Try an exact or fuzzy search, then choose **Make a rule** with no individual items selected. Name it, choose a tag and preview it. The preview checks all current matches, not just the page you saw. Select a count to inspect its items. Changing a condition clears the preview. Save checks the rule version, conditions and the whole list again, including items on later pages. If they changed, preview again.
 
-A rule records its own tag even if another rule or a hand edit already supplied it. In the item panel each automatic tag shows its rule and version. Removing that copy tells the rule to leave that tag off this item, even after a rule change. Undo the removal in History to allow it again. To turn off a rule, edit it, clear **Apply this rule**, preview and save. Other sources keep their tags.
+A rule records its own tag even if another rule or a hand edit already supplied it. In the item panel each automatic tag shows its rule and version. Removing that copy tells the rule to leave that tag off this item, even after a rule change. Undo the removal in History to allow it again. Choose **Turn off** and confirm the preview to stop a rule. Other sources keep their tags. Once the rule is off, **Remove rule** takes it out of the list. Undo the removal in History to bring it back with its exclusions, still turned off.
 
 Saving checks existing items in one transaction. Broad rules can hold up loads and edits, so narrow the search first. The worker checks each loaded recording after building its search rows. Its first pass checks existing recordings too. A run that changes nothing adds no history. Undoing a run affects its changes, not future loads. Undoing the save of a rule also undoes its definition, subject to the same checks for later edits.
 

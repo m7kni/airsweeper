@@ -228,9 +228,9 @@ _CHOICE = S | {"maxLength": 500, "description": "Exact number or part of a name.
 OPERATIONS = {
     "GET /search": op(
         ref("SearchPage"),
-        query=_LIST,
+        query=_LIST | {"sort": enum("newest", "oldest", "strongest", "frequency", "longest", "-t")},
         description="Continue until after is null, even on a short or empty page. "
-        "Keep the filter unchanged. Start again on 409 (other search) or 410 (expired list).",
+        "Keep the filter and sort unchanged. Start again on 409 (other search) or 410 (expired list).",
     ),
     "GET /search/count": op(
         ref("SearchCount"),

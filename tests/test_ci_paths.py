@@ -15,6 +15,11 @@ SCREEN = "src/airsweeper/viewer/static/screens/calls.css"
 BENCH = "src/airsweeper/bench.py"
 
 
+def unbenched(event: str) -> set[str]:
+    """The merge queue runs the benchmark. A pull request never does."""
+    return {"bench"} if event == "pull_request" else set()
+
+
 def classify(
     root: Path,
     paths: tuple[str, ...],
@@ -158,8 +163,9 @@ def classify(
         ((), FULL),
     ],
 )
-def test_ci_paths(tmp_path: Path, paths: tuple[str, ...], expected: set[str]) -> None:
-    assert classify(tmp_path, paths) == expected
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_ci_paths(tmp_path: Path, event: str, paths: tuple[str, ...], expected: set[str]) -> None:
+    assert classify(tmp_path, paths, event) == expected - unbenched(event)
 
 
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch", "schedule", "unknown"])
@@ -209,7 +215,7 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
         ),
         (
             ("src/airsweeper/live/dsp.py", "tests/live/test_dsp.py"),
-            {"ordinary", "database", "image"},
+            SMOKE - {"bench"},
         ),
         (
             ("src/airsweeper/listen/openvino_speech.py", "tests/test_openvino_speech.py"),
@@ -250,7 +256,7 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
 def test_scope_of_changes(
     tmp_path: Path, event: str, paths: tuple[str, ...], expected: set[str]
 ) -> None:
-    assert classify(tmp_path, paths, event, modify=True) == expected
+    assert classify(tmp_path, paths, event, modify=True) == expected - unbenched(event)
 
 
 @pytest.mark.parametrize("base", ["", "b" * 40])
@@ -274,4 +280,5 @@ def test_queue_entry_only_owns_its_delta(tmp_path: Path) -> None:
 
 
 def test_symlink_in_package(tmp_path: Path) -> None:
-    assert classify(tmp_path, ("docs/guide.md", SCREEN), symlink=True) == FULL
+    paths = ("docs/guide.md", SCREEN)
+    assert classify(tmp_path, paths, "merge_group", symlink=True) == FULL

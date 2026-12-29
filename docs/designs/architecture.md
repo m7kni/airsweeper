@@ -783,8 +783,11 @@ the continuous four-level telemetry channel from a chance HDLC checksum match. T
 bits after line decoding, so packet radio and telemetry can share the stuffing and checksum checks.
 The PN9 test pattern shares its marker with mode N. Only a match across the long sequence earns a
 measured name. The telemetry reader recognises 1200 baud FFSK by its two audio tones, alternating
-lead and 3B28 marker. It also measures twelve-cell pulse trains that repeat unchanged at least
-four times on a common grid. These two structures do not prove a protocol or verify a message.
+lead and 3B28 marker. The separate FFSK packet reader checks each block without correction,
+joins the valid bytes and checks CRC-16/XMODEM before returning a message. It keeps an unchecked
+burst as a measurement. The telemetry detector also measures twelve-cell pulse trains that
+repeat unchanged at least four times on a common grid. Neither the marker nor the pulse
+pattern alone verifies a message.
 None of these readers reports readings or identities.
 
 The QAM packet reader finds a burst by the changes between its known training symbols, so a tuning
@@ -1228,7 +1231,50 @@ A core step failure counts towards the three attempts after which the recording 
 
 ### Sources
 
-A source is a small class with two methods: `describe()` (tuning range, sample rates, usable width, gain steps, sample
+`airsweeper agent --synthetic` uses an invented radio without opening a device or a network socket.
+It reads one command per line. `read 2` advances the sample clock by two chunks. `record`, `read 3`
+and `stop` save three more chunks plus available history to a SigMF pair in the recordings folder.
+`--pre-trigger-s` defaults to 30 seconds, limited by `--history-bytes` per stream. `tune HZ` and
+`gain DB` clear history when the setting changes. Stop a recording before either change. `quit` or
+end of input finishes the last clip. The clock does not advance while waiting for commands.
+
+For a fixed centre, add `--pinned A_HZ B_HZ RECORD_HZ`. Each overlap-save window feeds one
+forward FFT. Its bins supply the waterfall, two independent narrow FM receivers and a 32 kS/s
+IQ recording. Each line of output contains peak levels in dBFS and two base64 blocks of signed
+16-bit little-endian mono sound at 16 kHz. The last line names the recording. `--chunks` bounds
+this invented run. This is a synchronous bus, not a guarantee of real-time throughput.
+
+`--packed-real` simulates a real ADC at twice the requested complex rate, with the wanted centre
+at a quarter of the ADC rate. Each even sample and the negated odd sample form one complex input.
+The forward FFT separates the two real sequences, clears ADC DC and shifts the positive half to
+baseband. The filter bank and recording format are unchanged. No device mode is switched on.
+
+For a finite invented sweep, use `--roving watch.toml` instead. Each `[[tuner]]` has a label and
+antenna tag. A `[[watch]]` sets `centre_hz`, `rate_hz` and `chunks` (16,384 samples each). Its
+optional `radios` list and `antenna` tag restrict every attempt, including retries. Its `gain`
+overrides the tuner's gain. The agent asks for available tuners between attempts, excludes pinned
+and reserved tuners, and retries a failed slice elsewhere. No eligible tuner means an error.
+`--synthetic` uses the file's invented inventory. It does not change `run` or `record`.
+
+`airsweeper agent --configured --discover` probes only radios explicitly listed in the settings.
+It reports their labels and availability, not their serials. Use `--configured --radio LABEL`
+to stream a selected receiver. The sample clock then runs between commands. End of input releases
+it. Combine `--pinned` with `--roving` to run a watchlist on other radios at the same time.
+The pinned label, planned recordings and other live users take precedence. The roving pool checks
+presence and claims again for each slice and retries a failed slice on a different eligible radio.
+A configured antenna cannot be overridden by its watchlist tag. These paths have been exercised
+with invented inputs and a stand-in library, not hardware.
+
+Streaming drivers return an iterator from `start(config)`. One owner reads it and applies controls
+between chunks. An index jump signals loss, not silence. The recording wrapper refuses to publish
+a clip across a gap. The live holder reads streaming drivers continuously through a bounded queue.
+Starting or stopping a clip does not restart the input. It keeps up to `pre_trigger_s` seconds
+(default 30) and `history_bytes` bytes (default 512 million) per radio. History counts towards
+the requested duration, up to half of it, so the existing disk reservation is sufficient. The
+holder drains history alongside new samples. File-only drivers use an anonymous pipe. This path
+has been tested with invented IQ only.
+
+A file capture source is a small class with two methods: `describe()` (tuning range, sample rates, usable width, gain steps, sample
 format) and `capture(centre_hz, rate_hz, seconds, gain, path)`, which returns the sample count, the dropped-sample count
 (or "unknown") and the start time. The sample count is also compared with the time that passed. If the shortfall
 plus counted drops exceeds 0.1% of the requested samples, the recorder makes up to three attempts and keeps the best.
@@ -2166,7 +2212,7 @@ Named entries come first, then matching emissions, then nearer sites when a loca
 
 ### Verification Plan
 
-*   **Every change**: `just check` and the CI benchmark profile.
+*   **Every change**: `just check` and the CI benchmark profile, which runs in the merge queue.
 *   **Detectors**: each type that has a detector and is not experimental is named at its aimed level at 20 dB, and noise
     gives no name.
 *   **Privacy**: marker text and marker numbers from every generator appear nowhere in the catalogue, spectra, logs or

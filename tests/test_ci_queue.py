@@ -138,8 +138,9 @@ def test_queue_selection(
     tmp_path: Path, event: str, proof: str, file: str, run: bool, image: bool, release: bool
 ) -> None:
     selected = classify(tmp_path, (file,), event, proof=proof)
-    for shard in ("ordinary", "database", "browser", "bench"):
+    for shard in ("ordinary", "database", "browser"):
         assert (shard in selected) == run
+    assert ("bench" in selected) == (run and event != "pull_request")
     assert ("image" in selected) == image
     assert ("release" in selected) == release
 

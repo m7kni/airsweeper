@@ -16,10 +16,22 @@ from airsweeper.sources.base import RadioInfo, SourceError
 from airsweeper.sources.push import PushSource
 from airsweeper.sources.recording_session import RecordingSession
 from airsweeper.sources.session import SessionConfig
+from airsweeper.sources.synthetic import Synthetic
 from airsweeper.sources.synthetic_session import SyntheticStream
 
 CARRIER = 100_001_000
 START = SessionConfig(100_000_000, 48_000, 0)
+
+
+def test_driver_owns_only_one_open_session() -> None:
+    driver = Synthetic(SyntheticStream(CARRIER, 8))
+    first = driver.start(START)
+    assert next(first).first == 0
+    replacement = driver.start(START)
+    assert next(first, None) is None
+    assert next(replacement).first == 0
+    driver.close()
+    assert next(replacement, None) is None
 
 
 def test_retune_and_gain_take_effect_at_chunk_boundaries() -> None:

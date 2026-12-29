@@ -6,7 +6,7 @@ from scipy import ndimage, signal
 from airsweeper.detectors import burst_formats, polled_fsk, srd
 
 NAME = "listen_pulses"
-VERSION = 3
+VERSION = 4
 MODES = ("repeated-ppm", "fsk-30000", "fsk-2504", "polled-20000")
 
 
@@ -100,10 +100,12 @@ def _continuous_train(iq, rate):
     # Even the longest separator with tolerance lasts under 5 ms. Keep
     # nearby trains separate when there is a quiet gap between them.
     gap = round(0.005 * rate)
-    envelope = abs(iq)
-    return ndimage.maximum_filter1d(
-        envelope, gap, mode="constant", cval=np.inf
-    ).min() > 0.3 * np.percentile(envelope, 95)
+    # Match the pulse detector's background-relative power threshold.
+    # A steady carrier can keep the envelope high even between trains.
+    power = ndimage.uniform_filter1d(abs(iq) ** 2, max(1, round(52e-6 * rate)))
+    low, high = np.percentile(power, [8, 99.6])
+    peaks = ndimage.maximum_filter1d(power, gap, mode="constant", cval=np.inf)
+    return peaks.min() > low + 0.31 * (high - low)
 
 
 def _pattern(x, rate):

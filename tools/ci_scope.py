@@ -242,10 +242,10 @@ def consumers(path: str, change: str) -> set[str]:
     if change == "M" and path in READERS:
         return {"ordinary", "image"}
 
+    # The agent now uses live.dsp, so DSP edits also need browser smoke.
     # The mock live radios use live.app._wav. Only the database suite starts
     # the radio service. The speech backend is launched by the offline CLI.
     if path in {
-        "src/airsweeper/live/dsp.py",
         "src/airsweeper/live/radio.py",
         "src/airsweeper/listen/openvino_speech.py",
     }:
@@ -355,6 +355,9 @@ def scope() -> set[str]:
 
 if __name__ == "__main__":
     chosen = scope()
+    # The merge queue benches the exact tree that lands, so a pull request does not bench it too.
+    if os.environ["EVENT"] == "pull_request":
+        chosen = chosen - {"bench"}
     mode = "full" if "browser" in chosen else "smoke" if "smoke" in chosen else "none"
     print(f"browser={mode}")
     for job in sorted((FULL - {"browser"}) | {"release", "version"}):

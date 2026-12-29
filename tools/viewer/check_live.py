@@ -215,7 +215,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         viewer.tab_to(page, freq)
         page.keyboard.type("100.125")
         press("Tune")
-        expect(page.locator("canvas")).to_be_visible()
+        expect(page.locator("#view canvas")).to_be_visible()
         play(page, saved)
         reaches(page, 0.1)
         duration = page.get_by_label("Seconds", exact=True)
@@ -321,7 +321,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         assert f"recording={uid}" in page.url
         expect(page.locator(f'[data-key="{key}"]')).to_be_visible()
         press("Live radio", "link")
-        expect(page.locator("canvas")).to_be_visible()
+        expect(page.locator("#view canvas")).to_be_visible()
         expect(strip).to_contain_text("Stopped on request.")
         press("Dismiss")
         resume = page.get_by_role("region", name="Player").get_by_role("button", name="Resume")
@@ -346,7 +346,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         press(re.compile("^A .*recording"))
         expect(gain).to_have_value("7.5")
         # Let A's event stream open before taking the service offline or shutting it down.
-        expect(page.locator("canvas")).to_be_visible()
+        expect(page.locator("#view canvas")).to_be_visible()
         if keyboard:
             # No stop request this time: the recording ends while the link is down.
             peer.off = True
@@ -366,7 +366,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         page.keyboard.press("Enter")
         expect(freq).to_have_value("153.025")
         # Wait for the new screen to attach to the stream before stopping the service.
-        expect(page.locator("canvas")).to_be_visible()
+        expect(page.locator("#view canvas")).to_be_visible()
         assert peer.a == before, "a palette jump must not retune the radio"
 
 

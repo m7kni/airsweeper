@@ -70,7 +70,11 @@ def test_ppm_train_crossing_a_second_is_counted_once():
     [(delay, check, row)] = listen_pulses.read(iq, rate, "repeated-ppm")
     assert delay == pytest.approx(0.67, abs=0.001)
     assert check is None and row["row_bits"] == 36
-    separate, _ = pulses.ppm(rng, 36, 4)
-    iq = np.pad(np.concatenate((separate, separate)), (round(0.8 * rate), rate))
+
+
+@pytest.mark.parametrize("carrier", [0.0, 0.5])
+def test_quiet_gap_keeps_both_ppm_trains(carrier):
+    separate, rate = pulses.ppm(np.random.default_rng(4), 36, 4)
+    iq = np.pad(np.concatenate((separate, separate)), (round(0.8 * rate), rate)) + carrier
     rows = list(listen_pulses.read(iq, rate, "repeated-ppm"))
     assert [r[0] for r in rows] == pytest.approx([0.82, 0.82 + len(separate) / rate], abs=0.001)
