@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from airsweeper.cli import main
-from airsweeper.lte_sib import dematch, fields, transport
+from airsweeper.lte_sib import dematch, fields, pdsch, transport
 from airsweeper.synth.base import bits_of, crc
 from airsweeper.synth.cellular import _gold, _lte_primary, _lte_secondary, _modulate, _qpsk
 from airsweeper.synth.lte_broadcast import _encode, _turbo
@@ -118,3 +118,25 @@ def test_turbo_and_fields(bad):
             "cell_id": 22,
             "band": 3,
         }
+
+
+def test_four_ports_one_control_symbol():
+    # Four outer resource blocks away from sync. TS 36.211 section 6.10.1
+    # reserves four carriers per block on each of five reference symbols.
+    pci = 37
+    payload = bits_of(0x123456, 144)
+    code = _turbo(np.r_[payload, bits_of(crc(payload, 0x864CFB, 24), 24)])
+    count = 2 * 4 * (13 * 12 - 5 * 4)
+    symbols = _qpsk(code[:count] ^ _gold((65535 << 14) + (5 << 9) + pci, count))
+    grid = np.zeros((14, 300), np.complex64)
+    # Unit gains on ports 0 and 1, deep fades on ports 2 and 3. Each SFBC
+    # pair then arrives in its original order. Mark pilots with large values.
+    gains = np.zeros((4, 14, 300), np.complex64)
+    gains[:2] = 1
+    data = np.ones((14, 48), bool)
+    data[0] = False
+    data[[1, 4, 7, 8, 11], 1::3] = False
+    grid[:, :48][~data] = 10 + 10j
+    grid[:, :48][data] = symbols
+    llr = pdsch(grid, gains, pci, 1, 0, 4)
+    assert transport(dematch(llr, 168, 0)) == f"{0x123456:0144b}"

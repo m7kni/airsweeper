@@ -297,7 +297,8 @@ def pdsch(grid, h, pci, count, first, run):
     for t in (4, 7, 11):
         used[t, (k - pci - (0 if t == 7 else 3)) % (6 if len(h) == 1 else 3) == 0] = False
     if len(h) == 4:
-        used[8, (k - pci) % 3 == 0] = False
+        for t in (1, 8):
+            used[t, (k - pci) % 3 == 0] = False
     data = soft(grid, h, np.flatnonzero(used))
     return data * signs((65535 << 14) + (5 << 9) + pci, len(data))
 
