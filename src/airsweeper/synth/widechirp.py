@@ -6,7 +6,7 @@ Semtech AN1200.22 chirps and the explicit header of Xu et al. (2022).
 import numpy as np
 
 from airsweeper.synth import lora
-from airsweeper.synth.base import IQ, Generator
+from airsweeper.synth.base import IQ
 
 RATE = 750_000
 SIZE = 192
@@ -58,8 +58,3 @@ def transmissions(rng: np.random.Generator, seconds: float, *, together: bool = 
         part = frame[: len(out) - start]
         out[start : start + len(part)] = part
     return out
-
-
-GENERATORS = (
-    Generator("lora-sf5-threefold", RATE, 375_000, (867_100_000, 868_500_000), transmissions),
-)

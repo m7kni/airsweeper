@@ -1,8 +1,0 @@
-[lora-sf5-threefold]
-label = "LoRa SF5, threefold sweep"
-kind = "signal"
-told_by = "chirp"
-parent = "lora"
-description = "LoRa framing with 32 positions per symbol at a 125 kHz clock and a 375 kHz sweep. The cause of the wider sweep is unknown."
-widths_hz = [200000, 650000]
-waveform = ["constant_envelope"]

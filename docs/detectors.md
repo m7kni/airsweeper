@@ -49,7 +49,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
 | Receiver artefact: centre spike | good | synthetic recordings | - | A line at the exact centre of the recording, made by the receiver itself. |
-| Receiver artefact: mirror image | not measured | nothing | - | A weak copy of a strong signal on the other side of the centre, made by the receiver itself. |
+| Receiver artefact: image | not measured | nothing | - | A copy made by the receiver. It can mirror a signal across the centre or triple the sweep of a LoRa chirp without changing its duration. |
 | Receiver artefact: overload | good | synthetic recordings | - | The receiver was driven too hard, so parts of this slice may not be real. |
 | Edge of a strong neighbour | not measured | nothing | - | Weak power beside a signal at least 30 dB stronger that is on air at the same time. It comes from that transmitter or from the receiver, and is not a signal of its own. |
 
@@ -397,12 +397,6 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | MPT 1327 signalling | good | real and synthetic recordings | - | Control and traffic channel signalling in an older analogue radio system. |
 | P25 control channel | good | synthetic recordings | - | The channel that hands out calls in a P25 public safety radio system. |
 | SmartNet control channel | good | synthetic recordings | - | The channel that hands out calls in an older Motorola radio system. |
-
-## widechirp
-
-| Type | Status | Tested against | Also checked with | What it is |
-| --- | --- | --- | --- | --- |
-| LoRa SF5, threefold sweep | misses some | synthetic recordings | Independent synthetic check: isolated frames and neighbours starting 3 ms apart each gave one row per frame. Equal-strength frames starting together can be lost or duplicated. At 200 kHz separation, 7 of 12 pairs gave only one row. At 400 kHz separation, a pair gave three rows. The stored centre was up to 200 kHz off. An isolated midpoint on a 200 kHz grid is stored 100 kHz low. Rows are not a count of transmissions. | LoRa framing with 32 positions per symbol at a 125 kHz clock and a 375 kHz sweep. The cause of the wider sweep is unknown. |
 
 ## Known, but not recognised yet
 
