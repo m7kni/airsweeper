@@ -129,7 +129,17 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     first = open_page()
     dialog = page.get_by_role("dialog", name="Possible call matches")
     expect(dialog.get_by_role("row")).to_have_count(51)
-    assert first["after"] == 50
+    assert first["after"] is not None and len(first["calls"]) == 50
+    # A new matching call sorts after the boundary. Removing an already displayed
+    # call must not move the next page, nor should the new import join this list.
+    viewer.pg.execute(
+        """INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,decoder_id,
+                                   protocol_id,kind,checked,seconds)
+        SELECT t,200000099,gen_random_uuid(),decode(repeat('23',32),'hex'),recording_id,
+               decoder_id,protocol_id,kind,checked,seconds
+        FROM radio.event WHERE freq_hz=200000139"""
+    )
+    viewer.pg.execute("DELETE FROM radio.event WHERE freq_hz=200000139")
     viewer.tab_to(page, dialog.get_by_role("button", name="Next 50"))
     last = open_page()
     assert last["after"] is None
@@ -148,3 +158,6 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(dialog.get_by_role("row")).to_have_count(5)
     expect(dialog.get_by_role("cell", name="length unknown")).to_be_visible()
     expect(dialog.locator("audio, a")).to_have_count(0)
+    viewer.tab_to(page, dialog.get_by_role("button", name="Previous 50"))
+    page.keyboard.press("Enter")
+    expect(dialog.get_by_role("row")).to_have_count(51)
