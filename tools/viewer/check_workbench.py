@@ -437,6 +437,25 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     page.get_by_text("Inspect samples").click()
     _pan_to_clip(page, viewer, plot, recording, offered["clips"][1]["clip"])
     _round_trip(page, plot)
+    # A recording bookmark has a clip and frequency but no item.
+    linked = urlencode(
+        {
+            "recording": recording,
+            "first": 26 * RATE,
+            "samples": RATE // 2,
+            "clip": offered["clips"][1]["clip"],
+            "frequency": CENTRE,
+            "low": CENTRE - 6000,
+            "high": CENTRE + 6000,
+        }
+    )
+    page.goto(f"{viewer.url}#/workbench?{linked}")
+    expect(page.get_by_role("status").filter(has_text="Raw samples")).to_be_visible()
+    page.get_by_text("Inspect samples").click()
+    expect(
+        page.get_by_role("img", name="IQ constellation"),
+        "the recording bookmark did not load its samples",
+    ).to_be_visible()
     _one_hz(page, viewer, recording)
 
     page.goto("about:blank")
