@@ -6,9 +6,11 @@ import subprocess
 from types import SimpleNamespace
 
 import numpy as np
+import psycopg
 import pytest
+from psycopg.rows import dict_row
 
-from airsweeper import cli
+from airsweeper import cli, listen_profiles
 from airsweeper.listen_speakers import Speakers
 from airsweeper.synth.base import random_bits
 from airsweeper.viewer import files
@@ -116,11 +118,26 @@ def compare(private, monkeypatch):
     return run, spans
 
 
+def test_physical_call_lock(private):
+    """A replacement must not change the checked call before the turns are saved."""
+    pg = private.pg
+    group_id, event = pg.execute(
+        """SELECT m.conversation,e.id FROM radio.hot_event e
+        JOIN radio.conversation_members m ON m.call=e.id WHERE e.event_key=%s""",
+        (keys(private)["ex-night-early.mp3"],),
+    ).fetchone()
+    lock = "SELECT id FROM radio.hot_event WHERE id=%s FOR UPDATE NOWAIT"
+    with psycopg.connect(pg.info.dsn, row_factory=dict_row) as writer:
+        policy = writer.execute("SELECT * FROM radio.voice_policy").fetchone()
+        rows = listen_profiles._calls(writer, group_id, policy, lock=True)
+        assert event in [row["id"] for row in rows]
+        with pytest.raises(psycopg.errors.LockNotAvailable), pg.transaction():
+            pg.execute(lock, (event,))
+    assert pg.execute(lock, (event,)).fetchone() == (event,)
+
+
 def test_speaker_sync_cli(private, client, compare):
     run, _ = compare
-    assert private.pg.execute("SELECT to_regclass('radio.hot_event') IS NOT NULL").fetchone() == (
-        True,
-    )
     assert run() == 0
     key = keys(private)["ex-night-early.mp3"]
     turns = next(c for c in ask(client, key)["calls"] if c["key"] == key)["turns"]
