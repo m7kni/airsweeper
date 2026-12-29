@@ -107,7 +107,11 @@ If you drop the `radio` schema to rebuild the search copy, its grants go with it
 
 ### Settings of the example
 
-The example limits the viewer container to 4 GiB of memory, including its temporary files. Each JSON write to the viewer can carry up to 2 MiB. The viewer replies with HTTP 413 if the body is larger.
+The example limits the viewer container to 4 GiB of memory, including its temporary files.
+Compose checks the viewer at `/healthz`. The image has no general HTTP check because a radio
+or a command line task need not run a web server.
+
+Each JSON write to the viewer can carry up to 2 MiB. The viewer replies with HTTP 413 if the body is larger.
 
 | Variable in `.env` | Default | Meaning |
 | --- | --- | --- |
@@ -357,7 +361,7 @@ systemctl daemon-reload
 systemctl start airsweeper-backup.service
 ```
 
-Check the ZIP under `/var/lib/airsweeper-backup` and rehearse a restore on a separate database. Only then run `systemctl enable --now airsweeper-backup.timer`. It runs daily and catches up after downtime. It never removes older copies. Monitor free space and copy backups off the machine. This saves viewer edits only, not the full database or the recordings.
+Check the ZIP under `/var/lib/airsweeper-backup` and rehearse a restore on a separate database. Only then run `systemctl enable --now airsweeper-backup.timer`. It runs daily and catches up after downtime. Keep or remove older backups by hand. The timer never deletes them. Monitor free space and copy backups off the machine. This saves viewer edits only, not the full database or the recordings.
 
 A restore needs a database without edits. To replace edits that are damaged, stop the viewer and move them aside as an administrator of the database:
 
