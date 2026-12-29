@@ -7,7 +7,7 @@ from psycopg import AsyncConnection
 
 from airsweeper.harvest import leases, replica
 from airsweeper.viewer import migrate
-from airsweeper.viewer.refresh import search_items
+from airsweeper.viewer.refresh import rules, search_items
 
 pytest_plugins = ["tests.test_listen_search"]
 
@@ -62,10 +62,12 @@ def test_search_recording_work(postgres, monkeypatch: pytest.MonkeyPatch) -> Non
             count(child)
 
     async def measure(conn, query, *args, **kwargs):
-        if "INSERT INTO viewer_derived.search_item(" in str(query):
-            cursor = await execute(
-                conn, "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query, *args, **kwargs
-            )
+        if "INSERT INTO viewer_derived.search_item(" in str(query) or (
+            isinstance(query, bytes) and b"DELETE FROM viewer_derived.search_item" in query
+        ):
+            prefix = "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) "
+            statement = (prefix.encode() if isinstance(query, bytes) else prefix) + query
+            cursor = await execute(conn, statement, *args, **kwargs)
             row = await cursor.fetchone()
             assert row is not None, "EXPLAIN returned no plan"
             count(row[0][0]["Plan"])
@@ -88,3 +90,31 @@ def test_search_recording_work(postgres, monkeypatch: pytest.MonkeyPatch) -> Non
     ]
     # Allow several full passes even over frame anchors, never one per returned item.
     assert 0 < visits <= 4 * 30000, "search reread event history per item"
+
+    async def edit():
+        nonlocal visits
+        async with await AsyncConnection.connect(dsn.read_text()) as conn:
+            row = await (
+                await conn.execute("SELECT uid FROM radio.event WHERE sample_start=201")
+            ).fetchone()
+            assert row is not None
+            await conn.execute(
+                """UPDATE viewer.edit SET value='"changed"' WHERE item IN
+                (SELECT id FROM viewer.item WHERE kind='frame' AND recording=%s)""",
+                (busy,),
+            )
+            visits = 0
+            await search_items._items(conn, [(busy, row[0])])
+            single = visits
+            await rules._slots(conn, busy, ["example"], {})
+            visits = 0
+            await rules._visibility(conn, busy)
+            return single, visits
+
+    single, trial = asyncio.run(edit())
+    assert pg.execute(
+        "SELECT recording,note FROM viewer_derived.search_item WHERE kind='frame'"
+    ).fetchall() == [(busy, "changed")]
+    # Allow several passes over the 202 events here, not all 4,999 non-frame rows.
+    assert 0 < single < 2000, "one edit scanned unrelated history"
+    assert 0 < trial < 2000, "one rule scanned unrelated history"
