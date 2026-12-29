@@ -22,19 +22,32 @@ and are left unnamed. The rule was fixed before a fresh recording in which
 every frame with this header passed.
 """
 
+import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
+from importlib.resources import files
 
 import numpy as np
 from numpy.typing import NDArray
 from scipy import ndimage, signal
 
-from airsweeper.framing import burst_edges, crc8, manchester
+from airsweeper.framing import burst_edges, crc8, crc16, manchester
 from airsweeper.model import Certainty
 from airsweeper.packet_protocols import registration
 
 RATES = {"fsk-9600-crc8": 9600, "manchester-15625-crc10": 15625, "manchester-16000-crc8": 16000}
+# The wider format has its own slice detector for separated tones.
+_RULE = tomllib.loads(
+    files("airsweeper").joinpath("data/packets/fsk-24100.toml").read_text(encoding="utf-8")
+)
+BAUD = _RULE["baud"]
+DEVIATION = _RULE["deviation_hz"]
+SYNC = "0x" + _RULE["sync"].lower()
+_MARKER = np.unpackbits(
+    np.frombuffer(bytes.fromhex(_RULE["preamble"] + _RULE["sync"]), np.uint8)
+).tobytes()
+PACKET_RATES = {**RATES, "fsk-24100": BAUD}
 _MEASURED = registration().measured
 
 
@@ -115,7 +128,27 @@ def _terminated(chips: NDArray, level: NDArray) -> Frame | None:
     return None
 
 
+def _sum_crc(bits: NDArray) -> Frame | None:
+    # Exact 48-bit prefix and 24 check bits. With both polarities and 16
+    # phases, 1e9 aggregate channel seconds cost <= 2*24100*32*1e9/2**72.
+    size = 8 * (_RULE["body_octets"] + 3)
+    for stream in (bits, 1 - bits):
+        data = stream.tobytes()
+        pos = data.find(_MARKER)
+        while pos >= 0:
+            start = pos + len(_MARKER)
+            if start + size > bits.size:
+                break
+            wire = np.packbits(stream[start : start + size]).tobytes()
+            if sum(wire[:-3]) % 256 == wire[-3] and crc16(wire, 0x8005, 0xFFFF) == 0:
+                return Frame("sum8+crc16-cms", SYNC, size, wire[:-3].hex())
+            pos = data.find(_MARKER, pos + 1)
+    return None
+
+
 def _parse(bits: NDArray, level: NDArray, baud: int) -> Frame | None:
+    if baud == BAUD:
+        return _sum_crc(bits)
     if baud == 16000:
         return _terminated(bits, level)
     sync = 0x2DD4 if baud == 9600 else 0x54CD
@@ -136,7 +169,9 @@ def _parse(bits: NDArray, level: NDArray, baud: int) -> Frame | None:
 
 
 def _burst(z: NDArray, rate: int, baud: int, pad: int) -> Frame | None:
-    if baud == 9600:
+    if baud == BAUD:
+        low, high = -DEVIATION, DEVIATION
+    elif baud == 9600:
         low, high = -28800, 28800
     else:
         track = np.angle(z[1:] * z[:-1].conj()) * (rate / (2 * np.pi))
@@ -169,11 +204,11 @@ def _filter(rate: int, cutoff: int) -> NDArray:
 
 def frames(iq: NDArray, rate: int, mode: str) -> Iterator[tuple[float, Frame]]:
     """Yield one checked frame per burst and its onset in seconds."""
-    baud = RATES[mode]
-    if rate < (96000 if baud == 9600 else 50000) or iq.size < 0.008 * rate:
+    baud = PACKET_RATES[mode]
+    if rate < (96000 if baud in (9600, BAUD) else 50000) or iq.size < 0.008 * rate:
         return
     ms = round(rate / 1000)
-    cutoff = {9600: 45000, 15625: 15000, 16000: 22000}[baud]
+    cutoff = {9600: 45000, 15625: 15000, 16000: 22000, BAUD: 48000}[baud]
     x = signal.sosfilt(_filter(rate, cutoff), iq) if rate > 2.25 * cutoff else iq
     p = (abs(x[: x.size // ms * ms].reshape(-1, ms)) ** 2).mean(axis=1)
     floor = max(float(np.percentile(p, 15)), float(p.max()) * 1e-10)
@@ -181,8 +216,9 @@ def frames(iq: NDArray, rate: int, mode: str) -> Iterator[tuple[float, Frame]]:
     if not active.any() and floor > 0 and p.size <= 120:
         active = p > floor / 2
     mask = ndimage.binary_closing(np.pad(active, 2), iterations=2)[2:-2]
+    minimum = {15625: 25, BAUD: 6}.get(baud, 8)
     for a, b in burst_edges(mask):
-        if not (25 if baud == 15625 else 8) <= b - a <= 120:
+        if not minimum <= b - a <= 120:
             continue
         start, stop = max(0, a - 2) * ms, (b + 2) * ms
         if frame := _burst(x[start:stop], rate, baud, 2 * ms):

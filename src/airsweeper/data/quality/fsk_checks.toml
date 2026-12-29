@@ -23,3 +23,11 @@ floor = 0.9
 false_limit = 0.01
 tested = "real"
 crosscheck = "All five frames in a fresh recording passed, with two different bodies. Some clean frames in the first recording failed."
+
+[fsk-24100]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "real"
+crosscheck = "Six distinct frames in one recording. Four new bodies passed both checks after the rule was fixed."

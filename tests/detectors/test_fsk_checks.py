@@ -10,6 +10,7 @@ from airsweeper.synth.fsk_checks import RATE, packet
 from tests.harness import assert_named, evidence
 
 CASES = [
+    ("fsk-24100", 24100, 128, "0x9ad3", "sum8+crc16-cms"),
     ("fsk-9600-crc8", 9600, 128, "0x2dd4", "crc8-0x07"),
     ("manchester-15625-crc10", 15625, 91, "0x54cd", "crc10-0x08f"),
     ("manchester-16000-crc8", 16000, 56, "0x4c", "crc8-0x1d"),
@@ -19,7 +20,10 @@ CASES = [
 @pytest.mark.parametrize(("mode", "baud", "size", "sync", "check"), CASES)
 def test_sweep(mode, baud, size, sync, check):
     observed = assert_named(
-        mode, Certainty.DECODED, snr_db=15, detectors=["srd-split", "fsk-checks"]
+        mode,
+        Certainty.DECODED,
+        snr_db=15,
+        detectors=[mode] if baud == 24100 else ["srd-split", "fsk-checks"],
     )
     hit = evidence(observed, mode)
     assert hit and hit.certainty == Certainty.DECODED
@@ -48,6 +52,8 @@ def test_channel(mode, baud, size, sync, check, rate):
     assert row["symbol_rate"] == baud
     assert row["certainty"] == "decoded"
     assert row["content"]
+    if baud == 24100:
+        assert row["content"] == np.random.default_rng(12).bytes(13).hex()
     assert list(listen_fields.packets(x, rate, mode)) == [(delay, passed, row)]
     assert not list(listen_devices.packets(cut(True), rate, mode))
     assert not list(listen_devices.packets(x[: round(0.054 * rate)], rate, mode))
@@ -72,10 +78,15 @@ def test_long_frame_across_listen_window():
 @pytest.mark.parametrize(("mode", "baud", "size", "sync", "check"), CASES)
 def test_framing_required_despite_intact_check(mode, baud, size, sync, check):
     wave = packet(np.random.default_rng(17), baud)
-    if baud == 9600:
-        # Leave the sync, length, body and check intact, but cut the training short.
-        wave = wave[round(50 * RATE / baud) :]
+    if baud in (9600, 24100):
+        # Leave the sync and checked octets intact, but cut the training short.
+        wave = wave[round((16 if baud == 24100 else 50) * RATE / baud) :]
     else:
         # Keep all protected bits and remove the closing Manchester violation.
         wave = wave[: -round((2 if baud == 15625 else 4) * RATE / baud)]
     assert not list(listen_devices.packets(np.pad(wave, 10000), RATE, mode))
+
+
+def test_wrong_sum_with_valid_radio_crc():
+    wave = packet(np.random.default_rng(42), 24100, bad_sum=True)
+    assert not list(listen_devices.packets(np.pad(wave, 10000), RATE, "fsk-24100"))
