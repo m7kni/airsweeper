@@ -45,9 +45,10 @@ async def load(app: Starlette, tool: ReadTool, arguments: Row) -> Row:
             filters = {f"{k}s": [arguments[k]] for k in ("kind", "type") if k in arguments}
             if "hz" in arguments:
                 filters["frequencies"] = [{"hz": arguments["hz"]}]
-            return await read(
-                search.show, {"filter": json.dumps(filters), "limit": arguments.get("limit", 50)}
-            )
+            query = {"filter": json.dumps(filters), "limit": arguments.get("limit", 50)}
+            if "after" in arguments:
+                query["after"] = arguments["after"]
+            return await read(search.show, query)
         case ReadTool.GET_ITEM | ReadTool.GET_CONVERSATION:
             return await read(
                 items.show if tool == ReadTool.GET_ITEM else calls.show,

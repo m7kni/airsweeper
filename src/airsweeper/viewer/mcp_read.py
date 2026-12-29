@@ -38,6 +38,8 @@ type Reply = dict[str, Any]
 type Load = Callable[[ReadTool, Row], Awaitable[Row]]
 
 RECENT_URI = "airsweeper://recent"
+# Only carry bounded, opaque search continuations. The native query checks the filter.
+CONTINUATION = r"^[a-zA-Z0-9_-]{1,384}\.[0-9]{1,12}\.[0-9]{1,12}\.[0-9a-f]{32}$"
 _EVENT_NUMBERS = ("freq_hz", "bandwidth_hz", "seconds", "snr_db", "level_db")
 _KINDS = frozenset({"call", "message", "frame", "signal"})
 _CONFIDENCE = frozenset({"decoded", "measured", "likely", "unknown"})
@@ -120,8 +122,14 @@ def _item(row: Row) -> Reply:
         for part in _rows(row, "heard")
         if isinstance(name := part.get("name"), str) and name in ("t", *_EVENT_NUMBERS)
     }
+    # Item detail gives a display label at the top level, unlike a search row.
+    key = next((p.get("value") for p in _rows(row, "source") if p.get("name") == "type"), None)
     return (
-        _event(row) | _times(heard, "t") | _numbers(heard, *_EVENT_NUMBERS) | _flags(row, "moved")
+        _event(row)
+        | _type({"type": key})
+        | _times(heard, "t")
+        | _numbers(heard, *_EVENT_NUMBERS)
+        | _flags(row, "moved")
     )
 
 
@@ -156,9 +164,13 @@ def _detectors(row: Row) -> Iterator[Reply]:
 def _project(tool: ReadTool, row: Row) -> Reply:
     match tool:
         case ReadTool.SEARCH_ITEMS:
-            return {"items": [_event(item) for item in _rows(row, "items")]} | _flags(
+            result = {"items": [_event(item) for item in _rows(row, "items")]} | _flags(
                 row, "complete"
             )
+            after = row.get("after")
+            if isinstance(after, str) and re.fullmatch(CONTINUATION, after):
+                result["after"] = after
+            return result
         case ReadTool.GET_ITEM:
             return _item(row)
         case ReadTool.GET_CONVERSATION:

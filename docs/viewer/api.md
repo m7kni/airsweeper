@@ -35,6 +35,8 @@ Only enable MCP if you trust local programs to read archive metadata. A hosted m
 
 Send `application/json` requests of at most 2 MiB by POST. Start with `initialize`, then use `tools/list` to discover the read tools and their arguments. For example, call `search_items` with `{"kind":"call","limit":5}` or use `resources/read` with `{"uri":"airsweeper://recent"}` for the latest items. Replies are JSON, without a persistent session or event stream.
 
+If `search_items` returns `after`, pass it back with the same filters to continue. Even an empty page can have a continuation when the search runs out of time. Stop when `after` is absent.
+
 The tools return metadata only. They omit message text, audio, identity values, storage paths and database row numbers. Use the public `key` and `recording` together for item and conversation lookups. No tool edits the archive, tunes a radio or starts a recording.
 
 ## Find and follow items

@@ -15,7 +15,14 @@ from starlette.routing import Route
 
 from airsweeper import __version__
 from airsweeper.viewer.errors import Problem
-from airsweeper.viewer.mcp_read import RECENT_URI, Load, ReadTool, read_resource, read_tool
+from airsweeper.viewer.mcp_read import (
+    CONTINUATION,
+    RECENT_URI,
+    Load,
+    ReadTool,
+    read_resource,
+    read_tool,
+)
 from airsweeper.web.app import authority
 
 _VERSION = "2025-11-25"
@@ -75,6 +82,7 @@ _TOOLS = {
             "type": _TYPE,
             "hz": _HZ,
             "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            "after": {"type": "string", "pattern": CONTINUATION},
         },
     ),
     ReadTool.GET_ITEM: _Tool("Read metadata for one public item reference.", _ITEM, tuple(_ITEM)),
