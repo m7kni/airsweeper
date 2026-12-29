@@ -458,7 +458,7 @@ def test_all_possible_runs(tmp_path, monkeypatch, case, withhold):
         if case == "empty":
             mark["source"] = 3
         rows.append((1.09375, "checked", mark))
-        later = mark.copy()
+        later: dict = mark.copy()
         if case == "different slot":
             later["slot"] = 2
         elif case == "partial":

@@ -1938,17 +1938,23 @@ def _voice_runs(syncs, rows, slot):
         if not runs or abs(sample - runs[-1][-1] - round(0.36 * RATE)) > round(0.004 * RATE):
             runs.append([])
         runs[-1].append(sample)
-    # One missed A sync is not evidence of a new call. Without a checked
-    # terminator keep the observations separate but require one owner.
+    # One or two missed A syncs do not establish a call boundary. Keep
+    # their capacity separate from the count of observed superframes.
     result = []
     previous = None
     for run in runs:
-        follows = (
-            previous is not None
-            and abs(run[0] - previous - round(0.72 * RATE)) <= round(0.004 * RATE)
-            and not any(previous < end < run[0] for end in ends)
-        )
-        result.append((run[0], len(run), [link for s in run for link in links[s]], follows))
+        missed = 0
+        if previous is not None:
+            delta = run[0] - previous
+            period = round(0.36 * RATE)
+            steps = round(delta / period)
+            if (
+                steps in (2, 3)
+                and abs(delta - steps * period) <= round(0.004 * RATE)
+                and not any(previous < end < run[0] for end in ends)
+            ):
+                missed = steps - 1
+        result.append((run[0], len(run), [link for s in run for link in links[s]], missed))
         previous = run[-1]
     return result
 
@@ -1996,9 +2002,10 @@ def _placements(call, runs, first):
             continue
         if call.basis == "link" and not -0.2 * RATE <= call.sample - sample <= 0.36 * RATE:
             continue
-        frames = 0
+        frames = missed = 0
         for end in range(start, len(runs)):
-            _, count, links, _ = runs[end]
+            _, count, links, gap = runs[end]
+            missed += gap
             if not all(matches_identity(call, link) for link in links):
                 break
             frames += count
@@ -2007,17 +2014,24 @@ def _placements(call, runs, first):
                 break
             if end + 1 < len(runs) and runs[end + 1][3]:
                 continue
-            if difference >= -round(0.06 * RATE):
-                yield start, end + 1, sample
-                break
+            for used in range(missed + 1):
+                delta = difference + used * round(0.36 * RATE)
+                if delta > round(0.30 * RATE):
+                    break
+                if delta >= -round(0.06 * RATE):
+                    yield start, end + 1, sample, used
 
 
-def _voice_spans(call, runs, rows, tx):
+def _voice_spans(call, runs, rows, tx, used):
     # A link may precede burst A. Count audio from the burst, not the link.
     spans = []
-    for sync, count, _, _ in runs:
+    for sync, count, _, gap in runs:
         at = tx.first + sync - 54 * SPS
-        spans.append((at, min(tx.stop, at + round(count * 0.36 * RATE))))
+        stop = min(tx.stop, at + round(count * 0.36 * RATE))
+        if used and gap:
+            spans[-1] = (spans[-1][0], stop)
+        else:
+            spans.append((at, stop))
     audio = round(call.seconds * RATE)
     if len(spans) == 1:
         [(at, stop)] = spans
@@ -2080,10 +2094,13 @@ def locate_voice(calls, rows, tx):
         for i in indices:
             candidate = corroborate(calls[i], rows)
             if candidate is None:
-                break
-            options = [p for p in _placements(candidate, runs, tx.first) if p[0] >= earliest]
+                continue
+            options = list(_placements(candidate, runs, tx.first))
             if not options:
-                break
+                continue  # no placement at all: this file cannot bound its neighbours
+            options = [p for p in options if p[0] >= earliest]
+            if not options:
+                break  # individually possible, but file order contradicts the clock
             earliest = min(p[1] for p in options)
             choices.append((i, candidate, options))
         else:
@@ -2093,10 +2110,14 @@ def locate_voice(calls, rows, tx):
                 latest = max(p[0] for p in possible)
                 if len(possible) != 1:
                     continue
-                start, end, sample = possible[0]
+                start, end, sample, used = possible[0]
+                if used and used != sum(run[3] for run in runs[start:end]):
+                    continue  # the missing audio cannot be located within the gaps
                 if call.basis in ("elapsed", "onset"):
                     call = replace(call, sample=sample, basis="frame")
-                placed = replace(call, voice_runs=_voice_spans(call, runs[start:end], rows, tx))
+                placed = replace(
+                    call, voice_runs=_voice_spans(call, runs[start:end], rows, tx, used)
+                )
                 if call.reported_zero and not calls[i].reported_zero:
                     # A different file of the same pair can be far away on
                     # this transmission. It cannot supply this file's colour.
@@ -2296,6 +2317,75 @@ def summarise_headers(events, rate):
     return [event for i, event in enumerate(output) if i not in merged]
 
 
+def _all_restricted(call, rows, tx):
+    """Additional veto only. Neither choose a start nor infer clear from a failed fit."""
+    if (
+        not isinstance(rows, _Rows)
+        or not call.wav
+        or call.encrypted is not None
+        or call.voice_runs
+        or call.basis not in ("onset", "elapsed")
+        or call.slot not in (1, 2)
+        or call.source in ("", "0")
+        or call.talkgroup in ("", "0")
+    ):
+        return False
+    syncs = [s for s in rows.voice_sync[call.slot] if tx.first <= s < tx.stop]
+    if not syncs:
+        return False
+    checked = [
+        (delay, check, link)
+        for delay, check, link in rows
+        if check
+        and tx.first <= round(delay * RATE) < tx.stop
+        and link.get("slot") == call.slot
+        and link.get("type") in ("voice link header", "voice link terminator", "privacy header")
+    ]
+    if not any(link.get("protected") for _, _, link in checked):
+        return False
+    candidate = corroborate(call, checked)
+    if candidate is None:
+        return False
+    runs = _voice_runs(syncs, checked, call.slot)
+    # These rows already use the cut clock. Ignore other files and their order.
+    options = [(i, j) for i, j, _, _ in _placements(candidate, runs, 0)]
+    pair = call.source, call.talkgroup
+    evidence = []
+    for start, count, _, _ in runs:
+        stop = start + round(count * 0.36 * RATE)
+        links = [
+            link
+            for delay, _, link in checked
+            if start - round(0.184 * RATE) <= round(delay * RATE) < stop
+        ]
+        named = [
+            link
+            for link in links
+            if link.get("source") not in (None, "", 0, "0")
+            and link.get("destination") not in (None, "", 0, "0")
+        ]
+        identities = {(str(link["source"]), str(link["destination"])) for link in named}
+        if len(identities) > 1:
+            return False
+        if identities and pair not in identities:
+            evidence.append(None)  # checked evidence of a different call
+            continue
+        positive = any(
+            link.get("protected") and matches_identity(candidate, link) for link in named
+        )
+        clear = any(not link.get("protected") for link in named)
+        evidence.append((positive, clear))
+    if not options:
+        options = [(i, i + 1) for i, item in enumerate(evidence) if item is not None]
+    for start, end in options:
+        possible = evidence[start:end]
+        if any(item is None or item[1] for item in possible) or not any(
+            item and item[0] for item in possible
+        ):
+            return False
+    return bool(options)
+
+
 def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
     """Assign each checked indication to at most one call on the recording clock.
 
@@ -2380,6 +2470,11 @@ def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
         ]
         for delay, link in protected:
             assign(delay, link, candidates)
-    return [
-        _voice_metadata(call, links) for call, links in zip(decoded, assigned, strict=True)
-    ] + _combine_headers(separate, timeline, defer_until_store)
+    parts = []
+    for call, links in zip(decoded, assigned, strict=True):
+        voice, fields = _voice_metadata(call, links)
+        if voice.encrypted is None and _all_restricted(call, rows, tx):
+            voice = replace(voice, encrypted=True, wav=None)
+            fields["privacy_evidence"] = "all possible voice runs"
+        parts.append((voice, fields))
+    return parts + _combine_headers(separate, timeline, defer_until_store)
