@@ -1,0 +1,94 @@
+"""Shared tag changes through the viewer, with hand and automatic edits."""
+
+from starlette.testclient import TestClient
+
+from tests.viewer.test_alerts import enable, inbox
+from tests.viewer.test_edits import World, change, world
+from tests.viewer.test_refresh import catch_up
+from tests.viewer.test_rules import DRAFT, save
+
+pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["world"]
+
+ROOT = "/api/v1/edits/tags"
+
+
+def tags(client: TestClient) -> dict:
+    return {row["name"]: row for row in client.get(ROOT).json()["tags"]}
+
+
+def preview(client: TestClient, tag: dict, **draft) -> dict:
+    reply = client.post(f"{ROOT}/{tag['id']}/preview", json=draft)
+    assert reply.status_code == 200, "Shared tag changes need a checked preview: " + reply.text
+    result = reply.json()
+    assert result["items"] == tag["items"]
+    return draft | {"token": result["token"]}
+
+
+def apply(client: TestClient, tag: dict, draft: dict, status: int = 200) -> dict:
+    reply = client.post(f"{ROOT}/{tag['id']}/save", json=draft)
+    assert reply.status_code == status, reply.text
+    return reply.json()
+
+
+def test_shared_tag_rename_and_merge_preserve_sources(world: World) -> None:
+    client = world.browser()
+    keys = world.load("example", ("rain", 1), ("sun", 2))
+    catch_up(world)
+    change(client, "tag", True, keys["rain"], tag="Review")
+    change(client, "tag", True, *keys.values(), tag="Weather")
+    rule = save(client, DRAFT)["rule"]
+    enable(client, count=1, name="Shared", search={"q": "tag:review"})
+    saved = "/api/v1/edits/saved-searches"
+    address = {"tag": ["REVIEW"], "q": ['-tag:review text:"review"']}
+    assert client.post(saved, json={"name": "Example", "filters": address}).status_code == 201
+    old = tags(client)["Review"]
+    assert old["items"] == 1
+    rename = preview(client, old, action="rename", name="Check later")
+    apply(client, old, rename | {"name": "Different"}, 409)
+    apply(client, old, rename)
+    renamed = tags(client)["Check later"]
+    assert renamed["id"] == old["id"]
+    assert inbox(client)["Shared"]["filter"]["tags"] == ["Check later"]
+    [search] = client.get(saved).json()["searches"]
+    assert search["filters"] == {"tag": ["Check later"], "q": ['-tag:"Check later" text:"review"']}
+    target = tags(client)["Weather"]
+    merge = preview(client, renamed, action="merge", target=target["id"])
+    result = apply(client, renamed, merge)
+    assert tags(client) == {"Weather": target}
+    [updated] = client.get("/api/v1/rules").json()["rules"]
+    assert updated["tag"] == "Weather" and updated["version"] > rule["version"]
+    assert inbox(client)["Shared"]["filter"]["tags"] == ["Weather"]
+    assert world.pg.execute(
+        "SELECT source,value FROM viewer.edit WHERE kind='tag' AND source<>'hand'"
+    ).fetchall() == [(rule["id"], {"name": rule["name"], "version": rule["version"]})]
+    history = client.get(f"/api/v1/changes/{result['change']}").json()
+    assert history["source"] == "hand" and history["at"]
+    assert history["edit"]["value"]["action"] == "merge"
+    assert client.post(f"/api/v1/changes/{result['change']}/undo", json={}).status_code == 409
+    # Deletion must not silently broaden stored searches or leave a rule recreating the tag.
+    assert (
+        client.post(f"{ROOT}/{target['id']}/preview", json={"action": "delete"}).status_code == 409
+    )
+    world.load("later", ("later rain", 3))
+    catch_up(world)
+    assert tags(client)["Weather"]["items"] == 3 and len(tags(client)) == 1
+
+
+def test_shared_tag_delete_rechecks_count_and_blocks_stale_redo(world: World) -> None:
+    client = world.browser()
+    keys = world.load("example", ("rain", 1), ("sun", 2))
+    catch_up(world)
+    change(client, "tag", True, keys["rain"], tag="Review")
+    old = tags(client)["Review"]
+    draft = preview(client, old, action="delete")
+    added = change(client, "tag", True, keys["sun"], tag="Review")
+    apply(client, old, draft, 409)
+    current = tags(client)["Review"]
+    assert current["items"] == 2
+    path = f"/api/v1/changes/{added['id']}"
+    assert client.post(path + "/undo", json={}).status_code == 200
+    apply(client, old, preview(client, old, action="delete"))
+    assert not tags(client)
+    assert client.post(path + "/redo", json={}).json()["counts"]["held"] == 1
+    assert world.pg.execute("SELECT count(*) FROM viewer.edit WHERE kind='tag'").fetchone() == (0,)
