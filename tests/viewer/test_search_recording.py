@@ -118,3 +118,22 @@ def test_search_recording_work(postgres, monkeypatch: pytest.MonkeyPatch) -> Non
     # Allow several passes over the 202 events here, not all 4,999 non-frame rows.
     assert 0 < single < 2000, "one edit scanned unrelated history"
     assert 0 < trial < 2000, "one rule scanned unrelated history"
+
+    # Rebuild the two edited frames. A repeated place must not duplicate a row.
+    # The message UID belongs to the first recording, not the second.
+    places = pg.execute(
+        """SELECT recording,left(key,32)::uuid FROM viewer.item
+        WHERE kind='frame' ORDER BY sample"""
+    ).fetchall()
+    message = pg.execute("SELECT uid FROM radio.event WHERE sample_start=1").fetchone()[0]
+
+    async def batch():
+        async with await AsyncConnection.connect(dsn.read_text()) as conn:
+            await search_items._items(conn, [*places, places[0], (places[1][0], message)])
+
+    visits = 0
+    asyncio.run(batch())
+    assert pg.execute(
+        "SELECT recording,note FROM viewer_derived.search_item WHERE kind='frame' ORDER BY note"
+    ).fetchall() == [(busy, "changed"), (places[1][0], "example note")]
+    assert 0 < visits < 2000, "batch edits scanned unrelated history"

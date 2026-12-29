@@ -111,7 +111,10 @@ async def _items(conn: AsyncConnection, places: Collection[Place]) -> None:
         where: LiteralString = f"{_HERE} AND e.uid=%(uid)s"
         keys = {"recording": recording, "uid": uid}
     else:
-        where = f"(r.uid,e.uid) IN (SELECT recording,uid FROM {given})"
+        # The UID list restricts the event view before the join. Still check each
+        # pair: a short key in one recording need not be unique across recordings.
+        where = f"""e.uid=ANY(%(uids)s::uuid[])
+            AND (r.uid,e.uid) IN (SELECT recording,uid FROM {given})"""
         keys = values
     await conn.execute(
         f"""WITH wanted AS MATERIALIZED (
