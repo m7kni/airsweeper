@@ -2,7 +2,10 @@
 
 import json
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
@@ -201,6 +204,64 @@ def test_second_plan_after_an_ordinary_load(postgres, tmp_path):
         assert pg.execute("SELECT count(*) FROM radio.call").fetchone() == (5,)
         assert not mark_copies.correct(pg)
         assert not mark_copies.correct(pg, clear=True)
+
+
+def test_loader_without_web(postgres, tmp_path):
+    pg, dsn = postgres
+    entry = capture(tmp_path, 1)
+    cfg, plan, settings = queue(tmp_path, dsn, [entry])
+    cluster.command([settings, "seed"])
+    leases.control(pg, plan, "", "resume")
+    lease = leases.claim(pg, plan, cfg, [])
+    assert lease is not None
+    folder = Path(cfg["results"]) / plan / "1" / str(lease.attempt)
+    manifest = result(folder, "indexed", [(1, entry)])
+    _calls(folder / "harvest.db", modern=True)
+    assert leases.finish(pg, plan, "test", 1, lease.attempt, digest=_seal(manifest))
+
+    # The pytest install includes the web packages. Make them unavailable at
+    # the import boundary in each fresh process, without replacing loader code.
+    runner = """
+import sys
+from importlib import import_module
+from importlib.abc import MetaPathFinder
+
+class WithoutWeb(MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.partition('.')[0] in ('uvicorn', 'starlette'):
+            raise ModuleNotFoundError(f'No module named {fullname!r}', name=fullname)
+
+assert not {'uvicorn', 'starlette'} & sys.modules.keys()
+sys.meta_path.insert(0, WithoutWeb())
+module, command, *args = sys.argv[1:]
+raise SystemExit(getattr(import_module(module), command)(args))
+"""
+
+    def run(module, command, *args):
+        process = subprocess.run(
+            [sys.executable, "-I", "-c", runner, module, command, *args],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert process.returncode == 0, process.stderr
+        return process.stdout
+
+    # Use cluster.command so a dependency failure keeps its traceback; the
+    # terminal entry point deliberately hides exception details.
+    module = "airsweeper.harvest.cluster"
+    assert "loaded 1 failed 0" in run(module, "command", settings, "load")
+    assert "calls 1 messages 0 signals 1" in run(module, "command", settings, "finalise")
+    assert "marked recordings 0 calls 0" in run(
+        "airsweeper.harvest.mark_copies", "command", settings, "--apply"
+    )
+    run("airsweeper.cli", "main", "listen", "conversations", "--dsn-file", dsn)
+    assert leases.counts(pg, plan) == {"done": 1, "loaded": 1}
+    assert pg.execute("SELECT freq_hz, seconds FROM radio.conversation_parts").fetchall() == [
+        (200_000_000, 0.25)
+    ]
 
 
 def test_ordinary_seed_requires_observations(postgres, tmp_path, capsys):
