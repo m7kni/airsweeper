@@ -1,0 +1,123 @@
+"""Optional file adapters, using invented signals and offline stand-ins only."""
+
+import sys
+from importlib import import_module
+
+import numpy as np
+import pytest
+
+from airsweeper.listen_readers import ReaderError
+from airsweeper.synth import satellite
+
+
+@pytest.fixture(params=["iridium", "inmarsat-c"])
+def channel(request, tmp_path, monkeypatch):
+    mode = request.param
+    rng = np.random.default_rng(7)
+    if mode == "iridium":
+        tool = "iridium-sniffer"
+        hz, rate = 1624500000, 1000000
+        iq = satellite.iridium(rng, 0.09).repeat(5)
+        extra = []
+        help_text = "--file --format cf32 --sample-rate --center-freq RAW"
+    else:
+        tool = "inmarsat-sniffer"
+        hz, rate = 1537100000, 12000
+        iq = satellite.inmarsat_c(rng, 0.09)
+        extra = ["--mode=stdc", "--satellite=AF1", "--feed"]
+        help_text = (
+            "--file --format cf32 --sample-rate --mode stdc --satellite --feed JSON lines to stdout"
+        )
+    monkeypatch.setenv("PATH", str(tmp_path))
+    (tmp_path / "python3").symlink_to(sys.executable)
+    monkeypatch.setenv("IRIDIUM_PARSER", str(tmp_path / "parser.py"))
+    expected = tmp_path / "expected"
+    iq.astype("<c8").tofile(expected)
+
+    def install(body, *, compatible=True):
+        path = tmp_path / tool
+        help_line = f"Usage: {tool} {help_text}" if compatible else "other tool"
+        path.write_text(
+            f"#!{sys.executable}\n"
+            "import os, sys\nfrom pathlib import Path\n"
+            "assert Path.cwd().samefile(os.environ['HOME'])\n"
+            "assert 'IRIDIUM_PARSER' not in os.environ\n"
+            "if sys.argv[1:] == ['--help']:\n"
+            f"    print({help_line!r}, file=sys.stderr)\n    sys.exit(0)\n"
+            "assert sys.argv[1] == '-f'\n"
+            f"assert sys.argv[3:] == {['--format=cf32', '-r', str(rate), '-c', str(hz), *extra]!r}\n"
+            f"assert Path(sys.argv[2]).read_bytes() == Path({str(expected)!r}).read_bytes()\n"
+            "print('Active channels: 1 (2 CPU cores)', file=sys.stderr)\n"
+            "print('STD-C EGC decoder: active', file=sys.stderr)\n" + body
+        )
+        path.chmod(0o700)
+
+    def decode():
+        adapter = import_module("airsweeper.listen_space_sniffers")
+        return list(adapter.read(iq, rate, mode, centre=hz))
+
+    return tool, install, decode
+
+
+def test_space_sniffer_public_headers_only(channel, tmp_path):
+    tool, install, decode = channel
+    if tool == "iridium-sniffer":
+        install(
+            "print('RAW: invented 0010.0000 1624500000 N:01.00-01.00 I:00000000000 100% 1.0 2 0011')"
+        )
+        parser = tmp_path / "parser.py"
+        parser.write_text(
+            f"#!{sys.executable}\n"
+            "import sys, json\n"
+            "assert sys.stdin.read().startswith('RAW: invented ')\n"
+            "kind = sys.argv[4]\n"
+            "assert sys.argv[1:] == ['-e', '-p', '--filter', kind, '-o', 'json']\n"
+            "assert kind in ('IridiumBCMessage', 'IridiumRAMessage')\n"
+            "print(json.dumps(dict(type=kind, timestamp=10, ra_int=4, ra_ts=1, ra_bc_sb=3, "
+            "sv_id=1, beam_id=3, slot=0, paging=['omitted'], payload='omitted')))\n"
+        )
+        parser.chmod(0o700)
+        rows = decode()
+        assert [(delay, check) for delay, check, _ in rows] == [
+            (0.01, "IBC BCH and parity"),
+            (0.01, "IRA BCH and parity"),
+        ]
+        assert [fields for _, _, fields in rows] == [
+            {"type": "iridium", "variant": "IBC", "slot": 0},
+            {"type": "iridium", "variant": "IRA", "ra_int": 4, "ra_ts": 1, "ra_bc_sb": 3},
+        ]
+    else:
+        install(
+            "import json\n"
+            "for kind, service in [('message', 4), ('egc', 2), ('egc', 4)]:\n"
+            "    print(json.dumps(dict(source='inmarsat-sniffer', type=kind, descriptor='0xB1', "
+            "service=service, priority=1, text='omitted', station='omitted')))\n"
+        )
+        assert decode() == [
+            (
+                0.0,
+                None,
+                {
+                    "type": "inmarsat-c",
+                    "variant": "SafetyNET",
+                    "service": 4,
+                    "priority": 1,
+                    "timing": "window",
+                    "time_window_s": 0.09,
+                    "certainty": "measured",
+                },
+            )
+        ]
+
+
+@pytest.mark.parametrize("failure", ["missing", "incompatible", "nonzero", "malformed"])
+def test_space_sniffer_errors(channel, failure):
+    tool, install, decode = channel
+    if failure != "missing":
+        body = "print('omitted')\n" + ("sys.exit(7)" if failure == "nonzero" else "")
+        install(body, compatible=failure != "incompatible")
+    with pytest.raises(ReaderError, match=tool) as error:
+        decode()
+    assert "omitted" not in str(error.value)
+    if failure == "nonzero":
+        assert "7" in str(error.value)
