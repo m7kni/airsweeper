@@ -1014,6 +1014,12 @@ After each sweep or harvest, run the build again with any combination of trusted
 python -m airsweeper.web.collection build --survey catalogue.db --sensitive weak --listen calls/listen.db
 ```
 
+To add warnings to an existing collection, run the build again with `--survey catalogue.db`.
+Rebuilding the pages without the survey cannot recover warnings from the original sightings.
+**Sightings with warnings** counts the sightings affected by each problem, including those
+without a saved clip. The measurements describe only the best sighting. A clean example
+does not rule out lost samples or a disputed identification on another visit.
+
 The survey includes weak burst and periodic searches. The optional sensitive scan directory holds JSON files with
 a UTC `start`, an optional SigMF `recording` and a `finds` array. Each find gives `f` in MHz and can give
 `type`, `certainty`, `method`, `count`, `best_db`, `width_khz`, `burst_ms`, `offset_s` and a SigMF `clip`.
