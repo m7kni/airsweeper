@@ -334,7 +334,7 @@ class Examiner:
         began = time.monotonic()
         meta = self.reader.meta
         self.step("survey")
-        whole = make_survey(self.reader, burst_map=False)
+        whole = make_survey(self.reader, burst_map=False, step=self.step)
         minimum = survey.minimum_samples(meta.rate_hz)
         rows: list[Observed] = []
         skipped = 0
@@ -382,7 +382,7 @@ class Examiner:
         began = time.monotonic()
         self.step("survey")
         with diagnostics.phase("transform"):
-            made = make_survey(self.reader)
+            made = make_survey(self.reader, step=self.step)
         self.step("candidates")
         with diagnostics.phase("gate"):
             found = candidates.find(made)
@@ -391,6 +391,8 @@ class Examiner:
         found, findings = self.slice_step(made, found)
         inside = self._covered(found, findings) | self._explained(found, findings)
         inside |= candidates.companions([c for c in found if c.id not in inside], made.burst_row_s)
+        self.context = replace(self.context, subchannel_seconds=made.seconds)
+        neighbours: dict[int, list[Finding]] = {}
         measured: dict[int, Measurements] = {}
         examined: set[int] = set()
         narrow = [c for c in found if c.id not in inside and not c.teeth]
@@ -405,7 +407,11 @@ class Examiner:
         with ThreadPoolExecutor(max_workers=1) as pool:
             for channel in bank.run(narrow):
                 c = channel.candidate
-                findings.setdefault(c.id, []).extend(self._channel(channel, bank.batch_bytes, pool))
+                for row in self._channel(channel, bank.batch_bytes, pool):
+                    if row.detector == "fourfsk" and row.evidence and row.evidence.candidate:
+                        neighbours.setdefault(c.id, []).append(row)
+                    else:
+                        findings.setdefault(c.id, []).append(row)
                 self.step("measure")
                 measured[c.id] = channel.measurements
                 # Count actual refusals after the helper has joined. Keep
@@ -414,7 +420,11 @@ class Examiner:
                 missed = trials.below_rate[c.id] if trials is not None else 0
                 if missed:
                     self.not_examined_windows[LENGTH_FORMAT] += missed
-                if missed and not any(f.evidence for f in findings[c.id]):
+                if (
+                    missed
+                    and c.id not in neighbours
+                    and not any(f.evidence for f in findings.get(c.id, ()))
+                ):
                     diagnostics.log("skip", "SampleRateError")
                 else:
                     examined.add(c.id)
@@ -483,6 +493,8 @@ class Examiner:
             observations.append(
                 Observed(c, named, measured.get(c.id), own, done, inside=c.id in inside)
             )
+        if neighbours:
+            observations = _split_voice(observations, neighbours, self.plan, self.taxonomy)
         return Analysis(
             code_version=__version__,
             survey_version=survey.VERSION,
@@ -514,3 +526,36 @@ class Examiner:
         density = made.noise_density(c.low_hz, c.high_hz)
         whole = (Span(start, start + iq.size / rate),)
         return measure(Channel(c, rate, iq, whole, density * width, noise_density=density))
+
+
+def _split_voice(
+    rows: list[Observed],
+    neighbours: dict[int, list[Finding]],
+    plan: packs.BandPlan,
+    taxonomy: Taxonomy,
+) -> list[Observed]:
+    """Keep independent names and prefer an existing narrow observation of the same signal."""
+    result: list[Observed] = []
+    number = max((row.candidate.id for row in rows), default=-1) + 1
+    for row in rows:
+        matches = neighbours.get(row.candidate.id)
+        if not matches or row.named.type not in (None, "nfm-voice"):
+            result.append(row)
+            continue
+        for finding in matches:
+            item = finding.evidence
+            assert item and item.candidate
+            cell = item.candidate
+            if any(
+                other.named.type == item.type
+                and abs(other.candidate.centre_hz - cell.centre_hz) < 6250
+                and overlap_s(other.candidate.spans, cell.spans)
+                for other in (*rows, *result)
+            ):
+                continue
+            target = replace(cell, id=number)
+            number += 1
+            own = (replace(finding, evidence=replace(item, candidate=target)),)
+            named = from_findings(target, None, own, plan, taxonomy)
+            result.append(Observed(target, named, None, own, True))
+    return result

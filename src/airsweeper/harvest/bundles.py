@@ -215,22 +215,6 @@ def publish(folder, target, floor):
     return digest
 
 
-def quarantine(root, folder, target, floor):
-    """An unaccepted attempt can never be reused. Preserve its checked copy on the share."""
-    digest = sha(folder / "manifest.json")
-    hold = target.parent / "holding" / target.name
-    if not hold.exists() and target.exists():
-        verify(target, digest)
-        hold.parent.mkdir(mode=0o700, exist_ok=True)
-        target.rename(hold)
-        sync_folder(target.parent)
-        sync_folder(hold.parent)
-    elif not hold.exists():
-        publish(folder, hold, floor)
-    verify(hold, digest)
-    shutil.rmtree(root)
-
-
 def audit_hash(folder, *, snapshot=None, recording=1, source=None):
     """Compare rows in storage order. Resolve local IDs and hash the referenced MP3 bytes."""
     digest = hashlib.sha256()

@@ -63,14 +63,6 @@ def _frequency(iq: NDArray[np.complex64], rate_hz: float) -> NDArray[np.float32]
     return (np.angle(iq[1:] * np.conj(iq[:-1])) * (rate_hz / (2 * np.pi))).astype(np.float32)
 
 
-def _blocks(bits: NDArray[np.uint8]) -> tuple[int, int, list[tuple[int, int]]]:
-    """The longest run of good blocks, how many are good, and the good ones as (place in group,
-    data).
-    """
-    longest, _, found = _aligned_blocks(bits)
-    return longest, len(found), found
-
-
 def _aligned_blocks(bits: NDArray[np.uint8]) -> tuple[int, int, list[tuple[int, int]]]:
     """Return the longest run, complete word slots and good blocks on the winning phase."""
     count = bits.size - BLOCK + 1
@@ -223,13 +215,6 @@ def _rds_bits(
     turn = np.exp(-0.5j * np.angle(np.sum(best**2)))
     hard = (np.real(best * turn) > 0).astype(np.uint8)
     return hard[1:] ^ hard[:-1]
-
-
-def checked_blocks(
-    iq: NDArray[np.complex64], rate: int, *, stereo: bool = False
-) -> list[tuple[int, int]]:
-    """Return checked service blocks only after a run of five consecutive offset words."""
-    return blocks_with_checks(iq, rate, stereo=stereo)[0]
 
 
 def blocks_with_checks(

@@ -3,7 +3,7 @@
 refresh/media.py fills the tables. An item is matched by recording, frequency and samples, and not
 by its key, because a better decoder can give the same transmission another key.
 
-Clips are only given out by _look, for for_item and at. It refuses excluded types, and every clip that
+Clips are only given out by _look, for _item and at. It refuses excluded types, and every clip that
 holds encrypted samples of the channel, wherever they are in the clip. hidden.py says which those are.
 """
 
@@ -368,12 +368,6 @@ async def _look(conn: AsyncConnection, known: _Set, asked: _Asked) -> Found:
     # A plain "encrypted" was said of other items: an encrypted one never gets here.
     why = [skip.code for skip in skips if skip.like(asked) and not skip.said]
     return Found(why=list(dict.fromkeys(why)) or ["other"])
-
-
-async def for_item(conn: AsyncConnection, key: str, recording: str = "") -> Found:
-    """The clips that hold an item of the search copy, or why there is none."""
-    _, _, found = await _item(conn, key, recording)
-    return found
 
 
 async def _item(

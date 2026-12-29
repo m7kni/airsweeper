@@ -8,6 +8,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import metrics
+
 
 def write(path: Path, value: dict) -> None:
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as out:
@@ -66,16 +68,5 @@ def publish(
         "last_error": error,
     }
     write(folder / "progress.json", snapshot)
-    try:
-        from importlib import import_module
-
-        consume = import_module("airsweeper.harvest.metrics").consume
-    except ModuleNotFoundError as exc:
-        if exc.name != "airsweeper.harvest.metrics":
-            raise
-        from airsweeper import telemetry
-
-        telemetry.update(files_waiting=waiting + len(workers))
-    else:
-        consume(snapshot)
+    metrics.consume(snapshot)
     return snapshot

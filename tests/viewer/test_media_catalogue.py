@@ -271,7 +271,8 @@ class Shelf:
         return on(self.world, go)
 
     def item(self, hz: int, second: int) -> catalogue.Found:
-        return self.ask(lambda conn: catalogue.for_item(conn, self.keys[f"{hz} {second}"]))
+        key = self.keys[f"{hz} {second}"]
+        return self.ask(lambda conn: catalogue._item(conn, key, ""))[2]
 
     def states(self) -> dict[str, int]:
         """How many clips have each state, as the lookup gives it."""
@@ -366,7 +367,7 @@ def test_a_link_outlives_the_key(shelf: Shelf) -> None:
     assert [clip.key for clip in shelf.item(CENTRE, 20).clips] == [first.key]
     assert [clip.key for clip in shelf.item(CENTRE, 40).clips] == [other.key]
     with pytest.raises(Problem, match="not in the search copy"):
-        shelf.ask(lambda conn: catalogue.for_item(conn, old))
+        shelf.ask(lambda conn: catalogue._item(conn, old, ""))
 
 
 def test_the_clip_with_all_of_an_item_comes_first(shelf: Shelf) -> None:
@@ -831,7 +832,7 @@ def test_no_clip_with_an_encrypted_sample_is_given_out(shelf: Shelf) -> None:
             )
             check(shelf.ask(first), {at for at in halves if start <= at < start + 4})
         for start, long, _, _, _, key in here:
-            found = shelf.ask(lambda conn, key=key: catalogue.for_item(conn, key))
+            _, _, found = shelf.ask(lambda conn, key=key: catalogue._item(conn, key, ""))
             same = lambda conn, start=start, long=long, hz=hz: catalogue.at(
                 conn, shelf.recording(), hz, start * RATE, round(long * RATE)
             )
