@@ -6,7 +6,7 @@ from scipy import ndimage, signal
 from airsweeper.detectors import burst_formats, polled_fsk, srd
 
 NAME = "listen_pulses"
-VERSION = 3
+VERSION = 4
 MODES = ("repeated-ppm", "fsk-30000", "fsk-2504", "polled-20000")
 
 
@@ -48,6 +48,7 @@ def read(iq, rate, mode):
         return
     taps = burst_formats._ppm_taps(rate) if ppm else None
     step = round(rate)
+    previous = {}
     overlap = round((0.32 if ppm else 0.015) * rate)
     for i in range(0, len(x), step):
         part = x[i : i + step + overlap]
@@ -56,8 +57,17 @@ def read(iq, rate, mode):
         if taps is not None:
             for start, bits, offset in burst_formats._ppm_bursts(part, rate, taps):
                 if start < step:
+                    at = i + start
+                    last = previous.get(bits)
+                    previous[bits] = at
+                    if (
+                        last is not None
+                        and at - last <= step
+                        and _continuous_train(x[last:at], rate)
+                    ):
+                        continue
                     yield (
-                        float((i + start) / rate),
+                        float(at / rate),
                         None,
                         {
                             "certainty": "measured",
@@ -83,6 +93,19 @@ def read(iq, rate, mode):
                             "offset_hz": round(offset),
                         },
                     )
+
+
+def _continuous_train(iq, rate):
+    # A new one-second cut may start part-way through the same train.
+    # Even the longest separator with tolerance lasts under 5 ms. Keep
+    # nearby trains separate when there is a quiet gap between them.
+    gap = round(0.005 * rate)
+    # Match the pulse detector's background-relative power threshold.
+    # A steady carrier can keep the envelope high even between trains.
+    power = ndimage.uniform_filter1d(abs(iq) ** 2, max(1, round(52e-6 * rate)))
+    low, high = np.percentile(power, [8, 99.6])
+    peaks = ndimage.maximum_filter1d(power, gap, mode="constant", cval=np.inf)
+    return peaks.min() > low + 0.31 * (high - low)
 
 
 def _pattern(x, rate):

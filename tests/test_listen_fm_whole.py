@@ -65,3 +65,26 @@ def test_quiet_and_sustained_hiss(tmp_path):
     hiss[RATE : RATE + RATE // 25] = _tones(0.04, "nfm")
     for iq in (_noise(4, 0.1, 1), hiss):
         assert _audio_seconds(tmp_path, iq, "nfm") == (0, [])
+
+
+@pytest.mark.parametrize("offset", [-3750, 3750])
+def test_nearby_carrier_does_not_hide_quiet_modulation(tmp_path, offset):
+    t = np.arange(4 * RATE) / RATE
+    chord = sum(np.sin(2 * np.pi * hz * t) for hz in (450, 820, 1250, 1850))
+    wanted = fm(150 * (1 - 0.9 * np.cos(4 * np.pi * t)) * chord, RATE)
+    wanted += _noise(4, 0.35, 7)
+    beside = (0.3 * np.exp(2j * np.pi * offset * t)).astype(np.complex64)
+    for iq in (wanted, wanted + beside):
+        count, audio = _audio_seconds(tmp_path, iq, "nfm")
+        assert count == 1
+        assert audio == pytest.approx([4.0], abs=0.001)
+
+
+def test_nearby_carrier_does_not_open_squelch_on_hiss_or_data(tmp_path):
+    t = np.arange(2 * RATE) / RATE
+    beside = (0.25 * np.exp(2j * np.pi * 4200 * t)).astype(np.complex64)
+    rng = np.random.default_rng(3)
+    symbols = rng.choice([-1, 1], size=t.size // 40)
+    for audio in (1900 * np.sin(2 * np.pi * 4800 * t), 500 * np.repeat(symbols, 40)):
+        iq = fm(audio, RATE) + beside
+        assert _audio_seconds(tmp_path, iq, "nfm") == (0, [])

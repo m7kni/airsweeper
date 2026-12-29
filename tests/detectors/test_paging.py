@@ -274,3 +274,30 @@ def test_tone_reader_recovers_a_word_between_coarse_phases() -> None:
     channel = Channel(candidate, 48000, iq, spans, 0.01)
     hit = module.Pocsag()._tone_batch(channel)
     assert hit and int(hit.facts["checked_words"]) >= 13
+
+
+@pytest.mark.parametrize("orphan", [False, True])
+def test_pocsag_filler_and_unaddressed_words_have_no_text(orphan: bool) -> None:
+    from airsweeper.synth import paging
+    from airsweeper.synth.base import bits_of
+
+    filler = paging._bch(bits_of((1 << 20) - 9, 21))
+    _, words = paging._pocsag_message(np.random.default_rng(3), 1)
+    body = words[1:] if orphan else []
+    bits = np.concatenate(
+        [
+            np.tile([1, 0], 288),
+            bits_of(paging.POCSAG_SYNC, 32),
+            *body,
+            *[filler] * (16 - len(body)),
+            np.tile([1, 0], 32),
+        ]
+    )
+    iq = fm(paging._hold(4500 * (1 - 2.0 * bits), 1200), paging.RATE)
+    spans = (Span(0, iq.size / paging.RATE),)
+    candidate = Candidate(0, -7500, 7500, 0, 20, -30, 0.5, spans)
+    channel = Channel(candidate, paging.RATE, iq, spans, 0.0001)
+    (hit,) = module.Pocsag().examine(channel, Context(0, paging.RATE, spans[0].stop))
+    assert hit.content == ()
+    if not orphan:
+        assert hit.facts["carries"] == "idle"

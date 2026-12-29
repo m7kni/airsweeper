@@ -60,3 +60,21 @@ def test_pattern_below_another_burst():
     rows = list(listen_pulses.read(mixture, rate, "fsk-2504"))
     assert rows
     assert all(t >= 0.02 and check is None for t, check, _ in rows)
+
+
+def test_ppm_train_crossing_a_second_is_counted_once():
+    rng = np.random.default_rng(3)
+    train, rate = pulses.ppm(rng, 36, 12)
+    start = round(0.65 * rate)
+    iq = np.pad(train, (start, rate))
+    [(delay, check, row)] = listen_pulses.read(iq, rate, "repeated-ppm")
+    assert delay == pytest.approx(0.67, abs=0.001)
+    assert check is None and row["row_bits"] == 36
+
+
+@pytest.mark.parametrize("carrier", [0.0, 0.5])
+def test_quiet_gap_keeps_both_ppm_trains(carrier):
+    separate, rate = pulses.ppm(np.random.default_rng(4), 36, 4)
+    iq = np.pad(np.concatenate((separate, separate)), (round(0.8 * rate), rate)) + carrier
+    rows = list(listen_pulses.read(iq, rate, "repeated-ppm"))
+    assert [r[0] for r in rows] == pytest.approx([0.82, 0.82 + len(separate) / rate], abs=0.001)

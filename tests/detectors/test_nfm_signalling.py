@@ -4,8 +4,9 @@ import numpy as np
 import pytest
 
 from airsweeper.detectors.analogue import speech
-from airsweeper.synth import hdlc, tones
-from airsweeper.synth.analogue import access_tone
+from airsweeper.model import Certainty
+from airsweeper.synth import hdlc, telemetry, tones
+from airsweeper.synth.analogue import access_tone, nfm
 from airsweeper.synth.base import Generator, fm, random_bits
 from airsweeper.synth.scene import Placement
 from tests.harness import analyse, evidence, one
@@ -127,3 +128,45 @@ def test_stepped_tones_are_not_voice(
         assert facts and all("tone" in f and f["carries"] == "idle" for f in facts)
     else:
         assert not facts
+
+
+@pytest.mark.parametrize("voice", [False, True])
+@pytest.mark.parametrize("snr", [10, 20])
+def test_repeated_pulses_on_a_carrier(voice: bool, snr: int) -> None:
+    def make(rng: np.random.Generator, seconds: float) -> np.ndarray:
+        iq = nfm(rng, seconds, "none") if voice else np.ones(round(seconds * 48_000), np.complex64)
+        train = telemetry.pulse_train(np.random.default_rng(5))
+        first = iq.size // 3
+        iq[first : first + train.size] = train
+        return iq
+
+    source = Generator("pulses", 48_000, 10_500, (0, 0), make)
+    [observed] = analyse(
+        [Placement(source, 460_050_000, snr)],
+        460_000_000,
+        3,
+        rate_hz=200_000,
+        detectors=["nfm-voice", "telemetry"],
+    )
+    assert observed.named.type == ("nfm-voice" if voice else "pulse-12")
+    assert observed.named.certainty == Certainty.MEASURED
+    assert observed.named.disputed == voice
+
+
+def test_voice_with_a_short_tone() -> None:
+    def make(rng: np.random.Generator, seconds: float) -> np.ndarray:
+        iq = nfm(rng, seconds, "none")
+        t = np.arange(12_000) / 48_000
+        iq[48_000:60_000] = fm(2000 * np.sin(2 * np.pi * 1000 * t), 48_000)
+        return iq
+
+    source = Generator("call", 48_000, 9000, (0, 0), make)
+    [observed] = analyse(
+        [Placement(source, 460_050_000, 15)],
+        460_000_000,
+        3,
+        rate_hz=200_000,
+        detectors=["nfm-voice"],
+    )
+    assert observed.named.type == "nfm-voice"
+    assert observed.named.certainty == Certainty.MEASURED

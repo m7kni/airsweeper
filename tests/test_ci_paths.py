@@ -28,6 +28,7 @@ def classify(
     modify: bool = False,
     base: str | None = None,
     proof: str = "skipped:",
+    image_proof: str = "",
     previous: str | None = None,
     symlink: bool = False,
 ) -> set[str]:
@@ -99,6 +100,7 @@ def classify(
             "BASE": base,
             "BEFORE": "HEAD^1",
             "PROOF": proof,
+            "IMAGE_PROOF": image_proof,
             "GITHUB_REF": "refs/heads/main",
             "GITHUB_SHA": "a" * 40,
             "GITHUB_OUTPUT": str(output),
