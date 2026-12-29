@@ -1583,6 +1583,12 @@ within the tolerances given under "Core methods". A new unknown joins the neares
 lists groups by size. A signal too wide for a channel gets a simpler signature from a short stretch of full-rate
 samples. Grouping only sorts; it never gives a name.
 
+The viewer can also [compare narrow clips](../viewer/signal.md#find-similar-waveforms). Its worker centres a short
+cut and sends a spectrum to a separate local CPU process. It combines the returned projection with four physical
+measurements. A vector belongs to one model and one sealed clip set. A new model or a replacement set invalidates it.
+Only the worker runs the model. A page request checks that the clips are still available and returns neighbours,
+not vectors. This index never changes the survey, group membership or detector results.
+
 The page and `airsweeper cut` export any frequency range from any recording as a small SigMF file. It holds an
 annotation for each time on air of each signal found there: its edges, name and certainty, how it was found and what its
 name rests on. `airsweeper export` does the same for a whole recording. The annotations keep to the

@@ -107,6 +107,16 @@ and install the [DPDFNet runtime](https://github.com/Ceva-IP/DPDFNet) separately
 Both use the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 Neither ships with airsweeper.
 
+## Optional waveform comparison
+
+`just setup-waveform` installs a separate CPU environment from `tools/waveform/requirements.lock`. It is not in the image. The fitted projection in this repository comes from invented signals, not a downloaded model.
+
+- [ONNX Runtime 1.32.0](https://github.com/microsoft/onnxruntime/tree/v1.32.0), MIT
+- [NumPy 2.5.5](https://github.com/numpy/numpy/tree/v2.5.5), BSD-3-Clause
+- [FlatBuffers 26.12.11](https://github.com/google/flatbuffers/tree/v26.12.11), Apache-2.0
+- [packaging 26.4](https://github.com/pypa/packaging/tree/26.4), Apache-2.0 or BSD-2-Clause
+- [Protocol Buffers 7.37.1](https://github.com/protocolbuffers/protobuf/tree/v37.1), BSD-3-Clause
+
 ## Data
 
 | Data | From | Terms |
