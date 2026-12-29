@@ -1,0 +1,25 @@
+[ft4]
+label = "FT4"
+kind = "signal"
+parent = "amateur"
+told_by = "marker"
+description = "A faster relative of FT8, used in contests."
+widths_hz = [75, 6000]
+waveform = ["constant_envelope"]
+
+[js8]
+label = "JS8Call"
+kind = "signal"
+parent = "amateur"
+told_by = "marker"
+description = "Keyboard messages based on FT8. The sweep checks normal speed."
+widths_hz = [45, 6000]
+waveform = ["constant_envelope"]
+
+[freedv-rade]
+label = "FreeDV RADE V2"
+kind = "signal"
+parent = "amateur"
+told_by = "marker"
+description = "Fourteen carriers with a repeated prefix for amateur digital voice."
+widths_hz = [800, 6000]

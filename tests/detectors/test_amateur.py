@@ -8,6 +8,7 @@ import pytest
 from airsweeper.catalogue import Observed
 from airsweeper.channel import Channel
 from airsweeper.detectors import amateur as modes
+from airsweeper.detectors import weak_modes
 from airsweeper.detectors.base import ChannelDetector, Context
 from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.synth import amateur, generators
@@ -157,6 +158,9 @@ def test_other_signals_are_not_amateur_modes() -> None:
         (modes.Rtty(), 5_000),
         (modes.Psk31(), 5_000),
         (modes.Ft8(), 5_000),
+        (weak_modes.Ft4(), 5_000),
+        (weak_modes.Js8(), 5_000),
+        (weak_modes.Rade(), 5_000),
         (modes.Sstv(), 5_000),
         (modes.Sstv(), 12_000),
     ],
