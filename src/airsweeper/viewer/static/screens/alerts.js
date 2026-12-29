@@ -36,6 +36,8 @@ const SEARCH_KEYS = {
   roles: "role", tags: "tag", has: "has", from: "from", to: "to", mode: "mode",
   call_visibility: "call_visibility", message_group: "message_group",
 };
+// Search addresses support these word scopes. Tag and type parameters are exact filters instead.
+const WORD_SCOPES = ["text", "said", "note", "name", "place", "correction"];
 const LIMITS = { snr_db: "snr", level_db: "level", width_hz: "width", seconds: "length" };
 const SIGNS = { low: ">=", above: ">", high: "<", upto: "<=" };
 
@@ -66,8 +68,8 @@ function searchScope(filter) {
       }
     } else if (key === "words") {
       for (const { place, text } of value) {
-        if (place) add(place, text);
-        else if (!text.includes('"')) words.push(`"${text}"`);
+        if (WORD_SCOPES.includes(place)) add(place, text);
+        else if (!place && !text.includes('"')) words.push(`"${text}"`);
         else return null;
       }
     } else if (key === "fields") {
@@ -184,6 +186,7 @@ function inbox(ctx, data, reload) {
       h("details", {}, h("summary", {}, "Rule details"), h("p", {}, hints[when]),
         group && anchor("Open group", link("unknown", { filters: { group } }), { cls: "" }),
         conditions(alert.filter),
+        !search && Object.keys(alert.filter).length > 0 && h("p", { class: "quiet small" }, "This search cannot be opened without changing its conditions."),
         h("div", { class: "acts" }, search && anchor("Open in Search", search, { cls: "btn small", icon: "search" }),
           listed && anchor("Open follow", link("following", { filters: { id } }), { cls: "btn small" }),
           writable && button("Remove alert", remove, { cls: "small" }))));
