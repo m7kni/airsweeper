@@ -249,10 +249,11 @@ td .btn.link { min-height: 0; padding: 0; }
   background: var(--surface); border-top: 1px solid var(--grid); padding: 8px 16px; box-shadow: 0 -4px 16px #0001;
 }
 #toast {
-  position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 80; display: flex; gap: 12px; align-items: center;
+  position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 80; display: flex; flex-direction: column; gap: 8px;
   background: var(--ink); color: var(--page); border-radius: 9px; padding: 9px 14px; box-shadow: var(--shadow);
   max-width: calc(100vw - 24px); width: max-content;
 }
+.toast-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; overflow-wrap: anywhere; }
 #toast .btn { background: none; color: inherit; border-color: currentColor; min-height: 32px; }
 .tip {
   position: fixed; z-index: 90; background: var(--ink); color: var(--page); font-size: 13px; line-height: 1.4;
@@ -377,7 +378,7 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   #player { bottom: var(--bottom-height); flex-wrap: wrap; padding: 6px 10px; gap: 4px 8px; }
   #toast {
     bottom: calc(var(--mobile-dock) + 12px); max-height: var(--mobile-toast-limit);
-    flex-wrap: wrap; align-items: flex-start; overflow: auto; overflow-wrap: anywhere;
+    align-items: flex-start; overflow: auto; overflow-wrap: anywhere;
   }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }

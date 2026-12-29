@@ -105,15 +105,23 @@ function dismiss(id) {
   drop(id);
 }
 
+// Use the mounted status for errors too, without reading out the row count on every poll.
+function describe(card, message, problem = false) {
+  if (!card.node.isConnected) return;
+  if (card.text.textContent !== message) card.text.textContent = message;
+  card.text.classList.toggle("problem", problem);
+}
+
 async function cancel(id, pressed) {
-  pressed.disabled = true;
+  if (pressed.hasAttribute("aria-disabled")) return;
+  pressed.setAttribute("aria-disabled", "true"); // Keep focus while the request is in flight.
   const card = cards.get(id);
   try {
     await send("POST", `/jobs/${id}/cancel`);
     look();
   } catch (error) {
-    card.rows.textContent = `Not cancelled. ${error.message}`;
-    pressed.disabled = false;
+    describe(card, `Not cancelled. ${error.message}`, true);
+    pressed.removeAttribute("aria-disabled");
   }
 }
 
@@ -127,13 +135,11 @@ async function download(id, pressed) {
   let refused = false;
   try {
     const { file } = await get(`/exports/${id}/check`);
-    card.text.textContent = card.said;
-    card.text.classList.remove("problem");
+    describe(card, card.said);
     const link = h("a", { href: file, download: true });
     link.click(); // the server checks again before it sends anything
   } catch (error) {
-    card.text.textContent = error.message;
-    card.text.classList.add("problem");
+    describe(card, error.message, true);
     refused = error.status === 410; // for good. Any other trouble may pass
   }
   card.rows.textContent = "";
@@ -150,14 +156,16 @@ function draw(id, found) {
   card.bar.value = found.share;
   card.bar.hidden = OVER.includes(state);
   card.rows.textContent = OVER.includes(state) ? "" : `${count(written)} of ${count(n)} rows written`;
-  if (card.state === state) return;
+  if (card.state === state) {
+    describe(card, card.said); // Clear a temporary error on the first successful poll.
+    return;
+  }
   card.state = state;
   const had = card.acts.contains(document.activeElement);
   // Only a change of the state is read out, and not each step.
   card.said = found.message ||
-    { waiting: "It waits for its turn.", running: "It is being written.", done: `The file has ${many(n, ["row", "rows"])}. It is kept for a day.` }[state];
-  card.text.textContent = card.said;
-  card.text.classList.toggle("problem", state === "failed" || state === "expired");
+    { waiting: "It waits for its turn.", running: "It is being written.", done: `The file has ${many(n, ["row", "rows"])}. It is kept for a day.` }[state] || "";
+  describe(card, card.said, state === "failed" || state === "expired");
   const done = found.file && button("Download", (event) => download(id, event.currentTarget), { cls: "small main", icon: "down" });
   card.acts.replaceChildren(...(OVER.includes(state)
     ? [done, button("Dismiss", () => dismiss(id), { cls: "small", aria: `Dismiss the export of ${items(n)}` })].filter(Boolean)
@@ -179,7 +187,7 @@ async function look() {
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) dismiss(id); // the viewer has other tables now
       else {
-        card.rows.textContent = `${error.message} The export goes on without this page.`;
+        describe(card, `${error.message} The export goes on without this page.`, true);
         pause = LONG_PAUSE;
       }
     }
