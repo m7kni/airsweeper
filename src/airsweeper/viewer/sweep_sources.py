@@ -5,10 +5,12 @@ import sqlite3
 from uuid import UUID, uuid5
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from airsweeper.packs import BandPlan
 from airsweeper.sigmf import RecordingError, meta_path, read_meta
 from airsweeper.storage import Folder, survey_path
+from airsweeper.viewer import sweep_observations
 
 
 def signal_key(snapshot: UUID, signal: int) -> UUID:
@@ -45,7 +47,8 @@ def inventory(
     Include even unreported catalogue changes so a newer analysis can never be
     mistaken for a retry. Only the digest leaves this process.
     """
-    digest = hashlib.sha256(repr(plan).encode())
+    digest = hashlib.sha256(b"observation-detail-and-groups-v1")
+    digest.update(repr(plan).encode())
     present = {}
     for key, row in visits.items():
         present[key] = _present(folder, row)
@@ -59,7 +62,7 @@ def inventory(
                     digest.update(hashlib.file_digest(spectrum, "sha256").digest())
             except FileNotFoundError:
                 digest.update(b"absent")
-    for table in ("analysis", "signal", "observation", "evidence"):
+    for table in ("analysis", "signal", "observation", "evidence", "unknown_group"):
         digest.update(table.encode())
         for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid"):
             digest.update(repr(tuple(row)).encode())
@@ -86,9 +89,18 @@ def observations(
 ) -> None:
     """Keep the source of every peak, not just the one representing each hearing."""
     with pg.cursor().copy("""COPY viewer_derived.sweep_observation
-        (sweep,observation,recording,signal,hz,inside) FROM STDIN""") as copy:
-        for oid, rid, sid, hz, inside in db.execute(
-            "SELECT id,recording,signal,centre_hz,inside FROM observation"
-        ):
+        (sweep,observation,recording,signal,hz,inside,detail) FROM STDIN""") as copy:
+        for row, detail in sweep_observations.observations(db):
+            sid = row["signal"]
             key = signal_key(snapshot, sid) if sid is not None else None
-            copy.write_row((snapshot, oid, positions[rid], key, hz, bool(inside)))
+            copy.write_row(
+                (
+                    snapshot,
+                    row["id"],
+                    positions[row["recording"]],
+                    key,
+                    row["centre_hz"],
+                    bool(row["inside"]),
+                    Jsonb(detail),
+                )
+            )
