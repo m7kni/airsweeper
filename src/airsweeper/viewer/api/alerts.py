@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from psycopg.types.json import Jsonb
@@ -20,11 +21,17 @@ from airsweeper.viewer.query import Filter
 _MISSING = "This alert is no longer available."
 
 
+def _revision(name: str, filters: dict, rule: dict, enabled: bool, listed: bool) -> str:
+    # Independent of the read position and of incoming matches.
+    return hashlib.sha256(rules._fingerprint([name, filters, rule, enabled, listed])).hexdigest()
+
+
 async def index(request: Request) -> JSONResponse:
     """List alerts with their unread and seen summaries. Reading marks nothing."""
     async with tables(request.app.state.db.read()) as conn:
         rows = await conn.execute("""SELECT id,name,listed,filters,alert,alert_on,unread,seen
             FROM viewer.follow WHERE alert IS NOT NULL ORDER BY lower(name),id""")
+        now = datetime.now(UTC)
         found = [
             {
                 "id": str(key),
@@ -32,12 +39,16 @@ async def index(request: Request) -> JSONResponse:
                 "listed": listed,
                 "filter": filters,
                 **rule,
+                "revision": _revision(name, filters, rule, enabled, listed),
                 "enabled": enabled,
                 "unread": unread,
                 "seen": seen,
             }
             async for key, name, listed, filters, rule, enabled, unread, seen in rows
         ]
+        for entry in found:
+            if (until := entry.get("snoozed_until")) and datetime.fromisoformat(until) <= now:
+                del entry["snoozed_until"]
         age = await refresh.status(conn, alerts.STEP)
         settings = request.app.state.settings
         delivery = None
@@ -88,22 +99,40 @@ async def _run(request: Request, *, save: bool) -> JSONResponse:
     asked = await body(request)
     if save and not isinstance(asked.get("token"), str):
         raise rules.stale()
+    editing = "edit" in asked
+    if editing and "follow" in asked:
+        raise rules.stale()
     existing = _uuid(asked["follow"]) if "follow" in asked else None
+    if editing:
+        existing = _uuid(asked["edit"])
     key = existing or uuid4()
     db = request.app.state.db
     async with tables(db.edit(25) if save else db.read(25)) as conn:
         if save:
             await rules.hold(conn)
+        previous = None
+        enabled = True
+        listed = False
         if existing:
-            query = """SELECT name,filters,alert,alert_on FROM viewer.follow WHERE id=%s"""
+            query = """SELECT name,filters,alert,alert_on,listed FROM viewer.follow WHERE id=%s"""
             rows = await conn.execute((query + (" FOR UPDATE" if save else "")).encode(), (key,))
             if not (row := await rows.fetchone()):
                 raise Problem("gone", _MISSING, 404)
-            name, filters, previous, enabled = row
-            if enabled:
+            name, filters, previous, enabled, listed = row
+            if editing:
+                if not previous or asked.get("revision") != _revision(*row):
+                    raise rules.stale()
+            elif enabled:
                 raise Problem("already_on", "This follow already has an alert.", 409)
+        if existing and (not editing or listed):
             given = Filter.read(filters)
-            rule = previous or alerts.condition(asked)
+            if editing:
+                if asked.get("name", name) != name or "search" in asked:
+                    raise Problem("shared", "The follow sets this alert's name and search.")
+                rule = alerts.condition(asked)
+            else:
+                rule = previous or alerts.condition(asked)
+                rule.pop("snoozed_until", None)
         else:
             name = asked.get("name")
             if not isinstance(name, str) or not name.strip() or len(name) > 120:
@@ -132,6 +161,8 @@ async def _run(request: Request, *, save: bool) -> JSONResponse:
                 given = Filter(routine=True)
             if not given.json() and rule["when"] == "match":
                 raise Problem("bad_filter", "Choose a search or another condition first.")
+        if editing and previous and "snoozed_until" in previous:
+            rule["snoozed_until"] = previous["snoozed_until"]
         if save:
             if not existing:
                 await follows.room(conn)
@@ -141,11 +172,15 @@ async def _run(request: Request, *, save: bool) -> JSONResponse:
                     (key, name, Jsonb(given.json()), uuid4()),
                 )
             await conn.execute(
-                "UPDATE viewer.follow SET alert=%s,alert_on=true WHERE id=%s", (Jsonb(rule), key)
+                "UPDATE viewer.follow SET name=%s,filters=%s,alert=%s,alert_on=%s WHERE id=%s",
+                (name, Jsonb(given.json()), Jsonb(rule), enabled if editing else True, key),
             )
         result = await alerts.evaluate(conn, given, rule, follow=key if save else None)
         token = hashlib.sha256(
-            rules._fingerprint([existing, name, given.json(), rule, result])
+            rules._fingerprint(
+                [existing, name, given.json(), rule, result]
+                + ([asked["revision"]] if editing else [])
+            )
         ).hexdigest()
         if save and token != asked.get("token"):
             raise rules.stale()
@@ -183,11 +218,40 @@ async def seen(request: Request) -> JSONResponse:
     return JSONResponse({})
 
 
+async def snooze(request: Request) -> JSONResponse:
+    """Silence future matches for a fixed interval. Zero resumes immediately."""
+    asked = await body(request)
+    minutes = asked.get("minutes")
+    if type(minutes) is not int or not 0 <= minutes <= 525600:
+        raise Problem("bad_snooze", "Choose a snooze of 0 to 525600 whole minutes.")
+    key = request.path_params["id"]
+    async with tables(request.app.state.db.edit()) as conn:
+        rows = await conn.execute(
+            "SELECT name,filters,alert,alert_on,listed FROM viewer.follow WHERE id=%s AND alert_on FOR UPDATE",
+            (key,),
+        )
+        row = await rows.fetchone()
+        if not row or asked.get("revision") != _revision(*row):
+            raise rules.stale()
+        rule = row[2]
+        if minutes:
+            rule["snoozed_until"] = (datetime.now(UTC) + timedelta(minutes=minutes)).isoformat()
+        else:
+            rule.pop("snoozed_until", None)
+        await conn.execute(
+            "UPDATE viewer.follow SET alert=%s,pending=0 WHERE id=%s", (Jsonb(rule), key)
+        )
+        await conn.execute(
+            "UPDATE viewer.alert_call SET waiting=false WHERE follow=%s AND waiting", (key,)
+        )
+    return JSONResponse({})
+
+
 async def off(request: Request) -> JSONResponse:
     """Pause this alert without losing its receipts or changing Following."""
     async with tables(request.app.state.db.edit()) as conn:
         await conn.execute(
-            "UPDATE viewer.follow SET alert_on=false,pending=0 WHERE id=%s",
+            "UPDATE viewer.follow SET alert_on=false,alert=alert-'snoozed_until',pending=0 WHERE id=%s",
             (request.path_params["id"],),
         )
         await conn.execute(
@@ -224,6 +288,7 @@ routes = [
     Route("/alerts/preview", preview, methods=["POST"]),
     Route("/alerts/save", save, methods=["POST"]),
     Route("/alerts/{id:uuid}/seen", seen, methods=["POST"]),
+    Route("/alerts/{id:uuid}/snooze", snooze, methods=["POST"]),
     Route("/alerts/{id:uuid}/off", off, methods=["POST"]),
     Route("/alerts/{id:uuid}", remove, methods=["DELETE"]),
 ]

@@ -177,6 +177,10 @@ To check new results automatically, choose **Create alert** in Search or **Creat
 
 The number beside **Alerts** counts rules with unread matches. The viewer checks about once a minute. Open **Unread** for one summary per rule, even after a large load. Its total counts transmissions and it keeps up to five examples. The viewer uses [reception choices](receptions.md) and groups other tunings. A reload with the same item keys cannot repeat an alert. A new decode can change an item key.
 
+**Edit alert** lets you preview a new condition without losing the unread or seen summary. For a standalone alert you can also rename it or replace the search. If you still follow the search, Following sets the name and scope. Saving keeps the rule on or off as before and sets aside existing matches.
+
+**Snooze for 1 hour** skips matches the worker checks during that hour, even with the browser closed. The worker remembers them so they do not appear on a later check. It resumes automatically, or choose **Resume now**. Snoozing clears pending counts for this rule but cannot recall a digest already queued for delivery.
+
 **Mark seen** moves the displayed summary to **Seen** on all browsers. Each rule keeps the last summary marked seen. If another match has arrived, refresh and check it first. **Turn off** pauses the rule. Open **Off** and preview again to resume without a backlog. **Remove alert** under **Rule details** forgets the alert and its matches. It keeps the original follow if you still follow it. Stopping a follow keeps its alert and alert history. Alerts and follows share a limit of 50 and the same backup.
 
 ### Local webhook
