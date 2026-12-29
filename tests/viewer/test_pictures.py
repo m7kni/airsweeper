@@ -192,6 +192,7 @@ def test_picture_availability_reuses_checks(
         url = f"/api/v1/pictures/{recording.hex}/{key}/image?preview=1"
         colour = client.get(url)
         assert colour.status_code == 200 and client.get(url).content == colour.content
+        assert colour.headers.get_list("cache-control") == ["private, no-store"]
         assert saved == 1, "repeated preview encoded a PNG"
         assert client.get(url + "&view=heat").content != colour.content and saved == 2
         current = False
