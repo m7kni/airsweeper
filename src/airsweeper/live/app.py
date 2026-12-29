@@ -24,7 +24,7 @@ from airsweeper.live.metrics import Metrics
 from airsweeper.live.records import shown
 from airsweeper.live.service import COMMAND, CaptureInterrupted, Refused, Service
 from airsweeper.storage import Folder
-from airsweeper.web.app import Guard
+from airsweeper.web.app import Guard, _same_machine
 
 CALLER = "x-airsweeper-viewer"
 BODY = 4096
@@ -92,12 +92,32 @@ async def status(request: Request) -> JSONResponse:
 
 async def tune(request: Request) -> JSONResponse:
     station = _service(request).station(request.path_params["radio"])
-    body = await _body(request, "hz", "mode", "gain")
+    body = await _body(request, "hz", "mode", "gain", "width_hz", "slot", "squelch_dbfs", "remove")
+    slot = body.get("slot")
+    if slot is not None and (type(slot) is not int or slot not in (0, 1)):
+        raise Refused("bad_value", "Choose slot 0 or 1.", 400)
+    if "remove" in body:
+        if slot != 1 or body["remove"] is not True or len(body) != 2:
+            raise Refused("bad_value", "Only VFO 2 can be removed.", 400)
+        return JSONResponse(await station.remove_second())
+    threshold = _number(body, "squelch_dbfs", -160, 0)
+    if threshold is not None and slot is None:
+        raise Refused("bad_value", "Choose a slot for squelch.", 400)
     hz = _number(body, "hz", 1, 1e11)
     if hz is None or not isinstance(body.get("mode"), str):
         raise Refused("bad_value", "Give hz and mode.", 400)
     gain = _number(body, "gain", -200, 200)
-    return JSONResponse(await station.tune(round(hz), body["mode"], gain))
+    width = _number(body, "width_hz", 500, 200000 if body["mode"] == "wfm" else 20000)
+    return JSONResponse(
+        await station.tune(
+            round(hz),
+            body["mode"],
+            gain,
+            width_hz=round(width) if width else None,
+            slot=slot,
+            squelch_dbfs=threshold if threshold is not None else -160,
+        )
+    )
 
 
 async def release(request: Request) -> JSONResponse:
@@ -138,8 +158,8 @@ async def stop(request: Request) -> JSONResponse:
 
 
 class _EventsResponse(StreamingResponse):
-    def __init__(self, lines: AsyncGenerator[bytes]) -> None:
-        super().__init__(lines, media_type="text/event-stream")
+    def __init__(self, lines: AsyncGenerator[bytes], media_type: str = "text/event-stream") -> None:
+        super().__init__(lines, media_type=media_type)
         self._lines = lines
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -166,6 +186,43 @@ def _event(kind: str, head: dict[str, Any]) -> bytes:
     return f"event: {kind}\ndata: {json.dumps(head)}\n\n".encode()
 
 
+async def waterfall(request: Request) -> Response:
+    """Length-prefixed binary rows. A slow reader only gets the latest spectrum."""
+    if not _same_machine(request):
+        raise Refused("local_only", "Use local streaming on this machine.", 403)
+    station = _service(request).station(request.path_params["radio"])
+
+    async def rows() -> AsyncGenerator[bytes]:
+        with station.events() as feed:
+            while True:
+                message = await feed.get()
+                if message.kind == "released":
+                    return
+                if message.kind == "spectrum":
+                    yield struct.pack("<I", len(message.data)) + message.data
+
+    return _EventsResponse(rows(), media_type="application/octet-stream")
+
+
+async def audio(request: Request) -> Response:
+    """Length-prefixed mono signed little-endian PCM with slot and sample rate."""
+    if not _same_machine(request):
+        raise Refused("local_only", "Use local streaming on this machine.", 403)
+    station = _service(request).station(request.path_params["radio"])
+    if not station.facts:
+        raise Refused("not_tuned", "Tune the radio first.")
+
+    async def packets() -> AsyncGenerator[bytes]:
+        with station.hearing("sound", "second") as queue:
+            while message := await queue.get():
+                head = struct.pack("<BI", message.head["slot"], message.head["rate_hz"])
+                for start in range(0, len(message.data), 3200):
+                    packet = head + message.data[start : start + 3200]
+                    yield struct.pack("<I", len(packet)) + packet
+
+    return _EventsResponse(packets(), media_type="application/octet-stream")
+
+
 def _wav(rate: int) -> bytes:
     """A header for sound without an end."""
     form = struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, 1, rate, 2 * rate, 2, 16)
@@ -176,6 +233,8 @@ async def sound(request: Request) -> Response:
     station = _service(request).station(request.path_params["radio"])
     if not station.facts:
         raise Refused("not_tuned", "Tune the radio first.")
+    if station.facts["mode"] == "wfm":
+        raise Refused("metadata_only", "WFM has no programme audio.")
     rate = station.facts["sound_hz"]
 
     async def pieces() -> AsyncIterator[bytes]:
@@ -232,6 +291,8 @@ def create_app(
     routes = [
         Route("/v1/status", status),
         Route(f"{radio}/events", events),
+        Route(f"{radio}/waterfall", waterfall),
+        Route(f"{radio}/audio", audio),
         Route(f"{radio}/sound", sound),
         Route(f"{radio}/tune", tune, methods=["POST"]),
         Route(f"{radio}/release", release, methods=["POST"]),
@@ -265,6 +326,8 @@ def serve(
         port=config.live.port,
         fd=fd,
         http="h11",  # the viewer speaks HTTP/1.0, which this server answers without chunks
+        ws="none",  # sockets terminate at the viewer
+        proxy_headers=False,  # local streams require the actual loopback peer
         log_level="warning",
         access_log=False,
         server_header=False,

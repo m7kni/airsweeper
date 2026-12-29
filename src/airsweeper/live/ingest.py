@@ -23,9 +23,15 @@ def ingest(source: Path, result: Path, hz: int, mode: str) -> None:
     dsn = listen_search.private(Path(os.environ["AIRSWEEPER_LIVE_DSN_FILE"]))
     meta = read_meta(source)
     # Measure the tuned channel without exporting audio, messages or identities.
-    detector = {"am": "am-voice", "nfm": "nfm-voice", "usb": "ssb-voice", "lsb": "ssb-voice"}[mode]
-    width = {"am": 12000, "nfm": 12500, "usb": 6000, "lsb": 6000}[mode]
-    channels = [f"{hz}:{width}:{name}" for name in ("observe", detector)]
+    width, readers = {
+        "am": (12000, ("observe", "am-voice")),
+        "nfm": (12500, ("observe", "nfm-voice")),
+        "usb": (6000, ("observe", "ssb-voice")),
+        "lsb": (6000, ("observe", "ssb-voice")),
+        "cw": (500, ("observe",)),
+        "wfm": (200_000, ("observe",)),
+    }[mode]
+    channels = [f"{hz}:{width}:{name}" for name in readers]
     recording.record(
         {"release": __version__},
         {"metadata": str(source), "channels": channels},

@@ -81,7 +81,7 @@ _ROWS = arr(ref("CoverageRow"))
 _QUOTE = S | {"description": "Pass the current preview quote unchanged to meaning/index."}
 _STAMP = nullable(S) | {"description": "Database timestamp with offset, or null if unknown."}
 
-_MODE = enum("am", "nfm", "usb", "lsb")
+_MODE = enum("am", "nfm", "usb", "lsb", "cw", "wfm")
 _WHEN = either(T, enum(""))
 _LIVE = {
     "id": S,
@@ -144,7 +144,17 @@ SCHEMAS = {
         centre_hz=nullable(I),
         rate_hz=nullable(I),
         gain=nullable(N),
-        optional={"gains": arr(N), "rates": arr(I), "usable_hz": nullable(I)},
+        optional={
+            "gains": arr(N),
+            "rates": arr(I),
+            "usable_hz": nullable(I),
+            "width_hz": nullable(I),
+            "squelch_dbfs": nullable(N),
+            "second": nullable(obj(hz=I, mode=_MODE, width_hz=I, squelch_dbfs=N)),
+            "levels": nullable(arr(obj(dbfs=N, squelched=B))),
+            "vfo": nullable(B),
+            "overload": nullable(B),
+        },
         low_hz=nullable(I),
         high_hz=nullable(I),
         recording=nullable(S),
@@ -360,6 +370,10 @@ OPERATIONS = {
         "By default combine word and vector rankings. Set hybrid to false for vectors alone. "
         "Returns up to 50 different texts. Pass after with the same search for more.",
     ),
+    "GET /live/marks": op(
+        obj(bands=arr(obj(low=I, high=I, name=S)), signals=arr(obj(hz=I, type=S))),
+        query={"low": required(_WHOLE), "high": required(_WHOLE)},
+    ),
     "GET /events": op(
         S,
         media="text/event-stream",
@@ -373,7 +387,7 @@ OPERATIONS = {
             checked=T,
             radios=arr(ref("LiveRadio")),
             recordings=arr(ref("LiveRecording")),
-            optional={"warning_s": N, "longest_s": N},
+            optional={"warning_s": N, "longest_s": N, "live_streams": B},
         ),
         description="If unavailable, both lists are empty. Live commands accept up to 4096 bytes of JSON.",
     ),
@@ -393,10 +407,18 @@ OPERATIONS = {
     ),
     "POST /live/radios/{radio}/tune": op(
         ref("LiveRadio"),
-        body=obj(
-            hz=N | {"minimum": 1, "maximum": 100_000_000_000},
-            mode=_MODE,
-            optional={"gain": nullable(N | {"minimum": -200, "maximum": 200})},
+        body=either(
+            obj(
+                hz=N | {"minimum": 1, "maximum": 100_000_000_000},
+                mode=_MODE,
+                optional={
+                    "gain": nullable(N | {"minimum": -200, "maximum": 200}),
+                    "width_hz": I,
+                    "slot": I | {"minimum": 0, "maximum": 1},
+                    "squelch_dbfs": N | {"minimum": -160, "maximum": 0},
+                },
+            ),
+            obj(slot=I | {"const": 1}, remove=B | {"const": True}),
         ),
     ),
     "POST /live/radios/{radio}/release": op(ref("LiveRadio"), body=obj()),

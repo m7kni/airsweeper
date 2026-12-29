@@ -45,6 +45,7 @@ edit_dsn_file = ""         # another for edits; empty turns editing off
 copies = ""                # private folder for cleaned copies and exports, separate from all roots
 cleaner = []               # Python and model for cleaned copies, see "Give the viewer its files"
 live = ""                  # address of a live radio service, such as "http://192.0.2.10:8091"
+live_streams = false        # opt in only when both services use loopback
 
 [viewer.ml]                # optional local waveform comparison, outside the image
 waveform_directory = ""    # trusted tools directory, empty turns off comparison
@@ -143,6 +144,7 @@ The following settings use the table names shown above. There is no default loca
 | `viewer.embedding_file` | `""` | Private settings for [meaning search](viewer/search-coverage.md). Empty leaves the service unavailable. |
 | `viewer.cleaner` | `[]` | The Python program and the model file that make cleaned copies. Empty turns cleaning off. |
 | `viewer.live` | `""` | Address of a live radio service. See [Use live radio](viewer/live.md). |
+| `viewer.live_streams` | `false` | Enable [local streaming](viewer/live.md#local-streaming) for a browser, viewer and live service on the same computer. |
 | `live.listen` | `127.0.0.1` | Listen address of the live service. `AIRSWEEPER_LISTEN` overrides it. |
 | `live.port` | `8091` | Port of the live service. |
 | `live.hosts` | `[]` | Additional host names accepted by the live service. |

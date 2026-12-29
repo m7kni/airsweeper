@@ -131,6 +131,7 @@ class Viewer:
     copies: str = ""
     cleaner: tuple[str, ...] = ()
     live: str = ""
+    live_streams: bool = False
     export_limit_bytes: int = EXPORT_LIMIT_BYTES
     map_file: str = ""
     alert_webhook: str = ""

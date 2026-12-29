@@ -164,7 +164,20 @@ class Station:
             warning = {"at": _iso(soon), "message": message}
         facts = {
             name: self.facts.get(name)
-            for name in ("hz", "mode", "centre_hz", "rate_hz", "gain", "usable_hz")
+            for name in (
+                "hz",
+                "mode",
+                "centre_hz",
+                "rate_hz",
+                "gain",
+                "usable_hz",
+                "width_hz",
+                "squelch_dbfs",
+                "second",
+                "vfo",
+                "levels",
+                "overload",
+            )
         }
         return {
             "radio": self.radio.label,
@@ -220,13 +233,23 @@ class Station:
         if self.due:
             raise Refused("planned", "A planned recording has this radio.")
 
-    async def tune(self, hz: int, mode: str, gain: float | None) -> dict[str, Any]:
+    async def tune(self, hz: int, mode: str, gain: float | None, **options: Any) -> dict[str, Any]:
         async with self._turn:
             self._look()
             self._free_for_live()
-            await self._open()
-            await self._ask("tune", hz=hz, mode=mode, gain=gain)
+            if options.get("slot") == 1:
+                self._require_open()
+            else:
+                await self._open()
+            await self._ask("tune", hz=hz, mode=mode, gain=gain, **options)
             self._used = time.monotonic()
+            return self.status()
+
+    async def remove_second(self) -> dict[str, Any]:
+        async with self._turn:
+            self._look()
+            self._free_for_live()
+            await self._ask("remove_second")
             return self.status()
 
     async def record(self, seconds: float) -> Recording:
@@ -417,6 +440,8 @@ class Station:
                     self._opened.set_result(None)
             case "tuned":
                 self.facts = head
+            case "meters":
+                self.facts.update(head)
             case "reply":
                 future = self._asked.get(head["to"])
                 if future and not future.done():

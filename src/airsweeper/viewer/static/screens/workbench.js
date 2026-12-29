@@ -310,6 +310,7 @@ function build(view, ctx, source) {
   view.replaceChildren(...ctx.head(item ? `${label(item)} · ${mhz(item.freq_hz)} · ${full(start)}` : `Recording from ${full(start)}`,
     anchor("Recording details", link("recordings", { filters: { recording } }), { cls: "btn small" })),
   h("div", { class: "wb-toolbar acts" }, tools,
+    anchor("Tune live", link("live", { filters: { hz: item?.freq_hz ?? Math.round((startView.f0 + startView.f1) / 2) } }), { cls: "btn small" }),
     h("div", { class: "seg", role: "group", "aria-label": "Zoom" },
       button("+", () => zoom(0.5), { aria: "Zoom in" }),
       button("−", () => zoom(2), { aria: "Zoom out" }),

@@ -7,10 +7,12 @@ from starlette.datastructures import Headers
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.websockets import WebSocket
 
 from airsweeper.viewer import api
 from airsweeper.viewer.auth import Action, Policy, Role, permits
 from airsweeper.viewer.errors import Problem
+from airsweeper.web.app import _same_machine
 
 
 def _token(headers: Headers) -> str | None:
@@ -75,7 +77,9 @@ class Access:
         limits: dict[str, int],
         *,
         mcp_enabled: bool = False,
+        live_streams: bool = False,
     ) -> None:
+        self.live_streams = live_streams
         self.app = app
         self.mcp_enabled = mcp_enabled
         self.policy = policy
@@ -135,6 +139,21 @@ class Access:
         return None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "websocket":
+            # A handshake is a read, but not a public one. Share the HTTP grant and quota.
+            request = Request({**scope, "type": "http", "method": "GET"})
+            headers = request.headers
+            scheme = "https" if scope.get("scheme") == "wss" else "http"
+            if (
+                not self.live_streams
+                or not request.url.path.startswith(api.PREFIX + "/live/radios/")
+                or len(headers.getlist("host")) != 1
+                or not _same_machine(request)
+                or headers.getlist("origin") != [f"{scheme}://{headers['host']}"]
+                or self._check(request) is not None
+            ):
+                await WebSocket(scope, receive, send).close()
+                return
         if scope["type"] == "http" and (reply := self._check(Request(scope))):
             await reply(scope, receive, send)
             return

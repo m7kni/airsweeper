@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import ssl
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
@@ -121,6 +121,24 @@ class Live:
             method, path, b"" if body is None else json.dumps(body).encode(), control=True
         )
         return await self._read(reply)
+
+    async def frames(self, path: str) -> AsyncGenerator[bytes]:
+        """Read bounded length-prefixed frames from the configured service."""
+        reply = await self._send("GET", path)
+        try:
+            if reply.status != 200 or reply.kind != "application/octet-stream":
+                raise off()
+            while True:
+                async with asyncio.timeout(SILENCE_S):
+                    size = int.from_bytes(await reply.reader.readexactly(4), "little")
+                    if not 0 < size <= 32792:
+                        raise off()
+                    frame = await reply.reader.readexactly(size)
+                yield frame
+        except (OSError, TimeoutError, EOFError) as error:
+            raise off() from error
+        finally:
+            reply.close()
 
     async def stream(self, path: str, kind: str) -> AsyncIterator[bytes]:
         """Open a stream. It ends when the service ends it, and when the link is lost."""

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from airsweeper.config import Radio
-from airsweeper.live import dsp, guard
+from airsweeper.live import dsp, guard, vfo, waterfall
 from airsweeper.live.continuous import Continuous
 from airsweeper.plan import BYTES, reach
 from airsweeper.sources import Locked, SourceError, lock, open_source
@@ -32,7 +32,7 @@ from airsweeper.sources.session import SessionConfig
 LISTEN_S = 600.0  # rtl_sdr can only count so far, so listening goes on in pieces
 STALL_S = 10.0  # without samples: the radio was unplugged, or its driver hangs
 STOP_S = 6.0  # for a driver to stop. A plan does not wait this long: it stops the whole process
-SPECTRUM_S = 0.2
+ROWS_PER_SECOND = 16
 CHUNK = 1 << 20
 AHEAD_S = 0.5  # an invented radio can be faster than time
 BEHIND_S = 0.5  # then sound and spectrum are skipped, because the recording matters more
@@ -162,8 +162,13 @@ class Session:
         self.stream: Stream | Continuous | None = None
         self.files: Files | None = None
         self.sound: dsp.Sound | None = None
+        self.bank: vfo.Bank | None = None
+        self.second: dict[str, Any] | None = None
+        self.next_meter = 0.0
+        self.overload_until = 0.0
         self.rest = b""
         self.spectrum: dsp.Spectrum
+        self.sequence = 0
         self.typed = b""
         self.why = ""  # set when it is time to go
 
@@ -180,8 +185,10 @@ class Session:
     def tune(self, order: dict[str, Any]) -> dict[str, Any]:
         """Listen at a frequency. Only moving inside what is already received leaves a recording alone."""
         hz, mode = order["hz"], order["mode"]
-        if mode not in dsp.WIDTHS:
-            raise Refusal(f"mode must be one of {', '.join(dsp.WIDTHS)}")
+        slot = order.get("slot")
+        widths = vfo.WIDTHS if slot is not None else dsp.WIDTHS
+        if mode not in widths:
+            raise Refusal(f"mode must be one of {', '.join(widths)}")
         low, high = reach(self.radio, self.info)
         if self.radio.driver == "airspyhf":
             if hz <= 31_000_000:
@@ -194,7 +201,13 @@ class Session:
         rate = self.radio.rate_hz or min(self.info.rates)
         gain = self._gain(order.get("gain"))
         now = self.tuning
-        room = (self.info.usable_hz(rate) - dsp.WIDTHS[mode]) / 2
+        width = order.get("width_hz") or widths[mode]
+        if mode == "wfm" and width != widths[mode]:
+            raise Refusal("WFM uses a fixed bandwidth")
+        if mode != "wfm" and not 500 <= width <= (6000 if mode in ("lsb", "usb", "cw") else 20000):
+            raise Refusal("invalid passband width")
+        usable = self.info.usable_hz(rate)
+        room = usable / 2 - (width if mode in ("lsb", "usb") else width / 2)
         if room <= 0:
             raise Refusal("the rate of this radio is too low to listen")
         inside = bool(now) and abs(hz - now["centre_hz"]) <= room and gain == now["gain"]
@@ -202,8 +215,27 @@ class Session:
             raise Refusal(
                 f"recording {self.files.id} is running on this radio, and this would spoil it"
             )
+        channel = {
+            "hz": hz,
+            "mode": mode,
+            "width_hz": width,
+            "squelch_dbfs": order.get("squelch_dbfs", -160),
+        }
+        if slot == 1:
+            if not inside or not self.bank:
+                raise Refusal("tune VFO 1 first and choose a channel inside its band")
+            try:
+                self.bank.tune(1, **channel)
+            except ValueError as error:
+                raise Refusal(str(error)) from error
+            self.second = channel
+            self.say("tuned", sound_hz=dsp.SOUND_HZ, **self._facts())
+            return self._facts()
+        if self.second and not inside:
+            raise Refusal("remove VFO 2 before changing the radio band or gain")
+        target: dict[str, Any]
         if inside:
-            self.tuning = now | {"hz": hz, "mode": mode}
+            target = now | channel
         else:
             # beside the centre, where the radio has a spike of its own
             centre = round(hz + room / 4)
@@ -212,14 +244,33 @@ class Session:
                 centre = self.radio.ka9q_centre_hz
                 if abs(hz - centre) > room:
                     raise Refusal("outside the fixed ka9q channel")
-            self.tuning = {
-                "hz": hz,
-                "mode": mode,
+            target = {
+                **channel,
                 "centre_hz": centre,
                 "rate_hz": rate,
                 "gain": gain,
             }
+        if slot is not None or self.bank:
+            try:
+                bank = (
+                    self.bank
+                    if inside and self.bank
+                    else vfo.Bank(target["centre_hz"], rate, round(usable))
+                )
+                bank.tune(0, **channel)
+            except ValueError as error:
+                raise Refusal(str(error)) from error
+            self.bank = bank
+        self.tuning = target
         self._listen(restart=not inside)
+        return self._facts()
+
+    def remove_second(self, _order: dict[str, Any]) -> dict[str, Any]:
+        if not self.bank:
+            raise Refusal("no VFO is running")
+        self.bank.remove(1)
+        self.second = None
+        self.say("tuned", sound_hz=dsp.SOUND_HZ, **self._facts())
         return self._facts()
 
     def _gain(self, wanted: float | None) -> float:
@@ -238,6 +289,8 @@ class Session:
             "usable_hz": usable,
             "format": self.info.format,
             "full_scale": self.info.full_scale,
+            "second": self.second,
+            "vfo": bool(self.bank),
         }
 
     def record(self, order: dict[str, Any]) -> dict[str, Any]:
@@ -294,12 +347,33 @@ class Session:
                 seconds = self.files.seconds if self.files else LISTEN_S
                 self.stream = Stream(self.source, self.tuning, seconds)
             self.rest = b""
-            self.spectrum = dsp.Spectrum(round(self.tuning["rate_hz"] * SPECTRUM_S))
+        if restart or (self.bank and self.sound):
+            # Legacy clients still see 200 ms rows. Slot tuning opts into faster rows.
+            rows_per_second = ROWS_PER_SECOND if self.bank else 5
+            self.spectrum = dsp.Spectrum(round(self.tuning["rate_hz"] / rows_per_second))
+            self.sound = None
         rate = self.tuning["rate_hz"]
+        if self.bank:
+            if restart:
+                self._reset_bank()
+            self.say("tuned", sound_hz=dsp.SOUND_HZ, **self._facts())
+            return
         self.sound = dsp.Sound(
-            rate, self.tuning["hz"] - self.tuning["centre_hz"], self.tuning["mode"]
+            rate,
+            self.tuning["hz"] - self.tuning["centre_hz"],
+            self.tuning["mode"],
+            self.tuning["width_hz"],
         )
         self.say("tuned", sound_hz=self.sound.rate_hz, **self._facts())
+
+    def _reset_bank(self) -> None:
+        rate = self.tuning["rate_hz"]
+        self.bank = vfo.Bank(self.tuning["centre_hz"], rate, round(self.info.usable_hz(rate)))
+        self.bank.tune(
+            0, **{name: self.tuning[name] for name in ("hz", "mode", "squelch_dbfs", "width_hz")}
+        )
+        if self.second:
+            self.bank.tune(1, **self.second)
 
     def _quiet(self) -> None:
         stream, self.stream = self.stream, None
@@ -329,7 +403,7 @@ class Session:
         )
 
     def _samples(self, data: bytes) -> None:
-        assert self.stream and self.sound
+        assert self.stream
         if self.files:
             if not self.files.told:
                 self.files.told = True
@@ -356,6 +430,9 @@ class Session:
         if self.stream.ahead(self.unit * self.tuning["rate_hz"]) < -BEHIND_S:
             self.rest = b""
             self.spectrum.reset()
+            if self.bank and self.next_meter:
+                self.next_meter = 0
+                self._reset_bank()
             whole = self.stream.bytes % self.unit
             self.rest = data[len(data) - whole :] if whole else b""
             return
@@ -363,15 +440,50 @@ class Session:
         whole = len(data) // self.unit * self.unit
         self.rest = data[whole:]
         iq = dsp.samples(data[:whole], self.info.format, self.info.full_scale)
-        if sound := self.sound.feed(iq):
-            self.say("sound", sound)
+        if self.bank:
+            if iq.size and (abs(iq.real).max() >= 0.99 or abs(iq.imag).max() >= 0.99):
+                self.overload_until = time.monotonic() + 3
+            for frames in self.bank.feed(iq):
+                for slot, frame in frames.items():
+                    if frame.pcm:
+                        self.say(
+                            "second" if slot else "sound",
+                            frame.pcm,
+                            slot=slot,
+                            rate_hz=frame.rate_hz,
+                        )
+                now = time.monotonic()
+                if now >= self.next_meter:
+                    self.next_meter = now + 0.2
+                    self.say(
+                        "meters",
+                        overload=now < self.overload_until,
+                        levels=[
+                            {"dbfs": round(f.dbfs, 1), "squelched": f.squelched}
+                            for f in frames.values()
+                        ],
+                    )
+        elif self.sound and (sound := self.sound.feed(iq)):
+            self.say("sound", sound, slot=0, rate_hz=self.sound.rate_hz)
         for peak, mean in self.spectrum.feed(iq):
             self._row(peak, mean)
 
     def _row(self, peak: list[int], mean: list[int]) -> None:
-        half = self.tuning["rate_hz"] // 2
+        rate = self.tuning["rate_hz"]
         centre = self.tuning["centre_hz"]
-        self.say("spectrum", low_hz=centre - half, high_hz=centre + half, db=peak, mean=mean)
+        wire = waterfall.encode_frame(
+            sequence=self.sequence, centre_hz=centre, rate_hz=rate, peak_db=peak, mean_db=mean
+        )
+        self.say(
+            "spectrum",
+            wire,
+            low_hz=centre - rate // 2,
+            high_hz=centre + rate // 2,
+            db=peak,
+            mean=mean,
+            sequence=self.sequence,
+        )
+        self.sequence = (self.sequence + 1) % (1 << 32)
 
     def _turn(self) -> None:
         """Take what the radio has, for a moment."""
@@ -418,7 +530,13 @@ class Session:
         *lines, self.typed = (self.typed + data).split(b"\n")
         for line in lines:
             order = json.loads(line)
-            do = {"tune": self.tune, "record": self.record, "stop": self.stop, "close": self.close}
+            do = {
+                "tune": self.tune,
+                "remove_second": self.remove_second,
+                "record": self.record,
+                "stop": self.stop,
+                "close": self.close,
+            }
             try:
                 self.say("reply", to=order["number"], answer=do[order["do"]](order))
             except Refusal as error:

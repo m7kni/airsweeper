@@ -23,7 +23,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from airsweeper import __version__, diagnostics
-from airsweeper.config import Viewer
+from airsweeper.config import ConfigError, Viewer
 from airsweeper.viewer import api, mcp_http, mcp_services, openapi, paging, worker
 from airsweeper.viewer.access import Access
 from airsweeper.viewer.api.events import Notices
@@ -251,7 +251,7 @@ def create_app(
     middleware = [Middleware(WriteCheck), Middleware(StopWhenDropped)]
     if settings.paging_key is not None:
         middleware.insert(0, Middleware(_PagingKey, key=settings.paging_key))
-    if settings.auth or settings.rate_limits:
+    if settings.auth or settings.rate_limits or settings.live_streams:
         middleware.insert(
             0,
             Middleware(
@@ -259,6 +259,7 @@ def create_app(
                 policy=settings.auth,
                 limits=settings.rate_limits,
                 mcp_enabled=settings.mcp_enabled,
+                live_streams=settings.live_streams,
             ),
         )
     app = Starlette(
@@ -293,6 +294,8 @@ def create_app(
 def serve(viewer: Viewer, base: Path) -> None:
     settings = resolve(viewer, base, auth_supported=True)
     listen = os.environ.get("AIRSWEEPER_LISTEN") or settings.listen
+    if settings.live_streams and listen not in ("127.0.0.1", "::1", "localhost"):
+        raise ConfigError("viewer.live_streams needs a loopback listener")
     shown = "127.0.0.1" if listen in ("0.0.0.0", "::") else listen
     print(f"the viewer is at http://{shown}:{settings.port}/", flush=True)
     notices = Notices(settings.read_dsn)
@@ -312,7 +315,12 @@ def serve(viewer: Viewer, base: Path) -> None:
             log_level="warning",
             access_log=False,
             # Access needs the socket peer, not a forwarded address.
-            proxy_headers=not (settings.auth or settings.rate_limits or settings.mcp_enabled),
+            proxy_headers=not (
+                settings.auth
+                or settings.rate_limits
+                or settings.mcp_enabled
+                or settings.live_streams
+            ),
             server_header=False,
         )
         Server(config).run()

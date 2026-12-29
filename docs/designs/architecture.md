@@ -631,6 +631,10 @@ The original proposal begins at [Overview](#overview). Its interface sketches, m
 verification plans record the approved design. For current commands and limits see [Day to day](../operations.md)
 and [Settings](../configuration.md). The following notes describe departures from the original design.
 
+*   **Live monitoring.** The optional [live service](../viewer/live.md) owns the radio and yields to planned captures.
+    For local streaming the viewer relays length-prefixed binary messages over read-only WebSockets.
+    The radio computes peak and mean together on the sample clock. Slow spectrum readers lose old rows rather than delaying capture.
+    Commands still use the viewer's checked HTTP path. Native clients can keep using events and WAV.
 *   **Local band plans.** A local file replaces the selected pack's frequency ranges, not its reference tables.
     Local and bundled files use the same validation. The supervisor and analyser pass the selected file to their
     children, and the page loads it at startup.

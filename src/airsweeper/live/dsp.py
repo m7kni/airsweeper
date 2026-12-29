@@ -142,6 +142,7 @@ class Sound:
         rate_hz: int,
         offset_hz: float,
         mode: str,
+        width_hz: int | None = None,
         *,
         carrier_squelch_dbfs: float | None = None,
         noise_squelch_dbfs: float | None = None,
@@ -171,16 +172,17 @@ class Sound:
         self._past = np.zeros(len(self._taps) - 1, np.complex64)
         self._waiting = np.zeros(0, np.complex64)
         self._sign = {"usb": 1, "lsb": -1}.get(mode, 0)
+        width = width_hz or WIDTHS[mode]
         self._iq_dc = np.complex64(iq_dc) if iq_dc is not None else None
         self._dc_block = None
         # Before mixing, the hardware spike is still at zero even after the first decimation.
         # Do not blindly notch a wanted AM or FM carrier at (or very close to) hardware DC.
         beside_dc = abs(offset_hz) >= 5 * _IQ_DC_HZ
-        if iq_dc is None and abs(offset_hz) <= WIDTHS[mode] / 2 and (self._sign or beside_dc):
+        if iq_dc is None and abs(offset_hz) <= width / 2 and (self._sign or beside_dc):
             self._dc_block = signal.butter(1, _IQ_DC_HZ, "high", fs=middle, output="sos")
         self._dc_state = np.zeros((1, 2), dtype=np.complex128)
-        self._shift = -2j * np.pi * self._sign * 1600 / middle
-        cut = 1450 if self._sign else WIDTHS[mode] / 2
+        self._shift = -2j * np.pi * self._sign * (width / 2 + 100) / middle
+        cut = width / 2 - (50 if self._sign else 0)
         self._channel = signal.butter(7, cut, fs=middle, output="sos")
         self._channel_state = np.zeros((len(self._channel), 2), np.complex128)
         self._tone = signal.butter(4, 3400, fs=middle, output="sos")
