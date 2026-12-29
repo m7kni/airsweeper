@@ -230,6 +230,8 @@ def create_app(settings: Settings, *, notices: Notices | None = None) -> ASGIApp
     guard = Guard(
         app, settings.hosts, refused=_FOREIGN_HOST.body, loopback_only=True, collector_origin=origin
     )
+    # Only the viewer shares one local audio response between playback and the waveform.
+    guard.headers["content-security-policy"] += "; media-src 'self' blob:"
     return (
         RequestTelemetry(guard, api_routes, probes, process, signals)
         if signals and process

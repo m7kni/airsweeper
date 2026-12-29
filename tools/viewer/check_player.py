@@ -424,6 +424,8 @@ def silence(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     }""")
     play(page, late)
     reaches(page, 2.5)
+    first = page.evaluate(f"{AUDIO}.src")
+    assert first.startswith("blob:")
     until(
         page,
         """() => {
@@ -441,8 +443,7 @@ def silence(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     says(page, "The end of the queue.")
     assert len(requests) == 1
     assert f"/api/v1/items/{key['ex-night-late']}/audio?" in requests[0]
-    first = page.evaluate(f"{AUDIO}.src")
-    assert first.startswith("blob:")
+    assert first in page.evaluate("released"), "the last call must release its audio at the end"
     began = time.monotonic()
     press(page, "Play from the start")
     says(page, "The end of the queue.")
@@ -458,10 +459,14 @@ def silence(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     reaches(page, 0.2)
     second = page.evaluate(f"{AUDIO}.src")
     assert second.startswith("blob:") and second != first
-    assert first in page.evaluate("released")
+    play(page, late)
+    reaches(page, 0.2)
+    third = page.evaluate(f"{AUDIO}.src")
+    assert third.startswith("blob:") and third != second
+    assert second in page.evaluate("released"), "changing call must release the old audio"
     press(page, "Clear the queue and close the player")
     expect(player(page)).to_be_hidden()
-    assert second in page.evaluate("released")
+    assert third in page.evaluate("released"), "closing the player must release its audio"
     assert page.evaluate("violations") == []
 
 
