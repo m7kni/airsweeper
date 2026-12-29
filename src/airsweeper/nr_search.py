@@ -22,6 +22,20 @@ def secondary(sector):
     )
 
 
+def _timing_peaks(power):
+    """Take up to four PSS peaks, suppressing one 18-sample prefix either side."""
+    peaks = []
+    # This correlation row is scratch space. Nearby samples of one strong
+    # arrival must not use up the budget for cells with other timings.
+    for _ in range(4):
+        peak = int(power.argmax())
+        if not power[peak]:
+            break
+        peaks.append(peak)
+        power[max(0, peak - 18) : peak + 19] = 0
+    return np.asarray(peaks, dtype=int)
+
+
 def _window_syncs(iq, rate, centre, refs):
     """Find paired sync sequences on the TS 38.104 §5.4.3 global raster."""
     n = 256
@@ -42,7 +56,9 @@ def _window_syncs(iq, rate, centre, refs):
             for k, row in enumerate(corr):
                 # The three remaining SSB symbols must fit in this same window.
                 valid = row[: length - (3 * 274 + n) + 1]
-                t = np.argpartition(valid, -8)[-8:]
+                t = _timing_peaks(valid)
+                if not t.size:
+                    continue
                 grid = fft.fft(y[t[:, None, None] + np.array([0, 548])[:, None] + np.arange(n)])[
                     :, :, np.arange(-64, 63)
                 ]
@@ -50,12 +66,10 @@ def _window_syncs(iq, rate, centre, refs):
                 score = abs(z @ secondary(k).T) / (
                     np.linalg.norm(z, axis=1)[:, None] * np.sqrt(127) + 1e-12
                 )
-                r, group = np.unravel_index(score.argmax(), score.shape)
-                if score[r, group] > 0.45:
-                    # Differential SSS scores can tie throughout the prefix.
-                    # Use the PSS peak to locate the useful symbol in that case.
-                    tied = t[(score[:, group] > 0.45) & (abs(t - t[r]) <= 18)]
-                    yield freq, int(group) * 3 + k, int(tied[row[tied].argmax()]), y
+                for peak, scores in zip(t, score, strict=True):
+                    group = int(scores.argmax())
+                    if scores[group] > 0.45:
+                        yield freq, group * 3 + k, int(peak), y
 
 
 def polar(llr, info):

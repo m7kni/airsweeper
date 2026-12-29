@@ -60,6 +60,20 @@ def test_search_ssb(tmp_path, capsys, starts, damaged):
         }
 
 
+@pytest.mark.parametrize("bad_neighbour", [False, True])
+def test_cells_sharing_primary_sequence(bad_neighbour):
+    # Both cells transmit in the same window, on the same raster frequency.
+    # The weaker cell shares the primary sequence but has its own timing.
+    iq = np.zeros(307200, np.complex64)
+    strong = nr_broadcast(613)
+    weak = nr_broadcast(616, bad_crc=bad_neighbour)
+    iq[812 : 812 + strong.size] = strong
+    iq[38400 : 38400 + weak.size] = 0.25 * weak
+    cells = checked_blocks(iq, 7680000, 1800150000)
+    expected = [613] if bad_neighbour else [613, 616]
+    assert sorted(pci for _, pci, *_ in cells) == expected
+
+
 def test_late_block_time_includes_window_offset():
     # A damaged earlier copy must not hide the last complete block. The
     # final window starts between millisecond boundaries in this recording.
