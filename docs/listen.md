@@ -990,10 +990,6 @@ its length fits and no checked terminator separates the runs. A file that
 fits nowhere does not set a time limit on its neighbours.
 
 Rows without run times keep the original start and duration estimate.
-If every possible placement has a checked restriction for that slot and
-both addresses, and none has a conflicting clear link, the reader withholds
-the file without choosing a start. When no length fits it checks every run
-not ruled out by identity. This check never declares a file clear.
 
 Where the start is uncertain, and for other dsd-fme modes, the first call
 follows RF onset or the first sync after a long carrier. Later WAVs in a slot

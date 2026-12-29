@@ -2317,75 +2317,6 @@ def summarise_headers(events, rate):
     return [event for i, event in enumerate(output) if i not in merged]
 
 
-def _all_restricted(call, rows, tx):
-    """Additional veto only. Neither choose a start nor infer clear from a failed fit."""
-    if (
-        not isinstance(rows, _Rows)
-        or not call.wav
-        or call.encrypted is not None
-        or call.voice_runs
-        or call.basis not in ("onset", "elapsed")
-        or call.slot not in (1, 2)
-        or call.source in ("", "0")
-        or call.talkgroup in ("", "0")
-    ):
-        return False
-    syncs = [s for s in rows.voice_sync[call.slot] if tx.first <= s < tx.stop]
-    if not syncs:
-        return False
-    checked = [
-        (delay, check, link)
-        for delay, check, link in rows
-        if check
-        and tx.first <= round(delay * RATE) < tx.stop
-        and link.get("slot") == call.slot
-        and link.get("type") in ("voice link header", "voice link terminator", "privacy header")
-    ]
-    if not any(link.get("protected") for _, _, link in checked):
-        return False
-    candidate = corroborate(call, checked)
-    if candidate is None:
-        return False
-    runs = _voice_runs(syncs, checked, call.slot)
-    # These rows already use the cut clock. Ignore other files and their order.
-    options = [(i, j) for i, j, _, _ in _placements(candidate, runs, 0)]
-    pair = call.source, call.talkgroup
-    evidence = []
-    for start, count, _, _ in runs:
-        stop = start + round(count * 0.36 * RATE)
-        links = [
-            link
-            for delay, _, link in checked
-            if start - round(0.184 * RATE) <= round(delay * RATE) < stop
-        ]
-        named = [
-            link
-            for link in links
-            if link.get("source") not in (None, "", 0, "0")
-            and link.get("destination") not in (None, "", 0, "0")
-        ]
-        identities = {(str(link["source"]), str(link["destination"])) for link in named}
-        if len(identities) > 1:
-            return False
-        if identities and pair not in identities:
-            evidence.append(None)  # checked evidence of a different call
-            continue
-        positive = any(
-            link.get("protected") and matches_identity(candidate, link) for link in named
-        )
-        clear = any(not link.get("protected") for link in named)
-        evidence.append((positive, clear))
-    if not options:
-        options = [(i, i + 1) for i, item in enumerate(evidence) if item is not None]
-    for start, end in options:
-        possible = evidence[start:end]
-        if any(item is None or item[1] for item in possible) or not any(
-            item and item[0] for item in possible
-        ):
-            return False
-    return bool(options)
-
-
 def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
     """Assign each checked indication to at most one call on the recording clock.
 
@@ -2470,11 +2401,6 @@ def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
         ]
         for delay, link in protected:
             assign(delay, link, candidates)
-    parts = []
-    for call, links in zip(decoded, assigned, strict=True):
-        voice, fields = _voice_metadata(call, links)
-        if voice.encrypted is None and _all_restricted(call, rows, tx):
-            voice = replace(voice, encrypted=True, wav=None)
-            fields["privacy_evidence"] = "all possible voice runs"
-        parts.append((voice, fields))
-    return parts + _combine_headers(separate, timeline, defer_until_store)
+    return [
+        _voice_metadata(call, links) for call, links in zip(decoded, assigned, strict=True)
+    ] + _combine_headers(separate, timeline, defer_until_store)
