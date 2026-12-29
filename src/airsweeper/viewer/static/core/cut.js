@@ -1,6 +1,6 @@
-import { download } from "../core/api.js";
-import { h } from "../core/dom.js";
-import { button } from "../core/parts.js";
+import { download } from "./api.js";
+import { h } from "./dom.js";
+import { button } from "./parts.js";
 
 /** Read the current selection at click time, including keyboard edits and cursor drags. */
 export function cut(label, recording, guard, selection, signal) {

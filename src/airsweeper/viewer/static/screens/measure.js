@@ -1,4 +1,4 @@
-import { cut } from "../actions/cut.js";
+import { cut } from "../core/cut.js";
 import { bookmarks } from "../actions/bookmark.js";
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
