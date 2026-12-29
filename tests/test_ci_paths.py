@@ -222,7 +222,12 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
             ),
             SMOKE,
         ),
-        (("src/airsweeper/detectors/ofdm.py", "tests/detectors/test_ofdm.py"), FULL - {"browser"}),
+        pytest.param(("src/airsweeper/detectors/cellular.py",), SMOKE, id="station-cellular"),
+        pytest.param(
+            ("src/airsweeper/detectors/ofdm.py", "tests/detectors/test_ofdm.py"),
+            SMOKE,
+            id="station-ofdm",
+        ),
     ],
 )
 def test_scope_of_changes(
