@@ -9,9 +9,9 @@ import { setActions } from "./core/actions.js";
 import { link } from "./core/address.js";
 import { get } from "./core/api.js";
 import { $, $$, h } from "./core/dom.js";
-import { editEvents, turn } from "./core/editing.js";
+import { editEvents, startEditSync, turn } from "./core/editing.js";
 import { icon } from "./core/icons.js";
-import { closePanel, setSections, showPanel } from "./core/panel.js";
+import { closePanel, drawerOverlay, setSections, showPanel, startOverlays, syncOverlays } from "./core/panel.js";
 import { button, head, tabs } from "./core/parts.js";
 import { address, go, reset, startRouter } from "./core/router.js";
 import { keep, settings, watchSettings } from "./core/settings.js";
@@ -36,7 +36,7 @@ const TABS = {
   tags: ["What to manage", [["Tags", "tags"], ["Names", "tags", "names"], ["Corrections", "tags", "corrections"], ["Automatic rules", "rules"], ["History", "tags", "history"], ["Saved searches", "tags", "saved"], ["Needs a look", "tags", "review"]]],
 };
 const SECTIONS = ["conversation", "summary", "checks", "edits", "identities", "copies", "fields", "raw", "source", "redecode"];
-const ACTIONS = ["tag", "queue", "map", "export", "rule", "follow", "alert", "compare", "bookmark", "listening"];
+const ACTIONS = ["tag", "collection", "queue", "map", "export", "rule", "follow", "alert", "compare", "bookmark", "listening"];
 const BARS = { "recording-strip": "#strip", player: "#player", meaning: null };
 
 const screens = [...new Set(MENU.flatMap(([, list]) => list.map(([name]) => name))), ...Object.keys(UNDER)];
@@ -105,6 +105,12 @@ async function refreshBadge() {
   }
 }
 const drawSidebar = startSidebar(unread);
+const more = h("button", {
+  id: "moreb", type: "button", "aria-controls": "side", "aria-expanded": "false",
+  on: { click: (event) => menu(true, event.currentTarget) },
+}, icon("more"), "More");
+let drawerTrigger;
+
 function drawMenu({ screen, tab }) {
   const entry = under(screen);
   drawSidebar(entry, tab);
@@ -112,16 +118,39 @@ function drawMenu({ screen, tab }) {
   const quickEntry = ({ __proto__: null, coverage: "search", identity: "search", following: "home", day: "home" })[entry] || entry;
   const item = ([name, label, picture]) =>
     h("a", { href: link(name), "aria-current": name === quickEntry && "page" }, icon(picture), label);
-  $("#bottom").replaceChildren(...QUICK.map(item),
-    h("button", { type: "button", on: { click: () => menu(true) } }, icon("more"), "More"));
+  $("#bottom").replaceChildren(...QUICK.map(item), more);
 }
 
-function menu(open) {
+function menu(open, trigger) {
+  if (open && !drawerOverlay.matches) return;
   document.body.classList.toggle("menu-open", open);
-  $("#menub").setAttribute("aria-expanded", String(open));
-  if (open) $("#side a").focus();
+  for (const button of [$("#menub"), more]) button.setAttribute("aria-expanded", String(open));
+  syncOverlays();
+  if (open) {
+    drawerTrigger = trigger;
+    $("#side a").focus();
+  } else {
+    if (drawerOverlay.matches) {
+      drawerTrigger?.focus({ preventScroll: true });
+      if (document.activeElement !== drawerTrigger) $("#menub").focus({ preventScroll: true });
+    }
+    drawerTrigger = null;
+  }
 }
 const menuOpen = () => document.body.classList.contains("menu-open");
+
+function keepDrawerFocus(event) {
+  if (event.key !== "Tab" || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (!drawerOverlay.matches || !menuOpen() || $("dialog[open]")) return;
+  const side = $("#side");
+  // The sidebar's width toggle is desktop-only. The narrow drawer contains only these links.
+  const links = $$("a[href]", side);
+  const first = links[0], last = links.at(-1);
+  const active = document.activeElement;
+  if (side.contains(active) && active !== (event.shiftKey ? first : last)) return;
+  event.preventDefault();
+  (event.shiftKey ? last : first).focus();
+}
 
 const dark = () => (settings.theme ? settings.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
 function drawTheme() {
@@ -131,9 +160,15 @@ function drawTheme() {
 }
 
 function startHeader() {
+  startOverlays();
   $("#menub").append(icon("more"));
-  $("#menub").addEventListener("click", () => menu(!menuOpen()));
+  $("#menub").addEventListener("click", (event) => menu(!menuOpen(), event.currentTarget));
   $("#shade").addEventListener("click", () => menu(false));
+  document.addEventListener("keydown", keepDrawerFocus);
+  drawerOverlay.addEventListener("change", () => {
+    if (!drawerOverlay.matches && menuOpen()) menu(false);
+    else if (drawerOverlay.matches && $("#side").contains(document.activeElement)) $("#menub").focus();
+  });
   $("#skip").addEventListener("click", (event) => {
     event.preventDefault();
     $("#main").focus();
@@ -165,11 +200,7 @@ command("search", () => {
   box.select();
 });
 command("undo", () => turn(undefined, "undo"));
-command("close", () => {
-  if (!menuOpen()) return closePanel();
-  menu(false);
-  return $("#menub").focus();
-});
+command("close", () => menuOpen() ? menu(false) : closePanel());
 
 startHeader();
 refreshBadge();
@@ -208,6 +239,7 @@ if (incomplete) $("#top").append(h("div", { role: "alert", class: "acts problem"
 setSections(sections);
 setActions(actions);
 for (const [name, bar] of bars) if (BARS[name]) bar?.start?.($(BARS[name]));
+startEditSync();
 editEvents.addEventListener("edited", () => showPanel(address(), { again: true }));
 startRouter({
   screens,
@@ -215,8 +247,8 @@ startRouter({
   changed(at, how) {
     current = at;
     reportView?.(at);
-    if (menuOpen()) menu(false);
     drawMenu(at);
+    if (menuOpen()) menu(false);
     showPanel(at, how);
   },
 });

@@ -13,6 +13,7 @@ from airsweeper.viewer.openapi.schema import (
     T,
     arr,
     either,
+    enum,
     nullable,
     obj,
     op,
@@ -24,7 +25,12 @@ _PAIR = {"key": KEY | {"minLength": 64}, "recording": REC}
 _EVIDENCE = {"evidence": S | {"maxLength": 8000}, "verified": nullable(B)}
 _BOOK = {
     "name": S | {"minLength": 1, "maxLength": 120},
-    "items": arr(either(obj(**_PAIR, **_EVIDENCE), obj(entry=UUID, **_EVIDENCE)))
+    "items": arr(
+        either(
+            obj(**_PAIR, **_EVIDENCE),
+            obj(entry=either(UUID, S | {"pattern": "^type:.+$"}), **_EVIDENCE),
+        )
+    )
     | {"maxItems": 500},
 }
 _REPLY = obj(id=S, change=ref("Change"))
@@ -97,6 +103,10 @@ SCHEMAS = {
 }
 
 
+_EXPORT = op(obj(**_RECORDS), query={"format": enum("json", "md", "zip")})
+_EXPORT["responses"]["200"]["content"].update(
+    {"text/markdown": {"schema": S}, "application/zip": {"schema": BINARY}}
+)
 _EXAMPLE = op(BINARY, media="image/png")
 _EXAMPLE["responses"]["200"]["content"]["audio/wav"] = {"schema": BINARY}
 _FILES = ("image/png", "audio/mpeg", "audio/wav", "application/json", "application/octet-stream")
@@ -129,5 +139,5 @@ OPERATIONS = {
     ),
     "POST /collections/{id}": op(_REPLY, body=obj(**_BOOK, revision=UUID), responses=_OLD),
     "DELETE /collections/{id}": op(_REPLY, body=obj(revision=UUID), responses=_OLD),
-    "GET /collections/{id}/export": op(obj(**_RECORDS)),
+    "GET /collections/{id}/export": _EXPORT,
 }

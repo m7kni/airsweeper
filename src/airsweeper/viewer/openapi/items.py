@@ -60,6 +60,7 @@ _PICTURE = {
     "width": I,
     "height": I,
     "frames": I,
+    "optional": {"satellite": S, "norad": I, "elevation_deg": N, "snr_db": N},
 }
 
 SCHEMAS = {

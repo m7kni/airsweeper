@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import io
+import json
+import zipfile
 from typing import Any
 from uuid import uuid4
 
 from psycopg import AsyncConnection
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from airsweeper.viewer import ids, refresh
@@ -84,6 +88,16 @@ async def index(request: Request) -> JSONResponse:
     )
 
 
+async def _guides(conn: AsyncConnection, entries: set[str]) -> dict[str, Record]:
+    """Resolve known and locally heard types together, just as the catalogue does."""
+    from airsweeper.viewer.api import catalogue
+
+    if not any(key.startswith("type:") for key in entries):
+        return {}
+    _, types = await catalogue._types(conn)
+    return {one["id"]: one for one in types if one["id"] in entries}
+
+
 async def _items(conn: AsyncConnection, given: Any, old: Record | None) -> None:
     require(isinstance(given, list) and len(given) <= 500)
     places: set[store.Place] = set()
@@ -107,6 +121,7 @@ async def _items(conn: AsyncConnection, given: Any, old: Record | None) -> None:
             entries.discard(item["entry"])
         else:
             places.discard(pair(item))
+    entries.difference_update(await _guides(conn, entries))
     if entries:
         rows = await conn.execute(
             "SELECT id::text FROM viewer.catalogue_entry WHERE id::text=ANY(%s)", (list(entries),)
@@ -188,6 +203,16 @@ async def _read(request: Request) -> Record:
             key: {**detail, "id": key, "source": source, "slug": slug, "personal": personal}
             async for key, source, slug, detail, personal in rows
         }
+        guides = await _guides(conn, {i["entry"] for i in items if "entry" in i})
+        if guides:
+            notes = await conn.execute(
+                """SELECT subject,value FROM viewer.edit WHERE kind='catalogue'
+                AND source='hand' AND subject=ANY(%s)""",
+                (list(guides),),
+            )
+            async for key, note in notes:
+                guides[key]["personal"] = note
+            cards.update(guides)
         await check_links(conn, list(cards.values()))
         records = [cards.get(i["entry"]) if "entry" in i else labels.get(pair(i)) for i in items]
     return {**book, "id": subject, "records": records, "present": [r is not None for r in records]}
@@ -200,12 +225,50 @@ async def show(request: Request) -> JSONResponse:
     )
 
 
-async def export(request: Request) -> JSONResponse:
-    """Download the ordered evidence and media references as private JSON."""
-    return JSONResponse(
-        await _read(request),
-        headers={"Content-Disposition": 'attachment; filename="collection.json"'},
-    )
+def _markdown(book: Record) -> str:
+    # Indent free text as literal code. A note cannot create a link, HTML or a remote image.
+    def literal(text: str) -> str:
+        return "\n".join("    " + line for line in text.splitlines())
+
+    lines = ["# Private collection", literal(book["name"])]
+    for i, (item, row) in enumerate(zip(book["items"], book["records"], strict=True), 1):
+        verdict = {True: "Verified", False: "Unverified", None: "No verdict"}[item["verified"]]
+        lines.append(f"## {i}. {verdict}")
+        label = "Item no longer available"
+        if row:
+            label = (row.get("personal") or {}).get("name") or row["name"]
+            if "key" in item:
+                label += f" · {row['t']} · {row['hz']} Hz"
+        ref = item["entry"] if "entry" in item else f"{item['recording']} / {item['key']}"
+        lines.extend([literal(label), literal(ref), literal(item["evidence"])])
+    return "\n\n".join(lines) + "\n"
+
+
+def _archive(book: Record) -> bytes:
+    target = io.BytesIO()
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("collection.md", _markdown(book))
+        bundle.writestr("collection.json", json.dumps(book, ensure_ascii=False, indent=2))
+    return target.getvalue()
+
+
+async def export(request: Request) -> Response:
+    """Download private evidence and references, never raw messages or recordings."""
+    form = request.query_params.get("format", "json")
+    if form not in ("json", "md", "zip"):
+        raise Problem("bad_format", "Choose JSON, Markdown or ZIP.")
+    book = await _read(request)
+    headers = {
+        "Content-Disposition": f'attachment; filename="collection.{form}"',
+        "Cache-Control": "private, no-store",
+    }
+    if form == "md":
+        return Response(_markdown(book), media_type="text/markdown", headers=headers)
+    if form == "zip":
+        return Response(
+            await asyncio.to_thread(_archive, book), media_type="application/zip", headers=headers
+        )
+    return JSONResponse(book, headers=headers)
 
 
 routes = [

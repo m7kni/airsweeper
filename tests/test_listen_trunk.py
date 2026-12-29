@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from datetime import timedelta
 
 import numpy as np
 import pytest
@@ -132,6 +133,25 @@ def test_trunk_conflict(tmp_path, change):
     call = _call("dmr", 1, FIRST) | change
     rows = _control(tmp_path, "dmr-data", 3, 0)
     assert _run(tmp_path, "dmr-data", [*rows, ("calls", call)]) == []
+
+
+@pytest.mark.parametrize("delay_us", [-1, 0, 1_999_999, 2_000_000])
+def test_trunk_grant_window(tmp_path, delay_us):
+    # Keep one assignment so a repeat cannot extend the two-second window.
+    grant = next(
+        row
+        for _, row in _control(tmp_path, "mpt", 3, 0)
+        if row["passed"] and row["decoded"].get("channel") == 3
+    )
+    start = utc(grant["utc"]) + timedelta(microseconds=delay_us)
+    call = _call("nfm", 1, FIRST) | {"utc": start.isoformat()}
+    links = _run(tmp_path, "mpt", [("messages", grant), ("calls", call)])
+    if 0 <= delay_us < 2_000_000:
+        [link] = links
+        assert link["system_id"] == "demo"
+        assert link["call_id"] == link["event_key"]
+    else:
+        assert links == []
 
 
 def test_trunk_reassignment_and_future_grant(tmp_path):

@@ -100,20 +100,57 @@ function owner(row) {
   return [text && note(text), row.writable ? h("div", { class: "acts" },
     button("Favourite", star, { ...small, pressed: favourite, icon: "star" }),
     button("Name and note", change, small),
-    row.source && button("Add to collection", () => addToBook({ entry: row.id }), small))
+    button("Add to collection", () => addToBook({ entry: row.id }), small))
     : favourite && badge("Favourite", { icon: "star" })];
+}
+
+function pickItem(confirm) {
+  const results = h("div", { role: "status" });
+  const query = field("Search items", { name: "q", type: "search", placeholder: "Words or filters" });
+  const input = query.querySelector("input");
+  let request;
+  let matches = [];
+  function clear() {
+    request?.abort();
+    matches = [];
+    results.replaceChildren();
+  }
+  async function search() {
+    clear();
+    const { signal } = request = new AbortController();
+    results.textContent = "Searching…";
+    try {
+      const { items } = await get("/search", { q: input.value, limit: 25, filter: JSON.stringify({ routine: true }) }, signal);
+      if (signal.aborted) return;
+      matches = items;
+      results.replaceChildren(h("p", {}, items.length ? "Up to 25 matches. Narrow the search if needed." : "No matching items."),
+        ...items.map((item, i) => h("p", {}, h("label", {}, h("input", { type: "radio", name: "pick", value: i, required: true }),
+          ` ${full(item.t)} · ${mhz(item.freq_hz)} · ${item.title || item.type} · ${item.recording.slice(0, 8)}`), " ",
+          h("a", { href: itemLink(item), target: "_blank", rel: "noopener" }, "Inspect item"))));
+    } catch (error) { if (!signal.aborted) results.textContent = error.message; }
+  }
+  input.addEventListener("input", clear);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); search(); }
+  });
+  const box = edit({
+    title: "Match this example",
+    body: [note("Check the original recording first. A similar time and frequency alone cannot prove a match."),
+      query, button("Find items", search), results], save: "Confirm match",
+    onSave: ({ pick }) => {
+      if (!matches[pick]) throw new Error("Select a matching item first.");
+      const { key, recording } = matches[pick];
+      return confirm({ key, recording });
+    },
+  });
+  box.addEventListener("close", clear, { once: true });
+  search();
 }
 
 function review(row, index) {
   const { links } = row.personal;
   const item = links[index];
-  const choose = () => edit({
-    title: "Match this example",
-    body: [note("Check the original recording first. A similar time and frequency alone cannot prove a match."),
-      field("Full item key", { name: "key", required: true, minlength: 64, maxlength: 64 }),
-      field("Recording identifier", { name: "recording", required: true, minlength: 32, maxlength: 32 })],
-    save: "Confirm match", onSave: (place) => save(row, { links: { ...links, [index]: place } }),
-  });
+  const choose = () => pickItem((place) => save(row, { links: { ...links, [index]: place } }));
   const clear = async () => {
     const keep = { ...links };
     delete keep[index];

@@ -1,6 +1,8 @@
 """Walk from a gap in word search to coverage, using the invented evening."""
 
+import os
 from contextlib import contextmanager
+from pathlib import Path
 from urllib.parse import parse_qs
 
 from playwright.sync_api import Page, expect
@@ -40,8 +42,11 @@ def check(page: Page, viewer: Viewer) -> None:
     calls = keys(viewer)
     repeated = "Please send the equipment to gate 250"
     transcribe(viewer, calls["ex-000.mp3"], "example", TEXT)
+    pair, single = "Please move the equipment", "Please send the vehicle"
     for name in ("ex-001.mp3", "ex-002.mp3"):
         transcribe(viewer, calls[name], "example", repeated)
+        transcribe(viewer, calls[name], "second", pair)
+    transcribe(viewer, calls["ex-002.mp3"], "third", single)
     prepare(viewer)
     page.goto(viewer.url + "#/search?q=unfindable&kind=call&check=none&receiver=EX-Receiver-1")
     settled(page)
@@ -76,6 +81,15 @@ def check(page: Page, viewer: Viewer) -> None:
         "SELECT kind FROM radio.embedding_send ORDER BY reserved"
     ).fetchall()
     assert not sent()
+    hybrid = page.get_by_role("checkbox", name="Hybrid ranking")
+    expect(hybrid).to_be_checked()
+    for enabled in (False, True):
+        with page.expect_response("**/meaning/query") as preview:
+            hybrid.set_checked(enabled)
+        asked = preview.value.request.post_data_json
+        assert asked["send"] is False and asked["hybrid"] is enabled and "after" not in asked
+        expect(page.get_by_text("Choose Search to send", exact=False)).to_be_visible()
+    assert not sent()
     page.get_by_role("button", name="Search", exact=True).click()
     expect(page.get_by_text("Some of the archive", exact=False)).to_be_visible()
     assert sent() == [("Query",)]
@@ -103,11 +117,31 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(more).to_be_visible()
     results = page.get_by_role("region", name="Results").locator("summary")
     expect(results).to_have_count(50)
+    # Meaning is a search list too. Select an entire passage, including both hearings.
+    region = page.get_by_role("region", name="Results")
+    expect(region.get_by_role("group", name="Filters in use")).to_be_visible()
+    page.keyboard.press("j")
+    expect(results.first).to_be_focused()
+    page.keyboard.press("j")
+    expect(results.nth(1)).to_be_focused()
+    page.keyboard.press("k")
+    expect(results.first).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator("#panel")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator("#panel")).to_be_hidden()
     more.click()
     expect(more).to_be_hidden()
     expect(results.nth(50)).to_be_focused()
     texts = results.locator("span").all_text_contents()
     assert len(texts) > 50 and len(set(texts)) == len(texts) and TEXT in texts
+    group = region.get_by_role("checkbox", name=f"Select: {TEXT}", exact=True)
+    group.check()
+    expect(region.get_by_text("1 selected (2 items)", exact=True)).to_be_visible()
+    expect(region.get_by_role("button", name="Add selected to collection")).to_be_visible()
+    if folder := os.getenv("DISCOVER_SHOTS"):
+        page.screenshot(path=Path(folder) / f"meaning-{viewer.theme}.png")
+    group.uncheck()
     for width in (1920, 1440):
         page.set_viewport_size({"width": width, "height": 900})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -127,6 +161,19 @@ def check(page: Page, viewer: Viewer) -> None:
     ).to_have_count(2)
     more.click()
     expect(more).to_be_hidden()
+    # Two passage groups share their newest call. Count each selected call once.
+    both = region.get_by_role("checkbox", name=f"Select: {pair}", exact=True)
+    one = region.get_by_role("checkbox", name=f"Select: {single}", exact=True)
+    both.check()
+    one.check()
+    expect(region.get_by_text("2 selected (2 items)", exact=True)).to_be_visible()
+    one.uncheck()
+    expect(both).to_be_checked()
+    expect(region.get_by_text("1 selected (2 items)", exact=True)).to_be_visible()
+    both.uncheck()
+    one.check()
+    expect(region.get_by_text("1 selected (1 item)", exact=True)).to_be_visible()
+    one.uncheck()
     with page.expect_response("**/listening/pool") as pool:
         page.get_by_role("button", name="Listening test", exact=True).click()
     assert pool.value.status == 201

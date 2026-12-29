@@ -95,7 +95,8 @@ def keyboard(page: Page, viewer: Viewer) -> None:
         expect(listen).to_be_enabled()
         viewer.tab_to(page, listen)
         page.keyboard.press("Enter")
-        expect(page.locator("canvas")).to_be_visible()
+        spectrum = page.locator("#view canvas")
+        expect(spectrum).to_be_visible()
         until(page, f"{AUDIO}.currentTime > 0")
         until(page, f"Boolean({TIMER})")
 
@@ -106,7 +107,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
                 slow.set()
             assert not slow.is_set(), "the deliberately slow poll did not arrive"
             until(page, f"!{TIMER}")  # the strip must not offer stale recording controls
-            assert page.locator("canvas").is_visible(), "Status timeout closed the live spectrum"
+            assert spectrum.is_visible(), "Status timeout closed the live spectrum"
             audio_time = page.evaluate(f"{AUDIO}.currentTime")
             until(page, f"{AUDIO}.currentTime > {audio_time}")
         finally:
@@ -121,7 +122,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
             peer.recordings.clear()
             peer.a.update(hz=100250000)
         expect(page.get_by_label("Frequency (MHz)")).to_have_value("100.25")
-        assert page.locator("canvas").is_visible(), "Missing recording detail closed the spectrum"
+        assert spectrum.is_visible(), "Missing recording detail closed the spectrum"
         peer.recordings.append(recording)
         until(page, f"Boolean({TIMER})")
         assert sorted(opened) == [stream + "events", stream + "sound"], "A stream was reopened"

@@ -66,6 +66,24 @@ def test_control(tmp_path, mode, generator, reader):
                 assert all(len(raw) in (8, 12) for _, raw in rows)
 
 
+def test_smartnet_wire_polarity():
+    # Invented OSWs, fixed independently of smartnet_word. OP25's rx_smartnet.h
+    # inverted masks give wire fields CC20/1/3DD and CC48/0/0CA respectively.
+    lead = tx.bits_of(0xACA4FD5E928A83480217A, 84)
+    group = tx.bits_of(0xACA2235EC19AA17C053E2, 84)
+    iq = tx.gfsk(np.concatenate([lead, group] * 6), 10, 36_000, 2300.0, 0.5)
+    words = [word for _, word in smartnet.frames(receive(resample_poly(iq, 4, 3)))]
+    by_frame = {word["frame_hex"]: word for word in words}
+    assert set(by_frame) == {"cc20fba620", "cc48195f20"}
+    first, second = by_frame["cc20fba620"], by_frame["cc48195f20"]
+    assert not first["group"] and second["group"]
+    assert (first["address"], first["command"]) == (24, 0x308)
+    assert (second["address"], second["command"]) == (0x70, 31)
+    assert (second["grant"], second["channel"]) == ("voice-group", 31)
+    assert np.array_equal(tx.smartnet_word(24, 0, 0x308), lead)
+    assert np.array_equal(tx.smartnet_word(0x70, 1, 31), group)
+
+
 def test_unconfirmed_packet():
     def burst(sap, damage, header_error=0, unit=12):
         head = np.unpackbits(np.frombuffer(bytes([0x35, sap, 0, 0, 1, 2, 130, 3, 0, 0]), np.uint8))

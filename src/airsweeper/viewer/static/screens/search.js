@@ -11,6 +11,7 @@ import { roleName, schemeName } from "../core/names.js";
 import { askMeaning, gaps, meaning } from "../core/meaning.js";
 import { anchor, button, check, choice, field, FieldError, fieldErrors } from "../core/parts.js";
 import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, STATES } from "../core/results.js";
+import { keep as saveSettings, settings } from "../core/settings.js";
 import { dateOf, day, moment, moments, time, zone, zoneLabel } from "../core/time.js";
 import { completeQuery } from "../core/search-complete.js";
 
@@ -217,7 +218,7 @@ function identities(filters, open) {
     }
     if (filter.words || filter.identities) {
       try {
-        const found = await get("/search/identities", question(filters), signal);
+        const found = await get("/search/identities", question(one(filters, "mode") === "meaning" ? { ...filters, mode: "exact" } : filters), signal);
         const all = found.identities;
         if (all.length) parts.push(h("fieldset", {}, h("legend", {}, all.length > 1 ? "Identities with this name" : "Identity"), all.map((who) => person(who, all.length > 1)),
           found.more && h("p", { class: "quiet small" }, "There are more."),
@@ -310,7 +311,7 @@ function render(view, ctx) {
     section.setAttribute("aria-busy", "true");
     let reply;
     try {
-      reply = firstPage(next, AbortSignal.any([signal, ctx.signal]));
+      reply = firstPage(next, AbortSignal.any([signal, ctx.signal]), { path: "/search", sort: ctx.address.sort });
       await reply;
     } catch (error) {
       if (signal.aborted || ctx.signal.aborted) return;
@@ -340,22 +341,33 @@ function render(view, ctx) {
   const who = identities(filters, open);
   const warning = h("div", { role: "status" });
   const mode = one(filters, "mode") || "exact";
-  const list = mode === "meaning" ? meaning(ctx, settled, mine) : resultList(ctx, {
-    first: mine, open,
+  const ranked = mode === "meaning";
+  const list = resultList(ctx, {
+    first: mine, open, of: ranked ? meaning(ctx) : undefined,
     refused: (error) => wrong(error, typed),
     answered(reply, signal) {
       settled();
       who.load(reply, signal);
-      if (!reply.items.length && !reply.after && reply.filter.words) gaps(warning, reply.filter, signal);
+      if (!ranked && !reply.items.length && !reply.after && reply.filter.words) gaps(warning, reply.filter, signal);
     },
   });
   const section = h("section", { "aria-label": "Results" }, warning, list.node);
+  section.classList.toggle("compact", Boolean(settings.compact));
+  const density = check("Compact rows", { checked: settings.compact, on: { change({ target }) {
+    section.classList.toggle("compact", target.checked);
+    saveSettings({ compact: target.checked });
+  } } });
+  const order = ranked ? check("Hybrid ranking", { checked: one(filters, "hybrid") !== "no", on: {
+    change: ({ target }) => open((now) => ({ ...now, hybrid: target.checked ? "" : "no" })),
+  } }) : field("Sort by", { value: ctx.address.sort || "newest", options: [
+    ["newest", "Newest"], ["oldest", "Oldest"], ["strongest", "Strongest"], ["frequency", "Frequency"], ["longest", "Longest"],
+  ], on: { change: ({ target }) => ctx.go(link("search", { filters, sort: target.value })) } });
   const submit = (event) => {
     event.preventDefault();
     open((now) => now, true);
   };
   const keep = (name) => filters[name] || [];
-  const number = Object.entries(filters).filter(([name]) => name !== "q" && name !== "mode").flatMap(([, list_]) => list_).length;
+  const number = Object.entries(filters).filter(([name]) => !["q", "mode", "hybrid"].includes(name)).flatMap(([, list_]) => list_).length;
   const nightStatus = h("span", { class: "quiet small", role: "status", hidden: true });
   const nightButton = button("Last recorded night", async () => {
     if (night) return;
@@ -422,7 +434,8 @@ function render(view, ctx) {
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search"), box, h("button", { class: "btn main" }, "Search")),
     problem,
     h("div", { class: "sbar" },
-      choice("How to match", [["exact", "Exact"], ["fuzzy", "Fuzzy"], ["meaning", "Meaning"]], mode, (value) => open((now) => ({ ...now, mode: value === "exact" ? "" : value }))),
+      choice("How to match", [["exact", "Exact"], ["fuzzy", "Fuzzy"], ["meaning", "Meaning"]], mode, (value) => open((now) => ({ ...now, mode: value === "exact" ? "" : value, hybrid: value === "meaning" ? now.hybrid : "" }))),
+      order, density,
       h("span", { class: "quiet small" }, MODES[mode]), anchor("Search coverage", link("coverage", { filters }), { cls: "" })),
     h("div", { class: "split" }, choosing, section));
   completeQuery(box, ctx.signal);

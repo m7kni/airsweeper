@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from io import BytesIO
@@ -24,7 +24,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from airsweeper import __version__, diagnostics
 from airsweeper.config import Viewer
-from airsweeper.viewer import api, openapi, paging, worker
+from airsweeper.viewer import api, mcp_http, mcp_services, openapi, paging, worker
 from airsweeper.viewer.access import Access
 from airsweeper.viewer.api.events import Notices
 from airsweeper.viewer.api.health import healthz, readyz
@@ -59,6 +59,14 @@ class WriteCheck:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["path"] == "/mcp":
+            if not scope["app"].state.settings.mcp_enabled:
+                missing = Problem("not_found", "There is nothing at this address.", 404)
+                await missing.reply()(scope, receive, send)
+                return
+            # This read transport validates its own Host, optional Origin, JSON and body size.
+            await self.app(scope, receive, send)
+            return
         if scope["type"] == "http" and scope["method"] not in _READS:
             headers = Request(scope).headers
             origins = headers.getlist("origin")
@@ -175,7 +183,12 @@ class _Assets(StaticFiles):
         return response
 
 
-def create_app(settings: Settings, *, notices: Notices | None = None) -> ASGIApp:
+def create_app(
+    settings: Settings,
+    *,
+    notices: Notices | None = None,
+    mcp_can_read: Callable[[Request], bool] | None = None,
+) -> ASGIApp:
     """Handlers find the pools at request.app.state.db and the settings at .settings."""
 
     process = diagnostics.token()
@@ -202,7 +215,7 @@ def create_app(settings: Settings, *, notices: Notices | None = None) -> ASGIApp
         try:
             await app.state.db.start_serving()
             with TemporaryDirectory() as folder:
-                app.state.openapi = openapi.write(folder, app.routes)
+                app.state.openapi = openapi.write(folder, native)
                 yield
         finally:
             await app.state.notices.close()
@@ -230,16 +243,32 @@ def create_app(settings: Settings, *, notices: Notices | None = None) -> ASGIApp
             }
         )
 
+    native = [
+        *probes,
+        Route("/client.json", client),
+        Mount(api.PREFIX, routes=api_routes, middleware=[Middleware(SchemaGate)]),
+    ]
     middleware = [Middleware(WriteCheck), Middleware(StopWhenDropped)]
     if settings.paging_key is not None:
         middleware.insert(0, Middleware(_PagingKey, key=settings.paging_key))
     if settings.auth or settings.rate_limits:
-        middleware.insert(0, Middleware(Access, policy=settings.auth, limits=settings.rate_limits))
+        middleware.insert(
+            0,
+            Middleware(
+                Access,
+                policy=settings.auth,
+                limits=settings.rate_limits,
+                mcp_enabled=settings.mcp_enabled,
+            ),
+        )
     app = Starlette(
         routes=[
-            *probes,
-            Route("/client.json", client),
-            Mount(api.PREFIX, routes=api_routes, middleware=[Middleware(SchemaGate)]),
+            *native,
+            *mcp_http.routes(
+                lambda tool, args: mcp_services.load(app, tool, args),
+                enabled=settings.mcp_enabled,
+                can_read=mcp_can_read,
+            ),
             Mount("/", _Assets(directory=Path(__file__).parent / "static", html=True)),
         ],
         middleware=middleware,
@@ -252,6 +281,8 @@ def create_app(settings: Settings, *, notices: Notices | None = None) -> ASGIApp
     guard = Guard(
         app, settings.hosts, refused=_FOREIGN_HOST.body, loopback_only=True, collector_origin=origin
     )
+    # Only the viewer shares one local audio response between playback and the waveform.
+    guard.headers["content-security-policy"] += "; media-src 'self' blob:"
     return (
         RequestTelemetry(guard, api_routes, probes, process, signals)
         if signals and process
@@ -281,7 +312,7 @@ def serve(viewer: Viewer, base: Path) -> None:
             log_level="warning",
             access_log=False,
             # Access needs the socket peer, not a forwarded address.
-            proxy_headers=not (settings.auth or settings.rate_limits),
+            proxy_headers=not (settings.auth or settings.rate_limits or settings.mcp_enabled),
             server_header=False,
         )
         Server(config).run()

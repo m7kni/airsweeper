@@ -60,7 +60,9 @@ def _raster(number: int) -> bytes:
     return output.getvalue() + MEMO.encode()
 
 
-def load(pg: psycopg.Connection, folder: Path, *, bad_files: bool = False) -> Fixture:
+def load(
+    pg: psycopg.Connection, folder: Path, *, bad_files: bool = False, amateur: bool = False
+) -> Fixture:
     pictures = folder / "pictures"
     pictures.mkdir(exist_ok=True)
     capture = data.Recording(
@@ -108,6 +110,9 @@ def load(pg: psycopg.Connection, folder: Path, *, bad_files: bool = False) -> Fi
             event_index=ordinal,
             decoded={
                 "type": "hrpt",
+                "satellite": "Example orbiter",
+                "norad": 999999,
+                "elevation_deg": 43,
                 "variant": "meteor_hrpt",
                 "image": "../outside.png" if version == "portal" else name,
                 "width": width,
@@ -118,6 +123,20 @@ def load(pg: psycopg.Connection, folder: Path, *, bad_files: bool = False) -> Fi
                 "note": MEMO,
             },
         )
+    if amateur:
+        from airsweeper.listen_amateur import _save_picture
+
+        pixels = np.full((120, 160, 3), 104, dtype=np.uint8)
+        file = _save_picture(pictures, pixels)
+        for offset, mode in enumerate(("sstv", "wefax")):
+            capture.add(
+                "observations",
+                mode,
+                15 + offset,
+                decoder="listen_amateur",
+                decoder_version=mode,
+                decoded={"type": mode, "certainty": "measured", **file},
+            )
     with TemporaryDirectory(dir=folder) as scratch:
         store = Path(scratch) / "pictures.db"
         with listen_store.run(store, {}) as (db, run):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +18,7 @@ from tools.viewer.run import Viewer
 
 
 def viewer_settings(folder: Path, pg: psycopg.Connection) -> str:
-    pictures.load(pg, folder)
+    pictures.load(pg, folder, amateur=True)
     # The synchronous browser driver already owns the event loop of this thread.
     with ThreadPoolExecutor(max_workers=1) as worker:
         worker.submit(pictures.catalogue, pg.info.dsn, servers.as_reader(pg.info.dsn)).result()
@@ -98,6 +99,30 @@ def check(page: Page, viewer: Viewer) -> None:
     )
     keys = _open(page, viewer)
     _image(page, "Selected run", "1.1", keys["1.1"])
+    selected = page.get_by_role("figure", name="Selected run")
+    for text in ("Example orbiter", "999999", "43°"):
+        expect(selected).to_contain_text(text)
+    selected.get_by_role("button", name="Full resolution").click()
+    box = page.get_by_role("dialog", name="Full resolution")
+    zoom = box.get_by_role("button", name="Zoom in")
+    zoom.click()
+    zoom.click()
+    expect(box.get_by_role("img")).to_have_attribute("width", "2560")
+    pane = box.get_by_role("region")
+    pane.focus()
+    page.keyboard.press("ArrowRight")
+    until(page, "pane => pane.scrollLeft > 0", arg=pane.element_handle())
+    if folder := os.getenv("EDIT_SHOTS"):
+        page.screenshot(path=Path(folder) / f"lightbox-{viewer.theme}.png")
+    box.get_by_role("button", name="Actual size").click()
+    expect(box.get_by_role("img")).to_have_attribute("width", "640")
+    with page.expect_download() as download:
+        box.get_by_role("link", name="Download PNG").click()
+    png = download.value.path().read_bytes()
+    assert png.startswith(b"\x89PNG") and pictures.MEMO.encode() not in png
+    page.keyboard.press("Escape")
+    expect(selected.get_by_role("button", name="Full resolution")).to_be_focused()
+    expect(page.get_by_text("SSTV", exact=False).first).to_be_visible()
     page.get_by_role("combobox", name="Channel", exact=True).select_option(label="Channel 2")
     _image(page, "Selected run", "2.0", keys["2.0"])
     page.get_by_role("combobox", name="Channel", exact=True).select_option(label="Channel 1")

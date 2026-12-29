@@ -11,7 +11,18 @@ import { go } from "./router.js";
 import { toast } from "./toast.js";
 
 export const editEvents = new EventTarget();
-export const edited = () => editEvents.dispatchEvent(new Event("edited"));
+// Broadcast an invalidation, never the edited text or the target identity.
+let changes;
+const invalidate = () => editEvents.dispatchEvent(new Event("edited"));
+export function startEditSync() {
+  if (changes || typeof BroadcastChannel !== "function") return;
+  changes = new BroadcastChannel("viewer-edits");
+  changes.onmessage = invalidate;
+}
+export function edited() {
+  invalidate();
+  changes?.postMessage("edited");
+}
 const changePath = (id) => `/changes/${id}`;
 export const historyLink = (id) => link("tags", { tab: "history", filters: { change: id } });
 export const put = (path, body) => send("POST", path, body);

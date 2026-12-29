@@ -59,7 +59,7 @@ _REPORT = """WITH fits AS MATERIALIZED ({fits}), copies AS MATERIALIZED ({links}
             FROM generate_series(6,0,-1) i LEFT JOIN days ON day=current_date-i ORDER BY i DESC),
         count(*) FILTER (WHERE NOT seen AND kind='call'),(SELECT count(*) FROM audible),
         ARRAY(SELECT jsonb_build_object('key',key,'rec',replace(recording::text,'-',''))
-            FROM audible ORDER BY t DESC,key,recording LIMIT 100),
+            FROM audible ORDER BY t DESC,key,recording LIMIT 100 OFFSET %(queue_offset)s),
         ARRAY(SELECT jsonb_build_object('key',key,'rec',replace(recording::text,'-',''),
             'kind',kind,'t',t,'late',late) FROM heard WHERE NOT seen ORDER BY t DESC,key,recording LIMIT 20)
     FROM heard"""
@@ -113,6 +113,10 @@ async def follow(request: Request) -> JSONResponse:
 async def report(request: Request) -> JSONResponse:
     """Show new activity, late imports and seven UTC days. Only unseen calls enter the queue."""
     key = request.path_params["id"]
+    offset = request.query_params.get("queue_offset", "0")
+    if not (offset.isascii() and offset.isdecimal() and len(offset) <= 9):
+        raise Problem("bad_number", "queue_offset must be a whole number from zero.")
+    previous = paging._open(request.query_params.get("marker", "")) if int(offset) else None
     async with _open(request) as conn:
         rows = await conn.execute(
             """SELECT name,filters,marked,revision,now(),(SELECT coalesce(max(id),0) FROM event)
@@ -123,7 +127,11 @@ async def report(request: Request) -> JSONResponse:
             raise Problem("gone", _MISSING, 404)
         name, filters, marked, revision, now, edge = row
         await conn.execute("SET LOCAL jit=off")
-        found = await match.compile(conn, Filter.read(filters))
+        if previous:
+            if previous.recording != revision:
+                raise Problem("stale", _STALE, 409)
+            edge, now = previous.marker, previous.t
+        found = await match.compile(conn, Filter.read(filters), edge if previous else None)
         _, age = await search._age(conn, found)
         links = await receptions.links(
             conn, "SELECT id,key,recording FROM fits WHERE kind IN ('call','message')", keyed=True
@@ -135,10 +143,13 @@ async def report(request: Request) -> JSONResponse:
             encrypted=content.ENCRYPTED,
         )
         params = {"follow": key, "marked": marked, "audible": sorted(files.AUDIBLE)}
+        params["queue_offset"] = int(offset)
         rows = await conn.execute(query.encode(), found.params | params)
         [
             (checksum, new, calls, late, last, total, people, week, unseen, audible, queue, items)
         ] = await rows.fetchall()
+        if previous and previous.uid != checksum:
+            raise Problem("stale", _STALE, 409)
         marker = paging._seal(paging._Place(edge, now, checksum, revision))
         participants = [_public(one) for one in people]
         await _name(conn, participants)

@@ -479,6 +479,9 @@ def test_every_transcript_is_shown_apart(full: World, client: Any) -> None:
     transcribe(full, key, "model-b", "ring the lantern")
     said = {one["model"]: one["text"] for one in get(client, key)["transcripts"]}
     assert said == {"model-a": "bring the lantern", "model-b": "ring the lantern"}
+    made = change(client, "correction", "carry the lantern", key, subject="transcript")
+    [saved] = [r for r in get(client, key)["corrections"] if r["field"] == "transcript"]
+    assert (saved["original"], saved["corrected"]) == ("bring the lantern", "carry the lantern")
     # What an earlier loader left there stays away from an item that is encrypted now.
     change_it = "UPDATE radio.event SET encrypted=%s,raw=%s WHERE event_key=%s"
     full.pg.execute(change_it, (True, b"lantern", key))
@@ -488,6 +491,11 @@ def test_every_transcript_is_shown_apart(full: World, client: Any) -> None:
         assert get(client, key, "/media")["bytes"]["state"] == "left_out"
     finally:
         full.pg.execute(change_it, (False, None, key))
+    reply = client.post(f"/api/v1/changes/{made['id']}/undo", json={})
+    assert reply.status_code == 200
+    result = get(client, key)
+    assert all(r["field"] != "transcript" for r in result["corrections"])
+    assert {one["model"]: one["text"] for one in result["transcripts"]} == said
 
 
 def test_a_transcript_of_an_earlier_release(full: World, client: Any) -> None:

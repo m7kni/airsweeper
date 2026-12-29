@@ -1,4 +1,4 @@
-"""Index pictures already made by the satellite reader. A refresh never opens picture storage."""
+"""Index pictures already made by the satellite and amateur readers. A refresh never opens picture storage."""
 
 from __future__ import annotations
 
@@ -14,7 +14,8 @@ from airsweeper.viewer import content
 from airsweeper.viewer.refresh import step
 from airsweeper.web.message_feed import CHECKS, PICTURES, PNG
 
-STEP = "pictures"
+STEP = "pictures-v2"
+PPM = re.compile(r"[0-9a-f]{64}\.ppm")
 MOST_EDGE = 8192
 MOST_PIXELS = 8_000_000
 MOST_SAMPLES = 10**15 - 1  # an exact integer in the browser and accepted by the signal API
@@ -56,32 +57,49 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
         FROM recording r JOIN event e ON e.recording_id=r.id
         JOIN protocol p ON p.id=e.protocol_id JOIN decoder d ON d.id=e.decoder_id
         LEFT JOIN call c ON c.event_id=e.id
-        WHERE r.uid=%s AND e.kind='frame' AND e.checked='passed' AND NOT {content.ENCRYPTED}
-          AND p.name=ANY(%s) AND e.fields->'decoded' ? 'image'
+        WHERE r.uid=%s AND NOT {content.ENCRYPTED}
+          AND ((e.kind='frame' AND e.checked='passed' AND p.name=ANY(%s) AND e.fields->'decoded' ? 'image')
+            OR (e.kind='signal' AND p.name IN ('sstv','wefax') AND d.name='listen_amateur'))
           AND octet_length((e.fields->'decoded')::text)<=65536""",
         (recording, list(PICTURES)),
     )
     pictures = []
     async for key, event, t, first, freq, mode, reader, version, check, data, rate, seconds in rows:
         if (
-            check != CHECKS[mode]
-            or reader != "packet-" + mode
-            or not isinstance(data, dict)
+            not isinstance(data, dict)
             or data.get("type") != mode
-            or data.get("variant") not in PICTURES[mode]
             or not _VERSION.fullmatch(version)
         ):
             continue
-        name, width, height, frames, channel = (
-            data.get(field) for field in ("image", "width", "height", "frames_in_run", "channel")
-        )
+        if mode in ("sstv", "wefax"):
+            name, width, height = (data.get(k) for k in ("file", "width_px", "height_px"))
+            if (
+                data.get("certainty") != "measured"
+                or not isinstance(name, str)
+                or not PPM.fullmatch(name)
+                or name[:-4] != data.get("sha256")
+            ):
+                continue
+            source, frames, channel = mode.upper(), 0, None
+        else:
+            source = data.get("variant")
+            name, width, height, frames, channel = (
+                data.get(field)
+                for field in ("image", "width", "height", "frames_in_run", "channel")
+            )
+            if (
+                check != CHECKS[mode]
+                or reader != "packet-" + mode
+                or source not in PICTURES[mode]
+                or not isinstance(name, str)
+                or not PNG.fullmatch(name)
+                or not _number(frames, 3, 2**31 - 1)
+            ):
+                continue
         if (
-            not isinstance(name, str)
-            or not PNG.fullmatch(name)
-            or not _number(width, 1, MOST_EDGE)
+            not _number(width, 1, MOST_EDGE)
             or not _number(height, 1, MOST_EDGE)
             or width * height > MOST_PIXELS
-            or not _number(frames, 3, 2**31 - 1)
         ):
             continue
         total = (
@@ -99,7 +117,7 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
                 t,
                 first,
                 freq,
-                data["variant"],
+                source,
                 version,
                 channel,
                 width,

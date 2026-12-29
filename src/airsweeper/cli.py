@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import signal
 import sys
@@ -148,6 +149,7 @@ def _parser() -> argparse.ArgumentParser:
   import         import listen reports into a private database
   query          export results from a private database
   modes          list accepted modes by family
+  packet         test a local TOML rule on one centred SigMF clip
   station        check one DAB, GSM, LTE or NR broadcast block offline"""
     command.add_argument("frequencies", nargs="+", type=_mhz, metavar="MHZ")
     command.add_argument(
@@ -180,6 +182,7 @@ def _parser() -> argparse.ArgumentParser:
         "export", help="export verified words and local audio for benchmarking"
     )
     command = add("analyse", "only analyse")
+    command.epilog = "Use airsweeper analyse packet RULE CLIP to test a local TOML rule offline."
     command.add_argument("--once", action="store_true", help="stop when nothing is left to do")
     commands.add_parser("archive", help="export complete months of control frames and bursts")
     integrations = commands.add_parser("integrations", help="run an opt-in integration")
@@ -1123,6 +1126,60 @@ def _listen_modes(argv: Sequence[str]) -> int:
     return OK
 
 
+def _local_packet(command: str, argv: Sequence[str]) -> int:
+    """Check one whole clip, without registering a detector or changing the catalogue."""
+    from airsweeper import sigmf
+    from airsweeper.model import Certainty
+    from airsweeper.packet_spec import PacketTrials, parse_packet_spec
+
+    parser = argparse.ArgumentParser(
+        prog=f"airsweeper {command} packet",
+        description="Test a local length-prefixed 2-FSK rule and print one JSON summary.",
+    )
+    parser.add_argument("rule", type=Path, help="version 1 TOML packet specification")
+    parser.add_argument(
+        "clip", type=Path, help="centred SigMF metadata file, up to 4000000 samples"
+    )
+    args = parser.parse_args(argv)
+    try:
+        spec = parse_packet_spec(args.rule.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        print(f"{parser.prog}: {error}", file=sys.stderr)
+        return USAGE
+
+    try:
+        meta = sigmf.read_meta(args.clip)
+        # The burst gate needs the entire clip. Never decide on just a prefix
+        # or splice a candidate across missing samples.
+        if not 0 < meta.samples <= 4_000_000 or meta.gaps or meta.dropped:
+            raise sigmf.RecordingError("expected 1 to 4000000 samples without gaps")
+        if not spec.supports_rate(meta.rate_hz):
+            raise sigmf.RecordingError("sample rate too low for this packet rule")
+        if not meta.frames and (args.clip.parent / meta.file).stat().st_size != (
+            meta.samples * meta.sample_bytes
+        ):
+            raise sigmf.RecordingError("sample count does not match the data file")
+        with sigmf.Reader(args.clip.parent, meta) as reader:
+            iq = reader.read(0, meta.samples)
+    except (OSError, ValueError, sigmf.RecordingError) as error:
+        print(f"{parser.prog}: {error}", file=sys.stderr)
+        return FAILED
+
+    trials = PacketTrials()
+    bursts = sum(1 for _ in spec.bursts(iq, meta.rate_hz, trials=trials))
+    certainty = spec.certainty if bursts else Certainty.UNKNOWN
+    if trials.confirmed_channels():
+        certainty = Certainty.DECODED
+    report = {
+        "bursts": bursts,
+        "trials": trials.total,
+        "matches": trials.matches,
+        "certainty": certainty.name,
+    }
+    print(json.dumps(report))
+    return OK
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     values = list(sys.argv[1:] if argv is None else argv)
     if values[:1] == ["archive"]:
@@ -1171,6 +1228,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return FAILED
         return export_listening(values[2:])
+    if values[:2] in (["analyse", "packet"], ["listen", "packet"]):
+        return _local_packet(values[0], values[2:])
     if values[:2] == ["listen", "station"]:
         from airsweeper.station_command import command as station
 
