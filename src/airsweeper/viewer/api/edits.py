@@ -15,6 +15,7 @@ from airsweeper.viewer import ids, refresh
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.api.items import place
 from airsweeper.viewer.edits import bulk, items, store
+from airsweeper.viewer.edits.tags import manage
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
 
@@ -30,7 +31,23 @@ async def tags(request: Request) -> JSONResponse:
             LEFT JOIN viewer.edit d ON d.kind='tag' AND d.subject=t.id::text
             GROUP BY t.id ORDER BY lower(t.name),t.id"""
         )
-        return JSONResponse({"tags": await rows.fetchall()})
+        return JSONResponse(
+            {"tags": await rows.fetchall(), "writable": bool(request.app.state.settings.edit_dsn)}
+        )
+
+
+async def preview_tag(request: Request) -> JSONResponse:
+    """Count affected items and saved references without changing them."""
+    asked = await body(request)
+    async with tables(request.app.state.db.read(25)) as conn:
+        return JSONResponse(await manage(conn, request.path_params["id"], asked, save=False))
+
+
+async def save_tag(request: Request) -> JSONResponse:
+    """Apply a confirmed change only if the entire preview still holds."""
+    asked = await body(request)
+    async with tables(request.app.state.db.edit(60)) as conn:
+        return JSONResponse(await manage(conn, request.path_params["id"], asked, save=True))
 
 
 async def names(request: Request) -> JSONResponse:
@@ -242,6 +259,8 @@ async def remove_search(request: Request) -> JSONResponse:
 
 routes = [
     Route("/edits/tags", tags),
+    Route("/edits/tags/{id:uuid}/preview", preview_tag, methods=["POST"]),
+    Route("/edits/tags/{id:uuid}/save", save_tag, methods=["POST"]),
     Route("/edits/names", names),
     Route("/edits/items/{key}", for_item),
     Route("/edits/corrections", corrections),

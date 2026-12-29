@@ -94,7 +94,8 @@ SCHEMAS |= {
         when=_ALERT_WHEN,
         unread=nullable(ref("AlertSummary")),
         seen=nullable(ref("AlertSummary")),
-        optional=_ALERT_OPTIONS,
+        revision=S,
+        optional=_ALERT_OPTIONS | {"snoozed_until": T},
     ),
 }
 OPERATIONS |= {
@@ -111,20 +112,31 @@ OPERATIONS |= {
     "GET /alerts/count": op(obj(unread=I)),
     "POST /alerts/preview": op(
         obj(token=S, count=I, items=_EXAMPLES),
-        body=either(obj(name=_NAME, optional=_DRAFT), obj(follow=UUID, optional=_DRAFT)),
+        body=either(
+            obj(name=_NAME, optional=_DRAFT),
+            obj(follow=UUID, optional=_DRAFT),
+            obj(edit=UUID, revision=S, optional=_DRAFT | {"name": _NAME}),
+        ),
         description="A word needs word, a pause needs minutes and similarity needs group or source. "
         "Pass a follow ID to use its filters or resume a paused alert.",
     ),
     "POST /alerts/save": op(
         obj(id=UUID),
         body=either(
-            obj(name=_NAME, token=S, optional=_DRAFT), obj(follow=UUID, token=S, optional=_DRAFT)
+            obj(name=_NAME, token=S, optional=_DRAFT),
+            obj(follow=UUID, token=S, optional=_DRAFT),
+            obj(edit=UUID, revision=S, token=S, optional=_DRAFT | {"name": _NAME}),
         ),
         responses={"409": response(ref("Error"), description="Preview again.")},
     ),
     "POST /alerts/{id}/seen": op(
         obj(),
         body=obj(marker=UUID),
+        responses={"409": response(ref("Error"), description="Refresh the inbox.")},
+    ),
+    "POST /alerts/{id}/snooze": op(
+        obj(),
+        body=obj(revision=S, minutes=I | {"minimum": 0, "maximum": 525600}),
         responses={"409": response(ref("Error"), description="Refresh the inbox.")},
     ),
     "POST /alerts/{id}/off": op(obj(), body=obj()),
