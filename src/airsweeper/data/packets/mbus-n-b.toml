@@ -1,0 +1,6 @@
+# EN 13757-4 mode N, format B. Keep the slower clock first.
+name = "NB"
+baud = 2400
+alternate_baud = 4800
+tolerance = 0.01
+widths_hz = [4000, 26000]
