@@ -157,6 +157,7 @@ def keyring_input(name: str) -> bytes:
 # not silently narrow the set of readers affected by an unclassified change.
 _SCOPED_INPUTS = frozenset(
     {
+        "data/packets/cc-50000.toml",
         "data/packets/fsk-2504.toml",
         "data/packets/fsk-length-30k.toml",
         "data/packets/ppm-24.toml",
@@ -393,7 +394,8 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-x3d": ("detectors/srd.py",),
         "packet-toyota-tpms": ("detectors/srd.py",),
         "packet-polled-20000": ("detectors/polled_fsk.py",),
-        "packet-cc-50000": ("detectors/cc50.py",),
+        "cc50": ("data/packets/cc-50000.toml",),
+        "packet-cc-50000": ("detectors/cc50.py", "data/packets/cc-50000.toml"),
         "packet-si443x": ("growatt_link.py",),
         "packet-wmbus": ("listen_knx.py",),
         "packet-knx-rf": ("listen_knx.py",),

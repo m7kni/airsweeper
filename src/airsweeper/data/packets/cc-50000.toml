@@ -1,0 +1,7 @@
+# Coherent binary FSK, modulation index one. Both readers use CC1101 framing.
+baud = 50000
+spacing_tolerance_hz = 150
+min_rate_hz = 125000
+widths_hz = [40000, 200000]
+min_seconds = 0.002
+max_seconds = 0.045
