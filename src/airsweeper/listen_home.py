@@ -30,22 +30,26 @@ def read(iq, rate, mode):
     yield from _read(iq, rate, mode)
 
 
-def read_counted(iq, rate, mode, **options):
-    """Return existing rows and sum8 verdicts for complete RAMSES II frames."""
+def read_counted(iq, rate, mode, *, owned=None, **options):
+    """Return RAMSES II rows and sum8 verdicts with onsets in owned [first, stop) samples."""
     if mode not in COUNTED_MODES:
         raise ValueError("no check totals for this home protocol")
+    if owned is not None and not 0 <= owned[0] <= owned[1] <= len(iq):
+        raise ValueError("invalid RAMSES II sample interval")
     counts = Counter()
-    rows = list(_read(iq, rate, mode, ramses_counts=counts, **options))
+    rows = list(_read(iq, rate, mode, ramses_counts=counts, ramses_owned=owned, **options))
     return rows, (counts["passed"], counts["failed"])
 
 
-def _read(iq, rate, mode, *, ramses_counts=None):
+def _read(iq, rate, mode, *, ramses_counts=None, ramses_owned=None):
     if mode not in MODES:
         raise ValueError("unknown home protocol")
     if mode == "x3d":
         yield from external(iq, rate, "DeltaDore-X3D")
         return
-    for delay, frame, baud in frames(iq, rate, mode, ramses_counts=ramses_counts):
+    for delay, frame, baud in frames(
+        iq, rate, mode, ramses_counts=ramses_counts, ramses_owned=ramses_owned
+    ):
         b = frame.wire
         data = fields(
             "ramses2" if mode == "ramses2" else "zwave_r2",
