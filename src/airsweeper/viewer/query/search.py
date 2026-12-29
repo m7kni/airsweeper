@@ -23,7 +23,7 @@ from airsweeper.viewer.query import match as matching
 from airsweeper.viewer.query import tunings
 from airsweeper.viewer.query.filter import Field, Filter, Word
 from airsweeper.viewer.query.match import Match, Person
-from airsweeper.viewer.query.walk import FIRST, Clock, Place, candidates, walk
+from airsweeper.viewer.query.walk import FIRST, Clock, Found, Place, Row, candidates, walk
 from airsweeper.viewer.refresh import search_items, summaries
 
 SECONDS = 0.8  # for the search itself, so that a reply takes less than one second
@@ -88,6 +88,57 @@ async def _age(conn: AsyncConnection, match: Match) -> tuple[bool, dict[str, Any
     return False, await refresh.status(conn)
 
 
+# Non-chronological lists seek from the previous event, never an offset. Equal
+# values use newest first, and missing measurements follow all measured ones.
+_ORDERS = {
+    "oldest": "",
+    "frequency": "-e.freq_hz",
+    "strongest": "coalesce(e.snr_db,'-Infinity'::real)",
+    "longest": "coalesce(e.seconds,'-Infinity'::real)",
+}
+
+
+async def _ordered(
+    conn: AsyncConnection, match: Match, sort: str, token: _Token | None, want: int, clock: Clock
+) -> Found:
+    columns = ["e.t", "e.uid", "r.uid"]
+    if _ORDERS[sort]:
+        columns.insert(0, _ORDERS[sort])
+    key = ",".join(columns)
+    direction, comparison = ("ASC", ">") if sort == "oldest" else ("DESC", "<")
+    source = "event e JOIN recording r ON r.id=e.recording_id"
+    params = match.params | {"_limit": want}
+    seek = ""
+    if token:
+        # Use the same native precision for real values on both sides of the cursor.
+        edge = await (
+            await conn.execute(
+                f"SELECT {key} FROM {source} WHERE (e.t,e.uid,r.uid)=(%s,%s,%s) AND e.id<=%s".encode(),
+                (*token.place, token.marker),
+            )
+        ).fetchone()
+        if not edge:
+            raise Problem("list_expired", "The last item changed. Load the list again.", 410)
+        values = []
+        for index, value in enumerate(edge):
+            params[f"edge{index}"] = value
+            values.append(f"%(edge{index})s")
+        seek = f"AND ({key}) {comparison} ({','.join(values)})"
+    order = ",".join(f"{column} {direction}" for column in columns)
+    sql = f"""SELECT e.t,e.uid,r.uid,e.id FROM {source}
+        WHERE ({await candidates(conn, match)}) AND ({match.where}) {seek}
+        AND e.id NOT IN ({await tunings.others(conn, match)})
+        ORDER BY {order} LIMIT %(_limit)s"""
+    try:
+        async with clock.limit(conn):
+            rows = await (await conn.execute(sql.encode(), params)).fetchall()
+    except errors.QueryCanceled as error:
+        raise Problem(
+            "sort_timeout", "Choose a shorter time range or sort by newest.", 400
+        ) from error
+    return Found([Row(*row) for row in rows], None, FIRST)
+
+
 async def page(
     conn: AsyncConnection,
     given: Filter,
@@ -95,33 +146,42 @@ async def page(
     limit: int = 50,
     seconds: float = SECONDS,
     *,
+    sort: str = "newest",
     project: Callable[[AsyncConnection, Match, list[int]], Awaitable[list[dict[str, Any]]]]
     | None = None,
 ) -> dict[str, Any]:
-    """Matching items, newest first. A screen may supply its own fields for those same items.
+    """Matching items, newest first by default. Screens can project their own fields.
 
     "after" is null when everything was looked at. Otherwise the list goes on there, also when
     this page is short or empty because the time was up. "searched_back_to" says how far it got.
     """
     clock = Clock(seconds)
     await conn.execute("SET LOCAL jit=off")
-    token = _Token.open(after, "page", given) if after else None
+    if sort == "-t":  # saved addresses from before the sort control
+        sort = "newest"
+    if sort != "newest" and sort not in _ORDERS:
+        raise Problem("bad_sort", "Choose newest, oldest, strongest, frequency or longest.")
+    purpose = "page" if sort == "newest" else f"page:{sort}"
+    token = _Token.open(after, purpose, given) if after else None
     marker = token.marker if token else await _value(conn, "SELECT coalesce(max(id),0) FROM event")
     match = await matching.compile(conn, given, marker)
-    found = await walk(
-        conn,
-        match,
-        token.place if token else None,
-        limit + 1,
-        clock,
-        token.stretch if token else FIRST,
-        transmissions=project is None,
-    )
+    if sort == "newest":
+        found = await walk(
+            conn,
+            match,
+            token.place if token else None,
+            limit + 1,
+            clock,
+            token.stretch if token else FIRST,
+            transmissions=project is None,
+        )
+    else:
+        found = await _ordered(conn, match, sort, token, limit + 1, clock)
     rows, place = found.rows, found.place
     if len(rows) > limit:
         rows = rows[:limit]
         place = rows[-1].place
-    following = _Token(marker, place, found.stretch).seal("page", given) if place else None
+    following = _Token(marker, place, found.stretch).seal(purpose, given) if place else None
     behind, state = await _age(conn, match)
     # Later loads are outside the marker of this list and cannot make its count stale.
     if not after and project is None and not behind:
@@ -210,7 +270,7 @@ async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list
         LEFT JOIN call c ON c.event_id=e.id
         LEFT JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid
             AND s.event=e.id AND s.t=e.t
-        WHERE e.id=ANY(%(_events)s) ORDER BY e.t DESC,e.uid DESC,r.uid DESC""",
+        WHERE e.id=ANY(%(_events)s) ORDER BY array_position(%(_events)s::bigint[],e.id)""",
         match.params
         | content.SHORT_PARAMS
         | {"_events": events, "_short_warning": content.SHORT_WARNING},

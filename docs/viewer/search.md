@@ -8,6 +8,14 @@ reader: contributor
 
 One filter serves the search box, the buttons, links, saved searches, rules and exports. The box turns text into that filter, and the reply says how each part of the text was read.
 
+Press Ctrl+K or Command+K to find a screen, a saved view, a follow or a named identity. A frequency in MHz offers Search, Live and Sweep. Live fills in a draft. Only Tune changes the radio.
+
+In Search, **Saved views** opens a drawer. Saving keeps the filters and sort together. Sort by frequency to work up the band, or by strength or length to see the highest measured values first. Missing measurements come last. **Compact rows** shows more of the list.
+
+Press `j` and `k` to move, `Enter` to open the item and `x` to select it. Shift-click another checkbox to select a range. Edits refresh the results in other tabs of this viewer.
+
+Meaning orders groups of identical text by relevance. **Hybrid ranking** combines word and meaning matches. Switch it off for meaning alone. Enter opens the latest hearing, Space shows all hearings and selecting the group selects all its hearings. Only submitting the search can send new query words.
+
 ## What you can type
 
 | You type | It finds |
@@ -65,7 +73,7 @@ All are under `/api/v1` and take `q` (the text), `filter` (the JSON form), `mode
 
 | Address | Reply |
 | --- | --- |
-| `GET /search` | Items, newest first. Each says in `matched` where every part of the search was found |
+| `GET /search` | Items, with `sort` set to `newest` (default), `oldest`, `strongest`, `frequency` or `longest`. Keep the order when passing `after`. Each says in `matched` where every part of the search was found |
 | `GET /search/count` | How many items fit. With `routine`, how many routine frames were left out. With the `marker` of a page, items that were loaded after it do not count |
 | `GET /search/identities` | Each identity that is meant, with its items by role and kind. One number on two systems gives two |
 | `GET /search/arrivals` | How many fitting items were loaded since a page. Give its `marker` |

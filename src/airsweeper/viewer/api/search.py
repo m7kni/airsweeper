@@ -55,7 +55,7 @@ def _limit(request: Request) -> int:
 
 
 async def show(request: Request) -> JSONResponse:
-    """Find items, newest first, and say how the text was read. Give "after" back to go on."""
+    """Find items in the requested order. Give "after" and the same order back to go on."""
     given, read = _filter(request.query_params)
     limit = _limit(request)
     numbers = [
@@ -65,7 +65,13 @@ async def show(request: Request) -> JSONResponse:
     ]
     async with tables(request.app.state.db.read()) as conn:
         await _there(conn)
-        found = await search.page(conn, given, request.query_params.get("after"), limit)
+        found = await search.page(
+            conn,
+            given,
+            request.query_params.get("after"),
+            limit,
+            sort=request.query_params.get("sort", "newest"),
+        )
         same = await search.same_number(conn, numbers)
     for item in found["items"]:
         item["title"] = item["title"] or title(item["type"])
