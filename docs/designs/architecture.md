@@ -1776,8 +1776,9 @@ Dependencies that Debian does not package are left out of version 1.
 ## Related work
 
 We will write our own small SigMF reader and writer, because the reference library is LGPL and does not read compressed
-data. TorchSig (MIT) generates training signals but needs PyTorch and has no protocol framing. The signal lists of SigID
-wiki and Artemis have no open licence, so the page links to them and copies nothing.
+data. TorchSig (MIT) generates training signals but needs PyTorch and has no protocol framing. No SigIDWiki or Artemis list or media ships with the viewer.
+Operators with permission can [index a local Artemis folder](../viewer/collections.md#compare-a-local-artemis-catalogue).
+The viewer stores names, technical fields and local preview references, not the media.
 
 ## Future Improvements
 

@@ -68,6 +68,10 @@ _ENTRY = obj(
         "low_hz": I,
         "high_hz": I,
         "illustrated": B,
+        "preview": B,
+        "artemis": obj(
+            optional={"frequency": arr(I), "bandwidth": arr(I), "acf": arr(N), "modulation": arr(S)}
+        ),
         "measurements": {"type": "object", "additionalProperties": S},
         "methods": arr(S),
         "missing": arr(S),
@@ -109,7 +113,14 @@ _EXPORT["responses"]["200"]["content"].update(
 )
 _EXAMPLE = op(BINARY, media="image/png")
 _EXAMPLE["responses"]["200"]["content"]["audio/wav"] = {"schema": BINARY}
-_FILES = ("image/png", "audio/mpeg", "audio/wav", "application/json", "application/octet-stream")
+_FILES = (
+    "image/png",
+    "audio/mpeg",
+    "audio/wav",
+    "audio/ogg",
+    "application/json",
+    "application/octet-stream",
+)
 _DOWNLOAD = stream("/catalogue/files/{id}", *_FILES)
 # Only the complete metadata download is JSON. A byte range can cut through a field.
 _FULL = _DOWNLOAD["GET /catalogue/files/{id}"]["responses"]["200"]
