@@ -1,5 +1,6 @@
 """Checked DMR data. ETSI TS 102 361-1 clauses 8, 9 and annex B, parts 2 to 4.
 
+ETSI TS 102 361-1 V2.6.1 clauses 9.3.2 and 6 define the Reverse Channel indication.
 Sync and the slot code locate a burst. Neither validates its content.
 """
 
