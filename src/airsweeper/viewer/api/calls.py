@@ -22,6 +22,7 @@ from starlette.routing import Route
 
 from airsweeper import listen_conversations
 from airsweeper.viewer import content, files, ids, receptions, refresh
+from airsweeper.viewer.api import voices
 from airsweeper.viewer.api.search import _filter, _limit, frozen
 from airsweeper.viewer.api.summary import _open, _public
 from airsweeper.viewer.errors import Problem
@@ -255,6 +256,7 @@ async def conversation(
         if row["id"] in membership.decisions:
             call["boundary"] = membership.decisions[row["id"]]
     _alternatives(rows, calls, readings)
+    await voices.attach(conn, rows, calls, group)
     return {
         "kind": "call",
         "grouping": await _grouping(conn, group, item["type"]) if group else None,

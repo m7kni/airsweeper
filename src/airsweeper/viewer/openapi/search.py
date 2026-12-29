@@ -136,7 +136,19 @@ SCHEMAS = {
     )
     | {"description": "Opens at the first matching call. Members exclude duplicate receptions."},
     "ConversationCall": obj(
-        optional={"boundary": either(enum("start"), obj(key=KEY, recording=REC))},
+        optional={
+            "boundary": either(enum("start"), obj(key=KEY, recording=REC)),
+            "voice_matching_off": B,
+            "turns": arr(
+                obj(
+                    label=S,
+                    first_sample=nullable(I),
+                    stop_sample=nullable(I),
+                    profile=nullable(UUID),
+                    name=nullable(S),
+                )
+            ),
+        },
         key=KEY,
         recording=REC,
         copy_of=nullable(KEY),
@@ -247,6 +259,33 @@ OPERATIONS = {
     "GET /calls/conversations/count": op(ref("SearchCount"), query=_COUNT),
     "GET /calls/conversations/arrivals": op(ref("SearchArrivals"), query=_ARRIVALS),
     "POST /calls/conversations/freeze": op(ref("Frozen"), body=ref("Freeze")),
+    "GET /calls/voices": op(
+        either(
+            obj(available={"const": False}),
+            obj(
+                available={"const": True},
+                writable=B,
+                enabled=B,
+                exclude_hz=arr(I),
+                exclude_protocols=arr(S),
+                configured=B,
+                blocked_hz=arr(I),
+                blocked_protocols=arr(S),
+            ),
+        )
+    ),
+    "POST /calls/voices": op(
+        obj(saved=B),
+        body=either(
+            obj(profile=UUID, name=S),
+            obj(enabled=B),
+            obj(enabled=B, freq_hz=I),
+            obj(enabled=B, protocol=S),
+            obj(purge=enum("all")),
+            obj(purge=enum("profile"), profile=UUID),
+            obj(purge=enum("channel"), freq_hz=I),
+        ),
+    ),
     "GET /calls/choices": op(
         obj(
             **_AGE,

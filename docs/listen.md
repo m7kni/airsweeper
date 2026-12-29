@@ -699,7 +699,11 @@ For a verified GPU profile, use `python`, `directory`, `version`, `parakeet` and
 
 For local models, set `speech.ten_vad` to a local TEN VAD ONNX file and install the `speech` extra in the listener. On calls longer than 30 seconds the reader looks for pauses and shares two seconds between windows. Without the model or a suitable pause, it keeps the overlap and uses full windows. HTTP servers still receive the original MP3. No reader uses enhanced listening copies. Change the automatic model version after changing the window settings.
 
-After grouping, the worker can label speakers from radio sources. To compare anonymous voices, install a local Sherpa ONNX speaker model and set `model`, `version` and `threshold` in `[speakers]`. The default threshold is `0.55`; allowed values are `0.35` to `1`. A short or ambiguous voice can remain unlabelled. Acoustic vectors are discarded after each conversation. Synthetic tests cover the transcription queue and grouping; model accuracy on your recordings is not guaranteed.
+After grouping, the worker can label speakers from radio sources. To compare anonymous voices, install a local Sherpa ONNX speaker model and set `model`, `version` and `threshold` in `[speakers]`. The default threshold is `0.55`; allowed values are `0.35` to `1`. Add `ten_vad` with a local TEN VAD model path to strip non-speech before comparison. Without it, the worker compares the whole recording, including any squelch tail. A short or ambiguous voice can remain unlabelled. The SQLite worker discards acoustic vectors after each conversation. Tests use non-speech stand-ins, not real voices.
+
+To inspect a grouped call with a transcript, run `airsweeper listen transcribe --database calls.db --config speech.toml --speaker-turns 1` with its call number. This reads only the speaker settings. It recomputes turns in conversation order without running transcription or writing the database. The JSON array gives anonymous labels and sample ranges at 16 kHz from the start of the original call. The end is exclusive. Null bounds mean the whole call. A mixed call has no single saved speaker label.
+
+To stop voice comparison, set `enabled = false` in `[speakers]`, or exclude frequencies or protocols. Restart the watcher after changing settings. Radio source labels and original recordings are unaffected. These settings do not stop transcription.
 
 The transcription settings file is separate from the sweep configuration. Choose one profile; settings without a default are required by that profile.
 
@@ -725,8 +729,40 @@ The transcription settings file is separate from the sweep configuration. Choose
 | `speech.airband.protocols` | `["airband-am", "military-am"]` | Protocols sent to the airband model. |
 | `gpu.lock` | unset | Shared lock path; required for CUDA and the HTTP watcher. |
 | `speakers.model` | `""` | Optional local speaker model path. |
+| `speakers.ten_vad` | `""` | Optional local TEN VAD ONNX path. Increment `speakers.version` if you replace weights in place. |
+| `speakers.enabled` | `true` | Allow anonymous comparison when a speaker model is configured. |
+| `speakers.exclude_hz` | `[]` | List of exact channel frequencies in integer Hz to exclude. |
+| `speakers.exclude_protocols` | `[]` | List of protocols to exclude, such as `["nfm"]`. Case does not matter. |
 | `speakers.version` | `"1"` | Speaker model version. |
 | `speakers.threshold` | `0.55` | Minimum anonymous speaker match score. |
+
+### Label speakers in the private search database
+
+After the loader has applied `0086_speaker-profiles` and grouped the calls, install the `search` and `speech` extras. Set `model` and `ten_vad` in the transcription settings to local ONNX files. Run this after grouping:
+
+```sh
+airsweeper listen speakers --config speech.toml --dsn-file writer.dsn --root /stored/audio=/mounted/audio
+```
+
+Use the private search writer connection file, readable only by its owner. The root maps the audio path in the database to a mounted folder, as for viewer playback. No model is downloaded. Only clear originals of supported types with stored audio enter the pass. The command reports the number of turns written. Rerun it after new calls arrive or settings change.
+
+Use a 256-dimensional WeSpeaker model. The private pass compares anonymous voices across recordings by default, within the same channel, protocol and model version. A new profile needs at least 2.5 seconds in one TEN VAD speech region. A shorter reply can share a profile from its conversation but cannot create one. Matches are estimates, not proof of identity.
+
+The private conversation API returns `turns` on eligible calls. `GET /api/v1/calls/voices` shows the current policy. Use `POST /api/v1/calls/voices` with `enabled` and an optional `freq_hz` or `protocol` to change the policy. Switching off hides stored profiles and stops matching. The configuration file and viewer policy must both allow comparison. File changes take effect on the next pass.
+
+To name a profile, post its `profile` and `name`. To delete one, post `purge` set to `profile` and its `profile` identifier. Use `purge` set to `channel` with `freq_hz` for a frequency, or `purge` set to `all` on its own for the whole database.
+
+Deletion removes the stored voiceprints and their names. It keeps recordings and anonymous turn labels. The database remembers only the recording and time range of each deleted match. Voice matching stops for the whole call, including a shared call, even if a later pass finds different boundaries. Other calls can still match the remaining speakers. Playback, transcripts and search are unchanged. New calls can create new profiles unless you switch comparison off. Names, acoustic vectors and timed turns stay out of search documents, catalogues and exports. Protect full database backups as private data.
+
+For a viewer with separate [database roles](viewer/deploy.md#create-the-database-roles), grant these additional rights after the loader migration. Neither viewer role needs to read the acoustic vector column.
+
+```sql
+REVOKE SELECT ON radio.voice_profile, radio.voice_source FROM viewer_read, viewer_edit;
+GRANT SELECT ON radio.voice_policy, radio.voice_turn, radio.voice_forgotten TO viewer_read, viewer_edit;
+GRANT SELECT (id, freq_hz, protocol, name) ON radio.voice_profile TO viewer_read, viewer_edit;
+GRANT UPDATE (name), DELETE ON radio.voice_profile TO viewer_edit;
+GRANT UPDATE (revision, enabled, exclude_hz, exclude_protocols) ON radio.voice_policy TO viewer_edit;
+```
 
 ### Transcribe a grouped search copy on Intel graphics
 

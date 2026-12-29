@@ -151,6 +151,34 @@ def cells(row: dict[str, Any]) -> dict[str, Any]:
     return found
 
 
+def test_voice_profiles_are_never_exported(exports: Exports) -> None:
+    from tests.viewer.data import voices
+
+    pg = exports.world.pg
+    voices.prepare(pg)
+    pg.execute("GRANT SELECT ON radio.voice_profile,radio.voice_turn TO example_read,example_edit")
+    item = exports.items(
+        "e.kind='call' AND NOT e.encrypted AND EXISTS (SELECT FROM radio.conversation_members m WHERE m.call=e.id)"
+    )[0]
+    profiles = voices.seed(pg, item["key"])
+    profile = next(number for (number,) in profiles if number)
+    pg.execute("UPDATE radio.voice_profile SET name='Example violet' WHERE id=%s", (profile,))
+    for fmt in ("csv", "json"):
+        text = exports.write(fmt, [item])
+        assert item["key"] in text
+        assert all(
+            value not in text
+            for value in (
+                str(profile),
+                "Example violet",
+                "exemplar",
+                "voice_profile",
+                "voice_turn",
+                "[1,0,0,0,0,0,0,0",
+            )
+        )
+
+
 def test_csv_and_json_hold_the_same_rows(exports: Exports) -> None:
     items = exports.items()
     assert len(items) == 688

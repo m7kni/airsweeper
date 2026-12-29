@@ -519,20 +519,48 @@ def _profile(*, backend=None, **settings) -> Automatic | Cohere | Parakeet | Set
 
 @service_metrics.command()
 def command(argv: list[str]) -> int:
-    """Process each pending MP3 once, reporting only counts and elapsed time."""
+    """Inspect turns locally or process pending MP3s and report aggregate counts."""
     parser = argparse.ArgumentParser(prog="airsweeper listen transcribe")
     parser.add_argument("--database", type=Path, help="SQLite store (not for OpenVINO)")
     parser.add_argument(
-        "--config", type=Path, required=True, help="TOML file with a [speech] section"
+        "--config",
+        type=Path,
+        required=True,
+        help="TOML settings ([speech] not needed for --speaker-turns)",
     )
     parser.add_argument("--call", type=int, help="one calls.id")
+    parser.add_argument(
+        "--speaker-turns",
+        type=int,
+        metavar="CALL",
+        help="inspect local speaker turns without transcribing or writing",
+    )
     parser.add_argument("--watch", action="store_true", help="poll the store every 15 seconds")
     args = parser.parse_args(argv)
     if args.watch and args.call is not None:
         parser.error("--watch processes the whole queue")
 
+    if args.speaker_turns is not None and (args.watch or args.call is not None):
+        parser.error("--speaker-turns cannot be combined with --watch or --call")
+
     try:
         settings = tomllib.loads(args.config.read_text())
+        if args.speaker_turns is not None:
+            if not args.database or not args.database.is_file():
+                raise ValueError
+            speakers = Speakers(**settings.get("speakers", {}))
+            with closing(listen_store._open(args.database, read_only=True)) as db:
+                turns = speakers.inspect(db, args.speaker_turns)
+            # Never expose source identifiers, model paths or embeddings.
+            print(
+                json.dumps(
+                    [
+                        {"label": t.label, "start": t.start, "end": t.end, "reason": t.reason}
+                        for t in turns
+                    ]
+                )
+            )
+            return 0 if turns else 1
         speech_settings = settings["speech"]
         if not isinstance(speech_settings, dict):
             raise TypeError

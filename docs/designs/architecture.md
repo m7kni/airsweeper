@@ -366,13 +366,31 @@ and install the `otel` extra to export them.
 
 When conversation membership exists, the worker numbers speakers in transmission order
 within each conversation. It uses the source radio first. For analogue or anonymous calls
-the optional WeSpeaker model needs Sherpa ONNX metadata. One transmission is treated as
-one turn. A short or ambiguous voice can stay unlabelled. The worker discards the acoustic
-vectors at the end of the conversation. The local `transcript_speakers` table records the
-label, method, speaker profile and a fixed reason for an unknown voice. Changing the model
-path, version or match threshold (0.35 to 1), or removing the model, refreshes anonymous
-labels and preserves radio numbers. Increment the version when replacing weights in place.
+the optional WeSpeaker model needs Sherpa ONNX metadata. A local TEN VAD model can
+limit comparison to speech regions. The worker compares adjacent windows within each
+region, then clusters the turns across the conversation by their normalised centroids.
+A short or ambiguous voice can stay unlabelled. The worker discards acoustic vectors at
+the end of the conversation. The local `transcript_speakers` table keeps one summary per
+call. Mixed calls have no single label. Inspecting timed turns recomputes them locally.
+Changing the model path, version, match threshold (0.35 to 1) or exclusions refreshes
+anonymous labels and preserves radio numbers. Increment the version when replacing
+weights in place. See [speaker settings](../listen.md) for the local controls.
 A missing or unreadable MP3 leaves that turn unknown and processing continues.
+
+The separate `listen speakers` pass uses the same clustering on the private PostgreSQL
+copy. It reads original calls through the viewer audio gate and checks membership again
+before writing. It does not copy model paths or audio into search documents. Timed
+labels live in `radio.voice_turn`, not `conversation_members.speaker`, which exports
+read. Only the conversation reply joins the private profile names.
+
+`radio.voice_profile` holds one normalised half-precision exemplar per profile. The
+HNSW cosine search is restricted to the same frequency, protocol and model. A protocol
+is a conservative vocoder boundary. Short turns never alter an exemplar. The viewer
+and file settings have separate exclusions in `radio.voice_policy`. A policy change
+or deletion increments its revision, so the writer discards in-flight results. Each match records its source recording and time range in `radio.voice_source`,
+independent of replaceable call rows. Deleting a profile clears its links in the
+same transaction. The `radio.voice_forgotten` view exposes only these ranges.
+Matching skips overlapping calls even when the recording is processed again. There is no voice data in the text embedding queue.
 
 ### Batched local transcription
 
