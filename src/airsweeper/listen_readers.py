@@ -53,6 +53,7 @@ _FAMILIES = {
     ),
     "listen_mesh": ("lora", "lorawan", "meshtastic", "meshcore"),
     "listen_sgb": ("beacon-406-sgb",),
+    "listen_dsc": ("dsc-vhf", "dsc-mf"),
     "listen_acars": ("acars",),
     "listen_vdlreader": ("vdl2",),
     "listen_dme": ("dme",),
@@ -86,6 +87,8 @@ NARROW_MODES = tuple(
     for mode in PACKET_READERS
     if mode
     in {
+        "dsc-vhf",
+        "dsc-mf",
         "acars",
         "vdl2",
         "pocsag",

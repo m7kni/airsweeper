@@ -411,6 +411,16 @@ and to SSTV Martin M1, Scottie S1, Robot 36 and PD90. The other profiles lack
 a confirmed positive signal test. Starting a modem or parsing a sample output
 line alone does not establish reception.
 
+## Read digital selective calls
+
+Choose `dsc-vhf` or `dsc-mf` for the recorded channel. Saving the results
+requires both `--database` and `--save-data`. Treat the database as private:
+a checked call can include station numbers and a position. The checks test
+the received symbols, not who sent them.
+
+Only synthetic calls have been decoded in tests. A separate check of quiet
+real VHF recordings produced no reports. There was no real call to verify.
+
 ## Read weather fax
 
 Use `--mode wefax` on a contiguous USB capture that includes the phasing lines.
