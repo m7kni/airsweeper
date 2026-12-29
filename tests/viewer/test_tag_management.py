@@ -76,6 +76,55 @@ def test_shared_tag_rename_and_merge_preserve_sources(world: World) -> None:
     assert tags(client)["Weather"]["items"] == 3 and len(tags(client)) == 1
 
 
+def test_merged_slot_survives_undo_without_protecting_unrelated_items(world: World) -> None:
+    client = world.browser()
+    keys = world.load("example", ("rain", 1), ("sun", 2))
+    catch_up(world)
+    change(client, "tag", True, keys["rain"], tag="Review")
+    added = change(client, "tag", True, *keys.values(), tag="Weather")
+    old, target = tags(client)["Review"], tags(client)["Weather"]
+    apply(client, old, preview(client, old, action="merge", target=target["id"]))
+
+    undo = client.post(f"/api/v1/changes/{added['id']}/undo", json={})
+    assert undo.status_code == 200, undo.text
+    assert world.tagged("Weather") == ["rain"], "Undo lost the merged hand tag"
+    assert undo.json()["counts"]["held"] == 1
+    assert undo.json()["counts"]["undone"] == 1
+
+
+def test_merged_slot_survives_undo_of_an_earlier_exclusion(world: World) -> None:
+    client = world.browser()
+    keys = world.load("example", ("rain", 1))
+    catch_up(world)
+    item = pair(world, keys["rain"])
+    rule = save(client, DRAFT)["rule"]
+
+    def exclude(rule: dict, tag: dict) -> str:
+        reply = client.post(
+            f"/api/v1/rules/{rule['id']}/exclude",
+            json={"item": item, "tag": tag["id"], "version": rule["version"]},
+        )
+        assert reply.status_code == 200, reply.text
+        return reply.json()["change"]
+
+    old = tags(client)["Review"]
+    exclude(rule, old)
+    updated = save(
+        client, DRAFT | {"id": rule["id"], "version": rule["version"], "tag": "Weather"}
+    )["rule"]
+    target = tags(client)["Weather"]
+    excluded = exclude(updated, target)
+    apply(client, old, preview(client, old, action="merge", target=target["id"]))
+
+    undo = client.post(f"/api/v1/changes/{excluded}/undo", json={})
+    assert undo.status_code == 200, undo.text
+    assert not world.tagged("Weather"), "Undo restored a tag despite the merged exclusion"
+    assert undo.json()["counts"]["held"] == 2
+    world.load("example", ("rain", 1), version="2")
+    catch_up(world)
+    assert not world.tagged("Weather"), "The rule lost the merged exclusion on reload"
+
+
 def test_shared_tag_merge_moves_exclusions_even_without_an_active_tag(world: World) -> None:
     client = world.browser()
     keys = world.load("example", ("rain", 1), ("sun", 2))
