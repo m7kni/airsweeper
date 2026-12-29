@@ -127,7 +127,8 @@ def test_noise_has_no_ook_name(seed: int) -> None:
 
 
 @pytest.mark.parametrize("remote", [False, True])
-def test_reader_sideband_and_simultaneous_short_word(remote):
+@pytest.mark.parametrize("repeated", ["single", "continuous", "gaps"])
+def test_reader_sideband_and_simultaneous_short_word(remote, repeated):
     # Two different round lengths look like a keyed alphabet. Put an
     # independent short word on one of the reader's sidebands.
     centre, rate = 866_000_000, 2_000_000
@@ -142,8 +143,16 @@ def test_reader_sideband_and_simultaneous_short_word(remote):
     iq = ((iq + 0.01 * noise) * 0.5).astype(np.complex64)
     offset = 290_000
     if remote:
-        word = train(0.0004, rate, repeats=16)
+        word = (
+            train(0.0004, rate, repeats=6, remote=True)
+            if repeated == "gaps"
+            else train(0.0004, rate, repeats=16)
+        )
         iq[: len(word)] += 0.12 * word * np.exp(2j * np.pi * offset * np.arange(len(word)) / rate)
+    if repeated == "gaps":
+        iq = np.pad(iq, (0, 80000))
+    if repeated != "single":
+        iq = np.tile(iq, 3)
     seen = examine_iq(iq, centre, rate)
     assert sum(o.named.type == "rfid-uhf" for o in seen) == 1
     words = [
@@ -153,4 +162,6 @@ def test_reader_sideband_and_simultaneous_short_word(remote):
     ]
     assert len(words) == int(remote)
     if remote:
-        assert words[0].named.certainty == Certainty.LIKELY
+        assert words[0].named.certainty == (
+            Certainty.MEASURED if repeated == "gaps" else Certainty.LIKELY
+        )

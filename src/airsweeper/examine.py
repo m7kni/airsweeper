@@ -433,11 +433,11 @@ class Examiner:
                 )
         inside |= self._explained(found, findings)
         sidebands = {
-            index
+            index: level
             for rows in findings.values()
             for row in rows
             if isinstance(row.evidence, Inventory)
-            for index in row.evidence.sidebands
+            for index, level in row.evidence.sidebands.items()
         }
         self.step("naming")
         observations = []
@@ -446,12 +446,15 @@ class Examiner:
             own = tuple(findings.get(c.id, ()))
             named = from_findings(c, measured.get(c.id), own, self.plan, self.taxonomy)
             # A single FSK tone or a mirrored reader sideband can look keyed.
-            # Keep the findings and any independently measured signal.
+            # Keep the findings. Only a close mirror explains repeated words.
             if (
-                (c.id in inside or (c.id in sidebands and named.type == "ook-device"))
+                c.id in inside
                 and named.type
                 and named.certainty == Certainty.LIKELY
                 and self.taxonomy[named.type].general
+            ) or (
+                named.type == "ook-device"
+                and named.certainty <= sidebands.get(c.id, Certainty.UNKNOWN)
             ):
                 named = Named(None, Certainty.UNKNOWN)
             if named.type and not c.teeth and self._is_tooth(c, named.type, combs):
