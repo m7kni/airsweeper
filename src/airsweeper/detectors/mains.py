@@ -16,7 +16,7 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 from scipy.ndimage import uniform_filter1d
-from scipy.signal import resample_poly
+from scipy.signal import firwin, resample_poly
 
 from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context
@@ -25,6 +25,8 @@ from airsweeper.model import Candidate, Certainty, Evidence, Fact, FactValue
 _CLOCK = Fraction(32_000_000, 417)
 BAUD = float(_CLOCK)
 _PHASES = 8
+# Keep both FSK tones and their first modulation sidebands.
+_FILTER = firwin(129, 1.2 * BAUD, fs=_PHASES * BAUD).astype(np.float32)
 _MAX_REPORTS = 16
 _OFFSETS = (0, -1000, 1000, -2000, 2000)
 _PREFIX = np.unpackbits(np.frombuffer(bytes.fromhex("aaaaaa69817e96"), dtype=np.uint8)).tobytes()
@@ -34,19 +36,20 @@ _VOLTAGE = Fact("V", 90, 265)
 _FREQUENCY = Fact("Hz", 45, 65)
 
 
-def _budget(context: Context) -> tuple[Certainty, bool]:
+def _budget(context: Context) -> tuple[Certainty, int]:
     # Under independent fair noise bits, each alignment needs 24 preamble,
     # 32 sync and 16 check bits, plus one of the supported lengths in eight bits.
     # Union bound, not assuming independent trials. Charge the entire recording
     # at every integer Hz of tuning, all phases and double for window overlap.
     trials = 2 * context.rate_hz * _PHASES * len(_OFFSETS) * math.ceil(context.seconds * BAUD)
-    # Only widen the length range and try a second demodulation when
-    # both fit. Preserve the original search on longer recordings.
-    if 0 < trials * len(_LENGTHS) * 2 * 1_000_000 < 2**80:
-        return Certainty.DECODED, True
+    # Charge each demodulation separately. Keep the original search
+    # when the wider length range and extra attempts no longer fit.
+    for attempts in (3, 2):
+        if 0 < trials * len(_LENGTHS) * attempts * 1_000_000 < 2**80:
+            return Certainty.DECODED, attempts
     if 0 < trials * len(_TYPES) * 1_000_000 < 2**80:
-        return Certainty.DECODED, False
-    return Certainty.MEASURED, False
+        return Certainty.DECODED, 1
+    return Certainty.MEASURED, 1
 
 
 def _facts(frame: bytes) -> dict[str, FactValue]:
@@ -105,7 +108,7 @@ def _coherent(cells: NDArray, taps: NDArray) -> bytes | None:
 
 
 def _checked(
-    high: NDArray, low: NDArray, samples: NDArray, taps: NDArray | None
+    high: NDArray, low: NDArray, samples: NDArray, taps: NDArray | None, retry: NDArray | None
 ) -> Iterator[tuple[int, bytes]]:
     for phase in range(_PHASES):
         ones = high[phase::_PHASES] > low[phase::_PHASES]
@@ -117,7 +120,15 @@ def _checked(
             cells = slice(at, at + len(window) * _PHASES, _PHASES)
             frame = _valid(window, np.maximum(high[cells], low[cells]), taps is not None)
             if frame is None and taps is not None:
-                frame = _coherent(samples[at : cells.stop].reshape(-1, _PHASES), taps)
+                block = samples[at : cells.stop]
+                frame = _coherent(block.reshape(-1, _PHASES), taps)
+                if frame is None and retry is not None:
+                    # Reject out-of-band noise only around an intact prefix.
+                    clean = np.convolve(block, _FILTER, "same").reshape(-1, _PHASES)
+                    upper, lower = abs(retry @ clean.T) ** 2
+                    bits_clean = upper > lower
+                    if bits_clean[: len(_PREFIX)].tobytes() == _PREFIX:
+                        frame = _valid(bits_clean, np.maximum(upper, lower), True)
             if frame is not None:
                 yield at, frame
             start = bits.find(_PREFIX, start + 1)
@@ -132,7 +143,7 @@ class MainsBurst(Evidence):
 
 
 def _frames(
-    x: NDArray[np.complex64], rate: int, seen: set[bytes], extended: bool
+    x: NDArray[np.complex64], rate: int, seen: set[bytes], attempts: int
 ) -> Iterator[tuple[float, bytes]]:
     if rate < 200_000 or len(x) < 320 * rate / BAUD:
         return
@@ -150,10 +161,10 @@ def _frames(
         taps = np.exp(-2j * np.pi * tones * times).astype(np.complex64)
         high, low = (abs(np.convolve(samples, tap[::-1], "valid")) ** 2 for tap in taps)
         coherent = None
-        if extended:
+        if attempts >= 2:
             tones = (offset + np.array([40000, -40000]))[:, None]
             coherent = np.exp(-2j * np.pi * tones * times).astype(np.complex64)
-        for at, frame in _checked(high, low, samples, coherent):
+        for at, frame in _checked(high, low, samples, coherent, taps if attempts == 3 else None):
             if frame not in seen:
                 starts[frame] = min(at, starts.get(frame, at))
                 if len(starts) + len(seen) > _MAX_REPORTS:
@@ -164,7 +175,7 @@ def _frames(
 
 class MainsEnergy:
     name = "mains-energy"
-    version = 4
+    version = 5
     types = ("mains-energy",)
     scope: Literal["channel"] = "channel"
     needs = ()
@@ -181,10 +192,10 @@ class MainsEnergy:
         return 60_000 <= candidate.width_hz <= 260_000 and candidate.on_air_s >= 0.004
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
-        certainty, extended = _budget(context)
+        certainty, attempts = _budget(context)
         seen: set[bytes] = set()
         for span, piece in zip(subject.times, subject.pieces, strict=True):
-            for at, frame in _frames(subject.iq[piece], subject.rate_hz, seen, extended):
+            for at, frame in _frames(subject.iq[piece], subject.rate_hz, seen, attempts):
                 if certainty != Certainty.DECODED:
                     yield Evidence(self.types[0], certainty, 1.0)
                     return
