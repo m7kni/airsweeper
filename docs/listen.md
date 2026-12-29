@@ -59,6 +59,21 @@ For extra public broadcast fields, add `--public-fields` to the offline station 
   code (`plmn`), tracking area code (`tac`) and cell ID (`cell_id`). If SIB1 is
   missing, incomplete, damaged or unsupported, you still get the checked basic fields.
 
+## Find LTE cells in a recording
+
+Run `airsweeper listen station lte-search capture.sigmf-meta` for a single
+saved tuning. For raw little-endian complex int16 samples, use
+`airsweeper listen station lte-search --rate-hz 7680000 --centre-hz 1840000000 capture.ci16`.
+Use `--datatype cf32_le` for complex float32. Supply at least 40 ms. The reader
+searches the first 40 ms and checks up to 400 ms for broadcast information.
+
+Each JSON line gives a cell with a checked master information block. The search
+supports FDD with normal prefixes and one, two or four antenna ports. SIB1 needs
+the whole occupied channel and a localised format 1A grant. A checked SIB1 adds
+the band, advertised network codes, tracking area and cell identity. Otherwise
+the `sib1` field explains the gap. No checked cell means no output and a non-zero
+exit. This search was tested on saved real signals and invented samples.
+
 ## Save analogue transmissions
 
 Choose a mode explicitly, for example `airsweeper listen 440 --mode amateur-fm`.

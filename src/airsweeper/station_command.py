@@ -1,4 +1,4 @@
-"""Check one centred, aligned broadcast block offline. No search or tuning."""
+"""Check an aligned block offline or use lte-search to find cells in a recording."""
 
 import argparse
 import json
@@ -24,6 +24,10 @@ _MODES = {
 
 def command(argv: Sequence[str]) -> int:
     """Print one JSON measurement on success, nothing on standard output otherwise."""
+    if argv and argv[0] == "lte-search":
+        from airsweeper.station_search import command as search
+
+        return search(argv[1:])
     parser = argparse.ArgumentParser(
         prog="airsweeper listen station",
         description=__doc__,
