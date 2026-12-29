@@ -1,0 +1,6 @@
+# Empirical pulse and gap durations in microseconds, not a protocol identification.
+high = 490
+short = 980
+long = 1950
+separator = 3900
+tolerance = 180
