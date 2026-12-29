@@ -13,8 +13,8 @@ from airsweeper.synth import srd
 _TOOL = Path(__file__).parents[1] / "tools" / "listen_meter_cli.py"
 
 
-def _reading():
-    head = [0x44, 0x74, 0x52, *bytes.fromhex(srd.METER_ID)[::-1], 1, 7]
+def _reading(medium=7):
+    head = [0x44, 0x74, 0x52, *bytes.fromhex(srd.METER_ID)[::-1], 1, medium]
     body = [0x78] + [1, 0x13, 3] * 6
     first = [len(head + body), *head]
     wire = first + srd._mbus_crc(first)
@@ -64,6 +64,23 @@ print(json.dumps(dict(media='water', id='{srd.METER_ID}', name='private', total_
     assert not Path((tmp_path / "profile").read_text()).exists()
 
 
+@pytest.mark.parametrize(
+    ("code", "label"),
+    [
+        (8, "heat cost allocation"),
+        (0x0D, "heat/cooling load"),
+        (0x25, "customer unit (display device)"),
+    ],
+)
+def test_public_medium_names(tmp_path, code, label):
+    wire, _ = _reading(code)
+    reply = json.dumps({"id": srd.METER_ID, "media": label})
+    result = _lookup(tmp_path, wire, f"print({reply!r})")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"media": label}
+    assert not result.stderr
+
+
 def test_refuse_before_start(tmp_path):
     marker = tmp_path / "started"
     wire, _ = _reading()
@@ -92,6 +109,8 @@ def test_missing_and_no_match(tmp_path):
         "import sys; print('private', file=sys.stderr); sys.exit(2)",
         "print('private')",
         f'''print('{{"id":"{srd.METER_ID}","media":"private"}}')''',
+        f'''print('{{"id":"{srd.METER_ID}","media":"heat cost allocation private"}}')''',
+        f'''print('{{"id":"{srd.METER_ID}","media":["water"]}}')''',
         """print('{"id":"private","media":"water"}')""",
     ],
 )
