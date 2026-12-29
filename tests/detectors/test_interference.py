@@ -76,6 +76,80 @@ def test_scattered_carriers_are_not_a_comb() -> None:
     assert not any(o.candidate.teeth for o in found)
 
 
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_a_single_weaker_neighbour_does_not_modulate_a_carrier(direction: int) -> None:
+    def make(rng: np.random.Generator, seconds: float) -> np.ndarray:
+        t = np.arange(round(seconds * 48_000)) / 48_000
+        return unit((1 + 0.07 * np.exp(direction * 2j * np.pi * 480 * t)).astype(np.complex64))
+
+    pair = Generator("pair", 48_000, 1000, (0, 0), make)
+    found = analyse(
+        [Placement(pair, 60_100_000, 25)], 60_000_000, 3, rate_hz=500_000, detectors=["carrier"]
+    )
+    assert [o.named.type for o in found] == ["carrier"]
+
+
+@pytest.mark.parametrize("kind", ["pilot", "keyed", "data"])
+def test_a_weaker_neighbour_cannot_hide_modulation(kind: str) -> None:
+    def make(rng: np.random.Generator, seconds: float) -> np.ndarray:
+        t = np.arange(round(seconds * 48_000)) / 48_000
+        main = 1 + 0.06 * np.cos(2 * np.pi * 180 * t)
+        if kind == "keyed":
+            main = (t % 0.3 < 0.2).astype(float)
+        if kind == "data":
+            main = np.exp(0.6j * rng.choice([-1, 1], size=t.size // 240).repeat(240))
+        return unit((main + 0.09 * np.exp(2j * np.pi * 480 * t)).astype(np.complex64))
+
+    wave = Generator("modulated", 48_000, 1000, (0, 0), make)
+    found = analyse(
+        [Placement(wave, 60_100_000, 25)], 60_000_000, 3, rate_hz=500_000, detectors=["carrier"]
+    )
+    assert found and all(o.named.type != "carrier" for o in found)
+
+
+def test_independently_drifting_lines_are_one_local_source() -> None:
+    row = assert_named(
+        "local-spurs", Certainty.MEASURED, detectors=["steady-comb"], rate_hz=100_000
+    )
+    assert len(row.candidate.teeth) == 3
+
+
+@pytest.mark.parametrize(("hum", "pilot"), [(True, False), (False, False), (True, True)])
+def test_fixed_lines_need_mains_sidebands_without_a_pilot(hum: bool, pilot: bool) -> None:
+    def make(rng: np.random.Generator, seconds: float) -> np.ndarray:
+        t = np.arange(round(seconds * 48_000)) / 48_000
+        envelope = 2 + hum * (0.1 * np.cos(2 * np.pi * 50 * t) + 0.06 * np.cos(2 * np.pi * 100 * t))
+        if pilot:
+            envelope += 0.6 * np.cos(2 * np.pi * 73 * t)
+        return unit(
+            (envelope + np.exp(2j * np.pi * 7300 * t) + np.exp(-2j * np.pi * 9100 * t)).astype(
+                np.complex64
+            )
+        )
+
+    lines = Generator("lines", 48_000, 20_000, (0, 0), make)
+    found = analyse(
+        [Placement(lines, 60_005_000, 15)],
+        60_000_000,
+        4,
+        rate_hz=100_000,
+        detectors=["steady-comb"],
+    )
+    assert len(found) == (1 if hum and not pilot else 3)
+    assert any(o.named.type == "local-spurs" for o in found) == (hum and not pilot)
+
+
+def test_a_comb_with_weak_continuous_teeth() -> None:
+    centre = 60_000_000
+    lines = [
+        Placement(generators()["carrier"], centre + 3200 + n * 31_321, 15 if n % 4 == 0 else -2)
+        for n in range(-6, 7)
+    ]
+    found = analyse(lines, centre, 4, rate_hz=600_000, detectors=["steady-comb"])
+    (comb,) = [o for o in found if o.named.type == "comb-steady"]
+    assert len(comb.candidate.teeth) >= 10
+
+
 def test_a_tone_on_a_carrier_is_not_a_bare_carrier() -> None:
     def make(rng: np.random.Generator, seconds: float) -> np.ndarray:
         t = np.arange(round(seconds * 48_000)) / 48_000

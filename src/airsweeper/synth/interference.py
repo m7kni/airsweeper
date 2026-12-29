@@ -59,6 +59,16 @@ def pulses(rng: np.random.Generator, seconds: float) -> IQ:
     return out
 
 
+def spurs(rng: np.random.Generator, seconds: float) -> IQ:
+    """Independent oscillators, including a wandering switching supply."""
+    t = np.arange(round(seconds * 48_000)) / 48_000
+    out = np.zeros(t.size, np.complex64)
+    for hz, slope in ((-12500, 0), (0, 7), (11750, -5)):
+        phase = (hz + rng.uniform(-100, 100)) * t + 0.5 * slope * t**2
+        out += (2 if hz == 0 else 1) * np.exp(2j * np.pi * phase).astype(np.complex64)
+    return unit(out)
+
+
 def carrier(rng: np.random.Generator, seconds: float) -> IQ:
     t = np.arange(round(seconds * 48_000)) / 48_000
     phase = rng.random() + 0.5 * rng.uniform(-3, 3) * t * t / max(seconds, 1)
@@ -176,5 +186,6 @@ GENERATORS = (
     Generator("comb-steady", RATE, 21_000, (433_920_000, 433_920_000), steady_comb, 2.0),
     Generator("comb-pulsed", RATE, 21_000, (433_920_000, 433_920_000), pulsed_comb, 2.0),
     Generator("pulses", RATE, 1_900_000, (433_920_000, 433_920_000), pulses, 2.0),
+    Generator("local-spurs", 48_000, 27_000, (60_000_000, 90_000_000), spurs, 4.0),
     Generator("carrier", 48_000, 1000, (100_000_000, 900_000_000), carrier, 2.0),
 )

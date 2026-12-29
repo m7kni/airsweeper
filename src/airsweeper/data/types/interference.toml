@@ -1,3 +1,9 @@
+[local-spurs]
+label = "Local electronic interference"
+kind = "interference"
+told_by = "shape"
+description = "A cluster of steady narrow lines over flat noise. The lines drift independently or carry mains hum."
+
 [comb-steady]
 label = "Interference: steady comb"
 kind = "interference"
