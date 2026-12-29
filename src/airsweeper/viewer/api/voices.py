@@ -33,18 +33,26 @@ async def attach(conn, rows, calls, group):
         async for row in cursor:
             eligible[row["id"]]["voice_matching_off"] = True
         await cursor.execute(
-            """SELECT t.event_id,t.label,t.first_sample,t.stop_sample,
+            """SELECT t.event_id,t.conversation,t.label,t.first_sample,t.stop_sample,
             p.id::text AS profile,p.name FROM radio.voice_turn t
+            JOIN radio.conversation_members m ON m.call=t.event_id
+                AND m.conversation=t.conversation AND m.copy_of IS NULL
             JOIN radio.event e ON e.id=t.event_id JOIN radio.protocol a ON a.id=e.protocol_id
             LEFT JOIN radio.voice_profile p ON p.id=t.profile AND p.freq_hz=e.freq_hz AND p.protocol=a.name
             CROSS JOIN radio.voice_policy v
-            WHERE t.event_id=ANY(%s) AND t.conversation=%s AND t.label IS NOT NULL
+            WHERE t.event_id=ANY(%s) AND t.label IS NOT NULL
             AND v.enabled AND v.configured AND e.freq_hz<>ALL(v.exclude_hz || v.blocked_hz)
             AND a.name<>ALL(v.exclude_protocols || v.blocked_protocols)
             ORDER BY t.event_id,t.ordinal""",
-            (list(eligible), group["conversation"]),
+            (list(eligible),),
         )
+        sources = group.get("speaker_groups", {group["conversation"]: 1})
         async for turn in cursor:
+            source = turn.pop("conversation")
+            if source not in sources:
+                continue
+            if len(sources) > 1:
+                turn["label"] = f"{turn['label']} (group {sources[source]})"
             eligible[turn.pop("event_id")].setdefault("turns", []).append(turn)
 
 
