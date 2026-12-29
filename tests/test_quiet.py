@@ -198,6 +198,25 @@ def test_offset_mark_clears_after_retuning(tmp_path: Path, another_radio: bool) 
             assert (suspect.kind, suspect.hz) == ("offset", LEAK_HZ)
 
 
+def test_retuning_leaves_independent_clock_evidence(tmp_path: Path) -> None:
+    with closing(Catalogue(tmp_path / "catalogue.db")) as catalogue:
+        for n in range(5, 13):
+            hz = n * CLOCK_HZ
+            # Only the first clock line coincides with the leak.
+            centre = hz - LEAK_HZ if n == 5 else round(hz / STEP) * STEP
+            lines = [heard(hz, width=1200)]
+            if n != 5:
+                lines.append(heard(centre + LEAK_HZ, width=1200))
+            catalogue.store(recording(catalogue, n, centre), analysed(*lines))
+        first = 5 * CLOCK_HZ
+        catalogue.store(
+            recording(catalogue, 20, first + LEAK_HZ), analysed(heard(first, width=1200))
+        )
+        mark(catalogue)
+        (row,) = catalogue.rows("SELECT suspect FROM signal WHERE centre_hz = ?", (first,))
+        assert Suspect(**json.loads(row["suspect"])).kind == "harmonic"
+
+
 def test_a_signal_confirmed_once_is_not_doubted_for_its_weaker_visits(tmp_path: Path) -> None:
     catalogue = Catalogue(tmp_path / "catalogue.db")
     centres = [430_000_000 + n * STEP for n in range(8)]
