@@ -9,7 +9,7 @@ import multiprocessing as mp
 import os
 import time
 from collections import Counter, defaultdict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
@@ -149,8 +149,107 @@ def keyring_input(name: str) -> bytes:
     return dmr_keyring.load().fingerprint().encode()
 
 
-@cache
-def build(name: str) -> str:
+# Only these package paths may be omitted from another reader's build. Keep
+# this independent of discovery: adding a reader, subpackage or helper must
+# not silently narrow the set of readers affected by an unclassified change.
+_SCOPED_INPUTS = frozenset(
+    {
+        "data/packets/fsk-length-30k.toml",
+        "data/rtl_433.toml",
+        "detectors/amateur.py",
+        "detectors/analogue.py",
+        "detectors/aviation.py",
+        "detectors/broadcast.py",
+        "detectors/burst_formats.py",
+        "detectors/cc50.py",
+        "detectors/dsc.py",
+        "detectors/hdlc.py",
+        "detectors/lora.py",
+        "detectors/modes.py",
+        "detectors/packet.py",
+        "detectors/polled_fsk.py",
+        "detectors/reed_solomon.py",
+        "detectors/satellite.py",
+        "detectors/sensors.py",
+        "detectors/srd.py",
+        "detectors/telemetry.py",
+        "detectors/tones.py",
+        "dvbt.py",
+        "gen2.py",
+        "harvest/amateur_policy.py",
+        "harvest/signalling.py",
+        "keying.py",
+        "listen_acars.py",
+        "listen_amateur.py",
+        "listen_aprs.py",
+        "listen_dme.py",
+        "listen_enocean.py",
+        "listen_ffsk_sync.py",
+        "listen_lj1200.py",
+        "listen_modes.py",
+        "listen_nav_ident.py",
+        "listen_packet.py",
+        "listen_packet_fec.py",
+        "listen_paging_batch.py",
+        "listen_pulse_train.py",
+        "listen_pulses.py",
+        "listen_qam_packet.py",
+        "listen_satellite.py",
+        "listen_sensors.py",
+        "listen_sgb.py",
+        "listen_sigfox.py",
+        "listen_squelch.py",
+        "listen_srd.py",
+        "listen_uat.py",
+        "listen_vdlreader.py",
+        "listen_wefax.py",
+        "lora_body.py",
+        "packet_spec.py",
+        "varicode.py",
+    }
+)
+
+
+# Planning, moving and publishing sealed results do not produce reader work.
+# Exclude the same files from release comparisons and saved build digests.
+_NON_READER_INPUTS = frozenset(
+    {
+        "harvest/move.py",
+        "harvest/changeover.py",
+        "harvest/move_schema.py",
+        "harvest/overlay.py",
+        "harvest/winners.py",
+        "listen_replace.py",
+        "listen_event_keys.sql",
+        "listen_copy_marks.sql",
+        "listen_capture.py",
+        "listen_shared.py",
+        "listen_search.py",
+        "harvest/evidence.py",
+        "harvest/mark_copies.py",
+        "harvest/replica.py",
+        "harvest/transcripts.py",
+        "listen_transcripts.py",
+        "listen_transcripts.sql",
+        "listen_fill.sql",
+        "listen_harvest.sql",
+    }
+)
+
+
+def _shared_inputs(available: Iterable[str]) -> set[str]:
+    return set(available) - _NON_READER_INPUTS - _SCOPED_INPUTS
+
+
+def reader_inputs(name: str, available: Iterable[str]) -> set[str]:
+    """Select package-relative inputs, including every unclassified path supplied."""
+    if name not in EXTRA and name not in registry():
+        # A retired reader has no input list in this release.
+        return set(available) - _NON_READER_INPUTS
+    return _scoped_inputs(name) | _shared_inputs(available)
+
+
+def _scoped_inputs(name: str) -> set[str]:
     from airsweeper import listen
 
     package = Path(listen_fields.__file__).parent
@@ -189,8 +288,6 @@ def build(name: str) -> str:
             files.append(Path(satellite.__file__))
             if name == "packet-iridium":
                 files.append(Path(listen_fields.__file__).with_name("listen_itl.py"))
-            if manifest := os.getenv("AIRSWEEPER_PASSES"):
-                files.append(Path(manifest))
         if name == "mpt":
             companion = Path(listen_fields.__file__).with_name("listen_mpt.py")
             if companion.is_file():
@@ -239,7 +336,19 @@ def build(name: str) -> str:
     # Helpers used by individual modes, including lazy imports.
     # The PPM reader shares the detector module but never applies the length rule.
     length_fsk = ("packet_spec.py", "data/packets/fsk-length-30k.toml")
+    # Both D-Star paths use the APRS helper and HDLC frame checks.
+    aprs = ("listen_aprs.py", "detectors/hdlc.py")
     by_reader = {
+        "listen-sstv": ("detectors/amateur.py",),  # VIS codes
+        "listen-wefax": ("listen_wefax.py",),
+        "listen-nfm": ("detectors/tones.py", "detectors/aviation.py"),
+        "listen-aprs": aprs,
+        "listen-auto": aprs,
+        "listen-dstar": aprs,
+        "listen-dstar-data": aprs,
+        "metadata-rds": ("detectors/broadcast.py",),
+        "metadata-wfm": ("detectors/broadcast.py",),
+        "observe": ("detectors/broadcast.py",),
         "packet-repeated-ppm": ("detectors/burst_formats.py",),
         "packet-fsk-30000": ("detectors/burst_formats.py", *length_fsk),
         "burst-formats": length_fsk,
@@ -259,7 +368,7 @@ def build(name: str) -> str:
         "packet-dcs": ("detectors/analogue.py",),
         "packet-dme": ("detectors/aviation.py", "detectors/amateur.py"),
         "packet-nav-ident": ("detectors/aviation.py", "detectors/amateur.py"),
-        "packet-beacon-406-sgb": ("detectors/reed_solomon.py",),
+        "beacon-406-sgb": ("listen_sgb.py",),
         "packet-lrpt": ("detectors/reed_solomon.py",),
         "packet-hrpt": ("detectors/reed_solomon.py",),
         "packet-sat-telemetry": ("listen_packet.py",),
@@ -268,7 +377,6 @@ def build(name: str) -> str:
         "listen-edacs": ("detectors/trunking.py",),
         "listen-p25-data": ("detectors/trunking.py",),
         "listen-tetra-bsch": ("detectors/tetra.py",),
-        "listen-dstar-data": ("detectors/hdlc.py",),
         "vdl2": ("detectors/reed_solomon.py",),
         "ils": ("detectors/amateur.py",),
         "lj1200": ("listen_lj1200.py", "detectors/fourfsk.py"),
@@ -281,30 +389,67 @@ def build(name: str) -> str:
         "listen_mesh.py": ("lora_body.py", "detectors/lora.py"),
         "listen_packet_fec.py": ("listen_packet.py", "detectors/packet.py"),
         "listen_satellite.py": ("detectors/satellite.py",),
+        "listen_sgb.py": ("detectors/reed_solomon.py",),
         "listen_srd.py": ("detectors/srd.py",),
         "detectors/sensors.py": ("data/rtl_433.toml",),
         "listen_sigfox.py": ("detectors/srd.py",),
-        "listen_packet.py": ("detectors/hdlc.py",),
+        "listen_acars.py": ("detectors/aviation.py",),
+        "listen_modes.py": ("detectors/modes.py",),
+        "listen_uat.py": ("detectors/aviation.py", "detectors/reed_solomon.py"),
+        "listen_vdlreader.py": (
+            "detectors/aviation.py",
+            "detectors/hdlc.py",
+            "detectors/reed_solomon.py",
+        ),
+        "listen_packet.py": aprs,
+        "detectors/calling.py": ("detectors/aviation.py",),
+        "detectors/homematic.py": ("detectors/srd.py",),
+        "detectors/navtex.py": ("detectors/dsc.py", "detectors/hdlc.py"),
         "detectors/cc50.py": ("detectors/srd.py",),
         "detectors/telemetry.py": ("detectors/srd.py", "detectors/hdlc.py"),
         "detectors/packet.py": ("detectors/hdlc.py", "detectors/reed_solomon.py"),
         "detectors/trunking.py": ("detectors/fourfsk.py",),
         "detectors/sondes.py": ("detectors/hdlc.py",),
+        "detectors/widechirp.py": ("detectors/lora.py",),
         "detectors/dsc.py": ("detectors/hdlc.py",),
     }
-    pending = deque(files)
-    seen = set()
-    digest = hashlib.sha256()
+    pending = deque(path.relative_to(package).as_posix() for path in files)
+    selected = set()
     while pending:
-        path = pending.popleft()
-        if path in seen:
-            continue
-        seen.add(path)
-        digest.update(path.read_bytes())
-        if path.is_relative_to(package):
-            source = path.relative_to(package).as_posix()
-            pending.extend(package / dep for dep in helpers.get(source, ()))
-    digest.update(keyring_input(name))
+        source = pending.popleft()
+        if source not in selected:
+            selected.add(source)
+            pending.extend(helpers.get(source, ()))
+    return selected & _SCOPED_INPUTS
+
+
+@cache
+def build(name: str | None) -> str:
+    """Fingerprint an installed reader, or just the shared inputs for None."""
+    # Hash the shared inventory once per process. It has the same lifetime as
+    # the individual builds, including when a caller clears the cache.
+    package = Path(listen_fields.__file__).parent
+    digest = hashlib.sha256()
+    if name is None:
+        sources = _shared_inputs(
+            path.relative_to(package).as_posix()
+            for path in package.rglob("*")
+            if path.suffix in {".py", ".toml"}
+        )
+    else:
+        digest.update(bytes.fromhex(build(None)))
+        sources = _scoped_inputs(name)
+    for source in sorted(sources):
+        digest.update(source.encode() + b"\0")
+        digest.update(hashlib.sha256((package / source).read_bytes()).digest())
+    if name is not None:
+        if (
+            name in PACKETS
+            and name[7:] in satellite.RATES
+            and (manifest := os.getenv("AIRSWEEPER_PASSES"))
+        ):
+            digest.update(hashlib.sha256(Path(manifest).read_bytes()).digest())
+        digest.update(keyring_input(name))
     return digest.hexdigest()
 
 
@@ -584,7 +729,7 @@ def _sensor_windows(stream, work, by_tune, protected, pool, width, errors, job):
             continue
         # Quantisation replaces IQ. The reader and any retained cut must
         # both see this version, even on a checkpoint hit.
-        encoded = slices.quantise(channel) if work.retain else None
+        encoded = slices.quantise(channel) if work.retain and work.cache_limit else None
         task = checkpoint.submit(pool, packets, channel, extra)
         pending.append((frame, extra, encoded, task))
         if len(pending) == width:
@@ -1004,6 +1149,7 @@ def _scan(
             if (
                 task is None
                 and work.retain
+                and work.cache_limit
                 and not work.saved
                 and (forced or passes or sampled(work, tune, minute))
                 and not any(r.decoder == "dvbt-tps" for r in by_tune[tune])
@@ -1334,7 +1480,7 @@ def _scan(
                                     }.intersection(work.cache_types)
                                 )
                                 if saved is None or (cache and saved.get("index_only")):
-                                    assert encoded is not None
+                                    assert encoded is not None or not work.cache_limit
                                     current = events.pack(
                                         staging,
                                         meta,

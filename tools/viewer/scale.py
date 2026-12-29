@@ -106,8 +106,8 @@ INSERT INTO document(event_id,t,freq_hz,protocol_id,text,text_hash)
   SELECT i,t,400000000+12500*(40+b%%1000),protocol,body,md5(body)::uuid FROM (SELECT *,
     'Test '||i||': bring the '||(ARRAY['blue kettle','paper boat','spare ladder','wool hat'])[1+b%%4]
     ||' to EX-Hall '||c%%500 body FROM part WHERE kind='message') x;
-INSERT INTO call(event_id,status,slot,colour,audio_seconds)
-  SELECT i,'ok',1+b%%2,b%%16,1+c%%12 FROM part WHERE kind='call';
+INSERT INTO call(event_id,status,slot,colour,audio_seconds,observed_encrypted,observed_available,restricted)
+  SELECT i,'ok',1+b%%2,b%%16,1+c%%12,false,false,false FROM part WHERE kind='call';
 INSERT INTO document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
   SELECT i,'transcript',t,400000000+12500*(40+b%%1000),1+c%%8,body,md5(body)::uuid FROM (SELECT *,
     'Call '||i||': the lantern is at EX-Mill '||c%%500 body FROM part WHERE kind='call' AND b%%10 IN (1,2,3)) x;

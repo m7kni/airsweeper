@@ -201,7 +201,13 @@ def test_reader_privacy(postgres):
         "call",
         "2025-01-01T01:00:00Z",
         100000,
-        {"encrypted": 0, "mp3": "example.mp3", "status": "audio"},
+        {
+            "encrypted": 0,
+            "mp3": "example.mp3",
+            "status": "audio",
+            "observed_encrypted": False,
+            "observed_available": True,
+        },
         {},
     )
     check = """SELECT e.encrypted,c.status,c.mp3,d.text FROM event e JOIN call c ON c.event_id=e.id

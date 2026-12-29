@@ -34,6 +34,19 @@ def _report(item: _Item, protocol: str) -> str:
             "symbol_rate": "Baud",
             "hop_limit": "Hop limit",
         }
+    elif protocol in ("lrpt", "hrpt"):
+        fields = {"width": "Width", "height": "Height", "frames_in_run": "Frames"}
+    elif protocol == "sat-telemetry":
+        fields = {"octets": "Octets"}
+    elif protocol == "orbcomm":
+        fields = {"channel_hz": "Channel (Hz)", "list_index": "List index"}
+    elif protocol == "inmarsat-c":
+        fields = {
+            "network_version": "Network version",
+            "frame": "Frame",
+            "signalling_channels": "Signalling channels",
+            "services": "Services",
+        }
     elif sonde:
         fields = {"type": "Sonde"}
     else:

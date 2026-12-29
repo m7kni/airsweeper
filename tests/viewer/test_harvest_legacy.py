@@ -195,6 +195,8 @@ def replay_matrix(pg, root):
             path,
             recording=1 if layout == "loose" else None,
             owner=layout,
+            # This matrix replays the old files selected by the offline importer.
+            historical=layout != "current",
             part="events",
             digest=seal,
             sidecars={} if layout == "loose" else replica.sidecars([(folder, seal)]),

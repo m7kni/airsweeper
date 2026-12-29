@@ -17,6 +17,9 @@ if TYPE_CHECKING:
 # These files and the viewer suite run in full with the search extra and a database.
 SEARCH = {
     "test_listen_search",
+    "test_listen_conversation_batches",
+    "test_call_input",
+    "test_call_rebuild",
     "test_leases",
     "test_harvest_cluster",
     "test_listen_automatic",

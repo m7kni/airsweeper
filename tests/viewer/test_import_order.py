@@ -133,7 +133,13 @@ def _calls_with_roles(world: World) -> None:
                 {"scheme": "dmr-radio", "value": "EX-A", "role": role, "network": network}
                 for role, network in [("sender", "one"), ("sender", "two"), ("receiver", "two")]
             ]
-        rows.append(replace(row, kind="call", body={"status": "example", "seconds": 1}))
+        body = {
+            "status": "example",
+            "seconds": 1,
+            "observed_encrypted": False,
+            "observed_available": False,
+        }
+        rows.append(replace(row, kind="call", body=body))
     replace_reader(world.pg, recording, readers[0], rows)
 
 

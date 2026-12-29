@@ -1161,7 +1161,7 @@ def command(argv=None, *, prog=None):
         elif args.action == "import-acceptance":
             from . import acceptance
 
-            acceptance.restore(
+            historical = acceptance.restore(
                 pg, cfg, plan, entries, raw, args.acceptance, args.expected, args.legacy
             )
         elif args.action == "adopt":
@@ -1211,6 +1211,8 @@ def command(argv=None, *, prog=None):
                 stats.get(state, 0) for state in ("ready", "kept", "running", "error", "done")
             ),
         )
+        if args.action == "import-acceptance":
+            stats["historical_calls"] = historical
         if args.action == "status":
             stats["plan_size"] = len(entries)
             stats["omitted"] = len(entries) - stats["total"]

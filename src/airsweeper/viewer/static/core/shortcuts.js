@@ -8,6 +8,7 @@ import { check } from "./parts.js";
 import { keep, settings } from "./settings.js";
 
 const KEYS = {
+  "[": ["sidebar", "Collapse or expand the sidebar"],
   "/": ["search", "Go to the search box"],
   j: ["next", "Next result"],
   k: ["previous", "Previous result"],

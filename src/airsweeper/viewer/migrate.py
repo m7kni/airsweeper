@@ -33,6 +33,21 @@ _COPY_MARKS = """SELECT EXISTS(SELECT FROM pg_trigger
 _MISSING_MARKS = (
     "missing call copy marks or trigger; restore the database before loading or serving"
 )
+_CALL_MIGRATION = "0100_call-observations"
+_RELOAD_CALLS = "unsupported radio call layout; reload calls into a new database"
+# Check the validated predicate, not only its name. This avoids a table scan
+# on every writer batch and also works for the read-only readiness probe.
+_CALL_LAYOUT = """SELECT (SELECT count(*) FROM pg_attribute
+    WHERE attrelid=to_regclass('radio.call') AND NOT attisdropped AND NOT atthasdef
+    AND attnotnull=(attname='restricted') AND (
+        (attname IN ('observed_encrypted','observed_available','restricted') AND atttypid='boolean'::regtype)
+        OR (attname='historical_reason' AND atttypid='text'::regtype)))=4
+    AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('radio.call')
+        AND conname='call_observations' AND contype='c' AND convalidated AND conenforced
+        AND pg_get_expr(conbin,conrelid)=
+        '(((historical_reason IS NULL) AND (observed_encrypted IS NOT NULL) AND (observed_available IS NOT NULL)) '
+        'OR ((historical_reason IS NOT NULL) AND (historical_reason = ''accepted_without_observations''::text) '
+        'AND (observed_encrypted IS NULL) AND (observed_available IS NULL)))')"""
 _FOLDER = Path(__file__).with_name("sql")
 _LOCK = 319000401
 
@@ -177,8 +192,15 @@ def apply(conn: Connection, group: str, only: Collection[str] | None = None) -> 
     fresh = [name for name in scripts if name not in done and (only is None or name in only)]
     for name in fresh:
         if not (template and name == "0081_search"):
-            conn.execute(scripts[name], prepare=False)
+            try:
+                conn.execute(scripts[name], prepare=False)
+            except psycopg.errors.RaiseException as error:
+                if group == "radio" and name == _CALL_MIGRATION:
+                    raise ValueError(_RELOAD_CALLS) from error
+                raise
         _record(conn, schema, name, expected[name])
+    if group == "radio" and (only is None or _CALL_MIGRATION in done or _CALL_MIGRATION in fresh):
+        require_copy_marks(conn)
     return fresh
 
 
@@ -206,13 +228,19 @@ def initialise_radio(conn: Connection) -> None:
     if conn.execute("SELECT to_regnamespace('control')").fetchone() != (None,):
         apply(conn, "control")
     apply(conn, "radio")
-    require_copy_marks(conn)
+
+
+def require_call_layout(conn: Connection) -> None:
+    """Check the source columns before working on an already installed copy."""
+    if conn.execute(_CALL_LAYOUT).fetchone() != (True,):
+        raise ValueError(_RELOAD_CALLS)
 
 
 def require_copy_marks(conn: Connection) -> None:
     """Never recreate a missing ledger: an empty one cannot restore past decisions."""
     if conn.execute(_COPY_MARKS).fetchone() != (True,):
         raise ValueError(_MISSING_MARKS)
+    require_call_layout(conn)
 
 
 type Scope = Literal["reader", "editor", "loader"]
@@ -253,6 +281,8 @@ async def verify(
     if "radio" in expected:
         if await (await conn.execute(_COPY_MARKS)).fetchone() != (True,):
             raise ValueError(_MISSING_MARKS)
+        if await (await conn.execute(_CALL_LAYOUT)).fetchone() != (True,):
+            raise ValueError(_RELOAD_CALLS)
         await conn.execute("SELECT event_key,event_key_bytes,recording_id FROM radio.event LIMIT 0")
         await conn.execute(
             "SELECT occupied_hz,line_hz,layout,evidence FROM radio.signal_shape LIMIT 0"

@@ -36,6 +36,8 @@ STRONG_DB = 30  # the loader keeps an index of items from this strength on
 COLUMNS = {"text": "text", "said": "transcript", "type": "title", "place": "place"}
 _EDITED = "EXISTS(SELECT FROM viewer.edit d WHERE d.item=v.id{})"
 _ITEM = "EXISTS(SELECT FROM viewer.item v WHERE v.recording=r.uid AND v.key=e.event_key AND {})"
+# A regroup can change a call in place. Check freshness on the indexed branch
+# only: an independent correction or party may still match the same event.
 # As a value and not as EXISTS: with OR around it, the search extension cannot plan the latter.
 _ROW = """coalesce((SELECT {} FROM viewer_derived.search_item s
     WHERE s.recording=r.uid AND s.uid=e.uid AND s.event=e.id AND s.t=e.t),false)"""
@@ -84,9 +86,17 @@ class Term:
         return f"({' OR '.join(self.columns.values())})" if self.columns else ""
 
     @property
+    def live_columns(self) -> dict[str, str]:
+        """Only the text may be stale after a call changes in place."""
+        return {
+            place: f"(NOT e.encrypted AND ({sql}))" if place in ("text", "said") else sql
+            for place, sql in self.columns.items()
+        }
+
+    @property
     def marks(self) -> dict[str, str]:
         """SQL over e, r and s that says whether the word is in a place."""
-        found = self.columns | {place: _ITEM.format(sql) for place, sql in self.edits.items()}
+        found = self.live_columns | {place: _ITEM.format(sql) for place, sql in self.edits.items()}
         return {place: found[place] for place in PLACES if place in found}
 
 
@@ -490,6 +500,8 @@ async def compile(
         checks = ",".join(f"'{one}'" for one in given.checks)  # from a fixed list
         match.add(f"e.checked IN ({checks})")
         match.hints.append(f"s.checked IN ({checks})")
+    if given.checked_clear:
+        match.add(f"e.checked='passed' AND {_CLEAR}")
     if given.encrypted is not None:
         # Read the current item even when the search row predates its latest state.
         match.add(f"NOT {_CLEAR}" if given.encrypted else _CLEAR)
@@ -528,6 +540,10 @@ async def compile(
         match.corrected.append(corrected)
         match.add(f"({own} OR {_ITEM.format(corrected)})", plain=own)
     _call_visibility(match)
+    if given.historical:
+        match.add(
+            "EXISTS(SELECT FROM call c WHERE c.event_id=e.id AND c.historical_reason IS NOT NULL)"
+        )
     await _edits(conn, match)
     await _terms(conn, match)
     await _kinds(conn, match, hidden=hidden)
@@ -582,14 +598,18 @@ async def _terms(conn: AsyncConnection, match: Match) -> None:
             continue
         term.columns = _columns(match, term.asked, given.mode)
         ways = [_PARTY.format(named, "")] if term.people else []
-        ways += [_ROW.format(term.words)] if term.columns else []
+        if term.columns:
+            ways.append(_ROW.format(" OR ".join(term.live_columns.values())))
         ways += [_ITEM.format(sql) for sql in term.edits.values()]
         match.nothing |= not ways
         match.touched += term.edits.values()
-        # What a search row finds by its own text needs no second look.
-        match.add(
-            f"({' OR '.join(ways) or 'FALSE'})", proven=bool(term.columns and not term.people)
-        )
+        condition = f"({' OR '.join(ways) or 'FALSE'})"
+        proven = bool(term.columns and not term.people)
+        match.add(condition, proven=proven)
+        # The fast walker trusts an index hit unless the live event can
+        # contradict its text. Recheck just this term, not the whole result.
+        if proven and ("text" in term.columns or "said" in term.columns):
+            match.unproven.append(f"(NOT e.encrypted OR {condition})")
         hints = [term.words] if term.columns else []
         hints += [in_row] if term.people else []
         match.hints.append(f"({' OR '.join(hints) or 'FALSE'})")

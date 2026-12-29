@@ -77,7 +77,11 @@ def mark_ineligible(pg: psycopg.Connection) -> set[str]:
         ).fetchall()
         event, key = row
         if status:
-            pg.execute("INSERT INTO radio.call(event_id,status) VALUES(%s,%s)", (event, status))
+            pg.execute(
+                """INSERT INTO radio.call(event_id,status,observed_encrypted,observed_available,restricted)
+                    VALUES(%s,%s,%s,false,%s)""",
+                (event, status, encrypted, encrypted),
+            )
         keys.add(key)
     return keys
 
