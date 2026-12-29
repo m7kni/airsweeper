@@ -43,10 +43,10 @@ def _header(*, fmt=2, blocks=2, group=False, sap=4, response=None, full=True):
     return np.unpackbits(np.frombuffer(raw, np.uint8))
 
 
-def partials(bursts, *, words=None):
+def partials(bursts, *, words=None, owned=0):
     from airsweeper import listen_announcement
 
-    return listen_announcement.partials(bursts, words=words)
+    return listen_announcement.partials(bursts, words=words, owned=owned)
 
 
 def _burst(info, kind=3, sample=1000, *, reserved=(0, 0, 0)):
@@ -258,14 +258,235 @@ def test_listen_dmr_data_mode_stores_partial_announcements(tmp_path):
         ]
 
 
-def test_data_owned_skips_overlap_partials():
+def _join_windows(iq, cut, *, start2=960, with_extra=False):
+    from airsweeper.channel import Channel
+    from airsweeper.harvest.events import DmrJoin
+    from airsweeper.model import Candidate, Span
+    from airsweeper.sigmf import Meta
+
+    rate = tx.RATE
+    assert 0 < start2 < cut < len(iq)
+    cand = Candidate(0, 440_000_000 - 7500, 440_000_000 + 7500, 440_000_000, 20.0, -10.0, 1.0, ())
+    meta = Meta("generated", "cf32_le", rate, 440_000_000, len(iq), "2026-01-01T00:00:00Z", "gen")
+    ch1 = Channel(cand, rate, iq[:cut], (Span(0.0, cut / rate),), 1e-6)
+    extra = Channel(cand, rate, iq, (Span(0.0, len(iq) / rate),), 1e-6) if with_extra else None
+    ch2 = Channel(
+        cand,
+        rate,
+        iq[start2:],
+        (Span(start2 / rate, len(iq) / rate),),
+        1e-6,
+    )
+    join = DmrJoin()
+    first, _ = join.packets(meta, ch1, "packet-dmr", True, extra)
+    second, _ = join.packets(meta, ch2, "packet-dmr", True, None)
+    owned_first = round(join.owned_since * rate)
+    assert owned_first == cut
+    return first, second, owned_first
+
+
+def _partial_messages(events):
+    return [item for kind, item in events if kind == "messages" and "partial_decode" in item]
+
+
+def _burst_samples(iq):
+    return [
+        j for j, attrs, _ in listen_dmr._bursts(iq, tx.RATE) if attrs.get("slot_type") in (3, 6)
+    ]
+
+
+def test_boundary_pair_wholly_earlier_through_dmr_join():
+    pre = tx.dmr_data(3, _hex_bits(RESTRICTED_PREAMBLE), tx.BS_DATA, MARKED)
+    iq = _scene(pre, pre, tx.dmr_data(9, tx.IDLE, tx.BS_DATA))
+    _, j2 = _burst_samples(iq)
+    first, second, _ = _join_windows(iq, j2 + 1200)
+    first_partials = _partial_messages(first)
+    second_partials = _partial_messages(second)
+    assert [row["decoded"]["type"] for row in first_partials] == ["data preamble"]
+    assert second_partials == []
+
+
+@pytest.mark.parametrize("with_extra", [False, True], ids=["no-extra", "with-extra"])
+def test_boundary_pair_split_through_dmr_join(with_extra):
+    pre = tx.dmr_data(3, _hex_bits(RESTRICTED_PREAMBLE), tx.BS_DATA, MARKED)
+    iq = _scene(pre, pre)
+    j1, j2 = _burst_samples(iq)
+    cut = (j1 + j2) // 2
+    first, second, owned_first = _join_windows(iq, cut, with_extra=with_extra)
+    assert _partial_messages(first) == []
+    later = _partial_messages(second)
+    assert [row["decoded"]["type"] for row in later] == ["data preamble"]
+    assert later[0]["sample_offset"] >= owned_first
+
+
+@pytest.mark.parametrize("kind", [3, 6], ids=["preamble", "header"])
+@pytest.mark.parametrize("delta", [-300, 400], ids=["first-half", "second-half"])
+@pytest.mark.parametrize("with_extra", [False, True], ids=["no-extra", "with-extra"])
+def test_boundary_inside_second_burst_through_dmr_join(kind, delta, with_extra):
+    raw = RESTRICTED_PREAMBLE if kind == 3 else RESTRICTED_HEADER
+    burst = tx.dmr_data(kind, _hex_bits(raw), tx.BS_DATA, MARKED)
+    iq = _scene(burst, burst)
+    _, j2 = _burst_samples(iq)
+    first, second, owned_first = _join_windows(iq, j2 + delta, with_extra=with_extra)
+    assert _partial_messages(first) == []
+    later = _partial_messages(second)
+    expected = "data preamble" if kind == 3 else "packet header"
+    assert [row["decoded"]["type"] for row in later] == [expected]
+    assert later[0]["sample_offset"] >= owned_first
+
+
+def test_boundary_three_repeats_two_before_one_after_through_dmr_join():
+    pre = tx.dmr_data(3, _hex_bits(RESTRICTED_PREAMBLE), tx.BS_DATA, MARKED)
+    iq = _scene(pre, pre, pre)
+    _, j2, j3 = _burst_samples(iq)
+    cut = (j2 + j3) // 2
+    first, second, _ = _join_windows(iq, cut)
+    assert [row["decoded"]["type"] for row in _partial_messages(first)] == ["data preamble"]
+    assert _partial_messages(second) == []
+
+
+def test_boundary_preamble_header_split_through_dmr_join(tmp_path):
+    from airsweeper import listen_store
+
     pre = tx.dmr_data(3, _hex_bits(RESTRICTED_PREAMBLE), tx.BS_DATA, MARKED)
     hdr = tx.dmr_data(6, _hex_bits(RESTRICTED_HEADER), tx.BS_DATA, MARKED)
     iq = _scene(pre, hdr)
+    j1, j2 = _burst_samples(iq)
+    cut = (j1 + j2) // 2
+    first, second, owned_first = _join_windows(iq, cut)
+    assert _partial_messages(first) == []
+    later = _partial_messages(second)
+    assert [row["decoded"]["type"] for row in later] == ["data preamble", "packet header"]
+    assert all(row["sample_offset"] >= owned_first for row in later)
+    with listen_store.run(tmp_path / "split.db", {}) as (db, run):
+        listen_store.write(
+            db, run, tmp_path, second, {"path": "generated", "start": "2026-01-01T00:00:00Z"}
+        )
+        stored = [
+            tuple(row)
+            for row in db.execute(
+                "SELECT json_extract(fields, '$.decoded.type'), passed FROM messages ORDER BY id"
+            )
+        ]
+        assert stored == [("data preamble", 0), ("packet header", 0)]
+
+    # Two preambles before the cut and matching header after: one row in each window.
+    iq2 = _scene(pre, pre, hdr)
+    _, j2_2, j3_2 = _burst_samples(iq2)
+    first2, second2, owned2 = _join_windows(iq2, (j2_2 + j3_2) // 2)
+    assert [row["decoded"]["type"] for row in _partial_messages(first2)] == ["data preamble"]
+    later2 = _partial_messages(second2)
+    assert [row["decoded"]["type"] for row in later2] == ["packet header"]
+    assert later2[0]["sample_offset"] >= owned2
+
+
+@pytest.mark.parametrize("checked_side", ["before", "after"])
+def test_boundary_checked_copy_removes_unverified_through_dmr_join(checked_side):
+    failed = tx.dmr_data(3, _failed(1), tx.BS_DATA)
+    checked = tx.dmr_data(3, _preamble(1), tx.BS_DATA)
+    if checked_side == "before":
+        iq = _scene(checked, failed, failed)
+        j1, j2, _ = _burst_samples(iq)
+        cut = (j1 + j2) // 2
+    else:
+        iq = _scene(failed, failed, checked)
+        j1, j2, _ = _burst_samples(iq)
+        cut = (j1 + j2) // 2
+    first, second, _ = _join_windows(iq, cut)
+    assert _partial_messages(first) == []
+    assert _partial_messages(second) == []
+
+
+def test_announcement_module_changes_dmr_reader_identity(monkeypatch):
+    from pathlib import Path
+
+    from airsweeper.harvest import decode, move
+
+    dmr_readers = ("packet-dmr", "listen-dmr", "listen-auto")
+    other_readers = ("observe", "packet-pocsag", "listen-am", "dmr-short-lc")
+    before_dmr = {name: decode.build(name) for name in dmr_readers}
+    before_other = {name: decode.build(name) for name in other_readers}
+    shared = decode.build(None)
+    source = Path(__file__).resolve().parents[1] / "src" / "airsweeper" / "listen_announcement.py"
+    original = Path.read_bytes
+
+    def edited(path):
+        return original(path) + (b"\n# synthetic change\n" if path == source else b"")
+
+    monkeypatch.setattr(Path, "read_bytes", edited)
+    decode.build.cache_clear()
+    try:
+        for name, digest in before_dmr.items():
+            assert decode.build(name) != digest, f"listen_announcement.py missing from {name}"
+        assert decode.build(None) == shared, "listen_announcement.py invalidated shared build"
+        for name, digest in before_other.items():
+            assert decode.build(name) == digest, f"listen_announcement.py invalidated {name}"
+        tools = {
+            "runtime": {"python": "synthetic"},
+            "readers": {
+                name: {"ffmpeg": "1", "dsd-fme": "1"}
+                if name in ("listen-dmr", "listen-auto")
+                else {}
+                for name in (*dmr_readers, *other_readers)
+            },
+        }
+        old = {"files": {"listen_announcement.py": "a" * 64}, "tools": tools}
+        new = {"files": {"listen_announcement.py": "b" * 64}, "tools": tools}
+        for name in dmr_readers:
+            assert move.differences(old, new, name) == ["listen_announcement.py"]
+        for name in other_readers:
+            assert "listen_announcement.py" not in move.differences(old, new, name)
+    finally:
+        decode.build.cache_clear()
+
+
+def test_partials_boundary_rules():
+    from airsweeper.listen_announcement import BURST_TAIL
+
+    b1 = _burst(_failed(1), 3, 1000)
+    b2 = _burst(_failed(1), 3, 3880)
+    b3 = _burst(_failed(1), 3, 6760)
+    hdr = _burst(_header(fmt=2, blocks=2), 6, 3880)
+
+    # a. Pair wholly before the boundary: omitted by the later window.
+    assert partials([b1, b2], owned=b2.sample + BURST_TAIL + 1) == []
+
+    # b. Pair split by the boundary: emitted once at the later burst's owned sample.
+    (split_row,) = partials([b1, b2], owned=2500)
+    assert split_row["sample_offset"] == 3880
+    assert split_row["decoded"]["type"] == "data preamble"
+
+    # c. Boundary inside the second burst (including right at its tail): owned time.
+    (clipped_row,) = partials([b1, b2], owned=b2.sample + BURST_TAIL)
+    assert clipped_row["sample_offset"] == b2.sample + BURST_TAIL
+
+    # d. Three repeats, two before the boundary and one after: omitted by the later window.
+    assert partials([b1, b2, b3], owned=5320) == []
+
+    # e. Preamble before boundary and matching header after: both emitted with owned times.
+    pair_rows = partials([b1, hdr], owned=2500)
+    assert [
+        (r["sample_offset"], r.get("event_index", 0), r["decoded"]["type"]) for r in pair_rows
+    ] == [
+        (3880, 0, "data preamble"),
+        (3880, 1, "packet header"),
+    ]
+
+    # f. Checked copy on either side of the boundary vetoes the unverified repeats.
+    assert partials([_burst(_preamble(1), 3, 1000), b2, b3], owned=2500) == []
+    assert partials([b1, b2, _burst(_preamble(1), 3, 6760)], owned=2500) == []
+
+
+def test_data_owned_skips_overlap_partials():
+    pre = tx.dmr_data(3, _hex_bits(RESTRICTED_PREAMBLE), tx.BS_DATA, MARKED)
+    hdr = tx.dmr_data(6, _hex_bits(RESTRICTED_HEADER), tx.BS_DATA, MARKED)
+    # A pair already corroborated before data_owned is omitted by the later window.
+    iq = _scene(pre, pre, hdr)
     rows, _ = listen_dmr.read(iq, tx.RATE)
-    assert len(rows) == 2
+    assert [data["decoded"]["type"] for _, _, data in rows] == ["data preamble", "packet header"]
     later, _ = listen_dmr.read(iq, tx.RATE, data_owned=rows[1][0] - 0.001)
     assert [data["decoded"]["type"] for _, _, data in later] == ["packet header"]
+    assert later[0][0] >= rows[1][0] - 0.001
 
 
 def test_default_and_keyring_restricted_blocks_stay_checked(tmp_path, monkeypatch):

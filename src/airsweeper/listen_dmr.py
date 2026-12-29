@@ -1028,7 +1028,7 @@ def _timed_bursts(iq, rate, data_before, data_after, voice_sync):
         for j, attrs, bits in _bursts(np.concatenate([tail, data_after[:edge]]), rate):
             t = (len(iq) - len(tail)) / rate + j / RATE
             if end - 0.02 <= t < end and attrs["slot_type"] in (6, *_PACKET_BLOCKS):
-                supplement.append((t, attrs, bits))
+                supplement.append((t, {**attrs, "_after_edge": True}, bits))
     for start in range(0, len(iq), 4 * rate):
         pad = min(start, rate // 16)
         part = iq[start - pad : start + 4 * rate + rate // 3]
@@ -1380,6 +1380,7 @@ def read(
         for t, attrs, dibits in bursts:
             kind = attrs["slot_type"]
             levels = attrs.pop("_levels", None)
+            after_edge = attrs.pop("_after_edge", False)
             if kind == -1:
                 check = "four TACT, BPTC(68,36) and CRC-8"
                 first = max(0, round((t - 66 * SPS / RATE) * rate))
@@ -1464,18 +1465,25 @@ def read(
                 continue
             if kind == 6 and t < data_owned:
                 if partial_announcements:
-                    announcement_bursts.append(
-                        PublicBurst(
-                            round(t * RATE),
-                            0,
-                            attrs.get("slot"),
-                            attrs["colour"],
-                            kind,
-                            attrs["slot_check"],
-                            attrs["sync_errors"],
-                            dibits,
-                        )
+                    checked = _checked(dibits, kind, access and access.value)
+                    retry = (
+                        _nominal_clear(levels, key[1] << 4 | kind, dibits)
+                        if checked is None and levels is not None
+                        else None
                     )
+                    if not after_edge or checked is not None or retry is not None:
+                        announcement_bursts.append(
+                            PublicBurst(
+                                round(t * RATE),
+                                0,
+                                attrs.get("slot"),
+                                attrs["colour"],
+                                kind,
+                                attrs["slot_check"],
+                                attrs["sync_errors"],
+                                retry[1] if retry is not None else dibits,
+                            )
+                        )
                 continue
             if kind in (None, 1, 2):
                 check = "EMB, BPTC and LC sum"
@@ -1526,7 +1534,7 @@ def read(
                     retry = _nominal_clear(levels, key[1] << 4 | kind, dibits)
                     if retry is not None:
                         raw = retry[2]
-                if partial_announcements and kind in (3, 6):
+                if partial_announcements and kind in (3, 6) and (not after_edge or raw is not None):
                     announcement_bursts.append(
                         PublicBurst(
                             round(t * RATE),
@@ -1660,10 +1668,10 @@ def read(
     if partial_announcements and announcement_bursts:
         # Keep unverified announcements out of checked projections and the packet assembler.
         words = {colour: entry.value for colour, entry in bound.items()}
-        for candidate in partials(announcement_bursts, words=words):
-            delay = candidate.pop("sample_offset") / RATE
-            if delay >= data_owned:
-                rows.append((delay, None, candidate))
+        owned_sample = round(data_owned * RATE)
+        for candidate in partials(announcement_bursts, words=words, owned=owned_sample):
+            delay = max(data_owned, candidate.pop("sample_offset") / RATE)
+            rows.append((delay, None, candidate))
     return rows, (good, bad)
 
 

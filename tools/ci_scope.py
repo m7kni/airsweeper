@@ -263,6 +263,8 @@ def consumers(path: str, change: str) -> set[str]:
             "src/airsweeper/listen_readers.py",
             "src/airsweeper/listen_dmr.py",
             "src/airsweeper/listen_dmr_data.py",
+            "src/airsweeper/listen_announcement.py",
+            "src/airsweeper/listen_metadata.py",
             "src/airsweeper/listen_lj1200.py",
             "src/airsweeper/listen_qam_packet.py",
             "src/airsweeper/listen_bursts.py",

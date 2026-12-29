@@ -18,6 +18,9 @@ from . import listen_dmr, listen_metadata
 from .detectors.fourfsk import HAMMING_COLUMNS, HAMMING_ROWS
 
 _RESTRICTED = (1, 0, 0)  # R(2), R(1) and R(0)
+# ETSI TS 102 361-1: 78 symbols (16.25 ms) follow sync start, plus one sample
+# dropped by the FM phase difference in listen_dmr._bursts().
+BURST_TAIL = 781
 
 
 @dataclass(frozen=True, eq=False)
@@ -130,11 +133,18 @@ def _ordinary_check(dibits: np.ndarray, kind: int, word: bytes | None = None) ->
     return listen_dmr._checked(dibits, kind, word)
 
 
-def partials(bursts: list[PublicBurst], *, words: Mapping[int, bytes] | None = None) -> list[dict]:
+def partials(
+    bursts: list[PublicBurst],
+    *,
+    words: Mapping[int, bytes] | None = None,
+    owned: int = 0,
+) -> list[dict]:
     """Return only corroborated failed announcement rows from one channel.
 
     Checked bursts belong to the existing reader. They veto duplicate reads
     of the same slot or announcement, even when the checked copy needed a repair.
+    When owned > 0, emit only announcements whose earliest corroborating burst
+    could not be read whole before owned, stamped at a sample >= owned.
     """
     checked: set[tuple[int, int]] = set()
     checked_words: set[tuple[int, int | None, int, int, bytes]] = set()
@@ -175,28 +185,42 @@ def partials(bursts: list[PublicBurst], *, words: Mapping[int, bytes] | None = N
             continue
         last[channel] = burst.sample
         usable.append((burst, word, restricted, fields))
-    keep: set[int] = set()
-    repeats: set[int] = set()
+    root: dict[int, int] = {}
+    witness: dict[int, PublicBurst] = {}
     for i, first in enumerate(usable):
+        root.setdefault(i, i)
         for j in range(i + 1, len(usable)):
             second = usable[j]
             if second[0].sample - first[0].sample > 2928:
                 break
-            if _matches(first, second):
-                keep.update((i, j))
-                if first[0].kind == second[0].kind:
-                    repeats.add(j)
-    rows = []
-    for i in sorted(keep - repeats):
+            if not _matches(first, second):
+                continue
+            if first[0].kind == second[0].kind:
+                root.setdefault(j, root[i])
+            for chain in (root[i], root.setdefault(j, j)):
+                earlier = witness.get(chain)
+                if earlier is None or second[0].sample < earlier.sample:
+                    witness[chain] = second[0]
+    selected: list[tuple[int, int, dict]] = []
+    for i, corroborator in witness.items():
+        if owned > 0 and corroborator.sample + BURST_TAIL < owned:
+            continue
         burst, _, _, fields = usable[i]
-        rows.append(
-            listen_metadata.partial_event(
-                {
-                    "sample_offset": burst.sample,
-                    "passed": False,
-                    "partial_decode": {"reason": "check_failed", "corrected": 0},
-                    "decoded": fields,
-                }
-            )
-        )
+        sample = burst.sample if burst.sample >= owned else max(owned, corroborator.sample)
+        selected.append((sample, i, fields))
+    selected.sort(key=lambda item: (item[0], item[1]))
+    seen_at: dict[int, int] = {}
+    rows = []
+    for sample, _, fields in selected:
+        count = seen_at.get(sample, 0)
+        seen_at[sample] = count + 1
+        row: dict[str, object] = {
+            "sample_offset": sample,
+            "passed": False,
+            "partial_decode": {"reason": "check_failed", "corrected": 0},
+            "decoded": fields,
+        }
+        if count:
+            row["event_index"] = count
+        rows.append(listen_metadata.partial_event(row))
     return rows
