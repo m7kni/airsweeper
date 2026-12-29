@@ -25,11 +25,13 @@ empirical, with CRC-8 polynomial 0x07 and start value 0xFF. These layouts identi
 from __future__ import annotations
 
 import itertools
+import tomllib
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
-from typing import Literal
+from importlib.resources import files
+from typing import Literal, Self
 
 import numpy as np
 from numpy.typing import NDArray
@@ -322,6 +324,30 @@ class _Mode:
     tolerance: float
     widths_hz: tuple[float, float]
 
+    @classmethod
+    def packaged(cls, key: str) -> Self:
+        path = files("airsweeper").joinpath(f"data/packets/{key}.toml")
+        rule = tomllib.loads(path.read_text(encoding="utf-8"))
+        low, high = rule.pop("widths_hz")
+        return cls(type=key, widths_hz=(low, high), **rule)
+
+
+@dataclass(frozen=True, slots=True)
+class _Pattern(_Mode):
+    sync: str
+    preamble: int
+    preamble_errors: int
+    max_offset_hz: int
+    frame_bits: int
+
+    @property
+    def symbols(self) -> int:
+        return self.preamble + self.frame_bits
+
+
+PATTERN = _Pattern.packaged("fsk-2504")
+PATTERN_SYNC = np.unpackbits(np.frombuffer(bytes.fromhex(PATTERN.sync), dtype=np.uint8))
+
 
 PACKETS = (
     "ramses2",
@@ -344,7 +370,7 @@ MODES = (
     _Mode("E9CA", "e9ca", 10_000, 0.01, (30_000, 110_000)),
     _Mode("Paired", "paired-fsk", 19_200, 0.01, (65_000, 145_000)),
     _Mode("Sum8", "paired-2400", 2400, 0.01, (112_000, 175_000)),
-    _Mode("Pattern", "fsk-2504", 100_000, 0.01, (70_000, 245_000)),
+    PATTERN,
     _Mode("CC", "cc-76800", 76_800, 0.01, (60_000, 245_000)),
     _Mode("NB", "mbus-n-b", 2400, 0.01, (4_000, 26_000)),
     _Mode("NB", "mbus-n-b", 4800, 0.01, (4_000, 26_000)),
@@ -824,17 +850,23 @@ def _cc_fast(values: Floats, power: Floats) -> Iterator[_Frame]:
 def _pattern(values: Floats) -> Iterator[_Frame]:
     """A 128-bit pattern has three redundant bits but no known checksum."""
     bits = (values > 0).astype(np.uint8)
-    for stop in _find(bits, _bits(f"{0x2504:016b}"), 0):
-        start = stop - 16
-        frame = bits[start : start + 128]
-        if start < 32 or frame.size < 128 or abs(values[start - 32 : start].mean()) > 15_000:
+    for stop in _find(bits, PATTERN_SYNC, 0):
+        start = stop - PATTERN_SYNC.size
+        first = start - PATTERN.preamble
+        frame = bits[start : start + PATTERN.frame_bits]
+        if first < 0 or frame.size < PATTERN.frame_bits:
             continue
-        if np.count_nonzero(bits[start - 32 : start] != np.arange(32) % 2) > 2:
+        if abs(values[first:start].mean()) > PATTERN.max_offset_hz:
+            continue
+        errors = np.count_nonzero(bits[first:start] != np.arange(PATTERN.preamble) % 2)
+        if errors > PATTERN.preamble_errors:
             continue
         # Only the relationship between the three fields is retained.
         low = 2 * int(frame[26]) + int(frame[27])
         if frame[23] == (low == 3) and 2 * int(frame[30]) + int(frame[31]) == (low + 1) % 4:
-            yield _Frame("fsk-2504", "2504", False, plain=True, size=16)
+            yield _Frame(
+                PATTERN.type, PATTERN.sync, False, plain=True, size=PATTERN.frame_bits // 8
+            )
 
 
 def _sum8(values: Floats) -> Iterator[_Frame]:
@@ -1128,9 +1160,9 @@ def _fixed(
             power = np.abs(clean) ** 2
         track = _box(disc, 0.66 * nominal)
         if mode.name == "Pattern":
-            # Fit the 160-symbol frame itself. A millisecond of padding
+            # Fit the frame and its preamble. A millisecond of padding
             # contains almost as many noise samples as the packet has data.
-            width = min(round(160 * nominal), track.size)
+            width = min(round(PATTERN.symbols * nominal), track.size)
             energy = np.r_[0, np.cumsum(np.abs(clean[:-1]) ** 2)]
             first = int(np.argmax(energy[width:] - energy[:-width]))
             fit = track[first : first + width]

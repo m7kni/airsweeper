@@ -80,6 +80,7 @@ def test_reader_input_selection(tmp_path, monkeypatch, capsys):
         ("config.py", None),
         ("telemetry.py", None),
         ("listen_sgb.py", {"beacon-406-sgb", "packet-beacon-406-sgb"}),
+        pytest.param("data/packets/fsk-2504.toml", {"packet-fsk-2504", "srd"}, id="pattern-rule"),
         pytest.param(
             "data/packets/ppm-24.toml", {"packet-repeated-ppm", "burst-formats"}, id="ppm24-rule"
         ),
@@ -415,6 +416,7 @@ def _recordings(folder, reader):
             "packet-fsk-30000", "data/packets/fsk-length-30k.toml", id="packet-spec-replay"
         ),
         pytest.param("packet-fsk-2504", "detectors/srd.py", id="pattern-helper"),
+        pytest.param("packet-fsk-2504", "data/packets/fsk-2504.toml", id="pattern-replay"),
         pytest.param("packet-telemetry-crc8", "detectors/srd.py", id="telemetry-helper"),
         pytest.param("packet-polled-20000", "detectors/polled_fsk.py", id="polled-helper"),
         pytest.param("packet-pulse-12", "listen_pulse_train.py", id="train-reader"),
