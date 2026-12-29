@@ -29,6 +29,7 @@ type Record = dict[str, Any]
 _FORMATS = {
     ".png": "image/png",
     ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
     ".mp3": "audio/mpeg",
     ".sigmf-meta": "application/json",
     ".sigmf-data": "application/octet-stream",
@@ -138,7 +139,14 @@ async def index(request: Request) -> JSONResponse:
     for one in entries:
         personal = one["personal"]
         examples = one["examples"]
-        one["unlinked"] = len(examples) - len(personal["links"]) + len(one.get("missing", []))
+        one["unlinked"] = (
+            0
+            if references.reference(one)
+            else len(examples) - len(personal["links"]) + len(one.get("missing", []))
+        )
+        one["preview"] = any(
+            e["files"].keys() & {"audio", "long", "burst", "thumb"} for e in examples
+        )
         one["audio"] = any("audio" in e["files"] for e in examples)
         if not export:
             for field in ("examples", "methods", "measurements", "downloads"):

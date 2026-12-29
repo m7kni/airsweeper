@@ -30,6 +30,20 @@ Choose **Favourite** to save the entry or **Name and note** to describe it in yo
 
 **Needs a match** lists examples without a confirmed link. Searching the frequency can help you find candidates. Another receiver or another transmission can match both time and frequency. Check the recording and sample interval before choosing **Match to item**. Use **Find items** with search words or filters. Choose **Inspect item** to open a candidate in a new tab before you confirm the match. If you cannot establish the match, leave it open. The original text and clip remain available either way.
 
+## Compare a local Artemis catalogue
+
+Only use a catalogue you have permission to show to everyone with access to this viewer. No data or recordings come with airsweeper. The importer never downloads anything. It reads an unpacked Artemis database folder containing `data.sqlite` and, optionally, `media`. Close Artemis first. Keep this snapshot unchanged under the configured `viewer.roots.examples` folder. The viewer must have edits enabled and its database migrations applied.
+
+```console
+airsweeper viewer import-artemis /examples/reference --config viewer.toml --source 'Reference edition'
+```
+
+Use a new source name for each edition. The command stores signal names and technical values in the viewer, not descriptions, URLs or places. Catalogue exports include these values. The original pictures and audio stay in place. The viewer registers only the chosen PNG, WAV, MP3 or Ogg previews. Moving or changing the folder can break existing examples.
+
+In **Catalogue**, open **Artemis measurements**. Each filter matches a listed value: frequency and bandwidth in Hz, modulation by name and autocorrelation period in milliseconds. Open a signal and choose **Compare examples** to put two waterfalls and their audio controls side by side. The entries are read-only. They do not count as local receptions or need a match.
+
+The format follows the [Artemis model](https://github.com/AresValley/Artemis/blob/67d1fa95002aa46753c70524fc5146e90c36cb1b/artemis/model.py), [preview selection](https://github.com/AresValley/Artemis/blob/67d1fa95002aa46753c70524fc5146e90c36cb1b/artemis/utils/sql_utils.py) and [ACF units](https://github.com/AresValley/Artemis/blob/67d1fa95002aa46753c70524fc5146e90c36cb1b/docs/database/db_acf.md). The [database distribution](https://github.com/AresValley/Artemis-Database/blob/bd9e4906e7079044e50edf555f0adba8003463ee/README.md) describes the SQLite layout from Artemis 4.2.0 and its PNG and Ogg previews. The [Artemis software licence](https://github.com/AresValley/Artemis/blob/67d1fa95002aa46753c70524fc5146e90c36cb1b/LICENSE) is GPL version 3. Check permissions for the data and recordings separately.
+
 ## Collect the evidence
 
 1. Open an item in Search, the type guide or a saved catalogue. Choose **Add to collection**. For several items, select the rows in Search and choose **Add selected to collection**. Select an existing list or give a new one a name. Each collection holds up to 500 items. An item already in the collection keeps its position and evidence.
