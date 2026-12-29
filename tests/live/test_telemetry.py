@@ -103,6 +103,7 @@ def test_pending_captures_and_final_outcomes(bench, monkeypatch):
 
     def values(name):
         data = reader.get_metrics_data()
+        assert data is not None
         return [
             point
             for resource in data.resource_metrics

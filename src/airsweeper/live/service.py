@@ -46,6 +46,10 @@ class Refused(Exception):
         self.code, self.status = code, status
 
 
+class CaptureInterrupted(Refused):
+    """The request failed after allocation. Saving will report the capture outcome."""
+
+
 @dataclass(frozen=True, slots=True)
 class Message:
     kind: str
@@ -250,7 +254,7 @@ class Station:
             except Refused as error:
                 if self.recording is one:
                     self._ended(one, str(error))
-                raise
+                raise CaptureInterrupted(error.code, str(error), error.status) from error
             return one
 
     async def stop(self, one: Recording, why: str) -> None:
@@ -524,12 +528,12 @@ class Service:
 
     async def save(self, one: Recording) -> None:
         """Put a recording away. When that fails it is tried again, here or after a restart."""
+        if self.metrics and one.state == records.SAVING:
+            self.metrics.waiting(one)
         async with self._saving:
             if one.state != records.SAVING:
                 return
             try:
-                if self.metrics:
-                    self.metrics.waiting(one)
                 await asyncio.to_thread(self.records.finish, one)
                 if self.metrics:
                     self.metrics.saved(one)

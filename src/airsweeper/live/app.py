@@ -22,7 +22,7 @@ from airsweeper import diagnostics
 from airsweeper.config import Config
 from airsweeper.live.metrics import Metrics
 from airsweeper.live.records import shown
-from airsweeper.live.service import COMMAND, Refused, Service
+from airsweeper.live.service import COMMAND, CaptureInterrupted, Refused, Service
 from airsweeper.storage import Folder
 from airsweeper.web.app import Guard
 
@@ -191,7 +191,9 @@ async def _refused(request: Request, error: Exception) -> JSONResponse:
     assert isinstance(error, Refused)
     if metrics := _service(request).metrics:
         metrics.refused(
-            request.path_params.get("radio"), error.code, request.scope["endpoint"] is record
+            request.path_params.get("radio"),
+            error.code,
+            request.scope["endpoint"] is record and not isinstance(error, CaptureInterrupted),
         )
     return _refusal(error.code, str(error), error.status)
 
