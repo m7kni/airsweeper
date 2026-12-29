@@ -356,6 +356,21 @@ class _Sum8(_Mode):
     octets: int
 
 
+@dataclass(frozen=True, slots=True)
+class _Paired(_Mode):
+    tone_hz: int
+    preamble: int
+    min_transitions: int
+    prefix_bits: int
+    size_octet: int
+
+    @property
+    def symbols(self) -> int:
+        return self.preamble + self.prefix_bits + 8 * (1 + self.size_octet)
+
+
+PAIRED = _Paired.packaged("paired-fsk")
+PAIRED_SIZE = _bits(f"{PAIRED.size_octet:08b}")
 SUM8 = _Sum8.packaged("paired-2400")
 SUM8_SYNC = np.unpackbits(np.frombuffer(bytes.fromhex(SUM8.sync), dtype=np.uint8))
 PATTERN = _Pattern.packaged("fsk-2504")
@@ -381,7 +396,7 @@ PACKETS = (
 R2 = _Mode("R2", "zwave", 40_000, 0.01, (40_000, 170_000))
 MODES = (
     _Mode("E9CA", "e9ca", 10_000, 0.01, (30_000, 110_000)),
-    _Mode("Paired", "paired-fsk", 19_200, 0.01, (65_000, 145_000)),
+    PAIRED,
     SUM8,
     PATTERN,
     _Mode("CC", "cc-76800", 76_800, 0.01, (60_000, 245_000)),
@@ -1059,15 +1074,17 @@ def _paired(bits: Bits) -> Iterator[_Frame]:
     At least 34 changes in 39 steps, a fixed size and a 16-bit CRC pass
     together with probability below 8e-14 per random starting position.
     """
-    for after in _find(bits, _bits("00101010"), 0):
-        start = after - 72
-        if start < 0 or after + 336 > bits.size:
+    for after in _find(bits, PAIRED_SIZE, 0):
+        start = after - 8 - PAIRED.prefix_bits - PAIRED.preamble
+        end = start + PAIRED.symbols
+        if start < 0 or end > bits.size:
             continue
-        if np.count_nonzero(np.diff(bits[start : start + 40])) < 34:
+        changes = np.count_nonzero(np.diff(bits[start : start + PAIRED.preamble]))
+        if changes < PAIRED.min_transitions:
             continue
-        packet = _pack(bits[after - 8 : after + 336])
+        packet = _pack(bits[after - 8 : end])
         if crc16(packet[:-2], 0x1021, 0xFFFF) == int.from_bytes(packet[-2:], "little"):
-            yield _Frame("paired-fsk", "IBM-3740", True, size=len(packet), wire=packet, onset=start)
+            yield _Frame(PAIRED.type, "IBM-3740", True, size=len(packet), wire=packet, onset=start)
 
 
 def _frames(
@@ -1183,11 +1200,12 @@ def _fixed(
             first = int(np.argmax(energy[width:] - energy[:-width]))
             fit = track[first : first + width]
     elif mode.name == "Paired":
-        if rate_hz < 125_000 or burst.iq.size < 407 * nominal / (1 + mode.tolerance):
+        minimum = (PAIRED.symbols - 1) * nominal / (1 + mode.tolerance)
+        if rate_hz < 125_000 or burst.iq.size < minimum:
             return
         # Energy in each tone over one symbol. The clipped discriminator
         # alone loses the acquisition bits when the burst starts in noise.
-        turn = np.exp(-2j * np.pi * 36_000 * np.arange(burst.iq.size) / rate_hz).astype(
+        turn = np.exp(-2j * np.pi * PAIRED.tone_hz * np.arange(burst.iq.size) / rate_hz).astype(
             np.complex64
         )
         high = np.abs(ndimage.uniform_filter1d(burst.iq * turn, round(nominal))) ** 2

@@ -162,6 +162,7 @@ _SCOPED_INPUTS = frozenset(
         "data/packets/fsk-2504.toml",
         "data/packets/fsk-length-30k.toml",
         "data/packets/paired-2400.toml",
+        "data/packets/paired-fsk.toml",
         "data/packets/ppm-24.toml",
         "data/packets/ppm-36.toml",
         "data/packets/repeated-fsk-header.toml",
@@ -400,7 +401,12 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-repeated-ppm": ("detectors/burst_formats.py", *ppm),
         "packet-fsk-30000": ("detectors/burst_formats.py", *length_fsk),
         "burst-formats": (*length_fsk, *ppm),
-        "srd": ("data/packets/fsk-2504.toml", "data/packets/paired-2400.toml"),
+        "srd": (
+            "data/packets/fsk-2504.toml",
+            "data/packets/paired-2400.toml",
+            "data/packets/paired-fsk.toml",
+        ),
+        "packet-paired-fsk": ("data/packets/paired-fsk.toml",),
         "packet-paired-2400": ("data/packets/paired-2400.toml",),
         "packet-fsk-2504": ("detectors/srd.py", "data/packets/fsk-2504.toml"),
         # The two external readers can retry with the native tone decoder.

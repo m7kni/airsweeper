@@ -1,0 +1,10 @@
+# Empirical framing. The size octet counts the following bytes including the CRC.
+name = "Paired"
+baud = 19200
+tolerance = 0.01
+widths_hz = [65000, 145000]
+tone_hz = 36000
+preamble = 40
+min_transitions = 34
+prefix_bits = 24
+size_octet = 42
