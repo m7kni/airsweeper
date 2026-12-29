@@ -141,6 +141,9 @@ def classify(
         (("tests/conftest.py",), FULL),
         (("tests/test_listen_sensors.py",), {"ordinary", "image"}),
         (("src/airsweeper/detectors/paging.py",), SMOKE),
+        # Harvest imports widechirp, which uses the LoRa detector helpers.
+        pytest.param(("src/airsweeper/detectors/lora.py",), SMOKE, id="widechirp_lora"),
+        (("src/airsweeper/detectors/widechirp.py",), SMOKE),
         (("src/airsweeper/synth/alternation.py",), SMOKE),
         ((".github/workflows/ci.yml",), FULL),
         (("Dockerfile",), FULL),
