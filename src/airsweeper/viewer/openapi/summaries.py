@@ -244,6 +244,8 @@ _DEVICE = obj(
     interval_s=nullable(N),
     names=arr(S),
     units=arr(S),
+    battery_low=B
+    | {"description": "The latest clear, checked report explicitly says the battery is low."},
     also_heard=nullable(_RECEPTION),
     last_heard=_RECEPTION,
     last_measured=nullable(_RECEPTION),

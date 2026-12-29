@@ -6,6 +6,7 @@ import math
 from datetime import datetime
 from typing import Any, LiteralString
 
+from psycopg import AsyncConnection
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -249,6 +250,35 @@ def _series(rows: list[Row]) -> list[Row]:
     return list(series.values())
 
 
+async def _batteries(conn: AsyncConnection, found: list[Row]) -> None:
+    # Only the latest clear, checked report in the range can say its battery is low.
+    # A value or voltage alone does not establish battery state.
+    heard = [entry["last_heard"] for entry in found]
+    clear = [
+        r
+        for r in heard
+        if r["checked"] == "passed" and r["reading_state"] in ("measured", "missing")
+    ]
+    low = set()
+    if clear:
+        rows = await _all(
+            conn,
+            """SELECT e.event_key AS key,r.uid AS recording
+            FROM unnest(%(keys)s::text[],%(recs)s::uuid[],%(times)s::timestamptz[]) a(key,rec,t)
+            JOIN recording r ON r.uid=a.rec JOIN event e ON e.recording_id=r.id AND e.t=a.t
+                AND e.uid=left(a.key,32)::uuid AND e.event_key=a.key
+            WHERE coalesce(e.fields#>>'{decoded,battery_ok}',e.fields->>'battery_ok') IN ('0','false')""",
+            {
+                "keys": [p["key"] for p in clear],
+                "recs": [p["recording"] for p in clear],
+                "times": [p["t"] for p in clear],
+            },
+        )
+        low = {(p["key"], p["recording"].hex) for p in rows}
+    for entry, report in zip(found, heard, strict=True):
+        entry["battery_low"] = (report["key"], report["recording"]) in low
+
+
 async def devices(request: Request) -> JSONResponse:
     """List sensors or meters, or give the readings and recent receptions of one device."""
     tab = request.query_params.get("tab", "sensors")
@@ -317,6 +347,7 @@ async def devices(request: Request) -> JSONResponse:
                           "freq_hz": heard["freq_hz"], "interval_s": heard["interval_s"],
                           "names": row["names"] or [], "units": row["units"] or [],
                           "last_heard": reception, "last_measured": latest, "also_heard": other})  # fmt: skip
+        await _batteries(conn, found)
         if found and await refresh.existing(conn, "viewer.name"):
             await _name(conn, [row["device"] for row in found])
     following = found[-1]["device"]["id"] if len(rows) > 60 else None
