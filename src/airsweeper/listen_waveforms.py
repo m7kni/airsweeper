@@ -1,4 +1,8 @@
-"""Empirical burst formats. Slotted FSK also carries checked light replies.
+"""Empirical burst formats without a proven full integrity check.
+
+Slotted FSK also carries checked light replies.
+The countdown trailer matches the high byte of CRC-16/IBM-3740 (RevEng
+catalogue) on most bursts. A partial check never promotes a measurement.
 
 The seven daily blocks match the factory programme in the EPH Controls
 R37-RF manual. The approximate match only targets units on that factory
@@ -8,13 +12,14 @@ The high tone or mark is one. Retained decisions are packed MSB first with the e
 bit count.
 """
 
+import binascii
 from itertools import pairwise
 
 import numpy as np
 from scipy import ndimage, signal
 
 NAME = "listen_waveforms"
-VERSION = 5
+VERSION = 6
 MODES = (
     "slotted-fsk",
     "countdown-fsk",
@@ -154,6 +159,12 @@ def _slotted(x):
             state=nearest[2],
             mismatch_count=errors,
         )
+
+
+def _countdown_check(bits):
+    # The retained word starts at sync, after the four preamble octets.
+    word = np.packbits(bits).tobytes()
+    return binascii.crc_hqx(word[2:15], 0xFFFF) >> 8 == word[15]
 
 
 def _countdown(x):
@@ -432,6 +443,7 @@ def read(iq, rate, mode, *, owned=None):
                 "Countdown FSK",
                 confidence,
                 countdown=value,
+                crc_high_passed=_countdown_check(bits),
                 timing_error_ms=None if gap is None else round((gap - 15) * 1000, 3),
                 tail_bits="".join(map(str, bits[86:].astype(int))),
             )

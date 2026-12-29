@@ -375,7 +375,12 @@ SYNC_ZWAVE = _bits("01010101" * 4 + "11110000")
 SYNC_X3D = _bits(f"{0xAA8169967E:040b}")
 # the end of the preamble, two pairs that break the Manchester rule, then thirteen fixed bits
 SYNC_MANCHESTER = _bits("10" * 8 + "10110100" + "10100101101001010101011001")
-MANCHESTER_OCTETS = (17, 14)
+# With independent fair chips, at most 51 of 2**50 sync patterns pass.
+# Even the shortest frame needs 56 legal pairs and eight CRC bits. For
+# a day at 1 GS/s, charging every sample at a billion tunings, four phases,
+# both polarities and four overlapping reads gives a union bound below
+# 7e-9 (86400 * 1e18 * 32 * 51 / 2**114). The end fixes the length.
+MANCHESTER_OCTETS = (17, 14, 6)
 X3D_MESSAGES = ("sensor", "standard", "setup", "beacon")
 X3D_LONGEST = 64
 # the end of the preamble, the start marker, then a header that always says: one rate, short checksum, whitened,

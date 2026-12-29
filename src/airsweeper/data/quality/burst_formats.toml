@@ -29,5 +29,5 @@ experimental = false
 weak = true
 floor = 0.4
 false_limit = 0.01
-tested = "synthetic"
+tested = "real"
 crosscheck = ""

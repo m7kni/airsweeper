@@ -45,6 +45,15 @@ The mobile modes report a GSM frame number or an LTE or NR physical cell ID.
 They do not read user traffic. GSM timing was checked on private real recordings.
 The other checks used invented signals.
 
+For extra public broadcast fields, add `--public-fields` to the offline station command:
+
+- For GSM, supply 20592 samples instead of 592, from the start of the synchronisation
+  burst to the end of the fourth following slot-zero burst. The checked synchronisation
+  block gives the frame number and BSIC. Only a scheduled, checked System Information
+  Type 3 block adds MCC, MNC, location area code and cell ID.
+- For LTE, use the same input as before. A checked master information block also gives
+  the nominal bandwidth in Hz. This does not read LTE or NR system information blocks.
+
 ## Save analogue transmissions
 
 Choose a mode explicitly, for example `airsweeper listen 440 --mode amateur-fm`.
@@ -961,7 +970,7 @@ Use `airsweeper listen 868.300 --mode e9ca --save-data --database private/listen
 The mode selects a channel rate. A narrow voice cut cannot replace a wider packet recording.
 Use `--mode` with one of the following names.
 
-* Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x`, `v23-kermit` and `manchester-7812`. The last keeps the time, size and check of a message but none of its contents, which look like the changing code of a key.
+* Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x`, `v23-kermit` and `manchester-7812`. The last keeps the time, size and check of a message but none of its contents, which may contain a changing code.
 * Meter formats include `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200` and `zigbee-subghz`.
 * Home and sensor formats include `ramses2`, `zwave`, `x3d`, `toyota-tpms`, `telemetry-crc8`, `sensor-rtl433` and `eurochron`. The external rtl_433 program supplies X3D, Toyota, sensor-rtl433 and a fallback for Eurochron. The `eurochron` reader checks for Nexus-TH first because the same pulses can fit both layouts with different readings. Three matching rows support an observation, not a checked message. Earlier results change only if you read the original recordings again.
 * Radio profiles include `lora`, `meshtastic` and `meshcore`. Check the scope of the integrity result on each row. A valid header alone cannot verify a payload. With a passing PHY CRC-16, the reader returns clear LoRa APRS text or public Meshtastic and LoRaWAN data headers. The Meshtastic application port is inside the protected body. LoRaWAN exposes the low 16 bits of the counter and an optional port. Its MIC is unchecked. Other bodies stay private.

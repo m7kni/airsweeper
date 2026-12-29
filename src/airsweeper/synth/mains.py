@@ -12,11 +12,15 @@ def burst(
     length: int = 61,
     *,
     readings: tuple[int, ...] = (2301, 2299, 2310, 5002),
+    short_frequency: int | None = None,
     padding: int = 12,
     flip: int | None = None,
 ) -> IQ:
     """Make one packet, optionally damaging a transmitted bit after checking."""
     payload = bytearray(rng.bytes(length))
+    if short_frequency is not None:
+        payload[1:3] = (0x3510).to_bytes(2, "little")
+        payload[9:11] = short_frequency.to_bytes(2, "little")
     if length in (30, 61):
         offset = 25 if length == 30 else 35
         for value in readings[: 1 if length == 30 else 4]:

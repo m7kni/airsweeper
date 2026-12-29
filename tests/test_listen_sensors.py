@@ -366,3 +366,18 @@ def test_conflicting_tyre_models_do_not_confirm_each_other(monkeypatch):
     for _, check, fields in seen:
         assert check and fields["certainty"] == "disputed"
         assert not fields.get("parties") and not fields.get("measurements")
+
+
+@pytest.mark.parametrize(
+    ("rate", "offset", "expected"),
+    [(150000, 30000, 1), (150000, -30000, 1), (150000, 49000, 0), (120000, 60000, 0)],
+)
+def test_telemetry_checks_both_tones_and_leading_carrier(rate, offset, expected):
+    from scipy.signal import resample_poly
+
+    wave = resample_poly(srd.telemetry(np.random.default_rng(9)), rate, 387240)
+    shifted = wave * np.exp(2j * np.pi * offset * np.arange(wave.size) / rate)
+    rows = list(listen_sensors.read(np.pad(shifted, rate // 5), rate, "telemetry-crc8"))
+    assert len(rows) == expected
+    if expected:
+        assert rows[0][1] == "CRC-8/MAXIM-DOW"

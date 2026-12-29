@@ -1,47 +1,61 @@
 """Checked threefold SF5 on invented samples only."""
 
+from contextlib import closing
+from pathlib import Path
+
 import numpy as np
 import pytest
 
+from airsweeper.analyse import Analyser
 from airsweeper.channel import Channel
+from airsweeper.config import Config
 from airsweeper.detectors.base import Context
 from airsweeper.detectors.widechirp import WideChirp
 from airsweeper.model import Candidate, Certainty, Span
+from airsweeper.storage import Folder
 from airsweeper.synth.base import IQ, Generator
-from airsweeper.synth.scene import Placement
+from airsweeper.synth.scene import Placement, mix, write_scene
 from airsweeper.synth.widechirp import packet, transmissions
+from airsweeper.taxonomy import load
 from tests import harness
+from tests.test_catalogue import analysed, heard
 
 
 def _read(iq: IQ):
     seconds = len(iq) / 750_000
     spans = (Span(0, seconds),)
     candidate = Candidate(1, -187_500, 187_500, 0, 15, 20, 1, spans)
-    channel = Channel(candidate, 750_000, iq, spans, 0.01)
+    channel = Channel(candidate, 750_000, iq, spans, 0.01, centre_hz=200_000_000)
     return list(WideChirp().examine(channel, Context(0, 750_000, seconds)))
 
 
-def test_survey_names_one_checked_signal() -> None:
-    seen = harness.assert_named(
-        "lora-sf5-threefold", Certainty.DECODED, detectors=["lora", "widechirp"]
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_survey_names_one_checked_image(mirrored: bool) -> None:
+    def copy(rng: np.random.Generator, seconds: float) -> IQ:
+        iq = transmissions(rng, seconds)
+        return iq.conj() if mirrored else iq
+
+    wave = Generator("image", 750_000, 375_000, (0, 0), copy)
+    seen = harness.analyse(
+        [Placement(wave, 868_100_000, 20.0)], 868_400_000, 1.0, detectors=["lora", "widechirp"]
     )
-    assert seen.named.type == "lora-sf5-threefold"
+    assert [(o.named.type, o.named.certainty) for o in seen if o.named.type] == [
+        ("image", Certainty.MEASURED)
+    ]
 
 
+@pytest.mark.parametrize("sign", [-1, 1])
 @pytest.mark.parametrize("length", [16, 57])
 @pytest.mark.parametrize("delay", [0, 23, 96, 153, 191])
-def test_only_framing_facts(length: int, delay: int) -> None:
+def test_image_frequency(sign: int, length: int, delay: int) -> None:
     iq = np.pad(packet(list(range(length))), (delay, 400))
     iq *= np.exp(2j * np.pi * 7250 * np.arange(iq.size) / 750_000)
-    (hit,) = _read(iq)
-    assert hit.type == "lora-sf5-threefold"
-    assert hit.certainty == Certainty.DECODED
+    (hit,) = _read(iq if sign == 1 else iq.conj())
+    assert hit.type == "image"
+    assert hit.certainty == Certainty.MEASURED
     assert hit.facts == {
-        "factor": 5,
-        "clock": 125_000,
-        "sweep": 375_000,
-        "payload_bytes": length,
-        "checks_passed": True,
+        "order": 3,
+        "measured_frequency_hz": pytest.approx(200_000_000 + sign * 7250, abs=250),
     }
     assert hit.content == () and hit.candidate is None
 
@@ -75,7 +89,7 @@ def test_burst_edge_is_not_the_symbol_clock(offset: int, edge: float) -> None:
     candidate = Candidate(1, -177_500, 177_500, 0, 15, 20, 1, spans)
     channel = Channel(candidate, 750_000, iq, (Span(0, seconds),), 0.01)
     (hit,) = WideChirp().examine(channel, Context(0, 750_000, seconds))
-    assert hit.facts["payload_bytes"] == 57
+    assert hit.facts["measured_frequency_hz"] == pytest.approx(offset, abs=250)
 
 
 def test_single_bursts_through_examiner() -> None:
@@ -87,8 +101,8 @@ def test_single_bursts_through_examiner() -> None:
         out[start : start + frame.size] = frame
         return out
 
-    wave = Generator("lora-sf5-threefold", 750_000, 375_000, (0, 0), single)
-    decoded = 0
+    wave = Generator("image", 750_000, 375_000, (0, 0), single)
+    identified = 0
     for seed in range(25):
         hz = 868_100_000 + (6000 if seed % 2 else -6000)
         seen = harness.analyse(
@@ -100,11 +114,10 @@ def test_single_bursts_through_examiner() -> None:
             detectors=["widechirp", "lora"],
         )
         assert not any(f.error for o in seen for f in o.findings)
-        decoded += any(
-            o.named.type == "lora-sf5-threefold" and o.named.certainty == Certainty.DECODED
-            for o in seen
+        identified += any(
+            o.named.type == "image" and o.named.certainty == Certainty.MEASURED for o in seen
         )
-    assert decoded >= 20
+    assert identified >= 20
 
 
 def test_noise_truncation_and_other_lengths() -> None:
@@ -124,16 +137,49 @@ def test_ordinary_does_not_create_a_second_transmitter() -> None:
     ordinary = packet(body, ordinary=True)
     assert not _read(ordinary)
     (hit,) = _read(packet(body) + ordinary)
-    assert hit.type == "lora-sf5-threefold"
-    assert hit.candidate is None and hit.facts["payload_bytes"] == 16
+    assert hit.type == "image"
+    assert hit.candidate is None and hit.facts["order"] == 3
 
 
 def test_both_sweeps_on_one_channel_give_one_name() -> None:
     def together(rng: np.random.Generator, seconds: float) -> IQ:
         return transmissions(rng, seconds, together=True)
 
-    wave = Generator("lora-sf5-threefold", 750_000, 375_000, (0, 0), together)
+    wave = Generator("image", 750_000, 375_000, (0, 0), together)
     seen = harness.analyse(
         [Placement(wave, 868_100_000, 25.0)], 868_400_000, 1.0, detectors=["lora", "widechirp"]
     )
-    assert [o.named.type for o in seen if o.named.type] == ["lora-sf5-threefold"]
+    assert [o.named.type for o in seen if o.named.type] == ["image"]
+
+
+def test_reanalyse_old_threefold_observation(tmp_path: Path) -> None:
+    folder = Folder(tmp_path)
+    folder.make()
+    wave = Generator("image", 750_000, 375_000, (0, 0), transmissions)
+    iq = mix(
+        [Placement(wave, 868_100_000, 20.0)], 868_400_000, 2_400_000, 1.0, np.random.default_rng(1)
+    )
+    meta = write_scene(folder.recordings, "copy", iq, 868_400_000, 2_400_000)
+    with closing(Analyser(folder, Config())) as analyser:
+        catalogue = analyser.catalogue
+        visit = catalogue.add_recording(meta, iq.nbytes)
+        old = "lora-sf5-threefold"
+        catalogue.store(
+            visit, analysed(heard(868_100_000, old, 375_000, Certainty.DECODED)), recompute=False
+        )
+        analyser.run(once=True)
+        assert [r["type"] for r in catalogue.rows("SELECT type FROM signal")] == [old]
+
+        assert load()[old].kind == "artefact"
+        assert load().is_a(old, "image")
+        assert load()[old].recognition == "none"
+
+        catalogue.set_state(visit, "ready")
+        analyser.run(once=True)
+        assert catalogue.count("done") == 1
+        assert [
+            r["type"] for r in catalogue.rows("SELECT type FROM observation WHERE type IS NOT NULL")
+        ] == ["image"]
+        assert [
+            r["type"] for r in catalogue.rows("SELECT type FROM signal WHERE type IS NOT NULL")
+        ] == ["image"]

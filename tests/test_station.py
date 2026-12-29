@@ -10,7 +10,7 @@ from airsweeper.cli import main
 from airsweeper.listen_gsm_broadcast import read_gsm_broadcast
 from airsweeper.synth import ofdm
 from airsweeper.synth.base import IQ
-from airsweeper.synth.gsm_broadcast import gsm_broadcast
+from airsweeper.synth.gsm_broadcast import gsm_broadcast, gsm_si3
 from airsweeper.synth.lte_broadcast import lte_broadcast
 from airsweeper.synth.nr_broadcast import nr_broadcast
 
@@ -74,6 +74,51 @@ def test_checked_station_block(
         path.write_bytes(invalid)
         assert main(argv) == 1
         assert not capsys.readouterr().out
+
+
+def test_gsm_public_fields(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "public.cf32"
+    argv = ["listen", "station", "gsm", "--public-fields", "--rate-hz", "13000000/12", str(path)]
+
+    def read(iq: IQ, expected: int = 0):
+        path.write_bytes(iq.astype("<c8").tobytes())
+        assert main(argv) == expected
+        out = capsys.readouterr().out
+        return json.loads(out) if out else None
+
+    assert read(gsm_si3()) == {
+        "frame_number": 103,
+        "bsic": 37,
+        "mcc": "001",
+        "mnc": "01",
+        "lac": 0x1234,
+        "cell_id": 17,
+    }
+    assert read(gsm_si3(frame=1531, bsic=14, lai=bytes.fromhex("00 31 20 43 21"))) == {
+        "frame_number": 1531,
+        "bsic": 14,
+        "mcc": "001",
+        "mnc": "023",
+        "lac": 0x4321,
+        "cell_id": 17,
+    }
+    for iq in (gsm_si3(bad_bcch=True), gsm_si3(message_type=0x1C), gsm_si3(lai=bytes(5))):
+        assert read(iq) == {"frame_number": 103, "bsic": 37}
+    assert read(gsm_si3(frame=1)) == {"frame_number": 1, "bsic": 37}
+    assert read(gsm_si3(bad_sch=True), 1) is None
+    assert read(gsm_si3()[:-1], 1) is None
+
+
+def test_lte_public_fields(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "public.cf32"
+    argv = ["listen", "station", "lte", "--public-fields", "--rate-hz", "1920000", str(path)]
+    for index, width in enumerate((1400000, 3000000, 5000000, 10000000, 15000000, 20000000)):
+        path.write_bytes(lte_broadcast(131, index).astype("<c8").tobytes())
+        assert main(argv) == 0
+        assert json.loads(capsys.readouterr().out) == {"pci": 131, "bandwidth_hz": width}
+    path.write_bytes(lte_broadcast(131, 2, bad_crc=True).astype("<c8").tobytes())
+    assert main(argv) == 1
+    assert not capsys.readouterr().out
 
 
 def test_checked_dab_block(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

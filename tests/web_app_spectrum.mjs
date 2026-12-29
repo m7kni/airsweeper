@@ -75,6 +75,9 @@ const signals = Array.from({ length: 5003 }, (_, i) => ({
   id: i + 1, centre_hz: i === 0 ? 19_015_000 : 19_800_000 + i * 100, width_hz: 100,
   type: i === 0 ? type : null, certainty: i === 0 ? "measured" : "unknown", best_snr_db: 10 + i, visits: 1, also: [],
 }));
+signals[0].disputed = true;
+signals[0].suspect = "Receiver offset in five slices";
+signals[1].hint = { label: "Possible tone" };
 const replies = {
   "api/status": { methods: { found: { fixture: "a test method" }, named: { fixture: "a test method" } }, version: "test", signals: { unknown: 5002 }, recordings: {}, parts: [], synthetic: true },
   "api/slices": { slices: [{ radio, centre_hz, usable_hz: 2_000_000 }] }, "api/detectors": { types: [type] },
@@ -146,8 +149,16 @@ async function exercise() {
     pointer("pointermove", x, y);
     const box = tip.getBoundingClientRect();
     expect(visible(tip) && tip.textContent.includes(content), `${edge}: missing spectrum tooltip`);
+    if (edge === "left") {
+      expect(tip.textContent.includes("disputed") && tip.textContent.includes(signals[0].suspect),
+        "Spectrum reading dropped the dispute or receiver doubt");
+    }
     expect(box.left >= left - 0.5 && box.right <= right + 0.5, `${edge}: spectrum tooltip leaves the chart`);
   }
+
+  pointer("pointermove", 34 + (width - 38) * 0.4, 248);
+  expect(tip.textContent.includes(signals[1].hint.label) && !tip.textContent.includes("disputed"),
+    "Unknown signal should show its own hint, not a neighbouring dispute");
 
   const setRange = async (field, value) => {
     const body = find("tbody");

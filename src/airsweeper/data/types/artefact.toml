@@ -5,10 +5,10 @@ told_by = "place"
 description = "A line at the exact centre of the recording, made by the receiver itself."
 
 [image]
-label = "Receiver artefact: mirror image"
+label = "Receiver artefact: image"
 kind = "artefact"
 told_by = "place"
-description = "A weak copy of a strong signal on the other side of the centre, made by the receiver itself."
+description = "A copy made by the receiver. It can mirror a signal across the centre or triple the sweep of a LoRa chirp without changing its duration."
 
 [overload]
 label = "Receiver artefact: overload"

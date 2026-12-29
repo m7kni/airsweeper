@@ -36,12 +36,22 @@ def command(argv: Sequence[str]) -> int:
         ),
     )
     parser.add_argument("mode", choices=_MODES)
+    parser.add_argument(
+        "--public-fields",
+        action="store_true",
+        help="GSM: use 20592 samples for BSIC and scheduled SI3. LTE: include nominal bandwidth.",
+    )
     parser.add_argument("--rate-hz", required=True, help="sample rate exactly as shown below")
     parser.add_argument("file", type=Path, help="one raw little-endian complex float32 IQ block")
     args = parser.parse_args(argv)
     rate, count, read = _MODES[args.mode]
     if args.rate_hz != rate:
         parser.error(f"{args.mode} requires --rate-hz {rate}")
+    if args.public_fields:
+        if args.mode == "gsm":
+            count = 20592
+        elif args.mode != "lte":
+            parser.error("--public-fields is only available for gsm and lte")
     size = count * 8
     try:
         with args.file.open("rb") as source:
@@ -52,7 +62,13 @@ def command(argv: Sequence[str]) -> int:
     if len(block) != size:
         print(f"Expected exactly {count} complex samples", file=sys.stderr)
         return 1
-    result = read(np.frombuffer(block, dtype="<c8"))
+    iq = np.frombuffer(block, dtype="<c8")
+    if args.public_fields and args.mode == "gsm":
+        result = read_gsm_broadcast(iq, public_fields=True)
+    elif args.public_fields:
+        result = read_lte_broadcast(iq, public_fields=True)
+    else:
+        result = read(iq)
     if result is None:
         print("Broadcast block did not pass its checks", file=sys.stderr)
         return 1

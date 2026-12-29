@@ -1,4 +1,8 @@
-"""Mains energy device link, from the supplied binary FSK frame specification.
+"""myenergi mains link, from the supplied binary FSK frame specification.
+
+The type words follow disneysw/myenergi-Interceptor (PacketHeader).
+PeterTM/mqtt-energi documents the corresponding Eddi frequency and
+voltage offsets relative to its Ethernet message length field.
 
 No published standard assumed. The 32 MHz clock divided by 417 gives the
 symbol rate. A higher tone is one. The length excludes itself and the CRC.
@@ -59,6 +63,10 @@ def _facts(frame: bytes) -> dict[str, FactValue]:
         return {}
     result: dict[str, FactValue] = {"frame_type": _TYPES[length]}
     if length == 30:
+        if word(2) == 0x3510:
+            frequency = word(10) / 100
+            if _FREQUENCY.allows(frequency):
+                result["frequency_hz"] = frequency
         voltage = word(26) / 10
         if _VOLTAGE.allows(voltage):
             result["voltage_v"] = voltage
