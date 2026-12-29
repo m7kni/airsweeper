@@ -118,9 +118,10 @@ export default {
     styles("screens/calls.css");
     const about = { recording: item.rec, ...search() };
     // A setting can change in Calls while either of the first two replies is in flight.
-    let version = 0, refreshing, ready = false;
+    let version = 0, pages = 0, refreshing, ready = false;
     document.addEventListener("viewer:voices", () => {
       version++;
+      pages++;
       if (ready) refreshing = refreshVoices(version);
     }, { signal });
     const endpoint = path(item, "conversation");
@@ -183,17 +184,17 @@ export default {
     }));
 
     async function add(side) {
-      // A page fetched under an older voice policy may still include deleted names.
-      const current = version;
+      // Re-read a page that predates a name save or policy change.
+      const current = pages;
       await refreshing;
       signal.throwIfAborted();
-      if (current !== version) return add(side);
+      if (current !== pages) return add(side);
       if (!(side === "before" ? found.earlier : found.later)) return;
       const next = await ask(side === "before" ? found.calls[0] : found.calls.at(-1), side);
-      if (current !== version) return add(side);
+      if (current !== pages) return add(side);
       if (next.start !== found.start || next.total !== found.total) {
         const regrouped = await get(path(item, "conversation"), about, signal);
-        if (current !== version) return add(side);
+        if (current !== pages) return add(side);
         found = regrouped;
       } else if (side === "before") found = { ...found, earlier: next.earlier, calls: [...next.calls, ...found.calls] };
       else found = { ...found, later: next.later, calls: [...found.calls, ...next.calls] };
@@ -312,6 +313,8 @@ export default {
         try {
           await send("POST", "/calls/voices", { profile: turn.profile, name: submitted });
           if (signal.aborted || current !== version) return;
+          // Invalidate in-flight pages, not concurrent saves of other names.
+          pages++;
           for (const call of found.calls) {
             for (const other of call.turns || []) if (other.profile === turn.profile) {
               const control = editors.get(other);
