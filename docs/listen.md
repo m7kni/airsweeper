@@ -144,6 +144,11 @@ neighbour information, control channel numbers and registration responses or
 commands. The channel numbers assume logical channel addressing, not direct
 frequency assignment. Tests use invented frames and damaged checksums.
 
+On traffic channels the same `nxdn-data` mode also reports checked idle and
+transmission release messages as `idle` and `tx-release`. These rows describe
+signalling and carry no sender or receiver fields. Tests use invented frames
+and local replay of recorded signals.
+
 ## Keep a digital squelch code without speech
 
 Run `airsweeper listen 440 --mode dcs --database calls/listen.db --save-data`.

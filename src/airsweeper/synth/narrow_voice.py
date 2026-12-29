@@ -31,8 +31,8 @@ def dpmr(*, damage: bool = False) -> np.ndarray:
     return _iq(np.tile(np.concatenate(parts), 3), 2400)
 
 
-def nxdn(baud: int, *, large: bool = False, damage: bool = False) -> np.ndarray:
-    msg = bytes.fromhex("32 00 20 00 15 00 17 00 2a 00")
+def nxdn(baud: int, *, large: bool = False, damage: bool = False, opcode: int = 0x32) -> np.ndarray:
+    msg = bytes([opcode]) + bytes.fromhex("00 20 00 15 00 17 00 2a 00")
     if large:
         msg = b"\x01" + msg + bytes(12)
     return _iq(np.tile(_frame(msg, large, damage), 6), baud)
