@@ -236,7 +236,7 @@ These are examples for `--channel`, not the names you pass to `listen --mode`. S
 | Digital signalling | `packet-dmr` for DMR data and counts. For the remaining signalling modes use the list below. |
 | Paging, squelch and packet radio | `packet-pocsag`, `packet-flex`, `packet-pocsag-512-batch`, `packet-dcs`, `packet-ax25`, `packet-il2p`, `packet-fx25`, `listen-aprs` |
 | Narrow data | `mpt`, `telemetry-4fsk`, `packet-v23-kermit` |
-| Short-range and telemetry | Prefix `packet-` to `fhss-23000`, `e9ca`, `si443x`, `paired-fsk`, `paired-2400`, `cc-50000`, `cc-76800`, `telemetry-crc8`, `manchester-7812`, `toyota-tpms`, `ffsk-3b28`, `sensor-rtl433`, `tyre-rtl433` or `eurochron` |
+| Short-range and telemetry | Prefix `packet-` to `fhss-23000`, `e9ca`, `si443x`, `paired-fsk`, `paired-2400`, `cc-50000`, `cc-76800`, `telemetry-crc8`, `fsk-24100`, `fsk-9600-crc8`, `manchester-15625-crc10`, `manchester-16000-crc8`, `manchester-7812`, `toyota-tpms`, `ffsk-3b28`, `sensor-rtl433`, `tyre-rtl433` or `eurochron` |
 | Metering and home devices | Prefix `packet-` to `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200`, `knx-rf`, `enocean`, `zigbee-subghz`, `zwave`, `ramses2` or `x3d` |
 | Chirps and mesh | `packet-lora`, `packet-lorawan`, `packet-meshtastic`, `packet-meshcore` |
 | QAM packet radio | `packet-qam-10000` |
