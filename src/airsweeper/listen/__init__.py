@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from airsweeper import diagnostics, dmr_keyring, listen_dmr, listen_store, telemetry
+from airsweeper import diagnostics, dmr_keyring, listen_air_cli, listen_dmr, listen_store, telemetry
 from airsweeper.config import Content
 from airsweeper.listen import analogue
 from airsweeper.listen import frames as speech
@@ -32,7 +32,9 @@ from airsweeper.listen.decoder import FLAGS, Call, Decoder, Dsd, decode, run
 from airsweeper.listen.positions import Fix, aprs, embedded
 from airsweeper.listen.recordings import Cut, find
 from airsweeper.listen.sync import receive, transmissions
-from airsweeper.listen_devices import DEVICES, LISTEN_DEVICES, packets_with_checks
+from airsweeper.listen_air_cli import OFFLINE_AVIATION
+from airsweeper.listen_devices import DEVICES, packets_with_checks
+from airsweeper.listen_devices import LISTEN_DEVICES as DEVICE_MODES
 from airsweeper.listen_metadata import partial_event, same_dmr_report
 from airsweeper.listen_readers import NARROW_MODES, OFFLINE_PICTURE_READERS, ReaderError, reader
 from airsweeper.storage import Folder
@@ -91,7 +93,8 @@ DATA_MODES = (
     "nxdn-data",
 )
 # DATA_MODES also describes the data readers shared with harvest.
-_LISTEN_DATA_MODES = (*DATA_MODES, *OFFLINE_PICTURE_READERS, "rds")
+LISTEN_DEVICES = DEVICE_MODES | OFFLINE_AVIATION
+_LISTEN_DATA_MODES = (*DATA_MODES, *OFFLINE_PICTURE_READERS, *OFFLINE_AVIATION, "rds")
 
 
 def _csv_text(text: str) -> str:
@@ -479,9 +482,15 @@ def decode_channel(
         rate = LISTEN_DEVICES[mode][1] if channel_rate is None else channel_rate
         if rate <= 0 or not database:
             raise ValueError("device modes need a positive rate and database output")
-        reports, batch.checks = packets_with_checks(
-            iq, rate, mode, start=start_utc, hz=hz, work=work
-        )
+        if mode in OFFLINE_AVIATION:
+            reports = (
+                (delay, check, fields, mode, listen_air_cli.VERSION)
+                for delay, check, fields in listen_air_cli.read(iq, rate, mode, hz=hz)
+            )
+        else:
+            reports, batch.checks = packets_with_checks(
+                iq, rate, mode, start=start_utc, hz=hz, work=work
+            )
         partials: dict[int, int] = {}
         for index, (delay, check, fields, name, version) in enumerate(reports):
             row = {
@@ -1011,6 +1020,8 @@ def listen(
         raise ValueError(f"{kind} mode needs --save-data and --database")
     if save_data and database is None:
         raise ValueError("--save-data needs --database")
+    if mode in OFFLINE_AVIATION:
+        listen_air_cli.require(mode)
     if database is not None and codec != "mp3":
         raise ValueError("database output needs MP3")
     if min(frequencies) <= 0 or (after and before and after >= before):

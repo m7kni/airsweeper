@@ -22,7 +22,6 @@ DETECTORS = {
         "fast_pair",
         "gen2",
         "interference",
-        "modes",
         "ofdm",
         "packet",
         "polled_fsk",
