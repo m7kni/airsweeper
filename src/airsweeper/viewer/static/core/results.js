@@ -362,24 +362,37 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   // For a conversation, check the members too before offering an action on the whole card.
   const keys = (items) => items.map(({ key, rec }) => `${key} ${rec}`).join(",");
   const boxes = () => [...rows.querySelectorAll(".pick input")];
-  function place() {
+  function place(focus = document.activeElement) {
     if (restoring) return restoring;
-    const row = document.activeElement.closest("[data-key]") || rows.querySelector(".open");
+    const row = focus.closest("[data-key]") || rows.querySelector(".open");
     const anchor = row && rows.contains(row) && row.querySelector(".pick input")?.value;
     return { depth: run.shown, selected: [...picks].map(([id, items]) => [id, keys(items)]), lost,
       anchor, offset: anchor && row.getBoundingClientRect().top, y: scrollY };
   }
 
-  function remember() {
-    if (node.isConnected) ctx.remember?.(place());
+  let pending;
+  function remember(focus) {
+    clearTimeout(pending);
+    if (node.isConnected) ctx.remember?.(place(focus));
   }
   if (ctx.remember) {
+    // Tabbing down the rows can finish a scroll on every key. WebKit shares a
+    // quota between these snapshots and navigation. Save once the list settles,
+    // or measure immediately on departure, even before the last scrollend.
+    // A menu link may already have taken focus. Use the last focus inside the view.
+    ctx.onDeparture((focus) => {
+      if (run.shown) remember(focus?.isConnected ? focus : undefined);
+    });
+    addEventListener("scrollend", () => {
+      if (!node.isConnected) return;
+      clearTimeout(pending);
+      pending = setTimeout(remember, 300);
+    }, { signal: ctx.signal });
     // The detail panel changes the list width. Measure after its opener has run.
     rows.addEventListener("click", (event) => {
       if (event.target.closest("[data-open]")) remember();
     });
-    addEventListener("scrollend", remember, { signal: ctx.signal });
-    addEventListener("pagehide", remember, { signal: ctx.signal });
+    addEventListener("pagehide", () => remember(), { signal: ctx.signal });
   }
 
   function recover() {
@@ -398,7 +411,8 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     for (const box of byId.values()) box.disabled = false;
     drawPicks();
     const row = byId.get(saved.anchor)?.closest("[data-key]");
-    if (row && !ctx.address.item && document.activeElement === document.body) {
+    // Back after a reload focuses the heading while the rows are still loading.
+    if (row && !ctx.address.item && document.activeElement.matches("body, #view h1")) {
       row.querySelector("[data-open]").focus({ preventScroll: true });
     }
     scrollTo(0, row ? scrollY + row.getBoundingClientRect().top - saved.offset : saved.y);
@@ -741,6 +755,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   }
 
   function pause() {
+    clearTimeout(pending);
     live?.stop.abort();
     live = undefined;
   }

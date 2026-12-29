@@ -9,7 +9,8 @@
 //
 // ctx has the parsed address (screen, filters, tab, sort, item), address (all of those together),
 // signal (aborted when this view is thrown away), go(link, {replace}), reload(), and
-// head(sub, right), which returns the elements at the top of the screen.
+// head(sub, right), which returns the elements at the top of the screen. A result list can save
+// its place with remember(place) and register a final measurement with onDeparture(save).
 import { change, link, parse } from "./address.js";
 import { closeDialogs } from "./dialog.js";
 import { $, h, styles } from "./dom.js";
@@ -40,6 +41,7 @@ const fresh = () => `${Date.now()}-${++serial}`; // randomUUID needs https
 
 /** Open a link. replace: change this entry instead of adding one for Back. */
 export function go(href, { replace = false } = {}) {
+  if (!replace) current.savePlace?.();
   if (replace) history.replaceState(history.state, "", href);
   else if (href === current.hash) {
     render(current);
@@ -55,6 +57,7 @@ export const openItem = (item) => go(link(current.address.screen, change(current
 export function reset() {
   if (!current) return; // the time zone can change while the first screen is still loading
   for (const entry of kept.values()) if (entry !== current) drop(entry);
+  current.savePlace?.();
   render(current);
   options.changed(current.address, { again: true });
 }
@@ -175,7 +178,13 @@ async function render(entry, arrived = false) {
     }
   };
   const place = entry === current && history.state?.place;
-  entry.ctx = { ...at, address: at, signal, go, head, place, remember, reload: () => render(entry) };
+  entry.savePlace = null;
+  const onDeparture = (save) => { entry.savePlace = () => save(entry.focus); };
+  const reload = () => {
+    entry.savePlace?.();
+    render(entry);
+  };
+  entry.ctx = { ...at, address: at, signal, go, head, place, remember, onDeparture, reload };
   redraw(() => {
     view.replaceChildren();
     try {
@@ -203,6 +212,10 @@ export function startRouter(given) {
   options = given;
   history.scrollRestoration = "manual";
   $("#view").addEventListener("focusin", (event) => (current.focus = event.target));
+  // A plain link moves history before popstate. Save while this entry still owns it.
+  addEventListener("click", (event) => {
+    if (!event.defaultPrevented && event.target.closest?.('a[href^="#"]')) current.savePlace?.();
+  });
   addEventListener("popstate", arrive);
   addEventListener("hashchange", arrive);
   arrive();
