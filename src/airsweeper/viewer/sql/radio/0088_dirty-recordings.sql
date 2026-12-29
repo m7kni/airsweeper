@@ -67,9 +67,15 @@ DECLARE
     item bigint;
     rid integer;
     changed uuid := gen_random_uuid();
+    regroup_calls boolean := TG_NAME IN ('removed_call','call_dirty');
 BEGIN
     IF TG_TABLE_NAME='recording' THEN
         rec := coalesce(NEW.uid,OLD.uid);
+        -- Correcting the receiver can change copy membership without replacing a call.
+        IF TG_OP='UPDATE' AND NEW.radio IS DISTINCT FROM OLD.radio THEN
+            rid := NEW.id;
+            regroup_calls := true;
+        END IF;
     ELSIF TG_TABLE_NAME='batch' THEN
         SELECT uid INTO rec FROM recording WHERE id=coalesce(NEW.recording_id,OLD.recording_id);
     ELSIF TG_NAME='removed_call' THEN
@@ -81,13 +87,13 @@ BEGIN
     END IF;
     -- A cascading delete may already have removed the parent. Its own trigger
     -- has the old UUID. A transcript can change without a replacement batch.
-    IF TG_NAME IN ('removed_call','call_dirty') AND rid IS NOT NULL THEN
+    IF regroup_calls AND rid IS NOT NULL THEN
         INSERT INTO regroup VALUES (rid) ON CONFLICT DO NOTHING;
     END IF;
     IF rec IS NOT NULL THEN
         INSERT INTO dirty_recording(recording,revision,words,calls)
         VALUES(rec,changed,CASE WHEN TG_TABLE_NAME='document' THEN changed END,
-            CASE WHEN TG_NAME IN ('call_dirty','removed_call') THEN changed END)
+            CASE WHEN regroup_calls THEN changed END)
         ON CONFLICT(recording) DO UPDATE SET revision=excluded.revision,
             words=coalesce(excluded.words,dirty_recording.words),
             calls=coalesce(excluded.calls,dirty_recording.calls);
