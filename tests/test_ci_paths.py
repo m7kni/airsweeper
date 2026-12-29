@@ -141,6 +141,9 @@ def classify(
         (("tests/conftest.py",), FULL),
         (("tests/test_listen_sensors.py",), {"ordinary", "image"}),
         (("src/airsweeper/detectors/paging.py",), SMOKE),
+        # Harvest imports widechirp, which uses the LoRa detector helpers.
+        pytest.param(("src/airsweeper/detectors/lora.py",), SMOKE, id="widechirp_lora"),
+        (("src/airsweeper/detectors/widechirp.py",), SMOKE),
         (("src/airsweeper/synth/alternation.py",), SMOKE),
         ((".github/workflows/ci.yml",), FULL),
         (("Dockerfile",), FULL),
@@ -180,7 +183,15 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
         ),
         (("tools/viewer/check_calls.py",), {"browser"}),
         (("tests/test_listen_sensors.py",), {"ordinary", "image"}),
-        (("src/airsweeper/listen_sensors.py",), SMOKE - {"bench"}),
+        (("src/airsweeper/listen_sensors.py",), SMOKE),
+        (("src/airsweeper/listen_home.py",), SMOKE),
+        (("src/airsweeper/listen_bursts.py",), SMOKE),
+        (("src/airsweeper/listen_fields.py",), SMOKE),
+        (("src/airsweeper/listen_mpt.py",), SMOKE),
+        (("src/airsweeper/listen_srd.py",), SMOKE),
+        (("src/airsweeper/listen_tones.py",), SMOKE),
+        (("src/airsweeper/detectors/cc50.py",), SMOKE),
+        (("src/airsweeper/detectors/sensors.py",), SMOKE),
         (
             (
                 "src/airsweeper/listen_mesh.py",

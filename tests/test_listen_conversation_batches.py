@@ -1,11 +1,12 @@
-"""Check the replica writer's SQL boundary without requiring a Docker daemon in CI."""
+"""Count the replica writer's batches against a real search database."""
 
-import sqlite3
 from collections import Counter
-from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
+from airsweeper import listen_search
 from airsweeper.listen_conversations import rebuild
+
+pytest_plugins = ["tests.test_listen_search"]
 
 
 class _Transport:
@@ -24,7 +25,7 @@ class _Transport:
     def _sql(self, sql):
         if sql.startswith("INSERT INTO "):
             self.writes[sql.split()[2]] += 1
-        return sql.replace("CREATE OR REPLACE VIEW", "CREATE VIEW").replace("%s", "?")
+        return sql
 
     def execute(self, sql, parameters=()):
         return self.db.execute(self._sql(sql), parameters)
@@ -33,42 +34,46 @@ class _Transport:
         return self.db.executemany(self._sql(sql), parameters)
 
 
-def test_replica_batches_writes():
+def test_replica_batches_writes(postgres):
     start = datetime(2000, 1, 1, tzinfo=UTC)
 
     def stamp(second):
-        return (start + timedelta(seconds=second)).isoformat()
+        return start + timedelta(seconds=second)
 
     # The first receiver's copy is at the end of a batch. The better copy arrives
     # in the next batch, and the final singleton needs a partial batch of its own.
     times = [i * 10 for i in range(499)] + [4990, 4990.05, *range(4992, 5990, 2), 6000]
-    with closing(sqlite3.connect(":memory:")) as db, db:
-        db.executescript("""PRAGMA foreign_keys=ON;
-            CREATE TABLE protocol(id INTEGER PRIMARY KEY,name TEXT);
-            CREATE TABLE recording(id INTEGER PRIMARY KEY,radio TEXT);
-            CREATE TABLE event(id INTEGER PRIMARY KEY,event_key TEXT,t TEXT,freq_hz INTEGER,
-                seconds REAL,fields TEXT,encrypted INTEGER,recording_id INTEGER,protocol_id INTEGER);
-            CREATE TABLE call(event_id INTEGER PRIMARY KEY,status TEXT,slot INTEGER,mp3 TEXT,audio_seconds REAL);
-            INSERT INTO protocol VALUES (1,'dmr');
-            INSERT INTO recording VALUES (1,'first'),(2,'second');""")
-        db.executemany(
-            "INSERT INTO event VALUES (?,?,?,100000,1,?,0,?,1)",
-            [
-                (
-                    i,
-                    f"event-{i}",
-                    stamp(second),
-                    '{"group":true,"destination":"group","source":"reply"}'
-                    if 502 <= i <= 1000
-                    else '{"group":true,"destination":"group","source":"first"}',
-                    2 if i == 501 else 1,
-                )
-                for i, second in enumerate(times, 1)
-            ],
-        )
-        db.execute(
-            "INSERT INTO call SELECT id,'audio',1,CASE id WHEN 501 THEN 'copy' END,1 FROM event"
-        )
+    db, _ = postgres
+    listen_search.initialise(db)
+    with db.transaction():
+        db.execute("INSERT INTO protocol(name,family) VALUES ('dmr','voice')")
+        db.execute("INSERT INTO decoder(name,version) VALUES ('example','1')")
+        db.execute("""INSERT INTO recording(uid,path,radio,start)
+            SELECT gen_random_uuid(),name,name,'2000-01-01'
+            FROM (VALUES ('first'),('second')) AS names(name)""")
+        with db.cursor() as cur:
+            cur.executemany(
+                """INSERT INTO event(id,event_key_bytes,t,freq_hz,seconds,fields,recording_id,
+                    protocol_id,decoder_id,kind,checked,uid) OVERRIDING SYSTEM VALUE
+                SELECT %s,%s,%s,100000,1,%s::jsonb,r.id,p.id,d.id,'call','none',gen_random_uuid()
+                FROM recording r,protocol p,decoder d
+                WHERE r.radio=%s AND p.name='dmr' AND d.name='example'""",
+                [
+                    (
+                        i,
+                        i.to_bytes(32),
+                        stamp(second),
+                        '{"group":true,"destination":"group","source":"reply"}'
+                        if 502 <= i <= 1000
+                        else '{"group":true,"destination":"group","source":"first"}',
+                        "second" if i == 501 else "first",
+                    )
+                    for i, second in enumerate(times, 1)
+                ],
+            )
+        db.execute("""INSERT INTO call(event_id,status,slot,mp3,audio_seconds,
+            observed_encrypted,observed_available,restricted)
+            SELECT id,'audio',1,CASE id WHEN 501 THEN 'copy' END,1,false,id=501,false FROM event""")
         writes = Counter()
         counts = rebuild(_Transport(db, writes), replica=True, overrides=("dmr=3",))
         assert counts == {"calls": 1001, "copies": 1, "group": 501}
@@ -82,14 +87,14 @@ def test_replica_batches_writes():
         assert db.execute("""SELECT id,start_utc,end_utc,ordinal,call,copy_of,speaker,gap_seconds
             FROM conversation_parts ORDER BY start_utc,id,ordinal""").fetchall() == [
             *[
-                (f"event-{i}", stamp(second), stamp(second + 1), 0, i, None, "first", 0)
+                (f"{i:064x}", stamp(second), stamp(second + 1), 0, i, None, "first", 0)
                 for i, second in enumerate(times[:499], 1)
             ],
-            ("event-500", stamp(4990), stamp(5989), 0, 500, 501, "first", 0),
-            ("event-500", stamp(4990), stamp(5989), 1, 501, None, "first", 0),
+            (f"{500:064x}", stamp(4990), stamp(5989), 0, 500, 501, "first", 0),
+            (f"{500:064x}", stamp(4990), stamp(5989), 1, 501, None, "first", 0),
             *[
                 (
-                    "event-500",
+                    f"{500:064x}",
                     stamp(4990),
                     stamp(5989),
                     i - 500,
@@ -100,7 +105,7 @@ def test_replica_batches_writes():
                 )
                 for i in range(502, 1001)
             ],
-            ("event-1001", stamp(6000), stamp(6001), 0, 1001, None, "first", 0),
+            (f"{1001:064x}", stamp(6000), stamp(6001), 0, 1001, None, "first", 0),
         ]
         assert writes["conversations"] <= 3 and writes["conversation_members"] <= 3, (
             "expected at most three write calls per replica table"

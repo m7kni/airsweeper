@@ -17,6 +17,8 @@ def open_viewer(page: Page, viewer: Viewer) -> None:
         "default-src 'self'; img-src 'self' data:; style-src 'self';"
         " frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     )
+    # The sidebar can appear before the router has a current address.
+    until(page, "document.querySelector('#view h1')?.textContent === 'Home'")
     expect(page.get_by_role("link", name="Catalogue", exact=True)).to_be_visible()
     assert all(request.startswith(viewer.url) for request in requests)
     assert not any("faro" in request.lower() for request in requests)

@@ -246,6 +246,8 @@ def test_copy_order_after_store(postgres):
             HZ,
             {
                 "encrypted": int(flag),
+                "observed_encrypted": flag,
+                "observed_available": False,
                 "seconds": duration,
                 "slot": 1,
                 "status": "encrypted-skip" if flag else "unknown",

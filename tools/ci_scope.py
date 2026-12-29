@@ -17,18 +17,15 @@ DETECTORS = {
     f"src/airsweeper/detectors/{name}.py"
     for name in [
         "alternation",
-        "cc50",
         "dmr_short_lc",
         "fast_pair",
         "gen2",
         "interference",
-        "lora",
         "modes",
         "packet",
         "polled_fsk",
         "qam_packet",
         "satellite",
-        "sensors",
         "sondes",
         "timing",
     ]
@@ -42,7 +39,6 @@ READERS = {
         "dme",
         "enocean",
         "ffsk_sync",
-        "home",
         "mesh",
         "meters",
         "nav_ident",
@@ -203,6 +199,9 @@ def consumers(path: str, change: str) -> set[str]:
         "tests/viewer/core.test.mjs",
         "tests/test_listen_automatic.py",
         "tests/test_listen_search.py",
+        "tests/test_call_input.py",
+        "tests/test_call_rebuild.py",
+        "tests/test_listen_conversation_batches.py",
         "tests/test_leases.py",
         "tests/test_harvest_move_repair.py",
         "tests/test_harvest_evidence.py",
@@ -252,8 +251,8 @@ def consumers(path: str, change: str) -> set[str]:
         "src/airsweeper/listen/openvino_speech.py",
     }:
         return {"ordinary", "database", "image"}
-    # Only the command parser, two detector adapters and the short-control
-    # detector bring listen modules into bench. New modules take the full gate.
+    # Bench imports the command parser, detector adapters and their dependencies,
+    # including the home reader via listen_devices. New modules take the full gate.
     if (
         change == "M"
         and re.fullmatch(
@@ -267,6 +266,13 @@ def consumers(path: str, change: str) -> set[str]:
             "src/airsweeper/listen_dmr_data.py",
             "src/airsweeper/listen_lj1200.py",
             "src/airsweeper/listen_qam_packet.py",
+            "src/airsweeper/listen_bursts.py",
+            "src/airsweeper/listen_fields.py",
+            "src/airsweeper/listen_home.py",
+            "src/airsweeper/listen_mpt.py",
+            "src/airsweeper/listen_sensors.py",
+            "src/airsweeper/listen_srd.py",
+            "src/airsweeper/listen_tones.py",
         }
     ):
         return FULL - {"bench"}

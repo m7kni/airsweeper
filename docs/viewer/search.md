@@ -47,6 +47,10 @@ A bare field name works if no filter has that name. `field.` in front always mea
 - Names, tags, notes and corrections are always read from the owner's edits, in both modes. A new or changed one is found at once, and an old one is not. The search rows hold copies of some of them, but a search never uses those.
 - A routine frame gets its search row at the worker's next look after its first edit. Until then a search finds the frame by its identities and by the edit, but not by the words of its type.
 
+## Historical calls
+
+**Calls** counts historical calls that match the current filters across all pages, even when you list conversations. Grouping is not available for these older results. Choose **Calls** under **What to list** to see individual calls. To get the same count from `GET /search/count`, add `"historical": true` to the JSON filter and keep the list marker.
+
 ## Short and silent calls
 
 **Calls** leaves out calls shorter than 0.7 seconds and calls whose measured audio peak is below −50 dBFS. The number hidden applies to the other filters across all pages. Choose **Include short and silent calls** to see them. Encrypted calls stay in the list, as do calls with a checked message on the same recording and channel during the call. If both slots are known they must agree.
@@ -85,11 +89,19 @@ The condition `when` is `match`, `group`, `identity`, `protocol`, `rare`, `pause
 
 ### Messages and batch checks
 
-Choose **Protocol reports** in **Messages and data** to see APRS, ACARS, VDL2, LoRa, mesh and
+Choose **Protocol reports** in **Messages and data** to see APRS, ACARS, VDL2, LoRa, mesh, satellite and
 radiosonde reports, including frames without message text. Select a row for details. The default
 message list stays the same.
 
-For the same list through `GET /messages`, set `message_group` to `"reports"` in the JSON filter.
+Set **Check** to **Checked and clear** and apply the filters. Unlike **Passed**, this also
+requires the report to be clear. Choose **Any** to include failed and missing checks again.
+This changes which reports appear, not which fields you can read. The
+[snapshot](../web-page.md#messages) has its own list of protocols and fields and stops at
+50 results. The viewer counts all matches and lets you page through them. To match the
+snapshot's inclusive upper frequency, set the viewer's upper edge one hertz higher.
+
+For the report list through `GET /messages`, set `message_group` to `"reports"` in the JSON
+filter. Add `checked_clear: true` for checked and clear reports only.
 The optional `report` field summarises visible metadata, such as a spreading factor or frame number.
 This list does not include text previews.
 

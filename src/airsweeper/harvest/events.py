@@ -810,17 +810,23 @@ def restore(folder: Path, packed: dict) -> Channel:
     )
 
 
-def pack(root: Path, meta: Meta, channel: Channel, encoded: tuple, limit: int) -> dict:
+def pack(root: Path, meta: Meta, channel: Channel, encoded: tuple | None, limit: int) -> dict:
     from . import slices
 
     c = channel.candidate
-    ref = slices.save(root, meta, channel, encoded, limit) if limit else None
+    ref = None
+    if limit:
+        assert encoded is not None
+        ref = slices.save(root, meta, channel, encoded, limit)
     if not ref:
         # Keep a stable digest for the replay ledger without publishing IQ.
+        samples = channel.iq if encoded is None else encoded[0]
         ref = {
             "index_only": True,
-            "name": hashlib.sha256(memoryview(encoded[0]).cast("B")).hexdigest(),
+            "name": hashlib.sha256(memoryview(samples).cast("B")).hexdigest(),
         }
+        if encoded is None:
+            ref["unquantised"] = True
     return {
         **ref,
         "start": channel.times[0].start,
