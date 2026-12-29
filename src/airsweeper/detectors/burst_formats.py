@@ -28,7 +28,7 @@ from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import ndimage, signal
+from scipy import fft, ndimage, signal
 
 from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.base import Context
@@ -51,25 +51,41 @@ class _Format:
 _FORMATS = (_Format(36, 490, 980, 1950, 3900, 180), _Format(24, 240, 278, 636, 1820, 85))
 
 
-def _rows(starts: NDArray, ends: NDArray, fs: int, fmt: _Format) -> Iterator[tuple[int, int]]:
+_PPM_MAX_OFFSET_HZ = 24_000
+_PPM_CUTOFF_HZ = 5_000
+_PPM_TRANSITION_HZ = 1_500
+_PPM_CARRIER_SEP_HZ = 6_000
+_PPM_MAX_CARRIERS = 3
+
+
+def _rows(starts: NDArray, ends: NDArray, fs: float, fmt: _Format) -> Iterator[tuple[int, int]]:
+    if starts.size < fmt.bits + 1:
+        return
     high = (ends - starts) * (1e6 / fs)
     gap = (starts[1:] - ends[:-1]) * (1e6 / fs)
     n = fmt.bits
-    sep = np.flatnonzero(abs(gap - fmt.separator) < fmt.separator * 0.23)
-    # A cut can begin on the first data pulse or end on the last separator
-    # pulse, before the gap itself. Neither end needs a preceding full row.
+    # Any gap above the lower separator bound can end a row: a separator gap
+    # continues a train, while a longer silence (or the cut end) finishes it.
+    ends_at = np.r_[np.flatnonzero(gap > fmt.separator * 0.77), len(gap)]
     previous = np.empty(0, bool)
     first = 0
-    last = None
+    last: int | None = None
     copies = 0
-    for j in np.r_[sep, len(gap)]:
+    end_index = 0
+    for j_raw in ends_at:
+        j = int(j_raw)
         i = j - n
         if i < 0:
             continue
+        is_sep = j < len(gap) and gap[j] < fmt.separator * 1.23
         g = gap[i:j]
-        if np.any(abs(high[i : j + 1] - fmt.high) > fmt.high * 0.36):
+        if np.any(np.abs(high[i:j] - fmt.high) > fmt.high * 0.36):
             continue
-        if np.any(np.minimum(abs(g - fmt.short), abs(g - fmt.long)) > fmt.tolerance):
+        # Only a train-ending stop pulse may be cut short; interior pulses stay strict.
+        min_stop = fmt.high * (0.64 if is_sep else 0.30)
+        if not min_stop <= high[j] <= fmt.high * 1.36:
+            continue
+        if np.any(np.minimum(np.abs(g - fmt.short), np.abs(g - fmt.long)) > fmt.tolerance):
             continue
         bits = g > (fmt.short + fmt.long) / 2
         if bits.all() or not bits.any():
@@ -77,17 +93,121 @@ def _rows(starts: NDArray, ends: NDArray, fs: int, fmt: _Format) -> Iterator[tup
         if last is not None and i == last + 1 and np.array_equal(previous, bits):
             copies += 1
         else:
+            if copies >= 3:
+                yield int(starts[first]), int(ends[end_index])
             first = i
             copies = 1
-        previous, last = bits, j
-        if copies == 3:
-            yield starts[first], ends[j]
+        previous = bits
+        end_index = j
+        last = j if is_sep else None
+    if copies >= 3:
+        yield int(starts[first]), int(ends[end_index])
 
 
 def _ppm_taps(fs: int) -> NDArray[np.float32]:
-    return signal.firwin(max(9, round(fs / 4000)) | 1, min(24_000, 0.44 * fs), fs=fs).astype(
-        np.float32
-    )
+    """Return the ~4 ms Hann window used to locate narrowband PPM carriers."""
+    n = 1 << round(math.log2(max(64, fs / 250)))
+    return np.hanning(n).astype(np.float32)
+
+
+def _ppm_carriers(x: IQ, fs: int, win: NDArray[np.float32]) -> list[float]:
+    nperseg = win.size
+    n_blocks = x.size // nperseg
+    if n_blocks < 4:
+        return [0.0]
+    blocks = x[: n_blocks * nperseg].reshape(n_blocks, nperseg)
+    spec = np.asarray(fft.fft(blocks * win, axis=1), dtype=np.complex64)
+    power = spec.real * spec.real + spec.imag * spec.imag
+    freqs = fft.fftfreq(nperseg, d=1.0 / fs)
+    mask = np.abs(freqs) <= min(_PPM_MAX_OFFSET_HZ, 0.42 * fs)
+    f_sub = freqs[mask]
+    p_sub = power[:, mask]
+    order = np.argsort(f_sub)
+    f_sub = f_sub[order]
+    p_sm = ndimage.uniform_filter1d(p_sub[:, order], 3, axis=1)
+    p85, p99 = np.percentile(p_sm, [85, 99], axis=0)
+    m85 = float(np.median(p85)) + 1e-30
+    m99 = float(np.median(p99)) + 1e-30
+    carriers: list[float] = []
+    for score, thresh in ((p85, 2.2 * m85), (p99, 2.8 * m99)):
+        for idx in np.argsort(score)[::-1]:
+            if score[idx] < thresh:
+                break
+            fc = float(f_sub[idx])
+            if all(abs(fc - prev) >= _PPM_CARRIER_SEP_HZ for prev in carriers):
+                carriers.append(fc)
+                if len(carriers) >= _PPM_MAX_CARRIERS:
+                    return carriers
+    return carriers
+
+
+def _ppm_slice(
+    spectrum: NDArray[np.complex64],
+    length: int,
+    fs: int,
+    shift_hz: float,
+    cutoff_hz: float,
+    target_dec: int,
+) -> tuple[IQ, float, int]:
+    n_fft = spectrum.size
+    k_shift = round(shift_hz * n_fft / fs)
+    half_tr = max(_PPM_TRANSITION_HZ, 0.30 * cutoff_hz) * 0.5
+    f_lo = max(0.0, cutoff_hz - half_tr)
+    f_hi = min(0.49 * fs, cutoff_hz + half_tr)
+    k_hi = min(math.ceil(f_hi * n_fft / fs), n_fft // 2 - 1)
+    ks = np.arange(-k_hi, k_hi + 1)
+    f_abs = np.abs(ks) * (fs / n_fft)
+    gain = np.ones(ks.size, dtype=np.float32)
+    in_tr = (f_abs > f_lo) & (f_abs < f_hi)
+    gain[in_tr] = 0.5 * (1.0 + np.cos(np.pi * (f_abs[in_tr] - f_lo) / (f_hi - f_lo)))
+    gain[f_abs >= f_hi] = 0.0
+    gain[np.abs(ks + k_shift) > n_fft // 2] = 0.0
+    dec = target_dec
+    while dec > 1 and (n_fft % dec != 0 or k_hi >= (n_fft // dec) // 2):
+        dec //= 2
+    n_out = n_fft // dec
+    sliced = np.zeros(n_out, dtype=np.complex64)
+    sliced[ks % n_out] = spectrum[(ks + k_shift) % n_fft] * (gain / dec)
+    y = np.asarray(fft.ifft(sliced)[: length // dec], dtype=np.complex64)
+    return y, fs / dec, dec
+
+
+def _ppm_detect(
+    x: IQ,
+    y: IQ,
+    fs_y: float,
+    dec: int,
+    shift_hz: float,
+    leakage_min: float,
+    max_offset: float,
+    formats: tuple[_Format, ...],
+) -> list[tuple[int, int, int, int]]:
+    power = ndimage.uniform_filter1d(y.real * y.real + y.imag * y.imag, max(1, round(52e-6 * fs_y)))
+    low, high = np.percentile(power, [8, 99.6])
+    if high <= 7 * low:
+        return []
+    mask = power > low + 0.31 * (high - low)
+    mask = ndimage.binary_closing(mask, iterations=max(1, round(14e-6 * fs_y)))
+    edges = np.flatnonzero(np.diff(np.r_[False, mask, False])).reshape(-1, 2)
+    edges = edges[np.diff(edges, axis=1)[:, 0] >= 44e-6 * fs_y]
+    if not edges.size:
+        return []
+    starts, ends = edges.T
+    found: list[tuple[int, int, int, int]] = []
+    for fmt in formats:
+        for a, b in _rows(starts, ends, fs_y, fmt):
+            z = y[a:b]
+            a_x, b_x = a * dec, min(x.size, b * dec)
+            # Reject traces that survive the filter only through leakage.
+            if float(np.vdot(z, z).real) * dec < leakage_min * float(
+                np.vdot(x[a_x:b_x], x[a_x:b_x]).real
+            ):
+                continue
+            offset = round(shift_hz + float(np.angle(np.vdot(z[:-1], z[1:])) * fs_y / (2 * np.pi)))
+            if abs(offset) > max_offset:
+                continue
+            found.append((a_x, b_x, fmt.bits, offset))
+    return found
 
 
 def _ppm_bursts(
@@ -96,26 +216,36 @@ def _ppm_bursts(
     """Yield sample starts, row sizes and carrier offsets in Hz, grouped by format."""
     if x.size < 0.035 * fs:
         return
-    y = signal.fftconvolve(x, taps, mode="same")
-    power = ndimage.uniform_filter1d(abs(y) ** 2, max(1, round(52e-6 * fs)))
-    low, high = np.percentile(power, [8, 99.6])
-    if high <= 7 * low:
+    carriers = _ppm_carriers(x, fs, taps)
+    if not carriers:
         return
-    mask = power > low + 0.31 * (high - low)
-    mask = ndimage.binary_closing(mask, iterations=max(1, round(14e-6 * fs)))
-    edges = np.flatnonzero(np.diff(np.r_[False, mask, False])).reshape(-1, 2)
-    edges = edges[np.diff(edges, axis=1)[:, 0] >= 44e-6 * fs]
-    starts, ends = edges.T
-    for fmt in _FORMATS:
-        for a, b in _rows(starts, ends, fs, fmt):
-            # Reject traces that survive the filter only through leakage.
-            z = y[a:b]
-            if np.vdot(z, z).real < 0.10 * np.vdot(x[a:b], x[a:b]).real:
-                continue
-            offset = np.angle(np.vdot(z[:-1], z[1:])) * fs / (2 * np.pi)
-            yield int(a), fmt.bits, round(float(offset))
-            if first_per_format:
+    dec = 2 if fs >= 200_000 else 1
+    n_fft = dec * fft.next_fast_len((x.size + dec - 1) // dec)
+    spectrum = np.asarray(fft.fft(x, n=n_fft), dtype=np.complex64)
+    max_offset = min(_PPM_MAX_OFFSET_HZ + 1_000, 0.44 * fs)
+    hits: list[tuple[int, int, int, int]] = []
+    remaining = _FORMATS
+    for carrier in carriers:
+        y, fs_y, used_dec = _ppm_slice(spectrum, x.size, fs, carrier, _PPM_CUTOFF_HZ, dec)
+        for hit in _ppm_detect(x, y, fs_y, used_dec, carrier, 1e-5, max_offset, remaining):
+            if not any(old[2] == hit[2] and hit[0] < old[1] and hit[1] > old[0] for old in hits):
+                hits.append(hit)
+        if first_per_format and hits:
+            seen = {h[2] for h in hits}
+            remaining = tuple(fmt for fmt in _FORMATS if fmt.bits not in seen)
+            if not remaining:
                 break
+    if not hits:
+        # Wideband fallback catches strongly drifting bursts that sweep past a 5 kHz passband.
+        wide_fc = min(float(_PPM_MAX_OFFSET_HZ), 0.44 * fs)
+        yw, fs_w, dec_w = _ppm_slice(spectrum, x.size, fs, 0.0, wide_fc, dec)
+        hits = _ppm_detect(x, yw, fs_w, dec_w, 0.0, 0.10, max_offset, _FORMATS)
+    for fmt in _FORMATS:
+        for start, _, bits, offset in hits:
+            if bits == fmt.bits:
+                yield start, bits, offset
+                if first_per_format:
+                    break
 
 
 LENGTH_FORMAT = "fsk-length-30k"
@@ -184,7 +314,7 @@ def _pairs(bursts: list[tuple[int, int]]) -> Iterator[str]:
 
 class BurstFormats:
     name = "burst-formats"
-    version = 3
+    version = 4
     types = ("ppm-24", "ppm-36", "fsk-pairs", LENGTH_FORMAT)
     scope: Literal["channel"] = "channel"
     needs = ()
