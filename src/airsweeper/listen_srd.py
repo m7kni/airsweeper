@@ -92,7 +92,7 @@ def bursts(iq, rate, mode):
     narrow = mode in {"mbus-2400", "mbus-n-b", "v23-kermit", "wize-ld1200"}
     # A key is pressed at any distance, so its repeats can differ by 10 dB within a second.
     pad = {
-        "fhss-23000": 0.001,
+        srd.HOPPER.type: srd.HOPPER.listen_pad_s,
         "paired-fsk": 0.001,
         "paired-2400": 0.001,
         "mbus-n-b": 0.003,

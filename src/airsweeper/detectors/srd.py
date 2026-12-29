@@ -362,6 +362,13 @@ class _Sum8(_SyncMode):
 
 
 @dataclass(frozen=True, slots=True)
+class _HopMode(_Mode):
+    tone_hz: int
+    listen_pad_s: float
+    margin_hz: int
+
+
+@dataclass(frozen=True, slots=True)
 class _DualRate(_Mode):
     alternate_baud: float
 
@@ -405,6 +412,7 @@ PACKETS = (
     "v23-kermit",
     "manchester-7812",
 )
+HOPPER = _HopMode.packaged("fhss-23000")
 SI443X = _DualRate.packaged("si443x")
 R2 = _Mode("R2", "zwave", 40_000, 0.01, (40_000, 170_000))
 MODES = (
@@ -415,7 +423,7 @@ MODES = (
     _Mode("CC", "cc-76800", 76_800, 0.01, (60_000, 245_000)),
     _Mode("NB", "mbus-n-b", 2400, 0.01, (4_000, 26_000)),
     _Mode("NB", "mbus-n-b", 4800, 0.01, (4_000, 26_000)),
-    _Mode("Hopper", "fhss-23000", 23_000, 0.01, (22_000, 110_000)),
+    HOPPER,
     _Mode.packaged("mbus-2400"),
     _Mode("V.23", "v23-kermit", 1200, 0.01, (3_000, 20_000)),
     _Mode("RAMSES", "ramses2", 38_400, 0.01, (65_000, 270_000)),
@@ -968,8 +976,8 @@ def _hopper(burst: _Burst, rate_hz: int, mode: _Mode) -> tuple[_Frame, float] | 
     # dominates the rest of the packet. Skip the leading power ramp.
     middle = float(burst.track[round(8 * nominal) : round(56 * nominal)].mean())
     phase = -2j * np.pi * np.arange(burst.iq.size) / rate_hz
-    upper = burst.iq * np.exp((middle + 11_910) * phase)
-    lower = burst.iq * np.exp((middle - 11_910) * phase)
+    upper = burst.iq * np.exp((middle + HOPPER.tone_hz) * phase)
+    lower = burst.iq * np.exp((middle - HOPPER.tone_hz) * phase)
 
     def tones(size: int) -> tuple[Floats, Floats]:
         high = np.abs(ndimage.uniform_filter1d(upper, size)) ** 2
@@ -1858,7 +1866,7 @@ class ShortRange:
         # Leave the next channel free on the narrower rasters.
         aside = {
             "x3d": 100_000,
-            "fhss-23000": 10_000,
+            HOPPER.type: HOPPER.margin_hz,
             "mbus-2400": 2000,
             "mbus-n-b": 2000,
             "v23-kermit": 2000,
