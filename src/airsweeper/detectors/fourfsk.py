@@ -17,10 +17,11 @@ import binascii
 import math
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
+from copy import copy
 from dataclasses import dataclass, replace
 from functools import cache, lru_cache, partial
 from itertools import pairwise
-from threading import Lock
+from threading import Lock, RLock
 
 import numpy as np
 from numpy.typing import NDArray
@@ -103,10 +104,16 @@ class Bank:
         with state.setdefault("_fourfsk_lock", Lock()):
             if "_fourfsk_bank" not in state:
                 state["_fourfsk_bank"] = Bank(channel)
-            return state["_fourfsk_bank"]
+            bank: Bank = state["_fourfsk_bank"]
+        # Share the window, spectra and common filters, but release detector-specific
+        # filters as soon as that detector returns, not at the end of the channel.
+        view = copy(bank)
+        view._steps = {}
+        view._symbols = {}
+        return view
 
     def __init__(self, channel: Channel, seconds: float = SECONDS, *, mixed: bool = False) -> None:
-        self._lock = Lock()
+        self._lock = RLock()
         self.mixed = mixed
         self.rate = channel.rate_hz
         part = self._busiest(channel, seconds)
@@ -118,6 +125,7 @@ class Bank:
         self._spectra: dict[int, NDArray[np.complex64]] = {}
         self._steps: dict[tuple[int, float], tuple[Floats, NDArray[np.bool_]]] = {}
         self._symbols: dict[Waveform, Symbols] = {}
+        self._common: dict[Waveform, Symbols] = {}
 
     def on_channel(self, hit: Hit, tolerance: int) -> bool:
         """Check the sync against the requested centre or the measured carrier.
@@ -149,7 +157,9 @@ class Bank:
     def frequency(self, rate: int, half: float) -> tuple[Floats, NDArray[np.bool_]]:
         """Frequency against time at a new rate, in Hz from the centre."""
         with self._lock:
-            return self._frequency(rate, half)
+            if (rate, half) not in self._steps:
+                self._steps[rate, half] = self._frequency(rate, half)
+            return self._steps[rate, half]
 
     def _frequency(self, rate: int, half: float) -> tuple[Floats, NDArray[np.bool_]]:
         quantum = self.rate // int(np.gcd(self.rate, rate))
@@ -170,17 +180,12 @@ class Bank:
         # between bursts there is only noise, and the receive filter would smear it into them
         return np.where(on, step, np.float32(0)), on
 
-    def symbols(self, wave: Waveform, *, reuse: bool = True) -> Symbols:
-        if not reuse:
-            # One-off trunking filters need not live alongside the voice filters.
-            return Symbols(wave, *self.frequency(wave.rate, wave.half_hz))
+    def symbols(self, wave: Waveform) -> Symbols:
+        cache = self._common if wave in (DMR, P25) else self._symbols
         with self._lock:
-            if wave not in self._symbols:
-                key = wave.rate, wave.half_hz
-                if key not in self._steps:
-                    self._steps[key] = self._frequency(*key)
-                self._symbols[wave] = Symbols(wave, *self._steps[key])
-            return self._symbols[wave]
+            if wave not in cache:
+                cache[wave] = Symbols(wave, *self.frequency(wave.rate, wave.half_hz))
+            return cache[wave]
 
 
 @cache

@@ -214,7 +214,7 @@ def _edacs(bank: Bank) -> tuple[Evidence, ...] | None:
     for wave in EDACS:
         if wave.rate / 2 > bank.rate:
             continue
-        symbols = bank.symbols(wave, reuse=False)
+        symbols = bank.symbols(wave)
         hits = evenly(symbols.hits(_signs(EDACS_SYNC, 48), 0.8), 288 * symbols.sps, symbols.sps)
         if len(hits) < 3:
             continue
@@ -252,7 +252,7 @@ def _smartnet_passes(bits: np.ndarray) -> bool:
 
 
 def _smartnet(bank: Bank) -> tuple[Evidence, ...] | None:
-    symbols = bank.symbols(SMARTNET, reuse=False)
+    symbols = bank.symbols(SMARTNET)
     hits = symbols.fold(_signs(0xAC, 8), 84)
     if len(hits) < 6:
         return None
