@@ -538,6 +538,7 @@ def test_helper_edits_make_completed_cuts_outstanding(
         pytest.param("packet_rules.py", {"fast-pair"}, id="fast-pair-loader"),
         pytest.param("data/packets/repeated-fsk-header.toml", {"fast-pair"}, id="fast-pair-rule"),
         ("detectors/cc50.py", {"packet-cc-50000", "cc50"}),
+        pytest.param("data/packets/cc-50000.toml", {"packet-cc-50000", "cc50"}, id="cc50-rule"),
         ("detectors/telemetry.py", {"telemetry", "telemetry-4fsk", "packet-wize-ld1200"}),
         ("detectors/aviation.py", {"packet-dme", "packet-nav-ident"}),
         ("detectors/hdlc.py", {"packet-ax25", "packet-il2p", "packet-fx25", "packet-fec"}),
