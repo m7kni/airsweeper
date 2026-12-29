@@ -276,9 +276,15 @@ replay uses adjacent cuts as context without replacing their results. A gap
 can leave a packet incomplete.
 
 For `widechirp`, `frequency_hz` is the requested centre that owns the row.
-Use `fields.measured_frequency_hz` for the measured carrier. If several requests
-check the same frame, the nearest centre owns it. At the midpoint the lower
-centre wins, so the two values can differ by 100 kHz on a 200 kHz grid.
+Use `fields.measured_frequency_hz` for the measured carrier. For an isolated
+frame that passes checks on several requests, the nearest centre normally
+owns the row. The lower centre wins a tie, so the stored centre for a frame
+midway between requests on a 200 kHz grid is 100 kHz low.
+
+These rows are not a count of transmissions. In independent tests with
+synthetic signals, equal-strength frames starting at the same instant could
+be lost, duplicated or stored up to 200 kHz off their actual frequency.
+Only synthetic signals have been tested.
 
 Explicit and automatic voice readers decode once per minute with one second
 of context on either side when available. Busy banks share this read across
