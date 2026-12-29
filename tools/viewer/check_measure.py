@@ -37,6 +37,12 @@ def _keyed(t: np.ndarray) -> np.ndarray:
     return 0.002 * fm(frequency, 24000)
 
 
+def _fractional(t: np.ndarray) -> np.ndarray:
+    # A symbol lasts 20 and 5/6 samples. Rounding each period loses ten bits per second.
+    symbols = np.arange(len(t)) * 1200 // 25000
+    return 0.002 * fm(np.where(symbols % 2, 1800.0, -1800.0), 25000)
+
+
 def _input(page: Page, viewer: Viewer, name: str, value: int | str) -> None:
     target = page.get_by_label(name, exact=True)
     viewer.tab_to(page, target)
@@ -171,6 +177,16 @@ def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
     expect(a).to_contain_text("pocsag, flex, dsc-vhf, lj1200, packet-fec", timeout=15000)
     if path := os.getenv("MEASURE_SHOTS"):
         page.screenshot(path=Path(path) / f"plots-{viewer.theme}.png", full_page=True)
+    b.get_by_text("Inspect samples").click()
+    # Start both in one task, before either short preview can end.
+    listens = page.get_by_role("button", name="Listen to clip")
+    expect(listens).to_have_count(2)
+    active = listens.evaluate_all("""buttons => {
+        for (const button of buttons) button.click();
+        return buttons.map(button => Boolean(button.parentElement.querySelector('audio').srcObject));
+    }""")
+    assert active == [False, True], "only the second preview may play"
+    b.get_by_text("Inspect samples").click()
     a.get_by_text("Inspect samples").click()
     a.get_by_label("Lower Hz").fill(str(CENTRE - 6000))
     page.evaluate("window.scrollTo(0, 0)")
@@ -264,11 +280,12 @@ def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
         settings = SimpleNamespace(read_dsn=dsn, edit_dsn=dsn)
         world = World(viewer.pg, folder, folder / "viewer.toml", cast("Settings", settings))
         bench = Bench(world, folder / "sets")
-        bench.load(message(20, seconds=0.02), message(25, seconds=0.02), alone=True)
+        bench.load(message(20, seconds=0.02), message(25, seconds=0.02), message(30), alone=True)
         bench.write(
             [
                 Cut(20, 0.04, rate=24000, wave=_keyed),
                 Cut(25, 0.03, rate=24000, wave=tone(800, -60)),
+                Cut(30, 1, rate=25000, wave=_fractional),
             ],
             info={"recording_uid": digest("recording 1")},
         )
@@ -285,6 +302,12 @@ def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
 
             def first(other: Page, env: Viewer) -> None:
                 if keyboard:
+                    key = bench.keys[f"{CENTRE} 30"]
+                    other.goto(f"{env.url}#/measure?key={key}&recording={rec}")
+                    summary = other.get_by_text("Inspect samples")
+                    env.tab_to(other, summary)
+                    other.keyboard.press("Enter")
+                    expect(other.get_by_label("Sliced bits")).to_have_value("01" * 600)
                     _keys(other, env, rec, keys[0])
                 else:
                     _compare(other, env, rec, keys)

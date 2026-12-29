@@ -3,6 +3,9 @@ import { encode } from "./address.js";
 import { h } from "./dom.js";
 import { button, field } from "./parts.js";
 
+// A panel can start a second preview before the first worker returns.
+let stopActive;
+
 /** Play only after an explicit click. Route all audio through the player's pause protocol. */
 export function clipSound(clip, path, selection, signal) {
   const mode = field("Listen mode", { "aria-label": "Listen mode", options: ["NFM", "WFM", "AM", "USB", "LSB", "CW"].map((m) => [m, m]) });
@@ -14,6 +17,7 @@ export function clipSound(clip, path, selection, signal) {
     if (!current) return;
     const { context, worker } = current;
     current = null;
+    if (stopActive === stop) stopActive = undefined;
     worker.terminate();
     preview.pause();
     preview.srcObject = null;
@@ -29,7 +33,9 @@ export function clipSound(clip, path, selection, signal) {
       const selected = selection();
       context = new AudioContext();
       const worker = new Worker(new URL("./listen-worker.js", import.meta.url), { type: "module" });
+      stopActive?.();
       current = { context, worker };
+      stopActive = stop;
       play.textContent = "Stop clip";
       const output = context.createMediaStreamDestination();
       preview.srcObject = output.stream;

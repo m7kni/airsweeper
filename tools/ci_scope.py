@@ -21,8 +21,6 @@ DETECTORS = {
         "fast_pair",
         "gen2",
         "interference",
-        "packet",
-        "polled_fsk",
         "qam_packet",
         "satellite",
         "sondes",
@@ -42,7 +40,6 @@ READERS = {
         "packet_fec",
         "paging_batch",
         "pulse_train",
-        "pulses",
         "satellite",
         "vdlreader",
     ]

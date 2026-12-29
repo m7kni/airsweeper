@@ -61,14 +61,15 @@ function estimate(values, threshold) {
     last = n;
   }
   const estimated = [...runs].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
-  // A crossing between samples can put adjacent edges a sample early or late.
+  // Each edge can move a sample either way. Fractional periods also
+  // alternate between two adjacent widths, giving a spread of up to three.
   let sum = 0, count = 0;
   if (estimated) for (const [width, n] of runs) {
-    if (Math.abs(width - estimated[0]) > Math.min(2, estimated[0] / 4)) continue;
+    if (Math.abs(width - estimated[0]) > Math.min(3, estimated[0] / 4)) continue;
     sum += width * n;
     count += n;
   }
-  return count ? Math.round(sum / count) : 0;
+  return count ? sum / count : 0;
 }
 
 self.onmessage = async ({ data }) => {
