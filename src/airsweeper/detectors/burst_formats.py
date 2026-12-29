@@ -224,22 +224,20 @@ def _ppm_bursts(
     spectrum = np.asarray(fft.fft(x, n=n_fft), dtype=np.complex64)
     max_offset = min(_PPM_MAX_OFFSET_HZ + 1_000, 0.44 * fs)
     hits: list[tuple[int, int, int, int]] = []
-    remaining = _FORMATS
-    for carrier in carriers:
-        y, fs_y, used_dec = _ppm_slice(spectrum, x.size, fs, carrier, _PPM_CUTOFF_HZ, dec)
-        for hit in _ppm_detect(x, y, fs_y, used_dec, carrier, 1e-5, max_offset, remaining):
+    # Each carrier first, then the wide passband for bursts that drift past 5 kHz.
+    # A train in one passband must not hide a different one in another.
+    passes = [(carrier, float(_PPM_CUTOFF_HZ), 1e-5) for carrier in carriers]
+    passes.append((0.0, min(float(_PPM_MAX_OFFSET_HZ), 0.44 * fs), 0.10))
+    for shift, cutoff, leakage in passes:
+        seen = {hit[2] for hit in hits} if first_per_format else set()
+        remaining = tuple(fmt for fmt in _FORMATS if fmt.bits not in seen)
+        if not remaining:
+            break
+        y, fs_y, used_dec = _ppm_slice(spectrum, x.size, fs, shift, cutoff, dec)
+        for hit in _ppm_detect(x, y, fs_y, used_dec, shift, leakage, max_offset, remaining):
             if not any(old[2] == hit[2] and hit[0] < old[1] and hit[1] > old[0] for old in hits):
                 hits.append(hit)
-        if first_per_format and hits:
-            seen = {h[2] for h in hits}
-            remaining = tuple(fmt for fmt in _FORMATS if fmt.bits not in seen)
-            if not remaining:
-                break
-    if not hits:
-        # Wideband fallback catches strongly drifting bursts that sweep past a 5 kHz passband.
-        wide_fc = min(float(_PPM_MAX_OFFSET_HZ), 0.44 * fs)
-        yw, fs_w, dec_w = _ppm_slice(spectrum, x.size, fs, 0.0, wide_fc, dec)
-        hits = _ppm_detect(x, yw, fs_w, dec_w, 0.0, 0.10, max_offset, _FORMATS)
+    hits.sort()
     for fmt in _FORMATS:
         for start, _, bits, offset in hits:
             if bits == fmt.bits:

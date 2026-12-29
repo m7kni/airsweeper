@@ -7,6 +7,7 @@ import pytest
 from scipy import signal
 
 from airsweeper.channel import Channel
+from airsweeper.detectors import burst_formats
 from airsweeper.detectors.base import Context
 from airsweeper.detectors.burst_formats import BurstFormats
 from airsweeper.model import Candidate, Certainty, Span
@@ -119,3 +120,15 @@ def test_ppm_narrow_carrier_and_drift(size: int) -> None:
     f_inst = 12000.0 * np.clip((np.arange(iq.size) - active[0]) / span - 0.5, -0.5, 0.5)
     drifted = (iq * np.exp(2j * np.pi * np.cumsum(f_inst) / rate)).astype(np.complex64)
     assert measure(drifted, rate, 50000) == [f"ppm-{size}"]
+
+
+def test_ppm_drifting_train_beside_a_steady_one() -> None:
+    rate = 100000
+    steady = ppm(np.random.default_rng(88), 1.0, size=36, copies=3)
+    drift = ppm(np.random.default_rng(89), 1.0, size=24, copies=3)
+    active = np.flatnonzero(abs(drift) > 0)
+    turn = np.clip((np.arange(drift.size) - active[0]) / (active[-1] - active[0]) - 0.5, -0.5, 0.5)
+    drift = drift * np.exp(2j * np.pi * np.cumsum(20000.0 * turn) / rate)
+    window = np.concatenate([steady[: rate // 2], drift[: rate // 4]]).astype(np.complex64)
+    found = list(burst_formats._ppm_bursts(window, rate, burst_formats._ppm_taps(rate)))
+    assert sorted(bits for _, bits, _ in found) == [24, 36]
