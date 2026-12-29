@@ -266,6 +266,73 @@ def test_copy_order_after_store(postgres):
             assert outcomes == ([[second.event_key]] * 2 if start == 2 else [[], []])
 
 
+def test_voice_runs_cross_window_once(tmp_path, monkeypatch):
+    # The decoder delivers the two halves of one call across the 60 s window.
+    # The following call has the same parties and slot, but a different start.
+    rows = run(
+        tmp_path,
+        monkeypatch,
+        [
+            call(start=56, seconds=4, voice_runs=[[56, 60]]),
+            call(start=60, seconds=2, voice_runs=[[60, 61], [63, 64]]),
+            call(start=66, seconds=1, voice_runs=[[66, 67]]),
+        ],
+    )
+    joined, following = [json.loads(row[6]) for row in rows]
+    assert joined["seconds"] == 6 and joined["sample_offset"] == 56 * RATE
+    assert joined["voice_runs"] == [[56, 60], [60, 61], [63, 64]]
+    assert following["voice_runs"] == [[66, 67]]
+
+
+@pytest.mark.parametrize("kind", ["burst", "call", "clear"])
+def test_voice_runs_after_load(postgres, tmp_path, monkeypatch, kind):
+    pg, _ = postgres
+    pg.execute(leases.SCHEMA, prepare=False)
+    replica.initialise(pg)
+    spans = [[1, 2.8], [20, 21.8]]
+    calls = []
+    # Each pair is independent. Old rows alone use the continuous interval,
+    # whereas a new reading and an old copy must share actual time on air.
+    for source, at, timed in [
+        (11, 20.5, True),
+        (12, 3.5, True),
+        (13, 20.5, False),
+        (14, 3.5, False),
+    ]:
+        pair = (str(source), "22")
+        offset = (source - 11) * 800
+        first = call(offset, seconds=3.6, parties=pair, colour=5)
+        if timed:
+            first.update(voice_runs=spans, time_basis="frame")
+        calls.append(first)
+        if kind == "burst":
+            calls.append(
+                loose("link", at, 0.0275, parties=pair, burst=True, colour=5)
+                | {"offset": offset + 400}
+            )
+        else:
+            calls.append(call(offset + 400, at, 0.4, parties=pair, flag=kind != "clear", colour=5))
+    # Load the reader's observations before the two correction passes.
+    with monkeypatch.context() as before:
+        before.setattr(copies, "twins", lambda readings: set())
+        before.setattr(copies, "clear_copies", lambda readings, blocked: set())
+        harvest(tmp_path, before, calls, length=24)
+    digest = hashlib.sha256(kind.encode()).hexdigest()
+    listen_search.sync(
+        pg, tmp_path / "result" / "harvest.db", owner=digest, part="events", digest=digest
+    )
+    loaded = pg.execute(
+        """SELECT event_key, fields->>'source', fields->'voice_runs' FROM radio.event
+        WHERE kind='call' AND sample_start=%s ORDER BY fields->>'source'""",
+        (RATE,),
+    ).fetchall()
+    assert [row[2] for row in loaded] == [spans, spans, None, None]
+    changed = mark_copies.correct(pg, apply=True, clear=kind == "clear")
+    keys = {key for rows in changed.values() for _, key, _, _ in rows}
+    assert [source for key, source, _ in loaded if key in keys] == ["11", "14"]
+    assert not mark_copies.correct(pg, clear=kind == "clear")
+
+
 def test_only_an_identified_direct_copy_can_confirm_clear(tmp_path, monkeypatch):
     rows = run(
         tmp_path,
