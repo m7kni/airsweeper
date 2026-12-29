@@ -266,6 +266,64 @@ def test_copy_order_after_store(postgres):
             assert outcomes == ([[second.event_key]] * 2 if start == 2 else [[], []])
 
 
+@pytest.mark.parametrize("layout", ["guard", "overlap", "pause", "left", "split", "withheld"])
+def test_pcm_run_ownership(tmp_path, monkeypatch, layout):
+    from airsweeper.sigmf import Meta
+
+    meta = Meta("demo", "cf32_le", RATE, HZ, 66 * RATE, "2026-01-01T00:00:00Z", "demo")
+    calls = assembly.Calls(meta, tmp_path)
+    calls.root.mkdir()
+    pcm = np.arange(4 * 8000, dtype="<i2")
+    captured = []
+
+    def encode(command, folder, seconds):
+        with wave.open(command[command.index("-i") + 1], "rb") as wav:
+            captured.append(wav.readframes(wav.getnframes()))
+        (folder / command[-1]).write_bytes(b"marker")
+
+    monkeypatch.setattr(listen, "run", encode)
+
+    def batch(name, spans, samples):
+        with wave.open(str(calls.root / name), "wb") as wav:
+            wav.setparams((1, 2, 8000, 0, "NONE", ""))
+            wav.writeframes(samples.tobytes())
+        row = {
+            "sample_offset": spans[0][0] * RATE,
+            "seconds": len(samples) / 8000,
+            "frequency_hz": HZ,
+            "mode": "dmr",
+            "slot": 1,
+            "file": name,
+            "voice_runs": spans,
+            "encrypted": layout == "withheld",
+        }
+        return [("calls", row)]
+
+    continuous = layout in ("guard", "overlap")
+    runs = [[58, 62]] if continuous else [[58, 59], [61, 64]]
+    original = batch("one.wav", runs, pcm)
+    if layout == "split":
+        monkeypatch.setattr(assembly, "MAX_SAMPLES", 2 * 8000)
+    rows = [] if layout == "left" else calls.feed(original, 56 * RATE, 60 * RATE)
+    if layout != "guard":
+        next_batch = batch("two.wav", [[59, 62]], pcm[8000:]) if layout == "overlap" else original
+        rows += calls.feed(next_batch, 60 * RATE, 66 * RATE)
+    calls.finish()
+    expected = {
+        "guard": ([[[58, 60]]], [pcm[:16000]]),
+        "left": ([[[61, 64]]], [pcm[8000:]]),
+        "split": ([[[58, 59], [61, 62]], [[62, 64]]], [pcm[:16000], pcm[16000:]]),
+    }
+    spans, chunks = expected.get(layout, ([runs], [pcm]))
+    assert [row["voice_runs"] for _, row in rows] == spans
+    assert [row["sample_offset"] for _, row in rows] == [part[0][0] * RATE for part in spans]
+    assert [row["seconds"] for _, row in rows] == [len(chunk) / 8000 for chunk in chunks]
+    if layout == "withheld":
+        assert not captured and all(row["encrypted"] and not row["file"] for _, row in rows)
+    else:
+        assert captured == [chunk.tobytes() for chunk in chunks]
+
+
 def test_voice_runs_cross_window_once(tmp_path, monkeypatch):
     # The decoder delivers the two halves of one call across the 60 s window.
     # The following call has the same parties and slot, but a different start.
