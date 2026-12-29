@@ -219,6 +219,35 @@ class Pocsag:
             return
         yield from (evidence for evidence in found if evidence)
 
+    def _tone_syncs(
+        self,
+        hard: NDArray[np.int8],
+        clock: NDArray[np.float64],
+        period: float,
+        sync: NDArray[np.int8],
+    ) -> Iterator[tuple[int, NDArray[np.int64], NDArray[np.int8]]]:
+        """Score every phase in order, but only sample the syncs of possible whole batches."""
+        starts = clock.size - self.BATCH + 1
+        places = clock[: starts + sync.size - 1]
+        # Bound the index grid on long channels. Round after adding the phase:
+        # half-sample ties round to even, which depends on the phase.
+        block = max(1, 65536 // places.size)
+        for first in range(0, round(period), block):
+            phases = np.arange(first, min(first + block, round(period)))
+            bits = hard[np.rint(places[:, None] + phases).astype(np.int64)]
+            score = np.zeros((starts, phases.size), np.int8)
+            for k, sign in enumerate(sync):
+                if sign > 0:
+                    score += bits[k : k + starts]
+                else:
+                    score -= bits[k : k + starts]
+            strength = np.abs(score) if self._polarity is None else score * self._polarity
+            # Only the last batch can run off the end on a later phase.
+            strength[-1, np.rint(clock[-1] + phases) >= hard.size] = 0
+            matches = strength >= 30
+            for col in np.flatnonzero(matches.any(axis=0)):
+                yield int(phases[col]), np.flatnonzero(matches[:, col])[:MAX_HITS], score[:, col]
+
     def _tone_batch(self, channel: Channel) -> Evidence | None:
         """Compare tone energies when phase differences are lost in noise at 512 bit/s."""
         if channel.rate_hz < 12000 or channel.iq.size < channel.rate_hz * self.BATCH / 512:
@@ -240,14 +269,10 @@ class Pocsag:
                 np.abs(ndimage.uniform_filter1d(iq * m, 35)) ** 2 for m in (mixer.conj(), mixer)
             )
             hard = (ndimage.uniform_filter1d(high - low, 32) > 0).astype(np.int8) * 2 - 1
-            for phase in range(round(period)):
+            for phase, starts, score in self._tone_syncs(hard, clock, period, sync):
                 indices = np.rint(clock + phase).astype(np.int64)
                 bits = hard[indices[indices < hard.size]]
-                if bits.size < self.BATCH:
-                    continue
-                score = np.correlate(bits, sync)[: bits.size - self.BATCH + 1]
-                strength = np.abs(score) if self._polarity is None else score * self._polarity
-                for start in np.flatnonzero(strength >= 30)[:MAX_HITS]:
+                for start in starts:
                     at = int(indices[start])
                     raw = bits[start + 32 : start + self.BATCH]
                     words = (raw * np.sign(score[start]) > 0).astype(np.uint8).reshape(16, 32)
