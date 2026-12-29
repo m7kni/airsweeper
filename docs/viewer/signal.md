@@ -178,6 +178,14 @@ Open a complete raw clip in the workbench and choose **Measure this range**. You
 
 The `measure` request takes the same `low` and `high` limits as `redraw`. It returns the selected clip as `retained`, a waterfall as `image` and the frequency part of the full 4096-point `trace`. The waterfall averages more transforms on long spans. Its rows do not set the cursor positions or change the trace resolution. Shorten the span to see finer timing detail. If the range cannot be measured, check `why`. The viewer never substitutes a stored spectrum here.
 
+Open **Inspect samples** to see amplitude, frequency, phase and the IQ constellation. Choose FSK or ASK. The most common time between transitions suggests a symbol rate. Repeated symbols can make the estimate too low. Use the eye diagram to check it or enter a rate in baud.
+
+**Keep for comparison** saves one slice in this panel. Adjust alignment in bits. Highlighted ones mark differences and dots fall outside the overlap. Each transform acts on the current bits. For fields, `TEMP:12s` reads a signed 12-bit number, most significant bit first. Use `h` for hex, `u` for unsigned or `b` for bits. A matching checksum does not prove a decode. A bookmark does not keep the bits.
+
+**Listen to clip** plays a fresh preview of up to 30 seconds from the selection. In the item panel it starts at the beginning of the stored clip. Choose a modulation first. The preview uses only the bandwidth in the stored clip. In particular, WFM cannot restore frequencies missing from a narrow clip. Starting a preview pauses the viewer player. Resume the original yourself afterwards.
+
+**Run all readers** uses the same permission setting as a second reading. It sends the selected time and frequency to `POST /api/v1/recordings/UID/read-clip` with the clip ID and any item guard. Choose normal or inverted polarity. The isolated readers return their checked evidence, not message text. A reader may aggregate several frames in one result. You can add a local `2-fsk-length-u8` packet rule as TOML. Its matches are measurements, not decoded messages. The request accepts continuous cuts of 64 to 524,288 stored samples at 16 to 256 kHz, up to eight seconds. It does not add a history entry or replace the original reading.
+
 Count the symbols yourself. Entering the count divides the selected interval equally. The estimate divides that count by elapsed time. The displayed margin allows one trace resolution interval at each end. It cannot account for a wrong count. If those intervals overlap, shorten the view to see whether the trace can show finer detail.
 
 The offset is in milliseconds from each clip's start. You can lock the offset, span, frequency width and contrast separately. A lock starts from A, then **Apply** on either side changes both. If a range would run past either clip, shorten the span or reduce the offset. Each side keeps its own cursors. SigMF downloads contain the whole clip.

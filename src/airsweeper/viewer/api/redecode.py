@@ -12,7 +12,7 @@ from starlette.routing import Route
 
 from airsweeper.viewer import ids, jobs, redecode
 from airsweeper.viewer.api.changes import body, tables
-from airsweeper.viewer.api.signal import _signals
+from airsweeper.viewer.api.signal import _only, _signals, _where
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.media.signal import Where
 from airsweeper.viewer.names import title
@@ -114,8 +114,32 @@ async def listen(request: Request) -> JSONResponse:
     return await _start(request, audio=True)
 
 
+async def read_range(request: Request) -> JSONResponse:
+    """Run all local detectors on one checked selection without storing a reading."""
+    if not redecode.enabled(request.app.state.settings):
+        raise Problem("disabled", _DISABLED, 403)
+    _only(request, "first", "samples", "frequency", "clip", "guard")
+    where = _where(request)
+    asked = await body(request)
+    packet = asked.get("packet", "")
+    if (
+        not re.fullmatch("[0-9a-f]{32}", where.clip)
+        or set(asked) - {"mode", "packet"}
+        or asked.get("mode") not in ("normal", "inverted")
+        or not isinstance(packet, str)
+        or len(packet) > 4096
+    ):
+        raise Problem("bad_settings", "Choose a clip, polarity and optional packet format.")
+    async with _signals(request).reader_cut(where) as (cut, rate, offset):
+        result = await redecode.decode(
+            cut, {**asked, "decoder": "all", "rate_hz": rate, "offset_hz": offset}
+        )
+    return JSONResponse(result)
+
+
 _PATH = "/redecode/{recording}/{key}"
 routes = [
+    Route("/recordings/{uid}/read-clip", read_range, methods=["POST"]),
     Route(_PATH, history),
     Route(_PATH, make, methods=["POST"]),
     Route(_PATH + "/listen", listen, methods=["POST"]),
