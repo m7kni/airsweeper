@@ -146,7 +146,7 @@ By default the run makes 70 million rows, about 99% of them control frames, and 
 
 It times each named query through the viewer's own code. The cold time is one run after PostgreSQL's memory and the file cache of this database are emptied. The warm times are the median and the 95th percentile of 20 runs, or of fewer for a query that uses up its 30 seconds. The output then says how many. A warm 95th percentile above the target is a miss, and the plans of its statements are printed at the end. A miss does not make the command fail, because the run only measures.
 
-For a pass or fail result, use `--screens --concurrent` instead of timing named queries. This tests first API pages during recording imports and refreshes, then again at rest. It does not time browser rendering.
+For a pass or fail result, use `--screens --concurrent` instead of timing named queries. This tests the screen reads described below during recording imports and refreshes, then again at rest. It does not time browser rendering.
 
 ```sh
 just viewer-scale --screens --concurrent --rows 70000000 --cpus 8 --memory 24 --repeat 20
@@ -178,6 +178,6 @@ just viewer-scale --screens
 just viewer-scale --screens messages --rows 5000000
 ```
 
-`--screens` uses a different mix, with 80% trunked frames. It times the first page of each selected API request in the application, not browser rendering or network travel. `just viewer-scale --help` lists the page names. The full run lists and omits unavailable routes. Naming an unavailable route is an error.
+`--screens` uses a different mix, with 80% trunked frames. It times each selected API read in the application, not browser rendering or network travel. For `frame-list` and `timeline-list`, an empty page with a continuation is followed until the first rows arrive. The reading includes the whole walk. The continuation must have an `after` cursor, a `marker` and `searched_back_to`; the cursor must progress and the marker must remain stable. The command prints the number of GETs and elapsed time when it follows a continuation. It reports a timeout if a response is HTTP 504 or the whole walk exceeds 10 seconds. Under load, every GET in the walk is counted when checking overlap with imports and refreshes. `just viewer-scale --help` lists the page names. The full run lists and omits unavailable routes. Naming an unavailable route is an error.
 
-A page misses its target if the warm 95th percentile reaches 1 second, any request times out (including the cold one), or the run cannot finish all the warm readings in time. Read the `MISS` marks even if the command succeeds. This mode prints no query plans.
+A page misses its target if the warm 95th percentile reaches 1 second, any request times out (including the cold one), or the run cannot finish all the warm readings in time. Failed result checks, invalid continuations and HTTP error responses are also marked `MISS`; the run continues to the remaining pages. Read the `MISS` marks even if the command succeeds. This mode prints no query plans.
