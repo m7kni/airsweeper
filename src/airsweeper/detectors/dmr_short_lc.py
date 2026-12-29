@@ -87,7 +87,7 @@ class ShortLink:
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         if not self.wants(subject.candidate) or subject.rate_hz < 12_500:
             return
-        bank = Bank(subject)
+        bank = Bank.for_channel(subject)
         if abs(bank.centre) > 3125 or len(bank.iq) < 0.1 * bank.rate:
             return
         fm = listen_dmr._discriminator(bank.iq, bank.rate)

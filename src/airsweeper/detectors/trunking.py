@@ -290,7 +290,7 @@ class Trunking:
         return wants_narrow(candidate)
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
-        bank = Bank(subject)
+        bank = Bank.for_channel(subject)
         if bank.iq.size < 0.2 * bank.rate:
             return ()
         for reader in READERS:
