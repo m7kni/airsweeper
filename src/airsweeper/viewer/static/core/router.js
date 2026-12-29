@@ -10,7 +10,7 @@
 // ctx has the parsed address (screen, filters, tab, sort, item), address (all of those together),
 // signal (aborted when this view is thrown away), go(link, {replace}), reload(), and
 // head(sub, right), which returns the elements at the top of the screen. A result list can save
-// its place with remember(place) and register a final measurement with onDeparture(save).
+// its place with remember(place) and register a final measurement with onDeparture(measure).
 import { change, link, parse } from "./address.js";
 import { closeDialogs } from "./dialog.js";
 import { $, h, styles } from "./dom.js";
@@ -72,6 +72,10 @@ function arrive() {
   const hash = location.hash || link("home");
   let id = history.state?.id;
   if (id && id === current?.id && hash === current.hash) return;
+  // A native traversal can leave a final snapshot on the departing entry.
+  // Fold it into the usual state on return. replaceState clears that snapshot.
+  const saved = window.navigation?.currentEntry?.getState();
+  if (id && saved?.id === id) history.replaceState(saved, "");
   if (!id) {
     // A plain link was followed. It may lead to where we already are.
     id = hash === current?.hash ? current.id : fresh();
@@ -172,14 +176,22 @@ async function render(entry, arrived = false) {
   if (at.unreadable) failed = new Error("the address cannot be read");
   const advice = at.unreadable ? "This address cannot be read. Check it, or choose a page from the menu." : "This page did not load. Reload it to try again.";
   const head = (sub, right) => options.head(at, entry.screen?.title || "Not found", sub, right);
-  const remember = (place) => {
+  const remember = (place, navigating = false) => {
     if (entry === current && !signal.aborted && history.state?.id === entry.id) {
-      history.replaceState({ id: entry.id, place }, "");
+      const state = { id: entry.id, place };
+      // replaceState during a native navigation would cancel it.
+      if (navigating) navigation.updateCurrentEntry({ state });
+      else history.replaceState(state, "");
     }
   };
   const place = entry === current && history.state?.place;
   entry.savePlace = null;
-  const onDeparture = (save) => { entry.savePlace = () => save(entry.focus); };
+  const onDeparture = (measure) => {
+    entry.savePlace = (navigating) => {
+      const latest = measure(entry.focus);
+      if (latest) remember(latest, navigating);
+    };
+  };
   const reload = () => {
     entry.savePlace?.();
     render(entry);
@@ -212,10 +224,17 @@ export function startRouter(given) {
   options = given;
   history.scrollRestoration = "manual";
   $("#view").addEventListener("focusin", (event) => (current.focus = event.target));
-  // A plain link moves history before popstate. Save while this entry still owns it.
-  addEventListener("click", (event) => {
-    if (!event.defaultPrevented && event.target.closest?.('a[href^="#"]')) current.savePlace?.();
-  });
+  // Native Back, Forward and fragment links move history before popstate.
+  // Save while the departing entry still owns it, without intercepting the move.
+  if (window.navigation) {
+    navigation.addEventListener("navigate", (event) => {
+      if (event.navigationType === "traverse" || event.hashChange) current.savePlace?.(true);
+    });
+  } else {
+    addEventListener("click", (event) => {
+      if (!event.defaultPrevented && event.target.closest?.('a[href^="#"]')) current.savePlace?.();
+    });
+  }
   addEventListener("popstate", arrive);
   addEventListener("hashchange", arrive);
   arrive();

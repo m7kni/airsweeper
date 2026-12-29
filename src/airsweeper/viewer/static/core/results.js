@@ -371,9 +371,9 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   }
 
   let pending;
-  function remember(focus) {
+  function remember() {
     clearTimeout(pending);
-    if (node.isConnected) ctx.remember?.(place(focus));
+    if (node.isConnected) ctx.remember?.(place());
   }
   if (ctx.remember) {
     // Tabbing down the rows can finish a scroll on every key. WebKit shares a
@@ -381,7 +381,8 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     // or measure immediately on departure, even before the last scrollend.
     // A menu link may already have taken focus. Use the last focus inside the view.
     ctx.onDeparture((focus) => {
-      if (run.shown) remember(focus?.isConnected ? focus : undefined);
+      clearTimeout(pending);
+      if (node.isConnected && run.shown) return place(focus?.isConnected ? focus : undefined);
     });
     addEventListener("scrollend", () => {
       if (!node.isConnected) return;
@@ -392,7 +393,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     rows.addEventListener("click", (event) => {
       if (event.target.closest("[data-open]")) remember();
     });
-    addEventListener("pagehide", () => remember(), { signal: ctx.signal });
+    addEventListener("pagehide", remember, { signal: ctx.signal });
   }
 
   function recover() {
