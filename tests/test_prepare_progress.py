@@ -42,6 +42,7 @@ def _prepare(folder: Folder, monkeypatch: pytest.MonkeyPatch, fault: str) -> Non
     site = folder.root / "site"
     site.mkdir()
     started = site / "second"
+    flushing = site / "flushing"
     (site / "sitecustomize.py").write_text(f"""
 import os
 import time
@@ -64,6 +65,13 @@ def slow(*args, **kwargs):
     return compress(*args, **kwargs)
 
 zstd.compress = slow
+fsync = os.fsync
+
+def flush(fd):
+    Path({str(flushing)!r}).touch()
+    fsync(fd)
+
+os.fsync = flush
 """)
     monkeypatch.setenv("PYTHONPATH", str(site))
     with closing(analyse.Analyser(folder, CONFIG)) as runner:
@@ -77,9 +85,13 @@ zstd.compress = slow
         assert started.exists()
         if fault == "close":
             return
+        stall = analyse.STALL_S
         monkeypatch.setattr(analyse, "STALL_S", 1.0)
         while runner.children:
             assert time.monotonic() < deadline
+            if flushing.exists():
+                # The short limit is for compression. A busy disk may take over a second to flush.
+                monkeypatch.setattr(analyse, "STALL_S", stall)
             runner._watch(child)
             time.sleep(0.02)
 
