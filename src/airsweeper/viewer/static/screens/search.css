@@ -64,7 +64,10 @@
 .row.conv .words small { color: var(--ink-2); }
 .row.conv mark { background: var(--wash); color: inherit; font-weight: 640; text-decoration: underline 2px var(--s1); text-underline-offset: 3px; }
 
-.passage { border-top: 1px solid var(--grid); overflow-wrap: anywhere; }
+.compact .results .row-main, .compact .results .passage summary { padding-block: 3px; }
+.compact .results .row-title { -webkit-line-clamp: 1; }
+.compact .results .pick { padding-block: 2px; }
+.passage { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .passage summary { padding: 12px 0; cursor: pointer; }
 .passage summary > span { white-space: pre-wrap; }
 .passage summary > small { display: block; margin: 4px 0 0 1.25rem; font-weight: 400; }

@@ -30,7 +30,10 @@ export async function saveBook({ id, revision, name, items }, remove = false) {
 /** Open the new list or one that took an item from the details panel. */
 export async function addToBook(item) {
   try {
-    const { collections } = await get("/collections");
+    const { collections, writable } = await get("/collections");
+    if (!writable) return toast("This viewer is read only.");
+    const selected = Array.isArray(item) ? item : [item];
+    if (selected.length > 500) return toast("A collection holds at most 500 items. Select fewer rows.");
     const create = nameField("");
     const choose = collections.length && field("Collection", { name: "id",
       options: [["", "New collection"], ...collections.map((c) => [c.id, `${c.name} (${c.count})`])],
@@ -41,10 +44,20 @@ export async function addToBook(item) {
     });
     edit({
       title: "Add to collection",
-      body: [choose || null, create, evidenceFields()],
+      body: [choose || null, create,
+        selected.length > 1 && h("p", {}, `Use this evidence for ${selected.length} selected items. Existing entries keep their evidence.`), evidenceFields()],
       onSave: async (form) => {
         const book = form.id ? await get(`/collections/${form.id}`) : { name: form.name, items: [] };
-        book.items.push({ ...item, ...evidence(form) });
+        const key = (one) => one.entry || `${one.recording}:${one.key}`;
+        const present = new Set(book.items.map(key));
+        const before = book.items.length;
+        for (const one of selected) {
+          if (present.has(key(one))) continue;
+          book.items.push({ ...one, ...evidence(form) });
+          present.add(key(one));
+        }
+        if (book.items.length === before) throw new Error("Already in this collection.");
+        if (book.items.length > 500) throw new Error("A collection holds at most 500 items. Choose another collection.");
         go(collectionLink(await saveBook(book)));
       },
     });

@@ -81,7 +81,7 @@ full_text = {str(full).lower()}
             response = tab.goto(url + "#/home?q=markedquery&item=markeditem")
             assert response is not None
             assert response.headers["content-security-policy"].endswith(
-                f"; connect-src 'self' {collector}"
+                f"; connect-src 'self' {collector}; media-src 'self' blob:"
             )
             until(tab, "!!window.faro?.api")
             tab.evaluate("""() => {

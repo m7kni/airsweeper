@@ -355,6 +355,9 @@ def scope() -> set[str]:
 
 if __name__ == "__main__":
     chosen = scope()
+    # The merge queue benches the exact tree that lands, so a pull request does not bench it too.
+    if os.environ["EVENT"] == "pull_request":
+        chosen = chosen - {"bench"}
     mode = "full" if "browser" in chosen else "smoke" if "smoke" in chosen else "none"
     print(f"browser={mode}")
     for job in sorted((FULL - {"browser"}) | {"release", "version"}):

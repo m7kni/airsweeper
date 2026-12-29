@@ -15,7 +15,7 @@ facts is edited here; changes to the rest go to that repository.
 The bladeRF tests need a C compiler (`cc`) to build a stand-in library. They need no radio or SoapySDR installation.
 Two detectors use the outside
 program `rtl_433`; without it those tests are skipped locally and run in CI. `just check` takes three to ten minutes. The detection
-benchmark (`just bench`) takes several minutes and runs in CI on every pull request that touches more than the viewer or the documentation. Use `just bench-busy --findings PATH`
+benchmark (`just bench`) takes several minutes and runs in the merge queue for a change that touches more than the viewer or the documentation, not on the pull request itself. Run it locally when you change a detector. Use `just bench-busy --findings PATH`
 to compare examine speed and complete findings on a fixed synthetic slice. Run both revisions on the same machine and keep
 the installed detector tools the same. The recipe measures fresh examine processes, not scene generation, and does
 not replace the detection benchmark. Documentation lives in `docs/`; start with `docs/adding-a-detector.md` to teach airsweeper a

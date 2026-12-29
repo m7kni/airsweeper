@@ -554,6 +554,26 @@ test("identity controls include their visible label in the accessible name", asy
   assert.deepEqual(mismatches, [], "visible identity labels missing from accessible names");
 });
 
+test("insertions in a reading do not mark all the following words", async () => {
+  const { differences } = await load("panel/shared/readings.js");
+  assert.deepEqual(differences("carry the lantern", "carry the red lantern"), new Set([2]));
+  assert.deepEqual(differences("bring the red lantern", "carry the lantern"), new Set([0]));
+});
+
+test("a click above quiet speech does not turn the speech into silence", async () => {
+  const { measure } = await import(new URL("core/player-wave.js", STATIC));
+  const samples = new Float32Array(24000).fill(0.02);
+  samples.fill(1, 0, 160);
+  samples.fill(0.002, 8000, 16000);
+  const { levels, gaps } = measure(samples, 8000);
+  assert.equal(levels.length, 150);
+  assert.equal(levels[0], 1);
+  assert.ok(Math.abs(levels[50] - 0.002) < 1e-6);
+  assert.deepEqual(gaps, [[1.15, 1.85]]);
+  assert.deepEqual(measure(samples.subarray(0, 8000), 8000).gaps, []);
+  assert.deepEqual(measure(new Float32Array(16000), 8000).gaps, []);
+});
+
 test("every screen, section and action loads", async () => {
   for (const folder of ["screens", "panel", "actions"]) {
     const files = readdirSync(new URL(folder, STATIC)).filter((name) => name.endsWith(".js"));

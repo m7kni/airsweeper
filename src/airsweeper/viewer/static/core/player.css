@@ -1,15 +1,24 @@
 /* The player at the bottom of every screen, and its queue. */
 #player { flex-wrap: wrap; gap: 4px 10px; }
 #player audio { display: none; }
-#player input[type=range] { flex: 1; min-width: 80px; width: auto; }
+.player-wave { flex: 1 1 180px; min-width: 100px; height: 36px; position: relative; }
+.player-wave canvas { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--s1); pointer-events: none; }
+#player input[type=range] { position: relative; width: 100%; margin: 0; height: 100%; }
 #player .fld { display: flex; align-items: center; gap: 6px; }
 #player .fld select { width: auto; min-height: 32px; padding: 3px 6px; }
 .player-what { width: 210px; min-width: 0; }
 .player-title { all: unset; box-sizing: border-box; cursor: pointer; max-width: 100%; font-weight: 640; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 5px; }
 .player-title:focus-visible { outline: 2px solid var(--s1); }
 .player-more { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 0 16px; }
+.player-more select { max-width: 100%; border-radius: 1em; padding-inline: 10px; }
 .player-words { flex: 1 1 300px; max-height: 3em; overflow: auto; }
 .player-words [aria-current] { background: var(--wash); box-shadow: 0 2px 0 var(--s1); font-weight: 640; }
+.reception-play { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; margin-block: 8px; }
+.talk .said .btn[aria-current] { background: var(--wash); box-shadow: 0 2px 0 var(--s1); font-weight: 640; }
+.talk .line > .speaker { border-inline-start: 4px solid var(--s1); padding-inline-start: 6px; }
+.talk .line > .voice-2 { border-inline-start-color: var(--s2); }
+.talk .line > .voice-3 { border-inline-start-color: var(--good); }
+.talk .line > .voice-4 { border-inline-start-color: var(--axis); }
 .btn[aria-disabled=true] { opacity: .5; cursor: default; }
 @media (width > 640px) {
   html:has(#player:not([hidden])), body:has(#player:not([hidden])) #panel { scroll-padding-bottom: calc(var(--player-height, 134px) + 10px); }

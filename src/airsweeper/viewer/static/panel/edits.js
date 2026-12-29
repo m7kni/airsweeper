@@ -6,6 +6,7 @@ import { $, h } from "../core/dom.js";
 import { apply, edited, publicItem, put, turn } from "../core/editing.js";
 import { statusName } from "../core/names.js";
 import { button, chip, field } from "../core/parts.js";
+import { address, openItem } from "../core/router.js";
 import { command } from "../core/shortcuts.js";
 import { beside } from "../core/suggestions.js";
 import { toast } from "../core/toast.js";
@@ -15,6 +16,33 @@ const securely = async (work) => {
   try { await work(); } catch (error) { toast(error.message); }
 };
 const tagLink = (tag) => link("search", { filters: { tag, routine: "yes" } });
+
+const reading = (found) => found.transcripts.find((one) => one.state === "done" && one.text);
+
+/** Use the same guarded change and undo as the item editor, even on a neighbouring turn. */
+export async function editTranscript(item, ctx) {
+  await securely(async () => {
+    const found = await about(item, ctx);
+    if (!found || ctx.signal.aborted) return;
+    const original = reading(found);
+    if (!original) return toast("No automatic transcript is available.");
+    const was = found.corrections.find((one) => one.field === "transcript")?.corrected ?? null;
+    if (was !== null && typeof was !== "string") return toast("The saved correction is not visible.");
+    edit({
+      title: "Correct transcript",
+      body: [h("p", {}, original.text), field("Corrected transcript", { name: "words", rows: 4, value: was ?? original.text,
+        maxlength: 3000, hint: "Leave blank to use the automatic transcript." })],
+      onSave: async ({ words }) => {
+        const before = address().item;
+        const reply = await apply({ kind: "correction", subject: "transcript", items: [publicItem(found)], value: words.trim() || null, was });
+        // The panel loads corrections for its selected turn. Do not move a reader who left during the save.
+        if (reply.counts?.done && before && address().item === before &&
+            (before.key !== item.key || (before.rec && before.rec !== item.rec))) openItem(item);
+        return reply;
+      },
+    });
+  });
+}
 
 function correct(found, save) {
   // The detail API has already removed hidden parts. They are not offered in the editor.
@@ -32,7 +60,9 @@ function correct(found, save) {
   add(found.call);
   add(found.signal);
   const corrections = new Map(found.corrections.map((one) => [one.field, one]));
-  const initial = message ? "text" : "type";
+  const transcript = reading(found);
+  if (transcript) options.set("transcript", ["Transcript", transcript.text]);
+  const initial = transcript ? "transcript" : message ? "text" : "type";
   const value = field("Corrected value", { name: "value", maxlength: 3000, hint: "Leave blank to use the decoded original." });
   const input = $("input", value);
   const original = h("p", { class: "quiet" });

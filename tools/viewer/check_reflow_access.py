@@ -257,7 +257,9 @@ def exercise(page: Page, viewer: Viewer, keyboard_only: bool) -> None:
     expect(details).to_be_hidden()
     page.goto(viewer.url + search)
     settled(page)
-    # Measure the steady layout, not the temporary notice confirming the queue action.
+    # The notice timer pauses on hover. Leave it before measuring the steady layout.
+    if not keyboard_only:
+        page.mouse.move(1, 1)
     expect(page.locator("#toast")).to_be_hidden(timeout=15_000)
     resize(page, 256)
     queue = page.get_by_role("region", name="Player").get_by_role("button", name="Queue: ")
