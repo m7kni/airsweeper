@@ -188,7 +188,8 @@ code { font: 12px ui-monospace, Menlo, monospace; }
 .row.open, tr.open { background: var(--wash); }
 .row.open, tr.open > :first-child { box-shadow: inset 3px 0 var(--link); }
 .pick { padding: 8.5px 2px 8.5px 3px; display: flex; }
-.pick input[type=checkbox] { width: 24px; height: 24px; }
+/* WebKit clips the native checkbox hit area to the general input radius. */
+.pick input[type=checkbox] { width: 24px; height: 24px; border-radius: 0; }
 .row-main {
   all: unset; box-sizing: border-box; cursor: pointer; display: flex; gap: 12px; align-items: center;
   flex: 1; min-width: 0; padding: 9px 8px; border-radius: 6px;
