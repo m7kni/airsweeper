@@ -72,6 +72,40 @@ def test_paused_slot_clock(tmp_path, monkeypatch, offset):
     assert [bool(c.encrypted) for c, _ in parts] == [False, False, True]
 
 
+@pytest.mark.parametrize("seconds", [0.96, 0.54])
+def test_dmr_padding_or_truncated_tail(tmp_path, monkeypatch, seconds):
+    # Two 360 ms superframes, with 120 ms of decoder padding at either
+    # end or a short final frame. Neither changes the observed start.
+    calls, _ = _read(tmp_path, monkeypatch, [6, 12], [], [(1, 2, seconds)])
+    assert calls[0].sample == pytest.approx(17400, abs=10)
+    assert calls[0].seconds == seconds and calls[0].basis == "frame"
+
+
+def test_dmr_padding_can_fit_neighbouring_lengths(tmp_path, monkeypatch):
+    # 600 ms can be one padded frame or two with a truncated tail.
+    calls, _ = _read(tmp_path, monkeypatch, [6, 30, 36], [], [(1, 2, 0.6)])
+    assert calls[0].basis == "onset" and not calls[0].voice_runs
+
+
+def test_dmr_padding_must_not_choose_shortest_end(tmp_path, monkeypatch):
+    # Both one and two runs from the same start fit. A header excludes the
+    # other start, but cannot identify the end of the file on its own.
+    calls, _ = _read(tmp_path, monkeypatch, [6, 30], [], [(1, f.SOURCE, 0.6)], header=True)
+    assert calls[0].basis == "link" and not calls[0].voice_runs
+
+
+def test_dmr_padding_resolved_by_next_file(tmp_path, monkeypatch):
+    calls, _ = _read(tmp_path, monkeypatch, [6, 30], [], [(1, 2, 0.6), (1, 2, 0.36)])
+    assert [c.sample for c in calls] == pytest.approx([17400, 86520], abs=10)
+    assert [len(c.voice_runs) for c in calls] == [1, 1]
+
+
+def test_dmr_missed_sync_is_not_a_call_boundary(tmp_path, monkeypatch):
+    calls, _ = _read(tmp_path, monkeypatch, [6, 18], [], [(1, 2, 0.36), (1, 2, 0.36)])
+    assert [(c.sample, c.basis) for c in calls] == [(0, "onset"), (17280, "elapsed")]
+    assert not any(c.voice_runs for c in calls)
+
+
 def test_joined_runs_keep_one_file_and_all_seconds(tmp_path, monkeypatch):
     files = [(1, 2, 0.72), (1, 2, 0.36)]
     calls, _ = _read(tmp_path, monkeypatch, [6, 30, 54], [], files)
