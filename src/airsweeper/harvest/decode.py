@@ -177,6 +177,7 @@ _SCOPED_INPUTS = frozenset(
         "detectors/srd.py",
         "detectors/telemetry.py",
         "detectors/tones.py",
+        "detectors/weak_modes.py",
         "dvbt.py",
         "framing.py",
         "gen2.py",
@@ -385,6 +386,8 @@ def _scoped_inputs(name: str) -> set[str]:
         "listen-tetra-bsch": ("detectors/tetra.py",),
         "vdl2": ("detectors/reed_solomon.py",),
         "ils": ("detectors/amateur.py",),
+        # JS8 inherits examine from FT8, but defines its own sync pattern.
+        "js8": ("detectors/weak_modes.py",),
         "lj1200": ("listen_lj1200.py", "detectors/fourfsk.py"),
         "dmr-short-lc": ("listen_dmr.py", "detectors/fourfsk.py"),
     }
@@ -422,6 +425,8 @@ def _scoped_inputs(name: str) -> set[str]:
         "detectors/packet.py": ("detectors/hdlc.py", "detectors/reed_solomon.py"),
         "detectors/trunking.py": ("detectors/fourfsk.py",),
         "detectors/sondes.py": ("detectors/hdlc.py",),
+        "detectors/weak_modes.py": ("detectors/amateur.py", "detectors/ofdm.py"),
+        "detectors/ofdm.py": ("dvbt.py",),
         "detectors/widechirp.py": ("detectors/lora.py",),
         "detectors/dsc.py": ("detectors/hdlc.py",),
     }
