@@ -27,6 +27,24 @@ airsweeper listen 440 440.025 --in archive --in cuts --out channel-audio \
 
 The first command looks in the recordings under `--data` or `AIRSWEEPER_DATA` and writes MP3s under `calls`. The second command also searches two folders and restricts the input interval. Give the UTC offset in both times. The end is exclusive.
 
+## Check a broadcast block offline
+
+Use `airsweeper listen station MODE --rate-hz RATE FILE` on one centred block of
+little-endian complex float32 samples. Run `airsweeper listen station --help`
+for each mode's exact rate, length and alignment. The command does not tune
+a receiver. It prints one JSON result on success and exits non-zero without a
+result for an incomplete or unchecked block.
+
+For `dab`, give 209471 samples at 2048000 Hz. That covers one Mode I frame
+and enough of the next to find a complete Fast Information Channel. The
+command reports the ensemble ID and supported ensemble and service labels
+from checked blocks. It does not read programme audio or programme text.
+The sweep records only counts and label presence, not the names or ID.
+
+The mobile modes report a GSM frame number or an LTE or NR physical cell ID.
+They do not read user traffic. GSM timing was checked on private real recordings.
+The other checks used invented signals.
+
 ## Save analogue transmissions
 
 Choose a mode explicitly, for example `airsweeper listen 440 --mode amateur-fm`.

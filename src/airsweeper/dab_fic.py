@@ -31,13 +31,24 @@ def _carriers() -> NDArray[np.int64]:
     return np.array(order, np.int64)
 
 
-def _symbols(iq: NDArray[np.complex64]) -> NDArray[np.complex64] | None:
+FRAME = 196_608  # Mode I, 96 ms
+PREFIX = _NULL + 4 * _SYMBOL
+
+
+def null_offset(iq: NDArray[np.complex64]) -> int | None:
     """Find the quietest null with four whole symbols still to come."""
     stop = iq.size - 4 * _SYMBOL
     if stop < _NULL:
         return None
     energy = np.concatenate(([0.0], np.cumsum(np.abs(iq[:stop]) ** 2, dtype=np.float64)))
-    start = int(np.argmin(energy[_NULL:] - energy[:-_NULL])) + _NULL
+    return int(np.argmin(energy[_NULL:] - energy[:-_NULL]))
+
+
+def _symbols(iq: NDArray[np.complex64]) -> NDArray[np.complex64] | None:
+    offset = null_offset(iq)
+    if offset is None:
+        return None
+    start = offset + _NULL
     rows = iq[start : start + 4 * _SYMBOL].reshape(4, _SYMBOL)
     # Leave some guard on either side of the transform window. The phase
     # over the useful symbol gives the fractional part of the centre error.
@@ -126,19 +137,25 @@ def _label(group: bytes) -> tuple[int, bytes, bytes] | None:
     return extension, group[1:-18], group[-18:-2]
 
 
-def read(iq: NDArray[np.complex64]) -> dict[str, FactValue]:
-    """Return only checked block and label coverage from a Mode I cut at RATE."""
+def checked_blocks(iq: NDArray[np.complex64]) -> Iterator[bytes]:
+    """Yield only FIBs with a passing CRC from one Mode I frame at RATE."""
     steps = _symbols(iq)
     if steps is None:
-        return {}
-    checked = 0
-    ensembles: set[bytes] = set()
-    labels: set[bytes] = set()
-    services: set[bytes] = set()
+        return
     for row in _uncode(steps):
         block = row.tobytes()
         if crc_hqx(block[:30], 0xFFFF) ^ 0xFFFF != int.from_bytes(block[30:], "big"):
             continue
+        yield block
+
+
+def read(iq: NDArray[np.complex64]) -> dict[str, FactValue]:
+    """Return only checked block and label coverage from a Mode I cut at RATE."""
+    checked = 0
+    ensembles: set[bytes] = set()
+    labels: set[bytes] = set()
+    services: set[bytes] = set()
+    for block in checked_blocks(iq):
         checked += 1
         for kind, group in _groups(block):
             if kind == 0 and group[0] == 0 and len(group) in (5, 6):
