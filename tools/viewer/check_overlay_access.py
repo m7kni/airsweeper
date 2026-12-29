@@ -88,11 +88,24 @@ def exercise(page: Page, viewer: Viewer, keys_only: bool) -> None:
     expect(drawer).to_be_hidden()
     require(focused(menu), "Closing the drawer does not return to the header Menu")
 
+    # Focus Close before the real item reply supplies the panel title and controls.
+    page.evaluate("""() => {
+        const fetch = window.fetch;
+        const ready = new Promise(resolve => { window.releaseItem = resolve; });
+        window.fetch = async (...args) => {
+            if (String(args[0]).includes("/items/")) await ready;
+            return fetch(...args);
+        };
+    }""")
     press(first)
     expect(heading).to_be_focused()
-    shot("details")
+    expect(heading).to_have_text("Details")
     page.keyboard.press("Shift+Tab")
     expect(close).to_be_focused()
+    page.evaluate("window.releaseItem()")
+    expect(heading).not_to_have_text("Details")
+    expect(close).to_be_focused()
+    shot("details")
     behind = False
     for _ in range(5):
         page.keyboard.press("Shift+Tab")
