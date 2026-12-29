@@ -203,6 +203,12 @@ class Cleared:
         """The second of the recording at which a sample of the clip was heard."""
         return self.clip.first / self.source_rate + sample / self.clip.rate_hz
 
+    def utc_at(self, sample: int) -> datetime:
+        """Use the clip clock for absolute times, not the gap-free display offset."""
+        if self.archive:
+            return self.archive.utc_at(self.clip.first + sample)
+        return self.clip.start + timedelta(seconds=sample / self.clip.rate_hz)
+
     def inside(self, first: int, stop: int) -> tuple[int, int]:
         """Samples of the recording as samples of the clip, as far as it reaches."""
         a = (first - self.clip.first) * self.clip.rate_hz // self.source_rate
@@ -508,7 +514,7 @@ async def _direct(
                     archive.rate,
                     end - begin,
                     archive.scale,
-                    archive.start + timedelta(seconds=begin / archive.rate),
+                    archive.utc_at(begin),
                     archive.signature[0],
                     digest,
                     archive.side_digest,
@@ -1048,7 +1054,7 @@ def _range(one: Cleared, first: int, stop: int) -> dict[str, Any]:
     rate = one.source_rate
     a = one.clip.first + first * rate // one.clip.rate_hz
     b = one.clip.first - (-stop * rate // one.clip.rate_hz)
-    start = one.source_start + timedelta(seconds=one.second(first))
+    start = one.utc_at(first)
     seconds = (stop - first) / one.clip.rate_hz
     return {"first": a, "samples": b - a, "start": stamp(start), "seconds": seconds}
 
@@ -2191,7 +2197,7 @@ def _cut(root: Path, raw: _Raw, where: Where, low: int, high: int, step: Step) -
     if data.tell() != size:
         raise _bad_format()
     # Use the same millisecond precision as the catalogue, on the recording clock.
-    began = one.source_start + timedelta(seconds=one.second(first))
+    began = one.utc_at(first)
     start = began.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     made = Meta("cut", "cf32_le", mixer.rate_hz, centre, size // 8, start, "", usable_hz=high - low)
     # Build from scratch. Neither member names nor headers carry source identifiers.
