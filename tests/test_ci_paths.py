@@ -209,7 +209,7 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
         ),
         (
             ("src/airsweeper/live/dsp.py", "tests/live/test_dsp.py"),
-            {"ordinary", "database", "image"},
+            SMOKE - {"bench"},
         ),
         (
             ("src/airsweeper/listen/openvino_speech.py", "tests/test_openvino_speech.py"),

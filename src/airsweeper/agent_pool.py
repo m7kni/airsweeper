@@ -9,7 +9,7 @@ from dataclasses import replace
 from airsweeper import sources
 from airsweeper.config import Radio
 from airsweeper.plan import reach
-from airsweeper.roving import Tuner
+from airsweeper.roving import IncompatibleTuning, Tuner
 from airsweeper.sources import SourceError, lock
 from airsweeper.sources.session import IQChunk, SessionConfig, applied_config
 
@@ -18,6 +18,8 @@ class Claimed(Iterator[IQChunk]):
     """An exclusive live claim for one input, never a pre-empting planned claim."""
 
     def __init__(self, radio: Radio, config: SessionConfig) -> None:
+        if radio.rate_hz and config.rate_hz != radio.rate_hz:
+            raise IncompatibleTuning("sample rate differs from the configured radio rate")
         self._held = lock.Live(radio)
         try:
             self._owner = sources.open_source(radio, live=self._held)
@@ -29,8 +31,6 @@ class Claimed(Iterator[IQChunk]):
             self._held.publish(info)
             self._low, self._high = reach(radio, info)
             self._check(config.centre_hz)
-            if radio.rate_hz and config.rate_hz != radio.rate_hz:
-                raise SourceError("sample rate differs from the configured radio rate")
             self.usable = round(config.rate_hz * info.usable)
             self._stream = self._owner.start(config)
             self.config = applied_config(self._stream, config)
@@ -43,7 +43,7 @@ class Claimed(Iterator[IQChunk]):
 
     def _check(self, centre_hz: int) -> None:
         if not self._low <= centre_hz <= self._high:
-            raise SourceError("frequency outside configured radio coverage")
+            raise IncompatibleTuning("frequency outside configured radio coverage")
 
     def __next__(self) -> IQChunk:
         if self._closed:

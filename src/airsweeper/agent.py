@@ -21,27 +21,6 @@ if TYPE_CHECKING:
     from airsweeper.sources.session import SessionConfig, SourceSession
 
 
-def options(command: argparse.ArgumentParser) -> None:
-    """Require explicit invention or use of configured radios, never automatic access."""
-    choice = command.add_mutually_exclusive_group(required=True)
-    choice.add_argument("--synthetic", action="store_true")
-    choice.add_argument("--configured", action="store_true")
-    command.add_argument("--radio", metavar="LABEL")
-    command.add_argument("--discover", action="store_true", help="probe configured radios once")
-    command.add_argument("--centre-hz", type=int, default=100_000_000)
-    command.add_argument("--carrier-hz", type=int, default=100_001_000)
-    command.add_argument("--rate-hz", type=int)
-    command.add_argument("--gain", type=float)
-    command.add_argument("--pre-trigger-s", type=float)
-    command.add_argument("--history-bytes", type=int)
-    command.add_argument("--pinned", type=int, nargs=3, metavar=("A_HZ", "B_HZ", "RECORD_HZ"))
-    command.add_argument("--roving", type=Path, metavar="WATCHLIST")
-    command.add_argument("--chunks", type=int, default=32, help="input chunks for a pinned run")
-    command.add_argument(
-        "--packed-real", action="store_true", help="invent a double-rate real ADC for --pinned"
-    )
-
-
 def _say(**fields: object) -> None:
     sys.stdout.write(json.dumps(fields) + "\n")
     sys.stdout.flush()

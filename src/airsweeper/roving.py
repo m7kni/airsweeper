@@ -17,6 +17,10 @@ from airsweeper.sources.session import SessionConfig, SourceSession
 from airsweeper.sources.synthetic_session import SyntheticStream
 
 
+class IncompatibleTuning(SourceError):
+    """A receiver cannot take this watch but may still take another one."""
+
+
 @dataclass(frozen=True)
 class Tuner:
     """An inventory entry. Reserved and pinned radios never take sweep work."""
@@ -104,6 +108,7 @@ def sweep(
     or unplug as SourceError, never as a successful short read.
     """
     failed: dict[str, str] = {}
+    incompatible: set[tuple[int, str]] = set()
     last = ""
     pending = dict(enumerate(jobs))
     active: dict[Future[Meta], tuple[int, Tuner]] = {}
@@ -123,7 +128,14 @@ def sweep(
                     break
                 if radio.label in failed or radio.label in busy:
                     continue
-                chosen = next((i for i, job in pending.items() if job.allows(radio)), None)
+                chosen = next(
+                    (
+                        i
+                        for i, job in pending.items()
+                        if (i, radio.label) not in incompatible and job.allows(radio)
+                    ),
+                    None,
+                )
                 if chosen is not None:
                     last = radio.label
                     task = executor.submit(
@@ -142,7 +154,10 @@ def sweep(
                 try:
                     meta = task.result()
                 except SourceError as error:
-                    failed[radio.label] = str(error)
+                    if isinstance(error, IncompatibleTuning):
+                        incompatible.add((index, radio.label))
+                    else:
+                        failed[radio.label] = str(error)
                     pending = {index: jobs[index], **pending}
                 else:
                     yield radio, meta

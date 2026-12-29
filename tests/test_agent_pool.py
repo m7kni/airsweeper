@@ -56,9 +56,7 @@ gain = 7
 
 
 @pytest.mark.parametrize("by_rate", [True, False], ids=["rate", "coverage"])
-def test_dispatch_matches_tuning(
-    options: list[str], tmp_path: Path, by_rate: bool
-) -> None:
+def test_dispatch_matches_tuning(options: list[str], tmp_path: Path, by_rate: bool) -> None:
     """An unsuitable first watch must not rule out the receiver for the second."""
     radios = []
     tuners = []

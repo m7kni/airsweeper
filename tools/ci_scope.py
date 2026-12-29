@@ -242,10 +242,10 @@ def consumers(path: str, change: str) -> set[str]:
     if change == "M" and path in READERS:
         return {"ordinary", "image"}
 
+    # The agent now uses live.dsp, so DSP edits also need browser smoke.
     # The mock live radios use live.app._wav. Only the database suite starts
     # the radio service. The speech backend is launched by the offline CLI.
     if path in {
-        "src/airsweeper/live/dsp.py",
         "src/airsweeper/live/radio.py",
         "src/airsweeper/listen/openvino_speech.py",
     }:
