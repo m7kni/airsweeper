@@ -271,8 +271,9 @@ reader tries this form only on a marked block that fails the standard check, and
 vendor’s default word, which [DSD-FME](https://github.com/lwvmobile/dsd-fme/blob/audio_work/src/crypt-md5.c)
 publishes. It covers control blocks, data headers, privacy headers, voice headers and terminators.
 Such a row has `access_restricted`. This is not encryption, which is still read from the message
-itself. Embedded link control and multi-block headers of this form are not read. The data, privacy
-and voice headers have only been tested on made-up transmissions.
+itself. Embedded link control, multi-block control headers and confirmed data blocks of this form
+are not read, as neither DSD-FME nor US patent 8,914,699 B2 confirms their check. The data,
+privacy and voice headers have only been tested on made-up transmissions.
 
 On a system with a word of its own, every such message counts as a failed CRC, and the reader
 saves nothing of it. Clear signals with failures only point to this. Weak signals fail now and

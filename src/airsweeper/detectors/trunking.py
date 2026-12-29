@@ -276,7 +276,7 @@ class Trunking:
     """Signalling only. A call on a trunked system is named by the voice detector."""
 
     name = "trunking"
-    version = 2
+    version = 3
     scope = "channel"
     types = ("dmr-tier3", "p25-control", "mpt1327", "edacs", "smartnet")
     needs = ()
