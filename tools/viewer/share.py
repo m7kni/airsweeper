@@ -6,46 +6,58 @@ import re
 import sys
 from pathlib import Path
 
-# Each check runs both paths in both themes. Sum the gaps between passes and
-# scale the first check's three gaps by 4/3. Round median totals from four
-# successful CI runs to 5s. Omit checks that round to the default.
+# Median share-cost-v1 total_s (both paths and themes, excluding shared
+# snapshot setup) where present in five full CI groups. Use paired-runner
+# seconds, rounded to 5s. Only search ran solo, so multiply its median by
+# the same 1.25 used below before rounding. Omit checks at the default.
 DEFAULT_SECONDS = 20
 SECONDS = {
-    "alerts": 25,
-    "calls": 155,
-    "catalogue": 15,
+    "alerts": 35,
+    "analysis": 25,
+    "calls": 190,
+    "catalogue": 30,
     "chart_contrast": 15,
-    "collections": 15,
-    "coverage": 25,
+    "collections": 30,
+    "countrefresh": 35,
+    "coverage": 45,
     "day": 50,
-    "detail": 40,
-    "devices": 25,
-    "edits": 75,
-    "export": 95,
-    "follow": 30,
-    "frame": 15,
-    "identity": 85,
-    "journeys": 60,
-    "listening": 25,
-    "live": 115,
+    "detail": 70,
+    "devices": 30,
+    "edits": 115,
+    "export": 115,
+    "faro": 10,
+    "faro_delivery": 45,
+    "follow": 40,
+    "frame": 10,
+    "identity": 100,
+    "joined": 35,
+    "journeys": 80,
+    "listening": 35,
+    "listening_compare": 35,
+    "live": 130,
+    "map": 40,
     "matches": 15,
-    "measure": 30,
-    "names": 25,
-    "offline": 30,
-    "pictures": 15,
-    "player": 170,
-    "receptions": 25,
-    "recordings": 15,
-    "redecode": 40,
-    "release": 70,
-    "rowtext": 15,
-    "rules": 25,
-    "search": 310,
+    "measure": 50,
+    "messages": 25,
+    "names": 45,
+    "noise": 30,
+    "offline": 55,
+    "player": 185,
+    "receptions": 35,
+    "recording_strip": 75,
+    "redecode": 65,
+    "release": 80,
+    "responsive": 45,
+    "rules": 45,
+    "search": 410,
     "shell": 15,
-    "trunked": 70,
-    "unknown": 45,
-    "unusual": 15,
-    "workbench": 35,
+    "shortcuts": 10,
+    "suggestions": 30,
+    "sweep": 40,
+    "tips": 25,
+    "trunked": 130,
+    "unknown": 75,
+    "workbench": 55,
 }
 
 
@@ -62,7 +74,12 @@ def main() -> None:
         parser.error("share number exceeds the number of shares")
 
     names = [path.stem.removeprefix("check_") for path in Path("tools/viewer").glob("check_*.py")]
-    chosen = balanced_share(names, part, parts, SECONDS, DEFAULT_SECONDS)
+    # Only the seven-way matrix pairs processes on runners 2 to 4. Across
+    # five full groups their median job times were 496, 558 and 490 seconds
+    # against 391 for the solo runner. Use the smallest ratio, rounded down.
+    chosen = balanced_share(
+        names, part, parts, SECONDS, DEFAULT_SECONDS, first_speed=1.25 if parts == 7 else 1.0
+    )
     # No names would run everything. The recipe also expands names in a shell.
     if not chosen or not all(name.isidentifier() for name in chosen):
         parser.error("expected a non-empty share of valid check names")
