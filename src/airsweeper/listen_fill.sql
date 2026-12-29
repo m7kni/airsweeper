@@ -34,10 +34,16 @@ INSERT INTO event(id,t,sample_start,freq_hz,uid,event_key_bytes,recording_id,sec
 INSERT INTO document(event_id,t,freq_hz,protocol_id,text,text_hash)
  SELECT eid,t,hz,pid,v->>'text',substr(encode(sha256(convert_to(v->>'text','UTF8')),'hex'),1,32)::uuid
  FROM ready WHERE nullif(trim(v->>'text'),'') IS NOT NULL AND v->>'encrypted'='0';
-INSERT INTO call(event_id,status,slot,colour,mp3,audio_seconds) SELECT eid,coalesce(v->>'status','unknown'),(v->>'slot')::smallint,
+INSERT INTO call(event_id,status,slot,colour,mp3,audio_seconds,
+ observed_encrypted,observed_available,restricted,historical_reason)
+ SELECT eid,coalesce(v->>'status','unknown'),(v->>'slot')::smallint,
  CASE WHEN lower(protocol)='dmr' THEN
    coalesce(f->>'colour',substring(f->>'code' FROM '^CC (0?[0-9]|1[0-5])$'))::smallint
- END,v->>'mp3',(v->>'seconds')::real FROM ready WHERE kind='call';
+ END,CASE WHEN NOT coalesce((v->>'encrypted')::boolean,false) THEN v->>'mp3' END,(v->>'seconds')::real,
+ (v->>'observed_encrypted')::boolean,(v->>'observed_available')::boolean,
+ CASE WHEN v->>'historical_reason' IS NOT NULL THEN (v->>'encrypted')::boolean
+      ELSE (v->>'observed_encrypted')::boolean END,v->>'historical_reason'
+ FROM ready WHERE kind='call';
 -- An observation's own columns outlast its JSON, where a later reader can clear a value.
 INSERT INTO signal_group(label) SELECT DISTINCT coalesce(v->>'group_id',f->>'group_id') FROM ready
  WHERE coalesce(v->>'group_id',f->>'group_id') IS NOT NULL ON CONFLICT DO NOTHING;

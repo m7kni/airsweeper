@@ -77,6 +77,22 @@ when the command exits successfully. The status `total` counts jobs in this
 database. It must equal the selection count, not `plan_size`. Check that
 `omitted` matches the rest of the original plan.
 
+Keep the viewer, transcription, embedding and grouping jobs stopped until
+the checks below pass. On an offline plan, `load` runs the two copy passes
+in order: mark restricted copies, then confirm the clear ones. It repeats
+both checks without changes before committing the batch. If either finds
+more work, the transaction rolls back. Repeat the load after correcting the
+cause. Allow space for the transaction and its write-ahead log. `finalise`
+checks again before grouping. Do not run a separate grouping command
+between these steps.
+
+Compare `historical_calls` from the import with the historical call count
+from `finalise`. Both count calls, not recordings. Older accepted results may
+lack the observations needed to group a call. These calls keep their stored
+playback state. They appear in Calls with a separate count and are not
+regrouped. An ordinary load still needs both observations. Use a fresh
+database for migration 0100 and keep the previous search copy intact.
+
 Repeat the import with the same export after loading. It must find the exact
 same jobs and leave the new load marks intact. This detects a missing job
 that would not appear in the totals. The import checks foreign keys once

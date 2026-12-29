@@ -454,7 +454,7 @@ def test_receiver_route(tmp_path, played, reverse, same_recording):
             tuple(r)
             for r in db.execute("""SELECT m.copy_of IS NULL, m.gap_seconds
             FROM conversation_members m ORDER BY m.ordinal""")
-        ] == [(1, 0), (0, 0), (1, 1)]
+        ] == [(1, 0), (0, 0), (1, 1 if same_recording else 0.99)]
     args = ["listen", "conversations", "--database", str(path)]
     assert cli.main(args) == 0
     assert cli.main([*args, "--play", key, "--output", str(tmp_path / "out.mp3")]) == 0

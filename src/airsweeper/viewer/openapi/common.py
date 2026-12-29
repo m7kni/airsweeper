@@ -66,6 +66,7 @@ _FILTER = {
     "checked_clear": B | {"description": "Require a passed check and a clear item."},
     "call_visibility": enum("visible", "hidden", "all")
     | {"description": "Calls only. Without this filter, short and silent calls are included."},
+    "historical": B | {"description": "Limit results to historical calls. Off by default."},
     "routine": B | {"description": "Include routine frames. Off by default."},
 }
 _CHECKED = obj(state=S, checked=T)

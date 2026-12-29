@@ -196,6 +196,63 @@ def test_the_range_of_a_search_comes_back(world: World, client: TestClient) -> N
     assert ask(client, three, q='"not closed')["from"] is None
 
 
+def test_refresh_after_regroup(world: World, client: TestClient) -> None:
+    key = keys(world)["ex-lamp-three.mp3"]
+
+    def found(q="lantern"):
+        reply = client.get("/api/v1/search", params={"q": q})
+        assert reply.status_code == 200
+        return key in {item["key"] for item in reply.json()["items"]}
+
+    def metadata():
+        assert found("id:dmr-radio::EX-301"), "missing live party match"
+        assert found("EX-301")
+        assert not found("id:dmr-radio::EX-301 lantern")
+        assert not found("said:lantern")
+
+    def copied():
+        return world.pg.execute(
+            """SELECT b.copied FROM radio.batch b JOIN radio.event e
+            ON b.recording_id=e.recording_id AND b.decoder_id=e.decoder_id
+            WHERE e.event_key=%s""",
+            (key,),
+        ).fetchone()[0]
+
+    catch_up(world)
+    assert found()
+    assert found("id:dmr-radio::EX-301")
+    assert found("id:dmr-radio::EX-301 lantern")
+    assert found("said:lantern")
+    before = copied()
+    later = Recording("later", "EX-Receiver-3", calls.SIX, calls.CHANNEL)
+    later.add(
+        "calls",
+        "dmr",
+        **calls.lamp(
+            1.01, "later", source="EX-301", file="", encrypted=True, status="encrypted-skip"
+        ),
+    )
+    load(world, later)
+    group(world)
+    assert world.pg.execute(
+        "SELECT encrypted FROM radio.event WHERE event_key=%s", (key,)
+    ).fetchone() == (True,)
+    changed = copied()
+    assert changed > before, "recording version did not advance"
+    assert not found()
+    metadata()
+    catch_up(world)
+    assert not found()
+    metadata()
+    assert world.pg.execute(
+        """SELECT s.encrypted,s.transcript FROM viewer_derived.search_item s
+        JOIN radio.event e ON e.id=s.event WHERE e.event_key=%s""",
+        (key,),
+    ).fetchone() == (True, None)
+    group(world)
+    assert copied() == changed
+
+
 def test_an_encrypted_call_has_details_only(world: World, client: TestClient) -> None:
     [call] = ask(client, keys(world)["encrypted-skip"])["calls"]
     assert call["encrypted"] and call["audio"] == "encrypted"
@@ -323,7 +380,8 @@ def test_other_items_and_two_recordings(world: World, client: TestClient) -> Non
             e.uid,e.event_key_bytes,r.id,e.seconds,e.bandwidth_hz,e.snr_db,e.level_db,e.protocol_id,e.decoder_id,
             e.kind,e.checked,e.encrypted,e.frame_type,e.fields,e.raw
             FROM radio.event e,r WHERE e.event_key=%(key)s RETURNING id)
-        INSERT INTO radio.call(event_id,status) SELECT id,'audio' FROM e""",
+        INSERT INTO radio.call(event_id,status,observed_encrypted,observed_available,restricted)
+        SELECT id,'audio',false,false,false FROM e""",
         {"key": three},
     )
     both = ask(client, three)

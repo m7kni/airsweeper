@@ -15,6 +15,14 @@ from .leases import PlanError
 
 TRUST = """NOT EXISTS(SELECT FROM radio.harvest_control c WHERE c.plan=j.plan AND c.node=j.node AND c.hold_load)"""
 SOURCE = "encode(sha256(convert_to('recording:'||j.plan||':'||j.ordinal,'UTF8')),'hex')"
+RECEIPT = "jsonb_build_array(j.plan,j.ordinal,j.digest,j.artifact,j.legacy_id,j.attempt)"
+
+
+def without_observations(db):
+    """Only a completely absent relation identifies an older source layout."""
+    return not db.execute(
+        "SELECT 1 FROM sqlite_schema WHERE name='call_observations' COLLATE NOCASE"
+    ).fetchone()
 
 
 def initialise(pg):
@@ -51,11 +59,43 @@ def _dedicated(pg):
            recording_id int UNIQUE NOT NULL REFERENCES recording ON DELETE CASCADE,digest text NOT NULL)""")
 
 
+def _offline(pg, plan):
+    """Only the offline acceptance command installs receipts on a paused plan."""
+    if (
+        not plan
+        or not pg.execute("""SELECT 1 FROM pg_attribute
+            WHERE attrelid=to_regclass('radio.harvest_job')
+            AND attname='offline_receipt' AND NOT attisdropped""").fetchone()
+    ):
+        return False
+    return bool(
+        pg.execute(
+            "SELECT 1 FROM radio.harvest_job WHERE plan=%s AND offline_receipt IS NOT NULL LIMIT 1",
+            (plan,),
+        ).fetchone()
+    )
+
+
+def _check_copies(pg, *, apply=False):
+    from .mark_copies import correct
+
+    marked = confirmed = 0
+    if apply:
+        marked = sum(map(len, correct(pg, apply=True).values()))
+        confirmed = sum(map(len, correct(pg, apply=True, clear=True).values()))
+    for clear in (False, True):
+        if correct(pg, clear=clear):
+            raise PlanError("pending copy decisions; repeat the offline load")
+    return marked, confirmed
+
+
 def refresh(pg, plan, *, final=False, rollup=False):
     """Group live calls and refresh hourly counts at finalisation or a move batch boundary."""
     initialise(pg)
     with pg.transaction():
         pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+        if _offline(pg, plan):
+            _check_copies(pg)
         if final or rollup:
             if (
                 final
@@ -119,6 +159,7 @@ def _check_layout(path):
                 or db.execute("SELECT version FROM harvest_format").fetchall() != [(1,)]
             ):
                 raise PlanError(f"{path.name}: unsupported harvest layout")
+            return without_observations(db)
     except sqlite3.DatabaseError as exc:
         raise PlanError(f"{path.name}: unreadable harvest layout") from exc
 
@@ -169,12 +210,29 @@ def sidecars(results):
 
 
 def consume(pg, cfg, plan, legacy, load, ordinal=None):
-    """The recording and loaded mark commit together. One bad recording cannot block another."""
+    """Publish an offline batch only after both copy passes and their checks."""
+    if load:
+        initialise(pg)
+    offline = load and _offline(pg, plan)
+    # Individual recordings still use savepoints. No other connection can read
+    # restored calls or their media references between import and verification.
+    with pg.transaction() if offline else nullcontext():
+        if offline:
+            pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+        checked, failed, updated = _consume(pg, cfg, plan, legacy, load, ordinal, offline)
+        corrections = _check_copies(pg, apply=True) if offline else None
+    if corrections is not None:
+        print("copies marked", corrections[0], "confirmed", corrections[1])
+    print("loaded" if load else "verified", checked, "failed", failed, flush=True)
+    if updated:
+        print("topped up", updated)
+
+
+def _consume(pg, cfg, plan, legacy, load, ordinal, offline):
     snapshot = None
     checked = failed = updated = 0
     grouped = time.monotonic()
     if load:
-        initialise(pg)
         results = _jobs(pg, plan, ordinal)
     else:
         results = pg.execute(
@@ -214,13 +272,21 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
                     else bundles.private_copy(folder, digest, spool, cfg.get("floor_bytes", 0))
                 )
                 with context as local, pg.transaction():
-                    if not pg.execute(
-                        f"""SELECT 1 FROM radio.harvest_job j WHERE plan=%s AND ordinal=%s
-                       AND digest=%s AND (loaded IS NOT NULL)=%s AND {TRUST} FOR UPDATE""",
-                        (plan, i, digest, topup),
-                    ).fetchone():
+                    # Ordinary queues have no offline_receipt column. Read it only
+                    # from the locked job and recheck both file selectors too.
+                    job = pg.execute(
+                        f"""SELECT to_jsonb(j)->'offline_receipt' = {RECEIPT}
+                       FROM radio.harvest_job j WHERE plan=%s AND ordinal=%s
+                       AND state='done' AND digest=%s AND (loaded IS NOT NULL)=%s AND {TRUST}
+                       AND artifact IS NOT DISTINCT FROM %s::bigint
+                       AND legacy_id IS NOT DISTINCT FROM %s::bigint FOR UPDATE""",
+                        (plan, i, digest, topup, artifact, rid),
+                    ).fetchone()
+                    if not job:
                         continue
-                    _check_layout(local)
+                    if job[0] and not offline:
+                        raise PlanError("offline import started; repeat the load")
+                    old_layout = _check_layout(local)
                     key = hashlib.sha256(f"recording:{plan}:{i}".encode()).hexdigest()
                     listen_search.sync(
                         pg,
@@ -230,6 +296,7 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
                         part="events",
                         digest=digest,
                         sidecars=sidecars([(folder, digest)] if rid is None else []),
+                        historical=old_layout and job[0] is True,
                     )
                     pg.execute(
                         """UPDATE radio.harvest_job SET loaded=coalesce(loaded,clock_timestamp()),
@@ -254,19 +321,20 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
                 (error, plan, i, digest, topup),
             )
             failed += 1
-        if load and time.monotonic() - grouped >= 3600:
+        if load and not offline and time.monotonic() - grouped >= 3600:
             refresh(pg, plan)
             grouped = time.monotonic()
-    print("loaded" if load else "verified", checked, "failed", failed, flush=True)
-    if updated:
-        print("topped up", updated)
+    return checked, failed, updated
 
 
 def compare(pg, cfg, plan, legacy, clips_path):
     """Read the sealed stores again and compare every kind for each independent source."""
     initialise(pg)
 
+    historical = 0
+
     def check(path, rid, key):
+        nonlocal historical
         with bundles.immutable(path) as db:
             expected = tuple(
                 db.execute(f"SELECT count(*) FROM {table} WHERE recording=?", (rid,)).fetchone()[0]
@@ -276,8 +344,10 @@ def compare(pg, cfg, plan, legacy, clips_path):
             """SELECT count(*) FILTER(WHERE e.kind='call'),count(*) FILTER(WHERE e.kind IN ('message','frame')),
             count(*) FILTER(WHERE e.kind='signal')
             +(SELECT count(*) FROM burst b WHERE b.recording_id=i.recording_id),i.loader,
-            (SELECT setup->'clip_repeats' FROM recording WHERE id=i.recording_id)
-           FROM harvest_source i LEFT JOIN event e USING(recording_id) WHERE i.source=%s
+            (SELECT setup->'clip_repeats' FROM recording WHERE id=i.recording_id),
+            count(c.historical_reason)
+           FROM harvest_source i LEFT JOIN event e USING(recording_id)
+           LEFT JOIN call c ON c.event_id=e.id AND e.kind='call' WHERE i.source=%s
            GROUP BY i.source,i.recording_id,i.loader""",
             (hashlib.sha256(key.encode()).hexdigest(),),
         ).fetchone()
@@ -287,6 +357,7 @@ def compare(pg, cfg, plan, legacy, clips_path):
             expected = tuple(n - repeated for n, repeated in zip(expected, actual[4], strict=True))
         if not actual or actual[:3] != expected:
             raise PlanError("recording totals differ")
+        historical += actual[5]
         return expected
 
     totals = [0, 0, 0]
@@ -313,3 +384,4 @@ def compare(pg, cfg, plan, legacy, clips_path):
                 values = check(clips_path, rid, f"clips:{plan}:{rid}")
                 totals = [a + b for a, b in zip(totals, values, strict=True)]
     print("calls", totals[0], "messages", totals[1], "signals", totals[2])
+    print("historical calls", historical)

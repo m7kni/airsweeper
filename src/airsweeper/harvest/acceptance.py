@@ -183,6 +183,8 @@ def _identity(db, row):
 
 def _verify(selected, root, legacy):
     snapshot = None
+    historical = 0
+    legacy_counts = {}
     seen = set()
     for i, row in selected.items():
         label = f"{i}/{row['artifact']}/harvest.db" if row["legacy_id"] is None else "--legacy"
@@ -211,6 +213,16 @@ def _verify(selected, root, legacy):
                 if first and db.execute("PRAGMA foreign_key_check").fetchone():
                     raise PlanError("inconsistent result store")
                 uid = _identity(db, row)
+                if row["legacy_id"] is None:
+                    if replica.without_observations(db):
+                        historical += db.execute("SELECT count(*) FROM calls").fetchone()[0]
+                else:
+                    # Scan a shared snapshot once, counting only selected recordings.
+                    if first and replica.without_observations(db):
+                        legacy_counts = dict(
+                            db.execute("SELECT recording,count(*) FROM calls GROUP BY recording")
+                        )
+                    historical += legacy_counts.get(row["legacy_id"], 0)
             if uid in seen:
                 raise PlanError("repeated recording identity")
             seen.add(uid)
@@ -218,12 +230,13 @@ def _verify(selected, root, legacy):
             raise PlanError(f"cannot verify {label} at ordinal {i}: {exc}") from exc
         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
             raise PlanError(f"cannot verify {label} at ordinal {i}") from exc
+    return historical
 
 
 def restore(pg, cfg, plan, entries, raw, path, expected, legacy):
     """Validate all sources first. Install only the winners or confirm an exact repeat."""
     selected = _read(path, expected, plan, cfg["release"], raw, entries)
-    _verify(selected, Path(cfg["results"]) / plan, legacy)
+    historical = _verify(selected, Path(cfg["results"]) / plan, legacy)
     with pg.transaction():
         exists, jobs_table = pg.execute(
             "SELECT to_regclass('radio.harvest_plan'),to_regclass('radio.harvest_job')"
@@ -260,3 +273,22 @@ def restore(pg, cfg, plan, entries, raw, path, expected, legacy):
         wanted = [tuple(selected[i][key] for key in _RECEIPT) for i in sorted(selected)]
         if controls != [("", "pause", False)] or jobs != wanted:
             raise PlanError("existing plan does not match acceptance export")
+        # This optional queue column is installed only by the offline command. A
+        # new attempt or a different recording in the same store must not inherit it.
+        if not pg.execute("""SELECT 1 FROM pg_attribute WHERE attrelid='radio.harvest_job'::regclass
+                AND attname='offline_receipt' AND NOT attisdropped""").fetchone():
+            pg.execute(
+                "ALTER TABLE radio.harvest_job ADD COLUMN IF NOT EXISTS offline_receipt jsonb"
+            )
+        pg.execute(
+            f"""UPDATE radio.harvest_job j SET offline_receipt={replica.RECEIPT}
+            WHERE plan=%s AND offline_receipt IS NULL""",
+            (plan,),
+        )
+        if pg.execute(
+            f"""SELECT 1 FROM radio.harvest_job j WHERE plan=%s
+            AND offline_receipt IS DISTINCT FROM {replica.RECEIPT} LIMIT 1""",
+            (plan,),
+        ).fetchone():
+            raise PlanError("existing offline receipt does not match acceptance export")
+    return historical

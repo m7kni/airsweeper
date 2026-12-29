@@ -96,7 +96,7 @@ export function question(filters) {
       else if (name === "freq") add("frequencies", frequency(value));
       else if (name === "id") add("identities", value.split(":").length === 3 ? { id: value } : { value });
       else if (name === "from" || name === "to" || name === "message_group" || name === "call_visibility") once(name, name, value);
-      else if (name === "encrypted" || name === "routine" || name === "checked_clear") {
+      else if (["encrypted", "routine", "historical", "checked_clear"].includes(name)) {
         once(name, name, Object.hasOwn(FLAGS, value) ? FLAGS[value] : refuse(`The filter ${name} is yes or no.`));
       } else if (name.startsWith("field.")) add("fields", { name: name.slice(6), value });
       else refuse(`Search has no filter called ${name}.`);
@@ -152,6 +152,7 @@ export function describe(name, value) {
   if (name === "mode") return value === "fuzzy" ? "Fuzzy" : value;
   if (name === "encrypted") return FLAGS[value] ? "Encrypted" : "Not encrypted";
   if (name === "call_visibility") return value === "visible" ? "Without short and silent calls" : value === "hidden" ? "Hidden calls" : "All calls";
+  if (name === "historical") return FLAGS[value] ? "Historical calls only" : "Any history";
   if (name === "routine") return FLAGS[value] ? "With routine frames" : "Without routine frames";
   if (name === "from" || name === "to") return `${NAMES[name]} ${Number.isNaN(Date.parse(value)) ? value : full(value)}`;
   const [low, high] = value.split("..");
@@ -291,11 +292,12 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   const notes = h("div");
   const total = h("b", { class: "count", role: "status" });
   const hidden = h("span", { class: "hidden-count" });
+  const historical = callList && h("span", { class: "historical-count quiet small", role: "status" });
   const news = h("span", { class: "news", role: "status" });
   const all = check("", { on: { change: (event) => pickAll(event.target.checked) }, "data-name": "select all" });
   const acts = h("div", { class: "with", role: "group", "aria-label": "Do something with the items", hidden: true });
   const bar = h("div", { class: "rbar" },
-    h("div", { class: "rline" }, total, hidden,
+    h("div", { class: "rline" }, total, hidden, historical,
       ctx.address.screen !== "search" && anchor("Open in Search", to("search", filters), { cls: "btn small" })),
     h("div", { class: "rline" }, all, news), acts);
   const columns = grid && [...grid.columns, { label: "Select", cell: pickBox }];
@@ -314,7 +316,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
 
   const begin = () => ({
     after: undefined, shown: 0, want: restoring?.depth || PAGE, held: false, back: null, behind: false, loading: false, empty: null, reply: null, trouble: null,
-    omitted: { state: "pending" }, count: { state: "pending" }, routine: { state: "pending" }, news: "", due: Date.now() + LOOK_AGAIN,
+    historical: { state: "pending" }, omitted: { state: "pending" }, count: { state: "pending" }, routine: { state: "pending" }, news: "", due: Date.now() + LOOK_AGAIN,
   });
 
   // ---- The filters in use
@@ -419,6 +421,13 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
         : `${count(left.count)}${more}${left.state === "working" ? " so far" : ""} ${left.count === 1 ? "call" : "calls"} hidden`;
       redraw(() => hidden.replaceChildren(...(left.state === "failed"
         ? ["Hidden calls not counted", again("omitted", "Count hidden calls again")].filter(Boolean) : [label])));
+      const old = run.historical;
+      const suffix = { working: " so far", "at least": "+", stale: " (out of date)" }[old.state] || "";
+      const history = old.state === "pending" ? "Counting historical calls…"
+        : `${count(old.count)}${suffix} historical ${old.count === 1 ? "call" : "calls"}${old.count ? ": grouping not available" : ""}`;
+      redraw(() => historical.replaceChildren(...(old.state === "failed"
+        ? ["Historical calls not counted", again("historical", "Count historical calls again")].filter(Boolean) : [history])));
+      historical.dataset.state = old.state;
     } else redraw(() => hidden.replaceChildren(...(words
       ? [`${count(left.count)}${more} routine ${left.count === 1 ? "frame" : "frames"} hidden`, button("Show them", () => show((now) => ({ ...now, routine: "yes" })), { cls: "link", name: "show routine frames" })]
       : left.state === "failed" ? ["Routine frames not counted", again("routine", "Count again the routine frames")].filter(Boolean) : [])));
@@ -636,9 +645,10 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     drawCounts();
     reckon("count");
     reckon(callList ? "omitted" : "routine");
+    if (callList) reckon("historical");
   }
 
-  /** Ask for one of the two counts until it is there. Each goes on its own, so that one that waits is
+  /** Ask for one count until it is there. Each goes on its own, so that one that waits is
    *  always one that was asked for. */
   async function reckon(name) {
     const mine = live;
@@ -646,7 +656,8 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     if (!mine || mine.counting.has(name)) return;
     mine.counting.add(name);
     const extra = name === "routine" ? { routine: 1 } : {};
-    const asked = name === "omitted" ? { ...filters, call_visibility: "hidden" } : filters;
+    const asked = name === "omitted" ? { ...filters, call_visibility: "hidden" }
+      : name === "historical" ? { ...filters, historical: "yes" } : filters;
     while (waits()) {
       let found;
       try {

@@ -63,7 +63,8 @@ def fill(pg: Any, key: str, kind: str) -> None:
         pg.execute(f"DELETE FROM radio.{table} WHERE event_id=%s", (event,))
     values = {"id": event, "key": key}
     for statement in (
-        "INSERT INTO radio.call(event_id,status,slot,colour) VALUES(%(id)s,'encrypted',2,7)",
+        """INSERT INTO radio.call(event_id,status,slot,colour,observed_encrypted,
+            observed_available,restricted) VALUES(%(id)s,'encrypted',2,7,true,false,true)""",
         """INSERT INTO radio.position(event_id,t,geog,altitude_m,speed_kmh,course_deg,format)
             SELECT id,t,ST_SetSRID(ST_MakePoint(11.0625,33.0625),4326)::geography,4321.5,765.5,234.5,
             'example' FROM radio.event WHERE id=%(id)s""",

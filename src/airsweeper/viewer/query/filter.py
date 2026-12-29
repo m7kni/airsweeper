@@ -231,6 +231,7 @@ _SINGLE: dict[str, Callable[[Any, str], Any]] = {
     "message_group": _one_of(GROUPS),
     "checked_clear": _flag,
     "call_visibility": _one_of(("visible", "hidden", "all")),
+    "historical": _flag,
     "routine": _flag,
 }
 _PYTHON = {"from": "start", "to": "end"}  # "from" cannot be a name in Python
@@ -263,6 +264,7 @@ class Filter:
     seconds: Range | None = None
     encrypted: bool | None = None
     call_visibility: str | None = None
+    historical: bool = False  # only calls for which grouping is unavailable
     message_group: str | None = None  # messages, address-only pages, pager batches or reports
     checked_clear: bool = False
     routine: bool = False  # show routine frames too

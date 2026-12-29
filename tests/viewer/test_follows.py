@@ -140,8 +140,9 @@ def test_busy_grouped_calls(world: World, monkeypatch) -> None:
     catch_up(world)
     group(world)
     _fill(world, 30000)
-    world.pg.execute("""INSERT INTO radio.call(event_id,status,mp3)
-        SELECT id,'audio','example.mp3' FROM radio.event ON CONFLICT DO NOTHING""")
+    world.pg.execute("""INSERT INTO radio.call(
+        event_id,status,mp3,observed_encrypted,observed_available,restricted)
+        SELECT id,'audio','example.mp3',false,true,false FROM radio.event ON CONFLICT DO NOTHING""")
     world.pg.execute("""INSERT INTO radio.conversation_members(conversation,ordinal,call)
         SELECT conversation,ordinal+e.id,e.id FROM radio.conversation_members CROSS JOIN radio.event e
         WHERE e.id<>call""")
