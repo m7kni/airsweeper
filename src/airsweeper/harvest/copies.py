@@ -42,10 +42,16 @@ class Reading:
     colour: int | None = None
     group: bool | None = None
     evidence: str | None = None
+    voice_runs: tuple[tuple[float, float], ...] = ()
+
+    @property
+    def intervals(self) -> tuple[tuple[float, float], ...]:
+        """Observed recording times, or the original interval for untimed and older rows."""
+        return self.voice_runs or ((self.start, self.stop),)
 
     @property
     def stop(self) -> float:
-        return self.start + self.seconds
+        return self.voice_runs[-1][1] if self.voice_runs else self.start + self.seconds
 
     @property
     def window(self) -> bool:
@@ -89,6 +95,7 @@ def reading(row: dict, rate: int) -> Reading:
         row.get("colour"),
         row.get("group"),
         row.get("privacy_evidence"),
+        tuple((start, end) for start, end in row.get("voice_runs", ())),
     )
 
 
@@ -103,7 +110,16 @@ def _same(a: Reading, b: Reading) -> bool:
     if not _carrier(a, b):
         return False
     first, second = sorted((a, b), key=lambda one: one.start)
-    shared = min(a.stop, b.stop) - second.start
+    # A single file may contain several disjoint runs. Only time shared
+    # on air counts towards the overlap, never the pauses between runs.
+    if a.voice_runs or b.voice_runs:
+        shared = sum(
+            max(0, min(end, stop) - max(start, begin))
+            for start, end in a.intervals
+            for begin, stop in b.intervals
+        )
+    else:
+        shared = min(a.stop, b.stop) - second.start
     if shared > 0 and shared >= SHARE * min(a.seconds, b.seconds):
         return True
     # A missing duration can put both starts on the cut. Either reading can
@@ -128,7 +144,9 @@ def _signalled(mark: Reading, call: Reading) -> bool:
         return False
     if mark.burst:  # such as the header before the speech
         last = max(mark.start, mark.stop - BURST)  # the start of the last burst, as of the first
-        return call.start - MARGIN <= last and mark.start <= call.stop + MARGIN
+        return any(
+            start - MARGIN <= last and mark.start <= end + MARGIN for start, end in call.intervals
+        )
     return _same(mark, call)
 
 

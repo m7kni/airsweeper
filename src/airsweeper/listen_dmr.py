@@ -1955,12 +1955,14 @@ def _placements(call, runs, first):
                 break
 
 
-def locate_voice(calls, rows, first):
+def locate_voice(calls, rows, tx):
     """Move only WAVs with one possible start in every ordered placement on their slot."""
     if not isinstance(rows, _Rows):
         return calls
     for slot, syncs in rows.voice_sync.items():
-        indices = [i for i, c in enumerate(calls) if c.wav and c.slot == slot]
+        # The decoder can already have withheld a file. Its place in the
+        # sequence still belongs to that call, never to its neighbour.
+        indices = [i for i, c in enumerate(calls) if c.basis != "range" and c.slot == slot]
         if not indices or not syncs:
             continue
         runs = _voice_runs(syncs, rows, slot)
@@ -1969,7 +1971,7 @@ def locate_voice(calls, rows, first):
         choices = []
         earliest = 0
         for i in indices:
-            options = [p for p in _placements(calls[i], runs, first) if p[0] >= earliest]
+            options = [p for p in _placements(calls[i], runs, tx.first) if p[0] >= earliest]
             if not options:
                 break
             earliest = min(p[1] for p in options)
@@ -1979,15 +1981,33 @@ def locate_voice(calls, rows, first):
             for i, options in reversed(choices):
                 possible = [p for p in options if p[1] <= latest]
                 latest = max(p[0] for p in possible)
-                if len(possible) == 1 and calls[i].basis in ("elapsed", "onset"):
-                    calls[i] = replace(calls[i], sample=possible[0][2], basis="frame")
+                if len(possible) != 1:
+                    continue
+                start, end, sample = possible[0]
+                call = calls[i]
+                if call.basis in ("elapsed", "onset"):
+                    call = replace(call, sample=sample, basis="frame")
+                # Keep the exact same non-overlapping assignment for timing and
+                # attribution. A link may time the file before its first A burst.
+                spans = []
+                for sync, count, _ in runs[start:end]:
+                    at = tx.first + sync - 54 * SPS
+                    stop = min(tx.stop, at + round(count * 0.36 * RATE))
+                    spans.append((at, stop))
+                calls[i] = replace(call, voice_runs=tuple(spans))
     return calls
+
+
+def _intervals(call):
+    return call.voice_runs or ((call.sample, call.sample + round(call.seconds * RATE)),)
 
 
 def _can_take_link(call, sample, link):
     # Allow two slot cycles for the vocoder's estimated WAV onset and end.
     margin = round(0.12 * RATE)
-    if not call.sample - margin <= sample <= call.sample + round(call.seconds * RATE) + margin:
+    if not (call.basis == "link" and sample == call.sample) and not any(
+        start - margin <= sample <= end + margin for start, end in _intervals(call)
+    ):
         return False
     return matches_identity(call, link)
 
@@ -2169,7 +2189,9 @@ def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
     # there is exactly one unowned, fully identified header at that sample.
     timeline = {}
     for call in decoded:
-        timeline[call.sample] = timeline[call.sample + round(call.seconds * RATE)] = None
+        timeline[call.sample] = None
+        for start, end in _intervals(call):
+            timeline[start] = timeline[end] = None
 
     def assign(delay, link, candidates):
         sample = round(delay * RATE)

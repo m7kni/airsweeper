@@ -82,6 +82,7 @@ def test_ambiguous_runs_keep_elapsed(tmp_path, monkeypatch):
     files = [(1, 2, 0.36), (1, 2, 0.36)]
     calls, _ = _read(tmp_path, monkeypatch, [6, 30, 54], [], files)
     assert [(c.sample, c.basis) for c in calls] == [(0, "onset"), (17280, "elapsed")]
+    assert not any(c.voice_runs for c in calls)
 
 
 def test_known_other_pair_excludes_first_run(tmp_path, monkeypatch):
@@ -144,6 +145,8 @@ def test_disjoint_voice_times(tmp_path, monkeypatch, layout):
         assert clear["file"] and clear["encrypted"] is False
         assert not restricted["file"] and restricted["encrypted"]
         assert clear["seconds"] == restricted["seconds"] == 1.8
+        [early], [late] = clear["voice_runs"], restricted["voice_runs"]
+        assert early[1] < 3 and late[0] > 19
         return
     if layout == "pause":
         call, burst = calls

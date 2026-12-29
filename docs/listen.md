@@ -970,8 +970,12 @@ For dsd-fme a unique checked DMR link header takes precedence (`time_basis=link`
 Otherwise the reader uses the first voice burst (`time_basis=frame`) when the
 slot, file order, audio length and any known caller details give just one start.
 A WAV can cover several runs separated by pauses. It stays one file timed from
-the first run. Its duration counts audio, not the gaps, so it cannot locate
-individual words or later runs on the recording clock.
+the first run. Its duration counts audio, not the gaps. For a unique placement
+the database also keeps `voice_runs`, pairs of start and stop times in seconds
+from the start of the recording. The reader checks timed indications against
+each run separately. An indication on any run applies to the whole file.
+The harvest compares copies by overlap between runs, not across the pauses.
+Rows without run times keep the original start and duration estimate.
 
 Where the start is uncertain, and for other dsd-fme modes, the first call
 follows RF onset or the first sync after a long carrier. Later WAVs in a slot

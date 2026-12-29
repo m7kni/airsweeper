@@ -56,6 +56,7 @@ class Call:
     basis: str = "onset"
     frames: bytes = field(default=b"", repr=False)
     burst: bool = False  # an indication in one burst, which has no speech and belongs to no call
+    voice_runs: tuple[tuple[int, int], ...] = ()  # observed DMR intervals on the channel clock
 
 
 class Decoder(Protocol):
@@ -321,7 +322,7 @@ def _locate(
             call = replace(call, sample=starts[0], basis="link")
         timed.append(call)
     if tx.mode == "dmr":
-        timed = listen_dmr.locate_voice(timed, dmr_rows, tx.first)
+        timed = listen_dmr.locate_voice(timed, dmr_rows, tx)
     placed = []
     for fix in fixes:
         offsets = samples.get((fix.latitude, fix.longitude), [])
