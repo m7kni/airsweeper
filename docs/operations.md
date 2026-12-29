@@ -340,12 +340,29 @@ as separate fields. The hopping reader estimates the centre from the
 alternating preamble, even when one tone dominates the payload.
 Both packet readers have been tested on real and synthetic recordings.
 
-Three FSK readers keep private partial messages with no check. Use
+The Manchester reader accepts 6, 14 or 17 octets followed by CRC-8. It
+retains no message content. The telemetry reader can tune to either tone
+when both fit in the channel. It rejects an inverted starting carrier.
+The repeated PPM reader counts a continuous pulse train once across a
+one-second boundary. A quiet gap separates nearby transmissions.
+
+For `packet-paired-2400` a valid sum and plausible temperatures suggest
+a room thermostat. The measurements are room temperature, setback and
+active setpoint in °C. The `mains-energy` reader recognises the myenergi
+link. It reports plausible voltage and frequency where the layout is
+known. The power fields remain uncertain.
+
+Three FSK readers keep private partial messages without a full check. Use
 `packet-slotted-fsk` for repeated slots, `packet-countdown-fsk` for a descending
 four-bit count and `packet-repeated-block-fsk` for repeated six-byte blocks.
 Choose a channel width of 22, 180 and 49 kHz respectively. They report no
 identity or physical reading. A missing interval means the reader could not
 confirm the next packet in the expected window.
+
+For countdown packets, `crc_high_passed` compares the last octet with the
+high byte of CRC-16/IBM-3740 over the 13 octets after sync. Count true
+and false values separately. Either result keeps the row measured.
+These readers have been exercised on real and synthetic recordings.
 
 The repeated block reader names a weekly heating programmer when all
 seven days contain three valid on/off pairs in time order, or when at most

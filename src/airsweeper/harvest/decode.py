@@ -168,6 +168,7 @@ _SCOPED_INPUTS = frozenset(
         "detectors/fast_pair.py",
         "detectors/hdlc.py",
         "detectors/lora.py",
+        "detectors/mains.py",
         "detectors/modes.py",
         "detectors/packet.py",
         "detectors/polled_fsk.py",

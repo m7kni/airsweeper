@@ -502,8 +502,16 @@ def pattern(rng: np.random.Generator, *, bad: bool = False) -> IQ:
     return gfsk(bits, 5, 500_000, 46_000, 0.5)
 
 
-def paired_slow(rng: np.random.Generator, *, bad: bool = False, lead: bool = True) -> IQ:
+def paired_slow(
+    rng: np.random.Generator,
+    *,
+    bad: bool = False,
+    lead: bool = True,
+    temperatures: tuple[int, int, int] | None = None,
+) -> IQ:
     body = list(rng.bytes(11))
+    if temperatures is not None:
+        body[4:10] = b"".join(value.to_bytes(2, "little") for value in temperatures)
     lead_bits = _bits([0xAA] * 3) if lead else random_bits(rng, 24)
     bits = np.concatenate([lead_bits, _bits([0x2D, 0xD4, *body, (sum(body) % 256) ^ int(bad)])])
     return gfsk(bits, 160, 384_000, 63_500, 0)

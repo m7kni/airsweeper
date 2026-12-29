@@ -84,7 +84,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Length-prefixed 30 kbaud bursts | good | synthetic recordings | - | Framing measures the size. Distinct CRC-8/MAXIM-DOW agreements across the entire recording can confirm the format. The first two bytes are unprotected. |
 | Paired 5 kbaud bursts | good | synthetic recordings | - | Long and short bursts with separate clock fits, repeated on a half-second grid. Format measured, no checksum. |
 | Repeated 24-bit pulse positions | misses some | synthetic recordings | - | Three matching rows with short pulses and a longer separator. Format measured, no checksum. |
-| Repeated 36-bit pulse positions | misses some | synthetic recordings | - | Three matching rows with half-millisecond pulses. Format measured, no checksum. |
+| Repeated 36-bit pulse positions | misses some | real and synthetic recordings | - | Three matching rows with half-millisecond pulses. Format measured, no checksum. |
 
 ## calling
 
@@ -219,7 +219,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| Mains energy device link | good | real and synthetic recordings | Independent receiver confirmed length 38 on air. Length 56 tested on invented signals only. | Binary FSK with an alternating preamble, a fixed sync word, a supported frame length and a valid CRC-16. Only the frame type and plausible mains readings are reported. |
+| myenergi mains energy link | good | real and synthetic recordings | Independent receiver confirmed length 38 on air. Length 56 tested on invented signals only. | The myenergi link uses binary FSK with an alternating preamble, a fixed sync word, a supported frame length and a valid CRC-16. Only the frame type and plausible mains readings are reported. |
 
 ## modes
 
@@ -334,19 +334,19 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | CC1101-style packet at 76800 baud | good | synthetic recordings | - | A repeated sync word, PN9 whitening and CRC-16/CMS. The sync value and body are discarded. |
 | E9CA packet at 10000 baud | good | synthetic recordings | - | A packet with a repeated E9CA sync word, PN9 whitening and a 16-bit radio checksum. Several products can use this framing. |
 | Hopping packet at 23000 baud | good | synthetic recordings | - | A 64-byte packet with Si443x sync and CRC-16/ARC. A packet on one channel identifies the format. It cannot establish the hop sequence. |
-| FSK telemetry with 2504 prefix | good | synthetic recordings | - | A 128-bit frame at 100000 baud with alternating training symbols and a relationship between three fields. No checksum is known. |
+| FSK telemetry with 2504 prefix | good | real and synthetic recordings | - | A 128-bit frame at 100000 baud with alternating training symbols and a relationship between three fields. The countdown reader tests the high byte of a CRC-16 and keeps the frame measured. |
 | FSK device | good | synthetic recordings | - | A sensor, alarm or remote control that sends short bursts of data by shifting between two frequencies. |
 | KNX RF Ready | good | synthetic recordings | - | Building controls such as switches, blinds and lighting. These telegrams share the wireless M-Bus S-mode waveform but carry a KNX link header. |
-| 433.92 MHz packet at 7812.5 bit/s | good | synthetic recordings | - | Two tones carry Manchester pairs behind a mark that breaks the pair rule. A CRC-8 checks 14 or 17 octets. The product and the meaning of the octets are unknown. |
+| 433.92 MHz packet at 7812.5 bit/s | good | real and synthetic recordings | - | Two tones carry Manchester pairs behind a mark that breaks the pair rule. A CRC-8 checks 6, 14 or 17 octets. The product and the meaning of the octets are unknown. |
 | EN 13757 format A at 2400 baud | good | synthetic recordings | - | Mode N sync and a separate CRC-16 for each block. The counts show how many blocks passed, including the first. |
 | EN 13757 mode N format B | good | synthetic recordings | - | The format B marker and a checksum over a complete frame at 2400 or 4800 baud. No readings are kept. |
 | On-off keyed device | misses some | synthetic recordings | - | A device that sends data by switching its carrier on and off. Some remotes and other devices use the same unchecked pulse code, so the code alone does not tell them apart. The older benchmark reports 100% for on-off keyed devices at 15 dB. A later run of just these two types at 15 dB named 22 of 40 on-off keyed devices and 40 of 40 remote controls correctly. The other 18 on-off keyed devices were named as likely remotes. |
-| Paired tones at 2400 baud | good | synthetic recordings | - | Two tones 127 kHz apart, an alternating lead, a sync word and eleven bytes followed by their sum modulo 256. The product is unknown. |
+| Paired tones at 2400 baud | good | real and synthetic recordings | - | Two tones 127 kHz apart, an alternating lead, a sync word and eleven bytes followed by their sum modulo 256. The packet reader recognises room thermostats by three plausible temperature readings. |
 | Paired-tone packet at 19200 baud | good | synthetic recordings | - | Two tones 72 kHz apart, an alternating lead and 42 bytes after the size byte. CRC-16/IBM-3740 checks the size and body. The product is unknown. |
 | RAMSES II | good | synthetic recordings | rtl_433 | Heating controls in the evohome family. Serial framing, Manchester coding, length and byte sum identify the message class. |
 | Si443x packet radio | good | synthetic recordings | - | Packets with a RadioHead RH_RF22 layout at 9600 or 4800 baud. The slower format can have a fixed length. The product is unknown. |
 | Sigfox | good | synthetic recordings | - | A very slow and very narrow message from a sensor or tracker, sent three times to reach far. |
-| 433.916 MHz telemetry sensor | good | synthetic recordings | - | An initial carrier followed by Manchester pairs and a CRC-8/MAXIM-DOW check. The product and the meaning of the fields are unknown. |
+| 433.916 MHz telemetry sensor | good | real and synthetic recordings | - | An initial carrier followed by Manchester pairs and a CRC-8/MAXIM-DOW check. The product and the meaning of the fields are unknown. |
 | Toyota-type tyre pressure sensor | good | synthetic recordings | rtl_433 | A tyre sensor report with a CRC and a second, inverted copy of the pressure field. The reading is discarded. |
 | V.23 data with CRC-16/KERMIT | good | synthetic recordings | - | A short serial frame at 1200 baud, sent as two audio tones on FM. Its checksum covers the data after the start character. |
 | Wireless M-Bus | good | synthetic recordings | - | Readings from a water, heat, gas or electricity meter, or a smoke alarm, sent every few seconds or minutes. |

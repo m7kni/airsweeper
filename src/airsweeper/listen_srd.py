@@ -9,7 +9,7 @@ from airsweeper.listen_bursts import spans as transmissions
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_srd"
-VERSION = 5
+VERSION = 6
 MODES = {
     "cc-50000": ("CRC-16/CMS", "unwhitened length, body, big-endian CRC", 1),
     "fhss-23000": ("CRC-16/ARC", "58 octets, little-endian CRC", 0),
@@ -19,7 +19,7 @@ MODES = {
     "paired-fsk": ("CRC-16/IBM-3740", "length, body, little-endian CRC", 1),
     "paired-2400": ("sum8", "11 octets, modulo 256 sum", 0),
     "v23-kermit": ("CRC-16/KERMIT", "8N1 body, little-endian CRC", 0),
-    "manchester-7812": ("CRC-8", "14 or 17 octets, CRC", 0),
+    "manchester-7812": ("CRC-8", "6, 14 or 17 octets, CRC", 0),
 }
 
 
@@ -53,7 +53,13 @@ def _telemetry_bursts(x, rate):
         low, high = np.percentile(track[::5], [20, 85])
         # The two tones are 60 kHz apart. A shifted copy that wraps
         # around Nyquist can also give a valid, inverted bit stream.
-        if abs(high - low - 60000) > 15000 or abs(high + low) > 50000:
+        # Leave a tenth of the Nyquist interval clear on either side.
+        # Where an inverted copy still fits, its initial carrier is high.
+        if (
+            abs(high - low - 60000) > 15000
+            or max(abs(low), abs(high)) >= 0.45 * rate
+            or np.median(track[: round(0.016 * rate)]) > (low + high) / 2
+        ):
             continue
         yield srd._Burst(iq, track.astype(np.float64), len(iq) / rate, float(a / rate))
 
@@ -202,6 +208,22 @@ def read(iq, rate, mode):
         }
         if start:
             data["length"] = b[start - 1]
+        if mode == "paired-2400":
+            # Empirical little-endian hundredths of a degree. A sum alone
+            # cannot identify a thermostat among packets sharing this sync.
+            room, low, high = (int.from_bytes(b[i : i + 2], "little") for i in (4, 6, 8))
+            if 0 <= room <= 5000 and 500 <= low <= high <= 3500:
+                data.update(
+                    type="Room thermostat",
+                    measurements=[
+                        {"name": key, "value": value / 100, "unit": "°C"}
+                        for key, value in (
+                            ("temperature", room),
+                            ("setback", low),
+                            ("setpoint", high),
+                        )
+                    ],
+                )
         if mode == "e9ca" and (pair := _homematic_pair(b)) is not None:
             # Replies follow within about 50 ms. Keep pairs local to this read.
             recent = {key: t for key, t in recent.items() if delay - t <= 0.1}
