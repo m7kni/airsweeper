@@ -326,6 +326,7 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     assert box
     waterfall.click(position={"x": box["width"] / 2, "y": box["height"] / 2})
     waterfall.hover(position={"x": box["width"] * 0.6, "y": box["height"] * 0.75})
+    expect(page.get_by_role("group", name="Pointer reading", exact=True)).to_be_visible()
     reading = page.get_by_label("Pointer reading").inner_text()
     delta = re.search(r"Δf ([\d.]+) Hz .*Δt ([\d.]+) s", reading)
     assert delta, reading

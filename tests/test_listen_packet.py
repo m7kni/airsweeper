@@ -83,7 +83,7 @@ def test_packet_cli(tmp_path, capsys, mode):
 
 
 def test_weak_batches():
-    from airsweeper.listen_paging_batch import exact_batches
+    from airsweeper.listen_paging_batch import NAME, read
     from airsweeper.synth.paging import weak_batch
 
     rng = np.random.default_rng(4)
@@ -91,12 +91,11 @@ def test_weak_batches():
     (batch,) = list(listen_fields.packets(x, 48000, "pocsag-512-batch"))
     assert [v["index"] for v in batch[2]["words"]] == list(range(5))
     assert batch[2]["sync_errors"] == 1
-    assert not list(exact_batches(weak_batch(rng, 4, 1), 48000))
-    assert not list(
-        exact_batches(x * np.exp(2j * np.pi * 12000 / 48000 * np.arange(x.size)), 48000)
-    )
-    assert not list(exact_batches(rng.permutation(x), 48000))
-    assert len(list(exact_batches(np.tile(x, 5), 48000))) == 5
+    assert not list(read(weak_batch(rng, 4, 1), 48000, NAME))
+    shifted = x * np.exp(2j * np.pi * 12000 / 48000 * np.arange(x.size))
+    assert not list(read(shifted, 48000, NAME))
+    assert not list(read(rng.permutation(x), 48000, NAME))
+    assert len(list(read(np.tile(x, 5), 48000, NAME))) == 5
 
 
 @pytest.mark.parametrize("rate", [48000, 50000])

@@ -8,13 +8,16 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from airsweeper import candidates
 from airsweeper.catalogue import Observed
 from airsweeper.detectors import fourfsk as detector
+from airsweeper.examine import Examiner
 from airsweeper.listen.sync import receive
-from airsweeper.model import Certainty
-from airsweeper.synth import fourfsk, generators
+from airsweeper.model import Candidate, Certainty, Span
+from airsweeper.sigmf import Reader
+from airsweeper.synth import fourfsk, generators, narrow_voice
 from airsweeper.synth.base import IQ, Generator, fm, fsk4, speech, unit
-from airsweeper.synth.scene import Placement
+from airsweeper.synth.scene import Placement, write_scene
 from tests.harness import analyse, assert_named, evidence
 
 CENTRE = 435_000_000
@@ -342,3 +345,86 @@ def test_dmr_polarity_with_repeated_false_colour_votes(checked: bool, inverted: 
     found = SYNC_READERS["dmr"](receive(iq.conj() if inverted else iq))
     assert found and found[0].evidence.certainty == Certainty.DECODED
     assert found[0].evidence.facts["carries"] == ("control" if checked else "idle")
+
+
+@pytest.mark.parametrize("baud", [2400, 4800])
+@pytest.mark.parametrize("damage", [False, True])
+def test_checked_nxdn(baud, damage):
+    bank = receive(narrow_voice.nxdn(baud, damage=damage))
+    found = detector.SYNC_READERS["nxdn48" if baud == 2400 else "nxdn96"](bank)
+    expected = Certainty.MEASURED if damage else Certainty.DECODED
+    assert found and found[0].evidence.certainty == expected
+
+
+@pytest.mark.parametrize("damage", [False, True])
+def test_checked_sacch(damage):
+    bank = receive(narrow_voice.slow(idas=False, damage=damage))
+    found = detector.SYNC_READERS["nxdn48"](bank)
+    expected = Certainty.MEASURED if damage else Certainty.DECODED
+    assert found and found[0].evidence.certainty == expected
+
+
+@pytest.mark.parametrize("already_found", [False, True])
+def test_merged_voice_channels(tmp_path, monkeypatch, already_found):
+    rng = np.random.default_rng(23)
+    shift = np.exp(2j * np.pi * 12500 * np.arange(48000) / 48000)
+    iq = fourfsk.make_dmr_base(rng, 1.0) * shift.conj() + fourfsk.make_ysf(rng, 1.0) * shift
+    middle = np.tile(narrow_voice.nxdn(4800), 4)[:48000]
+    meta = write_scene(tmp_path, "demo", ((iq + middle) / 4).astype("c8"), CENTRE, 48000)
+    merged = Candidate(0, CENTRE - 17500, CENTRE + 17500, CENTRE, 20, -10, 1, (Span(0, 1),))
+    found = [merged]
+    if already_found:
+        found.append(replace(merged, id=1, low_hz=CENTRE - 5000, high_hz=CENTRE + 5000))
+    monkeypatch.setattr(candidates, "find", lambda _: found)
+    with Reader(tmp_path, meta) as reader:
+        result = Examiner(reader, only=ONLY).run()
+    assert not result.errors
+    ordered = sorted(result.observations, key=lambda o: o.candidate.centre_hz)
+    assert [(o.candidate.centre_hz, o.named.type) for o in ordered] == [
+        (CENTRE - 12500, "dmr"),
+        (CENTRE, "nxdn"),
+        (CENTRE + 12500, "ysf"),
+    ]
+
+
+def test_fixed_tune_does_not_report_a_neighbour():
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+
+    iq = fourfsk.make_ysf(np.random.default_rng(23), 1.0)
+    iq *= np.exp(2j * np.pi * 12500 * np.arange(iq.size) / 48000).astype("c8")
+    merged = Candidate(0, CENTRE - 17500, CENTRE + 17500, CENTRE, 20, -10, 1, (Span(0, 1),))
+    channel = Channel(merged, 48000, iq, merged.spans, 0)
+    assert not list(detector.DigitalVoice().examine(channel, Context(CENTRE, 48000, 1)))
+
+
+def test_neighbour_levels_and_times(tmp_path, monkeypatch):
+    """A short call falls in the second retained piece of a longer recording."""
+    rng = np.random.default_rng(64)
+    rate = 48000
+    seconds = 24
+    shift = np.exp(2j * np.pi * 6250 * np.arange(seconds * rate) / rate)
+    iq = 0.4 * fourfsk.make_dmr_base(rng, seconds) * shift.conj()
+    short = slice(18 * rate, 19 * rate)
+    iq[short] += 0.08 * fourfsk.make_ysf(rng, 1) * shift[short]
+    iq += 0.002 * (rng.normal(size=iq.size) + 1j * rng.normal(size=iq.size))
+    centre = CENTRE + 6250
+    meta = write_scene(tmp_path, "demo", iq.astype("c8"), centre, rate)
+    merged = Candidate(
+        0, centre - 12000, centre + 12000, centre, 35, -12, 0.25, (Span(2, 5), Span(17, 20))
+    )
+    monkeypatch.setattr(candidates, "find", lambda _: [merged])
+    with Reader(tmp_path, meta) as reader:
+        result = Examiner(reader, only=ONLY).run()
+    assert not result.errors
+    channels = {o.named.type: o.candidate for o in result.observations}
+    assert set(channels) == {"dmr", "ysf"}
+    steady, burst = channels["dmr"], channels["ysf"]
+    assert steady.snr_db - burst.snr_db == pytest.approx(14, abs=2)
+    assert steady.peak_db > burst.peak_db + 8
+    assert len(steady.spans) == 2
+    assert steady.duty == pytest.approx(7.2 / seconds, abs=0.005)
+    (span,) = burst.spans
+    assert span.start == pytest.approx(18, abs=0.01)
+    assert span.stop == pytest.approx(19, abs=0.01)
+    assert burst.duty == pytest.approx(1 / seconds, abs=0.001)

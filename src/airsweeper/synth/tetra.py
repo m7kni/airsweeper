@@ -32,7 +32,6 @@ NETWORK = 13579
 
 # phase change in units of 45 degrees, by first and second bit (table 5.1)
 TURNS = np.array([[1, 3], [-1, -3]])
-PAIRS = {1: (0, 0), 3: (0, 1), -1: (1, 0), -3: (1, 1)}
 
 
 def _bits(text: str) -> Bits:

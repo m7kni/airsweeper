@@ -109,3 +109,36 @@ def test_carrier_inside_narrow_channel(gen, reader, count, offset):
     assert len(expected) == count
     assert messages(offset) == expected
     assert not messages(np.sign(offset) * 6250)
+
+
+@pytest.mark.parametrize(("opcode", "kind"), [(0x10, "idle"), (0x08, "tx-release")])
+def test_nxdn_signalling_without_parties(tmp_path, opcode, kind):
+    iq = tx.nxdn(4800, opcode=opcode)
+    write_scene(tmp_path / "recordings", "demo", iq, 440000000, 48000)
+    path = tmp_path / "out" / "listen.db"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "440",
+                "--mode",
+                "nxdn-data",
+                "--data",
+                str(tmp_path),
+                "--out",
+                str(path.parent),
+                "--database",
+                str(path),
+                "--save-data",
+            ]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(path)) as db:
+        rows = db.execute("SELECT fields FROM messages WHERE passed=1").fetchall()
+    fields = [json.loads(row[0])["decoded"] for row in rows]
+    assert [(f["type"], f["opcode"], f["variant"]) for f in fields] == [
+        (kind, opcode, "facch1")
+    ] * 12
+    assert all(not {"source", "destination", "parties"} & f.keys() for f in fields)
+    assert not list(nxdn.frames(receive(tx.nxdn(4800, opcode=opcode, damage=True))))
