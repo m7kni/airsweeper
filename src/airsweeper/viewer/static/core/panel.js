@@ -92,11 +92,13 @@ function draw(item) {
     return replies.get(key);
   };
   const close = button("", closePanel, { cls: "icon", icon: "x", aria: "Close details" });
-  const top = h("div", { class: "p-top" }, h("span", { class: "p-type" }), close);
+  const placeholder = h("span", { class: "p-type" });
+  const top = h("div", { class: "p-top" }, placeholder, close);
   const heading = h("h2", { tabindex: "-1" }, "Details");
   const head = ({ icon: picture, dashed, type, title, buttons = [] }) => {
     const mine = h("span", { class: dashed ? "fi dashed" : "fi" }, icon(picture));
-    top.replaceChildren(mine, h("span", { class: "p-type" }, type), ...buttons, close);
+    // Leave Close connected: it may already have keyboard focus when the reply arrives.
+    placeholder.replaceWith(mine, h("span", { class: "p-type" }, type), ...buttons);
     heading.textContent = title;
   };
   const target = { items: [item], count: 1, address: address() };
@@ -106,6 +108,36 @@ function draw(item) {
   if (sections.length) $("#panel").append(...sections.map((section) => place(section, item, { signal, load, head, canQueue, announceError })));
   else $("#panel").append(h("p", { class: "quiet" }, "Not built yet."));
 }
+
+export let drawerOverlay;
+let detailsOverlay;
+
+/** Start breakpoint tracking once, when the browser shell is ready. */
+export function startOverlays() {
+  if (drawerOverlay) return;
+  // Match core/style.css. A partial Details panel leaves the list usable.
+  drawerOverlay = matchMedia("(max-width: 900px)");
+  detailsOverlay = matchMedia("(max-width: 640px)");
+  detailsOverlay.addEventListener("change", () => {
+    const box = $("#panel");
+    const covered = document.activeElement?.closest("#main, #skip");
+    syncOverlays();
+    if (covered && detailsOverlay.matches && !box.hidden) focusDetails(box);
+  });
+}
+
+/** Apply both layers' coverage whenever the drawer, Details or their layout changes. */
+export function syncOverlays() {
+  const panel = $("#panel");
+  const drawer = drawerOverlay.matches && document.body.classList.contains("menu-open");
+  const covered = drawer || (detailsOverlay.matches && !panel.hidden);
+  $("#main").inert = $("#skip").inert = covered;
+  panel.inert = $("#player").inert = $("#bottom").inert = drawer;
+}
+
+const focusDetails = (box) => {
+  if (!box.inert && !$("dialog[open]")) $("h2", box).focus({ preventScroll: true });
+};
 
 /** Follow the address. opened: the owner did this just now, so the focus moves too. */
 export function showPanel({ item }, { opened, again } = {}) {
@@ -120,18 +152,27 @@ export function showPanel({ item }, { opened, again } = {}) {
   stop?.abort();
   if (errors.textContent) errors.textContent = "";
   stop = new AbortController();
-  if (!before && opened) from = mark();
   box.hidden = !item;
   if (item) {
+    if (!same && !opened) from = null;
+    else if (!same && !box.contains(document.activeElement)) from = mark();
     redraw(() => draw(item));
+    syncOverlays();
     if (!same) box.scrollTop = 0;
-    if (opened) $("h2", box).focus({ preventScroll: true });
+    if (opened || (!same && detailsOverlay.matches)) focusDetails(box);
     return;
   }
+  const place = from;
+  from = null;
+  syncOverlays();
   box.replaceChildren();
   if (!opened) return;
+  if (place?.el.isConnected) {
+    restore(place);
+    if (document.activeElement === place.el) return;
+  }
   const opener = rows.map((el) => holds(el, before) && $("[data-open]", el)).find(Boolean);
-  if (from?.key === before?.key && from?.el.isConnected) restore(from);
-  else if (opener) opener.focus({ preventScroll: true });
-  else restore(from);
+  if (opener) opener.focus({ preventScroll: true });
+  else if (place) restore(place);
+  else $("#view h1")?.focus({ preventScroll: true });
 }

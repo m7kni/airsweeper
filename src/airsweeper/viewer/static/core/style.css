@@ -417,9 +417,10 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   #player { max-height: 50dvh; overflow: auto; align-content: start; }
 }
 @media (max-height: 480px) and (max-width: 640px), (max-width: 360px) {
-  html { --bottom-height: 0px; }
+  /* The fixed details panel covers in-flow navigation. Keep More reachable above it. */
+  html:has(#panel[hidden]) { --bottom-height: 0px; }
   html:has(#exports) { --open-exports: 0px; }
-  #bottom { position: static; min-height: 58px; height: auto; }
+  html:has(#panel[hidden]) #bottom { position: static; min-height: 58px; height: auto; }
   #main { padding-bottom: calc(var(--mobile-notice, 0px) + 32px); }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
