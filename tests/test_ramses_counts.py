@@ -52,7 +52,10 @@ def test_ramses_tone_recovery():
     rows, counts = listen_home.read_counted(iq, RATE, "ramses2")
     assert counts == (1, 0)
     [(delay, recovered, data)] = rows
-    assert (recovered, data) == (check, fields)
+    # The primary estimates the clock (38400.025 here). The tone bank
+    # uses the nominal baud rate. All other fields must match exactly.
+    assert fields["symbol_rate"] == pytest.approx(38400, abs=1)
+    assert (recovered, data) == (check, fields | {"symbol_rate": 38400})
     assert delay == pytest.approx(start, abs=0.0002)
     assert list(listen_fields.packets(iq, RATE, "ramses2")) == rows
     at = round(delay * RATE)
