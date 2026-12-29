@@ -1,7 +1,8 @@
 """Name the QAM packet bursts that airsweeper.listen_qam_packet finds and checks.
 
 That module describes the measured format. A QPSK frame that passes its BCH(127,71)
-code is decoded. Bursts without one are a measurement at best. The harvest does not
+code is decoded. Above four repairs per word it must also pass CRC-16/X-25.
+Other bursts are measured at best. The harvest does not
 compare that module for this detector, so raise the version here when its results change.
 """
 
@@ -21,7 +22,7 @@ TRACKED = 400  # frames to follow in one cut
 
 class QamPacket:
     name = "qam-packet"
-    version = 1
+    version = 2
     scope = "channel"
     needs: tuple[str, ...] = ()
     types = ("qam-packet-10k",)
