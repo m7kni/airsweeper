@@ -7,11 +7,18 @@ import tempfile
 
 import numpy as np
 
-from airsweeper import diagnostics
+from airsweeper import diagnostics, listen_dab_cli, listen_sonde_cli, listen_space_sniffers
 from airsweeper.listen_readers import ReaderError
 
 VERSION = 1
 OFFLINE_DECODERS = {
+    "dab-cli": (listen_dab_cli.NAME, listen_dab_cli.RATE),
+    **{
+        mode: (command[0], listen_sonde_cli.RATE)
+        for mode, command in listen_sonde_cli.IQ_PROGRAMS.items()
+    },
+    "iridium-sniffer": ("iridium-sniffer", 1000000),
+    "inmarsat-sniffer": ("inmarsat-sniffer", 12000),
     "acars-apps": ("decode_acars_apps", 48000),
     "meshcore-soft": ("meshcore-phy", 250000),
     "rds2": ("redsea", 480000),
@@ -23,12 +30,31 @@ OFFLINE_DECODERS = {
 
 def require(mode):
     program, _ = OFFLINE_DECODERS[mode]
-    if not shutil.which(program):
+    if mode in listen_sonde_cli.IQ_PROGRAMS:
+        if not listen_sonde_cli.iq_program(mode):
+            raise ReaderError(f"{program} missing: check PATH or AUTORX_DIR")
+    elif mode in listen_space_sniffers.SNIFFERS:
+        listen_space_sniffers.check_sniffer(program)
+    elif mode == "dab-cli":
+        status = listen_dab_cli.status()
+        if status != "available":
+            raise ReaderError(f"{program} {status}")
+    elif not shutil.which(program):
         raise ReaderError(f"{mode} needs {program} on PATH")
 
 
 def read(iq, rate, mode, start, hz):
     """Run only the selected helper, even if both decoder suites are installed."""
+    if mode == "dab-cli":
+        yield from listen_dab_cli.read(iq, rate, mode)
+        return
+    if mode in listen_sonde_cli.IQ_PROGRAMS:
+        yield from listen_sonde_cli.read(iq, rate, mode)
+        return
+    if mode in listen_space_sniffers.SNIFFERS:
+        channel = "iridium" if mode == "iridium-sniffer" else "inmarsat-c"
+        yield from listen_space_sniffers.read(iq, rate, channel, centre=hz)
+        return
     require(mode)
     if mode == "rds2":
         from airsweeper import listen_redsea
