@@ -120,3 +120,16 @@ def test_nothing_on_noise() -> None:
         for detector in module.DETECTORS:
             channel = Channel(candidate, rate, iq, whole, 2.0)
             assert not list(detector.examine(channel, Context(0, 2_400_000, 20.0)))
+
+
+def test_only_the_checked_polarity_is_a_base_station() -> None:
+    iq = synth.make_down(np.random.default_rng(4), 4)
+    spans = (Span(0, 4),)
+    candidate = Candidate(0, -10500, 10500, 0, 20, -30, 1, spans)
+    for samples, name, certainty in (
+        (iq, "tetra-down", Certainty.DECODED),
+        (iq.conj(), "image", Certainty.MEASURED),
+    ):
+        channel = Channel(candidate, synth.RATE, samples, spans, 0)
+        found = module.Tetra().examine(channel, Context(0, synth.RATE, 4))
+        assert [(hit.type, hit.certainty) for hit in found] == [(name, certainty)]

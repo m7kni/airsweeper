@@ -10,7 +10,7 @@ some multiple of 200 kHz away from it, which are at the same place on every usua
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 
 import numpy as np
@@ -105,8 +105,32 @@ def _apart(slices: Sequence[Tuned]) -> list[Tuned]:
     return out
 
 
-def offsets(slices: Sequence[Tuned]) -> dict[int, Suspect]:
-    """Signals that keep their distance from the tuned centre."""
+def _slack(width_hz: int) -> float:
+    return max(SLACK_HZ, 0.15 * width_hz)
+
+
+def _offset_limits(slices: Iterable[Tuned]) -> dict[int, tuple[float, float]]:
+    """Intersect offset ranges for signals heard at more than one tuning, before _apart."""
+    first: dict[int, int | None] = {}
+    limits: dict[int, tuple[float, float]] = {}
+    for one in slices:
+        for seen in one.seen:
+            signal = seen.signal
+            if first.setdefault(signal, one.centre_hz) != one.centre_hz:
+                first[signal] = None  # heard after retuning
+            hz = seen.centre_hz - one.centre_hz
+            slack = _slack(seen.width_hz)
+            low, high = limits.get(signal, (hz - slack, hz + slack))
+            limits[signal] = max(low, hz - slack), min(high, hz + slack)
+    return {signal: limits[signal] for signal, centre in first.items() if centre is None}
+
+
+def offsets(
+    slices: Sequence[Tuned], *, limits: Mapping[int, tuple[float, float]] | None = None
+) -> dict[int, Suspect]:
+    """Find recurring offsets on one radio, checked against visits on all radios."""
+    if limits is None:
+        limits = _offset_limits(slices)
     slices = _apart(slices)
     if len(slices) < LEAST:
         return {}
@@ -126,7 +150,7 @@ def offsets(slices: Sequence[Tuned]) -> dict[int, Suspect]:
 
     def near(hz: float, wide: int) -> NDArray[np.intp]:
         """The signals of about this width at an offset."""
-        slack = max(SLACK_HZ, 0.15 * wide)
+        slack = _slack(wide)
         a, b = np.searchsorted(offset, [hz - slack, hz + slack + 1])
         return a + np.flatnonzero((width[a:b] <= 2.5 * wide) & (wide <= 2.5 * width[a:b]))
 
@@ -155,6 +179,10 @@ def offsets(slices: Sequence[Tuned]) -> dict[int, Suspect]:
         suspect = Suspect("offset", middle, int(shared.size), int(could.sum()))
         for at in alike.tolist():
             signal = items[at][3]
+            if signal in limits:
+                low, high = limits[signal]
+                if not low <= middle <= high:
+                    continue
             if signal not in found or tail < found[signal][0]:
                 found[signal] = (tail, suspect)
     return {signal: suspect for signal, (_, suspect) in found.items()}
@@ -238,7 +266,7 @@ def _visit(parts: list[tuple[float, float, Seen]]) -> Seen:
 
 
 def suspects(catalogue: Catalogue) -> dict[int, Suspect]:
-    """Signals, by id, that were probably made in or beside the receiver. Each radio is looked at alone."""
+    """Find patterns per radio, but let any radio rule out a fixed offset for a signal."""
     taxonomy = load()
     known = {t for t in taxonomy if taxonomy[t].kind == "interference"}
     own = {t for t in taxonomy if taxonomy[t].kind == "artefact"}
@@ -277,12 +305,14 @@ def suspects(catalogue: Catalogue) -> dict[int, Suspect]:
                 slices[radio][centre, usable].append(seen)
     for (radio, centre, usable, _, _), parts in sections.items():
         slices[radio][centre, usable].append(_visit(parts))
+    radios = [
+        [Tuned(centre, usable, tuple(items)) for (centre, usable), items in by_tuning.items()]
+        for by_tuning in slices.values()
+    ]
+    limits = _offset_limits(one for tuned in radios for one in tuned)
     out: dict[int, Suspect] = {}
-    for by_tuning in slices.values():
-        tuned = [
-            Tuned(centre, usable, tuple(items)) for (centre, usable), items in by_tuning.items()
-        ]
-        leaks = offsets(tuned)
+    for tuned in radios:
+        leaks = offsets(tuned, limits=limits)
         out |= harmonics(tuned, leaks) | leaks
     return out
 

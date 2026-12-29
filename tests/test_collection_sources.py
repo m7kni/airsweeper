@@ -120,6 +120,38 @@ def test_collect(tmp_path: Path):
     assert updated["examples"][0]["pinned"] and len(updated["examples"]) == 2
 
 
+def test_survey_caveats(tmp_path: Path):
+    config = tmp_path / "config.toml"
+    config.write_text('[storage]\ncollection="private"')
+    survey = tmp_path / "catalogue.db"
+    hz = 150_000_000
+    with closing(Catalogue(survey)) as cat:
+        rec = cat.add_recording(
+            Meta("test", "ci16_le", RATE, hz, RATE, "2025-01-01T00:00:00Z", "", dropped=128), 100
+        )
+        named = Named("carrier", Certainty.LIKELY, disputed=True, capped=True)
+        unknown = Named(None, Certainty.UNKNOWN, hint="nfm-voice")
+        observations = tuple(
+            Observed(Candidate(i, f - 500, f + 500, f, 18, 22, 1, ()), name, None, (), True)
+            for i, (f, name) in enumerate(((hz, named), (hz + 20_000, unknown)))
+        )
+        cat.store(rec, Analysis("test", 1, 1, -90, 0.025, 0, (), observations, ("probe: private",)))
+        doubt = {"kind": "offset", "hz": -12_300, "slices": 5, "of": 9}
+        cat.db.execute("UPDATE signal SET suspect=? WHERE type='carrier'", (json.dumps(doubt),))
+
+    main(["--config", str(config), "build", "--survey", str(survey)])
+    index = (tmp_path / "private/site/index.json").read_text()
+    assert "probe: private" not in index
+    entries = {e["certainty"]: e["measurements"] for e in json.loads(index)["entries"]}
+    likely = entries["likely"]
+    assert likely["disputed"] is True and likely["capped"] is True
+    assert "12.3 kHz below" in likely["suspect"]
+    assert likely["clip"] == 0.025 and likely["dropped"] == 128
+    assert likely["detector_failures"] == 1
+    assert entries["unidentified"]["hint"] == "nfm-voice"
+    assert not entries["unidentified"].get("suspect")
+
+
 def test_survey_excludes_parts_of_another_signal(tmp_path: Path):
     config = tmp_path / "config.toml"
     config.write_text('[storage]\ncollection="private"')

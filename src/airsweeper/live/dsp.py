@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import numpy as np
 from numpy.typing import NDArray
 from scipy import fft, signal
@@ -42,24 +44,69 @@ def spectrum_levels(iq: IQ) -> tuple[list[int], list[int]]:
     """Return peak and mean FFT power in dBFS, lowest frequency first. Needs BINS samples."""
     if len(iq) < BINS:
         raise ValueError("spectrum needs at least one FFT block")
-    peak = np.zeros(BINS, dtype=np.float32)
-    total = np.zeros(BINS, dtype=np.float64)
-    frames = 0
-    stride = BINS * _FFT_BATCH
-    for start in range(0, len(iq), stride):
-        block = iq[start : start + stride]
+    return next(Spectrum(len(iq)).feed(iq))
+
+
+class Spectrum:
+    """Count complete sample intervals, not wall time or receiver reads.
+
+    Keep a single batch of FFT input plus running peak and power totals.
+    A partial FFT at an interval boundary belongs only to that interval.
+    """
+
+    def __init__(self, samples_per_row: int) -> None:
+        self._size = max(BINS, samples_per_row)
+        self._batch = np.empty(BINS * _FFT_BATCH, dtype=np.complex64)
+        self._peak = np.zeros(BINS, dtype=np.float32)
+        self._total = np.zeros(BINS, dtype=np.float64)
+        self.reset()
+
+    def reset(self) -> None:
+        self._left = self._size
+        self._used = self._frames = 0
+        self._peak.fill(0)
+        self._total.fill(0)
+
+    def feed(self, iq: IQ) -> Iterator[tuple[list[int], list[int]]]:
+        while len(iq):
+            take = min(len(iq), self._left, len(self._batch) - self._used)
+            self._batch[self._used : self._used + take] = iq[:take]
+            self._used += take
+            self._left -= take
+            iq = iq[take:]
+            if not self._left:
+                yield self.finish()
+            elif self._used == len(self._batch):
+                self._add()
+
+    def _add(self) -> None:
+        block = self._batch[: self._used]
         if tail := len(block) % BINS:
-            # Centre the last samples under the taper instead of dropping them or repeating earlier samples.
+            # Centre the last samples under the taper, without repeating earlier samples.
             left = (BINS - tail) // 2
             block = np.concatenate(
                 (block[:-tail], np.pad(block[-tail:], (left, BINS - tail - left)))
             )
         power = np.abs(fft.fft(block.reshape(-1, BINS) * _WINDOW, overwrite_x=True, workers=1))
         np.square(power, out=power)
-        np.maximum(peak, power.max(axis=0), out=peak)
-        total += power.sum(axis=0, dtype=np.float64)
-        frames += len(power)
-    return _db(peak), _db(total / frames)
+        np.maximum(self._peak, power.max(axis=0), out=self._peak)
+        self._total += power.sum(axis=0, dtype=np.float64)
+        self._frames += len(power)
+        self._used = 0
+
+    @property
+    def pending(self) -> bool:
+        return self._left < self._size
+
+    def finish(self) -> tuple[list[int], list[int]]:
+        """Emit a complete interval or the remaining samples at end of input."""
+        if self._used:
+            self._add()
+        if not self._frames:
+            raise ValueError("no samples for spectrum")
+        result = _db(self._peak), _db(self._total / self._frames)
+        self.reset()
+        return result
 
 
 def _db(power: NDArray[np.floating]) -> list[int]:

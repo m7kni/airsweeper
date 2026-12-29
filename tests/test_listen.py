@@ -890,6 +890,46 @@ def test_dsd_frames_on_recording_clock(monkeypatch):
     assert fixes[2].window == 16
 
 
+def test_repeated_dmr_headers_do_not_start_the_call_early(monkeypatch):
+    from airsweeper import listen_dmr
+    from airsweeper.listen.decoder import Call, _locate
+    from airsweeper.listen.sync import Transmission
+
+    header = {"type": "voice link header", "source": 1, "destination": 2}
+    # Eight data headers 60 ms apart, then the link inside the voice every 360 ms.
+    rows = [(4 + 0.06 * i, "RS", {**header, "kind": "data"}) for i in range(8)]
+    rows += [(4.48 + 0.36 * i, "LC sum", {**header, "kind": "voice"}) for i in range(5)]
+    monkeypatch.setattr(listen_dmr, "read", lambda data, rate: (rows, None))
+    tx = Transmission(0, 19 * RATE, 0, "dmr")
+    [call], _ = _locate(tx, np.ones(20 * RATE, np.complex64), [Call(None, 0, 1.8, 1, "2", "1")], [])
+    assert call.basis == "link" and call.sample == round(4.42 * RATE)
+
+
+@pytest.mark.parametrize("at", [3.94, 4.03, 4.45])
+@pytest.mark.parametrize("kind", ["privacy header", "protected header"])
+def test_privacy_among_repeated_dmr_headers_withholds_the_audio(monkeypatch, tmp_path, at, kind):
+    from airsweeper import listen_dmr
+    from airsweeper.listen.decoder import Call, _locate
+    from airsweeper.listen.sync import Transmission
+
+    header: dict = {"type": "voice link header", "kind": "data", "slot": 1, "colour": 5}
+    header |= {"source": 1, "destination": 2, "group": True, "parties": [], "protected": False}
+    if kind == "privacy header":
+        private = {"type": kind, "slot": 1, "colour": 5, "protected": True}
+    else:
+        private = {**header, "protected": True}
+    rows = [(4 + 0.06 * i, "RS", header) for i in range(8)] + [(at, "CRC", private)]
+    rows.sort(key=lambda row: row[0])
+    monkeypatch.setattr(listen_dmr, "read", lambda data, rate: (rows, None))
+    tx = Transmission(0, 19 * RATE, 0, "dmr")
+    wav = tmp_path / "audio.wav"
+    calls, _ = _locate(
+        tx, np.ones(20 * RATE, np.complex64), [Call(wav, 0, 1.8, 1, "2", "1", "CC 05")], []
+    )
+    [(call, _)] = listen_dmr.voice_calls(calls, rows, tx)
+    assert call.encrypted and call.wav is None
+
+
 def test_carrier_before_m17():
     burst = f.make_m17(np.random.default_rng(2), 3)
     iq = np.r_[np.ones(4 * RATE, np.complex64), burst]

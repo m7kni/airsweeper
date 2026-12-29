@@ -375,7 +375,12 @@ SYNC_ZWAVE = _bits("01010101" * 4 + "11110000")
 SYNC_X3D = _bits(f"{0xAA8169967E:040b}")
 # the end of the preamble, two pairs that break the Manchester rule, then thirteen fixed bits
 SYNC_MANCHESTER = _bits("10" * 8 + "10110100" + "10100101101001010101011001")
-MANCHESTER_OCTETS = (17, 14)
+# With independent fair chips, at most 51 of 2**50 sync patterns pass.
+# Even the shortest frame needs 56 legal pairs and eight CRC bits. For
+# a day at 1 GS/s, charging every sample at a billion tunings, four phases,
+# both polarities and four overlapping reads gives a union bound below
+# 7e-9 (86400 * 1e18 * 32 * 51 / 2**114). The end fixes the length.
+MANCHESTER_OCTETS = (17, 14, 6)
 X3D_MESSAGES = ("sensor", "standard", "setup", "beacon")
 X3D_LONGEST = 64
 # the end of the preamble, the start marker, then a header that always says: one rate, short checksum, whitened,
@@ -682,10 +687,12 @@ def _si443x(bits: Bits, baud: float) -> Iterator[_Frame]:
         data = _pack(bits[at:])
         if len(data) < 7:
             continue
-        ends = [5 + data[4]]
+        candidates = [("length", 5 + data[4])]
         if baud == 4800:
-            ends.extend(n for n in (len(data) - 2, len(data) - 3) if n >= 8)
-        for end in ends:
+            if data[0] >= 4:
+                candidates.append(("no-header", 1 + data[0]))
+            candidates.extend(("fixed", n) for n in (len(data) - 2, len(data) - 3) if n >= 8)
+        for variant, end in candidates:
             if end + 2 > len(data):
                 continue
             check = int.from_bytes(data[end : end + 2], "big")
@@ -693,7 +700,7 @@ def _si443x(bits: Bits, baud: float) -> Iterator[_Frame]:
             if _has_transitions(body) and crc16(body, 0x8005, 0) == check:
                 yield _Frame(
                     "si443x",
-                    "length" if end == ends[0] else "fixed",
+                    variant,
                     True,
                     size=end,
                     wire=data[: end + 2],
@@ -1135,6 +1142,16 @@ def _fixed(
         track = (high - low) / (high + low + 0.4 * np.median(high + low) + 1e-30)
     elif mode.name == "V.23":
         track = _box(_v23_track(burst.track, rate_hz), 0.5 * nominal)
+    elif (
+        mode.name == "Si443x" and mode.baud == 4800 and rate_hz > 120_000 and burst.lead_s >= 0.0005
+    ):
+        clean = signal.oaconvolve(
+            burst.iq, signal.firwin(33, 60_000, fs=rate_hz).astype(np.float32), mode="same"
+        )
+        disc = np.angle(clean[1:] * clean[:-1].conj()) * (rate_hz / (2 * np.pi))
+        low, high = np.percentile(disc, [0.1, 99.9])
+        clipped = np.clip(disc, 1.5 * low - 0.5 * high, 1.5 * high - 0.5 * low).astype(np.float64)
+        track = _box(clipped, 0.7 * nominal)
     else:
         track = _box(burst.track, 0.7 * nominal)
     trim = round(0.001 * rate_hz) if mode.name in {"Paired", "Sum8"} else 0
@@ -1470,7 +1487,10 @@ def _phase_keyed(subject: Channel) -> tuple[float, float] | None:
         bent = np.abs(fft.fft((iq / np.sqrt(power.mean())) ** order * window)) ** 2
         if 10 * float(np.log10(bent.max() / np.median(bent))) > 30:
             plain = np.abs(fft.fft(iq * window)) ** 2
-            if plain.max() < 0.1 * plain.sum():  # a carrier would leave one as well
+            # Removing the phase steps should concentrate power in the carrier.
+            # A wandering tone can clear the noise floor but spreads further here.
+            share = plain.max() / plain.sum()
+            if share < 0.1 and bent.max() > share * bent.sum():
                 return top * hz, height
     return None
 
@@ -1490,6 +1510,7 @@ FACTS: Mapping[str, Fact] = {
                 "R2",
                 "R3",
                 "length",
+                "no-header",
                 "fixed",
                 "CRC-8",
                 "MAXIM-DOW",
@@ -1539,7 +1560,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 17
+    version = 18
     scope: Literal["channel"] = "channel"
     types = (
         *PACKETS,
@@ -1767,7 +1788,9 @@ class ShortRange:
         }
         if steady:
             return Evidence("data", Certainty.MEASURED, self._low(best.line_db - 15), facts)
-        if best.levels != 2:
+        # Ripple on slow changes of tone gives a clock but hardly any transitions
+        # at that rate. Repeating the same drift is no evidence of a packet.
+        if best.levels != 2 or np.mean(best.bits[1:] != best.bits[:-1]) < 0.1:
             return None
         same = sum(_again(a.bits, b.bits) for a, b in itertools.combinations(keyed[:6], 2))
         level = Certainty.MEASURED if same else Certainty.LIKELY
@@ -1790,7 +1813,7 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 13
+    version = 14
     scope: Literal["slice"] = "slice"
     types = (*PACKETS, "wmbus", "knx-rf", "zwave", "x3d", "zigbee-subghz", "fsk-device")
     needs: tuple[str, ...] = ()

@@ -62,7 +62,11 @@ The command also lists signals that were perhaps made in the receiver or by elec
 
 ```sh
 airsweeper import /path/to/folder
+airsweeper analyse --once
+airsweeper quiet
 ```
+
+Import copies the pairs and queues them. Use a folder of pairs or give it one `.sigmf-meta` file to import a single recording. Run analysis against the same data folder. In a fresh catalogue, `quiet` should show a slice for the analysed input. A zero exit from `analyse --once` alone only means the queue has stopped.
 
 Use one SigMF channel and tuning, with at least 0.1 seconds of samples beside the metadata. Rates from 1 kS/s to 1 GS/s and formats `ci8`, `cu8`, `ci16_le`, `ci16_be`, `ci32_le`, `cf32_le` and `cf32_be` are accepted. For plain pairs, import can also centre `cu16_le` on zero and supply a zero Q component for real `ri16_le` or `rf32_le` samples. These conversions keep the original pair. Import keeps recognised fields such as gain, scale and gaps. It omits the author and position.
 
@@ -222,6 +226,8 @@ Use `--retain` for `observe`, any `listen-` reader or `--from-cache`.
 Channels for `packet-pocsag`, `packet-flex`, `packet-dmr`, `packet-dcs` and
 long amateur slots must be at most 25 kHz wide.
 
+These are examples for `--channel`, not the names you pass to `listen --mode`. See [what listen reads](listen.md#what-it-reads) for the mode list and how to interpret test evidence. A reader being available does not mean its external decoder is installed.
+
 | Input | Readers to request |
 | --- | --- |
 | Unclassified | `observe` for measurements and interval offsets |
@@ -230,9 +236,9 @@ long amateur slots must be at most 25 kHz wide.
 | Digital signalling | `packet-dmr` for DMR data and counts. For the remaining signalling modes use the list below. |
 | Paging, squelch and packet radio | `packet-pocsag`, `packet-flex`, `packet-pocsag-512-batch`, `packet-dcs`, `packet-ax25`, `packet-il2p`, `packet-fx25`, `listen-aprs` |
 | Narrow data | `mpt`, `telemetry-4fsk`, `packet-v23-kermit` |
-| Short-range and telemetry | Prefix `packet-` to `fhss-23000`, `e9ca`, `si443x`, `paired-fsk`, `paired-2400`, `cc-50000`, `cc-76800`, `telemetry-crc8`, `manchester-7812`, `toyota-tpms`, `ffsk-3b28`, `sensor-rtl433` or `eurochron` |
-| Metering and home devices | Prefix `packet-` to `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200`, `zigbee-subghz`, `zwave`, `ramses2` or `x3d` |
-| Chirps and mesh | `packet-lora`, `packet-meshtastic`, `packet-meshcore` |
+| Short-range and telemetry | Prefix `packet-` to `fhss-23000`, `e9ca`, `si443x`, `paired-fsk`, `paired-2400`, `cc-50000`, `cc-76800`, `telemetry-crc8`, `manchester-7812`, `toyota-tpms`, `ffsk-3b28`, `sensor-rtl433`, `tyre-rtl433` or `eurochron` |
+| Metering and home devices | Prefix `packet-` to `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200`, `knx-rf`, `enocean`, `zigbee-subghz`, `zwave`, `ramses2` or `x3d` |
+| Chirps and mesh | `packet-lora`, `packet-lorawan`, `packet-meshtastic`, `packet-meshcore` |
 | QAM packet radio | `packet-qam-10000` |
 | Pulse measurements | `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`, `packet-polled-20000`, `packet-pulse-12` |
 | Navigation measurements | `packet-dme` needs at least 2 MS/s. Use `packet-nav-ident` for identifiers. |
@@ -292,16 +298,9 @@ The reader can use samples from later cuts to finish one. A saved-cut
 replay uses adjacent cuts as context without replacing their results. A gap
 can leave a packet incomplete.
 
-For `widechirp`, `frequency_hz` is the requested centre that owns the row.
-Use `fields.measured_frequency_hz` for the measured carrier. For an isolated
-frame that passes checks on several requests, the nearest centre normally
-owns the row. The lower centre wins a tie, so the stored centre for a frame
-midway between requests on a 200 kHz grid is 100 kHz low.
-
-These rows are not a count of transmissions. In independent tests with
-synthetic signals, equal-strength frames starting at the same instant could
-be lost, duplicated or stored up to 200 kHz off their actual frequency.
-Only synthetic signals have been tested.
+Old plans can still request `widechirp`. The request finishes as `done` with
+no results. The sweep reports a checked threefold LoRa chirp as a receiver
+image. Its `measured_frequency_hz` is the frequency of the copy.
 
 Explicit and automatic voice readers decode once per minute with one second
 of context on either side when available. Busy banks share this read across
@@ -357,12 +356,36 @@ as separate fields. The hopping reader estimates the centre from the
 alternating preamble, even when one tone dominates the payload.
 Both packet readers have been tested on real and synthetic recordings.
 
-Three FSK readers keep private partial messages with no check. Use
+The Manchester reader accepts 6, 14 or 17 octets followed by CRC-8. It
+retains no message content. The telemetry reader can tune to either tone
+when both fit in the channel. It rejects an inverted starting carrier.
+The repeated PPM reader counts a continuous pulse train once across a
+one-second boundary. A quiet gap separates nearby transmissions.
+
+For `packet-paired-2400` a valid sum and plausible temperatures suggest
+a room thermostat. The measurements are room temperature, setback and
+active setpoint in °C. The `mains-energy` reader recognises the myenergi
+link. It reports plausible voltage and frequency where the layout is
+known. The power fields remain uncertain.
+
+Use `packet-slotted-fsk` on a 22 kHz channel for portable traffic lights.
+A checked reply gives the light's position from 1 to 8 within its set,
+its mode and, when known, its colour and elapsed seconds in that colour.
+The reader checks each burst separately. A weak burst may yield only a
+slot measurement. Neither checked replies nor measurements keep unit
+numbers, raw bytes or bit decisions.
+
+Three FSK readers can keep private partial messages without a full check. Use
 `packet-slotted-fsk` for repeated slots, `packet-countdown-fsk` for a descending
 four-bit count and `packet-repeated-block-fsk` for repeated six-byte blocks.
 Choose a channel width of 22, 180 and 49 kHz respectively. They report no
 identity or physical reading. A missing interval means the reader could not
 confirm the next packet in the expected window.
+
+For countdown packets, `crc_high_passed` compares the last octet with the
+high byte of CRC-16/IBM-3740 over the 13 octets after sync. Count true
+and false values separately. Either result keeps the row measured.
+These readers have been exercised on real and synthetic recordings.
 
 The repeated block reader names a weekly heating programmer when all
 seven days contain three valid on/off pairs in time order, or when at most
@@ -371,15 +394,17 @@ It keeps the result measured and reports no timetable or maker. Real and
 synthetic recordings tested the factory setting. Synthetic recordings
 also tested other valid programmes.
 
-The slotted reader learns forms within a cut. Slots start at zero. Only the
+For partial messages the slotted reader learns forms within a cut. Slots
+start at zero and do not identify light positions. Only the
 first slot of the short schedule has two states. They are labels for a bit
 pattern. Confidence is the fraction of bits matching the nearest form, the
 fraction of alternating training bits in the countdown packet, or the
 normalised correlation with the repeated block packet's opening symbols.
 These scores describe fit. They cannot give the probability of a correct message.
 The length is a candidate even if individual hard decisions disagree.
-The raw bits keep those decisions, with one for the high tone, packed most
-significant bit first. Use `frame_bits` to discard final padding.
+Only the countdown and repeated block readers in this group keep raw
+decisions, with one for the high tone, packed most significant bit first.
+Use `frame_bits` to discard final padding.
 
 Two more partial readers need an explicit channel. Choose
 `packet-short-sync-fsk` with a 100 kHz width for the short two-tone burst.
@@ -998,6 +1023,12 @@ After each sweep or harvest, run the build again with any combination of trusted
 ```sh
 python -m airsweeper.web.collection build --survey catalogue.db --sensitive weak --listen calls/listen.db
 ```
+
+To add warnings to an existing collection, run the build again with `--survey catalogue.db`.
+Rebuilding the pages without the survey cannot recover warnings from the original sightings.
+**Sightings with warnings** counts the sightings affected by each problem, including those
+without a saved clip. The measurements describe only the best sighting. A clean example
+does not rule out lost samples or a disputed identification on another visit.
 
 The survey includes weak burst and periodic searches. The optional sensitive scan directory holds JSON files with
 a UTC `start`, an optional SigMF `recording` and a `finds` array. Each find gives `f` in MHz and can give

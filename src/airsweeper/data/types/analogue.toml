@@ -14,6 +14,7 @@ told_by = "shape"
 parent = "analogue-voice"
 description = "Speech on narrow FM, as used by walkie-talkies, business radio, boats and radio amateurs."
 widths_hz = [4000, 22000]
+preamble_s = 0.4 # Match the minimum continuous carrier for the speech test.
 waveform = ["constant_envelope"]
 
 [ssb-voice]

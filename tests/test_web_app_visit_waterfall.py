@@ -15,7 +15,7 @@ from airsweeper.catalogue import Analysis, Catalogue, Observed
 from airsweeper.config import Config
 from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.naming import Named
-from airsweeper.sigmf import Reader
+from airsweeper.sigmf import Reader, write_meta
 from airsweeper.storage import Folder, survey_path
 from airsweeper.survey import make_survey
 from airsweeper.synth import generators
@@ -57,9 +57,15 @@ def make_visit_recordings(root: Path) -> Folder:
                 "fixture", 1, 1, -90, 0, 0, (), (heard, replace(heard, candidate=extra))
             )
             if visit == 2:
-                meta = replace(meta, gain=12, dropped=128)
+                meta = replace(meta, gain=12, dropped=128, gaps=((rate, 128),))
+                write_meta(folder.recordings, meta)
+                nearby = replace(heard, candidate=extra, named=replace(heard.named, disputed=True))
                 analysis = replace(
-                    analysis, clip=0.025, turned_off=("probe",), errors=("reader: failed",)
+                    analysis,
+                    clip=0.025,
+                    turned_off=("probe",),
+                    errors=("reader: failed",),
+                    observations=(heard, nearby),
                 )
             db.store(db.add_recording(meta, 0), analysis)
     return folder

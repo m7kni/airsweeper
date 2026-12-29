@@ -166,3 +166,16 @@ def test_the_band_plan_needs_the_waveform_to_agree() -> None:
 def test_a_row_of_numbers_holds_nothing_else(value: object, fits: bool) -> None:
     # a decoded message must not get into the catalogue by way of this fact
     assert Fact(numbers=True).allows(value) is fits
+
+
+@pytest.mark.parametrize("duration", [0.01, 0.5])
+def test_band_plan_needs_time_to_hear_narrow_fm(duration: float) -> None:
+    from airsweeper.taxonomy import load
+
+    plan = BandPlan("x", (Band(100_000_000, 101_000_000, "b", ("nfm-voice",), 12_500),))
+    candidate = Candidate(0, 100_480_000, 100_520_000, 100_500_000, 20, 20, 1, (Span(0, duration),))
+    measured = Measurements(
+        12_000, duration, None, 0.1, 0.5, 100, 1, None, 0, frozenset({"constant_envelope"})
+    )
+    found, _ = bandplan_evidence(candidate, measured, plan, load())
+    assert (found.type if found else None) == ("nfm-voice" if duration == 0.5 else None)

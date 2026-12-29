@@ -136,7 +136,8 @@ def _ramses(bits):
     if rows[:, 0].any() or not rows[:, 9].all() or np.any(pairs[:, 0] == pairs[:, 1]):
         return
     head = np.packbits(pairs[:, 1]).tobytes()
-    frame = next(srd._ramses(bits), None)
+    rejected = set()
+    frame = next(srd._ramses(bits, rejected), None)
     if frame and frame.onset == 0:
         data = fields(
             "ramses2", {"frame_hex": frame.wire.hex(), "variant": frame.mode, "symbol_rate": 38400}
@@ -154,6 +155,8 @@ def _ramses(bits):
     reason = "truncated"
     stop = size + 80
     if ends.size and ends[0] >= 16 and ends[0] % 2 == 0:
+        if 0 not in rejected:
+            return  # Bad framing or length, not a failed sum.
         reason = "check_failed"
         stop = size + 10 * (int(ends[0]) + 1)
     return (
@@ -163,7 +166,7 @@ def _ramses(bits):
     )
 
 
-def _read(iq, rate, sync, tone, clocks, parse, *, windows=None):
+def _read(iq, rate, sync, tone, clocks, parse, *, windows=None, counts=None, owned=None):
     if rate <= 2 * tone or len(iq) < rate * 0.002:
         return
     votes = []
@@ -179,7 +182,9 @@ def _read(iq, rate, sync, tone, clocks, parse, *, windows=None):
         for item in sorted(candidates, key=lambda v: v[0]):
             if not votes or item[0] - votes[-1][0] > 0.002:
                 votes.append(item)
-            elif item[2] and not votes[-1][2]:
+            elif not votes[-1][2] and (
+                item[2] or (counts is not None and item[3].get("passed") is False)
+            ):
                 votes[-1] = item
     # A later train on the same channel cannot confirm a damaged field.
     # Allow up to a quarter second between matching bursts in one train.
@@ -190,6 +195,13 @@ def _read(iq, rate, sync, tone, clocks, parse, *, windows=None):
             repeated.update((previous[key], i))
         previous[key] = i
     for i, (t, _, check, data) in enumerate(votes):
+        if owned is not None and not owned[0] <= round(t * rate) < owned[1]:
+            continue
+        if counts is not None:
+            if check:
+                counts["passed"] += 1
+            elif data["passed"] is False:
+                counts["failed"] += 1
         if check or i in repeated:
             yield t, check, data
 
@@ -204,6 +216,8 @@ def x3d(iq, rate, windows=None):
     yield from _read(iq, rate, srd.SYNC_X3D, 80000, (40000, 39920, 40080), _x3d, windows=windows)
 
 
-def ramses(iq, rate):
+def ramses(iq, rate, *, counts=None, owned=None):
     """Second pass after an empty RAMSES II read. Return private packet rows."""
-    yield from _read(iq, rate, srd.RAMSES_SYNC, 54000, (38400,), _ramses)
+    yield from _read(
+        iq, rate, srd.RAMSES_SYNC, 54000, (38400,), _ramses, counts=counts, owned=owned
+    )

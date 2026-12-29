@@ -10,7 +10,7 @@ from airsweeper import listen_fields, listen_store
 from airsweeper.harvest import decode, parse
 from airsweeper.model import Certainty
 from airsweeper.synth import scene, srd
-from airsweeper.synth.base import bits_of, fm, gfsk, random_bits
+from airsweeper.synth.base import bits_of, crc, fm, gfsk, random_bits
 
 HZ = 200_000_000
 
@@ -80,7 +80,7 @@ def _slots(period, offsets, *, randomise=False):
     ("period", "offsets"), [(380, [0, 40, 119, 198]), (1220, [0, 169, 440, 779])]
 )
 def test_schedule_and_local_forms(tmp_path, period, offsets):
-    iq, words = _slots(period, offsets)
+    iq, _ = _slots(period, offsets)
     rows = _harvest(tmp_path, iq, 50000, 22000, "slotted-fsk")
     data = [row["decoded"] for row in rows]
     assert len(data) == 30
@@ -88,19 +88,43 @@ def test_schedule_and_local_forms(tmp_path, period, offsets):
     assert {v["slot"] for v in data} == set(range(4))
     assert {v["state"] for v in data if v["slot"] == 0} == ({0, 1} if period == 380 else {None})
     for v in data:
-        assert v["frame_bits"] == 156 and v["mismatch_count"] == 0
+        assert v["mismatch_count"] == 0
         state = "" if v["state"] is None else f"/{v['state']}"
         assert v["nearest_form"] == f"{period}/{v['slot']}{state}"
-        if v["slot"] != 0:
-            assert v["frame_hex"] == np.packbits(words[v["slot"]]).tobytes().hex()
 
 
-def _count(n):
+def test_measured_slots_store_only_measurements(tmp_path):
+    # The owner's privacy rule covers sign decisions that can reveal a unit number.
+    iq, _ = _slots(380, [0, 40, 119, 198])
+    rows = _harvest(tmp_path, iq, 50000, 22000, "slotted-fsk")
+    assert len(rows) == 30
+    with listen_store.run(tmp_path / "private.db", {}) as (db, run):
+        for _ in range(2):
+            listen_store.write(db, run, tmp_path, [("messages", row) for row in rows])
+        saved = db.execute(
+            "SELECT sample_offset, raw, fields FROM messages ORDER BY sample_offset"
+        ).fetchall()
+    assert [at for at, _, _ in saved] == [row["sample_offset"] for row in rows]
+    for _, raw, fields in saved:
+        assert raw is None
+        assert set(json.loads(fields)["decoded"]) == {
+            "type",
+            "confidence",
+            "schedule_ms",
+            "slot",
+            "nearest_form",
+            "state",
+            "mismatch_count",
+        }
+
+
+def _count(n, *, damage=False):
     word = random_bits(np.random.default_rng(n), 128)
     word[:16] = bits_of(0x2504, 16)
     word[23] = int(n % 4 == 3)
     word[24:28] = bits_of(n, 4)
     word[30:32] = bits_of((n + 1) % 4, 2)
+    word[120:] = bits_of((crc(word[16:120], 0x1021, 16, 0xFFFF) >> 8) ^ int(damage), 8)
     return word, gfsk(np.r_[np.tile([0, 1], 16), word, 0, 0], 5, 500000, 45000, 0.5)
 
 
@@ -109,13 +133,14 @@ def test_countdown_crosses_windows_and_stays_private(tmp_path):
     iq = _noise(rate, 17.3)
     first, wave = _count(0)
     _add(iq, rate, 1.9995, wave)
-    _add(iq, rate, 17.0125, _count(15)[1])
+    _add(iq, rate, 17.0125, _count(15, damage=True)[1])
     rows = _harvest(tmp_path, iq, rate, 180000, "countdown-fsk")
     assert [v["sample_offset"] / rate for v in rows] == pytest.approx(
         [1.9995, 17.0125], abs=0.00001
     )
     a, b = [row["decoded"] for row in rows]
     assert (a["countdown"], b["countdown"]) == (0, 15)
+    assert a["crc_high_passed"] is True and b["crc_high_passed"] is False
     assert a["timing_error_ms"] == pytest.approx(13, abs=0.01) and b["timing_error_ms"] is None
     assert a["tail_bits"] == "".join(str(x) for x in first[86:])
     assert a["frame_hex"] == np.packbits(first).tobytes().hex()
@@ -331,6 +356,22 @@ def test_homematic_ip_needs_a_checked_header_and_a_recent_matching_pair():
 @pytest.mark.parametrize("mode", ["e9ca", "fhss-23000"])
 def test_short_packet_noise(mode):
     assert not list(listen_fields.packets(_noise(100000, 2), 100000, mode))
+
+
+def test_hopper_beside_a_louder_chirp():
+    rate = 100000
+    iq = _noise(rate, 1)
+    rng = np.random.default_rng(40)
+    wave = resample_poly(srd.hopper_packet(rng), 25, 46)
+    _add(iq, rate, 0.2, wave)
+    _add(iq, rate, 0.4, resample_poly(srd.hopper_packet(rng, bad=True), 25, 46))
+    t = np.arange(5000) / rate
+    _add(iq, rate, 0.6, 10 * np.exp(2j * np.pi * (600000 * t**2 - 30000 * t)))
+    # Both gates see this louder repeat. It must appear exactly once.
+    _add(iq, rate, 0.8, 10 * wave)
+    rows = list(listen_fields.packets(iq, rate, "fhss-23000"))
+    assert [t for t, _, _ in rows] == pytest.approx([0.2, 0.8], abs=0.001)
+    assert all(check == "CRC-16/ARC" and row["body_length"] == 58 for _, check, row in rows)
 
 
 def test_hopper_with_varied_data_at_offset():

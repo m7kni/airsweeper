@@ -80,9 +80,21 @@ def test_no_bit_repairs(flip):
     assert not _read(mains.burst(np.random.default_rng(42), flip=flip))
 
 
+@pytest.mark.parametrize("length", [31, 37, 39, 43, 44, 55, 57])
+def test_unknown_layout_has_no_fields(length):
+    (hit,) = _read(mains.burst(np.random.default_rng(7), length), seconds=60)
+    assert hit.certainty == Certainty.DECODED and not hit.facts and not hit.content
+    assert not _read(mains.burst(np.random.default_rng(7), length, flip=100), seconds=60)
+
+
 @pytest.mark.parametrize("length", [37, 39, 55, 57])
-def test_neighbouring_lengths_rejected_even_with_valid_crc(length):
+def test_long_recordings_keep_the_original_length_limit(length):
     assert not _read(mains.burst(np.random.default_rng(7), length))
+
+
+@pytest.mark.parametrize("length", [29, 62])
+def test_neighbouring_lengths_rejected_even_with_valid_crc(length):
+    assert not _read(mains.burst(np.random.default_rng(7), length), seconds=60)
 
 
 @pytest.mark.parametrize("length", [38, 56])
@@ -91,7 +103,7 @@ def test_new_lengths_require_intact_crc(length):
     assert not _read(mains.burst(np.random.default_rng(7), length, flip=8 * (8 + length)))
 
 
-def test_unknown_length_incomplete_frame_and_noise():
+def test_long_recording_limits_lengths_and_rejects_incomplete_frame_and_noise():
     rng = np.random.default_rng(11)
     assert not _read(mains.burst(rng, 31))
     wave = mains.burst(rng, padding=0)
@@ -115,7 +127,7 @@ def test_repeated_weak_bursts_stay_measurable(rate):
     assert hit.certainty == Certainty.MEASURED and not hit.content and not hit.facts
 
 
-def _short(preamble=0xAA):
+def _short(preamble=0xAA, deviation=38400.0):
     # An independent 30-byte fixture. The low voltage octet is payload byte 26.
     data = bytearray(31)
     data[0] = 30
@@ -126,7 +138,7 @@ def _short(preamble=0xAA):
     bits = np.unpackbits(np.frombuffer(packet, dtype=np.uint8))
     rate = 640000
     indices = np.arange(int(len(bits) * rate * 417 / 32000000)) * 32000000 // (417 * rate)
-    return fm(np.where(bits[indices], 38400.0, -38400.0), rate)
+    return fm(np.where(bits[indices], deviation, -deviation), rate)
 
 
 def test_corrected_preamble():
@@ -245,6 +257,7 @@ def test_full_recording_budget(tmp_path):
     [
         (30, {"frame_type": "short", "voltage_v": 230.1}),
         (38, {"frame_type": "length-38"}),
+        (43, {}),
         (56, {"frame_type": "length-56"}),
     ],
 )
@@ -264,3 +277,23 @@ def test_explicit_mains_harvest(tmp_path, length, expected):
         for kind, item in row.output
         if kind == "messages"
     ] == [(True, expected)]
+
+
+def test_short_myenergi_frequency_is_range_checked():
+    for value in (4998, 3200):
+        (hit,) = _read(mains.burst(np.random.default_rng(17), 30, short_frequency=value))
+        expected = {"frame_type": "short", "voltage_v": 230.1}
+        if value == 4998:
+            expected["frequency_hz"] = 49.98
+        assert hit.facts == expected
+
+
+def test_coherent_read_within_recording_budget():
+    rng = np.random.default_rng(38)
+    x = np.pad(_short(deviation=40000), 1200)
+    noise = rng.normal(size=len(x)) + 1j * rng.normal(size=len(x))
+    wave = (x + 0.64 * noise).astype("c8")
+    # At 2.4 MS/s the wider search crosses one in a million near 1282 s.
+    (hit,) = _read(wave, seconds=1200)
+    assert hit.facts == {"frame_type": "short", "voltage_v": 230.1}
+    assert not _read(wave, seconds=1400)

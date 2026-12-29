@@ -8,7 +8,7 @@ reader: operator
 
 Run `listen` only on recordings you have authority to decode. It saves speech, identifiers, times and positions in a private folder. Read [law and privacy](law-and-privacy.md) first.
 
-Install airsweeper beside the recordings. The container includes [FFmpeg](https://ffmpeg.org/) with MP3 and AAC encoders. Outside the container, put FFmpeg with libmp3lame or AAC on your PATH. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) separately with per-call WAV files, the event journal and Codec2 for M17. Check the [licences and patent notice](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md). APRS needs neither program.
+[Install airsweeper](getting-started.md#install-from-source) on the machine that can read the recordings. The container includes [FFmpeg](https://ffmpeg.org/) with MP3 and AAC encoders. Outside the container, put FFmpeg with libmp3lame or AAC on your PATH. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) separately with per-call WAV files, the event journal and Codec2 for M17. Check the [licences and patent notice](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md). APRS needs neither program.
 
 External radio decoders use your `PATH` and the settings supplied for that decoder. Install their libraries where the system can find them without extra shell variables. The standalone and pooled voice readers still accept `AIRSWEEPER_VOCODER=legacy`.
 
@@ -44,6 +44,15 @@ The sweep records only counts and label presence, not the names or ID.
 The mobile modes report a GSM frame number or an LTE or NR physical cell ID.
 They do not read user traffic. GSM timing was checked on private real recordings.
 The other checks used invented signals.
+
+For extra public broadcast fields, add `--public-fields` to the offline station command:
+
+- For GSM, supply 20592 samples instead of 592, from the start of the synchronisation
+  burst to the end of the fourth following slot-zero burst. The checked synchronisation
+  block gives the frame number and BSIC. Only a scheduled, checked System Information
+  Type 3 block adds MCC, MNC, location area code and cell ID.
+- For LTE, use the same input as before. A checked master information block also gives
+  the nominal bandwidth in Hz. This does not read LTE or NR system information blocks.
 
 ## Save analogue transmissions
 
@@ -375,7 +384,7 @@ failure totals. The decoder name and version travel with each row.
 ## Save paging data
 
 For authorised recordings, use `--mode pocsag` or `--mode flex` with both
-`--save-data` and `--database calls/listen.db`. POCSAG is built in and can correct up to two bits per word.
+`--save-data` and `--database calls/listen.db`. POCSAG is built in.
 For FLEX, install multimon-ng with the FLEX_NEXT demodulator. Tests used
 version 1.6.2. The reader saves private pages and recipient addresses in
 SQLite without printing decoder output.
@@ -388,6 +397,17 @@ compares a fixed clock with one fitted to the signal for each POCSAG
 address slot or FLEX phase. Conflicting text may be withheld. A word check
 does not guarantee every character. FLEX routing and service fields are
 kept separately from text.
+
+The POCSAG reader accepts a one-bit repair on an address or an idle word.
+It allows two-bit repairs only in message data. If the end is unclear, a batch
+fails, sync spacing changes or the recording stops mid-page, the reader keeps
+the checked recipient as `uncertain` and withholds the text. A sync word can
+have one or two wrong bits only one batch either side of an exact sync.
+
+Some transmitters fill spare slots with the same address word. The reader and
+detector treat three or more consecutive copies in one batch as idle unless
+message data follows in that batch. This can hide a run of identical tone
+calls across frames. A single high address or a pair of tone calls still counts.
 
 A FLEX system with nothing to send can stop each frame after its first block.
 The reader gives such a frame as `type=idle`, with its cycle and frame number and no
@@ -508,6 +528,8 @@ execution after a pool error.
 
 ## What it reads
 
+Run `airsweeper listen modes` for the names accepted by `--mode`, grouped by family. This lists readers, not installed programs or successful tests. A [sweep detector](detectors.md) can recognise a waveform without reading a message. A test with invented samples or a stand-in program does not prove reception on a real signal. See [amateur mode tests](#what-has-worked) for examples of that distinction.
+
 Use one-channel SigMF at 12 kS/s to 1 GS/s with a frequency and start time. Keep the data beside its metadata. The reader follows links and accepts plain or zstd-compressed `ci8`, `cu8`, `ci16_le` and `cf32_le`. The `listen.sqlite` index in the data folder caches folder listings and recording headers. You can remove it between runs.
 
 The reader prefers a narrow recording that covers the whole requested interval. It takes simultaneous channels from one transform of each block. For the largest recording, allow eight scratch bytes per channel sample plus decoder files. That is 384 kB/s at 48 kS/s, 1.92 MB/s for broadcast FM and 64 MB/s at 8 MS/s for television.
@@ -537,7 +559,7 @@ The command creates a private output folder. If you supply an existing folder, o
 
 Keep the private `.listen.jsonl` checkpoint with the reports. It includes sensitive data such as positions. Database exports keep checkpoints in SQLite. Repeat the command to retry failures and skip completed stretches, including silent channels. You can add recordings or frequencies. Changing inputs, time limits, mode or format can export a call twice. Start a new folder if the checkpoint is missing.
 
-Synthetic tests cover sync for all listed voice modes, output handling and the M17 audio path. The DMR timeout retry is tested with a synthetic channel and a simulated voice reader. The optional FreeDV test exercises the Codec2 modem separately. FreeDV is not yet a listen mode.
+Synthetic tests cover sync for all listed voice modes, output handling and the M17 audio path. The DMR timeout retry is tested with a synthetic channel and a simulated voice reader. The optional FreeDV test exercises the Codec2 modem separately. The explicit `freedv-rade` mode reports modem output counts, not speech.
 
 ## Keep results in a private database
 
@@ -584,8 +606,10 @@ Keep the database private. A missing or failed program makes the command fail.
 | `acars-apps` | `decode_acars_apps` from libacars | Application type only, from a complete checked ACARS block with a passing application CRC. |
 | `meshcore-soft` | `meshcore-phy` | SF8 frame measurements with soft symbol decisions and a passing payload CRC. |
 
-Supply the programs separately. The adapter checks used invented signals and
-stand-in programs, not real recordings or an installed decoder image.
+The image supplies `meshcore-phy` and `decode_acars_apps` for the last two modes.
+The image check runs the installed command on invented recordings and verifies the
+results in a disposable database. It does not use a radio. For the other modes,
+[build the optional programs locally](operator-decoders.md).
 
 ### Optional offline aviation readers
 
@@ -950,7 +974,7 @@ Use `airsweeper listen 868.300 --mode e9ca --save-data --database private/listen
 The mode selects a channel rate. A narrow voice cut cannot replace a wider packet recording.
 Use `--mode` with one of the following names.
 
-* Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x`, `v23-kermit` and `manchester-7812`. The last keeps the time, size and check of a message but none of its contents, which look like the changing code of a key.
+* Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x`, `v23-kermit` and `manchester-7812`. The last keeps the time, size and check of a message but none of its contents, which may contain a changing code.
 * Meter formats include `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200` and `zigbee-subghz`.
 * Home and sensor formats include `ramses2`, `zwave`, `x3d`, `toyota-tpms`, `telemetry-crc8`, `sensor-rtl433` and `eurochron`. The external rtl_433 program supplies X3D, Toyota, sensor-rtl433 and a fallback for Eurochron. The `eurochron` reader checks for Nexus-TH first because the same pulses can fit both layouts with different readings. Three matching rows support an observation, not a checked message. Earlier results change only if you read the original recordings again.
 * Radio profiles include `lora`, `meshtastic` and `meshcore`. Check the scope of the integrity result on each row. A valid header alone cannot verify a payload. With a passing PHY CRC-16, the reader returns clear LoRa APRS text or public Meshtastic and LoRaWAN data headers. The Meshtastic application port is inside the protected body. LoRaWAN exposes the low 16 bits of the counter and an optional port. Its MIC is unchecked. Other bodies stay private.
@@ -967,12 +991,16 @@ In `ffsk-3b28` mode, look in messages for packets that pass every block check an
 The `frame_hex` field includes the final CRC and omits block headers and padding.
 Bursts without a passing packet remain in observations. The reader does not interpret the payload.
 
-Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each burst gives a row with its start and its measured length. A QPSK frame that passes its BCH code is a checked message. Every other burst, including all in 16QAM and 64QAM, is an observation. The rows hold the lengths from the header and the frame, never the contents. The maker and the meaning are unknown.
+Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each row gives the start and measured duration. On data bursts, `length` counts bytes before the two check bytes, including any parity. A filler burst has `filler` set and no byte count. The reader discards the contents, including the inner header.
+
+A checked QPSK message gives `data_bytes` after removing parity. BCH can repair up to four bits per word even if the trailing check bytes are damaged. Five to nine repairs in any word also need CRC-16/X-25 to pass on the repaired frame. For the shortest coded frame of 15 bytes, random bits pass either route about once in 396 million attempts.
+
+Where present, `crc_ok` reports the frame check. For uncoded 16QAM and 64QAM the reader tries the received symbols once, without changing bits. A random frame passes once in 65,536 tries on average, so these bursts remain observations even when the check passes. The reader has recovered checked QPSK frames from recordings. Uncoded CRC passes have only been verified on invented signals.
 
 
 #### Test a local packet rule
 
-To try a rule without installing it, copy the [length-prefixed 2-FSK example](../src/airsweeper/data/packets/fsk-length-30k.toml) to `trial.toml`. Set the sync bytes and bounds for your signal. Omit `crc` if the packet has no check. Both commands run the same test:
+To try a rule without installing it, copy the [length-prefixed 2-FSK example](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/data/packets/fsk-length-30k.toml) to `trial.toml`. Set the sync bytes and bounds for your signal. Omit `crc` if the packet has no check. Both commands run the same test:
 
 ```sh
 airsweeper analyse packet trial.toml burst.sigmf-meta
@@ -1080,7 +1108,7 @@ Readings are of one call when they share type, both parties, slot, carrier and
 at least half of the shorter reading's time. Audio stays when that is not
 certain, such as with an unknown party. Checked DSD positions use matching native frames or a
 transmission range. Tests of this attribution use synthetic input and decoder
-stand-ins. FreeDV has a Codec2 loopback test only in this tree.
+stand-ins. The Codec2 loopback test does not establish FreeDV speech reception.
 
 ## Voice synthesis on Linux
 

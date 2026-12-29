@@ -128,6 +128,9 @@ async function exercise() {
   };
   selected(stronger, strong);
   marked(canvas(), first, strong);
+  const neighbour = (hz) => find(view, "TR", (row) => includes(row, hz));
+  check(includes(neighbour("200.0400"), "disputed") && !includes(neighbour("200.0200"), "disputed"),
+    "The dispute must follow the right nearby signal");
 
   const from = find(weakDetails, "INPUT");
   from.value = "0.25";
@@ -139,10 +142,12 @@ async function exercise() {
   selected(weaker, weak);
   check(stronger.getAttribute("aria-pressed") === "false", "Two visits are marked as selected");
   marked(canvas(), second, weak);
+  check(includes(chart, "1.00 s") && includes(chart, "missing"), "Missing sample gap on the weak visit");
   check(from === find(weakDetails, "INPUT") && from.value === "0.25" && document.activeElement === weaker,
     "Switching the chart reset the download interval or moved focus");
 
   stronger.click();
+  check(!includes(chart, "1.00 s"), "The previous visit's gap survived the switch");
   weaker.click();
   const latest = await receive(3, weak);
   await until(canvas, "The latest response did not show while an older request was pending");

@@ -895,9 +895,12 @@ async function fillQueue(signal) {
 export default {
   start(box) {
     styles("core/player.css");
-    new ResizeObserver(() => {
+    const publishHeight = () => {
       document.documentElement.style.setProperty("--player-height", `${box.offsetHeight}px`);
-    }).observe(box);
+    };
+    // Wrapping changes the dock before scroll and focus work in the first resized frame.
+    addEventListener("resize", publishHeight);
+    new ResizeObserver(publishHeight).observe(box, { box: "border-box" });
     audio = h("audio", { preload: "auto" });
     mix = mixer(audio);
     bar = build(box);

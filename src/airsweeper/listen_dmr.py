@@ -2191,6 +2191,9 @@ def _intervals(call):
 def _near(call, sample):
     # Allow two slot cycles for the vocoder's estimated WAV onset and end.
     margin = round(0.12 * RATE)
+    # Privacy can be signalled anywhere in the headers before the voice.
+    if call.signalled is not None and call.signalled - margin <= sample <= call.sample:
+        return True
     return (call.basis == "link" and sample == call.sample) or any(
         start - margin <= sample <= end + margin for start, end in _intervals(call)
     )

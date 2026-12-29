@@ -86,3 +86,37 @@ def test_paired_2400_at_bank_rate(offset):
     shifted = iq * np.exp(2j * np.pi * 0.455 * np.arange(rate))
     assert not list(packets(noise, rate, "paired-2400"))
     assert not list(packets(shifted + noise, rate, "paired-2400"))
+
+
+def test_short_manchester_keeps_no_content():
+    from airsweeper.synth import srd
+
+    def read(**options):
+        wave = srd.manchester(np.random.default_rng(64), size=6, **options)
+        return list(listen_srd.read(np.pad(wave, 10000), 500000, "manchester-7812"))
+
+    [(_, check, fields)] = read()
+    assert check == "CRC-8" and fields["payload_bytes"] == 6
+    assert set(fields) == {"layout", "variant", "symbol_rate", "payload_bytes"}
+    assert not read(bad=True)
+    assert not read(longer=True)
+
+
+@pytest.mark.parametrize(
+    "temps", [(1923, 1250, 2150), (2150, 1500, 1500), (2000, 2200, 1400), (5800, 1200, 2300), None]
+)
+def test_thermostat_measurements_require_plausible_fields(temps):
+    from airsweeper.synth import srd
+
+    wave = srd.paired_slow(np.random.default_rng(88), temperatures=temps)
+    [(_, check, fields)] = listen_srd.read(np.pad(wave, 15000), 384000, "paired-2400")
+    assert check == "sum8"
+    if temps is None or temps[0] == 5800 or temps[1] > temps[2]:
+        assert "measurements" not in fields and "type" not in fields
+        return
+    assert fields["type"] == "Room thermostat"
+    assert fields["measurements"] == [
+        {"name": key, "value": temp / 100, "unit": "°C"}
+        for key, temp in zip(("temperature", "setback", "setpoint"), temps, strict=True)
+    ]
+    assert "parties" not in fields

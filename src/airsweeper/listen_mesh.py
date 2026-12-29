@@ -10,7 +10,7 @@ from airsweeper.channel import percentile
 from airsweeper.detectors import lora
 
 NAME = "listen_mesh"
-VERSION = 5
+VERSION = 6
 MODES = ("lora", "lorawan", "meshtastic", "meshcore")
 MIN_SYMBOLS = 20
 MIN_CHIPS = MIN_SYMBOLS << min(lora.FACTORS)

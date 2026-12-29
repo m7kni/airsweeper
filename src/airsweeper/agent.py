@@ -148,6 +148,32 @@ def run(args: argparse.Namespace, folder: Path, radios: Sequence[Radio] = ()) ->
     from airsweeper.sources.synthetic import Synthetic
     from airsweeper.sources.synthetic_session import SyntheticStream
 
+    if args.control_dsn_file is not None or args.slot is not None or args.spool is not None:
+        if not args.synthetic or not args.control_dsn_file or not args.slot or args.slot < 1:
+            raise ValueError(
+                "viewer control needs --synthetic, --control-dsn-file and a positive --slot"
+            )
+        if (
+            args.pinned
+            or args.roving
+            or args.radio
+            or args.discover
+            or args.packed_real
+            or args.rate_hz is not None
+            or args.gain is not None
+            or args.history_bytes is not None
+            or args.pre_trigger_s is not None
+            or args.centre_hz != 100_000_000
+            or args.carrier_hz != 100_001_000
+            or args.chunks != 32
+        ):
+            raise ValueError("viewer control uses its own tuning and recording settings")
+        try:
+            from airsweeper.control_agent import serve
+        except ModuleNotFoundError as error:
+            raise ValueError("viewer control needs the search extra") from error
+        serve(args.control_dsn_file, args.slot, args.spool)
+        return
     if args.packed_real and (not args.pinned or not args.synthetic):
         raise ValueError("--packed-real requires --synthetic and --pinned")
     if args.synthetic and (args.radio or args.discover):

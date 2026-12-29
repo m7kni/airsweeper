@@ -1,7 +1,0 @@
-[lora-sf5-threefold]
-experimental = false
-weak = true
-floor = 0.73
-false_limit = 0.01
-tested = "synthetic"
-crosscheck = "Independent synthetic check: isolated frames and neighbours starting 3 ms apart each gave one row per frame. Equal-strength frames starting together can be lost or duplicated. At 200 kHz separation, 7 of 12 pairs gave only one row. At 400 kHz separation, a pair gave three rows. The stored centre was up to 200 kHz off. An isolated midpoint on a 200 kHz grid is stored 100 kHz low. Rows are not a count of transmissions."

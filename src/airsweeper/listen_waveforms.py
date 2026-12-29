@@ -1,20 +1,25 @@
-"""Empirical burst formats. No integrity check is known.
+"""Empirical burst formats without a proven full integrity check.
+
+Slotted FSK also carries checked light replies.
+The countdown trailer matches the high byte of CRC-16/IBM-3740 (RevEng
+catalogue) on most bursts. A partial check never promotes a measurement.
 
 The seven daily blocks match the factory programme in the EPH Controls
 R37-RF manual. The approximate match only targets units on that factory
 programme. One distinct programme cannot establish the maker.
 
-The high tone or mark is one. Decisions are packed MSB first with the exact
+The high tone or mark is one. Retained decisions are packed MSB first with the exact
 bit count.
 """
 
+import binascii
 from itertools import pairwise
 
 import numpy as np
 from scipy import ndimage, signal
 
 NAME = "listen_waveforms"
-VERSION = 4
+VERSION = 6
 MODES = (
     "slotted-fsk",
     "countdown-fsk",
@@ -36,6 +41,11 @@ _STATE = [34, 38, 39, 52, 56, 68, 72, 92, 110]
 
 
 def _partial(start, wave, bits, name, confidence, **fields):
+    frame = (
+        {}
+        if bits is None
+        else {"frame_hex": np.packbits(bits).tobytes().hex(), "frame_bits": len(bits)}
+    )
     return (
         start,
         None,
@@ -51,8 +61,7 @@ def _partial(start, wave, bits, name, confidence, **fields):
             "decoded": {
                 "type": name,
                 "confidence": float(confidence),
-                "frame_hex": np.packbits(bits).tobytes().hex(),
-                "frame_bits": len(bits),
+                **frame,
                 **fields,
             },
         },
@@ -141,7 +150,7 @@ def _slotted(x):
         yield _partial(
             start / 50000,
             x[start : start + 1400],
-            bits,
+            None,  # Even sign decisions can reveal a unit number.
             "Slotted FSK",
             1 - errors / 156,
             schedule_ms=label[0],
@@ -150,6 +159,12 @@ def _slotted(x):
             state=nearest[2],
             mismatch_count=errors,
         )
+
+
+def _countdown_check(bits):
+    # The retained word starts at sync, after the four preamble octets.
+    word = np.packbits(bits).tobytes()
+    return binascii.crc_hqx(word[2:15], 0xFFFF) >> 8 == word[15]
 
 
 def _countdown(x):
@@ -396,7 +411,9 @@ def read(iq, rate, mode, *, owned=None):
         return
     if idx == 0:
         x = signal.resample_poly(iq, target, rate) if rate != target else iq
-        yield from _slotted(x)
+        from airsweeper import listen_fx919
+
+        yield from listen_fx919.read(x, _slotted(x))
         return
     find = _countdown if idx == 1 else _blocks
 
@@ -426,6 +443,7 @@ def read(iq, rate, mode, *, owned=None):
                 "Countdown FSK",
                 confidence,
                 countdown=value,
+                crc_high_passed=_countdown_check(bits),
                 timing_error_ms=None if gap is None else round((gap - 15) * 1000, 3),
                 tail_bits="".join(map(str, bits[86:].astype(int))),
             )

@@ -39,6 +39,19 @@ def test_tail_burst_is_visible() -> None:
     _assert_burst(dsp.spectrum(iq), start)
 
 
+def test_streaming_rows_do_not_join_across_a_gap() -> None:
+    size = 100_000
+    levels = dsp.Spectrum(size)
+    tone = _carrier(size, 2_400_000)
+    quiet = np.zeros_like(tone)
+    assert not list(levels.feed(tone[:-1]))
+    levels.reset()
+    rows = list(levels.feed(np.concatenate((quiet, tone, tone[:8193]))))
+    assert rows == [dsp.spectrum_levels(quiet), dsp.spectrum_levels(tone)]
+    assert levels.finish() == dsp.spectrum_levels(tone[:8193])
+    assert not levels.pending
+
+
 def test_mean_spectrum_counts_quiet_time() -> None:
     rate = 2_400_000
     iq = np.zeros(rate // 5, dtype=np.complex64)

@@ -1,5 +1,6 @@
 // What is stored of the item: each part with its own state, and the bytes themselves.
 import { get } from "../core/api.js";
+import { clipSound } from "../core/clip-sound.js";
 import { h } from "../core/dom.js";
 import { count, hz, seconds } from "../core/format.js";
 import { anchor, badge, button } from "../core/parts.js";
@@ -96,6 +97,7 @@ function clip(one, path, { signal }) {
   const facts = [seconds(one.seconds), `${hz(one.usable_hz)} wide`, `${count(one.bytes)} bytes`,
     !one.whole && "holds only a part of the item", one.partly_silent && "other signals are silenced"].filter(Boolean);
   return h("div", { class: "clip" }, h("p", { class: "small" }, facts.join(", ")),
+    clipSound(one, path, () => ({ params: place }), signal),
     h("div", { class: "acts" }, button("Download samples (SigMF)", run(samples), { cls: "small", icon: "down" }),
       button("Download metadata (SigMF)", run((meta) => save(JSON.stringify(meta), `airsweeper-${one.clip}.sigmf-meta`)), { cls: "small", icon: "down" })), says);
 }
