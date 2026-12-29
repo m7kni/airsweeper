@@ -20,6 +20,7 @@ from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.artefact import CLIPPED, Artefacts
 from airsweeper.detectors.base import Context, Detector, SliceSubject, ToolError
 from airsweeper.detectors.burst_formats import LENGTH_FORMAT, BurstFormats
+from airsweeper.detectors.gen2 import Inventory
 from airsweeper.model import Candidate, Certainty, Finding, Measurements, Span, overlap_s
 from airsweeper.naming import Named, check, from_findings
 from airsweeper.packet_spec import PacketTrials
@@ -431,16 +432,23 @@ class Examiner:
                     time.monotonic() - verifying
                 )
         inside |= self._explained(found, findings)
+        sidebands = {
+            index
+            for rows in findings.values()
+            for row in rows
+            if isinstance(row.evidence, Inventory)
+            for index in row.evidence.sidebands
+        }
         self.step("naming")
         observations = []
         combs = [c for c in found if c.teeth]
         for c in found:
             own = tuple(findings.get(c.id, ()))
             named = from_findings(c, measured.get(c.id), own, self.plan, self.taxonomy)
-            # One tone of a decoded FSK burst looks keyed on and off. Keep its
-            # findings, but a general guess cannot name a second transmitter.
+            # A single FSK tone or a mirrored reader sideband can look keyed.
+            # Keep the findings and any independently measured signal.
             if (
-                c.id in inside
+                (c.id in inside or (c.id in sidebands and named.type == "ook-device"))
                 and named.type
                 and named.certainty == Certainty.LIKELY
                 and self.taxonomy[named.type].general
