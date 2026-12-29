@@ -151,8 +151,12 @@ def _tile_colours(page: Page) -> None:
       slice.point(300, 330);
       const markers = slice.reference.getAttribute('d');
       const scaled = document.createElement('canvas');
+      const ratio = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
       Object.defineProperty(window, 'devicePixelRatio', {value: 2, configurable: true});
-      try { painter(scaled); } finally { delete window.devicePixelRatio; }
+      try { painter(scaled); } finally {
+        if (ratio) Object.defineProperty(window, 'devicePixelRatio', ratio);
+        else delete window.devicePixelRatio;
+      }
       function draw(settings) {
         paint(null);
         paint(tile, view, settings);
@@ -327,6 +331,11 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     assert abs(float(delta[1]) - RATE / 10) <= 2 * RATE / box["width"]
     assert abs(float(delta[2]) - DURATION / 4) <= 2 * DURATION / box["height"]
     _shot(page, viewer, "stored")
+    waterfall.press("Space")
+    waterfall.press("ArrowRight")
+    waterfall.press("ArrowDown")
+    expect(page.get_by_label("Pointer reading")).to_contain_text("Δf 96.0 Hz")
+    expect(page.get_by_label("Pointer reading")).to_contain_text("Δt 16.36364 s")
     page.get_by_role("button", name="Move", exact=True).click()
     _scroll(page, viewer, recording)
     _shift_wheel(page, recording)
@@ -415,6 +424,15 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     page.get_by_text("Inspect samples").click()
     expect(page.get_by_role("img", name="IQ constellation")).to_be_visible()
     expect(page.get_by_role("img", name="Amplitude")).to_be_visible()
+    with (
+        page.expect_download() as download,
+        page.expect_response(lambda r: "/cut.tar?" in r.url) as cut,
+    ):
+        page.get_by_role("button", name="Download visible range").click()
+    assert download.value.suggested_filename == "cut.tar"
+    selection = parse_qs(urlsplit(cut.value.url).query)
+    for field in ("first", "samples", "low", "high"):
+        assert selection[field] == _params(page)[field]
     _shot(page, viewer, "samples")
     page.get_by_text("Inspect samples").click()
     _pan_to_clip(page, viewer, plot, recording, offered["clips"][1]["clip"])
@@ -482,7 +500,17 @@ def _round_trip(page: Page, plot: Locator) -> None:
                 ).click()
         expect(page.get_by_role("status").filter(has_text="Raw samples")).to_be_visible()
         current = parse_qs(urlsplit(restored.value.url).query)
-        for key in ("first", "samples", "clip", "average", "low", "high"):
+        for key in (
+            "first",
+            "samples",
+            "clip",
+            "average",
+            "low",
+            "high",
+            "size",
+            "overlap",
+            "window",
+        ):
             assert current[key] == params[key]
         expect(page.get_by_label("Colours")).to_have_value("Amber")
         expect(page.get_by_label("Averaging")).to_have_value("5")

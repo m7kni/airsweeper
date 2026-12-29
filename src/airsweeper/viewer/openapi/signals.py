@@ -294,6 +294,7 @@ OPERATIONS = {
             high_hz=nullable(I),
             item=nullable(ref("OverlayItem")),
             storage=B,
+            uk_bands=arr(obj(low_hz=I, high_hz=I, name=S)),
         ),
         query={"key": KEY},
     ),

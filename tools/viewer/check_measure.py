@@ -146,6 +146,14 @@ def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
     assert filtered.value.json()["width_hz"] == 9000
     expect(a.get_by_role("img", name="Amplitude")).to_be_visible()
     assert len(reads) == 1
+    with (
+        page.expect_download() as download,
+        page.expect_response(lambda r: "/cut.tar?" in r.url) as cut,
+    ):
+        a.get_by_role("button", name="Download between cursors").click()
+    assert download.value.suggested_filename == "cut.tar"
+    band = parse_qs(urlsplit(cut.value.url).query)
+    assert band["low"] == [str(CENTRE - 3000)] and band["high"] == [str(CENTRE + 6000)]
     if path := os.getenv("MEASURE_SHOTS"):
         page.screenshot(path=Path(path) / f"plots-{viewer.theme}.png", full_page=True)
     a.get_by_text("Inspect samples").click()
