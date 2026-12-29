@@ -10,7 +10,7 @@ import { roleName, schemeName } from "../core/names.js";
 import { askMeaning, gaps, meaning } from "../core/meaning.js";
 import { anchor, button, check, choice, field } from "../core/parts.js";
 import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, STATES } from "../core/results.js";
-import { dateOf, day, moment, moments, time, zoneLabel } from "../core/time.js";
+import { dateOf, day, moment, moments, time, zone, zoneLabel } from "../core/time.js";
 import { completeQuery } from "./search-complete.js";
 
 const HOUR = 3600e3;
@@ -182,19 +182,15 @@ export function times(filters, open, extra = []) {
 
 /** Look for recorded coverage between 18:00 and 08:00 in the viewer's zone, as Home does. */
 async function recordedNight(signal) {
-  let date = dateOf(day(dateOf(Date.now()))[0] - 1);
-  const newest = async (span) => (await get("/recordings", { ...span, limit: 1 }, signal)).recordings[0];
-  for (let i = 0; i < 10; i++) {
-    const [start, end] = day(date);
-    const from = stamp(moment(`${date}T18:00`));
-    const to = stamp(moment(`${dateOf(end)}T08:00`));
-    if (await newest({ from, to })) return { from, to };
-    const previous = await newest({ to: from });
-    if (!previous) break;
-    // Jump over gaps rather than sending a separate request for every unrecorded day.
-    const ended = Date.parse(previous.end ?? previous.start);
-    date = [dateOf(ended), dateOf(start - 1)].sort()[0];
-  }
+  const last = dateOf(day(dateOf(Date.now()))[0] - 1);
+  const { night } = await get("/recordings/latest-night", { last, zone: zone() }, signal);
+  if (!night) return;
+  // The lookup rounds the local night out to whole UTC hours, including in half-hour zones.
+  const morning = dateOf(day(night)[1]);
+  return {
+    from: stamp(Math.floor(moment(`${night}T18:00`) / HOUR) * HOUR),
+    to: stamp(Math.ceil(moment(`${morning}T08:00`) / HOUR) * HOUR),
+  };
 }
 
 /** The identities that the words mean. One number on two systems is two, and each can be taken alone. */

@@ -35,9 +35,17 @@ export function completeQuery(box, signal) {
     const mine = ++version;
     list.replaceChildren();
     if (box.selectionEnd !== box.value.length) return;
-    // A quoted value can contain spaces. Leave it alone unless it is the tag being completed.
-    const [, before, token] = /^(.*?)([^\s"]*(?:"[^"]*)?)$/.exec(box.value) || [];
-    if (!token || before.split('"').length % 2 === 0) return;
+    // Only spaces outside quotes separate terms. Keep an unfinished quoted tag intact.
+    const text = box.value;
+    let start = 0;
+    let inQuotes = false;
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === '"') inQuotes = !inQuotes;
+      else if (!inQuotes && /\s/.test(text[i])) start = i + 1;
+    }
+    const before = text.slice(0, start);
+    const token = text.slice(start);
+    if (!token) return;
     const lookup = token.toLowerCase();
     try {
       let options;
