@@ -468,6 +468,31 @@ def test_boundary_survives_regroup_and_undo(world: World, client: TestClient) ->
         assert ask(other, one)["total"] == total
 
 
+def test_download_follows_hand_grouping(world: World, client: TestClient) -> None:
+    from airsweeper.viewer import joined
+    from airsweeper.viewer.db import Database
+    from tests.viewer.test_refresh import on
+
+    key = keys(world)
+    one, three = key["ex-lamp-one.mp3"], key["ex-lamp-three.mp3"]
+
+    def download(call: str) -> list[str]:
+        async def turns(db: Database) -> list[str]:
+            async with db.read() as conn:
+                return [row[0] for row in await joined.turns(conn, call, "")]
+
+        return on(world, turns)
+
+    original = download(one)
+    assert len(original) == 4
+    change(client, "boundary", "start", three, was=None)
+    assert download(one) == original[:2], "download ignored split"
+    assert download(three) == original[2:]
+    pair = {"key": one, "recording": ask(client, one)["calls"][0]["recording"]}
+    change(client, "boundary", pair, three, was="start")
+    assert download(three) == original
+
+
 def test_boundary_join_keeps_its_pair(world: World, client: TestClient) -> None:
     key = keys(world)
     one, shut = key["ex-lamp-one.mp3"], key["encrypted-skip"]
