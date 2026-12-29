@@ -11,6 +11,7 @@ from playwright.sync_api import Locator, Page, expect
 from tests.viewer import data
 from tests.viewer.data import calls
 from tools.viewer import check_calls, check_edits, check_export, check_identity, check_player
+from tools.viewer.check_search import box as search_box
 from tools.viewer.check_search import count, of, prepare, rows, settled, shown, stored
 from tools.viewer.run import Viewer
 
@@ -49,7 +50,7 @@ def search(page: Page, press: Press, words: str, *, in_calls: bool = False) -> N
         press(page.get_by_role("link", name="Search", exact=True).first)
         expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
         settled(page)
-    box = page.get_by_role("main").get_by_role("searchbox")
+    box = page.get_by_role("main").get_by_role("searchbox") if in_calls else search_box(page)
     press(box)
     expect(box).to_be_focused()
     page.keyboard.type(words)

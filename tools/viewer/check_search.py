@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
-from urllib.parse import parse_qs, quote, unquote
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Locator, Page, expect
@@ -300,7 +300,7 @@ def count(page: Page) -> Locator:
 
 
 def box(page: Page) -> Locator:
-    return page.get_by_role("searchbox", name="Search", exact=True)
+    return page.get_by_role("combobox", name="Search", exact=True)
 
 
 def settled(page: Page, state: str = "exact", timeout: float = 15_000) -> None:
@@ -535,6 +535,73 @@ def times(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_role("heading", name="Nothing was recorded then")).to_be_visible()
     visit(page, viewer, "#/search?q=nosuchwordhere")
     expect(page.get_by_role("heading", name="Nothing matched")).to_be_visible()
+
+
+def query_aids(page: Page, viewer: Viewer) -> None:
+    """Suggestions come from the viewer and shortcuts go through the ordinary results list."""
+    from tools.viewer.check_player import until  # check_player uses this module's fixtures
+
+    viewer.pg.execute("INSERT INTO viewer.tag(name) VALUES ('sample marker'), ('other marker')")
+    now = datetime(2025, 10, 29, 10, tzinfo=UTC)  # days after the last recorded night
+    page.clock.set_fixed_time(now)
+    visit(page, viewer)
+    settled(page)
+
+    suggestion = "target => Array.from(document.querySelector('#q').list.options, o => o.value).includes(target)"
+    box(page).focus()
+    page.keyboard.type("kettle sn")
+    until(page, suggestion, arg="kettle snr>=")
+    expect(box(page)).to_be_focused()
+    box(page).fill("kettle field.opc")
+    until(page, suggestion, arg="kettle field.opcode=")
+    box(page).fill('text:"kettle sn')
+    assert not page.evaluate("document.querySelector('#q').list.options.length")
+    box(page).fill("kettle tag:sa")
+    completed = 'kettle tag:"sample marker"'
+    until(page, suggestion, arg=completed)
+    assert not page.evaluate(suggestion, 'kettle tag:"other marker"')
+    # Chromium's native popup is not in the page DOM. Submit its offered value the usual way.
+    search(page, completed)
+    expect(page.get_by_role("button", name="Remove the filter Tag: sample marker")).to_be_visible()
+    expect(page.get_by_role("heading", name="Nothing matched")).to_be_visible()
+
+    with page.expect_request(
+        lambda request: (
+            urlsplit(request.url).path in {f"{SEARCH}/choices", "/api/v1/summary/counts"}
+        )
+    ) as asked:
+        visit(page, viewer)
+        settled(page)
+    assert urlsplit(asked.value.url).path == f"{SEARCH}/choices", (
+        "Search requested the epoch-wide summary for filter choices"
+    )
+    until(page, "document.querySelector('#f-receiver-EX-Receiver-1') !== null")
+    # The listen sync copy still offers filters, without inventing counts it does not precompute.
+    messages_box = page.get_by_role("checkbox", name="Messages", exact=True)
+    expect(messages_box).to_have_accessible_description("")
+    expect(messages_box.locator("..")).to_have_text("Messages")
+
+    for label, start, end in (
+        ("Last hour", now - timedelta(hours=1), now),
+        ("Today", datetime(2025, 10, 29, tzinfo=UTC), datetime(2025, 10, 30, tzinfo=UTC)),
+        (
+            "Last recorded night",
+            datetime(2025, 10, 25, 17, tzinfo=UTC),
+            datetime(2025, 10, 26, 8, tzinfo=UTC),
+        ),
+    ):
+        visit(page, viewer, "#/search?from=2025-10-25T17:00Z&to=2025-10-26T04:00Z")
+        page.get_by_role("button", name=label, exact=True).click()
+        expect(page).to_have_url(re.compile(f"to={end:%Y-%m-%dT%H}"))
+        params = parse_qs(page.url.split("?", 1)[1])
+        assert datetime.fromisoformat(params["from"][0]) == start
+        assert datetime.fromisoformat(params["to"][0]) == end
+
+    band = page.get_by_role("button", name="70 cm", exact=True)
+    band.press("Space")
+    expect(band).to_have_attribute("aria-pressed", "true")
+    inside = stored(viewer, f"{ORDINARY} AND e.freq_hz>=430000000 AND e.freq_hz<440000000")
+    assert inside and everything(page) == inside
 
 
 def replaced_search(page: Page, viewer: Viewer) -> None:
@@ -1137,8 +1204,6 @@ def states_of_the_count(page: Page, viewer: Viewer) -> None:
 
     visit(page, viewer)
     look("exact")
-    lists = "504 for /api/v1/summary/counts"  # the choices of type and receiver, which come last
-    viewer.expected.add(lists)
     with slow(viewer, 0.02):
         visit(page, viewer, "#/search?length=1..")
         assert look("pending") == "Counting"
@@ -1159,7 +1224,6 @@ def states_of_the_count(page: Page, viewer: Viewer) -> None:
         expect(page.get_by_text("Stopped. Looked back to")).to_be_visible()
         page.get_by_role("button", name="Keep looking").click()
         expect(page.get_by_role("heading", name="Nothing matched")).to_be_visible(timeout=60_000)
-    viewer.expected.remove(lists)
     arrive(viewer, "unread", "one more kettle")
     visit(page, viewer, "#/search?q=kettle")
     assert "More may appear" in look("stale")
@@ -1208,6 +1272,7 @@ def check(page: Page, viewer: Viewer) -> None:
         news_after_coming_back,
         resized,
         times,
+        query_aids,
         states_of_the_count,  # last, because it adds ten thousand items
     ):
         try:

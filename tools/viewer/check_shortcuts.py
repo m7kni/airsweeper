@@ -42,7 +42,7 @@ def journey(page: Page, viewer: Viewer, *, by_keyboard: bool) -> None:
     first = rows(page).first
     expect(first).to_be_visible()
     theme = page.locator("#themeb")
-    search = page.get_by_role("searchbox", name="Search everything")
+    search = page.get_by_role("combobox", name="Search everything")
     viewer.tab_to(page, search)
     press(page, "g", "c", "/")
     expect(search).to_have_value("gc/")  # even when enabled, typing does not run commands
