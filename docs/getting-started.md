@@ -6,7 +6,7 @@ reader: operator
 
 # Getting started
 
-You need a computer with [Docker](https://docs.docker.com/get-started/get-docker/). USB radios need Docker on Linux: Docker Desktop on a Mac or on Windows does not pass USB devices to containers. The demo needs no radio.
+The demo needs no radio. The analysis-only demo can run from a checkout without Docker. The browser demo and the container setup below use [Docker](https://docs.docker.com/get-started/get-docker/). Use Docker on Linux for the USB setup shown here.
 
 ## Choose the image
 
@@ -20,16 +20,24 @@ To roll back, use the saved digest rather than `latest`. Check data compatibilit
 
 ## Try the demo
 
-With the search extra installed, run these commands on the Docker host:
+From a checkout with Git and `uv`, run the analysis-only demo first. It writes into `demo/` under the data folder, so give each run a fresh folder. It needs no Docker or search extra.
+
+```sh
+uv run --locked --no-dev airsweeper demo --no-web --data "$(mktemp -d)"
+```
+
+Check that the analysed count reaches the total and that the summary lists named signals. Add `--check` to require all expected names and no stored messages. Install `rtl_433` first for that check because the weather sensor detector needs it.
+
+For the browser demo from a checkout, run these commands on the Docker host:
 
 ```sh
 docker pull paradedb/paradedb@sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
-airsweeper demo
+uv run --locked --no-dev --extra search airsweeper demo
 ```
 
-The demo makes invented recordings in a fresh folder under `demo/` and analyses them. It takes a few minutes. Follow the printed link to [Sweep history](http://127.0.0.1:8080/#/sweep). Pick a signal to see when it was heard. Open **Recordings** to see each recording and use the Workbench to download a SigMF cut.
+The browser demo makes invented recordings in a fresh folder under `demo/` within the data folder and analyses them. It takes a few minutes. Follow the printed link to [Sweep history](http://127.0.0.1:8080/#/sweep). Pick a signal to see when it was heard. Open **Recordings** to see each recording and use the Workbench to download a SigMF cut.
 
-The demo uses its own temporary PostgreSQL server, never your search copy. Press Ctrl+C to stop the viewer and remove the database and its volume. Your invented recordings stay on disk. Use `--port` to choose a different viewer port. Use `--no-web --check` for the analysis check alone.
+The demo uses its own temporary PostgreSQL server, never your search copy. Press Ctrl+C to stop the viewer and remove the database and its volume. Your invented recordings stay on disk. Use `--port` to choose a different viewer port.
 
 ### Run both parts in Docker
 
@@ -71,7 +79,7 @@ Plug the radio in, then ask what airsweeper sees:
 docker compose run --rm airsweeper doctor
 ```
 
-It lists each radio, says whether a program is missing, and measures the disk.
+Look for the intended radio and its reported range. `radios: none found` is not a successful discovery even if the command exits zero. The check reports missing programs and measures disk speed and free space. It does not record samples.
 
 ### If no radio is found
 
