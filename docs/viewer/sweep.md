@@ -13,9 +13,19 @@ You may see two kinds of evidence.
 * A **signal** is the survey's grouping of peaks across visits. Select its frequency for the visits, receiver levels and neighbours within 150 kHz. Escape returns to the list.
 * An **event** is an individual observation from the search copy. The page shows up to 20 recent events at that exact frequency, including frames. [Search](search.md) lets you explore other times and frequencies. A survey can round a frequency or group nearby peaks. Two entries at the same frequency can come from different sources.
 
+## Find calls during a visit
+
+In **Visits when heard**, choose **Find possible calls**. The viewer uses that visit's start and length, not the whole history of the signal. It looks either side of the visit frequency by half the saved width, rounding out to whole hertz. A snapshot keeps the centre and width, not the original edges, so an off-centre peak may give different results from the catalogue. From **One recording**, the same button uses the recording's usable band instead.
+
+A call centre on either frequency edge counts. A call already in progress counts too, but not one ending exactly at the start or starting exactly at the end. For a call of unknown length only its start counts. A **possible match** is not proof of a shared source. This list shows no content and does not fetch audio.
+
 ## Explore the band
 
 Click a band cell or choose **Zoom to band** with the keyboard. Choose **Whole sweep** to zoom out. The blue trace keeps the strongest level above the noise floor in each bin across all radios. The orange marks count bins with signals. The overview includes hidden results and stays the same when you filter the list. A blank part of the trace means no level was saved there. It cannot establish silence.
+
+Open **Reference band plan** below the trace to see which bands overlap the view. The strip follows the zoom. The table gives each band's full range, expected types, usual channel spacing and source. A band includes its lower edge but not its upper edge. Blank space means no entry, not a quiet frequency.
+
+This is the viewer's current reference, not the tuning **Plan** or evidence of a signal. It can differ from the band names saved at import. To match a survey, set `reference_plan` under `[viewer]` to the same country pack (the default is `generic`) or the path to the same [band plan file](../country-packs.md). Relative paths start beside the viewer settings file. Restart the viewer after a change. Anyone who can read the viewer can see the band details and sources. Changing the reference does not retune a radio, record samples or run detection.
 
 Choose **Apply** after setting filters. Use the search box in the list for part of a name, method, band or frequency. Select a type in the list to restrict results to that exact name. Select a column heading twice to reverse the order. **Clear** returns to the latest sweep.
 
@@ -27,6 +37,14 @@ The **Main** and **Sensitive** scans can both report a signal. **Side by side** 
 * First and last are the starts of visits in which the survey heard the signal. The share counts those visits once each out of analysed visits covering the frequency in that scan. **On air** is the survey's estimate of time active within observations. Missing coverage leaves the share unknown.
 * **Only** means exactly one radio reported a hit. Other radios may have missed the signal or never visited that frequency. The list subtracts the second radio's peak level from the first. **Radio comparison** instead takes the median difference of the two mean traces at a common tuning. It needs at least two bins where either mean exceeds 10 dB above the floor. The visits may have taken place at different times.
 * **Plan** shows how many planned visits have analysis results. An absent plan or an unchecked loss is unknown. The saved plan may cover only one stage.
+
+## Check a receiver's slices
+
+Choose **Slices** and select a receiver. This choice does not change **Heard by** or the pair in **Radio comparison**. Rows run from low to high frequency. The totals cover every page for that receiver.
+
+Visits at one centre frequency share a row only when both receiver and usable width match. Seconds add up across visits. Floor and gain average the available readings. Clipping shows the largest fraction of clipped samples, not the fraction of visits affected.
+
+**Not examined** counts candidates the analyser did not check. **Disabled** lists each detector switched off on at least one visit. If any visit lacks analysis, those two answers are unknown, not zero or **None**. Import an older sweep again if it lacks these details.
 
 ## Check a quiet range
 

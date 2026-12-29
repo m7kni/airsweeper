@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import urlsplit
 
-from airsweeper import listen_embed
+from airsweeper import listen_embed, packs
 from airsweeper.config import EXPORT_LIMIT_BYTES, ConfigError, Faro, Viewer
 from airsweeper.listen_search import private
 from airsweeper.viewer import auth as viewer_auth
@@ -47,6 +47,7 @@ class Settings:
     auth: viewer_auth.Policy | None = field(default=None, kw_only=True, repr=False)
     rate_limits: dict[str, int] = field(default_factory=dict, kw_only=True)
     faro: Faro = field(default_factory=Faro, kw_only=True)
+    reference_plan: packs.BandPlan = field(default_factory=lambda: packs.bandplan("generic"))
 
     @property
     def listeners(self) -> tuple[webhook.Listener, ...]:
@@ -198,7 +199,13 @@ def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Setting
             listen_embed.validate(embedding)
         except (OSError, TypeError, KeyError, ValueError, InvalidOperation) as error:
             raise ConfigError(message) from error
+    reference = raw.reference_plan
     return Settings(
+        reference_plan=(
+            packs.bandplan(reference)
+            if reference in packs.available()
+            else packs.bandplan("generic", base / reference)
+        ),
         listen=raw.listen,
         port=raw.port,
         hosts=raw.hosts,
