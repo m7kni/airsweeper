@@ -325,3 +325,44 @@ def test_matching_clocks_at_different_times_are_not_one_display() -> None:
     )
     assert len(found) >= 2
     assert not any(o.findings for o in found)
+
+
+@pytest.mark.parametrize(
+    ("country", "pulse_hz", "expected"),
+    [("uk", 60, set()), ("uk", 50, {"mains-pulses"}), ("generic", 60, {"mains-pulses"})],
+)
+def test_mains_rate_by_country(tmp_path, country, pulse_hz, expected):
+    from dataclasses import replace
+    from functools import partial
+
+    from airsweeper.examine import Examiner
+    from airsweeper.sigmf import Reader
+    from airsweeper.synth.interference import mains
+    from airsweeper.synth.scene import mix, write_scene
+
+    wave = replace(generators()["mains-pulses"], make=partial(mains, rate=pulse_hz))
+    iq = mix(
+        [Placement(wave, 150_143_000, 16)], 150_000_000, 1_200_000, 1, np.random.default_rng(1)
+    )
+    meta = write_scene(tmp_path, "scene", iq, 150_000_000, 1_200_000)
+    with Reader(tmp_path, meta) as reader:
+        found = Examiner(reader, country=country, only=["envelope-timing"]).run()
+    assert {o.named.type for o in found.observations if o.named.type} == expected
+
+
+def test_narrow_display_needs_both_lines_and_a_matching_frame_rate(tmp_path):
+    from airsweeper.examine import Examiner
+    from airsweeper.sigmf import Reader
+    from airsweeper.synth.scene import write_scene
+
+    rate = 100_000
+    t = np.arange(2 * rate) / rate
+    rng = np.random.default_rng(42)
+    noise = 0.02 * (rng.normal(size=t.size) + 1j * rng.normal(size=t.size))
+    for spacing, expected in [(45_000, {"display-timing"}), (43_000, set())]:
+        lines = np.cos(np.pi * spacing * t)
+        iq = noise + lines * (1 + 0.7 * np.cos(2 * np.pi * 60 * t))
+        meta = write_scene(tmp_path, str(spacing), iq.astype("c8"), 150_000_000, rate)
+        with Reader(tmp_path, meta) as reader:
+            found = Examiner(reader, country="uk", only=["envelope-timing"]).run().observations
+        assert {o.named.type for o in found if o.named.type} == expected
