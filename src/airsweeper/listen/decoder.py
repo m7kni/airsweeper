@@ -322,7 +322,17 @@ def _locate(
                 continue
             if not listen_dmr.matches_identity(candidate, fields):
                 continue
-            if at - previous > RATE // 2:
+            # Some mobiles repeat the header for half a second before burst A.
+            # The voice follows the last one.
+            repeat = (
+                starts
+                and starts[-1] == previous
+                and fields.get("kind") == "data"
+                and at - previous <= RATE // 5
+            )
+            if repeat:
+                starts[-1] = at
+            elif at - previous > RATE // 2:
                 starts.append(at)
             previous = at
         if (
