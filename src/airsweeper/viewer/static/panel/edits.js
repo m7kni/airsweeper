@@ -3,9 +3,9 @@ import { link } from "../core/address.js";
 import { addToBook } from "../core/collections.js";
 import { edit } from "../core/dialog.js";
 import { $, h } from "../core/dom.js";
-import { apply, askName, edited, publicItem, put, turn } from "../core/editing.js";
-import { schemeName, statusName } from "../core/names.js";
-import { anchor, button, chip, field } from "../core/parts.js";
+import { apply, edited, publicItem, put, turn } from "../core/editing.js";
+import { statusName } from "../core/names.js";
+import { button, chip, field } from "../core/parts.js";
 import { command } from "../core/shortcuts.js";
 import { beside } from "../core/suggestions.js";
 import { toast } from "../core/toast.js";
@@ -93,13 +93,6 @@ export default {
           })),
         })),
       ])),
-      beside(found, ctx),
-      found.identities.length > 0 && h("ul", { class: "plain" }, found.identities.map((who) => {
-        const action = who.name ? "Rename" : "Name";
-        const target = `${who.value} on ${schemeName(who.scheme)}`;
-        return h("li", {},
-          anchor(who.name ? `${who.name} (${who.value})` : who.value, link("identity", { filters: { id: who.id } }), { cls: "" }),
-          current.writable && button(action, () => askName(who), { cls: "link", name: `Name ${target}`, aria: `${action} ${target}` }));
-      })));
+      beside(found, ctx));
   },
 };

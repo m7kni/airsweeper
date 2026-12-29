@@ -114,6 +114,7 @@ class Match:
     corrected: list[str] = field(default_factory=list)  # over v, one for each decoder field
     touched: list[str] = field(default_factory=list)  # over v; edits that can make an item fit
     kinds: tuple[str, ...] | None = None  # of the items to look at; None for every kind
+    position: str = ""  # geographic restriction over o, for the position walker too
     lookup_recording: bool = False  # keep the event scan in time order for expensive filters
     nothing: bool = False  # some part of the filter fits no item at all
     notes: list[str] = field(default_factory=list)
@@ -265,8 +266,17 @@ def _near(one: str, two: str, most: int) -> bool:
     return last[-1] <= most
 
 
+def _wildcard(word: Word) -> str:
+    # Word admits only letters, digits and these two operators. ParadeDB matches
+    # the entire indexed token, not an arbitrary substring or regular expression.
+    return word.text.lower().replace("*", ".*").replace("?", ".")
+
+
 def _finder(word: Word, mode: str) -> Callable[[str], bool]:
     """Whether a text of the owner has this word, by the same rules as the word index."""
+    if word.wildcard:
+        pattern = re.compile(_wildcard(word))
+        return lambda text: any(map(pattern.fullmatch, re.findall(r"[^\W_]+", text.lower())))
     if most := _mistakes(word, mode):
         wanted = word.text.lower()
         near = cache(lambda one: _near(one, wanted, most))  # the same words come again and again
@@ -283,12 +293,10 @@ def _columns(match: Match, word: Word, mode: str) -> dict[str, str]:
     places = [place for place in COLUMNS if word.place in ("", place)]
     if not places:
         return {}
-    text = match.value(word.text)
-    if most := _mistakes(word, mode):
-        near = f"{text}::pdb.fuzzy({most},f,t)"
-        return {place: f"s.{COLUMNS[place]} &&& {near}" for place in places}
-    found = {place: f"s.{COLUMNS[place]} ### {text}" for place in places}
-    if word.text.replace(" ", "").isalnum():
+    operator, value = _candidate(word, mode)
+    predicate = operator.replace("%s", match.value(value))
+    found = {place: f"s.{COLUMNS[place]} {predicate}" for place in places}
+    if word.wildcard or word.text.replace(" ", "").isalnum():
         return found
     # The index drops points, slashes and dashes, so EX-10 would also find EX/10.
     exact = match.value(_whole(word.text))
@@ -308,33 +316,60 @@ def _leaves(value: Any, path: list[str] | None = None) -> list[str]:
     return [str(value).lower() if isinstance(value, bool) else str(value)]
 
 
+def _candidate(word: Word, mode: str) -> tuple[str, str]:
+    if word.wildcard:
+        return "@@@ pdb.regex(%s)", _wildcard(word)
+    if most := _mistakes(word, mode):
+        return f"&&& %s::pdb.fuzzy({most},f,t)", word.text
+    return "### %s", word.text
+
+
 async def _written(conn: AsyncConnection, match: Match) -> None:
-    """Find the tags, notes and corrections that have each word, as they are now."""
-    wanted = [
-        (term, term.asked, _finder(term.asked, match.filter.mode))
-        for term in match.terms
-        if isinstance(term.asked, Word) and term.asked.place in ("", "tag", "note", "correction")
-    ]
-    if not wanted:
-        return
-    rows = await conn.execute(
-        """SELECT 'tag',id::text,name FROM viewer.tag
-        UNION ALL SELECT DISTINCT kind,value::text,subject FROM viewer.edit
-            WHERE kind IN ('note','correction')"""
-    )
-    texts: list[tuple[str, str, list[str]]] = []
-    corrections: list[tuple[str, str, list[str]]] = []
-    async for kind, stored, name in rows:
-        # Numbers stay as they were written: 1.50 is not 1.5 to a reader.
-        value = name if kind == "tag" else json.loads(stored, parse_float=str, parse_int=str)
-        texts.append((kind, stored, _leaves(value)))
-        if kind == "correction":
-            corrections.append((name, stored, _leaves(value, _correction_path(name))))
-    for term, word, has in wanted:
+    """Only indexed hits need the final checks of punctuation and visible JSON leaves."""
+    for term in match.terms:
+        word = term.asked
+        if not isinstance(word, Word) or word.place not in (
+            "",
+            "tag",
+            "note",
+            "correction",
+            "name",
+        ):
+            continue
+        operator, value = _candidate(word, match.filter.mode)
+        has = _finder(word, match.filter.mode)
         found: dict[str, list[str]] = {}
-        for kind, stored, leaves in texts:
-            if word.place in ("", kind) and any(map(has, leaves)):
+        corrections: list[tuple[str, str, list[str]]] = []
+        if word.place in ("", "tag"):
+            tags = await conn.execute(
+                f"SELECT id::text,name FROM viewer.tag WHERE name {operator}".encode(), (value,)
+            )
+            async for tag, name in tags:
+                if has(name):
+                    found.setdefault("tag", []).append(tag)
+        if word.place != "tag":
+            kinds = [word.place] if word.place else ["note", "correction", "name"]
+            rows = await conn.execute(
+                f"""SELECT DISTINCT kind,value::text,subject FROM viewer.edit
+                    WHERE kind=ANY(%s) AND search_text {operator}""".encode(),
+                (kinds, value),
+            )
+            async for kind, stored, name in rows:
+                # Keep the spelling of numbers: 1.50 and 1.5 are distinct to a reader.
+                body = json.loads(stored, parse_float=str, parse_int=str)
+                if not any(map(has, _leaves(body))):
+                    continue
+                if kind == "name":
+                    try:
+                        who = ids.Identity.parse(name)
+                    except Problem:
+                        continue
+                    if not who.network:
+                        term.called.add(str(who))
+                    continue
                 found.setdefault(kind, []).append(stored)
+                if kind == "correction":
+                    corrections.append((name, stored, _leaves(body, _correction_path(name))))
         for kind, values in found.items():
             column = "d.subject=ANY({}::text[])" if kind == "tag" else "d.value=ANY({}::jsonb[])"
             condition = column.format(match.value(values))
@@ -352,9 +387,16 @@ async def _written(conn: AsyncConnection, match: Match) -> None:
             term.edits[kind] = _EDITED.format(f" AND d.kind='{kind}' AND {condition}")
 
 
-async def names(conn: AsyncConnection) -> dict[str, str]:
-    """The owner's names by identity, from the edits themselves, so that none is an old one."""
-    rows = await conn.execute("SELECT identity,name FROM viewer.name ORDER BY at")
+async def names(conn: AsyncConnection, only: list[str] | None = None) -> dict[str, str]:
+    """The owner's current names, optionally limited to the identities on one page."""
+    if only == []:
+        return {}
+    if only is None:
+        rows = await conn.execute("SELECT identity,name FROM viewer.name ORDER BY at")
+    else:
+        rows = await conn.execute(
+            "SELECT identity,name FROM viewer.name WHERE identity=ANY(%s) ORDER BY at", (only,)
+        )
     found = {}
     async for text, name in rows:
         try:
@@ -366,20 +408,15 @@ async def names(conn: AsyncConnection) -> dict[str, str]:
     return found
 
 
-async def _people(conn: AsyncConnection, terms: list[Term], mode: str) -> None:
+async def _people(conn: AsyncConnection, terms: list[Term]) -> None:
     """Find every identity that a term means. Equal numbers on two systems are two identities."""
     values: set[str] = set()
-    named = await names(conn)
     for term in terms:
         match term.asked:
             case Who(id=full, value=value):
                 values.add((ids.Identity.parse(full).value if full else value).lower())
-            case Word(text=text, place=place) as word:
-                if place in ("", "name"):
-                    has = _finder(word, mode)
-                    term.called = {who for who, name in named.items() if has(name)}
-                if not place:
-                    values.add(text.lower())
+            case Word(text=text, place=""):
+                values.add(text.lower())
     called = [ids.Identity.parse(who) for term in terms for who in term.called]
     if not values and not called:
         return
@@ -390,9 +427,9 @@ async def _people(conn: AsyncConnection, terms: list[Term], mode: str) -> None:
             (SELECT * FROM unnest(%s::text[],%s::text[])) ORDER BY p.scheme,p.value""",
         (list(values), [one.scheme for one in called], [one.value for one in called]),
     )
-    found = [
-        Person(*row, named.get(str(ids.Identity(row[2], row[3])))) for row in await rows.fetchall()
-    ]
+    people = await rows.fetchall()
+    named = await names(conn, [str(ids.Identity(row[2], row[3])) for row in people])
+    found = [Person(*row, named.get(str(ids.Identity(row[2], row[3])))) for row in people]
     for term in terms:
         match term.asked:
             case Who(id=full) if full:
@@ -546,6 +583,24 @@ async def compile(
         )
     await _edits(conn, match)
     await _terms(conn, match)
+    if given.exclude_types:
+        chosen = match.value(list(given.exclude_types))
+        match.add(f"""NOT EXISTS(SELECT FROM protocol p WHERE p.id=e.protocol_id
+            AND lower(p.name)=ANY(SELECT lower(unnest({chosen}::text[]))))""")
+    if given.exclude_tags:
+        tags = match.value(list(given.exclude_tags))
+        omit = _EDITED.format(f""" AND d.kind='tag' AND d.subject IN (SELECT id::text FROM viewer.tag
+            WHERE lower(name)=ANY(SELECT lower(unnest({tags}::text[]))))""")
+        match.add("NOT " + _ITEM.format(omit))
+    if given.exclude_words:
+        # Each negative term vetoes a row. Its positive candidate hints would
+        # discard precisely the rows we want, so keep them out of the walker.
+        veto = Match(
+            Filter(words=given.exclude_words, mode=given.mode), marker, params=match.params
+        )
+        await _terms(conn, veto)
+        for condition in veto.conditions:
+            match.add(f"NOT ({condition})")
     await _kinds(conn, match, hidden=hidden)
     if "audio" in given.has:
         match.nothing |= match.kinds is not None and "call" not in match.kinds
@@ -553,14 +608,41 @@ async def compile(
     return match
 
 
+def _position(match: Match) -> str:
+    def within(lat: float, lon: float, metres: float) -> str:
+        centre = f"ST_SetSRID(ST_MakePoint({match.value(lon)},{match.value(lat)}),4326)::geography"
+        return f"ST_DWithin(o.geog,{centre},{match.value(metres)})"
+
+    parts = []
+    if match.filter.near:
+        lat, lon, km = match.filter.near
+        parts.append(within(lat, lon, km * 1000))
+    if match.filter.bbox:
+        west, south, east, north = match.filter.bbox
+        # A conservative GiST search circle, followed by exact parallels and
+        # meridians. Geography polygons alone bend the north and south edges.
+        width = east - west if east > west else 360 + east - west
+        centre = (west + width / 2 + 180) % 360 - 180
+        parts.append(within((south + north) / 2, centre, (north - south + width) * 56000))
+        parts.append(
+            f"ST_Y(o.geog::geometry) BETWEEN {match.value(south)} AND {match.value(north)}"
+        )
+        join = "AND" if west < east else "OR"
+        parts.append(
+            f"(ST_X(o.geog::geometry)>={match.value(west)} {join} ST_X(o.geog::geometry)<={match.value(east)})"
+        )
+    return " AND ".join(parts) or "TRUE"
+
+
 async def _edits(conn: AsyncConnection, match: Match) -> None:
     given = match.filter
     if "audio" in given.has:
         match.add("EXISTS(SELECT FROM call c WHERE c.event_id=e.id AND c.mp3 IS NOT NULL)")
-    if "position" in given.has:
+    if "position" in given.has or given.near or given.bbox:
+        match.position = _position(match)
         match.add(f"""e.checked='passed' AND EXISTS(SELECT FROM radio.position o
             LEFT JOIN radio.call c ON c.event_id=o.event_id
-            WHERE o.event_id=e.id AND NOT {content.ENCRYPTED})""")
+            WHERE o.event_id=e.id AND NOT {content.ENCRYPTED} AND {match.position})""")
     for name in given.tags:
         query = "SELECT lower(name),id::text FROM viewer.tag WHERE lower(name)=ANY(SELECT lower(unnest(%s::text[])))"
         numbers = [row[1] for row in await _named(conn, match, query, (name,), "tag")]
@@ -578,8 +660,8 @@ async def _edits(conn: AsyncConnection, match: Match) -> None:
 async def _terms(conn: AsyncConnection, match: Match) -> None:
     given = match.filter
     match.terms = [Term(one, []) for one in (*given.identities, *given.words)]
-    await _people(conn, match.terms, given.mode)
     await _written(conn, match)
+    await _people(conn, match.terms)
     role = f" AND x.role=ANY({match.value(list(given.roles))})" if given.roles else ""
     for term in match.terms:
         named = _numbers([one.party for one in term.people])
@@ -639,9 +721,7 @@ async def _kinds(conn: AsyncConnection, match: Match, *, hidden: bool) -> None:
             match.add(f"e.kind IN ({chosen})")
     elif hidden:
         # Whatever asks for an edit already shows the frames that have one.
-        match.nothing |= bool(
-            given.kinds or given.routine or match.edits or "position" in given.has
-        )
+        match.nothing |= bool(given.kinds or given.routine or match.edits or match.position)
         match.nothing |= any(not term.people for term in match.terms)
         match.kinds = ("frame",)
         match.add("e.kind='frame'" + (f" AND NOT {edited}" if special else ""))
@@ -650,7 +730,7 @@ async def _kinds(conn: AsyncConnection, match: Match, *, hidden: bool) -> None:
         chosen = ",".join(f"'{one}'" for one in given.kinds)  # from a fixed list
         match.add(f"e.kind IN ({chosen})")
         match.hints.append(f"s.kind IN ({chosen})")
-    elif not given.routine and "position" not in given.has:
+    elif not given.routine and not match.position:
         # A report without text is stored as a frame, but is not a routine control frame.
         match.kinds = ("call", "message", "signal")
         match.add(f"(e.kind<>'frame' OR {edited})" if special else "e.kind<>'frame'")

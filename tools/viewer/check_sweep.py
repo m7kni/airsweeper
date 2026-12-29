@@ -1,5 +1,6 @@
 """The sweep through Chromium and the real viewer, with invented results."""
 
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -97,6 +98,12 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_label("Zoom to band")).to_have_value("0")
     page.get_by_role("button", name="History of EX pager at 150.000 MHz").click()
     expect(page.get_by_role("table", name="Visits when heard")).to_contain_text("11.0 dB")
+    page.get_by_role("button", name="Show observations").click()
+    page.get_by_text("EX pager · measured (disputed)", exact=False).click()
+    expect(page.get_by_text("Rival names: EX pulse")).to_be_visible()
+    expect(page.get_by_role("table", name="Detector readings")).to_contain_text("0.70")
+    if folder := os.getenv("SWEEP_SHOTS"):
+        page.screenshot(path=Path(folder) / f"observations-{viewer.theme}.png")
     expect(page.get_by_role("table", name="Individual events")).to_contain_text("pocsag")
     page.get_by_role("button", name="150.025 MHz · EX mesh", exact=False).click()
     expect(page.get_by_role("dialog")).to_contain_text("Pulse shape")
@@ -197,6 +204,13 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     viewer.tab_to(page, history)
     page.keyboard.press("Enter")
     expect(page.get_by_role("table", name="Visits when heard")).to_contain_text("EX-A")
+    viewer.tab_to(page, page.get_by_role("button", name="Show observations"))
+    page.keyboard.press("Enter")
+    disputed = page.get_by_text("EX pager · measured (disputed)", exact=False)
+    expect(disputed).to_be_visible()
+    viewer.tab_to(page, disputed)
+    page.keyboard.press("Enter")
+    expect(page.get_by_text("Rival names: EX pulse")).to_be_visible()
     page.keyboard.press("Escape")
     expect(history).to_be_focused()
     viewer.tab_to(page, page.get_by_role("link", name="EX pager", exact=True))

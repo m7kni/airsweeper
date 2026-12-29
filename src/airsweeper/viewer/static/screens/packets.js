@@ -6,22 +6,55 @@ import { count } from "../core/format.js";
 import { anchor, badge, button, CHECKS, field } from "../core/parts.js";
 import { table } from "../core/rows.js";
 import { message, region } from "../core/states.js";
-import { full, zoneLabel } from "../core/time.js";
+import { dateOf, full, moment, moments, time, zoneLabel } from "../core/time.js";
 
 const LABELS = { type: "Type", symbol_rate: "Symbol rate", tolerance: "Within (Bd)", variant: "Variant", address: "Address", path: "Path", check: "Check", from: "From", to: "Until" };
 const CHECK = { passed: "Passed", failed: "Failed", none: "No check" };
 
-function controls(ctx, types, filters) {
+function local(value) {
+  if (!value || !Number.isFinite(Date.parse(value))) return "";
+  return `${dateOf(value)}T${time(value).slice(0, 8).replace(/:00$/, "")}`;
+}
+
+function controls(ctx, filters) {
+  const problem = h("p", { id: "packet-date-error", class: "problem", role: "alert", hidden: true });
+  const clear = () => {
+    problem.hidden = true;
+    form.elements.to.removeAttribute("aria-invalid");
+    form.elements.to.removeAttribute("aria-describedby");
+  };
   const submit = (event) => {
     event.preventDefault();
-    const given = Object.fromEntries(new FormData(event.currentTarget));
+    const given = Object.fromEntries(new FormData(form));
+    for (const key of ["from", "to"]) {
+      const text = given[key];
+      if (!text) continue;
+      if (text === local(filters[key])) given[key] = filters[key]; // retain the linked instant and its precision
+      else given[key] = new Date(moments(text).at(key === "from" ? 0 : -1) ?? moment(text)).toISOString();
+    }
+    if (Date.parse(given.from) >= Date.parse(given.to)) {
+      problem.textContent = "From must be before Until.";
+      problem.hidden = false;
+      form.elements.to.setAttribute("aria-invalid", "true");
+      form.elements.to.setAttribute("aria-describedby", problem.id);
+      form.elements.to.focus();
+      return;
+    }
     if (!given.symbol_rate) delete given.tolerance;
-    ctx.go(link("packets", { filters: { from: filters.from, to: filters.to, ...given } }));
+    ctx.go(link("packets", { filters: given }));
   };
-  const choices = types.map(({ type, title }) => [type, title]);
-  if (filters.type && !types.some(({ type }) => type === filters.type)) choices.push([filters.type, filters.type]);
-  return h("form", { class: "controls card packet-filters", role: "search", "aria-label": "Filter packets", on: { submit } },
-    field("Type", { name: "type", options: [["", "Any"], ...choices], value: filters.type }),
+  const type = field("Type", { name: "type", value: filters.type,
+    options: [["", "Any"], ...(filters.type ? [[filters.type, filters.type]] : [])] });
+  const select = type.querySelector("select");
+  const chooseTypes = (types) => {
+    const chosen = select.value;
+    const choices = types.map(({ type, title }) => [type, title]);
+    if (chosen && !types.some(({ type }) => type === chosen)) choices.push([chosen, chosen]);
+    select.replaceChildren(...[["", "Any"], ...choices].map(([value, title]) => h("option", { value }, title)));
+    select.value = chosen;
+  };
+  const form = h("form", { class: "controls card packet-filters", role: "search", "aria-label": "Filter packets", on: { submit, input: clear } },
+    type,
     field("Symbol rate (Bd)", { name: "symbol_rate", type: "number", step: "any", value: filters.symbol_rate }),
     field("Within (Bd)", { name: "tolerance", type: "number", min: "0", step: "any", hint: "0 for exact",
       value: filters.tolerance ?? (filters.symbol_rate ? "0" : "0.5") }),
@@ -29,7 +62,11 @@ function controls(ctx, types, filters) {
     field("Address", { name: "address", value: filters.address }),
     field("Path", { name: "path", value: filters.path, hint: "One exact hop" }),
     field("Check", { name: "check", options: [["", "Any"], ...Object.entries(CHECK)], value: filters.check }),
-    h("button", { type: "submit", class: "btn main" }, "Filter packets"));
+    ...["from", "to"].map((name) => field(`${LABELS[name]} (${zoneLabel()})`, {
+      name, type: "datetime-local", step: "1", value: local(filters[name]),
+    })),
+    h("button", { type: "submit", class: "btn main" }, "Filter packets"), problem);
+  return { form, chooseTypes };
 }
 
 function payload(check) {
@@ -84,18 +121,17 @@ export default {
     const filters = Object.fromEntries(Object.keys(LABELS).filter((k) => ctx.filters[k]?.length).map((k) => [k, ctx.filters[k][0]]));
     const address = { ...ctx.address, filters: Object.fromEntries(Object.entries(filters).map(([k, v]) => [k, [v]])) };
     const countLine = h("div");
-    const form = h("div");
+    const { form, chooseTypes } = controls(ctx, filters);
     const part = region({ ...ctx, address }, {
       label: (key, value) => `${LABELS[key]}: ${key === "check" ? CHECK[value] : value}`,
       load: (signal) => get("/packets", { ...filters, after: ctx.filters.after?.[0] }, signal),
       show: ({ items, next, types }) => {
-        form.replaceChildren(controls(ctx, types, filters));
+        chooseTypes(types);
         return [items.length ? rows(items, filters) : message("empty", { title: next ? "No matches in this part of the list" : "No packets matched",
           text: next ? "Continue to earlier packets to look further back." : "Try a different check, type or other filter." }),
         next && h("p", { class: "center" }, anchor("Earlier packets", link("packets", { filters: { ...filters, after: next } })))];
       },
     });
-    form.append(controls(ctx, [], filters));
     countLine.append(total(filters, ctx.signal));
     view.append(...ctx.head("Data packets and their checks"), form, countLine, part.node);
     part.reload();

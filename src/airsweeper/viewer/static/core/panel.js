@@ -21,6 +21,8 @@ let shown;
 let stop;
 let from;
 let conversation;
+const errors = globalThis.document && h("div", { id: "panel-errors", class: "sr", role: "alert" });
+if (errors) document.body.append(errors);
 
 /** list holds [name, section], in the order to show them. */
 export const setSections = (list) => (sections = list.filter(([, section]) => section));
@@ -58,7 +60,9 @@ function place([name, section], item, ctx) {
     } catch (error) {
       const known = error.retry !== undefined;
       if (!known && !ctx.signal.aborted) console.error(error);
-      body = h("p", { class: "problem" }, known ? error.message : "This part did not load.");
+      const message = known ? error.message : "This part did not load.";
+      if (!ctx.signal.aborted) ctx.announceError(message);
+      body = h("p", { class: "problem" }, message);
     }
     if (body && !ctx.signal.aborted) redraw(() => box.replaceChildren(wrap(name, section, body)));
     return body;
@@ -71,6 +75,17 @@ function place([name, section], item, ctx) {
 function draw(item) {
   const { signal } = stop;
   const replies = new Map();
+  const said = new Set(); // Several sections can share the same failed request.
+  const pending = [];
+  const announceError = (message) => {
+    if (said.has(message)) return;
+    said.add(message);
+    pending.push(message);
+    if (pending.length === 1) queueMicrotask(() => {
+      if (!signal.aborted) errors.textContent = `Details: ${pending.join(" ")}`;
+      pending.length = 0;
+    });
+  };
   const load = (path, filters) => {
     const key = JSON.stringify([path, filters]);
     if (!replies.has(key)) replies.set(key, get(path, filters, signal));
@@ -88,7 +103,7 @@ function draw(item) {
   const actions = h("div", { class: "acts" }, actionButtons({ ...target, playable: false }));
   const canQueue = () => redraw(() => actions.replaceChildren(...actionButtons({ ...target, playable: true })));
   $("#panel").replaceChildren(top, heading, actions);
-  if (sections.length) $("#panel").append(...sections.map((section) => place(section, item, { signal, load, head, canQueue })));
+  if (sections.length) $("#panel").append(...sections.map((section) => place(section, item, { signal, load, head, canQueue, announceError })));
   else $("#panel").append(h("p", { class: "quiet" }, "Not built yet."));
 }
 
@@ -103,6 +118,7 @@ export function showPanel({ item }, { opened, again } = {}) {
   if (same && !again) return;
   shown = item;
   stop?.abort();
+  if (errors.textContent) errors.textContent = "";
   stop = new AbortController();
   if (!before && opened) from = mark();
   box.hidden = !item;

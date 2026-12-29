@@ -64,6 +64,27 @@ def failed_set(page: Page, viewer: Viewer) -> None:
     assert listed(page, 15) == failed, "Open in Search did not preserve the exact failed set"
 
 
+def pager_scope(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]) -> None:
+    start = f"#/messages?recording={recording}"
+    pager = page.get_by_role("group", name="Pager filters")
+    for scope, offsets in (
+        ("", (10, 9, 6, 5, 4, 3, 2, 1)),
+        ("&type=dmr-data", (10, 9)),
+        ("&type=pocsag&type=dmr-data", (10, 9, 6, 5, 4, 3, 2, 1)),
+    ):
+        visit(page, viewer, start + scope)
+        assert listed(page, len(offsets)) == [(keys[i], recording) for i in offsets]
+        assert not pager.is_visible(), "Pager filters are shown outside a pager-only Messages list"
+    apply(page, Words="Windmill", Match="exact", Check="passed")
+    assert listed(page, 1) == [(keys[9], recording)]
+    expect(pager).to_be_hidden()
+
+    visit(page, viewer, start)
+    apply(page, Words="type:pocsag,flex")
+    assert listed(page, 6) == [(keys[i], recording) for i in range(6, 0, -1)]
+    expect(pager).to_be_visible()
+
+
 def pager_filters(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]) -> None:
     start = f"#/messages?recording={recording}&type=pocsag"
     visit(page, viewer, start)
@@ -87,7 +108,7 @@ def pager_filters(page: Page, viewer: Viewer, recording: str, keys: dict[int, st
 
 
 def words(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]) -> None:
-    visit(page, viewer, f"#/messages?recording={recording}")
+    visit(page, viewer, f"#/messages?recording={recording}&type=pocsag")
     apply(page, Words="baskt", Check="failed", Function="1")
     expect(count(page)).to_have_text("0 items")
     page.get_by_role("button", name="Allow small spelling differences").click()
@@ -97,7 +118,7 @@ def words(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]) -> N
     expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
     assert parse_qs(urlsplit(page.url).fragment.partition("?")[2]) == {
         "recording": [recording], "q": ["baskt"], "mode": ["fuzzy"], "message_group": ["messages"],
-        "check": ["failed"], "field.function": ["1"],
+        "check": ["failed"], "field.function": ["1"], "type": ["pocsag"],
     }  # fmt: skip
     assert listed(page, 1) == [(keys[1], recording)]
     page.go_back()
@@ -109,6 +130,9 @@ def words(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]) -> N
 
 def tuning(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]) -> None:
     visit(page, viewer, f"#/messages?recording={recording}")
+    page.get_by_role("link", name="Pager messages only").click()
+    until(page, "() => new URLSearchParams(location.hash.split('?')[1]).has('type')")
+    assert parse_qs(urlsplit(page.url).fragment.partition("?")[2])["type"] == ["pocsag", "flex"]
     apply(page, Check="passed", Function="1", **{"Speed (baud)": "1200", "Corrected bits": "0"})
     assert listed(page, 1) == [(keys[6], recording)]
     row = page.get_by_role("table", name="Messages", exact=True).get_by_role("row").last
@@ -117,7 +141,10 @@ def tuning(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]) -> 
     expect(row.get_by_text("150.000207 MHz", exact=True)).to_be_visible()
     page.get_by_role("link", name="Batch checks").click()
     assert listed(page, 1) == [(keys[8], recording)]
-    assert "check=passed" in page.url and "field." not in page.url
+    expect(page.get_by_role("group", name="Pager filters")).to_be_hidden()
+    assert parse_qs(urlsplit(page.url).fragment.partition("?")[2]) == {
+        "tab": ["batches"], "recording": [recording], "check": ["passed"],
+    }  # fmt: skip
 
 
 def other_lists(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]) -> None:
@@ -132,6 +159,7 @@ def other_lists(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]
     nav.get_by_role("link", name="Pages without text").click()
     pages = [(keys[i], recording) for i in (14, 7)]
     assert listed(page, 2) == pages
+    expect(page.get_by_role("group", name="Pager filters")).to_be_visible()
     expect(page.get_by_role("table").get_by_text("No text", exact=True)).to_have_count(2)
     page.get_by_role("link", name="Open in Search").click()
     expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
@@ -189,6 +217,7 @@ def check(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
     messages.correct(viewer.pg, keys[1])
     failed_set(page, viewer)
+    pager_scope(page, viewer, recording, keys)
     pager_filters(page, viewer, recording, keys)
     tuning(page, viewer, recording, keys)
     words(page, viewer, recording, keys)

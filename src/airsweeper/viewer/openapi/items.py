@@ -60,6 +60,7 @@ _PICTURE = {
     "width": I,
     "height": I,
     "frames": I,
+    "optional": {"satellite": S, "norad": I, "elevation_deg": N, "snr_db": N},
 }
 
 SCHEMAS = {
@@ -173,6 +174,12 @@ SCHEMAS = {
         identity=obj(**_IDENTITY),
         marker=MARKER,
         routine=I,
+        hourly=arr(arr(I) | {"minItems": 24, "maxItems": 24})
+        | {
+            "minItems": 7,
+            "maxItems": 7,
+            "description": "UTC counts. Monday first; each row starts at 00:00.",
+        },
         roles=_COUNTS,
         kinds=arr(
             obj(

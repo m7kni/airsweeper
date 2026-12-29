@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from airsweeper import cli, sources
+from airsweeper import cli, diagnostics, sources
 from airsweeper.config import Radio, load
 from airsweeper.live import app
 from airsweeper.live import radio as holder
@@ -37,6 +37,12 @@ LIVE: list[bool] = []  # not empty in the process that has a radio for live use
 
 
 def waves(centre_hz: int, first: int, count: int) -> np.ndarray:
+    if os.environ.get("SIMULATED_NOISE"):
+        from airsweeper.synth.scene import mix
+
+        return mix([], centre_hz, RATE, count / RATE, np.random.default_rng(first)).astype(
+            np.complex128
+        )
     at = np.arange(first, first + count) / RATE
     fm = 0.3 * np.exp(
         2j * np.pi * (VOICE_HZ - centre_hz) * at + 2.0j * np.sin(2 * np.pi * 1000 * at)
@@ -90,7 +96,9 @@ class Simulated:
                 out.write(block.astype("<i2").tobytes())
                 done += count
                 time.sleep(max(0.0, began + done / RATE - time.monotonic()))
-        return Capture(done, 0, start, time.monotonic() - began)
+        return Capture(
+            done, int(os.environ.get("SIMULATED_LOSS", "0")), start, time.monotonic() - began
+        )
 
     def _program(self, stray: bool) -> None:
         """Like the driver of the RTL-SDR: it waits for a program, and stops it when it gets the chance."""
@@ -130,12 +138,13 @@ def main() -> None:
         holder.main()
     elif command == "live":
         folder = Folder(Path(rest[0]))
-        app.serve(
-            folder,
-            load(folder.config),
-            RADIO_COMMAND,
-            fd=int(rest[1]) if len(rest) > 1 else None,
-        )
+        with diagnostics.command("live"):
+            app.serve(
+                folder,
+                load(folder.config),
+                RADIO_COMMAND,
+                fd=int(rest[1]) if len(rest) > 1 else None,
+            )
     else:
         sys.exit(cli.main([command, *rest]))
 

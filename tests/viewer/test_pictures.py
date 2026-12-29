@@ -192,6 +192,7 @@ def test_picture_availability_reuses_checks(
         url = f"/api/v1/pictures/{recording.hex}/{key}/image?preview=1"
         colour = client.get(url)
         assert colour.status_code == 200 and client.get(url).content == colour.content
+        assert colour.headers.get_list("cache-control") == ["private, no-store"]
         assert saved == 1, "repeated preview encoded a PNG"
         assert client.get(url + "&view=heat").content != colour.content and saved == 2
         current = False
@@ -200,6 +201,31 @@ def test_picture_availability_reuses_checks(
         target.write_bytes(b"X" + payload[1:])
         assert client.get(url).status_code == 422
     assert lifecycle == ["open", "start", "check", "close"]
+
+
+@pytest.mark.skipif(os.getenv("TEST_PARADEDB") != "1", reason="needs the disposable ParadeDB")
+def test_measured_pictures(tmp_path: Path) -> None:
+    with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
+        listen_search.initialise(pg)
+        made = pictures.load(pg, tmp_path, amateur=True)
+        reader = servers.reader(pg, dsn)
+        pictures.catalogue(dsn, reader)
+        with TestClient(
+            create_app(settings(tmp_path, pictures.ROOT, reader)), "http://localhost"
+        ) as client:
+            for mode in ("sstv", "wefax"):
+                url = made.url(mode)
+                reply = client.get(url)
+                assert reply.status_code == 200, f"Missing measured {mode} picture"
+                run = reply.json()["items"][0]
+                assert run["source"] == mode.upper() and run["frames"] == 0
+                with Image.open(io.BytesIO(client.get(url + "/image").content)) as clean:
+                    assert clean.format == "PNG" and clean.size == (160, 120)
+                    assert clean.getpixel((0, 0)) == (104, 104, 104)
+                pg.execute(
+                    "UPDATE radio.event SET encrypted=true WHERE event_key=%s", (made.keys[mode],)
+                )
+                assert client.get(url + "/image").status_code == 404
 
 
 @pytest.mark.skipif(os.getenv("TEST_PARADEDB") != "1", reason="needs the disposable ParadeDB")
@@ -261,6 +287,9 @@ def test_pictures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             assert items["1.1"] == {
                 "t": "2025-10-25T21:00:10.000000Z",
                 "source": "meteor_hrpt",
+                "satellite": "Example orbiter",
+                "norad": 999999,
+                "elevation_deg": 43,
                 "frequency": 123_450_000,
                 "width": 640,
                 "height": 384,
