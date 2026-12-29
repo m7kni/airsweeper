@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 from numpy.typing import NDArray
@@ -223,6 +223,20 @@ def harmonics(slices: Sequence[Tuned], skip: Mapping[int, Suspect]) -> dict[int,
     return {signal: suspect for signal, (_, suspect) in found.items()}
 
 
+def _visit(parts: list[tuple[float, float, Seen]]) -> Seen:
+    """Combine recording-wide duties only when the observations cover disjoint times."""
+    strongest = max((s for _, _, s in parts), key=lambda s: s.snr_db)
+    duty = group = end = 0.0
+    for first, last, seen in sorted(parts, key=lambda part: part[0]):
+        if first >= end:
+            duty += group
+            group = 0.0
+        # Multiple candidates for one line can overlap. Count that time only once.
+        group = max(group, seen.duty)
+        end = max(end, last)
+    return replace(strongest, duty=min(1.0, duty + group))
+
+
 def suspects(catalogue: Catalogue) -> dict[int, Suspect]:
     """Signals, by id, that were probably made in or beside the receiver. Each radio is looked at alone."""
     taxonomy = load()
@@ -239,25 +253,35 @@ def suspects(catalogue: Catalogue) -> dict[int, Suspect]:
     slices: dict[int, dict[tuple[int, int], list[Seen]]] = {}
     for row in catalogue.rows("SELECT DISTINCT radio, centre_hz, usable_hz FROM recording"):
         slices.setdefault(row["radio"], {})[row["centre_hz"], row["usable_hz"]] = []
+    sections: dict[tuple[int, int, int, int, int], list[tuple[float, float, Seen]]] = {}
     for row in catalogue.rows(
         "SELECT r.radio, r.centre_hz AS tuned, r.usable_hz, o.signal, o.centre_hz, o.low_hz,"
-        " o.high_hz, o.duty, o.snr_db, o.type FROM observation o"
+        " o.high_hz, o.duty, o.snr_db, o.type, o.recording,"
+        " CASE WHEN r.dropped > 0 THEN o.spans END AS sections FROM observation o"
         " JOIN recording r ON r.id = o.recording"
         " WHERE o.inside = 0 AND o.teeth IS NULL AND o.signal IS NOT NULL"
     ):
         if row["signal"] not in confirmed and row["type"] not in own:
-            slices[row["radio"]][row["tuned"], row["usable_hz"]].append(
-                Seen(
-                    row["signal"],
-                    row["centre_hz"],
-                    row["high_hz"] - row["low_hz"],
-                    row["duty"],
-                    row["snr_db"],
-                )
+            seen = Seen(
+                row["signal"],
+                row["centre_hz"],
+                row["high_hz"] - row["low_hz"],
+                row["duty"],
+                row["snr_db"],
             )
+            radio, centre, usable = row["radio"], row["tuned"], row["usable_hz"]
+            if row["sections"] and (spans := json.loads(row["sections"])):
+                key = radio, centre, usable, row["recording"], seen.signal
+                sections.setdefault(key, []).append((spans[0][0], spans[-1][1], seen))
+            else:
+                slices[radio][centre, usable].append(seen)
+    for (radio, centre, usable, _, _), parts in sections.items():
+        slices[radio][centre, usable].append(_visit(parts))
     out: dict[int, Suspect] = {}
-    for radio in slices.values():
-        tuned = [Tuned(centre, usable, tuple(seen)) for (centre, usable), seen in radio.items()]
+    for by_tuning in slices.values():
+        tuned = [
+            Tuned(centre, usable, tuple(items)) for (centre, usable), items in by_tuning.items()
+        ]
         leaks = offsets(tuned)
         out |= harmonics(tuned, leaks) | leaks
     return out
