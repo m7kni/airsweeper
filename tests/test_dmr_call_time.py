@@ -414,6 +414,73 @@ def test_disjoint_voice_times(tmp_path, monkeypatch, layout):
             assert copies.twins(readings) == expected
 
 
+@pytest.mark.parametrize(
+    "case,withhold",
+    [
+        ("all", True),
+        ("other pair", True),
+        ("empty", False),
+        ("unmarked", False),
+        ("clear", False),
+        ("different slot", False),
+        ("partial", False),
+        ("unchecked", False),
+        ("mixed identity", False),
+        ("unknown file", False),
+    ],
+)
+def test_all_possible_runs(tmp_path, monkeypatch, case, withhold):
+    # Both runs are much longer than the WAV. Length must neither identify
+    # the file nor remove a possible run from this conservative test.
+    source = 0 if case == "unknown file" else 2
+    iq, tx = _input(monkeypatch, [18, 24, 42, 48, 54], [], [(1, source, 0.12)])
+    read = listen_dmr.read
+
+    def observations(*args, **kwargs):
+        rows, counts = read(*args, **kwargs)
+        mark = {
+            "type": "voice link header",
+            "kind": "voice",
+            "slot": 1,
+            "colour": 5,
+            "source": 2,
+            "destination": 1,
+            "group": True,
+            "protected": True,
+            "parties": [],
+        }
+        if case == "empty":
+            mark["source"] = 3
+        rows.append((1.09375, "checked", mark))
+        later = mark.copy()
+        if case == "different slot":
+            later["slot"] = 2
+        elif case == "partial":
+            later["destination"] = None
+        elif case in ("other pair", "mixed identity"):
+            later["source"] = 3
+        if case != "unmarked":
+            rows.append((2.53375, "" if case == "unchecked" else "checked", later))
+        if case == "clear":
+            rows.append(
+                (3.49375, "checked", dict(mark, type="voice link terminator", protected=False))
+            )
+        if case == "mixed identity":
+            rows.append((2.89375, "checked", mark))
+        return rows, counts
+
+    monkeypatch.setattr(listen_dmr, "read", observations)
+    call, *bursts = _harvest(tmp_path, monkeypatch, iq, tx)
+    assert call["sample_offset"] == 0 and call["time_basis"] == "onset"
+    assert "voice_runs" not in call and call["seconds"] == 0.12
+    assert all(row["encrypted"] and not row["file"] for row in bursts)
+    if withhold:
+        assert call["encrypted"] and not call["file"]
+        assert call["privacy_evidence"] == "all possible voice runs"
+    else:
+        assert call["encrypted"] is None and call["file"]
+
+
 def test_other_mode_keeps_elapsed(tmp_path, monkeypatch):
     files = [(1, 2, 0.36), (1, 2, 0.36)]
     calls, _ = _read(tmp_path, monkeypatch, [6, 54], [], files, mode="nxdn48")
