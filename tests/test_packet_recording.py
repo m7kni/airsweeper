@@ -72,6 +72,18 @@ def test_local_packet_commands(tmp_path, capsys):
     assert run(checked) == {"bursts": 6, "matches": 3, "trials": 6, "certainty": "MEASURED"}
 
 
+def test_local_packet_refuses_insufficient_rate(tmp_path, capsys):
+    rule = tmp_path / "local.toml"
+    rule.write_text(LOCAL)
+    noise = mix([], 440000000, 48000, 0.5, np.random.default_rng(741))
+    write_scene(tmp_path, "slow", noise, 440000000, 48000)
+    for command in ("analyse", "listen"):
+        assert cli.main([command, "packet", str(rule), str(tmp_path / "slow.sigmf-meta")]) == 1
+        output = capsys.readouterr()
+        assert not output.out
+        assert "sample rate" in output.err
+
+
 def test_local_packet_cannot_claim_certainty(tmp_path, capsys):
     rule = tmp_path / "local.toml"
     rule.write_text(LOCAL + 'certainty = "DECODED"\n')
