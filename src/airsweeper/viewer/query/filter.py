@@ -229,6 +229,7 @@ _SINGLE: dict[str, Callable[[Any, str], Any]] = {
     "seconds": _records(Range),
     "encrypted": _flag,
     "message_group": _one_of(GROUPS),
+    "checked_clear": _flag,
     "call_visibility": _one_of(("visible", "hidden", "all")),
     "historical": _flag,
     "routine": _flag,
@@ -264,7 +265,8 @@ class Filter:
     encrypted: bool | None = None
     call_visibility: str | None = None
     historical: bool = False  # only calls for which grouping is unavailable
-    message_group: str | None = None  # messages, address-only pages or pager batches
+    message_group: str | None = None  # messages, address-only pages, pager batches or reports
+    checked_clear: bool = False
     routine: bool = False  # show routine frames too
 
     def __post_init__(self) -> None:

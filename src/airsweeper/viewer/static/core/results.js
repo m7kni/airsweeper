@@ -15,6 +15,7 @@
 //   text said note name place correction    a word in that place
 //   field.NAME  a decoder's own field, such as field.opcode=4
 //   message_group    messages, pages (address only), batches or reports
+//   checked_clear    require a passed check and a clear item
 // A name that is not here is an error on the page, because leaving it out would show too much.
 //
 // A row opens its item through core/rows.js, as {key, rec}. The detail panel follows the address.
@@ -95,7 +96,7 @@ export function question(filters) {
       else if (name === "freq") add("frequencies", frequency(value));
       else if (name === "id") add("identities", value.split(":").length === 3 ? { id: value } : { value });
       else if (name === "from" || name === "to" || name === "message_group" || name === "call_visibility") once(name, name, value);
-      else if (name === "encrypted" || name === "routine" || name === "historical") {
+      else if (["encrypted", "routine", "historical", "checked_clear"].includes(name)) {
         once(name, name, Object.hasOwn(FLAGS, value) ? FLAGS[value] : refuse(`The filter ${name} is yes or no.`));
       } else if (name.startsWith("field.")) add("fields", { name: name.slice(6), value });
       else refuse(`Search has no filter called ${name}.`);
@@ -144,6 +145,7 @@ export function describe(name, value) {
   if (name === "kind") return KINDS[value] || value;
   if (name === "message_group") return MESSAGE_GROUPS[value] || value;
   if (name === "check") return STATES[value] || value;
+  if (name === "checked_clear") return FLAGS[value] ? "Checked and clear" : "Any check and privacy state";
   if (name === "type") return `Type: ${typeName(value)}`;
   if (name === "role") return `Role: ${roleName(value)}`;
   if (name === "has") return `Has: ${HAS[value] || value}`;

@@ -89,11 +89,19 @@ The condition `when` is `match`, `group`, `identity`, `protocol`, `rare`, `pause
 
 ### Messages and batch checks
 
-Choose **Protocol reports** in **Messages and data** to see APRS, ACARS, VDL2, LoRa, mesh and
+Choose **Protocol reports** in **Messages and data** to see APRS, ACARS, VDL2, LoRa, mesh, satellite and
 radiosonde reports, including frames without message text. Select a row for details. The default
 message list stays the same.
 
-For the same list through `GET /messages`, set `message_group` to `"reports"` in the JSON filter.
+Set **Check** to **Checked and clear** and apply the filters. Unlike **Passed**, this also
+requires the report to be clear. Choose **Any** to include failed and missing checks again.
+This changes which reports appear, not which fields you can read. The
+[snapshot](../web-page.md#messages) has its own list of protocols and fields and stops at
+50 results. The viewer counts all matches and lets you page through them. To match the
+snapshot's inclusive upper frequency, set the viewer's upper edge one hertz higher.
+
+For the report list through `GET /messages`, set `message_group` to `"reports"` in the JSON
+filter. Add `checked_clear: true` for checked and clear reports only.
 The optional `report` field summarises visible metadata, such as a spreading factor or frame number.
 This list does not include text previews.
 

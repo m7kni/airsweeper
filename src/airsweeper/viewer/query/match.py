@@ -500,6 +500,8 @@ async def compile(
         checks = ",".join(f"'{one}'" for one in given.checks)  # from a fixed list
         match.add(f"e.checked IN ({checks})")
         match.hints.append(f"s.checked IN ({checks})")
+    if given.checked_clear:
+        match.add(f"e.checked='passed' AND {_CLEAR}")
     if given.encrypted is not None:
         # Read the current item even when the search row predates its latest state.
         match.add(f"NOT {_CLEAR}" if given.encrypted else _CLEAR)

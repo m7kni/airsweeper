@@ -1,0 +1,16 @@
+/* Phones keep their labelled drawer, even after a desktop width was saved. */
+.rail-top { position: sticky; top: 0; z-index: 1; background: var(--surface); padding-bottom: 8px; }
+#side { scroll-padding-top: 56px; }
+#side .rail-toggle { width: 100%; justify-content: start; }
+.rail-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--good); }
+
+body.rail { grid-template-columns: 56px minmax(0, 1fr) auto; }
+.rail #player { left: 56px; }
+.rail #side { padding: 4px 4px 90px; scrollbar-width: thin; }
+.rail #side :is(a, .rail-toggle) { position: relative; justify-content: center; padding: 0; min-height: 36px; }
+.rail #side .nh { display: none; }
+.rail #side .ng { margin-bottom: 5px; }
+.rail #side .ng + .ng { border-top: 1px solid var(--grid); padding-top: 5px; }
+.rail #side .rail-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.rail #side .rail-dot, .rail #side .badge { position: absolute; top: 1px; right: 1px; }
+.rail #side .badge { font-size: 11px; line-height: 1.2; border-radius: 6px; padding: 0 3px; background: var(--link); color: var(--surface); }

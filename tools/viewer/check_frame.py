@@ -6,28 +6,35 @@ from importlib.resources import files
 
 from playwright.sync_api import Page, expect
 
+from tools.viewer.check_player import until
 from tools.viewer.check_search import prepare, stored
+from tools.viewer.check_shortcuts import close_help, option
 from tools.viewer.run import Viewer
 
 MENU = [
     "Home",
-    "Search",
+    "Day",
+    "Following",
     "Alerts",
-    "Catalogue",
-    "Collections",
+    "Search",
+    "Saved views",
     "Calls",
     "Messages and data",
-    "Trunked radio",
     "Map",
-    "Recordings",
     "Pictures",
-    "Sweep history",
+    "Live radio",
     "Workbench",
+    "Sweep history",
+    "Trunked radio",
     "Unknown signals",
     "Analysis",
-    "Live radio",
+    "Catalogue",
+    "Collections",
+    "Identities",
+    "Recordings and jobs",
     "Tags and rules",
     "Listening tests",
+    "Coverage",
 ]
 
 
@@ -85,6 +92,16 @@ def check(page: Page, viewer: Viewer) -> None:
     prepare(viewer)  # the Search screen reads the viewer's own tables
     _hour_with_panel(page, viewer, keys=False)
     page.goto(viewer.url)
+    sidebar = page.get_by_role("navigation", name="Main")
+    for group, destination in (
+        ("Briefing", "Following"),
+        ("Explore", "Saved views"),
+        ("RF & Analysis", "Live radio"),
+        ("Library", "Identities"),
+        ("System", "Coverage"),
+    ):
+        section = sidebar.get_by_role("group", name=group)
+        expect(section.get_by_role("link", name=destination)).to_be_visible()
     expect(_menu(page)).to_have_text(MENU)
     assert (_brightness(page) > 128) == (viewer.theme == "light"), "the wrong theme is shown"
     assert page.evaluate("fetch('/api/v1/health').then(r => r.json())")["database"]["state"] == (
@@ -94,10 +111,41 @@ def check(page: Page, viewer: Viewer) -> None:
     for name in [*MENU[1:], "Home"]:  # Home last, because the page starts there
         _menu(page).get_by_text(name, exact=True).click()
         _arrived(page, name)
+        if name == "Live radio":
+            audio = page.locator("#view audio")
+            indicator = sidebar.get_by_role("img", name="Playing")
+            audio.dispatch_event("playing")
+            expect(indicator).to_be_visible()
+            audio.dispatch_event("pause")
+            expect(indicator).to_be_hidden()
     page.go_back()
     _arrived(page, MENU[-1])
     page.reload()
     _arrived(page, MENU[-1])
+    page.keyboard.press("?")
+    option(page).uncheck()
+    close_help(page)
+    page.keyboard.press("[")
+    expect(sidebar.get_by_role("button", name="Collapse sidebar")).to_be_visible()
+    sidebar.get_by_role("button", name="Collapse sidebar").click()
+    expect(sidebar.get_by_role("button", name="Expand sidebar")).to_be_focused()
+    page.reload()
+    _arrived(page, MENU[-1])
+    until(page, "document.querySelector('#side').offsetWidth === 56")
+    sidebar.get_by_role("link", name="Saved views").click()
+    _arrived(page, "Saved views")
+    assert page.url.endswith("#/tags?tab=saved")
+    page.set_viewport_size({"width": 400, "height": 800})
+    page.locator("#menub").click()
+    expect(sidebar.get_by_role("button", name="Expand sidebar")).to_be_hidden()
+    until(page, "document.querySelector('#side').offsetWidth > 56")
+    expect(sidebar.get_by_role("link", name="Home")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator("#menub")).to_be_focused()
+    page.set_viewport_size({"width": 1200, "height": 800})
+    until(page, "document.querySelector('#side').offsetWidth === 56")
+    sidebar.get_by_role("button", name="Expand sidebar").click()
+    expect(sidebar.get_by_role("button", name="Collapse sidebar")).to_be_focused()
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
@@ -107,6 +155,14 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     _hour_with_panel(page, viewer, keys=True)
     page.goto(viewer.url)
     _arrived(page, "Home")
+    page.locator("#topq").focus()
+    page.keyboard.press("[")
+    expect(page.locator("#topq")).to_have_value("[")
+    expect(page.get_by_role("button", name="Collapse sidebar")).to_be_visible()
+    page.locator("#topq").fill("")
+    page.locator("#main").focus()
+    page.keyboard.press("[")
+    until(page, "document.querySelector('#side').offsetWidth === 56")
     calls = _menu(page).get_by_text("Calls", exact=True).locator("xpath=ancestor-or-self::a")
     viewer.tab_to(page, calls)
     page.keyboard.press("Enter")
