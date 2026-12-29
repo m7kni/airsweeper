@@ -50,7 +50,7 @@ ACTIVITY: LiteralString = f"""CASE WHEN e.kind='frame' AND (e.frame_type='GTC' O
 _ELIGIBLE: LiteralString = "e.fields->'partial_decode' IS NULL"
 
 
-def one(where: LiteralString) -> LiteralString:
+def one(where: LiteralString, *, candidate: LiteralString | None = None) -> LiteralString:
     """Choose the lowest matching tuning across the whole list, even across page boundaries.
 
     Both readings must meet the same filters and any frozen import marker. The decoder
@@ -58,8 +58,8 @@ def one(where: LiteralString) -> LiteralString:
     Adding zero keeps it off the indexes by recording and frequency. PostgreSQL would read
     every frame of a large recording for each of its frames.
     """
-    where = f"({where}) AND {_ELIGIBLE}"
-    return f"{where} AND {_winner(where)}"
+    other = f"({where}) AND {_ELIGIBLE}"
+    return f"({candidate or where}) AND {_ELIGIBLE} AND {_winner(other)}"
 
 
 def _winner(where: LiteralString) -> LiteralString:

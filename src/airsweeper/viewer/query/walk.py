@@ -291,15 +291,17 @@ class Links:
         given = self.match.filter
         until = "<" if place.uid == NIL else "<="
         since = " AND x.t>=%(_start)s" if given.start else ""
+        # The loader copies the event time to every party link. Keep it with
+        # the ID so a lookup can rule out unrelated frame partitions.
         query = f"""WITH part AS MATERIALIZED (SELECT q.id AS party,x.event_id,x.t
                 FROM unnest(%(_parties)s::bigint[]) q(id) CROSS JOIN LATERAL (SELECT x.event_id,x.t
                     FROM event_party x WHERE x.party_id=q.id AND x.t{until}%(_t)s{since}
                     ORDER BY x.t DESC FETCH FIRST %(_size)s ROWS WITH TIES) x),
             edge AS (SELECT max(least) AS t FROM (SELECT min(t) AS least,count(*) AS n FROM part GROUP BY party) p
                 WHERE n>=%(_size)s),
-            found AS (SELECT e.t,e.uid,r.uid AS recording,e.id FROM (SELECT DISTINCT event_id FROM part
+            found AS (SELECT e.t,e.uid,r.uid AS recording,e.id FROM (SELECT DISTINCT event_id,t FROM part
                     WHERE t>=coalesce((SELECT t FROM edge),'-infinity')) c
-                JOIN event e ON e.id=c.event_id JOIN recording r ON r.id=e.recording_id
+                JOIN event e ON e.id=c.event_id AND e.t=c.t JOIN recording r ON r.id=e.recording_id
                 WHERE {self.match.where} AND {before})
             SELECT edge.t,f.* FROM edge LEFT JOIN found f ON true ORDER BY 2 DESC,3 DESC,4 DESC"""
         values |= {"_parties": self.parties, "_size": size, "_start": given.start}
