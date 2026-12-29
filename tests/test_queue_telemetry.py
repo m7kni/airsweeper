@@ -64,6 +64,9 @@ def test_harvest_reports_queue_before_any_worker_finishes(receiver, tmp_path, mo
         _, reader = record(tmp_path, [], seconds=0.1, name=f"scene{i}")
         reader.close()
 
+    # Exercise the real next export within the test deadline, even if the
+    # first one was too early to include the queue.
+    monkeypatch.setattr(telemetry, "_METRIC_INTERVAL_S", 0.5)
     if count == 2:
         # Opening a store can take longer than the first metrics export.
         connect = harvest.store.connect
