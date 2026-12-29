@@ -17,12 +17,10 @@ DETECTORS = {
     f"src/airsweeper/detectors/{name}.py"
     for name in [
         "alternation",
-        "cellular",
         "dmr_short_lc",
         "fast_pair",
         "gen2",
         "interference",
-        "ofdm",
         "packet",
         "polled_fsk",
         "qam_packet",

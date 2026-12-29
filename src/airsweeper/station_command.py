@@ -1,0 +1,56 @@
+"""Check one centred, aligned broadcast block offline. No search or tuning."""
+
+import argparse
+import json
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+import numpy as np
+
+from airsweeper.listen_gsm_broadcast import read_gsm_broadcast
+from airsweeper.listen_lte_broadcast import read_lte_broadcast
+from airsweeper.listen_nr_broadcast import read_nr_broadcast
+
+_MODES = {
+    "gsm": ("13000000/12", 592, read_gsm_broadcast),
+    "lte": ("1920000", 1920, read_lte_broadcast),
+    "nr": ("7680000", 2192, read_nr_broadcast),
+}
+
+
+def command(argv: Sequence[str]) -> int:
+    """Print one JSON measurement on success, nothing on standard output otherwise."""
+    parser = argparse.ArgumentParser(
+        prog="airsweeper listen station",
+        description=__doc__,
+        epilog=(
+            "GSM: 592 samples at 13000000/12 Hz, SCH without guard time (frame number). "
+            "LTE: 1920 samples at 1920000 Hz, FDD subframe zero starting a 40 ms BCH period, "
+            "normal prefix, one port (PCI). NR: 2192 samples at 7680000 Hz, case A first "
+            "SS/PBCH block of the first half-frame including prefixes (PCI)."
+        ),
+    )
+    parser.add_argument("mode", choices=_MODES)
+    parser.add_argument("--rate-hz", required=True, help="sample rate exactly as shown below")
+    parser.add_argument("file", type=Path, help="one raw little-endian complex float32 IQ block")
+    args = parser.parse_args(argv)
+    rate, count, read = _MODES[args.mode]
+    if args.rate_hz != rate:
+        parser.error(f"{args.mode} requires --rate-hz {rate}")
+    size = count * 8
+    try:
+        with args.file.open("rb") as source:
+            block = source.read(size + 1)
+    except OSError as error:
+        print(f"Cannot read IQ block: {error}", file=sys.stderr)
+        return 1
+    if len(block) != size:
+        print(f"Expected exactly {count} complex samples", file=sys.stderr)
+        return 1
+    result = read(np.frombuffer(block, dtype="<c8"))
+    if result is None:
+        print("Broadcast block did not pass its checks", file=sys.stderr)
+        return 1
+    print(json.dumps(result))
+    return 0

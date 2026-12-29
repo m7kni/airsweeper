@@ -138,7 +138,8 @@ def _parser() -> argparse.ArgumentParser:
   embed          index transcripts for semantic search
   import         import listen reports into a private database
   query          export results from a private database
-  modes          list accepted modes by family"""
+  modes          list accepted modes by family
+  station        check one aligned GSM, LTE or NR broadcast block offline"""
     command.add_argument("frequencies", nargs="+", type=_mhz, metavar="MHZ")
     command.add_argument(
         "--in", dest="inputs", action="append", type=Path, default=[], metavar="FILE_OR_FOLDER"
@@ -1161,6 +1162,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return FAILED
         return export_listening(values[2:])
+    if values[:2] == ["listen", "station"]:
+        from airsweeper.station_command import command as station
+
+        return station(values[2:])
     if values[:2] == ["listen", "modes"]:
         return _listen_modes(values[2:])
     if values[:2] == ["listen", "conversations"]:
