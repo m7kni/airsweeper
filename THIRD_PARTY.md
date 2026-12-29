@@ -57,6 +57,13 @@ use the MIT licence. Neither is bundled in the application image.
 
 The viewer ships the unmodified main and worker modules from [MapLibre GL JS 6.23.1](https://github.com/maplibre/maplibre-gl-js/releases/tag/v6.23.1) (BSD-3-Clause). The release archive `dist.zip` has SHA-256 `d53d30e7a87847a9a68e9ec5fe6cdfe23e9432bd73c6c4e4612366f905b19acd`. The [notices](src/airsweeper/viewer/static/vendor/maplibre-LICENSE) include the licence texts for code in both source maps, using the release lockfile for versions and the upstream licence files for terms. For MLT we use the MIT option. No map data ships with the viewer.
 
+## Optional noise reduction
+
+The operator can fetch [Ceva DPDFNet2 weights](https://huggingface.co/Ceva-IP/DPDFNet)
+and install the [DPDFNet runtime](https://github.com/Ceva-IP/DPDFNet) separately.
+Both use the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+Neither ships with airsweeper.
+
 ## Optional waveform comparison
 
 `just setup-waveform` installs a separate CPU environment from `tools/waveform/requirements.lock`. It is not in the image. The fitted projection in this repository comes from invented signals, not a downloaded model.
@@ -66,13 +73,6 @@ The viewer ships the unmodified main and worker modules from [MapLibre GL JS 6.2
 - [FlatBuffers 26.12.11](https://github.com/google/flatbuffers/tree/v26.12.11), Apache-2.0
 - [packaging 26.4](https://github.com/pypa/packaging/tree/26.4), Apache-2.0 or BSD-2-Clause
 - [Protocol Buffers 7.37.1](https://github.com/protocolbuffers/protobuf/tree/v37.1), BSD-3-Clause
-
-## Optional noise reduction
-
-The operator can fetch [Ceva DPDFNet2 weights](https://huggingface.co/Ceva-IP/DPDFNet)
-and install the [DPDFNet runtime](https://github.com/Ceva-IP/DPDFNet) separately.
-Both use the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
-Neither ships with airsweeper.
 
 ## Data
 
