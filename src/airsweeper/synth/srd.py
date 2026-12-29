@@ -425,9 +425,101 @@ def si443x(
     return gfsk(si443x_bits(body, bad), 480_000 // baud, 480_000, 40_000, 0)
 
 
+def si443x_no_header(
+    rng: np.random.Generator,
+    *,
+    baud: int = 4800,
+    bad: bool = False,
+    payload: int = 12,
+) -> IQ:
+    """Si443x variable-length packet with no header bytes before the length octet."""
+    body = [payload, *rng.bytes(payload)]
+    return gfsk(si443x_bits(body, bad), 480_000 // baud, 480_000, 40_000, 0)
+
+
 def si443x_bits(body: Sequence[int], bad: bool = False) -> Bits:
     check = crc(_bits(body), 0x8005, 16) ^ int(bad)
     return _bits([0xAA] * 6 + [0x2D, 0xD4, *body, check >> 8, check & 255])
+
+
+def _modbus_crc(data: bytes) -> int:
+    value = 0xFFFF
+    for byte in data:
+        value ^= byte
+        for _ in range(8):
+            value = (value >> 1) ^ 0xA001 if value & 1 else value >> 1
+    return value
+
+
+def growatt_register_payload(blocks: Sequence[tuple[int, Sequence[int]]]) -> bytes:
+    """Invented Growatt SPA Modbus Function 04 input register block table."""
+    out = bytearray(b"\x04\x03\x02" + bytes(6) + len(blocks).to_bytes(2, "big"))
+    for start, values in blocks:
+        end = start + len(values) - 1
+        out.extend(start.to_bytes(2, "big"))
+        out.extend(end.to_bytes(2, "big"))
+        for word in values:
+            out.extend((word & 0xFFFF).to_bytes(2, "big"))
+    return bytes(out)
+
+
+def growatt_message(
+    payload: bytes,
+    *,
+    serials: bytes = b"INVTEST001SHNTST0001",
+    sequence: int = 1,
+    flags: bytes = b"\x01\x00\x10",
+    bad_inner_crc: bool = False,
+) -> bytes:
+    """Unmasked Growatt RF message with invented 20-byte serials and CRC-16/MODBUS."""
+    if len(serials) != 20 or len(flags) != 3:
+        raise ValueError("expected 20 serial bytes and 3 flag bytes")
+    body = b"RF" + bytes((sequence & 0xFF,)) + flags + serials + payload
+    check = _modbus_crc(body) ^ int(bad_inner_crc)
+    return body + check.to_bytes(2, "big")
+
+
+def growatt_parts(
+    message: bytes,
+    *,
+    part_size: int = 250,
+    mask: bytes = b"GROWATTRF.",
+) -> list[bytes]:
+    """Apply repeating mask and split a Growatt message into ordered radio payloads."""
+    masked = bytes(byte ^ mask[i % len(mask)] for i, byte in enumerate(message))
+    return [masked[i : i + part_size] for i in range(0, len(masked), part_size)]
+
+
+def growatt_wave(
+    parts: Sequence[bytes],
+    *,
+    header: bytes | Sequence[bytes] = b"\x01\x02\x03\x04",
+    gaps_s: Sequence[float] = (),
+    bad_radio_parts: Sequence[int] = (),
+    rate_hz: int = 480_000,
+    baud: int = 9600,
+    lead_s: float = 0.05,
+    tail_s: float = 0.05,
+) -> IQ:
+    """Synthesise ordered 9,600-baud Si443x GFSK bursts for a Growatt message."""
+    if rate_hz % baud:
+        raise ValueError("rate_hz must be a multiple of baud")
+    sps = rate_hz // baud
+    headers = [header] * len(parts) if isinstance(header, bytes) else list(header)
+    if len(headers) != len(parts):
+        raise ValueError("expected one 4-byte header per part")
+    bad = set(bad_radio_parts)
+    pieces: list[IQ] = [np.zeros(round(lead_s * rate_hz), np.complex64)]
+    for index, (hdr, part) in enumerate(zip(headers, parts, strict=True)):
+        if len(hdr) != 4 or not 1 <= len(part) <= 255:
+            raise ValueError("expected 4-byte radio header and 1..255-byte part")
+        wire = [*hdr, len(part), *part]
+        pieces.append(gfsk(si443x_bits(wire, bad=index in bad), sps, rate_hz, 40_000, 0))
+        if index + 1 < len(parts):
+            gap_s = gaps_s[index] if index < len(gaps_s) else 0.15
+            pieces.append(np.zeros(round(gap_s * rate_hz), np.complex64))
+    pieces.append(np.zeros(round(tail_s * rate_hz), np.complex64))
+    return np.concatenate(pieces)
 
 
 def paired_packet(

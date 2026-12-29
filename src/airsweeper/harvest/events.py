@@ -276,17 +276,20 @@ LONG_PACKET_LOOKAHEAD = {
     "packet-" + mode: PACKET_LOOKAHEAD[DEVICES[mode][0]] for mode in ("lora", "sigfox")
 }
 # M.493 phasing and up to 40 symbol pairs at 1,200 or 100 baud.
-LONG_PACKET_LOOKAHEAD.update({"packet-dsc-vhf": 1, "packet-dsc-mf": 10})
+LONG_PACKET_LOOKAHEAD.update({"packet-dsc-vhf": 1, "packet-dsc-mf": 10, "packet-si443x": 6})
 
 
 class LongPacketJoin:
     """Assign a long packet to its onset, not the cut that finishes reading it."""
+
+    HISTORY_SECONDS = 0
 
     def __init__(self):
         self.rate = self.first = self.stop = self.owned = 0
         self.owned_since = 0.0
         self.tail = self.prefix = np.empty(0, np.complex64)
         self.recent: list[tuple[int, int, tuple[str, int, str]]] = []
+        self.recent_si443x: list[tuple[int, tuple[object, ...]]] = []
 
     def feed(self, channel: Channel) -> None:
         rate = channel.rate_hz
@@ -301,16 +304,22 @@ class LongPacketJoin:
             self.prefix = self.tail[: max(0, self.tail.size - overlap)]
         else:
             self.recent.clear()
+            self.recent_si443x.clear()
         self.rate, self.first, self.stop = rate, first, first + size
         self.owned_since = start + self.owned / rate
         # Normally the bank supplies enough lead. At a minute boundary it
         # drops its history, so keep a short lead from the adjoining cut.
-        self.tail = channel.iq[max(0, size - rate // PACKET_LEAD_DIVISOR) :].copy()
+        keep = max(rate // PACKET_LEAD_DIVISOR, self.HISTORY_SECONDS * rate)
+        if self.HISTORY_SECONDS and size < keep and self.prefix.size:
+            self.tail = np.concatenate((self.prefix, channel.iq))[-keep:].copy()
+        else:
+            self.tail = channel.iq[max(0, size - keep) :].copy()
 
     def packets(self, meta: Meta, channel: Channel, decoder: str, retain: bool, extra):
         from airsweeper import listen_fields
 
         sigfox = decoder == "packet-sigfox"
+        si443x = decoder == "packet-si443x"
         rate = channel.rate_hz
         size = channel.iq.size
         end = size + rate * LONG_PACKET_LOOKAHEAD[decoder]
@@ -330,12 +339,14 @@ class LongPacketJoin:
                 # Assign failed calls by onset too, before discarding their rows.
                 rows, counts = listen_fields.packets_with_checks(iq, rate, decoder[7:], owned=owned)
             else:
-                rows = listen_fields.packets(iq, rate, decoder[7:], owned=None if sigfox else owned)
+                rows = listen_fields.packets(
+                    iq, rate, decoder[7:], owned=None if (sigfox or si443x) else owned
+                )
             for delay, check, fields in rows:
                 at = round(delay * rate) - self.prefix.size
                 if self.owned <= at < size:
                     raw.append((at / rate, check, fields))
-            return packet_events(meta, channel, decoder, retain or sigfox, raw), counts
+            return packet_events(meta, channel, decoder, retain or sigfox or si443x, raw), counts
 
         guard = (
             hashlib.sha256(memoryview(self.prefix).cast("B")).hexdigest()
@@ -343,7 +354,7 @@ class LongPacketJoin:
             else None
         )
         key = ("packet", decoder, retain, self.owned, guard)
-        if sigfox and not retain:
+        if (sigfox or si443x) and not retain:
             # Rebuild seam state without writing private frame fields to the journal.
             out, counts = run()
         else:
@@ -351,7 +362,36 @@ class LongPacketJoin:
         if sigfox:
             stop = round(channel.times[-1].stop * meta.rate_hz)
             out = self.sigfox_seam(out, stop, meta.rate_hz, retain)
+        elif si443x:
+            stop = round(channel.times[-1].stop * meta.rate_hz)
+            out = self.si443x_seam(out, stop, meta.rate_hz, retain)
         return out, counts
+
+    def si443x_seam(self, out: list[Event], stop: int, rate: int, retain: bool) -> list[Event]:
+        """Avoid duplicating a packet whose fitted onset wobbles across a cut seam."""
+        margin = round(rate * 0.01)
+        recent: list[tuple[int, tuple[object, ...]]] = []
+        owned = []
+        for kind, item in out:
+            fields = item["decoded"]
+            key = (
+                fields.get("variant"),
+                fields.get("header_hex"),
+                fields.get("sequence"),
+                fields.get("parts"),
+                fields.get("payload_bytes"),
+                fields.get("frame_hex"),
+            )
+            at = item["sample_offset"]
+            if any(abs(at - t) < margin and key == k for t, k in self.recent_si443x):
+                continue
+            if at >= stop - margin:
+                recent.append((at, key))
+            if not retain:
+                item["decoded"] = {}
+            owned.append((kind, item))
+        self.recent_si443x = recent
+        return owned
 
     def sigfox_seam(self, out: list[Event], stop: int, rate: int, retain: bool) -> list[Event]:
         from airsweeper.listen_sigfox import SAME_CARRIER_HZ, SAME_PACKET_SECONDS
@@ -377,6 +417,12 @@ class LongPacketJoin:
             owned.append((kind, item))
         self.recent = recent
         return owned
+
+
+class MultiPartPacketJoin(LongPacketJoin):
+    """Keep enough earlier IQ so parts consumed by a prior message are not emitted alone."""
+
+    HISTORY_SECONDS = 6
 
 
 def packets(

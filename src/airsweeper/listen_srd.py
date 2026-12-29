@@ -9,7 +9,7 @@ from airsweeper.listen_bursts import spans as transmissions
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_srd"
-VERSION = 4
+VERSION = 5
 MODES = {
     "cc-50000": ("CRC-16/CMS", "unwhitened length, body, big-endian CRC", 1),
     "fhss-23000": ("CRC-16/ARC", "58 octets, little-endian CRC", 0),
@@ -138,6 +138,11 @@ def _fixed_frames(iq, rate, mode, *, ramses_counts=None, ramses_owned=None):
 
 
 def read(iq, rate, mode):
+    if mode == "si443x":
+        from airsweeper import growatt_link
+
+        yield from growatt_link.read(iq, rate)
+        return
     check, layout, skip = MODES[mode]
     for delay, frame, baud in frames(iq, rate, mode):
         b = frame.wire
