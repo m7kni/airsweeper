@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -451,6 +452,32 @@ def _busy_keyboard(page: Page, viewer: Viewer) -> None:
     assert rows.evaluate_all("rows => rows.map(row => row.dataset.key)") == [k for (k,) in wanted]
 
 
+def _count_further(page: Page, viewer: Viewer, summary: str, *, interrupt: bool) -> Response:
+    """Retry one busy continuation, never a failed retry or a different request."""
+    fault = "503 for /api/v1/trunked/summary"
+    viewer.expected.add(fault)
+    try:
+        with viewer.pg.transaction() if interrupt else nullcontext():
+            if interrupt:
+                viewer.pg.execute("LOCK TABLE protocol IN ACCESS EXCLUSIVE MODE")
+            with page.expect_response(summary) as reply:
+                page.keyboard.press("Enter")
+            response = reply.value
+    finally:
+        viewer.expected.remove(fault)
+    if interrupt:
+        assert response.status == 503, response.text()
+    if response.status != 503:
+        return response
+    error = response.json()["error"]
+    assert error["code"] == "too_busy" and error["retry"] is True, error
+    expect(page.get_by_role("button", name="Count again")).to_be_focused()
+    with page.expect_response(summary) as retry:
+        page.keyboard.press("Enter")
+    assert retry.value.url == response.url
+    return retry.value
+
+
 def _burst(page: Page, viewer: Viewer) -> None:
     """Continue through the same recording at one frame per millisecond."""
     _busy_rows(viewer, 500001, first=20002)
@@ -464,21 +491,15 @@ def _burst(page: Page, viewer: Viewer) -> None:
     # Exercise a real busy response mid-count in one run. Leave the other uninterrupted.
     interrupt = viewer.theme == "light"
     while True:
-        if marker is not None and interrupt:
-            with viewer.pg.transaction():
-                viewer.pg.execute("LOCK TABLE protocol IN ACCESS EXCLUSIVE MODE")
-                with page.expect_response(summary) as reply:
-                    page.keyboard.press("Enter")
-                assert reply.value.status == 503, reply.value.text()
-            interrupt = False
-        else:
+        if marker is None:
             with page.expect_response(summary) as reply:
-                if marker is None:
-                    page.reload()
-                else:
-                    page.keyboard.press("Enter")
-        assert reply.value.ok, reply.value.text()
-        data = reply.value.json()
+                page.reload()
+            response = reply.value
+        else:
+            response = _count_further(page, viewer, summary, interrupt=interrupt)
+            interrupt = False
+        assert response.ok, response.text()
+        data = response.json()
         if marker is None:
             marker = data["marker"]
             expect(further).to_be_visible()
