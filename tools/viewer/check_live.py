@@ -355,6 +355,11 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
             with page.expect_response(re.compile("/radios/A/tune$")):
                 page.mouse.up()
             assert peer.a["width_hz"] > 12500 and peer.a["hz"] == tuned
+            width = peer.a["width_hz"]
+            page.get_by_role("slider", name=re.compile("^Squelch 1")).press("ArrowRight")
+            with page.expect_response(re.compile("/radios/A/tune$")):
+                press("Tune")
+            assert peer.a["width_hz"] == width, "Changing squelch reset the passband"
             freq.fill("100.125")
             press("Tune")
             expect(freq).to_have_value("100.125")
