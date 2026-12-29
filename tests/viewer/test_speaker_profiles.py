@@ -377,6 +377,10 @@ def test_voice_deletion_survives_new_boundaries(private, client, compare, replac
     assert "turns" not in detail(shared)
     assert detail(single)["turns"][0]["name"] == "Example green"
     assert list(_profiles(private)) == [keep]
+    # The forgotten neighbour cannot keep the other call pending indefinitely.
+    del samples[single]
+    assert run() == 0
+    assert detail(single)["turns"][0]["name"] == "Example green"
 
 
 def test_voice_purge_during_measurement(private, client, compare, monkeypatch):
