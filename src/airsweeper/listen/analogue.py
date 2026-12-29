@@ -43,6 +43,7 @@ def rate(mode: str) -> int:
 
 # Each frame is 20 ms. Keep RF workspace independent of the call length.
 BLOCK_FRAMES = 50
+VERSION = 2
 
 
 def _blocks(iq: IQ, step: int, guard: int = 0) -> Iterator[tuple[int, int, IQ]]:
@@ -67,7 +68,7 @@ def mean_power(iq: IQ) -> float:
     return energy / iq.size if iq.size else 0.0
 
 
-def _filtered(iq: IQ, mode: str, *, opposite: bool = False) -> Iterator[IQ]:
+def _filtered(iq: IQ, mode: str, *, opposite: bool = False, narrow: bool = False) -> Iterator[IQ]:
     fs = rate(mode)
     step = BLOCK_FRAMES * (fs // 50)
     if mode in ("usb", "lsb"):
@@ -82,7 +83,7 @@ def _filtered(iq: IQ, mode: str, *, opposite: bool = False) -> Iterator[IQ]:
             start = left + 80
             yield y[start : start + count].astype(np.complex64)
         return
-    sos = signal.butter(7, PROFILES[mode][0] / 2, fs=fs, output="sos")
+    sos = signal.butter(7, 2500 if narrow else PROFILES[mode][0] / 2, fs=fs, output="sos")
     state = np.zeros((len(sos), 2), dtype=np.complex128)
     for _, _, x in _blocks(iq, step):
         y, state = signal.sosfilt(sos, x, zi=state)
@@ -172,6 +173,37 @@ def _release(iq, onset, end):
     return None
 
 
+class _Narrow(Transmission):
+    """A rejected NFM carrier that needs the narrower filter for playback too."""
+
+
+def _narrow_voice(iq: IQ) -> bool:
+    """Retry only a centred carrier beside a persistent, one-sided RF line."""
+    if iq.size < RATE // 2:
+        return False
+    # Average five spectra. A single line stands out from broad splash.
+    # FM hiss or a modulating tone can have matching sidebands on both sides.
+    hz, power = signal.welch(
+        iq[: RATE // 2], RATE, nperseg=RATE // 10, noverlap=0, detrend=False, return_onesided=False
+    )
+    centre = power[abs(hz) < 2500].sum()
+    shoulder = np.where((abs(hz) >= 2500) & (abs(hz) < 6000), power, 0)
+    peak = int(shoulder.argmax())
+    total = shoulder.sum()
+    if centre < 3 * total or shoulder[peak] <= max(
+        0.05 * total, 0.005 * centre, 4 * shoulder[-peak]
+    ):
+        return False
+    # Cutting the guard also cuts hiss. Require speech before opening squelch.
+    for audio in _windows(_demodulate(iq, "nfm", 8000, narrow=True), 32000):
+        if (
+            audio.size >= 4000
+            and speech(audio - audio.mean(), "rising", reject_signalling=True).margin_db > 0
+        ):
+            return True
+    return False
+
+
 def intervals(iq: IQ, mode: str) -> Iterator[Transmission]:
     """Test 20 ms at a time without treating a continuous call as the floor."""
     size = rate(mode) // 50
@@ -179,32 +211,35 @@ def intervals(iq: IQ, mode: str) -> Iterator[Transmission]:
     start = last = -1
     passed = frames = 0
 
-    def accepted():
+    def span() -> Iterator[Transmission]:
+        if last - start < 4:
+            return
         # Quiet modulation on a weak carrier can lose to hiss for longer than
         # the hang time. Require a clear frame per hang period on average,
         # not in every period. A lone click cannot open the squelch.
-        return last - start >= 4 and (mode != "nfm" or (passed >= 2 and passed * hang >= frames))
-
-    def span():
+        narrow = mode == "nfm" and (passed < 2 or passed * hang < frames)
+        if narrow and not _narrow_voice(iq[start * size : (last + 1) * size]):
+            return
         stop = min(iq.size, (last + 5) * size)
         if mode == "nfm":
             stop = _release(iq, start * size, (last + 1) * size) or stop
-        return Transmission(max(0, start - 4) * size, stop, start * size, mode)
+        kind = _Narrow if narrow else Transmission
+        yield kind(max(0, start - 4) * size, stop, start * size, mode)
 
     for i, clear in _active(iq, mode):
         if start < 0 or i - last > hang:
-            if accepted():
-                yield span()
+            yield from span()
             start = i
             passed = frames = 0
         frames += 1
         passed += clear
         last = i
-    if accepted():
-        yield span()
+    yield from span()
 
 
-def _demodulate(iq: IQ, mode: str, audio_rate: int) -> Iterator[np.ndarray]:
+def _demodulate(
+    iq: IQ, mode: str, audio_rate: int, *, narrow: bool = False
+) -> Iterator[np.ndarray]:
     """Carry the FM phase difference and the decimator FIR across RF blocks."""
     fs = rate(mode)
     dec = fs // audio_rate
@@ -213,7 +248,7 @@ def _demodulate(iq: IQ, mode: str, audio_rate: int) -> Iterator[np.ndarray]:
     # A centred low-pass has ten output samples of delay. Flush the tail once.
     offset = 10 * dec
     previous = None
-    for x in _filtered(iq, mode):
+    for x in _filtered(iq, mode, narrow=narrow):
         if PROFILES[mode][1]:
             if previous is not None:
                 x = np.concatenate((previous, x))
@@ -268,7 +303,7 @@ def _measure(audio: np.ndarray, iq: IQ, mode: str, audio_rate: int, begin: int, 
         "width_hz": width,
         "snr_db": round(float(snr), 2),
         "decoder": "analogue",
-        "decoder_version": 1,
+        "decoder_version": VERSION if mode == "nfm" else 1,
     }
     if tau and not wide:
         centred = core - core.mean()
@@ -358,7 +393,8 @@ def render(folder: Path, tx: Transmission, iq: IQ) -> tuple[list[Call], dict]:
     window = 4 * audio_rate
     # Keep measurements independent of listening gain and memory bounded.
     with tempfile.TemporaryFile(dir=folder) as scratch:
-        for audio in _windows(_demodulate(data, mode, audio_rate), window):
+        blocks = _demodulate(data, mode, audio_rate, narrow=isinstance(tx, _Narrow))
+        for audio in _windows(blocks, window):
             # A short trailing fragment must not admit a long rejected carrier.
             if not count or audio.size >= audio_rate // 2:
                 part = data[count * dec : (count + audio.size) * dec]
