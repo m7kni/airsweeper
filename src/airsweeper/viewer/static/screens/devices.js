@@ -10,9 +10,9 @@ import { openItem } from "../core/router.js";
 import { table } from "../core/rows.js";
 import { message, region } from "../core/states.js";
 import { dateOf, full, moment, moments, time, zoneLabel } from "../core/time.js";
+import { charts, GAP } from "./devices/series.js";
 
 const FILTERS = ["name", "unit", "device", "from", "to"];
-const GAP = 6 * 3600e3;
 const STATES = {
   encrypted: ["Encrypted", "lock"],
   not_decoded: ["Not decoded", "q"],
@@ -92,7 +92,12 @@ function latest(ctx, row) {
   const other = row.also_heard;
   const others = row.names.filter((name) => name !== heard.name && name !== value?.name && name !== other?.name);
   const gap = interval_s > 0 ? `Mean gap ${seconds(interval_s)}` : "Interval unknown";
+  const age = (ctx.filters.to ? Date.parse(ctx.filters.to) : Date.now()) - Date.parse(heard.t);
+  const badges = [row.battery_low && badge("Low battery", { tone: "bad" }),
+    interval_s > 0 && age > Math.max(3600e3, interval_s * 3000) && badge("Stale heartbeat", { icon: "gap" }),
+    row.receptions === 1 && badge("New in range")];
   return [
+    badges.some(Boolean) && h("div", { class: "acts" }, badges),
     h("dl", { class: "device-latest" }, same
       ? last(ctx, "Last heard and measured", value, other)
       : [last(ctx, "Last heard", heard), last(ctx, "Last measured", value)]),
@@ -143,8 +148,8 @@ function detail(ctx, kind, data) {
       h("div", { class: "acts spread" }, h("h2", {}, name),
         anchor("Open identity", link("identity", { filters: { id: row.device.id, from, to, routine: "yes" } }), { cls: "small" })),
       latest(ctx, row),
-      data.series.length ? [data.series.map((one) => series(ctx, one)),
-        h("p", { class: "quiet" }, "Up to four readings are shown as points. Lines break at gaps between source recordings or after more than six hours without a reading."),
+      data.series.length ? [charts(data.series, kind === "meters", (one) => series(ctx, one)),
+        h("p", { class: "quiet" }, "Series with up to four values are shown as dots. Lines break at gaps between source recordings or after more than six hours without a reading."),
         data.more_series && h("p", { class: "quiet" }, "More series are available. Filter by reading name or unit.")]
         : h("p", { class: "quiet" }, "There are no readable values for this device in the chosen range and units.")),
     h("h2", {}, "Recent receptions"),
