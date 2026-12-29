@@ -1,0 +1,8 @@
+# Existing measured tone pair. Listen also gates against the local background.
+name = "Hopper"
+baud = 23000
+tolerance = 0.01
+widths_hz = [22000, 110000]
+tone_hz = 11910
+listen_pad_s = 0.001
+margin_hz = 10000

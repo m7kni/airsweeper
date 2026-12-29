@@ -161,6 +161,7 @@ _SCOPED_INPUTS = frozenset(
         "data/packets/cc-50000.toml",
         "data/packets/cc-76800.toml",
         "data/packets/e9ca.toml",
+        "data/packets/fhss-23000.toml",
         "data/packets/fsk-2504.toml",
         "data/packets/fsk-length-30k.toml",
         "data/packets/mbus-2400.toml",
@@ -408,6 +409,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "srd": (
             "data/packets/cc-76800.toml",
             "data/packets/e9ca.toml",
+            "data/packets/fhss-23000.toml",
             "data/packets/fsk-2504.toml",
             "data/packets/mbus-2400.toml",
             "data/packets/paired-2400.toml",
@@ -417,6 +419,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-mbus-2400": ("data/packets/mbus-2400.toml",),
         "packet-paired-fsk": ("data/packets/paired-fsk.toml",),
         "packet-paired-2400": ("data/packets/paired-2400.toml",),
+        "packet-fhss-23000": ("data/packets/fhss-23000.toml",),
         "packet-fsk-2504": ("detectors/srd.py", "data/packets/fsk-2504.toml"),
         # The two external readers can retry with the native tone decoder.
         "packet-x3d": ("detectors/srd.py",),
