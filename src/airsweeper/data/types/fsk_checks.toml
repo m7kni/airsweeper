@@ -21,3 +21,11 @@ told_by = "marker"
 parent = "short-range-device"
 description = "Manchester frames starting with 0x4C or 0xB3 and ending with a CRC-8."
 widths_hz = [10000, 90000]
+
+[fsk-24100]
+label = "24100 baud FSK with sum and CRC-16"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "Two tones with alternating training, sync 0x9AD3, an octet sum and CRC-16/CMS."
+widths_hz = [50000, 150000]

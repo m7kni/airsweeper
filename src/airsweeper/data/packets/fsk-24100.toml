@@ -1,0 +1,6 @@
+# MSB first. The radio CRC covers the sum as well as the opaque body.
+baud = 24100
+deviation_hz = 32000
+preamble = "AAAAAAAA"
+sync = "9AD3"
+body_octets = 13

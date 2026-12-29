@@ -189,7 +189,7 @@ def _homematic_pair(wire):
 
 
 def read(iq, rate, mode):
-    if mode in fsk_checks.RATES:
+    if mode in fsk_checks.PACKET_RATES:
         certainty = fsk_checks.certainty(mode).name.lower()
         for delay, frame in fsk_checks.frames(iq, rate, mode):
             yield (
@@ -197,7 +197,7 @@ def read(iq, rate, mode):
                 frame.check if certainty == "decoded" else None,
                 {
                     "certainty": certainty,
-                    "symbol_rate": fsk_checks.RATES[mode],
+                    "symbol_rate": fsk_checks.PACKET_RATES[mode],
                     "frame_bits": frame.size_bits,
                     "sync": frame.sync,
                     "check": frame.check,
