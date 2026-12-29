@@ -30,6 +30,9 @@ Settings = "configuration.md"
 "Recover accepted results" = "acceptance-export.md"
 
 [[site.nav]]
+"Preview a SondeHub handoff" = "sondehub-operations.md"
+
+[[site.nav]]
 Telemetry = "telemetry.md"
 
 [[site.nav]]
@@ -57,6 +60,8 @@ Viewer = [
     { "Compare receptions" = "viewer/receptions.md" },
     { "Listening tests" = "viewer/listening.md" },
     { "Export results" = "viewer/export.md" },
+    { "Local exports" = "viewer/local-exports.md" },
+    { "Trunked radio" = "viewer/trunked.md" },
     { "One radio or device" = "viewer/identities.md" },
     { "Reported positions" = "viewer/map.md" },
     { "Test the viewer" = "viewer/testing.md" },

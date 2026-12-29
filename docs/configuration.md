@@ -117,6 +117,8 @@ The following settings use the table names shown above. There is no default loca
 | `web.conversation_copies` | `""` | Private directory for [shared listening copies](web-page.md#browse-a-shared-harvest), absolute or relative to the data folder. |
 | `viewer.listen` | `127.0.0.1` | Viewer listen address. See [Set up the viewer](viewer/setup.md). |
 | `viewer.port` | `8090` | Viewer port. |
+| `viewer.reference_plan` | `"generic"` | Country pack or local band plan for the [reference strip](viewer/sweep.md#explore-the-band). It does not change the survey. |
+| `viewer.mcp.enabled` | `false` | Enable the [local MCP adapter](viewer/api.md#connect-a-local-mcp-client). |
 | `viewer.hosts` | `[]` | Additional names and IP addresses accepted by the viewer. |
 | `viewer.read_dsn_file` | `""` | PostgreSQL connection file for reading. The viewer does not start without it. |
 | `viewer.edit_dsn_file` | `""` | PostgreSQL connection file for edits. Empty turns editing off. See [Edits and backup](viewer/edits-and-backup.md). |
@@ -124,6 +126,7 @@ The following settings use the table names shown above. There is no default loca
 | `viewer.roots.older_audio.prefix`, `viewer.roots.older_audio.folder` | `""` | The same for a second place that audio was stored in. |
 | `viewer.roots.clips.prefix`, `viewer.roots.clips.folder` | `""` | The same for [clip sets](viewer/clip-format.md), which hold signal clips and spectrums. |
 | `viewer.roots.spectrums.prefix`, `viewer.roots.spectrums.folder` | `""` | Not used. Spectrums are read from the clip sets. |
+| `viewer.roots.examples.prefix`, `viewer.roots.examples.folder` | `""` | Prefix and read-only folder for [published examples](viewer/files.md#published-examples). |
 | `viewer.roots.pictures.prefix`, `viewer.roots.pictures.folder` | `""` | `prefix` and read-only `folder` for [satellite pictures](viewer/files.md#satellite-pictures). |
 | `viewer.copies` | `""` | Private folder for cleaned copies and exports. Keep it outside every `viewer.roots` folder. It must not contain any of them either. |
 | `viewer.export_limit_bytes` | `17179869184` | Total bytes for [finished exports](viewer/export.md#limits), including their row records. Must be positive. |

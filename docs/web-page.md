@@ -6,7 +6,7 @@ reader: user
 
 # The web page
 
-airsweeper serves its own page, on port 8080 unless you change it. To look round without a radio, start the [demo](getting-started.md). Every picture here shows invented signals, calls and messages.
+`airsweeper web` serves the local catalogue on port 8080 unless you change it. To look round without a radio, use the [analysis-only demo and open its catalogue](getting-started.md#try-the-demo). The browser demo starts the [separate viewer](viewer/replacing-old-pages.md) instead. Every picture here shows invented signals, calls and messages.
 
 If you also have a private search copy, see [how to find the same item in the viewer](viewer/replacing-old-pages.md).
 

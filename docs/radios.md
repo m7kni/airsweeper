@@ -6,25 +6,31 @@ reader: operator
 
 # Radios
 
+Use this table to choose a driver. Recording with a radio and reading a saved file from that model test different parts of airsweeper.
+
 | Radio | `driver` | Slice | Tested |
 | --- | --- | --- | --- |
-| Airspy R2 | `airspy` | 10 MS/s, 8 MHz used | against a stand-in for the driver library; not yet with a radio |
-| Airspy Mini | `airspy` | 6 MS/s, 4.8 MHz used | as above |
+| Airspy R2 | `airspy` | 10 MS/s, 8 MHz used | reader tests on earlier recordings only, not recorded with this driver |
+| Airspy Mini | `airspy` | 6 MS/s, 4.8 MHz used | recorded on hardware |
 | Airspy HF+ Discovery | `airspyhf` | 80% of the selected rate | experimental, C library stand-in only |
 | HydraSDR RFOne | `hydrasdr` | 80% of the selected rate | experimental, C library stand-in only |
 | Existing radiod IQ channel | `ka9q` | fixed by the sender | experimental, generated samples through a callback stand-in only |
-| RTL-SDR | `rtlsdr` | 2.4 MS/s, 2 MHz used | against a stand-in for `rtl_sdr`; not yet with a radio |
+| RTL-SDR | `rtlsdr` | 2.4 MS/s, 2 MHz used | recorded on two sticks |
 | bladeRF | `soapy` | 2 MS/s, 1.6 MHz used when available | experimental, generated samples through a stand-in, untested on a real radio |
 | Other installed SoapySDR modules and SoapyRemote | `soapy` | module dependent | experimental, local and remote stand-ins only |
 | SDRplay through SoapySDR or SoapyRemote | `sdrplay` | module dependent | experimental, child process with a stand-in only |
-| None | `synthetic` | 2.4 MS/s | in CI, on every change |
+| None | `synthetic` | 2.4 MS/s | generated samples in CI |
 
 Use `rate_hz` to override the preferred rate. It need not be a listed rate. The clock check can detect a rate error over 10% after four whole seconds of measurements excluding the final second. Shorter recordings may reveal only larger errors.
+
+On 28 December 2026, airsweeper completed all 15 six-second recordings across two RTL-SDR sticks at 2.4 MS/s. The clock check found no loss. `rtl_sdr` does not report dropped samples, so this cannot rule out short gaps. A 30-second recording also worked. A second run refused a busy stick and reported a missing stick.
+
+On the same day, an Airspy Mini recorded 30 seconds at 6 MS/s with no dropped samples reported. The R2 uses the same library and driver code, but an earlier recorder made the 10 MS/s R2 files used to test readers.
 
 Airspy R2 and Mini use a continuous callback for live and agent sessions. A reported loss fails
 the session rather than joining samples across the gap. The RTL-SDR program runs without a sample
 limit. It cannot change tuning or gain in place, so open another session for those changes. Neither
-driver restarts for a recording trigger. These paths have only been tested with stand-ins.
+driver restarts for a recording trigger. Tests of [live use](viewer/live.md), recording triggers, in-place retuning and sharing an agent input used stand-ins, not real radios.
 
 Airspy R2, Mini and RTL-SDR in tuner mode cover 24 MHz to 1,766 MHz. For unsupported radios, [import](operations.md#import-recordings) what other programs record as SigMF.
 
