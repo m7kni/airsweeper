@@ -201,6 +201,14 @@ Marking a summary seen or turning it off clears matches that the worker has not 
 
 A listener can receive the same count twice if its reply is lost, the worker stops before recording success or you restore a backup with queued counts. Treat the notification as a prompt to check the inbox, not a running total.
 
+## Shared tags
+
+In **Tags and rules**, choose **Rename**, **Merge** or **Delete** beside a tag. Check the number of affected items and saved references before confirming. An item with a rule exclusion counts even if it no longer carries the tag. Refresh and preview again if someone changed the tag in the meantime.
+
+Renaming keeps the same tag. Merging keeps the destination tag and brings across hand edits, automatic sources and exclusions. An item with both tags keeps a single copy from each source. Exact tag conditions in rules, follows, alerts and saved searches change with the tag. Ordinary words do not. Review any separate export settings that refer to tag names.
+
+Deletion removes the tag from all its items. Change any rule or saved search that uses it first, including follows and alerts. Otherwise removing a condition could widen a search without your knowledge. History records the owner's action and when it happened. You cannot undo a shared change one item at a time or through History.
+
 ## Automatic rules
 
 Try an exact or fuzzy search, then choose **Make a rule** with no individual items selected. Name it, choose a tag and preview it. The preview checks all current matches, not just the page you saw. Select a count to inspect its items. Changing a condition clears the preview. Save checks the rule version, conditions and the whole list again, including items on later pages. If they changed, preview again.

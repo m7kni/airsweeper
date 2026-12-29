@@ -239,6 +239,11 @@ async def write(
     """
     await lock(conn)
     kind = KINDS[edit.kind]
+    if edit.kind in ("tag", "veto") and edit.value is not None:
+        # A retry of an old selection must not create an orphan after a merge or deletion.
+        exists = await conn.execute("SELECT 1 FROM viewer.tag WHERE id::text=%s", (edit.subject,))
+        if not await exists.fetchone():
+            return {item: Left("The tag was merged or deleted.", None) for item in expect}
     values = {
         "set": seq,
         "kind": edit.kind,
@@ -399,6 +404,8 @@ async def turn(
                 CASE WHEN c.kind='link' THEN (i.key,i.recording)
                     IS NOT DISTINCT FROM (c.{found}->>'key',(c.{found}->>'recording')::uuid)
                 ELSE e.value IS NOT DISTINCT FROM c.{found} END
+                AND (c.kind NOT IN ('tag','veto') OR c.{left} IS NULL
+                    OR EXISTS(SELECT FROM viewer.tag t WHERE t.id::text=c.subject))
                 AND NOT EXISTS(SELECT FROM viewer.change l WHERE l.kind=c.kind
                     AND l.subject=c.subject AND coalesce(l.item,0)=coalesce(c.item,0)
                     AND (l.source=c.source OR c.kind='link') AND l.id>c.id AND l.result='done')
@@ -469,13 +476,16 @@ async def begin(
         await conn.execute(
             """SELECT s.seq,(SELECT count(*) FROM viewer.change
                 WHERE change_set=s.seq AND result=%s AND (%s::bigint IS NULL OR item=%s)),
-                (SELECT state FROM viewer.job WHERE id=s.job) FROM viewer.change_set s WHERE s.id=%s""",
+                (SELECT state FROM viewer.job WHERE id=s.job),s.edit->>'kind' FROM viewer.change_set s WHERE s.id=%s""",
             ("done" if action == "undo" else "undone", item, item, public),
         )
     ).fetchone()
     if not row:
         raise Problem("no_change", "There is no such change.", 404)
-    seq, count, state = row
+    seq, count, state, kind = row
+    if kind == "tag_management":
+        # A slot-by-slot undo cannot also restore the dictionary and follow filters.
+        raise Problem("shared_tag", "A shared tag change cannot be undone in parts.", 409)
     if state in ("waiting", "running"):
         raise Problem("still_running", "This change is still being made.", 409, retry=True)
     if not count:
@@ -501,7 +511,7 @@ async def latest_undoable(conn: AsyncConnection) -> UUID | None:
     row = await (
         await conn.execute(
             """SELECT s.id FROM viewer.change_set s LEFT JOIN viewer.job j ON j.id=s.job
-            WHERE s.source='hand' AND (j.state IS NULL OR j.state NOT IN ('waiting','running'))
+            WHERE s.source='hand' AND s.edit->>'kind' IS DISTINCT FROM 'tag_management' AND (j.state IS NULL OR j.state NOT IN ('waiting','running'))
             AND EXISTS(SELECT FROM viewer.change c WHERE c.change_set=s.seq AND c.result='done')
             ORDER BY s.seq DESC LIMIT 1"""
         )
@@ -510,6 +520,9 @@ async def latest_undoable(conn: AsyncConnection) -> UUID | None:
 
 
 def _summary(row: dict[str, Any]) -> str:
+    if row["edit"].get("kind") == "tag_management":
+        about = row["edit"]["value"]
+        return f"Items: {about['items']}. Saved references: {about['references']}."
     made = row["done"] + row["undone"]
     if row["undone"]:
         return f"{row['undone']} of {made} undone"
@@ -542,6 +555,22 @@ async def history(
             {"only": only, "after": after, "limit": limit + 1},
         )
         rows = await cursor.fetchall()
+    # A merged or deleted tag no longer joins the dictionary. Its last name
+    # belongs to the management record, not a new tag with the same spelling.
+    missing = {
+        row["edit"]["subject"] for row in rows if row["edit"]["kind"] == "tag" and not row["tag"]
+    }
+    if missing:
+        retired = await conn.execute(
+            """SELECT DISTINCT ON (edit->>'subject') edit->>'subject',edit->'value'->>'old'
+            FROM viewer.change_set WHERE edit->>'kind'='tag_management' AND edit->>'subject'=ANY(%s)
+            ORDER BY edit->>'subject',seq DESC""",
+            (list(missing),),
+        )
+        names = dict(await retired.fetchall())
+        for row in rows:
+            if row["edit"]["kind"] == "tag" and not row["tag"]:
+                row["tag"] = names.get(row["edit"]["subject"])
     sets = [
         {
             "id": str(row["id"]),

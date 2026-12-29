@@ -3,6 +3,7 @@
 from starlette.testclient import TestClient
 
 from tests.viewer.test_alerts import enable, inbox
+from tests.viewer.test_edit_api import pair
 from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_refresh import catch_up
 from tests.viewer.test_rules import DRAFT, save
@@ -75,6 +76,29 @@ def test_shared_tag_rename_and_merge_preserve_sources(world: World) -> None:
     assert tags(client)["Weather"]["items"] == 3 and len(tags(client)) == 1
 
 
+def test_shared_tag_merge_moves_exclusions_even_without_an_active_tag(world: World) -> None:
+    client = world.browser()
+    keys = world.load("example", ("rain", 1), ("sun", 2))
+    catch_up(world)
+    change(client, "tag", True, keys["sun"], tag="Clouds")
+    rule = save(client, DRAFT)["rule"]
+    old, target = tags(client)["Review"], tags(client)["Clouds"]
+    response = client.post(
+        f"/api/v1/rules/{rule['id']}/exclude",
+        json={"item": pair(world, keys["rain"]), "tag": old["id"], "version": rule["version"]},
+    )
+    assert response.status_code == 200
+    assert tags(client)["Review"]["items"] == 0
+    # The affected count still includes the item with the exclusion.
+    apply(client, old, preview(client, old, action="merge", target=target["id"]))
+    world.load("example", ("rain", 1), ("sun", 2), version="2")
+    catch_up(world)
+    assert world.tagged("Clouds") == ["sun"]
+    assert world.pg.execute(
+        "SELECT subject,source FROM viewer.edit WHERE kind='veto'"
+    ).fetchall() == [(target["id"], rule["id"])]
+
+
 def test_shared_tag_delete_rechecks_count_and_blocks_stale_redo(world: World) -> None:
     client = world.browser()
     keys = world.load("example", ("rain", 1), ("sun", 2))
@@ -90,5 +114,6 @@ def test_shared_tag_delete_rechecks_count_and_blocks_stale_redo(world: World) ->
     assert client.post(path + "/undo", json={}).status_code == 200
     apply(client, old, preview(client, old, action="delete"))
     assert not tags(client)
+    assert client.get(path).json()["edit"]["tag"] == "Review"
     assert client.post(path + "/redo", json={}).json()["counts"]["held"] == 1
     assert world.pg.execute("SELECT count(*) FROM viewer.edit WHERE kind='tag'").fetchone() == (0,)
