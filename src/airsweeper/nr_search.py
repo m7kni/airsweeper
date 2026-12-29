@@ -22,18 +22,12 @@ def secondary(sector):
     )
 
 
-def syncs(iq, rate, centre):
+def _window_syncs(iq, rate, centre, refs):
     """Find paired sync sequences on the TS 38.104 §5.4.3 global raster."""
     n = 256
-    length = 76800
-    spec = fft.fft(iq[: rate // 50])
+    length = refs.shape[1]
+    spec = fft.fft(iq)
     idx = np.arange(length) - length // 2
-    refs = fft.fft(
-        fft.ifft(
-            np.fft.ifftshift(np.pad(np.array(_nr_primary()), ((0, 0), (64, 65))), axes=1)
-        ).astype("F"),
-        length,
-    ).conj()
     for j in range(
         max(1, (centre - rate // 2) // 1200000), min(2500, (centre + rate // 2) // 1200000 + 1)
     ):
@@ -46,17 +40,22 @@ def syncs(iq, rate, centre):
             y = fft.ifft(sub)
             corr = abs(fft.ifft(refs * sub)) ** 2
             for k, row in enumerate(corr):
-                t = np.argpartition(row, -8)[-8:]
-                grid = fft.fft(
-                    y[(t[:, None, None] + np.array([0, 548])[:, None] + np.arange(n)) % length]
-                )[:, :, np.arange(-64, 63)]
+                # The three remaining SSB symbols must fit in this same window.
+                valid = row[: length - (3 * 274 + n) + 1]
+                t = np.argpartition(valid, -8)[-8:]
+                grid = fft.fft(y[t[:, None, None] + np.array([0, 548])[:, None] + np.arange(n)])[
+                    :, :, np.arange(-64, 63)
+                ]
                 z = grid[:, 0].conj() * grid[:, 1] * _nr_primary()[k]
                 score = abs(z @ secondary(k).T) / (
                     np.linalg.norm(z, axis=1)[:, None] * np.sqrt(127) + 1e-12
                 )
                 r, group = np.unravel_index(score.argmax(), score.shape)
                 if score[r, group] > 0.45:
-                    yield freq, int(group) * 3 + k, int(t[r]), y
+                    # Differential SSS scores can tie throughout the prefix.
+                    # Use the PSS peak to locate the useful symbol in that case.
+                    tied = t[(score[:, group] > 0.45) & (abs(t - t[r]) <= 18)]
+                    yield freq, int(group) * 3 + k, int(tied[row[tied].argmax()]), y
 
 
 def polar(llr, info):
@@ -144,9 +143,7 @@ def pbch(llr, pci):
 
 
 def broadcast(y, t, pci):
-    grid = fft.fft(y[(t + 274 * np.arange(1, 4)[:, None] + np.arange(256)) % len(y)])[
-        :, np.arange(-120, 120)
-    ]
+    grid = fft.fft(y[t + 274 * np.arange(1, 4)[:, None] + np.arange(256)])[:, np.arange(-120, 120)]
     used = np.ones((3, 240), bool)
     used[1, 48:192] = False
     pilots = used & (np.arange(240) % 4 == pci % 4)
@@ -168,3 +165,29 @@ def broadcast(y, t, pci):
         if result and result[2] == beam // 4:
             return result, beam % 4
     return None
+
+
+def checked_blocks(iq, rate, centre):
+    """Return the first checked block per raster frequency and PCI, timed at 3.84 MS/s."""
+    refs = fft.fft(
+        fft.ifft(
+            np.fft.ifftshift(np.pad(np.array(_nr_primary()), ((0, 0), (64, 65))), axes=1)
+        ).astype("F"),
+        76800,
+    ).conj()
+    size = rate // 50
+    # A millisecond of overlap covers a four-symbol block across a window edge.
+    # Anchor the final window to the end even for a partial last millisecond.
+    step = size - rate // 1000
+    seen = set()
+    last = len(iq) - size
+    for offset in range(0, last + step, step):
+        start = min(offset, last)
+        for freq, pci, t, y in _window_syncs(iq[start : start + size], rate, centre, refs):
+            if (freq, pci) in seen:
+                continue
+            result = broadcast(y, t, pci)
+            if result:
+                seen.add((freq, pci))
+                mib, beam = result
+                yield freq, pci, round(start * 3840000 / rate) + t, mib, beam

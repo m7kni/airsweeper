@@ -6,15 +6,27 @@ import numpy as np
 import pytest
 
 from airsweeper.cli import main
+from airsweeper.nr_search import checked_blocks
 from airsweeper.nr_sib import decode, fields
 from airsweeper.synth.nr_broadcast import nr_broadcast
 
 
-@pytest.mark.parametrize("damaged", [False, True])
-def test_search_ssb(tmp_path, capsys, damaged):
+@pytest.mark.parametrize(
+    ("starts", "damaged"),
+    [
+        ((812,), False),
+        ((812,), True),
+        ((230400,), False),
+        ((153000,), False),
+        ((812, 230400), False),
+    ],
+)
+def test_search_ssb(tmp_path, capsys, starts, damaged):
     data = tmp_path / "invented.cf32"
     iq = np.zeros(307200, np.complex64)
-    iq[812:3004] = nr_broadcast(613, bad_crc=damaged)
+    block = nr_broadcast(613, bad_crc=damaged)
+    for start in starts:
+        iq[start : start + block.size] = block
     iq *= np.exp(2j * np.pi * 150000 * np.arange(iq.size) / 7680000)
     iq.astype("<c8").tofile(data)
     code = main(
@@ -46,6 +58,18 @@ def test_search_ssb(tmp_path, capsys, damaged):
             "search_space_zero": 0,
             "sib1": "unsupported control region",
         }
+
+
+def test_late_block_time_includes_window_offset():
+    # A damaged earlier copy must not hide the last complete block. The
+    # final window starts between millisecond boundaries in this recording.
+    iq = np.zeros(309600, np.complex64)
+    iq[812:3004] = nr_broadcast(613, bad_crc=True)
+    block = nr_broadcast(613)
+    iq[-block.size :] = block
+    (result,) = checked_blocks(iq, 7680000, 1800150000)
+    # The first symbol has a 36-sample prefix before conversion to 3.84 MS/s.
+    assert result[2] == (iq.size - block.size + 36) // 2
 
 
 def test_sib1_identity_group():

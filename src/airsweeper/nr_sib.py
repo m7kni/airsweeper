@@ -5,7 +5,7 @@ from scipy import fft, signal
 
 from airsweeper.listen_nr_broadcast import SUBBLOCK, _gold
 from airsweeper.lte_sib import crc
-from airsweeper.nr_search import broadcast, polar, syncs
+from airsweeper.nr_search import checked_blocks, polar
 
 # TS 38.212 §5.3.1 input interleaver and most reliable 63 positions for N=512.
 # With E=432 the puncturing exclusions are below the selected positions.
@@ -315,13 +315,10 @@ def sib1(iq, rate, centre, freq, pci, t, mib, beam):
 def nr_cells(iq, rate, centre):
     """Only publish checked SSBs and their associated checked SIB1 fields."""
 
-    for freq, pci, t, y in syncs(iq, rate, centre):
-        result = broadcast(y, t, pci)
-        if result:
-            mib, beam = result
-            yield {
-                "frequency_hz": freq,
-                "pci": pci,
-                **mib[0],
-                **sib1(iq, rate, centre, freq, pci, t, mib, beam),
-            }
+    for freq, pci, t, mib, beam in checked_blocks(iq, rate, centre):
+        yield {
+            "frequency_hz": freq,
+            "pci": pci,
+            **mib[0],
+            **sib1(iq, rate, centre, freq, pci, t, mib, beam),
+        }
