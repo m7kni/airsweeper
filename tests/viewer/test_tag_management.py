@@ -1,5 +1,6 @@
 """Shared tag changes through the viewer, with hand and automatic edits."""
 
+import pytest
 from starlette.testclient import TestClient
 
 from tests.viewer.test_alerts import enable, inbox
@@ -171,6 +172,98 @@ def test_shared_tag_merge_moves_exclusions_even_without_an_active_tag(world: Wor
     assert world.pg.execute(
         "SELECT subject,source FROM viewer.edit WHERE kind='veto'"
     ).fetchall() == [(target["id"], rule["id"])]
+
+
+def test_retired_tag_cannot_be_revived_by_undoing_rule_removal(world: World) -> None:
+    client = world.browser()
+    keys = world.load("example", ("rain", 1), ("sun", 2))
+    catch_up(world)
+    change(client, "tag", True, keys["sun"], tag="Weather")
+    rule = save(client, DRAFT)["rule"]
+    old, target = tags(client)["Review"], tags(client)["Weather"]
+    url = f"/api/v1/rules/{rule['id']}"
+    excluded = client.post(
+        url + "/exclude",
+        json={"item": pair(world, keys["rain"]), "tag": old["id"], "version": rule["version"]},
+    )
+    assert excluded.status_code == 200, excluded.text
+    off = save(client, DRAFT | {"id": rule["id"], "version": rule["version"], "enabled": False})[
+        "rule"
+    ]
+    removed = client.request("DELETE", url, json={"version": off["version"]})
+    assert removed.status_code == 200, removed.text
+    apply(client, old, preview(client, old, action="merge", target=target["id"]))
+    undo = client.post(f"/api/v1/changes/{removed.json()['change']}/undo", json={})
+    assert undo.status_code == 200, undo.text
+    # Exercise the stale definition on versions that still allow its restoration.
+    for restored in client.get("/api/v1/rules").json()["rules"]:
+        save(
+            client,
+            DRAFT | {"id": restored["id"], "version": restored["version"], "tag": restored["tag"]},
+        )
+    world.load("example", ("rain", 1), ("sun", 2), version="2")
+    catch_up(world)
+    assert not world.tagged("Review"), "Undo revived the retired tag on an excluded item"
+    assert undo.json()["counts"]["held"] == 1
+    assert client.get("/api/v1/rules").json()["rules"] == []
+    assert tags(client) == {"Weather": target}
+    assert world.pg.execute(
+        "SELECT subject,source FROM viewer.edit WHERE kind='veto'"
+    ).fetchall() == [(target["id"], rule["id"])]
+
+
+@pytest.mark.parametrize("action", ["rename", "merge", "delete"])
+def test_retired_tag_blocks_only_affected_saved_search_history(world: World, action: str) -> None:
+    client = world.browser()
+    keys = world.load("example", ("rain", 1), ("sun", 2))
+    catch_up(world)
+    change(client, "tag", True, keys["rain"], tag="Review")
+    change(client, "tag", True, keys["sun"], tag="Weather")
+    old, target = tags(client)["Review"], tags(client)["Weather"]
+    url = "/api/v1/edits/saved-searches"
+
+    def make(name, filters):
+        reply = client.post(url, json={"name": name, "filters": filters})
+        assert reply.status_code == 201, reply.text
+        return reply.json()
+
+    def turn(change_id, direction):
+        reply = client.post(f"/api/v1/changes/{change_id}/{direction}", json={})
+        assert reply.status_code == 200, reply.text
+        return reply.json()["counts"]["held"]
+
+    saved = make("Typed", {"q": ['-tag:"REVIEW"']})["saved"]
+    removed = client.request("DELETE", f"{url}/{saved['id']}", json=saved)
+    assert removed.status_code == 200, removed.text
+    exact = make("Exact", {"tag": ["review"]})
+    other = make("Other", {"tag": ["Weather"], "q": ['text:"tag:Review"']})
+    assert turn(exact["id"], "undo") == turn(other["id"], "undo") == 0
+    options = {"merge": {"target": target["id"]}, "rename": {"name": "Check"}, "delete": {}}
+    apply(client, old, preview(client, old, action=action, **options[action]))
+    assert turn(other["id"], "redo") == 0
+    assert turn(removed.json()["id"], "undo") == 1, "Undo restored a retired typed tag"
+    assert turn(exact["id"], "redo") == 1, "Redo restored a retired exact tag"
+    assert client.get(url).json()["searches"] == [other["saved"]]
+
+
+def test_retired_tag_rule_redo_checks_compiled_conditions(world: World) -> None:
+    client = world.browser()
+    keys = world.load("example", ("rain", 1))
+    catch_up(world)
+    change(client, "tag", True, keys["rain"], tag="Review")
+    old = tags(client)["Review"]
+    draft = DRAFT | {"tag": "Filed", "enabled": False, "search": {"filter": {"tags": ["review"]}}}
+    path = f"/api/v1/changes/{save(client, draft)['change']}"
+    assert client.post(path + "/undo", json={}).status_code == 200
+    apply(client, old, preview(client, old, action="delete"))
+    # A new tag with the same name does not inherit the old definition.
+    change(client, "tag", True, keys["rain"], tag="Review")
+    assert client.post(path + "/redo", json={}).json()["counts"]["held"] == 1, (
+        "Redo reused a deleted tag"
+    )
+    fresh = f"/api/v1/changes/{save(client, draft)['change']}"
+    assert client.post(fresh + "/undo", json={}).status_code == 200
+    assert client.post(fresh + "/redo", json={}).json()["counts"]["held"] == 0
 
 
 def test_shared_tag_delete_rechecks_count_and_blocks_stale_redo(world: World) -> None:
