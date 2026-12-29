@@ -97,6 +97,7 @@ def test_capture_fault_both_sides_stay_on_the_stored_clock(tmp_path, compressed)
     assert all(0 <= s.start < s.stop <= 2 for s in first.spans)
     assert all(2 <= s.start < s.stop <= 4 for s in second.spans)
     assert first.spans and second.spans
+    assert [first.duty, second.duty] == pytest.approx([0.5, 0.5]), "section duty not rebased"
 
 
 def test_capture_fault_clipped_runs_give_one_recording_warning(tmp_path):
