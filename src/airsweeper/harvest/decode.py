@@ -158,6 +158,7 @@ def keyring_input(name: str) -> bytes:
 _SCOPED_INPUTS = frozenset(
     {
         "data/packets/fsk-length-30k.toml",
+        "data/packets/ppm-24.toml",
         "data/packets/repeated-fsk-header.toml",
         "data/rtl_433.toml",
         "detectors/amateur.py",
@@ -365,8 +366,9 @@ def _scoped_inputs(name: str) -> set[str]:
     if name in {"psk31", "listen-psk31"}:
         files.append(Path(listen_fields.__file__).with_name("varicode.py"))
     # Helpers used by individual modes, including lazy imports.
-    # The PPM reader shares the detector module but never applies the length rule.
+    # The detector uses both rules, but each packet reader applies only its own.
     length_fsk = ("packet_spec.py", "data/packets/fsk-length-30k.toml")
+    ppm = ("data/packets/ppm-24.toml",)
     # Both D-Star paths use the APRS helper and HDLC frame checks.
     aprs = ("listen_aprs.py", "detectors/hdlc.py")
     by_reader = {
@@ -380,9 +382,9 @@ def _scoped_inputs(name: str) -> set[str]:
         "metadata-rds": ("detectors/broadcast.py",),
         "metadata-wfm": ("detectors/broadcast.py",),
         "observe": ("detectors/broadcast.py",),
-        "packet-repeated-ppm": ("detectors/burst_formats.py",),
+        "packet-repeated-ppm": ("detectors/burst_formats.py", *ppm),
         "packet-fsk-30000": ("detectors/burst_formats.py", *length_fsk),
-        "burst-formats": length_fsk,
+        "burst-formats": (*length_fsk, *ppm),
         "packet-fsk-2504": ("detectors/srd.py",),
         # The two external readers can retry with the native tone decoder.
         "packet-x3d": ("detectors/srd.py",),

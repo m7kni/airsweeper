@@ -772,6 +772,8 @@ airsweeper listen conversations --database calls/listen.db --gap dmr=5
 
 Pause counts use half-second bins for consecutive calls on the same route, recording and channel. Overlaps and recording boundaries cannot establish silence. Repeat `--gap MODE=SECONDS` to save more limits and regroup. Use `--words PHRASE --output FILE` to find conversations by transcript, or `--play ID --output FILE.mp3` to join the clear clips with FFmpeg. Playback omits duplicate receptions and keeps at most one second of each gap. For a PostgreSQL search copy, use `--dsn-file` to regroup or inspect its separate pause limits.
 
+By default, `--play` reads MP3 clips under the database folder. `listen import` leaves clips in their original folder and records their absolute paths. If you imported `old-results` outside the database folder, add `--audio-root old-results` to `--play`. Choose a folder containing all the clips for that conversation. It replaces the default folder for this command only. Relative clip names start there, but absolute paths do not change.
+
 To enable the browser view, add one store to `[web]` in `config.toml`:
 
 ```toml
@@ -1037,6 +1039,18 @@ A checked QPSK message gives `data_bytes` after removing parity. BCH can repair 
 
 Where present, `crc_ok` reports the frame check. For uncoded 16QAM and 64QAM the reader tries the received symbols once, without changing bits. A random frame passes once in 65,536 tries on average, so these bursts remain observations even when the check passes. The reader has recovered checked QPSK frames from recordings. Uncoded CRC passes have only been verified on invented signals.
 
+
+#### Look up a clear meter telegram
+
+For a one-off check, install [wmbusmeters 3.0.0](https://github.com/wmbusmeters/wmbusmeters/tree/3.0.0) separately on your `PATH`. The image does not include it. From the source checkout, pass one authorised, clear wireless M-Bus format A frame as binary, including its block checksums:
+
+```sh
+uv run --locked python tools/listen_meter_cli.py < clear-frame.bin
+```
+
+The tool checks the frame with the built-in meter reader before passing a clear reading to the local program. It uses a temporary profile, not your meter settings. It prints only the medium, for example `{"media":"water"}`, or `{"media":null}` if no driver replies. A bad frame, missing program or failed lookup gives an error and a non-zero exit. Neither `listen` nor harvest runs this tool automatically.
+
+Tests used invented readings and a stand-in, not an installed decoder or a recording.
 
 #### Test a local packet rule
 

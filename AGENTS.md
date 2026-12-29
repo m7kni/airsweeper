@@ -88,7 +88,7 @@ Run the narrowest relevant check locally. [CI](.github/workflows/ci.yml) runs th
 
 ## Leak gate
 
-- Keep off-air samples, decoded messages, sweep results, coordinates, postcodes, radio serial numbers, host names and credentials out of commits, issues and pull requests. Use `airsweeper.synth` for signal fixtures. Tests and the demo generate their recordings; Git ignores SigMF sample and metadata files.
+- Keep off-air samples, decoded messages, sweep results, coordinates, postcodes, radio serial numbers, host names and credentials out of commits, issues and pull requests. Use `airsweeper.synth` for ordinary tests and the demo. The only recording exception is under `tests/real/`: follow the [reference sample rules](docs/designs/architecture.md#reference-samples) and get coordinator approval for each exact file before committing. Redistribution rights and a check for personal data, including decodable identifiers, are mandatory.
 - `just setup` installs the mandatory [leak scanner](bin/leak-scan) hooks. The scanner also runs in `just check` and CI. Do not bypass the hooks with `--no-verify` or set `core.hooksPath`.
 - [Public patterns](leak-patterns.public.txt) are checked in. Supply private terms outside Git for contributor checks; CI uses `LEAK_TERMS` when available and checks public patterns on fork pull requests.
 - Keep RadioReference data and integration code out because of its terms.

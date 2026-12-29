@@ -3,6 +3,7 @@
 import numpy as np
 from scipy import ndimage
 
+from airsweeper import fsk_checks
 from airsweeper.channel import Channel, percentile
 from airsweeper.detectors import srd
 from airsweeper.listen_bursts import spans as transmissions
@@ -188,6 +189,22 @@ def _homematic_pair(wire):
 
 
 def read(iq, rate, mode):
+    if mode in fsk_checks.RATES:
+        certainty = fsk_checks.certainty(mode).name.lower()
+        for delay, frame in fsk_checks.frames(iq, rate, mode):
+            yield (
+                delay,
+                frame.check if certainty == "decoded" else None,
+                {
+                    "certainty": certainty,
+                    "symbol_rate": fsk_checks.RATES[mode],
+                    "frame_bits": frame.size_bits,
+                    "sync": frame.sync,
+                    "check": frame.check,
+                    **({"content": frame.body} if certainty == "decoded" else {}),
+                },
+            )
+        return
     if mode == "si443x":
         from airsweeper import growatt_link
 

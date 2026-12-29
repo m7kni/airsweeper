@@ -9,6 +9,14 @@ html:has(#strip:not([hidden])) { scroll-padding-top: calc(70px + var(--strip-hei
 #strip:not([hidden]) + #view .rbar { top: calc(56px + var(--strip-height, 0px)); }
 .live-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .live-radios { margin-bottom: 18px; }
+.live-wall { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 12px; }
+.live-wall figure { margin: 0; min-width: 0; }
+.live-ranges { display: grid; grid-template-columns: 1fr 1fr 1.5fr; gap: 12px; margin: 6px 0; }
+.live-ranges label { min-width: 0; }
+.live-ranges input { display: block; width: 100%; min-width: 0; }
+.live-panel .live-wall .acts { border: 0; }
+.live-controls label:has(input[type=range]) { display: block; font-size: 0.88rem; }
+.live-controls input[type=range] { display: block; }
 .live-radios button {
   font: inherit; color: inherit; cursor: pointer; text-align: left; display: grid; gap: 4px;
   overflow-wrap: anywhere;
@@ -18,5 +26,13 @@ html:has(#strip:not([hidden])) { scroll-padding-top: calc(70px + var(--strip-hei
 .live-controls.controls { align-items: end; }
 .live-controls input { width: 150px; }
 .live-controls [name=seconds] { width: 90px; }
-.live-panel canvas { display: block; width: 100%; background: #0c1625; border-radius: 9px; }
+.live-mix { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 12px; }
+.live-mix > .acts { gap: 6px; }
+.live-mix input, #player .live-mix input[type=range] { width: 90px; }
+.live-mix:has(+ #player) {
+  position: fixed; right: 14px; bottom: 12px; z-index: 32; max-width: calc(100% - 28px);
+  padding: 8px 12px; border: 1px solid var(--grid); border-radius: 10px; background: var(--surface);
+}
+@media (max-width: 760px) { .live-mix:has(+ #player) { bottom: 66px; } }
+.live-panel canvas { touch-action: none; cursor: crosshair; display: block; width: 100%; background: #0c1625; border-radius: 9px; }
 .live-panel section .acts { border-top: 1px solid var(--grid); padding: 8px 0; }

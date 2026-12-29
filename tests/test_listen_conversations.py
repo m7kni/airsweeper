@@ -155,7 +155,8 @@ def test_tone_copy_and_phrase(tmp_path):
     assert not out.stat().st_mode & 0o077
 
 
-def test_render_shortens_gap_and_preserves_original(tmp_path):
+@pytest.fixture
+def silent_clip(tmp_path):
     if not shutil.which("ffmpeg"):
         pytest.skip("ffmpeg is not installed")
     single = tmp_path / "single.mp3"
@@ -178,12 +179,48 @@ def test_render_shortens_gap_and_preserves_original(tmp_path):
         check=True,
         timeout=10,
     )
+    return single
+
+
+def test_play_imported_clip(tmp_path, silent_clip, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    store = tmp_path / "store"
+    store.mkdir(mode=0o700)
+    source = tmp_path / "clips"
+    source.mkdir(mode=0o700)
+    clip = silent_clip.rename(source / "single.mp3")
+    (source / "calls.csv").write_text(
+        "recording,mode,mhz,utc,file,status,seconds\n"
+        "generated,am,440,2025-01-01T00:00:01Z,single.mp3,audio,1\n"
+    )
+    database = ["--database", "store/listen.db"]
+    assert cli.main(["listen", "import", *database, "clips"]) == 0
+    with closing(sqlite3.connect(store / "listen.db")) as db:
+        key = db.execute("SELECT id FROM conversations").fetchone()[0]
+        assert db.execute("SELECT mp3 FROM calls").fetchone() == (str(clip),)
+    args = ["listen", "conversations", *database]
+    out = store / "joined.mp3"
+    play = [*args, "--play", key, "--output", str(out)]
+    for command in (play, [*play, "--audio-root", "store"], [*args, "--audio-root", "clips"]):
+        with pytest.raises(SystemExit) as error:
+            cli.main(command)
+        assert error.value.code == 2
+        assert not out.exists()
+    assert cli.main([*play, "--audio-root", "clips"]) == 0
+    assert out.stat().st_size > 0
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_render_shortens_gap_and_preserves_original(tmp_path, relative, silent_clip):
+    single = silent_clip
     data = single.read_bytes()
     a = {"mode": "usb", "file": single.name}
     args = _calls(tmp_path, (0, a), (8, a))
     assert cli.main(args) == 0
-    with closing(sqlite3.connect(tmp_path / "listen.db")) as db:
+    with closing(sqlite3.connect(tmp_path / "listen.db")) as db, db:
         key = db.execute("SELECT id FROM conversations").fetchone()[0]
+        if relative:
+            db.execute("UPDATE calls SET mp3=?", (single.name,))
     out = tmp_path / "conversation.mp3"
     assert cli.main([*args, "--play", key, "--output", str(out)]) == 0
     pcm = subprocess.run(
@@ -194,6 +231,16 @@ def test_render_shortens_gap_and_preserves_original(tmp_path):
     )
     assert 3 <= len(pcm.stdout) / 32000 < 3.2
     assert single.read_bytes() == data
+
+    other = single.with_suffix(".part")
+    single.rename(other)
+    with closing(sqlite3.connect(tmp_path / "listen.db")) as db, db:
+        db.execute("UPDATE calls SET mp3=?", (str(other),))
+    incomplete = tmp_path / "incomplete.mp3"
+    with pytest.raises(SystemExit) as error:
+        cli.main([*args, "--play", key, "--output", str(incomplete)])
+    assert error.value.code == 2
+    assert not incomplete.exists()
 
 
 def test_list_without_transcripts_and_replacement(tmp_path):

@@ -292,9 +292,10 @@ def played(monkeypatch):
 
     def placeholder(command, *, stdout, **kwargs):
         assert command[0] == "ffmpeg"
-        name = command[command.index("-i") + 1]
-        if name != "pipe:0":
-            inputs.append(name)
+        assert command[command.index("-i") + 1] == "pipe:0"
+        assert command[command.index("-protocol_whitelist") + 1] == "pipe"
+        if command[command.index("-f") + 1] == "mp3":
+            inputs.append(kwargs["stdin"].name)
             stdout.seek(1)  # Indicate progress without writing content.
 
     monkeypatch.setattr(listen_conversations.diagnostics, "run_program", placeholder)

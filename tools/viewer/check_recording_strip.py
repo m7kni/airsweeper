@@ -10,7 +10,8 @@ from tools.viewer import check_live
 from tools.viewer.check_player import until
 from tools.viewer.run import Viewer
 
-viewer_settings = check_live.viewer_settings
+# Keep exercising the default SSE and WAV paths. The Live check opts in to sockets.
+viewer_settings = check_live.legacy_settings
 TIMER = "document.querySelector('#strip [role=timer]')"
 AUDIO = "document.querySelector('#view audio')"
 
@@ -126,3 +127,4 @@ def keyboard(page: Page, viewer: Viewer) -> None:
         peer.recordings.append(recording)
         until(page, f"Boolean({TIMER})")
         assert sorted(opened) == [stream + "events", stream + "sound"], "A stream was reopened"
+        check_live._shot(page, viewer, "legacy-resumed")

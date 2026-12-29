@@ -81,6 +81,7 @@ export default {
     const found = await about(item, ctx);
     if (!found) return h("div", {}, choose(item, await ctx.load(`/items/${encodeURIComponent(item.key)}`, { recording: item.rec })));
     const { kind, encrypted, texts, transcripts, corrections, identities } = found;
+    const hz = Number(found.heard.find((part) => part.as === "mhz")?.value);
     ctx.head({
       icon: encrypted ? "lock" : KINDS[kind]?.[1] || "q", dashed: kind === "signal",
       type: found.type, title: found.unconfirmed ? "Unconfirmed sensor report" : heading(found),
@@ -94,6 +95,7 @@ export default {
       found.partial_decode && found.fields.length > 0 && lines(found.fields),
       h("div", { class: "acts" }, anchor("See the signal",
         link("workbench", { filters: { recording: found.recording, key: found.key } }), { cls: "btn small", icon: "wave" }),
+        hz > 0 && anchor("Tune live", link("live", { filters: { hz } }), { cls: "btn small" }),
         !found.partial_decode && anchor("Create alert from item", link("alerts", { tab: "source", filters: { key: found.key, recording: found.recording } }),
           { cls: "btn small", icon: "bell" })),
       // A short text is the heading already.

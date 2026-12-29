@@ -68,7 +68,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| Bluetooth Low Energy advertising | good | real and synthetic recordings | Measured advertising on public examples. No independent recall baseline. | A short burst with the LE 1M preamble and fixed advertising sync on a primary channel. No device or message is read. |
+| Bluetooth Low Energy advertising | good | synthetic recordings | No off-air advertising sample was available for the latest check. | A short burst with the LE 1M preamble and fixed advertising sync on a primary channel. No device or message is read. |
 
 ## broadcast
 
@@ -197,7 +197,9 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Display timing | good | synthetic recordings | - | The envelope repeats at both a video line rate and a frame rate. The two rates fit a display timing, without identifying a particular screen. |
 | Drifting harmonics | good | synthetic recordings | - | Short simultaneous sweeps at multiples of one oscillator frequency. The receiver compares their timing, direction and fractional drift. |
 | Idle 100BASE-TX Ethernet | good | synthetic recordings | - | A cable or port radiating the idle pattern of a 100 Mbit/s Ethernet link. The detector checks the relative strengths of the lines across a wide slice. |
+| Local electronic interference | good | synthetic recordings | - | A cluster of steady narrow lines over flat noise. The lines drift independently or carry mains hum. |
 | Mains-rate pulses | good | synthetic recordings | - | Short pulses repeat at 50 or 60 Hz. The receiver checks their timing and harmonics to distinguish them from smooth hum. |
+| Pulsed carrier with a 16 ms rhythm | good | real and synthetic recordings | Tested at one site only, on three channels with two receivers. The number of sources is unknown. | A split rhythm and a millisecond clock accompany nearly constant bursts lasting about 2.9 ms. A quiet gap and a short pulse follow each burst. |
 | Interference: broadband pulses | experimental | synthetic recordings | - | Very short bursts that fill the whole slice, from sparks, switches, motors or electric fences. |
 
 ## lj1200
@@ -273,7 +275,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| QAM packet radio at 10 kbaud | good | real and synthetic recordings | - | Short data bursts that switch between QPSK, 16QAM and 64QAM at 10,000 symbols per second. Coded QPSK frames are checked with an error-correcting code. The format is measured, the maker is unknown and the contents are discarded. |
+| QAM packet radio at 10 kbaud | good | real and synthetic recordings | - | Short data bursts that switch between QPSK, 16QAM and 64QAM at 10,000 symbols per second. QPSK frames need a BCH check and, above four repairs per word, CRC-16/X-25. Uncoded frames are measured only. The format is measured, the maker is unknown and the contents are discarded. |
 
 ## radar
 
@@ -303,7 +305,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
 | Alarm sensor | good | synthetic recordings | - | A door contact, motion detector, smoke alarm or leak detector of a security system. |
-| Utility meter | misses some | real and synthetic recordings | - | A meter or monitor for electricity, gas, water or heating oil that reports its reading. At 15 dB, rtl_433 still misses about half the generated ERT-SCM cases. A higher input level helps some packets, but does not recover every short pulse train from noise. |
+| Utility meter | misses some | synthetic recordings | The latest check did not confirm more than one meter packet. | A meter or monitor for electricity, gas, water or heating oil that reports its reading. At 15 dB, rtl_433 still misses about half the generated ERT-SCM cases. A higher input level helps some packets, but does not recover every short pulse train from noise. |
 | Other sensor | good | synthetic recordings | - | A known low-power device that is none of the other kinds, such as a kitchen thermometer or a thermostat. |
 | Remote control | good | synthetic recordings | - | A key fob, doorbell, light switch or gate opener, heard while somebody presses it. |
 | Tyre pressure sensor | good | synthetic recordings | - | A sensor inside a car tyre that reports pressure and temperature to the car. |
@@ -332,8 +334,8 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
 | CC1101-style packet at 76800 baud | good | synthetic recordings | - | A repeated sync word, PN9 whitening and CRC-16/CMS. The sync value and body are discarded. |
-| E9CA packet at 10000 baud | good | synthetic recordings | - | A packet with a repeated E9CA sync word, PN9 whitening and a 16-bit radio checksum. Several products can use this framing. |
-| Hopping packet at 23000 baud | good | synthetic recordings | - | A 64-byte packet with Si443x sync and CRC-16/ARC. A packet on one channel identifies the format. It cannot establish the hop sequence. |
+| E9CA packet at 10000 baud | good | real and synthetic recordings | - | A packet with a repeated E9CA sync word, PN9 whitening and a 16-bit radio checksum. Several products share this framing. The packet reader looks for the Homematic IP header after checking the frame. |
+| Hopping packet at 23000 baud | good | real and synthetic recordings | - | A 64-byte packet with Si443x sync, tones about 23.82 kHz apart and CRC-16/ARC. A packet on one channel identifies the format. It cannot establish the hop sequence. |
 | FSK telemetry with 2504 prefix | good | real and synthetic recordings | - | A 128-bit frame at 100000 baud with alternating training symbols and a relationship between three fields. The countdown reader tests the high byte of a CRC-16 and keeps the frame measured. |
 | FSK device | good | synthetic recordings | - | A sensor, alarm or remote control that sends short bursts of data by shifting between two frequencies. |
 | KNX RF Ready | good | synthetic recordings | - | Building controls such as switches, blinds and lighting. These telegrams share the wireless M-Bus S-mode waveform but carry a KNX link header. |
@@ -344,7 +346,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Paired tones at 2400 baud | good | real and synthetic recordings | - | Two tones 127 kHz apart, an alternating lead, a sync word and eleven bytes followed by their sum modulo 256. The packet reader recognises room thermostats by three plausible temperature readings. |
 | Paired-tone packet at 19200 baud | good | synthetic recordings | - | Two tones 72 kHz apart, an alternating lead and 42 bytes after the size byte. CRC-16/IBM-3740 checks the size and body. The product is unknown. |
 | RAMSES II | good | synthetic recordings | rtl_433 | Heating controls in the evohome family. Serial framing, Manchester coding, length and byte sum identify the message class. |
-| Si443x packet radio | good | synthetic recordings | - | Packets with a RadioHead RH_RF22 layout at 9600 or 4800 baud. The slower format can have a fixed length. The product is unknown. |
+| Si443x packet radio | good | synthetic recordings | - | Packets with a Si443x layout at 9600 or 4800 baud, with four header bytes, none, or a fixed length. The 9600-baud layout can carry Growatt inverter radio link messages. |
 | Sigfox | good | synthetic recordings | - | A very slow and very narrow message from a sensor or tracker, sent three times to reach far. |
 | 433.916 MHz telemetry sensor | good | real and synthetic recordings | - | An initial carrier followed by Manchester pairs and a CRC-8/MAXIM-DOW check. The product and the meaning of the fields are unknown. |
 | Toyota-type tyre pressure sensor | good | synthetic recordings | rtl_433 | A tyre sensor report with a CRC and a second, inverted copy of the pressure field. The reading is discarded. |
@@ -392,11 +394,19 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| DMR tier III control channel | good | real and synthetic recordings | - | The channel that hands out calls in a large DMR radio system. |
+| DMR tier III control channel | good | synthetic recordings | - | The channel that hands out calls in a large DMR radio system. |
 | EDACS control channel | good | synthetic recordings | - | The channel that hands out calls in an EDACS radio system, used mostly in North America. |
 | MPT 1327 signalling | good | real and synthetic recordings | - | Control and traffic channel signalling in an older analogue radio system. |
 | P25 control channel | good | synthetic recordings | - | The channel that hands out calls in a P25 public safety radio system. |
 | SmartNet control channel | good | synthetic recordings | - | The channel that hands out calls in an older Motorola radio system. |
+
+## weak_modes
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| FreeDV RADE V2 | good | synthetic recordings | - | Fourteen carriers with a repeated prefix for amateur digital voice. |
+| FT4 | good | synthetic recordings | - | A faster relative of FT8, used in contests. |
+| JS8Call | good | synthetic recordings | - | Keyboard messages based on FT8. The sweep checks normal speed. |
 
 ## Known, but not recognised yet
 
@@ -411,9 +421,8 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | CDMA2000 | The mobile network checks do not cover the 3G CDMA2000 waveform. | Third-generation mobile networks using CDMA2000. |
 | DRM | The sweep does not check the DRM frame pattern. | Digital radio on long, medium and short wave and at VHF. |
 | DVB-S and DVB-S2 | Satellite TV reception usually needs a dish and a converter to bring the signal into range. | Satellite television. |
-| FreeDV | FreeDV has several modes. The sweep does not check their different frame patterns. | Digital voice for amateur radio. |
+| FreeDV | The sweep checks the RADE V2 waveform separately, not other FreeDV modes. | Digital voice for amateur radio. |
 | FRMCS | A 5G signal alone does not identify a railway network. | The 5G system that will replace GSM-R. |
-| FT4 | You can select FT4 when listening. The sweep checks FT8 timing and tones, not the faster four-tone FT4 pattern. | A faster relative of FT8, used in contests. |
 | Globalstar | The sweep does not check the spreading codes used by Globalstar transmitters. | Satellite phones and trackers. |
 | GSM at 1,800 MHz | The sweep reports GSM on this band without a separate name for the band. | The same system as GSM, on a higher band. |
 | HD Radio | The FM broadcast check does not identify the digital sidebands. | Digital radio alongside an analogue broadcast. |
@@ -424,7 +433,6 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Inmarsat Aero | The Inmarsat-C check does not cover this aircraft data link. | Aircraft messages by satellite. |
 | Inmarsat BGAN | The Inmarsat-C check does not identify BGAN frames on the same band. | Satellite internet at 1.5 GHz. |
 | ISDB-T | The digital television checks cover DVB-T and DVB-T2, not ISDB-T. | Terrestrial digital television. |
-| JS8Call | You can select JS8 when listening. The sweep does not check the sync patterns for its different speeds. | Keyboard messages based on FT8. |
 | LTE-M | Recognising an LTE carrier does not show whether it carries LTE-M traffic. | Mobile network service for devices, inside an LTE carrier. |
 | Mobile phone transmissions | Phones use only parts of the channel for short times, so the proof used for base stations does not work. | Phones sending to an LTE or NR network. |
 | Mode A and C replies | The replies have no checksum. Pulse spacing alone cannot rule out unrelated pulses. | Older radar transponder replies. |

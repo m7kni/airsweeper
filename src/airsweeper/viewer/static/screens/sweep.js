@@ -157,6 +157,7 @@ function detail(key, root, signal) {
       const r = data.signal;
       body.replaceChildren(
         h("h2", {}, `${mhz(r.hz)} · ${r.type}`),
+        anchor("Tune live", link("live", { filters: { hz: r.hz } }), { cls: "btn small" }),
         facts([["Scan", scan(r)], ["Band", r.band || "Unknown"], ["Confidence", r.confidence || "Unknown"],
           ["How it was named", r.method || "Unknown"], ["Check", r.checked || "Not recorded"],
           ["First heard", r.first_t && full(r.first_t)], ["Last heard", r.last_t && full(r.last_t)],
@@ -415,6 +416,7 @@ function lookup(p, ctx) {
     } catch (error) { problem.textContent = error.message; }
   } } }, input, h("button", { class: "btn" }, "Look up"),
     p.hz && anchor(`Search ${mhz(Number(p.hz))}`, search(p.hz), { cls: "small" }),
+    p.hz && anchor("Tune live", link("live", { filters: { hz: p.hz } }), { cls: "small" }),
     button("Detectors", () => detectors(ctx.signal)), problem);
 }
 

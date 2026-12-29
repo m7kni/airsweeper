@@ -631,6 +631,10 @@ The original proposal begins at [Overview](#overview). Its interface sketches, m
 verification plans record the approved design. For current commands and limits see [Day to day](../operations.md)
 and [Settings](../configuration.md). The following notes describe departures from the original design.
 
+*   **Live monitoring.** The optional [live service](../viewer/live.md) owns the radio and yields to planned captures.
+    For local streaming the viewer relays length-prefixed binary messages over read-only WebSockets.
+    The radio computes peak and mean together on the sample clock. Slow spectrum readers lose old rows rather than delaying capture.
+    Commands still use the viewer's checked HTTP path. Native clients can keep using events and WAV.
 *   **Local band plans.** A local file replaces the selected pack's frequency ranges, not its reference tables.
     Local and bundled files use the same validation. The supervisor and analyser pass the selected file to their
     children, and the page loads it at startup.
@@ -1767,8 +1771,35 @@ explains the cap if it was applied to the name shown there.
 
 A generator and a detector written by the same person can share a mistake. So where an independent decoder exists
 (multimon-ng, rtl_433, readsb, direwolf, dsdcc), a test feeds it our generated signal. The benchmark table says which
-types have that check. Real recordings are used only on the owner's machine; the documentation states which detectors
-were tried on them, with no details.
+types have that check. The documentation states which detectors were tried on real recordings, with no recording details.
+
+### Reference samples
+
+Ordinary tests stay synthetic and offline. Keep recordings private by default. The manual `just reference-iq`
+check uses a separate private manifest and cache. CI does not fetch recordings. A generated signal alone
+cannot show that a reader works on a received signal.
+
+The only exception for a committed recording is a small reference sample under `tests/real/`. Check the
+signal, everything it can decode to and all metadata. Reject speech, message text, call signs, addresses,
+radio or device numbers, positions, receiver details and capture times. A decodable identifier counts even
+if nobody is named. If anything is uncertain, keep the file out.
+
+Before committing, verify redistribution rights at the source and obtain coordinator approval for each
+exact file, including each metadata file. Record the decision in `tests/real/manifest.json`, a JSON array
+with one object per file:
+
+* `path`: a plain file name starting with a lower-case letter or digit. Use lower-case letters, digits,
+  underscores and hyphens before `.cu8`, `.sigmf-data` or `.sigmf-meta`. Use regular files, not links.
+* `source`, `author` and `licence`: public provenance, publishable attribution and the redistribution
+  licence. The gate accepts `CC0-1.0` and `CC-BY-4.0`. Meet the licence terms, including credit for changes.
+* `sha256`: the lower-case hexadecimal digest of the file. A change needs fresh approval.
+* `privacy_reason`: explain why the file contains no personal data. Set `coordinator_approved` to `true`
+  only after approval. Reviewers must verify the decision, rights and privacy assessment. The scanner
+  checks the record, not the truth of the claims.
+
+Allow at most 1 MB per file and 20 MB in total for samples and metadata (1 MB is 1,000,000 bytes).
+The leak gate checks the directory, staged snapshot and each distinct snapshot in history. Only approved
+sample bytes get a binary exception. Names, the manifest and text still pass through the usual checks.
 
 ### Container
 
@@ -2216,7 +2247,7 @@ correlated in both polarities. Each lane adds its declared facts from the last c
 
 | Phase | Files | Proof |
 | --- | --- | --- |
-| 1 Repository | `pyproject.toml`, `uv.lock`, `.python-version`, `justfile`, `LICENSE`, `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `SECURITY.md`, `renovate.json`, `.gitignore`, `.github/workflows/ci.yml`, `codeql.yml`, `dependency-review.yml`, `scorecard.yml`, `.github/zizmor.yml`; from the public repository rknightion/agent-history, unchanged: `bin/leak-scan`, `bin/leak-terms-hash`, `bin/test_leak_scan.py`, `hooks/pre-commit`, `hooks/commit-msg`, `hooks/pre-push`, `leak-patterns.public.txt` | `just check` passes; a planted private term is refused |
+| 1 Repository | `pyproject.toml`, `uv.lock`, `.python-version`, `justfile`, `LICENSE`, `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `SECURITY.md`, `renovate.json`, `.gitignore`, `.github/workflows/ci.yml`, `codeql.yml`, `dependency-review.yml`, `scorecard.yml`, `.github/zizmor.yml`; `bin/leak-scan` with the reference sample check; from the public repository rknightion/agent-history: `bin/leak-terms-hash`, `bin/test_leak_scan.py`, `hooks/pre-commit`, `hooks/commit-msg`, `hooks/pre-push`, `leak-patterns.public.txt` | `just check` passes; a planted private term is refused |
 | 1 Core types | `__init__.py`, `__main__.py`, `model.py`, `taxonomy.py`, `config.py`, `packs.py`, `data/packs/uk/bandplan.toml`, `data/packs/generic/bandplan.toml` | `tests/test_config.py`: unknown key, wrong type, no file. `tests/test_taxonomy.py`: parents exist, no cycles, no gaps or overlaps in the band plan |
 | 2 Storage | `sigmf.py`, `catalogue.py`, `schema.sql` | `tests/test_sigmf.py`: round trip of four formats; the scaling rule on both sides of each limit; one-second random access. `tests/test_catalogue.py`: states, one-transaction replace, migration |
 | 3 Signals | `synth/base.py`, `synth/scene.py`, `synth/analogue.py`, `synth/interference.py`, `synth/fourfsk.py`, `synth/ofdm.py`, `survey.py`, `candidates.py`, `channel.py` | `tests/test_survey.py`: floor within 0.3 dB. `tests/test_candidates.py`: 20 noise scenes give at most 20 burst patches; a 5 ms burst at 12 dB is found; two carriers 25 kHz apart stay two. `tests/test_channel.py`: a tone keeps its phase across blocks |

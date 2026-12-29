@@ -16,6 +16,7 @@ window over an interrupted lead or a gap part way through a longer pulse.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from typing import Literal, NamedTuple
 
 import numpy as np
@@ -24,8 +25,8 @@ from numpy.typing import NDArray
 from scipy.signal import firwin
 
 from airsweeper.channel import Channel, _to_rate
-from airsweeper.detectors.base import Context
-from airsweeper.model import Candidate, Certainty, Evidence, Fact, FactValue
+from airsweeper.detectors.base import Context, SliceSubject
+from airsweeper.model import Candidate, Certainty, Evidence, Fact, FactValue, Span
 
 _RATE = 250000
 _FILTER = firwin(31, 0.48)
@@ -280,4 +281,41 @@ class Alternation:
             return
 
 
-DETECTORS = (Alternation(),)
+class NarrowAlternation:
+    """A short pulse may leave only its strongest line in the burst map."""
+
+    name = "alternation-narrow"
+    version = 1
+    scope: Literal["slice"] = "slice"
+    types = Alternation.types
+    needs: tuple[str, ...] = ()
+    facts = Alternation.facts
+
+    def wants(self, candidate: Candidate) -> bool:
+        return (
+            candidate.origin == "burst"
+            and 4000 <= candidate.width_hz < 45000
+            and candidate.duty < 0.05
+            and sum(s.seconds <= 0.0045 for s in candidate.spans) >= 2
+        )
+
+    def examine(self, subject: SliceSubject, context: Context) -> Iterator[Evidence]:
+        if context.rate_hz < _RATE:
+            return
+        seen: list[int] = []
+        for c in sorted(subject.candidates, key=lambda c: -c.snr_db)[:12]:
+            if any(abs(hz - c.centre_hz) < 45000 for hz in seen):
+                continue
+            for span in sorted(c.spans, key=lambda s: s.seconds)[:12]:
+                if span.seconds > 0.0045:
+                    break
+                start = max(0.0, span.start - 0.001)
+                iq = subject.tune(c.centre_hz, 200000, start, span.seconds + 0.002, _RATE)
+                channel = Channel(c, _RATE, iq, (Span(start, start + len(iq) / _RATE),), 0.0)
+                if hit := next(Alternation().examine(channel, context), None):
+                    yield replace(hit, candidate=c)
+                    seen.append(c.centre_hz)
+                    break
+
+
+DETECTORS = (Alternation(), NarrowAlternation())
