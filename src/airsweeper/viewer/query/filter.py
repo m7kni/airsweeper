@@ -49,11 +49,23 @@ class Word:
 
     text: str
     place: str = ""
+    wildcard: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "text", _text(self.text, "A word"))
         if not any(letter.isalnum() for letter in self.text):
             raise wrong(f"{self.text} has no letter or digit to look for.")
+        if not isinstance(self.wildcard, bool) or (
+            self.wildcard
+            and (
+                not self.text[0].isalnum()
+                or not all(c.isalnum() or c in "*?" for c in self.text)
+                or not 1 <= self.text.count("*") + self.text.count("?") <= 4
+            )
+        ):
+            raise wrong(
+                "Start a wildcard word with a letter or digit. Use up to four * or ? marks."
+            )
         if self.place and self.place not in PLACES:
             raise wrong(f"Words can be looked for in {', '.join(PLACES)}.")
 
@@ -200,9 +212,36 @@ def _flag(value: Any, name: str) -> bool:
     return value
 
 
+def _area(value: Any, name: str) -> tuple[float, ...]:
+    size = 4 if name == "bbox" else 3
+    if (
+        not isinstance(value, list | tuple)
+        or len(value) != size
+        or not all(type(v) in (int, float) and -1e6 <= v <= 1e6 for v in value)
+    ):
+        raise wrong(f"{name} needs {size} finite numbers.")
+    if name == "bbox":
+        west, south, east, north = value
+        if not (
+            -180 <= west <= 180
+            and -180 <= east <= 180
+            and west != east
+            and -90 <= south < north <= 90
+        ):
+            raise wrong("Use west,south,east,north in degrees for bbox.")
+    else:
+        lat, lon, km = value
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180 and 0 < km <= 20100):
+            raise wrong("Use latitude,longitude and a positive radius of up to 20100 km for near.")
+    return tuple(map(float, value))
+
+
 # How each part is read. The names are those of the JSON form.
 _LISTS: dict[str, Callable[[Any, str], Any]] = {
     "words": _records(Word),
+    "exclude_words": _records(Word),
+    "exclude_tags": _text,
+    "exclude_types": _text,
     "identities": _records(Who),
     "roles": _text,
     "frequencies": _frequency,
@@ -221,6 +260,8 @@ _LISTS: dict[str, Callable[[Any, str], Any]] = {
 }
 _SINGLE: dict[str, Callable[[Any, str], Any]] = {
     "mode": _one_of(MODES),
+    "bbox": _area,
+    "near": _area,
     "from": _time,
     "to": _time,
     "snr_db": _records(Range),
@@ -240,6 +281,11 @@ _PYTHON = {"from": "start", "to": "end"}  # "from" cannot be a name in Python
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Filter:
     words: tuple[Word, ...] = ()
+    exclude_words: tuple[Word, ...] = ()
+    exclude_tags: tuple[str, ...] = ()
+    exclude_types: tuple[str, ...] = ()
+    bbox: tuple[float, ...] | None = None
+    near: tuple[float, ...] | None = None
     mode: str = "exact"
     identities: tuple[Who, ...] = ()
     roles: tuple[str, ...] = ()  # of the identities; any role without them
@@ -285,7 +331,10 @@ class Filter:
             value = getattr(self, own)
             if value is not None and not isinstance(value, Range):
                 object.__setattr__(self, own, read(value, name))
-        if len(self.words) > _MOST_WORDS or len(self.identities) > _MOST_WORDS:
+        if (
+            len(self.words) + len(self.exclude_words) > _MOST_WORDS
+            or len(self.identities) > _MOST_WORDS
+        ):
             raise wrong(f"A search takes up to {_MOST_WORDS} words and {_MOST_WORDS} identities.")
         if self.roles and not self.identities:
             raise wrong("A role needs an identity, such as id:EX-101 role:sender.")
@@ -322,7 +371,9 @@ class Filter:
         """Both filters at once, as for the box and the buttons."""
         mine, more = self.json(), other.json()
         for name, value in more.items():
-            if name in ("words", "identities", "fields", "tags", "has"):
+            if name in ("words", "identities", "fields", "tags", "has") or name.startswith(
+                "exclude_"
+            ):
                 mine[name] = mine.get(name, []) + value
             elif mine.setdefault(name, value) != value:
                 raise Problem(
@@ -343,6 +394,7 @@ def _plain(value: Any) -> Any:
         return {
             name: part
             for name, part in parts.items()
-            if part not in ("", None) or (name == "value" and isinstance(value, Field))
+            if (part not in ("", None) or (name == "value" and isinstance(value, Field)))
+            and not (name == "wildcard" and not part)
         }
     return value

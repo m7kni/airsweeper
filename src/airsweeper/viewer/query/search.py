@@ -83,7 +83,7 @@ async def _behind(conn: AsyncConnection, name: str) -> tuple[bool, dict[str, Any
 
 
 async def _age(conn: AsyncConnection, match: Match) -> tuple[bool, dict[str, Any]]:
-    if match.terms:
+    if match.terms or match.filter.exclude_words:
         return await _behind(conn, search_items.STEP)
     return False, await refresh.status(conn)
 
@@ -215,7 +215,10 @@ async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list
         | content.SHORT_PARAMS
         | {"_events": events, "_short_warning": content.SHORT_WARNING},
     )
-    named = await matching.names(conn)
+    named = await matching.names(
+        conn,
+        [str(Identity(one["scheme"], one["value"])) for row in rows for one in row["who"] or []],
+    )
     return [_public(match, row, named) for row in rows]
 
 
