@@ -134,7 +134,13 @@ A count has one of four states:
 | `stale` | The search rows are behind the loaded items |
 | `working` | The number so far. Ask again with `after` to go on |
 
-`after` belongs to one filter and one kind of request. Another search refuses it. It stops working when the viewer restarts, and the list must then be loaded again.
+`after` belongs to one filter and one kind of request. Another search refuses it.
+
+### Keep lists open across restarts
+
+By default, each process uses a temporary key. After a restart you must reload the list. To keep open lists and follow markers working, set `AIRSWEEPER_PAGING_KEY_FILE` to the path of a private file containing 32 random bytes as 64 hexadecimal digits. Only the owner may read it. Relative paths start at the settings folder.
+
+Give every viewer serving the same database the same file. In a container, mount it read-only. Do not share it between databases. Replacing the file and restarting invalidates old markers.
 
 ## How it stays quick
 

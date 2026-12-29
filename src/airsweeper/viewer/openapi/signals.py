@@ -281,7 +281,11 @@ OPERATIONS = {
     "GET /recordings/{uid}/spectrum/{level}/{plane}/{row}/{column}": op(
         BINARY,
         media="application/octet-stream",
-        headers={"signal": {"content": {"application/json": {"schema": obj(**_STORED, **_GRID)}}}},
+        headers={
+            "signal": {"content": {"application/json": {"schema": obj(**_STORED, **_GRID)}}},
+            "ETag": {"schema": S},
+        },
+        responses={"304": {"description": "The tile and its signal header match If-None-Match."}},
         description="Choose a plane listed for the level. Tile indices start at zero.",
     ),
     "GET /recordings/{uid}/overlay-source": op(
