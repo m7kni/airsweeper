@@ -69,6 +69,14 @@ Then check the family with the short profile. CI checks all families in six shar
 
 `bench --update-quality` refuses to write anything when a program is missing. A type that is given wrongly in more than 1% of trials is marked experimental, and its name is then shown as "likely" at most. One that is right in fewer than 90% of trials at 15 dB is listed as "misses some".
 
+### Optional modulation advice
+
+`airsweeper.modulation_advisor.ModulationAdvisor` compares isolated OOK and FSK examples in Python. It is not registered. Only an explicit call to `examiner.ask(advisor, channel)` runs it. No sweep, harvest or catalogue uses the result.
+
+Supply separate reference and calibration cuts for `ook-device` and `fsk-device`, each with 8,192 complex samples at 48 kS/s. Choose `minimum_z` on separate negative scenes. The advisor compares spectral shape and envelope, then checks the winning margin against the distribution for that class. It gives no hint if the margin is too small or both examples are too far away. A hint is at most `likely`. It is not a decoded name or a probability. Recalibrate when the examples change.
+
+### Receiver impairments
+
 To compare a family in clean and impaired synthetic scenes, run:
 
 ```sh
