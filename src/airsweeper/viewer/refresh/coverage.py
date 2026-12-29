@@ -177,11 +177,24 @@ async def _models(conn: AsyncConnection) -> None:
         # The load worker and the independent comparison can coincide. Serialise
         # only writes to this small table, without making readers or loaders wait.
         await conn.execute("LOCK viewer_derived.coverage_model IN SHARE ROW EXCLUSIVE MODE")
+        counts = await (
+            await conn.execute("SELECT model,count(*) FROM embedding GROUP BY model")
+        ).fetchall()
+        old = await (
+            await conn.execute("SELECT model,texts FROM viewer_derived.coverage_model")
+        ).fetchall()
+        if dict(counts) == dict(old):
+            return
         await conn.execute("DELETE FROM viewer_derived.coverage_model")
-        await conn.execute("""INSERT INTO viewer_derived.coverage_model
-            SELECT model,count(*) FROM embedding GROUP BY model""")
+        if counts:
+            await conn.execute(
+                """INSERT INTO viewer_derived.coverage_model(model,texts)
+                SELECT * FROM unnest(%s::smallint[],%s::bigint[])""",
+                tuple(map(list, zip(*counts, strict=True))),
+            )
 
 
+@refresh.on_change
 async def _compare(db: Database) -> None:
     async with refresh.writing(db) as conn:
         if not await refresh.ready(conn):
@@ -202,6 +215,14 @@ async def _compare(db: Database) -> None:
         await _models(conn)
 
 
+@refresh.on_change
+async def _embeddings(db: Database) -> None:
+    async with refresh.writing(db) as conn:
+        if await refresh.ready(conn):
+            await _models(conn)
+
+
 @jobs.every(60)
 async def _follow(db: Database) -> None:
-    refresh.beside("coverage", _compare, db)
+    # Calls and model eligibility have their own recording watermarks.
+    refresh.beside("coverage", _embeddings, db)

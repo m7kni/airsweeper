@@ -230,6 +230,7 @@ async def _assignments(conn: AsyncConnection) -> str:
         JOIN event e ON e.id=m.call WHERE e.kind='call' AND e.t>=%(start)s AND e.t<%(end)s"""
 
 
+@refresh.on_change
 async def regroup(db: Database) -> None:
     """Check grouped calls independently of loads. Losing the last member counts too."""
     async with refresh.writing(db) as conn:
@@ -247,11 +248,6 @@ async def regroup(db: Database) -> None:
             UPDATE viewer_derived.day_page p SET due=now() FROM changed c
             WHERE p.day=c.day AND p.due IS NULL""".encode()
         )
-
-
-@jobs.every(60)
-async def _follow_groups(db: Database) -> None:
-    refresh.beside("day-groups", regroup, db)
 
 
 async def conversations(

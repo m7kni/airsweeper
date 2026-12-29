@@ -1,9 +1,8 @@
-"""Channels, what each identity did by hour, and who talks to whom by hour."""
+"""Channel summaries and the stable identity keys for each recording."""
 
 from __future__ import annotations
 
 from typing import LiteralString
-from uuid import UUID
 
 from psycopg import AsyncConnection
 
@@ -57,31 +56,3 @@ def people(what: LiteralString = "NULL::text") -> LiteralString:
     people AS MATERIALIZED (SELECT h.id,h.hour,h.t,h.kind,h.what,i.id AS identity,i.scheme,
         array_agg(DISTINCT h.role ORDER BY h.role) AS roles
         FROM heard h JOIN known i USING(party_id) GROUP BY 1,2,3,4,5,6,7)"""
-
-
-@refresh.step(PARTIES)
-async def _parties(conn: AsyncConnection, recording: UUID) -> None:
-    values = {"recording": recording}
-    for table in ("party_hour", "pair_hour"):
-        await conn.execute(
-            f"DELETE FROM viewer_derived.{table} WHERE recording=%(recording)s".encode(), values
-        )
-    # An item can name several senders or groups, such as a frame that lists the calls of a whole
-    # site. It does not say who talks to whom, so it makes no pair. A radio's network address goes
-    # with the other network address, not with the group.
-    await conn.execute(
-        f"""WITH {people()},
-        used AS (INSERT INTO viewer_derived.party_hour
-            SELECT %(recording)s,hour,identity,role,kind,count(*),min(t),max(t)
-            FROM people CROSS JOIN LATERAL unnest(roles) x(role) GROUP BY 2,3,4,5),
-        named AS (SELECT id,hour,t,kind,
-                min(identity) FILTER (WHERE roles && ARRAY['sender','source']) AS sender,
-                max(identity) FILTER (WHERE roles && ARRAY['sender','source']) AS other_sender,
-                min(identity) FILTER (WHERE roles && ARRAY['group','receiver','destination']) AS receiver,
-                max(identity) FILTER (WHERE roles && ARRAY['group','receiver','destination']) AS other_receiver
-            FROM people GROUP BY id,hour,t,kind,scheme='ip')
-        INSERT INTO viewer_derived.pair_hour
-        SELECT %(recording)s,hour,sender,receiver,kind,count(*),min(t),max(t) FROM named
-        WHERE sender=other_sender AND receiver=other_receiver AND sender<>receiver GROUP BY 2,3,4,5""",
-        values,
-    )

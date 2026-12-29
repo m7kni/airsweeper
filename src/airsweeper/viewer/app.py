@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
+from socket import socket
 from tempfile import TemporaryDirectory
 from typing import Any
 
@@ -25,6 +26,7 @@ from airsweeper import __version__, diagnostics
 from airsweeper.config import Viewer
 from airsweeper.viewer import api, openapi, worker
 from airsweeper.viewer.access import Access
+from airsweeper.viewer.api.events import Notices
 from airsweeper.viewer.api.health import healthz, readyz
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import HANDLERS, Problem
@@ -153,7 +155,7 @@ class StopWhenDropped:
             await asyncio.gather(watch, work, return_exceptions=True)
 
 
-def create_app(settings: Settings) -> ASGIApp:
+def create_app(settings: Settings, *, notices: Notices | None = None) -> ASGIApp:
     """Handlers find the pools at request.app.state.db and the settings at .settings."""
 
     process = diagnostics.token()
@@ -171,6 +173,7 @@ def create_app(settings: Settings) -> ASGIApp:
         app.state.settings = settings
         app.state.meaning_pages = {}
         app.state.meaning_scans = {}
+        app.state.notices = notices or Notices(settings.read_dsn)
         app.state.db = Database(
             settings.read_dsn, settings.edit_dsn, meter=signals[1] if signals else None
         )
@@ -182,6 +185,7 @@ def create_app(settings: Settings) -> ASGIApp:
                 app.state.openapi = openapi.write(folder, app.routes)
                 yield
         finally:
+            await app.state.notices.close()
             await app.state.files.close()
             await app.state.db.close()
 
@@ -238,9 +242,18 @@ def serve(viewer: Viewer, base: Path) -> None:
     listen = os.environ.get("AIRSWEEPER_LISTEN") or settings.listen
     shown = "127.0.0.1" if listen in ("0.0.0.0", "::") else listen
     print(f"the viewer is at http://{shown}:{settings.port}/", flush=True)
+    notices = Notices(settings.read_dsn)
+
+    class Server(uvicorn.Server):
+        async def shutdown(self, sockets: list[socket] | None = None) -> None:
+            # Lifespan shutdown comes *after* the last request. End the open
+            # event streams first without imposing a deadline on ordinary writes.
+            await notices.close()
+            await super().shutdown(sockets)
+
     with worker.beside(replace(settings, auth=None)):
-        uvicorn.run(
-            create_app(settings),
+        config = uvicorn.Config(
+            create_app(settings, notices=notices),
             host=listen,
             port=settings.port,
             log_level="warning",
@@ -249,3 +262,4 @@ def serve(viewer: Viewer, base: Path) -> None:
             proxy_headers=not (settings.auth or settings.rate_limits),
             server_header=False,
         )
+        Server(config).run()

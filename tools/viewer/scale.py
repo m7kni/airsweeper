@@ -469,7 +469,14 @@ async def summarise(dsn: str, *, mixed: bool = False) -> None:
     finally:
         await db.close()
     with servers.connect(dsn) as pg:
-        for table in ("search_item", "party_hour", "pair_hour", "channel"):
+        for table in (
+            "search_item",
+            "identity_hour",
+            "met_hour",
+            "trunked_hour",
+            "trunked_total",
+            "channel",
+        ):
             row = pg.execute(
                 f"""SELECT count(*),pg_size_pretty(pg_total_relation_size('viewer_derived.{table}'))
                 FROM viewer_derived.{table}""".encode()

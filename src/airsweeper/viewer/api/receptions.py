@@ -58,8 +58,8 @@ async def show(request: Request) -> JSONResponse:
         item, rows = await _matches(conn, request)
         [(covered,)] = await (
             await conn.execute(
-                """SELECT sum(extract(epoch FROM upper(t)-lower(t)))::float8
-            FROM unnest((SELECT range_agg(span) FROM viewer_derived.recorded_band WHERE band @> %s::bigint)) t""",
+                f"""SELECT sum(extract(epoch FROM upper(t)-lower(t)))::float8
+            FROM unnest((SELECT range_agg(span) FROM ({receptions.BANDS}) bands WHERE band @> %s::bigint)) t""",
                 (item["freq_hz"],),
             )
         ).fetchall()

@@ -63,7 +63,7 @@ async def follow_transcripts(conn: AsyncConnection) -> None:
 
 @refresh.step(STEP, depends=("search",))
 async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
-    """Replace this recording's comparable items and the time it covered on each frequency."""
+    """Replace this recording's comparable items. Coverage comes from the recording itself."""
     await references.relink(conn, recording)
     # Keep the follower's invalidation from being overwritten by an in-flight rebuild.
     await conn.execute(
@@ -71,12 +71,4 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
         (STEP, recording),
     )
     await conn.execute("DELETE FROM viewer_derived.reception WHERE recording=%s", (recording,))
-    await conn.execute("DELETE FROM viewer_derived.recorded_band WHERE recording=%s", (recording,))
-    await conn.execute(
-        """INSERT INTO viewer_derived.recorded_band
-        SELECT uid,int8range(centre_hz-rate/2,centre_hz+(rate+1::bigint)/2),
-            tstzrange(start,start+seconds*interval '1 second')
-        FROM radio.recording WHERE uid=%s AND seconds>0 AND rate>0 AND centre_hz IS NOT NULL""",
-        (recording,),
-    )
     await conn.execute(_INDEX.encode(), (recording,))

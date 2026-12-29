@@ -272,6 +272,7 @@ async def _follow_edits(db: Database) -> None:
             more = await rename(conn)
 
 
+@refresh.on_change
 async def transcripts(db: Database) -> None:
     """A transcript can arrive, change or go without a new load of its recording."""
     refresh.discover()
@@ -302,11 +303,6 @@ async def transcripts(db: Database) -> None:
                 await _items(conn, batch)
                 # New words do not change the loader's stamp. Check only the affected recordings.
                 await refresh.invalidate_readers(conn, STEP, list({rec for rec, _ in batch}))
-
-
-@jobs.every(60)
-async def _follow_transcripts(db: Database) -> None:
-    refresh.beside("transcripts", transcripts, db)
 
 
 # Compare the content, never just the time of a busy decoder window. A pager's event_index

@@ -168,6 +168,22 @@ class _Lanes:
                 _say("a regular check had an error", error)
             await self.rest(seconds)
 
+    async def listen(self, db: Database) -> None:
+        """Wake the recording lane early. Its regular tick also repairs missed notices."""
+        while not self.over:
+            try:
+                async with await psycopg.AsyncConnection.connect(
+                    self.settings.read_dsn, autocommit=True, connect_timeout=5
+                ) as conn:
+                    await conn.execute("LISTEN viewer_load")
+                    await refresh._tick(db)
+                    while not self.over:
+                        async for _ in conn.notifies(timeout=1, stop_after=1):
+                            await refresh._tick(db)
+            except psycopg.Error as error:
+                _say("cannot listen for recordings", error)
+                await self.rest(5)
+
     async def ticks(self, db: Database) -> None:
         running = [
             asyncio.create_task(self._repeat(db, seconds, tick)) for seconds, tick in jobs.TICKS
@@ -230,6 +246,7 @@ class _Lanes:
                 group.create_task(self.queue(quick, "quick"))
                 group.create_task(self.queue(slow, "slow"))
                 group.create_task(self.ticks(checks))
+                group.create_task(self.listen(checks))
                 if work_signals.work.metrics:
                     group.create_task(self.queue_readings(quick))
         finally:

@@ -52,11 +52,10 @@ async def check(conn: AsyncConnection, recording: UUID) -> None:
         )
 
 
-async def _regroup(conn: AsyncConnection, key: UUID, unread: dict) -> None:
-    """Recount unread calls and messages. Keep the receipts and any other matches."""
+async def _choices(conn: AsyncConnection) -> str:
     # Resolve current row numbers from both public keys. Never reuse an event
     # number across loads. A missing item keeps its historical receipt.
-    sql = f"""WITH hits AS MATERIALIZED (
+    return f"""WITH hits AS MATERIALIZED (
         SELECT e.id,e.kind,e.t,a.key,a.recording,a.item,a.counted,a.waiting
         FROM viewer.alert_call a JOIN recording r ON r.uid=a.recording
         CROSS JOIN LATERAL (SELECT id,kind,t FROM event WHERE recording_id=r.id
@@ -65,8 +64,28 @@ async def _regroup(conn: AsyncConnection, key: UUID, unread: dict) -> None:
         {await alerts._copies(conn)},
         choices AS MATERIALIZED (
             SELECT *,row_number() OVER (PARTITION BY unit ORDER BY (id=unit) DESC,t,key,recording)=1 AS chosen,
-                bool_and(waiting) OVER (PARTITION BY unit) AS pending FROM units),
-        changed AS (
+                bool_and(waiting) OVER (PARTITION BY unit) AS pending FROM units)"""
+
+
+async def _due(conn: AsyncConnection, *, sending: bool) -> bool:
+    """Avoid writing row locks for an unchanged inbox. Recheck under lock before sending."""
+    rows = await conn.execute("""SELECT id,pending,EXISTS(
+        SELECT FROM viewer.alert_call a WHERE a.follow=f.id) FROM viewer.follow f
+        WHERE alert_on AND unread IS NOT NULL""")
+    for key, pending, tracked in await rows.fetchall():
+        if sending and pending:
+            return True
+        if tracked:
+            query = f"""{await _choices(conn)}
+                SELECT FROM choices WHERE counted<>chosen OR waiting<>pending LIMIT 1"""
+            if await (await conn.execute(query.encode(), {"follow": key})).fetchone() is not None:
+                return True
+    return False
+
+
+async def _regroup(conn: AsyncConnection, key: UUID, unread: dict) -> None:
+    """Recount unread calls and messages. Keep the receipts and any other matches."""
+    sql = f"""{await _choices(conn)}, changed AS (
             UPDATE viewer.alert_call a SET counted=c.chosen,waiting=c.pending
             FROM choices c WHERE a.follow=%(follow)s AND a.recording=c.recording AND a.key=c.key
                 AND (c.counted<>c.chosen OR c.waiting<>c.pending)
@@ -109,6 +128,8 @@ async def notify(db: Database) -> None:
     settings = jobs.settings
     async with db.edit(60) as conn:
         if not await refresh.existing(conn, "viewer.alert_call"):
+            return
+        if not await _due(conn, sending=bool(settings and settings.listeners)):
             return
         # Take the same ordered locks as a load. A new alert created during
         # this check must keep its pending count for the next digest.
