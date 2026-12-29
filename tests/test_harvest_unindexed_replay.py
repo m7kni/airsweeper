@@ -58,7 +58,8 @@ def _work(path, meta, cuts):
     )
 
 
-def _independent(work, tunings, *_):
+def _independent(work, tunings, *_, on_mobile=None):
+    assert on_mobile is None, "saved cuts must not probe the original mobile band"
     for cut in work.saved:
         tune = decode.Tuning(cut["hz"], cut["width"])
         if tune in tunings:
