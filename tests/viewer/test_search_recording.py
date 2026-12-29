@@ -62,7 +62,9 @@ def test_search_recording_work(postgres, monkeypatch: pytest.MonkeyPatch) -> Non
             cursor = await execute(
                 conn, "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query, *args, **kwargs
             )
-            count((await cursor.fetchone())[0][0]["Plan"])
+            row = await cursor.fetchone()
+            assert row is not None, "EXPLAIN returned no plan"
+            count(row[0][0]["Plan"])
             return cursor
         return await execute(conn, query, *args, **kwargs)
 
