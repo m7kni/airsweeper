@@ -6,7 +6,7 @@ import { redraw } from "./focus.js";
 import { mhz, seconds } from "./format.js";
 import { anchor, button } from "./parts.js";
 import { full } from "./time.js";
-import { watchChanges } from "./events.js";
+import { version, watchChanges } from "./events.js";
 import { toast } from "./toast.js";
 
 let box, notice, status, timer, request, update;
@@ -91,6 +91,7 @@ export async function refresh(started) {
   request = new AbortController();
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(6000)]);
   const current = request;
+  const before = version("recording");
   let found, failed;
   try {
     const reply = await get("/live", {}, signal);
@@ -131,6 +132,8 @@ export async function refresh(started) {
   // A radio can finish independently. Keep the timed check while busy or retrying.
   if (frequent || failures) timer = setTimeout(refresh, delay);
   update?.(status);
+  // A reconnect or recording hint during this read can make an idle reply stale.
+  if (!request && !failures && version("recording") !== before) refresh();
 }
 
 /** Only Live needs frequent updates while idle. */
