@@ -170,7 +170,7 @@ Links to one item carry its public key and recording, so they survive a reload a
 
 The raw outlines are a bounded sample of the clips in the view, not an inventory. The clip policy checks them before they are drawn. A raw redraw checks again and only replaces the stored picture when it covers the view. A stored picture cannot be used to recover samples.
 
-[The waterfall core](../../src/airsweeper/viewer/static/core/waterfall.js) maps between plot and recording coordinates and paints a picture at its own resolution. A display mark is not evidence of a measured length, a symbol rate or a retained clip.
+[The waterfall core](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/viewer/static/core/waterfall.js) maps between plot and recording coordinates and paints a picture at its own resolution. A display mark is not evidence of a measured length, a symbol rate or a retained clip.
 
 ## Measure and compare
 
