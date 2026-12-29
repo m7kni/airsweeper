@@ -3,7 +3,7 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { count, hz, mhz, seconds } from "../core/format.js";
-import { anchor, badge, button, facts, field, note, tabs } from "../core/parts.js";
+import { anchor, badge, button, facts, field, fieldErrors, note, tabs } from "../core/parts.js";
 import { table, tableRow } from "../core/rows.js";
 import { message, region } from "../core/states.js";
 import { ago, date, dateOf, full, moment, moments as times, time, zoneLabel } from "../core/time.js";
@@ -228,11 +228,13 @@ const local = (t) => {
 
 function form(ctx, choices) {
   const problem = h("p", { class: "problem", role: "alert", hidden: true });
+  const errors = fieldErrors(problem);
   const now = (name) => ctx.filters[name]?.[0] || "";
   const part = (name, by) => (now(name) ? Number(now(name)) / by : "");
   const any = (list, words = String) => [["", "Any"], ...list.map((v) => [v, words(v)])];
   const search = (event) => {
     event.preventDefault();
+    errors.clear();
     const given = Object.fromEntries(new FormData(event.target));
     const whole = (text, by) => (text === "" ? "" : Math.round(Number(text) * by));
     const at = (name) => {
@@ -242,14 +244,14 @@ function form(ctx, choices) {
       return new Date(times(text).at(name === "from" ? 0 : -1) ?? moment(text)).toISOString();
     };
     const from = at("from"), to = at("to");
-    const invalid = (name, words) => {
-      problem.textContent = words;
-      problem.hidden = false;
-      event.target.elements[name].focus();
+    const invalid = (from, to, words) => {
+      const { elements } = event.target;
+      errors.show(words, elements[from], elements[to]);
+      elements[to].focus();
     };
-    if (Date.parse(from) >= Date.parse(to)) return invalid("to", "The start must be before the end.");
-    if (given.max && +given.min > +given.max) return invalid("max", "The minimum length cannot exceed the maximum.");
-    if (given.high && +given.low > +given.high) return invalid("high", "The first centre frequency cannot exceed the last.");
+    if (Date.parse(from) >= Date.parse(to)) return invalid("from", "to", "The start must be before the end.");
+    if (given.max && +given.min > +given.max) return invalid("min", "max", "The minimum length cannot exceed the maximum.");
+    if (given.high && +given.low > +given.high) return invalid("low", "high", "The first centre frequency cannot exceed the last.");
     ctx.go(link("recordings", { filters: {
       from, to, min_seconds: whole(given.min, 60), max_seconds: whole(given.max, 60),
       low: whole(given.low, 1e6), high: whole(given.high, 1e6),
@@ -257,7 +259,7 @@ function form(ctx, choices) {
     } }));
   };
   const number = { type: "number", min: "0", step: "any" };
-  return h("form", { class: "controls card", role: "search", "aria-label": "Recordings", on: { submit: search, input: () => { problem.hidden = true; } } },
+  return h("form", { class: "controls card", role: "search", "aria-label": "Recordings", on: { submit: search, input: errors.edited } },
     field(`From (${zoneLabel()})`, { name: "from", type: "datetime-local", value: now("from") && local(now("from")) }),
     field(`To (${zoneLabel()})`, { name: "to", type: "datetime-local", value: now("to") && local(now("to")) }),
     field("At least, minutes", { name: "min", ...number, value: part("min_seconds", 60) }),

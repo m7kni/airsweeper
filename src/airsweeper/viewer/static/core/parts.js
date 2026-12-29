@@ -45,6 +45,48 @@ export function field(label, { name, value = "", options, rows, hint, on, ...res
   return h("label", { class: "fld" }, h("span", {}, label), input, hint && h("small", {}, hint));
 }
 
+let errorNumber = 0;
+
+/** Link the current error to its controls without replacing their other descriptions. */
+export function fieldErrors(problem) {
+  const id = problem.id ||= `field-error-${++errorNumber}`;
+  const descriptions = (input) => input.getAttribute("aria-describedby")?.match(/\S+/g) || [];
+  let fields = [];
+  function clear() {
+    for (const input of fields) {
+      const keep = descriptions(input).filter((part) => part !== id);
+      if (keep.length) input.setAttribute("aria-describedby", keep.join(" "));
+      else input.removeAttribute("aria-describedby");
+      input.removeAttribute("aria-invalid");
+    }
+    fields = [];
+    problem.hidden = true;
+    problem.textContent = "";
+  }
+  return {
+    clear,
+    edited: ({ target }) => { if (fields.includes(target)) clear(); },
+    show(text, ...inputs) {
+      clear();
+      fields = inputs;
+      for (const input of fields) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", [...descriptions(input), id].join(" "));
+      }
+      problem.textContent = text;
+      problem.hidden = false;
+    },
+  };
+}
+
+/** A validation error for the named controls of a form, not a general save or network failure. */
+export class FieldError extends Error {
+  constructor(message, ...names) {
+    super(message);
+    this.fields = names;
+  }
+}
+
 export const check = (label, { name, checked, count, on, ...rest }) =>
   h("label", { class: "ck" }, h("input", { type: "checkbox", name, checked, on, ...rest }),
     h("span", {}, label), count !== undefined && h("b", {}, count));
