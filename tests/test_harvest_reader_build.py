@@ -83,6 +83,9 @@ def test_reader_input_selection(tmp_path, monkeypatch, capsys):
         pytest.param(
             "data/packets/ppm-24.toml", {"packet-repeated-ppm", "burst-formats"}, id="ppm24-rule"
         ),
+        pytest.param(
+            "data/packets/ppm-36.toml", {"packet-repeated-ppm", "burst-formats"}, id="ppm36-rule"
+        ),
     ],
 )
 def test_service_edits_preserve_installed_reader_stamps(monkeypatch, dependency, affected):
@@ -406,6 +409,7 @@ def _recordings(folder, reader):
         pytest.param("packet-repeated-ppm", "listen_pulses.py", id="pulse-reader"),
         pytest.param("packet-repeated-ppm", "detectors/burst_formats.py", id="ppm-helper"),
         pytest.param("packet-repeated-ppm", "data/packets/ppm-24.toml", id="ppm24-replay"),
+        pytest.param("packet-repeated-ppm", "data/packets/ppm-36.toml", id="ppm36-replay"),
         pytest.param("packet-fsk-30000", "detectors/burst_formats.py", id="fsk-helper"),
         pytest.param(
             "packet-fsk-30000", "data/packets/fsk-length-30k.toml", id="packet-spec-replay"
