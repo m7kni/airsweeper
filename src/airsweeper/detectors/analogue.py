@@ -191,6 +191,25 @@ def _signal_frames(
     return mask
 
 
+def _repeated_burst(
+    audio: NDArray[np.floating], level: NDArray[np.float64], frame: int
+) -> slice | None:
+    """Find a short repeating waveform that accounts for the apparent syllables."""
+    # Take frames within 10 dB of the peak, plus one at each edge. Require quieter
+    # audio on both sides and at most a second of loud modulation.
+    loud = np.flatnonzero(level > 0.1 * level.max())
+    first, stop = int(loud[0]) - 1, int(loud[-1]) + 2
+    if first < 1 or stop >= level.size or stop - first > min(level.size // 2, AUDIO_HZ // frame):
+        return None
+    # Look beyond one frame for a word that repeats at least four times.
+    burst = audio[first * frame : stop * frame]
+    burst = burst - burst.mean()
+    corr = signal.correlate(burst, burst)[burst.size - 1 :]
+    if np.any(corr[frame : burst.size // 4] > 0.6 * corr[0]):
+        return slice(first, stop)
+    return None
+
+
 def speech(
     audio: NDArray[np.floating], noise_shape: str, *, reject_signalling: bool = False
 ) -> Speech:
@@ -217,8 +236,12 @@ def speech(
     if not reject_signalling:
         return original
     excluded = _signal_frames(clean[:, voice], hz[voice], level)
-    # A few matching frames are not enough to overturn a weak call.
-    if 10 * np.count_nonzero(excluded) < count:
+    # A repeated waveform can dominate the rhythm even on a long carrier.
+    # Keep the minimum fraction for tones and packets judged by spectrum alone.
+    burst = _repeated_burst(audio, level, frame)
+    if burst is not None:
+        excluded[burst] = True
+    elif 10 * np.count_nonzero(excluded) < count:
         return original
     indices = np.flatnonzero(~excluded)
     if indices.size < 12:
@@ -381,7 +404,7 @@ def _steady_transmissions(subject: Channel) -> bool:
 
 class NarrowFm:
     name = "nfm-voice"
-    version = 4
+    version = 5
     scope = "channel"
     types = ("nfm-voice",)
     needs: tuple[str, ...] = ()
