@@ -9,7 +9,7 @@ from airsweeper.viewer import refresh
 from tests.viewer.data.embeddings import gateway
 from tests.viewer.test_search import transcribe
 from tools.viewer.check_calls import keys
-from tools.viewer.check_search import arrive, catch_up, prepare, settled
+from tools.viewer.check_search import arrive, box, catch_up, prepare, settled
 from tools.viewer.run import Viewer
 
 EDITS = True
@@ -173,4 +173,4 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     viewer.tab_to(page, page.get_by_role("link", name="Back to search"))
     page.keyboard.press("Enter")
     expect(page.get_by_text("Meaning search is off.", exact=False)).to_be_visible()
-    expect(page.get_by_role("searchbox", name="Search", exact=True)).to_have_value("rain")
+    expect(box(page)).to_have_value("rain")

@@ -5,14 +5,19 @@ import { edit } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { saveSearch } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
+import { count } from "../core/format.js";
 import { roleName, schemeName } from "../core/names.js";
 import { askMeaning, gaps, meaning } from "../core/meaning.js";
 import { anchor, button, check, choice, field } from "../core/parts.js";
 import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, STATES } from "../core/results.js";
-import { dateOf, day, moment, moments, time, zoneLabel } from "../core/time.js";
+import { dateOf, day, moment, moments, time, zone, zoneLabel } from "../core/time.js";
+import { completeQuery } from "../core/search-complete.js";
 
 const HOUR = 3600e3;
 const SHOWN = 9; // choices of one filter before "More"
+// Ranges in hertz from the UK pack's band plan. The upper edge is excluded.
+const UK_BANDS = [["Airband", "117975000..137000000"], ["2 m", "144000000..146000000"],
+  ["70 cm", "430000000..440000000"], ["PMR446", "446000000..446200000"]];
 const MODES = { exact: "Finds the words as typed.", fuzzy: "Also finds small spelling differences.", meaning: "Search sends new query words to the configured server. Filters stay here." };
 
 const views = new WeakMap(); // what leave() and resume() need, by view
@@ -53,14 +58,17 @@ function askTimes(filters, open) {
 }
 
 /** Tick boxes for one filter. list holds [value, label]. What is chosen is always among them. */
-export function ticks(legend, name, list, filters, open) {
+export function ticks(legend, name, list, filters, open, totals) {
   const chosen = filters[name] || [];
   const every = [...list, ...chosen.filter((value) => !list.some(([v]) => v === value)).map((value) => [value, value])];
-  const box = ([value, label]) =>
-    check(label, {
-      checked: chosen.includes(value), id: `f-${name}-${value}`,
+  const box = ([value, label]) => {
+    const events = totals && count(totals.get(value) ?? 0);
+    return check(label, {
+      checked: chosen.includes(value), id: `f-${name}-${value}`, count: events,
+      "aria-label": events && label, "aria-description": events && `${events} recorded ${events === "1" ? "item" : "items"} before filters`,
       on: { change: ({ target }) => open((now) => ({ ...now, [name]: [...(now[name] || []).filter((v) => v !== value), ...(target.checked ? [value] : [])] })) },
     });
+  };
   const first = every.filter(([value], i) => i < SHOWN || chosen.includes(value));
   const others = every.filter((entry) => !first.includes(entry));
   return h("fieldset", {}, h("legend", {}, legend), first.map(box),
@@ -70,33 +78,40 @@ export function ticks(legend, name, list, filters, open) {
 let choices; // the types and receivers there are. Asked once, and again after a failure
 
 function readChoices() {
-  const next = new Date(Math.ceil(Date.now() / HOUR) * HOUR + 24 * HOUR).toISOString();
-  choices ??= get("/summary/counts", { from: "1970-01-01T00:00Z", to: next }).catch((error) => {
+  choices ??= get("/search/choices").catch((error) => {
     choices = undefined;
     throw error;
   });
   return choices;
 }
 
-/** Types and receivers come from the summary, after the rows. */
+/** Load types and receivers, with counts if the search copy has them, after the rows. */
 function lists(filters, open, answered) {
   const box = h("div");
-  const draw = (types, receivers, problem) =>
-    redraw(() => box.replaceChildren(ticks("Type", "type", types, filters, open), ticks("Receiver", "receiver", receivers, filters, open),
-      ...(problem ? [h("p", { class: "quiet small" }, "The lists of types and receivers did not load. "), button("Load them", load, { cls: "link" })] : [])));
+  const draw = (summary, problem) => {
+    const { types = [], receivers = [], kinds = [], checks = [] } = summary || {};
+    const hasCounts = summary?.kinds !== undefined;
+    const names = (rows, name) => rows.filter((row) => row[name]).map((row) => [row[name], row.title || row[name]]);
+    const totals = (rows, key) => hasCounts ? new Map(rows.map((row) => [row[key], row.events])) : undefined;
+    // Unknown signals are a kind already. An address can still choose that type.
+    const known = types.filter(({ type }) => type !== "unknown" || filters.type?.includes(type));
+    redraw(() => box.replaceChildren(
+      ...(hasCounts ? [h("p", { class: "quiet small" }, "Counts show recorded items before filters.")] : []),
+      ticks("Kind", "kind", Object.entries(KINDS), filters, open, totals(kinds, "kind")),
+      ticks("Check", "check", Object.entries(STATES), filters, open, totals(checks, "checked")),
+      ticks("Type", "type", names(known, "type"), filters, open, totals(types, "type")),
+      ticks("Receiver", "receiver", names(receivers, "receiver"), filters, open, totals(receivers, "receiver")),
+      ...(problem ? [h("p", { class: "quiet small" }, "Types and receivers did not load. ", button("Load them", load, { cls: "link" }))] : [])));
+  };
   async function load() {
     try {
-      const { types, receivers } = await readChoices();
-      const names = (rows, name) => rows.filter((row) => row[name]).map((row) => [row[name], row.title || row[name]]);
-      // Unknown signals are a kind already. An address can still choose that type.
-      const known = types.filter(({ type }) => type !== "unknown" || filters.type?.includes(type));
-      draw(names(known, "type"), names(receivers, "receiver"));
+      draw(await readChoices());
     } catch (error) {
       if (error.retry === undefined) console.error(error);
-      draw([], [], true);
+      draw(undefined, true);
     }
   }
-  draw([], []);
+  draw();
   answered.then(load);
   return box;
 }
@@ -115,7 +130,7 @@ function strength(filters, open) {
     }), shown);
 }
 
-export function band(filters, open) {
+export function band(filters, open, quick = false) {
   const value = filters.freq?.length === 1 ? filters.freq[0] : "";
   // Equal edges are stored as one channel. Keep both when the next edit changes just one edge.
   const exact = /^(\d+)(?:~0)?$/.exec(value)?.[1];
@@ -138,7 +153,10 @@ export function band(filters, open) {
     h("input", { name, id: `f-${name}`, inputmode: "decimal", placeholder: label, "aria-label": `${label}, in MHz`, autocomplete: "off", value: shown(value) });
   return h("form", { on: { submit } }, h("fieldset", {}, h("legend", {}, "Frequency (MHz)"),
     h("div", { class: "pair" }, edge("low", "From", low), edge("high", "Below", high), h("button", { class: "btn small", id: "f-band" }, "Set")),
-    h("span", { class: "quiet small" }, "For one channel, enter the same frequency in both boxes."), problem));
+    h("span", { class: "quiet small" }, "For one channel, enter the same frequency in both boxes."),
+    quick && h("div", { class: "acts", role: "group", "aria-label": "UK bands" }, UK_BANDS.map(([label, range]) =>
+      button(label, () => open((now) => ({ ...now, freq: String(now.freq ?? "") === range ? "" : range })),
+        { cls: "small pill", pressed: range === value }))), problem));
 }
 
 function tags(open) {
@@ -151,14 +169,28 @@ function tags(open) {
     h("div", { class: "pair" }, h("input", { name: "tag", id: "f-tag", "aria-label": "Name of a tag", autocomplete: "off" }), h("button", { class: "btn small", id: "f-tag-add" }, "Add"))));
 }
 
-export function times(filters, open) {
+export function times(filters, open, extra = []) {
   const last = (hours) => () => open((now) => ({ ...now, from: stamp(Date.now() - hours * HOUR), to: "" }));
   return h("fieldset", {}, h("legend", {}, "Time"),
     h("div", { class: "presets" },
+      extra,
       button("Yesterday evening (18:00 to midnight)", () => open((now) => ({ ...now, ...yesterdayEvening() })), { cls: "small", aria: "Yesterday evening, 18:00 to midnight" }),
       button("Last 24 hours", last(24), { cls: "small" }),
       button("Last 7 days", last(24 * 7), { cls: "small" }),
       button("Choose a time range", () => askTimes(filters, open), { cls: "small" })));
+}
+
+/** Look for recorded coverage between 18:00 and 08:00 in the viewer's zone, as Home does. */
+async function recordedNight(signal) {
+  const last = dateOf(day(dateOf(Date.now()))[0] - 1);
+  const { night } = await get("/recordings/latest-night", { last, zone: zone() }, signal);
+  if (!night) return;
+  // The lookup rounds the local night out to whole UTC hours, including in half-hour zones.
+  const morning = dateOf(day(night)[1]);
+  return {
+    from: stamp(Math.floor(moment(`${night}T18:00`) / HOUR) * HOUR),
+    to: stamp(Math.ceil(moment(`${morning}T08:00`) / HOUR) * HOUR),
+  };
 }
 
 /** The identities that the words mean. One number on two systems is two, and each can be taken alone. */
@@ -209,6 +241,7 @@ function render(view, ctx) {
   const { filters } = ctx.address;
   const typed = (filters.q || []).join(" ").trim();
   let asking; // stops the request for a search that was not opened yet
+  let night; // the pending preset lookup, if any
   let next = filters; // that search, or this one. A second quick change adds to it
   let state = "here"; // "asking" for a search that was not opened yet; "gone" when it was opened
 
@@ -239,6 +272,7 @@ function render(view, ctx) {
    * mistake. update(filters) returns the new filters.
    */
   function open(update, submitted = false) {
+    stopNight();
     const wanted = update(next);
     // What was typed counts too, unless this very change is about the text.
     const q = String(wanted.q ?? "") === String(next.q ?? "") ? box.value.trim() : String(wanted.q ?? "");
@@ -313,17 +347,54 @@ function render(view, ctx) {
   };
   const keep = (name) => filters[name] || [];
   const number = Object.entries(filters).filter(([name]) => name !== "q" && name !== "mode").flatMap(([, list_]) => list_).length;
+  const nightStatus = h("span", { class: "quiet small", role: "status", hidden: true });
+  const nightButton = button("Last recorded night", async () => {
+    if (night) return;
+    night = new AbortController();
+    const signal = AbortSignal.any([ctx.signal, night.signal]);
+    nightStatus.hidden = false;
+    nightStatus.textContent = "Looking for a recorded night…";
+    nightButton.setAttribute("aria-disabled", "true");
+    let range;
+    try {
+      range = await recordedNight(signal);
+      if (!signal.aborted && !range) nightStatus.textContent = "No recorded night was found.";
+    } catch {
+      if (!signal.aborted) nightStatus.textContent = "Could not find the last recorded night. Try again.";
+    } finally {
+      if (!signal.aborted) {
+        night = undefined;
+        nightButton.removeAttribute("aria-disabled");
+      }
+    }
+    if (!signal.aborted && range) open((now) => ({ ...now, ...range }));
+  }, { cls: "small" });
+  function stopNight() {
+    night?.abort();
+    night = undefined;
+    nightStatus.hidden = true;
+    nightButton.removeAttribute("aria-disabled");
+  }
+  const extras = [
+    button("Last hour", () => {
+      const end = Date.now();
+      open((now) => ({ ...now, from: stamp(end - HOUR), to: stamp(end) }));
+    }, { cls: "small" }),
+    button("Today", () => {
+      const [from, to] = day(dateOf(Date.now())).map(stamp);
+      open((now) => ({ ...now, from, to }));
+    }, { cls: "small" }),
+    nightButton, nightStatus,
+  ];
   const narrow = matchMedia("(max-width: 900px)"); // as in search.css, where only then the filters can close
   const controls = () => [
     who.box,
-    times(filters, open),
-    ticks("Kind", "kind", Object.entries(KINDS), filters, open),
-    ticks("Check", "check", Object.entries(STATES), filters, open),
+    times(filters, open, extras),
     lists(filters, open, answered),
     ticks("Has", "has", Object.entries(HAS), filters, open),
     tags(open),
     strength(filters, open),
-    band(filters, open),
+    band(filters, open, true),
     check("Include routine frames", {
       id: "f-routine", checked: keep("routine").some((v) => v === "yes" || v === "true"),
       on: { change: ({ target }) => open((now) => ({ ...now, routine: target.checked ? "yes" : "" })) },
@@ -345,9 +416,11 @@ function render(view, ctx) {
       choice("How to match", [["exact", "Exact"], ["fuzzy", "Fuzzy"], ["meaning", "Meaning"]], mode, (value) => open((now) => ({ ...now, mode: value === "exact" ? "" : value }))),
       h("span", { class: "quiet small" }, MODES[mode]), anchor("Search coverage", link("coverage", { filters }), { cls: "" })),
     h("div", { class: "split" }, choosing, section));
+  completeQuery(box, ctx.signal);
 
   views.set(view, {
     leave() {
+      stopNight();
       asking?.abort();
       list.pause();
     },

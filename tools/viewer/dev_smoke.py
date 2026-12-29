@@ -39,7 +39,12 @@ def exercise(port: int, radio: str) -> None:
         expect(live).to_be_visible()  # the app has taken over from the static page
         health = page.request.get(url + "api/v1/health").json()
         assert health["files"]["copies"]["state"] == "available"
-        saved = page.get_by_role("searchbox", name="Search everything")
+        saved = page.get_by_role("combobox", name="Search everything")
+        saved.fill("ty")
+        until(
+            page,
+            "document.querySelector('#topq').list.querySelector('option[value=\"type:\"]') !== null",
+        )
         saved.fill("type:pocsag")
         saved.press("Enter")
         expect(rows(page).first).to_contain_text("POCSAG pager")

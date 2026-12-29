@@ -356,7 +356,7 @@ def _shortcuts(page: Page, grid: Locator, point: Locator) -> None:
     expect(point).to_be_focused()
 
     enable(True)
-    search = page.get_by_role("searchbox", name="Search everything")
+    search = page.get_by_role("combobox", name="Search everything")
     query = search.input_value()
     search.fill("")
     check_shortcuts.press(page, "t", "l", "h", "i")
