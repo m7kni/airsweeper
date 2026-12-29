@@ -8,13 +8,16 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from airsweeper import candidates
 from airsweeper.catalogue import Observed
 from airsweeper.detectors import fourfsk as detector
+from airsweeper.examine import Examiner
 from airsweeper.listen.sync import receive
-from airsweeper.model import Certainty
-from airsweeper.synth import fourfsk, generators
+from airsweeper.model import Candidate, Certainty, Span
+from airsweeper.sigmf import Reader
+from airsweeper.synth import fourfsk, generators, narrow_voice
 from airsweeper.synth.base import IQ, Generator, fm, fsk4, speech, unit
-from airsweeper.synth.scene import Placement
+from airsweeper.synth.scene import Placement, write_scene
 from tests.harness import analyse, assert_named, evidence
 
 CENTRE = 435_000_000
@@ -342,3 +345,54 @@ def test_dmr_polarity_with_repeated_false_colour_votes(checked: bool, inverted: 
     found = SYNC_READERS["dmr"](receive(iq.conj() if inverted else iq))
     assert found and found[0].evidence.certainty == Certainty.DECODED
     assert found[0].evidence.facts["carries"] == ("control" if checked else "idle")
+
+
+@pytest.mark.parametrize("baud", [2400, 4800])
+@pytest.mark.parametrize("damage", [False, True])
+def test_checked_nxdn(baud, damage):
+    bank = receive(narrow_voice.nxdn(baud, damage=damage))
+    found = detector.SYNC_READERS["nxdn48" if baud == 2400 else "nxdn96"](bank)
+    expected = Certainty.MEASURED if damage else Certainty.DECODED
+    assert found and found[0].evidence.certainty == expected
+
+
+@pytest.mark.parametrize("damage", [False, True])
+def test_checked_sacch(damage):
+    bank = receive(narrow_voice.slow(idas=False, damage=damage))
+    found = detector.SYNC_READERS["nxdn48"](bank)
+    expected = Certainty.MEASURED if damage else Certainty.DECODED
+    assert found and found[0].evidence.certainty == expected
+
+
+@pytest.mark.parametrize("already_found", [False, True])
+def test_merged_voice_channels(tmp_path, monkeypatch, already_found):
+    rng = np.random.default_rng(23)
+    shift = np.exp(2j * np.pi * 12500 * np.arange(48000) / 48000)
+    iq = fourfsk.make_dmr_base(rng, 1.0) * shift.conj() + fourfsk.make_ysf(rng, 1.0) * shift
+    middle = np.tile(narrow_voice.nxdn(4800), 4)[:48000]
+    meta = write_scene(tmp_path, "demo", ((iq + middle) / 4).astype("c8"), CENTRE, 48000)
+    merged = Candidate(0, CENTRE - 17500, CENTRE + 17500, CENTRE, 20, -10, 1, (Span(0, 1),))
+    found = [merged]
+    if already_found:
+        found.append(replace(merged, id=1, low_hz=CENTRE - 5000, high_hz=CENTRE + 5000))
+    monkeypatch.setattr(candidates, "find", lambda _: found)
+    with Reader(tmp_path, meta) as reader:
+        result = Examiner(reader, only=ONLY).run()
+    assert not result.errors
+    ordered = sorted(result.observations, key=lambda o: o.candidate.centre_hz)
+    assert [(o.candidate.centre_hz, o.named.type) for o in ordered] == [
+        (CENTRE - 12500, "dmr"),
+        (CENTRE, "nxdn"),
+        (CENTRE + 12500, "ysf"),
+    ]
+
+
+def test_fixed_tune_does_not_report_a_neighbour():
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+
+    iq = fourfsk.make_ysf(np.random.default_rng(23), 1.0)
+    iq *= np.exp(2j * np.pi * 12500 * np.arange(iq.size) / 48000).astype("c8")
+    merged = Candidate(0, CENTRE - 17500, CENTRE + 17500, CENTRE, 20, -10, 1, (Span(0, 1),))
+    channel = Channel(merged, 48000, iq, merged.spans, 0)
+    assert not list(detector.DigitalVoice().examine(channel, Context(CENTRE, 48000, 1)))

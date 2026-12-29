@@ -1414,7 +1414,10 @@ detector is off. It does not change a check result or assign a new signal type.
     to one core runs serially. The examiner prepares the shared sample arrays once before starting both groups.
     Only the main thread uses the audio and spectral line caches. Both groups finish before the examiner collects
     their findings in detector order and checks the time limit. Slice detectors and external programs run separately.
-7.  **Naming** turns evidence into one name. See below.
+7.  **Naming** turns evidence into one name per observation. A patch wider than 18 kHz and up to 35 kHz
+    can contain several digital voice channels. The voice detector filters the existing samples on the
+    12.5 kHz grid and returns separate candidates only for checked decodes. These can replace an unknown
+    or narrow FM voice label. An existing observation of the same mode and channel takes precedence.
 8.  **Merge and group.** Observations at the same frequency and width join one signal. Unknown signals are grouped.
 
 **Signals wider than a slice.** Television, LTE and NR carriers can be wider than the usable part of a slice, and then
@@ -1456,7 +1459,7 @@ class Evidence:
     certainty: Certainty            # DECODED, MEASURED or LIKELY
     score: float                    # 0 to 1, orders evidence of equal certainty
     facts: Mapping[str, float | int | bool | str]   # measurements, shown on the page
-    candidate: Candidate | None = None               # slice detectors say which one, or give a new one
+    candidate: Candidate | None = None               # a slice target or a checked channel inside a wider patch
     content: tuple[str, ...] = ()   # decoded text; dropped unless the user opted in for this type
 ```
 
@@ -1555,7 +1558,7 @@ against.
 | 1 | Receiver artefacts | centre spike, image, overload | own | measured |
 | 1 | Analogue voice | AM, narrow FM, CTCSS and DCS tones; SSB | own | measured; SSB likely |
 | 1 | Broadcast FM | WFM, stereo pilot, RDS | own (RDS block check) | decoded |
-| 1 | Digital voice | DMR, P25 phase 1, YSF, D-STAR, M17; dPMR, NXDN, P25 phase 2 | own sync words, then header codes | decoded for the first five; others measured |
+| 1 | Digital voice | DMR, P25 phase 1, YSF, D-STAR, M17, NXDN, dPMR, P25 phase 2 | own sync words, then header codes | decoded for the first six, measured for the last two |
 | 1 | TETRA | downlink, uplink | own: symbol rate and training sequences | measured |
 | 1 | Pagers | POCSAG; FLEX | own (BCH check); multimon-ng | decoded |
 | 1 | Aviation | airband AM, ACARS, ADS-B and Mode S; VDL2, VOR, ILS, DME | own | decoded for ACARS and Mode S; others measured |

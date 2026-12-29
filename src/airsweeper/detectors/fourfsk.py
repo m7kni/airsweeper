@@ -17,7 +17,7 @@ import binascii
 import math
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache, lru_cache, partial
 from itertools import pairwise
 
@@ -1093,13 +1093,53 @@ NXDN_SYNC = "CDF59"
 
 
 @cache
-def _nxdn_signs() -> Floats:
-    """The scrambler for the eight symbols of link information."""
-    state, signs = [0, 0, 1, 0, 0, 1, 1, 1, 0], []
-    for _ in range(8):
-        signs.append(1 - 2 * state[0])
-        state = [*state[1:], state[0] ^ state[4]]
-    return np.array(signs, float)
+def nxdn_mask() -> np.ndarray:
+    """Signs for the link and payload symbols after NXDN sync."""
+    seq = [0, 0, 1, 0, 0, 1, 1, 1, 0]
+    for n in range(182):
+        seq.append(seq[n] ^ seq[n + 4])
+    return 1 - 2 * np.array(seq[:182])
+
+
+def nxdn_data(soft: np.ndarray, *, idas: bool = False) -> list[bytes | None]:
+    """Run equal-length blocks through the trellis together, keeping one verdict per block."""
+    count, length = soft.shape
+    if not count:
+        return []
+    if length == 60:
+        columns, pattern = 12, [1, 1, 1, 1, 1, 0]
+        width, poly = (7, 9) if idas else (6, 0x27)
+    elif length == 144:
+        columns, pattern, width, poly = 16, [1, 0, 1, 1], 12, 0x80F
+    else:
+        columns, pattern = 12, [1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1]
+        width, poly = (16, 0x1021) if length == 300 else (15, 0x4CC5)
+    ordered = soft.reshape(count, columns, -1).transpose(0, 2, 1).reshape(count, length)
+    keep = np.tile(np.array(pattern, bool), length // sum(pattern))
+    full = np.zeros((count, len(keep)))
+    full[:, keep] = ordered
+    decoded = viterbi(full.reshape(count, -1, 2), K5, 4)[:, :-4]
+    return [
+        _nxdn_checked(bits, row, keep, width, poly)
+        for bits, row in zip(decoded, ordered, strict=True)
+    ]
+
+
+def _nxdn_checked(bits, ordered, keep, width, poly) -> bytes | None:
+    crc = (1 << width) - 1
+    for bit in bits.tolist():
+        feedback = bit ^ (crc >> (width - 1))
+        crc = ((crc << 1) & ((1 << width) - 1)) ^ (feedback * poly)
+    if crc:
+        return None
+    # Cap changes to the transmitted bits. The voice and data channels share slots.
+    pad = np.pad(bits, (4, 4))
+    coded = np.column_stack(
+        (pad[4:] ^ pad[1:-3] ^ pad[:-4], pad[4:] ^ pad[3:-1] ^ pad[2:-2] ^ pad[:-4])
+    ).ravel()
+    if np.count_nonzero(coded[keep] != (ordered < 0)) > len(ordered) // 40:
+        return None
+    return np.packbits(bits).tobytes()
 
 
 def _nxdn_link(symbols: Symbols, hit: Hit) -> int | None:
@@ -1107,7 +1147,7 @@ def _nxdn_link(symbols: Symbols, hit: Hit) -> int | None:
     # Link information uses only the outer levels and ends with parity.
     if levels is None or np.abs(levels).min() < 1.6:
         return None
-    bits = (levels * _nxdn_signs() < 0).astype(np.int64)
+    bits = (levels * nxdn_mask()[:8] < 0).astype(np.int64)
     return int(number(bits[:7])) if bits[:4].sum() % 2 == bits[7] else None
 
 
@@ -1128,6 +1168,44 @@ def _nxdn_packets(symbols: Symbols, sync: Floats) -> list[Hit]:
     packets = [run for run in runs if len(run) >= 4]
     # A single run still has to pass the original whole-probe density test.
     return [hit for run in packets for hit in run] if len(packets) >= 2 else []
+
+
+def _nxdn_confirmed(symbols: Symbols, hits: list[Hit]) -> bool:
+    """Confirm two FACCH1 blocks or three consecutive SACCH blocks.
+
+    Under independent fair noise bits, a CRC-valid 80-bit payload has at most
+    sum(C(144,k), k=0..3) neighbours accepted by the re-encode check. Thus
+    p(FACCH1) <= 497785 / 2**64. For SACCH, p <= 61 / 2**34 (26 data
+    bits, one change). At each start the halves are disjoint. Each next
+    SACCH can start within one symbol (at most 23 samples including
+    rounding), either polarity. The union bound for 6000 candidates,
+    three cells, two rates, both signs and 120000 sample starts each is
+    6000*3*2*2*120000 * (p(FACCH1)**2 + 46**2*p(SACCH)**3) < 1e-12.
+    """
+    rows = []
+    starts = []
+    for hit in hits:
+        levels = symbols.read(hit, 18, 174)
+        if levels is not None:
+            rows.append(soft_bits(levels * nxdn_mask()[8:]))
+            starts.append(hit.at)
+    if not rows:
+        return False
+    soft = np.stack(rows)
+    halves = nxdn_data(soft[:, 60:].reshape(-1, 144))
+    if any(a is not None and b is not None for a, b in zip(halves[::2], halves[1::2], strict=True)):
+        return True
+    run = 0
+    previous = -1
+    for at, word in zip(starts, nxdn_data(soft[:, :60]), strict=True):
+        if word is None or abs(at - previous - 192 * symbols.sps) > symbols.sps:
+            run = 0
+        if word is not None:
+            run += 1
+            if run == 3:
+                return True
+        previous = at
+    return False
 
 
 def _nxdn(bank: Bank, *, wave: Waveform) -> tuple[Reading, ...] | None:
@@ -1159,7 +1237,8 @@ def _nxdn(bank: Bank, *, wave: Waveform) -> tuple[Reading, ...] | None:
         elif use < 3 and steal:
             facts["carries"] = "voice"
         facts["role"] = "base" if link & 1 else "mobile"
-    return (_reading(wave, verified, "nxdn", False, good, 4, facts),)
+    decoded = _nxdn_confirmed(symbols, verified)
+    return (_reading(wave, verified, "nxdn", decoded, good, 4, facts),)
 
 
 DPMR_SYNC = "5FF77D"
@@ -1292,11 +1371,42 @@ FACTS = {
 }
 
 
+def _neighbours(subject: Channel) -> Iterable[Evidence]:
+    """Try the 12.5 kHz cells in a merged patch, without another recording read."""
+    c = subject.candidate
+    rate = subject.rate_hz
+    step = 12_500
+    first = math.ceil(c.low_hz / step) * step
+    taps = signal.firwin(81, 5250, fs=rate).astype(np.float32)
+    for hz in range(first, c.high_hz, step):
+        offset = hz - subject.centre_hz
+        if abs(offset) + 5250 > rate / 2:
+            continue
+        phase = (-2j * np.pi * offset / rate) * np.arange(subject.iq.size)
+        shifted = subject.iq * np.exp(phase).astype(np.complex64)
+        iq = signal.oaconvolve(shifted, taps, mode="same")
+        cell = replace(
+            c, id=-1, low_hz=hz - 5250, high_hz=hz + 5250, centre_hz=hz, origin="detector"
+        )
+        channel = Channel(cell, rate, iq, subject.times, subject.noise_density * 10_500)
+        bank = Bank(channel, seconds=1.5, mixed=True)
+        if bank.iq.size < 0.1 * rate or abs(bank.centre) > 3125:
+            continue
+        for reader in SYNC_READERS.values():
+            matches = reader(bank)
+            if matches is None:
+                continue
+            for match in matches:
+                if match.evidence.certainty == Certainty.DECODED:
+                    yield replace(match.evidence, candidate=cell)
+            break
+
+
 class DigitalVoice:
     """One detector for all these modes, because "none of them" is a finding too."""
 
     name = "fourfsk"
-    version = 5
+    version = 6
     scope = "channel"
     types = ("dmr", "dpmr", "nxdn", "p25-1", "p25-2", "ysf", "dstar", "m17", "digital-voice")
     needs = ()
@@ -1304,12 +1414,14 @@ class DigitalVoice:
 
     def wants(self, candidate: Candidate) -> bool:
         return (
-            2500 <= candidate.width_hz <= 18_000
+            2500 <= candidate.width_hz <= 35_000
             and candidate.snr_db >= 3
-            and candidate.on_air_s >= 0.025
+            and candidate.on_air_s >= (0.1 if candidate.width_hz > 18_000 else 0.025)
         )
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
+        if context.allow_subchannels and 18_000 < subject.candidate.width_hz <= 35_000:
+            return _neighbours(subject)
         bank = Bank(subject)
         if bank.iq.size < 0.025 * bank.rate:
             return ()
