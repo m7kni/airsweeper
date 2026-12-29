@@ -1,0 +1,9 @@
+# Measured chip rate. Listen checks the separation of the two tones before framing.
+name = "Telemetry"
+baud = 2420.25
+tolerance = 0.01
+widths_hz = [45000, 140000]
+spacing_hz = 60000
+spacing_tolerance_hz = 15000
+min_burst_s = 0.085
+carrier_s = 0.016

@@ -102,6 +102,9 @@ def test_reader_input_selection(tmp_path, monkeypatch, capsys):
             "data/packets/ppm-36.toml", {"packet-repeated-ppm", "burst-formats"}, id="ppm36-rule"
         ),
         pytest.param("data/packets/si443x.toml", {"packet-si443x", "srd"}, id="si443x-rule"),
+        pytest.param(
+            "data/packets/telemetry-crc8.toml", {"packet-telemetry-crc8", "srd"}, id="tele-rule"
+        ),
     ],
 )
 def test_service_edits_preserve_installed_reader_stamps(monkeypatch, dependency, affected):

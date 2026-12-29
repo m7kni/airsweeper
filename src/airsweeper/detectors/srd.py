@@ -333,6 +333,14 @@ class _Mode:
 
 
 @dataclass(frozen=True, slots=True)
+class _TelemetryMode(_Mode):
+    spacing_hz: int
+    spacing_tolerance_hz: int
+    min_burst_s: float
+    carrier_s: float
+
+
+@dataclass(frozen=True, slots=True)
 class _SyncMode(_Mode):
     sync: str
     preamble: int
@@ -421,6 +429,7 @@ PACKETS = (
 )
 HOPPER = _HopMode.packaged("fhss-23000")
 SI443X = _DualRate.packaged("si443x")
+TELEMETRY = _TelemetryMode.packaged("telemetry-crc8")
 R2 = _Mode("R2", "zwave", 40_000, 0.01, (40_000, 170_000))
 MODES = (
     E9CA,
@@ -438,7 +447,7 @@ MODES = (
     _Mode("Toyota", "toyota-tpms", 20_000, 0.01, (45_000, 180_000)),
     SI443X,
     replace(SI443X, baud=SI443X.alternate_baud),
-    _Mode("Telemetry", "telemetry-crc8", 2420.25, 0.01, (45_000, 140_000)),
+    TELEMETRY,
     _Mode("Manchester", "manchester-7812", 15_625, 0.01, (60_000, 180_000)),
     _Mode("T/C", "wmbus", 100_000, 0.12, (60_000, 400_000)),
     _Mode("S", "wmbus", 32_768, 0.03, (60_000, 300_000)),

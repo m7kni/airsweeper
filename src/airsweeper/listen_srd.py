@@ -44,7 +44,7 @@ def _telemetry_bursts(x, rate):
     edges = np.flatnonzero(np.diff(np.r_[False, active, False])).reshape(-1, 2)
     for first, stop in edges:
         # 40 carrier chips, 32 preamble chips and 144 Manchester chips.
-        if (stop - first) * step < 0.085 * rate:
+        if (stop - first) * step < srd.TELEMETRY.min_burst_s * rate:
             continue
         # The maximum filter added six blocks per side. Retain one for timing.
         a = (first + 5) * step if first else 0
@@ -52,14 +52,14 @@ def _telemetry_bursts(x, rate):
         iq = x[a:b]
         track = np.angle(iq[1:] * iq[:-1].conj()) * (rate / (2 * np.pi))
         low, high = np.percentile(track[::5], [20, 85])
-        # The two tones are 60 kHz apart. A shifted copy that wraps
+        # A shifted copy of the tone pair that wraps
         # around Nyquist can also give a valid, inverted bit stream.
         # Leave a tenth of the Nyquist interval clear on either side.
         # Where an inverted copy still fits, its initial carrier is high.
         if (
-            abs(high - low - 60000) > 15000
+            abs(high - low - srd.TELEMETRY.spacing_hz) > srd.TELEMETRY.spacing_tolerance_hz
             or max(abs(low), abs(high)) >= 0.45 * rate
-            or np.median(track[: round(0.016 * rate)]) > (low + high) / 2
+            or np.median(track[: round(srd.TELEMETRY.carrier_s * rate)]) > (low + high) / 2
         ):
             continue
         yield srd._Burst(iq, track.astype(np.float64), len(iq) / rate, float(a / rate))
