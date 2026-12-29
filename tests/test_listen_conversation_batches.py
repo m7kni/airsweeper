@@ -19,12 +19,23 @@ class _Transport:
     def cursor(self):
         return _Transport(self.db.cursor(), self.writes)
 
-    def close(self):
-        self.db.close()
+    def transaction(self):
+        return self.db.transaction()
+
+    def __enter__(self):
+        self.db.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self.db.__exit__(*exc)
+
+    def copy(self, sql):
+        return self.db.copy(sql)
 
     def _sql(self, sql):
-        if sql.startswith("INSERT INTO "):
-            self.writes[sql.split()[2]] += 1
+        for statement in sql.split(";"):
+            if statement.strip().startswith("INSERT INTO "):
+                self.writes[statement.split()[2]] += 1
         return sql
 
     def execute(self, sql, parameters=()):
@@ -107,6 +118,6 @@ def test_replica_batches_writes(postgres):
             ],
             (f"{1001:064x}", stamp(6000), stamp(6001), 0, 1001, None, "first", 0),
         ]
-        assert writes["conversations"] <= 3 and writes["conversation_members"] <= 3, (
+        assert 0 < writes["conversations"] <= 3 and 0 < writes["conversation_members"] <= 3, (
             "expected at most three write calls per replica table"
         )

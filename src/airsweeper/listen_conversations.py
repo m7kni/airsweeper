@@ -24,7 +24,6 @@ VERSION = 4
 # too short to identify speech reliably, even with a high model score.
 SHORT_SECONDS = 0.060
 SHORT_WARNING = "too short to trust"
-_REPLICA_BATCH_ROWS = 500
 # Starting estimates, in seconds. No receiver setting is implied.
 GAPS = {
     "dmr": 3,
@@ -442,56 +441,25 @@ _POSTGRES = """SELECT e.id,e.event_key,e.t,e.freq_hz,p.name,c.slot,c.audio_secon
  e.fields-ARRAY['file','mp3','encrypted','status'],r.radio,c.observed_encrypted,e.recording_id
  FROM call c JOIN event e ON e.id=c.event_id JOIN recording r ON r.id=e.recording_id
  JOIN protocol p ON p.id=e.protocol_id WHERE c.historical_reason IS NULL AND c.status!='failed'
- AND e.kind='call' ORDER BY e.t,e.event_key"""
+ AND e.kind='call' AND e.protocol_id=%s AND e.t BETWEEN %s AND %s ORDER BY e.t,e.event_key"""
 
 
 class _ReplicaLayoutError(ValueError):
     """A safe reload instruction from the schema check, not a database diagnostic."""
 
 
-def _refresh_recordings(db, recordings):
-    """Republish affected recordings once, even when a group spans several batches."""
-    if not recordings:
-        return
-    db.execute(
-        "UPDATE batch SET copied=clock_timestamp() WHERE recording_id=ANY(%s::bigint[])",
-        (sorted(recordings),),
-    )
-    if db.execute("SELECT to_regclass('radio.recording_activity')").fetchone()[0] is not None:
-        from airsweeper.harvest import evidence
-
-        for rid in sorted(recordings):
-            evidence._summarise(db, rid)
-
-
-def _replica_decisions(cur, members, decisions, changed):
-    """Replace the batch's decisions. Publication can only withdraw, never restore."""
-    calls = [row[2] for row in members]
-    cur.execute(
-        """UPDATE call c SET restricted=d.restricted
-        FROM unnest(%s::bigint[],%s::boolean[]) AS d(id,restricted)
-        WHERE c.event_id=d.id AND c.historical_reason IS NULL AND c.restricted<>d.restricted""",
-        (calls, decisions),
-    )
-    withheld = [call for call, restricted in zip(calls, decisions, strict=True) if restricted]
-    if withheld:
-        cur.execute(
-            """WITH marked AS (
-                SELECT event_id FROM call WHERE event_id=ANY(%s::bigint[]) AND historical_reason IS NULL
-            ), published AS (
-                UPDATE event e SET encrypted=true,
-                    fields=(e.fields-ARRAY['file','mp3']) || '{"encrypted":true,"status":"encrypted-skip"}'::jsonb
-                FROM marked m WHERE e.id=m.event_id AND e.kind='call' AND NOT e.encrypted
-                RETURNING e.recording_id
-            ), touched AS (
-              UPDATE call c SET mp3=NULL,
-                status=CASE WHEN c.observed_encrypted THEN c.status ELSE 'encrypted-skip' END
-              FROM marked m WHERE c.event_id=m.event_id
-                AND (c.mp3 IS NOT NULL OR (NOT c.observed_encrypted AND c.status<>'encrypted-skip'))
-            ) SELECT DISTINCT recording_id FROM published""",
-            (withheld,),
+def _limits(db, overrides, mark):
+    for option in overrides:
+        mode, _, value = option.partition("=")
+        seconds = float(value)
+        if not mode or not 0 < seconds <= 60:
+            raise ValueError("expected mode and pause in seconds")
+        db.execute(
+            f"""INSERT INTO conversation_limits VALUES ({mark},{mark})
+            ON CONFLICT(mode) DO UPDATE SET seconds=excluded.seconds""",
+            (mode, seconds),
         )
-        changed.update(rid for (rid,) in cur.fetchall())
+    return GAPS | dict(db.execute("SELECT mode,seconds FROM conversation_limits"))
 
 
 def rebuild(db, *, replica=False, overrides=(), grants=None):
@@ -515,18 +483,15 @@ def rebuild(db, *, replica=False, overrides=(), grants=None):
     return counts
 
 
-def _create_members(db, replica):
-    target = "call(event_id)" if replica else "calls(id)"
-    copy_action = "CASCADE" if replica else "SET NULL"
-    db.execute(f"""CREATE TABLE IF NOT EXISTS conversation_members(
+def _create_members(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS conversation_members(
       conversation TEXT REFERENCES conversations ON DELETE CASCADE,
-      ordinal INTEGER NOT NULL, call BIGINT PRIMARY KEY REFERENCES {target} ON DELETE CASCADE,
-      copy_of BIGINT REFERENCES {target} ON DELETE {copy_action}, speaker TEXT, gap_seconds DOUBLE PRECISION,
+      ordinal INTEGER NOT NULL, call BIGINT PRIMARY KEY REFERENCES calls(id) ON DELETE CASCADE,
+      copy_of BIGINT REFERENCES calls(id) ON DELETE SET NULL, speaker TEXT, gap_seconds DOUBLE PRECISION,
       UNIQUE(conversation,ordinal))""")
-    if not replica:
-        db.execute(
-            "CREATE INDEX IF NOT EXISTS conversation_member_copy ON conversation_members(copy_of)"
-        )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS conversation_member_copy ON conversation_members(copy_of)"
+    )
 
 
 def upgrade_members(db: sqlite3.Connection) -> None:
@@ -539,7 +504,7 @@ def upgrade_members(db: sqlite3.Connection) -> None:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TEMP TABLE saved_members AS SELECT * FROM main.conversation_members")
             db.execute("DROP TABLE main.conversation_members")
-            _create_members(db, False)
+            _create_members(db)
             db.execute("INSERT INTO main.conversation_members SELECT * FROM temp.saved_members")
             db.execute("DROP TABLE temp.saved_members")
             if db.execute("PRAGMA foreign_key_check(conversation_members)").fetchone():
@@ -549,99 +514,62 @@ def upgrade_members(db: sqlite3.Connection) -> None:
 
 
 def _rebuild(db, replica, overrides, grants):
-    if not replica and not db.in_transaction:
-        db.execute("BEGIN IMMEDIATE")
-    local = (
-        not replica
-        and not db.execute(
-            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='feed'"
-        ).fetchone()
-    )
     if replica:
+        from airsweeper.conversation_windows import regroup
         from airsweeper.viewer import migrate
 
-        try:
-            migrate.require_call_layout(db)
-        except ValueError as error:
-            raise _ReplicaLayoutError(str(error)) from error
+        with db.transaction():
+            db.execute("SELECT pg_advisory_xact_lock_shared(119323301)")
+            try:
+                migrate.require_call_layout(db)
+            except ValueError as error:
+                raise _ReplicaLayoutError(str(error)) from error
+            db.execute("LOCK conversation_build IN SHARE ROW EXCLUSIVE MODE")
+            return regroup(db, _limits(db, overrides, "%s"), VERSION, _POSTGRES, _groups)
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    local = not db.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='feed'"
+    ).fetchone()
     if local:
         listen_store.require_observations(db)
         db.execute("UPDATE call_observations SET restricted=encrypted WHERE restricted!=encrypted")
-    stamp = "timestamptz" if replica else "TEXT"
-    db.execute(f"""CREATE TABLE IF NOT EXISTS conversations(
+    db.execute("""CREATE TABLE IF NOT EXISTS conversations(
       id TEXT PRIMARY KEY, version INTEGER NOT NULL, reason TEXT NOT NULL,
-      uncertain INTEGER NOT NULL, start_utc {stamp}, end_utc {stamp})""")
-    _create_members(db, replica)
-    saved_speakers = False
-    if replica:
-        db.execute("""CREATE INDEX IF NOT EXISTS conversation_member_copy
-            ON conversation_members(copy_of) WHERE copy_of IS NOT NULL""")
-        db.execute("""CREATE OR REPLACE VIEW conversation_parts AS
-          SELECT g.id,g.version,g.start_utc,g.end_utc,g.reason,g.uncertain,m.ordinal,
-            m.call,m.copy_of,m.speaker,m.gap_seconds,e.t,e.seconds,e.freq_hz,c.mp3
-          FROM conversations g JOIN conversation_members m ON m.conversation=g.id
-          JOIN event e ON e.id=m.call JOIN call c ON c.event_id=m.call""")
-    else:
-        saved_speakers = (
-            db.execute("""SELECT 1 FROM main.sqlite_schema
-            WHERE type='table' AND name='transcript_speakers'""").fetchone()
-            is not None
-        )
-        if saved_speakers:
-            # Local labels belong to a call within its conversation. Stage all columns,
-            # including optional profile metadata, before replacing the memberships.
-            db.execute("""CREATE TEMP TABLE saved_conversation_speakers AS
-                SELECT s.* FROM main.transcript_speakers s JOIN conversation_members m
-                ON m.call=s.call AND m.conversation=s.conversation""")
-            # Compare against the last grouping, not calls already updated by the writer.
-            db.execute("""CREATE TEMP TABLE saved_speaker_evidence(
-                call INTEGER PRIMARY KEY, speaker TEXT, copy_of BIGINT)""")
-            db.execute("""INSERT INTO temp.saved_speaker_evidence
-                SELECT m.call,m.speaker,m.copy_of FROM temp.saved_conversation_speakers s
-                JOIN conversation_members m ON m.call=s.call""")
-            db.execute("DELETE FROM main.transcript_speakers")
+      uncertain INTEGER NOT NULL, start_utc TEXT, end_utc TEXT)""")
+    _create_members(db)
+    saved_speakers = (
+        db.execute("""SELECT 1 FROM main.sqlite_schema
+        WHERE type='table' AND name='transcript_speakers'""").fetchone()
+        is not None
+    )
+    if saved_speakers:
+        # Local labels belong to a call within its conversation. Stage all columns,
+        # including optional profile metadata, before replacing the memberships.
+        db.execute("""CREATE TEMP TABLE saved_conversation_speakers AS
+            SELECT s.* FROM main.transcript_speakers s JOIN conversation_members m
+            ON m.call=s.call AND m.conversation=s.conversation""")
+        # Compare against the last grouping, not calls already updated by the writer.
+        db.execute("""CREATE TEMP TABLE saved_speaker_evidence(
+            call INTEGER PRIMARY KEY, speaker TEXT, copy_of BIGINT)""")
+        db.execute("""INSERT INTO temp.saved_speaker_evidence
+            SELECT m.call,m.speaker,m.copy_of FROM temp.saved_conversation_speakers s
+            JOIN conversation_members m ON m.call=s.call""")
+        db.execute("DELETE FROM main.transcript_speakers")
     db.execute("DELETE FROM conversations")
-    mark = "%s" if replica else "?"
-    values = ",".join([mark] * 6)
+    values = ",".join(["?"] * 6)
     db.execute("""CREATE TABLE IF NOT EXISTS conversation_limits(
         mode TEXT PRIMARY KEY, seconds DOUBLE PRECISION NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS conversation_gaps(
         mode TEXT, reason TEXT, half_seconds INTEGER, total BIGINT, PRIMARY KEY(mode,reason,half_seconds))""")
     db.execute("DELETE FROM conversation_gaps")
-    for option in overrides:
-        mode, _, value = option.partition("=")
-        seconds = float(value)
-        if not mode or not 0 < seconds <= 60:
-            raise ValueError("expected mode and pause in seconds")
-        db.execute(
-            f"""INSERT INTO conversation_limits VALUES ({mark},{mark})
-            ON CONFLICT(mode) DO UPDATE SET seconds=excluded.seconds""",
-            (mode, seconds),
-        )
-    limits = GAPS | dict(db.execute("SELECT mode,seconds FROM conversation_limits"))
+    limits = _limits(db, overrides, "?")
     counts = Counter()
     gaps = Counter()
-    changed = set()
-    parents, members, decisions = [], [], []
     with closing(db.cursor()) as cur:
-
-        def flush():
-            if members:
-                _replica_decisions(cur, members, decisions, changed)
-                decisions.clear()
-            # Insert parents first for the foreign key. A long group can span batches.
-            for table, rows in (("conversations", parents), ("conversation_members", members)):
-                if rows:
-                    placeholders = ",".join([f"({values})"] * len(rows))
-                    cur.execute(
-                        f"INSERT INTO {table} VALUES {placeholders}",
-                        tuple(chain.from_iterable(rows)),
-                    )
-                    rows.clear()
-
-        query = _POSTGRES if replica else _SQLITE if local else _FEED
+        query = _SQLITE if local else _FEED
         withheld = []
-        for group in _groups(db.execute(query), limits, gaps, grants, local=local or replica):
+        for group in _groups(db.execute(query), limits, gaps, grants, local=local):
             if local:
                 withheld.extend((p.call,) for p in group if p.restricted and not p.clues[0])
             if grants:
@@ -659,23 +587,12 @@ def _rebuild(db, replica, overrides, grants):
             parts = (
                 (first.key, i, p.call, p.copy_of, p.speaker, p.gap) for i, p in enumerate(group)
             )
-            if replica:
-                parents.append(parent)
-                for part, reading in zip(parts, group, strict=True):
-                    members.append(part)
-                    decisions.append(reading.restricted)
-                    if len(members) == _REPLICA_BATCH_ROWS:
-                        flush()
-            else:
-                cur.execute(f"INSERT INTO conversations VALUES ({values})", parent)
-                cur.executemany(f"INSERT INTO conversation_members VALUES ({values})", list(parts))
+            cur.execute(f"INSERT INTO conversations VALUES ({values})", parent)
+            cur.executemany(f"INSERT INTO conversation_members VALUES ({values})", list(parts))
             counts[first.reason] += 1
             counts["copies"] += sum(p.copy_of is not None for p in group)
             counts["calls"] += len(group)
-        if replica:
-            flush()
-            _refresh_recordings(db, changed)
-        elif withheld:
+        if withheld:
             # Finish the input cursor before changing either of its tables.
             cur.executemany("UPDATE call_observations SET restricted=1 WHERE call=?", withheld)
             db.execute(
@@ -685,7 +602,7 @@ def _rebuild(db, replica, overrides, grants):
                 AND (NOT encrypted OR mp3 IS NOT NULL)"""
             )
         cur.executemany(
-            f"INSERT INTO conversation_gaps VALUES ({','.join([mark] * 4)})",
+            "INSERT INTO conversation_gaps VALUES (?,?,?,?)",
             [(*key, n) for key, n in gaps.items()],
         )
     if saved_speakers:

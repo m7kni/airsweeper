@@ -62,7 +62,16 @@ updates membership in its import transaction. An unchanged sync can skip an up-t
 To regroup without decoding, run `airsweeper listen conversations --database PATH` locally or
 `airsweeper listen conversations --dsn-file FILE` for the search copy.
 The first event key names the conversation. Earlier events added later can change that key. Membership points to local call
-rows and cascades on deletion. No reader runs during grouping.
+rows and cascades on deletion. A surviving copy loses its link to a removed
+primary, not its membership. No reader runs during grouping.
+
+In PostgreSQL each changed recording marks its old and new conversation
+spans for regrouping. Overlapping recordings and gaps within the protocol's
+pause limit form one window. The writer compares the new groups and their
+members with the old rows in that window. It replaces only groups that
+changed, so a distant call does not rewrite an earlier conversation.
+A change to the pause limits or grouping version reconsiders every window.
+The source observations remain separate from these derived decisions.
 
 Use `--list --output FILE` with the SQLite command for ordered JSON lines with the original
 times, channels, speakers, copy links and gaps. With the transcription reader installed,
