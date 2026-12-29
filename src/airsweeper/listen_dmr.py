@@ -150,7 +150,11 @@ def _hits(fm):
 
 
 def _embedded(dibits):
-    """Require B through E in order, four matching EMB codes and valid LC."""
+    """Require B through E in order, four matching EMB codes and valid LC.
+
+    ETSI TS 102 361-1 V2.6.1 clauses 9.3.2 and 6: PI set with LCSS 0
+    in F signals the Reverse Channel, not privacy on the preceding link.
+    """
     parts: list[radio.Ints] = []
     colour = None
     corrected = False
@@ -161,7 +165,9 @@ def _embedded(dibits):
         bits = np.unpackbits(middle[:, None], axis=1)[:, -2:].ravel()
         word, distance = radio.residue_16_7().nearest(int(radio.number(np.r_[bits[:8], bits[40:]])))
         if not distance and word & 4 and word & 3 == lcss:
-            # An exact privacy indication vetoes audio even if the LC is incomplete.
+            if step == 5:  # Single-fragment Reverse Channel. Keep the B to E link.
+                continue
+            # Keep the legacy veto for an exact indication on an LC fragment.
             return word >> 3, None, step
         # QR(16,7,6) uniquely corrects two bits. A zero PI bit alone says
         # nothing about voice privacy. Require the full checked service options.

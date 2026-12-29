@@ -169,6 +169,13 @@ An untimed decoder event needs a known source and destination and one
 matching WAV. The reader also checks the event’s slot and colour code
 where available.
 
+In burst F, the EMB field with PI set and LCSS zero signals a single Reverse
+Channel fragment (ETSI TS 102 361-1 V2.6.1, clauses 9.3.2 and 6). It does not
+indicate encryption or replace the checked link from bursts B through E.
+The reader keeps the older, conservative interpretation of an exact indication
+on those link fragments. A privacy header, a protected link or the decoder’s
+own encryption indication still withholds the audio.
+
 The DMR call field `privacy_evidence` names the checked link, indication or
 copy that decided the verdict. A complete voice superframe can carry a
 checked link after late entry. The privacy header is optional, so its absence
