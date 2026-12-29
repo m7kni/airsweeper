@@ -72,38 +72,52 @@ def test_paused_slot_clock(tmp_path, monkeypatch, offset):
     assert [bool(c.encrypted) for c, _ in parts] == [False, False, True]
 
 
-@pytest.mark.parametrize("seconds", [0.96, 0.54])
-def test_dmr_padding_or_truncated_tail(tmp_path, monkeypatch, seconds):
-    # Two 360 ms superframes, with 120 ms of decoder padding at either
-    # end or a short final frame. Neither changes the observed start.
-    calls, _ = _read(tmp_path, monkeypatch, [6, 12], [], [(1, 2, seconds)])
-    assert calls[0].sample == pytest.approx(17400, abs=10)
-    assert calls[0].seconds == seconds and calls[0].basis == "frame"
-
-
-def test_dmr_padding_can_fit_neighbouring_lengths(tmp_path, monkeypatch):
-    # 600 ms can be one padded frame or two with a truncated tail.
-    calls, _ = _read(tmp_path, monkeypatch, [6, 30, 36], [], [(1, 2, 0.6)])
+def test_dmr_incompatible_length_keeps_estimate(tmp_path, monkeypatch):
+    # An extra 240 ms is not normal padding. It cannot justify timing
+    # from two superframes.
+    calls, _ = _read(tmp_path, monkeypatch, [6, 12], [], [(1, 2, 0.96)])
     assert calls[0].basis == "onset" and not calls[0].voice_runs
+    assert calls[0].seconds == 0.96
 
 
-def test_dmr_padding_must_not_choose_shortest_end(tmp_path, monkeypatch):
-    # Both one and two runs from the same start fit. A header excludes the
-    # other start, but cannot identify the end of the file on its own.
-    calls, _ = _read(tmp_path, monkeypatch, [6, 30], [], [(1, f.SOURCE, 0.6)], header=True)
-    assert calls[0].basis == "link" and not calls[0].voice_runs
-
-
-def test_dmr_padding_resolved_by_next_file(tmp_path, monkeypatch):
-    calls, _ = _read(tmp_path, monkeypatch, [6, 30], [], [(1, 2, 0.6), (1, 2, 0.36)])
-    assert [c.sample for c in calls] == pytest.approx([17400, 86520], abs=10)
-    assert [len(c.voice_runs) for c in calls] == [1, 1]
+def test_dmr_truncated_tail(tmp_path, monkeypatch):
+    calls, _ = _read(tmp_path, monkeypatch, [6, 12], [], [(1, 2, 0.54)])
+    assert calls[0].sample == pytest.approx(17400, abs=10)
+    assert calls[0].seconds == 0.54 and calls[0].basis == "frame"
 
 
 def test_dmr_missed_sync_is_not_a_call_boundary(tmp_path, monkeypatch):
     calls, _ = _read(tmp_path, monkeypatch, [6, 18], [], [(1, 2, 0.36), (1, 2, 0.36)])
     assert [(c.sample, c.basis) for c in calls] == [(0, "onset"), (17280, "elapsed")]
     assert not any(c.voice_runs for c in calls)
+
+
+@pytest.mark.parametrize("layout", ["mobile", "mixed", "two slots", "unknown"])
+def test_dmr_mobile_clock(tmp_path, monkeypatch, layout):
+    second = {"two slots": 2, "unknown": 0}.get(layout, 1)
+    files = [(1, 2, 1.8), (second, 3, 0.72)]
+    extra = [6, 12, 18, 24, 30, 48, 54] if layout == "mixed" else []
+    # A separate downlink can itself fit both files. Mixed evidence is
+    # not a licence to choose either of the two clocks.
+    iq, _ = _input(monkeypatch, extra or [6], [], files)
+    rng = np.random.default_rng(7)
+    mobile = np.zeros(6 * 48000, dtype=np.complex64)
+    for start, count in [(26880, 5), (215040, 2)]:
+        for n in range(count):
+            burst = f.dmr_superframe(rng, f.MS_VOICE)[0]
+            at = start + n * 17280
+            mobile[at : at + 1320] = f.dmr_iq(burst)
+    if extra:
+        mobile = np.concatenate([mobile, iq])
+    tx = Transmission(0, len(mobile), 0, "dmr")
+    calls, _ = decoder.decode(decoder.Dsd(), tmp_path, tx, mobile)
+    assert [c.seconds for c in calls] == [1.8, 0.72]
+    if layout == "mobile":
+        assert [c.sample for c in calls] == pytest.approx([26880, 215040], abs=10)
+        assert [c.basis for c in calls] == ["frame", "frame"]
+    else:
+        assert [c.sample for c in calls] == [0, 86400 if extra else 0]
+        assert not any(c.voice_runs for c in calls)
 
 
 def test_joined_runs_keep_one_file_and_all_seconds(tmp_path, monkeypatch):
