@@ -228,6 +228,7 @@ def check(page: Page, viewer: Viewer) -> None:
     if len(detail) != 1 or message not in detail[0] or not spoken(page, DETAIL_ERROR):
         problems.append("the shared detail failure was not announced once")
     assert not problems, "; ".join(problems)
+    page.clock.resume()  # The final accessibility audit needs working timers.
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
@@ -310,3 +311,4 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(undo).to_be_in_viewport()
     expect(page.get_by_role("button", name="Dismiss queue notice", exact=True)).to_be_in_viewport()
     assert not audio_requests, "This check must not request audio"
+    page.clock.resume()

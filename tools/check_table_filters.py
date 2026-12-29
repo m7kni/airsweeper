@@ -25,6 +25,7 @@ from airsweeper.survey import make_survey
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
 from airsweeper.web import create_app
+from tools.viewer.check_player import until
 
 CENTRE = 200_000_000
 RATE = 3_000_000
@@ -124,7 +125,7 @@ def check_signals(page: Page, url: str, folder: Folder) -> None:
     expect(
         page.get_by_role("img", name="Spectrum. Use the table below to filter the signals by text.")
     ).to_be_visible()
-    page.wait_for_function("() => typeof window.nextPulse === 'function'")
+    until(page, "() => typeof window.nextPulse === 'function'")
     queries = []
     page.on(
         "request",
@@ -139,7 +140,7 @@ def check_signals(page: Page, url: str, folder: Folder) -> None:
     # Show more must keep its original pagination, and the response must use the latest edit.
     page.evaluate("window.holdReply = 'api/signals'")
     page.get_by_role("button", name="Show more").click()
-    page.wait_for_function("() => typeof window.releaseReply === 'function'")
+    until(page, "() => typeof window.releaseReply === 'function'")
     field.fill("  [mAtch]  ")
     page.evaluate("window.releaseReply(); window.releaseReply = null")
     expect(frequencies).to_have_text(FREQUENCIES)
@@ -181,11 +182,11 @@ def check_signals(page: Page, url: str, folder: Folder) -> None:
             "UPDATE recording SET state='failed', error='[Fixture] not examined' WHERE name='invented-spare'"
         )
         catalogue.db.execute("UPDATE signal SET best_snr_db=99 WHERE centre_hz=?", (CENTRE,))
-    page.evaluate("""() => {
-      document.activeElement.blur(); scrollTo(0, 0);
-      window.holdReply = 'api/slices'; window.poll = window.nextPulse();
-    }""")
-    page.wait_for_function("() => typeof window.releaseReply === 'function'")
+    page.evaluate("() => { document.activeElement.blur(); scrollTo(0, 0); }")
+    # Scrolling back can put the chart under the pointer. Hover pauses polling.
+    page.mouse.move(0, 0)
+    page.evaluate("() => { window.holdReply = 'api/slices'; window.poll = window.nextPulse(); }")
+    until(page, "() => typeof window.releaseReply === 'function'")
     field.evaluate("node => { window.activeFilter = node; node.focus({preventScroll: true}); }")
     page.evaluate(
         "async () => { window.releaseReply(); window.releaseReply = null; await window.poll; }"
