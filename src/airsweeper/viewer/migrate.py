@@ -9,13 +9,15 @@ import asyncio
 import hashlib
 from collections.abc import Collection
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import psycopg
 from psycopg import AsyncConnection, Connection, sql
 
 from airsweeper.config import ConfigError
-from airsweeper.viewer.settings import Settings
+
+if TYPE_CHECKING:
+    from airsweeper.viewer.settings import Settings
 
 # Existing callers iterate SCHEMAS with the viewer edit role, never the loader role.
 SCHEMAS = {"edit": "viewer", "derived": "viewer_derived"}

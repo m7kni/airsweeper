@@ -1,4 +1,4 @@
-"""Find checked satellite pictures and serve only newly encoded pixels."""
+"""Serve checked satellite and measured amateur pictures as newly encoded pixels."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from starlette.routing import Route
 from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
-from airsweeper.viewer.refresh.pictures import MOST_EDGE, MOST_PIXELS
+from airsweeper.viewer.refresh.pictures import MOST_EDGE, MOST_PIXELS, PPM
 from airsweeper.viewer.settings import Root
 from airsweeper.web.message_feed import PNG
 
@@ -38,14 +38,23 @@ _RUNS = 64
 _CHECKS = 128  # file versions per viewer process
 _PREVIEWS = 32  # at most 360 by 240 pixels each, never full-size images
 _TABLE = "viewer_derived.picture"
-_FIELDS = "a.key,a.recording,a.t,a.frequency,a.source,a.version,a.channel,a.width,a.height,a.frames"
+_FIELDS = """a.key,a.recording,a.t,a.frequency,a.source,a.version,a.channel,a.width,a.height,a.frames,
+    e.snr_db,e.fields->'decoded'->'satellite' AS satellite,
+    coalesce(e.fields->'decoded'->'norad',e.fields->'decoded'->'predicted_norad') AS norad,
+    e.fields->'decoded'->'elevation_deg' AS elevation_deg"""
 # A load can withdraw a picture before the worker sees it. Never serve an old reference then.
 _CURRENT = f"""FROM viewer_derived.picture a
     JOIN radio.event e ON e.id=a.event AND e.event_key=a.key
     JOIN radio.recording r ON r.id=e.recording_id AND r.uid=a.recording
     LEFT JOIN radio.call c ON c.event_id=e.id
-    WHERE NOT {content.ENCRYPTED} AND e.checked='passed' AND e.kind='frame'
-      AND e.fields->'decoded'->>'image'=a.filename"""
+    WHERE NOT {content.ENCRYPTED} AND (
+      (e.checked='passed' AND e.kind='frame' AND a.filename LIKE '%%.png'
+       AND e.fields->'decoded'->>'image'=a.filename)
+      OR (e.kind='signal' AND a.source IN ('SSTV','WEFAX') AND a.filename LIKE '%%.ppm'
+       AND e.fields->'decoded'->>'type'=lower(a.source)
+       AND e.fields->'decoded'->>'certainty'='measured'
+       AND e.fields->'decoded'->>'file'=a.filename
+       AND e.fields->'decoded'->>'sha256'=left(a.filename,64)))"""
 
 
 async def _rows(conn: AsyncConnection, query: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
@@ -55,6 +64,20 @@ async def _rows(conn: AsyncConnection, query: str, params: tuple[Any, ...]) -> l
 
 
 def _published(row: dict[str, Any]) -> dict[str, Any]:
+    for field in ("satellite", "norad", "elevation_deg", "snr_db"):
+        value = row.pop(field, None)
+        if field == "satellite":
+            if (
+                isinstance(value, str)
+                and len(value) <= 48
+                and value.replace("-", "").replace(" ", "").isalnum()
+            ):
+                row[field] = value
+        elif field == "norad":
+            if str(value).isascii() and str(value).isdigit() and len(str(value)) <= 9:
+                row[field] = int(value)
+        elif type(value) in (float, int) and -1000 <= value <= 1000:
+            row[field] = value
     return {**row, "recording": row["recording"].hex, "t": stamp(row["t"])}
 
 
@@ -157,16 +180,28 @@ async def runs(request: Request) -> JSONResponse:
 
 
 def _invalid() -> Problem:
-    return Problem("invalid_picture", "The stored picture is too large, damaged or not a PNG.", 422)
+    return Problem(
+        "invalid_picture",
+        "The stored picture is too large, damaged or in an unexpected format.",
+        422,
+    )
 
 
 @contextmanager
-def _decoded(data: bytearray, size: tuple[int, int]) -> Generator[Image.Image]:
-    """Verify the PNG and decode its pixels, including any transparency."""
+def _decoded(data: bytearray, size: tuple[int, int], name: str) -> Generator[Image.Image]:
+    """Check the reader's raster and decode only its pixels, preserving PNG transparency."""
     if not (
         0 < size[0] <= MOST_EDGE and 0 < size[1] <= MOST_EDGE and size[0] * size[1] <= MOST_PIXELS
     ):
         raise _invalid()
+    if name.endswith(".ppm"):
+        # The amateur reader writes exactly this P6 header and unpadded RGB pixels.
+        header = f"P6\n{size[0]} {size[1]}\n255\n".encode()
+        if not data.startswith(header) or len(data) != len(header) + 3 * size[0] * size[1]:
+            raise _invalid()
+        with closing(Image.frombytes("RGB", size, bytes(data[len(header) :]))) as raster:
+            yield raster
+        return
     try:
         with Image.open(io.BytesIO(data), formats=("PNG",)) as image:
             if image.size != size or getattr(image, "is_animated", False):
@@ -196,7 +231,9 @@ def _decoded(data: bytearray, size: tuple[int, int]) -> Generator[Image.Image]:
 
 @contextmanager
 def _opened(root: Root, name: str, step: files.Step) -> Generator[tuple[int, os.stat_result]]:
-    if not PNG.fullmatch(name):  # a derived row alone is not permission to open a path
+    if not (
+        PNG.fullmatch(name) or PPM.fullmatch(name)
+    ):  # a derived row alone is not permission to open a path
         raise _invalid()
     fd = files._open(root.folder, (name,), step)
     try:
@@ -221,7 +258,7 @@ def _read(fd: int, length: int, name: str, step: files.Step) -> bytearray:
     if len(data) != length:
         raise files._changed()
     step()
-    if hashlib.sha256(data).hexdigest() + ".png" != name:
+    if hashlib.sha256(data).hexdigest() != name[:-4]:
         raise _invalid()
     return data
 
@@ -230,8 +267,8 @@ def _size(row: Mapping[str, Any]) -> tuple[int, int]:
     return row["width"], row["height"]
 
 
-def _render(data: bytearray, size: tuple[int, int], view: str, preview: bool) -> bytes:
-    with _decoded(data, size) as clean:
+def _render(data: bytearray, size: tuple[int, int], name: str, view: str, preview: bool) -> bytes:
+    with _decoded(data, size, name) as clean:
         if preview:
             clean.thumbnail((360, 240))
         if view == "light":
@@ -270,7 +307,7 @@ class _PictureFiles(files.Lane):
             data = _read(fd, info.st_size, name, step)
             if files._version(os.fstat(fd)) != files._version(info):
                 raise files._changed()
-        png = _render(data, size, view, preview)
+        png = _render(data, size, name, view, preview)
         if preview:
             with self._lock:
                 self._previews[key] = png
@@ -293,7 +330,7 @@ class _PictureFiles(files.Lane):
                     self._checks.move_to_end(key)
             if valid is None:
                 try:
-                    with _decoded(_read(fd, info.st_size, name, step), size):
+                    with _decoded(_read(fd, info.st_size, name, step), size, name):
                         pass
                 except Problem as problem:
                     if files._code(problem) != "invalid_picture":

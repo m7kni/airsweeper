@@ -68,13 +68,17 @@ Use `/api/v1/items/KEY/conversation/audio?copy=original` or `copy=cleaned` with 
 
 ## Satellite pictures
 
+Choose **Full resolution** to zoom. Drag the picture or use the arrow keys to pan. **Download PNG** saves the selected colour view at its original dimensions. The viewer shows the satellite, catalogue number, elevation and signal-to-noise ratio when available.
+
+The gallery also indexes measured SSTV and WEFAX pictures. They have no checked frame count. Put the amateur reader's digest-named PPM files in the same read-only folder. The viewer serves their pixels as PNGs.
+
 Set `viewer.roots.pictures` to the read-only folder holding the satellite reader's PNG files. The reader stores a bare digest filename in the search copy, so pictures are looked up directly under `folder`. Supply `prefix` as for the other roots, though these references need no prefix removed. Apply the viewer migrations and let the worker catch up. Stopping the worker or unmounting the pictures does not stop the other screens from using the search copy.
 
 The catalogue reads checked LRPT and HRPT frames from the search copy, not from the file mount. A frame names its processing version and an image with its dimensions and count of checked frames. To show a comparison, the search copy must retain both outputs as separate items. The viewer groups runs with the same recording, tuning, source and start sample, or the same timestamp if neither run has a start sample. It does not decode pictures or recover runs that a loader has replaced.
 
 A picture can also describe its numbered instrument `channel` and a `missing_lines` list in the decoded fields. Each entry gives the zero-based image `row` and the absolute `first` sample and `samples` length in the original recording. Only reported, valid sample ranges become recording links. If that list is absent or unusable, the viewer says it has no line map rather than estimating one.
 
-The gallery and item detail never send stored filenames. On each request the server checks the size, type, dimensions and file digest, then makes a PNG from the visible pixels alone. Light and Heat are alternate displays of those pixels, not additional sensor channels.
+The gallery and item detail never send stored filenames. Before use, the server checks the size, type, dimensions and file digest, then makes a PNG from the visible pixels alone. It can reuse the check and a preview for an unchanged file. Light and Heat are alternate displays of those pixels, not additional sensor channels.
 
 ## Cleaned copies
 

@@ -1,5 +1,8 @@
 """Saved evidence survives a missing recording and a second browser's edits."""
 
+import io
+import json
+import zipfile
 from dataclasses import replace
 from uuid import uuid4
 
@@ -73,6 +76,39 @@ def test_only_full_existing_pairs_and_distinct_members(world: World) -> None:
     reader = world.browser()
     assert not reader.get(LIST).json()["writable"]
     assert reader.post(LIST, json={"name": "Only read", "items": []}).status_code == 403
+
+
+def test_portable_evidence_and_type_guide(world: World) -> None:
+    world.load("example", ("Private decoded text", 1))
+    _, key, rec = world.texts()[0]
+    client = world.browser()
+    note = "One line\n![untrusted](example)"
+    items = [
+        {"entry": "type:dmr", "verified": None, "evidence": note},
+        {
+            "key": key,
+            "recording": rec.replace("-", ""),
+            "verified": False,
+            "evidence": "Check later",
+        },
+    ]
+    book = {"name": "Examples", "items": items}
+    made = client.post(LIST, json=book)
+    assert made.is_success, made.text
+    path = LIST + "/" + made.json()["id"]
+    assert client.get(path).json()["records"][0]["type"] == "dmr"
+    data = client.get(path + "/export?format=md").text
+    assert "    ![untrusted](example)" in data and data.index(note.splitlines()[0]) < data.index(
+        "Check later"
+    )
+    with zipfile.ZipFile(io.BytesIO(client.get(path + "/export?format=zip").content)) as bundle:
+        assert set(bundle.namelist()) == {"collection.md", "collection.json"}
+        assert bundle.read("collection.md").decode() == data
+        assert json.loads(bundle.read("collection.json"))["items"] == items
+        assert all(b"Private decoded text" not in bundle.read(name) for name in bundle.namelist())
+    assert client.get(path + "/export?format=unknown").status_code == 400
+    items[0]["entry"] = "type:unknown-example-type"
+    assert client.post(LIST, json=book).status_code == 400
 
 
 def test_type_counts_and_personal_note(world: World) -> None:
