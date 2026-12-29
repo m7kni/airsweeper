@@ -52,7 +52,8 @@ def test_read_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     safe = {"kind": "call", "encrypted": True, "freq_hz": 145012500}
     private = {"title": "example", "type": None, "id": 77, "path": "/private", "text": "secret"}
 
-    async def page(_: Any, given: Filter, after: str | None, limit: int) -> dict:
+    async def page(_: Any, given: Filter, after: str | None, limit: int, *, sort: str) -> dict:
+        assert sort == "newest"
         assert after is None
         if given == Filter() and limit == 20:
             return {"items": [private | safe]}
@@ -93,7 +94,8 @@ def test_read_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_mcp_search_continuation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cursor = "example-page.12.0." + "a" * 32
 
-    async def page(_: Any, given: Filter, after: str | None, limit: int) -> dict:
+    async def page(_: Any, given: Filter, after: str | None, limit: int, *, sort: str) -> dict:
+        assert sort == "newest"
         assert given == Filter(kinds=("signal",)) and limit == 2
         if after is None:
             return {"items": [], "after": cursor}
