@@ -17,14 +17,14 @@ import uvicorn
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from airsweeper import __version__, diagnostics
 from airsweeper.config import Viewer
-from airsweeper.viewer import api, openapi, worker
+from airsweeper.viewer import api, openapi, paging, worker
 from airsweeper.viewer.access import Access
 from airsweeper.viewer.api.events import Notices
 from airsweeper.viewer.api.health import healthz, readyz
@@ -155,6 +155,26 @@ class StopWhenDropped:
             await asyncio.gather(watch, work, return_exceptions=True)
 
 
+class _PagingKey:
+    """Keep concurrently served viewers' page and follow markers separate."""
+
+    def __init__(self, app: ASGIApp, key: bytes) -> None:
+        self.app = app
+        self.key = key
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        with paging._KEY.set(self.key):
+            await self.app(scope, receive, send)
+
+
+class _Assets(StaticFiles):
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if "etag" in response.headers:
+            response.headers["cache-control"] = "private, no-cache"
+        return response
+
+
 def create_app(settings: Settings, *, notices: Notices | None = None) -> ASGIApp:
     """Handlers find the pools at request.app.state.db and the settings at .settings."""
 
@@ -211,6 +231,8 @@ def create_app(settings: Settings, *, notices: Notices | None = None) -> ASGIApp
         )
 
     middleware = [Middleware(WriteCheck), Middleware(StopWhenDropped)]
+    if settings.paging_key is not None:
+        middleware.insert(0, Middleware(_PagingKey, key=settings.paging_key))
     if settings.auth or settings.rate_limits:
         middleware.insert(0, Middleware(Access, policy=settings.auth, limits=settings.rate_limits))
     app = Starlette(
@@ -218,7 +240,7 @@ def create_app(settings: Settings, *, notices: Notices | None = None) -> ASGIApp
             *probes,
             Route("/client.json", client),
             Mount(api.PREFIX, routes=api_routes, middleware=[Middleware(SchemaGate)]),
-            Mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True)),
+            Mount("/", _Assets(directory=Path(__file__).parent / "static", html=True)),
         ],
         middleware=middleware,
         exception_handlers={cls: observe_problem(handler) for cls, handler in HANDLERS.items()}
