@@ -91,3 +91,21 @@ def test_reject_unrelated_traffic_and_noise() -> None:
     assert not examine(make_dmr_base(rng, 1.5))
     noise = rng.standard_normal((48_000, 2), np.float32).view(np.complex64).ravel()
     assert not examine(noise)
+
+
+@pytest.mark.parametrize("inverted", [False, True])
+def test_short_control_between_repeated_control_blocks(
+    monkeypatch: pytest.MonkeyPatch, inverted: bool
+) -> None:
+    from airsweeper.synth import dmr_data, fourfsk
+
+    # Replace idle traffic with identical control blocks whose symbols favour
+    # one side of the carrier. Only the sync gives an unbiased centre.
+    monkeypatch.setattr(dmr_data, "DATA_IDLE", fourfsk.CSBK)
+    monkeypatch.setattr(dmr_data, "IDLE", fourfsk.csbk(17, np.zeros(64, np.uint8)))
+    rng = np.random.default_rng(5)
+    iq = short_control(rng, 1 << 24)
+    iq += 0.25 * rng.standard_normal((iq.size, 2), np.float32).view(np.complex64).ravel()
+    iq *= np.exp(2j * np.pi * 410 * np.arange(iq.size) / 48_000)
+    (result,) = examine(iq.conj() if inverted else iq)
+    assert result.certainty == Certainty.DECODED and not result.content

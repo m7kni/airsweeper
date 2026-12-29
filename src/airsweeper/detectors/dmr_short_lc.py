@@ -72,7 +72,7 @@ def _checked(fm: NDArray[np.floating]) -> bool:
 
 class ShortLink:
     name = "dmr-short-lc"
-    version = 2
+    version = 3
     scope: Literal["channel"] = "channel"
     types = ("dmr-short-lc",)
     needs: tuple[str, ...] = ()
@@ -91,7 +91,15 @@ class ShortLink:
         if abs(bank.centre) > 3125 or len(bank.iq) < 0.1 * bank.rate:
             return
         fm = listen_dmr._discriminator(bank.iq, bank.rate)
-        if _checked(fm - bank.centre):
+        # Repeated control blocks can pull the mean towards one symbol.
+        # Exact base syncs give the carrier independently of the payload.
+        offsets = [
+            offset
+            for _, name, errors, offset, _ in listen_dmr._hits(fm)
+            if name.startswith("base") and not errors and abs(offset) <= 3125
+        ]
+        centre = float(np.median(offsets)) if len(offsets) >= 2 else bank.centre
+        if _checked(fm - centre):
             facts = {"symbol_rate": 4800, "check": CHECK}
             yield Evidence(self.types[0], Certainty.DECODED, facts=facts)
 

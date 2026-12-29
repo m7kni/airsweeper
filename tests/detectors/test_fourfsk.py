@@ -278,3 +278,29 @@ def test_dmr_terminator(
     iq = fourfsk.dmr_iq(fourfsk.dmr_downlink(rng, [end] * 5, [other] * 5))
     found = SYNC_READERS["dmr"](receive(iq))
     assert found and found[0].evidence.facts.get("carries") == expected
+
+
+@pytest.mark.parametrize("checked", [False, True])
+@pytest.mark.parametrize("inverted", [False, True])
+def test_dmr_polarity_with_repeated_false_colour_votes(checked: bool, inverted: bool) -> None:
+    from airsweeper.detectors.fourfsk import SYNC_READERS
+    from airsweeper.synth import fourfsk as tx
+
+    rng = np.random.default_rng(2)
+    if checked:
+        payload = tx.csbk(17, np.zeros(64, np.uint8))
+        burst = tx.dmr_data(tx.CSBK, payload, tx.BS_DATA)
+    else:
+        burst = tx.dmr_data(tx.DATA_IDLE, tx.IDLE, tx.BS_DATA)
+    blocks = [burst.copy() for _ in range(20)]
+    for block in blocks[:8]:
+        block[98:102] ^= 1  # Leave twelve readable slot types.
+    # Distort the ends of three sync words to resemble embedded signalling
+    # upside down. Each contributes five votes, giving 15/70 against 12/20.
+    # With checked control blocks even 30/70 must lose.
+    for block in blocks[12 : 18 if checked else 15]:
+        block[[111, 152, 153]] ^= 1
+    iq = tx.dmr_iq(tx.dmr_downlink(rng, blocks[::2], blocks[1::2]))
+    found = SYNC_READERS["dmr"](receive(iq.conj() if inverted else iq))
+    assert found and found[0].evidence.certainty == Certainty.DECODED
+    assert found[0].evidence.facts["carries"] == ("control" if checked else "idle")
