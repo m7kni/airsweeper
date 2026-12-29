@@ -64,7 +64,7 @@ def check(page: Page, viewer: Viewer) -> None:
         copy,
         keys["ex-lamp-three.mp3"],
     ]
-    transcript(page, viewer, keys["ex-lamp-three.mp3"])
+    transcript(page, viewer, keys["ex-lamp-three.mp3"], keys["ex-lamp-one.mp3"])
     visit(page, viewer, f"#/calls?item={keys['ex-tuned-first-400.mp3']}")
     expect(box).to_contain_text("1 reception, 1 transmission")
     expect(box).to_contain_text("3 tunings in 1 recording")
@@ -75,7 +75,7 @@ def check(page: Page, viewer: Viewer) -> None:
     box.scroll_into_view_if_needed()
 
 
-def transcript(page: Page, viewer: Viewer, key: str) -> None:
+def transcript(page: Page, viewer: Viewer, key: str, neighbour: str) -> None:
     """Seek a timed turn, correct and undo, then play the regrouped conversation."""
     assert viewer.audio
     tone(viewer.audio / "ex-lamp-three.mp3", 10)
@@ -113,6 +113,18 @@ def transcript(page: Page, viewer: Viewer, key: str) -> None:
     page.locator("#toast").get_by_role("button", name="Undo").click()
     expect(saved).to_have_count(0)
     expect(turn).to_contain_text("bring the lantern")
+
+    visit(page, viewer, f"#/calls?item={neighbour}")
+    expect(line(page, neighbour)).to_have_attribute("aria-current", "true")
+    turn.get_by_role("button", name="Edit transcript").click()
+    dialog.get_by_role("textbox").fill("carry another lantern")
+    dialog.get_by_role("button", name="Save").click()
+    expect(turn, "The neighbouring correction did not appear").to_contain_text(
+        "carry another lantern"
+    )
+    expect(turn).to_contain_text("bring the lantern")
+    page.locator("#toast").get_by_role("button", name="Undo").click()
+    expect(turn).not_to_contain_text("carry another lantern")
     load(viewer)
     page.reload()
     page.locator("#panel").get_by_role("button", name="Play conversation", exact=True).click()
