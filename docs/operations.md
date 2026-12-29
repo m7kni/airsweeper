@@ -347,10 +347,12 @@ Choose a channel width of 22, 180 and 49 kHz respectively. They report no
 identity or physical reading. A missing interval means the reader could not
 confirm the next packet in the expected window.
 
-The repeated block reader names a weekly heating programmer only if all
-seven days contain three valid on/off pairs in time order. It keeps the
-result measured and reports no timetable or maker. Real recordings tested
-block detection. Only synthetic recordings verified the programme label.
+The repeated block reader names a weekly heating programmer when all
+seven days contain three valid on/off pairs in time order, or when at most
+92 of the 336 programme bits differ from a published factory setting.
+It keeps the result measured and reports no timetable or maker. Real and
+synthetic recordings tested the factory setting. Synthetic recordings
+also tested other valid programmes.
 
 The slotted reader learns forms within a cut. Slots start at zero. Only the
 first slot of the short schedule has two states. They are labels for a bit

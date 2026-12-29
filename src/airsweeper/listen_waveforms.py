@@ -1,7 +1,8 @@
 """Empirical burst formats. No integrity check is known.
 
 The seven daily blocks match the factory programme in the EPH Controls
-R37-RF manual. One distinct programme cannot establish the maker.
+R37-RF manual. The approximate match only targets units on that factory
+programme. One distinct programme cannot establish the maker.
 
 The high tone or mark is one. Decisions are packed MSB first with the exact
 bit count.
@@ -13,7 +14,7 @@ import numpy as np
 from scipy import ndimage, signal
 
 NAME = "listen_waveforms"
-VERSION = 3
+VERSION = 4
 MODES = (
     "slotted-fsk",
     "countdown-fsk",
@@ -191,10 +192,20 @@ def _countdown(x):
             yield at, bits, n, confidence
 
 
+# EPH Controls R37-RF manual, factory settings in ten-minute steps.
+_WEEKEND = [73, 100, 120, 120, 170, 230]
+_WEEKDAY = [63, 83, 120, 120, 163, 223]
+_FACTORY = np.unpackbits(np.array(_WEEKEND + _WEEKDAY * 5 + _WEEKEND, dtype="u1"))
+
+
 def _weekly_programme(bits):
     # After training, sync and 14 header octets come seven days of three
     # on/off pairs. The tens give the hour, the units count ten-minute steps.
     days = np.packbits(bits[192:]).reshape(7, 6)
+    # Under one in 10,000 random repeated patterns matched this closely
+    # in simulation, even with the same six bytes on all seven days.
+    if np.count_nonzero(bits[192:] != _FACTORY) <= 92:
+        return True
     return np.all(days <= 235) and np.all(days % 10 <= 5) and np.all(days[:, 1:] >= days[:, :-1])
 
 

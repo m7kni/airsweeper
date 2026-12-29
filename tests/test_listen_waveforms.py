@@ -347,3 +347,24 @@ def test_e9ca_recentres_a_displaced_transmission():
     _add(iq, 100000, 0.05, wave * np.exp(2j * np.pi * 27000 * np.arange(len(wave)) / 100000))
     [(_, check, row)] = listen_fields.packets(iq, 100000, "e9ca")
     assert check == "CRC-16/CMS" and row["body_length"] == 23 and "type" not in row
+
+
+@pytest.mark.parametrize("errors", [84, 92, 93])
+def test_noisy_factory_programme(errors):
+    # R37-RF manual, default weekend and weekday programmes.
+    weekend = [73, 100, 120, 120, 170, 230]
+    weekday = [63, 83, 120, 120, 163, 223]
+    bits, _ = _block(programme=weekend + weekday * 5 + weekend)
+    # Repeat twelve wrong decisions per day so the repetition gate
+    # still sees a strong signal. Add independent errors at the limit.
+    days = bits[192:].reshape(7, 48)
+    indexes = np.random.default_rng(54).permutation(48)
+    days[:, indexes[:12]] ^= 1
+    days[-1, indexes[12 : 12 + errors - 84]] ^= 1
+    iq = _noise(100000, 1)
+    _add(iq, 100000, 0.2, gfsk(bits, 10, 100000, 20000, 0))
+    [(_, check, row)] = listen_fields.packets(iq, 100000, "repeated-block-fsk")
+    assert check is None and row["certainty"] == "measured"
+    assert row["decoded"]["type"] == (
+        "Weekly heating programmer" if errors <= 92 else "Repeated block FSK"
+    )
