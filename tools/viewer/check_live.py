@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
-from typing import Any
+from typing import Any, Literal
 
 import psycopg
 from playwright.sync_api import Page, expect
@@ -42,9 +42,7 @@ class Radios(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server: Radios
-
-    def log_message(self, *args: Any) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def reply(self, body: dict, code: int = 200) -> None:
@@ -55,6 +53,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         peer = self.server
+        assert isinstance(peer, Radios)
         if peer.off:
             if self.path != "/v1/status" or not peer.close_status:
                 self.reply({}, 503)
@@ -88,7 +87,7 @@ class Handler(BaseHTTPRequestHandler):
                     db = [level for level in db for _ in range(4)]
                     db[1024:1026] = [-10, -110]  # the same display pixel must retain the peak
                     row = {"low_hz": 99000000, "high_hz": 101000000, "db": db}
-                    if n % 2:
+                    if self.path == "/v1/radios/A/events":
                         row["mean"] = [level - 16 for level in db]
                     self.wfile.write(f"event: spectrum\ndata: {json.dumps(row)}\n\n".encode())
                     n += 1
@@ -97,6 +96,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         peer = self.server
+        assert isinstance(peer, Radios)
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/v1/radios/A/tune":
             if peer.a.get("recording") and "gain" in body:
@@ -167,7 +167,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
     saved = where(viewer, keys(viewer)["ex-night-early.mp3"])
     key, uid = saved.split()
 
-    def press(name: str | re.Pattern, role: str = "button") -> None:
+    def press(name: str | re.Pattern, role: Literal["button", "link"] = "button") -> None:
         target = page.get_by_role(role, name=name, exact=isinstance(name, str))
         expect(target).to_be_enabled()
         if keyboard:
@@ -192,7 +192,9 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         peer.close_status = True
         with page.expect_request(status) as opened:
             press("Live radio", "link")
-        live_status = opened.value.response().json()
+        reply = opened.value.response()
+        assert reply is not None
+        live_status = reply.json()
         assert live_status["available"] is False
         assert live_status["reason"] != home_status["reason"]
         until(
@@ -205,14 +207,16 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         )
         with page.expect_request(status) as poll:
             page.clock.fast_forward("00:01:00")
-        assert poll.value.response().json()["available"] is False, (
-            "automatic poll recovered before activation"
-        )
+        reply = poll.value.response()
+        assert reply is not None
+        assert reply.json()["available"] is False, "automatic poll recovered before activation"
         # With timers still paused, only the real button can make this request.
         with page.expect_request(status) as manual:
             peer.off = False
             press("Check again")
-        assert manual.value.response().json()["available"] is True
+        reply = manual.value.response()
+        assert reply is not None
+        assert reply.json()["available"] is True
         peer.close_status = False
         page.clock.resume()
         freq = page.get_by_label("Frequency (MHz)")
@@ -221,6 +225,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         page.keyboard.type("100.125")
         press("Tune")
         expect(page.locator("#view canvas")).to_be_visible()
+        expect(page.get_by_text("Peak and mean · newest at the top")).to_be_visible()
         palette = page.get_by_label("Live palette")
         expect(palette).to_be_visible()
         if keyboard:
