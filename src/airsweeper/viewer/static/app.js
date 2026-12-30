@@ -192,6 +192,12 @@ function startHeader() {
     keep({ theme });
     drawTheme();
   });
+  const header = $("#top");
+  const publishHeight = () => {
+    document.documentElement.style.setProperty("--top-height", `${header.getBoundingClientRect().height}px`);
+  };
+  publishHeight();
+  new ResizeObserver(publishHeight).observe(header, { box: "border-box" });
 }
 
 command("search", () => {

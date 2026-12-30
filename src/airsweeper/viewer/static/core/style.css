@@ -25,12 +25,16 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html { scroll-padding: 70px 0 90px; }
+html {
+  --top-height: 56px;
+  --sticky-top-height: var(--top-height);
+  scroll-padding: calc(var(--sticky-top-height) + 14px) 0 90px;
+}
 body {
   margin: 0; min-height: 100vh; background: var(--page); color: var(--ink);
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
   --panel-width: 410px;
-  display: grid; grid-template: "top top top" 56px "side main panel" 1fr / var(--side-width, 224px) minmax(0, 1fr) var(--panel-space, 0px);
+  display: grid; grid-template: "top top top" minmax(56px, auto) "side main panel" 1fr / var(--side-width, 224px) minmax(0, 1fr) var(--panel-space, 0px);
 }
 a { color: var(--link); }
 h1, h2, h3, p, dl, dd, ul, ol, figure { margin: 0; padding: 0; }
@@ -65,7 +69,7 @@ h1:focus, #main:focus, #panel h2:focus { outline: none; }
 .zone { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
 #menub { display: none; }
 #side {
-  grid-area: side; position: sticky; top: 56px; height: calc(100vh - 56px); overflow: auto;
+  grid-area: side; position: sticky; top: var(--top-height); height: calc(100vh - var(--top-height)); overflow: auto;
   background: var(--surface); border-right: 1px solid var(--grid); padding: 12px 10px 90px;
 }
 .ng { margin-bottom: 12px; }
@@ -234,7 +238,7 @@ td .btn.link { min-height: 0; padding: 0; }
 
 /* Details, player bar, notices and dialogs */
 #panel {
-  width: var(--panel-width); position: fixed; right: 0; top: 56px; bottom: 0; overflow: auto;
+  width: var(--panel-width); position: fixed; right: 0; top: var(--top-height); bottom: 0; overflow: auto;
   background: var(--surface); border-left: 1px solid var(--grid); padding: 14px 18px 110px; overflow-wrap: anywhere;
 }
 #panel h2 { font-size: 18px; margin: 10px 0; }
@@ -339,9 +343,9 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
 @media (max-width: 900px) {
   body { display: block; }
   #menub { display: inline-flex; }
-  #side { position: fixed; left: 0; top: 56px; bottom: 0; width: 250px; z-index: 50; height: auto; visibility: hidden; transform: translateX(-100%); }
+  #side { position: fixed; left: 0; bottom: 0; width: 250px; z-index: 50; height: auto; visibility: hidden; transform: translateX(-100%); }
   .menu-open #side { visibility: visible; transform: none; box-shadow: var(--shadow); }
-  .menu-open #shade { display: block; position: fixed; inset: 56px 0 0; background: #0006; z-index: 45; }
+  .menu-open #shade { display: block; position: fixed; inset: var(--top-height) 0 0; background: #0006; z-index: 45; }
   #top { min-height: 56px; }
   #player { left: 0; }
   .two { grid-template-columns: minmax(0, 1fr); }
@@ -430,6 +434,8 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   .keys kbd { display: inline-block; max-width: 100%; white-space: normal; line-height: 1.5; }
 }
 @media (max-height: 480px) and (max-width: 640px) {
+  /* The header scrolls away here, so do not reserve its height in the sticky stack. */
+  html { --sticky-top-height: 0px; }
   #top { position: relative; }
 }
 /* Give the page the short viewport. Only the active player keeps a dock. */
