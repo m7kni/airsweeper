@@ -304,6 +304,24 @@ def exercise(page: Page, viewer: Viewer, keyboard_only: bool) -> None:
     scroll_to(nav, "start")
     fit(nav.evaluate(HIT), "Quick links: navigation is covered at short height")
 
+    # Give the short viewport a wrapped header without depending on the host's font or time zone.
+    double_text(page.locator("#top .brand"))
+    header = page.locator("#top")
+    assert header.evaluate("""node =>
+      node.querySelector('#themeb').offsetTop > node.querySelector('#menub').offsetTop + 30
+    """), "Expected the header to wrap at 320px"
+    until(page, "async () => { await new Promise(requestAnimationFrame); return true; }")
+    scroll_to(nav, "start")
+    bounds = nav.evaluate("""node => {
+      const {top, height} = node.getBoundingClientRect();
+      return {headerBottom: document.querySelector('#top').getBoundingClientRect().bottom,
+        scrollPaddingTop: getComputedStyle(document.documentElement).scrollPaddingTop,
+        linkCentre: top + height / 2, playerTop: document.querySelector('#player').getBoundingClientRect().top};
+    }""")
+    print(f"Quick links below a wrapped header: {bounds}", flush=True)
+    fit(nav.evaluate(HIT), "Quick links: navigation is covered at short height")
+    shot("search-short-quick-links", full=False)
+
     # These charts deliberately keep two-dimensional data, but their label boxes must grow.
     resize(page, 640, 1024)
     events = timeline_fixture(viewer)
