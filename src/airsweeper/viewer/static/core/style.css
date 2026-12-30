@@ -434,15 +434,16 @@ html:has(.live-mix + #player) { --open-live-mix: calc(var(--live-mix-height, 0px
 @media (max-height: 480px) and (max-width: 640px) {
   #top { position: relative; }
 }
-/* Give the page the short viewport. Only the active player keeps a dock. */
+/* Keep the player compact and let exports flow in short or narrow windows. */
 @media (max-height: 480px), (max-width: 360px) {
   body:has(#player:not([hidden])) { padding-bottom: var(--player-height, 134px); }
   #player { max-height: 50dvh; overflow: auto; align-content: start; }
+  /* The export tray is in flow at these sizes, even on a wide screen. */
+  html:has(#exports) { --open-exports: 0px; }
 }
 @media (max-height: 480px) and (max-width: 640px), (max-width: 360px) {
   /* The fixed details panel covers in-flow navigation. Keep More reachable above it. */
   html:has(#panel[hidden]) { --bottom-height: 0px; }
-  html:has(#exports) { --open-exports: 0px; }
   html:has(#panel[hidden]) #bottom { position: static; min-height: 58px; height: auto; }
   #main { padding-bottom: calc(var(--open-live-mix, 0px) + var(--mobile-notice, 0px) + 32px); }
 }
