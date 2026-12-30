@@ -164,6 +164,7 @@ def main() -> None:
             "2",
         ]
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+        failed = False
         try:
             for _ in range(360):
                 if process.poll() is not None:
@@ -178,12 +179,15 @@ def main() -> None:
             container = docker("inspect", "--format", "{{.Id}}", name)
             owned = volumes(container)
             exercise(url, args.shots)
+        except BaseException:
+            failed = True
+            raise
         finally:
             if process.poll() is None:
                 process.send_signal(signal.SIGINT)
             result = process.wait(timeout=90)
             log.seek(0)
-            if result:
+            if failed or result:
                 print(log.read()[-1400:])
         assert result == 0
         removed(container, owned)

@@ -471,8 +471,14 @@ def test_links_caps_final_step_to_remaining_want(
     assert sizes[-1] < 1500, f"final Links step over-fetched: {sizes}"
 
 
-def test_trunked_busy_history(world: World) -> None:
+def test_trunked_busy_history(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Before the first refresh, each section is bounded and repeatable."""
+    # This tests the 10,000-row section cap and cursors, not the 0.65 s wall-clock
+    # deadline. test_frames_count_progress_under_load checks the deadline path.
+    from airsweeper.viewer.api import trunked as trunked_api
+    from airsweeper.viewer.query.walk import Clock
+
+    monkeypatch.setattr(trunked_api, "Clock", lambda _: Clock(30.0))
     made = trunked.recording("ex-busy")
     made.heard("dmr", 0, decoded={"type": "early", "slot": 1, **trunked.GROUP_FIELDS})
     trunked.install(world.pg, world.folder, made, replica=True)
