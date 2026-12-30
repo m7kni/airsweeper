@@ -174,6 +174,18 @@ def test_timeline_first_rows_include_continuation_time(monkeypatch: pytest.Monke
     assert "marker=held" in viewer.get.call_args.args[0]
 
 
+@pytest.mark.parametrize(("name", "field"), [("map", "points"), ("messages", "items")])
+def test_sparse_page_first_rows(name: str, field: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    viewer = MagicMock()
+    reply = viewer.get.return_value
+    empty = {field: [], "complete": False, "after": "next", "marker": "held", "searched_back_to": "t"}
+    reply.json.side_effect = [empty, {field: [{"text": "example"}], "marker": "held"}]
+    ticks = iter([0.0, 0.7, 0.8, 1.6])
+    monkeypatch.setattr(scale.screens, "time", MagicMock(perf_counter=lambda: next(ticks)))
+    assert scale.screens.read(viewer, name, "", 100) == 1600
+    assert viewer.get.call_args.args[0].endswith("?after=next")
+
+
 def test_timeline_requires_progress_and_keeps_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     viewer = MagicMock()
     empty = {"items": [], "after": "next", "marker": "held", "searched_back_to": "earlier"}
