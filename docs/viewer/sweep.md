@@ -34,6 +34,7 @@ The **Main** and **Sensitive** scans can both report a signal. **Side by side** 
 ## Read the evidence
 
 * Confidence is how the survey named a signal. A decoder lock, a waveform measurement and a likely name from the band have different strengths. A check is a separate result. A missing check says nothing about whether a decoder would pass it.
+* The signal list and history show warnings for disputed identification, possible receiver interference, an experimental detector's confidence limit and a possible type. Expand an observation to see its own warning if clipping means it may be an overload product. These warnings do not establish the source of a signal.
 * First and last are the starts of visits in which the survey heard the signal. The share counts those visits once each out of analysed visits covering the frequency in that scan. **On air** is the survey's estimate of time active within observations. Missing coverage leaves the share unknown.
 * **Only** means exactly one radio reported a hit. Other radios may have missed the signal or never visited that frequency. The list subtracts the second radio's peak level from the first. **Radio comparison** instead takes the median difference of the two mean traces at a common tuning. It needs at least two bins where either mean exceeds 10 dB above the floor. The visits may have taken place at different times.
 * **Plan** shows how many planned visits have analysis results. An absent plan or an unchecked loss is unknown. The saved plan may cover only one stage.
@@ -60,7 +61,7 @@ Install the search extra and run `airsweeper viewer migrate` with the viewer set
 airsweeper viewer import-sweep DATA --config viewer.toml
 ```
 
-The command reads `DATA/catalogue.db` without changing it. It uses the survey's own band plan and reads saved traces from `DATA/spectra`. A missing trace leaves a gap. An unreadable trace stops the import. The command uses the viewer's edit connection to publish all the rows together and prints the snapshot ID. Repeating an unchanged import returns the same ID without adding rows. Changes to the results, saved spectra, band plan or sample availability can produce a new snapshot. Earlier links still open the earlier snapshot. Keep the source for reimport after rebuilding the derived tables. A backup of viewer edits does not include them.
+The command reads `DATA/catalogue.db` without changing it. It uses the survey's own band plan and reads saved traces from `DATA/spectra`. A missing trace leaves a gap. An unreadable trace stops the import. The command uses the viewer's edit connection to publish all the rows together and prints the snapshot ID. Repeating an unchanged import returns the same ID without adding rows. Changes to the results, saved spectra, band plan or sample availability can produce a new snapshot. Reimport a survey to include its identification warnings and corrected on-air estimates. Earlier links still open the earlier snapshot. Keep the source for reimport after rebuilding the derived tables. A backup of viewer edits does not include them.
 
 ## Find the source recording
 
@@ -86,7 +87,9 @@ The API serves `/api/v1/detectors`, `/api/v1/harvest` and `/api/v1/register?hz=4
 
 ## What the import keeps
 
-One catalogue supplies one main scan. Each recording counts as one visit. Plan lists recorded visits, not a prediction of how many were due. For each signal the strongest observation in a visit supplies its level above the noise and its share of time on air. The list averages these shares. A passed check needs decoded evidence for the chosen type and a checksum or error-correcting code. The importer does not copy messages, detector fault text or register entries. Radio comparison uses the latest saved mean trace for each receiver at each tuning.
+One catalogue supplies one main scan. Each recording counts as one visit. Plan lists recorded visits, not a prediction of how many were due. For each signal the strongest observation in a visit supplies its level above the noise. Its on-air share normally comes from that observation. If samples were lost, disjoint timed observations can contribute to the same visit's share; overlapping or untimed observations do not add extra time. The list averages the visit shares. A passed check needs decoded evidence for the chosen type and a checksum or error-correcting code. The importer does not copy messages, detector fault text or register entries. Radio comparison uses the latest saved mean trace for each receiver at each tuning.
+
+The signal list and history API replies may include `disputed`, `suspect`, `capped` and `hint` from the saved observations. Observation details may include `signal_disputed`, `hint` and `possible_overload`. Older snapshots may lack these fields.
 
 The [table definitions](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/viewer/sql/derived/0069_sweep.sql) describe the snapshot. The importer accepts up to 100,000 recordings.
 
