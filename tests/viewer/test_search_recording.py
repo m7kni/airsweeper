@@ -1,13 +1,17 @@
 """Bound the work of making one recording searchable on a monthly replica."""
 
 import asyncio
+from datetime import timedelta
 
 import pytest
 from psycopg import AsyncConnection, AsyncCursor
 
 from airsweeper.harvest import leases, replica
-from airsweeper.viewer import migrate
+from airsweeper.viewer import migrate, paging
 from airsweeper.viewer.edits import boundaries, items
+from airsweeper.viewer.query.filter import Filter
+from airsweeper.viewer.query.match import Match
+from airsweeper.viewer.query.walk import bounds
 from airsweeper.viewer.refresh import rules, search_items
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -46,6 +50,46 @@ def _monthly(pg) -> None:
         ANALYZE hot_event; ANALYZE frame; ANALYZE recording;""",
         prepare=False,
     )
+
+
+def test_page_edge_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg, dsn = postgres
+    _monthly(pg)
+    # The last event number belongs to a frame. The oldest and newest times
+    # belong to the other table. The page must include all three boundaries.
+    pg.execute("""UPDATE hot_event SET t=t+interval '1 second' *
+        CASE WHEN sample_start=1 THEN -1 ELSE 1 END WHERE sample_start IN (1,2)""")
+    expected = pg.execute("SELECT min(t),max(t),max(id) FROM event").fetchone()
+    execute = AsyncConnection.execute
+    work = 0
+
+    def reads(node):
+        own = node["Actual Loops"] * (node["Actual Rows"] + node.get("Rows Removed by Filter", 0))
+        return own + sum(reads(child) for child in node.get("Plans", []))
+
+    async def measure(conn, query, *args, **kwargs):
+        nonlocal work
+        plan = await execute(
+            conn, "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query, *args, **kwargs
+        )
+        row = await plan.fetchone()
+        assert row is not None
+        work += reads(row[0][0]["Plan"])
+        return await execute(conn, query, *args, **kwargs)
+
+    async def page():
+        async with await AsyncConnection.connect(dsn.read_text()) as conn:
+            await conn.execute("SET search_path=radio,public")
+            monkeypatch.setattr(AsyncConnection, "execute", measure)
+            first = await paging.page(conn, limit=1)
+            marker = paging._open(first.marker).marker
+            edges = await bounds(conn, Match(Filter(), marker))
+            assert edges is not None
+            newest, oldest = edges
+            return oldest, newest.t - timedelta(microseconds=1), marker
+
+    assert asyncio.run(page()) == expected
+    assert 0 < work < 500, "page boundaries scanned unrelated events"
 
 
 def test_saved_boundary_work(postgres) -> None:
