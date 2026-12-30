@@ -192,7 +192,9 @@ function build(view, ctx, source) {
     throw new Error("Check the linked raw clip.");
   }
   const startView = { ...(item ? fitView(around(item), bounds) : bounds), ...range };
-  let area = startView, shown = blank(), marks = [], previousHits = "", settingClip;
+  let area = startView, shown = blank(), marks = [], settingClip;
+  let previousHits = "", dismissedHits = "", hoverTimer;
+  let visibleBands = [];
   let layers = overlayFilters(ctx.filters), settings = pictureSettings(ctx.filters);
   let active, flight, timer, readTiles, metadata, metadataWork, mediaError = "", drag;
   let anchorClips = [], clipInfo, clipWork;
@@ -212,7 +214,9 @@ function build(view, ctx, source) {
   const spectrumState = h("span", { class: "badge", role: "status" }, SOURCE.none);
   const message = h("p", { class: "quiet small wb-media" });
   const overlayState = h("p", { class: "quiet small", role: "status" });
-  const hover = h("div", { class: "wb-hover quiet small" });
+  const hover = h("div", { class: "wb-hover small" });
+  const bandBody = h("div", { class: "wb-table" });
+  const bandList = h("details", { class: "wb-bands", hidden: true, open: true }, h("summary", {}, "UK band plan in this view"), bandBody);
   const picked = h("div", { class: "wb-picked" });
   const list = h("div", { class: "wb-table" });
   const help = h("p", { id: "wb-keys", class: "quiet small" }, "Drag to move or choose Zoom box. With Reference, click then move to compare times, harmonics and sidebands. Or press Space to pin, then use arrows. Scroll to pan; Shift + scroll to zoom. Use arrow keys to pan, + or − to zoom, and Enter to reach the visible items.");
@@ -316,7 +320,7 @@ function build(view, ctx, source) {
       button("−", () => zoom(2), { aria: "Zoom out" }),
       button("Everything", () => move(bounds))),
     control("Zoom axis", [["Both", "Both"], ["Frequency", "Frequency"], ["Time", "Time"]], zoomAxis, (value) => { zoomAxis = value; }),
-    h("label", {}, h("input", { type: "checkbox", on: { change: (e) => { uk = e.target.checked; paintMarks(); } } }), " UK band plan"),
+    h("label", {}, h("input", { type: "checkbox", on: { change: (e) => { uk = e.target.checked; updateBands(); paintMarks(); } } }), " UK band plan"),
     (item || range) && button(range ? "Back to the linked range" : "Back to the item", () => move(startView)), rawButton, measure),
   h("details", { class: "card wb-settings", open: true }, h("summary", {}, "Picture settings"),
     h("div", { class: "wb-controls" },
@@ -328,7 +332,7 @@ function build(view, ctx, source) {
     h("div", { class: "wb-chart" }, scaleT, plot, scaleF, hover, slice.element), gaps,
     h("div", { class: "wb-legend small" }, h("span", {}, "Frequency (MHz) · time from recording start (s)"),
       h("span", { class: "wb-raw-key" }, "Raw clip outline"), h("span", { class: "wb-density-key" }, "Item density")),
-    message, help,
+    bandList, message, help,
     source.storage && rate && cut("Download visible range (SigMF tar)", recording, item?.key, () => ({
       ...samples(area, rate), low: Math.ceil(area.f0), high: Math.floor(area.f1),
       clip: area === startView && linkedClip ? linkedClip : settingClip?.id,
@@ -362,6 +366,23 @@ function build(view, ctx, source) {
     colour();
   }
 
+  function updateBands() {
+    bandList.hidden = !uk;
+    if (!uk) {
+      visibleBands = [];
+      bandBody.replaceChildren();
+      return;
+    }
+    const next = (source.uk_bands || []).filter((band) => band.low_hz < area.f1 && band.high_hz > area.f0);
+    if (bandBody.hasChildNodes() && next.length === visibleBands.length && next.every((band, index) => band === visibleBands[index])) return;
+    visibleBands = next;
+    bandBody.replaceChildren(next.length ? h("table", { "aria-label": "UK band plan" },
+      h("thead", {}, h("tr", {}, ["Band", "Frequency range"].map((text) => h("th", { scope: "col" }, text)))),
+      h("tbody", {}, next.map((band) => h("tr", {}, h("th", { scope: "row" }, band.name),
+        h("td", {}, `${mhz(band.low_hz)} to ${mhz(band.high_hz)}`)))))
+      : h("p", {}, "No UK band plan entries in this frequency range."));
+  }
+
   function paintMarks() {
     const known = clipInfo?.areas || [];
     const nodes = shown.mode === "density" ? density(shown) : marks.map((one) => markShape(one, item?.key));
@@ -371,9 +392,8 @@ function build(view, ctx, source) {
       nodes.push(svg("rect", { x: Math.min(x, xx), y: Math.min(y, yy), width: Math.abs(x - xx), height: Math.abs(y - yy), class: "wb-zoom-box" }));
     }
     const scale = axes(area);
-    if (uk) for (const band of source.uk_bands || []) {
+    for (const band of visibleBands) {
       const left = Math.max(0, scale.x(band.low_hz)), right = Math.min(WIDTH, scale.x(band.high_hz));
-      if (right <= left) continue;
       nodes.push(svg("rect", { x: left, width: right - left, height: 24, fill: "#192239", stroke: "white" }),
         svg("text", { x: left + 4, y: 17, fill: "white" }, band.name));
     }
@@ -460,9 +480,24 @@ function build(view, ctx, source) {
     return marks.filter((one) => x >= one.x - 6 && x <= one.x + one.width + 6 && y >= one.y - 7 && y <= one.y + one.height + 6);
   }
 
-  function clearPick() {
+  function cancelHoverHide() {
+    clearTimeout(hoverTimer);
+    hoverTimer = undefined;
+  }
+
+  function clearHover() {
+    cancelHoverHide();
     previousHits = "";
     hover.replaceChildren();
+  }
+
+  function hideHoverSoon() {
+    if (previousHits && hoverTimer === undefined) hoverTimer = setTimeout(clearHover, 500);
+  }
+
+  function clearPick() {
+    dismissedHits = "";
+    clearHover();
     picked.replaceChildren();
   }
 
@@ -684,6 +719,7 @@ function build(view, ctx, source) {
     scaleF.replaceChildren(...ticks((part) => h("span", {}, (axes(area).hz(WIDTH * part) / 1e6).toFixed(freqDigits))));
     const digits = precision(area.t1 - area.t0);
     scaleT.replaceChildren(...ticks((part) => h("span", {}, labelOffset(axes(area).second(HEIGHT * part), digits))));
+    updateBands();
     paintMarks();
     const at = area, signal = flight.signal, layerSignal = layerFlight.signal;
     timer = setTimeout(() => {
@@ -704,19 +740,28 @@ function build(view, ctx, source) {
   function point(event) {
     const at = coordinates(event, plot);
     slice.point(...at, tool === "Reference" && event.type === "pointerdown");
-    const under = hit(...at);
-    const keys = under.map((one) => one.key).join();
-    if (keys !== previousHits) {
-      previousHits = keys;
-      hover.replaceChildren(...(under.length ? [h("ul", { class: "plain", "aria-label": "Items under the pointer" },
-        under.slice(0, 6).map((one) => h("li", {}, label(one)))),
-      h("span", {}, under.length > 6 ? `Click to choose from all ${count(under.length)} marks.` : "Click to choose.")] : []));
-    }
     return at;
   }
 
+  function showHover(at) {
+    const under = hit(...at);
+    const keys = under.map((one) => one.key).join();
+    if (keys && keys === dismissedHits) return;
+    dismissedHits = "";
+    if (!keys) return hideHoverSoon();
+    cancelHoverHide();
+    if (keys === previousHits) return;
+    previousHits = keys;
+    hover.replaceChildren(h("ul", { class: "plain", "aria-label": "Items under the pointer" },
+      under.slice(0, 6).map((one) => h("li", {}, label(one)))),
+    h("span", {}, under.length > 6 ? `Click a mark to choose from all ${count(under.length)} marks.` : "Click a mark to choose."));
+  }
+
+  hover.addEventListener("pointerenter", cancelHoverHide);
+  hover.addEventListener("pointerleave", hideHoverSoon);
   plot.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
+    clearHover();
     const at = point(event);
     if (tool === "Reference") return;
     drag = { point: at, to: at, before: area, box: tool === "Zoom box" };
@@ -724,7 +769,10 @@ function build(view, ctx, source) {
   });
   plot.addEventListener("pointermove", (event) => {
     const at = point(event);
-    if (!drag) return;
+    if (!drag) {
+      if (event.pointerType !== "touch") showHover(at);
+      return;
+    }
     drag.to = at;
     const dx = at[0] - drag.point[0], dy = at[1] - drag.point[1];
     if (drag.box) paintMarks();
@@ -745,7 +793,7 @@ function build(view, ctx, source) {
     }
     paintMarks();
   });
-  plot.addEventListener("pointerleave", () => { slice.clear(); previousHits = ""; hover.replaceChildren(); });
+  plot.addEventListener("pointerleave", () => { slice.clear(); dismissedHits = ""; hideHoverSoon(); });
   plot.addEventListener("wheel", (event) => {
     event.preventDefault();
     // Browsers can turn Shift + vertical scroll into a horizontal wheel event.
@@ -771,10 +819,21 @@ function build(view, ctx, source) {
   return {
     start() {
       active = new AbortController();
+      const options = { capture: true, signal: active.signal };
+      document.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape" || event.defaultPrevented || !previousHits || document.querySelector("dialog[open]")) return;
+        dismissedHits = previousHits;
+        clearHover();
+        event.preventDefault();
+      }, options);
+      document.addEventListener("focusin", (event) => {
+        if (event.target.closest("dialog[open]")) clearHover();
+      }, options);
       update(false);
     },
     stop() {
       active?.abort();
+      clearHover();
       flight?.abort();
       layerFlight?.abort();
       clearTimeout(timer);

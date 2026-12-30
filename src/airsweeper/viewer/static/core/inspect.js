@@ -33,11 +33,12 @@ function scatter(name, dots) {
 /** Show the selected time and band. Fetch the whole retained clip only on request. */
 export function inspection({ clip, rate, path, query, one }, signal) {
   const plots = h("div"), points = h("div"), bench = bitBench();
+  const traceStatus = h("div", { role: "status" }), iqStatus = h("div", { role: "status" });
   const scheme = field("Slicer", { options: [["FSK", "FSK"], ["ASK", "ASK"]] });
   const speed = h("input", { type: "number", min: 1, max: clip.rate_hz / 2, step: "any", placeholder: "Auto" });
   const details = h("details", {}, h("summary", {}, "Inspect samples"),
     h("p", { class: "quiet small" }, "IQ uses the whole clip download. Check the suggested rate against the eye or enter your own."),
-    h("div", { class: "acts" }, scheme, h("label", {}, "Eye rate (baud) ", speed)), plots, points, bench.element);
+    h("div", { class: "acts" }, scheme, h("label", {}, "Eye rate (baud) ", speed)), traceStatus, plots, points, iqStatus, bench.element);
   const settings = field("Polarity", { options: [["normal", "Normal"], ["inverted", "Inverted"]] });
   const packet = h("textarea", { rows: 3, maxlength: 4096, "aria-label": "Packet TOML" });
   const results = h("div", { role: "status" });
@@ -72,6 +73,7 @@ export function inspection({ clip, rate, path, query, one }, signal) {
     results.replaceChildren();
     bench.set("");
     points.replaceChildren();
+    iqStatus.textContent = "";
   }
   function stop() {
     clearTimeout(timer);
@@ -80,6 +82,7 @@ export function inspection({ clip, rate, path, query, one }, signal) {
     worker = null;
     id++;
     plots.replaceChildren();
+    traceStatus.textContent = "";
     clearSelection();
   }
   function run() {
@@ -88,38 +91,51 @@ export function inspection({ clip, rate, path, query, one }, signal) {
     if (![start, end, lower, upper].every(Number.isSafeInteger) || start < one.first || end > one.first + one.samples
         || start >= end || lower < one.low || upper > one.high || lower >= upper || !speed.validity.valid) {
       stop();
-      plots.textContent = "Check the time, band and eye rate.";
+      traceStatus.textContent = "Check the time, band and eye rate.";
       return;
     }
     const params = { first: start, samples: end - start, clip: clip.clip };
     const frequency = Math.round((lower + upper) / 2);
     const width = Math.min(upper - lower, Math.min(clip.rate_hz, clip.usable_hz) - 2 * Math.abs(frequency - clip.centre_hz));
     if (width <= 0) {
-      plots.textContent = "Move the band away from the clip edge.";
+      traceStatus.textContent = "Move the band away from the clip edge.";
       return;
     }
+    if (traceStatus.textContent !== "Measuring…") traceStatus.textContent = "Measuring…";
     const traceParams = { ...params, frequency, width, guard: one.key || query.guard || undefined, points: 2048 };
     flight = new AbortController();
     const active = flight.signal;
     get(`/recordings/${encodeURIComponent(clip.recording)}/trace`, traceParams, active).then((trace) => {
       if (active.aborted) return;
       if (trace.clip !== clip.clip || trace.source !== "raw" || !trace.whole || trace.silent.length) throw Error("No continuous trace for this band.");
-      plots.replaceChildren(h("p", {}, `${trace.width_hz} Hz wide · ${(start / rate).toFixed(6)} to ${(end / rate).toFixed(6)} s`),
-        waveform("Amplitude", trace.strength_db, "dB"), waveform("Instantaneous frequency", trace.frequency_hz, "Hz"),
-        waveform("Phase", trace.phase_radians, "rad"));
-    }).catch((e) => { if (!active.aborted) plots.textContent = e.message; });
+      plots.replaceChildren(waveform("Amplitude", trace.strength_db, "dB"),
+        waveform("Instantaneous frequency", trace.frequency_hz, "Hz"), waveform("Phase", trace.phase_radians, "rad"));
+      traceStatus.textContent = `${trace.width_hz} Hz wide · ${(start / rate).toFixed(6)} to ${(end / rate).toFixed(6)} s`;
+    }).catch((e) => { if (!active.aborted) traceStatus.textContent = e.message; });
     let url;
     if (!worker) {
       url = `/api/v1${path}/clip.sigmf-data?${encode({ ...query, ...params })}`;
-      worker = new Worker(new URL("./iq-worker.js", import.meta.url), { type: "module" });
-      worker.onerror = () => { worker?.terminate(); worker = null; points.textContent = "Could not start the samples worker."; };
+      let samplesWorker;
+      try {
+        samplesWorker = new Worker(new URL("./iq-worker.js", import.meta.url), { type: "module" });
+      } catch {
+        iqStatus.textContent = "Could not start the samples worker.";
+        return;
+      }
+      worker = samplesWorker;
+      worker.onerror = () => {
+        if (worker !== samplesWorker) return;
+        worker.terminate();
+        worker = null;
+        iqStatus.textContent = "Could not start the samples worker.";
+      };
       worker.onmessage = ({ data }) => {
         if (data.id !== id) return;
-        if (data.error) { points.textContent = data.error; return; }
+        if (data.error) { iqStatus.textContent = data.error; return; }
         points.replaceChildren(scatter("IQ constellation", data.dots));
         if (data.eye.length) points.append(scatter("Eye diagram", data.eye));
-        if (data.bits) points.append(h("p", {}, `${Number(data.baud.toFixed(2))} baud · ${data.bits.length} candidate bits (up to 8192)`));
-        else points.append(h("p", {}, "No clear transitions or too few samples. Check the rate."));
+        iqStatus.textContent = data.bits ? `${Number(data.baud.toFixed(2))} baud · ${data.bits.length} candidate bits (up to 8192)`
+          : "No clear transitions or too few samples. Check the rate.";
         bench.set(data.bits);
       };
     }
@@ -131,7 +147,8 @@ export function inspection({ clip, rate, path, query, one }, signal) {
     id++;
     flight?.abort();
     clearTimeout(timer);
-    plots.textContent = "Measuring…";
+    traceStatus.textContent = "Measuring…";
+    plots.replaceChildren();
     clearSelection();
     timer = setTimeout(run, 150);
   }
