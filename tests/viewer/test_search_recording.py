@@ -8,6 +8,7 @@ from psycopg import AsyncConnection, AsyncCursor
 
 from airsweeper.harvest import leases, replica
 from airsweeper.viewer import migrate, paging
+from airsweeper.viewer.api import messages
 from airsweeper.viewer.edits import boundaries, items
 from airsweeper.viewer.query import match as matching
 from airsweeper.viewer.query.filter import Filter
@@ -93,6 +94,13 @@ def test_page_edge_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
     assert 0 < work < 500, "page boundaries scanned unrelated events"
 
 
+def _frame_counts(node):
+    if node.get("Relation Name", "").startswith("frame_"):
+        yield node["Actual Loops"] * (node["Actual Rows"] + node.get("Rows Removed by Filter", 0))
+    for child in node.get("Plans", []):
+        yield from _frame_counts(child)
+
+
 def test_message_window_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
     pg, dsn = postgres
     _monthly(pg)
@@ -104,14 +112,6 @@ def test_message_window_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
     execute = AsyncConnection.execute
     scanned = []
 
-    def count(node):
-        if node.get("Relation Name", "").startswith("frame_"):
-            scanned.append(
-                node["Actual Loops"] * (node["Actual Rows"] + node.get("Rows Removed by Filter", 0))
-            )
-        for child in node.get("Plans", []):
-            count(child)
-
     async def measure(conn, query, *args, **kwargs):
         if isinstance(query, bytes) and b"UNION ALL" in query:
             plan = await execute(
@@ -119,7 +119,7 @@ def test_message_window_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
             )
             row = await plan.fetchone()
             assert row is not None
-            count(row[0][0]["Plan"])
+            scanned.extend(_frame_counts(row[0][0]["Plan"]))
         return await execute(conn, query, *args, **kwargs)
 
     async def read():
@@ -133,6 +133,34 @@ def test_message_window_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert asyncio.run(read()) == [event]
     assert scanned and sum(scanned) < 500, "message window read old frames"
+
+
+def test_message_preview_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg, dsn = postgres
+    _monthly(pg)
+    selected = pg.execute("""SELECT e.event_key,r.uid FROM event e JOIN recording r
+        ON r.id=e.recording_id WHERE e.kind='message' ORDER BY e.id LIMIT 50""").fetchall()
+    rows = [
+        {"key": key, "recording": rec.hex, "type": "example", "title": "Example"}
+        for key, rec in selected
+    ]
+    execute = AsyncCursor.execute
+    scanned = []
+
+    async def measure(cursor, query, values):
+        plan = pg.execute(b"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query, values)
+        scanned.extend(_frame_counts(plan.fetchone()[0][0]["Plan"]))
+        return await execute(cursor, query, values)
+
+    async def read():
+        async with await AsyncConnection.connect(dsn.read_text()) as conn:
+            await conn.execute("SET search_path=radio,public")
+            monkeypatch.setattr(AsyncCursor, "execute", measure)
+            await messages._previews(conn, rows, "messages")
+
+    asyncio.run(read())
+    assert len(rows) == 50 and all(row["text_state"] == "absent" for row in rows)
+    assert scanned and sum(scanned) < 500, "message previews scanned unrelated frames"
 
 
 def test_saved_boundary_work(postgres) -> None:
