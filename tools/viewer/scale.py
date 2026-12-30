@@ -638,7 +638,13 @@ def measure_screens(
                             load.wait_for_warm(len(warm), repeat, end)
                         warm.append(read())
         except (AssertionError, TimeoutError, httpx.HTTPStatusError) as error:
-            print(f"{name}:  MISS {error}", flush=True)
+            # HTTPStatusError includes the full URL, which can hold a cursor.
+            reason = (
+                f"HTTP {error.response.status_code}"
+                if isinstance(error, httpx.HTTPStatusError)
+                else str(error)
+            )
+            print(f"{name}:  MISS {reason}", flush=True)
             missed.append(name)
             continue
         most = high(warm)
