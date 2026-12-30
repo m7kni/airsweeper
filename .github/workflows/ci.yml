@@ -7,7 +7,7 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    - cron: '17 */2 * * *'
+    - cron: '17 6 * * *'
 permissions: {}
 concurrency:
   # Each push must keep its place even while two other pushes are waiting.
@@ -390,6 +390,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
           IMAGE_PROOF: ${{ needs.queue-proof.outputs.images }}
           PROOF: ${{ needs.queue-proof.result }}:${{ needs.queue-proof.outputs.sha }}
+          FULL_BROWSER: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-browser') }}
         run: |
           python3 -I tools/ci_scope.py >> "$GITHUB_OUTPUT"
 
@@ -603,6 +604,7 @@ jobs:
           PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
           DEPENDENCY_REVIEW: ${{ needs.dependency-review.result }}
           EVENT: ${{ github.event_name }}
+          FULL_BROWSER: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-browser') }}
         run: |
           [ "$RESULTS" = 'success success success success' ] || exit 1
           # Check the selected browser job and the unselected one separately.
@@ -617,6 +619,10 @@ jobs:
             *) exit 1 ;;
           esac
           case "$VERSION" in true|false) ;; *) exit 1 ;; esac
+          case "$FULL_BROWSER" in true|false) ;; *) exit 1 ;; esac
+          if [ "$FULL_BROWSER" = true ] && [ "$BROWSER" != full:success:skipped ]; then
+            echo "Full browser run was requested: $BROWSER"; exit 1
+          fi
           quick=success
           tools=success
           if [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; then

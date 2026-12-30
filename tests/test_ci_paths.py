@@ -15,9 +15,25 @@ SCREEN = "src/airsweeper/viewer/static/screens/calls.css"
 BENCH = "src/airsweeper/bench.py"
 
 
-def unbenched(event: str) -> set[str]:
-    """The merge queue runs the benchmark. A pull request never does."""
-    return {"bench"} if event == "pull_request" else set()
+def for_event(event: str, paths: tuple[str, ...], expected: set[str]) -> set[str]:
+    """Apply pull-request deferrals: bench and non-tool full browser shares run in the queue."""
+    if event != "pull_request":
+        return expected
+    adjusted = expected - {"bench"}
+    browser_tools = {
+        "tools/viewer/check_calls.py",
+        "tools/viewer/smoke.py",
+        "tools/viewer/run.py",
+        "tools/viewer/share.py",
+        "tests/viewer/test_pointer.py",
+        ".github/workflows/ci.yml",
+        "tools/ci_scope.py",
+        "justfile",
+    }
+    keep_browser = not paths or any(not p.isprintable() or p in browser_tools for p in paths)
+    if "browser" in adjusted and not keep_browser:
+        return (adjusted - {"browser"}) | {"smoke"}
+    return adjusted
 
 
 def classify(
@@ -29,6 +45,7 @@ def classify(
     base: str | None = None,
     proof: str = "skipped:",
     image_proof: str = "",
+    full_browser: bool = False,
     previous: str | None = None,
     symlink: bool = False,
 ) -> set[str]:
@@ -101,6 +118,7 @@ def classify(
             "BEFORE": "HEAD^1",
             "PROOF": proof,
             "IMAGE_PROOF": image_proof,
+            "FULL_BROWSER": str(full_browser).lower(),
             "GITHUB_REF": "refs/heads/main",
             "GITHUB_SHA": "a" * 40,
             "GITHUB_OUTPUT": str(output),
@@ -172,7 +190,7 @@ def classify(
 )
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 def test_ci_paths(tmp_path: Path, event: str, paths: tuple[str, ...], expected: set[str]) -> None:
-    assert classify(tmp_path, paths, event) == expected - unbenched(event)
+    assert classify(tmp_path, paths, event) == for_event(event, paths, expected)
 
 
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch", "schedule", "unknown"])
@@ -263,7 +281,37 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
 def test_scope_of_changes(
     tmp_path: Path, event: str, paths: tuple[str, ...], expected: set[str]
 ) -> None:
-    assert classify(tmp_path, paths, event, modify=True) == expected - unbenched(event)
+    assert classify(tmp_path, paths, event, modify=True) == for_event(event, paths, expected)
+
+
+@pytest.mark.parametrize(
+    ("paths", "expected"),
+    [
+        ((SCREEN,), {"smoke", "image"}),
+        ((SCREEN, "tools/viewer/check_calls.py"), {"browser", "image"}),
+        (("tools/viewer/run.py",), FULL - {"bench"}),
+        (("tools/viewer/share.py",), FULL - {"bench"}),
+        (("tests/viewer/test_pointer.py",), {"database", "browser"}),
+        (("tools/ci_scope.py",), FULL - {"bench"}),
+        (("justfile",), FULL - {"bench"}),
+    ],
+)
+def test_pr_browser_tool_selection(
+    tmp_path: Path, paths: tuple[str, ...], expected: set[str]
+) -> None:
+    assert classify(tmp_path, paths, "pull_request", modify=True) == expected
+
+
+@pytest.mark.parametrize(
+    ("paths", "expected"),
+    [
+        ((SCREEN,), {"browser", "image"}),
+        (("src/airsweeper/cli.py",), FULL - {"bench"}),
+        (("docs/guide.md",), {"browser"}),
+    ],
+)
+def test_pr_full_browser_opt_in(tmp_path: Path, paths: tuple[str, ...], expected: set[str]) -> None:
+    assert classify(tmp_path, paths, "pull_request", full_browser=True) == expected
 
 
 @pytest.mark.parametrize("base", ["", "b" * 40])
