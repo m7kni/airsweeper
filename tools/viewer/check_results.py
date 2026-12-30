@@ -244,6 +244,15 @@ def selection_targets(page: Page) -> None:
     for size in sizes:
         assert min(size) >= 24, f"Undersized result checkbox: {size}"
 
+    # A row can stop anywhere behind either bar. Leave half a minimum target
+    # between a sticky control and the row coming into view below it.
+    gap = page.locator("#top, .rbar").evaluate_all("""bars => Math.min(...bars.flatMap(bar => {
+        const edge = bar.getBoundingClientRect().bottom;
+        return [...bar.querySelectorAll('input, button, select, a[href]')]
+            .flatMap(control => [...control.getClientRects()].map(rect => edge - rect.bottom));
+    }))""")
+    assert gap >= 12, f"Sticky controls crowd scrolling results: {gap}px clearance"
+
     # The first exposed row must accept hits on both the input and its surrounding label.
     miss = boxes.evaluate_all("""boxes => {
         const edge = document.querySelector('.rbar').getBoundingClientRect().bottom;
