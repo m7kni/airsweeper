@@ -163,7 +163,7 @@ async def page(
         raise Problem("bad_sort", "Choose newest, oldest, strongest, frequency or longest.")
     purpose = "page" if sort == "newest" else f"page:{sort}"
     token = _Token.open(after, purpose, given) if after else None
-    marker = token.marker if token else await _value(conn, "SELECT coalesce(max(id),0) FROM event")
+    marker = token.marker if token else await paging.last_id(conn)
     match = await matching.compile(conn, given, marker)
     if sort == "newest":
         found = await walk(
@@ -578,7 +578,7 @@ async def count(
     elif listed is not None:
         marker = paging._open(listed).marker
     else:
-        marker = await _value(conn, "SELECT coalesce(max(id),0) FROM event")
+        marker = await paging.last_id(conn)
     match = await matching.compile(conn, given, marker, hidden=routine)
     return await _total(conn, match, clock, token, purpose)
 

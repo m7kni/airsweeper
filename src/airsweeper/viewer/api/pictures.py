@@ -44,7 +44,7 @@ _FIELDS = """a.key,a.recording,a.t,a.frequency,a.source,a.version,a.channel,a.wi
     e.fields->'decoded'->'elevation_deg' AS elevation_deg"""
 # A load can withdraw a picture before the worker sees it. Never serve an old reference then.
 _CURRENT = f"""FROM viewer_derived.picture a
-    JOIN radio.event e ON e.id=a.event AND e.event_key=a.key
+    CROSS JOIN LATERAL (SELECT * FROM radio.event WHERE id=a.event AND event_key=a.key OFFSET 0) e
     JOIN radio.recording r ON r.id=e.recording_id AND r.uid=a.recording
     LEFT JOIN radio.call c ON c.event_id=e.id
     WHERE NOT {content.ENCRYPTED} AND (

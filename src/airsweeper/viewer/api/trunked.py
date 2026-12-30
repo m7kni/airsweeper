@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, LiteralString
 
 from psycopg import AsyncConnection, errors
@@ -21,7 +21,7 @@ from airsweeper.viewer.ids import Identity
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.filter import Filter, Who
 from airsweeper.viewer.query.match import Match, Person, Term
-from airsweeper.viewer.query.walk import Clock, Place, walk
+from airsweeper.viewer.query.walk import FIRST, Clock, Place, walk
 from airsweeper.viewer.refresh import trunked as hours
 from airsweeper.viewer.refresh.trunked import field as _field
 
@@ -233,8 +233,7 @@ async def _window(
     elif start:
         number = start.marker
     else:
-        [top] = await _rows(conn, "SELECT coalesce(max(id),0) AS id FROM event", {})
-        number = top["id"]
+        number = await paging.last_id(conn)
     floor = max((values[key] for key in ("from", "through") if key in values), default=None)
     given = Filter(start=floor, end=values.get("to"), routine=True)
     match = Match(given, number, {**values, "marker": number}, lookup_recording=view == "frames")
@@ -268,7 +267,11 @@ async def _window(
     # can still ask for the entire count. Secure a smaller continuation point first.
     want = limit + 1
     batch = min(want, 2000) if view == "frames" and not match.terms else want
-    found = await walk(conn, match, place, batch, clock)
+    # Ranking an hour of busy control traffic can exhaust the first read
+    # before returning a cursor. Start small for lists. The walk expands
+    # quickly through quiet periods and still compares all competing tunings.
+    stretch = FIRST if limit == paging.COUNTED else timedelta(seconds=10)
+    found = await walk(conn, match, place, batch, clock, stretch)
     rows, edge = found.rows, found.place
     if edge and len(rows) == batch < want and clock.left > 0.05:
         rest = await walk(conn, match, edge, want - batch, clock, found.stretch)
@@ -604,8 +607,7 @@ async def _counts(
         )
         [state] = await _rows(
             conn,
-            f"""SELECT coalesce((SELECT max(id) FROM event),0) AS top,
-                {copies} AS copies,
+            f"""SELECT {copies} AS copies,
                 count(*) FILTER (WHERE l.stamp=s.stamp) AS ready,
                 array_agg(recording) FILTER (WHERE l.stamp IS DISTINCT FROM s.stamp) AS skipped
                 FROM ({await refresh._stamps(conn)}) s FULL JOIN
@@ -613,7 +615,7 @@ async def _counts(
                     USING(recording)""",
             {"step": hours.TOTALS if whole else hours.STEP, "protocols": values["protocols"]},
         )
-        top = state["top"]
+        top = await paging.last_id(conn)
         marker = asked.get("marker")
         # Copies agree on protocol, frame type and slot. Time, frequency or a
         # party filter can exclude the winner. Let the filtered walk choose again.

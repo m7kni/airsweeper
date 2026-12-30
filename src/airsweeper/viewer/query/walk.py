@@ -26,6 +26,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection, errors
 
+from airsweeper.viewer import paging
 from airsweeper.viewer.query import tunings
 from airsweeper.viewer.query.match import Match
 from airsweeper.viewer.query.message import HEADERS
@@ -150,9 +151,10 @@ class Items:
         for kind in self.match.kinds or ("",):
             source = "event"
             if kind == "frame" and self.match.filter.message_group == "messages":
-                # Keep the time limit outside the header lookup. Otherwise ORDER BY
-                # can start with every frame in the hour and check its JSON in turn.
-                source = f"(SELECT * FROM event WHERE kind='frame' AND {HEADERS} OFFSET 0)"
+                # The single table has a JSON index. Monthly frames only have
+                # the time index, so push the window inside the header lookup.
+                window = "t>=%(_low)s AND t<=%(_t)s AND " if await paging.monthly(conn) else ""
+                source = f"(SELECT * FROM event WHERE kind='frame' AND {window}{HEADERS} OFFSET 0)"
             parts.append(f"""(SELECT e.t,e.uid,r.uid AS recording,e.id FROM {source} e
                 {recording}
                 WHERE {f"e.kind='{kind}' AND " if kind else ""}{conditions}
@@ -374,12 +376,12 @@ async def _quietest(conn: AsyncConnection, groups: list[list[int]]) -> list[int]
 
 async def bounds(conn: AsyncConnection, match: Match) -> tuple[Place, datetime] | None:
     """The first place of the list and the earliest time in it, or None without any item."""
-    row = await (await conn.execute("SELECT min(t),max(t) FROM event")).fetchone()
-    if not row or row[0] is None:
+    first, newest = await paging.times(conn)
+    if first is None or newest is None:
         return None
     given = match.filter
-    last = row[1] + timedelta(microseconds=1)
-    return Place(min(given.end or last, last)), max(given.start or row[0], row[0])
+    last = newest + timedelta(microseconds=1)
+    return Place(min(given.end or last, last)), max(given.start or first, first)
 
 
 async def walk(
@@ -400,7 +402,8 @@ async def walk(
     at: Place | None = place or first
     messages = match.filter.message_group == "messages"
     if messages and not place:
-        stretch = timedelta(days=1)  # long gaps between texts, even in busy recordings
+        # Start with a small time scan when there is no frame JSON index.
+        stretch = timedelta(minutes=5) if await paging.monthly(conn) else timedelta(days=1)
     sources = await tables(conn, match, floor, stretch)
     if not sources:
         return Found([], None, stretch)

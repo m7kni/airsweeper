@@ -82,6 +82,47 @@ def stamp(t: datetime) -> str:
     return t.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
+async def monthly(conn: AsyncConnection) -> bool:
+    row = await (
+        await conn.execute(
+            """SELECT to_regclass('radio.hot_event') IS NOT NULL
+            AND to_regclass('event')=to_regclass('radio.event')"""
+        )
+    ).fetchone()
+    return bool(row and row[0])
+
+
+# The monthly event view in 0090 can make PostgreSQL sort every non-frame
+# before taking one end of an index. Get each end from the three sources
+# in one snapshot. Exclude the frame anchors just as the view does.
+async def last_id(conn: AsyncConnection) -> int:
+    query = "SELECT coalesce(max(id),0) FROM event"
+    if await monthly(conn):
+        # Only newer non-frames can beat the frame maximum. Without that
+        # lower bound a backwards scan may step past millions of anchors.
+        query = """WITH frames AS MATERIALIZED (
+            SELECT greatest((SELECT max(id) FROM radio.frame),
+                (SELECT max(id) FROM radio.archived_fact)) AS top)
+            SELECT coalesce(greatest(top,(SELECT max(id) FROM radio.hot_event
+                WHERE kind<>'frame' AND id>=coalesce(top,'-9223372036854775808'::bigint))),0)
+            FROM frames"""
+    row = await (await conn.execute(query)).fetchone()
+    assert row
+    return row[0]
+
+
+async def times(conn: AsyncConnection) -> tuple[datetime | None, datetime | None]:
+    query = "SELECT min(t),max(t) FROM event"
+    if await monthly(conn):
+        query = """SELECT min(first),max(last) FROM (
+            SELECT min(t) AS first,max(t) AS last FROM radio.hot_event WHERE kind<>'frame'
+            UNION ALL SELECT min(t),max(t) FROM radio.frame
+            UNION ALL SELECT min(t),max(t) FROM radio.archived_fact) edges"""
+    row = await (await conn.execute(query)).fetchone()
+    assert row
+    return row
+
+
 async def page(
     conn: AsyncConnection,
     after: str | None = None,
@@ -102,9 +143,7 @@ async def page(
         place = _open(after)
         start = """e.t<=%(_t)s AND (e.t,e.uid,r.uid)<(%(_t)s,%(_uid)s,%(_recording)s)"""
     else:
-        row = await (await conn.execute("SELECT coalesce(max(id),0) FROM event")).fetchone()
-        assert row
-        place = _Place(row[0])
+        place = _Place(await last_id(conn))
         start = "TRUE"
     values |= {
         "_marker": place.marker,

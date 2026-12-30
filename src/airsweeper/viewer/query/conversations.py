@@ -99,7 +99,7 @@ async def _begin(
     elif listed is not None:
         marker = paging._open(listed).marker
     else:
-        marker = await _value(conn, "SELECT coalesce(max(id),0) FROM event")
+        marker = await paging.last_id(conn)
     return await matching.compile(conn, given, marker), token, marker
 
 

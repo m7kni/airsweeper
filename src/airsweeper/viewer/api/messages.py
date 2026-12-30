@@ -84,8 +84,10 @@ async def _previews(conn: AsyncConnection, rows: list[dict[str, Any]], group: st
         f"""SELECT e.event_key AS key,r.uid AS recording,r.path,e.kind::text AS kind,
             e.fields,coalesce({content.MARKED},false) AS encrypted,d.text,NULL AS mp3
         FROM unnest(%(keys)s::text[],%(recordings)s::uuid[]) w(key,recording)
-        JOIN recording r ON r.uid=w.recording JOIN event e ON e.recording_id=r.id
-            AND e.uid=left(w.key,32)::uuid AND e.event_key=w.key
+        JOIN recording r ON r.uid=w.recording
+        -- Keep the lookup per page key rather than scanning every frame for a hash join.
+        CROSS JOIN LATERAL (SELECT * FROM event WHERE recording_id=r.id
+            AND uid=left(w.key,32)::uuid AND event_key=w.key OFFSET 0) e
         LEFT JOIN document d ON %(preview)s AND d.event_id=e.id AND d.part='message'""",
         values,
     )
