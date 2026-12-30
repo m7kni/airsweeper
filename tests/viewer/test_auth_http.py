@@ -84,7 +84,12 @@ def test_cli_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: None
         part = client.get(audio, headers={"Range": "bytes=1-2"})
         assert part.status_code == 206
         assert part.content == b"at"
-        for route in ("invented", "live/radios/example/tune", "meaning/query"):
+        for route in (
+            "invented",
+            "live/radios/example/tune",
+            "meaning/query",
+            "recordings/example/read-clip",
+        ):
             reply = client.post("/api/v1/" + route, headers=ORIGIN, json={})
             assert reply.status_code == 403
             assert reply.json()["error"]["code"] == "owner_required"

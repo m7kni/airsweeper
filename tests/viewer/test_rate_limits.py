@@ -23,6 +23,8 @@ def test_invalid_group_or_limit(tmp_path: Path, entry: str):
     [
         ("pictures", "pictures", "pictures/example/item/image"),
         ("redecode", "redecode/example/item", "redecode/example/another/listen"),
+        ("redecode", "redecode/example/item", "recordings/another/read-clip"),
+        ("audio", "items/example/audio", "items/another/conversation/audio"),
         ("rules", "rules/preview", "rules/preview"),
         ("alerts", "alerts/preview", "alerts/preview"),
         ("meaning", "meaning/query", "meaning/query"),
