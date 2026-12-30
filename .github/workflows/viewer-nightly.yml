@@ -31,7 +31,6 @@ jobs:
           if ! command -v ffmpeg; then
             sudo apt-get install --yes --no-install-recommends ffmpeg
           fi
-          printf 'pcm.!default { type null }\n' > "$HOME/.asoundrc"
       - name: Fetch the local axe script for the runner to verify
         if: matrix.browser == 'chromium'
         shell: bash
