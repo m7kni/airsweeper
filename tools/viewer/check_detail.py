@@ -381,12 +381,14 @@ def _stored(page: Page, url: str, bench: Bench, recording: str) -> None:
     expect(samples).to_contain_text("Available")
     expect(samples).to_contain_text("3.0 s, 12.0 kHz wide, 192,000 bytes")
     expect(_state(panel, "Stored spectrum")).to_contain_text("Available")
+    # The preview has its own status inside the clip's controls.
+    download_status = samples.get_by_role("status").and_(samples.locator(".clip > p"))
     files = {}
     for what in ("samples", "metadata"):
         with page.expect_download() as wait:
             samples.get_by_role("button", name=f"Download {what}").click()
         files[what] = wait.value.suggested_filename, wait.value.path().read_bytes()
-        expect(samples.get_by_role("status")).to_contain_text("The download has started")
+        expect(download_status).to_contain_text("The download has started")
     (data, body), (meta, side) = files["samples"], files["metadata"]
     assert re.fullmatch(r"airsweeper-[0-9a-f]{32}\.sigmf-data", data), data
     assert meta == data.replace("sigmf-data", "sigmf-meta")
@@ -397,7 +399,7 @@ def _stored(page: Page, url: str, bench: Bench, recording: str) -> None:
     [path] = bench.root.glob("*/*/*/clips/*.sigmf-data.zst")
     path.unlink()
     samples.get_by_role("button", name="Download samples").click()
-    expect(samples.get_by_role("status")).to_contain_text("Not downloaded. The file is no longer")
+    expect(download_status).to_contain_text("Not downloaded. The file is no longer")
     expect(samples.get_by_role("button", name="Download samples")).to_be_enabled()
 
 
