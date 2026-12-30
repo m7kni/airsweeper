@@ -153,6 +153,26 @@ def _filters(request: Request, values: dict) -> str:
     return " AND ".join(terms)
 
 
+async def _uncertainty(conn: AsyncConnection, snapshot: str, signals: list[dict[str, Any]]) -> None:
+    """Read warnings only for the selected signals, not the entire sweep."""
+    if not signals:
+        return
+    by_key = {row["key"]: row for row in signals}
+    for reading in await _rows(
+        conn,
+        """SELECT signal::text AS key,
+            coalesce(bool_or((detail->>'signal_disputed')::boolean),false)
+                OR coalesce(bool_or((detail->>'disputed')::boolean),false) AS disputed,
+            coalesce(bool_or((detail->>'capped')::boolean),false) AS capped,
+            min(detail->>'doubt') AS suspect,min(detail->>'hint') AS hint
+        FROM viewer_derived.sweep_observation
+        WHERE sweep=%(id)s AND signal=ANY(%(keys)s::uuid[]) AND NOT inside AND detail IS NOT NULL
+        GROUP BY signal""",
+        {"id": snapshot, "keys": list(by_key)},
+    ):
+        by_key[reading.pop("key")].update(reading)
+
+
 async def signals(request: Request) -> JSONResponse:
     """Filter merged signals. Both counts only the additional sensitive results."""
     sort = request.query_params.get("sort", "-last")
@@ -170,6 +190,7 @@ async def signals(request: Request) -> JSONResponse:
             LIMIT %(limit)s OFFSET %(offset)s""",
             values,
         )
+        await _uncertainty(conn, values["id"], rows[:_PAGE])
     return _page("signals", rows, values)
 
 
@@ -186,6 +207,7 @@ async def history(request: Request) -> JSONResponse:
         )
         if not signals:
             raise Problem("gone", "There is no such signal in this sweep.", 404)
+        await _uncertainty(conn, values["id"], signals)
         values["hz"] = signals[0]["hz"]
         near = """SELECT key::text,scan,hz,type,confidence FROM viewer_derived.sweep_signal
             WHERE sweep=%(id)s AND key<>%(key)s AND hz BETWEEN %(hz)s::bigint-150000 AND %(hz)s::bigint+150000"""

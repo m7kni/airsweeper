@@ -149,7 +149,7 @@ async def index(request: Request) -> JSONResponse:
         )
         one["audio"] = any("audio" in e["files"] for e in examples)
         if not export:
-            for field in ("examples", "methods", "measurements", "downloads"):
+            for field in ("examples", "methods", "measurements", "warnings", "downloads"):
                 one.pop(field, None)
     headers = {"Content-Disposition": 'attachment; filename="catalogue.json"'} if export else {}
     return JSONResponse(

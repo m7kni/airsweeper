@@ -8,6 +8,7 @@ from itertools import groupby
 from typing import Any
 
 from airsweeper import taxonomy
+from airsweeper.detectors.artefact import CLIPPED
 from airsweeper.model import Certainty, Evidence
 from airsweeper.naming import disputed_rivals
 from airsweeper.receiver import Suspect
@@ -45,12 +46,18 @@ def observations(db: sqlite3.Connection) -> Iterator[tuple[sqlite3.Row, dict[str
     def label(kind: str | None) -> str | None:
         return known[kind].label if kind is not None and kind in known else kind
 
-    rows = db.execute("""SELECT o.id,o.recording,o.signal,o.type,o.certainty,o.disputed,
+    rows = db.execute(
+        """SELECT o.id,o.recording,o.signal,o.type,o.certainty,o.disputed,o.hint,
         o.examined,o.capped,o.measurements,o.teeth IS NULL AS individual,o.centre_hz,o.snr_db,
-        o.bursts,o.duty,o.inside,s.suspect,e.detector,e.type AS kind,e.certainty AS level,e.score,
+        o.bursts,o.duty,o.inside,s.suspect,s.disputed AS signal_disputed,
+        a.clip > ? AND o.type IS NOT 'overload' AS possible_overload,
+        e.detector,e.type AS kind,e.certainty AS level,e.score,
         e.error IS NOT NULL AS failed,json_type(e.facts,'$.teeth') IS NOT NULL AS comb
         FROM observation o LEFT JOIN signal s ON s.id=o.signal
-        LEFT JOIN evidence e ON e.observation=o.id ORDER BY o.id,e.id""")
+        LEFT JOIN analysis a ON a.recording=o.recording
+        LEFT JOIN evidence e ON e.observation=o.id ORDER BY o.id,e.id""",
+        (CLIPPED,),
+    )
     for _, group in groupby(rows, lambda row: row["id"]):
         evidence = []
         findings = []
@@ -86,6 +93,9 @@ def observations(db: sqlite3.Connection) -> Iterator[tuple[sqlite3.Row, dict[str
             "certainty": Certainty(row["certainty"]).name.lower(),
             "capped": bool(row["capped"]),
             "disputed": bool(row["disputed"]),
+            "signal_disputed": bool(row["signal_disputed"]),
+            "hint": known[row["hint"]].label if row["hint"] in known else None,
+            "possible_overload": bool(row["possible_overload"]),
             "examined": bool(row["examined"]),
             "doubt": Suspect(**json.loads(row["suspect"])).reason() if row["suspect"] else None,
             "hz": row["centre_hz"],

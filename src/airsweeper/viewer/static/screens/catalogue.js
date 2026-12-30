@@ -288,6 +288,8 @@ function detail(ctx, row) {
       owner(row)),
       row.type && recent(row, ctx)),
     h("section", { class: "card" }, h("h2", {}, "Measurements"),
+      row.warnings?.length > 0 && h("p", {}, "Sightings with warnings: ",
+        row.warnings.map((w) => `${w.label}: ${count(w.count)}`).join(" · ")),
       facts([["First heard", when(row.first)], ["Last heard", when(row.last)], ...Object.entries(row.measurements || {})]),
       row.methods?.length > 0 && h("details", {}, h("summary", {}, "How it was identified"),
         row.methods.map((method) => h("p", {}, method))))),

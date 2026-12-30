@@ -1,10 +1,12 @@
 """Publish a read-only scan catalogue as one immutable viewer sweep."""
 
 import argparse
+import json
 import sqlite3
 from bisect import bisect_left, bisect_right
+from collections.abc import Iterator
 from contextlib import closing
-from itertools import combinations, groupby
+from itertools import chain, combinations, groupby
 from pathlib import Path
 from uuid import UUID, uuid4
 from zipfile import BadZipFile
@@ -43,13 +45,38 @@ _VISITS = """SELECT r.id,r.name,r.state,r.centre_hz,r.rate_hz,r.usable_hz,start_
     FROM recording r JOIN radio q ON q.id=r.radio LEFT JOIN pass p ON p.id=r.pass
     LEFT JOIN analysis a ON a.recording=r.id ORDER BY r.centre_hz,at,r.id"""
 
-# Several candidates in one recording can merge into the same signal. Keep the
-# strongest for that visit, but use the catalogue's name across all visits.
-_HITS = """WITH ranked AS (
-    SELECT signal,recording,centre_hz,snr_db,duty,low_hz,high_hz,type,certainty,
-        row_number() OVER (PARTITION BY signal,recording ORDER BY snr_db DESC,id) AS rank
-    FROM observation o WHERE signal IS NOT NULL AND inside=0)
-    SELECT * FROM ranked WHERE rank=1 ORDER BY signal,recording"""
+# Keep the strongest candidate for a visit's name, level and width. Duty may
+# also have contributions from the other side of a sample gap.
+_HITS = """SELECT o.signal,o.recording,o.centre_hz,o.snr_db,o.duty,o.low_hz,o.high_hz,o.type,o.certainty,
+    CASE WHEN r.dropped>0 THEN o.spans END AS spans
+    FROM observation o JOIN recording r ON r.id=o.recording
+    WHERE o.signal IS NOT NULL AND o.inside=0 ORDER BY o.signal,o.recording,o.snr_db DESC,o.id"""
+
+
+def _visit_hits(db: sqlite3.Connection) -> Iterator[tuple[sqlite3.Row, float]]:
+    for _, rows in groupby(db.execute(_HITS), lambda o: (o["signal"], o["recording"])):
+        strongest = next(rows)
+        duty = strongest["duty"]
+        if strongest["spans"] is not None:
+            # Like the receiver's grouping, add duties on the recording clock
+            # only for disjoint envelopes. Overlapping or untimed peaks cannot
+            # establish extra airtime. Stored spans may be coarser than duty.
+            parts = []
+            for row in chain((strongest,), rows):
+                spans = json.loads(row["spans"])
+                if spans and spans[0][0] < spans[-1][1]:
+                    parts.append((spans[0][0], spans[-1][1], row["duty"]))
+                else:
+                    duty = max(duty, row["duty"])
+            total = part = end = 0.0
+            for first, last, value in sorted(parts):
+                if first >= end:
+                    total += part
+                    part = 0.0
+                part = max(part, value)
+                end = max(end, last)
+            duty = min(1.0, max(duty, total + part))
+        yield strongest, duty
 
 
 # A decoder lock is not itself an integrity check. A weaker observation can
@@ -72,7 +99,7 @@ def _signals(
 ) -> None:
     starts = sorted(2 * r["centre_hz"] - r["usable_hz"] for r in visits.values() if r["done"])
     ends = sorted(2 * r["centre_hz"] + r["usable_hz"] for r in visits.values() if r["done"])
-    groups = groupby(db.execute(_HITS), lambda o: o["signal"])
+    groups = groupby(_visit_hits(db), lambda hit: hit[0]["signal"])
     with pg.cursor().copy("""COPY viewer_derived.sweep_signal
         (sweep,position,key,scan,hz,width_hz,type,band,confidence,method,checked,first_t,last_t,
          heard,covered,duty,levels,hidden) FROM STDIN""") as copy:
@@ -88,14 +115,14 @@ def _signals(
             methods = (s["methods"] or "").split(",")
             duty = 0.0
             complete = True
-            for o in hits:
+            for o, on_air in hits:
                 r = visits[o["recording"]]
                 if not r["done"] or 2 * abs(hz - r["centre_hz"]) > r["usable_hz"]:
                     complete = False  # e.g. a wide signal merged across slice edges
                 times.append(r["at"])
                 radio = r["label"]
                 levels[radio] = max(levels.get(radio, o["snr_db"]), o["snr_db"])
-                duty += o["duty"]
+                duty += on_air
             copy.write_row(
                 (
                     snapshot,
@@ -121,9 +148,9 @@ def _signals(
     with pg.cursor().copy("""COPY viewer_derived.sweep_hearing
         (sweep,signal,visit,at,radio,stage,seconds,hz,level_db,duty,width_hz,gain,snr_db,type,confidence,recording)
         FROM STDIN""") as copy:
-        for sid, hits in groupby(db.execute(_HITS), lambda o: o["signal"]):
+        for sid, hits in groupby(_visit_hits(db), lambda hit: hit[0]["signal"]):
             key = signal_key(snapshot, sid)
-            for visit, o in enumerate(hits, 1):
+            for visit, (o, duty) in enumerate(hits, 1):
                 r = visits[o["recording"]]
                 copy.write_row(
                     (
@@ -136,7 +163,7 @@ def _signals(
                         r["seconds"],
                         o["centre_hz"],
                         o["snr_db"],
-                        o["duty"],
+                        duty,
                         o["high_hz"] - o["low_hz"],
                         r["gain"],
                         o["snr_db"],
