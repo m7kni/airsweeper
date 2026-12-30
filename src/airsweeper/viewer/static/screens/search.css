@@ -25,7 +25,7 @@
 .rbar .with { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 40px; padding: 3px 0 3px 8px; }
 /* Keep the selection target below the fixed bars while its row has room for it. */
 .results .row > .pick {
-  position: sticky; top: calc(var(--top-height) + var(--strip-height, 0px) + var(--sticky-results, 0px));
+  position: sticky; top: calc(var(--sticky-top-height) + var(--strip-height, 0px) + var(--sticky-results, 0px));
 }
 @media (max-width: 640px), (max-height: 480px) {
   .rbar { position: static; }

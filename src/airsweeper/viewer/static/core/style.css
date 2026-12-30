@@ -25,7 +25,11 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html { --top-height: 56px; scroll-padding: calc(var(--top-height) + 14px) 0 90px; }
+html {
+  --top-height: 56px;
+  --sticky-top-height: var(--top-height);
+  scroll-padding: calc(var(--sticky-top-height) + 14px) 0 90px;
+}
 body {
   margin: 0; min-height: 100vh; background: var(--page); color: var(--ink);
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -430,6 +434,8 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   .keys kbd { display: inline-block; max-width: 100%; white-space: normal; line-height: 1.5; }
 }
 @media (max-height: 480px) and (max-width: 640px) {
+  /* The header scrolls away here, so do not reserve its height in the sticky stack. */
+  html { --sticky-top-height: 0px; }
   #top { position: relative; }
 }
 /* Give the page the short viewport. Only the active player keeps a dock. */
