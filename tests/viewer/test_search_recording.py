@@ -9,9 +9,10 @@ from psycopg import AsyncConnection, AsyncCursor
 from airsweeper.harvest import leases, replica
 from airsweeper.viewer import migrate, paging
 from airsweeper.viewer.edits import boundaries, items
+from airsweeper.viewer.query import match as matching
 from airsweeper.viewer.query.filter import Filter
 from airsweeper.viewer.query.match import Match
-from airsweeper.viewer.query.walk import bounds
+from airsweeper.viewer.query.walk import Clock, Items, Place, bounds
 from airsweeper.viewer.refresh import rules, search_items
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -90,6 +91,48 @@ def test_page_edge_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert asyncio.run(page()) == expected
     assert 0 < work < 500, "page boundaries scanned unrelated events"
+
+
+def test_message_window_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg, dsn = postgres
+    _monthly(pg)
+    # All 25,001 frames are older than this window. Only one message is in it.
+    pg.execute("UPDATE hot_event SET t=t+interval '2 hours' WHERE sample_start=1")
+    latest = pg.execute("SELECT t,id FROM hot_event WHERE sample_start=1").fetchone()
+    assert latest is not None
+    start, event = latest
+    execute = AsyncConnection.execute
+    scanned = []
+
+    def count(node):
+        if node.get("Relation Name", "").startswith("frame_"):
+            scanned.append(
+                node["Actual Loops"] * (node["Actual Rows"] + node.get("Rows Removed by Filter", 0))
+            )
+        for child in node.get("Plans", []):
+            count(child)
+
+    async def measure(conn, query, *args, **kwargs):
+        if isinstance(query, bytes) and b"UNION ALL" in query:
+            plan = await execute(
+                conn, b"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query, *args, **kwargs
+            )
+            row = await plan.fetchone()
+            assert row is not None
+            count(row[0][0]["Plan"])
+        return await execute(conn, query, *args, **kwargs)
+
+    async def read():
+        async with await AsyncConnection.connect(dsn.read_text()) as conn:
+            await conn.execute("SET search_path=radio,public")
+            match = await matching.compile(conn, Filter(message_group="messages"), None)
+            monkeypatch.setattr(AsyncConnection, "execute", measure)
+            source = Items(match, start - timedelta(hours=2), timedelta(minutes=5))
+            rows, _ = await source.step(conn, Place(start + timedelta(seconds=1)), 10, Clock(5))
+            return [row.event for row in rows]
+
+    assert asyncio.run(read()) == [event]
+    assert scanned and sum(scanned) < 500, "message window read old frames"
 
 
 def test_saved_boundary_work(postgres) -> None:
