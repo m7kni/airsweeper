@@ -440,11 +440,15 @@ html:has(.live-mix + #player) { --open-live-mix: calc(var(--live-mix-height, 0px
   #player { max-height: 50dvh; overflow: auto; align-content: start; }
   /* The export tray is in flow at these sizes, even on a wide screen. */
   html:has(#exports) { --open-exports: 0px; }
+  /* Leave space after the inline navigation and exports, not just after the results. */
+  body:has(.live-mix + #player) {
+    padding-bottom: calc(var(--open-live-mix) + var(--mobile-notice, 0px) + 12px);
+  }
 }
 @media (max-height: 480px) and (max-width: 640px), (max-width: 360px) {
   /* The fixed details panel covers in-flow navigation. Keep More reachable above it. */
   html:has(#panel[hidden]) { --bottom-height: 0px; }
   html:has(#panel[hidden]) #bottom { position: static; min-height: 58px; height: auto; }
-  #main { padding-bottom: calc(var(--open-live-mix, 0px) + var(--mobile-notice, 0px) + 32px); }
+  #main { padding-bottom: calc(var(--mobile-notice, 0px) + 32px); }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
