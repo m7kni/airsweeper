@@ -7,7 +7,7 @@
   .call-filters { align-self: start; }
   /* Leave room for a second line in the evening preset without shrinking the buttons. */
   .call-filters .presets { gap: 4px; }
-  .call-filters.fits { position: sticky; top: calc(56px + var(--strip-height, 0px)); }
+  .call-filters.fits { position: sticky; top: calc(var(--top-height) + var(--strip-height, 0px)); }
 }
 
 .talk { display: grid; margin: 8px 0; }

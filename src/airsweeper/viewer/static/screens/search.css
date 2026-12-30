@@ -18,14 +18,14 @@
 .who ul { color: var(--ink-2); }
 
 /* Counts have their own lines. Actions wrap when the detail narrows the list. */
-.rbar { position: sticky; top: 56px; z-index: 5; background: var(--page); border-bottom: 1px solid var(--grid); padding: 2px 0 4px; }
+.rbar { position: sticky; top: var(--top-height); z-index: 5; background: var(--page); border-bottom: 1px solid var(--grid); padding: 2px 0 4px; }
 .rbar .rline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-height: 34px; overflow-wrap: anywhere; }
 .rbar .rline > .btn, .rbar .news { margin-left: auto; }
 .rbar .ck { padding-left: 8px; }
 .rbar .with { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 40px; padding: 3px 0 3px 8px; }
 /* Keep the selection target below the fixed bars while its row has room for it. */
 .results .row > .pick {
-  position: sticky; top: calc(56px + var(--strip-height, 0px) + var(--sticky-results, 0px));
+  position: sticky; top: calc(var(--top-height) + var(--strip-height, 0px) + var(--sticky-results, 0px));
 }
 @media (max-width: 640px), (max-height: 480px) {
   .rbar { position: static; }
