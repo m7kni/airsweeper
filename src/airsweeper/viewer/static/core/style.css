@@ -61,7 +61,8 @@ h1:focus, #main:focus, #panel h2:focus { outline: none; }
 /* Header and menu */
 #top {
   grid-area: top; position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 10px;
-  padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--grid);
+  /* Leave half a 24px target clear of controls scrolling behind the header. */
+  padding: 12px 16px; background: var(--surface); border-bottom: 1px solid var(--grid);
 }
 .brand { font-weight: 680; font-size: 18px; color: var(--ink); text-decoration: none; }
 #topf { flex: 1; max-width: 520px; margin: 0 auto; }

@@ -31,6 +31,8 @@
   .rbar { position: static; }
 }
 @media (width > 640px) and (height > 480px) {
+  /* Keep a 12px radius clear above the first exposed row target. */
+  .results:has(> .rows) .rbar { padding-bottom: 12px; }
   /* Keep wrapped actions alongside the row buttons, clear of the selection column. */
   .results:has(> .rows) .rbar .with { padding-inline-start: 33px; }
   .results .rbar:not([hidden]) ~ .rows { --sticky-results: var(--rbar-height, 0px); }
