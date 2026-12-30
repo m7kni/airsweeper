@@ -1174,6 +1174,7 @@ def test_the_largest_index_has_a_bound(shelf: Shelf, monkeypatch: pytest.MonkeyP
     fine.get(path)
     print(f"index read in {time.monotonic() - began:.1f} s")
     fine.world.clients.pop().__exit__(None, None, None)  # the next viewer reads a cold index
+    fine.world.browser()  # open the pool before tracemalloc so startup cannot hit PoolTimeout
     _, most = peak(lambda: fine.get(path))
     print(f"largest index {most:.0f} MB")
     assert most < 300

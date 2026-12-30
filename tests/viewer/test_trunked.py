@@ -432,8 +432,53 @@ def test_trunked_group_partition_reads(world: World) -> None:
     assert scans["frame_202412"] < 10, "unrelated frame partition probed for each group event"
 
 
-def test_trunked_busy_history(world: World) -> None:
+def test_links_caps_final_step_to_remaining_want(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a high-yield step, Links should not fetch 5,000 rows for a small remainder."""
+    from airsweeper.viewer.api import trunked as trunked_api
+    from airsweeper.viewer.query.walk import Clock
+
+    monkeypatch.setattr(trunked_api, "Clock", lambda _: Clock(30.0))
+    made = trunked.recording("ex-links-cap")
+    made.heard("dmr", 0, decoded={"type": "busy", "slot": 1, **trunked.GROUP_FIELDS})
+    trunked.install(world.pg, world.folder, made, replica=True)
+    world.pg.execute("""WITH original AS (SELECT * FROM radio.event), copies AS (
+        INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,decoder_id,
+            kind,checked,frame_type,fields)
+        SELECT t+n*interval '1 millisecond',freq_hz,left(k,32)::uuid,decode(k,'hex'),recording_id,
+            protocol_id,decoder_id,kind,checked,'busy',fields FROM original,
+            (SELECT n,encode(sha256(int8send(n)),'hex') k FROM generate_series(1,10800) n) numbers
+        RETURNING id,t)
+        INSERT INTO radio.event_party SELECT c.id,x.party_id,x.role,c.t
+        FROM copies c CROSS JOIN radio.event_party x""")
+    world.pg.execute("ANALYSE")
+    client = world.browser()
+    execute = AsyncCursor.execute
+    sizes: list[int] = []
+
+    async def record(
+        cursor: AsyncCursor, query: Any, params: Any = None, *args: Any, **kwargs: Any
+    ) -> Any:
+        if isinstance(params, dict) and "_parties" in params and "_size" in params:
+            sizes.append(params["_size"])
+        return await execute(cursor, query, params, *args, **kwargs)
+
+    with patch.object(AsyncCursor, "execute", record):
+        page = ask(client, "summary", view="frames", **GROUP, slot=1)
+    assert page["events"] == 10_000
+    assert sizes[:-1] == [200, 800, 3200, 5000]
+    assert sizes[-1] < 1500, f"final Links step over-fetched: {sizes}"
+
+
+def test_trunked_busy_history(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Before the first refresh, each section is bounded and repeatable."""
+    # This tests the 10,000-row section cap and cursors, not the 0.65 s wall-clock
+    # deadline. test_frames_count_progress_under_load checks the deadline path.
+    from airsweeper.viewer.api import trunked as trunked_api
+    from airsweeper.viewer.query.walk import Clock
+
+    monkeypatch.setattr(trunked_api, "Clock", lambda _: Clock(30.0))
     made = trunked.recording("ex-busy")
     made.heard("dmr", 0, decoded={"type": "early", "slot": 1, **trunked.GROUP_FIELDS})
     trunked.install(world.pg, world.folder, made, replica=True)

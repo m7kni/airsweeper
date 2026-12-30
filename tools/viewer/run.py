@@ -248,17 +248,18 @@ def _share(name: str, path: str, module: Any) -> bool:
 
 
 @contextmanager
-def _snapshot(dsn: str) -> Generator[tuple[str, str]]:
+def _snapshot(dsn: str) -> Generator[tuple[str, str, Path]]:
     from tools.viewer.check_search import prepare
 
     # Never serve the template: copying it for an isolated run disconnects its clients.
     with TemporaryDirectory() as scratch, servers.copy(dsn, "snapshot") as own:
+        folder = Path(scratch)
         reader = servers.as_reader(own)
-        with servers.viewer(Path(scratch), reader) as url:
+        with servers.viewer(folder, reader) as url:
             with servers.connect(own) as pg:
                 pg.execute("SET search_path=radio,public")
                 prepare(Viewer(url, "light", pg))
-            yield url, reader
+            yield url, reader, folder / "viewer.log"
 
 
 @contextmanager
@@ -360,7 +361,7 @@ def main(arguments: list[str] | None = None) -> int:
                                 if snapshot is None:
                                     with setup.measure():
                                         snapshot = shard.enter_context(_snapshot(dsn))
-                                url, reader = snapshot
+                                url, reader, _ = snapshot
                                 pg = resources.enter_context(servers.connect(reader))
                                 pg.execute("SET search_path=radio,public")
                                 viewer = Viewer(url, theme, pg, prepared=True)
@@ -370,9 +371,15 @@ def main(arguments: list[str] | None = None) -> int:
                                 getattr(module, path), path, browser, viewer, shot, axe=options.axe
                             )
                         print("passed ", title, flush=True)
-                    except Exception:  # noqa: BLE001 - report every check, then fail at the end
+                    except Exception as error:  # noqa: BLE001 - report every check, then fail at the end
                         failed += 1
                         print("FAILED ", title, flush=True)
+                        if (
+                            snapshot is not None
+                            and _share(name, path, module)
+                            and (note := servers._tail(snapshot[2]))
+                        ):
+                            error.add_note(note)
                         traceback.print_exc()
             # The first shared check opens the snapshot for the entire shard.
             # Its scheduling weight should not depend on which check went first.

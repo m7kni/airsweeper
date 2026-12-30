@@ -118,6 +118,14 @@ def _ready(url: str, process: subprocess.Popen) -> None:
             time.sleep(0.1)
 
 
+def _tail(path: Path, limit: int = 4000) -> str:
+    try:
+        text = path.read_text(errors="replace").strip()
+    except OSError:
+        return ""
+    return f"viewer log ({path.name}):\n{text[-limit:]}" if text else ""
+
+
 @contextmanager
 def viewer(
     folder: Path,
@@ -148,6 +156,7 @@ def viewer(
         text += f"copies = '{copies}'\n"
     environment = {k: v for k, v in os.environ.items() if not k.startswith("AIRSWEEPER_")}
     options = ["--config", str(config)]
+    log_path = folder / "viewer.log"
     # Reserve the port through migration and exec. Unless restarting, let Uvicorn
     # start listening so readiness probes fail promptly if the command exits.
     with socket.socket() if listener is None else nullcontext(listener) as bound:
@@ -165,16 +174,22 @@ def viewer(
             )
         fd = bound.fileno()
         launcher = Path(__file__).with_name("bound_viewer.py")
-        process = subprocess.Popen(
-            [sys.executable, str(launcher), str(fd), *options],
-            pass_fds=(fd,),
-            env=environment,
-            stdout=subprocess.DEVNULL,
-        )
+        with log_path.open("wb") as log:
+            process = subprocess.Popen(
+                [sys.executable, str(launcher), str(fd), *options],
+                pass_fds=(fd,),
+                env=environment,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+    failed: BaseException | None = None
     try:
         url = f"http://127.0.0.1:{port}/"
         _ready(url, process)
         yield url
+    except BaseException as error:
+        failed = error
+        raise
     finally:
         process.terminate()
         try:
@@ -182,3 +197,5 @@ def viewer(
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+        if failed is not None and (note := _tail(log_path)):
+            failed.add_note(note)

@@ -16,6 +16,7 @@ The tables, from the most to the least selective:
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -283,11 +284,14 @@ class Links:
     match: Match
     parties: list[int]
     size: int = _FIRST
+    hit_rate: float = 0.0
 
     async def step(
         self, conn: AsyncConnection, place: Place, want: int, clock: Clock
     ) -> tuple[list[Row], Place | None]:
         size = max(_LEAST, round(self.size * clock.share))
+        if self.hit_rate >= 0.5 and want < size:
+            size = max(_LEAST, min(size, math.ceil(want / self.hit_rate)))
         begun = time.monotonic()
         before, values = _before(place, "e", "e.uid", "r.uid")
         given = self.match.filter
@@ -315,7 +319,9 @@ class Links:
             return [], place
         self.size = _next(size, clock.share, time.monotonic() - begun)
         edge = seen[0][0]
-        return [Row(*row[1:]) for row in seen if row[4] is not None], Place(edge) if edge else None
+        rows = [Row(*row[1:]) for row in seen if row[4] is not None]
+        self.hit_rate = min(1.0, len(rows) / size)
+        return rows, Place(edge) if edge else None
 
 
 async def tables(
