@@ -212,6 +212,7 @@ def gate(**changes: str) -> bool:
         "DATABASE": "false:skipped",
         "BROWSER": "none:skipped:skipped",
         "VERSION": "false",
+        "FULL_BROWSER": "false",
         "IMAGE": "true:success",
         "BUILD": "false:skipped",
         "BENCH": "false:skipped",
@@ -243,8 +244,12 @@ def test_queue_selection(
     tmp_path: Path, event: str, proof: str, file: str, run: bool, image: bool, release: bool
 ) -> None:
     selected = classify(tmp_path, (file,), event, proof=proof)
-    for shard in ("ordinary", "database", "browser"):
+    for shard in ("ordinary", "database"):
         assert (shard in selected) == run
+    # Ordinary pull requests run browser smoke; the queue runs every browser share.
+    pr_ordinary = event == "pull_request" and file == "src/example.py"
+    assert ("browser" in selected) == (run and not pr_ordinary)
+    assert ("smoke" in selected) == pr_ordinary
     assert ("bench" in selected) == (run and event != "pull_request")
     assert ("image" in selected) == image
     assert ("release" in selected) == release
@@ -312,6 +317,17 @@ def test_scoped_gate(event: str) -> None:
     for mismatch in ("full:skipped:success", "smoke:success:skipped", "none:success:skipped", ""):
         assert not gate(**(selected | {"BROWSER": mismatch}))
     assert not gate(**(selected | {"TOOLS": "skipped"}))
+    assert gate(**(selected | {"FULL_BROWSER": "true", "BROWSER": "full:success:skipped"}))
+    for bad in (
+        "smoke:skipped:success",
+        "none:skipped:skipped",
+        "full:skipped:skipped",
+        "full:cancelled:skipped",
+        "full:failure:skipped",
+    ):
+        assert not gate(**(selected | {"FULL_BROWSER": "true", "BROWSER": bad}))
+    for bad_flag in ("", "invalid"):
+        assert not gate(**(selected | {"FULL_BROWSER": bad_flag}))
     for result in ("cancelled", "failure", "skipped"):
         for job in ("ORDINARY", "DATABASE", "BROWSER", "IMAGE", "BENCH", "BUILD"):
             assert not gate(**(selected | {job: "true:" + result}))

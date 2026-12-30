@@ -18,7 +18,7 @@ program `rtl_433`; without it those tests are skipped locally and run in CI. `ju
 benchmark (`just bench`) takes several minutes and runs in the merge queue for a change that touches more than the viewer or the documentation, not on the pull request itself. Run it locally when you change a detector. Use `just bench-busy --findings PATH`
 to compare examine speed and complete findings on a fixed synthetic slice. Run both revisions on the same machine and keep
 the installed detector tools the same. The recipe measures fresh examine processes, not scene generation, and does
-not replace the detection benchmark. Documentation lives in `docs/`; start with `docs/adding-a-detector.md` to teach airsweeper a
+not replace the detection benchmark. Pull requests run the browser smoke check while the merge queue runs every browser share. Changes to browser test tools run every share on the pull request too, or you can add the `full-browser` label before pushing or reopening, or dispatch `ci.yml` on the branch. Documentation lives in `docs/`; start with `docs/adding-a-detector.md` to teach airsweeper a
 new signal. Never attach samples recorded off air to an issue or pull request.
 
 ### Check the release image address

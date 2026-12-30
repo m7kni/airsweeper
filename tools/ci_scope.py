@@ -303,6 +303,16 @@ def git(*args: str) -> bytes:
     return subprocess.check_output(["git", *args], timeout=60)
 
 
+def browser_tool(path: str) -> bool:
+    """Whether a path is part of the browser test harness or CI selection."""
+    return path.startswith("tools/viewer/") or path in {
+        "tests/viewer/test_pointer.py",
+        ".github/workflows/ci.yml",
+        "tools/ci_scope.py",
+        "justfile",
+    }
+
+
 def scope() -> set[str]:
     """Use the event base for a queue entry and the PR merge's first parent for a PR."""
     event = os.environ["EVENT"]
@@ -354,11 +364,21 @@ def scope() -> set[str]:
         return FULL
     records = iter(diff.removesuffix(b"\0").split(b"\0"))
     selected = set()
+    full_browser = event == "pull_request" and os.environ.get("FULL_BROWSER") == "true"
+    keep_browser = False
     for header, name in zip(records, records, strict=True):
         old, new, _, _, kind = header[1:].split()
         if {old, new} - {b"100644", b"100755", b"000000"}:
             return FULL
-        selected.update(jobs(os.fsdecode(name), kind.decode()))
+        path = os.fsdecode(name)
+        if not path.isprintable() or browser_tool(path):
+            keep_browser = True
+        selected.update(jobs(path, kind.decode()))
+    if full_browser:
+        selected.add("browser")
+    elif event == "pull_request" and "browser" in selected and not keep_browser:
+        selected.remove("browser")
+        selected.add("smoke")
     if "browser" in selected:
         selected.discard("smoke")
     return selected
