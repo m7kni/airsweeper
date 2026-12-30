@@ -564,25 +564,30 @@ jobs:
           python3 bin/leak-scan --path . --public-only
   secret-scan:
     permissions: {contents: read}
-    uses: rknightion/.github/.github/workflows/secret-scan.yml@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
-  actionlint:
+    uses: rknightion/.github/.github/workflows/secret-scan.yml@1a6fe37f1b24cacad3349a65e7731cae6e196542 # v1.72.0
+  # Pull requests run privacy sweep, actionlint (arbitre), enforcing Zizmor with annotations and
+  # dependency review in one job.
+  pr-metadata:
     if: ${{ github.event_name == 'pull_request' }}
-    permissions: {contents: read}
-    uses: rknightion/.github/.github/workflows/actionlint.yml@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
-  privacy-sweep:
-    if: ${{ github.event_name == 'pull_request' }}
-    permissions: {contents: read}
-    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
-  dependency-review:
-    if: ${{ github.event_name == 'pull_request' }}
-    permissions: {contents: read, pull-requests: write}
-    uses: rknightion/.github/.github/workflows/dependency-review.yml@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
+    permissions: {contents: read, issues: read, pull-requests: read}
+    uses: rknightion/.github/.github/workflows/pr-metadata.yml@1a6fe37f1b24cacad3349a65e7731cae6e196542 # v1.72.0
+    with:
+      runs-on: ubuntu-latest
+      skip-docs-only-lint: true
+      skip-actionlint-without-workflow-changes: true
+      check-privacy: true
+      check-actionlint: true
+      check-zizmor: true
+      check-dependency-review: true
+  # Pull requests run enforcing Zizmor with annotations inside pr-metadata; keep non-PR events
+  # here so Code Scanning continues receiving Zizmor SARIF uploads.
   zizmor:
+    if: ${{ github.event_name != 'pull_request' }}
     permissions: {security-events: write, contents: read, actions: read}
-    uses: rknightion/.github/.github/workflows/zizmor.yml@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
+    uses: rknightion/.github/.github/workflows/zizmor.yml@1a6fe37f1b24cacad3349a65e7731cae6e196542 # v1.72.0
   ci-success:
     if: ${{ always() }}
-    needs: [queue-proof, test-tools, check, search-integration, viewer-browser, viewer-smoke, changes, quick, build, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
+    needs: [queue-proof, test-tools, check, search-integration, viewer-browser, viewer-smoke, changes, quick, build, bench, image, history-scans, secret-scan, pr-metadata, zizmor]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -593,20 +598,19 @@ jobs:
           QUICK: ${{ needs.quick.result }}
           VERSION: ${{ needs.changes.outputs.version }}
           TOOLS: ${{ needs.test-tools.result }}
-          RESULTS: ${{ needs.changes.result }} ${{ needs.history-scans.result }} ${{ needs.secret-scan.result }} ${{ needs.zizmor.result }}
+          RESULTS: ${{ needs.changes.result }} ${{ needs.history-scans.result }} ${{ needs.secret-scan.result }}
           ORDINARY: ${{ needs.changes.outputs.ordinary }}:${{ needs.check.result }}
           DATABASE: ${{ needs.changes.outputs.database }}:${{ needs.search-integration.result }}
           BROWSER: ${{ needs.changes.outputs.browser }}:${{ needs.viewer-browser.result }}:${{ needs.viewer-smoke.result }}
           IMAGE: ${{ needs.changes.outputs.image }}:${{ needs.image.result }}
           BUILD: ${{ needs.changes.outputs.bench }}:${{ needs.build.result }}
           BENCH: ${{ needs.changes.outputs.bench }}:${{ needs.bench.result }}
-          ACTIONLINT: ${{ needs.actionlint.result }}
-          PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
-          DEPENDENCY_REVIEW: ${{ needs.dependency-review.result }}
+          PR_METADATA: ${{ needs.pr-metadata.result }}
+          ZIZMOR: ${{ needs.zizmor.result }}
           EVENT: ${{ github.event_name }}
           FULL_BROWSER: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-browser') }}
         run: |
-          [ "$RESULTS" = 'success success success success' ] || exit 1
+          [ "$RESULTS" = 'success success success' ] || exit 1
           # Check the selected browser job and the unselected one separately.
           case "$BROWSER" in
             full:success:skipped|smoke:skipped:success|none:skipped:skipped) ;;
@@ -660,8 +664,11 @@ jobs:
               *) echo "Unexpected gate result: $result"; exit 1 ;;
             esac
           done
-          want=success; [ "$EVENT" = pull_request ] || want=skipped
-          for r in "$ACTIONLINT" "$PRIVACY_SWEEP" "$DEPENDENCY_REVIEW"; do [ "$r" = "$want" ] || exit 1; done
+          if [ "$EVENT" = pull_request ]; then
+            [ "$PR_METADATA" = success ] && [ "$ZIZMOR" = skipped ] || exit 1
+          else
+            [ "$PR_METADATA" = skipped ] && [ "$ZIZMOR" = success ] || exit 1
+          fi
 
   release:
     needs: [ci-success, changes]
