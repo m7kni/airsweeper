@@ -17,7 +17,7 @@ from typing import Any, Literal
 
 import numpy as np
 import psycopg
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from airsweeper.live.app import _wav
 from airsweeper.live.waterfall import decode_frame, encode_frame
@@ -251,23 +251,41 @@ def mixer_with_exports(page: Page, viewer: Viewer) -> list[str]:
     expect(dismiss).to_have_count(3)
 
     failures = []
-    dock = page.get_by_role("group", name="Live sound", exact=True)
-    stop = dock.get_by_role("button", name="Stop A audio", exact=True)
-    for width, height in ((1100, 740), (900, 360), (320, 640)):
-        page.set_viewport_size({"width": width, "height": height})
-        viewer.tab_to(page, stop, most=300)
-        # A focused but offscreen or covered button cannot be used as a visible control.
-        accessible = stop.evaluate("""node => {
+
+    def tab_and_check(control: Locator, problem: str) -> None:
+        viewer.tab_to(page, control, most=300)
+        # A focused but offscreen or covered element cannot be used as a visible control.
+        accessible = control.evaluate("""node => {
             const {left, top, width, height} = node.getBoundingClientRect();
             return node.contains(document.elementFromPoint(left + width / 2, top + height / 2));
         }""")
         if not accessible:
-            failures.append(f"Live mixer Stop is not visible with exports at {width}x{height}")
+            failures.append(problem)
+
+    dock = page.get_by_role("group", name="Live sound", exact=True)
+    stop = dock.get_by_role("button", name="Stop A audio", exact=True)
+    for width, height in ((1100, 740), (900, 360), (320, 640)):
+        page.set_viewport_size({"width": width, "height": height})
+        tab_and_check(stop, f"Live mixer Stop is not visible with exports at {width}x{height}")
         _shot(page, viewer, f"exports-{width}x{height}", viewport=True)
-    for _ in range(3):
+    for _ in range(2):
         viewer.tab_to(page, dismiss.first, most=300)
         page.keyboard.press("Enter")
+    expect(dismiss).to_have_count(1)
+    tab_and_check(dismiss, "Last export Dismiss is obscured by the live mixer at 320x640")
+    _shot(page, viewer, "focus-last-export", viewport=True)
+    page.keyboard.press("Enter")
     expect(tray).to_have_count(0)
+
+    quick = page.get_by_role("navigation", name="Quick links")
+    for name in ("Home", "Search", "Calls", "Live", "More"):
+        role = "button" if name == "More" else "link"
+        tab_and_check(
+            quick.get_by_role(role, name=name, exact=True),
+            f"Quick link {name} is obscured by the live mixer at 320x640",
+        )
+        if name == "Live":
+            _shot(page, viewer, "focus-end-link", viewport=True)
     return failures
 
 
