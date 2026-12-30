@@ -81,8 +81,7 @@ class Reader:
     ) -> Reader:
         await conn.execute("SET LOCAL jit=off")
         if marker is None:
-            [top] = await _rows(conn, "SELECT coalesce(max(id),0) AS id FROM event", {})
-            number = top["id"]
+            number = await paging.last_id(conn)
         else:
             number = paging._open(marker).marker
         whole, rest, times = _hours(given.start, given.end)

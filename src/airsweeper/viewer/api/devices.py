@@ -17,6 +17,7 @@ from airsweeper.viewer import content, ids, paging, refresh
 from airsweeper.viewer.api.items import _all, _flag, _Item, _placeless
 from airsweeper.viewer.api.search import _there
 from airsweeper.viewer.api.summary import _name, _public
+from airsweeper.viewer.edits import store
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
@@ -271,11 +272,11 @@ async def _batteries(conn: AsyncConnection, found: list[Row]) -> None:
     if clear:
         rows = await _all(
             conn,
-            """SELECT e.event_key AS key,r.uid AS recording
+            f"""SELECT e.event_key AS key,r.uid AS recording
             FROM unnest(%(keys)s::text[],%(recs)s::uuid[],%(times)s::timestamptz[]) a(key,rec,t)
-            JOIN recording r ON r.uid=a.rec JOIN event e ON e.recording_id=r.id AND e.t=a.t
-                AND e.uid=left(a.key,32)::uuid AND e.event_key=a.key
-            WHERE coalesce(e.fields#>>'{decoded,battery_ok}',e.fields->>'battery_ok') IN ('0','false')""",
+            JOIN recording r ON r.uid=a.rec JOIN {store.KEYED_EVENT.format(w="a")}
+            WHERE e.t=a.t AND coalesce(e.fields#>>'{{decoded,battery_ok}}',
+                e.fields->>'battery_ok') IN ('0','false')""",
             {
                 "keys": [p["key"] for p in clear],
                 "recs": [p["recording"] for p in clear],
