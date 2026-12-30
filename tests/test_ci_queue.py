@@ -207,7 +207,7 @@ def gate(**changes: str) -> bool:
         "PROOF": f"success:{SHA}",
         "QUICK": "skipped",
         "TOOLS": "success",
-        "RESULTS": "success success success success",
+        "RESULTS": "success success success",
         "ORDINARY": "false:skipped",
         "DATABASE": "false:skipped",
         "BROWSER": "none:skipped:skipped",
@@ -216,9 +216,8 @@ def gate(**changes: str) -> bool:
         "IMAGE": "true:success",
         "BUILD": "false:skipped",
         "BENCH": "false:skipped",
-        "ACTIONLINT": "skipped",
-        "PRIVACY_SWEEP": "skipped",
-        "DEPENDENCY_REVIEW": "skipped",
+        "PR_METADATA": "skipped",
+        "ZIZMOR": "success",
     }
     return not subprocess.run(
         ["bash", "-e", "-c", script("ci-success")],
@@ -298,9 +297,8 @@ def test_scoped_gate(event: str) -> None:
         "QUICK": "success",
         "TOOLS": "skipped",
         "IMAGE": "false:skipped",
-        "ACTIONLINT": extra,
-        "PRIVACY_SWEEP": extra,
-        "DEPENDENCY_REVIEW": extra,
+        "PR_METADATA": extra,
+        "ZIZMOR": "skipped" if event == "pull_request" else "success",
     }
     assert gate(**env)
     assert not gate(**(env | {"TOOLS": "failure"}))
