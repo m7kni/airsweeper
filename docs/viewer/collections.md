@@ -20,6 +20,8 @@ airsweeper viewer import-catalogue collection.sqlite --config viewer.toml --sour
 
 Choose **Evening** under **Catalogue** to see the saved sightings. The command reads the SQLite file without changing it and copies the visible examples into a new folder. Hidden examples and withheld audio stay out. Back up the copies as well as the viewer database.
 
+An entry's measurements describe its best sighting. When its total sighting count exceeds one, **Sightings with warnings** counts affected survey and sensitive scan sightings by warning, including sightings without a saved clip. A clean example does not rule out a warning on another sighting. See how to [add warnings to a collection](../operations.md#add-new-finds). Import it under a new source name to include those warnings in the viewer. The catalogue detail and full JSON export can include `warnings` with a `label` and `count` for each warning; the ordinary catalogue list omits them.
+
 Use a new name for each snapshot. Publishing again does not change earlier copies, even if you hid an example in the meantime. This keeps your matches attached to the examples you checked.
 
 ## Keep an example

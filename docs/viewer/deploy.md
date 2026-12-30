@@ -177,7 +177,7 @@ meaning = 5
 live = 120
 ```
 
-`audio` includes call playback, audio state and cleaning requests, and listening test audio. Count each range request separately. `rules` and `alerts` cover previews, `meaning` covers queries, and `live` includes status checks and stream starts. A running stream does not spend another request each minute. Raise the limits if normal playback or polling returns `429`.
+`redecode` includes reading a recording clip with **Run all readers** as well as second readings. `audio` includes call and conversation playback, audio state and cleaning requests, and listening test audio. Count each range request separately. `rules` and `alerts` cover previews, `meaning` covers queries, and `live` includes status checks and stream starts. A running stream does not spend another request each minute. Raise the limits if normal playback or polling returns `429`.
 
 ## Check it
 
