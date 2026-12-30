@@ -37,6 +37,17 @@ def test_the_same_rows_every_time(tmp_path: Path) -> None:
     assert first == _stored(tmp_path / "b")
 
 
+def test_viewer_failure_includes_log(tmp_path: Path) -> None:
+    dsn = "host=127.0.0.1 port=1 user=example dbname=example"
+    with (
+        pytest.raises(RuntimeError, match="did not become ready") as caught,
+        servers.viewer(tmp_path, dsn, "unknown_setting = 1\n"),
+    ):
+        pass
+    notes = "\n".join(getattr(caught.value, "__notes__", ()))
+    assert "unknown_setting" in notes
+
+
 def test_viewer_reserves_port_until_startup(
     evening: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
