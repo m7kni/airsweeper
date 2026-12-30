@@ -26,6 +26,12 @@
       "prBodyNotes": ["Update the waveform CPU manifest and the reviewed wheel hashes in tools/waveform/requirements.lock together. Run just setup-waveform and just check-waveform."]
     },
     {
+      "description": "Hold the waveform CPU environment below Python 3.15 until onnxruntime ships cp315 wheels: https://github.com/microsoft/onnxruntime/issues/33271",
+      "matchFileNames": ["tools/waveform/pyproject.toml"],
+      "matchDepNames": ["python"],
+      "allowedVersions": "<3.15"
+    },
+    {
       "matchPackageNames": ["@grafana/faro-**"],
       "groupName": "Faro browser bundles",
       "prBodyNotes": ["Replace the three local IIFEs, check licences and refresh the bundle checksums before merging."]
