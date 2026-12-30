@@ -17,7 +17,7 @@ from typing import Any, Literal
 
 import numpy as np
 import psycopg
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from airsweeper.live.app import _wav
 from airsweeper.live.waterfall import decode_frame, encode_frame
@@ -28,6 +28,7 @@ from tools.viewer.check_player import play, reaches, tone, until, where
 from tools.viewer.check_search import prepare, settled
 from tools.viewer.run import Viewer
 
+EDITS = True  # Exercise the real export tray alongside the standalone mixer.
 SOUND = True
 PASS = "EX-live-A"
 
@@ -216,12 +217,180 @@ def service() -> Generator[Radios]:
             worker.join(5)
 
 
-def _shot(page: Page, viewer: Viewer, state: str) -> None:
+def _shot(page: Page, viewer: Viewer, state: str, *, viewport: bool = False) -> None:
     if directory := os.environ.get("LIVE_SHOTS"):
         page.screenshot(
             path=Path(directory) / f"{state}-{viewer.theme}.png",
-            full_page=state not in {"live", "player", "missed-poll", "legacy-resumed"},
+            full_page=not viewport
+            and state not in {"live", "player", "missed-poll", "legacy-resumed"},
         )
+
+
+def mixer_with_exports(page: Page, viewer: Viewer) -> list[str]:
+    """The mixer stays reachable when the export tray switches between docked and in-flow."""
+    page.set_viewport_size({"width": 1100, "height": 740})
+    notice = page.get_by_role("button", name="Dismiss queue notice")
+    viewer.tab_to(page, notice, most=300)
+    page.keyboard.press("Enter")
+    pick = page.locator("#view .pick input").first
+    viewer.tab_to(page, pick, most=300)
+    page.keyboard.press("Space")
+    export = page.get_by_role("button", name="Export 1 item", exact=True)
+    dialog = page.get_by_role("dialog", name="Export 1 item")
+    tray = page.get_by_role("region", name="Exports", exact=True)
+    dismiss = tray.get_by_role("button", name="Dismiss the export of 1 item")
+    # Enough real cards to push the mixer wholly off the short viewport if they are counted.
+    for _ in range(3):
+        expect(export).to_be_enabled()
+        if not export.evaluate("node => node === document.activeElement"):
+            viewer.tab_to(page, export, most=300)
+        page.keyboard.press("Enter")
+        viewer.tab_to(page, dialog.get_by_role("button", name="Export", exact=True))
+        with page.expect_download(timeout=20_000):
+            page.keyboard.press("Enter")
+    expect(dismiss).to_have_count(3)
+
+    failures = []
+
+    def tab_and_check(control: Locator, problem: str) -> None:
+        viewer.tab_to(page, control, most=300)
+        # A focused but offscreen or covered element cannot be used as a visible control.
+        accessible = control.evaluate("""node => {
+            const {left, top, width, height} = node.getBoundingClientRect();
+            return node.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+        }""")
+        if not accessible:
+            failures.append(problem)
+
+    dock = page.get_by_role("group", name="Live sound", exact=True)
+    stop = dock.get_by_role("button", name="Stop A audio", exact=True)
+    for width, height in ((1100, 740), (900, 360), (320, 640)):
+        page.set_viewport_size({"width": width, "height": height})
+        tab_and_check(stop, f"Live mixer Stop is not visible with exports at {width}x{height}")
+        _shot(page, viewer, f"exports-{width}x{height}", viewport=True)
+    for _ in range(2):
+        viewer.tab_to(page, dismiss.first, most=300)
+        page.keyboard.press("Enter")
+    expect(dismiss).to_have_count(1)
+    tab_and_check(dismiss, "Last export Dismiss is obscured by the live mixer at 320x640")
+    _shot(page, viewer, "focus-last-export", viewport=True)
+    page.keyboard.press("Enter")
+    expect(tray).to_have_count(0)
+
+    quick = page.get_by_role("navigation", name="Quick links")
+    for name in ("Home", "Search", "Calls", "Live", "More"):
+        role = "button" if name == "More" else "link"
+        tab_and_check(
+            quick.get_by_role(role, name=name, exact=True),
+            f"Quick link {name} is obscured by the live mixer at 320x640",
+        )
+        if name == "Live":
+            _shot(page, viewer, "focus-end-link", viewport=True)
+    return failures
+
+
+def compact_focus(page: Page, viewer: Viewer, peer: Radios) -> None:
+    """Tab through the tuner during real polls, then take the live mix to Search and back."""
+
+    def press(name: str) -> None:
+        control = page.get_by_role("button", name=name, exact=True)
+        expect(control).to_be_enabled()
+        if not control.evaluate("node => node === document.activeElement"):
+            viewer.tab_to(page, control, most=300)
+        page.keyboard.press("Enter")
+
+    page.set_viewport_size({"width": 320, "height": 640})
+    press("Clear the queue and close the player")
+    recording = next(one for one in peer.recordings if one["radio"] == "A")
+    peer.a.update(
+        state="recording",
+        recording=recording["id"],
+        vfo=True,
+        second={"hz": 100500000, "mode": "cw"},
+    )
+    peer.recordings[0].update(state="complete")  # Only A is now recording.
+    peer.b.update(state="planned", recording=None)
+    recording.update(state="running", began=datetime.now(UTC).isoformat(), recorded_s=0)
+    timer = page.get_by_role("timer", name="Elapsed recording time for radio A")
+    expect(timer).to_have_text(re.compile(r"\d+:\d\d"))
+    started = timer.inner_text()
+    failures = []
+
+    controls = (
+        ("slider", re.compile("^Squelch 1")),
+        ("button", "Tune"),
+        ("spinbutton", "VFO 2 MHz"),
+        ("combobox", "VFO 2 mode"),
+        ("slider", re.compile("^Squelch 2")),
+        ("button", "Tune VFO 2"),
+    )
+    for i, (role, name) in enumerate(controls, 1):
+        control = page.get_by_role(role, name=name, exact=isinstance(name, str))
+        expect(control).to_be_enabled()
+        viewer.tab_to(page, control)
+        state = "opening" if i % 2 else "planned"
+        # Advancing the recording and changing a peer card distinguish a real poll redraw
+        # from the timer's own text-only updates.
+        recording["recorded_s"] = i * 2
+        peer.b["state"] = state
+        expect(page.get_by_role("button", name=re.compile(f"^B .*{state}$"))).to_be_visible()
+        if not control.evaluate("node => node === document.activeElement"):
+            failures.append(
+                f"Recording poll lost focus: {name if isinstance(name, str) else name.pattern}"
+            )
+    assert timer.inner_text() != started, "The recording clock did not advance"
+    _shot(page, viewer, "focus-tuner", viewport=True)
+
+    def visit(name: str) -> None:
+        control = page.locator("#bottom").get_by_role("link", name=name, exact=True)
+        viewer.tab_to(page, control, most=200)
+        page.keyboard.press("Enter")
+
+    dock = page.get_by_role("group", name="Live sound", exact=True)
+    press("Listen")
+    press("Listen to VFO 2")
+    expect(page.get_by_text("Hearing A, A VFO 2", exact=True)).to_be_visible()
+    visit("Search")
+    settled(page)
+    expect(page.locator("#player")).to_be_hidden()
+    expect(dock).to_be_visible()
+    search = page.locator("#view")
+    for name, control in (
+        ("Map", search.get_by_role("button", name="Map", exact=True)),
+        ("Export", search.get_by_role("button", name=re.compile("^Export .* match"))),
+        ("Make a rule", search.get_by_role("button", name="Make a rule", exact=True)),
+        ("Listening test", search.get_by_role("button", name="Listening test", exact=True)),
+        ("result checkbox", search.get_by_role("checkbox").first),
+        ("result button", search.locator(".row-main").first),
+    ):
+        expect(control).to_be_visible()
+        viewer.tab_to(page, control, most=200)
+        if control.evaluate("""node => {
+            const a = node.getBoundingClientRect();
+            const b = document.querySelector('[aria-label="Live sound"]').getBoundingClientRect();
+            return a.bottom > b.top && a.top < b.bottom && a.right > b.left && a.left < b.right;
+        }"""):
+            failures.append(f"Live mixer obscured focused Search control: {name}")
+    _shot(page, viewer, "focus-dock", viewport=True)
+    failures.extend(mixer_with_exports(page, viewer))
+
+    press("Stop A audio")
+    second = dock.get_by_role("button", name="Stop A VFO 2 audio", exact=True)
+    if not second.evaluate("node => node === document.activeElement"):
+        failures.append("Stopping one live track did not focus the remaining Stop button")
+    press("Stop A VFO 2 audio")
+    expect(dock).to_be_hidden()
+    if page.evaluate("document.activeElement === document.body"):
+        failures.append("Stopping the last live track on Search dropped focus to BODY")
+
+    visit("Live")
+    press("Listen")
+    expect(dock).to_be_visible()
+    press("Stop A audio")
+    expect(dock).to_be_hidden()
+    if page.evaluate("document.activeElement === document.body"):
+        failures.append("Stopping the last live track on Live dropped focus to BODY")
+    assert not failures, "\n".join(failures)
 
 
 def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
@@ -623,6 +792,8 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         # Wait for the new screen to attach to the stream before stopping the service.
         expect(page.locator("#view canvas")).to_be_visible()
         assert peer.a == before, "a palette jump must not retune the radio"
+        if keyboard:
+            compact_focus(page, viewer, peer)
 
 
 def check(page: Page, viewer: Viewer) -> None:

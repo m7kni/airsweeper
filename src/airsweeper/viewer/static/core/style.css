@@ -351,10 +351,11 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   .two { grid-template-columns: minmax(0, 1fr); }
 }
 /* Reserve both the scroll target area and space to reach it at the end of the page or pane. */
+html:has(.live-mix + #player) { --open-live-mix: calc(var(--live-mix-height, 0px) + 12px); }
 @media (width > 640px) {
   html {
     --desktop-export-gap: 16px;
-    --desktop-dock: calc(var(--open-player, 0px) + var(--open-exports, 0px));
+    --desktop-dock: calc(var(--open-player, 0px) + var(--open-live-mix, 0px) + var(--open-exports, 0px));
     scroll-padding-bottom: max(90px, calc(var(--desktop-dock) + 10px));
   }
   html:has(#player:not([hidden])) {
@@ -364,12 +365,13 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   html:has(#exports) { --open-exports: calc(var(--export-height, 0px) + var(--desktop-export-gap)); }
   #panel { scroll-padding-bottom: calc(var(--desktop-dock) + 10px); }
   :is(#main, #panel) { padding-bottom: max(110px, calc(var(--desktop-dock) + 32px)); }
+  html:has(.live-mix + #player) #toast { bottom: max(84px, calc(var(--desktop-dock) + 12px)); }
 }
 @media (max-width: 640px) {
   html {
     --bottom-height: 58px;
     --mobile-foot: calc(var(--bottom-height) + var(--open-player, 0px));
-    --mobile-dock: calc(var(--mobile-foot) + var(--open-exports, 0px));
+    --mobile-dock: calc(var(--mobile-foot) + var(--open-live-mix, 0px) + var(--open-exports, 0px));
     --mobile-toast-limit: min(9rem, 20dvh);
     scroll-padding-bottom: calc(var(--mobile-dock) + var(--mobile-notice, 0px) + 12px);
   }
@@ -384,8 +386,8 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   #main { padding: 16px 14px calc(var(--mobile-dock) + var(--mobile-notice, 0px) + 32px); }
   #panel {
     left: 0; width: auto; border: 0; height: auto; bottom: var(--mobile-foot);
-    padding-bottom: calc(var(--open-exports, 0px) + var(--mobile-notice, 0px) + 16px);
-    scroll-padding-bottom: calc(var(--open-exports, 0px) + var(--mobile-notice, 0px) + 10px);
+    padding-bottom: calc(var(--open-live-mix, 0px) + var(--open-exports, 0px) + var(--mobile-notice, 0px) + 16px);
+    scroll-padding-bottom: calc(var(--open-live-mix, 0px) + var(--open-exports, 0px) + var(--mobile-notice, 0px) + 10px);
   }
   h1 { font-size: 21px; }
   .colg.n2 { padding: 0 1px; }
@@ -438,15 +440,20 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   html { --sticky-top-height: 0px; }
   #top { position: relative; }
 }
-/* Give the page the short viewport. Only the active player keeps a dock. */
+/* Keep the player compact and let exports flow in short or narrow windows. */
 @media (max-height: 480px), (max-width: 360px) {
   body:has(#player:not([hidden])) { padding-bottom: var(--player-height, 134px); }
   #player { max-height: 50dvh; overflow: auto; align-content: start; }
+  /* The export tray is in flow at these sizes, even on a wide screen. */
+  html:has(#exports) { --open-exports: 0px; }
+  /* Leave space after the inline navigation and exports, not just after the results. */
+  body:has(.live-mix + #player) {
+    padding-bottom: calc(var(--open-live-mix) + var(--mobile-notice, 0px) + 12px);
+  }
 }
 @media (max-height: 480px) and (max-width: 640px), (max-width: 360px) {
   /* The fixed details panel covers in-flow navigation. Keep More reachable above it. */
   html:has(#panel[hidden]) { --bottom-height: 0px; }
-  html:has(#exports) { --open-exports: 0px; }
   html:has(#panel[hidden]) #bottom { position: static; min-height: 58px; height: auto; }
   #main { padding-bottom: calc(var(--mobile-notice, 0px) + 32px); }
 }

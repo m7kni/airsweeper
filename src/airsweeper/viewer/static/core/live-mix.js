@@ -5,7 +5,9 @@ import { socketFor } from "./live-plot.js";
 
 // The page owns the mix. A screen only watches it while visible.
 const tracks = new Map();
-let dock, archive, observer, solo;
+let dock, archive, observer, size, solo;
+const root = () => document.documentElement.style;
+const height = "--live-mix-height";
 export const changes = new EventTarget();
 const notify = () => changes.dispatchEvent(new Event("change"));
 const key = (radio, slot) => `${radio}:${slot}`;
@@ -29,11 +31,18 @@ function mount() {
   const player = $("#player");
   archive = $("audio", player);
   dock = h("div", { class: "live-mix", role: "group", "aria-label": "Live sound" });
+  const measure = () => {
+    if (player.hidden) root().setProperty(height, `${dock.offsetHeight}px`);
+    else root().removeProperty(height); // Inside the player, its own measurement includes the mix.
+  };
   const place = () => {
     if (player.hidden) player.before(dock);
     else player.append(dock);
+    measure();
   };
   place();
+  size = new ResizeObserver(measure);
+  size.observe(dock);
   observer = new MutationObserver(place);
   observer.observe(player, { attributes: true, attributeFilter: ["hidden"] });
   for (const event of ["playing", "pause", "ended", "error"]) archive.addEventListener(event, volumes);
@@ -42,6 +51,10 @@ function mount() {
 export function stop(radio, slot = 0) {
   const id = key(radio, slot), t = tracks.get(id);
   if (!t) return;
+  const hadFocus = t.row.contains(document.activeElement);
+  const order = hadFocus ? [...tracks.values()] : [];
+  const index = order.indexOf(t);
+  const next = order[index + 1] ?? order[index - 1];
   tracks.delete(id);
   if (solo === t) solo = null;
   t.socket?.close();
@@ -50,9 +63,15 @@ export function stop(radio, slot = 0) {
   t.row.remove();
   if (!tracks.size) {
     observer.disconnect();
+    size.disconnect();
+    root().removeProperty(height);
     for (const event of ["playing", "pause", "ended", "error"]) archive.removeEventListener(event, volumes);
     dock.remove();
     dock = null;
+  }
+  if (hadFocus) {
+    if (next) next.stop.focus();
+    else ($("#main:not([inert])") || $("#panel:not([hidden]):not([inert]) h2"))?.focus({ preventScroll: true });
   }
   volumes();
 }
@@ -68,10 +87,11 @@ export async function listenTo(radio, slot = 0) {
   tracks.set(id, t);
   t.mute = button("Mute", () => { t.muted = !t.muted; volumes(); }, { cls: "small" });
   t.solo = button("Solo", () => { solo = solo === t ? null : t; volumes(); }, { cls: "small" });
+  t.stop = button(`Stop ${label} audio`, () => stop(radio, slot), { cls: "small" });
   t.row = h("div", { class: "acts", role: "group", "aria-label": `Live ${label}` }, h("b", {}, `Live ${label}`),
     t.mute, t.solo, h("input", { type: "range", min: -1, max: 1, step: 0.05, value: 0, "aria-label": `Pan ${label}`,
       on: { input: ({ target }) => t.pan.pan.setTargetAtTime(Number(target.value), context.currentTime, 0.01) } }),
-    button(`Stop ${label} audio`, () => stop(radio, slot), { cls: "small" }));
+    t.stop);
   dock.append(t.row);
   volumes();
   const lost = () => {
