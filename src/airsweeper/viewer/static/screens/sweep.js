@@ -100,6 +100,13 @@ function events(freq, signal) {
       h("a", { href: search(freq) }, "Open in Search")), results, register(freq, signal));
 }
 
+function identificationWarnings(r, detail = false) {
+  return [r.disputed && "Disputed identification",
+    r.suspect && (detail ? `Possible receiver interference: ${r.suspect}` : "Possible receiver interference"),
+    r.capped && "An experimental detector limited a reading to likely",
+    r.hint && `Possible type only: ${r.hint}`].filter(Boolean);
+}
+
 function observation({ at, radio, detail: d }) {
   const m = d.measurements;
   return h("details", {},
@@ -107,6 +114,7 @@ function observation({ at, radio, detail: d }) {
       d.disputed && " (disputed)"),
     d.rivals.length > 0 && h("p", {}, "Rival names: ", d.rivals.join(", ")),
     d.doubt && note(d.doubt),
+    d.possible_overload && note("Capture clipped. This observation may be an overload product."),
     d.capped && note("The detector is experimental. Confidence is limited to likely."),
     !d.examined && note("This observation was not examined."),
     facts([["Frequency", mhz(d.hz)], ["SNR", db(d.snr_db)], ["On air", percent(d.duty)],
@@ -155,8 +163,10 @@ function detail(key, root, signal) {
     try {
       const data = await get(`${root}/signals/${id}`, { offset }, active);
       const r = data.signal;
+      const warnings = identificationWarnings(r, true);
       body.replaceChildren(
         h("h2", {}, `${mhz(r.hz)} · ${r.type}`),
+        ...(warnings.length ? [note(warnings.map((warning) => h("div", {}, warning)))] : []),
         anchor("Tune live", link("live", { filters: { hz: r.hz } }), { cls: "btn small" }),
         facts([["Scan", scan(r)], ["Band", r.band || "Unknown"], ["Confidence", r.confidence || "Unknown"],
           ["How it was named", r.method || "Unknown"], ["Check", r.checked || "Not recorded"],
@@ -309,7 +319,8 @@ function signals(rows, root, ctx, p, url, radios, compact) {
     sort("band", "Band"), sort("method", "Method")];
   const cells = rows.map((r) => [
     button(mhz(r.hz).replace(" MHz", ""), () => detail(r.key, root, ctx.signal), { cls: "link small", aria: `History of ${r.type} at ${mhz(r.hz)}` }),
-    h("div", { class: "sweep-type" }, h("a", { href: url({ type: r.type }) }, r.type), h("small", {}, scan(r))),
+    h("div", { class: "sweep-type" }, h("a", { href: url({ type: r.type }) }, r.type), h("small", {}, scan(r)),
+      identificationWarnings(r).map((warning) => h("small", {}, warning))),
     r.confidence ?? "Unknown", r.checked ?? "Not recorded", share(r), when(r.first_t), when(r.last_t), width(r.width_hz),
     ...pair.map((name) => Object.hasOwn(r.levels, name) ? db(r.levels[name]) : "No hit"),
     ...(p.b ? [difference(r, p.a, p.b)] : []), percent(r.duty), r.band ?? "Unknown", r.method ?? "Unknown",

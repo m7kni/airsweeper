@@ -74,6 +74,7 @@ _ENTRY = obj(
         ),
         "measurements": {"type": "object", "additionalProperties": S},
         "methods": arr(S),
+        "warnings": arr(obj(label=S, count=I)),
         "missing": arr(S),
         "unlinked": I,
         "audio": B,

@@ -54,6 +54,7 @@ SCHEMAS = {
         covered=nullable(I),
         duty=_LEVEL,
         levels={"type": "object", "additionalProperties": _LEVEL},
+        optional={"disputed": B, "suspect": nullable(S), "capped": B, "hint": nullable(S)},
     ),
     "SweepSource": obj(
         recording=I,
@@ -282,6 +283,11 @@ OPERATIONS = {
                             )
                         ),
                         rivals=arr(S),
+                        optional={
+                            "signal_disputed": B,
+                            "hint": nullable(S),
+                            "possible_overload": B,
+                        },
                         findings=arr(
                             obj(
                                 detector=S,

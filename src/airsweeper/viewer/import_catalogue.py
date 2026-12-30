@@ -17,7 +17,7 @@ from psycopg.types.json import Jsonb
 from airsweeper import config
 from airsweeper.viewer.settings import Root, resolve
 from airsweeper.web.collection import LEVELS, safe_slug
-from airsweeper.web.gallery import MEASUREMENTS, ROLES, display_number, display_time
+from airsweeper.web.gallery import MEASUREMENTS, ROLES, WARNINGS, display_number, display_time
 
 _ENTRIES = """WITH totals AS (
     SELECT slug,min(first) AS first,max(last) AS last,sum(count) AS n,
@@ -80,10 +80,34 @@ def _detail(db: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
     for key, value in _object(best["measurements"]).items():
         if value is None or value == "":
             continue
+        # Match the gallery's measurement text without importing its HTML.
         label, unit, scale = MEASUREMENTS.get(key, (key.replace("_", " "), "", 1))
-        if type(value) in (int, float):
-            value = display_number(value * scale) + unit
+        if isinstance(value, bool):
+            value = "Yes" if value else "No"
+        elif isinstance(value, int | float):
+            value = (
+                "<0.001%"
+                if key == "clip" and 0 < value < 0.00001
+                else display_number(value * scale) + unit
+            )
+        elif key == "waveform" and isinstance(value, list):
+            value = ", ".join(str(shape).replace("_", " ") for shape in value)
         facts[label] = str(value)
+    warnings = []
+    if row["n"] > 1:
+        # These are counts of sightings, not their payloads or summed repeat counts.
+        keys = ",".join("?" for _ in WARNINGS)
+        totals = dict(
+            db.execute(
+                f"""SELECT j.key,count(*) FROM sightings s, json_each(s.measurements) j
+                    WHERE s.slug=? AND s.source IN ('Survey','Sensitive scan')
+                    AND j.key IN ({keys}) AND j.value != 0 GROUP BY j.key""",
+                (slug, *WARNINGS),
+            )
+        )
+        warnings = [
+            {"label": label, "count": totals[k]} for k, label in WARNINGS.items() if k in totals
+        ]
     methods = db.execute(
         """SELECT DISTINCT source,certainty,method FROM sightings WHERE slug=?
         ORDER BY certainty DESC,source,method""",
@@ -104,6 +128,7 @@ def _detail(db: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         "certainty": LEVELS[best["certainty"]],
         "methods": [" · ".join(filter(None, (s, LEVELS[c], m))) for s, c, m in methods],
         "measurements": facts,
+        **({"warnings": warnings} if warnings else {}),
         "examples": [],
     }
 

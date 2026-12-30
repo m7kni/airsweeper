@@ -47,7 +47,7 @@ def inventory(
     Include even unreported catalogue changes so a newer analysis can never be
     mistaken for a retry. Only the digest leaves this process.
     """
-    digest = hashlib.sha256(b"observation-detail-and-groups-v1")
+    digest = hashlib.sha256(b"sweep-warnings-and-visit-duty-v2")
     digest.update(repr(plan).encode())
     present = {}
     for key, row in visits.items():
