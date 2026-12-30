@@ -178,7 +178,13 @@ def test_timeline_first_rows_include_continuation_time(monkeypatch: pytest.Monke
 def test_sparse_page_first_rows(name: str, field: str, monkeypatch: pytest.MonkeyPatch) -> None:
     viewer = MagicMock()
     reply = viewer.get.return_value
-    empty = {field: [], "complete": False, "after": "next", "marker": "held", "searched_back_to": "t"}
+    empty = {
+        field: [],
+        "complete": False,
+        "after": "next",
+        "marker": "held",
+        "searched_back_to": "t",
+    }
     reply.json.side_effect = [empty, {field: [{"text": "example"}], "marker": "held"}]
     ticks = iter([0.0, 0.7, 0.8, 1.6])
     monkeypatch.setattr(scale.screens, "time", MagicMock(perf_counter=lambda: next(ticks)))

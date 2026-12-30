@@ -386,14 +386,22 @@ def read(
         result: dict[str, Any] = reply.json()
         if marker:
             assert result.get("marker") == marker, f"{name}: changed marker"
-        if result[field] or name not in ("frame-list", "timeline-list"):
+        if result[field]:
+            break
+        trunked = name in ("frame-list", "timeline-list")
+        if not trunked and (name not in ("map", "messages") or result.get("complete") is not False):
             break
         after = result.get("after")
         marker = result.get("marker")
         assert after and marker and result.get("searched_back_to"), f"{name}: empty without cursor"
         assert after not in seen, f"{name}: repeated cursor"
         seen.add(after)
-        target = url + "&" + urlencode({"after": after, "marker": marker})
+        # Search cursors carry the marker themselves. Only the two trunked
+        # routes accept it as a separate parameter.
+        if trunked:
+            target = url + "&" + urlencode({"after": after, "marker": marker})
+        else:
+            target = url + "?" + urlencode({"after": after})
         start = time.perf_counter()
     assert result[field], f"{name}: empty {field}"
     if seen:
