@@ -10,7 +10,7 @@ let stopActive;
 export function clipSound(clip, path, selection, signal) {
   const mode = field("Listen mode", { "aria-label": "Listen mode", options: ["NFM", "WFM", "AM", "USB", "LSB", "CW"].map((m) => [m, m]) });
   const preview = h("audio", { hidden: true });
-  const note = h("span", { class: "small" });
+  const note = h("span", { class: "small", role: "status" });
   const play = button("Listen to clip", listen, { cls: "small" });
   let current;
   function stop() {
@@ -28,13 +28,14 @@ export function clipSound(clip, path, selection, signal) {
   async function listen() {
     if (current) { stop(); return; }
     if (signal.aborted) return;
-    let context;
+    let context, playback;
+    note.textContent = "";
     try {
       const selected = selection();
       context = new AudioContext();
       const worker = new Worker(new URL("./listen-worker.js", import.meta.url), { type: "module" });
       stopActive?.();
-      current = { context, worker };
+      current = playback = { context, worker };
       stopActive = stop;
       play.textContent = "Stop clip";
       const output = context.createMediaStreamDestination();
@@ -71,11 +72,9 @@ export function clipSound(clip, path, selection, signal) {
       }
       note.textContent = `${name} preview · up to 30 s`;
     } catch (error) {
-      if (current?.context !== context) {
-        if (context && context.state !== "closed") void context.close();
-        return;
-      }
-      stop();
+      if (playback && current !== playback) return;
+      if (playback) stop();
+      else if (context) void context.close();
       note.textContent = error.message;
     }
   }

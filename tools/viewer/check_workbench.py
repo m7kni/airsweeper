@@ -61,7 +61,47 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     page.keyboard.press("Escape")
     expect(page.locator("#panel")).not_to_be_visible()
     _sparse_window(page, viewer, key, recording)
+    _bands(page, viewer, recording)
     page.evaluate("window.scrollTo(0, 0)")
+
+
+def _bands(page: Page, viewer: Viewer, recording: str) -> None:
+    # An invented capture spanning 4 to 44 MHz covers amateur bands and frequencies
+    # far below the scope of this band plan. No media has to be regenerated.
+    viewer.pg.execute(
+        "UPDATE recording SET centre_hz=24000000,rate=40000000,setup='{}' WHERE uid=%s",
+        (recording,),
+    )
+    page.goto(f"{viewer.url}#/workbench?recording={recording}")
+    toggle = page.get_by_role("checkbox", name="UK band plan")
+    plan = page.get_by_role("table", name="UK band plan")
+    expect(plan).to_be_hidden()
+    viewer.tab_to(page, toggle)
+    page.keyboard.press("Space")
+    expect(plan, "UK band plan has no accessible frequency table").to_be_visible()
+    ten = plan.get_by_role("row").filter(has_text="Amateur 10 m")
+    expect(ten).to_contain_text(re.compile(r"28\.0+ MHz to 29\.70* MHz"))
+    _shot(page, viewer, "bands")
+
+    plot = page.get_by_role("group", name="Waterfall", exact=True)
+    viewer.tab_to(page, plot)
+    # Zoom to a 20 MHz span, pan left to that edge, then zoom in again (9 to 19 MHz).
+    page.keyboard.press("+")
+    for _ in range(3):
+        page.keyboard.press("ArrowLeft")
+    page.keyboard.press("+")
+    expect(plan).to_be_hidden()
+    empty = page.get_by_text("No UK band plan entries in this frequency range.")
+    expect(empty).to_be_visible()
+    everything = page.get_by_role("button", name="Everything", exact=True)
+    viewer.tab_to(page, everything)
+    page.keyboard.press("Enter")
+    expect(ten).to_be_visible()
+    expect(empty).to_be_hidden()
+    viewer.tab_to(page, toggle)
+    page.keyboard.press("Space")
+    expect(plan).to_be_hidden()
+    expect(empty).to_be_hidden()
 
 
 def _sparse_window(page: Page, viewer: Viewer, key: str, recording: str) -> None:
@@ -315,7 +355,7 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     assert _pixels(page)[3] == 255
     expect(page.get_by_text("48000 samples missing", exact=False)).to_be_visible()
     page.get_by_label("UK band plan").check()
-    expect(page.get_by_text("Satellites", exact=True)).to_be_visible()
+    expect(page.locator(".wb-plot svg").get_by_text("Satellites", exact=True)).to_be_visible()
     page.get_by_role("group", name="Waterfall", exact=True).hover()
     expect(page.get_by_text(re.compile(r"MHz · Δf .*Z · .*dBFS"))).to_be_visible()
     profile = page.get_by_role("img", name="Visible spectrum mean and peak hold")
@@ -369,6 +409,11 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     ).to_have_count(2)
     plot.click()
     expect(page.get_by_role("list", name="Items here").get_by_role("button")).to_have_count(2)
+    failures = []
+    try:
+        _hover_card(page, viewer, plot)
+    except AssertionError as error:
+        failures.append(error)
     expect(table.get_by_role("link", name="Example radio EX-W1")).to_have_attribute(
         "href", "#/identity?id=example-radio%3A%3AEX-W1"
     )
@@ -439,6 +484,12 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     _shot(page, viewer, "samples")
     page.get_by_role("button", name="Stop clip").click()
     page.get_by_text("Inspect samples").click()
+    try:
+        _inspection_status(page)
+    except AssertionError as error:
+        failures.append(error)
+    if failures:
+        raise ExceptionGroup("Workbench accessibility", failures)
     _pan_to_clip(page, viewer, plot, recording, offered["clips"][1]["clip"])
     _round_trip(page, plot)
     # A recording bookmark has a clip and frequency but no item.
@@ -500,6 +551,141 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     expect(page.get_by_text("That sample range is outside this recording.")).to_be_visible()
     _item_shape(page, viewer, recording, secret)
     _missing(page, viewer, recording)
+
+
+def _hover_card(page: Page, viewer: Viewer, plot: Locator) -> None:
+    plot.hover()
+    card = page.get_by_role("list", name="Items under the pointer")
+    expect(card).to_be_visible()
+    page.keyboard.press("Escape")
+    assert card.is_hidden(), "Escape did not dismiss the Workbench hover card"
+    box = plot.bounding_box()
+    assert box
+    plot.hover(position={"x": box["width"] / 2 + 1, "y": box["height"] / 2})
+    expect(card).to_be_hidden()  # moving a pixel within the same hit must not reopen it
+    plot.hover(position={"x": box["width"] / 4, "y": box["height"] / 2})
+    plot.hover()
+    expect(card).to_be_visible()
+    page.clock.install()
+    card.hover()
+    page.clock.fast_forward(1000)
+    assert card.evaluate("el => el.matches(':hover')"), "the pointer could not enter the hover card"
+    plot_box, card_box = plot.bounding_box(), card.bounding_box()
+    assert plot_box and card_box
+    assert card_box["y"] >= plot_box["y"] + plot_box["height"], "the hover card covers the plot"
+    expect(card).to_be_visible()
+    _shot(page, viewer, "hover")
+    page.get_by_role("heading", name="Signal workbench", exact=True).hover()
+    page.clock.fast_forward(1000)
+    expect(card).to_be_hidden()
+
+    # The card must not cover the plot: the same visible mark remains clickable.
+    plot.hover()
+    plot.click()
+    picked = page.get_by_role("list", name="Items here")
+    expect(picked.get_by_role("button")).to_have_count(2)
+    picked.get_by_role("button").first.click()
+    panel = page.locator("#panel")
+    expect(panel).to_be_visible()
+    plot.hover()
+    expect(card).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(card).to_be_hidden()
+    expect(panel).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(panel).to_be_hidden()
+    plot.hover(position={"x": box["width"] / 4, "y": box["height"] / 2})
+    plot.hover()
+    expect(card).to_be_visible()
+    page.keyboard.press("?")
+    modal = page.get_by_role("dialog", name="Keyboard shortcuts", exact=True)
+    expect(modal).to_be_visible()
+    expect(card).to_be_hidden()
+    page.keyboard.press("Escape")
+    expect(modal, "the Workbench hover card took Escape from a modal").to_be_hidden()
+
+    marks = page.get_by_role("table", name="Visible items")
+    reset = page.get_by_role("button", name="Back to the item", exact=True)
+    for tool in ("Move", "Zoom box"):
+        page.get_by_role("button", name=tool, exact=True).click()
+        expect(marks).to_be_visible()
+        plot.hover()
+        box = plot.bounding_box()
+        assert box
+        before = page.locator(".wb-window").inner_text()
+        page.mouse.down()
+        page.mouse.move(box["x"] + box["width"] * 0.8, box["y"] + box["height"] * 0.8, steps=4)
+        page.mouse.up()
+        expect(card).to_be_hidden()
+        expect(page.locator(".wb-window")).not_to_have_text(before)
+        reset.click()
+    page.get_by_role("button", name="Move", exact=True).click()
+    expect(marks).to_be_visible()
+
+
+def _inspection_status(page: Page) -> None:
+    summary = page.get_by_text("Inspect samples", exact=True)
+    summary.evaluate(
+        "el => window.inspectStatuses = [...el.parentElement.querySelectorAll('[role=status]')]"
+    )
+    summary.click()
+    chart = page.get_by_role("img", name="Amplitude")
+    expect(chart).to_be_visible()
+    expect(chart.locator("xpath=ancestor::*[@role='status']")).to_have_count(0)
+    low = page.get_by_role("slider", name="Lower Hz")
+    low.press("End")
+    validation = page.get_by_role("status").filter(has_text="Check the time, band and eye rate.")
+    expect(validation, "inspection validation has no persistent status region").to_be_visible()
+    assert validation.evaluate("el => window.inspectStatuses.includes(el)")
+    listen = page.get_by_role("button", name="Listen to clip")
+    listen.click()
+    preview = page.get_by_role("status").filter(has_text="Check the cursor range.")
+    expect(preview).to_be_visible()
+    assert preview.evaluate("el => window.inspectStatuses.includes(el) && !el.children.length")
+
+    # Freeze the debounce long enough to observe progress before the real trace returns.
+    page.clock.install()
+    low.press("Home")
+    measuring = page.get_by_role("status").filter(has_text="Measuring…")
+    expect(measuring).to_be_visible()
+    assert measuring.evaluate("el => window.inspectStatuses.includes(el) && !el.children.length")
+    expect(validation).to_be_hidden()
+    page.clock.run_for(200)
+    expect(chart).to_be_visible()
+    expect(measuring).to_be_hidden()
+    expect(listen.locator("xpath=ancestor::*[@role='status']")).to_have_count(0)
+
+    # A synchronous worker setup failure must also be reported, not silently dropped.
+    page.evaluate("""() => {
+      const Native = window.Worker;
+      window.Worker = class extends Native {
+        constructor(url, options) {
+          if (['/listen-worker.js', '/iq-worker.js'].some(name => url.pathname.endsWith(name))) {
+            throw Error('Invented worker setup failure.');
+          }
+          super(url, options);
+        }
+      };
+      window.restoreWorker = () => { window.Worker = Native; };
+    }""")
+    try:
+        listen.click()
+        failed = page.get_by_role("status").filter(has_text="Invented worker setup failure.")
+        expect(failed).to_be_visible()
+        assert failed.evaluate("el => window.inspectStatuses.includes(el)")
+        summary.click()
+        until(
+            page,
+            "window.inspectStatuses.every(el => !el.textContent || el.textContent.includes('Invented'))",
+        )
+        summary.click()
+        iq_error = page.get_by_role("status").filter(has_text="Could not start the samples worker.")
+        expect(iq_error).to_be_visible()
+        assert iq_error.evaluate("el => window.inspectStatuses.includes(el)")
+        expect(chart).to_be_visible()  # an IQ failure does not take the trace down
+    finally:
+        page.evaluate("window.restoreWorker()")
+    summary.click()
 
 
 def _round_trip(page: Page, plot: Locator) -> None:
