@@ -1,7 +1,7 @@
 [project]
 name = "airsweeper-waveform-cpu"
 version = "1.0.0"
-requires-python = "==3.12.*"
+requires-python = "==3.14.*"
 dependencies = [
     "onnxruntime==1.32.0",
     "numpy==2.6.0",
