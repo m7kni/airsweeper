@@ -28,6 +28,7 @@ from tools.viewer.check_player import play, reaches, tone, until, where
 from tools.viewer.check_search import prepare, settled
 from tools.viewer.run import Viewer
 
+EDITS = True  # Exercise the real export tray alongside the standalone mixer.
 SOUND = True
 PASS = "EX-live-A"
 
@@ -225,6 +226,51 @@ def _shot(page: Page, viewer: Viewer, state: str, *, viewport: bool = False) -> 
         )
 
 
+def mixer_with_exports(page: Page, viewer: Viewer) -> list[str]:
+    """The mixer stays reachable when the export tray switches between docked and in-flow."""
+    page.set_viewport_size({"width": 1100, "height": 740})
+    notice = page.get_by_role("button", name="Dismiss queue notice")
+    viewer.tab_to(page, notice, most=300)
+    page.keyboard.press("Enter")
+    pick = page.locator("#view .pick input").first
+    viewer.tab_to(page, pick, most=300)
+    page.keyboard.press("Space")
+    export = page.get_by_role("button", name="Export 1 item", exact=True)
+    dialog = page.get_by_role("dialog", name="Export 1 item")
+    tray = page.get_by_role("region", name="Exports", exact=True)
+    dismiss = tray.get_by_role("button", name="Dismiss the export of 1 item")
+    # Enough real cards to push the mixer wholly off the short viewport if they are counted.
+    for _ in range(3):
+        expect(export).to_be_enabled()
+        if not export.evaluate("node => node === document.activeElement"):
+            viewer.tab_to(page, export, most=300)
+        page.keyboard.press("Enter")
+        viewer.tab_to(page, dialog.get_by_role("button", name="Export", exact=True))
+        with page.expect_download(timeout=20_000):
+            page.keyboard.press("Enter")
+    expect(dismiss).to_have_count(3)
+
+    failures = []
+    dock = page.get_by_role("group", name="Live sound", exact=True)
+    stop = dock.get_by_role("button", name="Stop A audio", exact=True)
+    for width, height in ((1100, 740), (900, 360), (320, 640)):
+        page.set_viewport_size({"width": width, "height": height})
+        viewer.tab_to(page, stop, most=300)
+        # A focused but offscreen or covered button cannot be used as a visible control.
+        accessible = stop.evaluate("""node => {
+            const {left, top, width, height} = node.getBoundingClientRect();
+            return node.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+        }""")
+        if not accessible:
+            failures.append(f"Live mixer Stop is not visible with exports at {width}x{height}")
+        _shot(page, viewer, f"exports-{width}x{height}", viewport=True)
+    for _ in range(3):
+        viewer.tab_to(page, dismiss.first, most=300)
+        page.keyboard.press("Enter")
+    expect(tray).to_have_count(0)
+    return failures
+
+
 def compact_focus(page: Page, viewer: Viewer, peer: Radios) -> None:
     """Tab through the tuner during real polls, then take the live mix to Search and back."""
 
@@ -308,6 +354,7 @@ def compact_focus(page: Page, viewer: Viewer, peer: Radios) -> None:
         }"""):
             failures.append(f"Live mixer obscured focused Search control: {name}")
     _shot(page, viewer, "focus-dock", viewport=True)
+    failures.extend(mixer_with_exports(page, viewer))
 
     press("Stop A audio")
     second = dock.get_by_role("button", name="Stop A VFO 2 audio", exact=True)
