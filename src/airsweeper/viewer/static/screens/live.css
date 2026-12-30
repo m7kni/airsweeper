@@ -30,9 +30,10 @@ html:has(#strip:not([hidden])) { scroll-padding-top: calc(70px + var(--strip-hei
 .live-mix > .acts { gap: 6px; }
 .live-mix input, #player .live-mix input[type=range] { width: 90px; }
 .live-mix:has(+ #player) {
-  position: fixed; right: 14px; bottom: 12px; z-index: 32; max-width: calc(100% - 28px);
+  position: fixed; right: 14px; z-index: 32; max-width: calc(100% - 28px);
+  bottom: calc(var(--bottom-height, 0px) + var(--open-exports, 0px) + 12px);
+  max-height: 40dvh; overflow: auto; align-content: start;
   padding: 8px 12px; border: 1px solid var(--grid); border-radius: 10px; background: var(--surface);
 }
-@media (max-width: 760px) { .live-mix:has(+ #player) { bottom: 66px; } }
 .live-panel canvas { touch-action: none; cursor: crosshair; display: block; width: 100%; background: #0c1625; border-radius: 9px; }
 .live-panel section .acts { border-top: 1px solid var(--grid); padding: 8px 0; }

@@ -189,7 +189,7 @@ function live(view, ctx) {
       status.live_streams && primarySquelch(r, draft, off),
       ready(r) && r.gains?.length > 0 && field("RF gain", { id: "live-gain", name: "gain", options: r.gains.map((g) => [g, String(g)]),
         value: recording ? r.gain : draft.gain ?? r.gain, disabled: off || recording }),
-      h("button", { type: "submit", class: "btn", disabled: off }, "Tune"),
+      h("button", { id: "live-tune", type: "submit", class: "btn", disabled: off }, "Tune"),
       button("Release", () => change(label, "release"), { disabled: off || recording || !ready(r) }),
       button(playing ? "Stop listening" : "Listen", () => listen(label),
         { cls: "main", icon: playing ? "pause" : "play", disabled: !ready(r) || r.mode === "wfm" || Boolean(pending) }),
