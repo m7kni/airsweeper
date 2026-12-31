@@ -7,10 +7,10 @@ import pytest
 from psycopg import AsyncConnection, AsyncCursor
 
 from airsweeper.harvest import leases, replica
-from airsweeper.viewer import joined, migrate, paging
+from airsweeper.viewer import export, joined, migrate, paging, receptions
 from airsweeper.viewer.api import calls, messages
 from airsweeper.viewer.edits import boundaries, items
-from airsweeper.viewer.query import conversations
+from airsweeper.viewer.query import conversations, search
 from airsweeper.viewer.query import match as matching
 from airsweeper.viewer.query.filter import Filter
 from airsweeper.viewer.query.match import Match
@@ -164,6 +164,25 @@ def test_message_preview_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None
     assert scanned and sum(scanned) < 500, "message previews scanned unrelated frames"
 
 
+def _measure_frames(monkeypatch, scanned: dict[str, int], step) -> None:
+    """Add up the frames that each step reads, from the plan of every query on events."""
+    execute = AsyncCursor.execute
+
+    async def measure(cursor, query, *args, **kwargs):
+        text = query.decode() if isinstance(query, bytes) else str(query)
+        if "event" in text and text.startswith(("SELECT", "WITH")):
+            async with cursor.connection.cursor() as probe:
+                explain = f"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {text}".encode()
+                await execute(probe, explain, *args, **kwargs)
+                row = await probe.fetchone()
+                assert row is not None
+                name = step()
+                scanned[name] = scanned.get(name, 0) + sum(_frame_counts(row[0][0]["Plan"]))
+        return await execute(cursor, query, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncCursor, "execute", measure)
+
+
 def test_conversation_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
     pg, dsn = postgres
     _monthly(pg)
@@ -192,30 +211,14 @@ def test_conversation_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
         )
     ]
     [[recording]] = pg.execute("SELECT uid FROM recording WHERE id=1").fetchall()
-    execute = AsyncCursor.execute
     scanned: dict[str, int] = {}
     step = ""
-
-    async def measure(cursor, query, *args, **kwargs):
-        text = query.decode() if isinstance(query, bytes) else str(query)
-        if "event" in text and text.startswith(("SELECT", "WITH")):
-            async with cursor.connection.cursor() as probe:
-                await execute(
-                    probe,
-                    f"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {text}".encode(),
-                    *args,
-                    **kwargs,
-                )
-                row = await probe.fetchone()
-                assert row is not None
-                scanned[step] = scanned.get(step, 0) + sum(_frame_counts(row[0][0]["Plan"]))
-        return await execute(cursor, query, *args, **kwargs)
 
     async def read():
         nonlocal step
         async with await AsyncConnection.connect(dsn.read_text()) as conn:
             await conn.execute("SET search_path=radio,public")
-            monkeypatch.setattr(AsyncCursor, "execute", measure)
+            _measure_frames(monkeypatch, scanned, lambda: step)
             step, cards, after = "list", [], None
             while True:
                 page = await conversations.page(conn, Filter(), after, limit=2)
@@ -244,6 +247,62 @@ def test_conversation_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
     assert [call["copy_of"] for call in panel["calls"]] == [None, None, keys[1]]
     assert [turn[0] for turn in turns] == [keys[2], keys[1]]
     assert set(scanned) >= {"list", "freeze", "panel", "playback"}
+    assert {name: work for name, work in scanned.items() if work >= 500} == {}
+
+
+def test_list_work_by_id(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg, dsn = postgres
+    _monthly(pg)
+    # One party is on three of the 25,001 frames. Four other items have a note.
+    pg.execute(
+        """INSERT INTO party(scheme,value) VALUES ('example','RARE');
+        INSERT INTO event_party SELECT f.id,p.id,'device',f.t FROM frame f,party p
+        WHERE p.value='RARE' AND f.sample_start IN (6000,7000,8000);
+        INSERT INTO viewer_derived.reception(recording,key,signature,evidence,t)
+        SELECT r.uid,e.event_key,'example','words',e.t FROM event e
+        JOIN recording r ON r.id=e.recording_id WHERE e.sample_start IN (1,300);
+        ANALYZE event_party; ANALYZE viewer.item; ANALYZE viewer.edit;""",
+        prepare=False,
+    )
+    places = {
+        sample: (key, recording)
+        for sample, key, recording in pg.execute(
+            """SELECT e.sample_start,e.event_key,r.uid FROM event e JOIN recording r
+            ON r.id=e.recording_id WHERE e.sample_start IN (1,201,202,300,5001,6000,7000,8000)"""
+        )
+    }
+    rare = [places[n] for n in (6000, 7000, 8000)]
+    scanned: dict[str, int] = {}
+    step = ""
+
+    async def read():
+        nonlocal step
+        async with await AsyncConnection.connect(dsn.read_text()) as conn:
+            await conn.execute("SET search_path=radio,public")
+            _measure_frames(monkeypatch, scanned, lambda: step)
+            step = "identity"
+            who = Filter.read({"identities": [{"id": "example::RARE"}], "kinds": ["frame"]})
+            named = (await search.page(conn, who))["items"]
+            step = "notes"
+            noted = (await search.page(conn, Filter(has=("note",))))["items"]
+            step = "export"
+            chosen = await export.fix(
+                conn, [{"key": key, "recording": uid.hex} for key, uid in rare]
+            )
+            step = "receptions"
+            first = "SELECT id FROM event WHERE sample_start=1 AND kind='message'"
+            links = await receptions.links(conn, first)
+            async with conn.cursor() as cursor:
+                await cursor.execute(f"SELECT key FROM ({links}) x".encode())
+                heard = await cursor.fetchall()
+            return named, noted, chosen, heard
+
+    named, noted, chosen, heard = asyncio.run(read())
+    assert {one["key"] for one in named} == {key for key, _ in rare}
+    assert {one["key"] for one in noted} == {places[n][0] for n in (1, 201, 202, 5001)}
+    assert chosen
+    assert {key for (key,) in heard} == {places[n][0] for n in (1, 300)}
+    assert set(scanned) == {"identity", "notes", "export", "receptions"}
     assert {name: work for name, work in scanned.items() if work >= 500} == {}
 
 

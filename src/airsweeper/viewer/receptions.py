@@ -34,8 +34,9 @@ _CHOICES = """saved_refs AS (SELECT DISTINCT unnest(members) AS ref FROM viewer.
             WHERE k.key=left(s.ref,-36) AND k.recording=right(s.ref,36)::uuid
             ORDER BY k.link IS NOT NULL,k.link DESC LIMIT 1
         ) moved ON moved.state='linked' AND moved.key<>left(s.ref,-36) AND NOT EXISTS(
-            SELECT FROM recording r JOIN event e ON e.recording_id=r.id
-            WHERE r.uid=moved.recording AND e.uid=left(s.ref,32)::uuid AND e.event_key=left(s.ref,-36))),
+            SELECT FROM recording r CROSS JOIN LATERAL (SELECT FROM event WHERE recording_id=r.id
+                AND uid=left(s.ref,32)::uuid AND event_key=left(s.ref,-36) OFFSET 0) e
+            WHERE r.uid=moved.recording)),
     resolved AS MATERIALIZED (
         SELECT d.members AS stored,array_agg(a.current ORDER BY a.current) AS members,
             max(a.current) FILTER(WHERE a.ref=d.preferred) AS preferred
@@ -67,7 +68,8 @@ _LINKS = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
         CROSS JOIN LATERAL (SELECT * FROM viewer_derived.reception b WHERE b.signature=a.signature
             AND b.t BETWEEN a.t-interval '100 ms' AND a.t+interval '100 ms' OFFSET 0) b
         JOIN recording r ON r.uid=b.recording
-        JOIN event e ON e.recording_id=r.id AND e.uid=left(b.key,32)::uuid AND e.event_key=b.key
+        CROSS JOIN LATERAL (SELECT * FROM event WHERE recording_id=r.id
+            AND uid=left(b.key,32)::uuid AND event_key=b.key OFFSET 0) e
         LEFT JOIN call c ON c.event_id=e.id
         WHERE NOT EXISTS(SELECT FROM known k WHERE k.call=w.id)
             AND NOT {encrypted} {exclude}),

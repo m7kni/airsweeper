@@ -116,7 +116,8 @@ def _reports(indexed: bool) -> str:
         WHERE role='device' AND party_id=p.id
         AND (%(start)s::timestamptz IS NULL OR t>=%(start)s)
         AND (%(end)s::timestamptz IS NULL OR t<%(end)s) {"OFFSET 0" if indexed else ""}) x
-    JOIN event e ON e.id=x.event_id JOIN recording r ON r.id=e.recording_id
+    CROSS JOIN LATERAL (SELECT * FROM event WHERE id=x.event_id OFFSET 0) e
+    JOIN recording r ON r.id=e.recording_id
     LEFT JOIN protocol k ON k.id=e.protocol_id
     WHERE e.kind IN ('frame','message')
         AND %(meters)s={totals.METER}

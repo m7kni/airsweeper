@@ -45,6 +45,7 @@ from airsweeper import listen_conversations
 from airsweeper.viewer import content, jobs, receptions, refresh
 from airsweeper.viewer import settings as config
 from airsweeper.viewer.db import Database
+from airsweeper.viewer.edits import store
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.files import AUDIBLE
 from airsweeper.viewer.ids import Identity
@@ -97,15 +98,15 @@ _HERE = """WITH listed AS MATERIALIZED (
         SELECT l.place,l.key AS listed,l.recording AS listed_in,coalesce(e.id,m.id) AS id,
             e.id IS NULL AND m.id IS NOT NULL AS moved
         FROM listed l LEFT JOIN recording r ON r.uid=l.recording
-        LEFT JOIN event e ON e.recording_id=r.id AND e.uid=left(l.key,32)::uuid AND e.event_key=l.key
+        LEFT JOIN {keyed}
         LEFT JOIN LATERAL (
             SELECT o.id FROM (SELECT k.item FROM viewer.known_key k
                 WHERE k.key=l.key AND k.recording=l.recording
                 ORDER BY k.link IS NOT NULL,k.link DESC LIMIT 1) k
             JOIN viewer.item i ON i.id=k.item JOIN recording q ON q.uid=i.recording
-            JOIN event o ON o.recording_id=q.id AND o.uid=left(i.key,32)::uuid
-                AND o.event_key=i.key) m ON e.id IS NULL)
-"""
+            CROSS JOIN LATERAL (SELECT id FROM event WHERE recording_id=q.id
+                AND uid=left(i.key,32)::uuid AND event_key=i.key OFFSET 0) o) m ON e.id IS NULL)
+""".replace("{keyed}", store.KEYED_EVENT.format(w="l"))
 _READ = """SELECT h.place,h.listed,h.listed_in,h.moved,e.id IS NOT NULL AS present,e.event_key AS key,
         e.t,e.seconds,e.kind::text AS kind,p.name AS type,p.title,p.family,e.frame_type,e.freq_hz,
         e.bandwidth_hz,e.snr_db,e.level_db,e.checked::text AS checked,
@@ -140,7 +141,8 @@ _READ = """SELECT h.place,h.listed,h.listed_in,h.moved,e.id IS NOT NULL AS prese
             FROM viewer.correction y WHERE y.key=e.event_key AND y.recording=r.uid) AS corrections,
         {transcripts} AS transcripts,{conversation} AS conversation,{runs} AS runs,
         {spectrum} AS spectrum,receipts.items AS receptions
-    FROM here h LEFT JOIN event e ON e.id=h.id LEFT JOIN recording r ON r.id=e.recording_id
+    FROM here h LEFT JOIN LATERAL (SELECT * FROM event WHERE id=h.id OFFSET 0) e ON true
+    LEFT JOIN recording r ON r.id=e.recording_id
     LEFT JOIN protocol p ON p.id=e.protocol_id LEFT JOIN decoder d ON d.id=e.decoder_id
     LEFT JOIN batch b ON b.recording_id=e.recording_id AND b.decoder_id=e.decoder_id
     LEFT JOIN call c ON c.event_id=e.id LEFT JOIN position o ON o.event_id=e.id
@@ -803,14 +805,13 @@ async def fix(conn: AsyncConnection, given: Any) -> UUID:
     wanted = named_items(given)
     row = await (
         await conn.execute(
-            """WITH made AS (INSERT INTO viewer.selection(items) VALUES(%s) RETURNING id),
+            f"""WITH made AS (INSERT INTO viewer.selection(items) VALUES(%s) RETURNING id),
             put AS (INSERT INTO viewer.selection_item(selection,place,key,recording)
                 SELECT made.id,row_number() OVER (ORDER BY e.t DESC NULLS LAST,e.uid DESC,w.n),
                     w.key,w.recording
                 FROM made,unnest(%s::text[],%s::uuid[]) WITH ORDINALITY w(key,recording,n)
                 LEFT JOIN recording r ON r.uid=w.recording
-                LEFT JOIN event e ON e.recording_id=r.id AND e.uid=left(w.key,32)::uuid
-                    AND e.event_key=w.key)
+                LEFT JOIN {store.KEYED_EVENT.format(w="w")})
             SELECT id FROM made""",
             (len(wanted), [key for key, _ in wanted], [uid for _, uid in wanted]),
         )
@@ -890,7 +891,8 @@ async def ready(conn: AsyncConnection, settings: Settings, number: UUID) -> dict
     await conn.execute("SET LOCAL jit=off")
     now = await (
         await conn.execute(
-            f"""{_HERE} SELECT EXISTS(SELECT FROM here h JOIN event e ON e.id=h.id
+            f"""{_HERE} SELECT EXISTS(SELECT FROM here h
+            CROSS JOIN LATERAL (SELECT * FROM event WHERE id=h.id OFFSET 0) e
             LEFT JOIN call c ON c.event_id=e.id
             WHERE {content.ENCRYPTED}
                 AND get_byte(%(without)s::bytea,h.place::int-1)=0)""",

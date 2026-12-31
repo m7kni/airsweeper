@@ -25,7 +25,8 @@ _EDITED = """edited AS MATERIALIZED (SELECT i.id AS item,i.recording,e.*
         WHERE recording_id=r.id AND uid=left(i.key,32)::uuid AND event_key=i.key OFFSET 0) e)"""
 _NAMES = """SELECT e.t::date AS day,'Name' AS field,'Edits' AS model,true AS ready,false AS failed,false AS waiting,max(n.at) AS updated
     FROM viewer.name n JOIN party p ON n.identity=p.scheme||'::'||p.value
-    JOIN event_party ep ON ep.party_id=p.id JOIN event e ON ep.event_id=e.id GROUP BY e.id,e.t"""
+    JOIN event_party ep ON ep.party_id=p.id
+    CROSS JOIN LATERAL (SELECT id,t FROM event WHERE id=ep.event_id OFFSET 0) e GROUP BY e.id,e.t"""
 _NAMED = """SELECT day,'Name','Edits',sum(items),sum(items),0,0,max(updated) FROM (
     SELECT a.recording,a.day,a.parties,a.items,max(n.at) updated FROM viewer.name n
     JOIN party p ON p.scheme=split_part(n.identity,'::',1) AND p.value=substr(n.identity,length(p.scheme)+3)

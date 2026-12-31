@@ -37,7 +37,9 @@ async def attach(conn, rows, calls, group):
             p.id::text AS profile,p.name FROM radio.voice_turn t
             JOIN radio.conversation_members m ON m.call=t.event_id
                 AND m.conversation=t.conversation AND m.copy_of IS NULL
-            JOIN radio.event e ON e.id=t.event_id JOIN radio.protocol a ON a.id=e.protocol_id
+            CROSS JOIN LATERAL (SELECT * FROM radio.event
+                WHERE id=t.event_id AND kind='call' OFFSET 0) e
+            JOIN radio.protocol a ON a.id=e.protocol_id
             LEFT JOIN radio.voice_profile p ON p.id=t.profile AND p.freq_hz=e.freq_hz AND p.protocol=a.name
             CROSS JOIN radio.voice_policy v
             WHERE t.event_id=ANY(%s) AND t.label IS NOT NULL

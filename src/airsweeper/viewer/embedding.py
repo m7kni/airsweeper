@@ -251,7 +251,8 @@ async def ranked(
         where = f"x.event<={found.value(found.marker)}" if found.marker is not None else "TRUE"
     else:
         source += (
-            " JOIN radio.event e ON e.id=x.event JOIN radio.recording r ON r.id=e.recording_id"
+            " CROSS JOIN LATERAL (SELECT * FROM radio.event WHERE id=x.event OFFSET 0) e"
+            " JOIN radio.recording r ON r.id=e.recording_id"
         )
         where = found.where
     if not live:

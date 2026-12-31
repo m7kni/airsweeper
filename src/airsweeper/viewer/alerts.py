@@ -69,7 +69,8 @@ def _first(when: str, local: bool) -> str:
         'who:'||jsonb_build_array(p.scheme,p.value)::text AS subject,p.scheme||' '||p.value AS label
         FROM party p CROSS JOIN LATERAL (SELECT x.event_id,x.t FROM event_party x
             WHERE x.party_id=p.id {role} ORDER BY x.t FETCH FIRST ROW WITH TIES) hit
-        JOIN event e ON e.id=hit.event_id JOIN recording r ON r.id=e.recording_id {scope}
+        CROSS JOIN LATERAL (SELECT * FROM event WHERE id=hit.event_id OFFSET 0) e
+        JOIN recording r ON r.id=e.recording_id {scope}
         ORDER BY p.scheme,p.value,hit.t,e.uid,r.uid"""
 
 

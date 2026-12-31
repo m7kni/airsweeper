@@ -123,7 +123,8 @@ class Reader:
             FROM event_party a JOIN party p ON p.id=a.party_id WHERE party_id=ANY(%(parties)s)"""
         if self.rest != "FALSE":
             edges = f"""({people} AND ({self.rest}) GROUP BY 1,2,3) x
-                JOIN event e ON e.id=x.event_id WHERE e.recording_id<>ALL(%(new)s)"""
+                CROSS JOIN LATERAL (SELECT * FROM event WHERE id=x.event_id OFFSET 0) e
+                WHERE e.recording_id<>ALL(%(new)s)"""
             found += await _rows(self.conn, direct.format(edges), self.values)
         if self.values["new"]:
             new = f"""event e CROSS JOIN LATERAL ({people} AND event_id=e.id GROUP BY 1,2,3 OFFSET 0) x

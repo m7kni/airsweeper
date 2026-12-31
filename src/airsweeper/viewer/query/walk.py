@@ -28,6 +28,7 @@ from uuid import UUID
 from psycopg import AsyncConnection, errors
 
 from airsweeper.viewer import paging
+from airsweeper.viewer.edits import store
 from airsweeper.viewer.query import tunings
 from airsweeper.viewer.query.match import Match
 from airsweeper.viewer.query.message import HEADERS
@@ -197,7 +198,8 @@ class _Smaller:
         candidates, values, conditions = self.propose(place)
         query = f"""WITH c AS MATERIALIZED ({candidates} LIMIT %(_size)s)
             SELECT c.t,c.uid,c.recording,m.id FROM c LEFT JOIN LATERAL (
-                SELECT e.id FROM recording r JOIN event e ON e.recording_id=r.id AND e.uid=c.uid
+                SELECT e.id FROM recording r CROSS JOIN LATERAL (SELECT * FROM event
+                    WHERE recording_id=r.id AND uid=c.uid OFFSET 0) e
                 WHERE r.uid=c.recording AND {conditions}) m ON true
             ORDER BY 1 DESC,2 DESC,3 DESC"""
         try:
@@ -256,8 +258,8 @@ class Rows(_Smaller):
         )
 
 
-_OWNED = """viewer.item v JOIN recording r ON r.uid=v.recording
-    JOIN event e ON e.recording_id=r.id AND e.uid=left(v.key,32)::uuid AND e.event_key=v.key"""
+_OWNED = f"""viewer.item v JOIN recording r ON r.uid=v.recording
+    JOIN {store.KEYED_EVENT.format(w="v")}"""
 
 
 @dataclass(slots=True)
@@ -307,7 +309,8 @@ class Links:
                 WHERE n>=%(_size)s),
             found AS (SELECT e.t,e.uid,r.uid AS recording,e.id FROM (SELECT DISTINCT event_id,t FROM part
                     WHERE t>=coalesce((SELECT t FROM edge),'-infinity')) c
-                JOIN event e ON e.id=c.event_id AND e.t=c.t JOIN recording r ON r.id=e.recording_id
+                CROSS JOIN LATERAL (SELECT * FROM event WHERE id=c.event_id AND t=c.t OFFSET 0) e
+                JOIN recording r ON r.id=e.recording_id
                 WHERE {self.match.where} AND {before})
             SELECT edge.t,f.* FROM edge LEFT JOIN found f ON true ORDER BY 2 DESC,3 DESC,4 DESC"""
         values |= {"_parties": self.parties, "_size": size, "_start": given.start}
