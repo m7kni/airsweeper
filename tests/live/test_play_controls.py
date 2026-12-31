@@ -78,7 +78,11 @@ def test_live_adjustment_and_retune(service: TestClient) -> None:
     changed = service.post(TUNE, json=CHANNEL | {"rfgr": 9, "ifgr": 28}).json()
     assert (changed["rfgr"], changed["ifgr"]) == (9, 29)
     low = CHANNEL | {"hz": 50_000_000}
-    assert service.post(TUNE, json=low).status_code == 409
+    refused = service.post(TUNE, json=low)
+    assert refused.status_code == 409
+    assert refused.json()["error"]["message"].endswith("Try RF step 0."), (
+        "RF step advice needs a single full stop"
+    )
     current = service.get("/v1/status").json()["radios"][0]
     assert (current["hz"], current["rfgr"], current["ifgr"]) == (100_000_000, 9, 29)
     moved = service.post(TUNE, json=low | {"rfgr": 6, "ifgr": 59}).json()
@@ -103,6 +107,32 @@ def test_unknown_model(service: TestClient) -> None:
     tuned = service.post(path, json=CHANNEL).json()
     assert tuned["rf_steps"] == [{"step": 0, "db": 0}]
     assert (tuned["rfgr"], tuned["ifgr"]) == (0, 40)
+
+
+@pytest.mark.parametrize("label", ["local", "remote"])
+def test_three_second_clip_finishes_without_stop(
+    service: TestClient, bench: Bench, label: str
+) -> None:
+    radio = f"/v1/radios/{label}"
+    assert service.post(f"{radio}/tune", json=CHANNEL).status_code == 200
+    reply = service.post(f"{radio}/record", json={"seconds": 3})
+    assert reply.status_code == 201, reply.text
+    started = reply.json()["recording"]
+    assert (started["seconds"], started["state"]) == (3, "running")
+    path = f"/v1/recordings/{started['id']}"
+
+    def finished() -> dict | None:
+        current = service.get(path).json()["recording"]
+        return None if current["state"] in {"running", "saving"} else current
+
+    final = until(finished, seconds=15, what="automatic end of a three second clip")
+    assert final and (final["state"], final["recorded_s"]) == ("complete", 3)
+    assert final["began"] and final["ended"]
+    meta = read_meta(bench.folder.recordings / f"{started['id']}.sigmf-meta")
+    assert meta.samples == 6_000_000
+    assert meta.rf_chain and meta.rf_chain["agc"] is (label == "remote")
+    stopped = service.post(f"{path}/stop", json={}).json()["recording"]
+    assert (stopped["state"], stopped["recorded_s"]) == ("complete", 3)
 
 
 def test_recording_locks_and_keeps_applied_stages(service: TestClient, bench: Bench) -> None:
