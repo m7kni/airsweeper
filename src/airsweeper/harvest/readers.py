@@ -88,6 +88,7 @@ MANUAL = {
         "No distinct scan type for this mode.",
     ),
     "listen-auto": "Choose automatic voice search explicitly on ambiguous channels.",
+    "packet-inmarsat-aero-1200": "Choose a known 1200 bit/s Aero channel; the sweep cannot identify it.",
     "packet-sat-telemetry": "Provide the satellite transmitter and pass.",
     "packet-pocsag-512-batch": "Choose a known 512 baud batch.",
     "metadata-wcdma": "The scan names UMTS instead.",
