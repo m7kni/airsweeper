@@ -168,6 +168,8 @@ Program names match the `radio.program` label. In the table, **SDK** means any p
 
 Structured log event names start with `radio.`. They include `start`, `phase`, `progress`, `slow`, `retry`, `skip`, `failure`, `file_done`, `finish`, `child`, `queue`, `reader` and `reader_error` when applicable. Reader summaries can carry `radio.decoder.version`, `radio.decoder.build`, `radio.results`, `radio.duration`, `radio.calls`, `radio.checks.passed` and `radio.checks.failed`. A phase change triggers `progress` immediately. Regular checks report changes in completed files or calls and send a heartbeat every five minutes if nothing changes. The gauges still update at every check.
 
+A shared harvest also reports `reader_error` with the reader in `radio.decoder` and the error class in `radio.reason` when a reader fails a recording.
+
 For timed child programs, `child` reports failures, restarts, diagnostics and runs lasting at least 60 seconds. Count all runs with the child metrics, not the log. The job span gives totals by program, for example `radio.child.python.runs`, `radio.child.python.failures` and `radio.child.python.seconds`. Unrecognised programs share the name `native`. Errors omit message text and command arguments. A recording name can still appear in `radio.recording`.
 
 The [job dashboard](job-dashboard.md) shows queues, reader outcomes and traces. Transcription, search and conversation jobs also report progress when telemetry is enabled. Transcription sends aggregate counts and timings, not transcript text.

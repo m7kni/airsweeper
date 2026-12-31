@@ -303,6 +303,15 @@ class Job:
                 fields["radio.exit_code"] = exit_code
             self._put("log", event, fields)
 
+    def reader_failed(self, name, reason):
+        """Name a failed reader and its error class, never the message."""
+        if self._owner:
+            fields = {
+                "radio.decoder": _decoder(name, self._owner.allowed),
+                "radio.reason": _failure(reason)["exception.type"],
+            }
+            self._put("log", "reader_error", fields)
+
     def child(self, command, seconds, exit_code, stderr=b"", *, restarted=False):
         """Record only known program names and whole, known diagnostic lines."""
         if (
