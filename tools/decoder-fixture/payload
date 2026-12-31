@@ -1,6 +1,14 @@
 #!/bin/sh
 set -eu
+test "$(id -u)" = 10001
 test "$LD_LIBRARY_PATH" = "/opt/decoders/root/usr/lib/$(uname -m)-linux-gnu"
 test "$(cat /usr/share/satdump/sample)" = invented
-test "$(cat /usr/lib/satdump/sample)" = invented
+# The native run uses the machine reported by the kernel. A second run
+# checks the other filesystem layout without executing foreign binaries.
+machine=${2:-$(uname -m)}
+plugin=/usr/lib/$machine-linux-gnu/satdump/sample
+test "$(cat "$plugin")" = invented || {
+    echo "missing invented SatDump plugin: $plugin" >&2
+    exit 1
+}
 printf '%s\n' "$1"
