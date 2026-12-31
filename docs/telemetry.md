@@ -54,7 +54,9 @@ The collector should print counts for traces, logs and metrics. Stop it with Ctr
 
 The OTLP HTTP exporter defaults to 0.25 seconds. Set `OTEL_EXPORTER_OTLP_TIMEOUT` in seconds if your receiver needs more time. `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT`, `OTEL_EXPORTER_OTLP_LOGS_TIMEOUT` and `OTEL_EXPORTER_OTLP_METRICS_TIMEOUT` override it for their own signal. A timeout that is not a positive, finite number uses the short default.
 
-The export timeout does not extend command shutdown. After the command finishes, it waits at most 850 ms for telemetry, or 2.5 seconds if the exporters are still starting. If the wait runs out, it prints `Telemetry shutdown timed out. Some events may be missing.` to standard error. This does not change the command's result or exit status.
+Harvest snapshot exports, including the queue observer and relay, use a 2 second timeout instead of these settings.
+
+For the general telemetry exporter, the export timeout does not extend command shutdown. After the command finishes, it waits at most 850 ms for telemetry, or 2.5 seconds if the exporters are still starting. If the wait runs out, it prints `Telemetry shutdown timed out. Some events may be missing.` to standard error. This does not change the command's result or exit status.
 
 ## Find a slow recording
 
@@ -81,7 +83,7 @@ The `radio.recorder` label carries that alias. Under the `radio.recorder.` prefi
 
 ## Relay harvest snapshots
 
-With an OTLP metrics endpoint or a snapshot directory, `cluster run` reports every 15 seconds and on exit if the queue changed. The [publisher](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/job_snapshots.py) sends the public node alias from the settings and replaces the plan key with a stable digest label. Use only public aliases, following the recorder alias rules. The publisher samples the logical processor count, one minute load and physical memory where available. It does not collect host names. `OTEL_SDK_DISABLED=true` also disables the directory.
+With an OTLP metrics endpoint or a snapshot directory, `cluster run` reports every 15 seconds and when it completes, drains or stops if the queue changed. The [publisher](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/job_snapshots.py) sends the public node alias from the settings and replaces the plan key with a stable digest label. Use only public aliases, following the recorder alias rules. The publisher samples the logical processor count, one minute load and physical memory where available. It does not collect host names. `OTEL_SDK_DISABLED=true` also disables the directory.
 
 On a node without a collector, give the publisher an existing private directory via `AIRSWEEPER_HARVEST_METRICS_DIR`. This takes precedence over direct snapshot export. Leave all OTLP settings and credentials off that node. The publisher writes one small file per observation. Give the relay access to the files and permission to remove them. Use a dedicated directory, trusted writers and a quota. The publisher drops readings rather than blocking work when storage stalls or fills.
 
@@ -101,11 +103,11 @@ If the workers started without telemetry, set an OTLP metrics endpoint on one tr
 airsweeper cluster node.json report
 ```
 
-This reads all seeded plans in the database once. It does not open the plan file, start workers, claim work or change the queue. It needs read access to the queue tables. It sends directly, not through the spool. It reports nodes with controls or assigned work and uses the observer alias for an unassigned plan. It cannot measure remote machines. A delivery failure gives a non-zero exit. Check the endpoint before retrying.
+This reads all seeded plans in the database once. It does not open the plan file, start workers, claim work or change the queue. The database role needs `USAGE` on schema `radio` and `SELECT` on `radio.harvest_plan`, `radio.harvest_control` and `radio.harvest_job`, plus `radio.harvest_pass` when the queue supports pass tracking. It sends directly, not through the spool. It reports nodes with controls or assigned work and uses the observer alias for an unassigned plan. It cannot measure remote machines. A delivery failure gives a non-zero exit. Check the endpoint before retrying.
 
-Under `radio.harvest.`, `files.done`, `files.open`, `files.waiting` and `seconds.waiting` describe the whole plan. The last is remaining cost, not elapsed time. `node.open` counts local recording and helper jobs and `node.done` counts completed recordings. `paused` covers a plan-wide pause or stop, not a pause on one machine.
+Under `radio.harvest.`, `files.done`, `files.open`, `files.waiting` and `seconds.waiting` describe the whole plan. Files waiting include open and failed recordings. `seconds.waiting` is remaining cost, not elapsed time; it credits completed passes and retains a share for the final join. `node.open` counts local recording and helper jobs and `node.done` counts completed recordings. `paused` covers a plan-wide pause or stop, not a pause on one machine.
 
-For open recordings with a published pass list, `passes.done` includes the first pass. `passes.left` includes `passes.open`. Older queues without pass tracking still report files. `progress` is the last known pass advance or recording acceptance in Unix seconds. `finish` projects the remaining passes from each recording's last advance at its own measured pace. The slowest projection wins. Zero means unknown, including when any unfinished recording lacks two timed pass completions. The estimate excludes the final join and can fall behind if work stalls. These reports were checked with invented queues and a local receiver, not recordings.
+For open recordings with a published pass list, `passes.done` includes the first pass. `passes.left` includes `passes.open`. Older queues without pass tracking still report files. `progress` is the last known pass advance or recording acceptance in Unix seconds. `finish` projects the remaining passes from each recording's last advance at its own measured pace. The slowest projection wins. Zero means unknown, including when the plan is paused or stopped or any unfinished recording lacks two timed pass completions. The estimate excludes the final join and can fall behind if work stalls. These reports were checked with invented queues and a local receiver, not recordings.
 
 ## Follow live radio
 
