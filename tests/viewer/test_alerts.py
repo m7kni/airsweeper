@@ -692,6 +692,43 @@ def test_alert_archive_work_with_choices(world: World, monkeypatch) -> None:
         assert scanned < 320 * 100, "alert rebuilt call tables per reception"
 
 
+def test_alert_copy_unit_work(world: World, monkeypatch) -> None:
+    # One conversation, two independent originals and an ordinary call.
+    load(world, calls.long(161))
+    catch_up(world)
+    group(world)
+    world.pg.execute("""UPDATE radio.conversation_members m SET copy_of=o.call
+        FROM radio.conversation_members o WHERE o.ordinal IN (0,8)
+        AND m.ordinal>o.ordinal AND m.ordinal<CASE WHEN o.ordinal=0 THEN 8 ELSE 160 END""")
+    world.pg.execute("""WITH members AS (SELECT m.ordinal,e.event_key||r.uid::text AS ref
+        FROM radio.conversation_members m JOIN radio.event e ON e.id=m.call
+        JOIN radio.recording r ON r.id=e.recording_id WHERE m.ordinal<8 OR m.ordinal IN (8,158))
+        INSERT INTO viewer.reception_choice SELECT array_agg(ref ORDER BY ref),
+            max(ref) FILTER(WHERE ordinal=158) FROM members GROUP BY ordinal<8""")
+    world.pg.execute("ANALYZE radio.hot_event,radio.call,radio.conversation_members")
+    plans = _alert_plans(monkeypatch)
+    client = world.browser()
+    draft = {"name": "Units", "search": {"filter": {"kinds": ["call"]}}}
+    found = post(client, "/preview", draft)
+    assert found["count"] == 10
+    stored = keys(world)
+    assert [item["key"] for item in found["items"]] == [
+        stored[f"ex-long-{n}.mp3"] for n in (160, 158, 7, 6, 5)
+    ]
+    key = post(client, "/save", draft | {"token": found["token"]})["id"]
+    assert world.pg.execute(
+        "SELECT count(*) FROM viewer.alert_key WHERE follow=%s", (key,)
+    ).fetchone() == (161,)
+    assert len(plans) == 2
+    for nodes in plans:
+        reads = sum(
+            n["Actual Loops"] * n["Actual Rows"]
+            for n in nodes
+            if n.get("Relation Name") == "hot_event"
+        )
+        assert reads < 161 * 10, "archive expanded every known copy against every peer"
+
+
 def test_alert_archive_work_skips_common_days(world: World, monkeypatch) -> None:
     for day in range(4):
         made = Recording(f"day-{day}", "EX-Radio", calls.SIX + timedelta(days=day), calls.CHANNEL)
