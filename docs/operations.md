@@ -679,21 +679,31 @@ which queue the nodes use.
 ### Share a long recording
 
 On a newly seeded queue, the parent worker runs the first pass to verify the
-source, then takes the second pass. Only jobs with at least three passes can
-use helpers. A two-pass job runs entirely on the parent worker. Helpers can
-read later passes on the same node or another compatible node, but sharing
-may not make the job finish sooner. Each helper needs the full memory and
-thread allowance of the job. The node's input hook must allow simultaneous
-reads of the same file.
+source, then takes the second pass. A two-pass job runs entirely on the parent
+worker. Only jobs with at least three passes can use helpers, and sharing
+may not make the job finish sooner.
+
+Helpers can read later passes on the same node or another compatible node.
+Each needs the full memory and thread allowance of the job. Nodes must have
+the same `release` and `env` settings, and a job restricted to one node stays
+there. A custom `processor` disables pass sharing. Queues without the pass
+progress columns keep each recording on one worker; seed a new queue to
+enable sharing. The node's input hook must allow simultaneous reads of the
+same file.
 
 Keep both the spool and the shared result folder private to the worker account.
 The hidden `.passes` folder can contain provisional audio and frequency
 traces that must never be served as results. Allow space for these copies
 until the accepted recording has been checked and its journal removed.
 
+If a helper fails, the recording worker reads its pass. While waiting for a
+helper, the recording worker counts that helper's verified progress towards
+its idle deadline. The recording's total time limit still applies.
+
 In `cluster NODE.json status`, `open_passes` counts outstanding banks of
-recordings that have finished their first pass. `remaining_cost` also allows
-for the final join. Compare elapsed time and minor page faults on the same
+recordings that have finished their first pass. `remaining_cost` estimates
+work left, including a share for the final join. Both fields require the pass
+queue. Compare elapsed time and minor page faults on the same
 invented input before changing worker limits. More workers can mean more
 faults even if the recording finishes sooner.
 
@@ -841,6 +851,8 @@ Stale and interrupted attempts are never removed automatically. Only known
 unsealed working files for a completed ordinal can be cleared from those
 attempts. A refusal leaves the attempt for investigation. Never clear a
 spool by deleting its contents or move files out of the results mount.
+The supervisor can also remove a rejected helper's private pass archive and
+receipt after checking their provenance; uncertain copies are retained.
 
 ## Move a shared harvest to another release
 
