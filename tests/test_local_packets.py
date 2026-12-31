@@ -92,6 +92,38 @@ def test_pulse_repeats(run):
     assert check is None and (facts["row_bits"], facts["minimum_copies"]) == (24, 3)
 
 
+@pytest.mark.parametrize(
+    ("second_row", "expected"),
+    [("complete", "MEASURED"), ("incomplete", "UNKNOWN"), ("corrupted", "UNKNOWN")],
+)
+def test_sufficient_short_train(run, second_row, expected):
+    rule = PULSE.replace("bits = 24", "bits = 8").replace("repeats = 3", "repeats = 2")
+    rate = 100_000
+    # At 100 kS/s the rule's durations are exact multiples of one sample.
+    pulse = np.ones(24, np.complex64)
+    gaps = (28, 64, 28, 64, 64, 28, 28, 64)
+
+    def row(low_runs):
+        parts = [pulse]
+        for gap in low_runs:
+            parts.extend((np.zeros(gap, np.complex64), pulse))
+        return np.concatenate(parts)
+
+    first = row(gaps)
+    second = first
+    if second_row == "incomplete":
+        second = second[: -pulse.size]  # Missing the final stop pulse.
+    elif second_row == "corrupted":
+        second = row((64, *gaps[1:]))  # One valid gap flipped, so the rows disagree.
+    train = np.concatenate((first, np.zeros(182, np.complex64), second))
+    iq = np.zeros(rate // 50, np.complex64)  # 20 ms, with quiet on each side.
+    iq[200 : 200 + train.size] = train
+
+    report = run(rule, iq, rate)
+    assert report["certainty"] == expected
+    assert report["bursts"] == (1 if expected == "MEASURED" else 0)
+
+
 @pytest.mark.parametrize("unique", [False, True])
 def test_coherent_header(run, unique):
     iq = fast_pair.bursts(np.random.default_rng(61), 0.55, unique=unique)
