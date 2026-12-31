@@ -5,6 +5,7 @@ import os
 import shlex
 import subprocess
 import sys
+from compression import zstd
 from dataclasses import replace
 from pathlib import Path
 
@@ -246,20 +247,67 @@ def test_survey_counts_overlapping_mode_s_findings_once(tmp_path):
     ]:
         start = ms * rate // 1000
         iq[start : start + len(frame)] += 0.5 * frame
-    meta = write_scene(tmp_path, "invented-separated-transponders", iq, hz, rate)
-    write_meta(tmp_path, replace(meta, gaps=((2 * rate // 5, rate // 10),), dropped=rate // 10))
+    name = "invented-separated-transponders"
+    meta = write_scene(tmp_path, name, iq, hz, rate)
+    meta = replace(meta, gaps=((2 * rate // 5, rate // 10),), dropped=rate // 10)
+    write_meta(tmp_path, meta)
+    packed = replace(meta, name="invented-packed", file="invented-packed.sigmf-data.zst")
+    (tmp_path / packed.file).write_bytes(zstd.compress((tmp_path / meta.file).read_bytes()))
+    write_meta(tmp_path, packed)
+    row = {"reader": "mode-s", "expected": {"frames_passing": 9}}
     path = _manifest(
         tmp_path,
-        {
-            "recording": "invented-separated-transponders.sigmf-meta",
-            "reader": "mode-s",
-            "expected": {"frames_passing": 9},
-        },
+        row | {"recording": name + ".sigmf-meta"},
+        row | {"recording": packed.name + ".sigmf-meta"},
     )
+    before = {p: p.read_bytes() for p in tmp_path.iterdir()}
     got = _command("check", tmp_path, path)
-    item, summary = got.stdout.splitlines()
-    assert item == "1 ok frames_passing=9/9"
-    assert (got.returncode, got.stderr, summary) == (0, "", "1 checked, 1 ok, 0 failed")
+    plain_item, packed_item, summary = got.stdout.splitlines()
+    assert plain_item == "1 ok frames_passing=9/9"
+    assert packed_item == "2 ok frames_passing=9/9"
+    assert (got.returncode, got.stderr, summary) == (0, "", "2 checked, 2 ok, 0 failed")
+    assert {p: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+def test_survey_rejects_invalid_unindexed_mode_s_streams(tmp_path):
+    root = tmp_path / "invented-recordings"
+    root.mkdir()
+    rate, hz = 8_000_000, 1_090_000_000
+    iq = np.zeros(rate // 20, np.complex64)
+    meta = write_scene(root, "invented-quiet", iq, hz, rate)
+    plain = (root / meta.file).read_bytes()
+    packed = zstd.compress(plain, options={zstd.CompressionParameter.checksum_flag: 1})
+    outside = tmp_path / "invented-outside.sigmf-data.zst"
+    outside.write_bytes(packed)
+    row = {"reader": "mode-s", "expected": {"frames_passing": 0}}
+    rows = []
+    for name, payload in (
+        ("invented-truncated", packed[:-1]),
+        ("invented-oversized", packed + zstd.compress(plain)),
+        ("invented-escaped", None),
+        ("invented-uncovered", packed[:-1]),
+    ):
+        cut = replace(meta, name=name, file=name + ".sigmf-data.zst")
+        if name == "invented-uncovered":
+            cut = replace(cut, centre_hz=hz + rate)
+        data = root / cut.file
+        if payload is None:
+            data.symlink_to(outside)
+        else:
+            data.write_bytes(payload)
+        write_meta(root, cut)
+        rows.append(row | {"recording": name + ".sigmf-meta"})
+    path = _manifest(root, *rows)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    got = _command("check", root, path)
+    assert (got.returncode, got.stderr, got.stdout) == (
+        1,
+        "",
+        "1 failed\n2 failed\n3 failed\n4 missing\n4 checked, 0 ok, 4 failed\n",
+    )
+    assert (root / "invented-escaped.sigmf-data.zst").is_symlink()
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+    assert not list(root.glob("airsweeper-counts-*"))
 
 
 def test_decoder_failure_is_not_an_empty_result_or_a_diagnostic(tmp_path):

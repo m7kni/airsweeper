@@ -1,0 +1,95 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ff36104..3159c0e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -17,7 +17,7 @@ else (COMPILER_HAVE_C11)
+     endif (COMPILER_HAVE_C1X)
+ endif (COMPILER_HAVE_C11)
+
+-set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -D_XOPEN_SOURCE")
++set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -D_XOPEN_SOURCE=700 -D_DEFAULT_SOURCE")
+
+ CHECK_C_COMPILER_FLAG ("-Og" COMPILER_HAS_OG)
+ if (COMPILER_HAS_OG)
+diff --git a/lib/test_bit_utils.c b/lib/test_bit_utils.c
+index 13d2191..e31313f 100644
+--- a/lib/test_bit_utils.c
++++ b/lib/test_bit_utils.c
+@@ -45,9 +45,9 @@ static void test_check_fcs(void **state)
+
+ int main(void)
+ {
+-    const UnitTest tests[] = {
+-        unit_test(test_check_fcs),
++    const struct CMUnitTest tests[] = {
++        cmocka_unit_test(test_check_fcs),
+     };
+
+-    return run_tests(tests);
++    return cmocka_run_group_tests(tests,NULL,NULL);
+ }
+diff --git a/lib/test_data_frame.c b/lib/test_data_frame.c
+index 86b58fd..d17a82c 100644
+--- a/lib/test_data_frame.c
++++ b/lib/test_data_frame.c
+@@ -40,9 +40,9 @@ static void test_pack_bits(void **state)
+
+ int main(void)
+ {
+-    const UnitTest tests[] = {
+-        unit_test(test_pack_bits),
++    const struct CMUnitTest tests[] = {
++        cmocka_unit_test(test_pack_bits),
+     };
+
+-    return run_tests(tests);
++    return cmocka_run_group_tests(tests,NULL,NULL);
+ }
+diff --git a/lib/test_frame.c b/lib/test_frame.c
+index 8060f54..6a0a80a 100644
+--- a/lib/test_frame.c
++++ b/lib/test_frame.c
+@@ -280,16 +280,16 @@ static void test_frame_encode2(void **state)
+
+ int main(void)
+ {
+-    const UnitTest tests[] = {
+-        unit_test(test_frame_diff_dec),
+-        unit_test(test_frame_deinterleave),
+-        unit_test(test_frame_decoder_data_01),
+-        unit_test(test_frame_decoder_data_02),
+-        unit_test(test_frame_decoder_voice_01),
+-        unit_test(test_mk_crc5),
+-        unit_test(test_frame_encode1),
+-        unit_test(test_frame_encode2),
++    const struct CMUnitTest tests[] = {
++        cmocka_unit_test(test_frame_diff_dec),
++        cmocka_unit_test(test_frame_deinterleave),
++        cmocka_unit_test(test_frame_decoder_data_01),
++        cmocka_unit_test(test_frame_decoder_data_02),
++        cmocka_unit_test(test_frame_decoder_voice_01),
++        cmocka_unit_test(test_mk_crc5),
++        cmocka_unit_test(test_frame_encode1),
++        cmocka_unit_test(test_frame_encode2),
+     };
+
+-    return run_tests(tests);
++    return cmocka_run_group_tests(tests,NULL,NULL);
+ }
+diff --git a/lib/test_tp_timer.c b/lib/test_tp_timer.c
+index 5a8b6e8..bba5c92 100644
+--- a/lib/test_tp_timer.c
++++ b/lib/test_tp_timer.c
+@@ -65,9 +65,9 @@ static void test_t1(void **state)
+
+ int main(void)
+ {
+-    const UnitTest tests[] = {
+-        unit_test(test_t1),
++    const struct CMUnitTest tests[] = {
++        cmocka_unit_test(test_t1),
+     };
+
+-    return run_tests(tests);
++    return cmocka_run_group_tests(tests,NULL,NULL);
+ }

@@ -1,5 +1,6 @@
 """Saved recordings, search coverage and the viewer's live radio proxy."""
 
+from airsweeper.duo_control import MODES
 from airsweeper.viewer import embedding
 from airsweeper.viewer.openapi.schema import (
     AFTER,
@@ -193,7 +194,18 @@ OPERATIONS = {
         )
     ),
     "POST /operations/jobs/{id}": op(obj(accepted=B), body=obj(**_ACTION)),
-    "GET /operations/radios": op(obj(radios=arr(_RADIO_SLOT), writable=B)),
+    "GET /operations/radios": op(
+        obj(
+            radios=arr(_RADIO_SLOT),
+            writable=B,
+            optional={
+                "duo": nullable(
+                    obj(revision=S, requested=enum(*MODES), started=enum(*MODES), fixed=B, last=B)
+                )
+            },
+        )
+    ),
+    "POST /operations/duo": op(obj(revision=S), body=obj(revision=S, mode=enum(*MODES))),
     "POST /operations/radios": op(obj(revision=I), body=obj(**_ASSIGNMENT)),
     "GET /recordings": op(
         obj(**_AGE, recordings=arr(ref("Recording")), after=nullable(AFTER), unchecked=I),

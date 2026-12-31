@@ -10,6 +10,22 @@ A clip set holds the useful parts of one recording: short raw clips, a spectrum 
 
 Set [`viewer.roots.clips`](../configuration.md) to the folder that holds the plans. The viewer's worker then lists the sets every five minutes and reads the new ones, the newest first. It needs an [edit connection](edits-and-backup.md), because it keeps what it finds in its own tables.
 
+## Prepare media after a shared harvest
+
+Run a separate media worker beside your [shared harvest](../shared-harvest.md). It waits for each accepted recording to be loaded into the search copy. Use a harvest node's settings and a private, writable clips folder mounted at the viewer's `viewer.roots.clips` folder. Keep the original recordings available to the worker or configure the node's usual input staging. Only use recordings whose full-band samples you may retain.
+
+```sh
+airsweeper-harvest-media node.json /mnt/clip-sets --recording-bytes 100000000 --bytes 1000000000 --watch 30
+```
+
+With `--watch`, one process picks up later loads as they arrive. Omit it to run one pass from your own scheduler. You can restart the worker on another node. Workers sharing the folder need a mount that supports shared `flock` and atomic directory rename. One media pass at a time can write that folder. Do not run other clip builders there at the same time. Give the viewer worker read access to the private output. It imports the sealed sets as usual and does not need access to the recordings.
+
+The worker makes one spectrum per recording, even if there are no clips. It cuts around checked messages and calls. Because a raw clip holds the full band, it leaves out items in any time span with encrypted content or metadata-only retention. A cut never bridges a recorded gap. Longer items can have several pieces; the spectrum marks the gaps on the sample timeline.
+
+The first byte cap covers a single new set. The second covers all sealed sets in the clips folder, including older attempts. Both include the spectrum, SQLite index and manifest. Allow extra working space for an unfinished set and the normal input staging. A set that does not fit stays queued; another smaller set can still fit. A restart skips sealed sets and rebuilds the unfinished recording without touching its source. A numbered folder without a manifest is reported as `partial` and left in place for inspection.
+
+Read the aggregate JSON after each pass. `sets`, `clips` and `bytes` count newly sealed output. `skipped` counts items left without a cut in those sets, with counts by reason. `budget`, `unreadable` and `changed` count recordings to check again. For `unreadable`, check the source mount, sample identity and metadata; it does not mean the recording was quiet. Before using the output in place of an earlier builder, compare coverage and skip totals with that builder on a few saved recordings. Do not remove originals based on a media count.
+
 ## Build a set from a prepared survey
 
 Run `airsweeper viewer build-clips DATA NAME RECORDING OUTPUT --first FIRST --samples SAMPLES` in the airsweeper environment. `NAME` is the recording basename without the SigMF suffix. `RECORDING` is its viewer recording ID. Choose one uninterrupted cut of at most one second and at most 1,048,576 samples. `OUTPUT` is the folder that holds the plans. The command publishes a sealed set without changing the original or replacing an earlier set for that recording. Run it only on recordings whose samples you are allowed to retain in this output. The worker still needs to link the recording in PostgreSQL before the viewer can use the set and apply its usual sample policy.

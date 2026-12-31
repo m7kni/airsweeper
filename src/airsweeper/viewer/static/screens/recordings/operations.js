@@ -8,10 +8,40 @@ import { toast } from "../../core/toast.js";
 const path = "/operations/radios";
 const mhz = (hz) => `${hz / 1e6} MHz`;
 
+const modes = {
+  shared: "Share sweep across both tuners",
+  fixed: "Sweep on tuner 1, hold tuner 2 fixed",
+  first: "Sweep on tuner 1 only",
+  second: "Sweep on tuner 2 only",
+};
+
+function duoCard(duo, writable, reload) {
+  if (duo === undefined) return null;
+  if (!duo) return h("p", {}, "RSPduo recorder unavailable.");
+  const controls = h("div", { class: "acts" });
+  for (const [mode, label] of Object.entries(modes)) {
+    if (mode === duo.requested || (mode === "fixed" && !duo.fixed)) continue;
+    controls.append(button(label, async () => {
+      for (const action of controls.children) action.disabled = true;
+      try { await send("POST", "/operations/duo", { revision: duo.revision, mode }); }
+      catch (error) { toast(error.message); }
+      reload();
+    }));
+  }
+  return h("section", { class: "card" }, h("h3", {}, "RSPduo · Tuners 1 and 2"),
+    h("p", {}, `Visit setting: ${modes[duo.started]}.`),
+    duo.requested !== duo.started && h("p", {}, `Next visit: ${modes[duo.requested]}.`),
+    h("p", { class: "quiet" }, "Above 2 MS/s or a 1.536 MHz filter, choose one tuner. Rates and gains come from the recorder settings."),
+    !duo.fixed && h("p", { class: "quiet" }, "To hold tuner 2 fixed, start record-duo with --fixed-hz."),
+    duo.last ? h("p", {}, "Final visit. No more changes.") : writable && controls);
+}
+
 export function operations(view, ctx) {
   const fleet = region(ctx, {
     load: (signal) => get(path, {}, signal),
-    show: ({ radios, writable }) => radios.length ? radios.map((radio) => {
+    show: ({ radios, writable, duo }) => [duoCard(duo, writable, () => {
+      if (!ctx.signal.aborted) fleet.reload();
+    }), radios.length ? radios.map((radio) => {
       const { slot, generation, revision, current, health, centre_hz: centre } = radio;
       const pinned = radio.mode === "pinned";
       const action = button(pinned ? "Resume sweep" : "Pin channel", async () => {
@@ -26,7 +56,7 @@ export function operations(view, ctx) {
           centre !== null && ` · Last tuned to ${mhz(centre)}`),
         h("p", { class: "quiet" }, `${mhz(radio.low_hz)} to ${mhz(radio.high_hz)} · ${radio.rates.join(", ")} samples/s`),
         writable && action);
-    }) : h("p", {}, "No radio agents registered."),
+    }) : h("p", {}, "No radio agents registered.")],
   });
   view.append(h("div", { class: "acts" }, h("h2", {}, "Radio fleet"), button("Refresh radios", fleet.reload)), fleet.node);
   fleet.reload();

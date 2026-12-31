@@ -40,6 +40,9 @@ class RadioInfo:
     full_scale: float = 0.0  # zero selects the sample format's standard scale
     widths_hz: tuple[tuple[int, int], ...] = ()  # (sample rate, flat width) exceptions
 
+    gain_stages: tuple[str, ...] = ()
+    rx_channels: int = 1
+
     def usable_hz(self, rate_hz: int) -> float:
         """Return the flat width at this rate, falling back to the driver's usual share."""
         for rate, width in self.widths_hz:
@@ -53,6 +56,7 @@ class RadioInfo:
         fields = info.copy()
         fields["rates"] = tuple(info["rates"])
         fields["gains"] = tuple(info["gains"])
+        fields["gain_stages"] = tuple(info.get("gain_stages", ()))
         fields["widths_hz"] = tuple((rate, width) for rate, width in info.get("widths_hz", ()))
         return cls(**fields)
 

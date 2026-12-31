@@ -175,18 +175,20 @@ The following settings use the table names shown above. There is no default loca
 | `location.longitude` | required | Longitude used to sort the licence register. |
 | `radio.label` | required | Radio label. |
 | `radio.driver` | required | See [Radios](radios.md) for supported drivers and which libraries the image includes. |
-| `radio.soapy_driver` | omitted | Exact SoapySDR module. Omit for the original bladeRF float format. Explicit modules require native CS16. |
+| `radio.soapy_driver` | omitted | Exact SoapySDR module. Omit for the original bladeRF float format. HackRF requires native CS8. Other explicit modules require native CS16. |
 | `radio.allowed_drivers` | `["bladerf"]` | Names of permitted modules. Listing one does not select it. |
 | `radio.channel` | `0` | Receive channel number, starting at zero. Non-zero settings require an explicit module. |
-| `radio.device_args` | `{}` | Private string selection arguments. Do not include `driver`, `serial` or `label`. The `remote` module requires a `remote` endpoint and can contact it during planning. |
+| `radio.device_args` | `{}` | Private string selection arguments. Do not include `driver`, `serial`, `label` or keys containing `bias`. For a local RSPduo use `{ mode = "ST" }` for one tuner or `{ mode = "DT" }` for both. The `remote` module requires a `remote` endpoint and can contact it during planning. |
 | `radio.stream_args` | `{}` | Only for `remote`. The keys `"remote:mtu"` and `"remote:window"` take positive integers below 2147483648. |
-| `radio.bias_t` | omitted | Airspy R2 or Mini only. `true` supplies power to the aerial socket during reception, including gain tests. Leave it off unless the connected equipment accepts power. |
+| `radio.bias_t` | omitted | Aerial power must stay off. Remove `bias_t = true` before upgrading, including on Airspy. Otherwise the settings file is rejected. Omit the key on radios without this control. |
 | `radio.agc` | omitted | Hardware gain control on SoapySDR and SDRplay. `true` overrides manual gain and skips the sweep's gain tests. Omit on devices without adjustable gain mode. |
 | `radio.antenna` | omitted | SoapySDR aerial name, as listed by the module. |
 | `radio.antenna_port` | omitted | Index in that channel's list of aerials, starting at zero. If you specify both, the name and index must agree. |
 | `radio.ppm` | omitted | Frequency correction in parts per million. SoapySDR accepts fractions. RTL-SDR needs a whole number. |
-| `radio.bandwidth_hz` | omitted | Positive SoapySDR filter width. The scheduled recorder saves the width the module reports back. |
-| `radio.gains` | `{}` | SoapySDR stage gains in dB, for example `{ lna = 8, mixer = 2, vga = 4 }`. Stage names must match the module apart from case. Replaces overall gain and cannot be combined with `agc = true`. |
+| `radio.bandwidth_hz` | omitted | Positive SoapySDR filter width. SDRplay accepts up to 8000000 Hz with one tuner. RSPduo dual mode defaults to its limit of 1536000 Hz. |
+| `radio.fm_notch` | omitted | SDRplay only. Set `true` to enable the RF notch filter or `false` to disable it. |
+| `radio.dab_notch` | omitted | SDRplay only. Set `true` to enable the DAB notch filter or `false` to disable it. |
+| `radio.gains` | `{}` | SoapySDR stage gains, for example `{ lna = 8, mixer = 2, vga = 4 }`. HackRF accepts only `lna` and `vga`. For SDRplay set both reductions, for example `{ rfgr = 2, ifgr = 31 }`. Both are non-negative integers in the module's range. Higher reductions mean less gain. Stage settings replace overall gain and cannot be combined with `agc = true`. |
 | `radio.direct_sampling` | omitted | RTL-SDR only: `0` off, `1` I or `2` Q. The installed program must support the selected input. |
 | `radio.clock_source` | omitted | SoapySDR reference clock: `internal`, `external` or `gpsdo`. |
 | `radio.time_source` | omitted | SoapySDR timing reference: `internal`, `external` or `gpsdo`. Selection does not prove lock or synchronise devices. |
@@ -197,7 +199,7 @@ The following settings use the table names shown above. There is no default loca
 | `radio.serial` | `""` | Radio serial. |
 | `radio.pre_trigger_s` | `30.0` | Seconds of IQ history for live clips and the interactive agent. Zero disables history. Live clips include up to half their requested duration from history. |
 | `radio.history_bytes` | `512000000` | Maximum bytes of IQ history on this radio. The agent stores eight bytes per sample. Live use keeps the native sample format. |
-| `radio.rate_hz` | `0` | Sample rate; zero selects the radio's best rate. |
+| `radio.rate_hz` | `0` | Sample rate; zero selects the radio's best rate. Above 2000000 samples per second use one RSPduo tuner. |
 | `radio.gain` | `"auto"` | Automatic or numeric gain. |
 | `radio.antenna_type` | empty | Generic antenna type: `dipole`, `monopole`, `biconical`, `loop`, `discone`, `yagi` or `vertical`. No identifying model text. |
 | `radio.acq_scale_factor` | absent | Positive acquisition scale factor for converting IQ to real power. Set only with known attenuation. |
@@ -211,11 +213,11 @@ The following settings use the table names shown above. There is no default loca
 | `pass.gain` | `""` | Empty uses the radio gain; otherwise automatic or numeric gain. |
 | `pass.aviation` | `false` | Adjust slices and add recordings where needed to cover [DME channels](#aviation-passes). |
 
-SoapySDR controls also apply to `sdrplay` when the selected module supports them. If you see `unsupported radio settings`, remove the named controls. A recognised setting that the driver cannot apply stops the radio opening, even if you specified `false` or zero.
+SoapySDR controls also apply to `sdrplay` when the selected module supports them. If you see `unsupported radio settings`, remove the named controls. A control the driver cannot apply can prevent opening or recording, even if you specified `false` or zero. See [both RSPduo tuners](radios.md#both-rspduo-tuners) for the paired settings.
 
 Local paths under `viewer` are absolute or relative to the settings file's folder. A root's `prefix` matches the path stored in the database literally.
 
-When the disk reaches its limit, recording pauses. Nothing is deleted unless `delete_oldest` is on.
+When the disk reaches its limit, catalogue recording pauses. This limit does not cover `record-duo` output. Nothing is deleted unless `delete_oldest` is on.
 
 **Downloads from the page.** By default only a browser on the same computer can download a piece of a recording. In a container, airsweeper cannot tell your browser from another computer, so it refuses every download there. Set `share_samples = true` if only you can reach the port, as with the `compose.yml` that comes with airsweeper, or use `airsweeper cut`.
 
@@ -258,6 +260,7 @@ pass. Leave it off to resume an ordinary sweep.
 | `AIRSWEEPER_DMR_KEYRING` | path of the private [DMR keyring](listen.md#use-your-own-access-words). `dmr.keyring_file` overrides it. |
 | `AIRSWEEPER_DATA` | the data folder. The container uses `/data` |
 | `AIRSWEEPER_LISTEN` | overrides `listen` for the web page, viewer and live service |
+| `AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE` | Only `1` enables automatic local SDRplay discovery. Set it only after accepting the vendor licence. It does not install software or start the service. |
 | `AIRSWEEPER_RF_HEALTH_DIR` | optional directory for [RF health metrics](telemetry.md#monitor-rf-health). |
 
 `--data` on the command line overrides `AIRSWEEPER_DATA`.
