@@ -3,6 +3,7 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -169,6 +170,57 @@ def test_configured_assignments(
     assert [value for name, value in library.calls if name == "airspy_set_rf_bias"] == [0]
     assert ("airspy_stop_rx", 0) in library.calls
     assert library.calls[-1][0] == "airspy_close"
+
+
+@pytest.mark.parametrize("event", ["INSERT", "UPDATE"])
+def test_stalled_control_releases_receiver(
+    world: World, postgres, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    """Stall registration or the first acknowledgement on an established connection."""
+    provision(world)
+    _, dsn = postgres
+    world.pg.execute(f"""CREATE SEQUENCE control.entered;
+        CREATE FUNCTION control.stall() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM nextval('control.entered');
+            PERFORM pg_sleep(8);
+            RAISE EXCEPTION 'end of simulated stall';
+        END $$;
+        CREATE TRIGGER stall BEFORE {event} ON control.agent
+        FOR EACH ROW EXECUTE FUNCTION control.stall()""")
+
+    class OneBlock(Callback):
+        def airspy_start_rx(self, device: Any, callback: Any, context: Any) -> int:
+            result = super().airspy_start_rx(device, callback, context)
+            self.send(np.zeros(260_000, dtype=np.int16))
+            return result
+
+    library = OneBlock()
+    monkeypatch.setattr(airspy, "_library", lambda: library)
+    monkeypatch.setattr(airspy, "serials", lambda: ["invented"])
+    monkeypatch.setenv("AIRSWEEPER_LOCKS", str(tmp_path / "locks"))
+    (tmp_path / "config.toml").write_text(
+        '[[radio]]\nlabel="bench"\ndriver="airspy"\nrate_hz=2500000\n'
+    )
+    args = [
+        "agent",
+        "--data",
+        str(tmp_path),
+        "--configured",
+        "--radio",
+        "bench",
+        "--control-dsn-file",
+        str(dsn),
+        "--slot",
+        "4",
+    ]
+    started = time.monotonic()
+    assert cli.main(args) != 0
+    elapsed = time.monotonic() - started
+    assert world.pg.execute("SELECT is_called FROM control.entered").fetchone() == (True,)
+    assert ("airspy_stop_rx", 0) in library.calls
+    assert library.calls[-1][0] == "airspy_close"
+    assert elapsed < 7, "receiver held until stalled database replied"
 
 
 def test_roles(world: World) -> None:
