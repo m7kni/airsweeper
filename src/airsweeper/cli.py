@@ -401,6 +401,12 @@ def _parser() -> argparse.ArgumentParser:
     add("check-bandplan", "check the selected band plan and list its frequency ranges")
     add("fetch-register", "get the current UK licence register from Ofcom")
     add("doctor", "check radios, programs and the disk")
+    command = add("record-duo", "record two RSPduo tuners into paired SigMF folders")
+    command.add_argument("--pass", dest="passes", action="append", required=True, metavar="NAME")
+    command.add_argument("--out", type=Path, required=True, help="folder for importable pairs")
+    command.add_argument(
+        "--fixed-hz", type=int, help="hold tuner 2 here instead of sharing the sweep"
+    )
     command = commands.add_parser(
         "decoder-programs", help="list local decoder programs and readers"
     )
@@ -566,6 +572,14 @@ class App:
         """Keep the selected radio from discovery onwards, unless a supervisor did discovery."""
         from airsweeper.sources import lock, radios, shared
 
+        if (
+            sum(
+                r.driver == "sdrplay" and r.device_args.get("mode") == "DT"
+                for r in self.config.radios
+            )
+            > 1
+        ):
+            raise ConfigError("use record-duo to share one RSPduo between two tuners")
         if not self.args.at and (label is None or shared()):
             yield {}
             return
@@ -1066,6 +1080,19 @@ class App:
             shard=args.shard,
         )
 
+    def record_duo(self) -> int:
+        from airsweeper.sources import SourceError
+        from airsweeper.sources.duo import record_duo
+
+        try:
+            count = record_duo(self.config.radios, self.passes(), self.args.out, self.args.fixed_hz)
+        except (SourceError, OSError) as error:
+            raise Failure(str(error)) from error
+        if not count:
+            raise Failure("no slices within the tuner range")
+        print(f"recorded {count} pairs")
+        return OK
+
     def doctor(self) -> int:
         from airsweeper.detectors import detectors, missing_programs
         from airsweeper.sources import SourceError, describe, radios
@@ -1078,6 +1105,17 @@ class App:
             try:
                 info = describe(radio)
                 says = f"{info.low_hz / 1e6:.0f} to {info.high_hz / 1e6:.0f} MHz, best rate {info.rates[0] / 1e6:g} MS/s"
+                if info.gain_stages:
+                    rates = ", ".join(
+                        f"{hz / 1e6:g}/{info.usable_hz(hz) / 1e6:g}" for hz in info.rates
+                    )
+                    says += f", rate/usable MHz: {rates}, stages: {', '.join(info.gain_stages)}"
+                    if radio.driver == "sdrplay":
+                        says += ", higher reduction means less gain"
+                        if info.rx_channels == 2:
+                            says += ", tuners 1 and 2"
+                        elif radio.device_args.get("mode") == "ST":
+                            says += ", tuners 1 and 2 (one at a time)"
             except SourceError as error:
                 says = f"problem: {error}"
             print(f"radio {radio.label} ({radio.driver}): {says}")

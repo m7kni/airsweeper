@@ -59,6 +59,21 @@ class Locked:
             self._session = None
         return self._source.capture(centre_hz, rate_hz, seconds, gain, path)
 
+    def capture_pair(
+        self,
+        other: Radio,
+        centres: tuple[int, int],
+        rate_hz: int,
+        seconds: float,
+        paths: tuple[Path, Path],
+    ) -> tuple[Capture, Capture]:
+        """Capture on both RSPduo tuners under the single service lock."""
+        from airsweeper.sources.sdrplay import SDRplay
+
+        if not isinstance(self._source, SDRplay) or self._session is not None:
+            raise SourceError("need an idle RSPduo")
+        return self._source.capture_pair(other, centres, rate_hz, seconds, paths)
+
     def close(self) -> None:
         try:
             try:
@@ -117,6 +132,10 @@ def _driver(radio: Radio) -> Source:
         "time_source",
     }
     requested = {key for key in controls if getattr(radio, key) is not None}
+    if radio.bias_t:
+        raise SourceError("antenna power must stay off")
+    if radio.driver == "sdrplay" or radio.soapy_driver == "hackrf":
+        requested.discard("bias_t")
     if radio.gains:
         requested.add("gains")
     soapy_controls = (controls - {"direct_sampling", "bias_t"}) | {"gains"}
@@ -183,6 +202,36 @@ def discover(problems: list[str] | None = None) -> list[Radio]:
         for index, serial in enumerate(serials, 1):
             label = driver if len(serials) == 1 else f"{driver}-{index}"
             found.append(Radio(label, driver, serial))
+    try:
+        hacks = soapy.devices(soapy_driver="hackrf", allowed_drivers=("hackrf",))
+        for index, item in enumerate(hacks, 1):
+            if not item.get("serial"):
+                raise SourceError("SoapySDR cannot identify the HackRF")
+            label = "hackrf" if len(hacks) == 1 else f"hackrf-{index}"
+            found.append(
+                Radio(
+                    label,
+                    "soapy",
+                    item["serial"],
+                    soapy_driver="hackrf",
+                    allowed_drivers=("hackrf",),
+                )
+            )
+    except SourceError as error:
+        if problems is not None and str(error) not in problems:
+            problems.append(str(error))
+    # The image starts its local vendor service only after explicit licence acceptance.
+    if os.environ.get("AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE") == "1":
+        from airsweeper.sources.sdrplay import SDRplay
+
+        try:
+            plays = SDRplay.discover()
+            if not plays and problems is not None:
+                problems.append("no SDRplay device; check the module, service and USB access")
+            found.extend(plays)
+        except SourceError as error:
+            if problems is not None:
+                problems.append(str(error))
     return found
 
 
