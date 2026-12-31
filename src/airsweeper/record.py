@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 from scipy import fft
@@ -15,12 +16,13 @@ from scipy import fft
 from airsweeper import diagnostics, telemetry
 from airsweeper.analyse import running
 from airsweeper.catalogue import Catalogue
-from airsweeper.config import Config, PassPlan, Radio
+from airsweeper.config import Config, ConfigError, PassPlan, Radio
 from airsweeper.plan import BACKLOG, BYTES, GAIN_TEST_S, Slice, parts, slices
 from airsweeper.reclaim import remove_oldest
+from airsweeper.reductions import GAIN_ERROR, Reductions, configured, rf_steps
 from airsweeper.rf_health import RFHealth
 from airsweeper.sigmf import DTYPES, FULL_SCALE, Meta, recording_name, sync_folder, write_meta
-from airsweeper.sources import shared
+from airsweeper.sources import Locked, shared
 from airsweeper.sources.base import Capture, RadioInfo, Source, SourceError
 from airsweeper.storage import Folder, lacks_room
 
@@ -29,12 +31,20 @@ MAX_LOSS_SHARE = 0.001
 CLIPPED = 1e-4
 
 
-def judge(path: Path, format_: str, full_scale: float = 0.0) -> tuple[float, NDFloat]:
-    """Share of clipped values, and the averaged spectrum in dB, of a short capture."""
+def _normalised(path: Path, format_: str, full_scale: float) -> NDFloat:
     raw = np.fromfile(path, DTYPES[format_]).astype(np.float32)
     if format_ == "cu8":
         raw -= 127.5
     raw /= full_scale or FULL_SCALE[format_]
+    return raw
+
+
+def judge(path: Path, format_: str, full_scale: float = 0.0) -> tuple[float, NDFloat]:
+    """Share of clipped values, and the averaged spectrum in dB, of a short capture."""
+    return _spectrum(_normalised(path, format_, full_scale))
+
+
+def _spectrum(raw: NDFloat) -> tuple[float, NDFloat]:
     clipped = float(np.mean(np.abs(raw) >= 0.985)) if raw.size else 1.0
     size = 4096
     iq = raw[: raw.size // (2 * size) * 2 * size].view(np.complex64).reshape(-1, size)
@@ -47,8 +57,49 @@ def judge(path: Path, format_: str, full_scale: float = 0.0) -> tuple[float, NDF
 type NDFloat = np.ndarray
 
 
+def _signal_above_noise(raw: NDFloat) -> float | None:
+    # The analogue stages can overload before the ADC clips (-15 dBFS RMS).
+    # I and Q together make one sample.
+    if not raw.size or 2 * float(np.vdot(raw, raw)) / raw.size > 10 ** (-15 / 10):
+        return None
+    clipped, spectrum = _spectrum(raw)
+    if clipped > CLIPPED:
+        return None
+    peak = np.partition(spectrum, -3)[-3:]
+    return float(np.mean(peak) - np.median(spectrum))
+
+
+def _probe_reductions(source: Locked, info: RadioInfo, item: Slice, path: Path) -> Reductions:
+    steps = rf_steps(info.rsp_model, item.centre_hz, hiz=info.rsp_hiz)
+    # A larger RF index need not mean more attenuation. Include IF in the
+    # ordering too, and collapse duplicates on models with few RF steps.
+    candidates = {Reductions(0, db) for db in (50, 40, 30)}
+    for target in (32, 20, 12):
+        nearest = min(steps, key=lambda step: abs(steps[step] - target))
+        candidates.add(Reductions(nearest, 40))
+    ordered = sorted(
+        candidates, key=lambda c: (steps[c.rfgr] + (c.ifgr or 0), c.rfgr), reverse=True
+    )
+    scores: dict[Reductions, float] = {}
+    for choice in ordered:
+        try:
+            source.capture(item.centre_hz, item.rate_hz, GAIN_TEST_S, choice, path)
+            score = _signal_above_noise(_normalised(path, info.format, info.full_scale))
+        finally:
+            path.unlink(missing_ok=True)
+        if score is not None:
+            scores[choice] = score
+    if not scores:
+        raise SourceError("no usable SDRplay gain probe; try more attenuation")
+    best = max(scores.values())
+    starting = configured({})
+    if best < 6 and starting in scores:
+        return starting
+    return next(choice for choice, score in scores.items() if score >= best - 1)
+
+
 def choose_gain(source: Source, info: RadioInfo, item: Slice, path: Path) -> float:
-    """The lowest gain that is within 1 dB of the best signal-to-noise ratio and does not clip."""
+    """The lowest scalar gain within 1 dB of the best signal-to-noise ratio without clipping."""
     steps = [info.gains[round(i)] for i in np.linspace(0, len(info.gains) - 1, 6)]
     results: list[tuple[float, float, NDFloat]] = []
     for gain in steps:
@@ -173,7 +224,7 @@ class Recorder:
         pass_id, recorded = self._open_pass(plan, everything)
         mine = [item for item in everything if item.radio == self.radio.label]
         lengths = parts(plan.seconds)
-        gains: dict[int, float] = {}
+        gains: dict[int, float | Reductions] = {}
         total = len(mine) * plan.visits * len(lengths)
         at = 0
         for visit in range(plan.visits):
@@ -209,7 +260,14 @@ class Recorder:
         ):
             self.catalogue.finish_pass(pass_id)
 
-    def _gain(self, item: Slice) -> float:
+    def _gain(self, item: Slice) -> float | Reductions:
+        path = self.folder.recordings / f"gain_{self.radio.label}.part"
+        if self.radio.driver == "sdrplay":
+            if self.radio.gain != "auto" or item.gain != "auto":
+                raise ConfigError(GAIN_ERROR)
+            if self.radio.agc or self.radio.gains:
+                return configured(self.radio.gains, agc=bool(self.radio.agc))
+            return _probe_reductions(cast(Locked, self.source), self.info, item, path)
         if (
             self.radio.agc
             or self.radio.gains
@@ -220,7 +278,6 @@ class Recorder:
             return 0.0
         if isinstance(item.gain, int | float):
             return float(item.gain)
-        path = self.folder.recordings / f"gain_{self.radio.label}.part"
         try:
             return choose_gain(self.source, self.info, item, path)
         finally:
@@ -253,7 +310,7 @@ class Recorder:
         visit: int,
         part: int,
         seconds: float,
-        gains: dict[int, float],
+        gains: dict[int, float | Reductions],
     ) -> None:
         wanted = round(seconds * item.rate_hz)
         best: tuple[Capture, Path] | None = None
@@ -265,9 +322,13 @@ class Recorder:
                 # A gain probe can overflow too. Keep a completed choice across retries and visits.
                 if item.centre_hz not in gains:
                     gains[item.centre_hz] = self._gain(item)
-                got = self.source.capture(
-                    item.centre_hz, item.rate_hz, seconds, gains[item.centre_hz], path
-                )
+                gain = gains[item.centre_hz]
+                if isinstance(gain, Reductions):
+                    got = cast(Locked, self.source).capture(
+                        item.centre_hz, item.rate_hz, seconds, gain, path
+                    )
+                else:
+                    got = self.source.capture(item.centre_hz, item.rate_hz, seconds, gain, path)
             except SourceError as error:
                 path.unlink(missing_ok=True)
                 self.metrics.state("retrying")
@@ -290,6 +351,8 @@ class Recorder:
                 break
         assert best is not None
         got, path = best
+        requested = gains[item.centre_hz]
+        fallback = None if isinstance(requested, Reductions) else requested
         name = recording_name(got.start, item.centre_hz, self.radio.label)
         with path.open("rb+") as handle:
             os.fsync(handle.fileno())
@@ -308,7 +371,7 @@ class Recorder:
             file=f"{name}.sigmf-data",
             radio=self.radio.label,
             usable_hz=item.usable_hz,
-            gain=got.gain if got.gain is not None else gains[item.centre_hz],
+            gain=got.gain if got.gain is not None else fallback,
             dropped=got.dropped,
             gaps=got.gaps,
             pass_name=plan.name,

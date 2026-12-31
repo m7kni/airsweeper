@@ -115,6 +115,7 @@ Args *SoapySDRDevice_enumerate(const Args *filter, size_t *n) {
     return found;
 }
 static bool powered;
+static char *antenna;
 int SoapySDRDevice_writeSetting(void *d, const char *name, const char *value) {
     if (strcmp(name, is_hack ? "bias_tx" : "biasT_ctrl") || strcmp(value, "false") || fault("bias-write")) return -1;
     powered = fault("bias-stuck");
@@ -154,6 +155,7 @@ void *SoapySDRDevice_make(const Args *args) {
     if (is_hack) {
         powered = true;
     } else if (is_play) {
+        antenna = NULL;
         powered = true;
         settings[0][0] = settings[1][0] = true;
         const char *path = getenv("TEST_PLAY_IQ");
@@ -173,6 +175,10 @@ void *SoapySDRDevice_make(const Args *args) {
                strcmp(arg(args, "serial"), fault("two") ? "other" : "standin")) return NULL;
     opened++;
     return &device;
+}
+char *SoapySDRDevice_getHardwareKey(void *d) {
+    allocated++;
+    return fault("unknown-model") ? "RSPduoNext" : "RSPduo";
 }
 Args SoapySDRDevice_getHardwareInfo(void *d) {
     allocated++;
@@ -205,6 +211,12 @@ Range *SoapySDRDevice_getSampleRateRange(void *d, int dir, size_t ch, size_t *n)
     static Range rates = {1000000, 2000000, 1}, discrete = {2400000, 2400000, 0};
     *n = d == &device && rx(dir, ch);
     allocated++;
+    if (*n && fault("fast-rates")) {
+        static Range fast[] = {{2000000, 2000000, 0}, {8000000, 8000000, 0},
+                               {10000000, 10000000, 0}, {10660000, 10660000, 0}};
+        *n = sizeof fast / sizeof fast[0];
+        return fast;
+    }
     return is_local || is_remote ? &discrete : &rates;
 }
 void SoapySDR_free(void *p) { allocated--; }
@@ -224,6 +236,7 @@ int SoapySDRDevice_setFrequency(void *d, int dir, size_t ch, double hz, Args *ar
         gain = 9.5;
         return 0;
     }
+    if (is_play && rx(dir,ch) && hz == 70000000) return 0;
     if (is_dual && rx(dir,ch) && (hz == 50050000 || hz == 51050000)) {
         tuned[ch] = hz;
         return 0;
@@ -231,9 +244,14 @@ int SoapySDRDevice_setFrequency(void *d, int dir, size_t ch, double hz, Args *ar
     return !rx(dir, ch) || args || hz != 50050000;
 }
 bool SoapySDRDevice_hasGainMode(void *d, int dir, size_t ch) {
-    return rx(dir, ch) && !is_local && !is_remote;
+    return rx(dir, ch) && (is_play || (!is_local && !is_remote));
+}
+static bool if_agc[2];
+bool SoapySDRDevice_getGainMode(void *d, int dir, size_t ch) {
+    return if_agc[ch] != fault("bad-mode");
 }
 int SoapySDRDevice_setGainMode(void *d, int dir, size_t ch, bool automatic) {
+    if (is_play && rx(dir, ch)) { if_agc[ch] = automatic; return 0; }
     if (automatic && fault("timed-agc")) {
         gain = 17.5;
         return 0;
@@ -243,7 +261,7 @@ int SoapySDRDevice_setGainMode(void *d, int dir, size_t ch, bool automatic) {
 static char *ports[] = {"RX", "RX2"};
 static char *stages[] = {"LNA", "Mixer", "VGA"};
 static double stage_gains[3], correction, bandwidth;
-static char *antenna, *clock_source, *time_source;
+static char *clock_source, *time_source;
 char **SoapySDRDevice_listAntennas(void *d, int dir, size_t ch, size_t *n) {
     allocated++; *n = rx(dir, ch) ? 2 : 0; return ports;
 }
@@ -257,7 +275,12 @@ int SoapySDRDevice_setAntenna(void *d, int dir, size_t ch, const char *name) {
     if (!rx(dir, ch)) return -2;
     antenna = strcmp(name, "RX2") ? ports[0] : ports[1]; return 0;
 }
-char *SoapySDRDevice_getAntenna(void *d, int dir, size_t ch) { allocated++; return antenna; }
+char *SoapySDRDevice_getAntenna(void *d, int dir, size_t ch) {
+    allocated++;
+    // Report the default impedance only until the caller selects RX or RX2.
+    if (is_play && !antenna) return fault("hiz") ? "Tuner 1 Hi-Z" : "Tuner 1 50 ohm";
+    return antenna;
+}
 int SoapySDRDevice_setClockSource(void *d, const char *source) {
     clock_source = !strcmp(source, "gpsdo") ? "gpsdo" : "internal"; return 0;
 }
@@ -276,7 +299,10 @@ Range SoapySDRDevice_getGainElementRange(void *d, int dir, size_t ch, const char
 }
 int SoapySDRDevice_setGainElement(void *d, int dir, size_t ch, const char *name, double db) {
     if (!rx(dir,ch)) return -1;
-    if (is_play) { reductions[ch][!strcmp(name,"IFGR")] = db; return 0; }
+    if (is_play) {
+        if (!strcmp(name,"IFGR") && fault("agc-only")) return -1;
+        reductions[ch][!strcmp(name,"IFGR")] = db; return 0;
+    }
     if (is_hack && !strcmp(name,"AMP")) return db == 0 ? 0 : -1;
     for (int i=0; i<3; i++) if (!strcmp(stages[i], name)) {
         stage_gains[i] = round(db); gain = stage_gains[0] + stage_gains[1] + stage_gains[2]; return 0;
@@ -284,7 +310,7 @@ int SoapySDRDevice_setGainElement(void *d, int dir, size_t ch, const char *name,
     return -2;
 }
 double SoapySDRDevice_getGainElement(void *d, int dir, size_t ch, const char *name) {
-    if (is_play) return reductions[ch][!strcmp(name,"IFGR")];
+    if (is_play) return reductions[ch][!strcmp(name,"IFGR")] + fault("bad-reduction");
     if (is_hack && !strcmp(name,"AMP")) return 0;
     for (int i=0; i<3; i++) if (!strcmp(stages[i], name)) return stage_gains[i];
     return NAN;
@@ -317,6 +343,7 @@ void *SoapySDRDevice_setupStream(void *d, int dir, const char *fmt, size_t *ch, 
 int SoapySDRDevice_activateStream(void *d, void *s, int flags, long long ns, size_t n) {
     if (s == &stream_b) { active++; offset_b = 0; return 0; }
     if (s != &stream || flags || ns || n || fault("activate")) return -2;
+    if (is_play && fault("fast-rates") && rate == 10660000) return -2;
     active++;
     attempts++;
     offset = 0;

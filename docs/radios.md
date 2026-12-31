@@ -19,7 +19,7 @@ Use this table to choose a driver. Recording with a radio and reading a saved fi
 | bladeRF | `soapy` | 2 MS/s, 1.6 MHz used when available | experimental, generated samples through a stand-in, untested on a real radio |
 | Other installed SoapySDR modules and SoapyRemote | `soapy` | module dependent | experimental, local and remote stand-ins only |
 | HackRF | `soapy` | module dependent, signed 8-bit IQ | experimental, receive only, tested with a stand-in |
-| SDRplay through SoapySDR or SoapyRemote | `sdrplay` | module dependent, signed 16-bit IQ | experimental, child process with a stand-in only |
+| SDRplay through SoapySDR or SoapyRemote | `sdrplay` | module dependent, signed 16-bit IQ | experimental, [limited local RSPduo hardware check](#hackrf-and-sdrplay) |
 | None | `synthetic` | 2.4 MS/s | generated samples in CI |
 
 Use `rate_hz` to override the preferred rate. It need not be a listed rate. The clock check can detect a rate error over 10% after four whole seconds of measurements excluding the final second. Shorter recordings may reveal only larger errors.
@@ -59,7 +59,7 @@ For a radio such as the RX-888 MkII feeding radiod, install `ka9q-python` separa
 
 ## bladeRF
 
-The image includes the SoapySDR 0.8 bladeRF module only. It receives on channel zero by default. Run `airsweeper doctor` to see the tuning range and rate. If the radio is missing, check USB permissions for the container user and that the radio's programmable logic (FPGA) is ready. The image does not supply or flash firmware or FPGA images. Outside the container on Debian trixie, install `soapysdr0.8-module-bladerf`.
+The image includes the SoapySDR 0.8 bladeRF module. It receives on channel zero by default. Run `airsweeper doctor` to see the tuning range and rate. If the radio is missing, check USB permissions for the container user and that the radio's programmable logic (FPGA) is ready. The image does not supply or flash firmware or FPGA images. Outside the container on Debian trixie, install `soapysdr0.8-module-bladerf`.
 
 With no radio list, `airsweeper doctor` reports discovery failures. Native drivers can still find their radios. For multiple bladeRFs, configure each with its full serial number.
 
@@ -99,13 +99,39 @@ stream_args = { "remote:mtu" = 1400, "remote:window" = 65536 }
 
 ## HackRF and SDRplay
 
-These receive paths have been tested with invented samples and stand-ins only. The image does not provide the required modules or the SDRplay service. USB access alone is not enough.
+The container image built from this checkout includes the patched HackRF module. For local SDRplay, follow [Add the SDRplay API](extra-decoders.md#add-the-sdrplay-api) to supply your own copy of the official kit and read its licence. Install from the local kit with networking disabled. Nothing is installed on the host. Mount the kit read-only and keep the receiving container offline by default. The container does not start the vendor service until you opt in after accepting the licence.
 
-A powered aerial feed can damage another radio on a splitter. Do not request aerial power. On each open, airsweeper asks the module to switch it off and checks the reply. If the check fails, reception stops. Do not bypass it.
+HackRF is receive only; airsweeper does not transmit. A powered aerial feed can damage another radio on a splitter. Keep aerial power off. On each open, airsweeper asks HackRF and SDRplay to switch it off and checks the reply. If the check fails, reception stops. Do not bypass it.
 
-For HackRF use `driver = "soapy"`, `soapy_driver = "hackrf"` and `allowed_drivers = ["hackrf"]`. The stock SoapyHackRF module can report the requested setting even after a failed write. It is refused. A compatible module must confirm a successful power-off write through `airsweeper_bias_off_verified`. The receiver keeps the amplifier off and records native CS8, two bytes per IQ pair. A new capture attempt after a driver failure reopens the selected device.
+For HackRF use `driver = "soapy"`, `soapy_driver = "hackrf"` and `allowed_drivers = ["hackrf"]`. The stock SoapyHackRF module can report the requested setting even after a failed write. It is refused. The image's module confirms a successful power-off write through `airsweeper_bias_off_verified`. The receiver keeps the amplifier off and records native CS8, two bytes per IQ pair. A new capture attempt after a driver failure reopens the selected device.
 
-SDRplay needs a compatible SoapySDR module and a running vendor service. For one local tuner use one radio entry like the first below, with `device_args = { mode = "ST" }` for an RSPduo. Omit that line on other models. For remote reception use the remote example above with `driver = "sdrplay"` and `"remote:driver" = "sdrplay"`. If the worker stops responding, reception fails. A fresh attempt starts a new worker, not the vendor service.
+For a local RSPduo single tuner, start with:
+
+```toml
+[[radio]]
+label = "bench"
+driver = "sdrplay"
+soapy_driver = "sdrplay"
+allowed_drivers = ["sdrplay"]
+device_args = { mode = "ST" }
+gains = { rfgr = 0, ifgr = 40 }
+```
+
+Omit `device_args` on other SDRplay models. For SoapyRemote, adapt the [remote example](#explicit-modules) with `driver = "sdrplay"` and `"remote:driver" = "sdrplay"`. The remote host needs the compatible module and vendor service. If the SDRplay worker stops responding, reception fails. A fresh attempt starts a new worker, not the vendor service.
+
+An experimental amd64 candidate image made short single-tuner RSPduo captures and paired runs of up to 20 seconds with fixed gain reductions. This does not verify device timestamps, sample alignment, live gain adjustments or firmware changes. The checks for HackRF, SoapyRemote and changes between RSPduo modes used stand-ins. Other SDRplay models and modes in the step table are based on vendor data, not hardware tests.
+
+For local and remote SDRplay, use at most 10 MS/s with one tuner or 2 MS/s per tuner with both. An RSPduo advertised 10.66 MS/s but could not activate reception at that rate. If you set a higher `rate_hz`, remove the override or choose a supported rate from `airsweeper doctor`. The 8 MHz single-tuner filter limit is separate from the sample rate.
+
+### SDRplay gain reductions
+
+[Remove numeric gain settings before upgrading](configuration.md#upgrade-sdrplay-gain-settings). SDRplay has two controls: `rfgr` selects an RF attenuation step, and `ifgr` sets IF attenuation in whole dB from 20 to 59. More attenuation means less gain. A larger RF step number need not mean more attenuation.
+
+The [RF step table](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/reductions.py) gives approximate attenuation from the SDRplay API 3.15 specification, not calibrated measurements. Available steps depend on the model, input, mode and radio centre frequency. At a band edge, only steps allowed on both sides are available. When more than one row may apply, airsweeper uses only common steps and shows the smaller attenuation estimate. An unknown model offers only step 0. If a step is unavailable when retuning, try step 0 and check the new choices. No step guarantees protection from overload.
+
+With `gain = "auto"`, no fixed `gains` and IF AGC off, an ordinary sweep tries pairs of RF and IF reductions. It favours more attenuation among results within 1 dB of the best signal-to-noise score and reuses the choice for that slice on later visits. It can reject a loud probe even without digital clipping: analogue overload can happen first, and the level check is a heuristic, not proof of overload. If all probes fail, try more attenuation. Explicit stages skip the probes. IF AGC is off unless you set `agc = true`. With it on, specify only `rfgr` or omit `gains` to use RF step 0. The radio then controls IF gain.
+
+On the [Live page](viewer/live.md), set RF and IF attenuation separately, or only RF with IF AGC on. Available RF steps are shown in order of approximate attenuation at the current radio centre. Check the applied values before starting a recording. You cannot change attenuation during a recording or while VFO 2 is active. Changing the reductions in the current band clears the sample history so the next clip does not mix the old and new settings.
 
 ### Both RSPduo tuners
 
@@ -146,6 +172,8 @@ airsweeper record-duo --config duo.toml --pass sample --out pairs
 
 The tuners take consecutive slices. Both record the last slice if the count is odd. Add `--fixed-hz` with a frequency in Hz to keep tuner 2 there while tuner 1 sweeps. Without viewer control, end the command and start another to change mode.
 
+A pair does not guarantee sample alignment. Without device timestamps the offset between streams is unknown, and the file start times cannot tell you what it is. Without timestamps, only explicit loss reports can mark gaps. No reported gaps does not prove that no samples were lost.
+
 Allow space for both recordings. This command writes outside the catalogue and does not pause at the catalogue disk limit. A lost device ends the command without publishing the unfinished pair. After reconnecting, check `doctor` and start a fresh command. Earlier completed pairs remain in `pairs/pair-*`. Each folder contains separate SigMF files with the settings and known gaps for each tuner. Keep them private. [Import the completed folders](operations.md#import-recordings) to queue analysis, for example `airsweeper import pairs/pair-*`.
 
 ### Change RSPduo mode from Operations
@@ -153,7 +181,7 @@ Allow space for both recordings. This command writes outside the catalogue and d
 You can change mode between visits of one `record-duo` command. This does not start a recording, change the authorised frequencies or restart the container. It needs the viewer and recorder on the same machine. Keep the control folder on a local filesystem, not a network share.
 
 1. In `duo.toml`, set `visits` in the pass to at least two. Give both tuners the same sweep limits. Use at most 2000000 samples per second and a 1536000 Hz filter per tuner.
-2. Copy both radio entries to `single.toml`. Keep the labels, device selection and tuning limits. Set both to `device_args = { mode = "ST" }` and `channel = 0`. Set `antenna` on each to the distinct input name the driver reports for that tuner. Check the mapping yourself. For one tuner you can set a higher supported `rate_hz` and `bandwidth_hz` up to 8000000 Hz. Passes come only from `duo.toml`.
+2. Copy both radio entries to `single.toml`. Keep the labels, device selection and tuning limits. Set both to `device_args = { mode = "ST" }` and `channel = 0`. Set `antenna` on each to the distinct input name the driver reports for that tuner. Check the mapping yourself. For one tuner you can set a higher supported `rate_hz` and `bandwidth_hz` within the [single-tuner limits](#hackrf-and-sdrplay). Passes come only from `duo.toml`.
 3. Make an empty folder named `control` with permissions `0700`. Give only the recorder and viewer access, as the same user. For containers mount that directory read-write into both. In the viewer set `AIRSWEEPER_DUO_CONTROL` to its absolute path. Enable editing only for trusted operators. Anyone with viewer write access or write access to the folder can change the next visit.
 4. Run the command below. Add `--fixed-hz` if you want to offer a fixed frequency for tuner 2. That also selects fixed mode for the first visit. Otherwise both tuners share the first sweep.
 
@@ -167,7 +195,7 @@ Import `pairs/single-*` as well as `pairs/pair-*` if you used both modes. The sa
 
 ## Driver references
 
-The interfaces below were checked at these upstream revisions. These are references, not downloads made by airsweeper. No extra driver or vendor software is bundled.
+The interfaces below were checked at these upstream revisions. These references are not downloaded when airsweeper runs. The SDRplay vendor kit is not bundled.
 
 | Interface | Reference revision | Licence of the reference |
 | --- | --- | --- |
@@ -202,7 +230,7 @@ gain = 28.0
 
 ## Gain
 
-With `gain = "auto"` the recorder tries up to six settings per slice. It normally chooses the lowest gain within 1 dB of the best signal-to-noise ratio before clipping. For weak signals it takes a middle setting. A strong transmitter close by can still overload it. airsweeper then says "overload" for that slice, because some of what it shows there may not be real.
+For [SDRplay](#sdrplay-gain-reductions), the automatic sweep uses separate RF and IF reductions. On other radios with adjustable gain, `gain = "auto"` tries up to six overall settings per slice. It normally chooses the lowest gain within 1 dB of the best signal-to-noise ratio before clipping. For weak signals it takes a middle setting. A strong transmitter close by can still overload it. airsweeper then says "overload" for that slice, because some of what it shows there may not be real.
 
 ## Lost samples
 

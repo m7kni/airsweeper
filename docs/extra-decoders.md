@@ -44,15 +44,7 @@ docker compose run --rm decoder-tools decoder-programs list
 
 Read the [SDRplay API licence](https://sdrplay.com/hardware-api/) effective 12 January 2021 before proceeding. It covers SDRplay radios only and gives no clear right to redistribute the kit. Keep it out of shared images. Section 6 allows device details to be sent to SDRplay without notice. Keep the receiving container offline by default.
 
-Use the `decoders` directory above. Run **one** of the following commands. `fetch all` excludes this kit. Answer the separate licence prompt or add `--accept-terms` for unattended installation. Only the direct fetch needs internet access once you have the image.
-
-```sh
-image=ghcr.io/m7kni/airsweeper:main
-docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD/decoders:/decoders" \
-  "$image" decoder-programs fetch sdrplay
-```
-
-For an offline install, place the original `SDRplay_RSP_API-Linux-3.15.2.run` beside `decoders`. Mount the file read-only:
+Use the `decoders` directory above. Obtain the original `SDRplay_RSP_API-Linux-3.15.2.run` from the official SDRplay site and place it beside `decoders`. Install with networking disabled and the kit file mounted read-only. Answer the separate licence prompt, or add `--accept-terms` if you have accepted the licence and need an unattended install. `fetch all` excludes this kit.
 
 ```sh
 image=ghcr.io/m7kni/airsweeper:main
@@ -61,7 +53,7 @@ docker run --rm -it --network none --user "$(id -u):$(id -g)" \
   "$image" decoder-programs fetch sdrplay --input /vendor.run
 ```
 
-Both paths check the entire file against the same pinned SHA-256 before reading its archive. Neither executes the installer or installs anything on the host. The command puts the service in `sdrplay/bin`, ten headers in `sdrplay/include`, the library and relative links in `sdrplay/lib` and the licence in `sdrplay/sdrplay_license.txt`. It never replaces an existing `sdrplay` folder. If the checksum fails, check the vendor version rather than unpacking it yourself.
+If you want the installer container to download the kit from SDRplay instead, omit `--network none`, the `/vendor.run` mount and `--input /vendor.run`. This uses the network for installation only. Both paths check the entire file against the same pinned SHA-256 before reading its archive. Neither executes the installer or installs anything on the host. The command puts the service in `sdrplay/bin`, ten headers in `sdrplay/include`, the library and relative links in `sdrplay/lib` and the licence in `sdrplay/sdrplay_license.txt`. It never replaces an existing `sdrplay` folder. If the checksum fails, check the vendor version rather than unpacking it yourself.
 
 Check the files without starting the service:
 
@@ -69,7 +61,7 @@ Check the files without starting the service:
 docker run --rm --network none -v "$PWD/decoders:/decoders:ro" "$image" decoder-programs list
 ```
 
-`installed` checks files and processor, not dependencies, API compatibility or a receiver. For `invalid` or `wrong_processor`, move the old kit aside and repeat the installation in the target image. The vendor tests Linux on Ubuntu LTS through 24.04. The Debian image still needs a real radio check.
+`installed` checks files and processor, not dependencies, API compatibility or a receiver. For `invalid` or `wrong_processor`, move the old kit aside and repeat the installation in the target image. The vendor tests Linux on Ubuntu LTS through 24.04. See [radio test results](radios.md#hackrf-and-sdrplay) for the limits of the Debian candidate image check.
 
 Only on a receiving container, separately set `AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE=1` to start the vendor service. For example, after authorising a radio probe on Linux, set `device` to the USB device node for that radio. Check that its group has read and write access, then run:
 
@@ -78,6 +70,8 @@ docker run --rm --network none --device "${device:?set the SDRplay USB device pa
   --group-add "$(stat -c %g "$device")" -e AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE=1 \
   -v "$PWD/decoders:/decoders:ro" "$image" doctor
 ```
+
+Use the current device node for each probe. For a recorder that needs USB access after reconnecting, see the [bus mount and device rule](getting-started.md#keep-usb-access-after-reconnecting).
 
 ## Copy by hand
 

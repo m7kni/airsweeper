@@ -159,6 +159,10 @@ function live(view, ctx) {
         delete draft.mode;
         delete draft.gain;
       }
+      if (action === "release" || (action === "tune" && body.slot !== 1)) {
+        delete draft.rfgr;
+        delete draft.ifgr;
+      }
     } catch (error) {
       toast(error.message);
     } finally {
@@ -174,6 +178,11 @@ function live(view, ctx) {
     const off = busy(r) || Boolean(r.warning) || Boolean(pending);
     const recording = Boolean(r.recording);
     const playing = hearing(label) || listening === label;
+    const stages = ready(r) && r.rf_steps?.length ? r : r.initial_reductions;
+    const locked = recording || Boolean(r.second);
+    const applied = r.rf_steps?.find(({ step }) => step === r.rfgr);
+    // Until the radio opens we know only the configured step and step zero.
+    const steps = stages && (r.rf_steps ?? [...new Set([stages.rfgr, 0])].map((step) => ({ step })));
     const range = r.usable_hz && r.centre_hz
       ? `${mhz(r.centre_hz - r.usable_hz / 2)} to ${mhz(r.centre_hz + r.usable_hz / 2)}` : "the current band";
     const reason = busy(r) ? r.state === "opening" ? "The radio is opening." : "This radio is busy with a plan."
@@ -186,7 +195,13 @@ function live(view, ctx) {
         disabled: off, value: draft.mhz ?? (r.hz ? r.hz / 1e6 : "") }),
       field("Mode", { id: "live-mode", name: "mode", options: status.live_streams ? modes : modes.slice(0, 4), value: draft.mode ?? r.mode, disabled: off }),
       status.live_streams && primarySquelch(r, draft, off),
-      ready(r) && r.gains?.length > 0 && field("RF gain", { id: "live-gain", name: "gain", options: r.gains.map((g) => [g, String(g)]),
+      stages && field("RF attenuation", { id: "live-rfgr", name: "rfgr", disabled: off || locked,
+        options: steps.map(({ step, db }) => [step, db == null ? `Step ${step}` : `Step ${step} (≈${db} dB)`]),
+        value: locked ? stages.rfgr : draft.rfgr ?? stages.rfgr }),
+      stages && stages.ifgr != null && field("IF attenuation (dB)", { id: "live-ifgr", name: "ifgr", type: "number", required: true,
+        min: 20, max: 59, step: 1, disabled: off || locked, value: locked ? stages.ifgr : draft.ifgr ?? stages.ifgr }),
+      applied && h("span", {}, `Applied: RF step ${r.rfgr} (≈${applied.db} dB), ${r.ifgr == null ? "IF automatic" : `IF ${r.ifgr} dB`}`),
+      ready(r) && !stages && r.gains?.length > 0 && field("RF gain", { id: "live-gain", name: "gain", options: r.gains.map((g) => [g, String(g)]),
         value: recording ? r.gain : draft.gain ?? r.gain, disabled: off || recording }),
       h("button", { id: "live-tune", type: "submit", class: "btn", disabled: off }, "Tune"),
       button("Release", () => change(label, "release"), { disabled: off || recording || !ready(r) }),
@@ -200,6 +215,10 @@ function live(view, ctx) {
       if (ready(r) && body.mode === r.mode && r.width_hz != null) body.width_hz = r.width_hz;
       if (status.live_streams) Object.assign(body, { slot: 0, squelch_dbfs: Number(form.elements.squelch_dbfs.value) });
       if (!recording && form.elements.gain && draft.gain !== undefined) body.gain = Number(form.elements.gain.value);
+      if (stages && !locked && (draft.rfgr !== undefined || draft.ifgr !== undefined)) {
+        body.rfgr = Number(form.elements.rfgr.value);
+        if (form.elements.ifgr) body.ifgr = form.elements.ifgr.valueAsNumber;
+      }
       change(label, "tune", body);
     };
     const cannot = off || !ready(r) || recording;

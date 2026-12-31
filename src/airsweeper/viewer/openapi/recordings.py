@@ -85,6 +85,8 @@ _STAMP = nullable(S) | {"description": "Database timestamp with offset, or null 
 
 _MODE = enum("am", "nfm", "usb", "lsb", "cw", "wfm")
 _WHEN = either(T, enum(""))
+_RFGR = I | {"minimum": 0, "maximum": 27}
+_IFGR = I | {"minimum": 20, "maximum": 59}
 _LIVE = {
     "id": S,
     "radio": S,
@@ -148,6 +150,10 @@ SCHEMAS = {
         gain=nullable(N),
         optional={
             "gains": arr(N),
+            "rfgr": _RFGR,
+            "ifgr": nullable(_IFGR),
+            "rf_steps": arr(obj(step=_RFGR, db=I)),
+            "initial_reductions": obj(rfgr=_RFGR, ifgr=nullable(_IFGR)),
             "rates": arr(I),
             "usable_hz": nullable(I),
             "width_hz": nullable(I),
@@ -437,12 +443,16 @@ OPERATIONS = {
     ),
     "POST /live/radios/{radio}/tune": op(
         ref("LiveRadio"),
+        description="For SDRplay omit numeric gain. Set rfgr and ifgr together, or only rfgr with IF AGC. "
+        "The applied ifgr is null under IF AGC. rf_steps lists approximate dB at the radio centre.",
         body=either(
             obj(
                 hz=N | {"minimum": 1, "maximum": 100_000_000_000},
                 mode=_MODE,
                 optional={
-                    "gain": nullable(N | {"minimum": -200, "maximum": 200}),
+                    "gain": nullable(either(N | {"minimum": -200, "maximum": 200}, enum("auto"))),
+                    "rfgr": _RFGR,
+                    "ifgr": _IFGR,
                     "width_hz": I,
                     "slot": I | {"minimum": 0, "maximum": 1},
                     "squelch_dbfs": N | {"minimum": -160, "maximum": 0},
