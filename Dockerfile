@@ -28,6 +28,12 @@ COPY --chmod=755 tools/decoder-fixture/probe ./bin/ffmpeg-video
 COPY tools/decoder-fixture/python/iridium-parser.py ./root/usr/src/iridium-toolkit/iridium-parser.py
 COPY tools/decoder-fixture/python/js8py/ ./root/tools/js8env/lib/python3.14/site-packages/js8py/
 COPY tools/decoder-fixture/sample ./root/tools/js8env/lib/python3.14/site-packages/unrelated_fixture.py
+COPY tools/decoder-fixture/python/js8py/__init__.py ./root/usr/lib/python3/dist-packages/crcmod/
+COPY tools/decoder-fixture/python/js8py/__init__.py ./root/usr/lib/python3/dist-packages/pkg_resources/
+COPY tools/decoder-fixture/python/js8py/__init__.py ./root/usr/lib/python3/dist-packages/packaging/
+COPY tools/decoder-fixture/python/js8py/__init__.py ./root/usr/lib/python3/dist-packages/jaraco/
+COPY tools/decoder-fixture/python/js8py/__init__.py ./root/usr/lib/python3/dist-packages/more_itertools/
+COPY tools/decoder-fixture/python/js8py/__init__.py ./root/usr/lib/python3/dist-packages/setuptools/_vendor/platformdirs/
 
 # renovate: datasource=docker depName=python versioning=docker
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS python-tools
@@ -136,7 +142,7 @@ case "$DECODER_IMAGE" in
         # both architectures approved by the source gate.
         approved='ghcr.io/m7kni/airsweeper-decoder-inputs@sha256:afeacfe3e3959fdc56442bbed45ee92650915dc00d4340d58626da1ee5a74528'
         test "$DECODER_IMAGE" = "$approved" || { echo 'unapproved decoder digest' >&2; exit 1; }
-        set -- xvfb xauth ;;
+        set -- rtl-433 xvfb xauth ;;
     *) echo 'expected a pinned decoder image' >&2; exit 1 ;;
 esac
 # Record the source versions for all added packages, including Xvfb dependencies,
@@ -200,7 +206,7 @@ chmod -R go-w,a-s /opt/decoders
 if [ "$DECODER_IMAGE" != invented-decoders ]; then
     test -x /opt/decoders/bin/ffmpeg-video
     test -x /opt/decoders/bin/rtl_433
-    test ! -e /usr/bin/rtl_433
+    if [ "$DECODER_IMAGE" = invented-release ]; then test ! -e /usr/bin/rtl_433; fi
 fi
 case "$DECODER_IMAGE" in
     *@sha256:*)
@@ -215,7 +221,22 @@ case "$DECODER_IMAGE" in
         cp /context/tools/decoder_payload.py /tmp/decoder_payload.py
         /usr/local/bin/python -IS /tmp/decoder_payload.py --manifest /tmp/decoder-manifest.json \
             --image-root / --arch "$TARGETARCH"
-        rm decoder-manifest.json decoder_payload.py manifest.sha256 ;;
+        rm decoder-manifest.json decoder_payload.py manifest.sha256
+        # The candidate changes sensor results. Verify the entire input first,
+        # then omit both files before this layer is committed. Keep Debian's.
+        rm /opt/decoders/bin/rtl_433 /opt/decoders/root/usr/local/bin/rtl_433
+        test -x /usr/bin/rtl_433
+        test -z "$(find /opt/decoders -name rtl_433 -print -quit)"
+        # The benchmark opens an X display even for file input. Give just this
+        # process a temporary display and the reviewed font already in SatDump.
+        test -s /usr/share/satdump/resources/fonts/font.ttf
+        printf '%s\n' '<fontconfig><dir>/usr/share/satdump/resources/fonts</dir></fontconfig>' > /etc/fldigi-fonts.conf
+        cat > /usr/local/bin/fldigi-benchmark <<'SH'
+#!/bin/sh
+export FONTCONFIG_FILE=/etc/fldigi-fonts.conf
+exec /usr/bin/xvfb-run -a /opt/decoders/bin/fldigi-benchmark "$@"
+SH
+        chmod 755 /usr/local/bin/fldigi-benchmark ;;
 esac
 # Expose only the reviewed package to isolated app Python, after verification.
 # The parser's default path also works without a container-wide environment override.
