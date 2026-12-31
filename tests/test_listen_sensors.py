@@ -267,6 +267,21 @@ def test_short_clip_native_retry_keeps_each_checked_packet_once(monkeypatch):
     assert len(list(listen_sensors.read(np.tile(samples, 4), 500000, "sensor-rtl433"))) == 1
 
 
+def test_long_clip_checks_tone_pair_centre(monkeypatch):
+    from types import SimpleNamespace
+
+    # The neighbour has one tone near the channel, but its midpoint is 150 kHz away.
+    reports = b"""
+{"time":0.65,"model":"Toyota","mic":"CRC","id":1,"freq1":100.09,"freq2":100.21}
+{"time":0.75,"model":"Toyota","mic":"CRC","id":2,"freq1":99.94,"freq2":100.06}
+"""
+    monkeypatch.setattr(
+        listen_sensors, "run_program", lambda *a, **kw: SimpleNamespace(stdout=reports)
+    )
+    rows = listen_sensors.read(np.ones(100000, np.complex64), 500000, "sensor-rtl433")
+    assert [data["id"] for _, _, data in rows] == [2]
+
+
 @pytest.mark.parametrize("model", ["Renault-0435R", "TFA-Marbella", "Schrader-Motorcycle"])
 def test_weak_sensor_needs_two_bursts_in_the_same_pass(monkeypatch, model):
     import json
