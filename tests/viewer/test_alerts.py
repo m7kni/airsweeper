@@ -684,6 +684,12 @@ def test_alert_archive_work_with_choices(world: World, monkeypatch) -> None:
             for n in nodes
         )
         assert rejected < 320 * 40, "alert compared unrelated saved choices"
+        # A hash join can reject no rows but still rebuild its entire input
+        # inside each reception lookup. Count rows read too, not only rejects.
+        scanned = sum(
+            n["Actual Loops"] * n["Actual Rows"] for n in nodes if n["Node Type"].endswith("Scan")
+        )
+        assert scanned < 320 * 100, "alert rebuilt call tables per reception"
 
 
 def test_alert_archive_work_skips_common_days(world: World, monkeypatch) -> None:
