@@ -117,6 +117,12 @@ def remove_oldest(folder: Folder, config: Config, catalogue: Catalogue, wanted: 
             )
             if not rows or rows[0]["at"] is None:
                 break
+            if config.storage.require_loss_report:
+                from airsweeper.loss import report
+
+                # Never reuse a preview or skip a blocked recording to delete a newer one.
+                if not report(folder, catalogue.db, rows[0]["id"]).passed:
+                    break
             _remove(folder, catalogue, rows[0]["id"])
         count += 1
     return count

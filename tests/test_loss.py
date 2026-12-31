@@ -1,11 +1,24 @@
 """Exercise disk pressure on invented recordings only."""
 
+import json
+import shutil
+import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
+from uuid import UUID
+
+import pytest
 
 from airsweeper.catalogue import Catalogue
+from airsweeper.cli import main
 from airsweeper.config import load
-from airsweeper.storage import Folder, remove_oldest
+from airsweeper.loss import report
+from airsweeper.sigmf import Reader, meta_path, read_meta
+from airsweeper.storage import Folder, remove_oldest, survey_path
+from airsweeper.survey import make_survey
+from airsweeper.viewer.build_clips import build
 from tests.test_retention import _ready, _source_files
 
 
@@ -22,4 +35,159 @@ def test_missing_evidence_keeps_original(tmp_path: Path) -> None:
     with closing(Catalogue(folder.catalogue)) as catalogue:
         assert _pressure(folder, catalogue) == 0
         assert catalogue.rows("SELECT state FROM recording")[0]["state"] == "done"
+    assert _source_files(folder) == before
+
+
+def _complete(tmp_path: Path) -> Folder:
+    folder = _ready(tmp_path)
+    path = meta_path(folder.recordings, "first")
+    meta = read_meta(path)
+    with Reader(folder.recordings, meta) as reader:
+        make_survey(reader).save(survey_path(folder.root, meta.name))
+    build(folder.root, meta.name, UUID(int=1), folder.root / "clips" / meta.name, 0, 8000)
+    assert (
+        main(
+            [
+                "harvest",
+                "--data",
+                str(folder.root),
+                "--channel",
+                "100025000:15000:observe",
+                "--retain",
+                "--cache-type",
+                "observe",
+                "--cache-mb",
+                "5",
+                str(path),
+            ]
+        )
+        == 0
+    )
+    return folder
+
+
+def _call(db: sqlite3.Connection, path: Path) -> None:
+    db.execute(
+        "INSERT INTO calls(event_key,run,recording,utc,frequency_hz,protocol,encrypted,mp3,fields) "
+        "VALUES('example',1,1,'2000-01-01',100025000,'nfm',0,?,'{}')",
+        (str(path),),
+    )
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg encodes the invented call")
+def test_call_must_play(tmp_path: Path) -> None:
+    folder = _complete(tmp_path)
+    audio = folder.root / "audio" / "example.mp3"
+    audio.parent.mkdir(exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "s16le",
+            "-ar",
+            "8000",
+            "-ac",
+            "1",
+            "-i",
+            "pipe:0",
+            str(audio),
+        ],
+        input=bytes(16000),
+        check=True,
+        timeout=15,
+    )
+    with closing(sqlite3.connect(folder.root / "harvest.db")) as db, db:
+        _call(db, audio)
+    with closing(Catalogue(folder.catalogue)) as catalogue:
+        result = report(folder, catalogue.db, 1)
+        assert result.passed and result.calls == 1
+        audio.write_bytes(b"broken")
+        assert _pressure(folder, catalogue) == 0
+        assert list(folder.recordings.glob("*.zst"))
+
+
+def _snapshot(root: Path) -> dict[Path, bytes]:
+    return {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "",
+        "clip",
+        "spectrum",
+        "slice",
+        "mismatch",
+        "job",
+        "reader",
+        "call",
+        "stale",
+        "replay",
+        "build",
+    ],
+)
+def test_loss_report_and_pressure(tmp_path: Path, problem: str) -> None:
+    folder = _complete(tmp_path)
+    root = folder.root
+    if problem == "clip":
+        next((root / "clips").rglob("*.zst")).unlink()
+    elif problem == "spectrum":
+        next(root.rglob("tiles.bin")).write_bytes(b"broken")
+    elif problem == "slice":
+        next((root / "intervals").glob("*.zst")).write_bytes(b"broken")
+    elif problem == "mismatch":
+        # The saved payload still passes its digest, but no longer matches a fresh cut.
+        side = next((root / "intervals").glob("*.sigmf-meta"))
+        document = json.loads(side.read_bytes())
+        document["global"]["airsweeper:scale"] *= 2
+        side.write_text(json.dumps(document))
+    elif problem == "stale":
+        meta_path(folder.recordings, "first").touch()
+    elif problem:
+        with closing(sqlite3.connect(root / "harvest.db")) as db, db:
+            if problem == "job":
+                db.execute("UPDATE work SET state='error'")
+            elif problem == "reader":
+                db.execute("UPDATE work SET version=0")
+            elif problem == "replay":
+                db.execute("UPDATE interval_work SET state='error'")
+            elif problem == "build":
+                db.execute("UPDATE interval_work SET build='old'")
+            else:
+                _call(db, root / "audio" / "missing.mp3")
+    before = _source_files(folder)
+    with closing(Catalogue(folder.catalogue)) as catalogue:
+        original = _snapshot(root)
+        result = report(folder, catalogue.db, 1)
+        assert _snapshot(root) == original
+        assert result.passed == (not problem), result
+        if problem in {"reader", "build"}:
+            assert "observe" in result.changed_readers
+        assert _pressure(folder, catalogue) == int(not problem)
+    if problem:
+        assert _source_files(folder) == before
+    else:
+        assert not list(folder.recordings.glob("*.zst"))
+        assert read_meta(meta_path(folder.recordings, "first")).removed
+
+
+def test_preview_never_authorises_later_removal(tmp_path: Path) -> None:
+    folder = _complete(tmp_path)
+    original = _snapshot(folder.root)
+    preview = subprocess.run(
+        [sys.executable, "-m", "airsweeper.loss", str(folder.root)],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    assert "Recording 1" in preview.stdout
+    assert _snapshot(folder.root) == original
+    next((folder.root / "clips").rglob("*.zst")).unlink()
+    before = _source_files(folder)
+    with closing(Catalogue(folder.catalogue)) as catalogue:
+        assert _pressure(folder, catalogue) == 0
     assert _source_files(folder) == before
