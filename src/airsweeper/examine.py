@@ -37,6 +37,10 @@ HELPER_DETECTORS = frozenset(
     {"burst-formats", "fourfsk", "packet-fec", "sondes", "srd", "telemetry"}
 )
 
+# Checked signals whose two tones can straddle a separate narrow one. The channels in
+# between establish their own evidence before the tone lobes are hidden.
+WIDE_TONES = frozenset({"fsk-24100", "fsk-9600-crc8"})
+
 
 def prepare(
     folder: Path,
@@ -256,13 +260,22 @@ class Examiner:
                     inside.add(c.id)
         return inside
 
-    def _explained(self, found: list[Candidate], findings: dict[int, list[Finding]]) -> set[int]:
+    def _explained(
+        self,
+        found: list[Candidate],
+        findings: dict[int, list[Finding]],
+        *,
+        before_channels: bool = False,
+    ) -> set[int]:
         """Candidates in a range that a detector says belongs to another one."""
         ranges = [
             (c, f.evidence.covers)
             for c in found
             for f in findings.get(c.id, ())
-            if f.evidence and f.evidence.covers and f.evidence.certainty >= Certainty.MEASURED
+            if f.evidence
+            and f.evidence.covers
+            and f.evidence.certainty >= Certainty.MEASURED
+            and not (before_channels and f.evidence.type in WIDE_TONES)
         ]
         return {
             c.id
@@ -389,7 +402,9 @@ class Examiner:
         if active := diagnostics.current():
             active.job.phase("decode")
         found, findings = self.slice_step(made, found)
-        inside = self._covered(found, findings) | self._explained(found, findings)
+        inside = self._covered(found, findings) | self._explained(
+            found, findings, before_channels=True
+        )
         inside |= candidates.companions([c for c in found if c.id not in inside], made.burst_row_s)
         self.context = replace(self.context, subchannel_seconds=made.seconds)
         neighbours: dict[int, list[Finding]] = {}

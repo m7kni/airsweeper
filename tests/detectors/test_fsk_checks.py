@@ -5,9 +5,11 @@ import pytest
 from scipy import signal
 
 from airsweeper import listen_devices, listen_fields
-from airsweeper.model import Certainty
+from airsweeper.model import Certainty, overlap_s
+from airsweeper.synth import generators
 from airsweeper.synth.fsk_checks import RATE, packet
-from tests.harness import assert_named, evidence
+from airsweeper.synth.scene import Placement
+from tests.harness import analyse, assert_named, evidence, one
 
 CASES = [
     ("fsk-24100", 24100, 128, "0x9ad3", "sum8+crc16-cms"),
@@ -57,6 +59,50 @@ def test_channel(mode, baud, size, sync, check, rate):
     assert list(listen_fields.packets(x, rate, mode)) == [(delay, passed, row)]
     assert not list(listen_devices.packets(cut(True), rate, mode))
     assert not list(listen_devices.packets(x[: round(0.054 * rate)], rate, mode))
+
+
+# The first two decoded candidates miss some of the bursts. The last is joined from both tones.
+@pytest.mark.parametrize(
+    ("mode", "rate", "seed", "missed"),
+    [
+        ("fsk-24100", 2_000_000, 200, True),
+        ("fsk-9600-crc8", 2_400_000, 143, True),
+        ("fsk-9600-crc8", 2_400_000, 201, False),
+    ],
+)
+def test_overlapping_tone_lobes_belong_to_the_checked_signal(mode, rate, seed, missed):
+    hit, rows = one(mode, 15, rate_hz=rate, seed=seed)
+    assert hit and hit.named.type == mode and hit.named.certainty == Certainty.DECODED
+    owner = hit.candidate
+    nearby = [
+        row
+        for row in rows
+        if row.named.type is None and owner.low_hz <= row.candidate.centre_hz <= owner.high_hz
+    ]
+    together = [row for row in nearby if overlap_s(owner.spans, row.candidate.spans)]
+    separate = [row for row in nearby if not overlap_s(owner.spans, row.candidate.spans)]
+    assert bool(separate) == missed and not any(row.inside for row in separate)
+    assert together and all(row.inside for row in together), "overlapping tone listed separately"
+
+
+def test_independent_signal_inside_a_checked_burst():
+    waves = generators()
+    rows = analyse(
+        [
+            Placement(waves["fsk-24100"], 435_100_000, 18),
+            Placement(waves["dmr-short-lc"], 435_112_000, 12),
+        ],
+        435_000_000,
+        1,
+        seed=200,
+        rate_hz=2_000_000,
+        detectors=["fsk-24100", "dmr-short-lc"],
+    )
+    owner = next(row.candidate for row in rows if row.named.type == "fsk-24100")
+    other = next(row for row in rows if row.named.type == "dmr-short-lc")
+    assert owner.low_hz <= other.candidate.centre_hz <= owner.high_hz
+    assert overlap_s(owner.spans, other.candidate.spans)
+    assert other.named.certainty == Certainty.DECODED and not other.inside
 
 
 def test_long_frame_across_listen_window():
