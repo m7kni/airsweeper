@@ -24,6 +24,12 @@ build-waveform:
 check-waveform:
     OPENBLAS_NUM_THREADS=1 uv run --locked python -m tools.waveform.model check
 
+# Generate the operator decoder page; pass --check to verify it instead
+[group('build')]
+[positional-arguments]
+decoder-page *ARGS:
+    uv run --locked python -m tools.decoder_page "$@"
+
 # Format Python and this file
 [group('dev')]
 fmt:

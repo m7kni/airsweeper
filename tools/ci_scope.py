@@ -184,6 +184,7 @@ def consumers(path: str, change: str) -> set[str]:
     if not path.isprintable() or path in SHARED or imported(path):
         return FULL
     if path in {
+        "docs/decoders.md",
         "docs/telemetry.md",
         "deploy/airsweeper-jobs.json",
         "deploy/airsweeper-alerts.json",

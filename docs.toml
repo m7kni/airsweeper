@@ -42,6 +42,9 @@ Telemetry = "telemetry.md"
 "What it recognises" = "detectors.md"
 
 [[site.nav]]
+"What decodes what" = "decoders.md"
+
+[[site.nav]]
 "Export calls" = "listen.md"
 
 [[site.nav]]

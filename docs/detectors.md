@@ -10,6 +10,7 @@ This page is made by `airsweeper detectors --markdown`. "Good" means that the de
 [benchmark](benchmark.md): right in at least 90% of trials at 15 dB, and hardly ever wrong. "Misses some" means
 that it finds fewer than that, though the names it gives are sound. "Experimental" means that its name was
 given wrongly in more than 1% of trials, so it is never shown as more than "likely".
+See [What decodes what](decoders.md) for programs that read content or audio from recordings.
 
 ## Broadcast and mobile metadata
 
