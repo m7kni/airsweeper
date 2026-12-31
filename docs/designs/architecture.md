@@ -2485,6 +2485,13 @@ floors are non-negative bytes. Optional `reserve_bytes` reserves estimated space
 per open child at admission. Enforce hard limits separately. The optional
 `nodes` object lists the capacities seed and retry may use, defaulting to this
 node. Optional wall and idle limits above show the defaults in seconds.
+For slow mounted inputs, set `stage_dir` to a private directory on local disk.
+The workers that share it also share `copy_slots` and the disk reserve in
+`stage_floor_bytes` (by default `floor_bytes`). A verified SigMF pair remains
+available across restarts and can be evicted under pressure only when no reader
+has it open. The source files and their paths in the results do not change.
+Read-ahead overlaps one eligible fetch with running readers without claiming its
+job. Set `stage_read_ahead` to `false` to copy only on demand.
 An optional `env` maps strings to child environment values. Arithmetic settings
 must be exported before Python starts. The distributed worker hides CUDA.
 Set `reference_plan` and `reference_results` together to gate joining.
@@ -2495,7 +2502,8 @@ and never calls the queue or replica initialisers.
 
 `input` and `processor` are optional trusted module:callable strings.
 `input(entry, cfg)` returns a context manager making the original paths available.
-The default reads them in place. A fetcher limits concurrent copies using
+Use it instead of `stage_dir` for other storage types. Without either setting,
+workers read the source in place. A fetcher limits concurrent copies using
 `HARVEST_SLOTS`, checks free space and length, and preserves metadata and sample
 modification times to the nanosecond. For processor-side staging, keep the
 original path for identity and use the temporary file only for sample reads.
