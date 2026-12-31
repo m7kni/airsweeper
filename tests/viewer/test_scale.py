@@ -99,7 +99,7 @@ def test_scale_requires_both_warm_phases(
     monkeypatch.setattr(load, "_work", work)
     with (
         pytest.raises(AssertionError, match="missing load overlap"),
-        load.during("", "map") as gets,
+        load.during("", "map", repeat=2) as gets,
     ):
         gets.extend([(0.5, 1.0), (2.0, 2.5), (3.0, 3.5)])
 
