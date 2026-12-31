@@ -177,6 +177,12 @@ quality family: image
     docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/src/airsweeper/data/quality:$data" airsweeper:dev \
         bench --family {{ family }} --profile full --update-quality
 
+# Print source mappings offline. Add --output NEW_DIRECTORY to fetch pinned archives.
+[group('build')]
+[positional-arguments]
+decoder-upstream *args:
+    @uv run --locked --offline python tools/decoder_upstream.py "$@"
+
 # Link a standalone Linux launcher from a trusted local DSD-FME build
 [group('build')]
 decoder-pool directory output:
