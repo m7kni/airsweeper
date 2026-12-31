@@ -191,10 +191,6 @@ SOURCES = {
         "3.16.23",
         note=OPERATOR,
     ),
-}
-
-# Included in the bundle but not registered as reader executables.
-OTHER_BUNDLED = {
     "ffmpeg-video": Source(
         "FFmpeg",
         "https://ffmpeg.org/",

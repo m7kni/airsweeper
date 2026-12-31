@@ -489,6 +489,7 @@ extra does not replace an installed copy.
 | `dumphfdl` | [dumphfdl](https://github.com/szpajder/dumphfdl) | GPL-3.0-or-later | 1.7.0 | No / no | Supply a compatible build; the default image omits it. |
 | `dumpvdl2` | [dumpvdl2](https://github.com/szpajder/dumpvdl2) | GPL-3.0-or-later | 2.7.0 | No / no | Supply a compatible build; the default image omits it. |
 | `ffmpeg` | [FFmpeg](https://ffmpeg.org/) | LGPL-2.1-or-later for the audio build | 9.1 (audio build) | Yes / yes | The default `ffmpeg` handles audio only. It cannot render a DATV preview. |
+| `ffmpeg-video` | [FFmpeg](https://ffmpeg.org/) | GPL-2.0-or-later build with codec package terms | 8.0.1-3ubuntu2 | Yes / yes | No registered reader. Separate from the LGPL audio build. The DATV reader invokes `ffmpeg`, not this name. |
 | `fldigi-benchmark` | [fldigi](https://www.w1hkj.org/) | GPL-3.0-or-later with public domain parts | 4.2.10 | Yes / yes | The image launcher provides a temporary X display using Xvfb. |
 | `gnuradio-config-info` | [GNU Radio](https://github.com/gnuradio/gnuradio) | GPL-3.0-or-later with component terms | GNU Radio 3.10, release 12.0, Ubuntu revision 6 | Runtime dependency; see note | Optional version reporter, not a decoder. GNU Radio is a bundled runtime dependency. |
 | `gr_satellites` | [gr-satellites](https://github.com/daniestevez/gr-satellites) | GPL-3.0-or-later with component terms | 4210dc4 | Yes / yes | None |
@@ -516,19 +517,9 @@ extra does not replace an installed copy.
 | `rtl_433` | [rtl_433](https://github.com/merbanan/rtl_433) | GPL-2.0-only combined | 25.12-515-gc7b4bc9a | Yes / yes | Replaces Debian's program. Built without OpenSSL. The banner reports 25.12; the inventory identifies the exact revision. |
 | `satdump` | [SatDump](https://github.com/SatDump/SatDump) | GPL-3.0-only with component notices | 2.0.0-alpha 9fee079 | Yes / yes | None |
 | `satframe` | [SatDump and file-only Aero adapter](https://github.com/SatDump/SatDump) | GPL-3.0-only combined; MIT adapter source | SatDump 9fee079 | Yes / yes | Requires Linux and libseccomp. Stock SatDump is not a substitute. |
+| `tetrapol_dump` | [tetrapol-kit](https://github.com/TenGbps/tetrapol-kit) | GPL-2.0-only | 8378fec8 | Yes / yes | No registered reader. Checks TETRAPOL frame type and timing. Neither the built-in TETRAPOL detector nor the TETRA broadcast reader calls it. |
 | `welle-cli` | [welle.io](https://github.com/AlbrechtL/welle.io) | GPL-2.0-or-later | 2.7 | No / no | Supply a compatible build; the default image omits it. |
 | `wsprd` | [WSJT-X](https://wsjt.sourceforge.io/wsjtx.html) | GPL-3.0-or-later | WSJT-X 3.0.2 | Yes / yes | None |
-
-### Other bundled helpers
-
-These helpers are in the default image but have no standalone mode or harvest reader.
-DATV can save checked tables with LeanDVB, but its preview asks for `ffmpeg`, not
-`ffmpeg-video`. The default audio FFmpeg cannot produce that preview.
-
-| Program | Project | Listed licence | Pin or reference version | Default amd64 / arm64 | Notes |
-| --- | --- | --- | --- | --- | --- |
-| `ffmpeg-video` | [FFmpeg](https://ffmpeg.org/) | GPL-2.0-or-later build with codec package terms | 8.0.1-3ubuntu2 | Yes / yes | Separate from the LGPL audio build. The DATV reader invokes `ffmpeg`, not this name. |
-| `tetrapol_dump` | [tetrapol-kit](https://github.com/TenGbps/tetrapol-kit) | GPL-2.0-only | 8378fec8 | Yes / yes | Checks TETRAPOL frame type and timing. Neither the built-in TETRAPOL detector nor the TETRA broadcast reader calls it. |
 
 ## Receiver kits
 

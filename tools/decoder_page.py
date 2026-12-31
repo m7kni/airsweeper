@@ -18,7 +18,7 @@ from airsweeper.listen_devices import FLDIGI, LISTEN_DEVICES
 from airsweeper.packet_protocols import registration
 from airsweeper.taxonomy import load
 from tools.decoder_manifest import programs as manifest_programs
-from tools.decoder_page_programs import OTHER_BUNDLED, SOURCES
+from tools.decoder_page_programs import SOURCES
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "docs/decoders.md"
@@ -986,20 +986,22 @@ def mode_tables(bundle: dict[str, str]) -> list[str]:
     return lines
 
 
-def program_table(names, sources, bundle: dict[str, str]):
+def program_table(names: set[str], bundle: dict[str, str]) -> list[str]:
     lines = [
         "| Program | Project | Listed licence | Pin or reference version | Default amd64 / arm64 | Notes |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
     for name in sorted(names):
-        item = sources[name]
-        program = decoder_programs.PROGRAMS.get(name)
-        licence = (program.licence if program else "") or item.licence
-        notes = [item.note] if item.note else []
+        item = SOURCES[name]
+        program = decoder_programs.PROGRAMS[name]
+        licence = program.licence or item.licence
+        notes = [] if program.readers else ["No registered reader."]
+        if item.note:
+            notes.append(item.note)
         pin = bundle.get(name, item.pin)
-        if program and program.reason:
+        if program.reason:
             notes.append(program.reason)
-        if program and program.pin:
+        if program.pin:
             receipt = f"`{program.pin}` (extras receipt)"
             pin = receipt if pin == "No repository pin" else f"{pin}; {receipt}"
         present = "Yes / yes" if name in bundle or item.base_image else "No / no"
@@ -1031,10 +1033,7 @@ def render() -> str:
     with MANIFEST.open("rb") as manifest:
         inventory = manifest_programs(tomllib.load(manifest)["programs"])
     bundle = {name: row["version"] for name, row in inventory.items() if row["path"] is not None}
-    changed = (names ^ SOURCES.keys()) | (programs.keys() & OTHER_BUNDLED.keys())
-    changed |= (inventory.keys() - names - OTHER_BUNDLED.keys()) | (
-        OTHER_BUNDLED.keys() - bundle.keys()
-    )
+    changed = (names ^ SOURCES.keys()) | (inventory.keys() - names)
     if changed:
         raise ValueError(
             f"Reconcile public decoder source annotations: {', '.join(sorted(changed))}"
@@ -1084,15 +1083,7 @@ def render() -> str:
         "decoders the installed copy wins unless you set the override shown by `list`. An unusable",
         "extra does not replace an installed copy.",
         "",
-        *program_table(names, SOURCES, bundle),
-        "",
-        "### Other bundled helpers",
-        "",
-        "These helpers are in the default image but have no standalone mode or harvest reader.",
-        "DATV can save checked tables with LeanDVB, but its preview asks for `ffmpeg`, not",
-        "`ffmpeg-video`. The default audio FFmpeg cannot produce that preview.",
-        "",
-        *program_table(OTHER_BUNDLED, OTHER_BUNDLED, bundle),
+        *program_table(names, bundle),
         "",
         "## Receiver kits",
         "",
