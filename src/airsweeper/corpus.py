@@ -14,11 +14,16 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, suppress
-from dataclasses import dataclass
+from contextlib import closing, contextmanager, suppress
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from airsweeper.sigmf import Meta
 
 METRICS = (
     "frames_passing",
@@ -146,7 +151,42 @@ def _counts(path: Path, engine: str) -> dict[str, int | float] | None:
     }
 
 
-def _survey(path, meta):
+@contextmanager
+def _survey_samples(data: Path, meta: Meta) -> Generator[Path]:
+    """Give the survey reader random access to a checked, unindexed zstd cut."""
+    from airsweeper.sigmf import RecordingError, sequential_blocks
+
+    if meta.frames or (data.suffix != ".zst" and not meta.file.endswith(".zst")):
+        yield data
+        return
+    if not meta.samples:
+        raise RecordingError("unindexed survey requires a declared sample count")
+    with tempfile.TemporaryDirectory(prefix="survey-", dir=Path.cwd()) as folder:
+        work = Path(folder)
+        if data.suffix != ".zst":
+            # Keep the verified target but preserve the declared compression suffix.
+            alias = work / "source.zst"
+            alias.symlink_to(data)
+            data = alias
+        staged = work / "samples.sigmf-data"
+        remaining = meta.samples * meta.sample_bytes
+        with staged.open("xb") as out:
+
+            def write(chunk: bytes) -> None:
+                nonlocal remaining
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise RecordingError("sample count does not match metadata")
+                out.write(chunk)
+
+            # Preserve the stored values, and exhaust the stream to check its footer and length.
+            source = replace(meta, file=data.name)
+            for _ in sequential_blocks(data.parent, source, min(meta.samples, 1 << 16), write):
+                pass
+        yield staged
+
+
+def _survey(data: Path, meta: Meta):
     from airsweeper.examine import Examiner
     from airsweeper.model import Certainty
     from airsweeper.sigmf import Reader
@@ -155,7 +195,10 @@ def _survey(path, meta):
 
     if not MODE_S.fits(meta.centre_hz, meta.usable_hz or round(meta.rate_hz * 0.8), meta.rate_hz):
         return None
-    with Reader(path.parent, meta) as reader:
+    with (
+        _survey_samples(data, meta) as samples,
+        Reader(samples.parent, replace(meta, file=samples.name)) as reader,
+    ):
         result = Examiner(
             reader, only=("modes",), taxonomy=load().uncapped(), store_content_for=()
         ).run()
@@ -196,9 +239,9 @@ def _decode(root: Path, item: Item) -> dict[str, int | float] | None:
         _confined_file(root, sample_path(path, info))
     else:
         meta = sigmf.read_meta(path, sequential=True, allow_missing_data=True)
-        _confined_file(root, path.parent / meta.file)
+        data = _confined_file(root, path.parent / meta.file)
         if item.engine == "survey":
-            return _survey(path, meta)
+            return _survey(data, meta)
     out = Path.cwd() / "out"
     if item.engine == "harvest":
         db = out / "harvest.db"
