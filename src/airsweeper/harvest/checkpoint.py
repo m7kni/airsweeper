@@ -179,12 +179,31 @@ def save_pass(part, work, rows, seconds, digest, source_digest=None, *, neighbou
         db.execute("insert into passes values(?,?,?,?)", (part, seconds, digest, source_digest))
 
 
-def load_pass(part, work, *, neighbours=None):
-    """Restore private results only inside the matching recording's staging context."""
+def restore(data):
+    """Restore the types lost in the private JSON representation."""
     from airsweeper.model import Certainty
 
     from .decode import Result
 
+    row = Result(**json.loads(data))
+    row.certainty = Certainty(row.certainty)
+    row.rejections = Counter(row.rejections)
+    row.output = [(kind, item) for kind, item in row.output]
+    row.restrictions = [(start, stop) for start, stop in row.restrictions]
+    row.attempts = [(a, b, c, state) for a, b, c, state in row.attempts]
+    return row
+
+
+def completed_parts():
+    current = _current.get()
+    if current is None:
+        raise ValueError("missing private journal")
+    db, _, _ = current
+    return [part for (part,) in db.execute("select id from passes")]
+
+
+def load_pass(part, work, *, neighbours=None):
+    """Restore private results only inside the matching recording's staging context."""
     current = _current.get()
     if current is None:
         return None
@@ -196,12 +215,7 @@ def load_pass(part, work, *, neighbours=None):
     for index, minute, data, media in db.execute(
         "select request,minute,data,media from results where part=? order by rowid", (part,)
     ):
-        row = Result(**json.loads(data))
-        row.certainty = Certainty(row.certainty)
-        row.rejections = Counter(row.rejections)
-        row.output = [(kind, item) for kind, item in row.output]
-        row.restrictions = [(start, stop) for start, stop in row.restrictions]
-        row.attempts = [(a, b, c, state) for a, b, c, state in row.attempts]
+        row = restore(data)
         for file, expected in zip(
             _files(row, root if part else work.folder), json.loads(media), strict=True
         ):

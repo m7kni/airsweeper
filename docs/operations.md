@@ -672,6 +672,30 @@ pass. Memory covers the largest pass. Check these estimates against a trial
 run. Keep the finished file unchanged on all machines. The release and every byte of the plan determine
 which queue the nodes use.
 
+### Share a long recording
+
+On a newly seeded queue, the first worker reads the first pass and checks the
+source. Spare workers can then read other passes on the same node or another
+compatible node. Each needs the full memory and thread allowance of the job.
+The node's input hook must allow simultaneous reads of the same file. Keep
+both the spool and the shared result folder private to the worker account.
+The hidden `.passes` folder can contain provisional audio and frequency
+traces that must never be served as results. Allow space for these copies
+until the accepted recording has been checked and its journal removed.
+
+In `cluster NODE.json status`, `open_passes` counts outstanding banks of
+recordings that have finished their first pass. `remaining_cost` also allows
+for the final join. Compare elapsed time and minor page faults on the same
+invented input before changing worker limits. More workers can mean more
+faults even if the recording finishes sooner.
+
+On Linux the reader asks for transparent huge pages for large, reusable
+power buffers. Check `/sys/kernel/mm/transparent_hugepage/enabled` and,
+where available, `hugepages-64kB/enabled` and larger sizes in that directory.
+`madvise` lets the kernel use them for selected buffers; `never` disables
+that size. The reader works with ordinary pages and does not change the host
+settings.
+
 ### Start reading before all scans finish
 
 For a new queue from a SigMF folder, use `airsweeper cluster-plan captures --defer-scan --output jobs.jsonl`.

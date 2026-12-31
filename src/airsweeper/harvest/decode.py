@@ -577,6 +577,8 @@ class Work:
     checkpoint: bool = False
     gate_sensors: bool = False
     raise_scan_errors: bool = False
+    exchange: Path | None = None
+    helper: int = 0
 
 
 @dataclass
@@ -885,6 +887,8 @@ def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, s
             )
         except _ScanFailure as exc:
             return {}, dict.fromkeys(work.requests, str(exc)), 0, None
+        if work.helper:
+            return rows, errors, elapsed, digest
         # Only now is every reading of a call known, and no audio has left the staging folder yet.
         # They are compared as the store will write them, where a run of headers is one row.
         heard = defaultdict(list)
@@ -1032,7 +1036,11 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
         for r in work.requests
         if r.decoder in DECLARED or r.decoder == "dvbt-tps"
     )
+    from . import pass_exchange
+
     for index, group in enumerate(groups, 1):
+        if work.helper and work.helper != index:
+            continue
         part = replace(
             work,
             requests=tuple(r for r in work.requests if r.tuning in group),
@@ -1040,9 +1048,20 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
             protected=work.protected + declared,
         )
         saved = checkpoint.load_pass(index, part, neighbours=neighbours)
-        found, failed, seconds, checksum, actual = saved or _scan(
+        restored = saved
+        if work.exchange and not work.helper and index > 1:
+            restored = pass_exchange.receive(
+                work.exchange, staging, part, index, len(groups), source_digest, neighbours, saved
+            )
+        found, failed, seconds, checksum, actual = restored or _scan(
             part, parent, staging, pool, width, neighbours, voice_decoder, source_digest
         )
+        if work.helper and work.exchange:
+            if not failed and stamp == input_stamp(work.path, work.meta):
+                pass_exchange.publish(
+                    work.exchange, staging, part, found, seconds, neighbours, actual
+                )
+            return found, failed, seconds, checksum
         if index == 1:
             digest, source_digest = checksum, actual
         elif actual != source_digest:

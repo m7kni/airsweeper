@@ -2366,8 +2366,8 @@ a `Lease(ordinal, attempt, memory, threads)`. A claim considers only jobs
 that fit both the threads and memory still available after active leases.
 Work stopped here takes priority, then work tied to this node. Within each
 group the highest estimated cost goes first, with ties in plan order. This
-starts long recordings early without changing ordinals or splitting a
-recording across workers. Seeding stores the plan's cost once per job
+starts long recordings early without changing ordinals or transferring
+ownership of the final result. Seeding stores the plan's cost once per job
 (default 1 for hand-written entries). Seed and retry report the ordinal and
 requirements if no eligible node can fit the job even when idle.
 Charge the entire local budget for a job that must run alone here.
@@ -2385,14 +2385,24 @@ job to ready. A later claim always gets a higher attempt.
 
 ### Choosing worker capacity and comparing queue order
 
-Use separate workers for separate recordings. A recording stays on one
-worker. For a plan with multiple passes, the first pass owns the shared
-observer and source checks. The worker keeps its checkpoints in a private journal and
-joins the results before sealing one bundle. After a failure the same node
-can reuse matching checkpoints. Another node starts afresh. An old attempt
-cannot replace a newer winner. Recover a sealed result before repeating work.
+The recording owner runs the first pass, including the shared observer and
+source checks. Its supervisor offers later passes in `radio.harvest_pass`,
+a seed-owned queue under the recording lease. Workers do not connect to the
+queue. They exchange private requests and receipts with their supervisor.
+The owner takes banks in order and spare slots take them from the other end,
+starting with the recording with most outstanding banks. A helper must match
+the release, settings, reader builds, bank layout and stored sample digest.
+Its receipt needs both the current parent attempt and the pass generation.
+Only the owner may join, apply privacy rules and seal a recording.
 
-Charge each active recording for its largest resident pass and its threads.
+Helpers publish private archives, not recording bundles. The owner checks
+the digest of a local copy before restoring rows, media and bounded traces
+in plan order. On restart the same node reuses its journal. A new owner can
+adopt matching helper receipts after checking the first pass. A failed helper
+leaves its bank for the owner. Verified readback removes the accepted private
+archives with the journal. Recover a sealed result before repeating work.
+
+Charge each active worker for the recording's largest resident pass and its threads.
 For example, with 16 MS/s input and 16 MS/s of output buffered for 2.5 seconds,
 allow 512 MiB plus one second of complex64 input and two copies of the
 output window. That is 1,245 MiB per worker or 4,980 MiB for four such
@@ -2407,11 +2417,9 @@ at 18 seconds. Both schedules run the same 36 seconds of work and leave
 omitted and previously accepted recordings alone. These are model times,
 not a measured speed-up.
 
-Even with perfect estimates, elapsed time cannot beat the longer of the
-slowest recording and total work divided by compatible slots. Sharing one
-recording between workers might shorten that last recording, but would need
-extra memory per simultaneous pass, transfers, recovery and a final join.
-The queue does not split it. To check the gain, replay the same jobs with
+The first pass and final join still run in sequence. The finish estimate
+counts each outstanding bank and keeps one share of the cost for the join.
+To check the gain, replay the same jobs with
 the same limits and compare elapsed time, idle time, peak memory, CPU time,
 bytes transferred and retries. Check that every selected recording still
 has one accepted result with the same events, times, frequencies and lengths.
@@ -2500,7 +2508,8 @@ the node. `recording.record(cfg, entry, folder, target, journal=None)` uses
 `processor(work, trace_token)` defaults to `decode.scan` and returns rows, errors,
 seconds and checksum. The decoder gets a copy of work with checkpoint enabled
 and the persistent journal as its folder. The original goes to `store.finish`.
-This keeps completed windows through a local retry. Another node starts afresh.
+This keeps completed windows through a local retry. Only sealed pass receipts
+can move between nodes.
 
 ### Result and recovery protocol
 

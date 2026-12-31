@@ -31,6 +31,15 @@ CREATE TABLE IF NOT EXISTS radio.harvest_job(
  PRIMARY KEY(plan,ordinal),
  CHECK ((state='done')=(digest IS NOT NULL)),
  CHECK ((state='running')=(expires IS NOT NULL)));
+CREATE TABLE IF NOT EXISTS radio.harvest_pass(
+ plan text, ordinal int, part int CHECK(part>1), parent bigint NOT NULL,
+ profile text NOT NULL, settings text NOT NULL, source text NOT NULL,
+ state text NOT NULL CHECK(state IN ('ready','parent','running','done')),
+ generation bigint NOT NULL DEFAULT 0, node text, expires timestamptz,
+ artifact bigint, digest text, PRIMARY KEY(plan,ordinal,part),
+ FOREIGN KEY(plan,ordinal) REFERENCES radio.harvest_job ON DELETE CASCADE,
+ CHECK ((state='running')=(expires IS NOT NULL)),
+ CHECK ((artifact IS NULL)=(digest IS NULL)));
 CREATE INDEX IF NOT EXISTS harvest_available ON radio.harvest_job(plan,ordinal)
  WHERE state IN ('ready','running');
 CREATE INDEX IF NOT EXISTS harvest_load ON radio.harvest_job(plan,ordinal)
@@ -344,26 +353,41 @@ def retry_publish(pg, plan, node, lease):
 
 def release(pg, plan, node):
     """Fence a dead node without counting a crash."""
-    return pg.execute(
-        """UPDATE radio.harvest_job SET state='ready',expires=NULL,resume_node=NULL,node=NULL,
+    with pg.transaction():
+        released = pg.execute(
+            """UPDATE radio.harvest_job SET state='ready',expires=NULL,resume_node=NULL,node=NULL,
             heartbeat=NULL,accepted=NULL,fetched=0,published=0,error=NULL,load_error=NULL,
             digest=NULL,artifact=NULL,loaded=NULL,legacy_id=NULL
         WHERE plan=%s AND node=%s AND (state='running' OR resume_node IS NOT NULL)""",
-        (plan, node),
-    ).rowcount
+            (plan, node),
+        ).rowcount
+        if pg.execute("SELECT to_regclass('radio.harvest_pass')").fetchone()[0]:
+            pg.execute(
+                """UPDATE radio.harvest_pass SET state='ready',node=NULL,expires=NULL
+                WHERE plan=%s AND node=%s AND state='running'""",
+                (plan, node),
+            )
+        return released
 
 
 def reject(pg, plan, node, ordinal):
     """A replacement gets the same source identity. Its predecessor stays sealed."""
     if bool(ordinal) == bool(node):
         raise PlanError("choose either --ordinal or --node")
-    return pg.execute(
-        """UPDATE radio.harvest_job SET state='ready',node=NULL,digest=NULL,artifact=NULL,
+    with pg.transaction():
+        rejected = pg.execute(
+            """UPDATE radio.harvest_job SET state='ready',node=NULL,digest=NULL,artifact=NULL,
             loaded=NULL,load_error=NULL,crashes=0,resume_node=NULL,heartbeat=NULL,
             accepted=NULL,fetched=0,published=0,error=NULL WHERE plan=%s AND state='done'
-            AND legacy_id IS NULL AND (ordinal=%s OR node=%s)""",
-        (plan, ordinal, node),
-    ).rowcount
+            AND legacy_id IS NULL AND (ordinal=%s OR node=%s) RETURNING ordinal""",
+            (plan, ordinal, node),
+        ).fetchall()
+        if rejected and pg.execute("SELECT to_regclass('radio.harvest_pass')").fetchone()[0]:
+            pg.execute(
+                "DELETE FROM radio.harvest_pass WHERE plan=%s AND ordinal=ANY(%s::int[])",
+                (plan, [i for (i,) in rejected]),
+            )
+        return len(rejected)
 
 
 def hold(pg, plan, node, enabled):

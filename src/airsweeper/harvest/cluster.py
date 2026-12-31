@@ -22,7 +22,7 @@ from pathlib import Path
 
 from airsweeper import dmr_keyring, listen_search, telemetry
 
-from . import bundles, discovery, leases, progress, recording
+from . import bundles, discovery, leases, pass_queue, progress, recording
 
 
 def settings(path, *, reference=False):
@@ -136,13 +136,22 @@ def start(root, slot, lock):
 
 
 def setup(cfg, plan, entry, lease, slot, spool):
-    root = spool / f"{lease.ordinal}-{lease.attempt}"
+    suffix = (
+        f"-pass-{lease.part}-{lease.generation}" if isinstance(lease, pass_queue.Helper) else ""
+    )
+    root = spool / f"{lease.ordinal}-{lease.attempt}{suffix}"
     root.mkdir(mode=0o700)
     target = Path(cfg["results"]) / plan / str(lease.ordinal) / str(lease.attempt)
     progress.write(root / "input.jsonl", entry)
     progress.write(
         root / "attempt.json",
-        {"settings": cfg, "slot": slot, "lease": asdict(lease), "target": str(target)},
+        {
+            "settings": cfg,
+            "slot": slot,
+            "lease": asdict(lease),
+            "target": str(target),
+            "coordinate": cfg.get("_passes", False) and not cfg.get("processor"),
+        },
     )
     return root
 
@@ -305,6 +314,11 @@ def recovery(pg, plan, cfg, spool, lock, active, readers=None):
         if root.suffix:
             continue
         spec = progress.read(path)
+        if "part" in spec["lease"]:
+            helper = pass_queue.Helper(**spec["lease"])
+            if helper not in active:
+                _finish_helper(pg, plan, cfg, helper, root)
+            continue
         lease = leases.Lease(**spec["lease"])
         if lease in active:
             continue
@@ -388,7 +402,7 @@ def _existing_lock(parent, name):
 # Only the supervisor's envelopes and the decoder's disposable SQLite work.
 # An unexpected file (including a receipt, manifest or media) protects the tree.
 _WORK = re.compile(
-    r"(?:attempt\.json|input\.jsonl|clock|error\.json|result/harvest\.db(?:-wal|-shm|-journal)?|"
+    r"(?:attempt\.json|input\.jsonl|clock|error\.json|request\.json|answer\.json|result/harvest\.db(?:-wal|-shm|-journal)?|"
     r"result/\.unfinished/(?:[a-f0-9]{64}/){1,2}(?:settings\.json|windows\.db(?:-wal|-shm|-journal)?))"
 )
 _DIR = re.compile(r"result(?:/(?:marks|checks|audio|\.unfinished(?:/[a-f0-9]{64}){0,2}))?")
@@ -577,6 +591,34 @@ def _readback(cfg, plan, ordinal, attempt, row, fd, inventory, sealed):
         return expected
 
 
+def _discard_passes(pg, plan, cfg, ordinal, attempt):
+    """Only after accepted readback, under the recording lock and row fence."""
+    if not pg.execute("SELECT to_regclass('radio.harvest_pass')").fetchone()[0]:
+        return
+    rows = pg.execute(
+        """DELETE FROM radio.harvest_pass WHERE plan=%s AND ordinal=%s AND parent<=%s
+             RETURNING artifact,part,generation,digest""",
+        (plan, ordinal, attempt),
+    ).fetchall()
+    rows = [row for row in rows if row[3] is not None]
+    if not rows:
+        return
+    target = Path(cfg["results"]) / plan / str(ordinal)
+    with _spool_fd(target) as parent, _directory(parent, ".passes") as fd:
+        for artifact, part, generation, digest in rows:
+            name = f"{artifact}-{part}-{generation}.zip"
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("invalid private pass")
+            inventory = {name: info}
+            if dict(_hashes(fd, inventory)) != {name: digest}:
+                raise ValueError("private pass changed")
+            _discard(fd, inventory, False)
+
+
 def _journal_audio(fd, device):
     try:
         with _directory(fd, "audio") as audio:
@@ -640,6 +682,8 @@ def _clean_tree(
                 raise ValueError
             if deadline is not None and time.monotonic() >= deadline:
                 return False
+            if sealed and not preview:
+                _discard_passes(pg, plan, cfg, ordinal, attempt)
             size = _discard(fd, inventory, preview)
             if not preview:
                 os.rmdir(name, dir_fd=parent)
@@ -795,13 +839,50 @@ def local_progress(cfg, plan):
     return result
 
 
+def _finish_helper(pg, plan, cfg, lease, root):
+    if root.name != f"{lease.ordinal}-{lease.attempt}-pass-{lease.part}-{lease.generation}":
+        raise leases.PlanError("invalid helper directory")
+    if root.parent != Path(cfg["spool"]) / plan:
+        raise leases.PlanError("helper outside configured spool")
+    with _spool_fd(root.parent) as base, _directory(base, root.name) as fd:
+        try:
+            digest = _json_file(fd, "receipt.json")["digest"]
+        except FileNotFoundError:
+            digest = None
+        pass_queue.settle(pg, plan, cfg, lease, digest=digest)
+        for name in ("input.jsonl", "clock", "receipt.json", "attempt.json"):
+            with suppress(FileNotFoundError):
+                os.unlink(name, dir_fd=fd)
+        if os.listdir(fd):
+            os.rename(root.name, root.name + ".interrupted", src_dir_fd=base, dst_dir_fd=base)
+        else:
+            os.rmdir(root.name, dir_fd=base)
+
+
 def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, readers=None):
     """No database transaction spans decoding, transfer or waiting for a result."""
     node = cfg["node"]
     mode = leases.mode_of(pg, plan, node)
-    renewed = leases.heartbeat(pg, plan, cfg, active)
-    for lease, child in list(active.items()):
+    parents = [lease for lease in active if not isinstance(lease, pass_queue.Helper)]
+    renewed = leases.heartbeat(pg, plan, cfg, parents)
+    # Settle sealed helper receipts before stopping their recording owner.
+    for lease, child in sorted(
+        active.items(), key=lambda pair: not isinstance(pair[0], pass_queue.Helper)
+    ):
         root = child.root
+        if isinstance(lease, pass_queue.Helper):
+            if child.proc.poll() is None:
+                freeze(child, mode == "pause")
+                if (
+                    mode != "stop"
+                    and (child.paused or not child.stalled(cfg))
+                    and pass_queue.settle(pg, plan, cfg, lease, renew=True)
+                ):
+                    continue
+                reap(child)
+            _finish_helper(pg, plan, cfg, lease, root)
+            del active[lease]
+            continue
         if (lease.ordinal, lease.attempt) not in renewed:
             reap(child)
             if not reconcile(pg, plan, cfg, root, lease, readers):
@@ -814,6 +895,8 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, 
             freeze(child, mode == "pause")
             timeout = not child.paused and child.stalled(cfg)
             if not stopping and not timeout:
+                if cfg.get("_passes") and not child.paused:
+                    pass_queue.coordinate(pg, plan, cfg, lease, root)
                 continue
             reap(child)
         if not reconcile(pg, plan, cfg, root, lease, readers):
@@ -844,6 +927,8 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, 
     if restoring and mode in ("resume", "drain"):
         restoring = not recovery(pg, plan, cfg, spool, lock, active, readers)
     stats = leases.counts(pg, plan)
+    if cfg.get("_passes"):
+        stats["open_passes"] = pass_queue.remaining(pg, plan)[1]
     closing = (
         not active and not stats.get("running") and not stats.get("ready") and not stats.get("kept")
     )
@@ -852,9 +937,11 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, 
             "reserve_bytes", 0
         ):
             break
-        lease = leases.claim(
-            pg, plan, cfg, active, takeover=takeover, discovery="discovery" in entries[0]
-        )
+        lease = pass_queue.claim(pg, plan, cfg, active, takeover) if cfg.get("_passes") else None
+        if not lease:
+            lease = leases.claim(
+                pg, plan, cfg, active, takeover=takeover, discovery="discovery" in entries[0]
+            )
         if not lease:
             break
         slots = {child.slot for child in active.values()}
@@ -920,6 +1007,9 @@ def run(cfg, plan, entries):
                         from .changeover import work_entries
 
                         entries = work_entries(pg, plan, entries)
+                        cfg["_passes"] = bool(
+                            pg.execute("SELECT to_regclass('radio.harvest_pass')").fetchone()[0]
+                        )
                     pg.execute("SELECT 1")
                     now = time.monotonic()
                     if now - last >= cfg["lease_seconds"]:
@@ -938,10 +1028,14 @@ def run(cfg, plan, entries):
                         readers,
                     )
                     if telemetry.enabled():
-                        (remaining,) = pg.execute(
-                            "SELECT coalesce(sum(cost),0) FROM radio.harvest_job WHERE plan=%s AND state<>'done'",
-                            (plan,),
-                        ).fetchone()
+                        remaining = (
+                            pass_queue.remaining(pg, plan)[0]
+                            if cfg["_passes"]
+                            else pg.execute(
+                                "SELECT coalesce(sum(cost),0) FROM radio.harvest_job WHERE plan=%s AND state<>'done'",
+                                (plan,),
+                            ).fetchone()[0]
+                        )
                         if initial is None:
                             initial = remaining
                         speed = max(0, initial - remaining) / max(1, time.monotonic() - began)
@@ -1229,6 +1323,8 @@ def command(argv=None, *, prog=None):
         if args.action == "import-acceptance":
             stats["historical_calls"] = historical
         if args.action == "status":
+            if pg.execute("SELECT to_regclass('radio.harvest_pass')").fetchone()[0]:
+                stats["remaining_cost"], stats["open_passes"] = pass_queue.remaining(pg, plan)
             if deferred:
                 stats["unscanned"] = discovery.pending(pg, plan)
             stats["plan_size"] = len(entries)
