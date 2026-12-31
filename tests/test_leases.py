@@ -12,6 +12,18 @@ from airsweeper.synth.scene import mix, write_scene
 pytest_plugins = ["tests.test_listen_search"]
 
 
+def test_scan_queue_before_first_load(postgres):
+    from airsweeper.viewer import migrate
+
+    pg, _ = postgres
+    leases.seed(pg, "ordinary", [{"memory_mib": 1}], {})
+    pg.execute("CREATE TABLE IF NOT EXISTS radio.harvest_scan (ordinal int)")
+    migrate._new_schema(pg, "radio")
+    pg.execute("CREATE TABLE radio.unrecognised (ordinal int)")
+    with pytest.raises(ValueError, match="unsupported radio schema without migration history"):
+        migrate._new_schema(pg, "radio")
+
+
 def test_fencing_and_controls(postgres):
     a, dsn = postgres
     cfg = {
