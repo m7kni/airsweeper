@@ -452,7 +452,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | HRPT | Reception usually needs a directional aerial that follows the satellite. | Full-quality weather satellite pictures near 1.7 GHz. |
 | iDEN | The mobile network checks do not cover iDEN signalling. | An older trunked phone and radio system. |
 | ILS marker beacon | The beam points upwards. The ILS check looks for guidance tones, not the marker’s keyed tone. | A beam at 75 MHz that aircraft pass over on approach. |
-| Inmarsat Aero | The sweep does not demodulate Aero. The standalone 1200 bit/s signal-unit check needs already-demodulated frames. | Aircraft messages by satellite. |
+| Inmarsat Aero | The sweep does not demodulate Aero. An explicit 1200 bit/s channel reader can count checked signal units with the file-only SatDump adapter. | Aircraft messages by satellite. |
 | Inmarsat BGAN | The Inmarsat-C check does not identify BGAN frames on the same band. | Satellite internet at 1.5 GHz. |
 | ISDB-T | The digital television checks cover DVB-T and DVB-T2, not ISDB-T. | Terrestrial digital television. |
 | LTE-M | Recognising an LTE carrier does not show whether it carries LTE-M traffic. | Mobile network service for devices, inside an LTE carrier. |

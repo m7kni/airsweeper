@@ -144,6 +144,10 @@ def programs(name):
         return ("rtl_433",)
     if name in {"packet-hrpt", "packet-lrpt", "packet-inmarsat-c", "packet-orbcomm"}:
         return ("satdump",)
+    if name == "packet-inmarsat-aero-1200":
+        from airsweeper.listen_aero import PROGRAM
+
+        return (PROGRAM,)
     if name == "packet-sat-telemetry":
         return ("gr_satellites",)
     if name == "packet-iridium":

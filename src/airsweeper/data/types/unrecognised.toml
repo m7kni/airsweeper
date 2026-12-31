@@ -62,7 +62,7 @@ kind = "signal"
 parent = "satellite"
 recognition = "none"
 description = "Aircraft messages by satellite."
-reason = "The sweep does not demodulate Aero. The standalone 1200 bit/s signal-unit check needs already-demodulated frames."
+reason = "The sweep does not demodulate Aero. An explicit 1200 bit/s channel reader can count checked signal units with the file-only SatDump adapter."
 
 [inmarsat-bgan]
 label = "Inmarsat BGAN"

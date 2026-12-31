@@ -108,10 +108,12 @@ P2. It needs a recording at 5 MS/s or more with 4 MHz of usable spectrum centred
 reports timing and counts in a matching window, not replies or aircraft identities. Its tests use
 synthetic IQ only.
 
-The [standalone Aero check](../src/airsweeper/listen_aero.py) counts complete signal units with a
-valid CRC from aligned frame files made by an external offline SatDump front end. It accepts only
-the 1200 bit/s layout. Tests use invented frame files, not a SatDump run on IQ. It neither identifies
-Aero in a sweep nor adds a listen or harvest mode.
+Aero is an explicit channel reader, not a sweep detector. Select `inmarsat-aero-1200` in listen or
+`packet-inmarsat-aero-1200` in harvest. It needs the file-only SatDump Aero adapter, `satframe`, on
+`PATH` on Linux with libseccomp. Stock `satdump` is not a substitute. The reader blocks socket
+creation and reports only how many complete signal units pass the CRC in each window. Other Aero
+rates are not supported. The automatic tests use invented IQ and a stand-in for the adapter; the
+optional `test_real_adapter_on_invented_aero` exercises the installed adapter on the same invented IQ.
 
 ## Add a packet reader too
 

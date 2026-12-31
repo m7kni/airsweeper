@@ -68,6 +68,10 @@ def _required_tools(name):
         if mode in PROGRAMS:
             return {PROGRAMS[mode][0]}
         if decode.MODULES.get(mode) == "listen_space":
+            if mode == "inmarsat-aero-1200":
+                from airsweeper.listen_aero import PROGRAM
+
+                return {PROGRAM}
             if mode == "iridium":
                 return {"iridium-extractor", "iridium-parser.py"}
             return {"gr_satellites"} if mode == "sat-telemetry" else {"satdump"}
