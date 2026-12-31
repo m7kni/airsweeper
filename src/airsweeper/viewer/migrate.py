@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import secrets
+import shutil
 from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -50,8 +52,23 @@ _CALL_LAYOUT = """SELECT (SELECT count(*) FROM pg_attribute
         '(((historical_reason IS NULL) AND (observed_encrypted IS NOT NULL) AND (observed_available IS NOT NULL)) '
         'OR ((historical_reason IS NOT NULL) AND (historical_reason = ''accepted_without_observations''::text) '
         'AND (observed_encrypted IS NULL) AND (observed_available IS NULL)))')"""
+# ADD COLUMN IF NOT EXISTS can succeed even if an earlier queue created a
+# column with the wrong type. A search-only installation has no queue at all.
+_LAST_LOADED = """SELECT to_regclass('radio.harvest_job') IS NULL OR EXISTS(
+    SELECT FROM pg_attribute WHERE attrelid=to_regclass('radio.harvest_job')
+    AND attname='last_loaded' AND NOT attisdropped AND NOT attnotnull AND NOT atthasdef
+    AND atttypid='timestamptz'::regtype AND atttypmod=-1)"""
+_QUEUE_CONFLICT = "check radio.harvest_job.last_loaded before loading or serving"
 _FOLDER = Path(__file__).with_name("sql")
 _LOCK = 319000401
+_LOADER_LOCK = 119323301
+# Only additive changes reviewed for rolling upgrades. Never run arbitrary pending
+# files on start: some older migrations need a reload or an offline index build.
+_ONLINE = {
+    "radio": {
+        "0105_last-loaded": "39d7c8bbaa288d0fc49e2dc7ea7f5b84eea86e104ed36911dea4179e95a143c4"
+    }
+}
 
 
 def lock(conn: Connection) -> None:
@@ -154,20 +171,25 @@ def _checked_history(conn: Connection, schema: str, expected: dict[str, str]) ->
         done = dict(conn.execute(_history(schema)).fetchall())
     except psycopg.errors.UndefinedColumn as error:
         raise ValueError(f"unsupported {schema} migration history; use a new database") from error
+    _validate_history(schema, expected, done)
+    return done
+
+
+def _validate_history(schema: str, expected: dict[str, str], done: dict[str, str]) -> None:
     if _LEDGER not in done or not done.keys() <= expected.keys():
         raise ValueError(f"missing migration for {schema}; check the installed release")
     if any(expected[name] != checksum for name, checksum in done.items()):
         raise ValueError(f"migration checksum mismatch for {schema}")
-    return done
+
+
+def _insert(schema: str) -> sql.Composed:
+    return sql.SQL("INSERT INTO {}.migration(name,checksum) VALUES(%s,%s)").format(
+        sql.Identifier(schema)
+    )
 
 
 def _record(conn: Connection, schema: str, name: str, checksum: str) -> None:
-    conn.execute(
-        sql.SQL("INSERT INTO {}.migration(name,checksum) VALUES(%s,%s)").format(
-            sql.Identifier(schema)
-        ),
-        (name, checksum),
-    )
+    conn.execute(_insert(schema), (name, checksum))
 
 
 def apply(conn: Connection, group: str, only: Collection[str] | None = None) -> list[str]:
@@ -228,10 +250,74 @@ def _restore_signal_columns(conn: Connection, baseline: bytes) -> None:
 def initialise_radio(conn: Connection) -> None:
     """The loader owns radio and, when provisioned, the separate control schema."""
     conn.execute("SET LOCAL lock_timeout='10s'")
-    conn.execute("SELECT pg_advisory_xact_lock(119323301)")
+    conn.execute("SELECT pg_advisory_xact_lock(%s)", (_LOADER_LOCK,))
     if conn.execute("SELECT to_regnamespace('control')").fetchone() != (None,):
         apply(conn, "control")
     apply(conn, "radio")
+    if conn.execute(_LAST_LOADED).fetchone() != (True,):
+        raise ValueError(_QUEUE_CONFLICT)
+
+
+async def upgrade(owner: AsyncConnection, settings: Settings, volume: Path) -> bool:
+    """Check every installed ledger under both writer locks before applying reviewed DDL."""
+    await owner.execute("SET LOCAL search_path=pg_catalog")
+    role = await owner.execute("SELECT rolsuper FROM pg_roles WHERE rolname=current_user")
+    if await role.fetchone() != (False,):
+        raise ValueError("use a non-superuser upgrade role")
+    await owner.execute("SET LOCAL lock_timeout='5min'")
+    for key in (_LOADER_LOCK, _LOCK):
+        await owner.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
+    # A misplaced owner file must never change a different database. Advisory
+    # locks are local to one database, even when the server hosts several.
+    probe = secrets.randbits(63)
+    await owner.execute("SELECT pg_advisory_xact_lock(%s)", (probe,))
+
+    async def check_target(service: AsyncConnection) -> None:
+        lock = await service.execute("SELECT pg_try_advisory_xact_lock(%s)", (probe,))
+        if service.info.user == owner.info.user or await lock.fetchone() != (False,):
+            raise ValueError("check the upgrade connection")
+
+    if settings.edit_dsn:
+        async with await AsyncConnection.connect(settings.edit_dsn, connect_timeout=5) as editor:
+            await check_target(editor)
+            await editor.execute("SET LOCAL lock_timeout='10s'")
+            await _verify_viewer(editor, SCHEMAS.values())
+    async with await AsyncConnection.connect(settings.read_dsn, connect_timeout=5) as reader:
+        await check_target(reader)
+        await reader.execute("SET LOCAL lock_timeout='10s'")
+        pending = []
+        installed = set()
+        for group, schema in _ALL.items():
+            namespace = await reader.execute("SELECT to_regnamespace(%s)", (schema,))
+            if await namespace.fetchone() == (None,):
+                if group == "radio" or (group in SCHEMAS and settings.edit_dsn):
+                    raise ValueError("prepare the database first")
+                continue
+            installed.add(schema)
+            scripts = await asyncio.to_thread(_scripts, group)
+            expected = _checksums(scripts)
+            done = dict(await (await reader.execute(_history(schema))).fetchall())
+            _validate_history(schema, expected, done)
+            for name, checksum in expected.items():
+                if name not in done:
+                    if _ONLINE.get(group, {}).get(name) != checksum:
+                        raise ValueError("manual upgrade required")
+                    pending.append((schema, name, checksum, scripts[name]))
+        await _verify_radio(reader)
+        await _verify_viewer(reader, installed)
+    if pending and (
+        not await asyncio.to_thread(volume.is_dir)
+        or (await asyncio.to_thread(shutil.disk_usage, volume)).free < 1024**3
+    ):
+        raise ValueError("check database volume space")
+    # Execute exactly the checked bytes, without bootstrapping or repairing tables.
+    await owner.execute("SET LOCAL lock_timeout='10s'")
+    for schema, name, checksum, body in pending:
+        await owner.execute(body, prepare=False)
+        await owner.execute(_insert(schema), (name, checksum))
+    if await (await owner.execute(_LAST_LOADED)).fetchone() != (True,):
+        raise ValueError(_QUEUE_CONFLICT)
+    return bool(pending)
 
 
 def require_call_layout(conn: Connection) -> None:
@@ -283,19 +369,25 @@ async def verify(
             raise ValueError(f"incomplete or changed migrations for {schema}")
     # Also resolve the core columns: a ledger alone cannot serve a page after a partial restore.
     if "radio" in expected:
-        if await (await conn.execute(_COPY_MARKS)).fetchone() != (True,):
-            raise ValueError(_MISSING_MARKS)
-        if await (await conn.execute(_CALL_LAYOUT)).fetchone() != (True,):
-            raise ValueError(_RELOAD_CALLS)
-        await conn.execute("SELECT event_key,event_key_bytes,recording_id FROM radio.event LIMIT 0")
-        await conn.execute(
-            "SELECT occupied_hz,line_hz,layout,evidence FROM radio.signal_shape LIMIT 0"
-        )
-    if "viewer" in expected:
-        await conn.execute("SELECT item,value FROM viewer.edit LIMIT 0")
-    if "viewer_derived" in expected:
-        await conn.execute("SELECT step,recording FROM viewer_derived.loaded LIMIT 0")
+        await _verify_radio(conn)
+    await _verify_viewer(conn, expected)
     return "radio" in expected
+
+
+async def _verify_viewer(conn: AsyncConnection, schemas: Collection[str]) -> None:
+    if "viewer" in schemas:
+        await conn.execute("SELECT item,value FROM viewer.edit LIMIT 0")
+    if "viewer_derived" in schemas:
+        await conn.execute("SELECT step,recording FROM viewer_derived.loaded LIMIT 0")
+
+
+async def _verify_radio(conn: AsyncConnection) -> None:
+    if await (await conn.execute(_COPY_MARKS)).fetchone() != (True,):
+        raise ValueError(_MISSING_MARKS)
+    if await (await conn.execute(_CALL_LAYOUT)).fetchone() != (True,):
+        raise ValueError(_RELOAD_CALLS)
+    await conn.execute("SELECT event_key,event_key_bytes,recording_id FROM radio.event LIMIT 0")
+    await conn.execute("SELECT occupied_hz,line_hz,layout,evidence FROM radio.signal_shape LIMIT 0")
 
 
 def _installed_checksums(groups: list[str]) -> dict[str, dict[str, str]]:

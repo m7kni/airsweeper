@@ -2,14 +2,13 @@
 
 import io
 import json
-import os
-import shutil
 import subprocess
 import wave
 from pathlib import Path
 
 import numpy as np
 
+from airsweeper.decoder_programs import find
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_sonde_cli"
@@ -33,9 +32,7 @@ IQ_REPORTS = {
 
 def iq_program(mode):
     """Locate a standalone decoder without opening a device or starting a process."""
-    program = IQ_PROGRAMS[mode][0]
-    folder = Path(os.getenv("AUTORX_DIR", "/usr/share/radiosonde_auto_rx"))
-    return shutil.which(program) or shutil.which(str(folder.absolute() / program))
+    return find(IQ_PROGRAMS[mode][0])
 
 
 def records(lines, mode):

@@ -6,7 +6,6 @@ import asyncio
 import base64
 import json
 import os
-import shutil
 import signal
 import sys
 from contextlib import suppress
@@ -16,6 +15,7 @@ import numpy as np
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from airsweeper.decoder_programs import find
 from airsweeper.viewer import jobs
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
@@ -220,7 +220,7 @@ async def decode(data: bytes, spec: dict[str, Any]) -> dict[str, Any]:
     tool = None
     if spec.get("decoder") == "flex":
         path = os.pathsep.join(part for part in os.get_exec_path() if os.path.isabs(part))
-        tool = shutil.which("multimon-ng", path=path)
+        tool = find("multimon-ng", path=path)
     child = await asyncio.create_subprocess_exec(
         sys.executable,
         "-I",

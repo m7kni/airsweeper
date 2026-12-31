@@ -16,7 +16,7 @@ from airsweeper.sigmf import Reader, RecordingError, meta_path, read_meta
 from airsweeper.storage import Folder
 from airsweeper.taxonomy import load
 
-from . import parse, readers
+from . import parse, plan_rules, readers
 from .decode import EXTRA, channel_passes, registry
 from .leases import PlanError
 from .stream import Tuning, busy_bank, window_seconds
@@ -74,7 +74,7 @@ def _observations(reader, saved, *, step=lambda _: None):
     ]
 
 
-def _channels(meta, findings, mapping, selected, extra, note):
+def _channels(meta, findings, mapping, selected, extra, note, rules=()):
     known = load()
     choices = {}
     for number, (kind, hz, width, inside) in enumerate(findings, 1):
@@ -111,15 +111,17 @@ def _channels(meta, findings, mapping, selected, extra, note):
                 chosen_width = max(chosen_width, choices[key][0])
             choices[key] = chosen_width, None
 
+    plan_rules.add(rules, meta, choices, note)
     for request in extra:
         tune = request.tuning
+        label = f"manual {tune.centre}:{tune.width}:{request.decoder}"
         if not tune.covered(meta):
-            note(f"manual {request.decoder} outside usable recording")
+            note(f"{label} outside usable recording")
             continue
         key = tune.centre, request.decoder
-        if key in choices:
-            note(f"manual {request.decoder} replaces the scan width")
+        note(f"{label} replaces the selected channel" if key in choices else f"{label} added")
         choices[key] = tune.width, request.reason
+    plan_rules.exclude(rules, choices, note)
     return [
         f"{hz}:{width}:{name}" + (f":{reason}" if reason else "")
         for (hz, name), (width, reason) in sorted(choices.items())
@@ -187,7 +189,7 @@ def discover(row, *, step=lambda _: None):
     return _entry(path, meta, channels) if channels else {}
 
 
-def _plan(source, selected, extra, detectors_only, policy=None):
+def _plan(source, selected, extra, detectors_only, policy=None, *, rules=None):
     mapping = readers.selection(detectors_only)
     for ordinal, (path, saved) in enumerate(_inputs(source), 1):
 
@@ -216,11 +218,16 @@ def _plan(source, selected, extra, detectors_only, policy=None):
                 continue
             with Reader(path.parent, meta) as reader:
                 findings = _observations(reader, saved)
-            channels = _channels(meta, findings, mapping, selected, extra, note)
+            channels = _channels(meta, findings, mapping, selected, extra, note, rules or ())
             if not channels:
                 note("no eligible channels")
                 continue
-            yield _entry(path, meta, channels)
+            entry = _entry(path, meta, channels)
+            if rules is not None:
+                entry["rules"] = rules
+            yield entry
+        except plan_rules.RuleError as error:
+            raise plan_rules.RuleError(f"Recording {ordinal}: {error}") from error
         except PlanError as error:
             note(str(error))
         except RecordingError, OSError, ValueError, TypeError, IndexError, OverflowError:
@@ -233,7 +240,12 @@ def main(argv) -> int:
     parser.add_argument(
         "source", type=Path, help="SigMF folder to scan, or an existing catalogue.db"
     )
-    parser.add_argument("--output", type=Path, help="new private file (default: standard output)")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--output", type=Path, help="new private file (default: standard output)")
+    output.add_argument(
+        "--dry-run", action="store_true", help="explain choices without saving a plan"
+    )
+    parser.add_argument("--rules", type=Path, help="TOML channel rules to apply to the scan")
     parser.add_argument(
         "--reader", action="append", default=[], help="keep this reader or detector (repeatable)"
     )
@@ -256,6 +268,8 @@ def main(argv) -> int:
     args = parser.parse_args(argv)
     policy = None
     if args.defer_scan:
+        if args.rules is not None or args.dry_run:
+            parser.error("--defer-scan cannot be used with --rules or --dry-run")
         if not args.source.is_dir():
             parser.error("--defer-scan needs a SigMF folder")
         policy = {
@@ -267,6 +281,7 @@ def main(argv) -> int:
         parser.error("unknown channel reader in --reader")
     try:
         extra = parse(args.channel)
+        rules = plan_rules.read(args.rules) if args.rules is not None else None
     except ValueError as error:
         parser.error(str(error))
     if policy is not None:
@@ -283,21 +298,33 @@ def main(argv) -> int:
     )
     try:
         rows = sorted(
-            _plan(args.source.absolute(), args.reader, extra, args.detectors_only, policy),
+            _plan(
+                args.source.absolute(), args.reader, extra, args.detectors_only, policy, rules=rules
+            ),
             key=lambda row: row["metadata"],
         )
+    except plan_rules.RuleError as error:
+        print(str(error), file=sys.stderr)
+        return 1
     except sqlite3.Error, OSError, ValueError, TypeError:
         print(
             "Cannot read source. Give a SigMF folder or an airsweeper catalogue.", file=sys.stderr
         )
         return 1
     if not rows:
-        print("No work. Check the input or add a covered --channel.", file=sys.stderr)
+        print("No work. Check the input, rules or covered --channel options.", file=sys.stderr)
         return 1
     names = {channel.split(":")[2] for row in rows for channel in row.get("channels", [])}
     for name, program, installed in readers.tools(names):
         availability = "installed" if installed else "missing"
         print(f"{name} needs {program} ({availability} on this machine)", file=sys.stderr)
+    if args.dry_run:
+        channels = sum(len(row["channels"]) for row in rows)
+        print(
+            f"Dry run: {len(rows)} recording(s), {channels} channels. No plan written.",
+            file=sys.stderr,
+        )
+        return 0
     text = "".join(json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n" for row in rows)
     if args.output is None:
         sys.stdout.write(text)
