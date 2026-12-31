@@ -32,9 +32,12 @@ Do not just remove the records. The tool cannot inspect a binary or determine it
 
 ## Stage the two architectures
 
-Use a trusted checkout with the reviewed files under `deploy/decoder-sources`. Run
-these commands from the repository root. The first plan checks the local files but
-cannot cover staged archives or package notices. Do not approve it.
+Run `just setup` in a trusted checkout. Check `just --list` for `decoder-manifest`,
+`decoder-trim` and `decoder-stage`. You need the matching `manifest.toml`,
+`upstream.json`, `build` and `notices` under `deploy/decoder-sources`, plus the
+adapter sources under `tools`. Stop if any are missing or from another release.
+Run these commands from the repository root. The first plan checks local files
+but cannot cover staged archives or package notices. Do not approve it.
 
 ```sh
 just decoder-manifest > manifest.json
@@ -45,16 +48,20 @@ Prepare `staging` outside the public output tree. Use ordinary files, not links.
 
 - Put the selected upstream files in `staging/upstream`, using the names in
   `upstream.json`. Do not fetch the whole catalogue. Choose only the archives for
-  candidates in the plan. Run `just decoder-trim staging/upstream staging/trimmed`
-  and check its report. The collector takes mbelib-neo and SatDump only from
-  `trimmed`, never the full archives with TETRA tables or excluded artwork.
-- Put each selected `external` file from `notices/notice-inputs.json` in
-  `staging/external` under its listed name. Include the exact package copyright
-  files there when named, even if the package also appears below.
-- From each offline payload's `usr/share/doc` directory supply
-  `staging/amd64/<package>/copyright` and `staging/arm64/<package>/copyright`
-  for the respective inventory. Resolve documentation links to verified files
-  first. A missing notice stops collection. Do not substitute another version.
+  candidates in the plan. Check that the plan includes the separate Debian sources
+  for plain Roboto Medium. Stop if the font source is absent.
+- Run `just decoder-trim staging/upstream staging/trimmed` with a new output
+  directory. Check that the report excludes the TETRA tables and all SatDump
+  fonts, including `resources/fonts/font.ttf`. Never put the replacement font
+  into the trimmed source archive.
+- Use `tools/decoder_package_notices.py` with the verified offline text exports
+  for both architectures and `staging` as its output. Start without `amd64` or
+  `arm64` directories there. Keep the common licence appendix on each
+  `staging/<architecture>/<package>/copyright` file. The tool also checks and
+  stages `roboto-copyright` and `satdump-CHANGES` from the paired exports.
+- Complete `staging/external` with each remaining selected `external` file in
+  `notices/notice-inputs.json`. Follow `notices/external-notices.json` for the
+  exact source and name. Never substitute another version.
 
 ```sh
 just decoder-stage manifest.json --inputs staging > proposal.json
