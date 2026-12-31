@@ -1,6 +1,6 @@
 # Never pass a private reference here: build args, logs and cache layers can be public.
-# The trusted publisher needs a source-cleared, public image@sha256 pin.
-ARG DECODER_IMAGE=empty-decoders
+# Matching source and patches: https://github.com/m7kni/airsweeper/releases/tag/decoder-sources-20261231-7
+ARG DECODER_IMAGE=ghcr.io/m7kni/airsweeper-decoder-inputs@sha256:afeacfe3e3959fdc56442bbed45ee92650915dc00d4340d58626da1ee5a74528
 FROM scratch AS empty-decoders
 WORKDIR /opt/decoders
 
@@ -132,9 +132,9 @@ case "$DECODER_IMAGE" in
     empty-decoders|invented-decoders) set -- rtl-433 ;;
     invented-release) set -- xvfb xauth ;;
     *@sha256:*)
-        # Leave disabled until BOTH architectures and their exact sources,
-        # notices and patches have been approved and made available together.
-        approved=''
+        # Check overrides independently of the default. This public index pins
+        # both architectures approved by the source gate.
+        approved='ghcr.io/m7kni/airsweeper-decoder-inputs@sha256:afeacfe3e3959fdc56442bbed45ee92650915dc00d4340d58626da1ee5a74528'
         test "$DECODER_IMAGE" = "$approved" || { echo 'unapproved decoder digest' >&2; exit 1; }
         set -- xvfb xauth ;;
     *) echo 'expected a pinned decoder image' >&2; exit 1 ;;
@@ -206,7 +206,7 @@ case "$DECODER_IMAGE" in
     *@sha256:*)
         # Pin the exported inventory alongside the image pin above. Checking
         # selected files alone cannot authorise the wrappers or libraries.
-        manifest_sha256=''
+        manifest_sha256='816221506e3df39dad9a1cae6f121e91283aaae693e5d8b165aec717fc095e4b'
         cd /tmp
         /usr/local/bin/python -IS /context/tools/decoder_manifest.py \
             /context/deploy/decoder-sources/manifest.toml > decoder-manifest.json

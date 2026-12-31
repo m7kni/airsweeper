@@ -328,8 +328,8 @@ image-decoders tag="airsweeper:dev":
 [script("bash")]
 image-bundle:
     set -euo pipefail
-    normal=$(docker build --quiet .)
-    docker run --rm --network none --pull never --entrypoint sh "$normal" -ec '
+    empty=$(docker build --quiet --build-arg DECODER_IMAGE=empty-decoders .)
+    docker run --rm --network none --pull never --entrypoint sh "$empty" -ec '
         test ! -e /opt/decoders
         grep -q '^rtl-433=' /usr/share/doc/airsweeper/added-sources
         test ! -L /usr/share/satdump
@@ -389,7 +389,7 @@ image-bundle:
         "$release" -I - < tools/decoder_python_check.py
 
     # Keep the native runtime and select only the other invented layout.
-    case $(docker run --rm --network none --pull never --entrypoint uname "$normal" -m) in
+    case $(docker run --rm --network none --pull never --entrypoint uname "$empty" -m) in
         aarch64) other=amd64; machine=x86_64 ;;
         x86_64) other=arm64; machine=aarch64 ;;
         *) exit 1 ;;
