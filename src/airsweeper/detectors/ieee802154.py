@@ -20,6 +20,7 @@ REACH = 1_250_000  # include the detectable skirts outside the tuning filter
 SYMBOL = 32 * 2
 HEADER = 10 * SYMBOL
 MAX_FRAME = HEADER + (1 + 127) * 2 * SYMBOL  # PHY length byte and up to 127 data bytes
+MAX_FRAME_S = MAX_FRAME / RATE
 
 
 def _turns(word: int) -> NDArray[np.float32]:
@@ -94,7 +95,7 @@ class IEEE802154:
             noise = survey.noise_density(low, high) * WIDTH
             # Sample about a second per channel on long slices. On shorter
             # ones overlap by a whole frame so we can follow its tail.
-            length = min(0.1 + MAX_FRAME / RATE, survey.seconds)
+            length = min(0.1 + MAX_FRAME_S, survey.seconds)
             count = min(10, int(np.ceil(survey.seconds / 0.1)))
             found: list[Span] = []
             strongest = 0.0
