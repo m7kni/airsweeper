@@ -1,5 +1,10 @@
 """Invented calls in the private search replica, with no speech service or files."""
 
+import select
+
+import psycopg
+import pytest
+
 from airsweeper import listen_conversations, listen_search, listen_store
 from airsweeper.harvest import leases, replica
 from airsweeper.listen import transcript_queue as queue
@@ -139,6 +144,32 @@ def test_routes_only_clear_audio_and_rechecks_replacements(postgres, tmp_path):
     ]
     pg.execute("UPDATE call SET mp3='later.mp3' WHERE event_id=%s", (job.event,))
     assert queue.count(pg) == (0, 1, 0)
+
+
+def test_stalled_session_loses_whole_group_and_cannot_save_late(postgres, tmp_path):
+    pg, dsn = postgres
+    listen_search.initialise(pg)
+    _copy(pg, tmp_path, "first", 10)
+    _copy(pg, tmp_path, "other", 10.05)
+    [job] = queue.pending(pg, GENERAL, 2)
+    with psycopg.connect(dsn.read_text(), autocommit=True) as stalled:
+        stalled.execute("SET search_path=radio,public")
+        with queue.claim(stalled, job, 2) as first:
+            assert first
+            with queue.claim(pg, job, 5) as second:
+                assert not second
+            # A disconnected or stopped worker cannot renew an idle session.
+            assert select.select([stalled], [], [], 10)[0]
+            with queue.claim(pg, job, 5) as replacement:
+                assert replacement
+                assert queue.save(pg, job, "new", "current", [], None, backend="nvidia")
+            with pytest.raises(psycopg.OperationalError):
+                queue.save(stalled, job, "late", "obsolete", [], None)
+    assert queue.count(pg) == (1, 0, 0)
+    assert pg.execute("SELECT version,source,text FROM transcript").fetchall() == [
+        ("new", "nvidia", "current"),
+        ("new", "nvidia", "current"),
+    ]
 
 
 def test_queue_never_reads_the_frames(postgres):
