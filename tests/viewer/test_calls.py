@@ -446,6 +446,13 @@ def test_transcript_states(world: World, client: TestClient) -> None:
     assert not listed(client, q="has:transcript")
 
 
+def _finish_transcript(world: World, call: str) -> None:
+    world.pg.execute(
+        "UPDATE radio.transcript SET state='done',text='a lantern',failure=NULL WHERE event_key=%s",
+        (call,),
+    )
+
+
 @pytest.mark.parametrize("path", ["/api/v1/search", LIST])
 @pytest.mark.parametrize("punctuation", [False, True])
 def test_transcript_arrivals(
@@ -456,13 +463,7 @@ def test_transcript_arrivals(
         key[name] for name in ("ex-night-late.mp3", "ex-lamp-three.mp3", "ex-lamp-one.mp3")
     )
 
-    def finish(call: str) -> None:
-        world.pg.execute(
-            "UPDATE radio.transcript SET state='done', text='a lantern', failure=NULL WHERE event_key=%s",
-            (call,),
-        )
-
-    finish(late)
+    _finish_transcript(world, late)
     if punctuation:
         world.pg.execute(
             "UPDATE radio.transcript SET state='done',text='...',failure=NULL WHERE event_key=%s",
@@ -481,7 +482,7 @@ def test_transcript_arrivals(
             VALUES(%s,'model-b','1','done','lantern',1,2,'{}',now(),'example','example')""",
         (three,),
     )
-    finish(one)  # older than the cursor, in the same conversation as three
+    _finish_transcript(world, one)  # older than the cursor, in the same conversation as three
     second = client.get(path, params={**query, "after": first["after"]}).json()
     assert [row["key"] for row in second["items"]] == [three]
     assert second["complete"] and second["marker"] == first["marker"]
@@ -509,6 +510,150 @@ def groups(world: World, where: str = "true") -> list[set[str]]:
         GROUP BY coalesce(m.conversation,e.id::text) HAVING bool_or({where}) ORDER BY newest DESC""".encode()
     )
     return [set(keys) for keys, _ in rows]
+
+
+def test_oldest_conversation_first(world: World, client: TestClient) -> None:
+    catch_up(world)
+    first = client.get(LIST, params={"sort": "oldest", "limit": 1}).json()
+    assert keys(world)["ex-lamp-one.mp3"] in members(first["items"][0]), "oldest sort ignored"
+    assert first["sort"] == "oldest"
+
+
+def test_conversation_orders_and_cursors(world: World, client: TestClient) -> None:
+    catch_up(world)
+    key = keys(world)
+    lamp, night = key["ex-lamp-one.mp3"], key["ex-night-late.mp3"]
+    shut, failed = key["encrypted-skip"], key["failed"]
+    # Four four-second turns tie two eight-second turns. Counting the extra
+    # reception or measuring elapsed time would wrongly put Lamp first.
+    world.pg.execute("UPDATE radio.call SET audio_seconds=0.5 WHERE status='failed'")
+    expected = {
+        "newest": [night, failed, shut, lamp],
+        "oldest": [lamp, shut, failed, night],
+        "longest": [night, lamp, shut, failed],
+        "shortest": [failed, shut, night, lamp],
+        "most_calls": [lamp, night, failed, shut],
+    }
+    assert client.get(LIST).json()["sort"] == "newest"
+    for order, wanted in expected.items():
+        cards = listed(client, limit=1, sort=order)
+        assert [card["key"] for card in cards] == wanted, order
+        first = client.get(LIST, params={"sort": order, "limit": 2}).json()
+        assert first["sort"] == order and first["after"]
+        for changed in (
+            {"sort": "oldest" if order == "newest" else "newest"},
+            {"sort": order, "q": "lantern"},
+        ):
+            reply = client.get(LIST, params={"after": first["after"], **changed})
+            assert reply.status_code == 409 and reply.json()["error"]["code"] == "other_search"
+    bad = client.get(LIST, params={"sort": "unknown"})
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_sort"
+
+    # The time cut leaves two matching Lamp calls (eight seconds), not four.
+    visible = json.dumps({"from": "2025-07-10T17:00:00Z", "call_visibility": "visible"})
+    cards = listed(client, limit=1, sort="longest", filter=visible)
+    assert [(card["key"], card["matching"]) for card in cards] == [
+        (night, 2),
+        (shut, 1),
+        (key["ex-lamp-three.mp3"], 2),
+    ]
+    assert [card["key"] for card in listed(client, 1, sort="most_calls", filter=visible)] == [
+        night,
+        key["ex-lamp-three.mp3"],
+        shut,
+    ]
+
+
+def test_transcript_arrival_keeps_conversation_orders(world: World, client: TestClient) -> None:
+    key = keys(world)
+    late, three, one = (
+        key[name] for name in ("ex-night-late.mp3", "ex-lamp-three.mp3", "ex-lamp-one.mp3")
+    )
+
+    _finish_transcript(world, late)
+    # One eight-second match and one four-second match. Ties favour the newer call.
+    expected = {
+        "newest": (late, three),
+        "oldest": (three, late),
+        "longest": (late, three),
+        "shortest": (three, late),
+        "most_calls": (late, three),
+    }
+    query = {"q": "has:transcript", "limit": 1}
+    pages = {order: client.get(LIST, params={**query, "sort": order}).json() for order in expected}
+    _finish_transcript(world, one)  # Lamp now wins by count, but only in a fresh list.
+    for order, (first, second) in expected.items():
+        page = pages[order]
+        assert page["after"] and [row["key"] for row in page["items"]] == [first]
+        params = {**query, "sort": order, "after": page["after"]}
+        rest = client.get(LIST, params=params).json()
+        assert rest["complete"] and rest["marker"] == page["marker"] and rest["sort"] == order
+        assert [(row["key"], row["transcribed"]) for row in rest["items"]] == [(second, 1)]
+    fresh = listed(client, **query, sort="most_calls")
+    assert [(row["key"], row["matching"]) for row in fresh] == [(one, 2), (late, 1)]
+
+
+def test_during_conversation_contract(world: World, client: TestClient) -> None:
+    made = Recording("joined", "EX-Receiver-1", calls._at(21), calls.CHANNEL)
+    made.add("calls", "dmr", 10, seconds=4, slot=1, status="audio", file="ex-joined.mp3")
+    for n in range(100):
+        made.heard("dmr", 10 + n / 100, decoded={"text": f"example {n}"})
+    made.heard("dmr", 14, decoded={"text": "blue lantern", "slot": 1})
+    load(world, made)
+    group(world)
+    key = keys(world)
+    joined = key["ex-joined.mp3"]
+    query = {"during": "lantern", "limit": 1}
+    first = client.get(LIST, params=query).json()
+    assert first["during"] == "lantern" and first["next"] == 1
+    [hit] = first["items"]
+    assert (hit["key"], hit["kind"], hit["text"]) == (joined, "message", "blue lantern")
+    rest = client.get(LIST, params=query | {"offset": first["next"]}).json()
+    assert rest["next"] is None
+    [spoken] = rest["items"]
+    assert (spoken["key"], spoken["kind"]) == (key["ex-lamp-three.mp3"], "transcript")
+    assert "messages" not in ask(client, joined)
+    panel = ask(client, joined, messages="1", during="lantern")
+    assert [note["text"] for note in panel["messages"]] == [f"example {n}" for n in range(100)]
+    assert panel["more_messages"] and panel["message_match"]["text"] == "blue lantern"
+
+
+def test_during_rejects_card_options(world: World, client: TestClient) -> None:
+    for params in (
+        {"offset": "1"},
+        {"messages": "1"},
+        {"during": "lantern", "after": "cursor"},
+        {"during": "lantern", "sort": "longest"},
+        {"during": "lantern", "sort": "unknown"},
+    ):
+        reply = client.get(LIST, params=params)
+        assert reply.status_code == 400, "incompatible conversation options ignored"
+    key = keys(world)["ex-lamp-three.mp3"]
+    ask(client, key, status=400, during="lantern")
+    ask(client, key, status=400, messages="invalid")
+
+
+def test_conversation_sort_timeout(world: World, client: TestClient) -> None:
+    with world.pg.transaction():
+        world.pg.execute("LOCK radio.call IN ACCESS EXCLUSIVE MODE")
+        reply = client.get(LIST, params={"sort": "longest"})
+    assert reply.status_code == 400 and reply.json()["error"]["code"] == "sort_timeout"
+
+
+def test_regroup_expires_conversation_orders(world: World, client: TestClient) -> None:
+    catch_up(world)
+    pages = [
+        {
+            "sort": order,
+            "after": client.get(LIST, params={"sort": order, "limit": 1}).json()["after"],
+        }
+        for order in ("newest", "oldest", "longest", "shortest", "most_calls")
+    ]
+    change(client, "boundary", "start", keys(world)["ex-lamp-three.mp3"], was=None)
+    group(world)
+    for page in pages:
+        reply = client.get(LIST, params=page)
+        assert reply.status_code == 410 and reply.json()["error"]["code"] == "list_expired"
 
 
 def test_boundary_survives_regroup_and_undo(world: World, client: TestClient) -> None:
@@ -721,12 +866,13 @@ def test_paging_holds_while_calls_arrive(world: World, client: TestClient) -> No
     assert [members(card) for card in listed(client, 1)] == groups(world)
 
 
+@pytest.mark.parametrize("order", ["newest", "longest"])
 def test_a_new_call_does_not_move_a_card_that_is_still_to_come(
-    world: World, client: TestClient
+    world: World, client: TestClient, order: str
 ) -> None:
     """The older conversation goes on after the first page. It keeps its place in this list."""
     catch_up(world)
-    first = client.get(LIST, params={"limit": 1}).json()
+    first = client.get(LIST, params={"limit": 1, "sort": order}).json()
     more = Recording("more", "EX-Receiver-1", calls._at(16, 59), calls.CHANNEL)
     more.add("calls", "dmr", **calls.lamp(73, "five", source="EX-301"))
     load(world, more)
@@ -735,7 +881,7 @@ def test_a_new_call_does_not_move_a_card_that_is_still_to_come(
     rest = []
     after = first["after"]
     while after:
-        page = client.get(LIST, params={"limit": 1, "after": after}).json()
+        page = client.get(LIST, params={"limit": 1, "after": after, "sort": order}).json()
         rest += page["items"]
         after = page["after"]
     key = keys(world)
@@ -757,6 +903,7 @@ def test_a_match_in_a_copy_shows_its_words(world: World, client: TestClient) -> 
     )
     catch_up(world)
     [card] = listed(client, q="copper")
+    assert listed(client, q="copper", sort="longest") == [card]
     assert card["key"] == copy["key"] and copy["key"] not in members(card)
     assert (card["calls"], card["matching"]) == (4, 1)
     start, end = card["found"]["at"]
@@ -858,13 +1005,54 @@ def test_an_alternative_cannot_name_the_leads_file(world: World, client: TestCli
     assert "alternative" not in first["transcript"]
 
 
-def test_a_long_conversation_is_one_card(world: World, client: TestClient) -> None:
+@pytest.mark.parametrize("legacy", [False, True])
+def test_a_long_conversation_is_one_card(world: World, client: TestClient, legacy: bool) -> None:
     load(world, calls.long())
     group(world)
     catch_up(world)
+    if legacy:
+        world.pg.execute("DROP TABLE radio.dirty_day")
     cards = listed(client, 1)
     assert [members(card) for card in cards] == groups(world)
     assert max(card["calls"] for card in cards) == 450
+
+
+def test_large_list_regroup_expires_cursor(world: World, client: TestClient) -> None:
+    load(world, calls.long())
+    group(world)
+    catch_up(world)
+
+    def first() -> str:
+        return client.get(LIST, params={"limit": 1}).json()["after"]
+
+    def expired(after: str) -> None:
+        reply = client.get(LIST, params={"after": after})
+        assert reply.status_code == 410 and reply.json()["error"]["code"] == "list_expired"
+
+    before = first()
+    change(client, "boundary", "start", keys(world)["ex-lamp-three.mp3"], was=None)
+    expired(before)
+    before = first()
+    world.pg.execute("DELETE FROM radio.conversations WHERE start_utc >= '2025-07-10T22:00:00Z'")
+    expired(before)
+
+
+def test_no_time_to_continue_expires_the_list(world: World) -> None:
+    from airsweeper.viewer.db import Database
+    from airsweeper.viewer.errors import Problem
+    from airsweeper.viewer.query import conversations
+    from airsweeper.viewer.query.filter import Filter
+    from tests.viewer.test_refresh import on
+
+    async def resume(db: Database) -> None:
+        async with db.read() as conn:
+            page = await conversations.page(conn, Filter(), limit=1)
+            assert page["after"]
+            with pytest.raises(Problem) as error:
+                await conversations.page(conn, Filter(), page["after"], limit=1, seconds=0)
+            assert error.value.status == 410 and error.value.body["error"]["code"] == "list_expired"
+
+    on(world, resume)
 
 
 def test_the_list_before_the_first_grouping(world: World, client: TestClient) -> None:
