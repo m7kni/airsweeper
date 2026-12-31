@@ -308,6 +308,17 @@ def _consume(pg, cfg, plan, legacy, load, ordinal, offline):
                         raise PlanError("offline import started; repeat the load")
                     old_layout = _check_layout(local)
                     key = hashlib.sha256(f"recording:{plan}:{i}".encode()).hexdigest()
+                    if topup:
+                        # Another loader may have topped this up between selection and the
+                        # job lock. Recheck under the same lock as sync before marking it.
+                        pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+                        current = pg.execute(
+                            """SELECT 1 FROM radio.harvest_source
+                            WHERE source=%s AND digest=%s AND loader>=%s""",
+                            (key, digest, evidence.LOADER),
+                        ).fetchone()
+                        if current:
+                            continue
                     listen_search.sync(
                         pg,
                         local,
@@ -319,8 +330,8 @@ def _consume(pg, cfg, plan, legacy, load, ordinal, offline):
                         historical=old_layout and job[0] is True,
                     )
                     pg.execute(
-                        """UPDATE radio.harvest_job SET loaded=coalesce(loaded,clock_timestamp()),
-                        load_error=NULL WHERE plan=%s AND ordinal=%s""",
+                        """UPDATE radio.harvest_job SET loaded=coalesce(loaded,statement_timestamp()),
+                        last_loaded=statement_timestamp(),load_error=NULL WHERE plan=%s AND ordinal=%s""",
                         (plan, i),
                     )
             if topup:
