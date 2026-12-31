@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing, asynccontextmanager
 from typing import Any
 
+import numpy as np
 import uvicorn
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
@@ -204,20 +205,34 @@ async def waterfall(request: Request) -> Response:
     return _EventsResponse(rows(), media_type="application/octet-stream")
 
 
+def _mono(pcm: bytes) -> bytes:
+    pairs = np.frombuffer(pcm, "<i2").reshape(-1, 2)
+    return (pairs.sum(axis=1, dtype=np.int32) // 2).astype("<i2").tobytes()
+
+
 async def audio(request: Request) -> Response:
-    """Length-prefixed mono signed little-endian PCM with slot and sample rate."""
+    """Length-prefixed s16le PCM, with interleaved stereo only by request."""
     if not _same_machine(request):
         raise Refused("local_only", "Use local streaming on this machine.", 403)
     station = _service(request).station(request.path_params["radio"])
     if not station.facts:
         raise Refused("not_tuned", "Tune the radio first.")
 
+    stereo = request.query_params.get("stereo") == "1"
+
     async def packets() -> AsyncGenerator[bytes]:
         with station.hearing("sound", "second") as queue:
             while message := await queue.get():
-                head = struct.pack("<BI", message.head["slot"], message.head["rate_hz"])
-                for start in range(0, len(message.data), 3200):
-                    packet = head + message.data[start : start + 3200]
+                slot, pcm = message.head["slot"], message.data
+                if message.head.get("channels") == 2:
+                    if stereo:
+                        # High bit marks interleaved left/right; low bit remains the slot.
+                        slot |= 0x80
+                    else:
+                        pcm = _mono(pcm)
+                head = struct.pack("<BI", slot, message.head["rate_hz"])
+                for start in range(0, len(pcm), 3200):
+                    packet = head + pcm[start : start + 3200]
                     yield struct.pack("<I", len(packet)) + packet
 
     return _EventsResponse(packets(), media_type="application/octet-stream")
@@ -233,15 +248,15 @@ async def sound(request: Request) -> Response:
     station = _service(request).station(request.path_params["radio"])
     if not station.facts:
         raise Refused("not_tuned", "Tune the radio first.")
-    if station.facts["mode"] == "wfm":
-        raise Refused("metadata_only", "WFM has no programme audio.")
     rate = station.facts["sound_hz"]
 
     async def pieces() -> AsyncIterator[bytes]:
         with station.hearing("sound") as queue:
             yield _wav(rate)
             while message := await queue.get():
-                yield message.data
+                if message.head["rate_hz"] != rate:
+                    return  # An open WAV cannot change rate on a retune.
+                yield _mono(message.data) if message.head.get("channels") == 2 else message.data
 
     return StreamingResponse(pieces(), media_type="audio/wav")
 
