@@ -7,7 +7,9 @@ import numpy as np
 import pytest
 
 from airsweeper import config, sources
-from airsweeper.sources import sdrplay, soapy
+from airsweeper.cli import main
+from airsweeper.sigmf import read_meta
+from airsweeper.sources import airspy, rtlsdr, sdrplay, soapy
 from airsweeper.sources.session import SessionConfig
 from airsweeper.synth.scene import mix
 
@@ -125,6 +127,127 @@ def test_worker_failure_allows_fresh_session(
         fresh = source.start(TUNING)
         assert next(stream, None) is None
         assert next(fresh).first == 0
+
+
+@pytest.mark.parametrize("failure", ["bias-write", "bias-stuck"])
+def test_refuse_unconfirmed_power_off(
+    play: tuple[config.Radio, np.ndarray], monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    radio, _ = play
+    monkeypatch.setenv("TEST_SOAPY_FAULT", failure)
+    with pytest.raises(sources.SourceError):
+        sources.describe(radio)
+
+
+def test_discover_isolated_duo(play, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(airspy, "serials", list)
+    monkeypatch.setattr(rtlsdr, "serials", list)
+    monkeypatch.setattr(soapy, "serials", list)
+    monkeypatch.setattr(soapy, "devices", lambda **kwargs: [])
+    monkeypatch.setenv("TEST_DUO", "1")
+    monkeypatch.delenv("AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE", raising=False)
+    assert not sources.discover()
+    monkeypatch.setenv("AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE", "1")
+    monkeypatch.setenv("TEST_SOAPY_FAULT", "service-stopped")
+    problems: list[str] = []
+    assert not sources.discover(problems)
+    assert any("service" in error for error in problems)
+    monkeypatch.delenv("TEST_SOAPY_FAULT")
+    (radio,) = sources.discover()
+    assert radio.device_args == {"mode": "ST"}
+    assert sources.describe(radio).rx_channels == 1
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "bias_t = true",
+        'device_args = {biasT_ctrl = "true"}',
+        'device_args = {mode = "DT"}\nrate_hz = 3000000',
+    ],
+)
+def test_unsafe_settings(play, tmp_path: Path, setting: str) -> None:
+    cfg = tmp_path / "radio.toml"
+    with cfg.open("a") as handle:
+        handle.write(setting)
+    with pytest.raises(config.ConfigError, match=r"antenna power|one tuner"):
+        config.load(cfg)
+
+
+def test_pair_cli_and_reopen(play, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    _, samples = play
+    monkeypatch.setenv("TEST_DUO", "1")
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    cfg = tmp_path / "radio.toml"
+    cfg.write_text(
+        """[[pass]]
+name = "pair"
+ranges_mhz = [[50.0,50.1],[51.0,51.1]]
+seconds = 0.1
+"""
+        + "".join(
+            f"""[[radio]]
+label = "tuner-{ch}"
+driver = "sdrplay"
+soapy_driver = "sdrplay"
+allowed_drivers = ["sdrplay"]
+device_args = {{mode = "DT"}}
+channel = {ch}
+gains = {{rfgr = {ch + 1}, ifgr = {ch + 30}}}
+fm_notch = {str(ch == 1).lower()}
+dab_notch = {str(ch == 0).lower()}
+"""
+            for ch in (0, 1)
+        )
+    )
+    common = ["--data", str(tmp_path), "--config", str(cfg)]
+    assert main(["doctor", *common]) == 0
+    report = capsys.readouterr().out
+    assert (
+        "tuners 1 and 2" in report and "2/1.536" in report and "IFGR" in report and "RFGR" in report
+    )
+    out = tmp_path / "pairs"
+    command = ["record-duo", *common, "--out", str(out), "--pass", "pair"]
+    monkeypatch.setenv("TEST_SOAPY_FAULT", "duo-lost")
+    assert main(command) != 0
+    assert not list(out.iterdir())
+    monkeypatch.delenv("TEST_SOAPY_FAULT")
+    assert main(command) == 0
+    (pair,) = out.iterdir()
+    metas = {m.radio: m for m in map(read_meta, pair.glob("*.sigmf-meta"))}
+    for ch in (0, 1):
+        meta = metas[f"tuner-{ch}"]
+        assert meta.centre_hz == 50_050_000 + ch * 1_000_000
+        assert meta.rf_chain is not None
+        assert meta.rf_chain["channel"] == ch
+        assert meta.rf_chain["gains"] == {"rfgr": ch + 1, "ifgr": ch + 30}
+        assert meta.rf_chain["fm_notch"] == (ch == 1)
+        assert meta.rf_chain["dab_notch"] == (ch == 0)
+        assert meta.gaps == (((4093, 17),) if ch else ())
+        assert (pair / meta.file).read_bytes() == (samples * (-1 if ch else 1)).astype(
+            "<i2"
+        ).tobytes()
+    monkeypatch.setenv("TEST_FIXED", "1")
+    assert main([*command, "--fixed-hz", "50050000"]) == 0
+    fixed = [
+        read_meta(path)
+        for folder in out.iterdir()
+        if folder != pair
+        for path in folder.glob("*.sigmf-meta")
+    ]
+    assert sorted(m.centre_hz for m in fixed if m.radio == "tuner-0") == [50_050_000, 51_050_000]
+    assert [m.centre_hz for m in fixed if m.radio == "tuner-1"] == [50_050_000, 50_050_000]
+    cfg.write_text(
+        cfg.read_text().split("[[radio]]")[0]
+        + """[[radio]]
+label = "solo"
+driver = "sdrplay"
+soapy_driver = "sdrplay"
+allowed_drivers = ["sdrplay"]
+device_args = {mode = "ST"}
+"""
+    )
+    assert sources.describe(config.load(cfg).radios[0]).rx_channels == 1
 
 
 def test_worker_open_has_deadline(

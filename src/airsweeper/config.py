@@ -218,6 +218,8 @@ class Radio:
     antenna_type: str = ""
     pre_trigger_s: float = 30.0
     history_bytes: int = 512_000_000
+    fm_notch: bool | None = None
+    dab_notch: bool | None = None
 
     def __post_init__(self) -> None:
         # The recorder and live guard reconstruct Radio from JSON, where tuples become lists.
@@ -420,7 +422,25 @@ def _check_front_end(radio: Radio) -> None:
         and (not float(radio.ppm).is_integer() or not -(2**31) <= radio.ppm < 2**31)
     ):
         raise ConfigError(f"{where}: rtl_sdr needs whole ppm in the signed integer range")
-    if radio.gains.keys() - {"lna", "mixer", "vga"}:
+    if radio.bias_t:
+        raise ConfigError(f"{where}: keep antenna power off (bias_t=false)")
+    if radio.driver == "sdrplay":
+        if radio.gains and set(radio.gains) != {"rfgr", "ifgr"}:
+            raise ConfigError(f"{where}: set both rfgr and ifgr gain reductions")
+        if any(not float(value).is_integer() or value < 0 for value in radio.gains.values()):
+            raise ConfigError(f"{where}: gain reductions must be non-negative integers")
+        if radio.device_args.get("mode") == "DT":
+            if radio.rate_hz > 2_000_000 or (radio.bandwidth_hz or 0) > 1_536_000:
+                raise ConfigError(f"{where}: above 2 MS/s or 1.536 MHz use one tuner (mode ST)")
+        elif (radio.bandwidth_hz or 0) > 8_000_000:
+            raise ConfigError(f"{where}: SDRplay filter limit is 8 MHz")
+    elif radio.fm_notch is not None or radio.dab_notch is not None:
+        raise ConfigError(f"{where}: notch filters need sdrplay")
+    elif (
+        radio.soapy_driver == "hackrf" or radio.device_args.get("remote:driver") == "hackrf"
+    ) and radio.gains.keys() - {"lna", "vga"}:
+        raise ConfigError(f"{where}: HackRF gains only accepts lna and vga")
+    elif radio.gains.keys() - {"lna", "mixer", "vga"}:
         raise ConfigError(f"{where}: gains only accepts lna, mixer and vga")
     if any(not math.isfinite(gain) for gain in radio.gains.values()):
         raise ConfigError(f"{where}: gains must be finite")
@@ -468,6 +488,8 @@ def _check_soapy(radio: Radio) -> None:
             )
     elif driver == "sdrplay" or remote_play:
         raise ConfigError(f"{where}: soapy_driver sdrplay needs a separate process")
+    if any("bias" in key.lower() for key in radio.device_args):
+        raise ConfigError(f"{where}: antenna power must stay off")
     if radio.device_args.keys() & {"driver", "serial", "label"} or any(
         not _radio_text(key) or not _radio_text(value) for key, value in radio.device_args.items()
     ):
