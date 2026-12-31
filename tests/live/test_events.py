@@ -1,4 +1,4 @@
-"""Read the actual live SSE response with deliberately slow and broken ASGI transports."""
+"""Read live event and waterfall responses with slow and broken ASGI transports."""
 
 from __future__ import annotations
 
@@ -15,18 +15,20 @@ from starlette.types import Scope
 from airsweeper.config import load
 from airsweeper.live.app import create_app
 from airsweeper.live.service import Message, Service
+from airsweeper.live.waterfall import decode_frame, encode_frame
 from tests.live.programs import Bench
 from tests.live.simulated import RADIO_COMMAND, VOICE_HZ
 from tests.live.waiting import until
 
 
-def _scope(version: str) -> Scope:
+def _scope(version: str, stream: str = "events") -> Scope:
     return {
         "type": "http",
         "asgi": {"spec_version": version},
         "http_version": "1.1",
         "method": "GET",
-        "path": "/v1/radios/a/events",
+        "path": f"/v1/radios/a/{stream}",
+        "client": ("127.0.0.1", 9000),
         "headers": [(b"host", b"localhost"), (b"x-airsweeper-viewer", b"1")],
     }
 
@@ -99,6 +101,71 @@ def test_sse_keeps_control_events_under_spectrum_backpressure(
             finally:
                 disconnected.set()
                 await response
+
+    with TestClient(app) as client:
+        assert client.portal is not None
+        client.portal.call(read)
+
+
+def test_slow_waterfall_skips_stale_rows_without_delaying_other_clients(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AIRSWEEPER_LOCKS", bench.env["AIRSWEEPER_LOCKS"])
+    services: list[Service] = []
+    app = create_app(bench.folder, load(bench.folder.config), RADIO_COMMAND, ready=services.append)
+
+    async def read() -> None:
+        station = services[0].station("a")
+        fast, slow = asyncio.Queue[int](), asyncio.Queue[int]()
+        permits = asyncio.Semaphore(0)
+
+        async def receive() -> Packet:
+            raise AssertionError("ASGI 2.4 reports a disconnect through send")
+
+        async def stream(rows: asyncio.Queue[int], started: asyncio.Event) -> None:
+            async def send(packet: Packet) -> None:
+                if packet["type"] == "http.response.start":
+                    assert packet["status"] == 200
+                    assert dict(packet["headers"])[b"content-type"] == b"application/octet-stream"
+                    started.set()
+                elif body := packet.get("body"):
+                    assert int.from_bytes(body[:4], "little") == len(body) - 4
+                    rows.put_nowait(decode_frame(body[4:]).sequence)
+                    if rows is slow:
+                        await permits.acquire()  # the slow client is still writing this row
+
+            await app(_scope("2.4", "waterfall"), receive, send)
+
+        def publish(sequence: int) -> None:
+            row = encode_frame(
+                sequence=sequence,
+                centre_hz=1_000_000,
+                rate_hz=250_000,
+                peak_db=[-12],
+                mean_db=[-22],
+            )
+            station._tell(Message("spectrum", {}, row))
+
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+            fast_started, slow_started = asyncio.Event(), asyncio.Event()
+            fast_response = tasks.create_task(stream(fast, fast_started))
+            tasks.create_task(stream(slow, slow_started))
+            await fast_started.wait()
+            await slow_started.wait()
+            publish(0)
+            assert await fast.get() == await slow.get() == 0
+            for sequence in range(1, 5):
+                publish(sequence)
+                assert await fast.get() == sequence
+            permits.release()
+            assert await slow.get() == 4, "a slow waterfall should skip stale rows"
+
+            publish(5)
+            station._tell(Message("released", {}))
+            publish(6)
+            await fast_response  # release wakes an idle stream and ends it
+            permits.release()  # release also ends a blocked stream after its write
+        assert fast.empty() and slow.empty(), "no more waterfall rows may follow release"
 
     with TestClient(app) as client:
         assert client.portal is not None

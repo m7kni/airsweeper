@@ -124,10 +124,6 @@ async def send(config: Settings, options: dict, passages: dict, query: str | Non
         ) from error
 
 
-MODEL_ID = f"""(SELECT id FROM radio.embedding_model
-    WHERE name='{sender.MODEL}' AND dimensions={sender.DIMENSIONS})"""
-
-
 def _join(name: str, dimensions: str) -> str:
     """The search copy uses the first half of the digest as its UUID."""
     return f"""LEFT JOIN radio.embedding_model m ON m.name={name} AND m.dimensions={dimensions}

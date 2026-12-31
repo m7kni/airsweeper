@@ -3,7 +3,7 @@
 No job or route is registered here. Pass a model space only for an opted-in
 local model. The media reader must still confirm a complete, permitted clip
 before supplying a vector or using a candidate. Catalogue rows alone cannot
-establish that. Stop writers before purging the cache.
+establish that.
 """
 
 from __future__ import annotations
@@ -135,8 +135,3 @@ async def neighbours(
             (space, recording, key, space, recording, key),
         )
         return await cur.fetchall()
-
-
-async def purge(conn: AsyncConnection) -> None:
-    """Forget vectors and deferred attempts without changing any catalogue rows."""
-    await conn.execute("DELETE FROM viewer_derived.signal_embedding")
