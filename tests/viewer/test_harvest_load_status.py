@@ -1,12 +1,15 @@
 """Read harvest load status after the real loader processes invented accepted results."""
 
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+import psycopg
+import pytest
 from jsonschema import Draft202012Validator
 
 from airsweeper import listen_store
-from airsweeper.harvest import bundles, replica, store
+from airsweeper.harvest import bundles, leases, replica, store
 from tests.viewer.data import Recording
 from tests.viewer.test_edits import World, world
 from tests.viewer.test_recordings import PLAN, Night
@@ -83,10 +86,73 @@ def test_status_tracks_successful_harvest_loads(world: World) -> None:
     assert (second["loaded"], second["waiting"], second["hours"]) == (2, 0, 1.25)
     assert datetime.fromisoformat(second["last_loaded"]) == mark()
     assert second["last_loaded"] > first["last_loaded"]
+    replica.consume(world.pg, {"results": results}, PLAN, None, True, ordinal=2)
+    assert read() == second  # An already current result does not advance the mark.
 
     # A failed top-up leaves the earlier successful result readable.
     world.pg.execute("UPDATE radio.harvest_job SET load_error='OSError' WHERE ordinal=2")
     assert read() == second
     assert client.get("/api/v1/harvest").json() == {"published": 1, "waiting": 1}
+
+    leases.reject(world.pg, PLAN, None, 2)
+    world.pg.execute("UPDATE radio.harvest_job SET state='done',digest='accepted' WHERE ordinal=2")
+    assert read() == first  # A new accepted attempt cannot inherit a rejected one's load.
     world.pg.execute("REVOKE SELECT ON radio.harvest_job FROM example_read")
     assert read() is None
+
+
+def test_status_upgrades_a_legacy_queue(world: World) -> None:
+    night = Night(world)
+    original = datetime(2025, 1, 1, tzinfo=UTC)
+    night.job(1, loaded=original, seconds=3600)
+    world.pg.execute("ALTER TABLE radio.harvest_job DROP COLUMN last_loaded")
+
+    def status():
+        reply = night.client.get(URL)
+        assert reply.status_code == 200, reply.text
+        return reply.json()["status"]
+
+    # An older queue can still be read when the viewer's schema ledger is current.
+    before = status()
+    assert datetime.fromisoformat(before["last_loaded"]) == original
+    assert (before["loaded"], before["waiting"], before["hours"]) == (1, 0, 1)
+
+    world.pg.execute("DELETE FROM radio.migration WHERE name='0105_last-loaded'")
+    replica.initialise(world.pg)
+    assert world.pg.execute("SELECT loaded,last_loaded FROM radio.harvest_job").fetchall() == [
+        (original, None)
+    ]
+    assert status() == before
+
+    world.pg.execute("ALTER TABLE radio.harvest_job RENAME TO invented_queue")
+    assert status() is None
+
+
+def test_already_completed_topup_does_not_advance_status(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    night = Night(world)
+    results = world.folder / "results"
+    night.job(1, loaded=None, seconds=1800, digest=sealed(results, 1, 30), artifact=1)
+    replica.consume(world.pg, {"results": results}, PLAN, None, True, ordinal=1)
+    first = night.client.get(URL).json()["status"]["last_loaded"]
+    world.pg.execute("UPDATE radio.harvest_source SET loader=1")
+    copied = bundles.private_copy
+    seen = []
+
+    @contextmanager
+    def other_loader_wins(*args):
+        # Finish the competing loader after the first selected its job, but
+        # before it locks that job. Both use the real file and database writers.
+        with copied(*args) as local, monkeypatch.context() as nested:
+            nested.setattr(bundles, "private_copy", copied)
+            with psycopg.connect(world.pg.info.dsn, autocommit=True) as other:
+                replica.consume(other, {"results": results}, PLAN, None, True, ordinal=1)
+            seen.append(night.client.get(URL).json()["status"]["last_loaded"])
+            yield local
+
+    monkeypatch.setattr(bundles, "private_copy", other_loader_wins)
+    replica.consume(world.pg, {"results": results}, PLAN, None, True, ordinal=1)
+    [accepted] = seen
+    assert accepted > first
+    assert night.client.get(URL).json()["status"]["last_loaded"] == accepted

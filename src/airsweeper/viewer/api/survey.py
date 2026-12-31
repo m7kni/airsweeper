@@ -93,12 +93,12 @@ async def harvest_status(request: Request) -> JSONResponse:
     """Read the last load, accepted recordings and hours in the shared harvest search copy."""
     headers = {"cache-control": "private, no-store"}
     async with request.app.state.db.read() as conn:
-        jobs = await _jobs(conn)
+        jobs = await _jobs(conn, latest_load=True)
         if not jobs or not await _may_read(conn, "radio.harvest_job"):
             return JSONResponse({"status": None}, headers=headers)
-        # A failed top-up leaves the previous load in place. Only accepted recordings
-        # without a successful load are waiting, including ones whose first load failed.
-        result = await conn.execute(f"""SELECT max(loaded), count(loaded),
+        # A failed top-up leaves the previous load in place. An explicitly rejected
+        # job loses its loaded mark, even if an earlier attempt had a last load.
+        result = await conn.execute(f"""SELECT max(last_loaded) FILTER (WHERE loaded IS NOT NULL), count(loaded),
             count(*) FILTER (WHERE loaded IS NULL),
             coalesce(sum(seconds) FILTER (WHERE loaded IS NOT NULL), 0)/3600.0
             FROM {jobs} AS accepted WHERE state IN ('done','waiting','import_failed')""")

@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS radio.harvest_job(
  state text NOT NULL CHECK(state IN ('kept','ready','running','done','error')),
  node text, attempt bigint NOT NULL DEFAULT 0, heartbeat timestamptz, expires timestamptz,
  load_error text, crashes int DEFAULT 0,
- digest text, error text, loaded timestamptz, legacy_id bigint, artifact bigint,
+ digest text, error text, loaded timestamptz, legacy_id bigint, artifact bigint, last_loaded timestamptz,
  PRIMARY KEY(plan,ordinal),
  CHECK ((state='done')=(digest IS NOT NULL)),
  CHECK ((state='running')=(expires IS NOT NULL)));

@@ -119,7 +119,7 @@ async def _may_read(conn: AsyncConnection, table: str) -> bool:
     return row["may"]
 
 
-async def _jobs(conn: AsyncConnection) -> str | None:
+async def _jobs(conn: AsyncConnection, *, latest_load: bool = False) -> str | None:
     """SQL for the jobs of a shared harvest with the state that a reader needs, if it has a queue."""
     there = await refresh.existing(conn, "radio.harvest_job", "radio.harvest_move")
     if "radio.harvest_job" not in there:
@@ -132,8 +132,18 @@ async def _jobs(conn: AsyncConnection) -> str | None:
             WHERE NOT EXISTS(SELECT FROM radio.harvest_move m
             WHERE m.phase='accepted' AND m.previous=j.plan OR m.phase='reverted' AND m.plan=j.plan)"""
         source = SOURCE.replace("j.plan", "coalesce(a.original,j.plan)")
+    last = ""
+    if latest_load:
+        [column] = await _rows(
+            conn,
+            """SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('radio.harvest_job')
+            AND attname='last_loaded' AND NOT attisdropped) AS present""",
+        )
+        # Release moves still write loaded. Queues from an older seed have only loaded.
+        mark = "greatest(j.loaded,j.last_loaded)" if column["present"] else "j.loaded"
+        last = f"{mark} AS last_loaded,"
     return f"""(SELECT {source} AS source,j.plan,j.seconds,j.node,j.attempt,j.crashes,j.heartbeat,
-        j.loaded,j.error,j.load_error,CASE
+        j.loaded,{last}j.error,j.load_error,CASE
             WHEN j.state='error' THEN 'failed'
             WHEN j.state='running' AND j.expires<=now() THEN 'stalled'
             WHEN j.state='running' THEN 'running'
