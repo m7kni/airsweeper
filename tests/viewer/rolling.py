@@ -95,7 +95,9 @@ def _interrupt_each(pg, settings: Settings, before: list, source: Path, folder: 
 _RELEASE = "92bec70ac7ecdf60c823901d78fe886df463de5e"
 
 
-@pytest.mark.parametrize("layout", ["marked", "release", "populated", "drift", "indexed"])
+@pytest.mark.parametrize(
+    "layout", ["marked", "release", "populated", "drift", "indexed", "bare", "both"]
+)
 def test_search_template_start(postgres, tmp_path: Path, caplog, layout: str) -> None:
     pg, local = postgres
     pg.execute(f"""CREATE ROLE example_read LOGIN; CREATE ROLE {servers.READER} LOGIN;
@@ -110,7 +112,11 @@ def test_search_template_start(postgres, tmp_path: Path, caplog, layout: str) ->
     source = Path("src") if layout == "marked" else _source(tmp_path, _RELEASE)
     with psycopg.connect((tmp_path / "loader.dsn").read_text()) as owner:
         owner.execute("SET search_path=radio,public")
-        scripts = ["search", "indexes" if layout in ("marked", "indexed") else "replica"]
+        scripts = ["search"]
+        if layout in ("marked", "indexed", "both"):
+            scripts.append("indexes")
+        if layout in ("release", "populated", "drift", "both"):
+            scripts.append("replica")
         for script in scripts:
             owner.execute(
                 (source / "airsweeper" / f"listen_{script}.sql").read_bytes(), prepare=False
@@ -127,6 +133,14 @@ def test_search_template_start(postgres, tmp_path: Path, caplog, layout: str) ->
         assert pg.execute(ledger).fetchone() == (None,)
     config.write_text(config.read_text() + "upgrade_dsn_file='loader.dsn'\nupgrade_volume='.'\n")
     settings = resolve(load(config).viewer, tmp_path)
+    if layout == "marked":
+        grants = f"ALTER DEFAULT PRIVILEGES FOR ROLE {servers.READER} IN SCHEMA radio "
+        pg.execute(grants + "REVOKE SELECT ON TABLES FROM example_read")
+        with TestClient(create_app(settings), "http://localhost") as denied:
+            assert _settled(denied) == "upgrade_failed"
+            assert pg.execute(ledger).fetchone() == (None,)
+            assert pg.execute("SELECT to_regclass('radio.search_version')").fetchone() == (None,)
+        pg.execute(grants + "GRANT SELECT ON TABLES TO example_read")
     for _ in range(2):
         with TestClient(create_app(settings), "http://localhost") as client:
             if layout in ("populated", "drift"):
