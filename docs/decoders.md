@@ -12,12 +12,12 @@ Pick a row to see which part reads your recording and whether you need to supply
 [What airsweeper can recognise](detectors.md) covers sweep recognition and its tests, not proof
 that a reader can extract content. A recording or weak signal can fail to decode even if its type is known.
 
-The **Base image** column describes the default build recipe for both amd64 and arm64. That recipe
-includes the audio-only FFmpeg, Python, Debian's rtl_433 and the MeshCore and ACARS application
-helpers. It does not include the optional candidate bundle. **Candidate** means a helper was selected
-for evaluation, not that it ships or works on both architectures. Run `airsweeper decoder-programs`
-inside the image you use to check what it finds and the versions it knows. This does not test
-reception or guarantee that every dependency works.
+The **Default image** column describes the build recipe for Linux amd64 and arm64. The default build
+includes the 23-program decoder bundle alongside audio-only FFmpeg, Python and the MeshCore and ACARS
+application helpers. Its bundled rtl_433 replaces Debian's program. All 23 bundle entries were checked
+in a local arm64 build as its normal user, with no network or mounts. That does not establish
+publication, amd64 results or reception for every mode. Run `airsweeper decoder-programs` inside
+an image to check the registered programs it finds and the versions it knows.
 
 For local installs, **Built in** means no separate decoder program. Other rows name required
 helpers or explicitly marked alternatives. An explicit adapter does not replace the ordinary mode
@@ -45,33 +45,33 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 ### Automatic
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Automatic digital voice and APRS | `auto` | `listen-auto` | Built-in sync search and APRS; selects the voice chain for the detected mode | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | No; candidate tools only | Call rows, audio and checked positions | Synthetic sync and export; candidate voice evidence below |
+| Automatic digital voice and APRS | `auto` | `listen-auto` | Built-in sync search and APRS; selects the voice chain for the detected mode | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | Yes | Call rows, audio and checked positions | Synthetic sync and export |
 
 ### Analogue voice
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Analogue audio | `airband-am`, `am`, `amateur-fm`, `broadcast-fm`, `business-fm`, `lsb`, `marine-fm`, `military-am`, `nfm`, `repeater-fm`, `short-fm`, `usb` | `listen-airband-am`, `listen-am`, `listen-amateur-fm`, `listen-business-fm`, `listen-lsb`, `listen-marine-fm`, `listen-military-am`, `listen-nfm`, `listen-repeater-fm`, `listen-short-fm`, `listen-usb` | Built-in carrier or squelch search and AM, FM or sideband audio; external audio encoding only | `ffmpeg` | Yes | Call rows and audio | Synthetic |
 
 ### Digital voice
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Digital Mobile Radio voice | `dmr` | `listen-dmr` | Voice chain; built-in DMR checks can corroborate headers and timing | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | No; candidate tools only | Call rows, audio, checked data and positions | Synthetic sync and retry; candidate FME replay |
-| Digital private mobile radio voice | `dpmr` | `listen-dpmr` | Voice chain; AMBE | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | No; candidate tools only | Call rows and audio | Synthetic sync; not a voice result |
-| D-STAR digital voice | `dstar` | `listen-dstar` | Voice chain; built-in checks for position timing | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | No; candidate tools only | Call rows, audio and checked positions | Synthetic sync; two D-STAR inputs in candidate replay |
-| M17 digital voice | `m17` | `listen-m17` | Voice chain with Codec2, not AMBE or IMBE; built-in setup and position checks | `dsd-fme`, `dsd-pool`, `ffmpeg` | No; candidate tools only | Call rows, audio and checked positions | Synthetic audio path |
-| NXDN digital voice | `nxdn48`, `nxdn96` | `listen-nxdn48`, `listen-nxdn96` | Voice chain; AMBE | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | No; candidate tools only | Call rows and audio | Synthetic sync; not a voice result |
-| Project 25 Phase 1 voice | `p25-1`, `p25` | `listen-p25-1` | Voice chain; IMBE | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | No; candidate tools only | Call rows and audio | Synthetic sync; not a voice result |
-| Project 25 Phase 2 voice | `p25-2`, `p25p2` | `listen-p25-2` | Voice chain; AMBE; may need system parameters not present in the cut | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | No; candidate tools only | Call rows and audio | Synthetic sync; no candidate Phase 2 voice proof |
-| X2-TDMA digital voice | `x2-tdma`, `x2` | `listen-x2-tdma` | Voice chain; AMBE | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | No; candidate tools only | Call rows and audio | Synthetic sync; not a voice result |
-| Yaesu System Fusion voice | `ysf`, `fusion` | `listen-ysf` | Voice chain; standalone Fusion override; built-in checks for position timing | `dsd-neo`, `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | No; candidate tools only | Call rows, audio and checked positions | Synthetic sync; not a voice result |
+| Digital Mobile Radio voice | `dmr` | `listen-dmr` | Voice chain; built-in DMR checks can corroborate headers and timing | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | Yes | Call rows, audio, checked data and positions | Synthetic sync and retry checks |
+| Digital private mobile radio voice | `dpmr` | `listen-dpmr` | Voice chain; AMBE | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | Yes | Call rows and audio | Synthetic sync; not a voice result |
+| D-STAR digital voice | `dstar` | `listen-dstar` | Voice chain; built-in checks for position timing | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | Yes | Call rows, audio and checked positions | Synthetic sync; not a voice result |
+| M17 digital voice | `m17` | `listen-m17` | Voice chain with Codec2, not AMBE or IMBE; built-in setup and position checks | `dsd-fme`, `dsd-pool`, `ffmpeg` | Yes | Call rows, audio and checked positions | Synthetic audio path |
+| NXDN digital voice | `nxdn48`, `nxdn96` | `listen-nxdn48`, `listen-nxdn96` | Voice chain; AMBE | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | Yes | Call rows and audio | Synthetic sync; not a voice result |
+| Project 25 Phase 1 voice | `p25-1`, `p25` | `listen-p25-1` | Voice chain; IMBE | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | Yes | Call rows and audio | Synthetic sync; not a voice result |
+| Project 25 Phase 2 voice | `p25-2`, `p25p2` | `listen-p25-2` | Voice chain; AMBE; may need system parameters not present in the cut | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | Yes | Call rows and audio | Synthetic sync; no Phase 2 voice proof |
+| X2-TDMA digital voice | `x2-tdma`, `x2` | `listen-x2-tdma` | Voice chain; AMBE | `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | Yes | Call rows and audio | Synthetic sync; not a voice result |
+| Yaesu System Fusion voice | `ysf`, `fusion` | `listen-ysf` | Voice chain; standalone Fusion override; built-in checks for position timing | `dsd-neo`, `dsd-fme-neo`, `dsd-fme`, `dsd-pool`, `ffmpeg` | Yes | Call rows, audio and checked positions | Synthetic sync; not a voice result |
 
 ### Packet and signalling
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | ACARS aviation data | `acars` | `packet-acars` | Built-in AM demodulation, block parity and check sequence | None | Built in | Checked blocks, text and supported positions | Synthetic |
 | Automatic Packet Reporting System | `aprs` | `listen-aprs` | Built-in AX.25 frame and report checks | None | Built in | Checked positions, or APRS report rows in the data path | Synthetic |
@@ -83,7 +83,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | VHF maritime digital selective call | `dsc-vhf` | `packet-dsc-vhf` | Built-in FSK, symbol and end-to-end checks | None | Built in | Call fields and checked positions | Synthetic |
 | D-STAR data | `dstar-data` | `listen-dstar-data` | Built-in checked headers and slow data | None | Built in | Checked fields and positions; no speech | Synthetic |
 | EDACS control channel | `edacs` | `listen-edacs` | Built-in checked control words | None | Built in | Signalling and grants; no speech | Synthetic |
-| FLEX paging | `flex` | `packet-flex` | Built-in FM and timing; external FLEX_NEXT for page correction and text; built-in idle-frame checks | `multimon-ng` | No; candidate tools only | Pages with phase checks, or checked idle frames | FLEX reader and phase checks; not a candidate image test |
+| FLEX paging | `flex` | `packet-flex` | Built-in FM and timing; external FLEX_NEXT for page correction and text; built-in idle-frame checks | `multimon-ng` | Yes | Pages with phase checks, or checked idle frames | Fixture tests for reader and phase checks |
 | Yaesu System Fusion data | `fusion-data` | `listen-fusion-data` | Built-in frame information and payload checks | None | Built in | Checked fields and positions; no speech | Synthetic |
 | FX.25 packet radio | `fx25` | `packet-fx25` | Built-in Reed-Solomon and AX.25 checks | None | Built in | Packet fields and correction counts | Synthetic |
 | IL2P packet radio | `il2p` | `packet-il2p` | Built-in frame correction and checks | None | Built in | Packet fields and correction counts | Synthetic |
@@ -103,79 +103,79 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 ### Sigfox
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Sigfox uplink | `sigfox` (250 kS/s) | `packet-sigfox` | Built-in burst demodulation and CRC | None | Built in | Private checked frame fields; no authentication claim | Synthetic |
 
 ### Amateur
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 8PSK keyboard modem | `8psk1000`, `8psk1000f`, `8psk1200f`, `8psk125`, `8psk125f`, `8psk125fl`, `8psk250`, `8psk250f`, `8psk250fl`, `8psk500`, `8psk500f` (48 kS/s) | `listen-8psk1000`, `listen-8psk1000f`, `listen-8psk1200f`, `listen-8psk125`, `listen-8psk125f`, `listen-8psk125fl`, `listen-8psk250`, `listen-8psk250f`, `listen-8psk250fl`, `listen-8psk500`, `listen-8psk500f` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | No; candidate also needs a display | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
+| 8PSK keyboard modem | `8psk1000`, `8psk1000f`, `8psk1200f`, `8psk125`, `8psk125f`, `8psk125fl`, `8psk250`, `8psk250f`, `8psk250fl`, `8psk500`, `8psk500f` (48 kS/s) | `listen-8psk1000`, `listen-8psk1000f`, `listen-8psk1200f`, `listen-8psk125`, `listen-8psk125f`, `listen-8psk125fl`, `listen-8psk250`, `listen-8psk250f`, `listen-8psk250fl`, `listen-8psk500`, `listen-8psk500f` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
 | Amateur Radio Digital Open Protocol | `ardop` (48 kS/s) | `listen-ardop` | Built-in audio; external modem, Reed-Solomon and data CRC | `ardopcf` | No; supply missing tools | Frame type, session, corrections and checked payload | Synthetic |
 | 625-line analogue television | `atv-625-am`, `atv-625-fm` (8000 kS/s) | `listen-atv-625-am`, `listen-atv-625-fm` | Built-in AM or FM, line and field sync; no picture integrity check | None | Built in | Private monochrome field preview | Synthetic AM; FM not confirmed here |
-| CONTESTIA keyboard modem | `contestia-16-1000`, `contestia-16-2000`, `contestia-16-250`, `contestia-16-500`, `contestia-32-1000`, `contestia-32-2000`, `contestia-4-1000`, `contestia-4-125`, `contestia-4-2000`, `contestia-4-250`, `contestia-4-500`, `contestia-64-1000`, `contestia-64-2000`, `contestia-64-500`, `contestia-8-1000`, `contestia-8-125`, `contestia-8-2000`, `contestia-8-250`, `contestia-8-500` (48 kS/s) | `listen-contestia-16-1000`, `listen-contestia-16-2000`, `listen-contestia-16-250`, `listen-contestia-16-500`, `listen-contestia-32-1000`, `listen-contestia-32-2000`, `listen-contestia-4-1000`, `listen-contestia-4-125`, `listen-contestia-4-2000`, `listen-contestia-4-250`, `listen-contestia-4-500`, `listen-contestia-64-1000`, `listen-contestia-64-2000`, `listen-contestia-64-500`, `listen-contestia-8-1000`, `listen-contestia-8-125`, `listen-contestia-8-2000`, `listen-contestia-8-250`, `listen-contestia-8-500` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | No; candidate also needs a display | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
+| CONTESTIA keyboard modem | `contestia-16-1000`, `contestia-16-2000`, `contestia-16-250`, `contestia-16-500`, `contestia-32-1000`, `contestia-32-2000`, `contestia-4-1000`, `contestia-4-125`, `contestia-4-2000`, `contestia-4-250`, `contestia-4-500`, `contestia-64-1000`, `contestia-64-2000`, `contestia-64-500`, `contestia-8-1000`, `contestia-8-125`, `contestia-8-2000`, `contestia-8-250`, `contestia-8-500` (48 kS/s) | `listen-contestia-16-1000`, `listen-contestia-16-2000`, `listen-contestia-16-250`, `listen-contestia-16-500`, `listen-contestia-32-1000`, `listen-contestia-32-2000`, `listen-contestia-4-1000`, `listen-contestia-4-125`, `listen-contestia-4-2000`, `listen-contestia-4-250`, `listen-contestia-4-500`, `listen-contestia-64-1000`, `listen-contestia-64-2000`, `listen-contestia-64-500`, `listen-contestia-8-1000`, `listen-contestia-8-125`, `listen-contestia-8-2000`, `listen-contestia-8-250`, `listen-contestia-8-500` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
 | Morse code | `cw` (48 kS/s) | `listen-cw` | Built-in carrier or audio timing; no checksum | None | Built in | Text, speed and score | Real and synthetic |
 | Morse code on FM | `cw-fm` (48 kS/s) | `listen-cw-fm` | Built-in FM and tone timing; no checksum | None | Built in | Text, speed, tone and possible calls heard | Real and synthetic |
-| Digital amateur television (DVB-S) | `datv-dvbs-1000` (2000 kS/s); `datv-dvbs-125` (250 kS/s); `datv-dvbs-2000` (4000 kS/s); `datv-dvbs-250` (500 kS/s); `datv-dvbs-333` (666 kS/s); `datv-dvbs-500` (1000 kS/s) | `listen-datv-dvbs-1000`, `listen-datv-dvbs-125`, `listen-datv-dvbs-2000`, `listen-datv-dvbs-250`, `listen-datv-dvbs-333`, `listen-datv-dvbs-500` | External QPSK demodulation at code rate 1/2; built-in PAT and PMT CRC; optional external video preview | `leandvb`, `ffmpeg` | No; LeanDVB is not in the base image | Programme tables and stream fields; optional unchecked first frame | Synthetic at 1000 kBd; other rates not confirmed here |
-| DominoEX keyboard modem | `dominoex11`, `dominoex16`, `dominoex22`, `dominoex4`, `dominoex44`, `dominoex5`, `dominoex8`, `dominoex88` (48 kS/s) | `listen-dominoex11`, `listen-dominoex16`, `listen-dominoex22`, `listen-dominoex4`, `listen-dominoex44`, `listen-dominoex5`, `listen-dominoex8`, `listen-dominoex88` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | No; candidate also needs a display | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
+| Digital amateur television (DVB-S) | `datv-dvbs-1000` (2000 kS/s); `datv-dvbs-125` (250 kS/s); `datv-dvbs-2000` (4000 kS/s); `datv-dvbs-250` (500 kS/s); `datv-dvbs-333` (666 kS/s); `datv-dvbs-500` (1000 kS/s) | `listen-datv-dvbs-1000`, `listen-datv-dvbs-125`, `listen-datv-dvbs-2000`, `listen-datv-dvbs-250`, `listen-datv-dvbs-333`, `listen-datv-dvbs-500` | External QPSK demodulation at code rate 1/2; built-in PAT and PMT CRC; optional external video preview | `leandvb`, `ffmpeg` | Yes for tables; no preview with audio FFmpeg | Programme tables and stream fields; optional unchecked first frame | Synthetic at 1000 kBd; other rates not confirmed here |
+| DominoEX keyboard modem | `dominoex11`, `dominoex16`, `dominoex22`, `dominoex4`, `dominoex44`, `dominoex5`, `dominoex8`, `dominoex88` (48 kS/s) | `listen-dominoex11`, `listen-dominoex16`, `listen-dominoex22`, `listen-dominoex4`, `listen-dominoex44`, `listen-dominoex5`, `listen-dominoex8`, `listen-dominoex88` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
 | Feld Hell keyboard raster | `feldhell` (48 kS/s) | `listen-feldhell` | Built-in raster timing; no checksum | None | Built in | Private raster and column rate | Synthetic |
-| FST4 weak-signal slots | `fst4` (48 kS/s) | `listen-fst4` | Built-in USB and slot extraction; external decoder; correction and CRC | `jt9` | No; candidate tools only | Private slot text, levels, timing and frequency offsets | Synthetic |
-| FST4W weak-signal slots | `fst4w` (48 kS/s) | `listen-fst4w` | Built-in USB and slot extraction; external decoder; correction and CRC | `jt9` | No; candidate tools only | Private slot text, levels, timing and frequency offsets | No confirmed positive recording here |
-| FT4 weak-signal slots | `ft4` (48 kS/s) | `listen-ft4` | Built-in USB and slot extraction; external decoder; correction and CRC | `jt9` | No; candidate tools only | Private slot text, levels, timing and frequency offsets | No confirmed positive recording here |
-| FT8 weak-signal slots | `ft8` (48 kS/s) | `listen-ft8` | Built-in USB and slot extraction; external decoder; correction and CRC | `jt9` | No; candidate tools only | Private slot text, levels, timing and frequency offsets | Synthetic |
-| JS8 keyboard weak-signal mode | `js8`, `js8-fast`, `js8-slow`, `js8-turbo`, `js8-ultra` (48 kS/s) | `listen-js8`, `listen-js8-fast`, `listen-js8-slow`, `listen-js8-turbo`, `listen-js8-ultra` | Built-in USB and slot extraction; external correction and CRC-12, then JS8Py text parsing | `js8`, `python3`, `js8py` | No; candidate tools only | Slot, text, payload and available party fields | Synthetic or stand-in; not an installed decoder check |
-| JT4 weak-signal slots | `jt4` (48 kS/s) | `listen-jt4` | Built-in USB and slot extraction; external decoder; observations only in airsweeper | `jt9` | No; candidate tools only | Private slot text, levels, timing and frequency offsets | No confirmed positive recording here |
-| JT65 weak-signal slots | `jt65` (48 kS/s) | `listen-jt65` | Built-in USB and slot extraction; external decoder; observations only in airsweeper | `jt9` | No; candidate tools only | Private slot text, levels, timing and frequency offsets | No confirmed positive recording here |
-| JT9 weak-signal slots | `jt9` (48 kS/s) | `listen-jt9` | Built-in USB and slot extraction; external decoder; observations only in airsweeper | `jt9` | No; candidate tools only | Private slot text, levels, timing and frequency offsets | No confirmed positive recording here |
-| MFSK keyboard modem | `mfsk11`, `mfsk128`, `mfsk128l`, `mfsk16`, `mfsk22`, `mfsk31`, `mfsk32`, `mfsk4`, `mfsk64`, `mfsk64l`, `mfsk8` (48 kS/s) | `listen-mfsk11`, `listen-mfsk128`, `listen-mfsk128l`, `listen-mfsk16`, `listen-mfsk22`, `listen-mfsk31`, `listen-mfsk32`, `listen-mfsk4`, `listen-mfsk64`, `listen-mfsk64l`, `listen-mfsk8` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | No; candidate also needs a display | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
-| MSK144 weak-signal slots | `msk144` (48 kS/s) | `listen-msk144` | Built-in USB and slot extraction; external decoder; correction and CRC | `jt9` | No; candidate tools only | Private slot text, levels, timing and frequency offsets | No confirmed positive recording here |
-| MT keyboard modem | `mt63-1000l`, `mt63-1000s`, `mt63-2000l`, `mt63-2000s`, `mt63-500l`, `mt63-500s` (48 kS/s) | `listen-mt63-1000l`, `listen-mt63-1000s`, `listen-mt63-2000l`, `listen-mt63-2000s`, `listen-mt63-500l`, `listen-mt63-500s` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | No; candidate also needs a display | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
-| OLIVIA keyboard modem | `olivia-16-1000`, `olivia-16-2000`, `olivia-16-500`, `olivia-32-1000`, `olivia-32-2000`, `olivia-4-1000`, `olivia-4-125`, `olivia-4-2000`, `olivia-4-250`, `olivia-4-500`, `olivia-64-1000`, `olivia-64-2000`, `olivia-64-500`, `olivia-8-1000`, `olivia-8-125`, `olivia-8-2000`, `olivia-8-250`, `olivia-8-500` (48 kS/s) | `listen-olivia-16-1000`, `listen-olivia-16-2000`, `listen-olivia-16-500`, `listen-olivia-32-1000`, `listen-olivia-32-2000`, `listen-olivia-4-1000`, `listen-olivia-4-125`, `listen-olivia-4-2000`, `listen-olivia-4-250`, `listen-olivia-4-500`, `listen-olivia-64-1000`, `listen-olivia-64-2000`, `listen-olivia-64-500`, `listen-olivia-8-1000`, `listen-olivia-8-125`, `listen-olivia-8-2000`, `listen-olivia-8-250`, `listen-olivia-8-500` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | No; candidate also needs a display | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
-| AX.25 packet radio (external modem) | `packet-19200` (96 kS/s); `packet-2400`, `packet-2400-j`, `packet-300`, `packet-4800` (48 kS/s); `packet-38400` (192 kS/s) | `listen-packet-19200`, `listen-packet-2400`, `listen-packet-2400-j`, `listen-packet-300`, `listen-packet-38400`, `listen-packet-4800` | Built-in audio input; external modem checks FCS; built-in address and layout filters | `atest` | No; candidate tools only | Checked bytes without FCS, addresses, path and data | Synthetic except the alternate 2400-j mapping |
-| PSK keyboard modem | `psk1000`, `psk1000r`, `psk125`, `psk125r`, `psk250`, `psk250r`, `psk500`, `psk500r`, `psk63f` (48 kS/s) | `listen-psk1000`, `listen-psk1000r`, `listen-psk125`, `listen-psk125r`, `listen-psk250`, `listen-psk250r`, `listen-psk500`, `listen-psk500r`, `listen-psk63f` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | No; candidate also needs a display | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
+| FST4 weak-signal slots | `fst4` (48 kS/s) | `listen-fst4` | Built-in USB and slot extraction; external decoder; correction and CRC | `jt9` | Yes | Private slot text, levels, timing and frequency offsets | Synthetic |
+| FST4W weak-signal slots | `fst4w` (48 kS/s) | `listen-fst4w` | Built-in USB and slot extraction; external decoder; correction and CRC | `jt9` | Yes | Private slot text, levels, timing and frequency offsets | No confirmed positive recording here |
+| FT4 weak-signal slots | `ft4` (48 kS/s) | `listen-ft4` | Built-in USB and slot extraction; external decoder; correction and CRC | `jt9` | Yes | Private slot text, levels, timing and frequency offsets | No confirmed positive recording here |
+| FT8 weak-signal slots | `ft8` (48 kS/s) | `listen-ft8` | Built-in USB and slot extraction; external decoder; correction and CRC | `jt9` | Yes | Private slot text, levels, timing and frequency offsets | Synthetic |
+| JS8 keyboard weak-signal mode | `js8`, `js8-fast`, `js8-slow`, `js8-turbo`, `js8-ultra` (48 kS/s) | `listen-js8`, `listen-js8-fast`, `listen-js8-slow`, `listen-js8-turbo`, `listen-js8-ultra` | Built-in USB and slot extraction; external correction and CRC-12, then JS8Py text parsing | `js8`, `python3`, `js8py` | Yes | Slot, text, payload and available party fields | Synthetic or stand-in; not an installed decoder check |
+| JT4 weak-signal slots | `jt4` (48 kS/s) | `listen-jt4` | Built-in USB and slot extraction; external decoder; observations only in airsweeper | `jt9` | Yes | Private slot text, levels, timing and frequency offsets | No confirmed positive recording here |
+| JT65 weak-signal slots | `jt65` (48 kS/s) | `listen-jt65` | Built-in USB and slot extraction; external decoder; observations only in airsweeper | `jt9` | Yes | Private slot text, levels, timing and frequency offsets | No confirmed positive recording here |
+| JT9 weak-signal slots | `jt9` (48 kS/s) | `listen-jt9` | Built-in USB and slot extraction; external decoder; observations only in airsweeper | `jt9` | Yes | Private slot text, levels, timing and frequency offsets | No confirmed positive recording here |
+| MFSK keyboard modem | `mfsk11`, `mfsk128`, `mfsk128l`, `mfsk16`, `mfsk22`, `mfsk31`, `mfsk32`, `mfsk4`, `mfsk64`, `mfsk64l`, `mfsk8` (48 kS/s) | `listen-mfsk11`, `listen-mfsk128`, `listen-mfsk128l`, `listen-mfsk16`, `listen-mfsk22`, `listen-mfsk31`, `listen-mfsk32`, `listen-mfsk4`, `listen-mfsk64`, `listen-mfsk64l`, `listen-mfsk8` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
+| MSK144 weak-signal slots | `msk144` (48 kS/s) | `listen-msk144` | Built-in USB and slot extraction; external decoder; correction and CRC | `jt9` | Yes | Private slot text, levels, timing and frequency offsets | No confirmed positive recording here |
+| MT keyboard modem | `mt63-1000l`, `mt63-1000s`, `mt63-2000l`, `mt63-2000s`, `mt63-500l`, `mt63-500s` (48 kS/s) | `listen-mt63-1000l`, `listen-mt63-1000s`, `listen-mt63-2000l`, `listen-mt63-2000s`, `listen-mt63-500l`, `listen-mt63-500s` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
+| OLIVIA keyboard modem | `olivia-16-1000`, `olivia-16-2000`, `olivia-16-500`, `olivia-32-1000`, `olivia-32-2000`, `olivia-4-1000`, `olivia-4-125`, `olivia-4-2000`, `olivia-4-250`, `olivia-4-500`, `olivia-64-1000`, `olivia-64-2000`, `olivia-64-500`, `olivia-8-1000`, `olivia-8-125`, `olivia-8-2000`, `olivia-8-250`, `olivia-8-500` (48 kS/s) | `listen-olivia-16-1000`, `listen-olivia-16-2000`, `listen-olivia-16-500`, `listen-olivia-32-1000`, `listen-olivia-32-2000`, `listen-olivia-4-1000`, `listen-olivia-4-125`, `listen-olivia-4-2000`, `listen-olivia-4-250`, `listen-olivia-4-500`, `listen-olivia-64-1000`, `listen-olivia-64-2000`, `listen-olivia-64-500`, `listen-olivia-8-1000`, `listen-olivia-8-125`, `listen-olivia-8-2000`, `listen-olivia-8-250`, `listen-olivia-8-500` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
+| AX.25 packet radio (external modem) | `packet-19200` (96 kS/s); `packet-2400`, `packet-2400-j`, `packet-300`, `packet-4800` (48 kS/s); `packet-38400` (192 kS/s) | `listen-packet-19200`, `listen-packet-2400`, `listen-packet-2400-j`, `listen-packet-300`, `listen-packet-38400`, `listen-packet-4800` | Built-in audio input; external modem checks FCS; built-in address and layout filters | `atest` | Yes | Checked bytes without FCS, addresses, path and data | Synthetic except the alternate 2400-j mapping |
+| PSK keyboard modem | `psk1000`, `psk1000r`, `psk125`, `psk125r`, `psk250`, `psk250r`, `psk500`, `psk500r`, `psk63f` (48 kS/s) | `listen-psk1000`, `listen-psk1000r`, `listen-psk125`, `listen-psk125r`, `listen-psk250`, `listen-psk250r`, `listen-psk500`, `listen-psk500r`, `listen-psk63f` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
 | 31 baud phase-shift keying | `psk31` (48 kS/s) | `listen-psk31` | Built-in phase tracking; no checksum | None | Built in | Text, baud and score | Synthetic |
-| PSK keyboard modem | `psk63` (48 kS/s) | `listen-psk63` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | No; candidate also needs a display | Text, profile, printable fraction and contrast observations | Synthetic |
-| Q65 weak-signal slots | `q65` (48 kS/s) | `listen-q65` | Built-in USB and slot extraction; external decoder; observations only in airsweeper | `jt9` | No; candidate tools only | Private slot text, levels, timing and frequency offsets | Synthetic |
-| QPSK keyboard modem | `qpsk125`, `qpsk250`, `qpsk31`, `qpsk500`, `qpsk63` (48 kS/s) | `listen-qpsk125`, `listen-qpsk250`, `listen-qpsk31`, `listen-qpsk500`, `listen-qpsk63` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | No; candidate also needs a display | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
+| PSK keyboard modem | `psk63` (48 kS/s) | `listen-psk63` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | Synthetic |
+| Q65 weak-signal slots | `q65` (48 kS/s) | `listen-q65` | Built-in USB and slot extraction; external decoder; observations only in airsweeper | `jt9` | Yes | Private slot text, levels, timing and frequency offsets | Synthetic |
+| QPSK keyboard modem | `qpsk125`, `qpsk250`, `qpsk31`, `qpsk500`, `qpsk63` (48 kS/s) | `listen-qpsk125`, `listen-qpsk250`, `listen-qpsk31`, `listen-qpsk500`, `listen-qpsk63` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
 | Radioteletype | `rtty` (48 kS/s) | `listen-rtty` | Built-in frequency-shift demodulation; framing only | None | Built in | Text, baud, shift and score | Synthetic |
 | Slow-scan television | `sstv` (48 kS/s) | `listen-sstv` | Built-in audio, mode parity and line sync; no picture integrity check | None | Built in | Private PPM and mode | Synthetic: Martin M1, Scottie S1, Robot 36 and PD90 |
-| THOR keyboard modem | `thor100`, `thor11`, `thor16`, `thor22`, `thor25`, `thor25x4`, `thor32`, `thor4`, `thor44`, `thor5`, `thor50x1`, `thor50x2`, `thor56`, `thor8` (48 kS/s) | `listen-thor100`, `listen-thor11`, `listen-thor16`, `listen-thor22`, `listen-thor25`, `listen-thor25x4`, `listen-thor32`, `listen-thor4`, `listen-thor44`, `listen-thor5`, `listen-thor50x1`, `listen-thor50x2`, `listen-thor56`, `listen-thor8` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | No; candidate also needs a display | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
-| THROB keyboard modem | `throb1`, `throb2`, `throb4` (48 kS/s) | `listen-throb1`, `listen-throb2`, `listen-throb4` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | No; candidate also needs a display | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
-| THROBX keyboard modem | `throbx1`, `throbx2`, `throbx4` (48 kS/s) | `listen-throbx1`, `listen-throbx2`, `listen-throbx4` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | No; candidate also needs a display | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
-| Weak Signal Propagation Reporter | `wspr` (48 kS/s) | `listen-wspr` | Built-in USB audio and slot extraction; external weak-signal decoder; output is an observation here | `wsprd` | No; candidate tools only | Slot, text, offsets, power and drift | No confirmed positive recording here |
+| THOR keyboard modem | `thor100`, `thor11`, `thor16`, `thor22`, `thor25`, `thor25x4`, `thor32`, `thor4`, `thor44`, `thor5`, `thor50x1`, `thor50x2`, `thor56`, `thor8` (48 kS/s) | `listen-thor100`, `listen-thor11`, `listen-thor16`, `listen-thor22`, `listen-thor25`, `listen-thor25x4`, `listen-thor32`, `listen-thor4`, `listen-thor44`, `listen-thor5`, `listen-thor50x1`, `listen-thor50x2`, `listen-thor56`, `listen-thor8` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
+| THROB keyboard modem | `throb1`, `throb2`, `throb4` (48 kS/s) | `listen-throb1`, `listen-throb2`, `listen-throb4` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
+| THROBX keyboard modem | `throbx1`, `throbx2`, `throbx4` (48 kS/s) | `listen-throbx1`, `listen-throbx2`, `listen-throbx4` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
+| Weak Signal Propagation Reporter | `wspr` (48 kS/s) | `listen-wspr` | Built-in USB audio and slot extraction; external weak-signal decoder; output is an observation here | `wsprd` | Yes | Slot, text, offsets, power and drift | No confirmed positive recording here |
 
 ### Sondes
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| DFM weather radiosonde | `dfm` (48 kS/s) | `packet-dfm` | Built-in FM discriminator; external Hamming check | `dfm09mod` | No; candidate tools only | Weather fields and checked positions | Synthetic or stand-in |
-| Meteomodem radiosonde | `m10` (48 kS/s) | `packet-m10` | Built-in FM discriminator; external Meteomodem checksum | `m10mod` | No; candidate tools only | Weather fields and checked positions | Synthetic or stand-in |
-| Meteomodem radiosonde | `m20` (48 kS/s) | `packet-m20` | Built-in FM discriminator; external Meteomodem checksum | `m20mod` | No; candidate tools only | Weather fields and checked positions | Synthetic or stand-in |
-| RS41 weather radiosonde | `rs41` (48 kS/s) | `packet-rs41` | Built-in FM discriminator; external block CRC | `rs41mod` | No; candidate tools only | Weather fields and checked positions | Synthetic or stand-in |
+| DFM weather radiosonde | `dfm` (48 kS/s) | `packet-dfm` | Built-in FM discriminator; external Hamming check | `dfm09mod` | Yes | Weather fields and checked positions | Synthetic or stand-in |
+| Meteomodem radiosonde | `m10` (48 kS/s) | `packet-m10` | Built-in FM discriminator; external Meteomodem checksum | `m10mod` | Yes | Weather fields and checked positions | Synthetic or stand-in |
+| Meteomodem radiosonde | `m20` (48 kS/s) | `packet-m20` | Built-in FM discriminator; external Meteomodem checksum | `m20mod` | Yes | Weather fields and checked positions | Synthetic or stand-in |
+| RS41 weather radiosonde | `rs41` (48 kS/s) | `packet-rs41` | Built-in FM discriminator; external block CRC | `rs41mod` | Yes | Weather fields and checked positions | Synthetic or stand-in |
 
 ### Space
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| High Resolution Picture Transmission | `hrpt` (6000 kS/s) | `packet-hrpt` | External demodulation and image products; built-in transfer-frame checks | `satdump` | No; candidate tools only | Private weather image and checked frame counts | Fixture checks; not a candidate reception test |
-| Inmarsat Aero at 1200 bit/s | `inmarsat-aero-1200` (50 kS/s) | `packet-inmarsat-aero-1200` | Choose a known Aero channel; external file-only demodulation on Linux with libseccomp; built-in CRC-16 on complete signal units | `satframe` | No; candidate tools only | Checked unit count and window duration only; no messages, positions or audio | Synthetic unit checks and Linux stand-ins; one candidate Aero sample compared offline |
-| Inmarsat-C marine satellite signalling | `inmarsat-c` (12 kS/s) | `packet-inmarsat-c` | External PSK demodulation and deframing; built-in Fletcher-16 check and signalling filter | `satdump` | No; candidate tools only | Public signalling fields; no messages or audio | Fixture checks; Aero comparison does not cover this mode |
-| Iridium satellite signalling | `iridium` (1000 kS/s) | `packet-iridium` | External burst extraction then BCH/parity parser; built-in broadcast filters and limited simplex timing | `gnuradio-config-info`, `iridium-extractor`, `iridium-parser.py`, `python3` | No; candidate tools only | Checked signalling or measured frame timing; no voice | Fixture checks; not a candidate reception test |
-| Low Rate Picture Transmission | `lrpt` (1000 kS/s) | `packet-lrpt` | External demodulation and image products; built-in transfer-frame checks | `satdump` | No; candidate tools only | Private weather image and checked frame counts | Fixture checks; no candidate LRPT proof |
-| ORBCOMM satellite signalling | `orbcomm` (48 kS/s) | `packet-orbcomm` | External STX demodulation and deframing; built-in Fletcher-16 check and signalling filter | `satdump` | No; candidate tools only | Checked signalling fields only | Fixture checks; no candidate ORBCOMM proof |
-| Amateur satellite telemetry | `sat-telemetry` (96 kS/s) | `packet-sat-telemetry` | External SatYAML demodulation and deframing; built-in admission of known checked formats | `gnuradio-config-info`, `gr_satellites` | No; candidate tools only | Checked packet fields or length observations; choose a transmitter | Fixture checks; not a candidate reception test |
+| High Resolution Picture Transmission | `hrpt` (6000 kS/s) | `packet-hrpt` | External demodulation and image products; built-in transfer-frame checks | `satdump` | Yes | Private weather image and checked frame counts | Fixture checks; no image reception proof |
+| Inmarsat Aero at 1200 bit/s | `inmarsat-aero-1200` (50 kS/s) | `packet-inmarsat-aero-1200` | Choose a known Aero channel; external file-only demodulation on Linux with libseccomp; built-in CRC-16 on complete signal units | `satframe` | Yes | Checked unit count and window duration only; no messages, positions or audio | Synthetic unit checks and Linux adapter stand-ins |
+| Inmarsat-C marine satellite signalling | `inmarsat-c` (12 kS/s) | `packet-inmarsat-c` | External PSK demodulation and deframing; built-in Fletcher-16 check and signalling filter | `satdump` | Yes | Public signalling fields; no messages or audio | Fixture checks; no image reception proof |
+| Iridium satellite signalling | `iridium` (1000 kS/s) | `packet-iridium` | External burst extraction then BCH/parity parser; built-in broadcast filters and limited simplex timing | `gnuradio-config-info`, `iridium-extractor`, `iridium-parser.py`, `python3` | Yes | Checked signalling or measured frame timing; no voice | Fixture checks; no image reception proof |
+| Low Rate Picture Transmission | `lrpt` (1000 kS/s) | `packet-lrpt` | External demodulation and image products; built-in transfer-frame checks | `satdump` | Yes | Private weather image and checked frame counts | Fixture checks; no image reception proof |
+| ORBCOMM satellite signalling | `orbcomm` (48 kS/s) | `packet-orbcomm` | External STX demodulation and deframing; built-in Fletcher-16 check and signalling filter | `satdump` | Yes | Checked signalling fields only | Fixture checks; no image reception proof |
+| Amateur satellite telemetry | `sat-telemetry` (96 kS/s) | `packet-sat-telemetry` | External SatYAML demodulation and deframing; built-in admission of known checked formats | `gnuradio-config-info`, `gr_satellites` | Yes | Checked packet fields or length observations; choose a transmitter | Fixture checks; no image reception proof |
 
 ### Satellite
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 406 MHz distress beacon | `beacon-406` (48 kS/s) | `packet-beacon-406` | Built-in frame sync and BCH checks | None | Built in | Checked beacon fields and supported positions | Synthetic |
 | Distress beacon homing signal | `beacon-homing` (48 kS/s) | `packet-beacon-homing` | Built-in modulation and timing measurements | None | Built in | Measurements only | Synthetic |
 
 ### Short-range devices
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | CC1101-style packet at 50000 baud | `cc-50000` (250 kS/s) | `packet-cc-50000` | Built-in demodulation and format checks where available | None | Built in | Private packet fields | Synthetic |
 | CC1101-style packet at 76800 baud | `cc-76800` (250 kS/s) | `packet-cc-76800` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `symbol_rate`, `variant` | Synthetic |
@@ -193,7 +193,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 ### Pulses
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | FSK telemetry with 2504 prefix | `fsk-2504` (500 kS/s) | `packet-fsk-2504` | Built-in waveform or frame measurements | None | Built in | Measurements only | See recognition evidence |
 | 30 kbaud FSK bursts | `fsk-30000` (250 kS/s) | `packet-fsk-30000` | Built-in sync and length checks; no payload checksum | None | Built in | Length, rate and offset observations | Synthetic |
@@ -202,19 +202,19 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 ### Pulse train
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Repeated twelve-cell signalling | `pulse-12` (25 kS/s) | `packet-pulse-12` | Built-in waveform or frame measurements | None | Built in | Measurements only | See recognition evidence |
 
 ### FFSK sync
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | FFSK bursts with 3B28 sync | `ffsk-3b28` (24 kS/s) | `packet-ffsk-3b28` | Built-in sync and supported check counts | None | Built in | Frame measurements | See recognition evidence |
 
 ### Mesh
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | LoRa physical frames | `lora` (500 kS/s) | `packet-lora` | Built-in chirp and header checks; payload CRC where present | None | Built in | Private packet fields | Synthetic |
 | LoRaWAN frames | `lorawan` (500 kS/s) | `packet-lorawan` | Built-in LoRa and frame layout; no network authentication claim | None | Built in | Private packet fields | Synthetic |
@@ -223,19 +223,19 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 ### QAM packets
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 10 kbaud QAM packet radio | `qam-10000` (25 kS/s) | `packet-qam-10000` | Built-in training and demodulation; check on supported QPSK frames | None | Built in | Lengths and frame measurements, not payload bytes | Synthetic |
 
 ### Enocean
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Enocean | `enocean` (500 kS/s) | `packet-enocean` | Built-in demodulation and format checks where available | None | Built in | Private packet fields | Synthetic |
 
 ### Meters
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | KNX RF Ready | `knx-rf` (500 kS/s) | `packet-knx-rf` | Built-in demodulation and format checks where available | None | Built in | Private packet fields | Synthetic |
 | EN 13757 format A at 2400 baud | `mbus-2400` (48 kS/s) | `packet-mbus-2400` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `address`, `manufacturer`, `medium`, `symbol_rate`, `variant`, `version` | Synthetic |
@@ -246,68 +246,68 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 ### Sensors
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Eurochron-compatible weather sensors | `eurochron` (250 kS/s) | `packet-eurochron` | Built-in pulse slicing and repeat agreement; external reader adds unmatched reports; no CRC claim | `rtl_433` | Yes; Debian tool in base recipe | Measured readings and partial reports | Real and synthetic repeat evidence; readings are not checked messages |
-| Short-range sensors and meters | `sensor-rtl433` (1000 kS/s) | `packet-sensor-rtl433` | External demodulation and integrity checks; built-in admission and filtering | `rtl_433` | Yes; Debian tool in base recipe | Checked device readings and measured exceptions | Saved-cut parity in the candidate; not a test of every device |
+| Eurochron-compatible weather sensors | `eurochron` (250 kS/s) | `packet-eurochron` | Built-in pulse slicing and repeat agreement; external reader adds unmatched reports; no CRC claim | `rtl_433` | Yes | Measured readings and partial reports | Real and synthetic repeat evidence; readings are not checked messages |
+| Short-range sensors and meters | `sensor-rtl433` (1000 kS/s) | `packet-sensor-rtl433` | External demodulation and integrity checks; built-in admission and filtering | `rtl_433` | Yes | Checked device readings and measured exceptions | Synthetic reader checks; not a test of every device |
 | Short CRC-8 telemetry | `telemetry-crc8` (150 kS/s) | `packet-telemetry-crc8` | Built-in burst slicing and CRC-8/MAXIM-DOW | None | Built in | Checked bytes, sequence and symbol rate | Real and synthetic |
-| Toyota tyre-pressure sensors | `toyota-tpms` (500 kS/s) | `packet-toyota-tpms` | External demodulation and checks; built-in model filter | `rtl_433` | Yes; Debian tool in base recipe | Checked tyre fields | Saved-cut parity in the candidate; not a test of every device |
-| Tyre-pressure sensors | `tyre-rtl433` (1000 kS/s) | `packet-tyre-rtl433` | External demodulation and checks; built-in corroboration and a separate BMW Gen 5 path | `rtl_433` | Yes; Debian tool in base recipe | Typed tyre readings and confidence | Saved-cut parity in the candidate; not a test of every device |
+| Toyota tyre-pressure sensors | `toyota-tpms` (500 kS/s) | `packet-toyota-tpms` | External demodulation and checks; built-in model filter | `rtl_433` | Yes | Checked tyre fields | Synthetic reader checks; not a test of every device |
+| Tyre-pressure sensors | `tyre-rtl433` (1000 kS/s) | `packet-tyre-rtl433` | External demodulation and checks; built-in corroboration and a separate BMW Gen 5 path | `rtl_433` | Yes | Typed tyre readings and confidence | Synthetic reader checks; not a test of every device |
 
 ### Second-generation beacons
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Second-generation distress beacon | `beacon-406-sgb` (153.6 kS/s) | `packet-beacon-406-sgb` | Built-in frame sync and BCH checks | None | Built in | Checked beacon fields and supported positions | Synthetic |
 
 ### Mode S and ADS-B
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | ADS-B flight broadcasts | `ads-b` (4000 kS/s) | `packet-ads-b` | Built-in Mode S pulse and CRC checks; position needs matching evidence | None | Built in | Checked frame fields and positions | Synthetic |
 | Mode S transponder replies | `mode-s` (4000 kS/s) | `packet-mode-s` | Built-in direct check or address parity with earlier evidence | None | Built in | Checked frame fields and supported positions | Synthetic |
 
 ### UAT
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Universal Access Transceiver flight broadcasts | `uat` (2500 kS/s) | `packet-uat` | Built-in Reed-Solomon and frame checks | None | Built in | Checked frame fields and positions | Synthetic |
 
 ### Home
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | RAMSES II heating controls | `ramses2` (500 kS/s) | `packet-ramses2` | Built-in slicing and sum8; partial frames stay unverified | None | Built in | Checked fields and marked partial reports | Synthetic |
-| Delta Dore X3D home devices | `x3d` (500 kS/s) | `packet-x3d` | External demodulation and integrity checks; built-in model and privacy filter | `rtl_433` | Yes; Debian tool in base recipe | Checked device fields | Saved-cut parity in the candidate; not a test of every device |
+| Delta Dore X3D home devices | `x3d` (500 kS/s) | `packet-x3d` | External demodulation and integrity checks; built-in model and privacy filter | `rtl_433` | Yes | Checked device fields | Synthetic reader checks; not a test of every device |
 | Z-Wave home controls | `zwave` (250 kS/s) | `packet-zwave` | Built-in slicing, XOR-8 or CRC-16; protected commands omitted | None | Built in | Checked frame fields | Synthetic |
 
 ### DME
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Distance measuring equipment | `dme` (2000 kS/s) | `packet-dme` | Built-in pulse-pair and Morse timing; no range calculation | None | Built in | Pulse measurements and repeated station ident where supported | Synthetic |
 
 ### Navigation ident
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | VOR, NDB and ILS station tones | `nav-ident` (64 kS/s) | `packet-nav-ident` | Built-in tone and Morse timing; no packet check | None | Built in | Measurements only | Synthetic |
 
 ### DVB-T
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | DVB-T transmission parameters | `dvbt-tps` (8000 kS/s) | `dvbt-tps` | Built-in TPS search and BCH checks | None | Built in | Transmission parameters only; no programmes | Synthetic |
 
 ### Offline pictures
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Weather fax | `wefax` (12 kS/s) | None | Built-in start, phasing and line timing; no picture integrity check | None | Built in | Private PPM and stop-tone observation | Synthetic |
 
 ### Offline decoders
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | ACARS application type | `acars-apps` | None | Built-in ACARS block checks; external application CRC for ARINC 622 | `decode_acars_apps` | Yes | Checked application type only | Synthetic through the image helper check |
 | Digital Audio Broadcasting service count | `dab-cli` | None | External ensemble reader; no programme selected | `welle-cli` | No; supply missing tools | Service count only | Synthetic or stand-in; not an installed decoder check |
@@ -324,7 +324,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 ### Offline aviation
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | ACARS measurement adapter | `acarsdec` | None | Built-in AM input preparation; external message reader; no frames retained | `acarsdec` | No; supply missing tools | AM level and error count only | Synthetic or stand-in; not an installed decoder check |
 | HF Data Link measurement adapter | `dumphfdl` | None | External frame reader; no frames retained | `dumphfdl` | No; supply missing tools | Bit rate only | Synthetic or stand-in; not an installed decoder check |
@@ -333,7 +333,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 ### Other harvest readers
 
-| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | ACARS | None | `acars` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | AIS | None | `ais` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
@@ -435,15 +435,15 @@ before voice export. Harvest stages WAV before final encoding.
 - `dsd-fme-neo` keeps FME's demodulation, correction and call handling. For AMBE and IMBE it
   uses [mbelib-neo](https://github.com/arancormonk/mbelib-neo) by default. `AIRSWEEPER_VOCODER=legacy`
   selects classic mbelib in that build and in a pool linked the same way. Start a fresh process.
-- `dsd-fme` uses classic [mbelib](https://github.com/szechyjs/mbelib) (ISC, candidate revision `9a04ed5c`)
-  for AMBE and IMBE. M17 uses [Codec2](https://github.com/drowe67/codec2) (LGPL-2.1, candidate library
-  package `1.2.0-4`). The candidate FME builds replace the original D-STAR header reader with an MIT
+- `dsd-fme` uses classic [mbelib](https://github.com/szechyjs/mbelib) (ISC, revision `9a04ed5c`)
+  for AMBE and IMBE. M17 uses [Codec2](https://github.com/drowe67/codec2) (LGPL-2.1-or-later, library
+  package `1.2.0-4`). The bundled FME builds replace the original D-STAR header reader with an MIT
   one. The combined-program licence and codec patent questions are separate.
 - `dsd-neo` is a separate Fusion reader using mbelib-neo, not another name for `dsd-fme-neo`.
   It is tried first for Fusion because it can retain short fragments. It runs outside any FME pool.
 - `dsd-pool` is an explicit Linux launcher for a warm FME build, not the next standalone fallback.
   Set `AIRSWEEPER_HARVEST_DECODER_POOL` for harvest, or choose the pool option for `listen`. A pool
-  uses the decoder and codec it was linked with. The candidate links the Neo build without TETRA
+  uses the decoder and codec it was linked with. The bundled pool links the Neo build without TETRA
   tables. A missing standalone choice leads to the normal missing-tool error; a pool failure does
   not trigger a standalone retry. DMR voice timeouts get one fresh attempt.
 
@@ -451,15 +451,15 @@ Call rows can include an encryption indication, checked position evidence and au
 encrypted call keeps metadata but not audio. An unknown indication stays unknown. Supported new
 readers can put corrected speech frames in the private MP3. The frames are not raw samples or parity.
 
-Candidate checks are offline comparison evidence, not publication proof. Patched FME outputs matched
-264 runs on each architecture, including two D-STAR inputs; the pool matched 8 runs on each. This
-is not P25 Phase 2 voice proof. The sensor tool matched 17 saved cuts on each architecture. A single
-Aero sample was checked through the SatDump-based chain; this says nothing about LRPT or ORBCOMM.
+The image's tool check does not prove Phase 2 voice decoding, or reception on a live call.
 
 ## Outside programs
 
-See the [third-party notes](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md) for component terms. A pin describes the candidate
-or named local build, not what is installed. For operator builds with recipes, use
+The [source release for set 20261231-7](https://github.com/m7kni/airsweeper/releases/tag/decoder-sources-20261231-7) covers the bundle on both architectures.
+See the [third-party notes](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md) for component terms and how to verify the source archive.
+A version here identifies the bundled or named local build, not what your installed image reports.
+The bundle inventory in the image is `/usr/share/doc/airsweeper/decoder-manifest.json`.
+For operator builds with recipes, use
 [Build optional decoders](operator-decoders.md). For other missing tools use the upstream
 instructions for your architecture and check the same reader environment.
 
@@ -467,65 +467,68 @@ Run `airsweeper decoder-programs list` to see excluded tools, locally supplied e
 any action reported for them. The list does not install anything or execute files it finds
 through the extras lookup. See [Extra decoder programs](extra-decoders.md) for the one-off
 `decoder-programs fetch` command for supported downloads and for manual builds. No service
-downloads tools on startup. Mount the installed folder read-only in each consumer. A usable
-signal decoder extra is selected when there is no installed copy, or when you set the
-override reported by the list command. An unusable extra does not replace an installed copy.
+downloads tools on startup. Mount the installed folder read-only in each consumer.
 
-| Program | Project | Listed licence | Pin or reference version | Base amd64 / arm64 | Candidate amd64 / arm64 | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| `acarsdec` | [acarsdec](https://github.com/f00b4r0/acarsdec) | GPL-2.0-only | 4.7 | No / no | Not in set / not in set | Supply a compatible build; it is not part of the candidate set. |
-| `ardopcf` | [ardopcf](https://github.com/pflarue/ardop) | MIT project, check third-party terms | `1.0.4.1.3` (extras receipt) | No / no | Not in set / not in set | Outside the candidate set. Not cleared for redistribution with all its components. |
-| `atest` | [Dire Wolf](https://github.com/wb2osz/direwolf) | GPL-2.0-or-later | 1.8.1+dfsg-2 | No / no | In set / in set | None |
-| `decode_acars_apps` | [libacars](https://github.com/szpajder/libacars) | MIT and BSD-2-Clause components; Rocksoft attribution | 88402846 | Yes / yes | Not in set / not in set | None |
-| `decode_ft8` | [ft8_lib](https://github.com/kgoba/ft8_lib) | MIT and BSD-3-Clause components | 50ee0c0 (local recipe) | No / no | Not in set / not in set | Not in the candidate set; rights for the CRC adaptation are not established here. See [local build recipes](operator-decoders.md). |
-| `dfm09mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0-or-later | 1.9.0 | No / no | In set / in set | None |
-| `dsd-fme` | [DSD-FME](https://github.com/lwvmobile/dsd-fme) | GPL-3.0 combined; upstream and codec notices still apply | d2b36f9a | No / no | In set / in set | None |
-| `dsd-fme-neo` | [DSD-FME](https://github.com/lwvmobile/dsd-fme) | GPL-3.0 combined; upstream and codec notices still apply | d2b36f9a + mbelib-neo 9366601 | No / no | In set / in set | None |
-| `dsd-neo` | [DSD-neo](https://github.com/arancormonk/dsd-neo) | GPL-3.0-or-later contributions, separate component terms | 13b014f (local recipe); `56d5405c2af950d1ed4210a639c648fbb45b15b5` (extras receipt) | No / no | Not in set / not in set | Outside the candidate set. The third-party notes have a separate reference build for local use. The reference source includes a non-commercial component. |
-| `dsd-pool` | [airsweeper pool launcher](https://github.com/m7kni/airsweeper/blob/main/tools/dsd-pool.cpp) | GPL-3.0 combined; upstream and codec notices still apply | d2b36f9a + mbelib-neo 9366601 | No / no | In set / in set | Opt in. The linked build, not the requested program name, chooses the codec. |
-| `dumphfdl` | [dumphfdl](https://github.com/szpajder/dumphfdl) | GPL-3.0-or-later | 1.7.0 | No / no | Not in set / not in set | Supply a compatible build; it is not part of the candidate set. |
-| `dumpvdl2` | [dumpvdl2](https://github.com/szpajder/dumpvdl2) | GPL-3.0-or-later | 2.7.0 | No / no | Not in set / not in set | Supply a compatible build; it is not part of the candidate set. |
-| `ffmpeg` | [FFmpeg](https://ffmpeg.org/) | LGPL-2.1-or-later for the audio build | 9.1 (audio build) | Yes / yes | Not in set / not in set | Audio only in the base image recipe. It cannot render a DATV preview. |
-| `fldigi-benchmark` | [fldigi](https://www.w1hkj.org/) | GPL-3.0-or-later | 4.2.10 benchmark build | No / no | In set / in set | Needs an X display. Xvfb is not in the candidate set. |
-| `gnuradio-config-info` | [GNU Radio](https://github.com/gnuradio/gnuradio) | GPL-3.0-or-later | 3.10.12 (Ubuntu GNU Radio) | No / no | In set / in set | Reports GNU Radio's version; does not decode a frame. |
-| `gr_satellites` | [gr-satellites](https://github.com/daniestevez/gr-satellites) | GPL-3.0-or-later | 4210dc4 | No / no | In set / in set | None |
-| `imet4iq` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0-or-later | 1.9.1 (reader reference) | No / no | Not in set / not in set | Supply a compatible build; it is not part of the candidate set. |
-| `imet54mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0-or-later | 1.9.1 (reader reference) | No / no | Not in set / not in set | Supply a compatible build; it is not part of the candidate set. |
-| `inmarsat-sniffer` | [inmarsat-sniffer](https://github.com/alphafox02/inmarsat-sniffer) | GPL-3.0-or-later with MIT DSP code | 015c64d (reader reference) | No / no | Not in set / not in set | Supply a compatible build; it is not part of the candidate set. |
-| `iridium-extractor` | [gr-iridium](https://github.com/muccc/gr-iridium) | GPL-3.0 project; GPL-3.0-or-later file notices | a09b254 | No / no | In set / in set | None |
-| `iridium-parser.py` | [Iridium Toolkit](https://github.com/muccc/iridium-toolkit) | BSD-2-Clause unless a file says otherwise | 8888124 | No / no | In set / in set | None |
-| `iridium-sniffer` | [iridium-sniffer](https://github.com/alphafox02/iridium-sniffer) | GPL-3.0-or-later with voice disabled | 727c1e9 (reader reference) | No / no | Not in set / not in set | Supply a compatible build; it is not part of the candidate set. |
-| `js8` | [JS8Call](https://tracker.debian.org/pkg/js8call) | GPL-3.0-or-later with WSJT-X terms | 2.2.0+ds-5+b1 | No / no | In set / in set | None |
-| `js8py` | [JS8Py](https://github.com/jketterl/js8py) | GPL-3.0-or-later | 0.2.0 (f7e394b) | No / no | In set / in set | The JS8 reader imports this in isolated Python. An install visible only to another interpreter will not work. |
-| `jt9` | [WSJT-X](https://wsjt.sourceforge.io/wsjtx.html) | GPL-3.0-or-later | 3.0.2 | No / no | In set / in set | None |
-| `leandvb` | [LeanSDR](https://github.com/pabr/leansdr) | GPL-3.0-or-later | e6416aa | No / no | In set / in set | None |
-| `lms6Xmod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0-or-later | 1.9.1 (reader reference) | No / no | Not in set / not in set | Supply a compatible build; it is not part of the candidate set. |
-| `m10mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0-or-later | 1.9.0 | No / no | In set / in set | None |
-| `m20mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0-or-later | 1.9.0 | No / no | In set / in set | None |
-| `meisei100mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0-or-later | 1.9.1 (reader reference) | No / no | Not in set / not in set | Supply a compatible build; it is not part of the candidate set. |
-| `meshcore-phy` | [MeshCoreSniffer PHY](https://github.com/SarahRoseLives/MeshCoreSniffer) | MIT | 99a0590a | Yes / yes | Not in set / not in set | None |
-| `multimon-ng` | [multimon-ng](https://github.com/EliasOenal/multimon-ng) | GPL-2.0-or-later | 1.6.2 | No / no | In set / in set | FLEX needs the FLEX_NEXT command and phase counts, not only a version banner. |
-| `python3` | [Python](https://www.python.org/) | PSF | 3.15 series (base image) | Yes / yes | Not in set / not in set | JS8Py and the Iridium parser need a Python that can import their dependencies, not only a Python executable. |
-| `rade_rx_iq` | [RADE](https://github.com/freedv/rade_c) | BSD-2-Clause; Opus BSD-3-Clause | e60b1b3 (local recipe) | No / no | Not in set / not in set | Not in the candidate set; links neural vocoders. See [local build recipes](operator-decoders.md). |
-| `readsb` | [readsb](https://github.com/wiedehopf/readsb) | GPL-3.0-or-later with component notices | 3.16.23 | No / no | Not in set / not in set | Supply a compatible build; it is not part of the candidate set. |
-| `redsea` | [Redsea](https://github.com/windytan/redsea) | MIT, ISC and BSD-3-Clause components | 4cc27df (local recipe) | No / no | Not in set / not in set | Not in the candidate set; consider the terms of the linked libraries. See [local build recipes](operator-decoders.md). |
-| `rs41mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0-or-later | 1.9.0 | No / no | In set / in set | None |
-| `rtl_433` | [rtl_433](https://github.com/merbanan/rtl_433) | GPL-2.0 combined for the candidate build | 25.12-515-gc7b4bc9a | Yes / yes | In set / in set | Candidate built without OpenSSL. The base recipe installs Debian rtl-433 without a package version pin. |
-| `satdump` | [SatDump](https://github.com/SatDump/SatDump) | GPL-3.0-or-later | 2.0.0-alpha (9fee079) | No / no | In set / in set | None |
-| `satframe` | [SatDump and file-only Aero adapter](https://github.com/SatDump/SatDump) | GPL-3.0 combined; MIT adapter | 9fee079 | No / no | In set / in set | Requires Linux and libseccomp. Stock SatDump is not a substitute. |
-| `welle-cli` | [welle.io](https://github.com/AlbrechtL/welle.io) | GPL-2.0-or-later | 2.7 | No / no | Not in set / not in set | Supply a compatible build; it is not part of the candidate set. |
-| `wsprd` | [WSJT-X](https://wsjt.sourceforge.io/wsjtx.html) | GPL-3.0-or-later | 3.0.2 | No / no | In set / in set | None |
+A ready extra `rtl_433` takes priority without an environment setting. To keep the image's
+copy, move the extra and its version receipt out of the mounted folder. For other signal
+decoders the installed copy wins unless you set the override shown by `list`. An unusable
+extra does not replace an installed copy.
 
-### Other helpers in the candidate set
+| Program | Project | Listed licence | Pin or reference version | Default amd64 / arm64 | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `acarsdec` | [acarsdec](https://github.com/f00b4r0/acarsdec) | GPL-2.0-only | 4.7 | No / no | Supply a compatible build; the default image omits it. |
+| `ardopcf` | [ardopcf](https://github.com/pflarue/ardop) | MIT project, check third-party terms | `1.0.4.1.3` (extras receipt) | No / no | Not cleared for redistribution with all its components. |
+| `atest` | [Dire Wolf](https://github.com/wb2osz/direwolf) | GPL-2.0-or-later | Dire Wolf 1.8.1+dfsg-2 | Yes / yes | None |
+| `decode_acars_apps` | [libacars](https://github.com/szpajder/libacars) | MIT and BSD-2-Clause components; Rocksoft attribution | 88402846 | Yes / yes | None |
+| `decode_ft8` | [ft8_lib](https://github.com/kgoba/ft8_lib) | MIT and BSD-3-Clause components | 50ee0c0 (local recipe) | No / no | The image omits it. Rights for the CRC adaptation are not established here. See [local build recipes](operator-decoders.md). |
+| `dfm09mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0-only source terms | radiosonde_auto_rx 1.9.0 | Yes / yes | None |
+| `dsd-fme` | [DSD-FME](https://github.com/lwvmobile/dsd-fme) | GPL-3.0-only combined; upstream and codec notices still apply | d2b36f9a | Yes / yes | None |
+| `dsd-fme-neo` | [DSD-FME](https://github.com/lwvmobile/dsd-fme) | GPL-3.0-only combined; upstream and codec notices still apply | d2b36f9a + mbelib-neo 9366601 | Yes / yes | None |
+| `dsd-neo` | [DSD-neo](https://github.com/arancormonk/dsd-neo) | GPL-3.0-or-later contributions, separate component terms | `56d5405c2af950d1ed4210a639c648fbb45b15b5` (extras receipt) | No / no | See the [local build guide](extra-decoders.md#build-dsd-neo-for-local-use). The reference source includes a non-commercial component. |
+| `dsd-pool` | [airsweeper pool launcher](https://github.com/m7kni/airsweeper/blob/main/tools/dsd-pool.cpp) | GPL-3.0-only combined; upstream and codec notices still apply | d2b36f9a + mbelib-neo 9366601 | Yes / yes | Opt in. The linked build, not the requested program name, chooses the codec. |
+| `dumphfdl` | [dumphfdl](https://github.com/szpajder/dumphfdl) | GPL-3.0-or-later | 1.7.0 | No / no | Supply a compatible build; the default image omits it. |
+| `dumpvdl2` | [dumpvdl2](https://github.com/szpajder/dumpvdl2) | GPL-3.0-or-later | 2.7.0 | No / no | Supply a compatible build; the default image omits it. |
+| `ffmpeg` | [FFmpeg](https://ffmpeg.org/) | LGPL-2.1-or-later for the audio build | 9.1 (audio build) | Yes / yes | The default `ffmpeg` handles audio only. It cannot render a DATV preview. |
+| `fldigi-benchmark` | [fldigi](https://www.w1hkj.org/) | GPL-3.0-or-later with public domain parts | 4.2.10 | Yes / yes | The image launcher provides a temporary X display using Xvfb. |
+| `gnuradio-config-info` | [GNU Radio](https://github.com/gnuradio/gnuradio) | GPL-3.0-or-later with component terms | GNU Radio 3.10, release 12.0, Ubuntu revision 6 | Runtime dependency; see note | Optional version reporter, not a decoder. GNU Radio is a bundled runtime dependency. |
+| `gr_satellites` | [gr-satellites](https://github.com/daniestevez/gr-satellites) | GPL-3.0-or-later with component terms | 4210dc4 | Yes / yes | None |
+| `imet4iq` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0 source terms | 1.9.1 (reader reference) | No / no | Supply a compatible build; the default image omits it. |
+| `imet54mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0 source terms | 1.9.1 (reader reference) | No / no | Supply a compatible build; the default image omits it. |
+| `inmarsat-sniffer` | [inmarsat-sniffer](https://github.com/alphafox02/inmarsat-sniffer) | GPL-3.0-or-later with MIT DSP code | 015c64d (reader reference) | No / no | Supply a compatible build; the default image omits it. |
+| `iridium-extractor` | [gr-iridium](https://github.com/muccc/gr-iridium) | GPL-3.0-only project; GPL-3.0-or-later file notices | a09b254 | Yes / yes | None |
+| `iridium-parser.py` | [Iridium Toolkit](https://github.com/muccc/iridium-toolkit) | BSD-2-Clause unless a file says otherwise | 8888124 | Yes / yes | None |
+| `iridium-sniffer` | [iridium-sniffer](https://github.com/alphafox02/iridium-sniffer) | GPL-3.0-or-later with voice disabled | 727c1e9 (reader reference) | No / no | Supply a compatible build; the default image omits it. |
+| `js8` | [JS8Call](https://tracker.debian.org/pkg/js8call) | GPL-3.0-or-later project; GPL-3.0-only library files | JS8Call 2.2.0+ds-5+b1 | Yes / yes | None |
+| `js8py` | [JS8Py](https://github.com/jketterl/js8py) | GPL-3.0-or-later | 0.2.0 f7e394b | Yes / yes | The JS8 reader imports this in isolated Python. The image links its verified module into the app interpreter. |
+| `jt9` | [WSJT-X](https://wsjt.sourceforge.io/wsjtx.html) | GPL-3.0-or-later | WSJT-X 3.0.2 | Yes / yes | None |
+| `leandvb` | [LeanSDR](https://github.com/pabr/leansdr) | GPL-3.0-or-later | e6416aa | Yes / yes | None |
+| `lms6Xmod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0 source terms | 1.9.1 (reader reference) | No / no | Supply a compatible build; the default image omits it. |
+| `m10mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0-only source terms | radiosonde_auto_rx 1.9.0 | Yes / yes | None |
+| `m20mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0-only source terms | radiosonde_auto_rx 1.9.0 | Yes / yes | None |
+| `meisei100mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0 source terms | 1.9.1 (reader reference) | No / no | Supply a compatible build; the default image omits it. |
+| `meshcore-phy` | [MeshCoreSniffer PHY](https://github.com/SarahRoseLives/MeshCoreSniffer) | MIT | 99a0590a | Yes / yes | None |
+| `multimon-ng` | [multimon-ng](https://github.com/EliasOenal/multimon-ng) | GPL-3.0-or-later for FLEX and FLEX_NEXT; other file terms apply | 1.6.2 | Yes / yes | FLEX needs the FLEX_NEXT command and phase counts, not only a version banner. |
+| `python3` | [Python](https://www.python.org/) | PSF | 3.15 series (app image) | Yes / yes | The image links the reviewed JS8Py and Iridium parser dependencies into the reader environment. |
+| `rade_rx_iq` | [RADE](https://github.com/freedv/rade_c) | BSD-2-Clause; Opus BSD-3-Clause | e60b1b3 (local recipe) | No / no | The image omits it. Links neural vocoders. See [local build recipes](operator-decoders.md). |
+| `readsb` | [readsb](https://github.com/wiedehopf/readsb) | GPL-3.0-or-later with component notices | 3.16.23 | No / no | Supply a compatible build; the default image omits it. |
+| `redsea` | [Redsea](https://github.com/windytan/redsea) | MIT, ISC and BSD-3-Clause components | 4cc27df (local recipe) | No / no | The image omits it. Consider the terms of the linked libraries. See [local build recipes](operator-decoders.md). |
+| `rs41mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0-only source terms | radiosonde_auto_rx 1.9.0 | Yes / yes | None |
+| `rtl_433` | [rtl_433](https://github.com/merbanan/rtl_433) | GPL-2.0-only combined | 25.12-515-gc7b4bc9a | Yes / yes | Replaces Debian's program. Built without OpenSSL. The banner reports 25.12; the inventory identifies the exact revision. |
+| `satdump` | [SatDump](https://github.com/SatDump/SatDump) | GPL-3.0-only with component notices | 2.0.0-alpha 9fee079 | Yes / yes | None |
+| `satframe` | [SatDump and file-only Aero adapter](https://github.com/SatDump/SatDump) | GPL-3.0-only combined; MIT adapter source | SatDump 9fee079 | Yes / yes | Requires Linux and libseccomp. Stock SatDump is not a substitute. |
+| `welle-cli` | [welle.io](https://github.com/AlbrechtL/welle.io) | GPL-2.0-or-later | 2.7 | No / no | Supply a compatible build; the default image omits it. |
+| `wsprd` | [WSJT-X](https://wsjt.sourceforge.io/wsjtx.html) | GPL-3.0-or-later | WSJT-X 3.0.2 | Yes / yes | None |
 
-These helpers have no standalone mode or harvest reader in this checkout. Presence in a
-candidate payload does not add a reader. In particular, DATV still invokes `ffmpeg`, not the
-renamed video build.
+### Other bundled helpers
 
-| Program | Project | Listed licence | Pin or reference version | Base amd64 / arm64 | Candidate amd64 / arm64 | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| `ffmpeg-video` | [FFmpeg](https://ffmpeg.org/) | GPL build | 8.0.1-3ubuntu2 | No / no | In set / in set | Renamed for video previews. The current DATV reader asks for unqualified `ffmpeg`. |
-| `tetrapol_dump` | [tetrapol-kit](https://github.com/TenGbps/tetrapol-kit) | GPL-2.0 | 8378fec8 with a build and test patch | No / no | In set / in set | Checks TETRAPOL frame type and timing. Neither the built-in TETRAPOL detector nor the TETRA broadcast reader calls it. |
+These helpers are in the default image but have no standalone mode or harvest reader.
+DATV can save checked tables with LeanDVB, but its preview asks for `ffmpeg`, not
+`ffmpeg-video`. The default audio FFmpeg cannot produce that preview.
+
+| Program | Project | Listed licence | Pin or reference version | Default amd64 / arm64 | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `ffmpeg-video` | [FFmpeg](https://ffmpeg.org/) | GPL-2.0-or-later build with codec package terms | 8.0.1-3ubuntu2 | Yes / yes | Separate from the LGPL audio build. The DATV reader invokes `ffmpeg`, not this name. |
+| `tetrapol_dump` | [tetrapol-kit](https://github.com/TenGbps/tetrapol-kit) | GPL-2.0-only | 8378fec8 | Yes / yes | Checks TETRAPOL frame type and timing. Neither the built-in TETRAPOL detector nor the TETRA broadcast reader calls it. |
 
 ## Receiver kits
 
@@ -533,7 +536,7 @@ These kits let the recorder use radio hardware. They do not read signals from a 
 and are not listen modes or harvest channel readers. The base build includes the open
 SDRplay module, not the vendor API library or service.
 
-| Kit | Supports | Vendor terms | Version | Base amd64 / arm64 | Limits |
+| Kit | Supports | Vendor terms | Version | Default amd64 / arm64 | Limits |
 | --- | --- | --- | --- | --- | --- |
 | `sdrplay` | SDRplay receiver | [SDRplay API licence (sdrplay_license.txt), effective 12 January 2021](https://sdrplay.com/hardware-api/) | 3.15.2 | No / no | SDRplay radios only. No clear redistribution right. Section 6 may send device details to SDRplay without notice. Keep the receiving container offline. |
 

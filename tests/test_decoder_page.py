@@ -3,6 +3,7 @@
 import re
 import subprocess
 import sys
+import tomllib
 from collections import Counter
 from pathlib import Path
 
@@ -66,3 +67,22 @@ def test_detector_dependencies_stay_separate():
         assert detector[6].strip() == "Built in"
         [mode] = [row for row in listen if f"`{name}`" in row[2]]
         assert re.findall(r"`([^`]+)`", mode[5]) == list(tools)
+
+
+def test_default_image_programs_match_bundle_inventory():
+    with (ROOT / "deploy/decoder-sources/manifest.toml").open("rb") as source:
+        entries = tomllib.load(source)["programs"]
+    page = PAGE.read_text(encoding="utf-8")
+    programs = page.split("## Outside programs\n")[1].split("## Receiver kits\n")[0]
+    rows = {}
+    for line in programs.splitlines():
+        if line.startswith("| `"):
+            _, name, _project, _licence, pin, included, _notes, _ = line.split("|")
+            name = name.strip(" `")
+            assert name not in rows
+            rows[name] = (pin.strip(), included.strip())
+    for name, entry in entries.items():
+        if entry["result"] == "left out":
+            assert rows[name][1] == "No / no", name
+        else:
+            assert rows[name] == (entry["version"], "Yes / yes"), name

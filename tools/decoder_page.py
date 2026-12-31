@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import io
 import re
+import tomllib
 from collections import defaultdict
 from contextlib import redirect_stdout
 from dataclasses import dataclass
@@ -16,10 +17,13 @@ from airsweeper.listen import MODES
 from airsweeper.listen_devices import FLDIGI, LISTEN_DEVICES
 from airsweeper.packet_protocols import registration
 from airsweeper.taxonomy import load
-from tools.decoder_page_programs import OTHER_CANDIDATE, SOURCES
+from tools.decoder_manifest import programs as manifest_programs
+from tools.decoder_page_programs import OTHER_BUNDLED, SOURCES
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "docs/decoders.md"
+MANIFEST = ROOT / "deploy/decoder-sources/manifest.toml"
+SOURCE_RELEASE = "https://github.com/m7kni/airsweeper/releases/tag/decoder-sources-20261231-7"
 
 
 @dataclass(frozen=True)
@@ -32,7 +36,7 @@ class Detail:
 
 SYNTH = "Synthetic"
 STAND_IN = "Synthetic or stand-in; not an installed decoder check"
-SENSOR_PARITY = "Saved-cut parity in the candidate; not a test of every device"
+SENSOR_TESTS = "Synthetic reader checks; not a test of every device"
 VOICE_SYNC = "Synthetic sync; not a voice result"
 PACKET = "Private packet fields"
 OBS = "Measurements only"
@@ -41,13 +45,13 @@ MODE_NOTES = {
         "Automatic digital voice and APRS",
         "Built-in sync search and APRS; selects the voice chain for the detected mode",
         "Call rows, audio and checked positions",
-        "Synthetic sync and export; candidate voice evidence below",
+        "Synthetic sync and export",
     ),
     "dmr": Detail(
         "Digital Mobile Radio voice",
         "Voice chain; built-in DMR checks can corroborate headers and timing",
         "Call rows, audio, checked data and positions",
-        "Synthetic sync and retry; candidate FME replay",
+        "Synthetic sync and retry checks",
     ),
     "m17": Detail(
         "M17 digital voice",
@@ -65,7 +69,7 @@ MODE_NOTES = {
         "D-STAR digital voice",
         "Voice chain; built-in checks for position timing",
         "Call rows, audio and checked positions",
-        "Synthetic sync; two D-STAR inputs in candidate replay",
+        VOICE_SYNC,
     ),
     "p25-1": Detail(
         "Project 25 Phase 1 voice", "Voice chain; IMBE", "Call rows and audio", VOICE_SYNC
@@ -74,7 +78,7 @@ MODE_NOTES = {
         "Project 25 Phase 2 voice",
         "Voice chain; AMBE; may need system parameters not present in the cut",
         "Call rows and audio",
-        "Synthetic sync; no candidate Phase 2 voice proof",
+        "Synthetic sync; no Phase 2 voice proof",
     ),
     "dpmr": Detail(
         "Digital private mobile radio voice", "Voice chain; AMBE", "Call rows and audio", VOICE_SYNC
@@ -177,7 +181,7 @@ MODE_NOTES = {
         "FLEX paging",
         "Built-in FM and timing; external FLEX_NEXT for page correction and text; built-in idle-frame checks",
         "Pages with phase checks, or checked idle frames",
-        "FLEX reader and phase checks; not a candidate image test",
+        "Fixture tests for reader and phase checks",
     ),
     "viewer-flex": Detail(
         "FLEX page clip in the viewer",
@@ -387,61 +391,61 @@ MODE_NOTES = {
         "Low Rate Picture Transmission",
         "External demodulation and image products; built-in transfer-frame checks",
         "Private weather image and checked frame counts",
-        "Fixture checks; no candidate LRPT proof",
+        "Fixture checks; no image reception proof",
     ),
     "hrpt": Detail(
         "High Resolution Picture Transmission",
         "External demodulation and image products; built-in transfer-frame checks",
         "Private weather image and checked frame counts",
-        "Fixture checks; not a candidate reception test",
+        "Fixture checks; no image reception proof",
     ),
     "inmarsat-c": Detail(
         "Inmarsat-C marine satellite signalling",
         "External PSK demodulation and deframing; built-in Fletcher-16 check and signalling filter",
         "Public signalling fields; no messages or audio",
-        "Fixture checks; Aero comparison does not cover this mode",
+        "Fixture checks; no image reception proof",
     ),
     "inmarsat-aero-1200": Detail(
         "Inmarsat Aero at 1200 bit/s",
         "Choose a known Aero channel; external file-only demodulation on Linux with libseccomp; built-in CRC-16 on complete signal units",
         "Checked unit count and window duration only; no messages, positions or audio",
-        "Synthetic unit checks and Linux stand-ins; one candidate Aero sample compared offline",
+        "Synthetic unit checks and Linux adapter stand-ins",
     ),
     "orbcomm": Detail(
         "ORBCOMM satellite signalling",
         "External STX demodulation and deframing; built-in Fletcher-16 check and signalling filter",
         "Checked signalling fields only",
-        "Fixture checks; no candidate ORBCOMM proof",
+        "Fixture checks; no image reception proof",
     ),
     "iridium": Detail(
         "Iridium satellite signalling",
         "External burst extraction then BCH/parity parser; built-in broadcast filters and limited simplex timing",
         "Checked signalling or measured frame timing; no voice",
-        "Fixture checks; not a candidate reception test",
+        "Fixture checks; no image reception proof",
     ),
     "sat-telemetry": Detail(
         "Amateur satellite telemetry",
         "External SatYAML demodulation and deframing; built-in admission of known checked formats",
         "Checked packet fields or length observations; choose a transmitter",
-        "Fixture checks; not a candidate reception test",
+        "Fixture checks; no image reception proof",
     ),
     "sensor-rtl433": Detail(
         "Short-range sensors and meters",
         "External demodulation and integrity checks; built-in admission and filtering",
         "Checked device readings and measured exceptions",
-        SENSOR_PARITY,
+        SENSOR_TESTS,
     ),
     "tyre-rtl433": Detail(
         "Tyre-pressure sensors",
         "External demodulation and checks; built-in corroboration and a separate BMW Gen 5 path",
         "Typed tyre readings and confidence",
-        SENSOR_PARITY,
+        SENSOR_TESTS,
     ),
     "toyota-tpms": Detail(
         "Toyota tyre-pressure sensors",
         "External demodulation and checks; built-in model filter",
         "Checked tyre fields",
-        SENSOR_PARITY,
+        SENSOR_TESTS,
     ),
     "eurochron": Detail(
         "Eurochron-compatible weather sensors",
@@ -453,7 +457,7 @@ MODE_NOTES = {
         "Delta Dore X3D home devices",
         "External demodulation and integrity checks; built-in model and privacy filter",
         "Checked device fields",
-        SENSOR_PARITY,
+        SENSOR_TESTS,
     ),
     "telemetry-crc8": Detail(
         "Short CRC-8 telemetry",
@@ -791,20 +795,19 @@ def helpers_for(mode: str, readers: set[str]) -> tuple[str, ...]:
     return tuple(name for name in decoder_programs.PROGRAMS if name in used)
 
 
-def image_for(detail: Detail, helpers: tuple[str, ...]) -> str:
+def image_for(detail: Detail, helpers: tuple[str, ...], bundle: dict[str, str]) -> str:
     if not helpers:
         return "Built in"
+    optional = {"dsd-neo", "dsd-pool", "gnuradio-config-info"}
+    if any(
+        name not in bundle and not SOURCES[name].base_image
+        for name in helpers
+        if name not in optional
+    ):
+        return "No; supply missing tools"
     if detail.name.startswith("Digital amateur television"):
-        return "No; LeanDVB is not in the base image"
-    if "fldigi-benchmark" in helpers:
-        return "No; candidate also needs a display"
-    if "rtl_433" in helpers:
-        return "Yes; Debian tool in base recipe"
-    if all(SOURCES[name].image for name in helpers):
-        return "Yes"
-    if all(SOURCES[name].image or SOURCES[name].candidate for name in helpers if name != "dsd-neo"):
-        return "No; candidate tools only"
-    return "No; supply missing tools"
+        return "Yes for tables; no preview with audio FFmpeg"
+    return "Yes"
 
 
 HEAD = """---
@@ -821,12 +824,12 @@ Pick a row to see which part reads your recording and whether you need to supply
 [What airsweeper can recognise](detectors.md) covers sweep recognition and its tests, not proof
 that a reader can extract content. A recording or weak signal can fail to decode even if its type is known.
 
-The **Base image** column describes the default build recipe for both amd64 and arm64. That recipe
-includes the audio-only FFmpeg, Python, Debian's rtl_433 and the MeshCore and ACARS application
-helpers. It does not include the optional candidate bundle. **Candidate** means a helper was selected
-for evaluation, not that it ships or works on both architectures. Run `airsweeper decoder-programs`
-inside the image you use to check what it finds and the versions it knows. This does not test
-reception or guarantee that every dependency works.
+The **Default image** column describes the build recipe for Linux amd64 and arm64. The default build
+includes the 23-program decoder bundle alongside audio-only FFmpeg, Python and the MeshCore and ACARS
+application helpers. Its bundled rtl_433 replaces Debian's program. All 23 bundle entries were checked
+in a local arm64 build as its normal user, with no network or mounts. That does not establish
+publication, amd64 results or reception for every mode. Run `airsweeper decoder-programs` inside
+an image to check the registered programs it finds and the versions it knows.
 
 For local installs, **Built in** means no separate decoder program. Other rows name required
 helpers or explicitly marked alternatives. An explicit adapter does not replace the ordinary mode
@@ -855,15 +858,15 @@ before voice export. Harvest stages WAV before final encoding.
 - `dsd-fme-neo` keeps FME's demodulation, correction and call handling. For AMBE and IMBE it
   uses [mbelib-neo](https://github.com/arancormonk/mbelib-neo) by default. `AIRSWEEPER_VOCODER=legacy`
   selects classic mbelib in that build and in a pool linked the same way. Start a fresh process.
-- `dsd-fme` uses classic [mbelib](https://github.com/szechyjs/mbelib) (ISC, candidate revision `9a04ed5c`)
-  for AMBE and IMBE. M17 uses [Codec2](https://github.com/drowe67/codec2) (LGPL-2.1, candidate library
-  package `1.2.0-4`). The candidate FME builds replace the original D-STAR header reader with an MIT
+- `dsd-fme` uses classic [mbelib](https://github.com/szechyjs/mbelib) (ISC, revision `9a04ed5c`)
+  for AMBE and IMBE. M17 uses [Codec2](https://github.com/drowe67/codec2) (LGPL-2.1-or-later, library
+  package `1.2.0-4`). The bundled FME builds replace the original D-STAR header reader with an MIT
   one. The combined-program licence and codec patent questions are separate.
 - `dsd-neo` is a separate Fusion reader using mbelib-neo, not another name for `dsd-fme-neo`.
   It is tried first for Fusion because it can retain short fragments. It runs outside any FME pool.
 - `dsd-pool` is an explicit Linux launcher for a warm FME build, not the next standalone fallback.
   Set `AIRSWEEPER_HARVEST_DECODER_POOL` for harvest, or choose the pool option for `listen`. A pool
-  uses the decoder and codec it was linked with. The candidate links the Neo build without TETRA
+  uses the decoder and codec it was linked with. The bundled pool links the Neo build without TETRA
   tables. A missing standalone choice leads to the normal missing-tool error; a pool failure does
   not trigger a standalone retry. DMR voice timeouts get one fresh attempt.
 
@@ -871,15 +874,12 @@ Call rows can include an encryption indication, checked position evidence and au
 encrypted call keeps metadata but not audio. An unknown indication stays unknown. Supported new
 readers can put corrected speech frames in the private MP3. The frames are not raw samples or parity.
 
-Candidate checks are offline comparison evidence, not publication proof. Patched FME outputs matched
-264 runs on each architecture, including two D-STAR inputs; the pool matched 8 runs on each. This
-is not P25 Phase 2 voice proof. The sensor tool matched 17 saved cuts on each architecture. A single
-Aero sample was checked through the SatDump-based chain; this says nothing about LRPT or ORBCOMM.
+The image's tool check does not prove Phase 2 voice decoding, or reception on a live call.
 """
 
 
 TABLE = (
-    "| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |",
+    "| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |",
     "| --- | --- | --- | --- | --- | --- | --- | --- |",
 )
 
@@ -897,12 +897,12 @@ def mode_list(modes: list[str]) -> str:
     )
 
 
-def show_rows(rows: dict) -> list[str]:
+def show_rows(rows: dict, bundle: dict[str, str]) -> list[str]:
     lines = [*TABLE]
     for (info, helpers), (modes, readers) in rows.items():
         lines.append(
             f"| {info.name} | {mode_list(modes)} | {code_list(readers)} | {info.stages} | "
-            f"{code_list(helpers)} | {image_for(info, helpers)} | {info.saves} | {info.proof} |"
+            f"{code_list(helpers)} | {image_for(info, helpers, bundle)} | {info.saves} | {info.proof} |"
         )
     return [*lines, ""]
 
@@ -913,7 +913,7 @@ def add_row(rows, info, helpers, modes=(), readers=()):
     row[1].extend(sorted(readers))
 
 
-def mode_tables() -> list[str]:
+def mode_tables(bundle: dict[str, str]) -> list[str]:
     groups = listed_modes()
     aliases = {alias: name for name, alias in MODES.items()}
     harvest = set(decode.registry()) | decode.EXTRA
@@ -954,7 +954,7 @@ def mode_tables() -> list[str]:
             "dme": "DME",
             "nav_ident": "Navigation ident",
         }.get(family, family.replace("_", " ").capitalize())
-        lines += [f"### {title}", "", *show_rows(rows)]
+        lines += [f"### {title}", "", *show_rows(rows, bundle)]
     rows = {}
     for name in sorted(harvest - covered):
         if name in decode.EXTRA:
@@ -974,7 +974,7 @@ def mode_tables() -> list[str]:
             )
             helpers = detector.needs
         add_row(rows, info, helpers, readers=[name])
-    lines += ["### Other harvest readers", "", *show_rows(rows)]
+    lines += ["### Other harvest readers", "", *show_rows(rows, bundle)]
     info = MODE_NOTES["viewer-flex"]
     lines += [
         "### Viewer clip reader",
@@ -986,33 +986,34 @@ def mode_tables() -> list[str]:
     return lines
 
 
-def program_table(names, sources):
+def program_table(names, sources, bundle: dict[str, str]):
     lines = [
-        "| Program | Project | Listed licence | Pin or reference version | Base amd64 / arm64 | Candidate amd64 / arm64 | Notes |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| Program | Project | Listed licence | Pin or reference version | Default amd64 / arm64 | Notes |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
     for name in sorted(names):
         item = sources[name]
         program = decoder_programs.PROGRAMS.get(name)
         licence = (program.licence if program else "") or item.licence
         notes = [item.note] if item.note else []
-        pin = item.pin
+        pin = bundle.get(name, item.pin)
         if program and program.reason:
             notes.append(program.reason)
         if program and program.pin:
             receipt = f"`{program.pin}` (extras receipt)"
             pin = receipt if pin == "No repository pin" else f"{pin}; {receipt}"
-        base = "Yes / yes" if item.image else "No / no"
-        bundle = "In set / in set" if item.candidate else "Not in set / not in set"
+        present = "Yes / yes" if name in bundle or item.base_image else "No / no"
+        if name == "gnuradio-config-info":
+            present = "Runtime dependency; see note"
         lines.append(
-            f"| `{name}` | [{item.project}]({item.url}) | {licence} | {pin} | {base} | {bundle} | {' '.join(notes) or 'None'} |"
+            f"| `{name}` | [{item.project}]({item.url}) | {licence} | {pin} | {present} | {' '.join(notes) or 'None'} |"
         )
     return lines
 
 
 def kit_table(kits: list[decoder_programs.Program]) -> list[str]:
     lines = [
-        "| Kit | Supports | Vendor terms | Version | Base amd64 / arm64 | Limits |",
+        "| Kit | Supports | Vendor terms | Version | Default amd64 / arm64 | Limits |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
     for kit in kits:
@@ -1027,9 +1028,14 @@ def render() -> str:
     programs = decoder_programs.PROGRAMS
     kits = [item for item in programs.values() if item.location == "kit"]
     names = programs.keys() - {kit.name for kit in kits}
-    overlap = programs.keys() & OTHER_CANDIDATE.keys()
-    if names != SOURCES.keys() or overlap:
-        changed = (names ^ SOURCES.keys()) | overlap
+    with MANIFEST.open("rb") as manifest:
+        inventory = manifest_programs(tomllib.load(manifest)["programs"])
+    bundle = {name: row["version"] for name, row in inventory.items() if row["path"] is not None}
+    changed = (names ^ SOURCES.keys()) | (programs.keys() & OTHER_BUNDLED.keys())
+    changed |= (inventory.keys() - names - OTHER_BUNDLED.keys()) | (
+        OTHER_BUNDLED.keys() - bundle.keys()
+    )
+    if changed:
         raise ValueError(
             f"Reconcile public decoder source annotations: {', '.join(sorted(changed))}"
         )
@@ -1055,12 +1061,15 @@ def render() -> str:
         "The [legacy Mode A/C interrogation detector](detectors.md#interrogation) measures pulse timing",
         "during a sweep only. It has no listen mode or harvest channel reader.",
         "",
-        *mode_tables(),
+        *mode_tables(bundle),
         VOICE.format(choices=selection),
         "## Outside programs",
         "",
-        f"See the [third-party notes]({versions_link}) for component terms. A pin describes the candidate",
-        "or named local build, not what is installed. For operator builds with recipes, use",
+        f"The [source release for set 20261231-7]({SOURCE_RELEASE}) covers the bundle on both architectures.",
+        f"See the [third-party notes]({versions_link}) for component terms and how to verify the source archive.",
+        "A version here identifies the bundled or named local build, not what your installed image reports.",
+        "The bundle inventory in the image is `/usr/share/doc/airsweeper/decoder-manifest.json`.",
+        "For operator builds with recipes, use",
         "[Build optional decoders](operator-decoders.md). For other missing tools use the upstream",
         "instructions for your architecture and check the same reader environment.",
         "",
@@ -1068,19 +1077,22 @@ def render() -> str:
         "any action reported for them. The list does not install anything or execute files it finds",
         "through the extras lookup. See [Extra decoder programs](extra-decoders.md) for the one-off",
         "`decoder-programs fetch` command for supported downloads and for manual builds. No service",
-        "downloads tools on startup. Mount the installed folder read-only in each consumer. A usable",
-        "signal decoder extra is selected when there is no installed copy, or when you set the",
-        "override reported by the list command. An unusable extra does not replace an installed copy.",
+        "downloads tools on startup. Mount the installed folder read-only in each consumer.",
         "",
-        *program_table(names, SOURCES),
+        "A ready extra `rtl_433` takes priority without an environment setting. To keep the image's",
+        "copy, move the extra and its version receipt out of the mounted folder. For other signal",
+        "decoders the installed copy wins unless you set the override shown by `list`. An unusable",
+        "extra does not replace an installed copy.",
         "",
-        "### Other helpers in the candidate set",
+        *program_table(names, SOURCES, bundle),
         "",
-        "These helpers have no standalone mode or harvest reader in this checkout. Presence in a",
-        "candidate payload does not add a reader. In particular, DATV still invokes `ffmpeg`, not the",
-        "renamed video build.",
+        "### Other bundled helpers",
         "",
-        *program_table(OTHER_CANDIDATE, OTHER_CANDIDATE),
+        "These helpers are in the default image but have no standalone mode or harvest reader.",
+        "DATV can save checked tables with LeanDVB, but its preview asks for `ffmpeg`, not",
+        "`ffmpeg-video`. The default audio FFmpeg cannot produce that preview.",
+        "",
+        *program_table(OTHER_BUNDLED, OTHER_BUNDLED, bundle),
         "",
         "## Receiver kits",
         "",
