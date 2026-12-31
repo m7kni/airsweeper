@@ -76,6 +76,59 @@ stream_args = { "remote:mtu" = 1400, "remote:window" = 65536 }
         )
 
 
+@pytest.mark.usefixtures("play")
+@pytest.mark.parametrize("mode", ["pinned", "roving", "stream"])
+def test_agent_reduction_metadata(
+    mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from airsweeper import agent
+
+    monkeypatch.setenv("AIRSWEEPER_LOCKS", str(tmp_path / "locks"))
+    path = tmp_path / "radio.toml"
+    args = ["agent", "--configured", "--config", str(path), "--data", str(tmp_path)]
+    if mode == "roving":
+        path.write_text("""[[radio]]
+label = "fixture"
+driver = "sdrplay"
+soapy_driver = "remote"
+allowed_drivers = ["remote"]
+channel = 1
+device_args = { remote = "receiver.invalid", "remote:driver" = "sdrplay" }
+stream_args = { "remote:mtu" = 1400, "remote:window" = 65536 }
+bias_t = false
+agc = true
+gains = { rfgr = 2 }
+""")
+        watch = tmp_path / "watch.toml"
+        watch.write_text("""[[tuner]]
+label = "fixture"
+antenna = "beam"
+[[watch]]
+centre_hz = 50050000
+rate_hz = 2000000
+chunks = 2
+""")
+        args += ["--roving", str(watch)]
+        expected = {"rfgr": 2}
+    else:
+        args += ["--radio", "fixture", "--centre-hz", "50050000", "--rate-hz", "2000000"]
+        if mode == "pinned":
+            args += ["--pinned", "50000000", "50100000", "50050000", "--chunks", "2"]
+            expected = {"rfgr": 0, "ifgr": 40}
+        else:
+            path.write_text(path.read_text() + "gains = { rfgr = 3, ifgr = 22 }\n")
+            monkeypatch.setattr(
+                agent, "_commands", lambda continuous: iter(["record", "read 2", "stop", "quit"])
+            )
+            expected = {"rfgr": 3, "ifgr": 22}
+    assert main(args) == 0
+    (saved,) = (tmp_path / "recordings").glob("*.sigmf-meta")
+    meta = read_meta(saved)
+    assert meta.gain is None, "recorded a placeholder combined gain"
+    assert meta.rf_chain and meta.rf_chain["gains"] == expected
+    assert meta.rf_chain["agc"] is (mode == "roving") and "gain" not in meta.rf_chain
+
+
 def test_default_reductions(play, tmp_path: Path) -> None:
     radio, _ = play
     with closing(sources.open_source(radio)) as source:

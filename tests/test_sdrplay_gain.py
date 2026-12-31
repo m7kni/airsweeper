@@ -48,6 +48,7 @@ def test_numeric_gain_rejected(
         "gains = {rfgr=1, ifgr=19}",
         "gains = {rfgr=0, ifgr=60}",
         "gains = {rfgr=-1, ifgr=40}",
+        "gains = {rfgr=28, ifgr=40}",
         "gains = {rfgr=0.5, ifgr=40}",
         "gains = {rfgr=0, ifgr=40.5}",
         "agc = true\ngains = {rfgr=1, ifgr=40}",
