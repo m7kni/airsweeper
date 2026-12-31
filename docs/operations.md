@@ -672,6 +672,28 @@ pass. Memory covers the largest pass. Check these estimates against a trial
 run. Keep the finished file unchanged on all machines. The release and every byte of the plan determine
 which queue the nodes use.
 
+### Start reading before all scans finish
+
+For a new queue from a SigMF folder, use `airsweeper cluster-plan captures --defer-scan --output jobs.jsonl`.
+This lists inputs and freezes the reader choices without running the examiner.
+Keep the recordings and plan unchanged. Use the same seed, resume and run commands
+as for a [fixed plan](shared-harvest.md). Do not adopt earlier results or use
+this mode for a release move. Check required programs yourself when the readers
+are not known until discovery.
+
+`airsweeper cluster NODE.json status` lists `unscanned` by estimated processing
+seconds (`cost`). Match `ordinal` to the line number in the plan. Workers scan
+large jobs ahead of smaller reads. Each finished scan releases its read straight
+away. A scan with no eligible channels counts as omitted. A failed scan stays
+visible for retry. If the read needs more memory than any eligible node has,
+`ReadCapacity` means to check the limits before retrying. A read retry uses the
+same channel selection.
+
+A node with an `input` hook takes uploads in order of estimated work per byte.
+The hook runs on that node for both scan and read. Cache the upload there to avoid
+copying it twice. The hook must accept a discovery row without a channel list.
+The pre-flight check cannot inspect files the hook has not fetched yet.
+
 ## Check a shared harvest node
 
 Run `airsweeper cluster-check NODE.json` on each machine as the worker user,

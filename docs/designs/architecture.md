@@ -2321,6 +2321,10 @@ after the ordinary search tables.
 ```sql
 CREATE TABLE IF NOT EXISTS radio.harvest_plan(
  plan text PRIMARY KEY, created timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS radio.harvest_scan(
+ plan text REFERENCES radio.harvest_plan, ordinal int CHECK(ordinal>0),
+ band bigint NOT NULL, rate_hz bigint NOT NULL, fetch_bytes bigint NOT NULL CHECK(fetch_bytes>0),
+ entry jsonb, PRIMARY KEY(plan,ordinal));
 CREATE TABLE IF NOT EXISTS radio.harvest_control(
  plan text REFERENCES radio.harvest_plan, node text, mode text NOT NULL CHECK(mode IN ('resume','pause','drain','stop')),
  hold_load boolean NOT NULL DEFAULT false,
@@ -2416,6 +2420,21 @@ the detector declarations and the harvest's channel registry. The type
 mapping in `harvest/readers.py` also selects content and measurement readers.
 Installed programs affect the preview notes only. The planner writes
 the same input that a hand-written plan supplies. Only `seed` installs it.
+
+[Deferred discovery](../operations.md#start-reading-before-all-scans-finish)
+keeps the ordinal and selection policy fixed, not the list of channels. One job
+lease covers one stage. A null scan entry means discovery is still due. The
+supervisor checks the attempt fence and commits the selected channels and read
+admission settings together. An empty selection leaves an empty object and no
+job. Neither a retry nor a reconnect can replace an accepted scan. The worker
+uses the same staging hook and recording lock for each stage.
+
+Before the first scan in a 10 MHz band, budget one second per million samples
+for discovery and one channel per recording second for reading. Subsequent
+scans replace that channel estimate with the band's mean read cost per recording
+second, including silent recordings. Scans win ties with reads. A fetching node
+compares the largest waiting scan with its reads, then chooses the upload with
+the greatest cost per byte and keeps the read on that node.
 
 Use UTF-8 JSON lines in plan order, one distinct original metadata path per
 recording. Ordinals start at one. This example is synthetic.

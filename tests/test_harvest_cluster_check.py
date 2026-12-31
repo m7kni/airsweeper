@@ -1,5 +1,6 @@
 """Read-only node checks with synthetic samples and a stand-in PostgreSQL driver."""
 
+import hashlib
 import json
 import os
 import sys
@@ -103,6 +104,22 @@ def test_check_changes_nothing(node, tmp_path, capsys):
     assert server.read_only and files(tmp_path) == before
     output = capsys.readouterr()
     assert "Ready" in output.out and not output.err
+
+
+def test_check_deferred_plan_before_upload(node, tmp_path, capsys):
+    settings, cfg, server = node
+    assert cli.main(["cluster-plan", str(tmp_path), "--defer-scan"]) == 0
+    manifest = capsys.readouterr().out
+    Path(cfg["plan"]).write_text(manifest)
+    assert cli.main(["cluster-check", str(settings)]) == 0
+    assert hashlib.sha256(b"synthetic\0" + manifest.encode()).hexdigest() in capsys.readouterr().out
+    row = json.loads(manifest)
+    row["metadata"] = str(tmp_path / "remote" / "example.sigmf-meta")
+    Path(cfg["plan"]).write_text(json.dumps(row))
+    assert cli.main(["cluster-check", str(settings)]) == 1
+    settings.write_text(json.dumps(dict(cfg, input="mock:stage")))
+    assert cli.main(["cluster-check", str(settings)]) == 0
+    assert server.read_only
 
 
 def test_check_reports_independent_repairs(node, tmp_path, capsys, monkeypatch):
