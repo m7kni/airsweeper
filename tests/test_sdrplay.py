@@ -70,6 +70,15 @@ stream_args = { "remote:mtu" = 1400, "remote:window" = 65536 }
         )
 
 
+def test_default_reductions(play, tmp_path: Path) -> None:
+    radio, _ = play
+    with closing(sources.open_source(radio)) as source:
+        got = source.capture(50_050_000, 2_000_000, 0.1, 0, tmp_path / "capture")
+    assert got.rf_chain is not None
+    assert got.rf_chain.get("gains") == {"rfgr": 0, "ifgr": 40}
+    assert got.gain is None and "gain" not in got.rf_chain
+
+
 def test_worker_stream_gain_readback(play: tuple[config.Radio, np.ndarray]) -> None:
     radio, _ = play
     with closing(sources.open_source(radio)) as source:
@@ -281,6 +290,7 @@ def test_pair_cli_and_reopen(
         meta = metas[f"tuner-{ch}"]
         assert meta.centre_hz == 50_050_000 + ch * 1_000_000
         assert meta.rf_chain is not None
+        assert meta.gain is None and "gain" not in meta.rf_chain
         assert meta.rf_chain["channel"] == ch
         assert meta.rf_chain["gains"] == {"rfgr": ch + 1, "ifgr": ch + 30}
         assert meta.rf_chain["fm_notch"] == (ch == 1)
