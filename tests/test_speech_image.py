@@ -9,12 +9,52 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tomllib
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
+from packaging.tags import compatible_tags, cpython_tags
+from packaging.utils import parse_wheel_filename
 
 SPEECH = Path("deploy/speech")
+
+
+def test_speech_interpreters(monkeypatch):
+    """Both model installs need compatible CPU wheels, separate from the job interpreter."""
+    stages = {}
+    for line in (SPEECH / "Dockerfile").read_text().splitlines():
+        if line.startswith("FROM "):
+            _, image, _, stage = line.split()
+            stages[stage] = stages.get(image, image)
+    job = stages["runtime"].removeprefix("python:").split("-")[0]
+    assert stages["job"] == stages["runtime"]
+    assert job in SpecifierSet(
+        tomllib.loads(Path("pyproject.toml").read_text())["project"]["requires-python"]
+    )
+
+    monkeypatch.syspath_prepend(str(SPEECH.resolve()))
+    worker = runpy.run_path(str(SPEECH / "service.py"))
+    for stage, lock in (("model", "runtime.lock"), ("prepare", "export.lock")):
+        version = stages[stage].removeprefix("python:").split("-")[0]
+        minor = version.rsplit(".", 1)[0]
+        python = tuple(map(int, minor.split(".")))
+        wheels = [line for line in (SPEECH / lock).read_text().splitlines() if " @ " in line]
+        assert wheels
+        for line in wheels:
+            url = Requirement(line).url
+            assert url
+            path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
+            tags = parse_wheel_filename(Path(path).name)[3]
+            platforms = [tag.platform for tag in tags]
+            supported = set(cpython_tags(python, platforms=platforms))
+            supported.update(compatible_tags(python, platforms=platforms))
+            assert tags & supported, f"{stage} Python incompatible with {lock}"
+        if stage == "model":
+            assert worker["PYTHON"] == f"/opt/model/bin/python{minor}"
 
 
 @pytest.fixture

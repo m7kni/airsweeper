@@ -54,7 +54,8 @@ def _tree(image: Path, arch: str) -> tuple[Path, Path]:
         "sha256_arm64": js8_digest,
         "sha256_jsc_map_pickle": sha256(pickle_bytes).hexdigest(),
     }
-    programs["dsd-neo"] = {"result": "left out", "path": None}
+    for name in ("ardopcf", "dsd-neo"):
+        programs[name] = {"result": "left out", "path": None}
     manifest = image / "manifest.json"
     manifest.write_text(
         json.dumps({"programs": programs, "format": 1, "layout": "/opt/decoders"}),
@@ -155,7 +156,14 @@ def test_rejects_js8py_layout_aliased_to_other_copy(tmp_path):
 
 @pytest.mark.parametrize(
     ("entry", "target"),
-    [("dsd-neo", None), ("libmbe-neo.so.2", "missing-target"), ("alias.so", "libmbe-neo.so.2.1")],
+    [
+        ("ardopcf", None),
+        ("alias", "../bin/ardopcf"),
+        ("dsd-neo", None),
+        ("alias", "/usr/bin/dsd-neo"),
+        ("libmbe-neo.so.2", "missing-target"),
+        ("alias.so", "libmbe-neo.so.2.1"),
+    ],
 )
 def test_rejects_excluded_entries_not_in_selection(tmp_path, entry, target):
     root, manifest = _tree(tmp_path, "amd64")
@@ -165,6 +173,15 @@ def test_rejects_excluded_entries_not_in_selection(tmp_path, entry, target):
     else:
         found.symlink_to(target)
     _reject(_check(tmp_path, manifest), "excluded decoder entry", entry)
+
+
+@pytest.mark.parametrize("name", ["ardopcf", "dsd-neo"])
+def test_rejects_excluded_program_selected_under_another_path(tmp_path, name):
+    _, manifest = _tree(tmp_path, "amd64")
+    data = json.loads(manifest.read_bytes())
+    data["programs"][name] = data["programs"].pop("invented")
+    manifest.write_text(json.dumps(data))
+    _reject(_check(tmp_path, manifest), "excluded decoder selected", name)
 
 
 @pytest.mark.parametrize(

@@ -97,9 +97,15 @@ python -m airsweeper.continuous --data "$work" --destination "$work/out" \
 
 Expect four compressed pairs. To load them into a search copy, [point incremental ingest at the destination](ingest.md#connect-a-continuous-recorder). Each watch gives the centre in Hz and the duration in seconds. Omit `--passes` to repeat until stopped. Set a free space reserve before recording for long periods. The storage limits apply separately to local recordings and the destination. Use a dedicated local data folder and an existing destination that supports hard links and directory sync.
 
-The recorder verifies the samples before publishing the description. It removes its own local pair only after verifying the destination. If the destination is unavailable, the recorder keeps completed pairs locally until the local limit stops capture. Run the same command with `--passes 0` to retry delivery without recording. Keep the `continuous` folder and its receipts together. If a receipt is missing or the recording changed, the recorder stops rather than taking ownership. Preserve the files for inspection.
+The radios can start the next watch while one worker compresses and delivers finished recordings. Allow local space for all radios, the waiting recordings and a compression draft. When space runs short, the recorder pauses to let delivery catch up. If there is still too little room, a fixed number of passes ends with an error. A repeating run waits and retries.
 
-Watch `radio.job.files.waiting` for undelivered recordings and `radio.job.disk.free` for free local bytes. `radio.job.clipped.values` counts individual I and Q values at or above 0.985 of full scale in magnitude. `radio.job.lost.samples` counts gaps that the receiver can quantify. Both counts accumulate across attempts for the life of the process. A receiver that reports only a failure can understate loss. Point `--temperature-file` at a sensor that returns millidegrees Celsius to report the last successful reading as `radio.job.temperature` in degrees Celsius. These readings were checked with invented samples and a simulated sensor, not hardware.
+On SIGINT or SIGTERM the recorder stops taking new samples and waits for delivery of completed recordings. A slow destination can delay exit. The worker verifies the samples before publishing the description. It removes its own local pair only after verifying the destination. If the destination is unavailable, completed pairs stay on local disk. Run the same command with `--passes 0` to retry delivery without recording. Keep the `continuous` folder and its receipts together. If a receipt is missing or the recording changed, the recorder stops rather than taking ownership. Preserve the files for inspection.
+
+For receivers that deliver samples by callback, the recorder can queue a second of raw samples plus one block, up to 64 MiB or 4,096 blocks per radio. At 10 million samples per second with 16-bit I and Q, a one-second pause in writing uses about 40 MB. A longer pause can still lose a watch. The live display keeps its shorter queue.
+
+If a receiver reports a gap or stops supplying samples during a watch, the recorder discards that watch. It delivers complete recordings from the other radios and advances to the next watch. A repeating run waits one second after a round with a rejection. A fixed run finishes its scheduled watches and exits with status 1 if it rejected any. If `rejected_watches` keeps rising, check the receiver and its connection. Errors opening or configuring a radio still stop the run.
+
+Watch `radio.job.files.waiting` for undelivered recordings and `radio.job.disk.free` for free local bytes. `radio.job.clipped.values` counts individual I and Q values at or above 0.985 of full scale in magnitude. `radio.job.watches.rejected` counts failed watches since startup. If a gap has no measured length, the recorder prints `lost_samples=unknown` for that watch and increments `radio.job.loss.unknown`. It stops reporting `radio.job.lost.samples` until restart because the total is no longer known. Point `--temperature-file` at a sensor that returns millidegrees Celsius to report the last successful reading as `radio.job.temperature` in degrees Celsius. These readings were checked with invented samples and a simulated sensor, not hardware.
 
 ## Relay harvest snapshots
 
@@ -208,8 +214,9 @@ Program names match the `radio.program` label. In the table, **SDK** means any p
 | `radio.job.heartbeat.age` | seconds | Shared harvest | Time since the oldest running claim heartbeat on this node. Not charted: the dashboard uses process heartbeats and per-slot progress to show which process or worker has stalled. |
 | `radio.job.input.wait` | seconds | `radio-harvest` | Age of the longest current input read in the process. |
 | `radio.job.load.delay` | seconds | Shared harvest | Age of the oldest accepted result on this node that has not been loaded. |
+| `radio.job.loss.unknown` | watches | Continuous recorder | Rejected watches with no measured loss count since startup. |
 | `radio.job.lost` | events | SDK | Telemetry events lost in the airsweeper dispatcher. |
-| `radio.job.lost.samples` | samples | Continuous recorder | Samples the receivers reported lost since startup. Excludes gaps of unknown length. |
+| `radio.job.lost.samples` | samples | Continuous recorder | Samples the receivers reported lost since startup, only while the total is known. |
 | `radio.job.memory` | bytes | SDK on Linux | Resident memory of the process. |
 | `radio.job.paused` | flag (0 or 1) | Local and shared harvest | 1 when paused, otherwise 0. |
 | `radio.job.temperature` | degrees Celsius | Continuous recorder | Last successful reading from the configured temperature sensor. |
@@ -225,6 +232,7 @@ Program names match the `radio.program` label. In the table, **SDK** means any p
 | `radio.job.seconds.waiting` | seconds | Shared harvest, Search | Remaining plan cost for shared harvest. Search sync reports time since its SQLite database or write-ahead log changed. |
 | `radio.job.speed` | ratio | SDK after processing input; also Shared harvest and Transcription (OpenVINO) | Input seconds per elapsed second, or plan cost completed per elapsed second for shared harvest. |
 | `radio.job.stage.duration` | seconds | SDK, for finished jobs | Histogram of time spent in each stage. |
+| `radio.job.watches.rejected` | watches | Continuous recorder | Watches discarded after a receiver read failure or gap since startup. |
 | `radio.job.worker.last_progress` | Unix seconds | Local and shared harvest | Timestamp of last progress, adjusted to exclude pauses. The dashboard shows age per slot and ignores zero, which marks a retired slot. |
 
 Structured log event names start with `radio.`. They include `start`, `phase`, `progress`, `slow`, `retry`, `skip`, `failure`, `file_done`, `finish`, `child`, `queue`, `reader` and `reader_error` when applicable. Reader summaries can carry `radio.decoder.version`, `radio.decoder.build`, `radio.results`, `radio.duration`, `radio.calls`, `radio.checks.passed` and `radio.checks.failed`. A phase change triggers `progress` immediately. Regular checks report changes in completed files or calls and send a heartbeat every five minutes if nothing changes. The gauges still update at every check.

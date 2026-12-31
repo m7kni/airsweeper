@@ -488,6 +488,12 @@ file outside that list stops the whole transaction. Admit only additive changes 
 writers can tolerate. Keep reloads, large index builds and irreversible changes offline.
 Readiness still checks the committed result with the ordinary service roles.
 
+For each migration, state in the pull request whether it runs automatically online or
+requires a manual upgrade. Explain how it stays compatible with the previous commit on
+`main` when services restart in either order. Describe how to recover after a failed
+upgrade. Include the commands and results that prove compatibility and recovery on a
+throwaway database with invented data.
+
 Start with a new database, not one with untracked tables or a name-only migration history.
 Keep the original database, recordings and sidecars separate. Run the loader, then the viewer
 migration before starting an editable viewer. On later releases, add numbered SQL files in
@@ -634,13 +640,33 @@ and [Settings](../configuration.md). The following notes describe departures fro
     their own instead of going through multimon-ng, so the image does not carry it.
 *   **Sources.** There is no file source: `import` does that job. Each driver, not the survey, skips the first 50 ms after
     tuning. The [radio configuration](../radios.md#explicit-modules) can select a SoapySDR module and RX channel.
-    Explicit modules record native CS16. `RadioInfo.full_scale` lets gain tests, live processing and SigMF
+    HackRF records native CS8 and other explicit modules record native CS16. `RadioInfo.full_scale` lets gain tests, live processing and SigMF
     readers normalise that same representation. Automatic bladeRF discovery retains CF32. A locked Soapy
     source also offers a continuous session of normalised complex samples. The SDRplay driver isolates even
     discovery in a child. A missed reply deadline ends the session rather than blocking the recorder.
     Explicit Airspy HF+, HydraSDR and ka9q sources feed bounded queues. Native callbacks copy device memory
     before returning. The RTP source only joins a configured multicast channel and never controls radiod.
     The planner treats the HF+ tuning gap and the fixed RTP centre as constraints.
+*   **Receiver safety.** Only receive streams are opened. Power on a shared aerial feed can damage another
+    receiver. Configuration rejects requests for power. Airspy switches it off on open. SDRplay and HackRF
+    must accept an explicit off write and report off before use, including after reopening. HackRF also
+    needs a positive acknowledgement from the module because the stock module can cache a failed write.
+    Setting its receive gain by stage keeps the amplifier off. These checks are not a voltage measurement.
+*   **Paired acquisition.** A local RSPduo defaults to one tuner (`ST`). Selecting `DT` on both entries
+    lets [record-duo](../radios.md#both-rspduo-tuners) use one parent service lock and one child owning
+    the device. The normal supervisor would start competing recorders, so `run` and `record` reject that
+    pair. Both channels share a rate and filter width. The child configures both before activating separate
+    receive streams. Each reader keeps its own samples, settings, clock and gaps. This does not guarantee
+    sample alignment. The parent publishes a directory of two SigMF recordings by renaming a temporary
+    directory only after both finish. A failed stream or worker timeout ends the command without publishing
+    the unfinished pair. Completed pairs remain outside the catalogue until [import](../operations.md#import-recordings).
+    This path has no automatic retry or catalogue space management. With [viewer control](../radios.md#change-rspduo-mode-from-operations),
+    the recorder closes the source after each visit and reopens it with a locally configured profile.
+    The viewer reads the current and requested modes and writes only a choice for the next visit.
+    A local file lock marks a running recorder. A separate lock serialises changes, each with a fresh
+    revision to reject stale requests. Neither labels nor driver arguments enter this directory or API.
+    The shared device is not two independent agent slots. Evidence is from synthetic samples and a
+    driver stand-in, not a radio or a packaged image.
 *   **Lost samples.** A steady clock checks every driver, and Airspy's own count is used as well. Only a delay that never
     goes away again counts as loss, so nothing is said about the last second. The metadata holds the total and each known
     place, and the page shows them. A rate that is more than 10% off is an error. A radio may be asked for a rate that it
@@ -1319,7 +1345,8 @@ It reports known gaps even when the loss is too small to cause a retry.
 | RTL-SDR | `rtl_sdr` as a subprocess; it reports no drops, so only the clock tells | librtlsdr is GPL, so it stays outside our process | two sticks on hardware |
 | bladeRF | SoapySDR 0.8 C API through ctypes | receive only, with the Debian bladeRF module | generated IQ through a stand-in, untested on a real radio |
 | HF+ and HydraSDR | native libraries | separate receiver controls and tuning ranges | stand-ins only |
-| Other SoapySDR modules and SDRplay | explicit module selection | avoid probing arbitrary devices and networks | stand-ins only |
+| HackRF and SDRplay | local SoapySDR modules | native integer samples and receiver-specific controls | stand-ins only |
+| Other SoapySDR modules | explicit module selection | avoid probing arbitrary devices and networks | stand-ins only |
 | ka9q | existing radiod channel | tuning stays with the sender | generated samples only |
 | File | supported SigMF recordings | import, and re-running old data | tests in CI |
 | Synthetic | the generators in this repository | demo, tests, benchmark | tests in CI |
@@ -1335,8 +1362,8 @@ the kernel shows to share the lock. What the lock file says is a hint for messag
 See [Use live radio](../viewer/live.md).
 
 Debian's SoapySDR Python binding needs the system interpreter. The C API lets the recorder use the library already
-in the image without a second Python. Discovery selects only bladeRF, so the native drivers keep their radios.
-The module normalises its 12-bit samples to floating point. It reports an overflow on the next read without a
+in the image without a second Python. [Local discovery](../radios.md#explicit-modules) names specific modules
+so the native drivers keep their radios. The default bladeRF path normalises its 12-bit samples to floating point. It reports an overflow on the next read without a
 count, so the recorder checks one extra sample and rejects the attempt on overflow.
 
 Gain is picked per radio and slice with short test captures at several settings: the lowest gain that is within 1 dB of
@@ -1608,7 +1635,7 @@ range and time that the file really holds.
 
 ### Storing samples
 
-New recordings are written as the radio gives them (Airspy 16-bit, RTL-SDR unsigned 8-bit, bladeRF 32-bit float). The archive step compresses
+New recordings use the selected source format (Airspy and SDRplay signed 16-bit, RTL-SDR unsigned 8-bit, HackRF signed 8-bit, default bladeRF 32-bit float). The archive step compresses
 them with zstd at level 1, in independent one-second frames with an index, so any second can be read without the rest.
 
 A 16-bit recording is also scaled to 8 bits when that loses almost nothing. The scale is chosen so that the quiet floor

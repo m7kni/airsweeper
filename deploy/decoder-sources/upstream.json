@@ -22,6 +22,11 @@
       "sha256": "0877d528fdbab426f2a10ca0bcc14fc091eefe6ea95ddd74bae975ab7397d33f",
       "components": ["dsd-fme", "dsd-fme-neo", "dsd-pool"]
     },
+    "pffft-neo.tgz": {
+      "url": "https://codeload.github.com/arancormonk/pffft-neo/tar.gz/e8596da7ce2b28b325b3224bf95bcf88427aefbb",
+      "sha256": "db95437f1deb7022cc5c551a35743e94635c6bf9e1124c6ab710a7ba727a7c09",
+      "components": ["dsd-fme-neo", "dsd-pool"]
+    },
     "mbeneo.tgz": {
       "url": "https://codeload.github.com/arancormonk/mbelib-neo/legacy.tar.gz/9366601040556d1ccd65996ba98343bcc7971065",
       "sha256": "bc62b64672880555ca6e714068fa3efdf21df581e20fe000c65f1697fd6088f6",
@@ -86,6 +91,11 @@
       "url": "https://codeload.github.com/merbanan/rtl_433/legacy.tar.gz/c7b4bc9a4bd333b304b8cf8f92625f74a63ae9de",
       "sha256": "909769e8ef5ceb33b1346cb8d36daa40ac029c74c8fd50cd234ed5d44118c6dd",
       "components": ["rtl_433"]
+    },
+    "fonts-roboto_0~20170802.orig.tar.xz": {
+      "url": "https://deb.debian.org/debian/pool/main/f/fonts-roboto/fonts-roboto_0~20170802.orig.tar.xz",
+      "sha256": "28729751815fa424282f9e534ac21ce11313969b67bb4ab278268fdcb23967e1",
+      "components": ["satdump", "satframe"]
     },
     "satdump.tgz": {
       "url": "https://codeload.github.com/SatDump/SatDump/legacy.tar.gz/9fee0793c7d42bea2d401d330422e18c33c126fa",

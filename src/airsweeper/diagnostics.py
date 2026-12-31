@@ -202,6 +202,10 @@ def run_program(command, *, check, restarted=False, **kwargs):
     """Time one invocation. Only the allowlisted executable and exit status leave here."""
     import subprocess
 
+    from airsweeper.decoder_programs import command_for
+
+    if kwargs.get("executable") is None:
+        command = command_for(command)
     job = reader_job.get()
     if job is None and (active := current()):
         job = active.job

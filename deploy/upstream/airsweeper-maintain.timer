@@ -1,0 +1,9 @@
+[Unit]
+Description=Maintain the airsweeper search copy weekly
+
+[Timer]
+OnCalendar=Sun *-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

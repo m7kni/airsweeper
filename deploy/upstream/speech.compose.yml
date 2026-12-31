@@ -1,0 +1,19 @@
+# Add to compose.yml only on the Intel speech host. See README.md.
+services:
+  db:
+    networks:
+      default: {}
+      speech-db:
+        aliases: [speech-postgres]
+
+  speech-intel:
+    extends:
+      file: ../speech/compose.yml
+      service: speech-intel
+    profiles: [speech]
+    labels:
+      com.centurylinklabs.watchtower.enable: "${SPEECH_WATCHTOWER_ENABLE:-false}"
+
+networks:
+  speech-db:
+    internal: true

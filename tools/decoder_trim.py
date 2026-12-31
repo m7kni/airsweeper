@@ -20,7 +20,8 @@ EXCLUSIONS = {
     "mbeneo.tgz": ("src/tetra",),
     "satdump.tgz": ("resources/fonts", "resources/themes", "resources/icon.png"),
 }
-FONT = "resources/fonts/font.ttf"
+SATDUMP_FONT = "resources/fonts/font.ttf"
+FONT_SUFFIXES = (".ttf", ".otf", ".ttc", ".otc", ".woff", ".woff2", ".eot", ".bdf", ".pcf")
 
 
 def unique(pairs):
@@ -49,7 +50,6 @@ def repack(source: tarfile.TarFile, target: tarfile.TarFile, name: str) -> list[
             or ":" in member.name
             or relative in seen
             or (member.isfile() and relative in directories)
-            or (member.isdir() and relative == FONT)
             or member.type not in (tarfile.REGTYPE, tarfile.DIRTYPE)
             or member.sparse is not None
             or member.size < 0
@@ -65,12 +65,12 @@ def repack(source: tarfile.TarFile, target: tarfile.TarFile, name: str) -> list[
             directories.add(parent)
         if member.isfile():
             files.add(relative)
-        if relative not in (FONT, "resources/fonts") and any(
-            relative == path or relative.startswith(path + "/") for path in EXCLUSIONS[name]
-        ):
+        if any(relative == path or relative.startswith(path + "/") for path in EXCLUSIONS[name]):
             if member.isfile():
                 omitted.append(relative)
             continue
+        if name == "satdump.tgz" and relative.lower().endswith(FONT_SUFFIXES):
+            raise ValueError(f"unexpected font in {name}")
         # Rebuild headers rather than carrying arbitrary PAX metadata into the release.
         clean = tarfile.TarInfo(member.name)
         clean.type = member.type
@@ -79,7 +79,7 @@ def repack(source: tarfile.TarFile, target: tarfile.TarFile, name: str) -> list[
         target.addfile(clean, source.extractfile(member) if member.isfile() else None)
     if not all(any(p == x or p.startswith(x + "/") for p in omitted) for x in EXCLUSIONS[name]):
         raise ValueError(f"expected exclusions missing in {name}")
-    if name == "satdump.tgz" and FONT not in seen:
+    if name == "satdump.tgz" and SATDUMP_FONT not in omitted:
         raise ValueError("missing SatDump font")
     return sorted(omitted)
 

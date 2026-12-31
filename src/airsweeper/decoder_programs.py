@@ -12,9 +12,18 @@ from shutil import which
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from airsweeper import diagnostics
+from airsweeper import decoder_extra, diagnostics
 from airsweeper.decoder_process import execute
 from airsweeper.listen_devices import FAMILIES, FLDIGI
+
+
+@dataclass(frozen=True, slots=True)
+class Download:
+    """A publisher's pinned file for an explicit installer only."""
+
+    version: str
+    url: str
+    sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +35,15 @@ class Program:
     version_args: tuple[str, ...] = ()
     banner: str = ""
     location: Literal["path", "sonde", "script", "pool", "module"] = "path"
+    licence: str = ""
+    reason: str = ""
+    expected_version: str = ""
+    download: Download | None = None
+
+    @property
+    def pin(self) -> str | None:
+        """The receipt to expect, not evidence of the installed version."""
+        return self.download.version if self.download else self.expected_version or None
 
 
 def _listen(*modes: str) -> tuple[str, ...]:
@@ -51,9 +69,21 @@ _GNU_RADIO = ("packet-iridium", "packet-sat-telemetry")
 PROGRAMS = {
     item.name: item
     for item in (
-        Program("ardopcf", _listen("ardop")),
+        Program(
+            "ardopcf",
+            _listen("ardop"),
+            licence="MIT project, check third-party terms",
+            reason="Not cleared for redistribution with all its components.",
+            expected_version="1.0.4.1.3",
+        ),
         Program("atest", _listen(*(mode for mode in _AMATEUR if mode.startswith("packet-")))),
-        Program("dsd-neo", _listen("ysf")),
+        Program(
+            "dsd-neo",
+            _listen("ysf"),
+            licence="GPL-3.0-or-later contributions, separate component terms",
+            reason="The reference source includes a non-commercial component.",
+            expected_version="56d5405c2af950d1ed4210a639c648fbb45b15b5",
+        ),
         Program("dsd-fme-neo", tuple(name for name in _DSD if name != "listen-m17")),
         Program("dsd-fme", _DSD),
         Program("dsd-pool", _DSD, location="pool"),
@@ -95,6 +125,7 @@ PROGRAMS = {
         Program("wsprd", _listen("wspr")),
         Program("multimon-ng", (*_packet("flex"), "viewer-flex")),
         Program("satdump", _packet("hrpt", "lrpt", "inmarsat-c", "orbcomm")),
+        Program("satframe", _packet("inmarsat-aero-1200")),
         Program(
             "rtl_433",
             (
@@ -160,11 +191,8 @@ def configured_target(name: str) -> str:
             return name
 
 
-def find(name: str, *, path: str | None = None, readable_script: bool = False) -> str | None:
-    """Find an executable, or resolve the Iridium script for execution by Python."""
-    item = PROGRAMS.get(name)
-    if item is None:
-        return which(name, path=path)
+def _installed(item: Program, path: str | None, readable_script: bool) -> str | None:
+    name = item.name
     target = configured_target(name)
     match item.location:
         case "sonde":
@@ -213,7 +241,7 @@ def _probe(executable: Path, args: tuple[str, ...]) -> bytes:
     return b"\n".join((result.stdout, result.stderr))
 
 
-def _version(item: Program, executable: Path) -> str | None:
+def _receipt(executable: Path) -> str | None:
     sidecar = executable.with_name(executable.name + ".version")
     # The receipt describes the selected launcher or executable, not another copy on PATH.
     try:
@@ -226,6 +254,12 @@ def _version(item: Program, executable: Path) -> str | None:
                 return token
     except OSError, UnicodeError:
         pass
+    return None
+
+
+def _version(item: Program, executable: Path) -> str | None:
+    if receipt := _receipt(executable):
+        return receipt
     if item.version_args:
         banner = _probe(executable, item.version_args).decode("ascii", errors="replace")
         if match := re.search(
@@ -235,25 +269,111 @@ def _version(item: Program, executable: Path) -> str | None:
     return None
 
 
-def inventory() -> dict:
+def _override(item: Program) -> str:
+    return "AIRSWEEPER_PREFER_" + re.sub("[^A-Z0-9]", "_", item.name.upper())
+
+
+def lookup_variables() -> set[str]:
+    """Limit worker preflight overrides to settings read by program selection."""
+    return {
+        "PATH",
+        "IRIDIUM_PARSER",
+        "AUTORX_DIR",
+        HARVEST_POOL_VARIABLE,
+        decoder_extra.DIRECTORY_VARIABLE,
+        *(_override(item) for item in PROGRAMS.values()),
+    }
+
+
+def _extra(item: Program, readable_script: bool) -> tuple[str | None, str, str | None]:
+    if item.location == "module":
+        return None, "missing", None
+    target, state = decoder_extra.inspect(
+        item.name, script=item.location == "script" and readable_script
+    )
+    if not target:
+        return None, state, None
+    receipt = target.with_name(target.name + ".version")
+    if receipt.is_symlink():
+        return None, "wrong_version", None
+    version = _receipt(target)
+    if (receipt.exists() and not version) or (version and item.pin and version != item.pin):
+        return None, "wrong_version", version
+    return str(target), state, version
+
+
+def _prefer_extra(item: Program, installed: str | None) -> bool:
+    return not installed or os.getenv(_override(item)) == "1"
+
+
+def find(name: str, *, path: str | None = None, readable_script: bool = False) -> str | None:
+    """Keep installed precedence unless the operator opts into a usable extra copy."""
+    item = PROGRAMS.get(name)
+    if not item:
+        return which(name, path=path)
+    installed = _installed(item, path, readable_script)
+    if not _prefer_extra(item, installed):
+        return installed
+    return _extra(item, readable_script)[0] or installed
+
+
+def command_for(command: list[str]) -> list[str]:
+    """Resolve registered bare decoder names only, leaving explicit commands alone."""
+    if (
+        command
+        and (item := PROGRAMS.get(command[0]))
+        and _prefer_extra(item, _installed(item, None, False))
+    ):
+        target = _extra(item, False)[0]
+        if target:
+            return [target, *command[1:]]
+    return command
+
+
+def inventory(*, extras_only: bool = False) -> dict:
     """Report local presence and exact versions when known, without disclosing paths or logs."""
     rows = []
     for name, item in sorted(PROGRAMS.items()):
-        target = find("python3" if item.location == "module" else name, readable_script=True)
+        extra, state, receipt = _extra(item, True)
+        if extras_only and not item.reason and state == "missing":
+            continue
+        installed = _installed(
+            PROGRAMS["python3"] if item.location == "module" else item, None, True
+        )
+        override = _override(item)
+        selected = extra if _prefer_extra(item, installed) else None
+        target = selected or installed
         version = None
-        if target and item.location == "module":
+        if selected:
+            version = receipt
+        elif target and item.location == "module":
             found, _, raw = _probe(Path(target), ("-I", "-c", _MODULE_PROBE)).partition(b"\n")
             target = target if found == b"present" else None
             token = raw.decode("ascii", errors="replace").strip()
             version = token if re.fullmatch(_VERSION, token) else None
         elif target:
             version = _version(item, Path(target))
+        action = decoder_extra.ACTIONS[state]
+        if extra and not selected:
+            action = f"Set {override}=1 to use the extra copy."
+        elif installed and state == "missing":
+            action = decoder_extra.ACTIONS["ready"]
+        elif selected and item.pin and not receipt:
+            action = "Check the version manually or add a .version receipt."
         rows.append(
             {
                 "program": name,
                 "availability": "present" if target else "missing",
                 "version": version,
                 "readers": sorted(item.readers),
+                "source": "extra" if selected else "installed" if target else "missing",
+                "extra_state": state,
+                "extra_version": receipt,
+                "expected_version": item.pin,
+                "licence": item.licence or None,
+                "reason": item.reason or None,
+                "override": override,
+                "action": action,
             }
         )
     return {"architecture": platform.machine(), "programs": rows}
