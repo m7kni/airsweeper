@@ -1939,7 +1939,7 @@ class CheckedFsk:
     """Identify empirical packet formats by timing, line code and check alone."""
 
     name = "fsk-checks"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = tuple(fsk_checks.RATES)
     needs: tuple[str, ...] = ()
@@ -1970,6 +1970,9 @@ class CheckedFsk:
                             "check": frame.check,
                         },
                         content=(frame.body,),
+                        covers=(subject.candidate.low_hz, subject.candidate.high_hz)
+                        if mode == "fsk-9600-crc8"
+                        else None,
                     )
                     break
 
@@ -1981,7 +1984,7 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 15
+    version = 16
     scope: Literal["slice"] = "slice"
     types = (
         *PACKETS,

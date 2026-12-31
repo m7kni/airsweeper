@@ -14,7 +14,7 @@ _SPLIT = SplitShortRange()
 
 class Fsk24100:
     name = MODE
-    version = 1
+    version = 2
     types = (MODE,)
     scope: Literal["slice"] = "slice"
     needs: tuple[str, ...] = ()
@@ -60,6 +60,7 @@ class Fsk24100:
                         },
                         content=(frame.body,),
                         candidate=c,
+                        covers=(c.low_hz, c.high_hz),
                     )
                     found.append(c.centre_hz)
                     break
