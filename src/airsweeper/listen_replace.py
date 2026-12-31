@@ -106,7 +106,7 @@ def _publish(pg, recording_id, decoders):
             SELECT r.eid,'transcript',r.t,r.hz,r.pid,h.body,h.body_hash
             FROM pg_temp.ready r JOIN harvest_transcript h USING(event_key)
             WHERE kind='call' AND v->>'encrypted'='0'
-            AND EXISTS(SELECT FROM event WHERE id=r.eid AND NOT encrypted)
+            AND EXISTS(SELECT FROM event WHERE id=r.eid AND NOT encrypted OFFSET 0)
             AND NOT EXISTS(SELECT FROM transcript t WHERE t.event_key=r.event_key)
             ON CONFLICT(event_id,part) DO NOTHING""")
     evidence._summarise(pg, recording_id)
