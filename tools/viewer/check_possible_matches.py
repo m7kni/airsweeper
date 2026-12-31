@@ -40,24 +40,34 @@ def catalogue(page: Page, folder: Folder) -> list[tuple[str, int]]:
 
 def repeated_key(viewer: Viewer, hz: int) -> tuple[str, str, str]:
     """Make two calls with the same key, time and frequency in different recordings."""
-    key, original = viewer.pg.execute(
-        """SELECT e.event_key,r.uid FROM event e JOIN recording r ON r.id=e.recording_id
+    # The runner starts from a plain copy. Use the same uniqueness rule as a dedicated
+    # replica's hot event table so both items are addressable by their real, repeated UID.
+    viewer.pg.execute(
+        "DROP INDEX radio.event_uid; CREATE UNIQUE INDEX event_uid ON event(uid,recording_id)"
+    )
+    source, key, original = viewer.pg.execute(
+        """SELECT e.id,e.event_key,r.uid FROM event e JOIN recording r ON r.id=e.recording_id
         WHERE e.kind='call' AND e.freq_hz=%s""",
         (hz,),
     ).fetchone()
+    # These are marker calls, with a known lack of playable sound.
+    viewer.pg.execute("UPDATE call SET status='no audio' WHERE event_id=%s", (source,))
     duplicate_id, duplicate = viewer.pg.execute(
         """INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
         VALUES(gen_random_uuid(),'linked-marker','example',%s,2,%s,128000) RETURNING id,uid""",
         (START, hz),
     ).fetchone()
     viewer.pg.execute(
-        """INSERT INTO event(t,freq_hz,uid,event_key_bytes,recording_id,decoder_id,
-                             protocol_id,kind,checked,seconds)
-        SELECT e.t,e.freq_hz,gen_random_uuid(),e.event_key_bytes,%s,e.decoder_id,
-               e.protocol_id,e.kind,e.checked,e.seconds
-        FROM event e JOIN recording r ON r.id=e.recording_id
-        WHERE e.event_key=%s AND r.uid=%s""",
-        (duplicate_id, key, original),
+        """WITH added AS (
+            INSERT INTO event(t,freq_hz,uid,event_key_bytes,recording_id,decoder_id,
+                              protocol_id,kind,checked,seconds)
+            SELECT t,freq_hz,uid,event_key_bytes,%(recording)s,decoder_id,
+                   protocol_id,kind,checked,seconds FROM event WHERE id=%(source)s RETURNING id
+        ) INSERT INTO call(event_id,status,observed_encrypted,observed_available,
+                           historical_reason,restricted)
+        SELECT added.id,c.status,c.observed_encrypted,c.observed_available,c.historical_reason,c.restricted
+        FROM added CROSS JOIN call c WHERE c.event_id=%(source)s""",
+        {"recording": duplicate_id, "source": source},
     )
     return key, duplicate.hex, original.hex
 
@@ -66,7 +76,8 @@ def open_call(page: Page, activate: Callable[[], None], key: str, recording: str
     with page.expect_response(lambda r: urlsplit(r.url).path == f"/api/v1/items/{key}") as seen:
         activate()
     reply = seen.value.json()
-    assert (reply["kind"], reply["key"], reply["recording"]) == ("call", key, recording)
+    assert seen.value.ok, reply
+    assert (reply.get("kind"), reply.get("key"), reply.get("recording")) == ("call", key, recording)
     expect(page.get_by_role("heading", name="Calls", level=1)).to_be_visible()
     expect(page.get_by_role("list", name="Calls in time order")).to_be_visible()
 
@@ -74,7 +85,9 @@ def open_call(page: Page, activate: Callable[[], None], key: str, recording: str
 def call_links(table: Locator) -> Locator:
     rows = table.get_by_role("row").filter(has_text="Possible match")
     links = rows.get_by_role("link")
-    assert links.count() == rows.count() > 0, "Possible matches must offer one call link per row"
+    assert rows.count() and all(row.get_by_role("link").count() == 1 for row in rows.all()), (
+        "Possible matches must offer one call link per row"
+    )
     assert all((link.get_attribute("href") or "").startswith("#/calls?") for link in links.all())
     return links
 
@@ -133,6 +146,10 @@ def check(page: Page, viewer: Viewer) -> None:
     assert all(row.endswith("\t1.0 s\tam") for row in rows), rows
     assert not any("/items/" in url for url in paths), "Looking for matches must not open calls"
     call_links(found)
+    assert all(set(r) == {"t", "freq_hz", "seconds", "type", "item"} for r in result["calls"])
+    assert [{k: v for k, v in r.items() if k != "item"} for r in result["calls"]] == old_result[
+        "calls"
+    ]
     twins = found.get_by_role("row").filter(has_text=LAST).get_by_role("link")
     expect(twins).to_have_count(2)
     for row, recording in enumerate((duplicate, original)):
