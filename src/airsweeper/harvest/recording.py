@@ -45,7 +45,7 @@ def prepare(cfg, entry, folder):
     return hook(cfg["input"])(entry, cfg) if cfg.get("input") else nullcontext()
 
 
-def record(cfg, entry, folder, target, *, journal=None):
+def record(cfg, entry, folder, target, *, journal=None, exchange=None, helper=0):
     """Use the ordinary recording contract without sending large Python results over IPC."""
     processor = hook(cfg["processor"]) if cfg.get("processor") else decode.scan
     source = Path(entry["metadata"])
@@ -72,13 +72,23 @@ def record(cfg, entry, folder, target, *, journal=None):
                 journal.mkdir(mode=0o700, parents=True, exist_ok=True)
                 for name in ("marks", "checks"):
                     (journal / name).mkdir(mode=0o700, exist_ok=True)
-                decoding = replace(work, folder=journal, checkpoint=True, raise_scan_errors=True)
+                decoding = replace(
+                    work,
+                    folder=journal,
+                    checkpoint=True,
+                    raise_scan_errors=True,
+                    exchange=exchange,
+                    helper=helper,
+                )
             rows, errors, seconds, checksum = processor(decoding, task.token)
             if errors:
                 failed = ReadersFailed(errors)
                 for name, reason in failed.readers:
                     task.reader_failed(name, reason)
                 raise failed
+            if helper:
+                task.finish(seconds=seconds)
+                return
             if journal:
                 for name in ("marks", "checks", "audio"):
                     if (journal / name).is_dir():
@@ -108,6 +118,11 @@ def execute(root: Path):
     """Recover a sealed spool without reading the input or re-running a decoder."""
     spec = progress.read(root / "attempt.json")
     cfg = spec["settings"]
+    if spec["lease"].get("part"):
+        # Helpers never lock or write the recording owner's journal.
+        with tempfile.TemporaryDirectory(dir=root) as temp:
+            _execute(root, cfg, spec, Path(temp) / "journal")
+        return
     journal = root.parent / "marks" / str(spec["lease"]["ordinal"]) / "result"
     journal.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # A sleeping worker may outlive its lease. Keep the same ordinal lock through
@@ -120,7 +135,10 @@ def execute(root: Path):
 def _execute(root, cfg, spec, journal):
     target = Path(spec["target"])
     entry = json.loads((root / "input.jsonl").read_bytes())
-    folder = root / "result"
+    helper = spec["lease"].get("part", 0)
+    folder = journal.parent / "result" if helper else root / "result"
+    if helper:
+        progress.write(folder.parent / "input.jsonl", entry)
     with (root / "clock").open("w+b") as out:
         out.truncate(16)
         decode._clock = memoryview(mmap.mmap(out.fileno(), 16)).cast("d")
@@ -140,7 +158,17 @@ def _execute(root, cfg, spec, journal):
                 source=__file__,
                 decoders=set(decode.registry()) | decode.EXTRA,
             )
-            record(cfg, entry, folder, target, journal=journal)
+            record(
+                cfg,
+                entry,
+                folder,
+                target,
+                journal=journal,
+                exchange=root if spec.get("coordinate") else None,
+                helper=helper,
+            )
+            if helper:
+                return
     for retry in range(5):
         try:
             digest = bundles.publish(folder, target, cfg["result_floor_bytes"])

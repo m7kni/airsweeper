@@ -139,7 +139,7 @@ def _files(row, root):
                 yield root / "intervals" / (cut["name"] + suffix)
 
 
-def save_pass(part, work, rows, seconds, digest, source_digest=None):
+def save_pass(part, work, rows, seconds, digest, source_digest=None, *, neighbours=None):
     """Commit a whole bank atomically, one minute at a time. Zero is the joined result."""
     current = _current.get()
     if current is None:
@@ -151,6 +151,15 @@ def save_pass(part, work, rows, seconds, digest, source_digest=None):
             # The joined result replaces all provisional passes in one transaction.
             db.execute("delete from results")
             db.execute("delete from passes")
+            db.execute("delete from batches where key glob 'trace:*'")
+        elif neighbours is not None:
+            # Window keys are hex or shared:hex. Keep reduced traces as private
+            # binary batches in the same transaction as their pass receipt.
+            tunes = {r.tuning: i for r, i in indices.items()}
+            for (tune, first), trace in neighbours.traces.items():
+                if tune in tunes:
+                    key = f"trace:{part}:{tunes[tune]}:{first}:{hashlib.sha256(trace).hexdigest()}"
+                    db.execute("insert into batches values(?,?)", (key, memoryview(trace)))
         for (request, minute), row in rows.items():
             media = []
             for file in _files(row, root if part else work.folder):
@@ -170,12 +179,31 @@ def save_pass(part, work, rows, seconds, digest, source_digest=None):
         db.execute("insert into passes values(?,?,?,?)", (part, seconds, digest, source_digest))
 
 
-def load_pass(part, work):
-    """Restore private results only inside the matching recording's staging context."""
+def restore(data):
+    """Restore the types lost in the private JSON representation."""
     from airsweeper.model import Certainty
 
     from .decode import Result
 
+    row = Result(**json.loads(data))
+    row.certainty = Certainty(row.certainty)
+    row.rejections = Counter(row.rejections)
+    row.output = [(kind, item) for kind, item in row.output]
+    row.restrictions = [(start, stop) for start, stop in row.restrictions]
+    row.attempts = [(a, b, c, state) for a, b, c, state in row.attempts]
+    return row
+
+
+def completed_parts():
+    current = _current.get()
+    if current is None:
+        raise ValueError("missing private journal")
+    db, _, _ = current
+    return [part for (part,) in db.execute("select id from passes")]
+
+
+def load_pass(part, work, *, neighbours=None):
+    """Restore private results only inside the matching recording's staging context."""
     current = _current.get()
     if current is None:
         return None
@@ -187,20 +215,32 @@ def load_pass(part, work):
     for index, minute, data, media in db.execute(
         "select request,minute,data,media from results where part=? order by rowid", (part,)
     ):
-        row = Result(**json.loads(data))
-        row.certainty = Certainty(row.certainty)
-        row.rejections = Counter(row.rejections)
-        row.output = [(kind, item) for kind, item in row.output]
-        row.restrictions = [(start, stop) for start, stop in row.restrictions]
-        row.attempts = [(a, b, c, state) for a, b, c, state in row.attempts]
+        row = restore(data)
         for file, expected in zip(
             _files(row, root if part else work.folder), json.loads(media), strict=True
         ):
             if not valid(file, expected):
                 raise ValueError("missing or damaged pass media")
         rows[work.requests[index], minute] = row
-    if {req for req, _ in rows} != set(work.requests):
+    required = {r for r in work.requests if r.decoder != "widechirp"}
+    if required != {req for req, _ in rows}:
         raise ValueError("incomplete channel pass checkpoint")
+    if part and neighbours is not None:
+        import numpy as np
+
+        for key, data in db.execute(
+            "select key,result from batches where key glob ?", (f"trace:{part}:*",)
+        ):
+            _, _, request, first, digest = key.split(":")
+            tune = work.requests[int(request)].tuning
+            if (
+                tune not in neighbours.needed
+                or len(data) > neighbours.remaining
+                or hashlib.sha256(data).hexdigest() != digest
+            ):
+                raise ValueError("invalid neighbour trace")
+            neighbours.traces[tune, int(first)] = np.frombuffer(data, dtype=np.int8)
+            neighbours.remaining -= len(data)
     return rows, {}, *saved
 
 

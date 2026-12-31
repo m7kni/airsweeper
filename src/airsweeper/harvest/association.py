@@ -73,7 +73,7 @@ def _near(a, b, centre):
 
 
 class Neighbours:
-    """Keep compact frequency traces local to the worker, outside its output and checkpoints."""
+    """Keep compact frequency traces private until the recording join."""
 
     def __init__(self, work):
         self.rate = work.meta.rate_hz
@@ -104,7 +104,7 @@ class Neighbours:
         lead = step // 4
         phase = np.angle(iq[lead::step] * iq[:-lead:step].conj())
         # 100 Hz per unit. Compare in absolute Hz after applying the two
-        # tuning offsets. Never persist even this reduced discriminator.
+        # tuning offsets. Only the private pass journal may store this trace.
         trace = np.rint(phase * (250 / (2 * np.pi))).astype(np.int8)
         self.traces[tune, first] = trace
         self.remaining -= trace.nbytes

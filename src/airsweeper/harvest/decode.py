@@ -47,7 +47,7 @@ from . import (
 )
 from . import calls as assembly
 from .bursts import BurstPass
-from .stream import IQ, Tuning, passes, windows
+from .stream import IQ, PowerBuffer, Tuning, passes, windows
 
 
 def packet_modules() -> dict[str, str]:
@@ -577,6 +577,8 @@ class Work:
     checkpoint: bool = False
     gate_sensors: bool = False
     raise_scan_errors: bool = False
+    exchange: Path | None = None
+    helper: int = 0
 
 
 @dataclass
@@ -728,7 +730,9 @@ def _accelerated(work: Work, observer: BurstPass):
             observer.sink(work.path, work.meta, batch, eof if pending.tell() == end else None)
 
 
-def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None, *, on_mobile=None):
+def source(
+    work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None, *, on_mobile=None, scratch=None
+):
     if not work.saved:
         minimum = _minimums(work.requests, work.meta.rate_hz)
         if isinstance(work.observer, BurstPass) and work.observer.backend is not None:
@@ -750,6 +754,7 @@ def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None, *, on_
                 tunings,
                 on_bytes,
                 minimum=minimum,
+                scratch=scratch,
                 on_disk=on_disk,
                 on_iq=observed if observe is not None or on_mobile is not None else None,
                 job=job,
@@ -885,6 +890,8 @@ def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, s
             )
         except _ScanFailure as exc:
             return {}, dict.fromkeys(work.requests, str(exc)), 0, None
+        if work.helper:
+            return rows, errors, elapsed, digest
         # Only now is every reading of a call known, and no audio has left the staging folder yet.
         # They are compared as the store will write them, where a run of headers is one row.
         heard = defaultdict(list)
@@ -961,8 +968,7 @@ def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, s
                     publish_pair(staging, work, cut)
         neighbours.join(rows)
         if len(groups) > 1 and not errors:
-            # The final (narrow) bank owns the join. Its frequency traces
-            # never enter the journal, only the finished result does.
+            # Replace provisional passes and their private traces atomically.
             checkpoint.save_pass(0, work, rows, elapsed, digest)
         return rows, errors, elapsed, digest
 
@@ -1033,17 +1039,45 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
         for r in work.requests
         if r.decoder in DECLARED or r.decoder == "dvbt-tps"
     )
+    from . import pass_exchange
+
+    scratch = PowerBuffer()
     for index, group in enumerate(groups, 1):
+        if work.helper and work.helper != index:
+            continue
         part = replace(
             work,
             requests=tuple(r for r in work.requests if r.tuning in group),
             observer=work.observer if index == 1 else None,
             protected=work.protected + declared,
         )
-        saved = checkpoint.load_pass(index, part)
-        found, failed, seconds, checksum, source_digest = saved or _scan(
-            part, parent, staging, pool, width, neighbours, voice_decoder, source_digest
+        saved = checkpoint.load_pass(index, part, neighbours=neighbours)
+        restored = saved
+        if work.exchange and not work.helper and index > 1:
+            restored = pass_exchange.receive(
+                work.exchange, staging, part, index, len(groups), source_digest, neighbours, saved
+            )
+        found, failed, seconds, checksum, actual = restored or _scan(
+            part,
+            parent,
+            staging,
+            pool,
+            width,
+            neighbours,
+            voice_decoder,
+            source_digest,
+            scratch=scratch,
         )
+        if work.helper and work.exchange:
+            if not failed and stamp == input_stamp(work.path, work.meta):
+                pass_exchange.publish(
+                    work.exchange, staging, part, found, seconds, neighbours, actual
+                )
+            return found, failed, seconds, checksum
+        if index == 1:
+            digest, source_digest = checksum, actual
+        elif actual != source_digest:
+            raise RecordingError("recording changed between channel passes")
         if stamp != input_stamp(work.path, work.meta):
             raise RecordingError("recording changed between channel passes")
         # A pass with only failed readers still consumed its share of the input.
@@ -1051,10 +1085,10 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
         # A retired reader also completes its tuning without producing rows.
         retired = {r.tuning for r in part.requests if r.decoder == "widechirp"}
         covered.update({r.tuning for r, _ in found} | {r.tuning for r in failed} | retired)
-        if index == 1:
-            digest = checksum
-        if not saved and not failed and index < len(groups):
-            checkpoint.save_pass(index, part, found, seconds, digest, source_digest)
+        if not saved and not failed:
+            checkpoint.save_pass(
+                index, part, found, seconds, digest, source_digest, neighbours=neighbours
+            )
         elapsed = max(elapsed, seconds)
         errors.update(failed)
         rows.update(found)
@@ -1075,6 +1109,8 @@ def _scan(
     neighbours,
     voice_decoder,
     source_digest: str | None = None,
+    *,
+    scratch: PowerBuffer | None = None,
 ) -> tuple[Results, Errors, float, str | None, str | None]:
     job = telemetry.start(parent=parent, kind="worker")
     rows: Results = {}
@@ -1119,7 +1155,8 @@ def _scan(
             for r in work.requests
             if r.decoder in DECLARED or r.decoder == "dvbt-tps"
         )
-        disk = hashlib.sha256() if identify else None
+        # Every retained pass must read the same bytes, even on a different node.
+        disk = hashlib.sha256() if work.retain and not work.saved else None
         retained = {(c["hz"], c["width"], c["start"]): c for c in work.saved}
         histories = {}
         sensor_history: dict[Request, events.SensorOverlap] = defaultdict(events.SensorOverlap)
@@ -1243,6 +1280,7 @@ def _scan(
             disk.update if disk else None,
             job,
             on_mobile=on_mobile if searching else None,
+            scratch=scratch,
         )
         joins = {
             r: assembly.Calls(meta, staging)

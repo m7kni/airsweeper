@@ -135,6 +135,7 @@ def _new_schema(conn: Connection, schema: str) -> bool:
             "harvest_transcript",
             "harvest_job",
             "harvest_scan",
+            "harvest_pass",
             "harvest_move",
             "harvest_selection",
             "harvest_winner",
