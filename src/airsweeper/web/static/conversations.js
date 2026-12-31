@@ -225,7 +225,7 @@ export function conversations(view, el, get, current) {
       if (error.status === 404) {
         problem.replaceChildren(el("section", { class: "panel" },
           el("h2", {}, "Conversations are not set up"),
-          el("p", {}, "Connect a private call store to search and play recorded calls."),
+          el("p", {}, "To search and play recorded conversations, open Calls in the viewer."),
           el("details", {}, el("summary", {}, "Set up the call store"),
             el("p", {}, "Set conversation_database or conversation_dsn_file under [web] in config.toml and restart the server.")),
           el("a", { href: "#/" }, "Back to Spectrum")));

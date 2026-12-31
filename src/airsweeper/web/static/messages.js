@@ -36,7 +36,15 @@ export async function messages(view, el, get, table, current) {
         items.map(row => ({ cells: [row.utc.replace("T", " ").replace(/\.0+Z$/, ""), row.mode, String(row.hz), row.check,
           Object.entries(row.fields).map(([key, value]) => `${key}: ${value}`).join(" · ")] })))));
     } catch (error) {
-      if (current() && mine === turn) status.textContent = error.message;
+      if (!current() || mine !== turn) return;
+      if (error.status === 404) {
+        view.replaceChildren(el("section", { class: "panel" }, el("h1", {}, "Messages have moved"),
+          el("p", {}, "In the viewer, open Messages and data, then Protocol reports. Choose Checked and clear to filter reports."),
+          el("p", {}, "For satellite images, open Pictures."),
+          el("a", { href: "#/" }, "Back to Spectrum")));
+      } else {
+        status.textContent = error.message;
+      }
     }
   }
   form.addEventListener("submit", event => { event.preventDefault(); load(); });

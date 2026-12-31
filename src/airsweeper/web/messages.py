@@ -125,6 +125,14 @@ def routes(folder):
     rendering = threading.Lock()
 
     def handle(request):
+        if "name" in request.path_params and (not feed or not root):
+            return JSONResponse(
+                {
+                    "error": "Pictures have moved. Open Pictures in the viewer. "
+                    "Old links need AIRSWEEPER_MESSAGES and AIRSWEEPER_PICTURES."
+                },
+                404,
+            )
         if not feed:
             return JSONResponse(
                 {"error": "Set AIRSWEEPER_MESSAGES to a private Messages snapshot."}, 404
