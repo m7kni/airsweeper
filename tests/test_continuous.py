@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import signal
 
 import pytest
@@ -173,6 +174,86 @@ def test_low_disk_floor_before_capture(command, tmp_path, monkeypatch):
     settings.write_text(settings.read_text().replace("reserve_gb = 0.0", "reserve_gb = 0.001"))
     assert continuous.main([*command, "--passes", "1"]) == 1
     assert not list((tmp_path / "continuous" / "recordings").iterdir())
+
+
+def test_only_retire_owned_pairs(command, tmp_path):
+    assert continuous.main([*command, "--passes", "1"]) == 1
+    spool = tmp_path / "continuous" / "recordings"
+    other = tmp_path / "other"
+    other.mkdir()
+    shutil.copyfile(tmp_path / "config.toml", other / "config.toml")
+    assert continuous.main(["--data", str(other), *command[2:], "--passes", "0"]) == 0
+    unrelated = other / "continuous" / "recordings"
+    for path in spool.glob("*.sigmf-*"):
+        shutil.copyfile(path, unrelated / path.name)
+    out = tmp_path / "out"
+    out.mkdir()
+    result = continuous.main(["--data", str(other), *command[2:], "--passes", "0"])
+    assert _read(unrelated) == PAIR, "unrelated pairs must stay in the spool"
+    assert result == 1 and not _read(out)
+
+
+def test_replaced_source_survives_handoff(command, tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    spool = tmp_path / "continuous" / "recordings"
+    link = os.link
+    changed = []
+
+    def replace_after_copy(source, target):
+        link(source, target)
+        if target.parent == out and target.suffix == ".sigmf-meta":
+            data = spool / target.with_suffix(".sigmf-data.zst").name
+            replacement = tmp_path / "replacement"
+            replacement.write_bytes(b"replacement samples")
+            replacement.replace(data)
+            changed.append(data)
+
+    monkeypatch.setattr(os, "link", replace_after_copy)
+    result = continuous.main([*command, "--passes", "1"])
+    assert changed and all(p.exists() for p in changed), "changed source must survive"
+    assert all(p.read_bytes() == b"replacement samples" for p in changed)
+    assert result == 1
+
+
+def test_export_numeric_recorder_health(command, tmp_path, monkeypatch):
+    from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+    from opentelemetry.sdk.metrics.export import MetricExportResult
+
+    readings = {}
+
+    def export(self, metrics_data, **kwargs):
+        for resource in metrics_data.resource_metrics:
+            for scope in resource.scope_metrics:
+                for metric in scope.metrics:
+                    for point in metric.data.data_points:
+                        readings[metric.name] = (point.value, dict(point.attributes))
+        return MetricExportResult.SUCCESS
+
+    monkeypatch.setattr(OTLPMetricExporter, "export", export)
+    for key in list(os.environ):
+        if key.startswith("OTEL_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://example.invalid/metrics")
+    monkeypatch.setenv("AIRSWEEPER_RECORDER_NAME", "unused-alias")
+    sensor = tmp_path / "sensor"
+    sensor.write_text("-4500")
+    settings = tmp_path / "config.toml"
+    settings.write_text(settings.read_text().replace("gain = 0", "gain = 20"))
+    args = [*command[:4], "--watch", "113600000", "0.5", "--temperature-file", str(sensor)]
+    assert continuous.main([*args, "--passes", "2"]) == 1  # no share
+    assert "radio.job.clipped.values" in readings, "export continuous recorder health"
+    assert readings["radio.job.clipped.values"][0] == 8000
+    assert readings["radio.job.lost.samples"][0] == 0
+    assert readings["radio.job.temperature"][0] == -4.5
+    assert readings["radio.job.files.waiting"][0] == 2
+    assert readings["radio.job.disk.free"][0] > 0
+    assert not any(key.startswith("radio.recorder.") for key in readings)
+    for name in ("clipped.values", "lost.samples", "temperature"):
+        assert readings["radio.job." + name][1] == {
+            "radio.program": "radio-recorder",
+            "radio.role": "main",
+        }
 
 
 def test_refuse_existing_recordings(command, tmp_path):
