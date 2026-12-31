@@ -332,6 +332,7 @@ def readings(monkeypatch):
     readings = {}
 
     def export(self, metrics_data, **kwargs):
+        readings.clear()  # inspect the latest export, not a previous exact total
         for resource in metrics_data.resource_metrics:
             for scope in resource.scope_metrics:
                 for metric in scope.metrics:
@@ -404,7 +405,14 @@ def test_terminal_loss_spares_other_watches(command, tmp_path, monkeypatch, read
     assert "radio.job.lost.samples" not in readings
 
 
+def _terminate():
+    handler = signal.getsignal(signal.SIGTERM)
+    assert callable(handler)
+    handler(signal.SIGTERM, None)
+
+
 def test_unbounded_loss_advances_and_stops(command, tmp_path, monkeypatch):
+    monkeypatch.delattr(os, "setxattr", raising=False)
     out = tmp_path / "out"
     out.mkdir()
     read = synthetic_session._Session.__next__
@@ -415,7 +423,7 @@ def test_unbounded_loss_advances_and_stops(command, tmp_path, monkeypatch):
         attempts.append(chunk.config.centre_hz)
         assert len(attempts) <= 3
         if len(attempts) == 3:
-            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            _terminate()
         if len(attempts) != 2:
             raise SourceError("invented interruption")
         return chunk
@@ -430,8 +438,8 @@ def test_unbounded_loss_advances_and_stops(command, tmp_path, monkeypatch):
 def test_permanent_loss_waits_for_stop(command, tmp_path, monkeypatch):
     class StopDuringWait(Event):
         def wait(self, timeout=None):
-            assert 0 < timeout <= 60
-            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            assert timeout is not None and 0 < timeout <= 60
+            _terminate()
             return self.is_set()
 
     attempts = 0
@@ -465,6 +473,14 @@ def test_count_known_gap(command, tmp_path, monkeypatch, readings, capsys):
     assert readings["radio.job.lost.samples"][0] == 17
     assert readings["radio.job.loss.unknown"][0] == 0
     assert readings["radio.job.watches.rejected"][0] == 1
+
+
+def test_receiver_setup_failure_is_fatal(command, tmp_path, capsys):
+    settings = tmp_path / "config.toml"
+    settings.write_text(settings.read_text().replace("gain = 0", "gain = 30"))
+    assert continuous.main([*command, "--passes", "1"]) == 1
+    output = capsys.readouterr()
+    assert "gain" in output.err and "rejected_watches" not in output.out
 
 
 def test_refuse_existing_recordings(command, tmp_path):
