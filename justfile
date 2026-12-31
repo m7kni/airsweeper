@@ -307,6 +307,17 @@ image-decoders tag="airsweeper:dev":
     docker run --rm --network none --pull never --mount "type=bind,src=$PWD/tools/check_decoders.py,dst=/check_decoders.py,readonly" \
         --entrypoint python {{ quote(tag) }} /check_decoders.py
 
+# Exercise every candidate in the local release image, without devices, mounts or pulls.
+[group('build')]
+[script("bash")]
+image-decoder-samples tag="airsweeper:dev":
+    set -euo pipefail
+    inventory=$(just decoder-manifest | uv run --locked --offline python -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["programs"]))')
+    docker run --rm -i --network none --pull never --read-only --tmpfs /tmp:size=512m \
+        --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 3g \
+        --env HOME=/tmp --env OPENBLAS_NUM_THREADS=1 --env MALLOC_ARENA_MAX=2 \
+        --entrypoint python {{ quote(tag) }} -I - "$inventory" < tools/decoder_samples.py
+
 # Build on each native platform with only the tiny local decoder fixture.
 [group('build')]
 [script("bash")]
