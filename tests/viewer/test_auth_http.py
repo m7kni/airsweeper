@@ -109,6 +109,24 @@ def test_cli_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: None
             assert other.get("/", headers={"X-Viewer": "operator"}).status_code == 401
 
 
+def test_extra_decoder_inventory_requires_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    path = "/api/v1/operations/decoders"
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(tmp_path / "extras"))
+    app = _start(tmp_path, monkeypatch, PROXY)
+    with _client(app) as client:
+        assert client.get(path).status_code == 401
+        client.headers["X-Viewer"] = "guest"
+        assert client.get("/api/v1/openapi.json").status_code == 200
+        for method in ("GET", "HEAD"):
+            assert client.request(method, path).status_code == 403, (
+                "Inventory requires owner access"
+            )
+        client.headers["X-Viewer"] = "operator"
+        assert client.head(path).status_code == 200
+        assert client.get(path).status_code == 200
+        assert client.post(path, json={}, headers=ORIGIN).status_code == 405
+
+
 def test_local_maintenance_checks_database_settings_with_auth(tmp_path: Path, capsys):
     path = tmp_path / "settings.toml"
     path.write_text("[viewer]\nread_dsn_file = 'read.dsn'\n" + PROXY)
