@@ -431,13 +431,22 @@ def test_the_states_of_a_count(
 ) -> None:
     exact = total(client, q="kettle")["count"]
 
+    class BusyClock(walk.Clock):
+        @property
+        def left(self) -> float:
+            # Charge each request for 30 ms of setup without sleeping.
+            return super().left - 0.03
+
+    monkeypatch.setattr(search, "Clock", BusyClock)
+
     async def go(conn: Any) -> list[dict[str, Any]]:
         found, after = [], None
-        while True:
+        for _ in range(200):
             found.append(await search.count(conn, parse("kettle")[0], after, seconds=0.07))
             after = found[-1]["after"]
             if not after:
                 return found
+        raise AssertionError("count did not finish after slow setup")
 
     states = world.run(go)
     assert states[0]["state"] == "working"
