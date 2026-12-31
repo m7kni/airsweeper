@@ -88,6 +88,38 @@ def test_release_sensor(bundle, monkeypatch, tmp_path):
         samples.selected("rtl_433", candidate)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the release image uses Linux inotify")
+def test_fldigi_display_launcher(bundle, tmp_path, monkeypatch):
+    name = "fldigi-benchmark"
+    wrapper = tmp_path / "usr/local/bin" / name
+    wrapper.parent.mkdir(parents=True)
+    monkeypatch.setattr(samples, "FLDIGI_LAUNCHER", wrapper, raising=False)
+    monkeypatch.setenv("PATH", f"{wrapper.parent}:{tmp_path}/bin")
+    monkeypatch.setattr(samples, "CASES", {samples.files: (name,)})
+    inventory = {name: {"result": "candidate", "path": f"tools/bin/{name}"}}
+    benchmark = """
+assert Path(sys.argv[sys.argv.index('--benchmark-input') + 1]).read_bytes()
+Path(sys.argv[sys.argv.index('--benchmark-output') + 1]).touch()
+"""
+    bundle(name, benchmark)
+    launcher = tmp_path / "bin" / name
+    wrapper.write_text(f"#!{sys.executable}\nimport runpy\nrunpy.run_path({str(launcher)!r})")
+    wrapper.chmod(0o700)
+    assert samples.main(inventory) == 0
+    impostor = tmp_path / "airsweeper/bin" / name
+    wrapper.rename(impostor)
+    monkeypatch.setenv("PATH", str(impostor.parent))
+    assert samples.main(inventory) == 1
+    monkeypatch.setenv("PATH", str(wrapper.parent))
+    wrapper.symlink_to(impostor)
+    assert samples.main(inventory) == 1
+    wrapper.unlink()
+    # Reading the input and creating the output without opening the payload must fail.
+    wrapper.write_text(f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n{benchmark}")
+    wrapper.chmod(0o700)
+    assert samples.main(inventory) == 1
+
+
 def test_image_lookup(bundle, tmp_path, monkeypatch):
     # The app's Python comes before the decoder launchers. Never substitute a
     # second Python just for the sample, or a missing reader import would pass.
