@@ -964,7 +964,8 @@ def test_a_match_in_a_copy_shows_its_words(world: World, client: TestClient) -> 
     )
     catch_up(world)
     [card] = listed(client, q="copper")
-    assert listed(client, q="copper", sort="longest") == [card]
+    assert "matching_seconds" not in card
+    assert listed(client, q="copper", sort="longest") == [card | {"matching_seconds": 4.0}]
     assert card["key"] == copy["key"] and copy["key"] not in members(card)
     assert (card["calls"], card["matching"]) == (4, 1)
     start, end = card["found"]["at"]
