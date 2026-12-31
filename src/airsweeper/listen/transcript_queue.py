@@ -48,16 +48,29 @@ def register(pg, version: str, general: str = Automatic.model, backend: str = "o
             ("atc-whisper", list(_AIR)),
             (general, sorted(AUDIBLE.difference(_AIR))),
         ):
-            # Routing is shared. Only the reading itself names the version that made it.
-            versions = {} if model == "atc-whisper" and backend == "nvidia" else {backend: version}
+            # Earlier Intel workers only wrote the version column. Keep that
+            # route visible to old readers regardless of worker start order.
+            previous = pg.execute(
+                """SELECT source,version,settings FROM transcript_model
+                WHERE model=%s AND source IN ('openvino','nvidia','speech')""",
+                (model,),
+            ).fetchone()
+            versions = {}
+            if previous:
+                source, registered, versions = previous
+                if source != "speech":
+                    versions[source] = registered
+            if backend != "nvidia" or model != "atc-whisper":
+                versions[backend] = version
+            # NVIDIA alone still advertises waiting ATC work, not a CUDA reading.
+            source = next((name for name in ("openvino", "nvidia") if name in versions), "speech")
             pg.execute(
-                """INSERT INTO transcript_model AS m VALUES(%s,'shared',%s,%s,now(),'speech')
+                """INSERT INTO transcript_model AS m VALUES(%s,%s,%s,%s,now(),%s)
                 ON CONFLICT(model) DO UPDATE SET version=excluded.version,protocols=excluded.protocols,
-                settings=(CASE WHEN m.source='speech' THEN m.settings ELSE '{}'::jsonb END)
-                    || excluded.settings,run_started=excluded.run_started,source=excluded.source
-                WHERE (m.protocols,m.source) IS DISTINCT FROM (excluded.protocols,excluded.source)
-                    OR NOT m.settings @> excluded.settings""",
-                (model, protocols, json.dumps(versions)),
+                settings=excluded.settings,run_started=excluded.run_started,source=excluded.source
+                WHERE (m.version,m.protocols,m.settings,m.source) IS DISTINCT FROM
+                      (excluded.version,excluded.protocols,excluded.settings,excluded.source)""",
+                (model, versions.get(source, "shared"), protocols, json.dumps(versions), source),
             )
 
 
