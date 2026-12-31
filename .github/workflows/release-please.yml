@@ -38,6 +38,33 @@ jobs:
           token: ${{ steps.app.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+      # Notes too long for the pull request go on their own branch. Release Please
+      # keeps one byte of each character there, so the warning sign before BREAKING
+      # CHANGES is not UTF-8 and the leak scan of every branch refuses the file.
+      # The next release reads this file for its notes.
+      - name: Save long release notes as UTF-8
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BRANCH: release-please--branches--main--release-notes
+        run: |
+          api="repos/$GITHUB_REPOSITORY"
+          old=$(gh api "$api/git/matching-refs/heads/$BRANCH" \
+            --jq '.[] | select(.ref == "refs/heads/" + env.BRANCH) | .object.sha')
+          [ -n "$old" ] || exit 0
+          cd "$(mktemp -d)"
+          # The contents API hides the bad byte by converting the file. The blob API does not.
+          file=$(gh api "$api/contents/release-notes.md?ref=$old" --jq .sha)
+          gh api "$api/git/blobs/$file" --jq .content | base64 -d > notes
+          if iconv -f UTF-8 -t UTF-8 notes > /dev/null; then exit 0; fi
+          iconv -f ISO-8859-1 -t UTF-8 notes | sed 's/^### \xc2\xa0 BREAKING CHANGES$/### ⚠ BREAKING CHANGES/' > fixed
+          gh api "$api/git/commits/$old" > commit
+          jq -Rs '{content: ., encoding: "utf-8"}' fixed | gh api "$api/git/blobs" --input - --jq .sha > blob
+          jq --rawfile blob blob '{base_tree: .tree.sha, tree: [{path: "release-notes.md", mode: "100644",
+            type: "blob", sha: ($blob | rtrimstr("\n"))}]}' commit | gh api "$api/git/trees" --input - --jq .sha > tree
+          # Replace the commit. The broken file must not stay in the branch's history.
+          jq --rawfile tree tree '{message, tree: ($tree | rtrimstr("\n")), parents: [.parents[].sha]}' commit |
+            gh api "$api/git/commits" --input - --jq '{sha, force: true}' > new
+          gh api -X PATCH "$api/git/refs/heads/$BRANCH" --input new --jq .object.sha
       # Another merge can reach main while CI runs. Release Please reads current
       # main, so it may already have created this commit's tag in an earlier run.
       - name: Find the release for the tested commit
