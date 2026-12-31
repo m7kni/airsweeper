@@ -621,13 +621,16 @@ def test_during_conversation_contract(world: World, client: TestClient) -> None:
 def test_during_rejects_card_options(world: World, client: TestClient) -> None:
     for params in (
         {"offset": "1"},
+        {"messages": "1"},
         {"during": "lantern", "after": "cursor"},
         {"during": "lantern", "sort": "longest"},
         {"during": "lantern", "sort": "unknown"},
     ):
         reply = client.get(LIST, params=params)
         assert reply.status_code == 400, "incompatible conversation options ignored"
-    ask(client, keys(world)["ex-lamp-three.mp3"], status=400, during="lantern")
+    key = keys(world)["ex-lamp-three.mp3"]
+    ask(client, key, status=400, during="lantern")
+    ask(client, key, status=400, messages="invalid")
 
 
 def test_conversation_sort_timeout(world: World, client: TestClient) -> None:
