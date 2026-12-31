@@ -8,8 +8,6 @@ counter is seconds since the GPS epoch, not a raw counter from the wire.
 import io
 import json
 import math
-import os
-import shutil
 import subprocess
 import wave
 from datetime import datetime
@@ -18,6 +16,7 @@ from pathlib import Path
 import numpy as np
 from scipy.signal import butter, resample_poly, sosfilt
 
+from airsweeper import decoder_programs
 from airsweeper.listen.decoder import capture
 from airsweeper.listen_readers import ReaderError
 
@@ -149,9 +148,7 @@ def read(iq, rate, mode):
     if len(iq) < rate // 5:
         return
     program, *flags = PROGRAMS[mode]
-    executable = shutil.which(program) or str(
-        Path(os.getenv("AUTORX_DIR", "/usr/share/radiosonde_auto_rx")) / program
-    )
+    executable = decoder_programs.find(program) or decoder_programs.configured_target(program)
     rf_limit, audio_limit = BANDWIDTHS[mode]
     baseband = _lowpass(iq, rate, rf_limit)
     audio = np.angle(baseband[1:] * baseband[:-1].conj())

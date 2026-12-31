@@ -41,7 +41,7 @@ def routes(work):
                     if link not in links:
                         links.append(link)
         else:
-            links = json.loads(work.path.read_bytes())["global"].get("airsweeper:passes", [])
+            links = json.loads(work.input_path.read_bytes())["global"].get("airsweeper:passes", [])
     result = {}
     for req in selected:
         mode = req.decoder[7:]

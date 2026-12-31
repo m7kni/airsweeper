@@ -3,6 +3,7 @@ label = "IEEE 802.15.4 at 2.4 GHz"
 kind = "signal"
 parent = "short-range-device"
 told_by = "marker"
+wide = true
 description = "The spread O-QPSK preamble and start delimiter on channels 11 to 26. This does not distinguish Zigbee, Thread or other uses."
 widths_hz = [1500000, 2500000]
 waveform = ["constant_envelope"]

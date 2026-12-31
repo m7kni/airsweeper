@@ -74,7 +74,7 @@ def one(
     *,
     impairment: Profile | None = None,
 ) -> tuple[Observed | None, tuple[Observed, ...]]:
-    """Place one signal of a type in noise. Returns the observation on top of it, and all of them."""
+    """Return the best visible match in noise and all observations for diagnostics."""
     generator = generators()[type_id]
     if impairment is not None:
         rate_hz = impairment.rate_hz
@@ -94,7 +94,9 @@ def one(
         everything = examine_iq(iq, centre, rate_hz, detectors, format_=impairment.format)
     middle = hz + generator.offset_hz
     near = [
-        o for o in everything if o.candidate.low_hz - 2000 <= middle <= o.candidate.high_hz + 2000
+        o
+        for o in everything
+        if not o.inside and o.candidate.low_hz - 2000 <= middle <= o.candidate.high_hz + 2000
     ]
     near.sort(key=lambda o: (o.named.certainty, o.candidate.snr_db), reverse=True)
     return (near[0] if near else None), everything

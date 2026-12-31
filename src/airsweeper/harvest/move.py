@@ -11,8 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from airsweeper import dmr_keyring
-from airsweeper.listen_devices import FLDIGI
-from airsweeper.listen_sondes import PROGRAMS
+from airsweeper.decoder_programs import dsd_choices, programs_for
 from airsweeper.sigmf import RecordingError
 
 from . import bundles, changeover, cluster, decode, leases, parse, store, winners
@@ -52,43 +51,13 @@ def validate(data, release):
 
 def _required_tools(name):
     """Minimum evidence for the external programs dispatched by the current readers."""
-    if name in {
-        decode.SENSOR,
-        "sensors",
-        "packet-tyre-rtl433",
-        "packet-toyota-tpms",
-        "packet-eurochron",
-        "packet-x3d",
-    }:
-        return {"rtl_433"}
-    if name == "packet-flex":
-        return {"multimon-ng"}
-    if name.startswith("packet-"):
-        mode = name[7:]
-        if mode in PROGRAMS:
-            return {PROGRAMS[mode][0]}
-        if decode.MODULES.get(mode) == "listen_space":
-            if mode == "iridium":
-                return {"iridium-extractor", "iridium-parser.py"}
-            return {"gr_satellites"} if mode == "sat-telemetry" else {"satdump"}
-    if name.startswith("listen-"):
-        mode = name[7:]
-        if mode in decode.amateur.CALLS:
-            return {"ffmpeg"}
-        if mode in FLDIGI:
-            return {"fldigi-benchmark"}
-        if mode.startswith("js8"):
-            return {"js8", "js8py"}
-        if mode in decode.amateur.PERIOD:
-            return {"wsprd" if mode == "wspr" else "jt9"}
-        if mode.startswith("datv-"):
-            return {"leandvb", "ffmpeg"}
-        if mode.startswith("packet-"):
-            return {"atest"}
-        if mode == "ardop":
-            return {"ardopcf"}
-    detector = decode.registry().get(name)
-    return set(detector.needs) if detector else set()
+    if detector := decode.registry().get(name):
+        return set(detector.needs)
+    if name not in decode.EXTRA:
+        return set()
+    if name.removeprefix("listen-") in decode.amateur.CALLS:
+        return {"ffmpeg"}
+    return set(programs_for(name)) - {"python3", "gnuradio-config-info"}
 
 
 def differences(old, new, name):
@@ -101,15 +70,13 @@ def differences(old, new, name):
             reasons.add("unknown runtime or reader tools")
         versions = tools["readers"].get(name, {})
         reasons.update(f"missing {program} version" for program in required - versions.keys())
-        if name.startswith("listen-") and name[7:] in decode.amateur.CALLS - decode.events.ANALOGUE:
-            # The deployed worker, not the inventory host, chooses the available DSD binary.
-            alternatives = {"dsd-fme"}
-            if name != "listen-m17":
-                alternatives.add("dsd-fme-neo")
-            if name == "listen-ysf":
-                alternatives.add("dsd-neo")
-            if not alternatives.intersection(versions):
-                reasons.add("missing DSD version")
+        # The deployed worker, not the inventory host, chooses the available DSD binary.
+        if (
+            name.startswith("listen-")
+            and name[7:] in decode.amateur.CALLS - decode.events.ANALOGUE
+            and not versions.keys() & set(dsd_choices(name[7:]))
+        ):
+            reasons.add("missing DSD version")
         if "rtl_433" in required:
             for path in ("data/rtl_433.toml", "listen_sensors.py", "detectors/sensors.py"):
                 if path not in item["files"]:
