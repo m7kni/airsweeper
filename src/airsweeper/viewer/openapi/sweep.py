@@ -145,7 +145,15 @@ OPERATIONS = {
     ),
     "GET /sweep/possible-calls": op(
         obj(
-            calls=arr(obj(t=T, freq_hz=_HZ, seconds=nullable(N), type=nullable(S)))
+            calls=arr(
+                obj(
+                    t=T,
+                    freq_hz=_HZ,
+                    seconds=nullable(N),
+                    type=nullable(S),
+                    optional={"item": ref("ItemRef")},
+                )
+            )
             | {"maxItems": 50},
             start=S,
             after=nullable(S),
@@ -156,6 +164,8 @@ OPERATIONS = {
             "low": required(_HZ),
             "high": required(_HZ),
             "after": S,
+            "links": enum("1")
+            | {"description": "Include the call's own item reference in each match."},
         },
         description="Time overlap (exclusive end), inclusive centre frequencies in Hz. No association is implied.",
     ),
