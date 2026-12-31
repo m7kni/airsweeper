@@ -22,10 +22,15 @@ Look for `ardopcf (listen-ardop): extra, extra: ready`. Use `fetch all` for all 
 
 ## Install with Compose
 
-In the same directory as your Compose file, make `decoders` as above. Add this service under `services` and copy its read-only mount to each consumer:
+In the same directory as your Compose file, make `decoders` as above. Add these two tools under `services`. Give each reader, worker and viewer the same read-only mount as `decoder-tools`. Only `decoder-install` can write to the folder.
 
 ```yaml
 services:
+  decoder-install:
+    image: ghcr.io/m7kni/airsweeper:main
+    profiles: [tools]
+    volumes:
+      - ./decoders:/decoders:rw
   decoder-tools:
     image: ghcr.io/m7kni/airsweeper:main
     profiles: [tools]
@@ -33,10 +38,10 @@ services:
       - ./decoders:/decoders:ro
 ```
 
-Override that mount for the installer only:
+Run the installer as the folder owner. Then check the result as the image user:
 
 ```sh
-docker compose run --rm --user "$(id -u):$(id -g)" -v "$PWD/decoders:/decoders:rw" decoder-tools decoder-programs fetch ardopcf
+docker compose run --rm --user "$(id -u):$(id -g)" decoder-install decoder-programs fetch ardopcf
 docker compose run --rm decoder-tools decoder-programs list
 ```
 

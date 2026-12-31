@@ -1,13 +1,17 @@
 """Exercise the viewer CLI up to the socket, then make requests in process."""
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from subprocess import CompletedProcess
+from threading import Event
 
 import pytest
 import uvicorn
+from jsonschema import Draft202012Validator
 from starlette.testclient import TestClient
 from starlette.types import ASGIApp
 
-from airsweeper import cli
+from airsweeper import cli, decoder_extra, decoder_kit, decoder_programs
 from airsweeper.viewer import files
 from tests.viewer.test_app import NOWHERE, extra
 
@@ -107,6 +111,148 @@ def test_cli_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: None
     if table == PROXY:
         with _client(app, "127.0.0.2") as other:
             assert other.get("/", headers={"X-Viewer": "operator"}).status_code == 401
+
+
+def test_extra_decoder_inventory_requires_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    path = "/api/v1/operations/decoders"
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(tmp_path / "extras"))
+    app = _start(tmp_path, monkeypatch, PROXY)
+    with _client(app) as client:
+        assert client.get(path).status_code == 401
+        client.headers["X-Viewer"] = "guest"
+        assert client.get("/api/v1/openapi.json").status_code == 200
+        for method in ("GET", "HEAD"):
+            assert client.request(method, path).status_code == 403, (
+                "Inventory requires owner access"
+            )
+        client.headers["X-Viewer"] = "operator"
+        assert client.head(path).status_code == 200
+        assert client.get(path).status_code == 200
+        assert client.post(path, json={}, headers=ORIGIN).status_code == 405
+
+
+def test_extra_decoder_inventory_does_not_invoke_programs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "/api/v1/operations/decoders"
+    extras = tmp_path / "extras"
+    extras.mkdir()
+    for folder in (tmp_path, extras):
+        launcher = folder / "ffmpeg"
+        launcher.write_text("#!/bin/sh\nexit 1\n")
+        launcher.chmod(0o700)
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(extras))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_PREFER_FFMPEG", raising=False)
+    invoked = []
+
+    def record(command, **_):
+        invoked.append(Path(command[0]).name)
+        return CompletedProcess(command, 0, b"ffmpeg version 12.34\n", b"")
+
+    monkeypatch.setattr(decoder_programs, "execute", record)
+    with _client(_start(tmp_path, monkeypatch, PROXY)) as client:
+        assert client.get(path).status_code == 401
+        client.headers["X-Viewer"] = "guest"
+        assert client.get(path).status_code == 403
+        client.headers["X-Viewer"] = "operator"
+        reply = client.get(path)
+        assert reply.status_code == 200
+        assert invoked == [], "Viewer inventory must not invoke a decoder"
+        [row] = [row for row in reply.json()["programs"] if row["program"] == "ffmpeg"]
+        assert row["source"] == "installed" and row["extra_state"] == "ready"
+        assert row["local_kit"] is False and "listen-dmr" in row["readers"]
+        assert set(row) == {"program", "readers", "source", "extra_state", "local_kit", "action"}
+        assert str(tmp_path) not in reply.text and "12.34" not in reply.text
+        assert "AIRSWEEPER_" not in reply.text
+
+
+def test_extra_decoder_inventory_shares_nonblocking_private_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    api = "/api/v1/operations/decoders"
+    extras = tmp_path / "extras"
+    extras.mkdir()
+    launcher = extras / "multimon-ng"
+    launcher.write_text("#!/bin/sh\nexit 1\n")
+    launcher.chmod(0o700)
+    (extras / "multimon-ng.version").write_text("12.34\n")
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(extras))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    started, finished = Event(), Event()
+    checks = []
+    inspect = decoder_extra.inspect
+
+    def held(name: str, *, script: bool = False):
+        if name == "multimon-ng":
+            checks.append(name)
+            started.set()
+            assert finished.wait(10), "Inspection held up other viewer requests"
+        return inspect(name, script=script)
+
+    monkeypatch.setattr(decoder_extra, "inspect", held)
+    app = _start(tmp_path, monkeypatch, PROXY)
+    with _client(app) as client, ThreadPoolExecutor(2) as workers:
+        client.headers["X-Viewer"] = "operator"
+        first = workers.submit(client.get, api)
+        try:
+            assert started.wait(5)
+            second = workers.submit(client.get, api)
+            assert client.get("/healthz").status_code == 200 and not first.done()
+        finally:
+            finished.set()
+        reply = first.result(5)
+        report = reply.json()
+        assert reply.status_code == 200 and reply.headers["cache-control"] == "no-store"
+        assert second.result(5).json() == client.get(api).json() == report
+        assert checks == ["multimon-ng"]
+        assert client.get(api, params={"program": "invented"}).status_code == 400
+        assert str(extras) not in reply.text and "12.34" not in reply.text
+        [flex] = [one for one in report["programs"] if one["program"] == "multimon-ng"]
+        assert flex == {
+            "program": "multimon-ng",
+            "readers": ["packet-flex", "viewer-flex"],
+            "source": "extra",
+            "extra_state": "ready",
+            "local_kit": False,
+            "action": "No action needed.",
+        }
+        spec = client.get("/api/v1/openapi.json").json()["paths"][api]["get"]
+        schema = spec["responses"]["200"]["content"]["application/json"]["schema"]
+        Draft202012Validator(schema).validate(report)
+
+
+@pytest.mark.parametrize("state", ["missing", "invalid", "installed"])
+def test_extra_decoder_inventory_distinguishes_kit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    api = "/api/v1/operations/decoders"
+    extras = tmp_path / "extras"
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(extras))
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    def inspect(kit: Path) -> str:
+        assert kit == extras / "sdrplay"
+        return state
+
+    monkeypatch.setattr(decoder_kit, "inspect", inspect)
+    with _client(_start(tmp_path, monkeypatch, PROXY)) as client:
+        client.headers["X-Viewer"] = "operator"
+        reply = client.get(api)
+        assert reply.status_code == 200
+        rows = reply.json()["programs"]
+        [kit] = [row for row in rows if row["program"] == "sdrplay"]
+        assert kit["local_kit"] is True and kit["extra_state"] == state
+        assert kit["readers"] == ["SDRplay receiver"]
+        assert kit["source"] == ("extra" if state == "installed" else "missing")
+        assert "explicit licence acceptance" in kit["action"]
+        assert set(kit) == {"program", "readers", "source", "extra_state", "local_kit", "action"}
+        assert str(extras) not in reply.text and "/vendor.run" not in reply.text
+        assert "AIRSWEEPER_" not in reply.text
+        spec = client.get("/api/v1/openapi.json").json()["paths"][api]["get"]
+        Draft202012Validator(
+            spec["responses"]["200"]["content"]["application/json"]["schema"]
+        ).validate(reply.json())
 
 
 def test_local_maintenance_checks_database_settings_with_auth(tmp_path: Path, capsys):
