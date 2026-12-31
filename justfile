@@ -312,6 +312,12 @@ image-decoders tag="airsweeper:dev":
 [parallel]
 image-check tag: (image-demo tag) (image-test tag) (image-decoders tag)
 
+# Plan decoder sources, or collect with an approval file and new output directory
+[group('release')]
+[positional-arguments]
+decoder-sources manifest *args:
+    @uv run --locked python -m tools.decoder_sources "$@"
+
 # Fetch the source of the programs in an image, for a release
 [group('release')]
 [script("bash")]
