@@ -88,7 +88,9 @@ In **Calls**, open **Search transcripts and checked messages** and enter the exa
 
 Open a hit and expand **Checked messages during calls** to read up to the first 100 messages. If the selected call has a later matching message, its excerpt appears separately. These paths were checked with invented data.
 
-For an app, send `during` with 1 to 500 characters to `GET /calls/conversations`. The reply has `during`, `items` and `next`; pass `next` as `offset` until it is null. Each item has the call `key` and `recording`, the hit time `t`, `kind` and an excerpt in `text`. To include messages in `GET /items/{key}/conversation`, set `messages=1` and provide the recording. Repeat `during` to request an excerpt of a later match on the selected call. The reply gives `messages`, `more_messages` and, when applicable, `message_match`.
+For an app, send `during` with 1 to 500 characters to `GET /calls/conversations`. Matches are newest first. The reply has `during`, `items` and `next`; pass `next` as `offset` until it is null. Each item has the call `key` and `recording`, the hit time `t`, `kind` and an excerpt in `text`. To include messages in `GET /items/{key}/conversation`, set `messages=1` and provide the recording. Repeat `during` only with `messages=1` to request an excerpt of a later match on the selected call. The reply gives `messages`, `more_messages` and, when applicable, `message_match`.
+
+After upgrading, remove `sort` and `after` from requests with `during`; either gives a `400` error. Use `after` instead of `offset` for conversation cards without `during`. Send `messages` only on an individual conversation, and use `messages=1` with its `during` parameter. Invalid combinations return `400`.
 
 ## Addresses
 
@@ -117,8 +119,8 @@ The [alert guide](edits-and-backup.md#alerts) explains when each rule fires. Wri
 
 1. Send a draft to `POST /alerts/preview`. Supply `name`, `when` and optionally `search` with the same `q`, `filter`, `mode` and `zone` as Search. To use an existing follow, supply its UUID as `follow` in place of `name` and `search`.
 2. Show the historical `count` and sample `items`. Open an item by its `key` and `recording`. Send the same draft with the returned `token` to `POST /alerts/save`. Keep the returned `id`. On `409 stale_preview`, preview again.
-3. Read `GET /alerts/count` for the number of unread summaries. `GET /alerts` returns the rules and each one's `enabled`, `unread` and `seen`. An absent summary is null. Reading leaves the shared state alone.
-4. Send the displayed unread `marker` in a JSON object to `POST /alerts/{id}/seen`. Refresh on `409 stale`. Send an empty object to `POST /alerts/{id}/off` to pause. To resume, preview and save with the alert ID as `follow`. Use `DELETE /alerts/{id}` to forget it.
+3. Read `GET /alerts/count` for the number of unread summaries. `GET /alerts` returns the rules and each one's `enabled`, `revision`, `unread` and `seen`. An absent summary is null. Reading leaves the shared state alone.
+4. Send the displayed unread `marker` in a JSON object to `POST /alerts/{id}/seen`. Refresh on `409 stale`. To pause only the rule shown, send its `revision` in a JSON object to `POST /alerts/{id}/off-if-current`. On `409 stale_preview`, refresh the alert; pending work is unchanged. If an older viewer returns `404`, do not fall back to the unchecked `POST /alerts/{id}/off`. That route accepts an empty object and pauses without checking the revision. To resume, preview and save with the alert ID as `follow`. Use `DELETE /alerts/{id}` to forget it.
 
 The condition `when` is `match`, `group`, `identity`, `protocol`, `rare`, `pause`, `word` or `similar`. A pause needs `minutes` from 1 to 525600. A word needs `word`. Similarity needs a `group` UUID or a `source` object with the signal's `key` and `recording`.
 
