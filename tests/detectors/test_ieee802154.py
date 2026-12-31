@@ -61,9 +61,10 @@ def test_ieee802154_burst_fragments(rate_hz: int) -> None:
     assert not fragments, "IEEE 802.15.4 fragments or pulsed comb still listed"
 
 
-def test_ieee802154_burst_fragments_leave_quiet_gap_signal_visible() -> None:
+@pytest.mark.parametrize("offset", [710_000, 320_000], ids=["gap-only", "mixed-spans"])
+def test_ieee802154_burst_fragments_leave_quiet_gap_signal_visible(offset: int) -> None:
     hz = 2_430_000_000
-    tone_hz = hz + 710_000
+    tone_hz = hz + offset
     waves = generators()
     seen = analyse(
         [
