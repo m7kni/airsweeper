@@ -174,6 +174,10 @@ void *SoapySDRDevice_make(const Args *args) {
     opened++;
     return &device;
 }
+char *SoapySDRDevice_getHardwareKey(void *d) {
+    allocated++;
+    return fault("unknown-model") ? "RSPduoNext" : "RSPduo";
+}
 Args SoapySDRDevice_getHardwareInfo(void *d) {
     allocated++;
     return is_hack ? hack : is_play ? play : is_remote ? remote : found[fault("two") || fault("swapped")];
@@ -224,6 +228,7 @@ int SoapySDRDevice_setFrequency(void *d, int dir, size_t ch, double hz, Args *ar
         gain = 9.5;
         return 0;
     }
+    if (is_play && rx(dir,ch) && hz == 70000000) return 0;
     if (is_dual && rx(dir,ch) && (hz == 50050000 || hz == 51050000)) {
         tuned[ch] = hz;
         return 0;
@@ -231,9 +236,14 @@ int SoapySDRDevice_setFrequency(void *d, int dir, size_t ch, double hz, Args *ar
     return !rx(dir, ch) || args || hz != 50050000;
 }
 bool SoapySDRDevice_hasGainMode(void *d, int dir, size_t ch) {
-    return rx(dir, ch) && !is_local && !is_remote;
+    return rx(dir, ch) && (is_play || (!is_local && !is_remote));
+}
+static bool if_agc[2];
+bool SoapySDRDevice_getGainMode(void *d, int dir, size_t ch) {
+    return if_agc[ch] != fault("bad-mode");
 }
 int SoapySDRDevice_setGainMode(void *d, int dir, size_t ch, bool automatic) {
+    if (is_play && rx(dir, ch)) { if_agc[ch] = automatic; return 0; }
     if (automatic && fault("timed-agc")) {
         gain = 17.5;
         return 0;
@@ -257,7 +267,11 @@ int SoapySDRDevice_setAntenna(void *d, int dir, size_t ch, const char *name) {
     if (!rx(dir, ch)) return -2;
     antenna = strcmp(name, "RX2") ? ports[0] : ports[1]; return 0;
 }
-char *SoapySDRDevice_getAntenna(void *d, int dir, size_t ch) { allocated++; return antenna; }
+char *SoapySDRDevice_getAntenna(void *d, int dir, size_t ch) {
+    allocated++;
+    if (is_play) return fault("hiz") ? "Tuner 1 Hi-Z" : "Tuner 1 50 ohm";
+    return antenna;
+}
 int SoapySDRDevice_setClockSource(void *d, const char *source) {
     clock_source = !strcmp(source, "gpsdo") ? "gpsdo" : "internal"; return 0;
 }
@@ -276,7 +290,10 @@ Range SoapySDRDevice_getGainElementRange(void *d, int dir, size_t ch, const char
 }
 int SoapySDRDevice_setGainElement(void *d, int dir, size_t ch, const char *name, double db) {
     if (!rx(dir,ch)) return -1;
-    if (is_play) { reductions[ch][!strcmp(name,"IFGR")] = db; return 0; }
+    if (is_play) {
+        if (!strcmp(name,"IFGR") && fault("agc-only")) return -1;
+        reductions[ch][!strcmp(name,"IFGR")] = db; return 0;
+    }
     if (is_hack && !strcmp(name,"AMP")) return db == 0 ? 0 : -1;
     for (int i=0; i<3; i++) if (!strcmp(stages[i], name)) {
         stage_gains[i] = round(db); gain = stage_gains[0] + stage_gains[1] + stage_gains[2]; return 0;
@@ -284,7 +301,7 @@ int SoapySDRDevice_setGainElement(void *d, int dir, size_t ch, const char *name,
     return -2;
 }
 double SoapySDRDevice_getGainElement(void *d, int dir, size_t ch, const char *name) {
-    if (is_play) return reductions[ch][!strcmp(name,"IFGR")];
+    if (is_play) return reductions[ch][!strcmp(name,"IFGR")] + fault("bad-reduction");
     if (is_hack && !strcmp(name,"AMP")) return 0;
     for (int i=0; i<3; i++) if (!strcmp(stages[i], name)) return stage_gains[i];
     return NAN;

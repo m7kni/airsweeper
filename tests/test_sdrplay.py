@@ -1,6 +1,7 @@
 """Exercise the SDRplay child with the compiled Soapy stub, including failed reads."""
 
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -8,9 +9,10 @@ import pytest
 
 from airsweeper import config, sources
 from airsweeper.cli import main
+from airsweeper.reductions import Reductions, configured, rf_steps
 from airsweeper.sigmf import read_meta
 from airsweeper.sources import airspy, rtlsdr, sdrplay, soapy
-from airsweeper.sources.session import SessionConfig
+from airsweeper.sources.session import SessionConfig, applied_config
 from airsweeper.synth.scene import mix
 
 
@@ -43,7 +45,7 @@ allowed_drivers = ["sdrplay"]
     return radio, samples[100000:-1]
 
 
-TUNING = SessionConfig(50_050_000, 2_000_000, 10)
+TUNING = SessionConfig(50_050_000, 2_000_000, 0)
 
 
 def test_remote_play_needs_isolation(play: tuple[config.Radio, np.ndarray], tmp_path: Path) -> None:
@@ -63,7 +65,11 @@ stream_args = { "remote:mtu" = 1400, "remote:window" = 65536 }
     cfg.write_text(options + 'driver = "sdrplay"')
     (radio,) = config.load(cfg).radios
     with closing(sources.open_source(radio)) as source:
-        first = next(source.start(TUNING))
+        stream = source.start(TUNING)
+        with pytest.raises(sources.SourceError):
+            sdrplay.set_reductions(stream, Reductions(7, 40))
+        first = next(stream)
+        assert first.config.reductions == Reductions(0, 40)
         np.testing.assert_array_equal(
             first.iq,
             native[: first.iq.size].astype(np.float32).reshape(-1).view(np.complex64) / 4096,
@@ -82,10 +88,24 @@ def test_default_reductions(play, tmp_path: Path) -> None:
 def test_worker_stream_gain_readback(play: tuple[config.Radio, np.ndarray]) -> None:
     radio, _ = play
     with closing(sources.open_source(radio)) as source:
-        stream = source.start(SessionConfig(TUNING.centre_hz, TUNING.rate_hz, 10.8))
-        assert next(stream).config.gain == 11
-        stream.set_gain(18.1)
-        assert next(stream).config.gain == 18
+        info = source.describe()
+        assert info.rsp_model == "RSPduo" and info.rsp_hiz is False and not info.gains
+        with pytest.raises(sources.SourceError, match="rfgr = 0 and ifgr = 40"):
+            source.start(replace(TUNING, gain=10.8))
+        stream = source.start(replace(TUNING, reductions=Reductions(6, 21)))
+        assert next(stream).config.reductions == Reductions(6, 21)
+        with pytest.raises(sources.SourceError, match="rfgr = 0 and ifgr = 40"):
+            stream.set_gain(18.1)
+        stream.retune(70_000_000)
+        sdrplay.set_reductions(stream, Reductions(9, 59))
+        # The stub accepts step 9 even below 60 MHz. Reject before tuning.
+        with pytest.raises(sources.SourceError, match="retune"):
+            stream.retune(TUNING.centre_hz)
+        assert next(stream).config == SessionConfig(70_000_000, 2_000_000, 0, Reductions(9, 59))
+        sdrplay.set_reductions(stream, Reductions(3, None))
+        assert applied_config(
+            stream, replace(TUNING, centre_hz=70_000_000)
+        ).reductions == Reductions(3, None)
 
 
 def test_isolated_stream_and_file(play: tuple[config.Radio, np.ndarray], tmp_path: Path) -> None:
@@ -102,16 +122,17 @@ def test_isolated_stream_and_file(play: tuple[config.Radio, np.ndarray], tmp_pat
         )
         with pytest.raises(sources.SourceError, match="retune"):
             stream.retune(0)
-        stream.set_gain(15)
+        sdrplay.set_reductions(stream, Reductions(5, 33))
         settled = next(stream)
-        assert settled.config.gain == 15
+        assert settled.config.reductions == Reductions(5, 33)
         assert settled.first == first.iq.size + 100_000
         assert settled.discarded == 100_000
         assert next(stream).discarded == 0
         stream.stop()
         assert next(stream, None) is None
-        got = source.capture(50_050_000, 2_000_000, 0.1, 12, tmp_path / "capture")
-        assert (got.gain, got.samples) == (12, 200000)
+        got = source.capture(50_050_000, 2_000_000, 0.1, Reductions(4, 27), tmp_path / "capture")
+        assert (got.gain, got.samples) == (None, 200000)
+        assert got.rf_chain and got.rf_chain["gains"] == {"rfgr": 4, "ifgr": 27}
         assert (tmp_path / "capture").read_bytes() == native.astype("<i2").tobytes()
 
 
@@ -263,7 +284,7 @@ def test_single_settle_overflow_still_fails(
     radio, _ = play
     monkeypatch.setenv("TEST_SOAPY_FAULT", "startup-a")
     with closing(sources.open_source(radio)) as source, pytest.raises(sources.SourceError):
-        source.capture(50_050_000, 2_000_000, 0.1, 12, tmp_path / "capture")
+        source.capture(50_050_000, 2_000_000, 0.1, 0, tmp_path / "capture")
 
 
 def test_pair_cli_and_reopen(
@@ -320,6 +341,56 @@ device_args = {mode = "ST"}
 """
     )
     assert sources.describe(config.load(cfg).radios[0]).rx_channels == 1
+
+
+@pytest.mark.parametrize(
+    "fault,step", [("unknown-model", 1), ("hiz", 5), ("bad-reduction", 3), ("bad-mode", 2)]
+)
+def test_reduction_limits(play, monkeypatch, tmp_path, fault, step) -> None:
+    radio, _ = play
+    monkeypatch.setenv("TEST_SOAPY_FAULT", fault)
+    path = tmp_path / "capture"
+    with closing(sources.open_source(radio)) as source, pytest.raises(sources.SourceError):
+        source.capture(TUNING.centre_hz, TUNING.rate_hz, 0.1, Reductions(step, 40), path)
+    assert not path.exists()
+
+
+def test_fixed_rf_agc(play, monkeypatch, tmp_path) -> None:
+    radio, _ = play
+    monkeypatch.setenv("TEST_SOAPY_FAULT", "agc-only")
+    with closing(sources.open_source(replace(radio, agc=True, gains={"rfgr": 2}))) as source:
+        got = source.capture(TUNING.centre_hz, TUNING.rate_hz, 0.1, 0, tmp_path / "capture")
+        assert got.rf_chain and got.rf_chain["agc"] is True
+        assert got.rf_chain["gains"] == {"rfgr": 2}
+    with pytest.raises(sources.SourceError, match="not ifgr"):
+        sources.open_source(replace(radio, agc=True, gains={"rfgr": 2, "ifgr": 40}))
+
+
+@pytest.mark.parametrize("value", [19, 60, 23.5, True, float("nan")])
+def test_invalid_reductions(value) -> None:
+    with pytest.raises(ValueError):
+        configured({"rfgr": 0, "ifgr": value})
+
+
+@pytest.mark.parametrize("value", [-1, 28, 0.5, True, float("nan")])
+def test_invalid_steps(value) -> None:
+    with pytest.raises(ValueError):
+        configured({"rfgr": value, "ifgr": 40})
+
+
+def test_rf_attenuation_order_and_band_edges() -> None:
+    # SDRplay API 3.15 section 5: index is not attenuation, even for adjacent steps.
+    assert list(rf_steps("RSP1", 100_000_000).items()) == [(0, 0), (2, 19), (1, 24), (3, 43)]
+    assert list(rf_steps("RSP2", 1_200_000_000)) == [0, 1, 3, 4, 2, 5]
+    assert 7 not in rf_steps("RSP1B", 50_000_000)
+    assert 7 in rf_steps("RSP1B", 50_000_001)
+    assert 7 not in rf_steps("RSP1A", 50_000_001)
+    assert 5 not in rf_steps("RSPduo", 60_000_000, hiz=True)
+    assert 9 not in rf_steps("RSPduo", 1_000_000_000)
+    assert 21 in rf_steps("RSPdx-R2", 1_999_999, hdr=True)
+    assert 21 not in rf_steps("RSPdx", 2_000_000, hdr=True)
+    assert 27 in rf_steps("RSPdx", 250_000_001)
+    assert 27 not in rf_steps("RSPdx", 250_000_000)
 
 
 def test_worker_open_has_deadline(
