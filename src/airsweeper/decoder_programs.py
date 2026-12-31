@@ -9,8 +9,11 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from shutil import which
+from tempfile import TemporaryDirectory
 from typing import Literal
 
+from airsweeper import diagnostics
+from airsweeper.decoder_process import execute
 from airsweeper.listen_devices import FAMILIES, FLDIGI
 
 
@@ -193,10 +196,18 @@ if util.find_spec('js8py') is not None:
 
 
 def _probe(executable: Path, args: tuple[str, ...]) -> bytes:
-    from airsweeper.listen.decoder import capture
-
     try:
-        result = capture([str(executable.absolute()), *args], timeout=3)
+        with TemporaryDirectory() as folder:
+            result = execute(
+                [str(executable.absolute()), *args],
+                timeout=3,
+                input=None,
+                cwd=folder,
+                env=diagnostics.decoder_env(HOME=folder),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
     except OSError, subprocess.SubprocessError:
         return b""
     return b"\n".join((result.stdout, result.stderr))
