@@ -98,18 +98,18 @@ def _recordings(cfg, rows, problems):
     local = {cfg["node"]: cfg}
     nodes = cfg.get("nodes", local)
     names = set()
+    scanning = False
     for ordinal, row in enumerate(rows, 1):
         try:
-            if (
-                not isinstance(row["channels"], list)
-                or type(row.get("sensor_workers", 1)) is not int
-            ):
+            policy = row.get("discovery")
+            channels = policy["channels"] if policy is not None else row["channels"]
+            if not isinstance(channels, list) or type(row.get("sensor_workers", 1)) is not int:
                 raise ValueError
             for key in ("cost", "seconds"):
                 amount = row.get(key, 0)
                 if type(amount) not in (int, float) or not math.isfinite(amount) or amount < 0:
                     raise ValueError
-            requests = parse(row["channels"])
+            requests = parse(channels)
             if not leases.capacity(row, nodes):
                 problems.append(
                     f"Job {ordinal} fits no node. Check nodes, memory, threads and only_node."
@@ -118,6 +118,11 @@ def _recordings(cfg, rows, problems):
             if not leases.capacity(row, local):
                 continue
             names.update(request.decoder for request in requests)
+            if policy is not None:
+                scanning = True
+                names.update(policy["readers"])
+                if cfg.get("input"):
+                    continue
             path = Path(row["metadata"])
             meta = read_meta(path, sequential=True)
             samples = path.parent / meta.file
@@ -130,7 +135,7 @@ def _recordings(cfg, rows, problems):
                 problems.append(
                     f"Job {ordinal} needs a whole number of kS/s up to 50 MS/s. Resample first."
                 )
-            if not all(request.tuning.covered(meta) for request in requests):
+            if policy is None and not all(request.tuning.covered(meta) for request in requests):
                 problems.append(
                     f"Job {ordinal} has uncovered channels. Check the centre and width."
                 )
@@ -142,7 +147,7 @@ def _recordings(cfg, rows, problems):
             problems.append(
                 f"Invalid job {ordinal}. Check channels, estimates and node capacities."
             )
-    if not names:
+    if not names and not scanning:
         problems.append("No jobs fit this node. Check its label, memory and thread limits.")
     # The actual child receives these overrides before resolving its executables.
     env = cfg.get("env", {})
@@ -189,7 +194,7 @@ def main(argv) -> int:
     problems = []
     _storage(cfg, problems)
     try:
-        plan, rows = leases.read_plan(Path(cfg["plan"]), cfg["release"])
+        plan, rows = leases.read_plan(Path(cfg["plan"]), cfg["release"], discovery=True)
     except OSError, ValueError, TypeError, KeyError, AttributeError:
         problems.append(
             "Cannot read a valid plan. Check the shared mount or rebuild with cluster-plan."

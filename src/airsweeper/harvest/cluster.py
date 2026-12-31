@@ -22,7 +22,7 @@ from pathlib import Path
 
 from airsweeper import dmr_keyring, listen_search, telemetry
 
-from . import bundles, leases, progress, recording
+from . import bundles, discovery, leases, progress, recording
 
 
 def settings(path, *, reference=False):
@@ -271,6 +271,10 @@ def reconcile(pg, plan, cfg, root, lease, readers=None):
             receipt = _json_file(fd, "receipt.json")
         except FileNotFoundError:
             return False
+    if "scan" in receipt:
+        accepted = discovery.complete(pg, plan, cfg, lease, receipt["scan"])
+        root.rename(root.with_suffix(".scanned" if accepted else ".stale"))
+        return True
     if leases.recover(
         pg,
         plan,
@@ -848,12 +852,15 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, 
             "reserve_bytes", 0
         ):
             break
-        lease = leases.claim(pg, plan, cfg, active, takeover=takeover)
+        lease = leases.claim(
+            pg, plan, cfg, active, takeover=takeover, discovery="discovery" in entries[0]
+        )
         if not lease:
             break
         slots = {child.slot for child in active.values()}
         slot = next(n for n in range(1, cfg["workers"] + 1) if n not in slots)
-        root = setup(cfg, plan, entries[lease.ordinal - 1], lease, slot, spool)
+        entry = discovery.work(pg, plan, lease.ordinal, entries[lease.ordinal - 1])
+        root = setup(cfg, plan, entry, lease, slot, spool)
         active[lease] = start(root, slot, lock)
     sampled_at = time.time()
     now = time.monotonic()
@@ -968,7 +975,7 @@ def run(cfg, plan, entries):
 
 
 def audit(cfg, plan, entries, ordinal, pg, legacy=None):
-    entry = entries[ordinal - 1]
+    entry = discovery.work(pg, plan, ordinal, entries[ordinal - 1])
     owner = None
     if legacy:
         source = Path(entry["metadata"])
@@ -1108,7 +1115,10 @@ def command(argv=None, *, prog=None):
     ):
         parser.error("provide --acceptance and a positive --expected count")
     raw = Path(cfg["plan"]).read_bytes()
-    plan, entries = leases.parse_plan(raw, cfg["release"])
+    plan, entries = leases.parse_plan(raw, cfg["release"], discovery=True)
+    deferred = "discovery" in entries[0]
+    if deferred and (args.kept or args.legacy or args.action in ("adopt", "import-acceptance")):
+        parser.error("discovery plans cannot adopt earlier results")
     nodes = cfg.get("nodes", {cfg["node"]: cfg})
     if args.action in ("reference-build", "reference-check"):
         spool = Path(cfg["spool"]) / plan
@@ -1214,6 +1224,8 @@ def command(argv=None, *, prog=None):
         if args.action == "import-acceptance":
             stats["historical_calls"] = historical
         if args.action == "status":
+            if deferred:
+                stats["unscanned"] = discovery.pending(pg, plan)
             stats["plan_size"] = len(entries)
             stats["omitted"] = len(entries) - stats["total"]
             stats["errors"] = list(

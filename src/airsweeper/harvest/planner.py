@@ -150,7 +150,44 @@ def _entry(path, meta, channels):
     }
 
 
-def _plan(source, selected, extra, detectors_only):
+def _pending(path, meta, policy):
+    # One real-time channel until scans of this 10 MHz band give a better estimate.
+    return {
+        "metadata": str(path),
+        "discovery": policy,
+        "band": meta.centre_hz // 10_000_000,
+        "rate_hz": meta.rate_hz,
+        "fetch_bytes": (path.parent / meta.file).stat().st_size,
+        "seconds": meta.seconds,
+        "memory_mib": 512 + math.ceil(8 * meta.rate_hz / 2**20),
+        "cost": meta.seconds * (meta.rate_hz / 1_000_000 + 1),
+    }
+
+
+def discover(row):
+    """Apply the frozen selection to one staged recording, never treating errors as silence."""
+    path = Path(row["metadata"])
+    meta = read_meta(path)
+    policy = row["discovery"]
+    expected = _pending(path, meta, policy)
+    if meta.removed or any(
+        row[key] != expected[key] for key in ("rate_hz", "band", "seconds", "fetch_bytes")
+    ):
+        raise PlanError("recording changed after planning")
+    with Reader(path.parent, meta) as reader:
+        findings = _observations(reader, None)
+    channels = _channels(
+        meta,
+        findings,
+        readers.selection(policy["detectors_only"]),
+        policy["readers"],
+        parse(policy["channels"]),
+        lambda reason: None,
+    )
+    return _entry(path, meta, channels) if channels else {}
+
+
+def _plan(source, selected, extra, detectors_only, policy=None):
     mapping = readers.selection(detectors_only)
     for ordinal, (path, saved) in enumerate(_inputs(source), 1):
 
@@ -173,6 +210,9 @@ def _plan(source, selected, extra, detectors_only):
                 and (path.parent / meta.file).stat().st_size != meta.samples * meta.sample_bytes
             ):
                 note("sample length differs from the metadata")
+                continue
+            if policy is not None:
+                yield _pending(path, meta, policy)
                 continue
             with Reader(path.parent, meta) as reader:
                 findings = _observations(reader, saved)
@@ -208,13 +248,33 @@ def main(argv) -> int:
         default=[],
         help="add or override HZ:WIDTH:DETECTOR for every covered recording (repeatable)",
     )
+    parser.add_argument(
+        "--defer-scan",
+        action="store_true",
+        help="queue discovery on workers instead of scanning a SigMF folder now",
+    )
     args = parser.parse_args(argv)
+    policy = None
+    if args.defer_scan:
+        if not args.source.is_dir():
+            parser.error("--defer-scan needs a SigMF folder")
+        policy = {
+            "readers": args.reader,
+            "channels": args.channel,
+            "detectors_only": args.detectors_only,
+        }
     if set(args.reader) - registry().keys() - EXTRA:
         parser.error("unknown channel reader in --reader")
     try:
         extra = parse(args.channel)
     except ValueError as error:
         parser.error(str(error))
+    if policy is not None:
+        print(
+            "Discovery: 1 second per million samples plus a read estimate starting at "
+            "1 channel. Check required programs on the workers before starting.",
+            file=sys.stderr,
+        )
     print(
         "Estimates: 1 processing second per channel-second plus real time for each extra pass. "
         "Memory: 512 MiB per worker plus one second of input and two channel windows per tuning "
@@ -223,7 +283,7 @@ def main(argv) -> int:
     )
     try:
         rows = sorted(
-            _plan(args.source.absolute(), args.reader, extra, args.detectors_only),
+            _plan(args.source.absolute(), args.reader, extra, args.detectors_only, policy),
             key=lambda row: row["metadata"],
         )
     except sqlite3.Error, OSError, ValueError, TypeError:
@@ -234,7 +294,7 @@ def main(argv) -> int:
     if not rows:
         print("No work. Check the input or add a covered --channel.", file=sys.stderr)
         return 1
-    names = {channel.split(":")[2] for row in rows for channel in row["channels"]}
+    names = {channel.split(":")[2] for row in rows for channel in row.get("channels", [])}
     for name, program, installed in readers.tools(names):
         availability = "installed" if installed else "missing"
         print(f"{name} needs {program} ({availability} on this machine)", file=sys.stderr)

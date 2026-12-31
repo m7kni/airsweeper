@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from airsweeper import cli
-from airsweeper.harvest import leases
+from airsweeper.harvest import discovery, leases
 from airsweeper.synth.scene import mix, write_scene
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -22,6 +22,91 @@ def test_scan_queue_before_first_load(postgres):
     pg.execute("CREATE TABLE radio.unrecognised (ordinal int)")
     with pytest.raises(ValueError, match="unsupported radio schema without migration history"):
         migrate._new_schema(pg, "radio")
+
+
+def test_remote_discovery_retry_and_band_estimates(postgres):
+    pg, _ = postgres
+    cfg = {
+        "node": "remote",
+        "workers": 2,
+        "threads": 2,
+        "budget_mib": 32,
+        "lease_seconds": 10,
+        "input": "mock:stage",
+    }
+    local = dict(cfg, node="local", input=None)
+    nodes = {"remote": cfg, "local": local}
+    base = {
+        "discovery": {},
+        "memory_mib": 1,
+        "band": 5,
+        "seconds": 10,
+        "rate_hz": 1000000,
+        "cost": 20,
+        "fetch_bytes": 100,
+    }
+    rows = [
+        base,
+        dict(base, band=8, seconds=15, cost=30, fetch_bytes=150),
+        dict(base, seconds=3, cost=6, fetch_bytes=5),
+    ]
+    leases.seed(pg, "p", rows, {}, nodes=nodes)
+    leases.control(pg, "p", "", "resume")
+
+    def claim(worker):
+        return leases.claim(pg, "p", worker, [], discovery=True)
+
+    # The smallest recording gives this destination the most work per byte.
+    old = claim(cfg)
+    assert old.ordinal == 3
+    assert leases.finish(pg, "p", "remote", 3, old.attempt, error="ScanError")
+    leases.retry(pg, "p", 3, nodes)
+    scan = claim(cfg)
+    assert scan.ordinal == 3
+    assert not discovery.complete(pg, "p", cfg, old, {})
+    selected = {"cost": 12, "seconds": 3, "memory_mib": 2, "channels": ["200000000:15000:observe"]}
+    assert discovery.complete(pg, "p", cfg, scan, selected)
+    # A large unscanned recording now outweighs the read, but only its band changed.
+    assert [(s["ordinal"], s["cost"]) for s in discovery.pending(pg, "p")] == [(1, 50), (2, 30)]
+    large = claim(local)
+    assert large.ordinal == 1
+    assert claim(cfg).ordinal == 2
+    assert not claim(local)
+    read = claim(cfg)
+    assert read.ordinal == 3 and read.memory == 2
+    # Another scan can extend the queue while this reader holds its lease.
+    assert discovery.complete(pg, "p", local, large, dict(selected, seconds=10, cost=40))
+    assert leases.heartbeat(pg, "p", cfg, [read]) == {(3, read.attempt)}
+    second = claim(local)
+    assert second.ordinal == 1 and second.attempt == 2
+    assert discovery.work(pg, "p", 1, rows[0])["channels"] == selected["channels"]
+    assert leases.finish(pg, "p", "remote", 3, read.attempt, error="ReadError")
+    leases.retry(pg, "p", 3, nodes)
+    assert not claim(local)
+    assert claim(cfg).ordinal == 3
+    assert discovery.work(pg, "p", 3, rows[2])["channels"] == selected["channels"]
+    assert [s["ordinal"] for s in discovery.pending(pg, "p")] == [2]
+
+
+def test_empty_scan_and_read_capacity(postgres):
+    pg, _ = postgres
+    cfg = {"node": "one", "workers": 1, "threads": 1, "budget_mib": 8, "lease_seconds": 10}
+    row = {"discovery": {}, "memory_mib": 1, "band": 2, "rate_hz": 1000000, "fetch_bytes": 12}
+    leases.seed(pg, "p", [row, row], {})
+    leases.control(pg, "p", "", "resume")
+    silent = leases.claim(pg, "p", cfg, [], discovery=True)
+    assert discovery.complete(pg, "p", cfg, silent, {})
+    assert leases.counts(pg, "p") == {"ready": 1, "loaded": 0}
+    other = leases.claim(pg, "p", cfg, [], discovery=True)
+    selected = {"cost": 10, "seconds": 1, "memory_mib": 16, "channels": ["200000000:15000:observe"]}
+    assert discovery.complete(pg, "p", cfg, other, selected)
+    assert pg.execute("SELECT ordinal,error FROM radio.harvest_job").fetchall() == [
+        (2, "ReadCapacity")
+    ]
+    assert not discovery.pending(pg, "p")
+    larger = dict(cfg, budget_mib=16)
+    leases.retry(pg, "p", 2, {"one": larger})
+    assert leases.claim(pg, "p", larger, [], discovery=True).memory == 16
 
 
 def test_fencing_and_controls(postgres):
