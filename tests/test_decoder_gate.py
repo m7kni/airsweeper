@@ -34,6 +34,7 @@ def gate(tmp_path, release, staged, monkeypatch, capsys):
     for arch in CHILDREN:
         radio[f"sha256_{arch}"] = digest(arch.encode())
         (tmp_path / arch / "payload").write_text(arch)
+        (tmp_path / arch / "font").write_bytes(b"plain font")
     toml = ["format = 1", 'layout = "/opt/decoders"', "[programs.radio]"]
     toml.extend(f'{key} = "{value}"' for key, value in radio.items())
     toml.extend(["[packages]", f'archive = "{manifest["packages"]["archive"]}"'])
@@ -81,6 +82,13 @@ elif command == "cp":
     root = Path(args[1]) / "decoders/root/not-for-release"
     root.mkdir(parents=True)
     (root / "radio").write_bytes((base / children[child] / "payload").read_bytes())
+    fonts = root.parent / "usr/share/satdump/resources/fonts"
+    fonts.mkdir(parents=True)
+    font = base / children[child] / "font"
+    if font.is_symlink():
+        (fonts / "font.ttf").symlink_to(font)
+    elif font.exists():
+        (fonts / "font.ttf").write_bytes(font.read_bytes())
 elif command == "rm":
     (base / children[args[-1]] / "created").unlink()
 else:
@@ -92,6 +100,7 @@ else:
     monkeypatch.setattr(decoder_gate, "METADATA", tmp_path)
     monkeypatch.setattr(decoder_gate, "MANIFEST", data["manifest_sha256"])
     monkeypatch.setattr(decoder_gate, "CHILDREN", CHILDREN)
+    monkeypatch.setattr(decoder_gate, "FONT_SHA256", digest(b"plain font"), raising=False)
     oci = tmp_path / "raw"
     oci.write_text(
         json.dumps(
@@ -140,6 +149,22 @@ def test_gate_checks_both_children(gate, tmp_path, arch):
     payload.write_text("substitution")
     assert arch in run(1)[1]
     payload.unlink()  # Copy failure must clean up the stopped container too.
+    assert arch in run(1)[1]
+
+
+@pytest.mark.parametrize("arch", ["amd64", "arm64"])
+@pytest.mark.parametrize("fault", ["replaced", "missing", "symlink"])
+def test_gate_requires_plain_font(gate, tmp_path, arch, fault):
+    run, _, _, _ = gate
+    font = tmp_path / arch / "font"
+    if fault == "replaced":
+        font.write_bytes(b"old font")
+    else:
+        font.unlink()
+        if fault == "symlink":
+            other = tmp_path / "copy"
+            other.write_bytes(b"plain font")
+            font.symlink_to(other)
     assert arch in run(1)[1]
 
 
