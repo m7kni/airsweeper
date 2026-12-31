@@ -92,7 +92,7 @@ class _Health:
 
 
 def _capture(folder: Path, radio: Radio, watch: Dwell, stop: Event, health: _Health) -> None:
-    config = SessionConfig(watch.hz, radio.rate_hz, float(radio.gain))
+    config = SessionConfig(watch.hz, radio.rate_hz, float(radio.gain), recording_buffer=True)
     with closing(sources.open_source(radio)) as source:
         info = source.describe()
         stream = _TimedStream(source.start(config), config, watch.samples(radio), info)
