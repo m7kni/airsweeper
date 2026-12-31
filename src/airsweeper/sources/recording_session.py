@@ -223,6 +223,12 @@ class RecordingSession(Iterator[IQChunk]):
             raise
         self._out = out
 
+    def active_part(self) -> tuple[Path, int]:
+        """Return the staging path and borrowed descriptor until stop or abort."""
+        if self._out is None:
+            raise SourceError("not recording")
+        return self._part, self._out.fileno()
+
     def stop_recording(self) -> sigmf.Meta | None:
         """Publish the pair and keep reading. An empty clip leaves no files."""
         if self._out is None:

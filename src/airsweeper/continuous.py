@@ -21,7 +21,7 @@ from threading import Event, Lock
 
 import numpy as np
 
-from airsweeper import sigmf, sources, telemetry
+from airsweeper import continuous_parts, sigmf, sources, telemetry
 from airsweeper.config import Config, Radio, load
 from airsweeper.sources.base import RadioInfo, SourceError
 from airsweeper.sources.recording_session import RecordingSession
@@ -106,12 +106,15 @@ def _capture(folder: Path, radio: Radio, watch: Dwell, stop: Event, health: _Hea
         )
         try:
             clip.start_recording(folder)
+            part, fd = clip.active_part()
+            marked = continuous_parts.mark(part, fd)
             while stream.remaining:
                 if stop.is_set():
-                    # RecordingSession keeps an interrupted .part private.
+                    continuous_parts.finish(part, fd, marked, interrupted=True)
                     return
                 next(clip)
             stream.stop()
+            continuous_parts.finish(part, fd, marked, interrupted=False)
             meta = clip.stop_recording()
             if meta is None:
                 raise SourceError("empty dwell")
@@ -404,6 +407,7 @@ def run(
             sigmf.sync_folder(local.root)
         if destination.absolute() == local.recordings.absolute():
             raise ValueError("the destination cannot be the recording spool")
+        continuous_parts.recover(local.recordings)
         health = _Health()
         space = _Space(local, config)
 
