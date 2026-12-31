@@ -1001,6 +1001,8 @@ airsweeper listen embed --dsn-file writer.dsn --settings embedding.json
 
 The first command reads a snapshot of a version 2 SQLite store. Repeat `--database` to add another store. Use the same local paths on each pass. Replacing a store at its path removes events which have disappeared from every source. Moving the source database creates a second import source. The MP3 paths refer to the recorder's disk. Audio stays there.
 
+When event text or field names and values contain a NUL character (U+0000), the search loader replaces it with the Unicode replacement character (U+FFFD) in the PostgreSQL copy. This applies to `listen sync` and shared harvest loads. The SQLite results stay unchanged.
+
 On an existing copy run the second command with `--prepare` once as the loader to upgrade the tables without sending text. Older token reservations are valued at $0.13 per million.
 
 The second command estimates the number of distinct texts, tokens and cost without sending text. It needs only PostgreSQL and a settings file. Here is a local example with an illustrative price per million input tokens.
