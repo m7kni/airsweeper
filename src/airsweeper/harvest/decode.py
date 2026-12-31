@@ -47,7 +47,7 @@ from . import (
 )
 from . import calls as assembly
 from .bursts import BurstPass
-from .stream import IQ, Tuning, passes, windows
+from .stream import IQ, PowerBuffer, Tuning, passes, windows
 
 
 def packet_modules() -> dict[str, str]:
@@ -730,7 +730,9 @@ def _accelerated(work: Work, observer: BurstPass):
             observer.sink(work.path, work.meta, batch, eof if pending.tell() == end else None)
 
 
-def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None, *, on_mobile=None):
+def source(
+    work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None, *, on_mobile=None, scratch=None
+):
     if not work.saved:
         minimum = _minimums(work.requests, work.meta.rate_hz)
         if isinstance(work.observer, BurstPass) and work.observer.backend is not None:
@@ -752,6 +754,7 @@ def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None, *, on_
                 tunings,
                 on_bytes,
                 minimum=minimum,
+                scratch=scratch,
                 on_disk=on_disk,
                 on_iq=observed if observe is not None or on_mobile is not None else None,
                 job=job,
@@ -1038,6 +1041,7 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
     )
     from . import pass_exchange
 
+    scratch = PowerBuffer()
     for index, group in enumerate(groups, 1):
         if work.helper and work.helper != index:
             continue
@@ -1054,7 +1058,15 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
                 work.exchange, staging, part, index, len(groups), source_digest, neighbours, saved
             )
         found, failed, seconds, checksum, actual = restored or _scan(
-            part, parent, staging, pool, width, neighbours, voice_decoder, source_digest
+            part,
+            parent,
+            staging,
+            pool,
+            width,
+            neighbours,
+            voice_decoder,
+            source_digest,
+            scratch=scratch,
         )
         if work.helper and work.exchange:
             if not failed and stamp == input_stamp(work.path, work.meta):
@@ -1097,6 +1109,8 @@ def _scan(
     neighbours,
     voice_decoder,
     source_digest: str | None = None,
+    *,
+    scratch: PowerBuffer | None = None,
 ) -> tuple[Results, Errors, float, str | None, str | None]:
     job = telemetry.start(parent=parent, kind="worker")
     rows: Results = {}
@@ -1266,6 +1280,7 @@ def _scan(
             disk.update if disk else None,
             job,
             on_mobile=on_mobile if searching else None,
+            scratch=scratch,
         )
         joins = {
             r: assembly.Calls(meta, staging)

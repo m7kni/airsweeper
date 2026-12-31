@@ -84,8 +84,8 @@ def window_seconds(rate: int, busy: bool) -> int:
     return 4 if rate <= 250_000 else 2
 
 
-class _Power:
-    """One scratch vector per bank. No reader keeps a view after measuring a cut."""
+class PowerBuffer:
+    """One scratch vector per worker. No reader keeps a view after measuring a cut."""
 
     def __init__(self):
         self.buffer = np.empty(0, np.float32)
@@ -118,9 +118,9 @@ class Filter:
         minimum: int = 0,
         *,
         noise_width_hz: float | None = None,
-        scratch: _Power | None = None,
+        scratch: PowerBuffer | None = None,
     ) -> None:
-        self.scratch = scratch or _Power()
+        self.scratch = scratch or PowerBuffer()
         self.tune = tune
         self.busy = False
         self.rate = channel_rate(max(tune.width, minimum // 2), meta.rate_hz)
@@ -227,6 +227,7 @@ def windows(
     blocks: Iterator[IQ] | None = None,
     on_iq: Callable[[IQ], None] | None = None,
     minimum: dict[Tuning, int] | None = None,
+    scratch: PowerBuffer | None = None,
     job=None,
 ) -> Iterator[tuple[int, Tuning, Channel, int]]:
     """Yield each window and the raw stop sample. One FFT feeds all channel rates."""
@@ -236,6 +237,7 @@ def windows(
     guard, hop = rate // 100, rate // 10
     size = hop + 2 * guard
     minimum = minimum or {}
+    scratch = scratch or PowerBuffer()
     groups = passes(tunings, rate, minimum)
     if len(groups) > 1:
         if blocks is not None:
@@ -249,6 +251,7 @@ def windows(
                 on_disk=on_disk,
                 on_iq=on_iq,
                 minimum=minimum,
+                scratch=scratch,
                 job=job,
             )
             on_bytes = on_disk = on_iq = None
@@ -277,7 +280,6 @@ def windows(
         return
     cuts = [Cut(t.centre - meta.centre_hz, t.width, group[t]) for t in tunes]
     plan = _plan(meta, cuts, size, guard)
-    scratch = _Power()
     bank = [
         Filter(
             meta,

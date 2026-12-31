@@ -187,7 +187,7 @@ def measure_faults(cfg, entry, tmp_path, monkeypatch):
 
         with monkeypatch.context() as patch:
             if label == "allocated":
-                patch.setattr(stream._Power, "measure", lambda self, iq: np.abs(iq) ** 2)
+                patch.setattr(stream.PowerBuffer, "measure", lambda self, iq: np.abs(iq) ** 2)
             patch.setattr(decode, "_scan", measure)
             folder = tmp_path / label
             recording.record(cfg, entry, folder, folder, journal=tmp_path / (label + "-journal"))
