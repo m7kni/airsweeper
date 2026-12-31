@@ -67,9 +67,11 @@ class Source:
     data: tuple[int, ...]
 
     @classmethod
-    def open(cls, path: Path, job: Job) -> Source:
+    def open(cls, path: Path, job: Job, *, parent_start: str | None = None) -> Source:
         side = _signature(path)
         meta = sigmf.read_meta(path, sequential=True)
+        if parent_start is not None:
+            meta = replace(meta, start=parent_start)
         capture = job.capture or {}
         if not meta.samples and capture.get("samples"):
             meta = replace(meta, samples=capture["samples"])

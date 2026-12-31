@@ -148,8 +148,9 @@ def _input(cfg: dict[str, Any], entry: dict[str, Any], root: Path):
     # before this long-lived worker polls the queue or opens another recording.
     before = os.environ.copy()
     try:
-        with recording.prepare(cfg, entry, staged):
-            yield
+        with recording.prepare(cfg, entry, staged) as local:
+            # Built-in staging yields a read path. Legacy hooks keep the plan path.
+            yield local if cfg.get("stage_dir") else None
     finally:
         os.environ.clear()
         os.environ.update(before)
@@ -185,8 +186,13 @@ def _stage(
             _pending(final) as folder,
             TemporaryDirectory(prefix="media-", dir=spool) as local,
         ):
-            with _input(cfg, entry, Path(local)):
-                source = Source.open(Path(entry["metadata"]), job)
+            with _input(cfg, entry, Path(local)) as staged:
+                parent_start = (
+                    entry["parent_start"] if entry.get("timing") == "parent-only" else None
+                )
+                source = Source.open(
+                    staged or Path(entry["metadata"]), job, parent_start=parent_start
+                )
                 items, blocked = _items(pg, job.recording)
                 size, made = build(folder, plan, job, source, items, blocked, budget)
             if _jobs(pg, plan, job.ordinal) != [job] or final.exists():
