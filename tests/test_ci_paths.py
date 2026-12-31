@@ -16,10 +16,16 @@ BENCH = "src/airsweeper/bench.py"
 
 
 def for_event(event: str, paths: tuple[str, ...], expected: set[str]) -> set[str]:
-    """Apply pull-request deferrals: bench and non-tool full browser shares run in the queue."""
+    """Apply pull-request deferrals: bench, non-tool full browser shares and package-only images."""
     if event != "pull_request":
         return expected
     adjusted = expected - {"bench"}
+    # Only docs and package files: nothing here changes how the image is built.
+    package = ("src/airsweeper/", "docs/guide.md", "tests/", "deploy/airsweeper-", "docs/telemetry")
+    image_tests = {"tests/test_listen_sensors.py", "tests/conftest.py", "tests/shares.py"}
+    direct = {"tests/viewer/test_signal.py", "tests/viewer/data/servers.py"} | image_tests
+    if paths and all(p.startswith(package) and p not in direct for p in paths):
+        adjusted.discard("image")
     browser_tools = {
         "tools/viewer/check_calls.py",
         "tools/viewer/smoke.py",
@@ -299,8 +305,9 @@ def test_scope_of_changes(
 @pytest.mark.parametrize(
     ("paths", "expected"),
     [
-        ((SCREEN,), {"smoke", "image"}),
-        ((SCREEN, "tools/viewer/check_calls.py"), {"browser", "image"}),
+        ((SCREEN,), {"smoke"}),
+        ((SCREEN, "Dockerfile"), {"ordinary", "smoke", "image"}),
+        ((SCREEN, "tools/viewer/check_calls.py"), {"browser"}),
         (("tools/viewer/run.py",), FULL - {"bench"}),
         (("tools/viewer/share.py",), FULL - {"bench"}),
         (("tests/viewer/test_pointer.py",), {"database", "browser"}),
@@ -317,8 +324,8 @@ def test_pr_browser_tool_selection(
 @pytest.mark.parametrize(
     ("paths", "expected"),
     [
-        ((SCREEN,), {"browser", "image"}),
-        (("src/airsweeper/cli.py",), FULL - {"bench"}),
+        ((SCREEN,), {"browser"}),
+        (("src/airsweeper/cli.py",), FULL - {"bench", "image"}),
         (("docs/guide.md",), {"browser"}),
     ],
 )

@@ -444,7 +444,7 @@ def scope() -> set[str]:
     records = iter(diff.removesuffix(b"\0").split(b"\0"))
     selected = set()
     full_browser = event == "pull_request" and os.environ.get("FULL_BROWSER") == "true"
-    keep_browser = False
+    keep_browser = keep_image = False
     for header, name in zip(records, records, strict=True):
         old, new, _, _, kind = header[1:].split()
         if {old, new} - {b"100644", b"100755", b"000000"}:
@@ -455,12 +455,19 @@ def scope() -> set[str]:
             continue
         if not path.isprintable() or browser_tool(path):
             keep_browser = True
-        selected.update(jobs(path, kind.decode()))
+        needs = jobs(path, kind.decode())
+        # Package code goes into the image, but rarely breaks its build. The queue
+        # builds it on both platforms before it lands.
+        if "image" in needs and not path.startswith("src/airsweeper/"):
+            keep_image = True
+        selected.update(needs)
     if full_browser:
         selected.add("browser")
     elif event == "pull_request" and "browser" in selected and not keep_browser:
         selected.remove("browser")
         selected.add("smoke")
+    if event == "pull_request" and not keep_image:
+        selected.discard("image")
     if "browser" in selected:
         selected.discard("smoke")
     return selected
