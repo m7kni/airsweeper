@@ -797,17 +797,35 @@ def _scan(survey: Survey, steady: Sequence[Candidate], known: Sequence[_Patch]) 
 
 def _best(boxes: NDArray[np.float64], taken: Sequence[_Area], first: int) -> list[_Patch]:
     """The best box of each group that touch each other, away from everything already taken."""
+    ranked = boxes[np.argsort(-boxes[:, 0], kind="stable")]
+    if not len(ranked):
+        return []
+    order = np.argsort(ranked[:, 1], kind="stable")  # by first row
+    starts = ranked[order, 1]
+    tallest = float((ranked[:, 2] - ranked[:, 1]).max())
+    free = np.ones(len(ranked), bool)
+
+    def take(a: float, b: float, low: float, high: float) -> None:
+        """Clear every box that touches an area."""
+        # Only boxes starting in this window can share time with it. A spare row covers rounding.
+        begin, end = np.searchsorted(starts, (a - 2 - tallest, b + 2))
+        if 4 * (end - begin) > len(ranked):  # most of them: looking at all in place is quicker
+            free[_touches(ranked, a, b, low, high)] = False
+        else:
+            near = order[begin:end]
+            free[near[_touches(ranked[near], a, b, low, high)]] = False
+
+    for area in taken:
+        take(*area)
     out: list[_Patch] = []
-    boxes = boxes[np.argsort(-boxes[:, 0], kind="stable")]
-    for a, b, low, high in taken:
-        if not len(boxes):
-            return out
-        boxes = boxes[~_touches(boxes, a, b, low, high)]
-    while len(boxes) and len(out) < MAX_SPANS:
-        _, a, b, low, high, excess = boxes[0].tolist()
-        left, right = first + int(low), first + int(-(-high // 1))
-        out.append(_Patch(left, right, int(a), int(b), excess, weak=True))
-        boxes = boxes[~_touches(boxes, a, b, low, high)]
+    for index in range(len(ranked)):
+        if len(out) >= MAX_SPANS:
+            break
+        if free[index]:
+            _, a, b, low, high, excess = ranked[index].tolist()
+            left, right = first + int(low), first + int(-(-high // 1))
+            out.append(_Patch(left, right, int(a), int(b), excess, weak=True))
+            take(a, b, low, high)
     return out
 
 

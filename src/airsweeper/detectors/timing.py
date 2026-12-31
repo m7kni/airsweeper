@@ -77,7 +77,10 @@ class Timing:
             yield from evidence
             ours = {e.candidate.id for e in evidence if e.candidate}
             left = [c for c in left if c.id not in ours]
+            before = len(trains)
             trains = [t for t in trains if not self._visits(survey, t, whole, evidence[0].facts)]
+            if len(trains) == before:  # the same trains would give the same signal again, for ever
+                break
         for evidence in self._hoppers(survey, left):
             yield evidence
             if (whole := evidence.candidate) and whole.teeth:

@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 from functools import partial
+from itertools import islice
 
 import numpy as np
 import pytest
 
 from airsweeper import folding
+from airsweeper.detectors.base import Context, SliceSubject
+from airsweeper.detectors.timing import Timing
 from airsweeper.model import Certainty
+from airsweeper.sigmf import Reader
+from airsweeper.survey import make_survey
 from airsweeper.synth.base import IQ, Generator
-from airsweeper.synth.scene import Placement, mix
+from airsweeper.synth.scene import Placement, mix, write_scene
 from airsweeper.synth.timing import burst, hopper, repeater
 from airsweeper.trial import search
 from tests.harness import analyse, assert_named
@@ -36,6 +41,32 @@ def test_four_bursts_correct_the_position_before_fitting_the_interval() -> None:
     np.testing.assert_array_equal(columns, [0, 1])
     np.testing.assert_array_equal(first, [1, 1])
     np.testing.assert_array_equal(interval, [16 / 3, 13 / 3])
+
+
+def test_a_hopper_that_accounts_for_no_train_is_reported_once(monkeypatch, tmp_path) -> None:
+    # Invented trains at one interval, and a hopper measured nowhere near any of them and on another cycle. The same
+    # trains are then left for the next round, which once made the same hopper again, without end.
+    trains = [
+        folding.Train(c, c + 1, 0.7, 0.004, (0.1, 0.8, 1.5, 2.2, 2.9), 5, 10.0, -6.0)
+        for c in (20, 40, 60, 80, 100)
+    ]
+    channels = [folding.Channel(column, 0.0, 1, 10.0) for column in (300, 305, 310, 315, 320)]
+    monkeypatch.setattr(folding, "trains", lambda *_: list(trains))
+    monkeypatch.setattr(
+        Timing, "_schedule", lambda *_: (1.0, 0.004, {"hop": 0.2, "slots": 5}, channels)
+    )
+    rng = np.random.default_rng(1)
+    noise = (rng.normal(0, 0.01, 2_000_000) + 1j * rng.normal(0, 0.01, 2_000_000)).astype(
+        np.complex64
+    )
+    meta = write_scene(tmp_path, "scene", noise, CENTRE, 1_000_000)
+    with Reader(tmp_path, meta) as reader:
+        subject = SliceSubject(make_survey(reader), (), reader)
+        found = list(
+            islice(Timing().examine(subject, Context(CENTRE, 1_000_000, 2.0)), 20)
+        )  # endless before
+
+    assert [e.type for e in found] == ["hopping"] + ["repeating"] * len(trains)
 
 
 def _names(placed: list[Placement], seed: int, seconds: float = 10.0) -> list[str | None]:

@@ -31,6 +31,7 @@ AROUND_HZ = 490_000
 CLIP = 100.0
 CHUNK = 2_000_000  # pairs at a time
 COLUMNS = 256  # at a time
+CELLS = 1 << 18  # values at a time where trials or shifts are taken in slices
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,7 +156,9 @@ def _clean(found: list[tuple], nearest: NDArray[np.int8], rows: int) -> list[tup
         numbers = np.arange(np.ceil(-first / interval), (rows - 1 - first) / interval + 1e-9)
         times = first + numbers * interval
 
-        def met(shift: float, times: Floats = times, column: int = column) -> NDArray[np.bool_]:
+        def met(
+            shift: float | Floats, times: Floats = times, column: int = column
+        ) -> NDArray[np.bool_]:
             place = np.rint(times + shift).astype(int)
             good = (place >= 0) & (place < rows)
             return good & (nearest[column, np.clip(place, 0, rows - 1)] != 9)
@@ -167,8 +170,15 @@ def _clean(found: list[tuple], nearest: NDArray[np.int8], rows: int) -> list[tup
             for k in (2, 3, 5, 7)
         )
         # bursts that come in bunches fill other phases of the interval nearly as well
-        others = [int(met(s).sum()) for s in np.arange(4.0, interval - 4.0, 1.0)]
-        if faster or count < LEAST or count < 1.5 * max(others, default=0) + 1:
+        if faster or count < LEAST:
+            continue
+        shifts = np.arange(4.0, interval - 4.0, 1.0)
+        block = max(1, CELLS // max(1, times.size))
+        # one shift that does well enough rejects the train, so the rest need not be counted
+        if any(
+            count < 1.5 * met(shifts[start : start + block, None]).sum(axis=1).max() + 1
+            for start in range(0, shifts.size, block)
+        ):
             continue
         place = np.rint(times[on]).astype(int)
         out.append((logs, column, interval, place + nearest[column, place], places))
@@ -325,7 +335,13 @@ def refine(rough_s: float, off_s: float, when: Floats, where: NDArray[np.integer
     for channel in np.unique(where):
         mine = when[where == channel]
         if mine.size > 1:
-            best += np.abs(np.exp(2j * np.pi * np.outer(1 / trial, mine)).sum(axis=1))
+            # the trials times the bursts of a long recording would not fit in memory at once
+            block = max(1, CELLS // mine.size)
+            for start in range(0, trial.size, block):
+                part = slice(start, start + block)
+                best[part] += np.abs(
+                    np.exp(2j * np.pi * np.outer(1 / trial[part], mine)).sum(axis=1)
+                )
     return float(trial[np.argmax(best)])
 
 
@@ -443,11 +459,14 @@ def visits(folded: Folded, burst_s: float, width: int) -> list[Channel]:
     both[np.minimum(scores[0], scores[1]) < 2.5] = 0
     limit = float(stats.norm.isf(FALSE / both.size)) + 1.0
     out: list[Channel] = []
-    while len(out) < 1000:
-        top = int(np.argmax(both))
-        row, column = divmod(top, both.shape[1])
-        if both[row, column] < limit:
+    # Cells are only ever cleared below, so one sort gives the order of all later choices, ties included.
+    above = np.flatnonzero(both >= limit)
+    for top in above[np.argsort(-both.flat[above], kind="stable")].tolist():
+        if len(out) >= 1000:
             break
+        row, column = divmod(top, both.shape[1])
+        if both[row, column] < limit:  # cleared by an earlier channel
+            continue
         reach = slice(max(0, column - width), column + width + 1)
         weights = np.maximum(both[row, reach] - 0.3 * both[row, column], 0)
         centre = float(np.average(np.arange(columns)[reach], weights=weights)) + low
