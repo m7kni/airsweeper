@@ -355,11 +355,15 @@ async def choices(request: Request) -> JSONResponse:
 
 
 async def show_page(request: Request) -> JSONResponse:
-    """Find conversations with a call that fits, newest such call first. The search is as for items."""
+    """Find conversations in the requested order. The search is as for items."""
     given, read = _filter(request.query_params)
     async with _open(request) as conn:
         found = await conversations.page(
-            conn, given, request.query_params.get("after"), _limit(request)
+            conn,
+            given,
+            request.query_params.get("after"),
+            _limit(request),
+            sort=request.query_params.get("sort", "newest"),
         )
     for one in found["items"]:
         one["title"] = one["title"] or title(one["type"])
