@@ -20,9 +20,10 @@ def bundle(tmp_path, monkeypatch):
         samples, "CASES", {samples.files: ("ffmpeg-video",), samples.streams: ("leandvb",)}
     )
 
-    def install(name, body):
+    def install(name, body, directory="tools/bin"):
         path = tmp_path / "bin" / name
-        target = tmp_path / "root/tools/bin" / ("ffmpeg" if name == "ffmpeg-video" else name)
+        target = tmp_path / "root" / directory / ("ffmpeg" if name == "ffmpeg-video" else name)
+        target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("import sys\nfrom pathlib import Path\n" + body)
         path.write_text(f"#!{sys.executable}\nimport runpy\nrunpy.run_path({str(target)!r})")
         path.chmod(0o700)
@@ -61,31 +62,26 @@ Path(sys.argv[sys.argv.index('--kiss_out') + 1]).touch()
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the release image uses Linux inotify")
 def test_release_sensor(bundle, monkeypatch, tmp_path):
-    debian = tmp_path / "usr/bin/rtl_433"
-    debian.parent.mkdir(parents=True)
-    monkeypatch.setattr(samples, "DEBIAN_RTL", debian, raising=False)
-    monkeypatch.setenv("PATH", f"{debian.parent}:{tmp_path}/bin")
     monkeypatch.setattr(samples, "CASES", {samples.sensor: ("rtl_433",)})
     candidate = "usr/local/bin/rtl_433"
     inventory = {"rtl_433": {"result": "candidate", "path": candidate}}
     report = 'print(\'{"model":"Toyota","mic":"CRC"}\')'
-    debian.write_text(f"#!{sys.executable}\nimport sys\nassert sys.stdin.buffer.read()\n{report}")
-    debian.chmod(0o700)
+    decoder = f"assert sys.stdin.buffer.read()\n{report}"
+    bundle("rtl_433", decoder, "usr/local/bin")
     assert samples.main(inventory) == 0
-    assert samples.main({"rtl_433": {"result": "included", "path": candidate}}) == 1
-    for leftover in (tmp_path / "bin/rtl_433", tmp_path / "root" / candidate):
-        leftover.parent.mkdir(parents=True, exist_ok=True)
-        for target in (debian, tmp_path / "missing"):
-            leftover.symlink_to(target)
-            assert samples.main(inventory) == 1
-            leftover.unlink()
-    assert samples.main({"rtl_433": {"result": "candidate", "path": "other"}}) == 1
-    debian.write_text(f"#!{sys.executable}\n{report}")
+    # Even a shadow launcher that opens the correct payload must be rejected.
+    shadow = tmp_path / "usr/bin/rtl_433"
+    shadow.parent.mkdir(parents=True)
+    launcher = tmp_path / "bin/rtl_433"
+    shadow.hardlink_to(launcher)
+    monkeypatch.setenv("PATH", f"{shadow.parent}:{launcher.parent}")
     assert samples.main(inventory) == 1
-    debian.rename(tmp_path / "airsweeper/bin/rtl_433")
-    monkeypatch.setenv("PATH", str(tmp_path / "airsweeper/bin"))
-    with pytest.raises(ValueError):
-        samples.selected("rtl_433", candidate)
+    monkeypatch.setenv("PATH", str(launcher.parent))
+    assert samples.main({"rtl_433": {"result": "candidate", "path": "other"}}) == 1
+    bundle("rtl_433", report, "usr/local/bin")
+    assert samples.main(inventory) == 1
+    launcher.write_text(f"#!{sys.executable}\nimport sys\n{decoder}")
+    assert samples.main(inventory) == 1
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the release image uses Linux inotify")
