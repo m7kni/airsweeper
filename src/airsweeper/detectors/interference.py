@@ -6,7 +6,7 @@ The other rules describe measured patterns without identifying their sources.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cache
@@ -36,6 +36,12 @@ TEETH = 8
 TOOTH_SLACK_HZ = 4000
 RASTERS_HZ = (6250, 12_500, 25_000, 50_000, 100_000, 200_000)
 RASTER_SLACK_HZ = 125
+CLUSTER_HZ = 16_000  # local spurs lie this close to the strongest of them
+# Up to this rate four one-second transforms of the whole slice are cheap. Above it
+# only one band of BAND_HZ is looked at.
+FULL_RATE_HZ = 2_500_000
+WIDEST_RATE_HZ = 10_000_000
+BAND_HZ = 100_000
 
 
 def _comb(low: list[Candidate]) -> Candidate:
@@ -120,16 +126,35 @@ def _steady_teeth(teeth: list[Candidate], spacing: float) -> Iterator[Evidence]:
         yield Evidence("comb-steady", Certainty.MEASURED, score, facts, target)
 
 
-def _line_spectra(subject: SliceSubject) -> NDArray[np.float32]:
-    """One Hz bins at four times. A faint continuous line can look intermittent in the survey."""
+def _cluster_anchors(lines: Collection[Candidate]) -> list[Candidate]:
+    """The strongest line of each close group, strongest first. A lone carrier has no group."""
+    anchors: list[Candidate] = []
+    for c in sorted(lines, key=lambda c: -c.snr_db):
+        if any(abs(c.centre_hz - a.centre_hz) <= CLUSTER_HZ for a in anchors):
+            continue
+        near = [d for d in lines if abs(c.centre_hz - d.centre_hz) <= CLUSTER_HZ]
+        if len(near) >= 3 and sum(d.duty > 0.85 for d in near) >= 2:
+            anchors.append(c)
+    return anchors
+
+
+def _line_spectra(subject: SliceSubject, centre: int | None = None) -> NDArray[np.float32]:
+    """One Hz bins at four times. A faint continuous line can look intermittent in the survey.
+
+    With a centre, only the BAND_HZ around it.
+    """
     survey = subject.survey
-    window = np.hanning(survey.rate_hz).astype(np.float32)
-    return np.stack(
-        [
-            fft.fftshift(np.abs(fft.fft(subject.read(float(t), 1) * window)) ** 2)
-            for t in np.linspace(0, survey.seconds - 1, 4)
-        ]
-    )
+    rate = survey.rate_hz if centre is None else BAND_HZ
+    window = np.hanning(rate).astype(np.float32)
+    spectra = []
+    for t in np.linspace(0, survey.seconds - 1, 4):
+        if centre is None:
+            iq = subject.read(float(t), 1)
+        else:
+            # At this width tune does not filter twice: the change of rate does it.
+            iq = subject.tune(centre, survey.rate_hz, float(t), 1, rate)
+        spectra.append(fft.fftshift(np.abs(fft.fft(iq * window)) ** 2))
+    return np.stack(spectra)
 
 
 def _persistent_lines(
@@ -157,16 +182,16 @@ def _persistent_lines(
 
 
 def _spurs(
-    power: NDArray[np.float32], tracks: dict[Candidate, NDArray[np.int64]], zero: int
+    power: NDArray[np.float32],
+    tracks: dict[Candidate, NDArray[np.int64]],
+    zero: int,
+    anchor: Candidate,
 ) -> Iterator[Evidence]:
     """Look for independently moving lines or hum, with quiet spectrum between them."""
-    if len(tracks) < 3:
-        return
-    anchor = max(tracks, key=lambda c: c.snr_db)
     middle = anchor.centre_hz - zero
     low, high = (
-        max(power.shape[1] // 10, middle - 16_000),
-        min(9 * power.shape[1] // 10, middle + 16_000),
+        max(power.shape[1] // 10, middle - CLUSTER_HZ),
+        min(9 * power.shape[1] // 10, middle + CLUSTER_HZ),
     )
     windows = power[:, low:high]
     band = windows.mean(axis=0)
@@ -223,7 +248,7 @@ def _hum(power: NDArray[np.float32], track: NDArray[np.int64], floor: float) -> 
 
 class SteadyComb:
     name = "steady-comb"
-    version = 5
+    version = 6
     scope = "slice"
     types = ("comb-steady", "ethernet-100tx", "local-spurs")
     needs: tuple[str, ...] = ()
@@ -240,9 +265,7 @@ class SteadyComb:
     def examine(self, subject: SliceSubject, context: Context) -> Iterator[Evidence]:
         everything = sorted(subject.candidates, key=lambda c: c.centre_hz)
         left = [c for c in everything if c.duty > 0.85]
-        if len(left) < TEETH and context.rate_hz <= 2_500_000 and context.seconds >= 4:
-            yield from self._fine_lines(subject, everything)
-            return
+        claimed: set[int] = set()
         if len(everything) >= TEETH and (idle := _idle_match(subject)):
             score, phase = idle
             step = 2 * IDLE_HZ
@@ -276,26 +299,43 @@ class SteadyComb:
                 for target in (_comb(teeth), *teeth):
                     yield Evidence("ethernet-100tx", Certainty.MEASURED, score, facts, target)
                 taken = {c.id for c in teeth}
+                claimed |= taken
                 left = [c for c in left if c.id not in taken]
         width = subject.survey.usable_hz
         while len(left) >= TEETH:
             found = self._best(left, width)
             if not found:
-                return
+                break
             teeth, spacing = found
             slack = min(TOOTH_SLACK_HZ, 0.04 * spacing)
             teeth = self._weak_teeth(everything, teeth, spacing, teeth[0].centre_hz, slack)
             yield from _steady_teeth(teeth, spacing)
             taken = {c.id for c in teeth}
+            claimed |= taken
             left = [c for c in left if c.id not in taken]
+        if context.seconds >= 4:
+            yield from self._fine_lines(subject, [c for c in everything if c.id not in claimed])
 
     def _fine_lines(self, subject: SliceSubject, everything: list[Candidate]) -> Iterator[Evidence]:
-        """Resolve weak teeth and irregular clusters when no coarse comb was found."""
+        """Resolve weak teeth and irregular clusters among the lines that no coarse comb took."""
         survey = subject.survey
-        # Bound the cost of four one-second transforms to narrow recordings
-        # and ordinary survey rates. Require at least two steady anchors.
-        narrow = [c for c in everything if c.width_hz <= 5000 and not c.teeth]
+        wide = survey.rate_hz > FULL_RATE_HZ
+        # A line covers a few survey bins, and those are wider at the higher rates.
+        limit = 6000 if wide else 5000
+        narrow = [c for c in everything if c.width_hz <= limit and not c.teeth]
+        # Two steady lines are needed before paying for the fine spectra.
         if len(narrow) < 3 or sum(c.duty > 0.85 for c in narrow) < 2:
+            return
+        if wide:
+            # One tuned band bounds the input, a whole ratio bounds the filter.
+            if survey.rate_hz > WIDEST_RATE_HZ or survey.rate_hz % BAND_HZ:
+                return
+            for anchor in _cluster_anchors(narrow)[:1]:
+                power = _line_spectra(subject, anchor.centre_hz)
+                zero = anchor.centre_hz - BAND_HZ // 2
+                tracks = _persistent_lines(power, narrow, zero)
+                if anchor in tracks:
+                    yield from _spurs(power, tracks, zero, anchor)
             return
         power = _line_spectra(subject)
         zero = survey.centre_hz - survey.rate_hz // 2
@@ -313,7 +353,13 @@ class SteadyComb:
             teeth = [c for c in narrow if c.id in ids]
             yield from _steady_teeth(teeth, spacing)
         else:
-            yield from _spurs(power, tracks, zero)
+            for anchor in _cluster_anchors(tracks):
+                if anchor in tracks:
+                    found = list(_spurs(power, tracks, zero, anchor))
+                    yield from found
+                    # Two groups can lie close together. Name each line once.
+                    taken = {e.candidate for e in found}
+                    tracks = {c: p for c, p in tracks.items() if c not in taken}
 
     def _weak_teeth(
         self,
