@@ -729,6 +729,93 @@ def test_alert_copy_unit_work(world: World, monkeypatch) -> None:
         assert reads < 161 * 10, "archive expanded every known copy against every peer"
 
 
+def test_rare_daily_work(world: World, monkeypatch) -> None:
+    made = Recording("busy", "EX-Radio", calls.SIX, calls.CHANNEL)
+    made.heard("dmr", 1, decoded={"type": "control"})
+    load(world, made)
+    catch_up(world)
+    [(first,)] = world.pg.execute("SELECT event_key FROM radio.frame")
+    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,
+            protocol_id,decoder_id,kind,checked)
+        SELECT t+n*interval '1 ms',freq_hz,left(encode(k,'hex'),32)::uuid,k,recording_id,
+            protocol_id,decoder_id,kind,checked FROM radio.frame
+        CROSS JOIN (SELECT n,sha256(int8send(n)) k FROM generate_series(1,4096) n) keys""")
+    world.pg.execute("ANALYZE radio.frame")
+    plans = _alert_plans(monkeypatch)
+    client = world.browser()
+    draft = {"name": "Busy", "when": "rare", "search": {"q": "kind:frame"}}
+    result = post(client, "/preview", draft)
+    assert result["count"] == 1, "rare counted frames instead of occupied days"
+    assert [item["key"] for item in result["items"]] == [first]
+    post(client, "/save", draft | {"token": result["token"]})
+    assert len(plans) == 2
+    for nodes in plans:
+        visited = sum(
+            n["Actual Loops"] * (n["Actual Rows"] + n.get("Rows Removed by Filter", 0))
+            for n in nodes
+            if n.get("Relation Name", "").startswith("frame_")
+        )
+        assert visited < 512, "rare scanned past the first matching frame"
+
+
+def test_rare_daily_receipts(world: World) -> None:
+    start = calls.SIX.replace(hour=23, minute=59, second=0)
+    made = Recording("midnight", "EX-Radio", start, calls.CHANNEL)
+    made.heard("dmr", 5, decoded={"type": "control"})
+    for n in (20, 30, 60, 70):
+        made.add("calls", "dmr", **calls.lamp(n, f"at-{n}", source="EX-321"))
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    draft = {"name": "Daily", "when": "rare", "search": {"q": "kind:call"}}
+    result = post(client, "/preview", draft)
+    stored = keys(world)
+    assert [item["key"] for item in result["items"]] == [
+        stored[f"ex-lamp-at-{n}.mp3"] for n in (60, 20)
+    ]
+    post(client, "/save", draft | {"token": result["token"]})
+    for n, day in enumerate((0, 1, 1)):
+        later = Recording(f"later-{n}", "EX-Other", start + timedelta(days=day), calls.CHANNEL)
+        for second in (61, 71):
+            later.add("calls", "dmr", **calls.lamp(second, f"{n}-{second}", source="EX-322"))
+        load(world, later)
+        catch_up(world)
+        unread = inbox(client)["Daily"]["unread"]
+        if n == 0:
+            assert unread is None
+        else:
+            assert unread["count"] == 1
+            assert unread["items"][0]["key"] == keys(world)["ex-lamp-1-61.mp3"]
+
+
+def test_rare_daily_legacy_and_snooze(world: World) -> None:
+    load(world, calls.long(1))
+    catch_up(world)
+    client = world.browser()
+    key = enable(client, 1, name="Daily", when="rare")
+    # Restore the old receipt format, with an item anchor but no daily key.
+    world.pg.execute("DELETE FROM viewer.alert_key WHERE follow=%s", (key,))
+    world.pg.execute(
+        "INSERT INTO viewer.alert_key(follow,ref) SELECT %s,key||recording::text FROM viewer.item",
+        (key,),
+    )
+    assert world.pg.execute("SELECT count(*) FROM viewer.alert_key").fetchone() == (1,)
+    for n, minutes in enumerate((None, 60, 0)):
+        if minutes is not None:
+            post(
+                client,
+                f"/{key}/snooze",
+                {"revision": inbox(client)["Daily"]["revision"], "minutes": minutes},
+            )
+        made = Recording(
+            f"more-{n}", "EX-Other", calls.SIX + timedelta(days=int(n > 0)), calls.CHANNEL
+        )
+        made.add("calls", "dmr", **calls.lamp(5, f"new-{n}", source="EX-111"))
+        load(world, made)
+        catch_up(world)
+        assert inbox(client)["Daily"]["unread"] is None
+
+
 def test_alert_archive_work_skips_common_days(world: World, monkeypatch) -> None:
     for day in range(4):
         made = Recording(f"day-{day}", "EX-Radio", calls.SIX + timedelta(days=day), calls.CHANNEL)
