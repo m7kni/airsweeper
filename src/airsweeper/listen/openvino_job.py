@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -89,6 +90,15 @@ async def _worker(args, model):
     # Budget for startup and up to 200 calls. Model and GPU mappings need more
     # virtual address space than a single short-lived packet decoder.
     with TemporaryDirectory() as work:
+        env = diagnostics.decoder_env(
+            HOME=work,
+            HF_HUB_OFFLINE="1",
+            TOKENIZERS_PARALLELISM="false",
+            OTEL_SDK_DISABLED="true",
+        )
+        # An explicitly empty selector hides all cards, unlike an unset one.
+        if args.backend == "nvidia" and "CUDA_VISIBLE_DEVICES" in os.environ:
+            env["CUDA_VISIBLE_DEVICES"] = os.environ["CUDA_VISIBLE_DEVICES"]
         child = await asyncio.create_subprocess_exec(
             *decoder.launcher(
                 command,
@@ -101,12 +111,7 @@ async def _worker(args, model):
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             limit=4 << 20,
-            env=diagnostics.decoder_env(
-                HOME=work,
-                HF_HUB_OFFLINE="1",
-                TOKENIZERS_PARALLELISM="false",
-                OTEL_SDK_DISABLED="true",
-            ),
+            env=env,
         )
         try:
             async with asyncio.timeout(300):

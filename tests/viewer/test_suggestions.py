@@ -3,6 +3,7 @@
 import json
 
 from airsweeper import cli
+from tests.test_suggest_names import CLEAR, FIRST, MISSING, TIED, proposals
 from tests.viewer.data.suggestions import CHANNEL, GROUP, RADIO, candidate, targets
 from tests.viewer.test_edits import World, change, world
 
@@ -86,6 +87,39 @@ def test_refusal_follows_evidence_and_survives_restore(world: World) -> None:
     updated["against"].append("Different shift today")
     assert import_file(world, [rows[1]]) == cli.OK
     assert [c["name"] for c in details(client, CHANNEL)] == ["EX LANTERN", "EX Wick"]
+
+
+def test_import_generated_rankings_preserves_refusal(world: World) -> None:
+    def load(updated: bool = False) -> None:
+        path = proposals(world.folder, updated=updated)
+        assert (
+            cli.main(["viewer", "import-suggestions", str(path), "--config", str(world.config)])
+            == cli.OK
+        )
+
+    load()
+    client = world.browser()
+    clear, tied, missing = (f"channel:dmr:{hz}" for hz in (CLEAR, TIED, MISSING))
+    queue = {row["subject"]: row for row in client.get(PATH).json()["suggestions"]}
+    assert queue[clear]["possible"] == FIRST
+    assert queue[tied]["possible"] is None and missing not in queue
+    tied_choice = details(client, tied)[0]["id"]
+    assert (
+        client.post(
+            PATH + "/" + tied_choice, json={"action": "accept", "value": "EX Label"}
+        ).status_code
+        == 400
+    )
+    first, alternate = details(client, clear)
+    assert client.post(PATH + "/" + first["id"], json={"action": "refuse"}).json() == {
+        "refused": True
+    }
+    load(updated=True)
+    (review,) = client.get(PATH, params={"subject": clear}).json()["suggestions"]
+    assert review["possible"] is None and review["uses"] == 12
+    (still_open,) = review["candidates"]
+    assert still_open["context_only"] and still_open["for"] == alternate["for"]
+    assert not world.edits()
 
 
 def test_masked_and_stale_choices_cannot_name_things(world: World) -> None:

@@ -48,9 +48,12 @@ def _reader(tmp_path: Path):
     program.write_text(
         f"#!{sys.executable}\n"
         + """
-import json, select, sys
+import json, os, select, sys
 from pathlib import Path
 marker=Path(sys.argv[-1]) / 'invocations'
+report=marker.with_name('selection')
+if report.exists():
+    report.write_text(json.dumps([os.getenv('CUDA_VISIBLE_DEVICES'), 'OTHER_SETTING' in os.environ]))
 if marker.with_name('absent').exists():
     print('{"failure":"card"}',flush=True)
     sys.exit(1)
@@ -111,6 +114,26 @@ def _run(command, *args):
     assert result.returncode == 0, result.stderr
     assert "example dock" not in result.stdout + result.stderr
     return json.loads(result.stdout.splitlines()[-1])
+
+
+def test_model_device_selection(postgres, tmp_path, monkeypatch):
+    command = _command(postgres, tmp_path, "marine-fm")
+    report = tmp_path / "selection"
+    report.touch()
+    monkeypatch.setenv("OTHER_SETTING", "invented")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
+    _run(command, "--backend", "nvidia")
+    assert json.loads(report.read_text()) == ["2", False], (
+        "NVIDIA selector lost or environment leaked"
+    )
+    _run(command, "--check", "1")
+    assert json.loads(report.read_text()) == [None, False]
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    _run(command, "--backend", "nvidia", "--check", "1")
+    assert json.loads(report.read_text()) == ["", False]
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
+    _run(command, "--backend", "nvidia", "--check", "1")
+    assert json.loads(report.read_text()) == [None, False]
 
 
 def test_job_writes_model_readings_and_check_is_read_only(postgres, tmp_path):

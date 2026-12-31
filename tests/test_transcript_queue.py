@@ -104,6 +104,29 @@ def test_older_reading_supplies_later_copies_without_inference(postgres, tmp_pat
     assert queue.pending(pg, GENERAL, 1, check=True) == []
 
 
+def test_rolling_model_register_preserves_intel_route(postgres):
+    pg, _ = postgres
+    listen_search.initialise(pg)
+    # The earlier Intel worker stored its version in columns, not settings.
+    pg.execute("""INSERT INTO transcript_model VALUES
+        ('cohere-transcribe-2','previous',NULL,'{}',now(),'openvino'),
+        ('atc-whisper','previous',NULL,'{}',now(),'openvino')""")
+
+    def routes():
+        return pg.execute("""SELECT model,version FROM transcript_model
+            WHERE source='openvino' ORDER BY model""").fetchall()
+
+    queue.register(pg, "cuda", backend="nvidia")
+    assert routes() == [(AIR, "previous"), (GENERAL, "previous")], "Intel route lost on upgrade"
+    queue.register(pg, "current")
+    queue.register(pg, "cuda-next", backend="nvidia")
+    assert routes() == [(AIR, "current"), (GENERAL, "current")]
+    assert pg.execute("SELECT model,settings FROM transcript_model ORDER BY model").fetchall() == [
+        (AIR, {"openvino": "current"}),
+        (GENERAL, {"openvino": "current", "nvidia": "cuda-next"}),
+    ]
+
+
 def test_routes_only_clear_audio_and_rechecks_replacements(postgres, tmp_path):
     pg, _ = postgres
     listen_search.initialise(pg)

@@ -9,13 +9,13 @@ import shutil
 import sys
 import tempfile
 import time
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
 from airsweeper import telemetry
 
-from . import bundles, decode, parse, progress, store
+from . import bundles, decode, parse, progress, staging, store
 
 
 class ReadersFailed(ValueError):
@@ -31,8 +31,9 @@ def hook(spec):
     return getattr(importlib.import_module(module), name)
 
 
-def prepare(cfg, entry, folder):
-    """Keep original paths as identity. An optional context manager stages the same paths."""
+@contextmanager
+def prepare(cfg, entry, folder, *, stage_step=None):
+    """Set up the worker, yielding a different read path only for built-in staging."""
     os.environ.update(cfg.get("env", {}))
     os.environ.update(
         HARVEST_PLAN=str(folder.parent / "input.jsonl"),
@@ -42,10 +43,17 @@ def prepare(cfg, entry, folder):
         AIRSWEEPER_HARVEST_NODE=cfg["node"],
     )
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
-    return hook(cfg["input"])(entry, cfg) if cfg.get("input") else nullcontext()
+    if cfg.get("stage_dir"):
+        with staging.acquire(cfg, Path(entry["metadata"]), step=stage_step) as local:
+            yield local
+    elif spec := cfg.get("input"):
+        with hook(spec)(entry, cfg):
+            yield None
+    else:
+        yield None
 
 
-def record(cfg, entry, folder, target, *, journal=None, exchange=None, helper=0):
+def record(cfg, entry, folder, target, *, journal=None, exchange=None, helper=0, staged=None):
     """Use the ordinary recording contract without sending large Python results over IPC."""
     processor = hook(cfg["processor"]) if cfg.get("processor") else decode.scan
     source = Path(entry["metadata"])
@@ -53,7 +61,7 @@ def record(cfg, entry, folder, target, *, journal=None, exchange=None, helper=0)
     folder.mkdir(mode=0o700)
     for name in ("marks", "checks"):
         (folder / name).mkdir(mode=0o700)
-    meta = store.read_meta(source, sequential=True)
+    meta = store.read_meta(staged or source, sequential=True)
     if entry.get("timing") == "parent-only":
         meta = replace(meta, start=entry["parent_start"])
     task = telemetry.start()
@@ -62,7 +70,7 @@ def record(cfg, entry, folder, target, *, journal=None, exchange=None, helper=0)
             # Bound the random index working set per short-lived writer.
             db.execute("PRAGMA cache_size=-32768")
             work = store.claim(
-                db, source, requests, 0, False, False, folder, True, False, meta=meta
+                db, source, requests, 0, False, False, folder, True, False, meta=meta, staged=staged
             )
             if work is None:
                 raise ValueError("recording has no covered channels")
@@ -142,16 +150,29 @@ def _execute(root, cfg, spec, journal):
     with (root / "clock").open("w+b") as out:
         out.truncate(16)
         decode._clock = memoryview(mmap.mmap(out.fileno(), 16)).cast("d")
+
+    def input_progress():
+        decode.completed(window=False)
+
     if "discovery" in entry:
         from .planner import discover
 
-        with prepare(cfg, entry, folder):
-            # Examiner steps show progress but are not decoded windows.
-            selected = discover(entry, step=lambda _: decode.completed(window=False))
+        with prepare(cfg, entry, folder, stage_step=input_progress) as local:
+            # Staging and examiner steps both move the clock without counting windows.
+            if local is not None:
+                input_progress()
+            selected = discover(
+                dict(entry, metadata=str(local)) if local is not None else entry,
+                step=lambda _: input_progress(),
+            )
+            if selected and local is not None:
+                selected["metadata"] = entry["metadata"]
         progress.write(root / "receipt.json", {"scan": selected})
         return
     if not (folder / "manifest.json").exists():
-        with prepare(cfg, entry, folder):
+        with prepare(cfg, entry, folder, stage_step=input_progress) as local:
+            if local is not None:
+                input_progress()
             telemetry.init(
                 "radio-harvest",
                 instance=f"worker-{spec['slot']}",
@@ -166,6 +187,7 @@ def _execute(root, cfg, spec, journal):
                 journal=journal,
                 exchange=root if spec.get("coordinate") else None,
                 helper=helper,
+                staged=local,
             )
             if helper:
                 return
@@ -220,9 +242,9 @@ def references(cfg, *, build=False):
             folder = tmp / "result"
             progress.write(folder.parent / "input.jsonl", entry)
             target = base / str(i)
-            with prepare(cfg, entry, folder):
+            with prepare(cfg, entry, folder) as local:
                 stage = "decode"
-                record(cfg, entry, folder, target)
+                record(cfg, entry, folder, target, staged=local)
             stage = "audit"
             digest = bundles.audit_hash(folder)
             if build:
@@ -259,6 +281,14 @@ def failure_report(error):
             "unexpected source passes",
             "bounded window incomplete",
             "recording, settings or readers changed since interruption",
+            "staging disk floor",
+            "short recording copy",
+            "short staging write",
+            "recording changed before staging",
+            "recording changed during staging",
+            "staging readback mismatch",
+            "dataset digest mismatch",
+            "recording size does not match metadata",
         }
     ):
         message = error.args[0]

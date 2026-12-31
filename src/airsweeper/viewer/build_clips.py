@@ -26,7 +26,8 @@ CREATE TABLE skipped(kind TEXT, protocol TEXT, frequency_hz INTEGER, reason TEXT
 """
 
 
-def _write_spectrum(folder: Path, water: Waterfall, archive: Archive) -> None:
+def write_spectrum(folder: Path, water: Waterfall, gaps: tuple[tuple[int, int], ...]) -> None:
+    """Write viewer tiles and their index, with gaps on the stored sample clock."""
     tiles, digests = [], []
     spectrum = folder / "spectrum"
     spectrum.mkdir()
@@ -49,7 +50,7 @@ def _write_spectrum(folder: Path, water: Waterfall, archive: Archive) -> None:
         "levels": [water.level()],
         "tiles": tiles,
         "tile_digests": digests,
-        "gaps": [[at / archive.rate, lost] for at, lost in archive.gaps],
+        "gaps": [[at / water.rate, lost] for at, lost in gaps],
     }
     (spectrum / "index.json").write_text(json.dumps(index), encoding="utf-8")
 
@@ -127,7 +128,7 @@ def build(data: Path, name: str, recording: UUID, output: Path, first: int, samp
                 ),
             )
             db.commit()
-        _write_spectrum(folder, water, archive)
+        write_spectrum(folder, water, archive.gaps)
         listed = {}
         for path in folder.rglob("*"):
             if path.is_file():

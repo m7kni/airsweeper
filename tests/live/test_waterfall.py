@@ -16,7 +16,7 @@ def test_binary_row_preserves_the_burst_and_its_mean() -> None:
     iq = np.zeros(rate // 20, dtype=np.complex64)
     burst = fm(np.full(rate // 200, float(offset)), rate)
     iq[-len(burst) :] = 0.25 * burst
-    peak, mean = dsp.spectrum_levels(iq)
+    peak, mean = next(dsp.Spectrum(len(iq)).feed(iq))
     message = waterfall.encode_frame(
         sequence=0x01020304, centre_hz=centre, rate_hz=rate, peak_db=peak, mean_db=mean
     )
