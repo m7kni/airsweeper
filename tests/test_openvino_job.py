@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from airsweeper import listen_search, listen_store
 from airsweeper.synth.base import fm
@@ -114,6 +115,39 @@ def _run(command, *args):
     assert result.returncode == 0, result.stderr
     assert "example dock" not in result.stdout + result.stderr
     return json.loads(result.stdout.splitlines()[-1])
+
+
+@pytest.mark.parametrize("backend", ["openvino", "nvidia"])
+def test_worker_recovers_from_queue_lock(postgres, tmp_path, backend):
+    pg, _ = postgres
+    command = [*_command(postgres, tmp_path, "marine-fm"), "--backend", backend]
+    worker = None
+    try:
+        with pg.transaction():
+            if backend == "openvino":
+                # Block model registration before the worker sees the queue.
+                pg.execute("LOCK radio.transcript_model IN ACCESS EXCLUSIVE MODE")
+            else:
+                # Allow selection and inference but block the answer's insert.
+                pg.execute("LOCK radio.transcript IN SHARE MODE")
+            worker = subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+            )
+            assert worker.stderr and select.select([worker.stderr], [], [], 20)[0]
+            notice = worker.stderr.readline()
+            assert "retry" in notice.lower(), notice
+            assert "example dock" not in notice and str(tmp_path) not in notice
+        output, errors = worker.communicate(timeout=20)
+        assert worker.returncode == 0, errors
+        assert json.loads(output.splitlines()[-1]) == {"done": 1, "waiting": 0, "failed": 0}
+    finally:
+        if worker and worker.poll() is None:
+            worker.kill()
+            worker.wait(timeout=10)
+    assert (tmp_path / "invocations").read_text().splitlines() == ["cohere-transcribe-2"]
+    assert pg.execute("SELECT source,text,attempts FROM radio.transcript").fetchall() == [
+        (backend, "example dock", 1)
+    ]
 
 
 def test_model_device_selection(postgres, tmp_path, monkeypatch):
