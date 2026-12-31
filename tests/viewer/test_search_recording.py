@@ -59,6 +59,29 @@ def _monthly(pg) -> None:
     )
 
 
+def test_transcript_plan(postgres) -> None:
+    pg, dsn = postgres
+    _monthly(pg)
+    pg.execute("""INSERT INTO transcript(event_key,model,version,state,text,attempts,
+        priority,settings,run_started,source,digest)
+        SELECT event_key,'model-a','1','done','lantern',1,1,'{}',now(),'example','example'
+        FROM hot_event WHERE kind='call'""")
+
+    async def plan():
+        async with await AsyncConnection.connect(dsn.read_text()) as conn:
+            await conn.execute("SET search_path=radio,public")
+            match = await matching.compile(conn, Filter.read({"has": ["transcript"]}))
+            query = f"""EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON)
+                SELECT e.id FROM event e JOIN recording r ON r.id=e.recording_id WHERE {match.where}"""
+            row = await (await conn.execute(query.encode(), match.params)).fetchone()
+            assert row
+            return row[0][0]["Plan"]
+
+    found = asyncio.run(plan())
+    assert found["Actual Rows"] == 1
+    assert sum(_frame_counts(found)) == 0
+
+
 def test_page_edge_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
     pg, dsn = postgres
     _monthly(pg)
