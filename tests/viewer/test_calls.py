@@ -446,6 +446,13 @@ def test_transcript_states(world: World, client: TestClient) -> None:
     assert not listed(client, q="has:transcript")
 
 
+def _finish_transcript(world: World, call: str) -> None:
+    world.pg.execute(
+        "UPDATE radio.transcript SET state='done',text='a lantern',failure=NULL WHERE event_key=%s",
+        (call,),
+    )
+
+
 @pytest.mark.parametrize("path", ["/api/v1/search", LIST])
 @pytest.mark.parametrize("punctuation", [False, True])
 def test_transcript_arrivals(
@@ -456,13 +463,7 @@ def test_transcript_arrivals(
         key[name] for name in ("ex-night-late.mp3", "ex-lamp-three.mp3", "ex-lamp-one.mp3")
     )
 
-    def finish(call: str) -> None:
-        world.pg.execute(
-            "UPDATE radio.transcript SET state='done', text='a lantern', failure=NULL WHERE event_key=%s",
-            (call,),
-        )
-
-    finish(late)
+    _finish_transcript(world, late)
     if punctuation:
         world.pg.execute(
             "UPDATE radio.transcript SET state='done',text='...',failure=NULL WHERE event_key=%s",
@@ -481,7 +482,7 @@ def test_transcript_arrivals(
             VALUES(%s,'model-b','1','done','lantern',1,2,'{}',now(),'example','example')""",
         (three,),
     )
-    finish(one)  # older than the cursor, in the same conversation as three
+    _finish_transcript(world, one)  # older than the cursor, in the same conversation as three
     second = client.get(path, params={**query, "after": first["after"]}).json()
     assert [row["key"] for row in second["items"]] == [three]
     assert second["complete"] and second["marker"] == first["marker"]
@@ -561,6 +562,35 @@ def test_conversation_orders_and_cursors(world: World, client: TestClient) -> No
         key["ex-lamp-three.mp3"],
         shut,
     ]
+
+
+def test_transcript_arrival_keeps_conversation_orders(world: World, client: TestClient) -> None:
+    key = keys(world)
+    late, three, one = (
+        key[name] for name in ("ex-night-late.mp3", "ex-lamp-three.mp3", "ex-lamp-one.mp3")
+    )
+
+    _finish_transcript(world, late)
+    # One eight-second match and one four-second match. Ties favour the newer call.
+    expected = {
+        "newest": (late, three),
+        "oldest": (three, late),
+        "longest": (late, three),
+        "shortest": (three, late),
+        "most_calls": (late, three),
+    }
+    query = {"q": "has:transcript", "limit": 1}
+    pages = {order: client.get(LIST, params={**query, "sort": order}).json() for order in expected}
+    _finish_transcript(world, one)  # Lamp now wins by count, but only in a fresh list.
+    for order, (first, second) in expected.items():
+        page = pages[order]
+        assert page["after"] and [row["key"] for row in page["items"]] == [first]
+        params = {**query, "sort": order, "after": page["after"]}
+        rest = client.get(LIST, params=params).json()
+        assert rest["complete"] and rest["marker"] == page["marker"] and rest["sort"] == order
+        assert [(row["key"], row["transcribed"]) for row in rest["items"]] == [(second, 1)]
+    fresh = listed(client, **query, sort="most_calls")
+    assert [(row["key"], row["matching"]) for row in fresh] == [(one, 2), (late, 1)]
 
 
 def test_conversation_sort_timeout(world: World, client: TestClient) -> None:
