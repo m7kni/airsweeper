@@ -11,24 +11,30 @@ stops reclamation. No preview is saved or trusted later.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
 import sqlite3
 import subprocess
 import zlib
 from compression import zstd
 from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 
 from airsweeper.catalogue import start_utc
 from airsweeper.harvest import bundles, decode, events, slices, store
-from airsweeper.sigmf import Meta, RecordingError, meta_path, read_meta
-from airsweeper.storage import Folder
-from airsweeper.viewer.errors import Problem
-from airsweeper.viewer.media.survey_source import MAX_CUT, TILE, Archive, Waterfall
-from airsweeper.viewer.refresh import media
+from airsweeper.sigmf import Meta, Reader, RecordingError, known_loss, meta_path, read_meta
+from airsweeper.storage import Folder, survey_path
+from airsweeper.survey import Survey
+
+# Only the documented local build-clips format, not shared harvest sets.
+TILE = 256
+MAX_CUT = 1 << 20
 
 _ERRORS = (
     OSError,
@@ -39,7 +45,8 @@ _ERRORS = (
     AttributeError,
     ArithmeticError,
     sqlite3.Error,
-    Problem,
+    BadZipFile,
+    EOFError,
     RecordingError,
     zstd.ZstdError,
     zlib.error,
@@ -203,68 +210,161 @@ def _calls(db: sqlite3.Connection, data: Path, root: Path) -> int | None:
     return count
 
 
-def _step() -> None:
-    pass
+def _signature(path: Path) -> tuple[int, ...]:
+    info = path.lstat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _spectrum(folder: Path, source: Archive) -> bool:
-    water = Waterfall.open(source.root, source.name, _step)
+def _regular(path: Path, most: int) -> Path:
+    if path.resolve() != path or not path.is_file() or not 0 < path.stat().st_size <= most:
+        raise ValueError("missing, linked or oversized evidence")
+    return path
+
+
+def _spectrum(folder: Path, root: Path, meta: Meta) -> bool:
+    path = _regular(survey_path(root, meta.name), 32 << 20)
+    with ZipFile(path) as archive:
+        if sum(entry.file_size for entry in archive.infolist()) > 32 << 20:
+            return False
+    water = Survey.load(path, include_waterfall=False)
+    # Compare the stored bytes, not the rounded dB values in the loaded survey.
+    with np.load(path, allow_pickle=False) as survey:
+        cells = survey["waterfall"]
+    rows, bins = cells.shape
     index = json.loads((folder / "index.json").read_bytes())
     if (
-        index["tile"] != TILE
-        or index["levels"] != [water.level()]
-        or (water.rate, water.centre) != (source.rate, source.centre)
-        or abs(water.seconds - source.samples / source.rate) > water.row_seconds
+        index["version"] != 1
+        or index["tile"] != TILE
+        or cells.dtype != np.uint8
+        or not 0 < cells.size <= 16 << 20
+        or index["levels"]
+        != [
+            {
+                "bins": bins,
+                "rows": rows,
+                "bin_hz": meta.rate_hz / bins,
+                "row_seconds": water.row_s,
+                "planes": ["mean"],
+            }
+        ]
+        or (index["rate_hz"], index["centre_hz"]) != (meta.rate_hz, meta.centre_hz)
+        or (water.rate_hz, water.centre_hz) != (meta.rate_hz, meta.centre_hz)
+        or not 0 < water.row_s <= water.seconds
+        or abs(water.seconds - rows * water.row_s) > water.row_s
+        or abs(water.seconds - meta.seconds) > water.row_s
     ):
         return False
-    rows, bins = water.cells.shape
     expected = {(i // TILE, j // TILE) for i in range(0, rows, TILE) for j in range(0, bins, TILE)}
     with (folder / "tiles.bin").open("rb") as tiles:
-        for level, plane, i, j, offset, size, _ in index["tiles"]:
-            if level or plane != "mean" or (i, j) not in expected:
+        for tile, digest in zip(index["tiles"], index["tile_digests"], strict=True):
+            level, plane, i, j, offset, size, height = tile
+            if level or plane != "mean" or (i, j) not in expected or not 0 < size <= 1 << 20:
                 return False
             expected.remove((i, j))
             tiles.seek(offset)
-            cells = water.cells[i * TILE : (i + 1) * TILE, j * TILE : (j + 1) * TILE]
-            if zlib.decompress(tiles.read(size)) != cells.tobytes():
+            part = cells[i * TILE : (i + 1) * TILE, j * TILE : (j + 1) * TILE]
+            packed = tiles.read(size)
+            if (
+                len(packed) != size
+                or len(part) != height
+                or hashlib.sha256(packed).hexdigest()[:32] != digest
+                or zlib.decompress(packed) != part.tobytes()
+            ):
                 return False
     return not expected
 
 
-def _media(source: Archive) -> tuple[int, bool]:
-    root = source.root / "clips" / source.name
-    if root.resolve() != root:
-        return 0, False
-    (seal,) = media._walk(root, _step).values()
-    contents = media._read(root, replace(seal, sealed=0), None, _step)
-    if isinstance(contents, str) or contents.skips:
-        return 0, False
-    info = contents.info
-    if (info["start"], info["rate_hz"], info["centre_hz"], info["samples"]) != (
-        source.start,
-        source.rate,
-        source.centre,
-        source.samples,
+def _clip(reader: Reader, row: sqlite3.Row, data: Path) -> bool:
+    meta = reader.meta
+    first, size = row["source_first"], row["source_samples"]
+    if (
+        not 0 < size <= min(meta.rate_hz, MAX_CUT)
+        or not 0 <= first <= meta.samples - size
+        or any(first < at < first + size for at, _ in meta.gaps)
+        or row["partly_silent"]
+        or row["samples"] != size
+        or row["bytes"] != data.stat().st_size
+        or row["flat_width_hz"] != (meta.usable_hz or meta.rate_hz)
+        or row["centre_hz"] != meta.centre_hz
+        or row["rate_hz"] != meta.rate_hz
+        or datetime.fromisoformat(row["start_utc"]) != meta.utc_at(first)
     ):
+        return False
+    # build-clips stores CI16 even for imported unsigned and floating-point samples.
+    values = reader.raw(first, size)
+    scale = meta.scale
+    if meta.format == "cu8":
+        values = values.astype(np.int16) * 2 - 255
+        scale *= 2
+    elif meta.format in {"cf32_le", "cf32_be", "ci32_le"}:
+        if not np.isfinite(values).all():
+            return False
+        values = np.rint(np.clip(values.astype(float) / (meta.full_scale * scale), -1, 1) * 32767)
+        scale = 32767 / meta.full_scale
+    packed = data.read_bytes()
+    return (
+        row["scale"] == scale
+        and zstd.get_frame_info(packed).decompressed_size == 4 * size
+        and zstd.get_frame_size(packed) == len(packed)
+        and zstd.decompress(packed) == values.astype("<i2").tobytes()
+    )
+
+
+def _media(root: Path, meta: Meta) -> tuple[int, bool]:
+    # Only one local sealed set is unambiguous. Never follow a path from the manifest.
+    parent = root / "clips" / meta.name
+    if parent.resolve() != parent:
         return 0, False
-    folder = root.joinpath(*seal.folder)
-    spectrum = _spectrum(folder / "spectrum", source)
-    for clip in contents.clips:
-        first, size = clip["first"], clip["samples"]
+    (plan,) = parent.iterdir()
+    if plan.is_symlink():
+        return 0, False
+    (ordinal,) = plan.iterdir()
+    if ordinal.is_symlink():
+        return 0, False
+    (folder,) = ordinal.iterdir()
+    if (ordinal.name, folder.name) != ("1", "1") or not re.fullmatch("[0-9a-f]{64}", plan.name):
+        return 0, False
+    manifest = json.loads(_regular(folder / "manifest.json", 16 << 20).read_bytes())["files"]
+
+    def checked(name: str, most: int) -> Path:
+        path = _regular(folder / name, most)
+        if bundles.sha(path) != manifest.pop(name):
+            raise ValueError("sealed file changed")
+        return path
+
+    index = checked("clips.db", 4 << 30)
+    checked("spectrum/index.json", 16 << 20)
+    checked("spectrum/tiles.bin", 1 << 40)
+    spectrum = _spectrum(folder / "spectrum", root, meta)
+    with (
+        bundles.immutable(index, journal_error=ValueError) as db,
+        Reader(root / "recordings", meta) as reader,
+    ):
+        db.execute("PRAGMA trusted_schema=OFF")
+        info = {k: json.loads(v) for k, v in db.execute("SELECT key,value FROM info")}
         if (
-            clip["state"] != "available"
-            or size > MAX_CUT
-            or first + size > source.samples
-            or (clip["centre_hz"], clip["rate_hz"], clip["stored"], clip["start"], clip["scale"])
-            != (source.centre, source.rate, size, source.utc_at(first), source.scale)
+            (info["plan"], info["ordinal"], info["attempt"]) != (plan.name, 1, 1)
+            or datetime.fromisoformat(info["source_start"]) != datetime.fromisoformat(meta.start)
+            or info["source_rate_hz"] != meta.rate_hz
+            or info["source_centre_hz"] != meta.centre_hz
+            or info["source_samples"] != meta.samples
+            or db.execute("SELECT 1 FROM skipped").fetchone()
         ):
-            return 0, spectrum
-        data = folder / "clips" / (clip["key"] + ".sigmf-data.zst")
-        if zstd.decompress(data.read_bytes()) != b"".join(
-            source.blocks(first, first + size, _step)
-        ):
-            return 0, spectrum
-    return len(contents.clips), spectrum
+            return 0, False
+        db.row_factory = sqlite3.Row
+        count = 0
+        for row in db.execute("SELECT * FROM clip"):
+            key = row["key"]
+            if not re.fullmatch("[0-9a-f]{64}", key):
+                return 0, spectrum
+            name = f"clips/{key}.sigmf-data.zst"
+            checked(f"clips/{key}.sigmf-meta", 1 << 20)
+            if row["sha256"] != manifest[name] or not _clip(reader, row, checked(name, 8 << 20)):
+                return 0, spectrum
+            count += 1
+    if manifest:
+        return 0, False
+    return count, spectrum
 
 
 def report(folder: Folder, catalogue: sqlite3.Connection, recording: int) -> LossReport:
@@ -279,10 +379,26 @@ def report(folder: Folder, catalogue: sqlite3.Connection, recording: int) -> Los
         ).fetchone()
         name, start, centre, rate, seconds, size, state, error, errors, skipped = row
         root = folder.root.resolve()
-        source = Archive.open(root, name, _step)
-        path = meta_path(root / "recordings", name)
+        if not name or name.startswith(".") or Path(name).name != name or "\\" in name:
+            return result
+        path = _regular(meta_path(root / "recordings", name), 1 << 20)
+        data = _regular(path.parent / f"{name}.sigmf-data.zst", size)
+        signature = (bundles.sha(path), _signature(data))
         meta = read_meta(path)
-        data = path.parent / meta.file
+        known_loss(meta)
+        if (
+            meta.file != data.name
+            or meta.removed
+            or not meta.frames
+            or not 0 < meta.seconds <= 1 << 16
+            or meta.rate_hz > 1 << 24
+            or not 0 <= meta.usable_hz <= meta.rate_hz
+            or meta.centre_hz > 1 << 53
+            or not 1e-20 <= meta.full_scale * meta.scale <= 1e20
+            or meta.scale <= 0
+            or datetime.fromisoformat(meta.start).utcoffset() is None
+        ):
+            return result
         if (start_utc(start), centre, rate, seconds, size) != (
             start_utc(meta.start),
             meta.centre_hz,
@@ -295,9 +411,9 @@ def report(folder: Folder, catalogue: sqlite3.Connection, recording: int) -> Los
         if database.resolve() != database or (root / "intervals").is_symlink():
             return result
         with suppress(*_ERRORS):
-            clips, spectrum = _media(source)
+            clips, spectrum = _media(root, meta)
             result = replace(result, clips=clips, spectrum=spectrum)
-        stamp = database.stat()
+        stamp = _signature(database)
         with bundles.immutable(database, journal_error=ValueError) as db:
             db.execute("PRAGMA trusted_schema=OFF")
             accepted, changed = _jobs(db, path, meta)
@@ -317,7 +433,8 @@ def report(folder: Folder, catalogue: sqlite3.Connection, recording: int) -> Los
         with bundles.immutable(database, journal_error=ValueError):
             return replace(
                 result,
-                current=database.stat() == stamp and source == Archive.open(root, name, _step),
+                current=_signature(database) == stamp
+                and signature == (bundles.sha(path), _signature(data)),
             )
     except _ERRORS:
         return result

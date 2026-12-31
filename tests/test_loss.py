@@ -118,6 +118,8 @@ def _snapshot(root: Path) -> dict[Path, bytes]:
     [
         "",
         "clip",
+        "linked-clip",
+        "unsealed",
         "spectrum",
         "slice",
         "mismatch",
@@ -134,6 +136,13 @@ def test_loss_report_and_pressure(tmp_path: Path, problem: str) -> None:
     root = folder.root
     if problem == "clip":
         next((root / "clips").rglob("*.zst")).unlink()
+    elif problem == "linked-clip":
+        clip = next((root / "clips").rglob("*.zst"))
+        clip.symlink_to(clip.rename(tmp_path / "copy.zst"))
+    elif problem == "unsealed":
+        index = next((root / "clips").rglob("clips.db"))
+        with closing(sqlite3.connect(index)) as db, db:
+            db.execute("PRAGMA user_version=9")
     elif problem == "spectrum":
         next(root.rglob("tiles.bin")).write_bytes(b"broken")
     elif problem == "slice":
