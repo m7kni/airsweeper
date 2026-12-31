@@ -72,7 +72,7 @@ def _checked(fm: NDArray[np.floating]) -> bool:
 
 class ShortLink:
     name = "dmr-short-lc"
-    version = 3
+    version = 4
     scope: Literal["channel"] = "channel"
     types = ("dmr-short-lc",)
     needs: tuple[str, ...] = ()
@@ -82,7 +82,10 @@ class ShortLink:
     }
 
     def wants(self, candidate: Candidate) -> bool:
-        return wants_narrow(candidate) and candidate.longest_s >= 0.1
+        # At high sample rates the survey resolves the guard dips and splits one
+        # transmission into spans under 0.1 s. Count the total time on air. The
+        # channel joins the padded spans, and examine needs 0.1 s without a gap.
+        return wants_narrow(candidate)
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         if not self.wants(subject.candidate) or subject.rate_hz < 12_500:

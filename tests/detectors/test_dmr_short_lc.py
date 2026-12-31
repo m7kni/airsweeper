@@ -31,6 +31,18 @@ def test_common_channel_without_burst_sync() -> None:
     assert result.facts == {"check": "Four TACT, BPTC(68,36) and CRC-8", "symbol_rate": 4800}
 
 
+@pytest.mark.parametrize("rate", [5_000_000, 10_000_000])
+def test_short_control_when_the_survey_resolves_the_guard_dips(rate: int) -> None:
+    assert_named(
+        "dmr-short-lc",
+        Certainty.DECODED,
+        snr_db=15,
+        seed=200,
+        detectors=["dmr-short-lc"],
+        rate_hz=rate,
+    )
+
+
 def test_harvest_keeps_only_the_check(tmp_path: Path) -> None:
     centre = 410_000_000
     iq = without_sync(np.random.default_rng(1), 1)
