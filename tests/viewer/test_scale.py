@@ -99,7 +99,7 @@ def test_scale_requires_both_warm_phases(
     monkeypatch.setattr(load, "_work", work)
     with (
         pytest.raises(AssertionError, match="missing load overlap"),
-        load.during("", "map") as gets,
+        load.during("", "map", repeat=2) as gets,
     ):
         gets.extend([(0.5, 1.0), (2.0, 2.5), (3.0, 3.5)])
 
@@ -222,6 +222,49 @@ def test_screen_miss_does_not_hide_later_pages(monkeypatch: pytest.MonkeyPatch) 
     client.get.return_value.json.side_effect = [{"items": []}, {"points": [1]}, {"points": [1]}]
     assert scale.measure_screens("", "", ["timeline-list", "map"], 1, 100) == ["timeline-list"]
     assert client.get.call_args.args[0].endswith("/positions")
+
+
+@pytest.mark.parametrize("overlap", [True, False], ids=["covered", "gap"])
+def test_concurrent_screen_continuations(
+    overlap: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One warm reading can follow a cursor, but every GET still needs load."""
+    pg = MagicMock()
+    pg.execute.return_value.fetchall.return_value = [(MagicMock(),)]
+    monkeypatch.setattr(servers, "paradedb", lambda *args, **kwargs: nullcontext(("example", "")))
+    monkeypatch.setattr(servers, "connect", lambda _: nullcontext(pg))
+    monkeypatch.setattr(scale.migrate, "apply", MagicMock())
+    monkeypatch.setattr(scale, "build", MagicMock(return_value=20000))
+    monkeypatch.setattr(scale, "summarise", AsyncMock())
+    monkeypatch.setattr(scale, "cool", MagicMock())
+
+    async def work(self: scale.screens.Load, dsn: str, started: Event, stop: Event):
+        self._signal("refresh")
+        started.set()
+        stop.wait(5)
+        return [(0.9, 1.5)], [(1.9, 2.5 if overlap else 2.15)]
+
+    monkeypatch.setattr(scale.screens.Load, "_work", work)
+    viewer = MagicMock()
+    monkeypatch.setattr(scale.screens, "client", lambda _: nullcontext(viewer))
+    full = {"items": ["example-item"], "marker": "held"}
+    empty = {"items": [], "after": "next", "marker": "held", "searched_back_to": "earlier"}
+    viewer.get.return_value.json.side_effect = [full, empty, full, full, full]
+    ticks = iter([1.0, 1.1, 2.0, 2.1, 2.2, 2.3, 3.0, 3.1, 4.0, 4.1])
+    clock = MagicMock(perf_counter=lambda: next(ticks), monotonic=scale.time.monotonic)
+    monkeypatch.setattr(scale.screens, "time", clock)
+    monkeypatch.setattr(
+        sys, "argv", ["scale", "--screens", "--concurrent", "--repeat", "1", "timeline-list"]
+    )
+
+    if overlap:
+        scale.main()
+        assert "0 of 1 queries missed during load" in capsys.readouterr().out
+    else:
+        with pytest.raises(SystemExit) as stopped:
+            scale.main()
+        assert stopped.value.code == 1
+        assert "missing load overlap" in capsys.readouterr().out
 
 
 def test_screen_defaults_exclude_missing_routes(
