@@ -4,12 +4,15 @@ import json
 import os
 import shutil
 import signal
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 
 import pytest
 
 from airsweeper import continuous, sigmf
+from airsweeper.sources import synthetic_session
+from airsweeper.sources.base import SourceError
 
 
 @pytest.fixture
@@ -321,13 +324,15 @@ def test_recheck_shared_samples_before_retiring_source(command, tmp_path, monkey
     assert _read(tmp_path / "continuous" / "recordings") == PAIR
 
 
-def test_export_numeric_recorder_health(command, tmp_path, monkeypatch):
+@pytest.fixture
+def readings(monkeypatch):
     from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
     from opentelemetry.sdk.metrics.export import MetricExportResult
 
     readings = {}
 
     def export(self, metrics_data, **kwargs):
+        readings.clear()  # inspect the latest export, not a previous exact total
         for resource in metrics_data.resource_metrics:
             for scope in resource.scope_metrics:
                 for metric in scope.metrics:
@@ -341,6 +346,10 @@ def test_export_numeric_recorder_health(command, tmp_path, monkeypatch):
             monkeypatch.delenv(key)
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://example.invalid/metrics")
     monkeypatch.setenv("AIRSWEEPER_RECORDER_NAME", "unused-alias")
+    return readings
+
+
+def test_export_numeric_recorder_health(command, tmp_path, readings):
     sensor = tmp_path / "sensor"
     sensor.write_text("-4500")
     settings = tmp_path / "config.toml"
@@ -359,6 +368,119 @@ def test_export_numeric_recorder_health(command, tmp_path, monkeypatch):
             "radio.program": "radio-recorder",
             "radio.role": "main",
         }
+
+
+def test_terminal_loss_spares_other_watches(command, tmp_path, monkeypatch, readings, capsys):
+    out = tmp_path / "out"
+    out.mkdir()
+    settings = tmp_path / "config.toml"
+    extra = settings.read_text().split("[[radio]]")[1].replace("first", "second")
+    settings.write_text(settings.read_text() + "[[radio]]" + extra)
+    command[6] = "3"  # more than one synthetic block
+    read = synthetic_session._Session.__next__
+    failed = False
+
+    def disconnect(stream):
+        nonlocal failed
+        chunk = read(stream)
+        if chunk.first and not failed:
+            failed = True
+            raise SourceError("invented receiver detail")
+        return chunk
+
+    monkeypatch.setattr(synthetic_session._Session, "__next__", disconnect)
+    assert continuous.main([*command, "--passes", "1"]) == 1
+    assert _read(out) == [PAIR[1], ("second", 100000000, 24000), ("second", 110000000, 8000)], (
+        "terminal loss stopped healthy watches"
+    )
+    assert not list((tmp_path / "continuous" / "recordings").iterdir())
+    output = capsys.readouterr()
+    assert "invented receiver detail" not in output.err + output.out
+    assert "lost_samples=unknown" in output.out and "rejected_watches=1" in output.out
+    assert readings["radio.job.watches.rejected"] == (
+        1,
+        {"radio.program": "radio-recorder", "radio.role": "main"},
+    )
+    assert readings["radio.job.loss.unknown"][0] == 1
+    assert "radio.job.lost.samples" not in readings
+
+
+def _terminate():
+    handler = signal.getsignal(signal.SIGTERM)
+    assert callable(handler)
+    handler(signal.SIGTERM, None)
+
+
+def test_unbounded_loss_advances_and_stops(command, tmp_path, monkeypatch):
+    monkeypatch.delattr(os, "setxattr", raising=False)
+    out = tmp_path / "out"
+    out.mkdir()
+    read = synthetic_session._Session.__next__
+    attempts = []
+
+    def disconnect(stream):
+        chunk = read(stream)
+        attempts.append(chunk.config.centre_hz)
+        assert len(attempts) <= 3
+        if len(attempts) == 3:
+            _terminate()
+        if len(attempts) != 2:
+            raise SourceError("invented interruption")
+        return chunk
+
+    monkeypatch.setattr(synthetic_session._Session, "__next__", disconnect)
+    assert continuous.main(command) == 0
+    assert attempts == [100000000, 110000000, 100000000]
+    assert _read(out) == PAIR[1:]
+    assert not list((tmp_path / "continuous" / "recordings").iterdir())
+
+
+def test_permanent_loss_waits_for_stop(command, tmp_path, monkeypatch):
+    class StopDuringWait(Event):
+        def wait(self, timeout=None):
+            assert timeout is not None and 0 < timeout <= 60
+            _terminate()
+            return self.is_set()
+
+    attempts = 0
+
+    def disconnect(stream):
+        nonlocal attempts
+        attempts += 1
+        assert attempts == 1, "immediate retry after receiver loss"
+        raise SourceError("invented interruption")
+
+    monkeypatch.setattr(continuous, "Event", StopDuringWait)
+    monkeypatch.setattr(synthetic_session._Session, "__next__", disconnect)
+    assert continuous.main(command) == 0
+    assert attempts == 1
+    assert not list((tmp_path / "continuous" / "recordings").iterdir())
+
+
+def test_count_known_gap(command, tmp_path, monkeypatch, readings, capsys):
+    out = tmp_path / "out"
+    out.mkdir()
+    read = synthetic_session._Session.__next__
+
+    def gap(stream):
+        chunk = read(stream)
+        return replace(chunk, first=17) if chunk.config.centre_hz == 100000000 else chunk
+
+    monkeypatch.setattr(synthetic_session._Session, "__next__", gap)
+    assert continuous.main([*command, "--passes", "1"]) == 1
+    assert _read(out) == PAIR[1:]
+    assert "lost_samples=17" in capsys.readouterr().out
+    assert readings["radio.job.lost.samples"][0] == 17
+    assert readings["radio.job.loss.unknown"][0] == 0
+    assert readings["radio.job.watches.rejected"][0] == 1
+
+
+def test_receiver_setup_failure_is_fatal(command, tmp_path, capsys):
+    settings = tmp_path / "config.toml"
+    settings.write_text(settings.read_text().replace("gain = 0", "gain = 30"))
+    assert continuous.main([*command, "--passes", "1"]) == 1
+    output = capsys.readouterr()
+    assert "gain" in output.err and "rejected_watches" not in output.out
 
 
 def test_refuse_existing_recordings(command, tmp_path):

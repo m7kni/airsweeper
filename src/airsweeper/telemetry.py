@@ -64,6 +64,8 @@ _GAUGES = {
     "published": ("publish.bytes", "By"),
     "free_bytes": ("disk.free", "By"),
     "lost_samples": ("lost.samples", "{sample}"),
+    "loss_unknown": ("loss.unknown", "{watch}"),
+    "rejected_watches": ("watches.rejected", "{watch}"),
     "clipped_values": ("clipped.values", "{value}"),
     "temperature_c": ("temperature", "Cel"),
     "load_delay": ("load.delay", "s"),
@@ -760,7 +762,7 @@ class _Providers:
         from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
         from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-        from opentelemetry.metrics import NoOpMeterProvider
+        from opentelemetry.metrics import NoOpMeterProvider, Observation
         from opentelemetry.sdk.logs import LoggerProvider
         from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
         from opentelemetry.sdk.metrics import MeterProvider
@@ -832,7 +834,17 @@ class _Providers:
         self.gauges = {
             k: meter.create_gauge("radio.job." + name, unit=unit)
             for k, (name, unit) in _GAUGES.items()
+            if k != "lost_samples"
         }
+
+        # A synchronous cumulative gauge would repeat its last exact total
+        # even after a receiver stopped without reporting a sample count.
+        def sample_loss(_options):
+            if (count := self.absolute.get("lost_samples")) is not None:
+                yield Observation(count, self.labels)
+
+        name, unit = _GAUGES["lost_samples"]
+        meter.create_observable_gauge("radio.job." + name, callbacks=[sample_loss], unit=unit)
         self.recorder = {
             key: meter.create_gauge("radio.recorder." + key, unit=unit)
             for key, unit in _RECORDER_UNITS.items()
@@ -935,6 +947,8 @@ class _Providers:
                 elif not self.absolute.get("files_waiting"):
                     self.oldest = stamp / 1e9
             self.absolute.update(args[0])
+            if self.absolute.get("loss_unknown"):
+                self.absolute.pop("lost_samples", None)
             if (idle := args[1]) is not None:
                 for slot in self.worker_slots.union(idle):
                     # Zero retires a slot. A timestamp keeps ageing even if the parent stalls.
@@ -1117,7 +1131,8 @@ class _Providers:
                 "SC_PAGE_SIZE"
             )
         for k, v in values.items():
-            self.gauges[k].set(v, self.labels)
+            if k != "lost_samples":
+                self.gauges[k].set(v, self.labels)
         # A blocked read cannot enqueue an update. Sample its start time
         # from the exporter thread, resetting the live gauge on completion.
         if self.labels["radio.program"] == "radio-harvest":
