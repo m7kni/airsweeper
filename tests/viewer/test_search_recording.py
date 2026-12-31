@@ -7,9 +7,10 @@ import pytest
 from psycopg import AsyncConnection, AsyncCursor
 
 from airsweeper.harvest import leases, replica
-from airsweeper.viewer import migrate, paging
-from airsweeper.viewer.api import messages
+from airsweeper.viewer import joined, migrate, paging
+from airsweeper.viewer.api import calls, messages
 from airsweeper.viewer.edits import boundaries, items
+from airsweeper.viewer.query import conversations
 from airsweeper.viewer.query import match as matching
 from airsweeper.viewer.query.filter import Filter
 from airsweeper.viewer.query.match import Match
@@ -161,6 +162,89 @@ def test_message_preview_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None
     asyncio.run(read())
     assert len(rows) == 50 and all(row["text_state"] == "absent" for row in rows)
     assert scanned and sum(scanned) < 500, "message previews scanned unrelated frames"
+
+
+def test_conversation_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg, dsn = postgres
+    _monthly(pg)
+    # Twelve grouped calls in threes, where the last of each group is a copy, and one call alone.
+    pg.execute(
+        """INSERT INTO event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,
+                          bandwidth_hz,protocol_id,decoder_id,kind,checked,encrypted)
+        SELECT '2025-01-01Z'::timestamptz+i%100*interval '1 second',i,400000000,
+            left(k,32)::uuid,decode(k,'hex'),1,12500,1,1,'call','passed',false
+        FROM (SELECT i,encode(sha256(int8send(i)),'hex') k FROM generate_series(30000,30011) i) a;
+        INSERT INTO call(event_id,status,observed_encrypted,observed_available,restricted)
+        SELECT id,'ok',false,true,false FROM event WHERE kind='call' AND sample_start>=30000;
+        INSERT INTO conversations(id,version,start_utc,end_utc,reason,uncertain)
+        SELECT 'group '||g,1,'2025-01-01Z','2025-01-01Z','example',0 FROM generate_series(0,3) g;
+        INSERT INTO conversation_members(conversation,ordinal,call,copy_of)
+        SELECT 'group '||(sample_start-30000)/3,sample_start%3,id,
+            CASE WHEN sample_start%3=2 THEN id-1 END
+        FROM event WHERE kind='call' AND sample_start>=30000;
+        ANALYZE hot_event; ANALYZE conversation_members;""",
+        prepare=False,
+    )
+    keys = [
+        key
+        for (key,) in pg.execute(
+            "SELECT event_key FROM event WHERE kind='call' ORDER BY t DESC,sample_start DESC"
+        )
+    ]
+    [[recording]] = pg.execute("SELECT uid FROM recording WHERE id=1").fetchall()
+    execute = AsyncCursor.execute
+    scanned: dict[str, int] = {}
+    step = ""
+
+    async def measure(cursor, query, *args, **kwargs):
+        text = query.decode() if isinstance(query, bytes) else str(query)
+        if "event" in text and text.startswith(("SELECT", "WITH")):
+            async with cursor.connection.cursor() as probe:
+                await execute(
+                    probe,
+                    f"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {text}".encode(),
+                    *args,
+                    **kwargs,
+                )
+                row = await probe.fetchone()
+                assert row is not None
+                scanned[step] = scanned.get(step, 0) + sum(_frame_counts(row[0][0]["Plan"]))
+        return await execute(cursor, query, *args, **kwargs)
+
+    async def read():
+        nonlocal step
+        async with await AsyncConnection.connect(dsn.read_text()) as conn:
+            await conn.execute("SET search_path=radio,public")
+            monkeypatch.setattr(AsyncCursor, "execute", measure)
+            step, cards, after = "list", [], None
+            while True:
+                page = await conversations.page(conn, Filter(), after, limit=2)
+                cards += page["items"]
+                if not (after := page["after"]):
+                    break
+            step = "count"
+            given = Filter(kinds=("call",), types=("example",))
+            total = (await conversations.count(conn, given))["count"]
+            step = "freeze"
+            frozen = (await conversations.freeze(conn, Filter()))[1]
+            step = "panel"
+            panel = await calls.conversation(conn, keys[1], recording)
+            step = "playback"
+            turns = await joined.turns(conn, keys[1], recording.hex)
+            return cards, total, frozen, panel, turns
+
+    cards, total, frozen, panel, turns = asyncio.run(read())
+    assert [(card["calls"], card["matching"], len(card["members"])) for card in cards] == [
+        *[(2, 2, 2)] * 4,
+        (1, 1, 1),
+    ]
+    assert total == 5
+    assert frozen == 9
+    assert [call["key"] for call in panel["calls"]] == keys[2::-1]
+    assert [call["copy_of"] for call in panel["calls"]] == [None, None, keys[1]]
+    assert [turn[0] for turn in turns] == [keys[2], keys[1]]
+    assert set(scanned) >= {"list", "freeze", "panel", "playback"}
+    assert {name: work for name, work in scanned.items() if work >= 500} == {}
 
 
 def test_saved_boundary_work(postgres) -> None:

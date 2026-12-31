@@ -40,7 +40,8 @@ async def turns(conn: AsyncConnection, key: str, recording: str) -> list[Turn]:
         raise missing
     members = await conn.execute(
         f"""SELECT e.event_key,r.uid,e.t,c.audio_seconds,m.copy_of,{content.ENCRYPTED}
-        FROM ({await receptions.playback(conn, membership.relation)}) m JOIN event e ON e.id=m.call
+        FROM ({await receptions.playback(conn, membership.relation)}) m CROSS JOIN LATERAL
+            (SELECT * FROM event WHERE id=m.call AND kind='call' OFFSET 0) e
         JOIN recording r ON r.id=e.recording_id JOIN call c ON c.event_id=m.call
         ORDER BY m.ordinal""".encode(),
         {"conversation": row[0]},

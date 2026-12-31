@@ -34,6 +34,8 @@ _AROUND = 100  # characters before a word that was found
 _SPEAKERS = 6
 
 # What a card says. Each call of these conversations is read once, and "fits" is the filter.
+# On a monthly copy, "event" is a union that a join cannot look into by id. LATERAL with OFFSET 0
+# asks for one id at a time, and the kind leaves out the frames.
 _CARDS = """WITH line AS MATERIALIZED (
         SELECT m.conversation AS id,m.ordinal,m.call,m.copy_of FROM {members} m
             WHERE m.conversation=ANY(%(_groups)s)
@@ -41,7 +43,8 @@ _CARDS = """WITH line AS MATERIALIZED (
     known AS MATERIALIZED (SELECT line.*,e.event_key AS key,r.uid AS recording,e.uid,e.t,e.seconds,e.freq_hz,
             {encrypted} AS encrypted,coalesce(p.name,'') AS type,
             p.title,w_c.mp3 IS NOT NULL AS stored,coalesce(w_s.transcript,'')<>'' AS said,({where}) AS fits
-        FROM line JOIN event e ON e.id=line.call JOIN recording r ON r.id=e.recording_id
+        FROM line CROSS JOIN LATERAL (SELECT * FROM event WHERE id=line.call AND kind='call' OFFSET 0) e
+        JOIN recording r ON r.id=e.recording_id
         LEFT JOIN call w_c ON w_c.event_id=e.id LEFT JOIN protocol p ON p.id=e.protocol_id
         LEFT JOIN viewer_derived.search_item w_s ON w_s.recording=r.uid AND w_s.uid=e.uid
             AND w_s.event=e.id AND w_s.t=e.t)
@@ -122,9 +125,11 @@ async def _new(
         seen = await _dicts(
             conn,
             f"""SELECT g.id FROM unnest(%(_groups)s::text[]) g(id)
-            WHERE (SELECT e.t FROM {members} m JOIN event e ON e.id=m.call WHERE m.conversation=g.id
-                    ORDER BY m.ordinal DESC LIMIT 1)>=%(_t)s
-                AND EXISTS(SELECT FROM {members} m JOIN event e ON e.id=m.call
+            WHERE (SELECT e.t FROM {members} m CROSS JOIN LATERAL
+                        (SELECT t FROM event WHERE id=m.call AND kind='call' OFFSET 0) e
+                    WHERE m.conversation=g.id ORDER BY m.ordinal DESC LIMIT 1)>=%(_t)s
+                AND EXISTS(SELECT FROM {members} m CROSS JOIN LATERAL
+                        (SELECT * FROM event WHERE id=m.call AND kind='call' OFFSET 0) e
                     JOIN recording r ON r.id=e.recording_id
                     WHERE m.conversation=g.id AND e.t>=%(_t)s AND NOT ({below}) AND {match.where})""",
             match.params | values | {"_groups": sorted(set(group.values()))},
@@ -392,7 +397,7 @@ async def freeze(
     match = await matching.compile(conn, _calls(given), edge)
     members = await _members(conn)
     before = f"AND n.call<={match.value(edge)}" if edge is not None else ""
-    where = f"""e.id IN (WITH hit AS MATERIALIZED (SELECT e.id FROM event e
+    where = f"""e.kind='call' AND e.id IN (WITH hit AS MATERIALIZED (SELECT e.id FROM event e
             JOIN recording r ON r.id=e.recording_id WHERE {match.where} AND {await candidates(conn, match)}),
         held AS MATERIALIZED (SELECT hit.id,m.conversation FROM hit LEFT JOIN {members} m ON m.call=hit.id)
         SELECT n.call FROM {members} n WHERE n.copy_of IS NULL {before}

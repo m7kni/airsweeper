@@ -88,7 +88,8 @@ _LINKS = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
     identified AS (
         SELECT p.*,e.event_key AS key,r.uid AS recording,r.radio AS receiver,
             e.t,e.freq_hz,e.seconds,e.snr_db,e.level_db,
-            e.event_key||r.uid::text AS ref FROM pairs p JOIN event e ON e.id=p.peer
+            e.event_key||r.uid::text AS ref
+        FROM pairs p CROSS JOIN LATERAL (SELECT * FROM event WHERE id=p.peer OFFSET 0) e
         JOIN recording r ON r.id=e.recording_id),
     grouped AS (
         SELECT call,array_agg(ref ORDER BY ref) AS members FROM identified GROUP BY call),
@@ -116,7 +117,8 @@ async def links(conn: AsyncConnection, targets: str, *, keyed: bool = False) -> 
         targets=targets,
         resolve=""
         if keyed
-        else "JOIN event v ON v.id=w.id JOIN recording s ON s.id=v.recording_id",
+        else """CROSS JOIN LATERAL (SELECT event_key,recording_id FROM event WHERE id=w.id OFFSET 0) v
+        JOIN recording s ON s.id=v.recording_id""",
         recording="w.recording" if keyed else "s.uid",
         key="w.key" if keyed else "v.event_key",
         choices=_CHOICES,

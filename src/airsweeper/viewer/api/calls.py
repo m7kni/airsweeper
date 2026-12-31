@@ -58,9 +58,9 @@ _CALLS = """WITH line AS ({line})
         (SELECT jsonb_agg(jsonb_build_object('role',x.role,'scheme',q.scheme,'value',q.value)
             ORDER BY x.role,q.scheme,q.value) FROM event_party x JOIN party q ON q.id=x.party_id
             WHERE x.event_id=e.id) AS who
-    FROM line l JOIN event e ON e.id=l.call JOIN call c ON c.event_id=e.id
+    FROM line l CROSS JOIN LATERAL (SELECT * FROM event WHERE id=l.call AND kind='call' OFFSET 0) e JOIN call c ON c.event_id=e.id
     JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
-    LEFT JOIN event o ON o.id=l.copy_of
+    LEFT JOIN LATERAL (SELECT event_key FROM event WHERE id=l.copy_of AND kind='call' OFFSET 0) o ON true
     WHERE l.n BETWEEN (SELECT n FROM line WHERE call=%(id)s)+%(low)s
         AND (SELECT n FROM line WHERE call=%(id)s)+%(high)s ORDER BY l.n""".replace(
     "{encrypted}", content.ENCRYPTED
