@@ -47,8 +47,8 @@ COPY src/ ./src/
 RUN UV_PROJECT_ENVIRONMENT=/opt/airsweeper UV_PYTHON=/usr/local/bin/python UV_PYTHON_DOWNLOADS=never \
     uv sync --locked --no-dev --extra otel --extra search --no-editable --no-cache --compile-bytecode
 
-# Build only the two offline helpers. Fetch the pinned trees without sample files.
-FROM python-tools AS decoders
+# Fetch only the selected files from the pinned source trees.
+FROM python-tools AS sources
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake git
 WORKDIR /sources
 RUN <<'EOF'
@@ -61,10 +61,28 @@ source_tree() {
     git -C "$name" fetch -q --no-tags --depth=1 --filter=blob:none origin "$commit"
     test "$(git -C "$name" rev-parse FETCH_HEAD^{tree})" = "$tree"
     git -C "$name" checkout -q FETCH_HEAD -- "$@"
+    printf '%s %s %s %s\n' "$name" "$repo" "$commit" "$tree" >> provenance
 }
 source_tree mc SarahRoseLives/MeshCoreSniffer 99a0590a6de8873d2622534996ecef2fd25b5b31 034ba716a167f7525aff4992903078511bad91bb LICENSE NOTICE.md src/lora.cpp src/lora.h src/fft.h
 source_tree ac szpajder/libacars 88402846bd0521627503e13c7c69e513f37979a0 1ab1399862d760f468ef8700356a97c821db5f37 LICENSE.md README.md CMakeLists.txt cmake_uninstall.cmake.in examples libacars
+source_tree hack pothosware/SoapyHackRF 0b8d3f691ed53eae8e9837804a5dcecd313bd15a 52e386a59c3e469e5787faca2e27261e95abdb52 LICENSE SoapyHackRF.hpp HackRF_Registration.cpp HackRF_Settings.cpp HackRF_Session.cpp HackRF_Streaming.cpp
+source_tree play pothosware/SoapySDRPlay3 845b4da8a7c6fb2e7864391ef0210033f41410ed ee1f3e751309df75fc37bdbabe92f95d27b38c59 LICENSE.txt SoapySDRPlay.hpp Registration.cpp Settings.cpp Streaming.cpp sdrplay_api.cpp
 EOF
+
+FROM sources AS radios
+RUN apt-get update && apt-get install -y --no-install-recommends libhackrf-dev libsoapysdr-dev
+COPY tools/radio /radio
+# Ship the original inputs, licences and changes together. No vendor API kit.
+RUN --network=none <<'EOF'
+set -eu
+doc=/radio-out/usr/share/doc/airsweeper/radio
+mkdir -p "$doc"
+grep -E '^(hack|play) ' provenance > "$doc/provenance"
+tar --exclude=.git -czf "$doc/sources.tar.gz" hack play -C / radio
+sh /radio/build
+EOF
+
+FROM sources AS decoders
 COPY tools/meshcore-phy.cpp ./
 RUN --network=none <<'EOF'
 set -eu
@@ -126,7 +144,11 @@ sources() {
 }
 sources /tmp/before
 apt-get update
-apt-get install -y --no-install-recommends libairspy0 libmp3lame0 "$@" rtl-sdr soapysdr0.8-module-bladerf tini
+apt-get install -y --no-install-recommends libairspy0 libmp3lame0 "$@" rtl-sdr soapysdr0.8-module-bladerf tini \
+    libasound2t64 libhackrf0 g++ libsoapysdr-dev
+for package in libasound2t64 libhackrf0 g++ libsoapysdr-dev; do
+    test -s "/usr/share/doc/$package/copyright"
+done
 sources /tmp/after
 mkdir -p /usr/share/doc/airsweeper
 LC_ALL=C comm -13 /tmp/before /tmp/after > /usr/share/doc/airsweeper/added-sources
@@ -136,6 +158,7 @@ python -m pip uninstall -y --root-user-action=ignore pip
 rm -rf "$(python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')/ensurepip"
 install -d -o 10001 -g 10001 /data
 EOF
+COPY --from=radios /radio-out/ /
 COPY --from=decoders /out/ /usr/local/
 COPY --from=decoders /notices/ /usr/share/doc/airsweeper/decoders/
 RUN ldconfig
@@ -197,9 +220,25 @@ ENV PATH=/opt/airsweeper/bin:$PATH:/opt/decoders/bin \
     AIRSWEEPER_DATA=/data \
     AIRSWEEPER_LISTEN=0.0.0.0
 USER 10001:10001
+# Check the installed module search path and the compiler used at opt-in.
+# Loading factories does not enumerate or open any devices.
+RUN --network=none <<'EOF'
+set -eu
+g++ -std=c++17 -x c++ - -lSoapySDR -o /tmp/check-radio <<'CPP'
+#include <SoapySDR/Modules.hpp>
+#include <SoapySDR/Registry.hpp>
+int main() {
+    SoapySDR::loadModules();
+    const auto factories = SoapySDR::Registry::listMakeFunctions();
+    return !factories.count("hackrf") || factories.count("sdrplay");
+}
+CPP
+/tmp/check-radio
+rm /tmp/check-radio
+EOF
 VOLUME /data
 EXPOSE 8080
 # an interrupt lets a recording that has started be put away properly
 STOPSIGNAL SIGINT
-ENTRYPOINT ["tini", "--", "airsweeper"]
+ENTRYPOINT ["tini", "--", "python", "/opt/radio/start.py"]
 CMD ["run"]
