@@ -1,6 +1,10 @@
 """An invented recording through a disposable S3 object API and a separate worker."""
 
 import json
+import os
+import secrets
+import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -157,11 +161,45 @@ def test_object_round_trip(postgres, objects, tmp_path):
         objects=tickets(True),
     )
 
+    # Check the environment inherited by an actual worker tool, not just the
+    # parent's launch arguments. Forward the request to the real CMS binary.
+    openssl = shutil.which("openssl")
+    assert openssl
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    probe = tools / "openssl"
+    probe.write_text(
+        "#!/bin/sh\n"
+        'test -z "${PGPASSWORD+x}${AWS_SESSION_TOKEN+x}${OTEL_EXPORTER_OTLP_HEADERS+x}${OMP_PRIVATE+x}" || exit 1\n'
+        'test "$OTEL_SDK_DISABLED" = true || exit 1\n'
+        'touch "${0%/*}/checked"\n'
+        f'exec {shlex.quote(openssl)} "$@"\n'
+    )
+    probe.chmod(0o700)
+    limits = {
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "OMP_THREAD_LIMIT": "2",
+        "VOLK_GENERIC": "1",
+    }
+    login_marker = secrets.token_hex(16)
+    worker_env = {
+        **limits,
+        "PATH": str(tools) + os.pathsep + os.environ["PATH"],
+        "PGPASSWORD": login_marker,
+        "AWS_SESSION_TOKEN": "invented-session",
+        "OTEL_EXPORTER_OTLP_HEADERS": "sample=invented-header",
+        "OTEL_SDK_DISABLED": "false",
+        "OMP_PRIVATE": "invented-nonstandard-control",
+    }
+
     def run(action, cfg, *, fails=False):
         path = tmp_path / ("away-config" if action == "work" else "home-config")
         path.write_text(json.dumps(cfg))
         result = subprocess.run(
             [sys.executable, "-m", "airsweeper.harvest.remote", action, str(path)],
+            env=worker_env if action == "work" else None,
             capture_output=True,
             check=False,
             timeout=45,
@@ -169,6 +207,9 @@ def test_object_round_trip(postgres, objects, tmp_path):
         assert result.returncode == int(fails), result.stderr
         for token in (
             b"ticket=",
+            login_marker.encode(),
+            b"invented-session",
+            b"invented-header",
             dsn.read_bytes(),
             Path(worker_key).read_bytes(),
             Path(home_key).read_bytes(),
@@ -205,6 +246,7 @@ def test_object_round_trip(postgres, objects, tmp_path):
     run("work", worker, fails=True)
     first = store["output-0"]
     assert run("work", worker) == {"sealed": True}
+    assert (tools / "checked").is_file()
     assert store["output-0"] == first
     source.rename(tmp_path / "worker-copy")
     (tmp_path / "offline").rename(source)
@@ -213,7 +255,12 @@ def test_object_round_trip(postgres, objects, tmp_path):
     interrupted.add(("GET", "output-0"))  # Already verified before the interruption.
     assert run("collect", home) == {"accepted": 1}
     assert run("collect", home) == {"accepted": 1}
-    assert bundles.audit_hash(results / key / "1" / "2") == bundles.audit_hash(local)
+    accepted = results / key / "1" / "2"
+    arithmetic = json.loads((accepted / "manifest.json").read_bytes())["arithmetic"]
+    assert {k: v for k, v in arithmetic.items() if v is not None} == limits, (
+        "remote worker lost numerical controls"
+    )
+    assert bundles.audit_hash(accepted) == bundles.audit_hash(local)
     cluster.command([str(settings), "load"])
     assert leases.counts(pg, key)["loaded"] == 1
     # Inspect actual plaintext as well as wire bytes. Neither needs login material.
