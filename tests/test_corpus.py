@@ -157,6 +157,49 @@ def test_compare_calls_and_duration_from_real_reader(tmp_path):
     )
 
 
+def test_listen_corpus_uses_reader_metadata(tmp_path):
+    root = tmp_path / "invented-recordings"
+    root.mkdir()
+    iq = analogue.nfm(np.random.default_rng(2), 2)
+    listen = {"reader": "nfm", "engine": "listen", "hz": CENTRE}
+
+    def recording(name):
+        meta = write_scene(root, name, iq, CENTRE, RATE)
+        header = root / f"{name}.sigmf-meta"
+        return header, root / meta.file, json.loads(header.read_text("utf-8"))
+
+    named, data, doc = recording("invented-named-dataset")
+    renamed = data.rename(root / "invented-samples.raw")
+    del doc["global"]["airsweeper:file"]
+    doc["global"]["core:dataset"] = renamed.name
+    named.write_text(json.dumps(doc), "utf-8")
+
+    retuned, _, doc = recording("invented-retuned")
+    doc["captures"].append({"core:sample_start": RATE, "core:frequency": CENTRE + RATE})
+    retuned.write_text(json.dumps(doc), "utf-8")
+
+    escaped, fallback, doc = recording("invented-unconfined")
+    outside = tmp_path / "invented-outside.raw"
+    outside.write_bytes(fallback.read_bytes())
+    (root / "invented-alias.raw").symlink_to(outside)
+    del doc["global"]["airsweeper:file"]
+    doc["global"]["core:dataset"] = "invented-alias.raw"
+    escaped.write_text(json.dumps(doc), "utf-8")
+
+    path = _manifest(
+        root,
+        listen | {"recording": named.name, "expected": {"calls": 1, "call_seconds": 2.0}},
+        listen | {"recording": retuned.name, "expected": {"calls": 1, "call_seconds": 1.0}},
+        listen | {"recording": escaped.name, "expected": {"calls": 1}},
+    )
+    got = _command("check", root, path)
+    first, second, third, summary = got.stdout.splitlines()
+    assert first == "1 ok calls=1/1 call_seconds=2.0/2.0"
+    assert second == "2 ok calls=1/1 call_seconds=1.0/1.0"
+    assert third == "3 failed"
+    assert (got.returncode, got.stderr, summary) == (1, "", "3 checked, 2 ok, 1 failed")
+
+
 def test_survey_counts_invented_mode_s_frames(tmp_path):
     rate = 8_000_000
     hz = 1_090_000_000
@@ -269,14 +312,19 @@ def test_diagnostics_never_echo_private_values(tmp_path):
     escaped = tmp_path / "invented-escaped.sigmf-data"
     samples.rename(escaped)
     samples.symlink_to(escaped)
+    survey = {"reader": "mode-s", "recording": row["recording"], "expected": {"frames_passing": 0}}
     path = _manifest(
-        root, row | {"recording": corrupt.name}, row, row | {"tolerance": {"invented-field": 0}}
+        root,
+        row | {"recording": corrupt.name},
+        row,
+        survey,
+        row | {"tolerance": {"invented-field": 0}},
     )
     got = _command("check", root, path)
     assert (got.returncode, got.stderr, got.stdout) == (
         1,
         "",
-        "1 failed\n2 failed\n3 invalid\n3 checked, 0 ok, 3 failed\n",
+        "1 failed\n2 failed\n3 failed\n4 invalid\n4 checked, 0 ok, 4 failed\n",
     )
     got = _command("check", root, path, "--jobs", "invented-argument")
     assert (got.returncode, got.stderr, got.stdout) == (2, "invalid arguments; see help\n", "")
