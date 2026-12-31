@@ -833,6 +833,11 @@ packages no longer make recorded intervals stale. Shared files such as
 `config.py` still count in full, even for an edit to a viewer setting.
 Check runtime and tool versions too.
 
+The release that retires the [private pages](viewer/replacing-old-pages.md#older-commands)
+also removes `listen_feed.py`. It was a shared input outside `web/`, so expect
+all reader stamps to change at that upgrade even though the decoding rules
+have not changed. Finish pinned work first and preview the move before applying it.
+
 ### Check the two releases
 
 Run on a machine that can see the original files under their plan paths.
