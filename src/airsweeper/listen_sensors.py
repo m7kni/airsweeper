@@ -20,7 +20,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.listen_srd import frames
 
 NAME = "listen_sensors"
-VERSION = 11
+VERSION = 12
 MODES = ("toyota-tpms", "sensor-rtl433", "tyre-rtl433", "telemetry-crc8", "eurochron")
 UNITS = {
     "C": "°C",
@@ -173,7 +173,6 @@ def _external(iq, rate, model, *, native=False):
         if not peak:
             return
     original_rate = rate
-    short = model is None and rate < 1_000_000 and len(iq) * 10 < rate
     if not native and model is None and rate < 1_000_000:
         # The external SCM decoder needs finer timing for the Manchester edges.
         iq = np.asarray(iq)
@@ -244,9 +243,9 @@ def _external(iq, rate, model, *, native=False):
         tones = sensors._tones(event)
         if tones and min(abs(f - 100000000) for f in tones) > original_rate * 0.28:
             continue
-        # A short cut can put just one FSK tone in the passband.
-        # Require the pair to be centred on this channel on both passes.
-        if short and len(tones) == 2 and abs(sum(tones) / 2 - 100000000) > original_rate * 0.2:
+        # One tone of a neighbouring FSK signal can fall inside the passband
+        # regardless of clip length. Check the pair against the original channel.
+        if len(tones) == 2 and abs(sum(tones) / 2 - 100000000) > original_rate * 0.2:
             continue
         accepted.append(event)
     confirmed = sensors.confirmed(accepted)

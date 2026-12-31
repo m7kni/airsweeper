@@ -1007,7 +1007,11 @@ The watcher uses the same delays as the SQLite watcher. A single run retries
 without waiting. Invalid audio stops retries until the stored MP3 path changes.
 Restarting resumes unfinished work. Automatic words can be wrong.
 
-The printed counts cover the whole queue, not each worker. With telemetry
+An incomplete `--check` exits with an error. Its per-model summary counts
+`failures` and shows the reasons that occurred: `missing_audio`, `invalid_audio`,
+`invalid_response` or `timeout`. It does not list individual calls.
+
+Queue totals are shared across workers. With telemetry
 enabled, use the `queue` role from one status command for totals. The
 `openvino` and `nvidia` roles report calls completed by each worker since
 startup, speed and card memory. Do not add the queue total to worker counts.
@@ -1046,6 +1050,12 @@ For another export choose a new directory rather than overwriting the old one.
 Use a non-root account that can read both audio directories. Set the two prefixes
 to the corresponding paths **as stored in the database**. If you have one audio
 folder, use an empty readable directory and an unused prefix for the second.
+
+For either worker, copy sealed harvest results with their directory structure
+intact. Include each matching `manifest.json` beside its `audio` directory.
+Copying just the MP3 files can give `invalid_audio` because the worker cannot
+verify them against the manifest.
+
 Set `SPEECH_DSN` to the private search writer file, not the connection string.
 Use `host=speech-postgres` in that file for the network alias below. Replace the
 example paths, render node and database container name with yours.
@@ -1094,6 +1104,76 @@ To go back, pause the updater, run `speech stop speech-intel`, export
 `SPEECH_IMAGE` with the previous image including its digest and restore the
 matching `SPEECH_MODELS` path. Repeat the comparison and start commands.
 Alternatively leave the container stopped and restart the previous writer.
+
+#### Run the NVIDIA job in Docker
+
+Use an amd64 Linux host with the NVIDIA Container Toolkit, a driver for CUDA
+13 and one card with native BF16. The image contains the worker but no Torch,
+CUDA libraries or weights. Build it from the checkout root and run its offline
+check without a card, mounts or database:
+
+```sh
+export SPEECH_NVIDIA_IMAGE=speech-nvidia:local
+docker build --platform linux/amd64 -f deploy/speech/Dockerfile --target nvidia -t "$SPEECH_NVIDIA_IMAGE" .
+docker run --rm --network none "$SPEECH_NVIDIA_IMAGE" --smoke
+```
+
+Choose one model. The default is Cohere Transcribe 2. For the smaller
+[Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/tree/d99838e261282b5198596c33d7a106ca66230ff0),
+set `SPEECH_NVIDIA_MODEL=cohere-transcribe-2-nano` instead. Both use Apache 2.0.
+Use a trusted, private directory on a disk with room for the model, Python
+packages and temporary downloads. Do not share it with the Intel job.
+
+```sh
+export SPEECH_UID=$(id -u) SPEECH_GID=$(id -g)
+export SPEECH_NVIDIA_MODEL=cohere-transcribe-2
+export SPEECH_NVIDIA_MODELS="$HOME/speech-data/nvidia"
+mkdir -p -m 700 "$SPEECH_NVIDIA_MODELS"
+```
+
+Read the NVIDIA software licence agreements and their supplements for the
+[CUDA Toolkit](https://docs.nvidia.com/cuda/archive/13.2.2/eula/index.html)
+(including the terms shipped with NVSHMEM),
+[cuDNN](https://docs.nvidia.com/deeplearning/cudnn/backend/latest/reference/eula.html)
+and [cuSPARSELt](https://docs.nvidia.com/cuda/cusparselt/license.html).
+Only run this setup command if you accept those terms. It needs internet
+access to PyPI and Hugging Face, but no audio, database or card.
+
+```sh
+docker run --rm --user "$SPEECH_UID:$SPEECH_GID" \
+  -v "$SPEECH_NVIDIA_MODELS:/models" --entrypoint /opt/job/bin/python \
+  "$SPEECH_NVIDIA_IMAGE" nvidia_runtime.py --accept-nvidia-licences --model "$SPEECH_NVIDIA_MODEL"
+```
+
+Setup checks the pinned hashes, package versions and word alignment before it
+makes the set available as `current`. Repeat the command after an interruption.
+It checks an existing set without downloading again. Protect the whole directory:
+it contains executable code and its local checksum receipt. For a new model,
+changed runtime or failed checksum, prepare a new directory. Keep the previous
+image and matching directory together for rollback.
+
+Set the two audio directories, stored prefixes and private `SPEECH_DSN` file
+as in [the Intel instructions](#run-the-intel-job-in-docker). No render node
+is needed. Set `SPEECH_NVIDIA_DEVICE` to the card index if it is not `0`.
+To run both workers, include `-f deploy/speech/compose.yml` before the NVIDIA
+file in the function below. Join only the database to the internal network
+as above after creating the service. Do not connect it twice.
+
+```sh
+speech() { docker compose -p speech -f deploy/speech/compose.nvidia.yml "$@"; }
+speech create speech-nvidia
+# Join the database here if it is not already on speech_speech-db.
+speech run --rm speech-nvidia --status
+speech run --rm speech-nvidia --check 20 --model "$SPEECH_NVIDIA_MODEL"
+speech up -d speech-nvidia
+```
+
+The worker reads the setup directory read-only and never installs anything.
+Before taking work it checks the runtime and model again, then checks the
+card, native BF16 and free memory. Leave space for inference beyond the
+weights. For word times, add `--word-timestamps` to the service command.
+Airband work waits for an Intel worker. Count the shared queue once with
+`--status`, not once per card.
 
 ## Search a private copy
 

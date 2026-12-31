@@ -1,0 +1,5 @@
+torch==2.16.0
+torchaudio==2.11.1
+transformers==5.27.1
+accelerate==1.16.0
+numpy==2.5.5
