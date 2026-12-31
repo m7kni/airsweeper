@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Run only the SatDump file-to-frame steps. No parser, network or audio sinks.
 #include "logger.h"
 #include "init.h"

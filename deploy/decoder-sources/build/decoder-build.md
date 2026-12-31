@@ -30,10 +30,8 @@ Place the source inputs in `/inputs`. Unpack each upstream tar archive below int
 | `mbelib` | `szechyjs/mbelib` | `9a04ed5` |
 | `fme` | `lwvmobile/dsd-fme` | `d2b36f9` |
 | `mbeneo` | `arancormonk/mbelib-neo` | `9366601` |
-| `ardop` | `pflarue/ardop` | `96dec85` |
 | `lean` | `pabr/leansdr` | `e6416aa` |
 | `multimon` | `EliasOenal/multimon-ng` | `0722194` |
-| `rtl433` | `merbanan/rtl_433` | `c7b4bc9` |
 | `sonde` | `projecthorus/radiosonde_auto_rx` | `53d03c7` |
 | `toolkit` | `muccc/iridium-toolkit` | `8888124` |
 | `griridium` | `muccc/gr-iridium` | `a09b254` |
@@ -43,20 +41,20 @@ Place the source inputs in `/inputs`. Unpack each upstream tar archive below int
 | `js8py` | `jketterl/js8py` | `f7e394b` |
 | `tetrapol` | `TenGbps/tetrapol-kit` | `8378fec` |
 
-For the voice adapters, export these files from this repository into the input directory. This revision matches all five source files byte for byte. Later versions of `dsd-pool.cpp` differ.
+For the voice adapters, export these files from this repository into the input directory. This revision matches all five source files byte for byte.
 
 ```bash
-rev=279840c989677ba72aa119542046649f482dc6b3
+rev=f5b8e591828e6055c6c1a96b4d7ee48f521da9df
 for file in build_dsd_pool.py build_voice.py dsd-pool.cpp fme.c neo.c; do
     git show "$rev:tools/$file" > "/inputs/$file"
 done
 ```
 
-From the input directory, use `sha256sum -c decoder-build.sha256` to check these exports, the adapter, package selections, patch and this document before use.
+From the input directory, use `sha256sum -c decoder-build.sha256` to check these exports, the adapter, package selections, patches, expected output hashes and this document before use.
 
 ## Common compiler environment
 
-Use a fresh copy of this environment for each following section. The output paths below are local to each section. They replace temporary installation paths, not the compiler input paths. The signed character and floating point options matter on arm64.
+Prepare the compiler environment and apply the source changes once. Use a fresh copy of that result for each component section. The output paths below are local to each section. They replace temporary installation paths, not the compiler input paths. The signed character and floating point options matter on arm64.
 
 ```bash
 set -euo pipefail
@@ -87,28 +85,58 @@ compile() {
 }
 ```
 
-## Voice
+## Apply the source changes
 
-The two adapted programs use the original FME objects. The exported Python scripts contain the exact symbol renaming, wrapper list and link commands. Only the static archive from mbelib-neo feeds those commands. Do not include its shared library or the separate dsd-neo program.
+Start from fresh source trees in the disposable environment. The [D-STAR patch](fme-dstar-header.patch) replaces the header reader with MIT code derived from this project's `detectors/fourfsk.py`. The four whole-file deletions below are part of the patch. The [TETRAPOL patch](tetrapol.patch) changes the feature macros and cmocka test interface. Neither patch requires timestamps or space prefixes on blank context lines.
+
+Remove the mbelib-neo TETRA directory and all five CMake references to its four C files before configuration. Do not distribute the removed tables. If using a source archive already stripped of that directory, skip only the directory removal. Check the resulting files against [the patched source hashes](decoder-patched.sha256).
 
 ```bash
+(
+    cd /src
+    if test -d mbeneo/src/tetra; then
+        rm -r mbeneo/src/tetra
+    fi
+    sed -i '/src\/tetra\/tetra_acelp/d' mbeneo/CMakeLists.txt
+    rm fme/include/{descramble.h,dstar_header.h,fcs.h} fme/src/dstar_header.c
+    patch --batch --fuzz=0 -d fme -p1 < /inputs/fme-dstar-header.patch
+    patch --batch --fuzz=0 -d tetrapol -p1 < /inputs/tetrapol.patch
+    sha256sum -c /inputs/decoder-patched.sha256
+)
+```
+
+## Voice
+
+Use the `voice-parts` steps below on both architectures. All three programs use the patched FME objects. The exported Python scripts contain the symbol renaming, wrapper list and link commands. The two adapted programs use only the static archive from mbelib-neo. The runtime also needs the original mbelib shared library from the same source and install prefix.
+
+```bash
+jobs=3
 mkdir -p /src/tools /out/voice
 cp /inputs/{build_dsd_pool.py,build_voice.py,dsd-pool.cpp,fme.c,neo.c} /src/tools/
 release mbelib -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 compile mbelib
 cmake --install /b/mbelib
-DESTDIR=/out cmake --install /b/mbelib
 ldconfig
+release mbeneo -DMBELIB_BUILD_TESTS=OFF -DMBELIB_BUILD_EXAMPLES=OFF
+compile mbeneo --target mbe-static
+install -D "$(find /b/mbeneo -name libmbe-neo.a)" /opt/dv/lib/libmbe-neo.a
+mkdir -p /opt/dv/include
+cp -R /src/mbeneo/include/mbelib-neo /opt/dv/include/
+find /b/mbeneo -name '*.h' -path '*mbelib-neo*' -exec cp {} /opt/dv/include/mbelib-neo/ \;
 release fme -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 compile fme
 install /b/fme/dsd-fme /out/voice/
-release mbeneo -DCMAKE_INSTALL_PREFIX=/opt/dv -DCMAKE_INSTALL_LIBDIR=lib \
-    -DMBELIB_BUILD_TESTS=OFF -DMBELIB_BUILD_EXAMPLES=OFF
-compile mbeneo
-cmake --install /b/mbeneo
-python3 /src/tools/build_voice.py /b/fme /opt/dv /out/adapted
-install /out/adapted/{dsd-fme-neo,dsd-pool} /out/voice/
+python3 /src/tools/build_voice.py /b/fme /opt/dv /out/v
+mv /out/v/{dsd-fme-neo,dsd-pool} /out/voice/
+for program in /out/voice/*; do
+    symbols=$(nm -C "$program")
+    if grep -iE 'dstar_header_decode|FECdecoder|calc_fcs|ccittTab|tetra_acelp|mbe_tetra' <<< "$symbols"; then
+        exit 1
+    fi
+done
 ```
+
+Take these three files for `voice/` in place of any earlier voice outputs, including those in `arm64-parts`. The separate runtime library step stages mbelib with `DESTDIR=/out cmake --install /b/mbelib`. Do not install the mbelib-neo shared library.
 
 ## Sound libraries
 
@@ -135,8 +163,6 @@ cp -L /b/c2/src/libcodec2.so.1.2 libmp3lame/.libs/libmp3lame.so.0 "$lib/"
 ## Standalone programs and Python toolkit
 
 ```bash
-make -C /src/ardop -j"$jobs" CFLAGS="-std=gnu17 -fpermissive -g -MMD $CFLAGS" ardopcf
-install /src/ardop/ardopcf "$bins/"
 cd /src/lean/src/apps
 make -j1 leandvb VERSION=e6416aa CXXFLAGS='-O3 -I.. -fsigned-char -ffp-contract=off -DVERSION=\"e6416aa\"'
 install leandvb "$bins/"
@@ -144,9 +170,6 @@ cd /
 release multimon -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON
 compile multimon
 install -D /b/multimon/multimon-ng /out/usr/bin/multimon-ng
-release rtl433 -DBUILD_DOCUMENTATION=OFF
-compile rtl433
-install -D /b/rtl433/src/rtl_433 /out/usr/local/bin/rtl_433
 make -C /src/sonde/demod/mod -j"$jobs" CFLAGS="$CFLAGS" rs41mod dfm09mod m10mod m20mod
 install -Dt /out/usr/share/radiosonde_auto_rx /src/sonde/demod/mod/{rs41mod,dfm09mod,m10mod,m20mod}
 install -Dt /out/usr/src/iridium-toolkit /src/toolkit/*.py
@@ -182,7 +205,15 @@ CI=1 cmake --build /b/satdump -j"$sat_jobs"
 DESTDIR=/out cmake --install /b/satdump
 ```
 
-Omit headers, icons and desktop entries. On amd64 use that build to link [satframe.cpp](satframe.cpp):
+Omit headers, icons and desktop entries. For both architectures remove the GUI resources from the installed tree. Keep `fonts/font.ttf` for offline rendering.
+
+```bash
+resources=/out/usr/share/satdump/resources
+find "$resources/fonts" -mindepth 1 -maxdepth 1 ! -name font.ttf -exec rm -r {} +
+rm -rf "$resources/themes" "$resources/icon.png"
+```
+
+On amd64 use that build to link [satframe.cpp](satframe.cpp):
 
 ```bash
 cmake --install /b/satdump
@@ -194,15 +225,17 @@ g++ -O2 -std=c++17 -fsigned-char -ffp-contract=off -DSOURCE_PATH_SIZE=0 \
     -o /aero/usr/local/bin/satframe -lsatdump_core
 ```
 
-The separate arm64 link used the same adapter, the SatDump tree at `/s/src` and its arm64 `libsatdump_core.so` in `/l`. The link command does not identify the compiler package or the rest of that environment.
+For `arm64-parts` start again from the compiler environment with fresh SatDump sources. The separate link used the arm64 `libsatdump_core.so` from the existing SatDump installation, not a second full build. Place that library in `/src`. The version queries describe the tools to record, not a verified compiler transcript.
 
 ```bash
-cp /inputs/satframe.cpp /s/
-g++ -O2 -DSOURCE_PATH_SIZE=0 -std=c++17 -fsigned-char -ffp-contract=off \
-    -I/s/src/src-core -I/s/src/src-core/libs /s/satframe.cpp -o /s/satframe.arm64 \
-    -L/l -Wl,--allow-shlib-undefined -Wl,--unresolved-symbols=ignore-in-shared-libs \
-    -l:libsatdump_core.so
-readelf -d /s/satframe.arm64 | grep NEEDED
+cp /inputs/satframe.cpp /src/
+mkdir -p /out/usr/local/bin
+g++ -O2 -std=c++17 -fsigned-char -ffp-contract=off -DSOURCE_PATH_SIZE=0 \
+    -I/src/satdump/src-core -I/src/satdump/src-core/libs /src/satframe.cpp \
+    -o /out/usr/local/bin/satframe -L/src -l:libsatdump_core.so \
+    -Wl,--allow-shlib-undefined -Wl,--unresolved-symbols=ignore-in-shared-libs
+g++ --version | head -1
+dpkg-query -W g++-15 libc6-dev libvolk-dev libsqlite3-dev
 ```
 
 ## Amateur tools
@@ -232,11 +265,11 @@ JS8 came from the Debian binary package `js8call_2.2.0+ds-5+b1` for the target a
 
 ## TETRAPOL
 
-The [patch](tetrapol.patch) changes the feature macros and the cmocka test interface. Blank context lines have no space prefix. Check the patched blob IDs against the `index` lines with `git hash-object` before building. The amd64 steps are below. The arm64 inventory names the same source and patch, but its separate compiler invocation is not established by these steps.
+Both the amd64 build and `arm64-parts` use the patched sources and six build jobs. On arm64 take `tetrapol_dump` and `satframe` from their respective `usr/local/bin` directories.
 
 ```bash
 apt-get install -y libglib2.0-dev libcmocka-dev libjson-c-dev
-patch -d /src/tetrapol -p1 < /inputs/tetrapol.patch
+jobs=6
 release tetrapol -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 compile tetrapol
 ctest --test-dir /b/tetrapol
