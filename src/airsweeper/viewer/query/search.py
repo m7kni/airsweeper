@@ -396,7 +396,8 @@ async def _uses(
             SELECT n.public_id,h.role,h.kind,h.events FROM (SELECT DISTINCT public_id,number FROM selected) n
                 JOIN viewer_derived.party_hour h ON h.identity=n.number WHERE {whole}
             UNION ALL SELECT n.public_id,x.role,e.kind::text,count(DISTINCT x.event_id)
-            FROM event_party x JOIN event e ON e.id=x.event_id JOIN selected n ON n.party_id=x.party_id
+            FROM event_party x JOIN selected n ON n.party_id=x.party_id
+            CROSS JOIN LATERAL (SELECT * FROM event WHERE id=x.event_id OFFSET 0) e
             WHERE x.party_id=ANY(%(_parties)s) AND ({rest.replace("(t", "(x.t").replace("AND t", "AND x.t")})
             GROUP BY 1,2,3 {discount}) f
         GROUP BY 1,2,3 ORDER BY 1,4 DESC,2,3""",

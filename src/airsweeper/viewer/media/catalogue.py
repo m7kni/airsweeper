@@ -271,7 +271,8 @@ async def _hidden(
                 WHERE e.recording_id=(SELECT id FROM recording WHERE uid=%(recording)s)
                     AND e.kind<>'call' AND e.seconds>0
                     AND {_KIND}=g.kind AND coalesce(p.name,'')=g.protocol) near
-        JOIN event e ON e.id=near.id JOIN recording r ON r.id=e.recording_id
+        CROSS JOIN LATERAL (SELECT * FROM event WHERE id=near.id OFFSET 0) e
+        JOIN recording r ON r.id=e.recording_id
         LEFT JOIN call c ON c.event_id=e.id LEFT JOIN protocol p ON p.id=e.protocol_id""",
         {
             "rate": known.rate_hz,

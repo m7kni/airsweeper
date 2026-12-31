@@ -300,7 +300,8 @@ async def transcripts(db: Database) -> None:
         if not await refresh.ready(conn):
             return
         rows = await conn.execute(
-            f"""SELECT r.uid,e.uid FROM radio.call c JOIN radio.event e ON e.id=c.event_id
+            f"""SELECT r.uid,e.uid FROM radio.call c CROSS JOIN LATERAL
+                (SELECT * FROM radio.event WHERE id=c.event_id AND kind='call' OFFSET 0) e
             JOIN radio.recording r ON r.id=e.recording_id
             JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid
             WHERE s.heard IS DISTINCT FROM {_HEARD}

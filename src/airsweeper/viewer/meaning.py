@@ -39,7 +39,8 @@ async def collect(conn: AsyncConnection, recording: UUID, *, has_items: bool) ->
             """INSERT INTO viewer_derived.coverage_passage
             SELECT %s,e.t::date,a.protocol,a.field,a.digest,e.id,e.t,a.items
             FROM unnest(%s::bigint[],%s::text[],%s::text[],%s::bytea[],%s::bigint[])
-                a(event,protocol,field,digest,items) JOIN event e ON e.id=a.event""",
+                a(event,protocol,field,digest,items)
+            CROSS JOIN LATERAL (SELECT * FROM event WHERE id=a.event OFFSET 0) e""",
             (recording, *columns),
         )
 
