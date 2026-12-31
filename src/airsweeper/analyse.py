@@ -23,9 +23,10 @@ from airsweeper.config import Config
 from airsweeper.examine import Examiner, prepare
 from airsweeper.packs import BandPlan
 from airsweeper.receiver import mark
+from airsweeper.reclaim import remove_oldest
 from airsweeper.rf_health import RFHealth
 from airsweeper.sigmf import Reader, archive_draft, meta_path, read_meta
-from airsweeper.storage import Folder, adopt, finish_archive, remove_oldest
+from airsweeper.storage import Folder, adopt, finish_archive
 
 STALL_S = 120.0
 MERGE_S = 30.0

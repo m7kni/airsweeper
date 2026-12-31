@@ -390,6 +390,18 @@ def publish(db: sqlite3.Connection, site: Path) -> None:
             if notes:
                 warnings = f"<p>Sightings with warnings: {' · '.join(notes)}</p>"
         facts = json.loads(best["measurements"])
+        if best["source"] == "Manual":
+            facts.pop("note", None)
+        manual = "".join(
+            f"<p>{esc(display_time(when))} · {hz} Hz · {esc(kind)}: {esc(note)}</p>"
+            for when, hz, kind, note in db.execute(
+                """SELECT first,hz,method,json_extract(measurements,'$.note') FROM sightings
+                   WHERE slug=? AND source='Manual' ORDER BY first,id""",
+                (slug,),
+            )
+        )
+        if manual:
+            manual = "<h2>Entered by hand</h2>" + manual
         if best["source"] != "Imported":
             facts["Frequencies (MHz)"] = ", ".join(
                 f"{hz / 1e6:.6f} ({n})"
@@ -427,7 +439,7 @@ def publish(db: sqlite3.Connection, site: Path) -> None:
         pictures, examples = plates(db, site, slug, used)
         body = f"""<p>{summary}</p><p>{esc(display_time(first))} to {esc(display_time(last))}</p><p>Entry <code>{slug}</code></p>
 <blockquote>{esc(row["note"])}</blockquote>{earlier}<h2>Identification</h2><p>{"<br>".join(display_methods)}</p>
-{warnings}{activity}<h2>Measurements</h2><dl>{details}</dl><h2>Examples</h2>{pictures or "<p>No clips kept.</p>"}"""
+{manual}{warnings}{activity}<h2>Measurements</h2><dl>{details}</dl><h2>Examples</h2>{pictures or "<p>No clips kept.</p>"}"""
         put(site / path, page(name, body, "../"))
         thumb = next((x["thumb"] for x in examples if x.get("thumb")), None)
         image = f'<img loading="lazy" alt="" src="{thumb}">' if thumb else ""

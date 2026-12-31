@@ -68,9 +68,9 @@ docker compose up -d
 
 | Radio | State |
 | --- | --- |
-| Airspy Mini | Recorded on hardware at 6 MS/s |
+| Airspy Mini | Recorded on hardware at 3 and 6 MS/s |
 | RTL-SDR | Recorded on two sticks at 2.4 MS/s |
-| Airspy R2 | Readers tested on earlier recordings, not recorded with this driver |
+| Airspy R2 | Recorded on hardware and resumed after a USB reconnect |
 | bladeRF, other SoapySDR modules, SDRplay, HF+, HydraSDR and ka9q | Experimental, not proved on hardware |
 | Recordings from other radios | [Import supported SigMF recordings](docs/operations.md#import-recordings) |
 

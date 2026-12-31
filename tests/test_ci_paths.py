@@ -16,10 +16,16 @@ BENCH = "src/airsweeper/bench.py"
 
 
 def for_event(event: str, paths: tuple[str, ...], expected: set[str]) -> set[str]:
-    """Apply pull-request deferrals: bench and non-tool full browser shares run in the queue."""
+    """Apply pull-request deferrals: bench, non-tool full browser shares and package-only images."""
     if event != "pull_request":
         return expected
     adjusted = expected - {"bench"}
+    # Only docs and package files: nothing here changes how the image is built.
+    package = ("src/airsweeper/", "docs/guide.md", "tests/", "deploy/airsweeper-", "docs/telemetry")
+    image_tests = {"tests/test_listen_sensors.py", "tests/conftest.py", "tests/shares.py"}
+    direct = {"tests/viewer/test_signal.py", "tests/viewer/data/servers.py"} | image_tests
+    if paths and all(p.startswith(package) and p not in direct for p in paths):
+        adjusted.discard("image")
     browser_tools = {
         "tools/viewer/check_calls.py",
         "tools/viewer/smoke.py",
@@ -107,6 +113,8 @@ def classify(
     commit()
     (root / "tools").mkdir(exist_ok=True)
     shutil.copy(WORKFLOW.parents[2] / "tools/ci_scope.py", root / "tools")
+    if not (root / ".dockerignore").exists():
+        shutil.copy(WORKFLOW.parents[2] / ".dockerignore", root)
     output = root / "output"
     subprocess.run(
         ["bash", "-e", "-c", script],
@@ -140,7 +148,7 @@ def classify(
     ("paths", "expected"),
     [
         ((BENCH,), FULL - {"database", "browser"}),
-        (("README.md", "docs/guide.md"), FULL - {"database", "browser"}),
+        (("README.md", "docs/guide.md"), {"ordinary", "image"}),
         ((SCREEN,), {"browser", "image"}),
         (("src/airsweeper/viewer/static/screens/calls.js",), {"browser", "database", "image"}),
         (("tests/test_bench.py",), {"ordinary"}),
@@ -161,7 +169,16 @@ def classify(
         (("docs/line\nbreak.md",), FULL),
         (("docs/telemetry.md",), {"ordinary"}),
         (("renovate.json",), set()),
-        (("THIRD_PARTY.md",), {"image"}),
+        (("THIRD_PARTY.md",), {"ordinary", "image"}),
+        (("deploy/decoder-sources/notices/GPL-3.0",), {"ordinary"}),
+        (("deploy/speech/runtime.lock",), {"ordinary"}),
+        (("deploy/cluster/compose.yml",), {"ordinary", "image"}),
+        (("deploy/upstream/init.sql",), {"ordinary", "database", "image"}),
+        (("tools/decoder_sources.py", "tests/test_decoder_sources.py"), {"ordinary"}),
+        (("tools/decoder-fixture/run",), {"ordinary", "image"}),
+        (("tools/unknown.py",), FULL),
+        ((".github/workflows/release-please.yml",), {"ordinary"}),
+        (("tests/viewer/rolling.py",), {"database"}),
         (("tests/viewer/legacy_harvest.sql",), {"database"}),
         (("tools/viewer/smoke.py",), FULL),
         (("src/airsweeper/listen/speech_windows.py",), SMOKE - {"bench"}),
@@ -177,11 +194,12 @@ def classify(
         (("src/airsweeper/detectors/widechirp.py",), SMOKE),
         (("src/airsweeper/synth/alternation.py",), SMOKE),
         ((".github/workflows/ci.yml",), FULL),
-        (("Dockerfile",), FULL),
+        (("Dockerfile",), FULL - {"database", "browser"}),
         (("src/airsweeper/cli.py",), SMOKE),
         (("src/airsweeper/data/quality/tones.toml",), SMOKE),
         (("src/airsweeper/schema.sql",), FULL),
-        (("src/airsweeper/unknown.py",), FULL),
+        (("src/airsweeper/unknown.py",), SMOKE),
+        (("docs/guide.md", "src/airsweeper/new_command.py"), SMOKE - {"bench"}),
         (("src/airsweeper/cli.py", SCREEN), FULL),
         (("src/airsweeper/cli.py", "tests/test_telemetry.py"), SMOKE),
         (("src/airsweeper/cli.py", "src/airsweeper/listen_store.py"), FULL),
@@ -227,8 +245,8 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
         # The command now imports these readers through the offline adapters.
         pytest.param(("src/airsweeper/listen_acars.py",), SMOKE - {"bench"}, id="apps-acars"),
         pytest.param(("src/airsweeper/listen_mesh.py",), SMOKE - {"bench"}, id="soft-mesh"),
-        pytest.param(("src/airsweeper/lora_body.py",), SMOKE, id="soft-body"),
-        pytest.param(("src/airsweeper/lorawan.py",), SMOKE, id="soft-header"),
+        pytest.param(("src/airsweeper/lora_body.py",), SMOKE - {"bench"}, id="soft-body"),
+        pytest.param(("src/airsweeper/lorawan.py",), SMOKE - {"bench"}, id="soft-header"),
         (
             (
                 "src/airsweeper/listen_mesh.py",
@@ -236,7 +254,7 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
                 "src/airsweeper/lorawan.py",
                 "tests/test_listen_mesh.py",
             ),
-            SMOKE,
+            SMOKE - {"bench"},
         ),
         (
             ("src/airsweeper/live/dsp.py", "tests/live/test_dsp.py"),
@@ -288,8 +306,9 @@ def test_scope_of_changes(
 @pytest.mark.parametrize(
     ("paths", "expected"),
     [
-        ((SCREEN,), {"smoke", "image"}),
-        ((SCREEN, "tools/viewer/check_calls.py"), {"browser", "image"}),
+        ((SCREEN,), {"smoke"}),
+        ((SCREEN, "Dockerfile"), {"ordinary", "smoke", "image"}),
+        ((SCREEN, "tools/viewer/check_calls.py"), {"browser"}),
         (("tools/viewer/run.py",), FULL - {"bench"}),
         (("tools/viewer/share.py",), FULL - {"bench"}),
         (("tests/viewer/test_pointer.py",), {"database", "browser"}),
@@ -306,8 +325,8 @@ def test_pr_browser_tool_selection(
 @pytest.mark.parametrize(
     ("paths", "expected"),
     [
-        ((SCREEN,), {"browser", "image"}),
-        (("src/airsweeper/cli.py",), FULL - {"bench"}),
+        ((SCREEN,), {"browser"}),
+        (("src/airsweeper/cli.py",), FULL - {"bench", "image"}),
         (("docs/guide.md",), {"browser"}),
     ],
 )
@@ -338,3 +357,64 @@ def test_queue_entry_only_owns_its_delta(tmp_path: Path) -> None:
 def test_symlink_in_package(tmp_path: Path) -> None:
     paths = ("docs/guide.md", SCREEN)
     assert classify(tmp_path, paths, "merge_group", symlink=True) == FULL
+
+
+RECIPES = """set shell := ["bash", "-c"]
+
+# Run one share
+[group('check')]
+test-share share="1/1":
+    run {{ quote(share) }}
+
+    report
+"""
+
+
+@pytest.mark.parametrize(
+    ("after", "expected"),
+    [
+        (RECIPES + "\n# Trim sources\ndecoder-trim lock='a': default\n    trim\n", {"ordinary"}),
+        (RECIPES + "\n@tag name='a:b' *args:\n    tag\n", {"ordinary"}),
+        (RECIPES + "\ntest-share share:\n    true\n", FULL),
+        (RECIPES.replace("report", "true"), FULL),
+        (RECIPES + "    another line\n", FULL),
+        (RECIPES.replace("[group", "[no-exit-message]\n[group"), FULL),
+        (RECIPES.replace('"-c"', '"-ec"'), FULL),
+        (RECIPES + "\nset dotenv-load\n", FULL),
+        (RECIPES + "\nexport CI := '1'\n", FULL),
+        (RECIPES + "\nimport 'other.just'\n", FULL),
+        (RECIPES + "\n# trailing comment\n", FULL),
+    ],
+)
+def test_justfile_scope(tmp_path: Path, after: str, expected: set[str]) -> None:
+    """Only a recipe that no suite could have run before leaves the suites alone."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
+    commit = ["-c", "user.name=test", "-c", "user.email=test.invalid", "commit", "-qm", "test"]
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True, timeout=10)
+    for text in (RECIPES, after):
+        (tmp_path / "justfile").write_text(text)
+        for args in (["add", "justfile"], commit):
+            subprocess.run(["git", *args], cwd=tmp_path, env=env, check=True, timeout=10)
+    base = subprocess.check_output(
+        ["git", "rev-parse", "HEAD^1"], cwd=tmp_path, env=env, text=True, timeout=10
+    ).strip()
+    flags = subprocess.check_output(
+        ["python3", "-I", str(WORKFLOW.parents[2] / "tools/ci_scope.py")],
+        cwd=tmp_path,
+        env={**env, "EVENT": "merge_group", "BASE": base},
+        text=True,
+        timeout=10,
+    )
+    result = dict(line.split("=", 1) for line in flags.splitlines())
+    selected = {name for name, value in result.items() if value == "true"}
+    if result["browser"] == "full":
+        selected.add("browser")
+    assert selected == expected
+
+
+def test_shared_test_follows_its_importers(tmp_path: Path) -> None:
+    """A test imported by a database test needs both suites, but no browser."""
+    (tmp_path / "tests/viewer").mkdir(parents=True)
+    (tmp_path / "tests/viewer/test_user.py").write_text("from tests.test_helper import x\n")
+    paths = ("tests/test_helper.py",)
+    assert classify(tmp_path, paths, "merge_group", modify=True) == {"ordinary", "database"}

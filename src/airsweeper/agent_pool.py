@@ -17,7 +17,9 @@ from airsweeper.sources.session import IQChunk, SessionConfig, applied_config
 class Claimed(Iterator[IQChunk]):
     """An exclusive live claim for one input, never a pre-empting planned claim."""
 
-    def __init__(self, radio: Radio, config: SessionConfig) -> None:
+    def __init__(
+        self, radio: Radio, config: SessionConfig, *, sweep_end: int | None = None
+    ) -> None:
         if radio.rate_hz and config.rate_hz != radio.rate_hz:
             raise IncompatibleTuning("sample rate differs from the configured radio rate")
         self._held = lock.Live(radio)
@@ -31,6 +33,8 @@ class Claimed(Iterator[IQChunk]):
             self._held.publish(info)
             self._low, self._high = reach(radio, info)
             self._check(config.centre_hz)
+            if sweep_end is not None:
+                self._check(sweep_end)
             self.usable = round(info.usable_hz(config.rate_hz))
             self._stream = self._owner.start(config)
             self.config = applied_config(self._stream, config)

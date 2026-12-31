@@ -54,7 +54,9 @@ The waterfall shows peak power as a solid blue line and mean power, when availab
 
 The UK plan supplies band names and boundaries. Pink marks show up to 100 decoded or measured signals from the latest saved sweep. Open **Latest sweep marks** for their frequencies and types as text. They do not identify what is on air now. The plot and its keyboard controls were checked with invented data.
 
-After tuning, set **VFO 2 MHz** to a second channel in the usable band and press **Tune VFO 2**. Both receivers share one wideband input. Remove the second before moving the radio outside that band or changing gain. Use the squelch sliders and press the corresponding **Tune** button to silence channels below the chosen level. The meters show power relative to full scale, not calibrated antenna power. A near-overload warning means a sample came within one per cent of the converter limit. CW produces a 700 Hz tone. WFM shows strength and squelch only, never programme audio.
+After tuning, set **VFO 2 MHz** to a second channel in the usable band and press **Tune VFO 2**. Both receivers share one wideband input. Remove the second before moving the radio outside that band or changing gain. Use the squelch sliders and press the corresponding **Tune** button to silence channels below the chosen level. The meters show power relative to full scale, not calibrated antenna power. A near-overload warning means a sample came within one per cent of the converter limit. CW produces a 700 Hz tone.
+
+Choose **WFM** to listen to broadcast FM on either receiver. The local player uses stereo when the station's stereo pilot is strong. It blends to mono as the pilot weakens and plays in mono if there is no pilot.
 
 Choose **Show tuned radios together** to see the other active radios beside the selected one. Their recording buttons use up to 60 seconds. Select a radio to choose another duration.
 
@@ -128,14 +130,16 @@ The others start with `/api/v1/live` as well. A change is a `POST` with JSON.
 | `WebSocket /radios/{radio}/waterfall` | Binary peak and mean rows. Local streaming only |
 | `GET /marks?low=99000000&high=101000000` | UK bands and the latest sweep marks in a range of up to 10 MHz |
 | `GET /radios/{radio}/events` | Server-sent events: `status`, `spectrum`, `warning`, `released` and `lost` |
-| `WebSocket /radios/{radio}/audio` | Mono PCM frames tagged by receiver. Local streaming only |
-| `GET /radios/{radio}/sound` | Sound as WAV without an end |
+| `WebSocket /radios/{radio}/audio` | PCM frames tagged by receiver. Mono by default. Add `?stereo=1` for WFM stereo. Local streaming only |
+| `GET /radios/{radio}/sound` | Mono WAV stream. Reopen it after a retune that changes the sample rate |
 | `POST /radios/{radio}/tune` | `hz`, `mode` (`am`, `nfm`, `usb` or `lsb`) and optionally `gain` and `width_hz`. Specify `slot` 0 or 1 for VFO operation, including `cw`, `wfm` and optional `squelch_dbfs`. Send only `slot` 1 and `remove` true to remove the second receiver |
 | `POST /radios/{radio}/record` | `seconds`, up to `longest_s` |
 | `POST /radios/{radio}/release` | Gives the radio back |
 | `GET /recordings/{id}` | How it ended, and how far its processing is |
 | `GET /recordings/{id}/saved` | Public keys of the parts in the viewer's search copy |
 | `POST /recordings/{id}/stop` | Stops this recording only, and says which it was |
+
+On the audio socket, the high bit of the receiver byte marks frames with interleaved left and right samples. The low bit still identifies the receiver.
 
 The spectrum covers 200 ms of samples per row by default. Tuning a VFO with `slot` switches to 16 rows per second. The blue trace and waterfall show peak power.
 The green trace shows mean power, averaged before conversion to dBFS. Change the palette,

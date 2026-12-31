@@ -23,6 +23,7 @@ class Storage:
     delete_oldest: bool = False
     collection: str = ""
     keep_raw: bool = False
+    require_loss_report: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +127,8 @@ class Viewer:
     hosts: tuple[str, ...] = ()
     read_dsn_file: str = ""
     edit_dsn_file: str = ""
+    upgrade_dsn_file: str = field(default="", kw_only=True)
+    upgrade_volume: str = field(default="", kw_only=True)
     embedding_file: str = ""
     roots: FileRoots = field(default_factory=FileRoots)
     copies: str = ""

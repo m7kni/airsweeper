@@ -74,8 +74,8 @@ IMAGE_TESTS = {
 }
 
 
-# The viewer reads these stores, projections and media directly. Its other
-# backend imports need one real-page pass, not every interaction in both themes.
+# The viewer reads these stores, projections and media directly. Every other
+# module needs one real-page pass, not every interaction in both themes.
 STORES = {
     "catalogue.py",
     "listen_store.py",
@@ -96,51 +96,45 @@ STORES = {
     "picture_rules.py",
     "web/queries.py",
 }
-BACKEND = {
-    "__init__.py",
-    "__main__.py",
-    "analyse.py",
-    "burst_scan.py",
-    "calling.py",
-    "candidates.py",
-    "channel.py",
-    "cli.py",
-    "cohere_batch.py",
-    "config.py",
-    "demo.py",
-    "diagnostics.py",
-    "dvbt.py",
-    "examine.py",
-    "folding.py",
-    "gen2.py",
-    "keying.py",
-    "lora_body.py",
-    "lorawan.py",
-    "maintain.py",
-    "merge.py",
-    "model.py",
-    "mqtt.py",
-    "naming.py",
-    "packet_spec.py",
-    "packs.py",
-    "plan.py",
-    "quiet.py",
-    "receiver.py",
-    "record.py",
-    "reference.py",
-    "report.py",
-    "rf_health.py",
-    "sigmf.py",
-    "slicing.py",
-    "sondehub.py",
-    "sondehub_command.py",
-    "storage.py",
-    "supervise.py",
-    "survey.py",
-    "taxonomy.py",
-    "telemetry.py",
-    "trial.py",
-    "varicode.py",
+# Top-level modules the bench command loads. test_ci_dependencies fails when one is missing.
+BENCH = {
+    "__init__",
+    "__main__",
+    "bench",
+    "calling",
+    "candidates",
+    "catalogue",
+    "channel",
+    "cli",
+    "config",
+    "dab_fic",
+    "decoder_process",
+    "decoder_programs",
+    "diagnostics",
+    "dmr_keyring",
+    "dvbt",
+    "dvbt2_p1",
+    "examine",
+    "folding",
+    "framing",
+    "fsk_checks",
+    "gen2",
+    "local_packets",
+    "merge",
+    "model",
+    "naming",
+    "packet_protocols",
+    "packet_rules",
+    "packet_spec",
+    "packs",
+    "sigmf",
+    "slicing",
+    "storage",
+    "survey",
+    "taxonomy",
+    "telemetry",
+    "trial",
+    "varicode",
 }
 
 
@@ -154,12 +148,27 @@ def import_lines() -> dict[str, str]:
     }
 
 
-def imported(path: str) -> bool:
-    """Whether another test or tool imports this one, so more than one suite may need it."""
+def importers(path: str) -> set[str]:
+    """Every test and tool that imports this one, directly or through another."""
     if not re.fullmatch(r"(?:tests|tools)/(?:\w+/)*(?:test_\w+|\w+_test|check_\w+)\.py", path):
-        return False
-    name = re.compile(rf"\b{Path(path).stem}\b")
-    return any(name.search(lines) for p, lines in import_lines().items() if p != path)
+        return set()
+    found, pending = set(), [path]
+    while pending:
+        name = re.compile(rf"\b{Path(pending.pop()).stem}\b")
+        new = {p for p, lines in import_lines().items() if name.search(lines)} - found - {path}
+        found |= new
+        pending += new
+    return found
+
+
+def in_image(path: str) -> bool:
+    """Whether the Docker build can read this path. Without the list, assume it can."""
+    try:
+        lines = Path(".dockerignore").read_text().splitlines()
+    except OSError:
+        return True
+    allowed = [line[1:].rstrip("/") for line in lines if line.startswith("!")]
+    return any(path == a or path.startswith(a + "/") for a in allowed)
 
 
 def jobs(path: str, change: str) -> set[str]:
@@ -170,8 +179,8 @@ def jobs(path: str, change: str) -> set[str]:
     source = path.removeprefix("src/airsweeper/")
     if source in STORES:
         return selected
-    if source in BACKEND or re.fullmatch(
-        r"(?:(?:detectors|synth|listen|harvest|live|sources|web)/\w+|listen_\w+)\.py"
+    if re.fullmatch(
+        r"(?:(?:detectors|synth|listen|harvest|live|sources|web)/)?\w+\.py"
         r"|data/(?:types/|quality/|packets/|packs/\w+/)?[\w-]+\.toml",
         source,
     ):
@@ -181,8 +190,16 @@ def jobs(path: str, change: str) -> set[str]:
 
 def consumers(path: str, change: str) -> set[str]:
     """Return all consumers, including test fixtures and files opened outside Python."""
-    if not path.isprintable() or path in SHARED or imported(path):
+    if not path.isprintable() or path in SHARED:
         return FULL
+    selected = direct(path, change)
+    for importer in importers(path):
+        selected = selected | (FULL if importer in SHARED else direct(importer, "M"))
+    return selected
+
+
+def direct(path: str, change: str) -> set[str]:
+    """Return the suites that open this file themselves."""
     if path in {
         "docs/decoders.md",
         "docs/telemetry.md",
@@ -217,7 +234,30 @@ def consumers(path: str, change: str) -> set[str]:
     if path == "renovate.json":
         return set()
     if path == "THIRD_PARTY.md":
-        return {"image"}
+        # The image only copies this text. Removing it would break the build.
+        return {"ordinary"} if change == "M" else {"ordinary", "image"}
+    if re.fullmatch(r"(?:AGENTS|CONTRIBUTING|LOOP|SECURITY)\.md", path):
+        return {"ordinary"}
+    # pr-metadata lints workflows. Only ci.yml runs any of the suites below.
+    if re.fullmatch(r"\.github/workflows/[\w-]+\.yml", path) and not path.endswith("/ci.yml"):
+        return {"ordinary"}
+    if path in {"Dockerfile", ".dockerignore"}:
+        return {"ordinary", "image", "bench"}
+    if path in {"tests/viewer/rolling.py", "tests/viewer/rolling_service.py"}:
+        return {"database"}
+    # Deployment files, licence records and release tools are read by their own
+    # tests, never by the viewer or the benchmark.
+    if re.fullmatch(r"deploy/.+|tools/(?:decoder_\w+|check_cluster|check_decoders)\.py", path) or (
+        path.startswith(("tools/radio/", "tools/decoder-fixture/"))
+    ):
+        selected = {"ordinary"}
+        if path.startswith("deploy/upstream/"):
+            selected.add("database")
+        if in_image(path) or path.startswith(
+            ("deploy/cluster/", "deploy/upstream/", "tools/check_")
+        ):
+            selected.add("image")
+        return selected
     if path == "src/airsweeper/viewer/static/vendor/maplibre-LICENSE":
         return {"image", "browser", "database"}
     if path in {"src/airsweeper/cohere_batch.py", "src/airsweeper/listen/speech_windows.py"}:
@@ -226,8 +266,10 @@ def consumers(path: str, change: str) -> set[str]:
         return {"ordinary"}
     if path == "tests/viewer/legacy_harvest.sql":
         return {"database"}
-    if path in {"src/airsweeper/bench.py", "README.md"}:
+    if path == "src/airsweeper/bench.py":
         return {"ordinary", "image", "bench"}
+    if path == "README.md":
+        return {"ordinary", "image"}
     if re.fullmatch(r"tools/viewer/check_\w+\.py", path):
         return {"browser"}
     if path == "tests/viewer/test_pointer.py":
@@ -253,9 +295,9 @@ def consumers(path: str, change: str) -> set[str]:
     }:
         return {"ordinary", "database", "image"}
     # Bench imports the command parser, detector adapters and their dependencies,
-    # including the home reader via listen_devices. New modules take the full gate.
+    # including the home reader via listen_devices. Removals take the full gate.
     if (
-        change == "M"
+        change in {"A", "M"}
         and re.fullmatch(
             r"src/airsweeper/(?:(?:harvest|live|listen|web)/\w+\.py|listen_\w+\.(?:py|sql))", path
         )
@@ -281,6 +323,10 @@ def consumers(path: str, change: str) -> set[str]:
     ):
         return FULL - {"bench"}
 
+    module = re.fullmatch(r"src/airsweeper/((?!listen_)\w+)\.py", path)
+    if change in {"A", "M"} and module and module[1] not in BENCH:
+        return FULL - {"bench"}
+
     if not path.startswith("src/airsweeper/viewer/"):
         return FULL
     relative = path.removeprefix("src/airsweeper/")
@@ -304,6 +350,36 @@ def consumers(path: str, change: str) -> set[str]:
 
 def git(*args: str) -> bytes:
     return subprocess.check_output(["git", *args], timeout=60)
+
+
+def recipes(text: str) -> dict[str, str] | None:
+    """Split a justfile into its recipes. Return None for anything else at the top level."""
+    found: dict[str, str] = {}
+    heading, name = "", None
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if line[0].isspace():
+            if name is None:
+                return None
+            found[name] += line + "\n"
+        elif line.startswith(("#", "[", "set shell := ")):
+            heading, name = heading + line + "\n", None
+        elif (header := re.match(r"@?([\w-]+)(?:\s[^:]*)?:(?!=)", line)) and header[
+            1
+        ] not in found | dict.fromkeys(("alias", "export", "import", "mod", "set"), ""):
+            name = header[1]
+            found[name] = heading + line + "\n"
+            heading = ""
+        else:
+            return None
+    return None if heading else found
+
+
+def only_new_recipes(base: str) -> bool:
+    """Whether every recipe that a suite could already run is unchanged."""
+    old, new = (recipes(git("show", f"{ref}:justfile").decode()) for ref in (base, "HEAD"))
+    return bool(old and new) and old.items() <= new.items()
 
 
 def browser_tool(path: str) -> bool:
@@ -351,9 +427,10 @@ def scope() -> set[str]:
     if event == "pull_request":
         base = "HEAD^1"
     elif event == "merge_group":
-        # ALLGREEN requires ci-success on every earlier head. With squash the
-        # event base is the preceding head (or main). GitHub rebuilds descendants
-        # after an eviction. Never infer a base from a branch name or moving main.
+        # Each entry only tests its own change, so the queue must stay on ALLGREEN:
+        # it requires ci-success on every earlier head. With squash the event base
+        # is the preceding head (or main). GitHub rebuilds descendants after an
+        # eviction. Never infer a base from a branch name or moving main.
         base = os.environ.get("BASE", "")
         if not base or git("log", "-1", "--format=%P").decode().strip() != base:
             return FULL
@@ -368,20 +445,30 @@ def scope() -> set[str]:
     records = iter(diff.removesuffix(b"\0").split(b"\0"))
     selected = set()
     full_browser = event == "pull_request" and os.environ.get("FULL_BROWSER") == "true"
-    keep_browser = False
+    keep_browser = keep_image = False
     for header, name in zip(records, records, strict=True):
         old, new, _, _, kind = header[1:].split()
         if {old, new} - {b"100644", b"100755", b"000000"}:
             return FULL
         path = os.fsdecode(name)
+        if path == "justfile" and kind == b"M" and only_new_recipes(base):
+            selected.add("ordinary")
+            continue
         if not path.isprintable() or browser_tool(path):
             keep_browser = True
-        selected.update(jobs(path, kind.decode()))
+        needs = jobs(path, kind.decode())
+        # Package code goes into the image, but rarely breaks its build. The queue
+        # builds it on both platforms before it lands.
+        if "image" in needs and not path.startswith("src/airsweeper/"):
+            keep_image = True
+        selected.update(needs)
     if full_browser:
         selected.add("browser")
     elif event == "pull_request" and "browser" in selected and not keep_browser:
         selected.remove("browser")
         selected.add("smoke")
+    if event == "pull_request" and not keep_image:
+        selected.discard("image")
     if "browser" in selected:
         selected.discard("smoke")
     return selected
