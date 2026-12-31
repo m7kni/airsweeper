@@ -169,6 +169,51 @@ def test_elf_library_check_without_running_the_binary(tmp_path):
     assert row["extra_state"] == "missing_library" and row["source"] == "missing"
 
 
+def test_sensor_reader_prefers_ready_extra_rtl_433(tmp_path, monkeypatch):
+    import numpy as np
+
+    from airsweeper import decoder_programs, listen_sensors
+
+    extras = tmp_path / "extras"
+    extras.mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(extras))
+    monkeypatch.delenv("AIRSWEEPER_PREFER_RTL_433", raising=False)
+    installed = _tool(
+        tmp_path,
+        "rtl_433",
+        'if test "$1" = -V; then echo "rtl_433 version 91.2 inputs file" >&2; exit; fi\n'
+        'echo \'{"model":"Toyota","mic":"CRC"}\'',
+    )
+
+    def read_model():
+        [(_, _, fields)] = listen_sensors.read(np.ones(10000, complex), 250000, "sensor-rtl433")
+        return fields["model"]
+
+    assert read_model() == "Toyota"
+    marker = tmp_path / "ran"
+    extra = _tool(
+        extras,
+        "rtl_433",
+        f"echo ran > '{marker}'\n" + 'echo \'{"model":"BMW-GEN5","mic":"CRC"}\'',
+    )
+    receipt = extras / "rtl_433.version"
+    receipt.write_text("92.3\n")
+    row = _inventory(_command(tmp_path, "list", "--json"))["rtl_433"]
+    assert row["source"] == "extra", "ready rtl_433 must override the installed copy"
+    assert row["version"] == "92.3" and not marker.exists()
+    assert decoder_programs.find("rtl_433") == str(extra)
+    assert read_model() == "BMW-GEN5"
+    assert marker.exists()
+
+    receipt.write_text("invalid\n")
+    row = _inventory(_command(tmp_path, "--json"))["rtl_433"]
+    assert row["extra_state"] == "wrong_version"
+    assert (row["source"], row["version"]) == ("installed", "91.2")
+    assert decoder_programs.find("rtl_433") == str(installed)
+    assert read_model() == "Toyota"
+
+
 def test_bounded_decoder_uses_a_private_distribution_only_when_selected(tmp_path, monkeypatch):
     from airsweeper.listen.decoder import capture
 
