@@ -67,6 +67,11 @@ test-share share:
 test-search share="1/1":
     TEST_PARADEDB=1 OPENBLAS_NUM_THREADS=1 uv run --locked --extra search python -m tests.shares {{ quote(share) }} -n 2 --dist loadfile
 
+# Start the current viewer on the previous main database and on the layout before 0105
+[group('check')]
+test-rolling base="HEAD^1":
+    UPGRADE_BASE=$(git rev-parse --verify --end-of-options {{ quote(base) }}^{commit}) && TEST_PARADEDB=1 OPENBLAS_NUM_THREADS=1 UPGRADE_BASE="$UPGRADE_BASE" uv run --locked --extra search python -m pytest -q tests/viewer/rolling.py
+
 # Check an exported replica against an isolated pg_duckdb container
 [group('check')]
 test-archive:
