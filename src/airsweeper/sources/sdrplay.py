@@ -28,6 +28,7 @@ from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession
 TIMEOUT = 8.0
 MAX_HEADER = 65536
 MAX_CHUNK = 65536 * 8
+PAIR_ERRORS = {"pair-overflow", "pair-timeout", "pair-failed"}
 
 
 def _send(link: socket.socket, header: dict[str, Any], data: bytes = b"") -> None:
@@ -136,6 +137,9 @@ class SDRplay:
         if "error" in header:
             if command not in {"retune", "set_gain"}:
                 self._abort()
+            reason = header["error"]
+            if command == "pair" and isinstance(reason, str) and reason in PAIR_ERRORS:
+                raise SourceError(f"SDRplay worker refused pair: {reason}")
             raise SourceError(f"SDRplay worker refused {command}")
         return header, data
 
@@ -240,7 +244,7 @@ class _Session(Iterator[IQChunk]):
 
 
 def _serve(link: socket.socket) -> None:
-    from airsweeper.sources.soapy import Soapy
+    from airsweeper.sources.soapy import ReceptionTimeoutError, Soapy, StreamOverflowError
 
     class WorkerDevice(Soapy):
         _isolated = True
@@ -291,10 +295,20 @@ def _serve(link: socket.socket) -> None:
                     header = asdict(capture) | {"start": capture.start.isoformat()}
                 elif command == "pair" and stream is None:
                     fields["other"] = Radio(**fields["other"])
-                    captures = device.capture_pair(**fields)
-                    header = {
-                        "captures": [asdict(c) | {"start": c.start.isoformat()} for c in captures]
-                    }
+                    try:
+                        captures = device.capture_pair(**fields)
+                    except StreamOverflowError:
+                        header = {"error": "pair-overflow"}
+                    except ReceptionTimeoutError:
+                        header = {"error": "pair-timeout"}
+                    except SourceError, OSError:
+                        header = {"error": "pair-failed"}
+                    else:
+                        header = {
+                            "captures": [
+                                asdict(c) | {"start": c.start.isoformat()} for c in captures
+                            ]
+                        }
                 elif command == "start" and stream is None:
                     stream = device.start(SessionConfig(**fields))
                     header = {"gain": stream.config.gain}
