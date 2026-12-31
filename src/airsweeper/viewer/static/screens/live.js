@@ -82,23 +82,22 @@ function live(view, ctx) {
     }
     for (const label of labels) {
       if (others.has(label)) {
-        const { record, sound } = others.get(label), r = radio(label);
+        const { record } = others.get(label), r = radio(label);
         record.disabled = Boolean(pending || r.recording || r.warning);
-        sound.disabled = r.mode === "wfm";
         continue;
       }
       const { plot, paint, reset: resetPlot } = livePlot(() => radio(label), (hz, width_hz) => {
         const r = radio(label);
         if (ready(r) && !r.warning) change(label, "tune", { hz, mode: r.mode, width_hz, slot: 0, squelch_dbfs: r.squelch_dbfs });
       });
-      const sound = button(`Toggle sound ${label}`, () => listenTo(label), { disabled: radio(label).mode === "wfm" });
+      const sound = button(`Toggle sound ${label}`, () => listenTo(label));
       const record = button(`Record ${label}`, () => change(label, "record", { seconds: Math.min(60, status.longest_s) }),
         { disabled: Boolean(pending || radio(label).recording || radio(label).warning) });
       const card = h("section", {}, h("h3", {}, label), plot, sound, record);
       drafts.set(label, drafts.get(label) ?? {});
       wall.append(card);
       const socket = socketFor(`${path(label)}/waterfall`);
-      others.set(label, { card, socket, record, sound, resetPlot });
+      others.set(label, { card, socket, record, resetPlot });
       socket.onmessage = ({ data }) => { if (others.get(label)?.socket === socket) paint(unpack(data)); };
       socket.onclose = () => {
         if (others.get(label)?.socket !== socket) return;
@@ -153,9 +152,8 @@ function live(view, ctx) {
         delete draft.seconds;
       } else if (action === "tune" && body.slot === 1) {
         delete draft.second;
-        if (body.remove || body.mode === "wfm") stop(label, 1);
+        if (body.remove) stop(label, 1);
       } else if (action === "tune") {
-        if (body.mode === "wfm") stop(label);
         delete draft.squelch_dbfs;
         delete draft.mhz;
         delete draft.mode;
@@ -193,7 +191,7 @@ function live(view, ctx) {
       h("button", { id: "live-tune", type: "submit", class: "btn", disabled: off }, "Tune"),
       button("Release", () => change(label, "release"), { disabled: off || recording || !ready(r) }),
       button(playing ? "Stop listening" : "Listen", () => listen(label),
-        { cls: "main", icon: playing ? "pause" : "play", disabled: !ready(r) || r.mode === "wfm" || Boolean(pending) }),
+        { cls: "main", icon: playing ? "pause" : "play", disabled: !ready(r) || Boolean(pending) }),
       h("span", { class: "grow" }));
     form.onsubmit = (event) => {
       event.preventDefault();
@@ -214,7 +212,7 @@ function live(view, ctx) {
     const notices = [r.reason, r.warning?.message || (r.next_planned && `Next plan: ${full(r.next_planned)}.`), reason,
       pending && `Waiting for ${pending}…`].filter(Boolean);
     return [notices.length ? note(notices.join(" ")) : "", form,
-      ...(status.live_streams && r.vfo ? receivers(r, draft, off, (body) => change(label, "tune", body)).filter(Boolean) : [])];
+      ...(status.live_streams && r.vfo ? [receivers(r, draft, off, (body) => change(label, "tune", body))] : [])];
   }
 
   function draw() {
@@ -302,8 +300,8 @@ function live(view, ctx) {
         }
       }
       if (found.available) for (const r of found.radios) {
-        if (!ready(r) || r.mode === "wfm") stop(r.radio);
-        if (!ready(r) || !r.second || r.second.mode === "wfm") stop(r.radio, 1);
+        if (!ready(r)) stop(r.radio);
+        if (!ready(r) || !r.second) stop(r.radio, 1);
       }
       if (listening && !ready(radio(listening))) silence();
       draw();

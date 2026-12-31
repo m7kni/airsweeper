@@ -145,6 +145,81 @@ recording or reader error fails that row.
 Both commands print only pass and failure counts. A failure or an empty list
 returns a non-zero exit status. Neither command runs as part of `just check`.
 
+### Compare reader counts on saved cuts
+
+Use `python -m airsweeper.corpus` to spot count changes that a signal type
+check cannot see. Use short, authorised SigMF recordings. Keep the recordings
+and the manifest outside the checkout. Recording paths are relative to the
+supplied folder. Both the SigMF metadata and its samples must stay inside it.
+
+For example, an invented packet recording could have this JSON manifest:
+
+```json
+{
+  "version": 1,
+  "items": [
+    {
+      "recording": "invented.sigmf-meta",
+      "reader": "packet-dmr",
+      "hz": 444022000,
+      "width_hz": 15000,
+      "expected": {"frames_passing": 3, "checked_messages": 3},
+      "tolerance": {"frames_passing": 1}
+    }
+  ]
+}
+```
+
+Use a [harvest reader name](#reader-selection) with its channel centre and
+width. For a standalone listen mode, set `"engine": "listen"`, use the mode as
+the reader name and omit `width_hz`. `tetra-bsch` uses listen by default.
+`mode-s` uses the wide survey by default and takes neither channel setting.
+
+Compare only the metrics listed in `expected`. `frames_passing` counts retained
+messages that passed a check, or the decoded survey frame counts for Mode S.
+`window_frames` sums the frame counts in found harvest windows.
+`checked_messages` counts retained messages with either check verdict.
+`without_check` counts other known message and observation rows, including
+messages with a failed check. `calls` counts retained call rows and
+`call_seconds` is their total length rounded to a tenth of a second. If
+bringing over counts that allowed 0.3 seconds or 5%, whichever was larger,
+write that absolute allowance in `tolerance.call_seconds`.
+
+```sh
+python -m airsweeper.corpus check "$recordings" "$manifest" --jobs 4 --reader packet-dmr
+```
+
+A missing tolerance means exact agreement. A difference beyond the allowance
+in either direction fails, as does a missing input, uncovered channel or
+reader error. A filter that selects no items also fails. Item numbers start at
+one and stay the same when filtered. The report shows actual and expected
+numbers, never reader output or private fields. Readers may create private
+data in temporary storage during the check. The command disables telemetry
+and does not load a DMR access-word file.
+
+To check in the published image, mount both inputs read-only and provide an
+offline scratch area. Use the image you want to compare:
+
+```sh
+docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+  --mount "type=bind,src=$recordings,dst=/recordings,readonly" \
+  --mount "type=bind,src=$manifest,dst=/manifest.json,readonly" \
+  --entrypoint tini ghcr.io/m7kni/airsweeper:main -- \
+  python -m airsweeper.corpus check /recordings /manifest.json --jobs 4
+```
+
+Checking never changes the manifest. After reviewing an intentional change,
+replace the selected baseline in a separate step:
+
+```sh
+python -m airsweeper.corpus update "$recordings" "$manifest" 1 --reason 'Intentional reader change'
+```
+
+This rereads that item, preserves the tolerance and writes the old and new
+counts and the reason into the private manifest. It does not change a failed
+or missing item. The manifest must be in a writable folder so it can be
+replaced atomically. Keep the reason out of shared reports too.
+
 ## Check known channels
 
 Use `airsweeper harvest` when you already know which detectors to try at which
@@ -617,6 +692,44 @@ Use libpq settings or `--dsn-file` with an owner-only settings file.
 The connection reads the radio schema in a read-only transaction. The
 local harvest database still supplies sample ranges and receives all
 writes. Resynchronise the replica after a successful run.
+
+## Plan satellite passes
+
+Use `python -m airsweeper.satellite_passes_cli --help` from the installed
+Python environment. Start with invented elements and a synthetic radio.
+The `cache` command accepts a local two-line elements (TLE) file. Only an
+explicit `cache --fetch` contacts CelesTrak, and it sends only the chosen
+catalogue IDs. Each cache records when it was written. Planning is offline
+and refuses elements whose orbital epoch is more than seven days from any
+part of the requested time window.
+
+Keep the station in a local JSON file with `latitude`, `longitude` (degrees,
+north and east positive) and `height_m` (metres above the reference
+ellipsoid). Give that file to `plan`, not to `record` or `harvest`. Specify
+an offset on both times and supply each downlink as `NORAD:HZ:WIDTH:MODE`.
+`WIDTH` is the occupied bandwidth before Doppler shift. The preview lists
+numbered passes and the wider harvest channel to use for each one. The
+plan and recording omit the coordinates, but pass times and Doppler
+curves depend on location. Keep the files and the preview local.
+
+Review the plan before running `record` with the chosen `--select` numbers
+and an explicit radio configuration file. Use `--simulate` with a
+`driver = "synthetic"` radio to check the path without waiting or touching
+hardware. Only use `--receive` when you have permission to make the recording.
+It uses configured Airspy receivers with explicit serials, or HydraSDR,
+with antenna power off. The runner tries other configured receivers if a
+radio is busy, reserved or unsuitable. It records one pass at a time, skips
+selected overlaps and reports incomplete selections with a non-zero exit.
+A planned recording announced later can still take precedence.
+
+Run `airsweeper harvest --channel <channel> <recording.sigmf-meta>` with
+the channel shown by `record`. The Doppler data is already in the sidecar;
+no separate manifest is needed. To use an existing recording instead, run
+`attach` with the reviewed plan, selection and local SigMF sidecar before
+starting harvest. It changes only the metadata, clips the prediction to
+whole seconds on the recording clock and refuses known sample gaps or
+losses. If you use `AIRSWEEPER_PASSES`, an entry for that recording still
+takes precedence over the embedded data.
 
 ## Resume a harvest
 
