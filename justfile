@@ -94,6 +94,11 @@ viewer-dev:
 test-viewer-dev:
     uv --no-config run --locked --extra search --with playwright==1.66.1 python -m tools.viewer.dev --smoke
 
+# Prove the invented browser demo and live publication in headless Chromium
+[group('check')]
+test-viewer-demo:
+    OPENBLAS_NUM_THREADS=1 uv run --locked --extra search --with playwright==1.66.1 python -m tools.viewer.demo_smoke
+
 # Prove the waterfalls in headless Chromium (install Playwright's Chromium first)
 [group('check')]
 check-waterfall:
@@ -197,12 +202,73 @@ cluster-setup directory image="airsweeper:dev":
 test-cluster image="airsweeper:dev":
     python3 -u tools/check_cluster.py {{ quote(image) }}
 
-# Run the demo in the image and check that every expected signal is found
+# Run the image's invented demo beside a disposable database, without network access
 [group('build')]
 [script("bash")]
 image-demo tag="airsweeper:dev":
     set -euo pipefail
-    docker run --rm --network none --pull never {{ quote(tag) }} demo --no-web --check
+    database_image=$(python3 src/airsweeper/viewer/database_image.py)
+    name=airsweeper-image-demo-$$-$RANDOM
+    database=$name-db
+    demo=$name-viewer
+    cleanup() {
+        status=$?
+        if [ "$status" != 0 ]; then docker logs --tail 30 "$demo" >&2 || true; fi
+        docker rm --force --volumes "$demo" "$database" >/dev/null 2>&1 || true
+    }
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    POSTGRES_PASSWORD=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+    AIRSWEEPER_DEMO_SIDECAR=$POSTGRES_PASSWORD
+    export POSTGRES_PASSWORD AIRSWEEPER_DEMO_SIDECAR
+    db=$(docker run -d --pull never --network none --name "$database" -e POSTGRES_PASSWORD \
+        -e POSTGRES_DB=airsweeper_demo "$database_image" -c listen_addresses=127.0.0.1)
+    app=$(docker run -d --pull never --network "container:$db" --name "$demo" \
+        -e AIRSWEEPER_DEMO_SIDECAR {{ quote(tag) }} demo --check)
+    mounts='{{{{range .Mounts}}{{{{if eq .Type "volume"}}{{{{println .Name}}{{{{end}}{{{{end}}'
+    volumes=$(docker inspect --format "$mounts" "$db" "$app")
+    test -n "$volumes"
+    docker exec -i "$app" python - <<'PY'
+    from urllib.error import HTTPError, URLError
+    from urllib.request import ProxyHandler, build_opener
+    import json, time
+
+    http = build_opener(ProxyHandler({}))
+
+    def get(path):
+        with http.open("http://127.0.0.1:8080/" + path, timeout=5) as response:
+            return json.load(response)
+
+    deadline = time.monotonic() + 240
+    while True:
+        try:
+            get("readyz")
+            break
+        except (HTTPError, URLError, TimeoutError):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(1)
+    sweep = get("api/v1/sweep")
+    assert sweep["cells"] and sweep["snapshot"]["main"] > 0
+    assert any(row["label"] == "Bare carrier" for row in get("api/v1/detectors")["types"])
+    recording = get("api/v1/recordings")["recordings"][0]
+    assert recording["receiver"] == "synthetic"
+    assert get(f"api/v1/recordings/{recording['recording']}/spectrum")["source"] == "stored"
+    print("Image demo served sweep, detectors and invented recordings from PostgreSQL.")
+    PY
+    docker stop --timeout 30 "$app" >/dev/null
+    test "$(docker wait "$app")" = 0
+    docker rm --volumes "$app" >/dev/null
+    docker rm --force --volumes "$db" >/dev/null
+    remaining=$(docker volume ls --quiet)
+    for volume in $volumes; do
+        if grep -Fxq "$volume" <<<"$remaining"; then
+            echo "Image demo left a volume behind." >&2
+            exit 1
+        fi
+    done
+    echo "Image demo exited cleanly and removed both containers and their volumes."
 
 # Run the tests that need rtl_433 inside the image, then the viewer from the image beside a database
 [group('build')]
