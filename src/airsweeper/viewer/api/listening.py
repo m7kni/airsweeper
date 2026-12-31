@@ -34,7 +34,6 @@ from airsweeper.viewer.listening_benchmark import (
     dataset,
 )
 from airsweeper.viewer.listening_benchmark import CALL as _CALL
-from airsweeper.viewer.listening_benchmark import EVENT as _EVENT
 from airsweeper.viewer.query import conversations, search
 
 Row = dict[str, Any]
@@ -418,7 +417,8 @@ async def results(request: Request) -> JSONResponse:
             # A missing source does not erase a saved judgement. Check protection
             # after joining so that a present, protected call cannot look missing.
             source += f""" LEFT JOIN recording r ON r.uid=s.recording
-                LEFT JOIN event e ON {_EVENT} LEFT JOIN call c ON c.event_id=e.id
+                LEFT JOIN {store.KEYED_EVENT.format(w="s")}
+                LEFT JOIN call c ON c.event_id=e.id
                 LEFT JOIN protocol p ON p.id=e.protocol_id"""
             visible = f"AND (e.id IS NULL OR (c.event_id IS NOT NULL AND {_ALLOWED}))"
         rows = await conn.execute(

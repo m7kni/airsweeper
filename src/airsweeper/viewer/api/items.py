@@ -36,6 +36,7 @@ from airsweeper.viewer.api.changes import tables
 from airsweeper.viewer.api.pictures import availability as picture_state
 from airsweeper.viewer.api.signal import _signals
 from airsweeper.viewer.api.summary import _name, _public
+from airsweeper.viewer.edits import store
 from airsweeper.viewer.edits.store import copy_there
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.media.signal import Signals, Where
@@ -664,14 +665,14 @@ async def place(
         "viewer.item",
     }:
         rows = await conn.execute(
-            """SELECT DISTINCT e.event_key,r.uid FROM (
+            f"""SELECT DISTINCT e.event_key,r.uid FROM (
                 SELECT DISTINCT ON (key,recording) item FROM viewer.known_key
                 WHERE left(key,length(%(key)s))=%(key)s
                     AND (%(within)s::uuid IS NULL OR recording=%(within)s)
                 ORDER BY key,recording,link IS NOT NULL,link DESC) k
             JOIN viewer.item i ON i.id=k.item JOIN recording r ON r.uid=i.recording
-            JOIN event e ON e.recording_id=r.id AND e.event_key=i.key
-                AND e.uid=left(i.key,32)::uuid ORDER BY r.uid,e.event_key""",
+            JOIN {store.KEYED_EVENT.format(w="i")}
+            ORDER BY r.uid,e.event_key""",
             {"key": key, "within": ids.recording(within) if within else None},
         )
         if places := await rows.fetchall():

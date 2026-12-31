@@ -15,7 +15,7 @@ from psycopg.rows import dict_row
 
 from airsweeper.listen_metadata import unconfirmed_sensor
 from airsweeper.viewer import content, files, paging, refresh
-from airsweeper.viewer.edits import bulk
+from airsweeper.viewer.edits import bulk, store
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
 from airsweeper.viewer.paging import COUNTED, stamp
@@ -490,7 +490,7 @@ async def _edited_frames(conn: AsyncConnection, given: Filter) -> int:
         f"""SELECT count(*) FROM (SELECT DISTINCT v.recording,v.key FROM viewer.item v
                 JOIN viewer.edit d ON d.item=v.id WHERE v.kind='frame') f
             JOIN recording r ON r.uid=f.recording
-            JOIN event e ON e.recording_id=r.id AND e.uid=left(f.key,32)::uuid AND e.event_key=f.key
+            JOIN {store.KEYED_EVENT.format(w="f")}
             WHERE {match.where}""",
         match.params,
     )

@@ -10,6 +10,7 @@ from airsweeper.config import ConfigError, Viewer
 from airsweeper.mqtt import RFHealth, SensorReading, publish_sensors
 from airsweeper.viewer import refresh
 from airsweeper.viewer.db import Database
+from airsweeper.viewer.edits import store
 from airsweeper.viewer.ids import Identity
 from airsweeper.viewer.refresh import devices
 from airsweeper.viewer.settings import Settings
@@ -36,9 +37,9 @@ async def _readings(conn: psycopg.AsyncConnection, raw: Viewer) -> AsyncIterator
     tagged = {
         Identity(scheme, value): frozenset(tags)
         async for scheme, value, tags in await conn.execute(
-            """SELECT p.scheme,p.value,array_agg(DISTINCT i.name) FROM viewer.item_tag i
+            f"""SELECT p.scheme,p.value,array_agg(DISTINCT i.name) FROM viewer.item_tag i
         JOIN radio.recording r ON r.uid=i.recording
-        JOIN radio.event e ON e.recording_id=r.id AND e.event_key=i.key
+        JOIN {store.KEYED_EVENT.format(w="i")}
         JOIN radio.event_party x ON x.event_id=e.id AND x.role='device'
         JOIN radio.party p ON p.id=x.party_id
         WHERE i.source='hand' AND i.name=ANY(%s) AND NOT EXISTS (

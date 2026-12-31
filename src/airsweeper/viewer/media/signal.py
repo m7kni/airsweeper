@@ -44,6 +44,7 @@ from airsweeper.sigmf import Meta
 from airsweeper.storage import Folder
 from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.db import Database
+from airsweeper.viewer.edits import store
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.files import Space, Step
 from airsweeper.viewer.media import catalogue, hidden
@@ -1411,7 +1412,7 @@ async def _notes(conn: AsyncConnection, one: Cleared) -> list[dict[str, Any]]:
     low, high = one.flat()
     async with conn.cursor(row_factory=dict_row) as cursor:
         await cursor.execute(
-            """SELECT i.key,i.freq_hz,e.seconds::float8 AS seconds,
+            f"""SELECT i.key,i.freq_hz,e.seconds::float8 AS seconds,
                 coalesce(i.sample,round(extract(epoch FROM i.t-%(start)s)*%(rate)s))::bigint AS first,
                 n.text AS note,f.key IS NOT NULL AS favourite,
                 (SELECT array_agg(DISTINCT t.name ORDER BY t.name) FROM viewer.item_tag t
@@ -1420,7 +1421,7 @@ async def _notes(conn: AsyncConnection, one: Cleared) -> list[dict[str, Any]]:
                     WHERE c.key=i.key AND c.recording=i.recording) AS corrections
             FROM viewer.item i
             LEFT JOIN recording r ON r.uid=i.recording
-            LEFT JOIN event e ON e.recording_id=r.id AND e.uid=left(i.key,32)::uuid AND e.event_key=i.key
+            LEFT JOIN {store.KEYED_EVENT.format(w="i")}
             LEFT JOIN viewer.note n ON n.key=i.key AND n.recording=i.recording
             LEFT JOIN viewer.favourite f ON f.key=i.key AND f.recording=i.recording
             WHERE i.recording=%(recording)s AND i.freq_hz BETWEEN %(low)s AND %(high)s

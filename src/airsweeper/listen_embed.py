@@ -200,7 +200,10 @@ def source(speech, *, by_recording=False):
             WHERE recording_id=r.id AND kind IN ('message','call') OFFSET 0) e
             JOIN radio.document d ON d.event_id=e.id"""
     else:
-        rows = """radio.document d JOIN radio.event e ON e.id=d.event_id
+        # A join on the monthly view reads every frame. Look up one event at a time, and only
+        # the two kinds that have a text above.
+        rows = """radio.document d CROSS JOIN LATERAL (SELECT * FROM radio.event
+                WHERE id=d.event_id AND kind IN ('message','call') OFFSET 0) e
             JOIN radio.recording r ON r.id=e.recording_id"""
     return f"""FROM {rows} JOIN radio.protocol p ON p.id=e.protocol_id
         LEFT JOIN radio.call c ON c.event_id=e.id CROSS JOIN LATERAL ({texts}) a
@@ -400,8 +403,9 @@ def _live(pg, speech, allowed, passages):
     with pg.cursor(row_factory=dict_row) as cur:
         cur.execute(
             f"""SELECT DISTINCT ON (e.id,h.digest) {_COLUMNS}
-            {sql} AND (e.id,h.digest) IN (SELECT * FROM unnest(%s::bigint[],%s::bytea[]))""".encode(),
-            (*params, list(passages.values()), list(passages)),
+            {sql} AND d.event_id=ANY(%s::bigint[])
+            AND (e.id,h.digest) IN (SELECT * FROM unnest(%s::bigint[],%s::bytea[]))""".encode(),
+            (*params, list(passages.values()), list(passages.values()), list(passages)),
         )
         return {(r["id"], r["digest"]): (r["text"], r["field"]) for r in cur if safe(r)}
 
