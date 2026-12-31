@@ -104,9 +104,18 @@ def test_generated_paging_respects_selected_polarity(decoder: str, flex_tool: Pa
         assert answer["text"] == paging.TEXT
 
 
-def test_generated_flex_returns_only_checked_text(flex_tool: Path) -> None:
+@pytest.mark.parametrize("extra", [False, True])
+def test_generated_flex_returns_only_checked_text(
+    flex_tool: Path, monkeypatch: pytest.MonkeyPatch, extra: bool
+) -> None:
     from airsweeper.viewer import redecode
 
+    if extra:
+        folder = flex_tool.parent / "extras"
+        folder.mkdir()
+        flex_tool.rename(folder / flex_tool.name)
+        monkeypatch.setenv("PATH", str(flex_tool.parent))
+        monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(folder))
     answer = asyncio.run(redecode.decode(pcm_bytes(flex_iq()), paging_spec("flex", 4)))
     assert answer["text"] == paging.TEXT
     assert answer["checked"] == "passed"

@@ -1,6 +1,6 @@
 # Run the published airsweeper images
 
-Start with invented recordings on one Linux machine. This example runs a pinned ParadeDB database, a loader and the viewer. The viewer starts its own background worker when you give it the edit connection file. It does not need a radio. By default the example follows the published `:main` image on **manual** updates, not on every merge.
+Start with invented recordings on one Linux machine. This example runs a pinned ParadeDB database, a loader and the viewer. The viewer starts its own background worker when you give it the edit connection file. It does not need a radio. [Meaning search](#add-meaning-search) and [Intel speech](#add-intel-speech) are opt-in. By default the example follows the published `:main` image on **manual** updates, not on every merge.
 
 This is a fresh search copy, not an in-place upgrade or a replacement for a live system. The loader here copies one local SQLite results store. It does not watch for finished SigMF recordings or load a shared harvest. For that layout use [the shared harvest example](../../docs/shared-harvest.md). Do not run both loaders on the same `radio` schema.
 
@@ -32,7 +32,7 @@ The database listens on the project network and on host loopback for backup. Do 
 
 ## Set up the logins
 
-[`init.sql`](init.sql) runs only on the first start of an empty database folder. It creates the logins with no passwords, so they cannot yet connect over TCP. Use an administrator inside the container to set a different, randomly generated password for each login. Store them in a password manager. Type them at the prompts, not as SQL literals or Docker arguments.
+[`init.sql`](init.sql) runs only on the first start of an empty database folder. It creates the logins with no passwords, so they cannot yet connect over TCP. Use an administrator inside the container to set a different, randomly generated password for each login below. Leave the optional logins unset until you need them. Store the passwords in a password manager. Type them at the prompts, not as SQL literals or Docker arguments.
 
 ```sh
 docker compose exec db psql -X -U postgres -d search
@@ -90,8 +90,77 @@ After the trial, `docker compose --profile '*' down` stops the example without r
 
 - **Viewer:** use a private checkout and set up only the viewer's files on that host. Run only `docker compose up -d --wait viewer`; there is no database startup dependency in the viewer service. Edit both viewer connection files to use the database's private DNS name and TCP port. For a routed connection, use `sslmode=verify-full` and put the trusted CA file in `config/viewer/`, referenced by a container path such as `/etc/airsweeper/database-ca.pem`. Configure TLS and restrict `pg_hba.conf` and the firewall to the client hosts on the database side before exposing a listener. The loopback example does not set up TLS. Use the [media mappings](../../docs/viewer/files.md) to preserve the paths in PostgreSQL while mounting the shares read-only. Start only one viewer with the edit file unless you have checked that your version supports the worker layout you want.
 - **Recorder:** the separate Compose project below uses the same published image and needs no database login or inbound port.
-- **Decoders:** `decoders/` is reserved and mounted read-only in services that read samples. An empty folder is fine. Do not put binaries in this checkout or assume a release discovers external decoders until that release documents the interface.
-- **Optional speech and meaning search:** neither runs by default. Add the published speech service from `deploy/speech/compose.yml` when it is available, with its own connection file and read-only audio mounts. For meaning search, follow [the separate setup](../../docs/viewer/search-coverage.md#set-up-meaning-search) to prepare the tables as the loader and grant the additional rights explicitly. Use an approved endpoint and opt in to sending text. Do not share the loader login with the viewer or turn a test into a paid or external request.
+- **Loader and meaning search:** use their own connection files on the hosts that run them. Change `host`, `port` and TLS settings as for the viewer. If you need a CA file, mount it read-only on the client that uses it and set `sslrootcert` to its path inside that container. Keep the SQLite store local to the loader. The embedding sender does not need a copy of that store.
+
+## Add extra decoders
+
+Use an image that supports `decoder-programs list`. Leave `decoders/` empty when you use only the built-in readers. Otherwise put trusted Linux builds for the container's processor in that private folder. Use the exact program name as the filename, or use `<program>/bin/<program>` for a distribution with its own libraries. The viewer's re-decode jobs and the `read-recordings` service see the folder at `/decoders`, read-only. The loader, recorder, embedding and speech services do not mount it. The folder is not a source of recordings or a replacement for [media mappings](../../docs/viewer/files.md).
+
+```sh
+docker compose run --rm -T read-recordings decoder-programs list
+```
+
+Check the reported reader, source, extra state and action before trying an invented recording in the relevant mode. An installed copy takes precedence unless you set the preference variable shown by the inventory in that reader service's Compose environment. If you are using the shared harvest instead, configure its reader separately. Read-only mounts protect the files on disk, not the service from a program you choose to run. Keep those programs and any version receipts out of Git.
+
+## Add meaning search
+
+Exact and fuzzy search work without this profile. The optional `embedding` service uses the same published image as the viewer. It mounts only its login and the viewer's meaning search settings, both read-only. It does not serve a model. Use an approved OpenAI-compatible gateway reachable from both containers. Loopback in a container means that container, not the Docker host. For a zero-price local gateway, use a reachable private numeric address and the [local settings](../../docs/viewer/search-coverage.md#set-up-meaning-search). Check that the gateway does not relay text. A paid setup also needs an offline tokenizer cache for both services; the base image's Python package is not the cache.
+
+Put the settings at `config/viewer/embedding.json` with `"viewer": true`. This makes the sender use the viewer's shared permission rather than the standalone command's rules. Set mode `0600`. Stop any existing embedding sender before preparing tables. The following uses the loader login only for the one-off schema preparation; the running sender never receives it.
+
+```sh
+mkdir -p -m 700 config/embedding
+docker compose run --rm -T -v "$PWD/config/viewer/embedding.json:/run/secrets/embedding.json:ro" \
+    loader listen embed --dsn-file /run/secrets/loader.dsn --settings /run/secrets/embedding.json --prepare
+docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U postgres -d search < meaning.sql
+docker compose exec db psql -X -U postgres -d search -c '\password radio_embedding'
+```
+
+Create `config/embedding/embedding.dsn` at mode `0600` using `user=radio_embedding`. The [grants](meaning.sql) let that login read eligible sources and record vectors and reservations. Only the viewer edit login can change permission to send. For an external database, create the same dedicated logins there and apply the grants as its administrator. Use the actual database name in the `CONNECT` grant.
+
+Set `embedding_file = "embedding.json"` in `config/viewer/viewer.toml`, then run the viewer migration and restart the viewer. Follow [Choose what to send](../../docs/viewer/search-coverage.md#choose-what-to-send) to opt in and select the sources and allowance. Saving the settings sends nothing. The service defaults to estimates, with no sends even when the allowance is on:
+
+```sh
+docker compose --profile meaning up -d embedding
+docker compose --profile meaning logs --tail 20 embedding
+```
+
+Check the `distinct`, `tokens` and `written` counts. A missing or disabled permission makes the estimate refuse; check the shared setting and that both services read the same file. To allow unattended sending only after checking the estimate, set `EMBEDDING_EXECUTE=--execute` in `.env` and recreate `embedding`. To stop sends, turn off meaning search in the viewer and remove that setting before recreating the sender. An already reserved request can finish. Recreate the sender if you replace the mounted settings file. Do not enable sending during an invented-data smoke check.
+
+## Add Intel speech
+
+Use the [Intel speech setup](../../docs/listen.md#run-the-intel-job-in-docker) for the supported GPU, licences and model preparation. This overlay runs a published `:speech` image once that tag is available. It needs a matching prepared model directory with its `models.json` receipt. Preparing the models is a separate step, not something the service does on start. The overlay uses the shipped service rather than copying its device, mounts or resource limits. NVIDIA support and mixed-worker operation are pending a separate handoff. Do not start a second watcher beside this Intel worker.
+
+This overlay joins the worker and the local database on a second, internal network. It does not give speech access to an external database. If the viewer is on another machine, run the overlay on the database host with the audio available there. Stop any previous transcript writer and finish the initial load and viewer migration before applying its grants:
+
+```sh
+mkdir -p -m 700 config/speech
+docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U postgres -d search < speech.sql
+docker compose exec db psql -X -U postgres -d search -c '\password radio_speech'
+```
+
+Create `config/speech/speech.dsn` at mode `0600` using `host=speech-postgres` and `user=radio_speech`. The [grants](speech.sql) allow reading calls, writing transcripts and updating their searchable documents through the database trigger. The login does not own schemas and cannot change calls, embedding settings or viewer edits. Its document delete right is table-wide because the trigger uses the caller's rights. Keep the login private and do not reuse it for another job.
+
+Run this from `deploy/upstream`. Replace the model path and render node with your own. Use the audio folders you mount in the viewer and set the prefixes to the corresponding absolute paths **as stored in PostgreSQL**, not the container mount paths. If only one is used, keep an empty readable directory and an unused prefix for the other.
+
+```sh
+export SPEECH_UID=$(id -u) SPEECH_GID=$(id -g)
+export SPEECH_DSN="$PWD/config/speech/speech.dsn"
+export SPEECH_MODELS=/path/to/prepared/intel
+export SPEECH_AUDIO="$PWD/media/audio" SPEECH_OLDER_AUDIO="$PWD/media/older_audio"
+export SPEECH_PREFIX=/stored/current SPEECH_OLDER_PREFIX=/stored/older
+export SPEECH_RENDER=/dev/dri/renderD128
+export SPEECH_RENDER_GID=$(stat -c %g "$SPEECH_RENDER")
+speech() { docker compose -f compose.yml -f speech.compose.yml "$@"; }
+speech --profile '*' config --quiet
+speech pull speech-intel
+speech up -d --wait db
+speech run --rm -T speech-intel --status
+speech up -d speech-intel
+speech --profile speech logs --tail 20 speech-intel
+```
+
+The database container is recreated when first adding the network, using its existing data directory. Do this in a maintenance window. Check the queue's `done`, `waiting` and `failed` counts, not only the container state. The status command reads the queue but does not test the GPU or prove that a reading can be written. A new copy with no stored voice audio has nothing to transcribe. Use the same overlay arguments for future operations, including `speech --profile '*' down` to stop the project. If you use a local override, include it last with `-f` in the function. Keep the speech settings in your private `.env` if you need them again after logging out.
 
 ## Run a separate recorder
 
@@ -146,19 +215,19 @@ Keep these outside the containers:
 
 | Keep | Why |
 | --- | --- |
-| Compose files, `.env`, `init.sql`, `config/`, any overrides, timer and backup connection settings | Recreate the services, logins and grants. Protect the connection files and keys |
+| Compose files, `.env`, bootstrap and optional grant SQL, `config/`, any overrides, timer and backup connection settings | Recreate the services, logins and grants. Protect the connection files and keys |
 | `state/postgres/` and verified dumps, including hidden retention state | Keep the active database and separate backups. Do not copy a running data directory as a backup |
 | `recordings/`, recorder configuration, data and any handoff spool | Preserve original samples, SigMF sidecars and unsent work |
 | `state/results/` and any other source stores, plans and sealed results | Preserve loader inputs and their stable paths. Use a consistent SQLite backup or stop its writer before copying |
 | `media/` and any mounted media roots | Preserve the files behind the search links, including audio, clips, pictures and spectra |
-| `copies/`, `decoders/` and any model folders you supply | Keep wanted exports, optional programs and the offline models they need |
+| `copies/`, `decoders/`, speech models and receipts, and any configured tokenizer cache | Keep wanted exports, optional programs and the offline files needed by the chosen image. Keep model, image and settings versions together |
 
 Test that a restored viewer can open a recording and play a known file, not just that `/readyz` succeeds.
 
 ## Choose when to update
 
-The example does not run Watchtower, and its application labels default to `false`. Keep `VIEWER_IMAGE` on a known tag or `ghcr.io/m7kni/airsweeper@sha256:<digest>` to pin the exact image. Use the same reference on the recorder. Take a backup, stop writers and the viewer, check the release notes, then follow the [ordered upgrade](../../docs/viewer/deploy.md#upgrade). Pull explicitly, using the same image for the loader, the viewer and their one-off commands. Run the loader, the viewer migration and maintenance before restarting. Check the loaded recording count and that the worker catches up. A restart on an older image is not a database rollback.
+The example does not run Watchtower, and its application labels default to `false`. Keep `VIEWER_IMAGE` on a known tag or `ghcr.io/m7kni/airsweeper@sha256:<digest>` to pin the exact image. Use the same reference on the recorder. Take a backup, stop writers and the viewer, check the release notes, then follow the [ordered upgrade](../../docs/viewer/deploy.md#upgrade). Pull explicitly, using the same image for the loader, the viewer and their one-off commands. Run the loader, the viewer migration and maintenance before restarting. Reapply the optional grants if the upgrade replaces a table or view they cover. Check the loaded recording count and that the worker catches up. Pin `SPEECH_IMAGE` separately and keep the matching model directory. A restart on an older image is not a database rollback.
 
-The labels do not enable database upgrades. Check the [limits of the viewer's startup upgrade](../../docs/viewer/deploy.md#apply-the-last-load-change-at-viewer-start) for your release. Only opt in after proving mixed-version startup and recovery for every service on a disposable copy. Run any existing Watchtower in label-enabled mode (`--label-enable`); never run an unfiltered watcher against this project. Set `AIRSWEEPER_WATCHTOWER_ENABLE=true` in the search host's `.env` and recreate the viewer and loader to apply their new labels. On the recorder host, `RECORDER_WATCHTOWER_ENABLE=true` is a separate opt-in. The database, scheduled maintenance and backups are not labelled for updates. Do not point an automatic watcher at an active shared harvest ingest: it must finish its batch before a version change.
+The labels do not enable database upgrades. Check the [limits of the viewer's startup upgrade](../../docs/viewer/deploy.md#apply-the-last-load-change-at-viewer-start) for your release. Only opt in after proving mixed-version startup and recovery for every service on a disposable copy. Run any existing Watchtower in label-enabled mode (`--label-enable`); never run an unfiltered watcher against this project. Set `AIRSWEEPER_WATCHTOWER_ENABLE=true` in the search host's `.env` and recreate the viewer, loader and embedding sender if used to apply their new labels. Speech and the recorder have separate opt-ins, `SPEECH_WATCHTOWER_ENABLE=true` and `RECORDER_WATCHTOWER_ENABLE=true`. The database, scheduled maintenance and backups are not labelled for updates. Do not point an automatic watcher at an active shared harvest ingest: it must finish its batch before a version change.
 
 To stop automatic updates, stop or exclude the containers in the watcher first. Set the flags to `false` or remove them, choose your pinned image, then recreate the affected containers in your maintenance window. Changing `.env` alone does not relabel a running container.

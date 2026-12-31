@@ -81,7 +81,14 @@ def run_program(
     began = time.monotonic()
     code = None
     try:
-        result = _execute(command, timeout=timeout, cwd=cwd, env=env, input=input, **kwargs)
+        result = _execute(
+            decoder_programs.command_for(command),
+            timeout=timeout,
+            cwd=cwd,
+            env=env,
+            input=input,
+            **kwargs,
+        )
         code = result.returncode
         return result
     except subprocess.CalledProcessError as error:

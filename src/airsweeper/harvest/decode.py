@@ -890,7 +890,9 @@ def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, s
 
         digital = {f"listen-{mode}" for mode in amateur.CALLS - events.ANALOGUE}
         if any(req.decoder in digital for req in work.requests):
-            voice_pool = decoder_pool(Path(launcher), forward_program=True)
+            voice_pool = decoder_pool(
+                Path(decoder_programs.find("dsd-pool") or launcher), forward_program=True
+            )
     groups = [] if work.saved else channel_passes(work.requests, work.meta.rate_hz)
     with (
         voice_pool as voice_decoder,
