@@ -217,7 +217,10 @@ def test_plan_record_and_harvest_without_a_manifest(tmp_path, monkeypatch, capsy
             assert private not in output
 
 
-def test_receive_avoids_existing_plan_and_forces_airspy_power_off(tmp_path, monkeypatch):
+@pytest.mark.parametrize("short", [False, True], ids=["complete", "truncated"])
+def test_receive_avoids_existing_plan_and_forces_airspy_power_off(
+    tmp_path, monkeypatch, capsys, short
+):
     monkeypatch.setenv(lock.FOLDER, str(tmp_path / "locks"))
     at = int(time.time())
     plan = _test_plan(tmp_path, at, [0] * 61)
@@ -235,9 +238,12 @@ def test_receive_avoids_existing_plan_and_forces_airspy_power_off(tmp_path, monk
             return RadioInfo("airspy", 200000000, 800000000, (rate,), 0.8, (0,), "ci16_le")
 
         def capture(self, centre_hz, rate_hz, seconds, gain, path):
+            samples = round(rate_hz * seconds)
+            if short:
+                samples //= 2  # The source times out without marking any dropped samples.
             with path.open("wb") as handle:
-                handle.truncate(2 * rate_hz * 4)
-            return Capture(2 * rate_hz, 0, datetime.fromtimestamp(at + 0.125, UTC), 2)
+                handle.truncate(samples * 4)
+            return Capture(samples, 0, datetime.fromtimestamp(at + 0.125, UTC), seconds)
 
         def close(self):
             pass
@@ -250,23 +256,28 @@ def test_receive_avoids_existing_plan_and_forces_airspy_power_off(tmp_path, monk
     monkeypatch.setattr(sources, "_driver", open_driver)
     records = tmp_path / "records"
     with closing(lock.Planned(Radio("reserved", "airspy", "a1"), at + 30)):
-        assert (
-            main(
-                [
-                    "record",
-                    "--plan",
-                    str(plan),
-                    "--select",
-                    "1",
-                    "--radios",
-                    str(config),
-                    "--output",
-                    str(records),
-                    "--receive",
-                ]
-            )
-            == 0
+        code = main(
+            [
+                "record",
+                "--plan",
+                str(plan),
+                "--select",
+                "1",
+                "--radios",
+                str(config),
+                "--output",
+                str(records),
+                "--receive",
+            ]
         )
+    if short:
+        assert code == 1, "short capture was reported as recorded"
+        output = capsys.readouterr()
+        assert "capture did not return the requested sample count" in output.err
+        assert "recorded" not in output.out
+        assert not list(records.iterdir())
+        return
+    assert code == 0
     [sidecar] = list(records.glob("*.sigmf-meta"))
     meta = sigmf.read_meta(sidecar)
     assert (meta.radio, meta.driver, meta.synthetic) == ("free", "airspy", False)
