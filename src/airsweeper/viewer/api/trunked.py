@@ -263,14 +263,16 @@ async def _window(
     place = Place(start.t, start.uid, start.recording) if start else None
     # Leave time in the first second for ranking or fetching item detail.
     clock = Clock(0.65)
-    # A cancelled time scan retries with a shorter span. In a dense burst even that
-    # can still ask for the entire count. Secure a smaller continuation point first.
     want = limit + 1
-    batch = min(want, 2000) if view == "frames" and not match.terms else want
-    # Ranking an hour of busy control traffic can exhaust the first read
-    # before returning a cursor. Start small for lists. The walk expands
-    # quickly through quiet periods and still compares all competing tunings.
+    batch = want
     stretch = FIRST if limit == paging.COUNTED else timedelta(seconds=10)
+    if view == "frames" and not match.terms:
+        batch = min(want, 2000)
+        if limit == paging.COUNTED:
+            # A full sort ranks the entire span before LIMIT. Even a quarter of an
+            # hour can cover the same burst on retry. Secure a cursor in the first
+            # second, then let the walk expand through quieter stretches.
+            stretch = timedelta(seconds=1)
     found = await walk(conn, match, place, batch, clock, stretch)
     rows, edge = found.rows, found.place
     if edge and len(rows) == batch < want and clock.left > 0.05:
