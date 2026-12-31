@@ -407,10 +407,21 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument(
         "--fixed-hz", type=int, help="hold tuner 2 here instead of sharing the sweep"
     )
-    command = commands.add_parser(
-        "decoder-programs", help="list local decoder programs and readers"
+    command.add_argument(
+        "--control-dir", type=Path, help="private RSPduo control directory shared with the viewer"
     )
+    command.add_argument(
+        "--single-config", type=Path, help="two one-tuner profiles for viewer control"
+    )
+    command = commands.add_parser("decoder-programs", help="list or install decoder programs")
     command.add_argument("--json", action="store_true", help="write the inventory as JSON")
+    modes = command.add_subparsers(dest="mode")
+    listing = modes.add_parser("list", help="list excluded and locally added programs")
+    listing.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    fetch = modes.add_parser("fetch", help="install pinned publisher releases into /decoders")
+    fetch.add_argument("program", help="one program name or all")
+    fetch.add_argument("--input", type=Path, help="local pinned .run file for fetch sdrplay only")
+    fetch.add_argument("--accept-terms", action="store_true", help="agree without prompting")
     command = commands.add_parser("_job", parents=[shared])
     command.add_argument("kind", choices=("prepare", "examine"))
     command.add_argument("name")
@@ -1086,15 +1097,28 @@ class App:
 
     def record_duo(self) -> int:
         from airsweeper.sources import SourceError
-        from airsweeper.sources.duo import record_duo
+        from airsweeper.sources.duo import controlled, record_duo
 
+        args = self.args
+        if bool(args.control_dir) != bool(args.single_config):
+            raise ConfigError("use --control-dir and --single-config together")
         try:
-            count = record_duo(self.config.radios, self.passes(), self.args.out, self.args.fixed_hz)
+            if args.control_dir:
+                count = controlled(
+                    self.config.radios,
+                    self.passes(),
+                    args.out,
+                    args.fixed_hz,
+                    args.control_dir,
+                    args.single_config,
+                )
+            else:
+                count = record_duo(self.config.radios, self.passes(), args.out, args.fixed_hz)
         except (SourceError, OSError) as error:
             raise Failure(str(error)) from error
         if not count:
             raise Failure("no slices within the tuner range")
-        print(f"recorded {count} pairs")
+        print(f"recorded {count} folders" if args.control_dir else f"recorded {count} pairs")
         return OK
 
     def doctor(self) -> int:
@@ -1349,9 +1373,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "decoder-programs":
         from airsweeper.decoder_programs import inventory
 
-        report = inventory()
+        if args.mode == "fetch":
+            from airsweeper.decoder_install import fetch_programs
+
+            return fetch_programs(args.program, accept_terms=args.accept_terms, source=args.input)
+        report = inventory(extras_only=args.mode == "list")
         if args.json:
             print(json.dumps(report))
+        elif args.mode == "list":
+            print(f"Architecture: {report['architecture']}")
+            for row in report["programs"]:
+                print(
+                    f"{row['program']} ({', '.join(row['readers'])}): {row['source']}, extra: {row['extra_state']}"
+                )
+                if row["reason"]:
+                    print(f"  {row['licence']}. {row['reason']}")
+                    print(f"  Terms: {row['terms']}")
+                    if row["download_available"]:
+                        print(f"  airsweeper decoder-programs fetch {row['program']}")
+                    elif not row["local_kit"]:
+                        print("  Manual installation: see the extra decoder guide.")
+                if row["expected_version"]:
+                    print(
+                        f"  Expected: {row['expected_version']}. Reported: {row['extra_version'] or 'unknown'}."
+                    )
+                print(f"  {row['action']}")
         else:
             print(f"Architecture: {report['architecture']}")
             print("Program\tAvailability\tVersion\tReaders")

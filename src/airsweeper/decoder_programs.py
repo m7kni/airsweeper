@@ -12,9 +12,18 @@ from shutil import which
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from airsweeper import diagnostics
+from airsweeper import decoder_extra, decoder_kit, diagnostics
 from airsweeper.decoder_process import execute
 from airsweeper.listen_devices import FAMILIES, FLDIGI
+
+
+@dataclass(frozen=True, slots=True)
+class Download:
+    """A publisher's pinned file for an explicit installer only."""
+
+    machine: str
+    url: str
+    sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,7 +34,24 @@ class Program:
     readers: tuple[str, ...]
     version_args: tuple[str, ...] = ()
     banner: str = ""
-    location: Literal["path", "sonde", "script", "pool", "module"] = "path"
+    location: Literal["path", "sonde", "script", "pool", "module", "kit"] = "path"
+    licence: str = ""
+    reason: str = ""
+    expected_version: str = ""
+    downloads: tuple[Download, ...] = ()
+    terms: str = ""
+
+    @property
+    def download(self) -> Download | None:
+        """Only offer a pinned release for the running platform."""
+        if platform.system() != "Linux":
+            return None
+        return next((d for d in self.downloads if d.machine == platform.machine()), None)
+
+    @property
+    def pin(self) -> str | None:
+        """The receipt to expect, not evidence of the installed version."""
+        return self.expected_version or None
 
 
 def _listen(*modes: str) -> tuple[str, ...]:
@@ -51,9 +77,37 @@ _GNU_RADIO = ("packet-iridium", "packet-sat-telemetry")
 PROGRAMS = {
     item.name: item
     for item in (
-        Program("ardopcf", _listen("ardop")),
+        Program(
+            "ardopcf",
+            _listen("ardop"),
+            licence="MIT project, check third-party terms",
+            reason="Not cleared for redistribution with all its components.",
+            expected_version="1.0.4.1.3",
+            terms="https://github.com/pflarue/ardop/blob/1.0.4.1.3/LICENSE "
+            "and https://github.com/pflarue/ardop/tree/1.0.4.1.3/lib",
+            # SHA-256 of the publisher's raw release assets 203268675 and 203268699.
+            downloads=(
+                Download(
+                    "x86_64",
+                    "https://github.com/pflarue/ardop/releases/download/1.0.4.1.3/ardopcf_amd64_Linux_64",
+                    "caf256ca1138ea992323bf8c6729a06aaaacb1b62181d0a7b2abba3dffaa9ad8",
+                ),
+                Download(
+                    "aarch64",
+                    "https://github.com/pflarue/ardop/releases/download/1.0.4.1.3/ardopcf_arm_Linux_64",
+                    "07da7b081b1ae9e230e391de7d31c0f36b2a30d219963c1d52d70c76f15554ee",
+                ),
+            ),
+        ),
         Program("atest", _listen(*(mode for mode in _AMATEUR if mode.startswith("packet-")))),
-        Program("dsd-neo", _listen("ysf")),
+        Program(
+            "dsd-neo",
+            _listen("ysf"),
+            licence="GPL-3.0-or-later contributions, separate component terms",
+            reason="The reference source includes a non-commercial component.",
+            terms="https://github.com/arancormonk/dsd-neo/blob/56d5405c2af950d1ed4210a639c648fbb45b15b5/COPYRIGHT",
+            expected_version="56d5405c2af950d1ed4210a639c648fbb45b15b5",
+        ),
         Program("dsd-fme-neo", tuple(name for name in _DSD if name != "listen-m17")),
         Program("dsd-fme", _DSD),
         Program("dsd-pool", _DSD, location="pool"),
@@ -95,6 +149,7 @@ PROGRAMS = {
         Program("wsprd", _listen("wspr")),
         Program("multimon-ng", (*_packet("flex"), "viewer-flex")),
         Program("satdump", _packet("hrpt", "lrpt", "inmarsat-c", "orbcomm")),
+        Program("satframe", _packet("inmarsat-aero-1200")),
         Program(
             "rtl_433",
             (
@@ -124,6 +179,23 @@ PROGRAMS = {
         Program("dumphfdl", _listen("dumphfdl"), ("--version",), r"dumphfdl "),
         Program("acarsdec", _listen("acarsdec")),
         Program("readsb", _listen("readsb")),
+        Program(
+            "sdrplay",
+            ("SDRplay receiver",),
+            location="kit",
+            licence="SDRplay API licence (sdrplay_license.txt), effective 12 January 2021",
+            reason="SDRplay radios only. No clear redistribution right. Section 6 may send device details to SDRplay without notice. Keep the receiving container offline.",
+            terms="https://sdrplay.com/hardware-api/",
+            expected_version="3.15.2",
+            downloads=tuple(
+                Download(
+                    machine,
+                    "https://www.sdrplay.com/software/SDRplay_RSP_API-Linux-3.15.2.run",
+                    decoder_kit.SHA256["SDRplay_RSP_API-Linux-3.15.2.run"],
+                )
+                for machine in ("x86_64", "aarch64")
+            ),
+        ),
     )
 }
 
@@ -160,11 +232,8 @@ def configured_target(name: str) -> str:
             return name
 
 
-def find(name: str, *, path: str | None = None, readable_script: bool = False) -> str | None:
-    """Find an executable, or resolve the Iridium script for execution by Python."""
-    item = PROGRAMS.get(name)
-    if item is None:
-        return which(name, path=path)
+def _installed(item: Program, path: str | None, readable_script: bool) -> str | None:
+    name = item.name
     target = configured_target(name)
     match item.location:
         case "sonde":
@@ -174,7 +243,7 @@ def find(name: str, *, path: str | None = None, readable_script: bool = False) -
             return str(parser) if parser.is_file() and os.access(parser, os.R_OK) else None
         case "pool" if os.getenv(HARVEST_POOL_VARIABLE):
             return which(str(Path(target).absolute()))
-        case "module":
+        case "module" | "kit":
             return None  # Not a subprocess entry point.
         case _:
             return which(target, path=path)
@@ -213,7 +282,7 @@ def _probe(executable: Path, args: tuple[str, ...]) -> bytes:
     return b"\n".join((result.stdout, result.stderr))
 
 
-def _version(item: Program, executable: Path) -> str | None:
+def _receipt(executable: Path) -> str | None:
     sidecar = executable.with_name(executable.name + ".version")
     # The receipt describes the selected launcher or executable, not another copy on PATH.
     try:
@@ -226,6 +295,12 @@ def _version(item: Program, executable: Path) -> str | None:
                 return token
     except OSError, UnicodeError:
         pass
+    return None
+
+
+def _version(item: Program, executable: Path) -> str | None:
+    if receipt := _receipt(executable):
+        return receipt
     if item.version_args:
         banner = _probe(executable, item.version_args).decode("ascii", errors="replace")
         if match := re.search(
@@ -235,25 +310,128 @@ def _version(item: Program, executable: Path) -> str | None:
     return None
 
 
-def inventory() -> dict:
+def _override(item: Program) -> str:
+    return "AIRSWEEPER_PREFER_" + re.sub("[^A-Z0-9]", "_", item.name.upper())
+
+
+def lookup_variables() -> set[str]:
+    """Limit worker preflight overrides to settings read by program selection."""
+    return {
+        "PATH",
+        "IRIDIUM_PARSER",
+        "AUTORX_DIR",
+        HARVEST_POOL_VARIABLE,
+        decoder_extra.DIRECTORY_VARIABLE,
+        *(_override(item) for item in PROGRAMS.values() if item.location != "kit"),
+    }
+
+
+def _extra(item: Program, readable_script: bool) -> tuple[str | None, str, str | None]:
+    if item.location in ("module", "kit"):
+        return None, "missing", None
+    target, state = decoder_extra.inspect(
+        item.name, script=item.location == "script" and readable_script
+    )
+    if not target:
+        return None, state, None
+    receipt = target.with_name(target.name + ".version")
+    if receipt.is_symlink():
+        return None, "wrong_version", None
+    version = _receipt(target)
+    if (receipt.exists() and not version) or (version and item.pin and version != item.pin):
+        return None, "wrong_version", version
+    return str(target), state, version
+
+
+def extra_state(item: Program) -> str:
+    """Check a local installation including its receipt without running a probe."""
+    if item.location == "kit":
+        return decoder_kit.inspect(decoder_extra.directory() / item.name)
+    return _extra(item, True)[1]
+
+
+def _prefer_extra(item: Program, installed: str | None) -> bool:
+    return not installed or os.getenv(_override(item)) == "1"
+
+
+def find(name: str, *, path: str | None = None, readable_script: bool = False) -> str | None:
+    """Keep installed precedence unless the operator opts into a usable extra copy."""
+    item = PROGRAMS.get(name)
+    if not item:
+        return which(name, path=path)
+    installed = _installed(item, path, readable_script)
+    if not _prefer_extra(item, installed):
+        return installed
+    return _extra(item, readable_script)[0] or installed
+
+
+def command_for(command: list[str]) -> list[str]:
+    """Resolve registered bare decoder names only, leaving explicit commands alone."""
+    if (
+        command
+        and (item := PROGRAMS.get(command[0]))
+        and _prefer_extra(item, _installed(item, None, False))
+    ):
+        target = _extra(item, False)[0]
+        if target:
+            return [target, *command[1:]]
+    return command
+
+
+def inventory(*, extras_only: bool = False) -> dict:
     """Report local presence and exact versions when known, without disclosing paths or logs."""
     rows = []
     for name, item in sorted(PROGRAMS.items()):
-        target = find("python3" if item.location == "module" else name, readable_script=True)
+        extra, state, receipt = _extra(item, True)
+        if extras_only and not item.reason and state == "missing":
+            continue
+        installed = _installed(
+            PROGRAMS["python3"] if item.location == "module" else item, None, True
+        )
+        override = _override(item)
+        selected = extra if _prefer_extra(item, installed) else None
+        target = selected or installed
         version = None
-        if target and item.location == "module":
+        if selected:
+            version = receipt
+        elif target and item.location == "module":
             found, _, raw = _probe(Path(target), ("-I", "-c", _MODULE_PROBE)).partition(b"\n")
             target = target if found == b"present" else None
             token = raw.decode("ascii", errors="replace").strip()
             version = token if re.fullmatch(_VERSION, token) else None
         elif target:
             version = _version(item, Path(target))
+        action = decoder_extra.ACTIONS[state]
+        source = "extra" if selected else "installed" if target else "missing"
+        if item.location == "kit":
+            state = extra_state(item)
+            action = decoder_kit.ACTIONS[state]
+            source = "extra" if state == "installed" else "missing"
+            if state == "installed":
+                receipt = version = item.pin
+        elif extra and not selected:
+            action = f"Set {override}=1 to use the extra copy."
+        elif installed and state == "missing":
+            action = decoder_extra.ACTIONS["ready"]
+        elif selected and item.pin and not receipt:
+            action = "Check the version manually or add a .version receipt."
         rows.append(
             {
                 "program": name,
-                "availability": "present" if target else "missing",
+                "availability": "missing" if source == "missing" else "present",
                 "version": version,
                 "readers": sorted(item.readers),
+                "source": source,
+                "extra_state": state,
+                "extra_version": receipt,
+                "expected_version": item.pin,
+                "licence": item.licence or None,
+                "reason": item.reason or None,
+                "terms": item.terms or None,
+                "download_available": item.download is not None,
+                "override": None if item.location == "kit" else override,
+                "local_kit": item.location == "kit",
+                "action": action,
             }
         )
     return {"architecture": platform.machine(), "programs": rows}

@@ -144,9 +144,26 @@ Check `airsweeper doctor --config duo.toml` for both tuners. Use `record-duo`, n
 airsweeper record-duo --config duo.toml --pass sample --out pairs
 ```
 
-The tuners take consecutive slices. Both record the last slice if the count is odd. Add `--fixed-hz` with a frequency in Hz to keep tuner 2 there while tuner 1 sweeps. To change mode, end the command and start another with the other settings.
+The tuners take consecutive slices. Both record the last slice if the count is odd. Add `--fixed-hz` with a frequency in Hz to keep tuner 2 there while tuner 1 sweeps. Without viewer control, end the command and start another to change mode.
 
-Allow space for both recordings. This command writes outside the catalogue and does not pause at the catalogue disk limit. A lost device ends the command without publishing the unfinished pair. After reconnecting, check `doctor` and start a fresh command. Earlier completed pairs remain in `pairs/pair-*`. Each folder contains separate SigMF files with the settings and known gaps for each tuner. Keep them private. [Import the completed folders](operations.md#import-recordings) to queue analysis, for example `airsweeper import pairs/pair-*`. The viewer does not control paired acquisition.
+Allow space for both recordings. This command writes outside the catalogue and does not pause at the catalogue disk limit. A lost device ends the command without publishing the unfinished pair. After reconnecting, check `doctor` and start a fresh command. Earlier completed pairs remain in `pairs/pair-*`. Each folder contains separate SigMF files with the settings and known gaps for each tuner. Keep them private. [Import the completed folders](operations.md#import-recordings) to queue analysis, for example `airsweeper import pairs/pair-*`.
+
+### Change RSPduo mode from Operations
+
+You can change mode between visits of one `record-duo` command. This does not start a recording, change the authorised frequencies or restart the container. It needs the viewer and recorder on the same machine. Keep the control folder on a local filesystem, not a network share.
+
+1. In `duo.toml`, set `visits` in the pass to at least two. Give both tuners the same sweep limits. Use at most 2000000 samples per second and a 1536000 Hz filter per tuner.
+2. Copy both radio entries to `single.toml`. Keep the labels, device selection and tuning limits. Set both to `device_args = { mode = "ST" }` and `channel = 0`. Set `antenna` on each to the distinct input name the driver reports for that tuner. Check the mapping yourself. For one tuner you can set a higher supported `rate_hz` and `bandwidth_hz` up to 8000000 Hz. Passes come only from `duo.toml`.
+3. Make an empty folder named `control` with permissions `0700`. Give only the recorder and viewer access, as the same user. For containers mount that directory read-write into both. In the viewer set `AIRSWEEPER_DUO_CONTROL` to its absolute path. Enable editing only for trusted operators. Anyone with viewer write access or write access to the folder can change the next visit.
+4. Run the command below. Add `--fixed-hz` if you want to offer a fixed frequency for tuner 2. That also selects fixed mode for the first visit. Otherwise both tuners share the first sweep.
+
+```sh
+airsweeper record-duo --config duo.toml --pass sample --out pairs --single-config single.toml --control-dir control
+```
+
+In Recordings, choose Operations and refresh radios. Choose one tuner, share the sweep or return to the fixed frequency. The card shows the setting for this visit and any choice for the next, not confirmation from the hardware. No changes are accepted during the final visit. If the recorder is unavailable, check that the command is still running and both processes can use the same folder. Older viewers cannot change the mode.
+
+Import `pairs/single-*` as well as `pairs/pair-*` if you used both modes. The same disk and retry limits apply. Mode changes were tested with invented samples and a driver stand-in, not a real radio.
 
 ## Driver references
 

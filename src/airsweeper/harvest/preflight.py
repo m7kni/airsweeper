@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from airsweeper import listen_search
+from airsweeper import decoder_programs, listen_search
 from airsweeper.sigmf import RecordingError, read_meta
 
 from . import cluster, leases, parse, readers
@@ -157,7 +157,7 @@ def _recordings(cfg, rows, problems):
     ):
         problems.append("Correct env in node settings. Use environment names and string values.")
         return
-    keys = env.keys() & {"PATH", "IRIDIUM_PARSER", "AUTORX_DIR"}
+    keys = env.keys() & decoder_programs.lookup_variables()
     previous = {key: os.environ.get(key) for key in keys}
     try:
         os.environ.update({key: env[key] for key in keys})

@@ -79,6 +79,13 @@ use the MIT licence. Neither is bundled in the application image.
 
 The viewer ships the unmodified main and worker modules from [MapLibre GL JS 6.23.1](https://github.com/maplibre/maplibre-gl-js/releases/tag/v6.23.1) (BSD-3-Clause). The release archive `dist.zip` has SHA-256 `d53d30e7a87847a9a68e9ec5fe6cdfe23e9432bd73c6c4e4612366f905b19acd`. The [notices](src/airsweeper/viewer/static/vendor/maplibre-LICENSE) include the licence texts for code in both source maps, using the release lockfile for versions and the upstream licence files for terms. For MLT we use the MIT option. No map data ships with the viewer.
 
+## Optional decoder bundle
+
+The [decoder notices and source map](deploy/decoder-sources/notices/README.md)
+cover proposed additions for amd64 and arm64, not the contents of the released
+image. The map separates the Ubuntu decoder runtime from the Debian base above.
+It also explains which builds cannot be redistributed on the available evidence.
+
 ## Decoders supplied by the operator
 
 None of these programs ships in the image. See the [local build recipes](docs/operator-decoders.md)
@@ -155,7 +162,7 @@ and GPL-3.0-or-later error correction in `src/fec.c`. No combined binary is dist
 | [inmarsat-sniffer](https://github.com/alphafox02/inmarsat-sniffer/tree/015c64dab8f496f3f5fe8b04360c3956ebe334b6#license) | Public SafetyNET header measurements | GPL-3.0-or-later, with MIT DSP code |
 | [SatDump](https://github.com/SatDump/SatDump) | Optional weather imagery, ORBCOMM STX and Inmarsat-C demodulation | [GPL-3.0](https://github.com/SatDump/SatDump/blob/master/LICENSE) |
 | [gr-satellites](https://github.com/daniestevez/gr-satellites) | Optional SatYAML telemetry deframers | GPL-3.0 |
-| [gr-iridium](https://github.com/muccc/gr-iridium) and [iridium-toolkit](https://github.com/muccc/iridium-toolkit) | Optional broadcast signalling extraction | GPL-3.0 or later and BSD-2-Clause respectively |
+| [gr-iridium](https://github.com/muccc/gr-iridium) and [iridium-toolkit](https://github.com/muccc/iridium-toolkit) | Optional broadcast signalling extraction | GPL-3.0 or later on the C++ blocks, no grant established for the extractor script. The toolkit uses BSD-2-Clause with file exceptions. |
 | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) and [RS](https://github.com/rs1729/RS) | Separate radiosonde decoders. The IQ adapters use `imet4iq`, `imet54mod`, `lms6Xmod` and `meisei100mod` from [auto_rx 1.9.1](https://github.com/projecthorus/radiosonde_auto_rx/blob/v1.9.1/LICENSE) | GPL-3.0 |
 | [LAME](https://lame.sourceforge.io/) | MP3 encoder used by FFmpeg | LGPL |
 

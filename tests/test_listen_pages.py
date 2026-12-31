@@ -250,6 +250,55 @@ def test_single_channel_listener_keeps_idle_flex_frames(tmp_path, monkeypatch):
     assert [row["level_db"] for row in rows] == pytest.approx([-6.02] * 3, abs=0.1)
 
 
+def test_extra_flex_decoder_in_listen_and_harvest(tmp_path, monkeypatch):
+    from airsweeper.harvest import decode, parse
+
+    extras = tmp_path / "extras"
+    extras.mkdir()
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(extras))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    tool = extras / "multimon-ng"
+    tool.write_text("""#!/bin/sh
+/bin/cat > /dev/null
+printf '%s\\n' 'FLEX_NEXT|time|1600/4|00.000.A|0001|S|ALN|flags|example' 'FLEX_NEXT|1600/4|00.000.A|BCH|POS|0:88|1:0|2:0|U:0'
+""")
+    tool.chmod(0o700)
+    iq = paging.make_flex(np.random.default_rng(1), 6)
+    recordings = tmp_path / "recordings"
+    meta = write_scene(recordings, "sample", iq, 440000000, 48000)
+    out = tmp_path / "saved"
+    db = out / "listen.db"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "440",
+                "--data",
+                str(tmp_path),
+                "--mode",
+                "flex",
+                "--database",
+                str(db),
+                "--out",
+                str(out),
+                "--save-data",
+            ]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(db)) as conn:
+        (fields,) = conn.execute("select fields from messages where passed=1").fetchone()
+        assert json.loads(fields)["decoded"]["text"] == "example"
+    plan = parse(["440000000:15000:packet-flex"])
+    work = decode.Work(recordings / "sample.sigmf-meta", meta, plan, 0, False, tmp_path, True)
+    [result] = decode.scan(work, None)[0].values()
+    assert any(
+        row["passed"] and row["decoded"]["text"] == "example"
+        for kind, row in result.output
+        if kind == "messages"
+    )
+
+
 def test_harvest_names_idle_flex_frames(tmp_path, monkeypatch):
     from airsweeper.harvest import decode, parse
 

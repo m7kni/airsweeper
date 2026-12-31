@@ -17,11 +17,12 @@ from airsweeper.analyse import running
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config, PassPlan, Radio
 from airsweeper.plan import BACKLOG, BYTES, GAIN_TEST_S, Slice, parts, slices
+from airsweeper.reclaim import remove_oldest
 from airsweeper.rf_health import RFHealth
 from airsweeper.sigmf import DTYPES, FULL_SCALE, Meta, recording_name, sync_folder, write_meta
 from airsweeper.sources import shared
 from airsweeper.sources.base import Capture, RadioInfo, Source, SourceError
-from airsweeper.storage import Folder, lacks_room, remove_oldest
+from airsweeper.storage import Folder, lacks_room
 
 TRIES = 3
 MAX_LOSS_SHARE = 0.001

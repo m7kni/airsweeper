@@ -23,6 +23,7 @@ class Storage:
     delete_oldest: bool = False
     collection: str = ""
     keep_raw: bool = False
+    require_loss_report: bool = False
 
 
 @dataclass(frozen=True, slots=True)

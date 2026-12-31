@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from airsweeper.config import ConfigError, PassPlan, Radio
+from airsweeper import duo_control
+from airsweeper.config import ConfigError, PassPlan, Radio, load
 from airsweeper.plan import parts, planned_rate, reach, slices
 from airsweeper.sigmf import Meta, recording_name, write_meta
 from airsweeper.sources import Capture, RadioInfo, open_source
@@ -66,7 +68,12 @@ def _save(
 
 
 def record_duo(
-    radios: tuple[Radio, ...], plans: list[PassPlan], output: Path, fixed: int | None
+    radios: tuple[Radio, ...],
+    plans: list[PassPlan],
+    output: Path,
+    fixed: int | None,
+    *,
+    visit_offset: int = 0,
 ) -> int:
     """Publish each finished pair as an importable SigMF directory, never a partial pair."""
     if len(radios) != 2 or {radio.channel for radio in radios} != {0, 1}:
@@ -110,9 +117,91 @@ def record_duo(
                             for radio, centre, capture, path in zip(
                                 (first, second), centres, pair, paths, strict=True
                             ):
-                                _save(radio, info, centre, capture, path, plan, visit, part)
+                                _save(
+                                    radio,
+                                    info,
+                                    centre,
+                                    capture,
+                                    path,
+                                    plan,
+                                    visit + visit_offset,
+                                    part,
+                                )
                             folder.rename(
                                 output / ("pair-" + folder.name.removeprefix(".pending-"))
                             )
                             count += 1
+    return count
+
+
+def _single(radio: Radio, plan: PassPlan, output: Path, visit: int) -> int:
+    count = 0
+    with closing(open_source(radio)) as source:
+        info = source.describe()
+        output.mkdir(parents=True, exist_ok=True)
+        for item in slices(plan, [(radio, info)], warn=print):
+            for part, seconds in enumerate(parts(plan.seconds)):
+                with TemporaryDirectory(dir=output, prefix=".pending-") as tmp:
+                    folder = Path(tmp)
+                    path = folder / "a.part"
+                    # Explicit gain stages replace the overall gain on every profile.
+                    capture = source.capture(item.centre_hz, item.rate_hz, seconds, 0, path)
+                    _save(radio, info, item.centre_hz, capture, path, plan, visit, part)
+                    folder.rename(output / ("single-" + folder.name.removeprefix(".pending-")))
+                    count += 1
+    return count
+
+
+def controlled(
+    radios: tuple[Radio, ...],
+    plans: list[PassPlan],
+    output: Path,
+    fixed: int | None,
+    folder: Path,
+    single_config: Path,
+) -> int:
+    """Only local settings supply antennas, rates, gain reductions and authorised ranges."""
+    singles = {r.label: r for r in load(single_config).radios}
+    if len(radios) != 2 or set(singles) != {r.label for r in radios}:
+        raise ConfigError("match both single tuner labels to the paired settings")
+    first, second = sorted(radios, key=lambda r: r.channel)
+    if (first.low_hz, first.high_hz) != (second.low_hz, second.high_hz):
+        raise ConfigError("viewer control needs both tuners to cover the shared sweep")
+    for radio in radios:
+        solo = singles[radio.label]
+        if (
+            solo.driver != "sdrplay"
+            or solo.soapy_driver != "sdrplay"
+            or solo.device_args != {"mode": "ST"}
+            or solo.channel != 0
+            or not solo.gains
+            or not solo.antenna
+            or solo.serial != radio.serial
+            or (solo.low_hz, solo.high_hz) != (radio.low_hz, radio.high_hz)
+        ):
+            raise ConfigError(
+                "use local ST channel 0, named antenna, both gain reductions, same device and range"
+            )
+    if singles[first.label].antenna == singles[second.label].antenna:
+        raise ConfigError("choose a different antenna input for each single tuner")
+    total = sum(plan.visits for plan in plans)
+    remaining = total
+    count = 0
+    with duo_control.session(folder, fixed=fixed is not None, last=total == 1) as mode:
+        for plan in plans:
+            for visit in range(plan.visits):
+                if remaining != total:
+                    mode = duo_control.start_visit(folder, last=remaining == 1)
+                remaining -= 1
+                if mode in ("first", "second"):
+                    solo = singles[first.label if mode == "first" else second.label]
+                    count += _single(solo, plan, output, visit)
+                else:
+                    count += record_duo(
+                        radios,
+                        [replace(plan, visits=1)],
+                        output,
+                        fixed if mode == "fixed" else None,
+                        visit_offset=visit,
+                    )
     return count
