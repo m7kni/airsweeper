@@ -1,9 +1,42 @@
 // The shared parts of the page in Node, with a small stand-in for the document. Values are invented.
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 
 const STATIC = new URL("../../src/airsweeper/viewer/static/", import.meta.url);
+
+test("live PCM renders separated stereo and preserves mono after a retune", () => {
+  let worklet;
+  runInNewContext(readFileSync(new URL("core/live-pcm.js", STATIC), "utf8"), {
+    AudioWorkletProcessor: class { port = { postMessage() {} }; },
+    registerProcessor: (_name, Processor) => { worklet = new Processor(); },
+    currentFrame: 0,
+    sampleRate: 48000,
+  });
+  const render = () => {
+    const outputs = [[new Float32Array(128)], [new Float32Array(128), new Float32Array(128)]];
+    worklet.process([], outputs);
+    return [...outputs[0], ...outputs[1]].map((channel) => [...new Set(channel)]);
+  };
+  const send = (rate, ...channels) => {
+    const stride = 2 * channels.length;
+    const data = new ArrayBuffer(5 + stride * rate / 50);
+    const frame = new DataView(data);
+    frame.setUint8(0, channels.length === 2 ? 0x81 : 1);
+    frame.setUint32(1, rate, true);
+    for (let i = 5; i < data.byteLength; i += stride) {
+      channels.forEach((sample, channel) => frame.setInt16(i + 2 * channel, sample, true));
+    }
+    worklet.port.onmessage({ data });
+  };
+  for (let i = 0; i < 3; i++) send(48000, 8192, -16384);
+  assert.deepEqual(render(), [[0], [0.25], [-0.5]]);
+  send(16000, 4096);
+  assert.deepEqual(render(), [[0], [0], [0]], "discard buffered stereo on the rate change");
+  for (let i = 0; i < 2; i++) send(16000, 4096);
+  assert.deepEqual(render(), [[0.125], [0], [0]]);
+});
 
 class Element extends EventTarget {
   children = [];

@@ -119,6 +119,11 @@ check-table-filters:
 check-spectrum-bands:
     uv run --locked --with playwright==1.66.1 python -m tools.check_spectrum_bands
 
+# Open an invented survey export offline in headless Chromium
+[group('check')]
+check-survey-export:
+    uv run --locked --with playwright==1.66.1 python -m tools.check_survey_export
+
 # Drive the viewer in headless Chromium with invented data: one check by name, or all
 [group('check')]
 viewer-check *ARGS:
@@ -339,6 +344,11 @@ image-sources tag="airsweeper:dev":
         echo "$sum  ${url##*/}" | sha256sum -c >&2
         tar -c .' > dist/debian-sources.tar
     tar -tf dist/debian-sources.tar
+
+# Print the format 1 decoder manifest for the payload verifier and source collector
+[group('release')]
+decoder-manifest inventory="deploy/decoder-sources/manifest.toml":
+    @uv run --locked --offline python -m tools.decoder_manifest {{ quote(inventory) }}
 
 # Install the leak-gate git hooks
 [group('dev')]

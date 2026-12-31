@@ -40,7 +40,10 @@ path.wb-mark { fill: none; }
 .wb-picked ul { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .wb-table { overflow: auto; max-height: 310px; }
 .wb-table th { text-align: start; }
-.wb-table td a { display: inline-block; margin-inline-end: 10px; }
+.wb-table td a {
+  display: inline-flex; align-items: center; vertical-align: middle;
+  min-width: 24px; min-height: 24px; margin-inline-end: 10px;
+}
 .wb-bands { margin-top: 8px; }
 .wb-bands summary { cursor: pointer; font-weight: 600; }
 .wb-chart > :last-child { grid-column: 2; min-width: 0; }

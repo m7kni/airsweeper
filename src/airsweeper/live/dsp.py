@@ -12,7 +12,7 @@ from airsweeper.sigmf import DTYPES, FULL_SCALE
 
 type IQ = NDArray[np.complex64]
 
-# Width in Hz. Broadcast FM is left out on purpose. The widths follow listen/analogue.py, which works on whole files.
+# Narrow channel widths in Hz, following listen/analogue.py, which works on whole files.
 WIDTHS = {"am": 10_000, "nfm": 12_500, "usb": 3_000, "lsb": 3_000}
 BINS = 2048
 _FFT_BATCH = 32
@@ -20,6 +20,8 @@ _WINDOW = np.hanning(BINS + 2)[1:-1].astype(np.float32)  # no zero-weight sample
 _WINDOW_POWER = _WINDOW.sum(dtype=np.float64) ** 2
 MIDDLE_HZ = 32_000  # rate at which a channel is demodulated, about
 SOUND_HZ = 16_000
+WFM_CHANNEL_HZ = 240_000
+WFM_SOUND_HZ = 48_000
 DEEMPHASIS_S = 300e-6
 _IQ_DC_HZ = 10
 _AGC_RMS = 0.15
@@ -248,3 +250,48 @@ class Sound:
             sound *= gate
         out = np.clip(sound[:: self._half], -1, 1) * 32_767
         return out.astype("<i2").tobytes()
+
+
+class BroadcastSound:
+    """Demodulate a channel into 48 kHz interleaved left/right PCM on the VFO hop clock."""
+
+    def __init__(self, hop: int) -> None:
+        self._last: np.complex64 | None = None
+        phase = 2j * np.pi * 19_000 * np.arange(hop) / WFM_CHANNEL_HZ
+        # VFO hops contain exactly 380 pilot cycles. Keep only one hop's oscillators.
+        self._pilot_mix = np.exp(-phase)
+        self._difference_mix = np.exp(2 * phase)
+        self._pilot_filter = signal.butter(2, 100, fs=WFM_CHANNEL_HZ, output="sos")
+        self._pilot_state = np.zeros((len(self._pilot_filter), 2), np.complex128)
+        # Keep the 15 kHz programme band; reject the pilot and difference-channel images
+        # (including the 57 kHz subcarrier mixed down to 19 kHz) before decimation.
+        order, cutoff = signal.ellipord(15_000, 19_000, 0.1, 60, fs=WFM_CHANNEL_HZ)
+        programme = signal.ellip(order, 0.1, 60, cutoff, fs=WFM_CHANNEL_HZ, output="sos")
+        dc = signal.butter(1, 30, "high", fs=WFM_CHANNEL_HZ, output="sos")
+        decay = float(np.exp(-1 / (WFM_CHANNEL_HZ * 50e-6)))  # UK/European broadcast de-emphasis
+        self._audio_filter = np.vstack([programme, dc, [1 - decay, 0, 0, 1, -decay, 0]])
+        self._audio_state = np.zeros((len(self._audio_filter), 2, 2))
+
+    def feed(self, iq: IQ) -> bytes:
+        warmup = self._last is None
+        before = np.concatenate(([iq[0] if self._last is None else self._last], iq[:-1]))
+        self._last = iq[-1]
+        multiplex = np.angle(iq * before.conj()) * (WFM_CHANNEL_HZ / (2 * np.pi * 75_000))
+        pilot, self._pilot_state = signal.sosfilt(
+            self._pilot_filter, multiplex * self._pilot_mix, zi=self._pilot_state
+        )
+        amplitude = np.abs(pilot)
+        phase = pilot / np.maximum(amplitude, 1e-9)
+        # Track the pilot's phase and double it, not just its nominal frequency. A
+        # sine pilot yields a negative sign when squared. Blend weak pilots to mono.
+        stereo = np.clip((2 * amplitude - 0.04) / 0.03, 0, 1)
+        difference = -2 * (phase**2 * self._difference_mix).imag * multiplex * stereo
+        sum_and_difference, self._audio_state = signal.sosfilt(
+            self._audio_filter, np.stack((multiplex, difference)), zi=self._audio_state
+        )
+        total, delta = sum_and_difference[:, :: WFM_CHANNEL_HZ // WFM_SOUND_HZ]
+        if warmup:
+            # A fresh bank pads its first hop with zeros; do not play the filter startup.
+            return bytes(len(total) * 4)
+        audio = np.column_stack((total + delta, total - delta))
+        return (np.clip(audio, -1, 1) * 32_767).astype("<i2").tobytes()

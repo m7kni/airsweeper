@@ -105,18 +105,23 @@ function detectors(signal) {
 }
 
 function register(freq, signal) {
-  const list = h("div", { role: "status" });
+  const list = h("div", { role: "status", tabindex: "-1" });
   const ask = button("Check Ofcom register", async () => {
-    ask.disabled = true;
+    if (ask.hasAttribute("aria-disabled")) return;
+    ask.setAttribute("aria-disabled", "true");
     try {
       const { dated, possible_users: users, attribution } = await get("/register", { hz: freq }, signal);
+      if (signal.aborted) return;
       list.replaceChildren(note(dated ? `Register dated ${dated}. A licence does not identify a signal.` : "No register available."),
         users.length ? table("Possible users", ["Organisation", "Licence", "Frequency"],
           users.map((r) => [r.name || "Not published", r.licence, mhz(r.hz)])) : dated ? "No matching licences." : "",
         attribution ? h("p", { class: "small quiet" }, attribution) : "");
+      if (document.activeElement === ask) list.focus();
+      ask.disabled = true;
     } catch (error) {
-      list.textContent = error.message;
-      ask.disabled = false;
+      if (!signal.aborted) list.textContent = error.message;
+    } finally {
+      ask.removeAttribute("aria-disabled");
     }
   }, { cls: "small" });
   return h("div", {}, ask, list);
@@ -168,20 +173,24 @@ function observation({ at, radio, detail: d }) {
 }
 
 function observations(url, signal) {
-  const rows = h("div", {});
+  const rows = h("div", { tabindex: "-1" });
   const more = button("Show observations", async () => {
-    more.disabled = true;
+    if (more.hasAttribute("aria-disabled")) return;
+    more.setAttribute("aria-disabled", "true");
     try {
       const page = await get(url, { after }, signal);
-      rows.append(...page.observations.map(observation));
-      if (!after && !page.observations.length) rows.append(note("No individual readings were saved."));
+      if (signal.aborted) return;
+      const added = page.observations.map(observation);
+      rows.append(...added);
+      if (!after && !added.length) rows.append(note("No individual readings were saved."));
+      if (document.activeElement === more) (added[0]?.querySelector("summary") || rows).focus();
       after = page.after;
       if (after == null) more.remove();
       else more.textContent = "More observations";
     } catch (error) {
       if (!signal.aborted) rows.append(note(error.message));
     } finally {
-      more.disabled = false;
+      more.removeAttribute("aria-disabled");
     }
   });
   let after = 0;
@@ -189,20 +198,26 @@ function observations(url, signal) {
 }
 
 function detail(key, root, signal) {
-  const body = h("div", { class: "sweep-detail" });
+  const body = h("div", { class: "sweep-detail", tabindex: "-1" });
   const box = inform("Signal history", body);
   box.classList.add("sweep-box");
   const stop = new AbortController();
   box.addEventListener("close", () => stop.abort());
   const active = AbortSignal.any([signal, stop.signal]);
-  async function load(id, offset = 0) {
+  async function load(id, offset = 0, pagerName) {
+    // Park focus before removing the control. Only move it again if it is still here.
+    if (body.contains(document.activeElement)) body.focus({ preventScroll: true });
     body.replaceChildren(message("loading"));
     try {
       const data = await get(`${root}/signals/${id}`, { offset }, active);
+      if (!box.open || active.aborted) return;
       const r = data.signal;
       const warnings = identificationWarnings(r, true);
+      const heading = h("h2", { tabindex: "-1" }, `${mhz(r.hz)} · ${r.type}`);
+      const visits = h("h3", { tabindex: "-1" }, "Visits when heard");
+      const pager = pages(offset, data.next, (at) => load(id, at, at < offset ? "Previous 50" : "Next 50"));
       body.replaceChildren(
-        h("h2", {}, `${mhz(r.hz)} · ${r.type}`),
+        heading,
         ...(warnings.length ? [note(warnings.map((warning) => h("div", {}, warning)))] : []),
         anchor("Tune live", link("live", { filters: { hz: r.hz } }), { cls: "btn small" }),
         facts([["Scan", scan(r)], ["Band", r.band || "Unknown"], ["Confidence", r.confidence || "Unknown"],
@@ -210,20 +225,28 @@ function detail(key, root, signal) {
           ["First heard", r.first_t && full(r.first_t)], ["Last heard", r.last_t && full(r.last_t)],
           ["Visits heard", share(r)], ["Width", width(r.width_hz)],
           ...Object.entries(r.levels).map(([name, value]) => [name, db(value)])]),
-        h("h3", {}, "Visits when heard"),
+        visits,
         data.visits.length ? table("Visits when heard", ["Source", "Started", "Calls", "Radio", "Stage", "Length", "Frequency", "Level", "On air", "Width", "Gain", "SNR", "Type", "Confidence"],
           data.visits.map((v) => [sourceLink(root.split("/").at(-1), v.recording), when(v.at), possibleMatches(v, active) || "Bounds unknown", v.radio, v.stage, seconds(v.seconds), mhz(v.hz), db(v.level_db),
             percent(v.duty), width(v.width_hz), v.gain ?? "Unknown", db(v.snr_db), v.type, v.confidence])) :
           note("No individual visits were saved for this result."),
-        pages(offset, data.next, (at) => load(id, at)),
+        pager,
         h("h3", {}, "Neighbours within 150 kHz"),
         data.neighbours.length ? h("div", { class: "acts" }, data.neighbours.map((n) =>
           button(`${mhz(n.hz)} · ${n.type} (${n.scan})`, () => load(n.key), { cls: "small" }))) : "No neighbours recorded.",
         observations(`${root}/signals/${id}/observations`, active),
         events(r.hz, active));
       box.scrollTop = 0;
+      if (document.activeElement === body) {
+        const target = pagerName ? pager.querySelector(`[data-name="${pagerName}"]`) || pager.firstElementChild || visits : heading;
+        target.focus();
+      }
     } catch (error) {
-      if (!active.aborted) body.replaceChildren(note(error.message));
+      if (!box.open || active.aborted) return;
+      const problem = note(error.message);
+      problem.tabIndex = -1;
+      body.replaceChildren(problem);
+      if (document.activeElement === body) problem.focus();
     }
   }
   load(key);
