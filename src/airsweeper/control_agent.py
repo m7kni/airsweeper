@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import os
+import socket
 import sqlite3
 import time
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
+from threading import Timer
 from typing import TYPE_CHECKING
 
 import psycopg
@@ -120,6 +125,26 @@ class SyntheticAgent(ControlAgent):
             raise
 
 
+@contextmanager
+def _control_deadline(pg: psycopg.Connection) -> Generator[None]:
+    """Break a stalled control exchange even if the server cannot answer a cancel."""
+    # A statement timeout alone cannot wake libpq on a silent connection. Keep a
+    # duplicate so a concurrent disconnect cannot redirect shutdown to a reused fd.
+    with socket.socket(fileno=os.dup(pg.fileno())) as channel:
+
+        def interrupt() -> None:
+            with suppress(OSError):  # The peer may have disconnected first.
+                channel.shutdown(socket.SHUT_RDWR)
+
+        timer = Timer(5, interrupt)
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+            timer.join()
+
+
 def _receive(pg: psycopg.Connection, slot: int, radio: Radio, centre: int) -> None:
     from airsweeper.agent_pool import Claimed
 
@@ -130,9 +155,11 @@ def _receive(pg: psycopg.Connection, slot: int, radio: Radio, centre: int) -> No
     try:
         rate = session.config.rate_hz
         limits = Capabilities(centre, end, (rate,), session.usable / rate)
-        agent = ControlAgent(pg, slot, session, limits)
+        with _control_deadline(pg):
+            agent = ControlAgent(pg, slot, session, limits)
         while True:
-            agent.step(pg)
+            with _control_deadline(pg):
+                agent.step(pg)
             # Drain push drivers between heartbeats and yield to planned recordings.
             deadline = time.monotonic() + 1
             while time.monotonic() < deadline:
