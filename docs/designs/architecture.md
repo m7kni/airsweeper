@@ -2579,8 +2579,10 @@ Only `leases.recover` can accept it for that attempt. The normal loader checks
 the winning result. A progress object is not proof of completion.
 
 Retries reuse the same private spool, verified parts and recording checkpoints.
-The worker deadline bounds its process group, not the lifetime of the machine.
-Home does not renew the lease. If a worker disappears, a new claim after expiry
+A dedicated Linux child subreaper owns just this worker. At the deadline it
+stops the worker, then stops and reaps adopted children until none remain.
+This includes readers that start separate sessions. The deadline does not
+stop the machine. Home does not renew the lease. If a worker disappears, a new claim after expiry
 fences out its late result. Use a fresh spool, prefix and keys for the new
 attempt. Removing the reserved objects is explicit and does not erase local
 plaintext or retained object versions.

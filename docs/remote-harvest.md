@@ -17,6 +17,8 @@ At home, check and seed the plan. Reserve a node name for the relay. Do not run 
 
 Use the same trusted image, pinned by digest, at both ends. The relay compares the configured digests. It cannot check which image the host actually ran. Run as a normal user. Give the worker access only to the object store, not your network, database or home file shares. Give it an empty writable directory at the **same absolute path** as the recording directory in the plan. The loader uses the original path to identify the recording.
 
+Use a Linux worker with `/proc` mounted for its own process namespace. The deadline guard must be able to adopt orphaned readers and read `/proc/thread-self/children`. If either check fails, it refuses to start the job.
+
 Run these checks inside each environment. The image normally starts `airsweeper`, so select `python` as the entry point for module commands. You need OpenSSL 3 or later on the command path, the readers in the plan and FFmpeg for audio. Only the home installation needs the search extra.
 
 ```sh

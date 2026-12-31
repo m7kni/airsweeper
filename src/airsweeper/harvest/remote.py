@@ -18,7 +18,7 @@ home HEAD and DELETE for every reserved object. Use separate
 short-lived signed URLs per method, no account keys. Refresh URLs in place.
 
 Home: settings (cluster node file), deadline (Unix seconds). Use a dedicated
-node and a lease covering the deadline and collection. Worker: pin, deadline
+node and a lease covering the deadline and collection. Linux worker: pin, deadline
 (no later than home's), recordings (empty isolated mount at the same absolute
 path as the original directory). Run as an unprivileged user in the pinned
 image with only object storage reachable. Both ends need OpenSSL 3 or later.
@@ -37,7 +37,6 @@ import json
 import os
 import re
 import secrets
-import signal
 import subprocess
 import sys
 import tempfile
@@ -183,18 +182,12 @@ def work(cfg, spool):
 
 def supervise(path, deadline):
     """Bound transfers and decoder descendants, not just the time between parts."""
-    require(time.time() < deadline)
-    with subprocess.Popen(
-        [
-            sys.executable,
-            "-I",
-            "-c",
-            (
-                "import sys; from pathlib import Path; from airsweeper.harvest.remote import command; "
-                "command('work', Path(sys.argv[1]), child=True)"
-            ),
-            str(path),
-        ],
+    remaining = deadline - time.time()
+    require(remaining > 0)
+    # Only the dedicated guard adopts or signals children, never this caller.
+    guard = Path(__file__).with_name("remote_guard.py")
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(guard), str(deadline), str(path)],
         env={
             "PATH": os.environ["PATH"],
             "OTEL_SDK_DISABLED": "true",
@@ -203,12 +196,11 @@ def supervise(path, deadline):
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-    ) as child:
-        try:
-            require(child.wait(timeout=max(0, deadline - time.time())) == 0)
-        finally:
-            if child.poll() is None:
-                os.killpg(child.pid, signal.SIGKILL)
+        check=False,
+    )
+    if result.returncode == 124:
+        raise subprocess.TimeoutExpired("work", remaining)
+    require(result.returncode == 0)
     return {"sealed": True}
 
 
