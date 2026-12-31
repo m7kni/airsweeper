@@ -95,7 +95,7 @@ python -m airsweeper.continuous --data "$work" --destination "$work/out" \
   --watch 100000000 0.5 --watch 110000000 1 --passes 2
 ```
 
-Expect four compressed pairs. Each watch gives the centre in Hz and the duration in seconds. Omit `--passes` to repeat until stopped. Set a free space reserve before recording for long periods. The storage limits apply separately to local recordings and the destination. Use a dedicated local data folder and an existing destination that supports hard links and directory sync.
+Expect four compressed pairs. To load them into a search copy, [point incremental ingest at the destination](ingest.md#connect-a-continuous-recorder). Each watch gives the centre in Hz and the duration in seconds. Omit `--passes` to repeat until stopped. Set a free space reserve before recording for long periods. The storage limits apply separately to local recordings and the destination. Use a dedicated local data folder and an existing destination that supports hard links and directory sync.
 
 The recorder verifies the samples before publishing the description. It removes its own local pair only after verifying the destination. If the destination is unavailable, the recorder keeps completed pairs locally until the local limit stops capture. Run the same command with `--passes 0` to retry delivery without recording. Keep the `continuous` folder and its receipts together. If a receipt is missing or the recording changed, the recorder stops rather than taking ownership. Preserve the files for inspection.
 

@@ -25,11 +25,28 @@ mount paths and node name across restarts. Keep the connection file private.
 
 Mount the recording tree read-only. Give each recording a unique, permanent
 name. Close the `.sigmf-data` file or indexed `.sigmf-data.zst` archive before
-publishing the matching `.sigmf-meta` by atomic rename. A quiet file is not a
-finish signal. Do not use a producer that publishes metadata while still
-writing samples. Keep the spool, results and a persistent owner-only state
-folder outside the recording tree. The state folder needs file locks and
-symbolic links. Back it up with the plans, results and database.
+publishing the matching `.sigmf-meta` atomically, for example by rename or
+hard link. A quiet file is not a finish signal. Do not use a producer that
+publishes metadata while still writing samples. Keep the worker spool, results
+and a persistent owner-only state folder outside the recording tree. The state
+folder needs file locks and symbolic links. Back it up with the plans, results
+and database.
+
+## Connect a continuous recorder
+
+Set up `python -m airsweeper.continuous` as in the [invented recorder example](telemetry.md#check-continuous-recording).
+Choose a sample rate in whole kS/s, up to 50 MS/s, for the shared harvest
+planner. The recorder stages captures under `continuous/recordings` inside
+its `--data` directory. Point `python -m airsweeper.harvest.ingest` at a
+read-only mount of the recorder's `--destination`, not at the recorder's
+local spool. The commands below use `/input/recordings` for that mount.
+Make sure the worker's account can read both files of each pair.
+
+The destination receives indexed, lossless `.sigmf-data.zst` archives and
+matching `.sigmf-meta` descriptions in the same directory. Pass the pairs to
+ingest as written, without unpacking or renaming them. The recorder makes the
+verified samples visible first, then publishes the matching description. An
+ingest pass during the transfer leaves the unfinished pair for a later pass.
 
 ## Run and check a batch
 
