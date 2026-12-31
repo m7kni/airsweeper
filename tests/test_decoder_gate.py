@@ -100,7 +100,7 @@ else:
     monkeypatch.setattr(decoder_gate, "METADATA", tmp_path)
     monkeypatch.setattr(decoder_gate, "MANIFEST", data["manifest_sha256"])
     monkeypatch.setattr(decoder_gate, "CHILDREN", CHILDREN)
-    monkeypatch.setattr(decoder_gate, "FONT_SHA256", digest(b"plain font"), raising=False)
+    monkeypatch.setattr(decoder_gate, "FONT_SHA256", digest(b"plain font"))
     oci = tmp_path / "raw"
     oci.write_text(
         json.dumps(

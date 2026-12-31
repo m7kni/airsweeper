@@ -20,12 +20,13 @@ from tools import decoder_sources as sources
 from tools import decoder_stage
 
 METADATA = Path("deploy/decoder-sources")
-# Reviewed together for set 20261231-6. Never accept replacement pins from the caller.
-INDEX = "43ea7e66d64e3473b323f17092e18ebeb1fc0106d81e9fe619a886e4828c6bed"
+# Pins for set 20261231-7. Never accept replacement pins from the caller.
+INDEX = "afeacfe3e3959fdc56442bbed45ee92650915dc00d4340d58626da1ee5a74528"
 CHILDREN = {
-    "amd64": "902c3a6a72001aa8531c27bd4148f605bab0a8ed0cecb77c564216a52eba119f",
-    "arm64": "e377343dbc3c068c0d2a9237809b241cc028aa01032761ddb4b49bc3ac542802",
+    "amd64": "fcf2f05b1d9b9cc36707493992f217ac104b2bc53d62f62fe2729cef0f3be212",
+    "arm64": "8484c0fabe768e6fd47869ed2808ce01f206912f29dca843a057d681b6001266",
 }
+FONT_SHA256 = "7984aafeaf437899ce89b251d2875fc5048cb7d290152eac070239cca7ff726c"
 MANIFEST = "816221506e3df39dad9a1cae6f121e91283aaae693e5d8b165aec717fc095e4b"
 MEDIA = {
     "application/vnd.oci.image.index.v1+json": "application/vnd.oci.image.manifest.v1+json",
@@ -132,6 +133,18 @@ def _run(*args: str) -> bytes:
     ).stdout
 
 
+def _check_font(opt: Path) -> None:
+    # The executable inventory does not cover SatDump's retained Roboto Medium.
+    folder = opt
+    for part in Path("decoders/root/usr/share/satdump/resources/fonts").parts:
+        folder /= part
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError
+    _entries(folder, {"font.ttf"})
+    if sources.digest(folder / "font.ttf") != FONT_SHA256:
+        raise ValueError
+
+
 def _payload(repository: str, arch: str, child: str, manifest: Path) -> None:
     with TemporaryDirectory() as tmp:
         opt = Path(tmp) / "opt"
@@ -154,6 +167,7 @@ def _payload(repository: str, arch: str, child: str, manifest: Path) -> None:
             _run("docker", "cp", f"{container}:/opt/decoders", str(opt))
         finally:
             _run("docker", "rm", "-v", container)
+        _check_font(opt)
         _run(
             sys.executable,
             "-m",
