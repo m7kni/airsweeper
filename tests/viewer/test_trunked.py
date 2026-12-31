@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from datetime import timedelta
 from pathlib import Path
@@ -462,12 +463,15 @@ def test_links_caps_final_step_to_remaining_want(
     ) -> Any:
         if isinstance(params, dict) and "_parties" in params and "_size" in params:
             sizes.append(params["_size"])
+            if len(sizes) == 3:
+                # Simulate a busy runner without changing the SQL or cancelling the read.
+                await asyncio.sleep(0.3)
         return await execute(cursor, query, params, *args, **kwargs)
 
     with patch.object(AsyncCursor, "execute", record):
         page = ask(client, "summary", view="frames", **GROUP, slot=1)
     assert page["events"] == 10_000
-    assert sizes[:-1] == [200, 800, 3200, 5000]
+    assert sizes[:-1] == [200, 800, 3200, 5000], f"Links did not reach the full batch: {sizes}"
     assert sizes[-1] < 1500, f"final Links step over-fetched: {sizes}"
 
 
