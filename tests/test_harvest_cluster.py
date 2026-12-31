@@ -379,6 +379,31 @@ def test_worker_error_keeps_location_and_only_safe_message(tmp_path):
     assert "private" not in json.dumps(report)
 
 
+def test_recording_names_failed_readers_without_content(tmp_path):
+    entry = example(tmp_path, 9)
+
+    def failing(work, token):
+        reasons = {"listen-am": "ReaderTimeout", "observe": "private payload"}
+        return {}, {request: reasons[request.decoder] for request in work.requests}, 0, None
+
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(ValueError) as caught:
+        patch.setattr(recording, "hook", lambda _: failing)
+        recording.record(
+            {"release": "synthetic", "processor": "test:failing"},
+            entry,
+            tmp_path / "result",
+            tmp_path / "target",
+        )
+    report = recording.failure_report(caught.value)
+    assert report["message"] == "reader failed"
+    assert report["readers"] == [
+        {"reader": "listen-am", "error": "ReaderTimeout"},
+        {"reader": "observe", "error": "Error"},
+    ]
+    assert "private" not in json.dumps(report)
+    assert not (tmp_path / "target").exists()
+
+
 def test_recording_preserves_scan_failure(tmp_path, monkeypatch):
     import errno
 
