@@ -564,6 +564,67 @@ def test_conversation_orders_and_cursors(world: World, client: TestClient) -> No
     ]
 
 
+def test_conversation_matching_seconds(world: World, client: TestClient) -> None:
+    key = keys(world)
+    one, two, three, late = (
+        key[f"ex-{name}.mp3"] for name in ("lamp-one", "lamp-two", "lamp-three", "night-late")
+    )
+    [copy] = [call for call in ask(client, two)["calls"] if call["copy_of"]]
+    # Keep the groups but give the receptions different measured durations.
+    lengths = {
+        one: 40,
+        copy["copy_of"]: 1.23456,
+        copy["key"]: 5.75,
+        three: None,
+        key["audio"]: None,
+        late: 8,
+        key["ex-night-early.mp3"]: -1,
+        key["failed"]: None,
+    }
+    for call, length in lengths.items():
+        world.pg.execute(
+            "UPDATE radio.call SET audio_seconds=%s FROM radio.event e "
+            "WHERE event_id=e.id AND e.event_key=%s",
+            (length, call),
+        )
+    world.pg.execute("UPDATE radio.event SET seconds=40 WHERE event_key=%s", (one,))
+    world.pg.execute(
+        "UPDATE radio.event SET seconds=NULL WHERE event_key=ANY(%s)",
+        ([key["audio"], key["failed"]],),
+    )
+    catch_up(world)
+
+    # Lamp has 5.23456 matching seconds (1.23456 measured, 4 from the event, 0 unknown).
+    # Counting the unmatched first turn, or counting both copies, puts it ahead of Night.
+    # Night's invalid negative length must not subtract from its known eight seconds.
+    filtered = json.dumps({"from": "2025-07-10T16:59:55Z", "encrypted": False})
+    expected = [(late, 8), (two, 5.23456), (key["failed"], 0)]
+    for order, wanted in (("longest", expected), ("shortest", expected[::-1])):
+        cards = listed(client, limit=1, sort=order, filter=filtered)
+        assert [(card["key"], card.get("matching_seconds")) for card in cards] == wanted, (
+            "cards must expose the audio total used for ranking"
+        )
+        by_key = {card["key"]: card for card in cards}
+        assert (by_key[two]["seconds"], by_key[two]["calls"], by_key[two]["matching"]) == (40, 4, 3)
+        assert by_key[late]["seconds"] == 20
+
+    only_copy = {
+        "from": "2025-07-10T16:59:55Z",
+        "to": "2025-07-10T16:59:56Z",
+        "recordings": [copy["recording"]],
+    }
+    [card] = listed(client, sort="longest", filter=json.dumps(only_copy))
+    assert (card["key"], card["matching_seconds"]) == (copy["key"], 5.75)
+    for order in ("newest", "oldest", "most_calls"):
+        rows = listed(client, sort=order, filter=filtered)
+        assert rows and all("matching_seconds" not in row for row in rows)
+
+    spec = client.get("/api/v1/openapi.json").json()["components"]["schemas"]["ConversationCard"]
+    assert "matching_seconds" not in spec["required"]
+    duration = spec["properties"]["matching_seconds"]
+    assert (duration["type"], duration["minimum"]) == ("number", 0)
+
+
 def test_transcript_arrival_keeps_conversation_orders(world: World, client: TestClient) -> None:
     key = keys(world)
     late, three, one = (
@@ -903,7 +964,8 @@ def test_a_match_in_a_copy_shows_its_words(world: World, client: TestClient) -> 
     )
     catch_up(world)
     [card] = listed(client, q="copper")
-    assert listed(client, q="copper", sort="longest") == [card]
+    assert "matching_seconds" not in card
+    assert listed(client, q="copper", sort="longest") == [card | {"matching_seconds": 4.0}]
     assert card["key"] == copy["key"] and copy["key"] not in members(card)
     assert (card["calls"], card["matching"]) == (4, 1)
     start, end = card["found"]["at"]
