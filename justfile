@@ -119,6 +119,11 @@ check-table-filters:
 check-spectrum-bands:
     uv run --locked --with playwright==1.66.1 python -m tools.check_spectrum_bands
 
+# Open an invented survey export offline in headless Chromium
+[group('check')]
+check-survey-export:
+    uv run --locked --with playwright==1.66.1 python -m tools.check_survey_export
+
 # Drive the viewer in headless Chromium with invented data: one check by name, or all
 [group('check')]
 viewer-check *ARGS:
