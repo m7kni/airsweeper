@@ -291,6 +291,11 @@ async def show(request: Request) -> JSONResponse:
     matching message beyond the first 100 on the selected call.
     """
     key = ids.item(request.path_params["key"])
+    include_messages = request.query_params.get("messages", "0")
+    if include_messages not in ("0", "1"):
+        raise Problem("bad_filter", "Use 0 or 1 for messages.")
+    if "during" in request.query_params and include_messages != "1":
+        raise Problem("bad_filter", "Set messages=1 to find a message during this call.")
     side = request.query_params.get("side", "around")
     if side not in ("around", "before", "after"):
         raise Problem("bad_side", "side is before or after.")
@@ -306,7 +311,7 @@ async def show(request: Request) -> JSONResponse:
             return JSONResponse({"several": True, "items": places})
         [place] = places
         messages = None
-        if request.query_params.get("messages") == "1":
+        if include_messages == "1":
             messages = during.words(request) if "during" in request.query_params else ""
         found = await conversation(
             conn, place["key"], ids.recording(place["recording"]), side, messages=messages
@@ -373,17 +378,31 @@ async def choices(request: Request) -> JSONResponse:
 
 
 async def show_page(request: Request) -> JSONResponse:
-    """Find conversations with a call that fits, newest such call first.
+    """Find conversations in the requested order.
 
     By default the search is as for items. With "during", return one literal transcript or
     checked message hit per conversation instead of cards. Pass "next" as "offset" to continue.
     """
-    given, read = _filter(request.query_params)
+    params = request.query_params
+    given, read = _filter(params)
+    if "messages" in params:
+        raise Problem("bad_filter", "Use messages on an individual conversation, not the list.")
+    if "during" in params:
+        if "sort" in params:
+            raise Problem("bad_sort", "Omit sort with during. Matches are always newest first.")
+        if "after" in params:
+            raise Problem("bad_filter", "Use offset instead of after with during.")
+    elif "offset" in params:
+        raise Problem("bad_filter", "Use after instead of offset for conversation cards.")
     async with _open(request) as conn:
-        if "during" in request.query_params:
+        if "during" in params:
             return JSONResponse(await during.search(conn, given, request, _limit(request)))
         found = await conversations.page(
-            conn, given, request.query_params.get("after"), _limit(request)
+            conn,
+            given,
+            params.get("after"),
+            _limit(request),
+            sort=params.get("sort", "newest"),
         )
     for one in found["items"]:
         one["title"] = one["title"] or title(one["type"])

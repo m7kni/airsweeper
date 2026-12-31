@@ -32,7 +32,17 @@ def _exact(record: dict) -> dict:
 
 @lru_cache(maxsize=4)
 def _contract(path: Path) -> Validator:
-    return Draft202012Validator(json.loads(path.read_bytes(), object_hook=_exact))
+    # Cold requests pay for decoding the entire contract. Keep one copy of repeated
+    # descriptions and references per document, and no byte buffer alongside the text.
+    strings: dict[str, str] = {}
+
+    def record(fields: dict) -> dict:
+        for key, value in fields.items():
+            if isinstance(value, str):
+                fields[key] = strings.setdefault(value, value)
+        return _exact(fields)
+
+    return Draft202012Validator(json.loads(path.read_text(encoding="utf-8"), object_hook=record))
 
 
 def _check(client: TestClient, reply: httpx.Response) -> None:

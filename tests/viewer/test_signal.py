@@ -1147,6 +1147,7 @@ def test_an_index_that_claims_a_huge_shape(shelf: Shelf, high: int, across: int)
     for what, more in (("redraw", band), ("trace", {})):
         ask = lambda what=what, more=more: fine.stretch(what, CENTRE, 0, 60, **more)
         reply, most = peak(ask)
+        print(f"inconsistent index {what} {most:.3f} MB")
         assert (reply.json()["source"], codes(reply)) == (None, ["other", "bad_format"])
         assert most < 5
 

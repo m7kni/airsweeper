@@ -52,6 +52,9 @@ _RESULT = {
 _PERSON = {"id": S, "value": S, "name": nullable(S)}
 _IDENTITY = {**_PERSON, "scheme": S}
 _CALLER = obj(**_PERSON)
+_CARD_ORDER = enum("newest", "oldest", "longest", "shortest", "most_calls")
+_DURING = S | {"minLength": 1, "maxLength": 500, "description": "Literal text during calls."}
+_MESSAGE = obj(t=T, mode=nullable(S), text=S)
 _CHOICES = arr(obj(**_IDENTITY, calls=I))
 _ITEM = {
     "key": KEY,
@@ -212,6 +215,11 @@ SCHEMAS = {
             earlier=I,
             later=I,
             calls=arr(ref("ConversationCall")),
+            optional={
+                "messages": arr(_MESSAGE) | {"maxItems": 100},
+                "more_messages": B,
+                "message_match": _MESSAGE,
+            },
         ),
     ),
     "PositionPoint": obj(
@@ -279,9 +287,25 @@ OPERATIONS = {
     ),
     "POST /search/freeze": op(ref("Frozen"), body=ref("Freeze")),
     "GET /calls/conversations": op(
-        obj(**_RESULT, items=arr(ref("ConversationCard"))),
-        query=_LIST,
-        description="Omit kinds or specify only call. A conversation may regroup as calls arrive.",
+        either(
+            obj(**_RESULT, items=arr(ref("ConversationCard")), sort=_CARD_ORDER),
+            obj(
+                during=_DURING,
+                items=arr(
+                    obj(key=KEY, recording=REC, t=T, kind=enum("message", "transcript"), text=S)
+                ),
+                next=nullable(I),
+            ),
+        ),
+        query=_LIST
+        | {
+            "sort": _CARD_ORDER,
+            "during": _DURING,
+            "offset": I | {"minimum": 0, "maximum": 9999999},
+        },
+        description="Omit kinds or specify only call. Keep the order. Restart on regrouping (410). "
+        "With during, get one transcript or checked message hit per conversation, newest first. "
+        "Omit sort and after. Pass next as offset until null. Offset requires during.",
     ),
     "GET /calls/conversations/count": op(ref("SearchCount"), query=_COUNT),
     "GET /calls/conversations/arrivals": op(ref("SearchArrivals"), query=_ARRIVALS),
@@ -329,9 +353,16 @@ OPERATIONS = {
     "GET /items/{key}/conversation": op(
         ref("ConversationDetail"),
         query=SEARCH
-        | {"recording": REC, "side": enum("around", "before", "after") | {"default": "around"}},
+        | {
+            "recording": REC,
+            "side": enum("around", "before", "after") | {"default": "around"},
+            "messages": enum("0", "1"),
+            "during": _DURING,
+        },
         description="Select a recording if several match. Around includes up to 100 calls each side. "
-        "For more, ask before the first or after the last call. Search sets only from and to.",
+        "For more, ask before the first or after the last call. Search sets only from and to. "
+        "Set messages=1 for up to 100 checked, clear messages. Only then may you repeat during "
+        "to include a later matching excerpt for the selected call.",
     ),
     "GET /messages": op(
         obj(**_RESULT, items=arr(ref("MessagePreview"))),
