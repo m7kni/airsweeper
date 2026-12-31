@@ -1,10 +1,12 @@
 """The speech adapter keeps rejected proposals private and releases the GPU between batches."""
 
 import fcntl
+import io
 import json
 import sqlite3
 import subprocess
-from contextlib import closing
+import sys
+from contextlib import closing, nullcontext
 from types import SimpleNamespace
 
 import numpy as np
@@ -133,9 +135,8 @@ lock = "{lock}"
     assert "gate" not in stdout + stderr
 
 
-def test_native_word_alignment():
-    from airsweeper import cohere_batch
-
+@pytest.fixture
+def aligned_reader():
     class Batch(dict):
         def to(self, *args, **kwargs):
             return self
@@ -175,9 +176,66 @@ def test_native_word_alignment():
         word_start_token="blank",
         alignment_tokenizer=SimpleNamespace(convert_tokens_to_ids=lambda token: 0),
     )
+    return model, processor, torch
+
+
+def test_native_word_alignment(aligned_reader):
+    from airsweeper import cohere_batch
+
+    model, processor, torch = aligned_reader
     [row] = cohere_batch.decode(model, processor, [np.zeros(16000)], torch, word_timestamps=True)
     assert row["complete"] and row["confidence"] == 0.85
     assert row["words"] == [{"text": "orange", "start": 0.08, "end": 0.48}]
+
+
+def test_replica_nvidia_wire(aligned_reader, tmp_path, monkeypatch):
+    from airsweeper.listen import openvino_speech as wire
+
+    model, processor, torch = aligned_reader
+    torch.cuda = SimpleNamespace(
+        device_count=lambda: 0,
+        is_bf16_supported=lambda **kw: True,
+        OutOfMemoryError=MemoryError,
+        memory_reserved=lambda: 2**23,
+    )
+    torch.set_num_threads = lambda _: None
+    torch.inference_mode = nullcontext
+    torch.bfloat16 = "bf16"
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "torchaudio", SimpleNamespace())
+    name = "cohere-transcribe-2-nano"
+    with pytest.raises(wire.DeviceFailure, match="card"):
+        wire.Nvidia(name, tmp_path)
+    torch.cuda.device_count = lambda: 1
+
+    def weights(root, **options):
+        assert root == tmp_path / "cohere-nano"
+        assert options["local_files_only"] and options["device_map"] == "cuda"
+        return SimpleNamespace(eval=lambda: model)
+
+    transformers = SimpleNamespace(
+        AutoProcessor=SimpleNamespace(from_pretrained=lambda *a, **kw: processor),
+        AutoModelForSpeechSeq2Seq=SimpleNamespace(from_pretrained=weights),
+    )
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    reader = wire.Nvidia(name, tmp_path, word_timestamps=True)
+    data = np.zeros(16000, dtype="<f4").tobytes()
+    replies = io.StringIO()
+    wire.run(reader, io.BytesIO(len(data).to_bytes(4, "little") + data), replies)
+    ready, response = map(json.loads, replies.getvalue().splitlines())
+    assert ready == {"ready": True}
+    assert response == {
+        "text": "orange",
+        "gpu_mib": 8,
+        "segments": [{"text": "orange", "confidence": 0.85, "start": 0.08, "end": 0.48}],
+    }
+
+    def exhausted(**kwargs):
+        raise MemoryError
+
+    model.generate = exhausted
+    with pytest.raises(wire.DeviceFailure, match="memory"):
+        reader(np.zeros(16000))
 
 
 def test_microbatch_limit(monkeypatch):
@@ -204,8 +262,6 @@ def test_microbatch_tail():
 
 
 def test_offline_batch_interpreter_without_gpu(tmp_path, monkeypatch):
-    import sys
-
     # Exercise the real child protocol without any weights or speech.
     from airsweeper import listen_cohere
 
