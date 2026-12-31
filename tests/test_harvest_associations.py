@@ -69,6 +69,46 @@ def test_checked_control_slot_explains_only_the_matching_burst(tmp_path):
     assert "decoded" not in link and "source" not in link
 
 
+def test_resume_before_join_keeps_last_pass_and_dmr_link(tmp_path, monkeypatch):
+    from airsweeper.harvest import association, stream
+
+    meta = _record(tmp_path, np.random.default_rng(1))
+    channels = parse([f"{HZ}:15000:packet-dmr", f"{HZ + 1000}:12500:observe"])
+    work = decode.Work(
+        tmp_path / "slots.sigmf-meta",
+        meta,
+        channels,
+        0,
+        False,
+        tmp_path,
+        True,
+        checkpoint=True,
+        raise_scan_errors=True,
+    )
+    # Put the reader and the unknown burst on different passes.
+    groups = [{r.tuning: 50_000} for r in channels]
+    monkeypatch.setattr(decode, "channel_passes", lambda requests, rate: groups)
+
+    def interrupt(*args):
+        raise InterruptedError("before join")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(association.Neighbours, "join", interrupt)
+        with pytest.raises(InterruptedError, match="before join"):
+            decode.scan(work, None)
+
+    def refuse(*args, **kwargs):
+        pytest.fail("completed bank read again before join")
+
+    monkeypatch.setattr(stream, "sequential_blocks", refuse)
+    rows, errors, _, _ = decode.scan(work, None)
+    assert not errors
+    first, later = [item for kind, item in rows[channels[1], 0].output if kind == "observations"]
+    link = first["facts"]["association"]
+    assert link["frequency_hz"] == HZ and link["protocol"] == "dmr" and link["agreement"] > 0.9
+    assert not later["facts"].get("association")
+
+
 def _scan(folder, meta, channels):
     plan = parse(channels)
     path = folder / (meta.name + ".sigmf-meta")

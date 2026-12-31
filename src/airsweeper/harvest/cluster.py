@@ -16,13 +16,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from airsweeper import dmr_keyring, listen_search, telemetry
 
-from . import bundles, discovery, leases, progress, recording
+from . import bundles, discovery, leases, pass_exchange, pass_queue, progress, recording
 
 
 def settings(path, *, reference=False):
@@ -87,6 +88,21 @@ class Child:
     last: float = field(default_factory=time.monotonic)
     tick: float = 0
     windows: int = 0
+    waiting: pass_queue.Sample | None = None
+
+    def observe_helper(self, sample: pass_queue.Sample | None):
+        # The first sample is only a baseline: it can predate this wait.
+        previous, self.waiting = self.waiting, sample
+        if (
+            previous is not None
+            and sample is not None
+            and sample.part == previous.part
+            and sample.generation == previous.generation
+            and sample.tick > previous.tick
+            and sample.age is not None
+            and sample.age >= 0
+        ):
+            self.last = max(self.last, time.monotonic() - sample.age)
 
     def read_clock(self):
         with suppress(FileNotFoundError):
@@ -136,13 +152,22 @@ def start(root, slot, lock):
 
 
 def setup(cfg, plan, entry, lease, slot, spool):
-    root = spool / f"{lease.ordinal}-{lease.attempt}"
+    suffix = (
+        f"-pass-{lease.part}-{lease.generation}" if isinstance(lease, pass_queue.Helper) else ""
+    )
+    root = spool / f"{lease.ordinal}-{lease.attempt}{suffix}"
     root.mkdir(mode=0o700)
     target = Path(cfg["results"]) / plan / str(lease.ordinal) / str(lease.attempt)
     progress.write(root / "input.jsonl", entry)
     progress.write(
         root / "attempt.json",
-        {"settings": cfg, "slot": slot, "lease": asdict(lease), "target": str(target)},
+        {
+            "settings": cfg,
+            "slot": slot,
+            "lease": asdict(lease),
+            "target": str(target),
+            "coordinate": cfg.get("_passes", False) and not cfg.get("processor"),
+        },
     )
     return root
 
@@ -305,6 +330,11 @@ def recovery(pg, plan, cfg, spool, lock, active, readers=None):
         if root.suffix:
             continue
         spec = progress.read(path)
+        if "part" in spec["lease"]:
+            helper = pass_queue.Helper(**spec["lease"])
+            if helper not in active:
+                _finish_helper(pg, plan, cfg, helper, root)
+            continue
         lease = leases.Lease(**spec["lease"])
         if lease in active:
             continue
@@ -388,7 +418,7 @@ def _existing_lock(parent, name):
 # Only the supervisor's envelopes and the decoder's disposable SQLite work.
 # An unexpected file (including a receipt, manifest or media) protects the tree.
 _WORK = re.compile(
-    r"(?:attempt\.json|input\.jsonl|clock|error\.json|result/harvest\.db(?:-wal|-shm|-journal)?|"
+    r"(?:attempt\.json|input\.jsonl|clock|error\.json|request\.json|answer\.json|result/harvest\.db(?:-wal|-shm|-journal)?|"
     r"result/\.unfinished/(?:[a-f0-9]{64}/){1,2}(?:settings\.json|windows\.db(?:-wal|-shm|-journal)?))"
 )
 _DIR = re.compile(r"result(?:/(?:marks|checks|audio|\.unfinished(?:/[a-f0-9]{64}){0,2}))?")
@@ -577,6 +607,34 @@ def _readback(cfg, plan, ordinal, attempt, row, fd, inventory, sealed):
         return expected
 
 
+def _discard_passes(pg, plan, cfg, ordinal, attempt):
+    """Only after accepted readback, under the recording lock and row fence."""
+    if not pg.execute("SELECT to_regclass('radio.harvest_pass')").fetchone()[0]:
+        return
+    rows = pg.execute(
+        """DELETE FROM radio.harvest_pass WHERE plan=%s AND ordinal=%s AND parent<=%s
+             RETURNING artifact,part,generation,digest""",
+        (plan, ordinal, attempt),
+    ).fetchall()
+    rows = [row for row in rows if row[3] is not None]
+    if not rows:
+        return
+    target = Path(cfg["results"]) / plan / str(ordinal)
+    with _spool_fd(target) as parent, _directory(parent, ".passes") as fd:
+        for artifact, part, generation, digest in rows:
+            name = f"{artifact}-{part}-{generation}.zip"
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("invalid private pass")
+            inventory = {name: info}
+            if dict(_hashes(fd, inventory)) != {name: digest}:
+                raise ValueError("private pass changed")
+            _discard(fd, inventory, False)
+
+
 def _journal_audio(fd, device):
     try:
         with _directory(fd, "audio") as audio:
@@ -640,6 +698,8 @@ def _clean_tree(
                 raise ValueError
             if deadline is not None and time.monotonic() >= deadline:
                 return False
+            if sealed and not preview:
+                _discard_passes(pg, plan, cfg, ordinal, attempt)
             size = _discard(fd, inventory, preview)
             if not preview:
                 os.rmdir(name, dir_fd=parent)
@@ -718,7 +778,144 @@ def clean_marks(pg, plan, spool, active, cfg, *, preview=False, deadline=None):
         print("retained inaccessible spool work", file=sys.stderr)
 
 
+_HELPER = re.compile(
+    r"([1-9][0-9]{0,9})-([1-9][0-9]{0,18})-pass-([1-9][0-9]{0,9})-([1-9][0-9]{0,18})"
+)
+
+
+def _helper_files(fd):
+    owner = os.fstat(fd)
+    if owner.st_uid != os.geteuid() or owner.st_mode & 0o077:
+        raise ValueError("unexpected helper owner")
+    names = set(os.listdir(fd))
+    if names - {
+        "input.jsonl",
+        "clock",
+        "attempt.json",
+        "receipt.json",
+        "pending.json",
+        "error.json",
+    }:
+        raise ValueError("unexpected helper files")
+    if len(names & {"receipt.json", "pending.json"}) != 1 or "attempt.json" not in names:
+        raise ValueError("missing helper receipt")
+    files = {n: os.stat(n, dir_fd=fd, follow_symlinks=False) for n in names}
+    if any(
+        not stat.S_ISREG(f.st_mode) or f.st_nlink != 1 or f.st_uid != os.geteuid()
+        for f in files.values()
+    ):
+        raise ValueError("invalid helper files")
+    return files
+
+
+def _helper_spec(fd, plan, cfg):
+    spec = _json_file(fd, "attempt.json")
+    lease = pass_queue.Helper(**spec["lease"])
+    target = Path(cfg["results"]) / plan / str(lease.ordinal) / str(lease.attempt)
+    if spec["target"] != str(target) or any(
+        spec["settings"][key] != cfg[key] for key in ("node", "release", "spool", "results")
+    ):
+        raise ValueError("helper ownership changed")
+    return lease
+
+
+def _clean_helper(pg, plan, base, cfg, match, deadline):
+    """Retry a refused helper off the heartbeat path. Uncertainty retains both copies."""
+    ordinal, attempt, part, generation = map(int, match.groups())
+    target = Path(cfg["results"]) / plan / str(ordinal) / str(attempt)
+    path = pass_exchange.location(target, attempt, part, generation)
+    with _directory(base, match[0]) as local:
+        files = _helper_files(local)
+        lease = _helper_spec(local, plan, cfg)
+        if (lease.ordinal, lease.attempt, lease.part, lease.generation) != (
+            ordinal,
+            attempt,
+            part,
+            generation,
+        ):
+            return
+        pending = "pending.json" in files
+        receipt = _json_file(local, "pending.json" if pending else "receipt.json")
+        digest = receipt["digest"]
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            return
+        with _spool_fd(path.parent) as remote:
+            directory = os.fstat(remote)
+            info = os.stat(path.name, dir_fd=remote, follow_symlinks=False)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or directory.st_mode & 0o077
+                or info.st_mode & 0o077
+                or info.st_uid != directory.st_uid
+                or info.st_dev != directory.st_dev
+            ):
+                return
+            if (pending or "inode" in receipt or "device" in receipt) and (
+                info.st_dev,
+                info.st_ino,
+            ) != (receipt["device"], receipt["inode"]):
+                return
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(path.name, flags, dir_fd=remote), "rb") as src:
+                if (
+                    not os.path.samestat(info, os.fstat(src.fileno()))
+                    or hashlib.file_digest(src, "sha256").hexdigest() != digest
+                ):
+                    return
+                with zipfile.ZipFile(src) as archive:
+                    member = archive.getinfo("identity")
+                    if (
+                        archive.namelist().count("identity") != 1
+                        or member.flag_bits & 1
+                        or member.file_size > 4096
+                        or member.compress_type != zipfile.ZIP_STORED
+                    ):
+                        return
+                    settings_key, source, bank, _ = json.loads(archive.read(member))
+                    if (settings_key, source, bank) != (lease.settings, lease.source, part):
+                        return
+            # Match the stored artifact, not just current ownership. A later
+            # parent can adopt the old digest without moving the archive.
+            with pg.transaction():
+                if not pass_queue.rejected(pg, plan, cfg, lease, digest):
+                    return
+                with _spool_fd(path.parent) as current:
+                    if _snapshot({"folder": directory}) != _snapshot({"folder": os.fstat(current)}):
+                        return
+                with _spool_fd(Path(cfg["spool"]) / plan) as current_spool:
+                    if not os.path.samestat(os.fstat(base), os.fstat(current_spool)):
+                        return
+                if not os.path.samestat(
+                    os.fstat(local), os.stat(match[0], dir_fd=base, follow_symlinks=False)
+                ):
+                    return
+                if _snapshot(files) != _snapshot(_helper_files(local)):
+                    return
+                current = os.stat(path.name, dir_fd=remote, follow_symlinks=False)
+                if (
+                    _snapshot({"file": current}) != _snapshot({"file": info})
+                    or current.st_nlink != 1
+                ):
+                    return
+                if deadline is not None and time.monotonic() >= deadline:
+                    return
+                os.unlink(path.name, dir_fd=remote)
+            os.fsync(remote)
+            _discard(local, files, False)
+            os.rmdir(match[0], dir_fd=base)
+
+
 def _clean_pending(pg, plan, base, busy, preview, cfg, deadline=None):
+    if not preview:
+        for name in os.listdir(base):
+            if deadline is not None and time.monotonic() >= deadline:
+                return
+            if (match := _HELPER.fullmatch(name)) and int(match[1]) not in busy:
+                try:
+                    _clean_helper(pg, plan, base, cfg, match, deadline)
+                except OSError, ValueError, TypeError, KeyError, zipfile.BadZipFile:
+                    print(f"retained protected helper ordinal={match[1]}", file=sys.stderr)
     if "marks" not in os.listdir(base):
         return
     with _directory(base, "marks") as marks:
@@ -795,13 +992,68 @@ def local_progress(cfg, plan):
     return result
 
 
+def _finish_helper(pg, plan, cfg, lease, root):
+    if root.name != f"{lease.ordinal}-{lease.attempt}-pass-{lease.part}-{lease.generation}":
+        raise leases.PlanError("invalid helper directory")
+    if root.parent != Path(cfg["spool"]) / plan:
+        raise leases.PlanError("helper outside configured spool")
+    with _spool_fd(root.parent) as base, _directory(base, root.name) as fd:
+        names = os.listdir(fd)
+        digest = None
+        if "receipt.json" in names:
+            try:
+                if _helper_spec(fd, plan, cfg) != lease:
+                    return
+                digest = _json_file(fd, "receipt.json")["digest"]
+                if not re.fullmatch(r"[0-9a-f]{64}", digest) or "pending.json" in names:
+                    return
+            except OSError, ValueError, KeyError, TypeError:
+                return
+        accepted = pass_queue.settle(pg, plan, cfg, lease, digest=digest)
+        if (digest is not None and not accepted) or "pending.json" in names:
+            # Keep both the lease and the digest for the bounded journal sweep.
+            # A false result can also mean the original commit already won.
+            return
+        for name in ("input.jsonl", "clock", "receipt.json", "attempt.json"):
+            with suppress(FileNotFoundError):
+                os.unlink(name, dir_fd=fd)
+        if os.listdir(fd):
+            os.rename(root.name, root.name + ".interrupted", src_dir_fd=base, dst_dir_fd=base)
+        else:
+            os.rmdir(root.name, dir_fd=base)
+
+
 def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, readers=None):
     """No database transaction spans decoding, transfer or waiting for a result."""
     node = cfg["node"]
     mode = leases.mode_of(pg, plan, node)
-    renewed = leases.heartbeat(pg, plan, cfg, active)
-    for lease, child in list(active.items()):
+    parents = [lease for lease in active if not isinstance(lease, pass_queue.Helper)]
+    renewed = leases.heartbeat(pg, plan, cfg, parents)
+    # Settle sealed helper receipts before stopping their recording owner.
+    for lease, child in sorted(
+        active.items(), key=lambda pair: not isinstance(pair[0], pass_queue.Helper)
+    ):
         root = child.root
+        if isinstance(lease, pass_queue.Helper):
+            if child.proc.poll() is None:
+                freeze(child, mode == "pause")
+                if (
+                    mode != "stop"
+                    and (child.paused or not child.stalled(cfg))
+                    and pass_queue.settle(
+                        pg,
+                        plan,
+                        cfg,
+                        lease,
+                        renew=True,
+                        tick=child.tick if not child.paused else 0.0,
+                    )
+                ):
+                    continue
+                reap(child)
+            _finish_helper(pg, plan, cfg, lease, root)
+            del active[lease]
+            continue
         if (lease.ordinal, lease.attempt) not in renewed:
             reap(child)
             if not reconcile(pg, plan, cfg, root, lease, readers):
@@ -812,6 +1064,9 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, 
         stopping = mode == "stop"
         if child.proc.poll() is None:
             freeze(child, mode == "pause")
+            if cfg.get("_passes") and not stopping:
+                sample = None if child.paused else pass_queue.coordinate(pg, plan, cfg, lease, root)
+                child.observe_helper(sample)
             timeout = not child.paused and child.stalled(cfg)
             if not stopping and not timeout:
                 continue
@@ -844,6 +1099,8 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, 
     if restoring and mode in ("resume", "drain"):
         restoring = not recovery(pg, plan, cfg, spool, lock, active, readers)
     stats = leases.counts(pg, plan)
+    if cfg.get("_passes"):
+        stats["open_passes"] = pass_queue.remaining(pg, plan)[1]
     closing = (
         not active and not stats.get("running") and not stats.get("ready") and not stats.get("kept")
     )
@@ -852,9 +1109,11 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, 
             "reserve_bytes", 0
         ):
             break
-        lease = leases.claim(
-            pg, plan, cfg, active, takeover=takeover, discovery="discovery" in entries[0]
-        )
+        lease = pass_queue.claim(pg, plan, cfg, active, takeover) if cfg.get("_passes") else None
+        if not lease:
+            lease = leases.claim(
+                pg, plan, cfg, active, takeover=takeover, discovery="discovery" in entries[0]
+            )
         if not lease:
             break
         slots = {child.slot for child in active.values()}
@@ -920,6 +1179,11 @@ def run(cfg, plan, entries):
                         from .changeover import work_entries
 
                         entries = work_entries(pg, plan, entries)
+                        # Older queues lack a fenced progress channel. Leave
+                        # their recording workers independent until a new seed.
+                        cfg["_passes"] = pg.execute("""SELECT count(*)=2 FROM pg_attribute
+                            WHERE attrelid=to_regclass('radio.harvest_pass') AND NOT attisdropped
+                            AND attname IN ('work_tick','advanced_at')""").fetchone()[0]
                     pg.execute("SELECT 1")
                     now = time.monotonic()
                     if now - last >= cfg["lease_seconds"]:
@@ -938,10 +1202,14 @@ def run(cfg, plan, entries):
                         readers,
                     )
                     if telemetry.enabled():
-                        (remaining,) = pg.execute(
-                            "SELECT coalesce(sum(cost),0) FROM radio.harvest_job WHERE plan=%s AND state<>'done'",
-                            (plan,),
-                        ).fetchone()
+                        remaining = (
+                            pass_queue.remaining(pg, plan)[0]
+                            if cfg["_passes"]
+                            else pg.execute(
+                                "SELECT coalesce(sum(cost),0) FROM radio.harvest_job WHERE plan=%s AND state<>'done'",
+                                (plan,),
+                            ).fetchone()[0]
+                        )
                         if initial is None:
                             initial = remaining
                         speed = max(0, initial - remaining) / max(1, time.monotonic() - began)
@@ -1229,6 +1497,8 @@ def command(argv=None, *, prog=None):
         if args.action == "import-acceptance":
             stats["historical_calls"] = historical
         if args.action == "status":
+            if pg.execute("SELECT to_regclass('radio.harvest_pass')").fetchone()[0]:
+                stats["remaining_cost"], stats["open_passes"] = pass_queue.remaining(pg, plan)
             if deferred:
                 stats["unscanned"] = discovery.pending(pg, plan)
             stats["plan_size"] = len(entries)

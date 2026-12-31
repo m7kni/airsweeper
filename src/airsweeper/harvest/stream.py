@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+import mmap
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -66,8 +68,7 @@ def passes(tunings: set[Tuning], rate: int, minimum: dict[Tuning, int]) -> list[
         else:
             groups.append({tune: output})
             remaining.append(target - output)
-    # A single wider tuning gets a pass of its own. The narrow group
-    # finishes last so no neighbour traces have to survive a restart.
+    # Keep the historical order for checkpoint identity and publication.
     return groups[1:] + groups[:1] if total else groups or [{}]
 
 
@@ -83,6 +84,29 @@ def window_seconds(rate: int, busy: bool) -> int:
     return 4 if rate <= 250_000 else 2
 
 
+class PowerBuffer:
+    """One scratch vector per worker. No reader keeps a view after measuring a cut."""
+
+    def __init__(self):
+        self.buffer = np.empty(0, np.float32)
+
+    def measure(self, iq: IQ):
+        if iq.size > self.buffer.size:
+            size = iq.size * np.dtype(np.float32).itemsize
+            if size >= 65536 and hasattr(mmap, "MADV_HUGEPAGE"):
+                # Advise only our private mapping, never neighbouring heap pages.
+                mapping = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+                with suppress(OSError):
+                    mapping.madvise(mmap.MADV_HUGEPAGE)
+                self.buffer = np.frombuffer(mapping, dtype=np.float32)
+            else:
+                self.buffer = np.empty(iq.size, np.float32)
+        power = self.buffer[: iq.size]
+        np.abs(iq, out=power)
+        np.square(power, out=power)
+        return power
+
+
 class Filter:
     """One reader window. A shared bank supplies its noise width and filtered IQ."""
 
@@ -94,7 +118,9 @@ class Filter:
         minimum: int = 0,
         *,
         noise_width_hz: float | None = None,
+        scratch: PowerBuffer | None = None,
     ) -> None:
+        self.scratch = scratch or PowerBuffer()
         self.tune = tune
         self.busy = False
         self.rate = channel_rate(max(tune.width, minimum // 2), meta.rate_hz)
@@ -140,7 +166,7 @@ class Filter:
             return None
         # A short pulse can disappear in a two-second mean. Use both a mean
         # and a peak over 5 ms steps, including the short final step.
-        power = np.abs(iq) ** 2
+        power = self.scratch.measure(iq)
         step = max(1, self.rate // 200)
         at = np.arange(0, iq.size, step)
         peak = np.max(np.add.reduceat(power, at) / np.minimum(step, iq.size - at))
@@ -201,6 +227,7 @@ def windows(
     blocks: Iterator[IQ] | None = None,
     on_iq: Callable[[IQ], None] | None = None,
     minimum: dict[Tuning, int] | None = None,
+    scratch: PowerBuffer | None = None,
     job=None,
 ) -> Iterator[tuple[int, Tuning, Channel, int]]:
     """Yield each window and the raw stop sample. One FFT feeds all channel rates."""
@@ -210,6 +237,7 @@ def windows(
     guard, hop = rate // 100, rate // 10
     size = hop + 2 * guard
     minimum = minimum or {}
+    scratch = scratch or PowerBuffer()
     groups = passes(tunings, rate, minimum)
     if len(groups) > 1:
         if blocks is not None:
@@ -223,6 +251,7 @@ def windows(
                 on_disk=on_disk,
                 on_iq=on_iq,
                 minimum=minimum,
+                scratch=scratch,
                 job=job,
             )
             on_bytes = on_disk = on_iq = None
@@ -253,7 +282,12 @@ def windows(
     plan = _plan(meta, cuts, size, guard)
     bank = [
         Filter(
-            meta, t, size, minimum.get(t, 0), noise_width_hz=plan.noise_widths[i] if plan else None
+            meta,
+            t,
+            size,
+            minimum.get(t, 0),
+            noise_width_hz=plan.noise_widths[i] if plan else None,
+            scratch=scratch,
         )
         for i, t in enumerate(tunes)
     ]

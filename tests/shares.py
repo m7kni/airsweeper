@@ -29,6 +29,9 @@ SEARCH = {
     "test_harvest_evidence",
     "test_export_acceptance",
     "test_harvest_copies",
+    "test_harvest_helper_receipt",
+    "test_harvest_pass_idle",
+    "test_harvest_pass_queue",
 }
 
 
