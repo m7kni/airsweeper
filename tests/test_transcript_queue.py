@@ -1,6 +1,7 @@
 """Invented calls in the private search replica, with no speech service or files."""
 
 from airsweeper import listen_conversations, listen_search, listen_store
+from airsweeper.harvest import leases, replica
 from airsweeper.listen import transcript_queue as queue
 from airsweeper.viewer import migrate
 from tests.viewer.data import AUDIO, Recording, calls
@@ -138,3 +139,39 @@ def test_routes_only_clear_audio_and_rechecks_replacements(postgres, tmp_path):
     ]
     pg.execute("UPDATE call SET mp3='later.mp3' WHERE event_id=%s", (job.event,))
     assert queue.count(pg) == (0, 1, 0)
+
+
+def test_queue_never_reads_the_frames(postgres):
+    """A join by id alone makes PostgreSQL read every frame, which takes minutes on a large copy."""
+    pg, _ = postgres
+    pg.execute(leases.SCHEMA, prepare=False)
+    replica.initialise(pg)
+    with pg.transaction():
+        for group in migrate.SCHEMAS:
+            migrate.apply(pg, group)
+    pg.execute(
+        """SET search_path=radio,public;
+        INSERT INTO protocol(name,family) VALUES ('example','example');
+        INSERT INTO decoder(name,version) VALUES ('example','1');
+        INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
+        VALUES (md5('example')::uuid,'/invented/1','EX','2025-01-01Z',60,400000000,2400000);
+        INSERT INTO event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,
+                          bandwidth_hz,protocol_id,decoder_id,kind,checked,encrypted)
+        SELECT '2025-01-01Z',i,400000000,left(k,32)::uuid,decode(k,'hex'),1,12500,1,1,
+            'frame','passed',false
+        FROM (SELECT i,encode(sha256(int8send(i)),'hex') k FROM generate_series(1,100) i) a;""",
+        prepare=False,
+    )
+    assert pg.execute("SELECT count(*) FROM frame").fetchone() == (100,)
+    plans = []
+
+    class Explained:
+        def execute(self, sql, params=None):
+            if params is not None:
+                plans.extend(line for (line,) in pg.execute(f"EXPLAIN {sql}", params))
+            return pg.execute(sql, params)
+
+    queue.count(Explained())
+    queue.pending(Explained(), GENERAL, 10)
+    assert any("hot_event" in line for line in plans)
+    assert not [line for line in plans if " on frame" in line]
