@@ -282,6 +282,8 @@ The original waits in `/tmp` while it is cleaned. That folder is in memory and h
 !!! warning "Check the search copy before changing it"
     For the change to call observations (`0100_call-observations`), use a fresh database. Keep the previous database, recordings and result folders intact. If the loader reports `unsupported radio call layout`, do not retry in place. Reload the calls into the new database. For accepted results without original recordings, follow [Restore into a fresh database](../acceptance-export.md#restore-into-a-fresh-database).
 
+For the change to copy mark lookups (`0102_copy-mark-lookup`), finish loading results from older releases first. An older loader refuses a database that has a migration it does not know.
+
 1. [Back up](#back-up) the edits.
 2. Read the release notes.
 3. Write down the present `VIEWER_IMAGE`, then put the new release there.

@@ -370,6 +370,51 @@ def test_saved_key_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
     assert {name: work for name, work in scanned.items() if work >= 500} == {}
 
 
+def test_copy_mark_work(postgres) -> None:
+    pg, _ = postgres
+    _monthly(pg)
+    # Ten calls with audio. The first three have a saved encryption mark.
+    pg.execute(
+        """INSERT INTO event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,
+                          protocol_id,decoder_id,kind,checked,encrypted)
+        SELECT '2025-01-01Z',i,400000000,left(k,32)::uuid,decode(k,'hex'),1,1,1,'call','passed',false
+        FROM (SELECT i,encode(sha256(int8send(i)),'hex') k FROM generate_series(40000,40009) i) a;
+        INSERT INTO call(event_id,status,mp3,observed_encrypted,observed_available,restricted)
+        SELECT id,'ok','invented.mp3',false,true,false FROM event WHERE sample_start>=40000;
+        INSERT INTO encrypted_copy(recording,event_key,status,encrypted)
+        SELECT r.uid,e.event_key,'unknown',true FROM event e JOIN recording r ON r.id=e.recording_id
+        WHERE e.sample_start BETWEEN 40000 AND 40002;
+        ANALYZE hot_event; ANALYZE call; ANALYZE encrypted_copy;""",
+        prepare=False,
+    )
+    calls_given = [
+        event
+        for (event,) in pg.execute(
+            "SELECT id FROM event WHERE sample_start>=40000 ORDER BY sample_start"
+        )
+    ]
+    # Rows read from the event tables. Compare two readings: the first one can
+    # still hold counts from the setup.
+    rows_read = """SELECT sum(seq_tup_read+coalesce(idx_tup_fetch,0)) FROM pg_stat_xact_user_tables
+        WHERE schemaname='radio' AND relname ~ '^(hot_event|frame|archived_fact)'"""
+    with pg.transaction():
+        [(before,)] = pg.execute(rows_read).fetchall()
+        pg.execute("SELECT encrypted_copy_mark(%s::bigint[])", (calls_given,))
+        [(after,)] = pg.execute(rows_read).fetchall()
+    assert (
+        pg.execute(
+            """SELECT e.encrypted,c.status,c.mp3 FROM event e JOIN call c ON c.event_id=e.id
+        WHERE e.sample_start>=40000 ORDER BY e.sample_start"""
+        ).fetchall()
+        == [(True, "encrypted-skip", None)] * 3 + [(False, "ok", "invented.mp3")] * 7
+    )
+    assert (
+        pg.execute("SELECT status,mp3,encrypted FROM encrypted_copy").fetchall()
+        == [("ok", "invented.mp3", False)] * 3
+    )
+    assert after - before < 500, "copy marks read unrelated events"
+
+
 def test_saved_boundary_work(postgres) -> None:
     pg, _ = postgres
     _monthly(pg)
