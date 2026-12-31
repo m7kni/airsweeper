@@ -188,7 +188,10 @@ def supervise(path, deadline):
     guard = Path(__file__).with_name("remote_guard.py")
     result = subprocess.run(
         [sys.executable, "-I", "-S", str(guard), str(deadline), str(path)],
+        # The guard passes this environment straight to the worker. Apply the
+        # manifest's allowlist before NumPy or any reader imports its runtime.
         env={
+            **{name: value for name, value in bundles.arithmetic().items() if value is not None},
             "PATH": os.environ["PATH"],
             "OTEL_SDK_DISABLED": "true",
         },
