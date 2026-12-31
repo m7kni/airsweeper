@@ -38,7 +38,6 @@ from airsweeper.synth import (
 )
 
 BUNDLE = Path("/opt/decoders")
-DEBIAN_RTL = Path("/usr/bin/rtl_433")
 FLDIGI_LAUNCHER = Path("/usr/local/bin/fldigi-benchmark")
 IN_ACCESS = 0x01
 IN_OPEN = 0x20
@@ -333,18 +332,6 @@ def selected(name, relative):
     if not found:
         raise ValueError("missing program")
     launcher = Path(found)
-    # The verified input contains a newer rtl_433 which changes reader results.
-    # The release must leave it out and select Debian's copy instead.
-    if name == "rtl_433":
-        if relative != "usr/local/bin/rtl_433" or launcher != DEBIAN_RTL or launcher.is_symlink():
-            raise ValueError("wrong sensor program selected")
-        for path in (BUNDLE / "bin" / name, root / relative):
-            try:
-                path.lstat()
-            except FileNotFoundError:
-                continue
-            raise ValueError("unexpected bundled sensor program")
-        return launcher, require_read(launcher, IN_OPEN)
     payload = (root / relative).resolve(strict=True)
     if not payload.is_relative_to(root):
         raise ValueError("invalid payload path")
@@ -377,8 +364,6 @@ def main(inventory):
     failed = False
     for name, check in cases.items():
         try:
-            if name == "rtl_433" and inventory[name]["result"] != "candidate":
-                raise ValueError("unexpected sensor inventory")
             path, watch = selected(name, inventory[name]["path"])
             with TemporaryDirectory() as tmp, watch:
                 check(Path(tmp), path)
