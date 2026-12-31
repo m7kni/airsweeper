@@ -1,10 +1,11 @@
-"""Opt-in synthetic receiver for exercising the control plane without a device."""
+"""Follow viewer assignments. The standalone module uses only an invented receiver."""
 
 from __future__ import annotations
 
 import argparse
 import sqlite3
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,10 +18,12 @@ from airsweeper.sources.synthetic import Synthetic
 from airsweeper.sources.synthetic_session import SyntheticStream
 
 if TYPE_CHECKING:
+    from airsweeper.config import Radio
     from airsweeper.pinned_spool import Outbox
+    from airsweeper.sources.session import SourceSession
 
 _PIN = 100_000_000
-_SWEEP = (_PIN, _PIN + 48_000, _PIN + 96_000)
+_SPAN = 96_000
 
 
 def register(pg: psycopg.Connection, slot: int, radio: Capabilities) -> int:
@@ -39,18 +42,23 @@ def register(pg: psycopg.Connection, slot: int, radio: Capabilities) -> int:
         return row[0]
 
 
-class SyntheticAgent:
-    """Read one bounded chunk per heartbeat, without restarting the source on a change."""
+class ControlAgent:
+    """Follow assignments within the three centres authorised by the local operator."""
 
-    def __init__(self, pg: psycopg.Connection, slot: int, spool: Outbox | None = None) -> None:
+    def __init__(
+        self,
+        pg: psycopg.Connection,
+        slot: int,
+        session: SourceSession,
+        limits: Capabilities,
+        spool: Outbox | None = None,
+    ) -> None:
         self.slot = slot
-        self.generation = register(pg, slot, Capabilities(_PIN, _SWEEP[-1], (48_000,), 1))
+        self.generation = register(pg, slot, limits)
+        self.sweep = (limits.low_hz, limits.low_hz + _SPAN // 2, limits.high_hz)
         self.spool = spool
         self.pinned_until = 0.0
-        source = SyntheticStream(
-            _PIN if spool else _PIN + 1000, chunk_samples=48_000, test_burst=bool(spool)
-        )
-        self.session = Synthetic(source).start(SessionConfig(_PIN, 48_000, 0))
+        self.session = session
         self.captured = False
 
     def step(self, pg: psycopg.Connection) -> IQChunk:
@@ -65,8 +73,11 @@ class SyntheticAgent:
             raise ValueError("another session owns this radio")
         mode, revision, sequence = row
         self.pinned_until = time.monotonic() + 10 if mode == "pinned" else 0.0
-        self.session.retune(_PIN if mode == "pinned" else _SWEEP[sequence % len(_SWEEP)])
+        centre = self.sweep[0 if mode == "pinned" else sequence % len(self.sweep)]
+        self.session.retune(centre)
         chunk = next(self.session)
+        if chunk.config.centre_hz != centre:
+            raise ValueError("receiver did not apply the requested tuning")
         # Seal locally before the next network operation. A lost acknowledgement
         # must neither lose the completed call nor generate a second one this tick.
         if self.spool and mode == "pinned":
@@ -92,6 +103,44 @@ class SyntheticAgent:
         self.captured = False
 
 
+class SyntheticAgent(ControlAgent):
+    """Exercise assignment and optional call ingest with an invented signal."""
+
+    def __init__(self, pg: psycopg.Connection, slot: int, spool: Outbox | None = None) -> None:
+        source = SyntheticStream(
+            _PIN if spool else _PIN + 1000, chunk_samples=48_000, test_burst=bool(spool)
+        )
+        session = Synthetic(source).start(SessionConfig(_PIN, 48_000, 0))
+        try:
+            super().__init__(
+                pg, slot, session, Capabilities(_PIN, _PIN + _SPAN, (48_000,), 1), spool
+            )
+        except BaseException:
+            session.stop()
+            raise
+
+
+def _receive(pg: psycopg.Connection, slot: int, radio: Radio, centre: int) -> None:
+    from airsweeper.agent_pool import Claimed
+
+    gain = 0 if isinstance(radio.gain, str) else radio.gain
+    config = SessionConfig(centre, radio.rate_hz, gain)
+    end = centre + _SPAN
+    session = Claimed(replace(radio, bias_t=False), config, sweep_end=end)
+    try:
+        rate = session.config.rate_hz
+        limits = Capabilities(centre, end, (rate,), session.usable / rate)
+        agent = ControlAgent(pg, slot, session, limits)
+        while True:
+            agent.step(pg)
+            # Drain push drivers between heartbeats and yield to planned recordings.
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline:
+                next(session)
+    finally:
+        session.stop()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dsn-file", type=Path, required=True)
@@ -108,8 +157,22 @@ def main() -> None:
         parser.error(str(exc))
 
 
-def serve(dsn_file: Path, slot: int, folder: Path | None) -> None:
-    """Run the synthetic agent until interrupted. Only explicit control mode connects."""
+def serve(
+    dsn_file: Path,
+    slot: int,
+    folder: Path | None,
+    *,
+    radio: Radio | None = None,
+    centre: int = _PIN,
+) -> None:
+    """Run until interrupted. Release a physical receiver on loss of control."""
+    if radio is not None:
+        if folder or radio.driver != "airspy" or radio.bias_t:
+            raise ValueError(
+                "viewer control requires an Airspy with antenna power off and no spool"
+            )
+        if radio.rate_hz < 1_000_000:
+            raise ValueError("set an Airspy rate_hz of at least 1000000 for viewer control")
     try:
         from airsweeper.pinned_spool import Outbox
 
@@ -117,6 +180,8 @@ def serve(dsn_file: Path, slot: int, folder: Path | None) -> None:
         dsn = private(dsn_file)
         pg = psycopg.connect(dsn, autocommit=True, connect_timeout=3)
         try:
+            if radio is not None:
+                return _receive(pg, slot, radio, centre)
             agent = SyntheticAgent(pg, slot, spool)
             try:
                 while True:
@@ -135,7 +200,7 @@ def serve(dsn_file: Path, slot: int, folder: Path | None) -> None:
     except KeyboardInterrupt:
         return
     except (OSError, ValueError, psycopg.Error, sqlite3.Error) as exc:
-        raise ValueError(f"cannot run the synthetic agent ({type(exc).__name__})") from exc
+        raise ValueError(f"cannot run the viewer agent ({type(exc).__name__})") from exc
 
 
 if __name__ == "__main__":

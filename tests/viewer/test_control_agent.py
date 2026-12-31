@@ -1,10 +1,17 @@
 """Radio registration, assignment and acknowledgement through the real viewer."""
 
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
 import pytest
 from psycopg.errors import InsufficientPrivilege
 
-from airsweeper import listen_search
+from airsweeper import cli, listen_search
 from airsweeper.control_agent import SyntheticAgent
+from airsweeper.sources import airspy
+from tests.test_agent_drivers import Callback
 from tests.viewer.test_edits import World, world
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -61,6 +68,107 @@ def test_retune(world: World) -> None:
         assert client.post(PATH, json=change | {"revision": 3, "generation": 2}).status_code == 409
     finally:
         agent.session.stop()
+
+
+@pytest.mark.parametrize(
+    ("settings", "flags", "reason"),
+    [
+        ('driver="airspy"\nrate_hz=2500000\nbias_t=true', [], "antenna power off"),
+        ('driver="airspy"', [], "rate_hz"),
+        ('driver="soapy"\nrate_hz=2500000', [], "requires an Airspy"),
+        ('driver="airspy"\nrate_hz=2500000', ["--spool", "unused"], "forbids --spool"),
+    ],
+)
+def test_unsafe_config_rejected_before_connecting(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], settings: str, flags: list[str], reason: str
+) -> None:
+    (tmp_path / "config.toml").write_text(f'[[radio]]\nlabel="bench"\n{settings}\n')
+    args = [
+        "agent",
+        "--data",
+        str(tmp_path),
+        "--configured",
+        "--radio",
+        "bench",
+        "--control-dsn-file",
+        str(tmp_path / "absent"),
+        "--slot",
+        "4",
+    ]
+    assert cli.main([*args, *flags]) != 0
+    assert reason in capsys.readouterr().err
+
+
+def test_configured_assignments(
+    world: World, postgres, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the native library is invented. Drive the agent from the viewer API."""
+    provision(world)
+    client = world.browser()
+    _, dsn = postgres
+    library = Callback()
+    monkeypatch.setattr(airspy, "_library", lambda: library)
+    monkeypatch.setattr(airspy, "serials", lambda: ["invented"])
+    monkeypatch.setenv("AIRSWEEPER_LOCKS", str(tmp_path / "locks"))
+    settings = tmp_path / "config.toml"
+    radio = '[[radio]]\nlabel="bench"\ndriver="airspy"\nrate_hz=2500000\n'
+    args = [
+        "agent",
+        "--data",
+        str(tmp_path),
+        "--configured",
+        "--radio",
+        "bench",
+        "--control-dsn-file",
+        str(dsn),
+        "--slot",
+        "4",
+        "--centre-hz",
+        "101000000",
+    ]
+    # An authorised pin is not enough if the sweep would leave the local range.
+    settings.write_text(radio + "high_hz=101050000\n")
+    assert cli.main(args) != 0
+    assert ("airspy_start_rx", 0) not in library.calls
+    assert client.get(PATH).json()["radios"] == []
+    assert library.calls[-1][0] == "airspy_close"
+    library.calls.clear()
+    settings.write_text(radio)
+    samples = np.zeros(260_000, dtype=np.int16)
+
+    def operate() -> None:
+        for mode, away in [("roving", True), ("pinned", False), ("roving", True)]:
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                if ("airspy_start_rx", 0) in library.calls:
+                    library.send(samples)
+                rows = client.get(PATH).json()["radios"]
+                if rows and rows[0]["current"] and rows[0]["mode"] == mode:
+                    row = rows[0]
+                    if (row["centre_hz"] != 101_000_000) == away:
+                        break
+                time.sleep(0.03)
+            else:
+                pytest.fail(f"no confirmed {mode} tuning")
+            assert row["rates"] == [2_500_000] and row["usable"] == 0.8
+            assert row["centre_hz"] in (101_000_000, 101_048_000, 101_096_000)
+            assert ("airspy_set_freq", row["centre_hz"]) in library.calls
+            change = {key: row[key] for key in ("slot", "generation", "revision")}
+            target = "pinned" if away else "roving"
+            assert client.post(PATH, json=change | {"mode": target}).status_code == 200
+        # Lose the input before the next acknowledgement.
+        library.send(samples, lost=1)
+
+    with ThreadPoolExecutor(1) as workers:
+        edits = workers.submit(operate)
+        status = cli.main(args)
+        edits.result(timeout=25)
+        assert status != 0
+    assert not client.get(PATH).json()["radios"][0]["current"]
+    assert library.calls.count(("airspy_start_rx", 0)) == 1
+    assert [value for name, value in library.calls if name == "airspy_set_rf_bias"] == [0]
+    assert ("airspy_stop_rx", 0) in library.calls
+    assert library.calls[-1][0] == "airspy_close"
 
 
 def test_roles(world: World) -> None:
