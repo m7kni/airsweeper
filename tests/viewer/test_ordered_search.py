@@ -4,10 +4,13 @@ import asyncio
 
 import pytest
 from psycopg import AsyncConnection, AsyncCursor, errors
+from starlette.testclient import TestClient
 
+from airsweeper.viewer import create_app
 from airsweeper.viewer.query import Filter, search
 from airsweeper.viewer.query.walk import Clock
 from airsweeper.viewer.refresh import search_items
+from tests.viewer.test_app import settings
 from tests.viewer.test_search import ask, client, world
 from tests.viewer.test_search_recording import _monthly
 
@@ -142,6 +145,51 @@ def test_visible_orders(postgres) -> None:
                     assert rows == [row[:2] for row in wanted], (extra, sort)
 
     asyncio.run(read())
+
+
+def test_missing_call_lengths_page_last(postgres, tmp_path) -> None:
+    pg, dsn = postgres
+    catalogue(pg)
+    # Give the selected calls their own time window. The longest event below has the shortest
+    # audio. The encrypted search window is not a measurement, unlike the clear event fallback.
+    keys = dict(
+        pg.execute("""WITH lengths(sample, event_seconds, audio_seconds, encrypted) AS (
+        VALUES (40002,90,2,false), (40004,3,8,false), (40006,1,8,false), (40014,5,NULL,false),
+               (40008,70,NULL,true), (40010,NULL,NULL,false), (40036,NULL,NULL,false)
+    ), changed AS (
+        UPDATE hot_event e SET t=e.t+interval '1 minute', seconds=l.event_seconds,
+            encrypted=l.encrypted,
+            fields=CASE WHEN l.encrypted THEN '{"time_basis":"elapsed"}'::jsonb ELSE e.fields END
+        FROM lengths l WHERE e.kind='call' AND e.sample_start=l.sample
+        RETURNING e.id,e.sample_start,e.event_key,l.audio_seconds
+    ), audio AS (
+        UPDATE call c SET audio_seconds=e.audio_seconds FROM changed e WHERE c.event_id=e.id
+    ) SELECT sample_start,event_key FROM changed""").fetchall()
+    )
+    given = {"call_visibility": "visible", "from": "2025-01-01T00:01:00Z"}
+    # The two unmeasured calls at the same instant tie by descending item ID. Both are
+    # newer than the encrypted call, which also has no length.
+    missing = [(key, None) for key in sorted((keys[40010], keys[40036]), reverse=True)]
+    missing.append((keys[40008], None))
+    tied = [(keys[40006], 8), (keys[40004], 8)]
+    short, fallback = (keys[40002], 2), (keys[40014], 5)
+    orders = {"longest": [*tied, fallback, short], "shortest": [short, fallback, *tied]}
+
+    with TestClient(create_app(settings(tmp_path, dsn=dsn.read_text())), "http://localhost") as api:
+        for sort, measured in orders.items():
+            wanted = measured + missing
+            seen, after = [], {}
+            # One item per page forces a resume at both kinds of tie and on entry to
+            # and within the missing bucket. Allow a final empty page before completion.
+            for _ in range(len(wanted) + 1):
+                page = ask(api, filter=given, sort=sort, limit=1, **after)
+                assert len(page["items"]) <= 1, sort
+                seen.extend((row["key"], row["seconds"]) for row in page["items"])
+                if not page["after"]:
+                    break
+                after = {"after": page["after"]}
+            assert page["complete"] and not page["after"], sort
+            assert seen == wanted, sort
 
 
 def test_cancelled_batch(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
