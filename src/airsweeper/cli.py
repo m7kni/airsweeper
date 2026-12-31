@@ -413,13 +413,15 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument(
         "--single-config", type=Path, help="two one-tuner profiles for viewer control"
     )
-    command = commands.add_parser(
-        "decoder-programs", help="list local decoder programs and readers"
-    )
-    command.add_argument(
-        "mode", nargs="?", choices=("list",), help="list excluded and locally added programs"
-    )
+    command = commands.add_parser("decoder-programs", help="list or install decoder programs")
     command.add_argument("--json", action="store_true", help="write the inventory as JSON")
+    modes = command.add_subparsers(dest="mode")
+    listing = modes.add_parser("list", help="list excluded and locally added programs")
+    listing.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    fetch = modes.add_parser("fetch", help="install pinned publisher releases into /decoders")
+    fetch.add_argument("program", help="one program name or all")
+    fetch.add_argument("--input", type=Path, help="local pinned .run file for fetch sdrplay only")
+    fetch.add_argument("--accept-terms", action="store_true", help="agree without prompting")
     command = commands.add_parser("_job", parents=[shared])
     command.add_argument("kind", choices=("prepare", "examine"))
     command.add_argument("name")
@@ -1367,6 +1369,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "decoder-programs":
         from airsweeper.decoder_programs import inventory
 
+        if args.mode == "fetch":
+            from airsweeper.decoder_install import fetch_programs
+
+            return fetch_programs(args.program, accept_terms=args.accept_terms, source=args.input)
         report = inventory(extras_only=args.mode == "list")
         if args.json:
             print(json.dumps(report))
@@ -1378,6 +1384,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 if row["reason"]:
                     print(f"  {row['licence']}. {row['reason']}")
+                    print(f"  Terms: {row['terms']}")
+                    if row["download_available"]:
+                        print(f"  airsweeper decoder-programs fetch {row['program']}")
+                    elif not row["local_kit"]:
+                        print("  Manual installation: see the extra decoder guide.")
                 if row["expected_version"]:
                     print(
                         f"  Expected: {row['expected_version']}. Reported: {row['extra_version'] or 'unknown'}."
