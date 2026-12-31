@@ -442,6 +442,81 @@ def groups(world: World, where: str = "true") -> list[set[str]]:
     return [set(keys) for keys, _ in rows]
 
 
+def test_oldest_conversation_first(world: World, client: TestClient) -> None:
+    catch_up(world)
+    first = client.get(LIST, params={"sort": "oldest", "limit": 1}).json()
+    assert keys(world)["ex-lamp-one.mp3"] in members(first["items"][0]), "oldest sort ignored"
+    assert first["sort"] == "oldest"
+
+
+def test_conversation_orders_and_cursors(world: World, client: TestClient) -> None:
+    catch_up(world)
+    key = keys(world)
+    lamp, night = key["ex-lamp-one.mp3"], key["ex-night-late.mp3"]
+    shut, failed = key["encrypted-skip"], key["failed"]
+    # Four four-second turns tie two eight-second turns. Counting the extra
+    # reception or measuring elapsed time would wrongly put Lamp first.
+    world.pg.execute("UPDATE radio.call SET audio_seconds=0.5 WHERE status='failed'")
+    expected = {
+        "newest": [night, failed, shut, lamp],
+        "oldest": [lamp, shut, failed, night],
+        "longest": [night, lamp, shut, failed],
+        "shortest": [failed, shut, night, lamp],
+        "most_calls": [lamp, night, failed, shut],
+    }
+    assert client.get(LIST).json()["sort"] == "newest"
+    for order, wanted in expected.items():
+        cards = listed(client, limit=1, sort=order)
+        assert [card["key"] for card in cards] == wanted, order
+        first = client.get(LIST, params={"sort": order, "limit": 2}).json()
+        assert first["sort"] == order and first["after"]
+        for changed in (
+            {"sort": "oldest" if order == "newest" else "newest"},
+            {"sort": order, "q": "lantern"},
+        ):
+            reply = client.get(LIST, params={"after": first["after"], **changed})
+            assert reply.status_code == 409 and reply.json()["error"]["code"] == "other_search"
+    bad = client.get(LIST, params={"sort": "unknown"})
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_sort"
+
+    # The time cut leaves two matching Lamp calls (eight seconds), not four.
+    visible = json.dumps({"from": "2025-07-10T17:00:00Z", "call_visibility": "visible"})
+    cards = listed(client, limit=1, sort="longest", filter=visible)
+    assert [(card["key"], card["matching"]) for card in cards] == [
+        (night, 2),
+        (shut, 1),
+        (key["ex-lamp-three.mp3"], 2),
+    ]
+    assert [card["key"] for card in listed(client, 1, sort="most_calls", filter=visible)] == [
+        night,
+        key["ex-lamp-three.mp3"],
+        shut,
+    ]
+
+
+def test_conversation_sort_timeout(world: World, client: TestClient) -> None:
+    with world.pg.transaction():
+        world.pg.execute("LOCK radio.call IN ACCESS EXCLUSIVE MODE")
+        reply = client.get(LIST, params={"sort": "longest"})
+    assert reply.status_code == 400 and reply.json()["error"]["code"] == "sort_timeout"
+
+
+def test_regroup_expires_conversation_orders(world: World, client: TestClient) -> None:
+    catch_up(world)
+    pages = [
+        {
+            "sort": order,
+            "after": client.get(LIST, params={"sort": order, "limit": 1}).json()["after"],
+        }
+        for order in ("newest", "oldest", "longest", "shortest", "most_calls")
+    ]
+    change(client, "boundary", "start", keys(world)["ex-lamp-three.mp3"], was=None)
+    group(world)
+    for page in pages:
+        reply = client.get(LIST, params=page)
+        assert reply.status_code == 410 and reply.json()["error"]["code"] == "list_expired"
+
+
 def test_boundary_survives_regroup_and_undo(world: World, client: TestClient) -> None:
     catch_up(world)
     key = keys(world)
@@ -652,12 +727,13 @@ def test_paging_holds_while_calls_arrive(world: World, client: TestClient) -> No
     assert [members(card) for card in listed(client, 1)] == groups(world)
 
 
+@pytest.mark.parametrize("order", ["newest", "longest"])
 def test_a_new_call_does_not_move_a_card_that_is_still_to_come(
-    world: World, client: TestClient
+    world: World, client: TestClient, order: str
 ) -> None:
     """The older conversation goes on after the first page. It keeps its place in this list."""
     catch_up(world)
-    first = client.get(LIST, params={"limit": 1}).json()
+    first = client.get(LIST, params={"limit": 1, "sort": order}).json()
     more = Recording("more", "EX-Receiver-1", calls._at(16, 59), calls.CHANNEL)
     more.add("calls", "dmr", **calls.lamp(73, "five", source="EX-301"))
     load(world, more)
@@ -666,7 +742,7 @@ def test_a_new_call_does_not_move_a_card_that_is_still_to_come(
     rest = []
     after = first["after"]
     while after:
-        page = client.get(LIST, params={"limit": 1, "after": after}).json()
+        page = client.get(LIST, params={"limit": 1, "after": after, "sort": order}).json()
         rest += page["items"]
         after = page["after"]
     key = keys(world)
@@ -688,6 +764,7 @@ def test_a_match_in_a_copy_shows_its_words(world: World, client: TestClient) -> 
     )
     catch_up(world)
     [card] = listed(client, q="copper")
+    assert listed(client, q="copper", sort="longest") == [card]
     assert card["key"] == copy["key"] and copy["key"] not in members(card)
     assert (card["calls"], card["matching"]) == (4, 1)
     start, end = card["found"]["at"]

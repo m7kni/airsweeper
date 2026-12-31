@@ -51,6 +51,7 @@ Telemetry = "telemetry.md"
 Viewer = [
     { "Set up the viewer" = "viewer/setup.md" },
     { "Connect an app" = "viewer/api.md" },
+    { "Conversation order" = "viewer/conversation-order.md" },
     { "Deploy the viewer" = "viewer/deploy.md" },
     { "Edits and backup" = "viewer/edits-and-backup.md" },
     { "Everyday tasks" = "viewer/everyday-tasks.md" },

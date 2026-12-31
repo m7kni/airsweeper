@@ -264,9 +264,13 @@ OPERATIONS = {
     ),
     "POST /search/freeze": op(ref("Frozen"), body=ref("Freeze")),
     "GET /calls/conversations": op(
-        obj(**_RESULT, items=arr(ref("ConversationCard"))),
-        query=_LIST,
-        description="Omit kinds or specify only call. A conversation may regroup as calls arrive.",
+        obj(
+            **_RESULT,
+            items=arr(ref("ConversationCard")),
+            sort=enum("newest", "oldest", "longest", "shortest", "most_calls"),
+        ),
+        query=_LIST | {"sort": enum("newest", "oldest", "longest", "shortest", "most_calls")},
+        description="Omit kinds or specify only call. Keep the order. Restart on regrouping (410).",
     ),
     "GET /calls/conversations/count": op(ref("SearchCount"), query=_COUNT),
     "GET /calls/conversations/arrivals": op(ref("SearchArrivals"), query=_ARRIVALS),
