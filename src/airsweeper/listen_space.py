@@ -223,7 +223,9 @@ def read(iq, rate, mode, *, centre=1624500000, norad=None, output=None):
                 ],
                 work,
             )
-            parser = decoder_programs.configured_target("iridium-parser.py")
+            parser = decoder_programs.find(
+                "iridium-parser.py", readable_script=True
+            ) or decoder_programs.configured_target("iridium-parser.py")
             if simplex:
                 yield from listen_itl.frames(bursts, parser, work, _parse)
                 return

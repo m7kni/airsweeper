@@ -5,6 +5,9 @@ import os
 import platform
 import subprocess
 import sys
+from pathlib import Path
+
+import pytest
 
 
 def _tool(folder, name, script):
@@ -21,6 +24,7 @@ def _command(tmp_path, *options, **settings):
         env={
             "HOME": str(tmp_path),
             "PATH": str(tmp_path),
+            "AIRSWEEPER_DECODER_DIR": str(tmp_path / "extras"),
             "AUTORX_DIR": str(tmp_path / "sondes"),
             "IRIDIUM_PARSER": str(tmp_path / "invented-parser.py"),
             "OPENBLAS_NUM_THREADS": "1",
@@ -97,3 +101,69 @@ def test_sonde_inventory_uses_same_path_precedence_as_reader(tmp_path, monkeypat
     monkeypatch.setenv("AUTORX_DIR", str(sondes))
     assert iq_program("imet4") == str(selected)
     assert _inventory(_command(tmp_path, "--json"))["imet4iq"]["version"] == "2.3.4"
+
+
+def test_list_never_starts_an_extra_and_names_the_remedy(tmp_path):
+    rows = _inventory(_command(tmp_path, "list", "--json"))
+    for name in ("ardopcf", "dsd-neo"):
+        assert rows[name]["extra_state"] == "missing"
+        assert rows[name]["licence"] and rows[name]["reason"] and rows[name]["action"]
+    extras = tmp_path / "extras"
+    extras.mkdir()
+    marker = tmp_path / "ran"
+    _tool(extras, "rtl_433", f"echo unexpected > '{marker}'")
+    _tool(extras, "ardopcf", "exit 1")
+    (extras / "ardopcf.version").write_text("99.0.2\n")
+    (extras / "dsd-neo").write_text("not executable")
+    wrong = _tool(extras, "ffmpeg", "")
+    wrong.write_bytes(b"\x7fELF\x02\x01" + bytes(58))
+    (extras / "rs41mod").symlink_to(extras / "rtl_433")
+    output = _command(tmp_path, "list", "--json")
+    assert str(tmp_path) not in output and not marker.exists()
+    rows = _inventory(output)
+    assert rows["rtl_433"]["source"] == "extra" and rows["rtl_433"]["version"] is None
+    for name, state in {
+        "ardopcf": "wrong_version",
+        "dsd-neo": "not_executable",
+        "ffmpeg": "wrong_processor",
+        "rs41mod": "not_executable",
+    }.items():
+        assert rows[name]["extra_state"] == state and rows[name]["action"]
+        assert rows[name]["availability"] == "missing"
+    assert "wrong_version" in _command(tmp_path, "list")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux image executable format")
+def test_elf_library_check_without_running_the_binary(tmp_path):
+    extras = tmp_path / "extras"
+    extras.mkdir()
+    exe = extras / "ardopcf"
+    image = Path("/bin/true").read_bytes()
+    assert b"libc.so.6" in image
+    exe.write_bytes(image)
+    exe.chmod(0o700)
+    assert _inventory(_command(tmp_path, "list", "--json"))["ardopcf"]["extra_state"] == "ready"
+    exe.write_bytes(image.replace(b"libc.so.6", b"none.so.6"))
+    row = _inventory(_command(tmp_path, "list", "--json"))["ardopcf"]
+    assert row["extra_state"] == "missing_library" and row["source"] == "missing"
+
+
+def test_bounded_decoder_uses_a_private_distribution_only_when_selected(tmp_path, monkeypatch):
+    from airsweeper.listen.decoder import capture
+
+    extra = tmp_path / "extras" / "ardopcf"
+    folder = extra / "bin"
+    folder.mkdir(parents=True)
+    (extra / "data").write_text("extra")
+    _tool(folder, "ardopcf", '/bin/cat "${0%/*}/../data"')
+    _tool(tmp_path, "ardopcf", "printf installed")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(extra.parent))
+    assert capture(["ardopcf"], timeout=5).stdout == b"installed"
+    row = _inventory(_command(tmp_path, "list", "--json"))["ardopcf"]
+    assert row["source"] == "installed" and "AIRSWEEPER_PREFER_ARDOPCF" in row["action"]
+    monkeypatch.setenv("AIRSWEEPER_PREFER_ARDOPCF", "1")
+    assert capture(["ardopcf"], timeout=5).stdout == b"extra"
+    (folder / "ardopcf.version").write_text("2.0.0")
+    assert capture(["ardopcf"], timeout=5).stdout == b"installed"
+    assert os.environ["PATH"] == str(tmp_path)
