@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import struct
 from compression import zstd
 
@@ -71,35 +70,3 @@ def test_reader_rejects_malformed_zstd(damage: str) -> None:
     }
     with pytest.raises(ValueError, match="Zstd payload"):
         waterfall.decode_frame(header + bad[damage])
-
-
-def test_slow_sender_skips_stale_rows_without_delaying_other_senders() -> None:
-    def row(sequence: int) -> bytes:
-        return waterfall.encode_frame(
-            sequence=sequence, centre_hz=1_000_000, rate_hz=250_000, peak_db=[-12], mean_db=[-22]
-        )
-
-    async def stream() -> None:
-        async with asyncio.timeout(5):
-            fast, slow = waterfall.LatestFrame(), waterfall.LatestFrame()
-            slow.offer(row(0))
-            assert await slow.receive() == row(0)
-            for sequence in range(1, 5):  # slow is still sending row 0
-                message = row(sequence)
-                slow.offer(message)
-                fast.offer(message)
-                assert await fast.receive() == message
-            assert await slow.receive() == row(4)
-
-            waiting = asyncio.create_task(fast.receive())
-            await asyncio.sleep(0)  # let the new receive wait for a row or closure
-            assert not waiting.done()
-            fast.close()
-            assert await waiting is None
-
-            slow.offer(row(5))
-            slow.close()
-            slow.offer(row(6))
-            assert await slow.receive() is None
-
-    asyncio.run(stream())

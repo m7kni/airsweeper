@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any, LiteralString
 from zoneinfo import ZoneInfo
 
@@ -25,7 +25,6 @@ from airsweeper.viewer.refresh import identities as activity
 from airsweeper.viewer.refresh import summaries
 
 _MOST = 1000
-_HOUR = timedelta(hours=1)
 Span = tuple[datetime, datetime]
 
 

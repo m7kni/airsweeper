@@ -68,12 +68,5 @@ export function roleName(role, scheme) {
   return roles[role] || missing("role");
 }
 
-/** Describe the role once, even when it is already in the name of the identity. */
-export function identityUse(scheme, roles) {
-  const kind = schemeName(scheme);
-  const extra = roles.map((role) => roleName(role, scheme)).filter((name) => !kind.endsWith(` ${name}`));
-  return extra.length ? `${kind}, ${extra.join(" and ")}` : kind;
-}
-
 export const roleHeading = (role, scheme) => roleName(role, scheme).replace(/^./, (first) => first.toUpperCase());
 export const statusName = (value) => statuses[value] || missing("call status");
