@@ -834,7 +834,7 @@ The transcription settings file is separate from the sweep configuration. Choose
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `speech.backend` | inferred from the other settings | Choose `parakeet` (CPU), `http` (local server), `cohere` (verified GPU), `automatic` (unverified search) or `openvino` (grouped replica). Existing files need no change. Naming the same profile does not reprocess completed calls. |
+| `speech.backend` | inferred from the other settings | Choose `parakeet` (CPU), `http` (local server), `cohere` (verified GPU), `automatic` (unverified search), `openvino` or `nvidia` (grouped replica). Existing files need no change. Naming the same profile does not reprocess completed calls. |
 | `speech.directory` | required for CUDA and Parakeet | Local model directory for Parakeet or Cohere. |
 | `speech.ten_vad` | unset | Local TEN VAD model for pause detection on long calls. |
 | `speech.word_timestamps` | `false` | Request native Cohere word times from a compatible local model. |
@@ -891,10 +891,10 @@ GRANT UPDATE (name), DELETE ON radio.voice_profile TO viewer_edit;
 GRANT UPDATE (revision, enabled, exclude_hz, exclude_protocols) ON radio.voice_policy TO viewer_edit;
 ```
 
-### Transcribe a grouped search copy on Intel graphics
+### Transcribe a grouped search copy on Intel or NVIDIA graphics
 
 Install the `openvino` extra for the job and FFmpeg for the original MP3s. The
-model process needs its own Python 3.12 with the pins in
+model process needs its own Python 3.12. For Intel, use the pins in
 [`openvino_speech.py`](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/listen/openvino_speech.py).
 Expose one discrete Intel GPU. Under the model directory put the
 [INT8 Cohere conversion](https://huggingface.co/chadouming/cohere-transcribe-2.0-int8-ov/tree/e5a131989f2d1f2a80e09fb50d0092c1d5ec7f75)
@@ -902,10 +902,16 @@ in `cohere` and the OpenVINO GenAI INT8 export of the
 [ATC fine-tune](https://huggingface.co/jacktol/whisper-large-v3-finetuned-for-ATC/tree/d82c726fc7021239f28988126005285ee91c338e)
 in `atc`. The worker runs offline.
 
-For CUDA or OpenVINO, `speech.model` selects `cohere-transcribe-2` (default)
-or `cohere-transcribe-2-nano`. Keep the matching CUDA weights in the configured
-directory. OpenVINO reads Nano from `cohere-nano` instead of `cohere`. The
-reader expects an encoder and decoder with stacked caches and static layer,
+For NVIDIA, expose one card with native BF16 support and use the pins in
+[`cohere_batch.py`](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/cohere_batch.py).
+Set `backend = "nvidia"` in the example below. Use the original Cohere weights
+and processor, not the Intel conversion. NVIDIA leaves airband and military AM
+waiting for an Intel worker.
+
+For either backend, `speech.model` selects `cohere-transcribe-2` (default)
+or `cohere-transcribe-2-nano`. Put the matching files in `cohere` or
+`cohere-nano` under the model directory. The OpenVINO reader expects an
+encoder and decoder with stacked caches and static layer,
 head and head-width dimensions. The two models keep separate readings.
 
 For word times set `speech.word_timestamps = true` and install torchaudio
@@ -914,8 +920,13 @@ for OpenVINO, an encoder with the `word_timestamp_logits` output. Text-only
 exports cannot produce word times. Use new versions for changed CUDA settings.
 The replica resumes existing readings rather than replacing them.
 
-Stop the previous writer. Use `airsweeper listen transcribe --config speech.toml`
-without a SQLite database. The root list takes one or two audio mounts.
+Stop any worker from an older release first. Run one worker per card on one
+or more machines with `airsweeper listen transcribe --config speech.toml`
+without a SQLite database. Give each worker its own settings file. Use the
+same model and search copy, a direct PostgreSQL connection and one or two
+mounts for the same audio. Do not use transaction pooling: each claim belongs
+to one session. A stopped worker loses its claim after the call timeout plus
+30 seconds of database inactivity at most.
 
 ```toml
 [speech]
@@ -935,7 +946,7 @@ python -m airsweeper.listen.openvino_job --dsn-file writer.dsn \
 ```
 
 Repeat `--root` once for a second audio mount. The check compares existing
-readings without writing. Stop the previous writer before removing `--check 20`
+readings without writing. Add `--backend nvidia` for CUDA. Remove `--check 20`
 to catch up. Add `--watch` to poll every five minutes when idle. Use
 `--status` with the private login file alone for counts. Keep grouping the
 calls as results arrive. The job processes one reception per group and links
@@ -945,12 +956,21 @@ The watcher uses the same delays as the SQLite watcher. A single run retries
 without waiting. Invalid audio stops retries until the stored MP3 path changes.
 Restarting resumes unfinished work. Automatic words can be wrong.
 
+An incomplete `--check` exits with an error. Its per-model summary counts
+`failures` and shows the reasons that occurred: `missing_audio`, `invalid_audio`,
+`invalid_response` or `timeout`. It does not list individual calls.
+
+Queue totals are shared across workers. With telemetry
+enabled, use the `queue` role from one status command for totals. The
+`openvino` and `nvidia` roles report calls completed by each worker since
+startup, speed and card memory. Do not add the queue total to worker counts.
+
 #### Run the Intel job in Docker
 
 Use an amd64 Linux host with Docker Compose, one supported discrete Intel GPU
 and the [grouped search database](#search-a-private-copy) in Docker. This is
 an alternative to installing the job and model environments above. Stop the
-previous writer before comparing readings. Do not run two watchers.
+previous writer before comparing readings. Run only one watcher on this card.
 
 From the checkout root, build the model tool. Use a trusted directory outside
 the checkout, with room for the checkpoints, conversion and temporary files.
@@ -979,6 +999,12 @@ For another export choose a new directory rather than overwriting the old one.
 Use a non-root account that can read both audio directories. Set the two prefixes
 to the corresponding paths **as stored in the database**. If you have one audio
 folder, use an empty readable directory and an unused prefix for the second.
+
+For either worker, copy sealed harvest results with their directory structure
+intact. Include each matching `manifest.json` beside its `audio` directory.
+Copying just the MP3 files can give `invalid_audio` because the worker cannot
+verify them against the manifest.
+
 Set `SPEECH_DSN` to the private search writer file, not the connection string.
 Use `host=speech-postgres` in that file for the network alias below. Replace the
 example paths, render node and database container name with yours.
@@ -1027,6 +1053,76 @@ To go back, pause the updater, run `speech stop speech-intel`, export
 `SPEECH_IMAGE` with the previous image including its digest and restore the
 matching `SPEECH_MODELS` path. Repeat the comparison and start commands.
 Alternatively leave the container stopped and restart the previous writer.
+
+#### Run the NVIDIA job in Docker
+
+Use an amd64 Linux host with the NVIDIA Container Toolkit, a driver for CUDA
+13 and one card with native BF16. The image contains the worker but no Torch,
+CUDA libraries or weights. Build it from the checkout root and run its offline
+check without a card, mounts or database:
+
+```sh
+export SPEECH_NVIDIA_IMAGE=speech-nvidia:local
+docker build --platform linux/amd64 -f deploy/speech/Dockerfile --target nvidia -t "$SPEECH_NVIDIA_IMAGE" .
+docker run --rm --network none "$SPEECH_NVIDIA_IMAGE" --smoke
+```
+
+Choose one model. The default is Cohere Transcribe 2. For the smaller
+[Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/tree/d99838e261282b5198596c33d7a106ca66230ff0),
+set `SPEECH_NVIDIA_MODEL=cohere-transcribe-2-nano` instead. Both use Apache 2.0.
+Use a trusted, private directory on a disk with room for the model, Python
+packages and temporary downloads. Do not share it with the Intel job.
+
+```sh
+export SPEECH_UID=$(id -u) SPEECH_GID=$(id -g)
+export SPEECH_NVIDIA_MODEL=cohere-transcribe-2
+export SPEECH_NVIDIA_MODELS="$HOME/speech-data/nvidia"
+mkdir -p -m 700 "$SPEECH_NVIDIA_MODELS"
+```
+
+Read the NVIDIA software licence agreements and their supplements for the
+[CUDA Toolkit](https://docs.nvidia.com/cuda/archive/13.2.2/eula/index.html)
+(including the terms shipped with NVSHMEM),
+[cuDNN](https://docs.nvidia.com/deeplearning/cudnn/backend/latest/reference/eula.html)
+and [cuSPARSELt](https://docs.nvidia.com/cuda/cusparselt/license.html).
+Only run this setup command if you accept those terms. It needs internet
+access to PyPI and Hugging Face, but no audio, database or card.
+
+```sh
+docker run --rm --user "$SPEECH_UID:$SPEECH_GID" \
+  -v "$SPEECH_NVIDIA_MODELS:/models" --entrypoint /opt/job/bin/python \
+  "$SPEECH_NVIDIA_IMAGE" nvidia_runtime.py --accept-nvidia-licences --model "$SPEECH_NVIDIA_MODEL"
+```
+
+Setup checks the pinned hashes, package versions and word alignment before it
+makes the set available as `current`. Repeat the command after an interruption.
+It checks an existing set without downloading again. Protect the whole directory:
+it contains executable code and its local checksum receipt. For a new model,
+changed runtime or failed checksum, prepare a new directory. Keep the previous
+image and matching directory together for rollback.
+
+Set the two audio directories, stored prefixes and private `SPEECH_DSN` file
+as in [the Intel instructions](#run-the-intel-job-in-docker). No render node
+is needed. Set `SPEECH_NVIDIA_DEVICE` to the card index if it is not `0`.
+To run both workers, include `-f deploy/speech/compose.yml` before the NVIDIA
+file in the function below. Join only the database to the internal network
+as above after creating the service. Do not connect it twice.
+
+```sh
+speech() { docker compose -p speech -f deploy/speech/compose.nvidia.yml "$@"; }
+speech create speech-nvidia
+# Join the database here if it is not already on speech_speech-db.
+speech run --rm speech-nvidia --status
+speech run --rm speech-nvidia --check 20 --model "$SPEECH_NVIDIA_MODEL"
+speech up -d speech-nvidia
+```
+
+The worker reads the setup directory read-only and never installs anything.
+Before taking work it checks the runtime and model again, then checks the
+card, native BF16 and free memory. Leave space for inference beyond the
+weights. For word times, add `--word-timestamps` to the service command.
+Airband work waits for an Intel worker. Count the shared queue once with
+`--status`, not once per card.
 
 ## Search a private copy
 

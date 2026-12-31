@@ -20,10 +20,9 @@ airsweeper runs these as separate programs, or loads them as separate libraries.
 
 | Package | Used for | Licence |
 | --- | --- | --- |
-| `rtl-433` | household sensors, remote controls, tyre sensors and meters | GPL-2.0-or-later |
 | `rtl-sdr`, `librtlsdr0` | RTL-SDR sticks | GPL-2.0-or-later |
 | `libairspy0` | Airspy R2 and Mini | BSD-3-Clause and GPL-2.0-or-later parts |
-| `libsoapysdr0.8` | bladeRF reception and `rtl-433` | BSL-1.0 |
+| `libsoapysdr0.8` | bladeRF reception | BSL-1.0 |
 | `soapysdr0.8-module-bladerf`, `libbladerf2` | bladeRF module and host library | LGPL-2.1-or-later |
 | `libusb-1.0-0` | USB | LGPL-2.1-or-later |
 | `libmp3lame0` | MP3 encoder, loaded by FFmpeg | LGPL-2.0-or-later |
@@ -33,7 +32,7 @@ airsweeper runs these as separate programs, or loads them as separate libraries.
 
 The base is the official Python image on Debian 13, with Debian's own packages and licences.
 
-Every release has the file `debian-sources.tar` attached: the Debian source packages of the rows above and the FFmpeg source, in the versions that the image holds.
+For the base image, see `debian-sources.tar` on the application release: the Debian source packages of the rows above and the FFmpeg source, in the versions that the image holds.
 
 ### Offline decoders built from source
 
@@ -79,16 +78,33 @@ use the MIT licence. Neither is bundled in the application image.
 
 The viewer ships the unmodified main and worker modules from [MapLibre GL JS 6.23.1](https://github.com/maplibre/maplibre-gl-js/releases/tag/v6.23.1) (BSD-3-Clause). The release archive `dist.zip` has SHA-256 `d53d30e7a87847a9a68e9ec5fe6cdfe23e9432bd73c6c4e4612366f905b19acd`. The [notices](src/airsweeper/viewer/static/vendor/maplibre-LICENSE) include the licence texts for code in both source maps, using the release lockfile for versions and the upstream licence files for terms. For MLT we use the MIT option. No map data ships with the viewer.
 
-## Optional decoder bundle
+## Decoder bundle in the image
 
-The [decoder notices and source map](deploy/decoder-sources/notices/README.md)
-cover proposed additions for amd64 and arm64, not the contents of the released
-image. The map separates the Ubuntu decoder runtime from the Debian base above.
-It also explains which builds cannot be redistributed on the available evidence.
+[Download the corresponding source for set 20261231-7](https://github.com/m7kni/airsweeper/releases/tag/decoder-sources-20261231-7)
+for Linux amd64 and arm64. Use the attached tar file, not GitHub's automatic
+source snapshot or `debian-sources.tar`. The [decoder notices and source map](deploy/decoder-sources/notices/README.md)
+explain how to check the archive and find the licences, changes and build instructions.
+The image licence label summarises principal terms across separate components.
+It does not list every file licence or apply every term to every program.
+
+The image copies the programs into `/opt/decoders` with their own Ubuntu runtime.
+The sensor reader `rtl_433` replaces Debian's program and omits OpenSSL.
+`ffmpeg-video` is a GPL build, separate from the LGPL audio build above.
+SatDump uses Debian's Roboto Medium (Apache-2.0) instead of the patched font.
+The [voice builds](deploy/decoder-sources/notices/README.md#voice-programs)
+replace four GPL v2 only D-STAR files and omit the restricted TETRA tables.
 
 ## Decoders supplied by the operator
 
-None of these programs ships in the image. See the [local build recipes](docs/operator-decoders.md)
+Run `airsweeper decoder-programs list` to check exclusions and local additions.
+The image omits `ardopcf` because redistribution rights for parts of the FFT port
+and web server are unclear. The reference `dsd-neo` includes BCH code with a
+commercial use restriction. See the [component terms](deploy/decoder-sources/notices/README.md#left-out).
+Only supply a trusted build if you have the rights you need. Mount the folder
+read-only at `/decoders`. A version match does not establish permission to use
+or distribute a program.
+
+The following three programs also run outside the supplied set. See the [local build recipes](docs/operator-decoders.md)
 for pinned sources, dependency checks and the reader's choice of program.
 
 - Redsea has an [MIT licence](https://github.com/windytan/redsea/blob/4cc27df9939798e800c4ff7cb484be6d9bf68b4d/LICENSE),
@@ -135,22 +151,22 @@ Neither ships with airsweeper.
 
 Detectors were written from published standards and descriptions. Where a value could only be found in another open decoder, the docstring of that module names it. No code was copied from those decoders.
 
-## Optional offline voice tools
+## Other offline builds
 
-These run separately on the operator's machine. The image includes none of their binaries or libraries, apart from LAME and its own small build of FFmpeg, both described above.
-
-The optional Linux launcher source in `tools/dsd-pool.cpp` is ISC. The local build links it
-with the operator's own DSD-FME objects. Some revisions include both GPL-2.0-only D-STAR files
-and GPL-3.0-or-later error correction in `src/fec.c`. No combined binary is distributed.
+These upstream notes are for operators choosing their own builds. They do not
+identify the versions or terms of the [decoder bundle in the image](#decoder-bundle-in-the-image).
+The Linux launcher source in `tools/dsd-pool.cpp` is ISC. Linking it with
+unpatched DSD-FME objects can combine GPL v2 only D-STAR code with GPL v3
+error correction. Do not assume the result can be redistributed.
 
 | Program | Purpose | Upstream terms |
 | --- | --- | --- |
 | [dsd-fme](https://github.com/lwvmobile/dsd-fme/blob/audio_work/COPYRIGHT) | Digital voice, call WAVs and frame dumps | ISC and GPL-2.0 for the named D-STAR files. See upstream for the other components of a particular build. |
 | [dsd-neo](https://github.com/arancormonk/dsd-neo/blob/main/COPYRIGHT) | Optional separate Fusion voice reader | GPL-3.0-or-later for project contributions. See upstream notices for component terms. |
 | [mbelib](https://github.com/lwvmobile/mbelib/blob/master/COPYRIGHT) | IMBE and AMBE vocoder used by dsd-fme | ISC. The [patent notice](https://github.com/lwvmobile/mbelib/blob/master/README.md) advises checking restrictions on compiled code before building or using it. |
-| [mbelib-neo](https://github.com/arancormonk/mbelib-neo) | AMBE and IMBE synthesis in the separate local decoder | GPL-2.0-or-later contributions and retained ISC notices. See upstream for the patent review and TETRA table restrictions. No linked binary is distributed. |
+| [mbelib-neo](https://github.com/arancormonk/mbelib-neo) | AMBE and IMBE synthesis in the separate local decoder | GPL-2.0-or-later contributions and retained ISC notices. See upstream for the patent review and TETRA table restrictions. The image uses a trimmed static build, not the full upstream library. |
 | [Codec2](https://github.com/drowe67/codec2) | M17 voice, optional FreeDV modem test | LGPL-2.1 |
-| [multimon-ng](https://github.com/EliasOenal/multimon-ng) | Optional external POCSAG and FLEX_NEXT reader | GPL-2.0 |
+| [multimon-ng](https://github.com/EliasOenal/multimon-ng) | Optional external POCSAG and FLEX_NEXT reader | Check file headers as well as COPYING. FLEX_NEXT requires GPL-3.0-or-later. |
 | [FFmpeg](https://ffmpeg.org/legal.html) | Audio encoding | LGPL-2.1 or later, or GPL depending on the build. Check the configuration and the external libraries in the installed version. |
 | [dumpvdl2 2.7.0](https://github.com/szpajder/dumpvdl2/tree/v2.7.0#license) | Offline VDL Mode 2 burst lengths | GPL-3.0-or-later |
 | [dumphfdl 1.7.0](https://github.com/szpajder/dumphfdl/tree/v1.7.0#license) | Offline HF data link bit rates | GPL-3.0-or-later |
@@ -162,17 +178,18 @@ and GPL-3.0-or-later error correction in `src/fec.c`. No combined binary is dist
 | [inmarsat-sniffer](https://github.com/alphafox02/inmarsat-sniffer/tree/015c64dab8f496f3f5fe8b04360c3956ebe334b6#license) | Public SafetyNET header measurements | GPL-3.0-or-later, with MIT DSP code |
 | [SatDump](https://github.com/SatDump/SatDump) | Optional weather imagery, ORBCOMM STX and Inmarsat-C demodulation | [GPL-3.0](https://github.com/SatDump/SatDump/blob/master/LICENSE) |
 | [gr-satellites](https://github.com/daniestevez/gr-satellites) | Optional SatYAML telemetry deframers | GPL-3.0 |
-| [gr-iridium](https://github.com/muccc/gr-iridium) and [iridium-toolkit](https://github.com/muccc/iridium-toolkit) | Optional broadcast signalling extraction | GPL-3.0 or later on the C++ blocks, no grant established for the extractor script. The toolkit uses BSD-2-Clause with file exceptions. |
+| [gr-iridium](https://github.com/muccc/gr-iridium) and [iridium-toolkit](https://github.com/muccc/iridium-toolkit) | Optional broadcast signalling extraction | GPL v3 in the gr-iridium project manifest, GPL-3.0-or-later on the C++ blocks. The toolkit uses BSD-2-Clause with file exceptions. |
 | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) and [RS](https://github.com/rs1729/RS) | Separate radiosonde decoders. The IQ adapters use `imet4iq`, `imet54mod`, `lms6Xmod` and `meisei100mod` from [auto_rx 1.9.1](https://github.com/projecthorus/radiosonde_auto_rx/blob/v1.9.1/LICENSE) | GPL-3.0 |
 | [LAME](https://lame.sourceforge.io/) | MP3 encoder used by FFmpeg | LGPL |
 
-A copyright licence alone does not establish permission to use patented technology in every jurisdiction. Apart from FFmpeg and LAME in the image, the operator chooses and installs the decoder and codec builds after checking the applicable rights. The public image makes no assumption about patent expiry.
+A copyright licence alone does not establish permission to use patented technology in every jurisdiction. Check the applicable rights for both supplied and local decoder and codec builds. The public image makes no assumption about patent expiry.
 
-Wire formats follow the references in the four-level FSK and HDLC detectors, the [M17 specification](https://spec.m17project.org/files/M17_spec.pdf), and the [APRS specification](https://www.aprs.org/doc/APRS101.PDF). For interoperability the reader also uses the published X2 sync patterns and output formats of dsd-fme and the YSF report format documented by [YSFGateway](https://github.com/g4klx/YSFClients/blob/master/YSFGateway/GPS.cpp) (GPL-2.0 or later). No source from those projects is included.
+Wire formats follow the references in the four-level FSK and HDLC detectors, the [M17 specification](https://spec.m17project.org/files/M17_spec.pdf), and the [APRS specification](https://www.aprs.org/doc/APRS101.PDF). For interoperability the reader also uses the published X2 sync patterns and output formats of dsd-fme and the YSF report format documented by [YSFGateway](https://github.com/g4klx/YSFClients/blob/master/YSFGateway/GPS.cpp) (GPL-2.0 or later). Those format references do not describe the separate decoder builds.
 
 ### Operator build of standalone DSD-neo on Linux
 
-Keep this build outside the airsweeper checkout and image. These are source pins,
+Keep this build outside the airsweeper checkout and image. The example below uses a
+different revision from the excluded reference build. These are source pins,
 not permission to distribute a build. Read the [DSD-neo licensing review](https://github.com/arancormonk/dsd-neo/blob/13b014fbd62c0a6e4a2d26e888c085f89e3a7bea/legal/status.md)
 and [mbelib-neo licensing review](https://github.com/arancormonk/mbelib-neo/blob/4fd42bd0fe379c4cbef8ab7b5a8b6a06c5e11385/legal/status.md)
 first. Both leave questions open, including permission to redistribute the TETRA tables.

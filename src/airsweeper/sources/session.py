@@ -23,6 +23,8 @@ class SessionConfig:
     centre_hz: int
     rate_hz: int
     gain: float
+    # Callback queue policy, not part of the applied tuning.
+    recording_buffer: bool = field(default=False, kw_only=True, compare=False)
 
 
 @dataclass(frozen=True, slots=True, eq=False)

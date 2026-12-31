@@ -89,6 +89,14 @@ install -m 755 ardopcf_amd64_Linux_64 decoders/ardopcf
 
 For a distribution, use `decoders/NAME/bin/NAME`, with its own data and libraries beside `bin`. Set the executable's run path to `$ORIGIN/../lib`, not a service-wide library path. An adjacent `NAME.version` can record the exact version you checked. Without it the version is unknown. A receipt is not a signature.
 
+### Choose a sensor decoder
+
+A ready `decoders/rtl_433` takes priority over the image's copy without an environment setting. Different builds can give different sensor results. To keep using the image's copy, move any extra `rtl_433` and its receipt out of the mounted folder before upgrading.
+
+To use your own trusted Linux build, run `install -m 755 rtl_433 decoders/rtl_433`. Check `decoder-programs list --json` for `source` and `version`. The check never runs the extra program. Its version is unknown unless you supply `decoders/rtl_433.version`.
+
+If the extra is absent or fails the file checks, `source` shows `installed`. The bundled build at `c7b4bc9a` reports `25.12`. For the full revision and the checksums for both architectures, see `/usr/share/doc/airsweeper/decoder-manifest.json` in the image.
+
 ### Build DSD-neo for local use
 
 The publisher's Linux AppImages are not a verified command-line build at the required revision. Check the [component terms](https://github.com/arancormonk/dsd-neo/blob/56d5405c2af950d1ed4210a639c648fbb45b15b5/COPYRIGHT), including non-commercial restrictions, before building. On a clean Debian trixie system matching the image processor, install `git`, `build-essential`, `cmake`, `pkg-config`, `libssl-dev` and `libsndfile1-dev`. Start beside `decoders`:
@@ -116,4 +124,4 @@ Check with `decoder-programs list` in the image, not on the build machine. For `
 
 ## After an image update
 
-Keep the folder and run the read-only check again with the new image. Follow the action for each program. The installer checks the checksum before writing and never upgrades an existing copy. Move an incompatible copy aside before installing a replacement. An included copy wins unless you set the override shown by `list`, for example `AIRSWEEPER_PREFER_RTL_433=1`. Recreate the service after changing its mounts or environment.
+Keep the folder and run the read-only check again with the new image. Follow the action for each program. The installer checks the checksum before writing and never upgrades an existing copy. Move an incompatible copy aside before installing a replacement. For programs other than `rtl_433`, an included copy wins unless you set the override shown by `list`, for example `AIRSWEEPER_PREFER_FFMPEG=1`. Recreate the service after changing its mounts or environment.

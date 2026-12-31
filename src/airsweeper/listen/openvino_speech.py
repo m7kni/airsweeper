@@ -6,13 +6,14 @@
 #   "torch @ https://download-r2.pytorch.org/whl/cpu/torch-2.16.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=3fbb45061f100b1ecc181ae0f4cae84f485569b51b59d069dff1127e2afb199e",
 # ]
 # ///
-"""One offline OpenVINO INT8 model per process. Only the processor needs CPU Torch."""
+"""One offline speech model per process. The default OpenVINO reader uses CPU Torch."""
 
 import importlib
 import json
 import math
 import os
 import re
+import runpy
 import sys
 from collections import Counter
 from pathlib import Path
@@ -248,6 +249,68 @@ def load(model, directory, *, word_timestamps=False):
     raise ValueError
 
 
+class DeviceFailure(Exception):
+    """A fixed wire code, never a native diagnostic or a failed call."""
+
+
+class Nvidia:
+    """Keep the SQLite Cohere decoder warm for a sequence of replica windows."""
+
+    def __init__(self, model, directory, *, word_timestamps=False):
+        if model not in ("cohere-transcribe-2", "cohere-transcribe-2-nano"):
+            raise ValueError
+        self.torch = torch = importlib.import_module("torch")
+        if torch.cuda.device_count() != 1 or not torch.cuda.is_bf16_supported(
+            including_emulation=False
+        ):
+            raise DeviceFailure("card")
+        torch.set_num_threads(1)
+        if word_timestamps:
+            importlib.import_module("torchaudio")
+        self.words = word_timestamps
+        # -I excludes the source tree. Load only the sibling shipped with this script.
+        self.decode = runpy.run_path(str(Path(__file__).parents[1] / "cohere_batch.py"))["decode"]
+        root = directory / ("cohere-nano" if model.endswith("-nano") else "cohere")
+        transformers = importlib.import_module("transformers")
+        self.processor = transformers.AutoProcessor.from_pretrained(root, local_files_only=True)
+        try:
+            self.model = transformers.AutoModelForSpeechSeq2Seq.from_pretrained(
+                root,
+                device_map="cuda",
+                dtype=torch.bfloat16,
+                use_kernels=False,
+                local_files_only=True,
+            ).eval()
+        except torch.cuda.OutOfMemoryError as error:
+            raise DeviceFailure("memory") from error
+
+    def __call__(self, audio):
+        try:
+            with self.torch.inference_mode():
+                [result] = self.decode(
+                    self.model, self.processor, [audio], self.torch, word_timestamps=self.words
+                )
+        except self.torch.cuda.OutOfMemoryError as error:
+            raise DeviceFailure("memory") from error
+        except RuntimeError as error:
+            raise DeviceFailure("device") from error
+        text = _checked(result["text"], len(audio) / RATE)
+        if not text:
+            return "", []
+        if not result["complete"]:
+            raise ValueError
+        spans = result["words"] if self.words else [result]
+        return text, [
+            {
+                "text": part["text"],
+                "start": part["start"],
+                "end": part["end"],
+                "confidence": result["confidence"],
+            }
+            for part in spans
+        ]
+
+
 def run(model, source, replies, fdinfo=Path("/proc/self/fdinfo")):
     print('{"ready":true}', file=replies, flush=True)
     while header := source.read(4):
@@ -258,7 +321,12 @@ def run(model, source, replies, fdinfo=Path("/proc/self/fdinfo")):
             if len(header) != 4 or len(data) != size or not size or not np.isfinite(audio).all():
                 raise ValueError
             text, segments = model(audio)
-            row = {"text": text, "segments": segments, "gpu_mib": _gpu_mib(fdinfo)}
+            memory = (
+                model.torch.cuda.memory_reserved() / 2**20
+                if isinstance(model, Nvidia)
+                else _gpu_mib(fdinfo)
+            )
+            row = {"text": text, "segments": segments, "gpu_mib": memory}
             reply = json.dumps(row, allow_nan=False)
         except INVALID:
             reply = '{"failure":"invalid_response"}'
@@ -273,10 +341,10 @@ if __name__ == "__main__":
     with os.fdopen(os.dup(1), "w", encoding="utf-8") as wire, open(os.devnull, "wb") as null:
         os.dup2(null.fileno(), 1)
         os.dup2(null.fileno(), 2)
-        run(
-            load(
-                sys.argv[1], Path(sys.argv[2]), word_timestamps="--word-timestamps" in sys.argv[3:]
-            ),
-            sys.stdin.buffer,
-            wire,
-        )
+        loader = Nvidia if sys.argv[1] == "--nvidia" else load
+        args = sys.argv[2:] if loader is Nvidia else sys.argv[1:]
+        try:
+            reader = loader(args[0], Path(args[1]), word_timestamps="--word-timestamps" in args[2:])
+            run(reader, sys.stdin.buffer, wire)
+        except DeviceFailure as error:
+            print(json.dumps({"failure": str(error)}), file=wire, flush=True)
