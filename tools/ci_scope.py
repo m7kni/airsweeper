@@ -108,6 +108,7 @@ BENCH = {
     "cli",
     "config",
     "dab_fic",
+    "decoder_extra",
     "decoder_process",
     "decoder_programs",
     "diagnostics",
