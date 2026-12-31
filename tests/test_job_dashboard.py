@@ -99,11 +99,19 @@ def _sample_series():
             ("passes_open", opened),
             ("passes_left", left),
             ("progress_seconds", progress),
+            ("files_waiting", left),
+            ("seconds_waiting", 2 * left),
+            ("finish_seconds", 800 + left),
         ):
             yield {
                 "series": "radio_harvest_" + key + labels,
                 "values": "_ " * (11 if old else 12) + str(value),
             }
+    for key in ("files_waiting", "seconds_waiting", "finish_time_seconds"):
+        yield {
+            "series": "radio_job_" + key + _labels(radio_program="example", radio_node="green"),
+            "values": "_ " * 12 + "999",
+        }
     # The short worker exits before its first periodic export. It flushes at 10m,
     # then goes stale. The long worker exports before and within the window.
     hist = "stage_duration_seconds"
@@ -232,6 +240,9 @@ def _prometheus_cases(queries):
         case("hl-delivery", [(_labels(**sdk, otel_component_type="otlp_http_span_exporter"), 5)]),
         case("hl-delivery", [(_labels(**sdk), 8)], "B"),
         case("hl-delivery", [(_labels(**sdk), 9)], "C"),
+        case("ov-files-waiting", [("{}", 29)]),
+        case("ov-input-remaining", [("{}", 42)]),
+        case("ov-eta", [("{}", 815000)]),
         case("harvest-passes", [("{}", 15)]),
         case("harvest-passes", [("{}", 5)], "B"),
         case("harvest-passes", [("{}", 21)], "C"),
@@ -277,7 +288,22 @@ def _prometheus_cases(queries):
         case("hl-job-errors", [(_labels(radio_program="example"), 1)]),
         case("st-reader-elapsed", [(_labels(radio_program="example", radio_decoder="dmr"), 23)]),
         *[
-            case(panel, [(f"radio_job_{metric}" + main, value)], ref)
+            case(
+                panel,
+                [(f"radio_job_{metric}" + main, value)]
+                + (
+                    [
+                        (
+                            "radio_job_files_waiting"
+                            + _labels(radio_program="example", radio_node="green"),
+                            999,
+                        )
+                    ]
+                    if metric == "files_waiting"
+                    else []
+                ),
+                ref,
+            )
             for panel, ref, metric, value in _GAUGE_PANELS
         ],
     ]
