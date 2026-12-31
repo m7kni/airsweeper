@@ -1,13 +1,16 @@
 """Exercise the viewer CLI up to the socket, then make requests in process."""
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 import uvicorn
+from jsonschema import Draft202012Validator
 from starlette.testclient import TestClient
 from starlette.types import ASGIApp
 
-from airsweeper import cli
+from airsweeper import cli, decoder_extra
 from airsweeper.viewer import files
 from tests.viewer.test_app import NOWHERE, extra
 
@@ -125,6 +128,60 @@ def test_extra_decoder_inventory_requires_owner(tmp_path: Path, monkeypatch: pyt
         assert client.head(path).status_code == 200
         assert client.get(path).status_code == 200
         assert client.post(path, json={}, headers=ORIGIN).status_code == 405
+
+
+def test_extra_decoder_inventory_shares_nonblocking_private_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    api = "/api/v1/operations/decoders"
+    extras = tmp_path / "extras"
+    extras.mkdir()
+    launcher = extras / "multimon-ng"
+    launcher.write_text("#!/bin/sh\nexit 1\n")
+    launcher.chmod(0o700)
+    (extras / "multimon-ng.version").write_text("12.34\n")
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(extras))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    started, finished = Event(), Event()
+    checks = []
+    inspect = decoder_extra.inspect
+
+    def held(name: str, *, script: bool = False):
+        if name == "multimon-ng":
+            checks.append(name)
+            started.set()
+            assert finished.wait(10), "Inspection held up other viewer requests"
+        return inspect(name, script=script)
+
+    monkeypatch.setattr(decoder_extra, "inspect", held)
+    app = _start(tmp_path, monkeypatch, PROXY)
+    with _client(app) as client, ThreadPoolExecutor(2) as workers:
+        client.headers["X-Viewer"] = "operator"
+        first = workers.submit(client.get, api)
+        try:
+            assert started.wait(5)
+            second = workers.submit(client.get, api)
+            assert client.get("/healthz").status_code == 200 and not first.done()
+        finally:
+            finished.set()
+        reply = first.result(5)
+        report = reply.json()
+        assert reply.status_code == 200 and reply.headers["cache-control"] == "no-store"
+        assert second.result(5).json() == client.get(api).json() == report
+        assert checks == ["multimon-ng"]
+        assert client.get(api, params={"program": "invented"}).status_code == 400
+        assert str(extras) not in reply.text and "12.34" not in reply.text
+        [flex] = [one for one in report["programs"] if one["program"] == "multimon-ng"]
+        assert flex == {
+            "program": "multimon-ng",
+            "readers": ["packet-flex", "viewer-flex"],
+            "source": "extra",
+            "extra_state": "ready",
+            "action": "No action needed.",
+        }
+        spec = client.get("/api/v1/openapi.json").json()["paths"][api]["get"]
+        schema = spec["responses"]["200"]["content"]["application/json"]["schema"]
+        Draft202012Validator(schema).validate(report)
 
 
 def test_local_maintenance_checks_database_settings_with_auth(tmp_path: Path, capsys):

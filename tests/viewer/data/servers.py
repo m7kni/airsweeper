@@ -135,6 +135,7 @@ def viewer(
     edit: str | None = None,
     copies: Path | None = None,
     listener: socket.socket | None = None,
+    env: dict[str, str] | None = None,
 ) -> Generator[str]:
     """Run "airsweeper viewer" on a free port, with "more" settings. Gives its address, with a slash.
 
@@ -155,6 +156,7 @@ def viewer(
     if copies:
         text += f"copies = '{copies}'\n"
     environment = {k: v for k, v in os.environ.items() if not k.startswith("AIRSWEEPER_")}
+    environment.update(env or {})
     options = ["--config", str(config)]
     log_path = folder / "viewer.log"
     # Reserve the port through migration and exec. Unless restarting, let Uvicorn

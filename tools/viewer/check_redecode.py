@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -27,6 +28,14 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
         folder = Path(name)
         root = folder / "sets"
         root.mkdir()
+        extras = folder / "extras"
+        extras.mkdir()
+        # A valid launcher must be inspected without running it, even if preferred.
+        flex = extras / "multimon-ng"
+        ran = folder / "ran"
+        flex.write_text(f"#!/bin/sh\n: > {shlex.quote(str(ran))}\nexit 1\n")
+        flex.chmod(0o700)
+        (extras / "ardopcf").write_text("not executable\n")
         dsn = viewer.pg.info.dsn
         settings = SimpleNamespace(read_dsn=dsn, edit_dsn=dsn)
         world = cast(World, SimpleNamespace(pg=viewer.pg, folder=folder, settings=settings))
@@ -81,7 +90,6 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
                 expect(on.get_by_role("button", name="Run decoder")).to_be_disabled()
                 expect(on.get_by_text("A spectrum shows levels", exact=False)).to_be_visible()
                 on.goto("about:blank")
-            open_section(on, env, key)
 
             def focus(control: Locator) -> None:
                 if not control.evaluate("el => el === document.activeElement"):
@@ -101,6 +109,37 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
                     on.keyboard.type(value)
                 else:
                     control.fill(value)
+
+            viewport = on.viewport_size
+            assert viewport
+            on.set_viewport_size({"width": 320, "height": 800})
+            on.goto(env.url + "#/recordings?tab=operations")
+            inventory = on.get_by_role("region", name="Extra decoders")
+            summary = inventory.get_by_text("Extra decoder status", exact=True)
+            press(summary)
+            rows = inventory.get_by_role("list", name="Extra decoder status").get_by_role(
+                "listitem"
+            )
+            expect(rows.filter(has_text="ardopcf")).to_contain_text("Not executable")
+            expect(rows.filter(has_text="ardopcf")).to_contain_text("listen-ardop")
+            expect(rows.filter(has_text="multimon-ng")).to_contain_text("viewer-flex")
+            expect(inventory.get_by_role("status")).to_contain_text("on this viewer")
+            if keys:
+                expect(summary).to_be_focused()
+            assert inventory.evaluate(
+                "el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth + 1"
+            ), "Extra decoder status does not fit the mobile viewport"
+            on.set_viewport_size(viewport)
+
+            open_section(on, env, key)
+            press(on.get_by_text("FLEX extra decoder status", exact=True))
+            related = on.get_by_role("list", name="FLEX extra decoder status").get_by_role(
+                "listitem"
+            )
+            expect(related).to_contain_text("multimon-ng: Ready · Using the extra copy")
+            expect(related).to_have_count(1)
+            assert not ran.exists(), "Status checking ran the extra program"
+            print("Extra decoder states shown beside affected readers at 320 px and beside FLEX")
 
             launch = on.get_by_role("button", name="Run decoder")
             listen = on.get_by_role("button", name="New listen")
@@ -208,7 +247,10 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
         path = "keyboard" if keys else "check"
         shots = os.environ.get("REDECODE_SHOTS")
         shot = Path(shots) / f"comparison-{viewer.theme}-{path}.png" if shots else None
-        with servers.viewer(folder, servers.as_reader(dsn), options, edit=dsn) as url:
+        extra_env = {"AIRSWEEPER_DECODER_DIR": str(extras), "AIRSWEEPER_PREFER_MULTIMON_NG": "1"}
+        with servers.viewer(
+            folder, servers.as_reader(dsn), options, edit=dsn, env=extra_env
+        ) as url:
             _run(run, path, browser, Viewer(url, viewer.theme, viewer.pg), shot)
 
 

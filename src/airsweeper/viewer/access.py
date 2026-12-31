@@ -48,6 +48,8 @@ def _group(path: str) -> str:
     match path.split("/"):
         case ["live" | "pictures" | "redecode" as group, *_]:
             return group
+        case ["operations", "decoders"]:
+            return "decoder_inventory"
         case ["rules" | "alerts" as group, "preview"]:
             return group
         case ["meaning", "query"]:
@@ -66,7 +68,7 @@ def _action(method: str, group: str) -> Action:
         return Action.LIVE
     if group == "meaning":
         return Action.EMBED
-    if method not in ("GET", "HEAD"):
+    if group == "decoder_inventory" or method not in ("GET", "HEAD"):
         return Action.WRITE
     return Action.PLAY if group == "audio" else Action.BROWSE
 

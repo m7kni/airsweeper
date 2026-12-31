@@ -1,6 +1,7 @@
 // Operator controls live beside the recording and processing tabs.
 import { get, send } from "../../core/api.js";
 import { h } from "../../core/dom.js";
+import { extraDecoders } from "../../core/extra-decoders.js";
 import { button, facts } from "../../core/parts.js";
 import { region } from "../../core/states.js";
 import { toast } from "../../core/toast.js";
@@ -31,6 +32,7 @@ export function operations(view, ctx) {
   view.append(h("div", { class: "acts" }, h("h2", {}, "Radio fleet"), button("Refresh radios", fleet.reload)), fleet.node);
   fleet.reload();
   queues(view, ctx);
+  view.append(h("section", { class: "card", "aria-label": "Extra decoders" }, extraDecoders(ctx.signal)));
 }
 
 const labels = { viewer: "Viewer", harvest: "Harvest", harvest_control: "Harvest controls", transcription: "Transcription", embeddings: "Embeddings" };
