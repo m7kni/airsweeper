@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import numpy as np
 import psycopg
@@ -89,16 +90,24 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(_wav(8000))
                 while not peer.closed.wait(0.05) and not peer.off:
                     self.wfile.write(bytes(3200))
-        elif self.path == "/v1/radios/A/audio":
+        elif self.path in ("/v1/radios/A/audio", "/v1/radios/A/audio?stereo=1"):
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.end_headers()
             samples = fm(np.full(320, 700.0), 16000).real
             pcm = (samples * 8192).astype("<i2").tobytes()
+            wide = fm(np.full(960, 900.0), 48000).real * 13_107
+            stereo = np.column_stack((np.zeros_like(wide), wide)).astype("<i2").tobytes()
             with suppress(ConnectionError):
                 while not peer.closed.wait(0.02) and not peer.off:
-                    for slot in (0, 1):
-                        self.wfile.write(struct.pack("<IBI", 645, slot, 16000) + pcm)
+                    for slot, current in enumerate((peer.a, peer.a.get("second") or {})):
+                        if self.path.endswith("?stereo=1") and current.get("mode") == "wfm":
+                            for block in (stereo[:3200], stereo[3200:]):
+                                self.wfile.write(
+                                    struct.pack("<IBI", len(block) + 5, 0x80 | slot, 48000) + block
+                                )
+                        else:
+                            self.wfile.write(struct.pack("<IBI", 645, slot, 16000) + pcm)
         elif self.path in (
             "/v1/radios/A/waterfall",
             "/v1/radios/B/waterfall",
@@ -635,7 +644,10 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
             # A lost status request must hide stale controls, not stop either socket.
             before = len(sockets)
             open_streams = [s for s in sockets if not s.is_closed()]
-            assert sorted(s.url.rsplit("/", 1)[1] for s in open_streams) == ["audio", "waterfall"]
+            assert sorted(urlsplit(s.url).path.rsplit("/", 1)[1] for s in open_streams) == [
+                "audio",
+                "waterfall",
+            ]
             try:
                 with page.expect_event(
                     "requestfailed", lambda req: req.url == status, timeout=12000
@@ -764,9 +776,12 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
             press("Listen to VFO 2")
             expect(page.get_by_text("Hearing A, A VFO 2", exact=True)).to_be_visible()
             page.get_by_label("VFO 2 mode").select_option("wfm")
+            page.get_by_role("slider", name=re.compile("^Squelch 2")).press("Home")
             press("Tune VFO 2")
-            expect(page.get_by_text("WFM shows signal strength only.", exact=False)).to_be_visible()
-            expect(page.get_by_role("button", name="Listen to VFO 2")).to_be_disabled()
+            expect(page.get_by_role("button", name="Silence VFO 2")).to_be_enabled()
+            wide_mix = page.get_by_role("group", name="Live A VFO 2", exact=True)
+            expect(wide_mix).to_have_attribute("data-peak", re.compile(r"^0\.(3[5-9]|4[0-9])$"))
+            expect(page.get_by_text("Hearing A, A VFO 2", exact=True)).to_be_visible()
             press("Show tuned radios together")
             expect(page.get_by_role("img", name="Live spectrum and waterfall")).to_have_count(2)
             expect(page.get_by_text("UK plan: FM radio", exact=False).first).to_be_visible()

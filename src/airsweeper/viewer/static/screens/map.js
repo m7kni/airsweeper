@@ -180,6 +180,8 @@ function grid(points, groups, selected, ctx, isolate, signal) {
       node.hidden = outside || !!near;
       if (near) near.members.push(p);
       if (node.hidden) {
+        node.classList.remove("current");
+        node.removeAttribute("aria-current");
         if (node === focused) (near ? near.node : map).focus({ preventScroll: true });
         continue;
       }
@@ -195,7 +197,10 @@ function grid(points, groups, selected, ctx, isolate, signal) {
       marker.node.style.removeProperty("--station-colour");
       marker.node.style.removeProperty("--station-hue");
       for (const [key, value] of Object.entries(paint(marker.p))) marker.node.style.setProperty(key, value);
-      marker.node.classList.toggle("current", marker.members.includes(current));
+      const chosen = marker.members.includes(current);
+      marker.node.classList.toggle("current", chosen);
+      if (chosen) marker.node.setAttribute("aria-current", "true");
+      else marker.node.removeAttribute("aria-current");
     }
     let outline = "";
     const position = (p) => screen(at.get(addressOf(p)));

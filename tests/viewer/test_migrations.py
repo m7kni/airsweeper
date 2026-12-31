@@ -5,16 +5,162 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import shutil
+import time
 
 import pytest
 
 from airsweeper import cli, listen_search
+from airsweeper.config import load
 from airsweeper.viewer import jobs, migrate, worker
 from airsweeper.viewer.db import Database
+from airsweeper.viewer.settings import resolve
+from tests.viewer.data import servers
 from tests.viewer.test_edits import World, world
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
+
+
+@pytest.fixture
+def earlier(world: World) -> World:
+    """The tracked layout and queue before the last-load migration."""
+    pg = world.pg
+    pg.execute("DROP TABLE radio.harvest_pass")
+    pg.execute("ALTER TABLE radio.harvest_job DROP COLUMN last_loaded")
+    pg.execute("DELETE FROM radio.migration WHERE name='0105_last-loaded'")
+    owner = world.folder / "upgrade.dsn"
+    owner.write_text(servers.reader(pg, (world.folder / "local").read_text()))
+    owner.chmod(0o600)
+    pg.execute(f"ALTER TABLE radio.harvest_job OWNER TO {servers.READER}")
+    pg.execute(f"GRANT INSERT ON radio.migration TO {servers.READER}")
+    world.config.write_text(
+        world.config.read_text() + "upgrade_dsn_file='upgrade.dsn'\nupgrade_volume='.'\n"
+    )
+    return world
+
+
+@pytest.mark.parametrize("fault", ["space", "offline", "owner", "checksum", "partial"])
+def test_upgrade_refuses_unsafe_start(
+    earlier: World, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    pg = earlier.pg
+    if fault == "space":
+        almost_full = shutil.disk_usage(earlier.folder)._replace(free=1)
+        monkeypatch.setattr(shutil, "disk_usage", lambda volume: almost_full)
+    elif fault == "offline":
+        folder = shutil.copytree(migrate._FOLDER, earlier.folder / "sql")
+        monkeypatch.setattr(migrate, "_FOLDER", folder)
+        (folder / "radio" / "9999_offline.sql").write_text("CREATE TABLE radio.offline(id int)")
+    elif fault == "partial":
+        pg.execute("ALTER TABLE viewer_derived.loaded DROP COLUMN recording CASCADE")
+    elif fault == "owner":
+        (earlier.folder / "upgrade.dsn").write_text((earlier.folder / "local").read_text())
+    else:
+        pg.execute("UPDATE viewer.migration SET checksum=repeat('0',64) WHERE name='0004_edits'")
+    earlier.settings = resolve(load(earlier.config).viewer, earlier.folder)
+    assert _settled(earlier.browser()) == "upgrade_failed"
+    assert (
+        pg.execute("SELECT name FROM radio.migration WHERE name='0105_last-loaded'").fetchall()
+        == []
+    )
+    assert pg.execute("SELECT to_regclass('radio.offline')").fetchone() == (None,)
+
+
+def test_upgrade_rejects_conflicting_column(earlier: World) -> None:
+    pg = earlier.pg
+    pg.execute("ALTER TABLE radio.harvest_job ADD COLUMN last_loaded text")
+    earlier.settings = resolve(load(earlier.config).viewer, earlier.folder)
+    assert _settled(earlier.browser()) == "upgrade_failed", "accepted incompatible queue column"
+    assert (
+        pg.execute("SELECT name FROM radio.migration WHERE name='0105_last-loaded'").fetchall()
+        == []
+    )
+    with pytest.raises(ValueError, match="last_loaded"):
+        listen_search.initialise(pg)
+
+
+def test_upgrade_blocks_edits_until_verified(earlier: World) -> None:
+    pg = earlier.pg
+    # A current ledger alone must not open the gate.
+    listen_search.initialise(pg)
+    earlier.settings = resolve(load(earlier.config).viewer, earlier.folder)
+    body = {"kind": "name", "subject": "sensor::EX-101", "value": "Example"}
+    with pg.transaction():
+        pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+        waiting = earlier.browser()
+        assert waiting.get("/readyz").json()["error"]["code"] == "upgrading"
+        assert waiting.post("/api/v1/changes", json=body).status_code == 503
+    assert _settled(waiting) == "ready"
+    (earlier.folder / "upgrade.dsn").write_text((earlier.folder / "local").read_text())
+    failed = earlier.browser()
+    assert _settled(failed) == "upgrade_failed"
+    assert failed.post("/api/v1/changes", json=body).status_code == 503
+    assert pg.execute("SELECT count(*) FROM viewer.change_set").fetchone() == (0,)
+    assert waiting.post("/api/v1/changes", json=body).status_code == 200
+
+
+def test_upgrade_starts_worker(earlier: World) -> None:
+    """The real viewer command must still launch its limited worker after upgrading."""
+    pg = earlier.pg
+    pg.execute("INSERT INTO viewer.job(kind,spec,cancel) VALUES('edit','{}',true)")
+    # Pass the existing editor file in the configuration. The helper's edit
+    # argument would run a manual migration before starting the command.
+    more = "edit_dsn_file='edit.dsn'\nupgrade_dsn_file='upgrade.dsn'\nupgrade_volume='.'\n"
+    with servers.viewer(earlier.folder, earlier.settings.read_dsn, more):
+        assert pg.execute("SELECT last_loaded FROM radio.harvest_job").fetchall() == []
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if pg.execute("SELECT state FROM viewer.job WHERE kind='edit'").fetchone() == (
+                "cancelled",
+            ):
+                return
+            time.sleep(0.1)
+        pytest.fail("worker did not process the cancellation after upgrading")
+
+
+def test_upgrade_on_start(earlier: World) -> None:
+    """Two viewers on the layout just before the last-load migration."""
+    world = earlier
+    pg = world.pg
+    assert world.browser().get("/readyz").status_code == 503
+    world.settings = resolve(load(world.config).viewer, world.folder)
+    # Interrupt between DDL and its ledger entry. Neither may survive.
+    pg.execute("""CREATE FUNCTION radio.interrupt() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'invented interruption'; END $$;
+        CREATE TRIGGER interrupt BEFORE INSERT ON radio.migration
+        FOR EACH ROW EXECUTE FUNCTION radio.interrupt()""")
+    failed = world.browser()
+    assert failed.get("/healthz").status_code == 200
+    assert _settled(failed) == "upgrade_failed"
+    assert pg.execute("""SELECT count(*) FROM information_schema.columns WHERE table_schema='radio'
+        AND table_name='harvest_job' AND column_name='last_loaded'""").fetchone() == (0,)
+    pg.execute("DROP TRIGGER interrupt ON radio.migration")
+    # Hold the same transaction lock a loader would take until both starts overlap.
+    with pg.transaction():
+        pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+        viewers = [world.browser(), world.browser()]
+        for client in viewers:
+            assert client.get("/healthz").status_code == 200
+            assert client.get("/readyz").json()["error"]["code"] == "upgrading"
+    for client in viewers:
+        assert _settled(client) == "ready"
+        assert client.get("/api/v1/changes").status_code == 200
+    assert pg.execute("SELECT last_loaded FROM radio.harvest_job").fetchall() == []
+    assert pg.execute(
+        "SELECT name FROM radio.migration WHERE name='0105_last-loaded'"
+    ).fetchall() == [("0105_last-loaded",)]
+
+
+def _settled(client) -> str:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        reply = client.get("/readyz").json()
+        if "status" in reply:
+            return reply["status"]
+        if reply["error"]["code"] != "upgrading":
+            return reply["error"]["code"]
+        time.sleep(0.02)
+    pytest.fail("upgrade did not finish")
 
 
 def test_startup_gate_requests(world: World) -> None:

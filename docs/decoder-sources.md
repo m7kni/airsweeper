@@ -1,0 +1,92 @@
+# Collect decoder sources for a release
+
+This is a maintainer check, not an installation step. It does not change the image or
+publish anything. If you run the image, use the source set for its exact release and
+architecture. Look up the program digest or package version in `index.json`. The `inputs`
+folder holds the reviewed files. Each `ubuntu` subfolder holds a source package, including
+its descriptor and packaging changes. Keep the files in each subfolder together.
+
+## Check the inventory offline
+
+Run `just decoder-sources manifest.json` after `just setup`. This prints the package and
+source counts, packaging gaps and required approvals. It returns non-zero because a plan
+alone cannot authorise a release. Keep the report and raw inventory local.
+
+Use the format 1 inventory for the exact bundle you intend to ship. The
+[collector](../tools/decoder_sources.py) pins the Ubuntu snapshot and suites. It needs
+both architecture maps, with the binary version and the **source package name and source
+version** for each binary. A binary rebuild suffix need not be part of the source version.
+An upstream tag cannot stand in for missing distribution patches. For each candidate,
+check both SHA256 values against the actual payloads. A directory needs a defined, verified
+archive digest. Omitted programs must be absent, with result `left out`, a null path and
+no binary hashes. Never include DSD-neo.
+
+If a source or licence is missing, stop. Obtain the exact records or leave the affected
+payload and its dependent programs out, then regenerate the inventory from that bundle.
+Do not just remove the records. The tool cannot inspect a binary or determine its licence.
+
+## Prepare the approval
+
+Use an independent review of the exact build records, permissions, binary correspondence
+and dependencies for both architectures. Place only public, reviewed files together in
+a clean staging directory. Fetch upstream archives separately and compare their SHA256
+values with the original build pins, not just the tag. Keep every patch, wrapper, build
+script and notice, including third-party terms and package copyright files. Check the
+contents for local paths and private data. Files are copied verbatim, never executed or
+unpacked. Do not use a current checkout in place of historical sources.
+
+Create a separate, trusted `approval.json` in that directory. Bind it to the SHA256 of the
+raw inventory bytes. Under `components` include exactly one entry per candidate plus
+`bundle` for shared build files, dependency sources, package notices and any local rebuild
+changes. This example shows the shape only. Replace every placeholder with a full lower-case
+hex digest.
+
+```json
+{
+  "manifest_sha256": "inventory digest",
+  "components": {
+    "bundle": {
+      "ubuntu": [],
+      "sources": {},
+      "build": {"layout.sh": "file digest"},
+      "patches": {},
+      "notices": {"package-notices.tar": "file digest"}
+    },
+    "example": {
+      "ubuntu": [],
+      "sources": {"example.tar.gz": "file digest"},
+      "build": {"build.sh": "file digest"},
+      "patches": {"example.patch": "file digest"},
+      "notices": {"COPYING": "file digest"}
+    }
+  }
+}
+```
+
+Use plain file names, not links or paths. An empty patch map declares no separate patches.
+Each program needs source files or exact Ubuntu `name=source_version` entries in `ubuntu`.
+Use the latter for separately copied Ubuntu programs too, even when a library already
+brings in that source. Other distributions need their complete source sets in `sources`.
+Include the historical `dsd-pool.cpp` from `74508e88` if approving that wrapper. Account for
+the GPL-2.0-only `dstar_header.c` when assessing DSD-FME and linked code.
+
+## Collect and check
+
+On a clean Ubuntu host with the project tools, APT, the Ubuntu archive keyring, CA
+certificates and curl, run as an ordinary user with space for all the source packages:
+
+```sh
+just decoder-sources manifest.json staging/approval.json decoder-sources
+```
+
+The output directory must not exist. APT uses fresh source lists and the Ubuntu archive
+signature. The historical snapshot may be past its expiry date, so only that date check is
+disabled for these lists. The collector checks downloaded files against the signed index
+and local files against the approval. A failure leaves no new release directory. Investigate
+missing versions rather than switching to today's mirror.
+
+Before integrating with a publisher, test the signed snapshot fetch on the release host.
+Require a successful collection, verify the index against the actual image inputs and check
+the staged tree for disclosure. Archive **only** the new directory beside the existing
+image sources, tied to the same image digest. Do not publish a partial result, raw staging
+directory, inventory or logs. This command is not wired into the publisher.

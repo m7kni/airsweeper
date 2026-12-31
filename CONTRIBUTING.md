@@ -21,6 +21,9 @@ the installed detector tools the same. The recipe measures fresh examine process
 not replace the detection benchmark. Pull requests run the browser smoke check while the merge queue runs every browser share. Changes to browser test tools run every share on the pull request too, or you can add the `full-browser` label before pushing or reopening, or dispatch `ci.yml` on the branch. Documentation lives in `docs/`; start with `docs/adding-a-detector.md` to teach airsweeper a
 new signal. Never attach samples recorded off air to an issue or pull request.
 
+For a release with optional decoders, [collect the matching decoder sources](docs/decoder-sources.md)
+before publishing the image.
+
 ### Check the release image address
 
 Run this from the upstream checkout before a release. The publish workflow uses the calling

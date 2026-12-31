@@ -5,6 +5,7 @@ from __future__ import annotations
 import heapq
 import itertools
 from collections.abc import Callable, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -986,8 +987,10 @@ def _clicks(burst: Candidate, other: Candidate) -> bool:
     )
 
 
-def companions(found: Sequence[Candidate], row_s: float) -> set[int]:
-    """Ids of pieces of a stronger signal close by: they are only ever on air when it is."""
+def companions(
+    found: Sequence[Candidate], row_s: float, *, protected: AbstractSet[int] = frozenset()
+) -> set[int]:
+    """Find pieces of stronger signals. A protected signal can own pieces but cannot be one."""
     out: set[int] = set()
     slack = 2 * row_s
     ordered = sorted(found, key=lambda c: -c.peak_db)
@@ -999,8 +1002,10 @@ def companions(found: Sequence[Candidate], row_s: float) -> set[int]:
         on = min(1.0, main.duty * (1 + 2 * slack * len(starts) / max(main.on_air_s, 1e-6)))
         reach = max(1.5 * main.width_hz, COMPANION_HZ)
         for c in ordered[index + 1 :]:
+            if c.id in protected or c.id in out or c.teeth or not c.spans:
+                continue
             gap = max(c.low_hz - main.high_hz, main.low_hz - c.high_hz)
-            if c.id in out or c.teeth or gap > reach or not c.spans:
+            if gap > reach:
                 continue
             # A recovered core and its wide pulse share the very same peak
             # bin. Repeated coincidence must not suppress the stronger core.
