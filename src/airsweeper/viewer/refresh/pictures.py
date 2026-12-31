@@ -10,14 +10,18 @@ from uuid import UUID
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from airsweeper.picture_rules import (
+    MOST_EDGE,
+    MOST_PIXELS,
+    PPM,
+    SATELLITE_CHECK,
+    SATELLITE_VARIANTS,
+    valid_satellite_picture,
+)
 from airsweeper.viewer import content
 from airsweeper.viewer.refresh import step
-from airsweeper.web.message_feed import CHECKS, PICTURES, PNG
 
 STEP = "pictures-v2"
-PPM = re.compile(r"[0-9a-f]{64}\.ppm")
-MOST_EDGE = 8192
-MOST_PIXELS = 8_000_000
 MOST_SAMPLES = 10**15 - 1  # an exact integer in the browser and accepted by the signal API
 _MOST_LINES = 512
 _VERSION = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._+-]{0,79}")
@@ -61,7 +65,7 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
           AND ((e.kind='frame' AND e.checked='passed' AND p.name=ANY(%s) AND e.fields->'decoded' ? 'image')
             OR (e.kind='signal' AND p.name IN ('sstv','wefax') AND d.name='listen_amateur'))
           AND octet_length((e.fields->'decoded')::text)<=65536""",
-        (recording, list(PICTURES)),
+        (recording, list(SATELLITE_VARIANTS)),
     )
     pictures = []
     async for key, event, t, first, freq, mode, reader, version, check, data, rate, seconds in rows:
@@ -88,12 +92,10 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
                 for field in ("image", "width", "height", "frames_in_run", "channel")
             )
             if (
-                check != CHECKS[mode]
+                check != SATELLITE_CHECK
                 or reader != "packet-" + mode
-                or source not in PICTURES[mode]
-                or not isinstance(name, str)
-                or not PNG.fullmatch(name)
-                or not _number(frames, 3, 2**31 - 1)
+                or not valid_satellite_picture(mode, source, name, frames)
+                or frames > 2**31 - 1
             ):
                 continue
         if (

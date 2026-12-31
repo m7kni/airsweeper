@@ -22,13 +22,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from airsweeper.picture_rules import MOST_EDGE, MOST_PIXELS, PNG, PPM, SATELLITE_VARIANTS
 from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query import match
-from airsweeper.viewer.refresh.pictures import MOST_EDGE, MOST_PIXELS, PPM
 from airsweeper.viewer.settings import Root
-from airsweeper.web.message_feed import PICTURES, PNG
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Mapping
@@ -159,7 +158,7 @@ async def for_reports(
     # Match the live event as well as the catalogue. Push the time bounds onto
     # picture_newest so a narrow range needn't walk other days of thumbnails.
     edges = []
-    values = fits.params | {"satellite_types": list(PICTURES)}
+    values = fits.params | {"satellite_types": list(SATELLITE_VARIANTS)}
     if given.start is not None:
         edges.append("AND a.t>=%(picture_start)s")
         values["picture_start"] = given.start
