@@ -321,10 +321,9 @@ CASES = {
 def selected(name, relative):
     """Match the reader's lookup to the manifest, not merely a name on PATH."""
     item = decoder_programs.PROGRAMS.get(name)
-    # The video helper is distinct from audio ffmpeg. TETRAPOL has no reader yet.
-    if item is None and name not in ("ffmpeg-video", "tetrapol_dump"):
+    if item is None:
         raise ValueError("unregistered program")
-    if item and item.location == "kit":
+    if item.location == "kit":
         raise ValueError("not a decoder")
     root = BUNDLE / "root"
     target = "python3" if name == "js8py" else name
@@ -375,9 +374,39 @@ def main(inventory):
     return int(failed)
 
 
+def check_inventory(inventory):
+    """Check the installed CLI against the same manifest used for the sample runs."""
+    report = subprocess.run(
+        ["airsweeper", "decoder-programs", "--json"],
+        capture_output=True,
+        check=True,
+        timeout=45,
+    )
+    rows = {row["program"]: row for row in json.loads(report.stdout)["programs"]}
+    for name, item in inventory.items():
+        if item["result"] not in ("candidate", "included"):
+            continue
+        row = rows.get(name)
+        # rtl_433 reports its release banner rather than the source revision.
+        version = item["version"]
+        if name == "rtl_433":
+            version = version.split("-", 1)[0]
+        if (
+            not row
+            or row["availability"] != "present"
+            or row["source"] != "installed"
+            or row["version"] != version
+            or bool(row["readers"]) != (name not in ("ffmpeg-video", "tetrapol_dump"))
+        ):
+            raise SystemExit(f"{name}: incorrect CLI inventory")
+    print("CLI inventory matches the bundle", flush=True)
+
+
 if __name__ == "__main__":
     # The entry point is PID 1, so do not rely on default signal termination.
     signal.signal(signal.SIGALRM, lambda *_: sys.exit("decoder sample deadline exceeded"))
     signal.alarm(600)
     manifest = Path("/usr/share/doc/airsweeper/decoder-manifest.json")
-    sys.exit(main(json.loads(manifest.read_bytes())["programs"]))
+    programs = json.loads(manifest.read_bytes())["programs"]
+    check_inventory(programs)
+    sys.exit(main(programs))
