@@ -176,6 +176,9 @@ def classify(
         (("deploy/upstream/init.sql",), {"ordinary", "database", "image"}),
         (("tools/decoder_sources.py", "tests/test_decoder_sources.py"), {"ordinary"}),
         (("tools/decoder-fixture/run",), {"ordinary", "image"}),
+        pytest.param(
+            ("tools/decoder_samples.py",), {"ordinary", "image"}, id="offline-decoder-samples"
+        ),
         (("tools/unknown.py",), FULL),
         ((".github/workflows/release-please.yml",), {"ordinary"}),
         (("tests/viewer/rolling.py",), {"database"}),
