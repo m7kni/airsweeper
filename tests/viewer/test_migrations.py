@@ -39,7 +39,7 @@ def earlier(world: World) -> World:
     return world
 
 
-@pytest.mark.parametrize("fault", ["space", "offline", "owner", "checksum"])
+@pytest.mark.parametrize("fault", ["space", "offline", "owner", "checksum", "partial"])
 def test_upgrade_refuses_unsafe_start(
     earlier: World, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
@@ -51,6 +51,8 @@ def test_upgrade_refuses_unsafe_start(
         folder = shutil.copytree(migrate._FOLDER, earlier.folder / "sql")
         monkeypatch.setattr(migrate, "_FOLDER", folder)
         (folder / "radio" / "9999_offline.sql").write_text("CREATE TABLE radio.offline(id int)")
+    elif fault == "partial":
+        pg.execute("ALTER TABLE viewer_derived.loaded DROP COLUMN recording CASCADE")
     elif fault == "owner":
         (earlier.folder / "upgrade.dsn").write_text((earlier.folder / "local").read_text())
     else:
@@ -95,6 +97,25 @@ def test_upgrade_blocks_edits_until_verified(earlier: World) -> None:
     assert failed.post("/api/v1/changes", json=body).status_code == 503
     assert pg.execute("SELECT count(*) FROM viewer.change_set").fetchone() == (0,)
     assert waiting.post("/api/v1/changes", json=body).status_code == 200
+
+
+def test_upgrade_starts_worker(earlier: World) -> None:
+    """The real viewer command must still launch its limited worker after upgrading."""
+    pg = earlier.pg
+    pg.execute("INSERT INTO viewer.job(kind,spec,cancel) VALUES('edit','{}',true)")
+    # Pass the existing editor file in the configuration. The helper's edit
+    # argument would run a manual migration before starting the command.
+    more = "edit_dsn_file='edit.dsn'\nupgrade_dsn_file='upgrade.dsn'\nupgrade_volume='.'\n"
+    with servers.viewer(earlier.folder, earlier.settings.read_dsn, more):
+        assert pg.execute("SELECT last_loaded FROM radio.harvest_job").fetchall() == []
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if pg.execute("SELECT state FROM viewer.job WHERE kind='edit'").fetchone() == (
+                "cancelled",
+            ):
+                return
+            time.sleep(0.1)
+        pytest.fail("worker did not process the cancellation after upgrading")
 
 
 def test_upgrade_on_start(earlier: World) -> None:
