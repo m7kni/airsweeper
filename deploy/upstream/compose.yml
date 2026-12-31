@@ -89,6 +89,19 @@ services:
       # The loader opens the database read-only, but SQLite needs shared-memory sidecars.
       - {type: bind, source: ./state/results, target: /results, bind: {create_host_path: false}}
 
+  embedding:
+    <<: *app
+    profiles: [meaning]
+    restart: unless-stopped
+    labels: *updates
+    # The default estimates only. Use viewer:true in the settings to share its consent.
+    command: >-
+      listen embed --dsn-file /run/secrets/embedding.dsn
+      --settings /run/secrets/embedding.json --loop 300 ${EMBEDDING_EXECUTE:-}
+    volumes:
+      - {type: bind, source: ./config/embedding/embedding.dsn, target: /run/secrets/embedding.dsn, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./config/viewer/embedding.json, target: /run/secrets/embedding.json, read_only: true, bind: {create_host_path: false}}
+
   maintain:
     <<: *app
     profiles: [tools]
