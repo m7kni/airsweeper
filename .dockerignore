@@ -7,4 +7,12 @@
 !src
 !tools/meshcore-phy.cpp
 !tools/decoder-fixture
+!tools/radio/build
+!tools/radio/check.cpp
+!tools/radio/receive.hpp
+!tools/radio/receive.py
+!tools/radio/start.py
+!tools/decoder_manifest.py
+!tools/decoder_payload.py
+!deploy/decoder-sources/manifest.toml
 **/__pycache__
