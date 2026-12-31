@@ -660,8 +660,13 @@ and [Settings](../configuration.md). The following notes describe departures fro
     sample alignment. The parent publishes a directory of two SigMF recordings by renaming a temporary
     directory only after both finish. A failed stream or worker timeout ends the command without publishing
     the unfinished pair. Completed pairs remain outside the catalogue until [import](../operations.md#import-recordings).
-    This path has no automatic retry, catalogue space management or paired viewer control. Evidence is
-    from synthetic samples and a driver stand-in, not a radio or a packaged image.
+    This path has no automatic retry or catalogue space management. With [viewer control](../radios.md#change-rspduo-mode-from-operations),
+    the recorder closes the source after each visit and reopens it with a locally configured profile.
+    The viewer reads the current and requested modes and writes only a choice for the next visit.
+    A local file lock marks a running recorder. A separate lock serialises changes, each with a fresh
+    revision to reject stale requests. Neither labels nor driver arguments enter this directory or API.
+    The shared device is not two independent agent slots. Evidence is from synthetic samples and a
+    driver stand-in, not a radio or a packaged image.
 *   **Lost samples.** A steady clock checks every driver, and Airspy's own count is used as well. Only a delay that never
     goes away again counts as loss, so nothing is said about the last second. The metadata holds the total and each known
     place, and the page shows them. A rate that is more than 10% off is an error. A radio may be asked for a rate that it
