@@ -126,6 +126,10 @@ Once there are enough short exchanges and long pauses to distinguish them, use
 Repeat the option for more modes. The search copy keeps its own settings, so repeat with
 `--dsn-file FILE` in place of `--database PATH` there.
 
+### Shared harvest media
+
+The separate [media worker](../viewer/clip-format.md#prepare-media-after-a-shared-harvest) reads the accepted job and its committed search recording. It uses the harvest's existing input staging and checks the capture identity again before sealing. The viewer worker imports the resulting clip sets, with no change to the harvest lease, loader or viewer database layout. A restart finds pending work by comparing loaded jobs with sealed sets on disk.
+
 ### Prepared survey media
 
 For recordings already in the search copy, the viewer can also read [prepared survey media](../viewer/signal.md) from a mapped clips root. A clip set takes precedence. Without one, bounded cuts of the original archive pass the same whole-band sample policy before the viewer reads any samples. Only a timed SigMF download from an original reads the survey catalogue. It opens the catalogue read only, when present, to recover burst spans for the matching visit. Previews and whole clips do not need it.
