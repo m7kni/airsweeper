@@ -10,7 +10,7 @@ Use this table to choose a driver. Recording with a radio and reading a saved fi
 
 | Radio | `driver` | Slice | Tested |
 | --- | --- | --- | --- |
-| Airspy R2 | `airspy` | 10 MS/s, 8 MHz used | reader tests on earlier recordings only, not recorded with this driver |
+| Airspy R2 | `airspy` | 10 MS/s, 8 MHz used | recorded on hardware, including USB reconnect during a sweep |
 | Airspy Mini | `airspy` | 6 MS/s, 4.8 MHz used | recorded on hardware |
 | Airspy HF+ Discovery | `airspyhf` | 80% of the selected rate | experimental, C library stand-in only |
 | HydraSDR RFOne | `hydrasdr` | 80% of the selected rate | experimental, C library stand-in only |
@@ -25,11 +25,15 @@ Use `rate_hz` to override the preferred rate. It need not be a listed rate. The 
 
 On 28 December 2026, airsweeper completed all 15 six-second recordings across two RTL-SDR sticks at 2.4 MS/s. The clock check found no loss. `rtl_sdr` does not report dropped samples, so this cannot rule out short gaps. A 30-second recording also worked. A second run refused a busy stick and reported a missing stick.
 
-On the same day, an Airspy Mini recorded 30 seconds at 6 MS/s with no dropped samples reported. The R2 uses the same library and driver code, but an earlier recorder made the 10 MS/s R2 files used to test readers.
+On the same day, an Airspy Mini recorded 30 seconds at 6 MS/s with no dropped samples reported.
 
 On 29 December, `doctor` found the Airspy Mini and its tuning range. A pass over 30 MHz made seven 20-second recordings at 6 MS/s. Two 60-second recordings followed. All nine were complete. The driver reported no drops or gaps.
 
 An Airspy Mini at 6 MS/s and an RTL-SDR at 2.4 MS/s also recorded together for about a minute on one computer while it was analysing recordings. Both recordings were complete. Neither check reported a loss, but the RTL-SDR check used the clock alone.
+
+Recovery after unplugging was not tested with the RTL-SDR or either Airspy Mini.
+
+In an Airspy R2 sweep with the published `:main` image, the radio was unplugged and plugged back in mid-pass. The recorder reported a USB error, retried after 2 s and 4 s, and resumed without intervention. It completed all 36 ten-second slices with no lost samples reported. The container needed a [USB bus bind mount and device rule](getting-started.md#keep-usb-access-after-reconnecting) to see the reconnected radio.
 
 Radios sharing a pass divide the work. If the wider radio covers the whole range, the other can finish normally without recording anything.
 

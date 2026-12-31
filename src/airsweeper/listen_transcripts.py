@@ -8,20 +8,12 @@ import json
 import math
 import re
 from datetime import UTC, datetime
-from pathlib import Path
 
 COLUMNS = (
     "event_key,model,version,state,text,language,segments,score,failure,attempts,priority,settings,"
     "run_started,source,digest"
 )
 _UPDATES = ",".join(f"{c}=excluded.{c}" for c in COLUMNS.split(",")[2:])
-
-
-def initialise(pg):
-    """Add the tables. The caller holds the loader lock in a transaction."""
-    if pg.execute("SELECT to_regclass('radio.transcript')").fetchone()[0] is None:
-        pg.execute("SET LOCAL lock_timeout='10s'")  # a long query must not queue others behind us
-        pg.execute(Path(__file__).with_suffix(".sql").read_text(), prepare=False)
 
 
 def _clean(text):

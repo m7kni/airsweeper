@@ -12,6 +12,65 @@ from scipy import ndimage, stats
 from airsweeper import candidates, folding
 
 
+def _plain_follow(hit, column, first, interval, steps, way):
+    met = np.zeros(column.size, np.int64)
+    last, count = first.copy(), np.zeros(column.size)
+    size = hit.shape[1]
+    for k in range(1, steps + 1):
+        place = np.rint(last + way * (k - count) * interval).astype(np.int64)
+        inside = (place >= 0) & (place < size)
+        offset = np.where(inside, hit[column, np.clip(place, 0, size - 1)], 9)
+        good = offset != 9
+        if not inside.any():
+            break
+        met += good
+        last = np.where(good, place + offset, last)
+        count = np.where(good, k, count)
+        interval = np.where(good & (k > 1), np.abs(last - first) / np.maximum(count, 1), interval)
+    return met, last, count
+
+
+@pytest.mark.parametrize("way", [-1, 1])
+def test_follow_matches_full_batch(way):
+    rng = np.random.default_rng(6)
+    columns, rows = 64, 2048
+    peaks = rng.integers(1, rows - 1, (columns, 100))
+    nearest = np.full((columns, rows), 9, np.int8)
+    for offset in (-1, 1, 0):
+        nearest[np.arange(columns)[:, None], peaks + offset] = -offset
+    nearest[:, [0, -1]] = 0
+
+    column = rng.integers(0, columns, 60_000)
+    first = peaks[column, rng.integers(0, peaks.shape[1], column.size)].astype(float)
+    first[::31], first[1::31] = 0, rows - 1
+    interval = rng.integers(60, 3 * rows // 4, column.size) / 3
+    steps = 110
+    expected = _plain_follow(nearest, column, first, interval, steps, way)
+    actual = folding._follow(nearest, column, first, interval, steps, way)
+    for actual_field, expected_field in zip(actual, expected, strict=True):
+        np.testing.assert_array_equal(actual_field, expected_field, strict=True)
+
+
+@pytest.mark.parametrize("way", [-1, 1])
+def test_follow_keeps_the_last_hit_at_the_map_edge(way):
+    nearest = np.full((3, 13), 9, np.int8)
+    nearest[0, 12] = 0  # hit at the edge after a miss
+    nearest[1, 11] = 1  # correct a hit to the edge
+    nearest[1:, 12] = 0  # do not count a hit when the prediction has passed the edge
+    first = np.array([0.0, 5.0, 12.0, 0.0])
+    last = np.array([12.0, 12.0, 12.0, 0.0])
+    if way == -1:
+        nearest = nearest[:, ::-1].copy()
+        nearest[1, 1] = -1
+        first, last = 12 - first, 12 - last
+    met, ending, count = folding._follow(
+        nearest, np.array([0, 1, 2, 2]), first, np.array([6.0, 6.0, 6.0, 20.0]), 5, way
+    )
+    np.testing.assert_array_equal(met, [1, 1, 0, 0])
+    np.testing.assert_array_equal(ending, last)
+    np.testing.assert_array_equal(count, [2, 1, 0, 0])
+
+
 def _plain_refine(rough_s, off_s, when, where):
     span = max(float(np.ptp(when)), rough_s)
     trial = np.arange(rough_s - off_s, rough_s + off_s, 0.0002 * rough_s / span)

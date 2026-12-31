@@ -24,6 +24,7 @@ from pathlib import Path
 from airsweeper import dmr_keyring, job_snapshots, listen_search, telemetry
 
 from . import bundles, discovery, leases, pass_exchange, pass_queue, progress, recording, reporting
+from .staging import ReadAhead
 
 
 def settings(path, *, reference=False):
@@ -51,7 +52,17 @@ def settings(path, *, reference=False):
     for key in paths:
         if not isinstance(cfg[key], str) or not Path(cfg[key]).is_absolute():
             raise leases.PlanError(f"{key} must be an absolute path")
-    for key, minimum in {**minimums, "reserve_bytes": 0}.items():
+    if "stage_dir" in cfg:
+        path = cfg["stage_dir"]
+        if not isinstance(path, str) or not Path(path).is_absolute() or ".." in Path(path).parts:
+            raise leases.PlanError("stage_dir must be an absolute path without parent traversal")
+        if cfg.get("input"):
+            raise leases.PlanError("stage_dir and input cannot be used together")
+    elif {"stage_read_ahead", "stage_floor_bytes"} & cfg.keys():
+        raise leases.PlanError("staging limits need stage_dir")
+    if type(cfg.get("stage_read_ahead", True)) is not bool:
+        raise leases.PlanError("stage_read_ahead must be a boolean")
+    for key, minimum in {**minimums, "reserve_bytes": 0, "stage_floor_bytes": 0}.items():
         value = cfg.get(key, 0)
         if type(value) is not int or value < minimum:
             raise leases.PlanError(f"{key} must be an integer of at least {minimum}")
@@ -1023,7 +1034,32 @@ def _finish_helper(pg, plan, cfg, lease, root):
             os.rmdir(root.name, dir_fd=base)
 
 
-def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, readers=None):
+def _prefetch(pg, cfg, plan, entries, active, mode, ahead):
+    if mode != "resume":
+        ahead.cancel()
+        return
+    now = time.monotonic()
+    if not ahead.ready(now) or not any(
+        child.tick and child.proc.poll() is None for child in active.values()
+    ):
+        return
+    # Speculate only on ready work this node could run. Do not claim it or alter
+    # admission, priorities or ownership if another worker gets there first.
+    row = pg.execute(
+        """SELECT ordinal FROM radio.harvest_job
+        WHERE plan=%s AND state='ready' AND (only_node IS NULL OR only_node=%s)
+        AND (resume_node IS NULL OR resume_node=%s) AND memory_mib<=%s AND threads<=%s
+        ORDER BY resume_node IS NULL,only_node IS NULL,cost DESC,ordinal LIMIT 1""",
+        (plan, cfg["node"], cfg["node"], cfg["budget_mib"], cfg["threads"]),
+    ).fetchone()
+    if row:
+        (ordinal,) = row
+        ahead.start(ordinal, entries[ordinal - 1]["metadata"], now)
+
+
+def supervise(
+    pg, cfg, plan, entries, spool, active, lock, restoring, takeover, readers=None, ahead=None
+):
     """No database transaction spans decoding, transfer or waiting for a result."""
     node = cfg["node"]
     mode = leases.mode_of(pg, plan, node)
@@ -1135,6 +1171,8 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, 
     )
     if mode != "stop" and readers is not None:
         readers.sweep(active)
+    if ahead is not None:
+        _prefetch(pg, cfg, plan, entries, active, mode, ahead)
     return restoring, mode == "stop" or (
         not active
         and not readers
@@ -1168,6 +1206,11 @@ def run(cfg, plan, entries):
     with (spool / "node.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         readers = Readbacks(cfg, plan, lock)
+        ahead = (
+            ReadAhead(cfg, lock)
+            if cfg.get("stage_dir") and cfg.get("stage_read_ahead", True)
+            else None
+        )
         reporter = job_snapshots.Reporter(cfg["node"])
         next_sample = 0
         last_reading = None
@@ -1201,6 +1244,7 @@ def run(cfg, plan, entries):
                         restoring,
                         now - connected >= cfg["lease_seconds"],
                         readers,
+                        ahead,
                     )
                     if reporter.enabled and (done or now >= next_sample):
                         next_sample = now + 15
@@ -1240,6 +1284,8 @@ def run(cfg, plan, entries):
             for child in active.values():
                 child.signal(signal.SIGKILL)
             try:
+                if ahead is not None:
+                    ahead.close()
                 reporter.close()
                 readers.close()
             finally:
@@ -1283,8 +1329,8 @@ def audit(cfg, plan, entries, ordinal, pg, legacy=None):
             raise leases.PlanError("audit disk floor")
         folder = Path(tmp) / "result"
         progress.write(folder.parent / "input.jsonl", entry)
-        with recording.prepare(cfg, entry, folder):
-            recording.record(cfg, entry, folder, folder)
+        with recording.prepare(cfg, entry, folder) as local:
+            recording.record(cfg, entry, folder, folder, staged=local)
         if bundles.audit_hash(folder) != expected:
             if owner:
                 with pg.transaction():
