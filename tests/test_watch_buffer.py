@@ -21,7 +21,7 @@ class _Receiver(PushSource):
     stopped = False
 
     def describe(self) -> RadioInfo:
-        return RadioInfo("synthetic", 1, 200_000_000, (_RATE,), 1.0, (0,), "ci16_le")
+        return RadioInfo("synthetic", 1, 200_000_000, (_RATE, 40_000_000), 1.0, (0,), "ci16_le")
 
     def _begin(self, config: SessionConfig, deliver: Callable[[bytes], None]) -> None:
         self.deliver = deliver
@@ -93,3 +93,29 @@ def test_watch_write_stall(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scen
         for n in range(101):
             assert data.read(_BLOCK * 4) == np.full(2 * _BLOCK, n, dtype="<i2").tobytes()
         assert not data.read(1)
+
+
+@pytest.mark.parametrize(
+    ("rate", "recording", "count", "size"),
+    [
+        (_RATE, False, 33, 4),  # live latency bound
+        (_RATE, True, 4097, 4),  # tiny callback overhead
+        (_RATE, True, 12, 4_000_000),  # more than a second plus alignment
+        (40_000_000, True, 17, 4_000_000),  # less than a second but over 64 MiB
+    ],
+)
+def test_callback_limits(rate: int, recording: bool, count: int, size: int) -> None:
+    receiver = _Receiver()
+    stream = receiver.start(SessionConfig(100_000_000, rate, 0, recording_buffer=recording))
+    try:
+        if rate == 40_000_000:
+            receiver.deliver(bytes(4_000_000))
+            receiver.deliver(bytes(4_000_000))
+        assert next(stream).first == 0
+        block = bytes(size)
+        for _ in range(count):
+            receiver.deliver(block)
+        with pytest.raises(SourceError, match="lost"):
+            next(stream)
+    finally:
+        stream.stop()
