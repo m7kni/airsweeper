@@ -71,7 +71,13 @@ class PulseRule:
 
     def trains(self, x: IQ, fs: int) -> Iterator[tuple[int, int, int]]:
         """Run the same filtered train detector on one local rule."""
-        yield from _ppm_bursts(x, fs, _ppm_taps(fs), formats=(self,))
+        # As in _rows, each non-constant row needs at least one long gap.
+        # Only the last stop pulse may be clipped. No trailing separator is needed.
+        high = 0.64 * self.high
+        row = self.bits * (high + self.short - self.tolerance) + (self.long - self.short)
+        between = high + 0.77 * self.separator
+        minimum_us = self.repeats * row + (self.repeats - 1) * between + 0.30 * self.high
+        yield from _ppm_bursts(x, fs, _ppm_taps(fs), formats=(self,), minimum_s=minimum_us * 1e-6)
 
 
 def _ppm_format(bits: int) -> PulseRule:
@@ -277,9 +283,10 @@ def _ppm_bursts(
     *,
     first_per_format: bool = False,
     formats: tuple[PulseRule, ...] = _FORMATS,
+    minimum_s: float = 0.035,
 ) -> Iterator[tuple[int, int, int]]:
     """Yield sample starts, row sizes and carrier offsets in Hz, grouped by format."""
-    if x.size < 0.035 * fs:
+    if x.size < minimum_s * fs:
         return
     carriers = _ppm_carriers(x, fs, taps)
     if not carriers:
