@@ -13,6 +13,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from airsweeper import listen_sondes, listen_store
+from airsweeper.picture_rules import MIN_SATELLITE_FRAMES, PNG, SATELLITE_VARIANTS
 from airsweeper.web import conversations, message_feed
 
 _FIELDS = {
@@ -43,11 +44,11 @@ def _item(row):
         or not all(message_feed._number(v) for v in fields.values())
     ):
         return None
-    if mode in message_feed.PICTURES:
+    if mode in SATELLITE_VARIANTS:
         if (
-            not message_feed.PNG.fullmatch(picture)
+            not PNG.fullmatch(picture)
             or set(fields) != {"width", "height", "frames_in_run"}
-            or fields["frames_in_run"] < 3
+            or fields["frames_in_run"] < MIN_SATELLITE_FRAMES
         ):
             return None
     elif picture is not None:
@@ -77,7 +78,7 @@ def _list(db, filters, params, limit):
 
 
 def _picture(db, root, name):
-    if not root or not message_feed.PNG.fullmatch(name) or not db:
+    if not root or not PNG.fullmatch(name) or not db:
         raise FileNotFoundError
     items = _list(db, "picture=?", [name], 1)
     if not items or root.resolve() != root.absolute():
