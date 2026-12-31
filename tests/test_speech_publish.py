@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -57,3 +58,42 @@ def test_speech_publish(tmp_path: Path, main: str, speech: str, result: str) -> 
         assert tags.read_text().splitlines() == [f"tag {registry}@{digest} speech"]
     else:
         assert not tags.exists()
+
+
+BUNDLE_SIGNATURE = "https://sigstore.dev/cosign/sign/v1"
+
+
+@pytest.mark.parametrize(
+    ("predicate", "repository", "hash_digit", "accepted"),
+    [
+        (BUNDLE_SIGNATURE, "invented", "a", True),
+        (BUNDLE_SIGNATURE, "other", "a", False),
+        (BUNDLE_SIGNATURE, "invented", "b", False),
+        ("cosign container image signature", "invented", "a", False),
+        ("https://slsa.dev/provenance/v1", "invented", "a", False),
+    ],
+)
+def test_speech_signature(predicate: str, repository: str, hash_digit: str, accepted: bool) -> None:
+    # Cosign v3 verify transforms each verified bundle into a critical section.
+    # Run only the workflow's jq command, never its signing or registry steps.
+    workflow = Path(".github/workflows/publish.yml").read_text()
+    verify = workflow.split("cosign verify ", 1)[1]
+    arguments, expression, _ = verify.split("jq ", 1)[1].split("'", 2)
+    digest = "sha256:" + "a" * 64
+    args = arguments.replace("$IMAGE", "ghcr.io/example/invented").replace("$DIGEST", digest)
+    critical = {
+        "type": predicate,
+        "identity": {"docker-reference": f"ghcr.io/example/{repository}@{digest}"},
+        "image": {"docker-manifest-digest": "sha256:" + hash_digit * 64},
+    }
+    result = subprocess.run(
+        ["jq", *shlex.split(args), expression],
+        input=json.dumps([{"critical": critical}]),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == (0 if accepted else 1), (
+        "unexpected signature verdict: " + result.stdout + result.stderr
+    )
