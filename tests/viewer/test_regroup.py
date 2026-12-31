@@ -2,10 +2,10 @@
 
 from datetime import timedelta
 
-from airsweeper.listen_replace import replace_reader
+from tests.reader_results import publisher
 from tests.viewer.data import Recording, calls
 from tests.viewer.test_calls import database, group, world
-from tests.viewer.test_edits import World
+from tests.viewer.test_edits import World, digest
 from tests.viewer.test_refresh import load, remove
 
 __all__ = ["database", "world"]
@@ -14,10 +14,10 @@ __all__ = ["database", "world"]
 def test_replace_primary_keeps_other_receiver(world: World) -> None:
     pg = world.pg
     talk, _, _ = calls.recordings()
-    primary, peer, rid, did, survivor = (
-        pg.execute("""SELECT m.copy_of,m.call,e.recording_id,e.decoder_id,s.id
+    primary, peer, rid, reader, survivor = (
+        pg.execute("""SELECT m.copy_of,m.call,e.recording_id,d.name,s.id
         FROM radio.conversation_members m JOIN radio.event e ON e.id=m.copy_of
-        JOIN radio.event other ON other.id=m.call
+        JOIN radio.event other ON other.id=m.call JOIN radio.decoder d ON d.id=e.decoder_id
         JOIN radio.recording r ON r.id=e.recording_id JOIN radio.recording s ON s.id=other.recording_id
         WHERE r.radio<>s.radio""").fetchone()
     )
@@ -55,7 +55,7 @@ def test_replace_primary_keeps_other_receiver(world: World) -> None:
     # A reader can also publish an empty result. Regroup the surviving call
     # under its own key once there is no replacement for the first receiver.
     before = revision()
-    replace_reader(pg, rid, did, [])
+    publisher(pg, world.folder)(digest("owner " + talk.name), reader, [], recording=talk.source)
     assert membership() == (name, position, None)
     assert revision() != before
     group(world)

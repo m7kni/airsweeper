@@ -41,7 +41,17 @@ from airsweeper import fsk_checks
 from airsweeper.candidates import merge_spans
 from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.base import Context, SliceSubject
-from airsweeper.framing import burst_edges, crc8, crc16, manchester, reflected_crc
+from airsweeper.framing import (
+    burst_gate,
+    crc8,
+    crc16,
+    crc_check,
+    fsk_discrim,
+    manchester,
+    ook_slice,
+    reflected_crc,
+)
+from airsweeper.framing import clock_fit as _packet_period
 from airsweeper.framing import pn9_whiten as _whitening
 from airsweeper.model import (
     Candidate,
@@ -147,32 +157,6 @@ def _rate(track: Floats, rate_hz: float, low: float, high: float) -> _Rate:
     return _Rate((a + top) * hz, 10 * float(np.log10(band[top] / (np.median(around) + 1e-30))))
 
 
-def _packet_period(track: Floats, nominal: float, tolerance: float) -> float:
-    """Fit one clock from tone changes before trying any checksum."""
-    # Squaring makes both directions of a transition add at the symbol rate.
-    # Keep about eight samples per symbol, even on a wide channel.
-    step = max(1, int(nominal / 8))
-    delay = max(1, round(nominal / 2))
-    edges = (track[delay::step] - track[:-delay:step]) ** 2
-    if not edges.size or nominal <= 2:
-        return nominal
-    size = fft.next_fast_len(8 * edges.size)
-    spectrum = np.abs(fft.rfft(edges - edges.mean(), size))
-    centre = size * step / nominal
-    low = max(1, round(centre * (1 - tolerance)))
-    high = min(spectrum.size - 2, round(centre * (1 + tolerance)))
-    if low > high:
-        return nominal
-    peak = low + int(np.argmax(spectrum[low : high + 1]))
-    left, top, right = spectrum[peak - 1 : peak + 2]
-    if top == 0:
-        return nominal
-    # Interpolate the peak so that bin rounding does not accumulate over a long packet.
-    shift = 0.5 * (right - left) / (2 * top - left - right) if top > max(left, right) else 0.0
-    ratio = np.clip((peak + shift) / centre, 1 - tolerance, 1 + tolerance)
-    return float(nominal / ratio)
-
-
 def _symbols(track: Floats, rate_hz: float, baud: float) -> Floats:
     """The track averaged over each symbol. The clock follows the energy of the averaged track."""
     length = rate_hz / baud
@@ -247,12 +231,8 @@ def _bursts(
         threshold = min(threshold, 1.4 * max(floor, subject.noise_power))
     active = power > threshold
     for piece, time in zip(subject.pieces, subject.times, strict=True):
-        edges = burst_edges(active[piece])
-        for a, b in (edges + piece.start).tolist():
-            if runs and runs[-1][3] == piece and a - runs[-1][1] < gap * rate:
-                runs[-1] = (runs[-1][0], b, runs[-1][2], piece)
-            else:
-                runs.append((a, b, time.start + (a - piece.start) / rate, piece))
+        for a, b in burst_gate(active[piece], gap * rate):
+            runs.append((piece.start + a, piece.start + b, time.start + a / rate, piece))
     runs.sort(key=lambda r: r[0] - r[1])
     pad = round(pad_s * rate)
     for a, b, start, piece in runs[:maximum]:
@@ -338,6 +318,8 @@ class _TelemetryMode(_Mode):
     spacing_tolerance_hz: int
     min_burst_s: float
     carrier_s: float
+    carrier_chips: int
+    preamble_pairs: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,8 +327,12 @@ class _SyncMode(_Mode):
     sync: str
     preamble: int
 
-    def sync_bits(self) -> Bits:
-        return np.unpackbits(np.frombuffer(bytes.fromhex(self.sync), dtype=np.uint8))
+    marker: Bits = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        marker = np.unpackbits(np.frombuffer(bytes.fromhex(self.sync), dtype=np.uint8))
+        marker.flags.writeable = False
+        object.__setattr__(self, "marker", marker)
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,14 +356,27 @@ class _Sum8(_SyncMode):
 
 
 @dataclass(frozen=True, slots=True)
-class _HopMode(_Mode):
+class _HopMode(_SyncMode):
+    preamble_errors: int
+    octets: int
     tone_hz: int
     listen_pad_s: float
     margin_hz: int
 
 
 @dataclass(frozen=True, slots=True)
-class _DualRate(_Mode):
+class _Alternating(_SyncMode):
+    def starts(self, bits: Bits, *, errors: int = 0) -> Iterator[tuple[int, int, int]]:
+        """Yield preamble, sync and data offsets after verifying the alternating lead."""
+        for at in _find(bits, self.marker, errors):
+            sync = at - self.marker.size
+            first = sync - self.preamble
+            if first >= 0 and (np.diff(bits[first:sync]) != 0).all():
+                yield first, sync, at
+
+
+@dataclass(frozen=True, slots=True)
+class _DualRate(_Alternating):
     alternate_baud: float
 
 
@@ -396,19 +395,23 @@ class _Paired(_Mode):
 
 @dataclass(frozen=True, slots=True)
 class _SplitMode(_Mode):
+    preamble: int
+    min_transitions: int
+    max_offset_hz: int
+    sync_word_bits: int
     split_width_hz: int
     split_rate_hz: int
 
 
 CC_FAST = _SplitMode.packaged("cc-76800")
-E9CA = _SyncMode.packaged("e9ca")
-E9CA_SYNC = E9CA.sync_bits()
+E9CA = _Alternating.packaged("e9ca")
+MODE_N_A = _Alternating.packaged("mbus-2400")
 PAIRED = _Paired.packaged("paired-fsk")
 PAIRED_SIZE = _bits(f"{PAIRED.size_octet:08b}")
 SUM8 = _Sum8.packaged("paired-2400")
-SUM8_SYNC = SUM8.sync_bits()
+SUM8_SYNC = SUM8.marker
 PATTERN = _Pattern.packaged("fsk-2504")
-PATTERN_SYNC = PATTERN.sync_bits()
+PATTERN_SYNC = PATTERN.marker
 
 
 PACKETS = (
@@ -428,9 +431,11 @@ PACKETS = (
     "manchester-7812",
 )
 HOPPER = _HopMode.packaged("fhss-23000")
+HOP_PREFIX = np.concatenate([_bits("10" * (HOPPER.preamble // 2)), HOPPER.marker])
 MODE_N_B = _DualRate.packaged("mbus-n-b")
 SI443X = _DualRate.packaged("si443x")
 TELEMETRY = _TelemetryMode.packaged("telemetry-crc8")
+TELEMETRY_PREFIX = _bits("0" * TELEMETRY.carrier_chips + "10" * TELEMETRY.preamble_pairs)
 R2 = _Mode("R2", "zwave", 40_000, 0.01, (40_000, 170_000))
 MODES = (
     E9CA,
@@ -441,7 +446,7 @@ MODES = (
     MODE_N_B,
     replace(MODE_N_B, baud=MODE_N_B.alternate_baud),
     HOPPER,
-    _Mode.packaged("mbus-2400"),
+    MODE_N_A,
     _Mode("V.23", "v23-kermit", 1200, 0.01, (3_000, 20_000)),
     _Mode("RAMSES", "ramses2", 38_400, 0.01, (65_000, 270_000)),
     _Mode("Toyota", "toyota-tpms", 19_230, 0.01, (45_000, 180_000)),
@@ -488,7 +493,7 @@ ZIGBEE_OFF_HZ = 25_000  # the other plan with this frame lies 50 kHz beside this
 
 
 def _mbus_good(data: bytes) -> bool:
-    return crc16(data[:-2], 0x3D65, 0) ^ 0xFFFF == data[-2] << 8 | data[-1]
+    return crc_check(data, 0x3D65, 0, xor=0xFFFF)
 
 
 def _format_b_good(data: bytes) -> bool:
@@ -570,7 +575,7 @@ def _zwave_frame(bits: Bits, mode: str) -> tuple[_Frame, bytes] | None:
     if len(frame) < data[7]:
         good = False
     elif mode == "R3":
-        good = crc16(frame[:-2], 0x1021, 0x1D0F) == frame[-2] << 8 | frame[-1]
+        good = crc_check(frame, 0x1021, 0x1D0F)
     else:
         total = 0xFF
         for byte in frame:
@@ -691,7 +696,7 @@ def _sun_fsk(
     if rate_hz < 200_000 or burst.seconds > 0.020:
         return
     x = np.convolve(burst.iq, signal.firwin(33, 96_000, fs=rate_hz), mode="same")
-    track = np.angle(x[1:] * x[:-1].conj()) * (rate_hz / (2 * np.pi))
+    track = fsk_discrim(x, rate_hz)
     nominal = rate_hz / mode.baud
     smooth = _box(track, 0.8 * nominal)
     trim = round(0.00015 * rate_hz)
@@ -776,11 +781,8 @@ def _has_transitions(body: bytes) -> bool:
 
 
 def _si443x(bits: Bits, baud: float) -> Iterator[_Frame]:
-    for at in _find(bits, _bits("0010110111010100"), 0):
-        # Include the alternating preamble in the test. A short sync and
-        # a 16-bit check alone are too easy to find in a long recording.
-        if at < 32 or (np.diff(bits[at - 32 : at - 16]) == 0).any():
-            continue
+    # A short sync and a 16-bit check alone are too easy to find in a long recording.
+    for first, _, at in SI443X.starts(bits):
         data = _pack(bits[at:])
         if len(data) < 7:
             continue
@@ -792,23 +794,22 @@ def _si443x(bits: Bits, baud: float) -> Iterator[_Frame]:
         for variant, end in candidates:
             if end + 2 > len(data):
                 continue
-            check = int.from_bytes(data[end : end + 2], "big")
-            body = data[:end]
-            if _has_transitions(body) and crc16(body, 0x8005, 0) == check:
+            frame = data[: end + 2]
+            if _has_transitions(data[:end]) and crc_check(frame, 0x8005, 0):
                 yield _Frame(
                     "si443x",
                     variant,
                     True,
                     size=end,
-                    wire=data[: end + 2],
-                    onset=at - 32,
+                    wire=frame,
+                    onset=first,
                 )
                 break
 
 
 def _telemetry(bits: Bits) -> Iterator[_Frame]:
     # A sustained low tone ends at the first Manchester pair.
-    for at in _find(bits, _bits("0" * 40 + "10" * 16), 0):
+    for at in _find(bits, TELEMETRY_PREFIX, 0):
         decoded = manchester(bits[at : at + 144], chip=0)
         if decoded.size != 72:
             continue
@@ -822,7 +823,7 @@ def _telemetry(bits: Bits) -> Iterator[_Frame]:
                 True,
                 size=11,
                 wire=data[1:9],
-                onset=at - 72,
+                onset=at - TELEMETRY_PREFIX.size,
                 sequence=data[3] >> 3 & 7,
             )
 
@@ -868,10 +869,7 @@ def _training(bits: NDArray, sync: int) -> int:
 
 
 def _e9ca(bits: Bits) -> Iterator[_Frame]:
-    for at in _find(bits, E9CA_SYNC, 0):
-        sync = at - E9CA_SYNC.size
-        if sync < E9CA.preamble or (np.diff(bits[sync - E9CA.preamble : sync]) == 0).any():
-            continue
+    for _, sync, at in E9CA.starts(bits):
         if data := _cc_packet(bits[at:]):
             yield _Frame(
                 E9CA.type, "PN9", True, size=data[0], wire=data, onset=_training(bits, sync)
@@ -881,24 +879,30 @@ def _e9ca(bits: Bits) -> Iterator[_Frame]:
 def _cc_fast(values: Floats, power: Floats) -> Iterator[_Frame]:
     """Find a repeated sync word without assuming or keeping its value."""
     bits = values > 0
-    different = np.cumsum(np.r_[0, bits[16:] != bits[:-16]])
+    word = CC_FAST.sync_word_bits
+    lead_bits = CC_FAST.preamble
+    different = np.cumsum(np.r_[0, bits[word:] != bits[:-word]])
     edges = np.cumsum(np.r_[0, bits[1:] != bits[:-1]])
-    starts = np.flatnonzero(different[16:] == different[:-16])
-    starts = starts[(starts >= 24) & (starts + 64 <= bits.size)]
+    starts = np.flatnonzero(different[word:] == different[:-word])
+    starts = starts[(starts >= lead_bits) & (starts + 2 * word + 32 <= bits.size)]
     pending = []
-    for start in starts[edges[starts - 1] - edges[starts - 24] >= 21]:
+    for start in starts[edges[starts - 1] - edges[starts - lead_bits] >= CC_FAST.min_transitions]:
         # An alternating preamble and a steady tone also repeat every 16 bits.
-        if edges[start + 15] - edges[start] in (0, 15):
+        if edges[start + word - 1] - edges[start] in (0, word - 1):
             continue
-        lead = values[start - 24 : start]
+        lead = values[start - lead_bits : start]
         offset = float(lead.mean())
-        if abs(offset) > 14_000 or np.count_nonzero(np.diff(lead > offset)) < 21:
+        if (
+            abs(offset) > CC_FAST.max_offset_hz
+            or np.count_nonzero(np.diff(lead > offset)) < CC_FAST.min_transitions
+        ):
             continue
-        if data := _cc_packet((values[start + 32 :] > offset).astype(np.uint8)):
+        body = start + 2 * word
+        if data := _cc_packet((values[body:] > offset).astype(np.uint8)):
             length = data[0]
             # A damaged length can select a shorter packet with a chance
             # checksum inside a longer transmission. Check for the falling edge.
-            end = start + 32 + 8 * (length + 3)
+            end = body + 8 * (length + 3)
             edge = end + 7 > power.size or (
                 power[end + 1 : end + 7].mean() <= 0.70 * power[end - 24 : end].mean()
             )
@@ -954,8 +958,8 @@ def _sum8(values: Floats) -> Iterator[_Frame]:
 
 
 def _mode_n_b(bits: Bits) -> Iterator[_Frame]:
-    for at in _find(bits, _bits(f"{0xF672:016b}"), 0):
-        if at < 28 or at + 96 > bits.size or (np.diff(bits[at - 28 : at - 16]) == 0).any():
+    for first, _, at in MODE_N_B.starts(bits):
+        if at + 96 > bits.size:
             continue
         size = 1 + int(np.packbits(bits[at : at + 8])[0])
         if at + size * 8 <= bits.size and _format_b_good(_pack(bits[at : at + size * 8])):
@@ -965,7 +969,7 @@ def _mode_n_b(bits: Bits) -> Iterator[_Frame]:
                 "B",
                 True,
                 wire=_pack(bits[at : at + size * 8]),
-                onset=at - 28,
+                onset=first,
                 size=size,
                 blocks=blocks,
                 good_blocks=blocks,
@@ -976,8 +980,8 @@ def _hopper_packet(bits: Bits) -> bool:
     packet = _pack(bits)
     # The four header bytes are outside the check. The last holds the size.
     return (
-        len(packet) == 64
-        and packet[3] == 64
+        len(packet) == HOPPER.octets
+        and packet[3] == HOPPER.octets
         and _has_transitions(packet[4:-2])
         and reflected_crc(packet[4:-2], 0xA001) == int.from_bytes(packet[-2:], "little")
     )
@@ -987,7 +991,12 @@ def _hopper(burst: _Burst, rate_hz: int, mode: _Mode) -> tuple[_Frame, float] | 
     """Lock to the preamble and hold the clock across the long low tone."""
     nominal = rate_hz / mode.baud
     symbols_in_burst = burst.iq.size / nominal
-    if not 591 / (1 + mode.tolerance) <= symbols_in_burst <= 1184 / (1 - mode.tolerance):
+    count = HOP_PREFIX.size + 8 * HOPPER.octets
+    if (
+        not (count - 1) / (1 + mode.tolerance)
+        <= symbols_in_burst
+        <= 2 * count / (1 - mode.tolerance)
+    ):
         return None
     # The alternating preamble gives the midpoint even when the low tone
     # dominates the rest of the packet. Skip the leading power ramp.
@@ -1004,15 +1013,15 @@ def _hopper(burst: _Burst, rate_hz: int, mode: _Mode) -> tuple[_Frame, float] | 
     # The energy in the two tones gives a cleaner clock through the long low tone.
     initial = tones(round(nominal))
     fitted = _packet_period(initial[1], nominal, mode.tolerance)
-    prefix = _bits("10" * 32 + f"{0x2DD4:016b}")
+    prefix = HOP_PREFIX
     # A long uninterrupted tone leaves no edges to keep the fitted clock
     # on track. Try the nominal grid as well, stopping at the first CRC.
     for period in (fitted, nominal):
-        grid = np.rint(np.arange(592) * period).astype(int)
+        grid = np.rint(np.arange(count) * period).astype(int)
         starts = burst.iq.size - grid[-1]
         if starts <= 0:
             continue
-        offsets = grid[:80].tolist()
+        offsets = grid[: prefix.size].tolist()
         for width in (1.0, 1.25, 1.5):
             high, delta = initial if width == 1.0 else tones(round(width * period))
             # Walk the sampling phase one sample at a time. Every candidate
@@ -1026,35 +1035,36 @@ def _hopper(burst: _Burst, rate_hz: int, mode: _Mode) -> tuple[_Frame, float] | 
                     scores -= delta[at : at + starts]
             start = int(np.argmax(scores))
             symbols = delta[start + grid]
-            wrong = (symbols[:80] > 0) != prefix
-            if wrong[64:].any() or wrong[:64].sum() > 8:
+            wrong = (symbols[: prefix.size] > 0) != prefix
+            if (
+                wrong[HOPPER.preamble :].any()
+                or wrong[: HOPPER.preamble].sum() > HOPPER.preamble_errors
+            ):
                 continue
-            body = symbols[80:]
+            body = symbols[prefix.size :]
             bits = (body > 0).astype(np.uint8)
             if _hopper_packet(bits):
                 return _Frame(
-                    "fhss-23000", "ARC", True, size=64, wire=_pack(bits)[4:]
+                    HOPPER.type, "ARC", True, size=HOPPER.octets, wire=_pack(bits)[4:]
                 ), rate_hz / period
             # Average only the sparse section. Preserve isolated, strong high
             # symbols and leave the header, early data and CRC untouched.
-            quiet = slice(56, 496)
+            quiet = slice(56, -16)
             if width == 1.0 and bits[quiet].mean() <= 0.12:
-                floor = np.median(high[start + grid[80:][quiet]])
+                floor = np.median(high[start + grid[prefix.size :][quiet]])
                 bits[quiet] = (ndimage.uniform_filter1d(body[quiet], 9) > 0) | (
                     body[quiet] > 12 * floor
                 )
                 if _hopper_packet(bits):
                     return _Frame(
-                        "fhss-23000", "ARC", True, size=64, wire=_pack(bits)[4:]
+                        HOPPER.type, "ARC", True, size=HOPPER.octets, wire=_pack(bits)[4:]
                     ), rate_hz / period
     return None
 
 
 def _mbus_2400(bits: Bits) -> Iterator[_Frame]:
-    for at in _find(bits, _bits(f"{0xF68D:016b}"), 1):
-        if at < 32 or (np.diff(bits[at - 32 : at - 16]) == 0).any():
-            continue
-        long_lead = at >= 40 and (np.diff(bits[at - 40 : at - 16]) != 0).all()
+    for _, sync, at in MODE_N_A.starts(bits, errors=1):
+        long_lead = sync >= 24 and (np.diff(bits[sync - 24 : sync]) != 0).all()
         data = _pack(bits[at : at + 8 * 300])
         if len(data) < 12 or data[0] < 9 or not _mbus_good(data[:12]):
             continue
@@ -1074,7 +1084,7 @@ def _mbus_2400(bits: Bits) -> Iterator[_Frame]:
             "A",
             True,
             wire=data,
-            onset=at - 16,
+            onset=sync,
             size=data[0],
             blocks=total,
             good_blocks=good,
@@ -1122,7 +1132,7 @@ def _paired(bits: Bits) -> Iterator[_Frame]:
         if changes < PAIRED.min_transitions:
             continue
         packet = _pack(bits[after - 8 : end])
-        if crc16(packet[:-2], 0x1021, 0xFFFF) == int.from_bytes(packet[-2:], "little"):
+        if crc_check(packet, 0x1021, 0xFFFF, order="little"):
             yield _Frame(PAIRED.type, "IBM-3740", True, size=len(packet), wire=packet, onset=start)
 
 
@@ -1227,7 +1237,7 @@ def _fixed(
         if rate_hz < 220_000 or burst.seconds > 0.05:
             return
         clean = np.convolve(burst.iq, signal.firwin(33, 102_000, fs=rate_hz), mode="same")
-        disc = np.angle(clean[1:] * clean[:-1].conj()) * (rate_hz / (2 * np.pi))
+        disc = fsk_discrim(clean, rate_hz)
         if mode.name == "CC":
             power = np.abs(clean) ** 2
         track = _box(disc, 0.66 * nominal)
@@ -1261,7 +1271,7 @@ def _fixed(
         clean = signal.oaconvolve(
             burst.iq, signal.firwin(33, 60_000, fs=rate_hz).astype(np.float32), mode="same"
         )
-        disc = np.angle(clean[1:] * clean[:-1].conj()) * (rate_hz / (2 * np.pi))
+        disc = fsk_discrim(clean, rate_hz)
         low, high = np.percentile(disc, [0.1, 99.9])
         clipped = np.clip(disc, 1.5 * low - 0.5 * high, 1.5 * high - 0.5 * low).astype(np.float64)
         track = _box(clipped, 0.7 * nominal)
@@ -1391,19 +1401,7 @@ def _pulses(subject: Channel, smooth_s: float) -> tuple[Floats, Floats, NDArray[
     level, floor = np.sqrt(float(np.median(strong))), np.sqrt(noise)
     if level < 2.5 * floor:
         return None
-    envelope = np.sqrt(power)
-    on = envelope > floor + 0.45 * (level - floor)
-    edges = burst_edges(on)
-    # noise makes a few weak or very short pulses, and very short gaps
-    least = 0.3 * float(np.median(edges[:, 1] - edges[:, 0]))
-    tops = np.maximum.reduceat(envelope, edges[:, 0])
-    edges = edges[(edges[:, 1] - edges[:, 0] > least) & (tops > floor + 0.65 * (level - floor))]
-    if edges.shape[0] < 24:
-        return None
-    apart = np.flatnonzero(edges[1:, 0] - edges[:-1, 1] > least)
-    edges = np.stack(
-        [edges[np.append(0, apart + 1), 0], edges[np.append(apart, edges.shape[0] - 1), 1]], axis=1
-    )
+    edges = ook_slice(np.sqrt(power), floor, level)
     if edges.shape[0] < 24:
         return None
     pulses = (edges[:, 1] - edges[:, 0]) / rate

@@ -477,7 +477,9 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         assert frames[15][0] - frames[0][0] <= 1.5
         assert frames[15][1].sequence > frames[0][1].sequence
         assert frames[0][1].peak[0] == frames[0][1].mean[0] + 5
-        expect(page.get_by_text("Peak and mean · newest at the top")).to_be_visible()
+        expect(page.locator("#view figcaption")).to_have_text(
+            "Peak (solid) · Mean (dashed) · newest at the top"
+        )
         palette = page.get_by_label("Live palette")
         expect(palette).to_be_visible()
         if keyboard:

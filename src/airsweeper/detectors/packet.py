@@ -141,10 +141,6 @@ def il2p_frame(data: bytes, *, require_fcs: bool = True) -> bytes | None:
     return None
 
 
-def il2p(data: bytes, *, require_fcs: bool = False) -> bool:
-    return il2p_frame(data, require_fcs=require_fcs) is not None
-
-
 def fx25_frames(word: bytes, size: int, parity: int) -> Iterator[bytes]:
     if len(word) != size + parity:
         return
@@ -157,10 +153,6 @@ def fx25_frames(word: bytes, size: int, parity: int) -> Iterator[bytes]:
     for _, _, raw in hdlc.checked_frames(bits, 17, size):
         if hdlc.parse_ax25(raw):
             yield raw
-
-
-def fx25(word: bytes, size: int, parity: int) -> bool:
-    return next(fx25_frames(word, size, parity), None) is not None
 
 
 def _pattern(value: int, size: int, order: Literal["little", "big"]) -> bytes:
