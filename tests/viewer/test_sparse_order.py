@@ -45,7 +45,9 @@ def test_order_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
             plan = await execute(
                 conn, b"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query, *args, **kwargs
             )
-            node = (await plan.fetchone())[0][0]["Plan"]
+            row = await plan.fetchone()
+            assert row is not None
+            node = row[0][0]["Plan"]
             work.extend(_frame_counts(node, ("hot_event", "frame_")))
             joins.extend(_recording_joins(node))
         return await execute(conn, query, *args, **kwargs)
@@ -96,5 +98,38 @@ def test_order_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
                     if slow:
                         excessive.append((sort, extra, index, sum(work), max(joins, default=0)))
         assert not excessive, f"ordered page read unrelated rows: {excessive}"
+
+    asyncio.run(read())
+
+
+def test_recording_tie(postgres) -> None:
+    """One repeated event key spans a whole candidate batch and several pages."""
+    pg, dsn = postgres
+    catalogue(pg)
+    pg.execute(
+        """INSERT INTO recording(uid,path,start)
+        SELECT md5('extra '||i)::uuid,'/invented/extra/'||i,'2025-01-01Z'
+        FROM generate_series(1,10) i;
+        INSERT INTO event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,
+            bandwidth_hz,protocol_id,decoder_id,kind,checked,encrypted,seconds)
+        SELECT '2024-12-31Z',0,401000000,left(k,32)::uuid,decode(k,'hex'),id,
+            12500,1,1,'message','passed',false,50
+        FROM recording CROSS JOIN (SELECT md5('repeated')||md5('key') AS k) fixture;""",
+        prepare=False,
+    )
+    expected = [uid.hex for (uid,) in pg.execute("SELECT uid FROM recording ORDER BY uid")]
+
+    async def read():
+        async with await AsyncConnection.connect(dsn.read_text()) as conn:
+            await conn.execute("SET search_path=radio,public")
+            for sort, wanted in [("oldest", expected), ("longest", expected[::-1])]:
+                after = None
+                seen = []
+                for _ in range(3):
+                    page = await search.page(conn, Filter(), after, limit=40, sort=sort)
+                    seen.extend(item["recording"] for item in page["items"])
+                    after = page["after"]
+                    assert after
+                assert seen[: len(wanted)] == wanted
 
     asyncio.run(read())
