@@ -401,6 +401,12 @@ MODE_NOTES = {
         "Public signalling fields; no messages or audio",
         "Fixture checks; Aero comparison does not cover this mode",
     ),
+    "inmarsat-aero-1200": Detail(
+        "Inmarsat Aero at 1200 bit/s",
+        "Choose a known Aero channel; external file-only demodulation on Linux with libseccomp; built-in CRC-16 on complete signal units",
+        "Checked unit count and window duration only; no messages, positions or audio",
+        "Synthetic unit checks and Linux stand-ins; one candidate Aero sample compared offline",
+    ),
     "orbcomm": Detail(
         "ORBCOMM satellite signalling",
         "External STX demodulation and deframing; built-in Fletcher-16 check and signalling filter",
@@ -646,6 +652,21 @@ MODE_NOTES = {
     ),
 }
 
+DETECTOR_NOTES = {
+    "provoice": Detail(
+        "ProVoice",
+        "Built-in full-length traffic-channel sync measurement; no voice decoding",
+        "Measured sync counts; no identities or audio",
+        SYNTH,
+    ),
+    "tetrapol": Detail(
+        "TETRAPOL",
+        "Built-in repeated frame sync measurement; no traffic-frame check",
+        "Measured frame timing only; no traffic or audio",
+        SYNTH,
+    ),
+}
+
 SAME_DETAIL = {"nxdn96": "nxdn48", "ft4-lib": "ft8-lib", "m20": "m10"}
 PACKET_INFO = registration()
 
@@ -774,7 +795,7 @@ def image_for(detail: Detail, helpers: tuple[str, ...]) -> str:
     if not helpers:
         return "Built in"
     if detail.name.startswith("Digital amateur television"):
-        return "No; candidate tables only with the base audio FFmpeg"
+        return "No; LeanDVB is not in the base image"
     if "fldigi-benchmark" in helpers:
         return "No; candidate also needs a display"
     if "rtl_433" in helpers:
@@ -800,11 +821,12 @@ Pick a row to see which part reads your recording and whether you need to supply
 [What airsweeper can recognise](detectors.md) covers sweep recognition and its tests, not proof
 that a reader can extract content. A recording or weak signal can fail to decode even if its type is known.
 
-The **Base image** column describes the base build recipe for both amd64 and arm64. It does not
-verify any published tag. **Candidate** means the helper was selected for evaluation on both
-architectures, not that it ships or passed the reader on both. For the image you actually run,
-run `airsweeper decoder-programs` inside it. The check reports whether the shared registry finds a
-program and the version where known. It does not test reception or guarantee that every dependency works.
+The **Base image** column describes the default build recipe for both amd64 and arm64. That recipe
+includes the audio-only FFmpeg, Python, Debian's rtl_433 and the MeshCore and ACARS application
+helpers. It does not include the optional candidate bundle. **Candidate** means a helper was selected
+for evaluation, not that it ships or works on both architectures. Run `airsweeper decoder-programs`
+inside the image you use to check what it finds and the versions it knows. This does not test
+reception or guarantee that every dependency works.
 
 For local installs, **Built in** means no separate decoder program. Other rows name required
 helpers or explicitly marked alternatives. An explicit adapter does not replace the ordinary mode
@@ -944,7 +966,7 @@ def mode_tables() -> list[str]:
             detector = decode.registry()[name]
             labels = [KNOWN[k].label for k in detector.types if k in KNOWN]
             label = (labels or [name.replace("-", " ").capitalize()])[0]
-            info = Detail(
+            info = DETECTOR_NOTES.get(name) or Detail(
                 label,
                 "Sweep recognition and detector checks, not a private listen export",
                 "Detector findings and evidence",
@@ -971,18 +993,43 @@ def program_table(names, sources):
     ]
     for name in sorted(names):
         item = sources[name]
+        program = decoder_programs.PROGRAMS.get(name)
+        licence = (program.licence if program else "") or item.licence
+        notes = [item.note] if item.note else []
+        pin = item.pin
+        if program and program.reason:
+            notes.append(program.reason)
+        if program and program.pin:
+            receipt = f"`{program.pin}` (extras receipt)"
+            pin = receipt if pin == "No repository pin" else f"{pin}; {receipt}"
         base = "Yes / yes" if item.image else "No / no"
         bundle = "In set / in set" if item.candidate else "Not in set / not in set"
         lines.append(
-            f"| `{name}` | [{item.project}]({item.url}) | {item.licence} | {item.pin} | {base} | {bundle} | {item.note or 'None'} |"
+            f"| `{name}` | [{item.project}]({item.url}) | {licence} | {pin} | {base} | {bundle} | {' '.join(notes) or 'None'} |"
+        )
+    return lines
+
+
+def kit_table(kits: list[decoder_programs.Program]) -> list[str]:
+    lines = [
+        "| Kit | Supports | Vendor terms | Version | Base amd64 / arm64 | Limits |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for kit in kits:
+        lines.append(
+            f"| `{kit.name}` | {', '.join(kit.readers)} | [{kit.licence}]({kit.terms}) | "
+            f"{kit.pin} | No / no | {kit.reason} |"
         )
     return lines
 
 
 def render() -> str:
-    names = decoder_programs.PROGRAMS.keys()
-    if names != SOURCES.keys() or names & OTHER_CANDIDATE.keys():
-        changed = (names ^ SOURCES.keys()) | (names & OTHER_CANDIDATE.keys())
+    programs = decoder_programs.PROGRAMS
+    kits = [item for item in programs.values() if item.location == "kit"]
+    names = programs.keys() - {kit.name for kit in kits}
+    overlap = programs.keys() & OTHER_CANDIDATE.keys()
+    if names != SOURCES.keys() or overlap:
+        changed = (names ^ SOURCES.keys()) | overlap
         raise ValueError(
             f"Reconcile public decoder source annotations: {', '.join(sorted(changed))}"
         )
@@ -1005,6 +1052,9 @@ def render() -> str:
         "rates, which include room for filtering. See the [listening guide](listen.md) for storage options",
         "and [Outside programs](#outside-programs) for versions and upstream links.",
         "",
+        "The [legacy Mode A/C interrogation detector](detectors.md#interrogation) measures pulse timing",
+        "during a sweep only. It has no listen mode or harvest channel reader.",
+        "",
         *mode_tables(),
         VOICE.format(choices=selection),
         "## Outside programs",
@@ -1012,9 +1062,15 @@ def render() -> str:
         f"See the [third-party notes]({versions_link}) for component terms. A pin describes the candidate",
         "or named local build, not what is installed. For operator builds with recipes, use",
         "[Build optional decoders](operator-decoders.md). For other missing tools use the upstream",
-        "instructions for your architecture and check the same reader environment. Host installations",
-        "are not visible in a container unless you supply them there. This checkout does not establish",
-        "a container extras command. Check your installed image and its instructions before adding tools.",
+        "instructions for your architecture and check the same reader environment.",
+        "",
+        "Run `airsweeper decoder-programs list` to see excluded tools, locally supplied extras and",
+        "any action reported for them. The list does not install anything or execute files it finds",
+        "through the extras lookup. See [Extra decoder programs](extra-decoders.md) for the one-off",
+        "`decoder-programs fetch` command for supported downloads and for manual builds. No service",
+        "downloads tools on startup. Mount the installed folder read-only in each consumer. A usable",
+        "signal decoder extra is selected when there is no installed copy, or when you set the",
+        "override reported by the list command. An unusable extra does not replace an installed copy.",
         "",
         *program_table(names, SOURCES),
         "",
@@ -1025,6 +1081,19 @@ def render() -> str:
         "renamed video build.",
         "",
         *program_table(OTHER_CANDIDATE, OTHER_CANDIDATE),
+        "",
+        "## Receiver kits",
+        "",
+        "These kits let the recorder use radio hardware. They do not read signals from a recording",
+        "and are not listen modes or harvest channel readers. The base build includes the open",
+        "SDRplay module, not the vendor API library or service.",
+        "",
+        *kit_table(kits),
+        "",
+        "The [SDRplay kit guide](extra-decoders.md#add-the-sdrplay-api) describes the separate",
+        "one-off fetch and licence consent. `fetch all` does not include the kit. Starting the",
+        "vendor service requires its own explicit licence acceptance in the receiving container.",
+        "The list checks kit files and architecture, not API compatibility or a working radio.",
         "",
     ]
     return "\n".join(lines)

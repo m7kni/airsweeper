@@ -1,0 +1,18 @@
+# Focused synthetic benchmark at 250 kS/s: 8/8 measured for each type at 10, 15 and 20 dB.
+# Full CI benchmark remains the cross-check against the other detectors and higher rates.
+
+[provoice]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[tetrapol]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

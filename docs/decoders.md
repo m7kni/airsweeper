@@ -12,11 +12,12 @@ Pick a row to see which part reads your recording and whether you need to supply
 [What airsweeper can recognise](detectors.md) covers sweep recognition and its tests, not proof
 that a reader can extract content. A recording or weak signal can fail to decode even if its type is known.
 
-The **Base image** column describes the base build recipe for both amd64 and arm64. It does not
-verify any published tag. **Candidate** means the helper was selected for evaluation on both
-architectures, not that it ships or passed the reader on both. For the image you actually run,
-run `airsweeper decoder-programs` inside it. The check reports whether the shared registry finds a
-program and the version where known. It does not test reception or guarantee that every dependency works.
+The **Base image** column describes the default build recipe for both amd64 and arm64. That recipe
+includes the audio-only FFmpeg, Python, Debian's rtl_433 and the MeshCore and ACARS application
+helpers. It does not include the optional candidate bundle. **Candidate** means a helper was selected
+for evaluation, not that it ships or works on both architectures. Run `airsweeper decoder-programs`
+inside the image you use to check what it finds and the versions it knows. This does not test
+reception or guarantee that every dependency works.
 
 For local installs, **Built in** means no separate decoder program. Other rows name required
 helpers or explicitly marked alternatives. An explicit adapter does not replace the ordinary mode
@@ -38,6 +39,9 @@ If both read the same mode, they share a row. The sweep first finds candidate si
 offline modes start from the channel you choose. Rates shown are the requested complex channel
 rates, which include room for filtering. See the [listening guide](listen.md) for storage options
 and [Outside programs](#outside-programs) for versions and upstream links.
+
+The [legacy Mode A/C interrogation detector](detectors.md#interrogation) measures pulse timing
+during a sweep only. It has no listen mode or harvest channel reader.
 
 ### Automatic
 
@@ -113,7 +117,7 @@ and [Outside programs](#outside-programs) for versions and upstream links.
 | CONTESTIA keyboard modem | `contestia-16-1000`, `contestia-16-2000`, `contestia-16-250`, `contestia-16-500`, `contestia-32-1000`, `contestia-32-2000`, `contestia-4-1000`, `contestia-4-125`, `contestia-4-2000`, `contestia-4-250`, `contestia-4-500`, `contestia-64-1000`, `contestia-64-2000`, `contestia-64-500`, `contestia-8-1000`, `contestia-8-125`, `contestia-8-2000`, `contestia-8-250`, `contestia-8-500` (48 kS/s) | `listen-contestia-16-1000`, `listen-contestia-16-2000`, `listen-contestia-16-250`, `listen-contestia-16-500`, `listen-contestia-32-1000`, `listen-contestia-32-2000`, `listen-contestia-4-1000`, `listen-contestia-4-125`, `listen-contestia-4-2000`, `listen-contestia-4-250`, `listen-contestia-4-500`, `listen-contestia-64-1000`, `listen-contestia-64-2000`, `listen-contestia-64-500`, `listen-contestia-8-1000`, `listen-contestia-8-125`, `listen-contestia-8-2000`, `listen-contestia-8-250`, `listen-contestia-8-500` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | No; candidate also needs a display | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
 | Morse code | `cw` (48 kS/s) | `listen-cw` | Built-in carrier or audio timing; no checksum | None | Built in | Text, speed and score | Real and synthetic |
 | Morse code on FM | `cw-fm` (48 kS/s) | `listen-cw-fm` | Built-in FM and tone timing; no checksum | None | Built in | Text, speed, tone and possible calls heard | Real and synthetic |
-| Digital amateur television (DVB-S) | `datv-dvbs-1000` (2000 kS/s); `datv-dvbs-125` (250 kS/s); `datv-dvbs-2000` (4000 kS/s); `datv-dvbs-250` (500 kS/s); `datv-dvbs-333` (666 kS/s); `datv-dvbs-500` (1000 kS/s) | `listen-datv-dvbs-1000`, `listen-datv-dvbs-125`, `listen-datv-dvbs-2000`, `listen-datv-dvbs-250`, `listen-datv-dvbs-333`, `listen-datv-dvbs-500` | External QPSK demodulation at code rate 1/2; built-in PAT and PMT CRC; optional external video preview | `leandvb`, `ffmpeg` | No; candidate tables only with the base audio FFmpeg | Programme tables and stream fields; optional unchecked first frame | Synthetic at 1000 kBd; other rates not confirmed here |
+| Digital amateur television (DVB-S) | `datv-dvbs-1000` (2000 kS/s); `datv-dvbs-125` (250 kS/s); `datv-dvbs-2000` (4000 kS/s); `datv-dvbs-250` (500 kS/s); `datv-dvbs-333` (666 kS/s); `datv-dvbs-500` (1000 kS/s) | `listen-datv-dvbs-1000`, `listen-datv-dvbs-125`, `listen-datv-dvbs-2000`, `listen-datv-dvbs-250`, `listen-datv-dvbs-333`, `listen-datv-dvbs-500` | External QPSK demodulation at code rate 1/2; built-in PAT and PMT CRC; optional external video preview | `leandvb`, `ffmpeg` | No; LeanDVB is not in the base image | Programme tables and stream fields; optional unchecked first frame | Synthetic at 1000 kBd; other rates not confirmed here |
 | DominoEX keyboard modem | `dominoex11`, `dominoex16`, `dominoex22`, `dominoex4`, `dominoex44`, `dominoex5`, `dominoex8`, `dominoex88` (48 kS/s) | `listen-dominoex11`, `listen-dominoex16`, `listen-dominoex22`, `listen-dominoex4`, `listen-dominoex44`, `listen-dominoex5`, `listen-dominoex8`, `listen-dominoex88` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | No; candidate also needs a display | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
 | Feld Hell keyboard raster | `feldhell` (48 kS/s) | `listen-feldhell` | Built-in raster timing; no checksum | None | Built in | Private raster and column rate | Synthetic |
 | FST4 weak-signal slots | `fst4` (48 kS/s) | `listen-fst4` | Built-in USB and slot extraction; external decoder; correction and CRC | `jt9` | No; candidate tools only | Private slot text, levels, timing and frequency offsets | Synthetic |
@@ -155,6 +159,7 @@ and [Outside programs](#outside-programs) for versions and upstream links.
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Base image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | High Resolution Picture Transmission | `hrpt` (6000 kS/s) | `packet-hrpt` | External demodulation and image products; built-in transfer-frame checks | `satdump` | No; candidate tools only | Private weather image and checked frame counts | Fixture checks; not a candidate reception test |
+| Inmarsat Aero at 1200 bit/s | `inmarsat-aero-1200` (50 kS/s) | `packet-inmarsat-aero-1200` | Choose a known Aero channel; external file-only demodulation on Linux with libseccomp; built-in CRC-16 on complete signal units | `satframe` | No; candidate tools only | Checked unit count and window duration only; no messages, positions or audio | Synthetic unit checks and Linux stand-ins; one candidate Aero sample compared offline |
 | Inmarsat-C marine satellite signalling | `inmarsat-c` (12 kS/s) | `packet-inmarsat-c` | External PSK demodulation and deframing; built-in Fletcher-16 check and signalling filter | `satdump` | No; candidate tools only | Public signalling fields; no messages or audio | Fixture checks; Aero comparison does not cover this mode |
 | Iridium satellite signalling | `iridium` (1000 kS/s) | `packet-iridium` | External burst extraction then BCH/parity parser; built-in broadcast filters and limited simplex timing | `gnuradio-config-info`, `iridium-extractor`, `iridium-parser.py`, `python3` | No; candidate tools only | Checked signalling or measured frame timing; no voice | Fixture checks; not a candidate reception test |
 | Low Rate Picture Transmission | `lrpt` (1000 kS/s) | `packet-lrpt` | External demodulation and image products; built-in transfer-frame checks | `satdump` | No; candidate tools only | Private weather image and checked frame counts | Fixture checks; no candidate LRPT proof |
@@ -389,6 +394,7 @@ and [Outside programs](#outside-programs) for versions and upstream links.
 | Slotted FSK bursts | None | `packet-slotted-fsk` | Built-in burst and slot search with supported frame checks | None | Built in | Frame and slot fields or partial observations | Synthetic |
 | POCSAG pager | None | `pocsag` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Polled 20 kbaud two-way link | None | `polled-fsk` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
+| ProVoice | None | `provoice` | Built-in full-length traffic-channel sync measurement; no voice decoding | None | Built in | Measured sync counts; no identities or audio | Synthetic |
 | PSK31 | None | `psk31` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Pulsed carrier with a 16 ms rhythm | None | `pulsed-carrier` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | QAM packet radio at 10 kbaud | None | `qam-packet` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
@@ -404,6 +410,7 @@ and [Outside programs](#outside-programs) for versions and upstream links.
 | Slow-scan television (SSTV) | None | `sstv` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Wize LD1200 | None | `telemetry` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | TETRA base station | None | `tetra` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
+| TETRAPOL | None | `tetrapol` | Built-in repeated frame sync measurement; no traffic-frame check | None | Built in | Measured frame timing only; no traffic or audio | Synthetic |
 | DMR tier III control channel | None | `trunking` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | VDL Mode 2 | None | `vdl2` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Receiver artefact: image | None | `widechirp` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
@@ -454,21 +461,27 @@ Aero sample was checked through the SatDump-based chain; this says nothing about
 See the [third-party notes](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md) for component terms. A pin describes the candidate
 or named local build, not what is installed. For operator builds with recipes, use
 [Build optional decoders](operator-decoders.md). For other missing tools use the upstream
-instructions for your architecture and check the same reader environment. Host installations
-are not visible in a container unless you supply them there. This checkout does not establish
-a container extras command. Check your installed image and its instructions before adding tools.
+instructions for your architecture and check the same reader environment.
+
+Run `airsweeper decoder-programs list` to see excluded tools, locally supplied extras and
+any action reported for them. The list does not install anything or execute files it finds
+through the extras lookup. See [Extra decoder programs](extra-decoders.md) for the one-off
+`decoder-programs fetch` command for supported downloads and for manual builds. No service
+downloads tools on startup. Mount the installed folder read-only in each consumer. A usable
+signal decoder extra is selected when there is no installed copy, or when you set the
+override reported by the list command. An unusable extra does not replace an installed copy.
 
 | Program | Project | Listed licence | Pin or reference version | Base amd64 / arm64 | Candidate amd64 / arm64 | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | `acarsdec` | [acarsdec](https://github.com/f00b4r0/acarsdec) | GPL-2.0-only | 4.7 | No / no | Not in set / not in set | Supply a compatible build; it is not part of the candidate set. |
-| `ardopcf` | [ardopcf](https://github.com/pflarue/ardop) | See upstream terms | No repository pin | No / no | Not in set / not in set | Outside the candidate set. A redistributable source and build match is not established here. |
+| `ardopcf` | [ardopcf](https://github.com/pflarue/ardop) | MIT project, check third-party terms | `1.0.4.1.3` (extras receipt) | No / no | Not in set / not in set | Outside the candidate set. Not cleared for redistribution with all its components. |
 | `atest` | [Dire Wolf](https://github.com/wb2osz/direwolf) | GPL-2.0-or-later | 1.8.1+dfsg-2 | No / no | In set / in set | None |
 | `decode_acars_apps` | [libacars](https://github.com/szpajder/libacars) | MIT and BSD-2-Clause components; Rocksoft attribution | 88402846 | Yes / yes | Not in set / not in set | None |
 | `decode_ft8` | [ft8_lib](https://github.com/kgoba/ft8_lib) | MIT and BSD-3-Clause components | 50ee0c0 (local recipe) | No / no | Not in set / not in set | Not in the candidate set; rights for the CRC adaptation are not established here. See [local build recipes](operator-decoders.md). |
 | `dfm09mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0-or-later | 1.9.0 | No / no | In set / in set | None |
 | `dsd-fme` | [DSD-FME](https://github.com/lwvmobile/dsd-fme) | GPL-3.0 combined; upstream and codec notices still apply | d2b36f9a | No / no | In set / in set | None |
 | `dsd-fme-neo` | [DSD-FME](https://github.com/lwvmobile/dsd-fme) | GPL-3.0 combined; upstream and codec notices still apply | d2b36f9a + mbelib-neo 9366601 | No / no | In set / in set | None |
-| `dsd-neo` | [DSD-neo](https://github.com/arancormonk/dsd-neo) | GPL-3.0-or-later project contributions; see component notices | 13b014f (local recipe) | No / no | Not in set / not in set | Outside the candidate set. See the third-party notes for unresolved component terms and the local recipe. |
+| `dsd-neo` | [DSD-neo](https://github.com/arancormonk/dsd-neo) | GPL-3.0-or-later contributions, separate component terms | 13b014f (local recipe); `56d5405c2af950d1ed4210a639c648fbb45b15b5` (extras receipt) | No / no | Not in set / not in set | Outside the candidate set. The third-party notes have a separate reference build for local use. The reference source includes a non-commercial component. |
 | `dsd-pool` | [airsweeper pool launcher](https://github.com/m7kni/airsweeper/blob/main/tools/dsd-pool.cpp) | GPL-3.0 combined; upstream and codec notices still apply | d2b36f9a + mbelib-neo 9366601 | No / no | In set / in set | Opt in. The linked build, not the requested program name, chooses the codec. |
 | `dumphfdl` | [dumphfdl](https://github.com/szpajder/dumphfdl) | GPL-3.0-or-later | 1.7.0 | No / no | Not in set / not in set | Supply a compatible build; it is not part of the candidate set. |
 | `dumpvdl2` | [dumpvdl2](https://github.com/szpajder/dumpvdl2) | GPL-3.0-or-later | 2.7.0 | No / no | Not in set / not in set | Supply a compatible build; it is not part of the candidate set. |
@@ -499,6 +512,7 @@ a container extras command. Check your installed image and its instructions befo
 | `rs41mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0-or-later | 1.9.0 | No / no | In set / in set | None |
 | `rtl_433` | [rtl_433](https://github.com/merbanan/rtl_433) | GPL-2.0 combined for the candidate build | 25.12-515-gc7b4bc9a | Yes / yes | In set / in set | Candidate built without OpenSSL. The base recipe installs Debian rtl-433 without a package version pin. |
 | `satdump` | [SatDump](https://github.com/SatDump/SatDump) | GPL-3.0-or-later | 2.0.0-alpha (9fee079) | No / no | In set / in set | None |
+| `satframe` | [SatDump and file-only Aero adapter](https://github.com/SatDump/SatDump) | GPL-3.0 combined; MIT adapter | 9fee079 | No / no | In set / in set | Requires Linux and libseccomp. Stock SatDump is not a substitute. |
 | `welle-cli` | [welle.io](https://github.com/AlbrechtL/welle.io) | GPL-2.0-or-later | 2.7 | No / no | Not in set / not in set | Supply a compatible build; it is not part of the candidate set. |
 | `wsprd` | [WSJT-X](https://wsjt.sourceforge.io/wsjtx.html) | GPL-3.0-or-later | 3.0.2 | No / no | In set / in set | None |
 
@@ -511,5 +525,19 @@ renamed video build.
 | Program | Project | Listed licence | Pin or reference version | Base amd64 / arm64 | Candidate amd64 / arm64 | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | `ffmpeg-video` | [FFmpeg](https://ffmpeg.org/) | GPL build | 8.0.1-3ubuntu2 | No / no | In set / in set | Renamed for video previews. The current DATV reader asks for unqualified `ffmpeg`. |
-| `satframe` | [SatDump and airsweeper wrapper](https://github.com/SatDump/SatDump) | GPL-3.0 combined; MIT wrapper | 9fee079 | No / no | In set / in set | Aero 1200 frames only. Stops before message or audio reading. Not an Inmarsat-C reader. |
-| `tetrapol_dump` | [tetrapol-kit](https://github.com/TenGbps/tetrapol-kit) | GPL-2.0 | 8378fec8 with a build and test patch | No / no | In set / in set | Checked TETRAPOL frame type and timing. Not the TETRA broadcast reader. |
+| `tetrapol_dump` | [tetrapol-kit](https://github.com/TenGbps/tetrapol-kit) | GPL-2.0 | 8378fec8 with a build and test patch | No / no | In set / in set | Checks TETRAPOL frame type and timing. Neither the built-in TETRAPOL detector nor the TETRA broadcast reader calls it. |
+
+## Receiver kits
+
+These kits let the recorder use radio hardware. They do not read signals from a recording
+and are not listen modes or harvest channel readers. The base build includes the open
+SDRplay module, not the vendor API library or service.
+
+| Kit | Supports | Vendor terms | Version | Base amd64 / arm64 | Limits |
+| --- | --- | --- | --- | --- | --- |
+| `sdrplay` | SDRplay receiver | [SDRplay API licence (sdrplay_license.txt), effective 12 January 2021](https://sdrplay.com/hardware-api/) | 3.15.2 | No / no | SDRplay radios only. No clear redistribution right. Section 6 may send device details to SDRplay without notice. Keep the receiving container offline. |
+
+The [SDRplay kit guide](extra-decoders.md#add-the-sdrplay-api) describes the separate
+one-off fetch and licence consent. `fetch all` does not include the kit. Starting the
+vendor service requires its own explicit licence acceptance in the receiving container.
+The list checks kit files and architecture, not API compatibility or a working radio.

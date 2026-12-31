@@ -1,0 +1,15 @@
+[tetrapol]
+label = "TETRAPOL"
+kind = "signal"
+parent = "digital-voice"
+told_by = "marker"
+description = "Trunked radio. The sweep measures repeated frame sync, without checking or reading traffic frames."
+widths_hz = [4000, 16000]
+
+[provoice]
+label = "ProVoice"
+kind = "signal"
+parent = "digital-voice"
+told_by = "marker"
+description = "Digital voice on EDACS networks. The sweep measures full-length traffic-channel sync, not voice or identifiers."
+widths_hz = [5000, 19000]

@@ -9,13 +9,13 @@ from tempfile import TemporaryDirectory
 
 from scipy.signal import resample_poly
 
-from airsweeper import decoder_programs
+from airsweeper import decoder_programs, listen_aero
 from airsweeper.listen.decoder import capture
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_space"
 VERSION = 4
-MODES = ("orbcomm", "inmarsat-c", "iridium", "sat-telemetry", "lrpt", "hrpt")
+MODES = ("orbcomm", "inmarsat-c", listen_aero.MODE, "iridium", "sat-telemetry", "lrpt", "hrpt")
 
 # A stalled tool may leave no diagnostic. Keep a time limit for those runs.
 _TRY_SECONDS = 150
@@ -61,7 +61,7 @@ def _offline_settings(program, work):
         # Use the config file so the tool never has to parse a submit override.
         path = work / ".gr_satellites" / "config.ini"
         text = "[Groundstation]\nsubmit_tlm = false\n"
-    elif program == "satdump":
+    elif program in ("satdump", listen_aero.PROGRAM):
         # SatDump 2.0 waits for its background orbital data retries before exiting.
         path = work / ".config" / "satdump" / "settings.json"
         text = json.dumps({"satdump_general": {"kepler_update_interval": {"value": "Never"}}})
@@ -74,12 +74,19 @@ def _offline_settings(program, work):
 def _run(args, work, data=None):
     """Run one tool, starting it again only after a timeout. Every other failure is final."""
     program = args[0]
+    command, settings = args, {}
+    if program == listen_aero.PROGRAM:
+        command = listen_aero.offline_command(args)
+        settings = {
+            "XDG_CONFIG_HOME": str(work / ".config"),
+            "XDG_CACHE_HOME": str(work / ".cache"),
+        }
     keep = {path.name for path in work.iterdir()}
     for left in reversed(range(_TRIES)):
         try:
             _offline_settings(program, work)
             done = capture(
-                args,
+                command,
                 cwd=work,
                 input=data,
                 timeout=_TRY_SECONDS,
@@ -91,6 +98,7 @@ def _run(args, work, data=None):
                 # then the tool can wait for that thread for ever.
                 MALLOC_ARENA_MAX="2",
                 OPENBLAS_NUM_THREADS="1",
+                **settings,
             )
             break
         except subprocess.TimeoutExpired as exc:
@@ -110,6 +118,9 @@ def _run(args, work, data=None):
 
 
 def _satdump_pipeline_args(pipeline, source, work, params):
+    if pipeline == listen_aero.PIPELINE:
+        # The file adapter has a fixed input name, rate and working directory.
+        return [listen_aero.PROGRAM, pipeline]
     style = os.getenv("SATDUMP_PIPELINE_STYLE", "pipeline")
     if style == "pipeline":
         command = ["satdump", "pipeline"]
@@ -189,9 +200,42 @@ def _one(work, suffix):
     return paths[0]
 
 
+def _aero(iq, rate):
+    from math import gcd
+
+    if rate <= 0 or iq.ndim != 1:
+        raise ValueError("expected one tuned Aero channel at a positive sample rate")
+    if not iq.size:
+        return
+    duration = iq.size / rate
+    target = listen_aero.SAMPLE_RATE
+    common = gcd(rate, target)
+    if rate != target:
+        iq = resample_poly(iq, target // common, rate // common)
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        source = work / listen_aero.INPUT
+        iq.astype("<c8", copy=False).tofile(source)
+        _run(_satdump_pipeline_args(listen_aero.PIPELINE, source, work, ()), work)
+        count = listen_aero.count_output(work)
+    if count:
+        yield (
+            0.0,
+            "Aero signal unit CRC-16",
+            {
+                "signal_units": count,
+                "timing": "window",
+                "time_window_s": duration,
+            },
+        )
+
+
 def read(iq, rate, mode, *, centre=1624500000, norad=None, output=None):
     from airsweeper import listen_itl
 
+    if mode == listen_aero.MODE:
+        yield from _aero(iq, rate)
+        return
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         source = work / "input.c64"
@@ -223,7 +267,9 @@ def read(iq, rate, mode, *, centre=1624500000, norad=None, output=None):
                 ],
                 work,
             )
-            parser = decoder_programs.configured_target("iridium-parser.py")
+            parser = decoder_programs.find(
+                "iridium-parser.py", readable_script=True
+            ) or decoder_programs.configured_target("iridium-parser.py")
             if simplex:
                 yield from listen_itl.frames(bursts, parser, work, _parse)
                 return

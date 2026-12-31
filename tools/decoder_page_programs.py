@@ -40,7 +40,7 @@ SOURCES = {
         "ardopcf",
         "pflarue/ardop",
         "See upstream terms",
-        note="Outside the candidate set. A redistributable source and build match is not established here.",
+        note="Outside the candidate set.",
     ),
     "atest": github(
         "Dire Wolf", "wb2osz/direwolf", "GPL-2.0-or-later", "1.8.1+dfsg-2", candidate=True
@@ -50,7 +50,7 @@ SOURCES = {
         "arancormonk/dsd-neo",
         "GPL-3.0-or-later project contributions; see component notices",
         "13b014f (local recipe)",
-        note="Outside the candidate set. See the third-party notes for unresolved component terms and the local recipe.",
+        note="Outside the candidate set. The third-party notes have a separate reference build for local use.",
     ),
     "dsd-fme": github("DSD-FME", FME, FME_TERMS, FME_PIN, candidate=True),
     "dsd-fme-neo": github("DSD-FME", FME, FME_TERMS, NEO_PIN, candidate=True),
@@ -144,6 +144,14 @@ SOURCES = {
     "satdump": github(
         "SatDump", "SatDump/SatDump", "GPL-3.0-or-later", "2.0.0-alpha (9fee079)", candidate=True
     ),
+    "satframe": github(
+        "SatDump and file-only Aero adapter",
+        "SatDump/SatDump",
+        "GPL-3.0 combined; MIT adapter",
+        "9fee079",
+        candidate=True,
+        note="Requires Linux and libseccomp. Stock SatDump is not a substitute.",
+    ),
     "rtl_433": github(
         "rtl_433",
         "merbanan/rtl_433",
@@ -234,20 +242,12 @@ OTHER_CANDIDATE = {
         candidate=True,
         note="Renamed for video previews. The current DATV reader asks for unqualified `ffmpeg`.",
     ),
-    "satframe": github(
-        "SatDump and airsweeper wrapper",
-        "SatDump/SatDump",
-        "GPL-3.0 combined; MIT wrapper",
-        "9fee079",
-        candidate=True,
-        note="Aero 1200 frames only. Stops before message or audio reading. Not an Inmarsat-C reader.",
-    ),
     "tetrapol_dump": github(
         "tetrapol-kit",
         "TenGbps/tetrapol-kit",
         "GPL-2.0",
         "8378fec8 with a build and test patch",
         candidate=True,
-        note="Checked TETRAPOL frame type and timing. Not the TETRA broadcast reader.",
+        note="Checks TETRAPOL frame type and timing. Neither the built-in TETRAPOL detector nor the TETRA broadcast reader calls it.",
     ),
 }

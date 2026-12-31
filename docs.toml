@@ -51,6 +51,9 @@ Telemetry = "telemetry.md"
 "Export calls" = "listen.md"
 
 [[site.nav]]
+"Extra decoder programs" = "extra-decoders.md"
+
+[[site.nav]]
 "Build optional decoders" = "operator-decoders.md"
 
 [[site.nav]]

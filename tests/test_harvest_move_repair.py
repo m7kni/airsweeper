@@ -23,6 +23,7 @@ pytest_plugins = ["tests.test_listen_search"]
         ("packet-rs41", "rs41mod"),
         ("packet-flex", "multimon-ng"),
         ("packet-lrpt", "satdump"),
+        ("packet-inmarsat-aero-1200", "satframe"),
         ("listen-ft8", "jt9"),
         ("listen-nfm", "ffmpeg"),
     ],

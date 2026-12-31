@@ -50,6 +50,49 @@ def library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[c.CDLL]
         assert c.c_int.in_dll(lib, name).value == 0, name
 
 
+def test_hackrf_native_rx_only(
+    library: c.CDLL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEST_HACK", "1")
+    monkeypatch.delenv("AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE", raising=False)
+    (radio,) = [item for item in sources.discover() if item.soapy_driver == "hackrf"]
+    for fault in ("bias-write", "bias-stuck", "unverified"):
+        monkeypatch.setenv("TEST_SOAPY_FAULT", fault)
+        with pytest.raises(SourceError, match="bias"):
+            sources.describe(radio)
+    monkeypatch.delenv("TEST_SOAPY_FAULT")
+    path = tmp_path / "native"
+    with closing(sources.open_source(radio)) as source:
+        info = source.describe()
+        assert (info.format, info.full_scale) == ("ci8", 128)
+        assert set(info.gain_stages) == {"AMP", "LNA", "VGA"}
+        monkeypatch.setenv("TEST_SOAPY_FAULT", "timeout")
+        with pytest.raises(SourceError, match="timeout"):
+            source.capture(50_050_000, 2_000_000, 0.1, 70, path)
+        monkeypatch.setenv("TEST_SOAPY_FAULT", "bias-stuck")
+        with pytest.raises(SourceError, match="bias"):
+            source.capture(50_050_000, 2_000_000, 0.1, 70, path)
+        monkeypatch.delenv("TEST_SOAPY_FAULT")
+        capture = source.capture(50_050_000, 2_000_000, 0.1, 70, path)
+        assert capture.rf_chain == {
+            "bias_t": False,
+            "gains": {"amp": 0, "lna": 40, "vga": 30},
+            "gain": 70,
+            "channel": 0,
+        }
+        iq = mix([], 50_050_000, 2_000_000, 0.1500005, np.random.default_rng(7)).astype(
+            np.complex64
+        )
+        assert path.read_bytes() == (iq[100000:-1].view(np.float32) * 128).astype(np.int8).tobytes()
+        stream = source.start(SessionConfig(50_050_000, 2_000_000, 10))
+        stream.set_gain(80)
+        chunk = next(stream)
+        assert chunk.config.gain == 80
+        expected = np.fromfile(path, dtype=np.int8).astype(np.float32).view(np.complex64) / 128
+        np.testing.assert_array_equal(chunk.iq, expected[: chunk.iq.size])
+    assert c.c_int.in_dll(library, "tx_calls").value == 0
+
+
 @pytest.mark.parametrize("command", ["plan", "run"])
 def test_bladerf_disk_estimate(
     library: c.CDLL,
