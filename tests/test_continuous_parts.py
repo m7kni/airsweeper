@@ -118,3 +118,54 @@ def test_restart_keeps_changed_part(command, failed_part, replacement, capsys):
     assert continuous.main([*command, "--passes", "0"]) == 0
     assert part.read_bytes() == saved.read_bytes() == before
     assert "1" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_replacement_at_retirement_survives(command, tmp_path, monkeypatch, capsys, restart):
+    spool = tmp_path / "continuous" / "recordings"
+    read = synthetic_session._Session.__next__
+
+    def interrupt(stream):
+        chunk = read(stream)
+        if chunk.first:
+            if restart:
+                raise SourceError("invented interruption")
+            handler = signal.getsignal(signal.SIGTERM)
+            assert callable(handler)
+            handler(signal.SIGTERM, None)
+        return chunk
+
+    monkeypatch.setattr(synthetic_session._Session, "__next__", interrupt)
+    if restart:
+        assert continuous.main([*command, "--passes", "1"]) == 1
+    capsys.readouterr()
+    saved = spool / "saved"
+    rename = os.rename
+
+    def interleave(operation):
+        def replace(source, *args, **kwargs):
+            path = os.fsdecode(source)
+            if (
+                os.path.dirname(path) == str(spool)
+                and path.endswith(".part")
+                and not saved.exists()
+                and not (args and str(args[0]).endswith(".sigmf-data"))
+            ):
+                rename(source, saved)
+                with open(source, "xb") as replacement:
+                    replacement.write(b"unrelated")
+            return operation(source, *args, **kwargs)
+
+        return replace
+
+    monkeypatch.setattr(os, "unlink", interleave(os.unlink))
+    monkeypatch.setattr(os, "rename", interleave(rename))
+    continuous.main([*command, "--passes", "0" if restart else "1"])
+    assert saved.stat().st_size > 0
+    assert any(p.read_bytes() == b"unrelated" for p in spool.rglob("*.part")), (
+        "retirement deleted the replacement"
+    )
+    error = capsys.readouterr().err
+    assert error and str(spool) not in error
+    assert continuous.main([*command, "--passes", "0"]) == 0
+    assert capsys.readouterr().err
