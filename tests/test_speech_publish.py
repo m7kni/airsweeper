@@ -1,8 +1,12 @@
 """Exercise the moving tag with an offline registry stand-in."""
 
+import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -18,9 +22,9 @@ import pytest
         ("", "a", "reject"),
     ],
 )
-@pytest.mark.parametrize("tag", ["speech", "speech-nvidia", "main"])
+@pytest.mark.parametrize("tag", ["speech", "speech-nvidia-test", "speech-nvidia", "main"])
 def test_speech_publish(tmp_path: Path, main: str, speech: str, result: str, tag: str) -> None:
-    if tag == "main":
+    if tag in {"main", "speech-nvidia"}:
         result = "reject"
 
     def image(revision: str) -> dict:
@@ -64,3 +68,77 @@ def test_speech_publish(tmp_path: Path, main: str, speech: str, result: str, tag
         )
     else:
         assert not tags.exists()
+
+
+@pytest.mark.parametrize("tag", ["speech-nvidia-test", "speech"])
+def test_speech_sources(tmp_path: Path, tag: str) -> None:
+    """Build the actual tar files with invented FFmpeg, notice and apt responses."""
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "HOME": str(tmp_path), "SPEECH_TAG": tag}
+
+    def run(*args: str) -> None:
+        subprocess.run(args, cwd=tmp_path, env=env, check=True, timeout=15)
+
+    for name in ("justfile", "LICENSE", "THIRD_PARTY.md", "README.md", "pyproject.toml", "uv.lock"):
+        shutil.copy(name, tmp_path)
+    speech = tmp_path / "deploy/speech"
+    shutil.copytree("deploy/speech", speech, ignore=shutil.ignore_patterns("__pycache__"))
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/worker.py").touch()
+    dockerfile = speech / "Dockerfile"
+    checksum = hashlib.sha256(b"fixture").hexdigest()
+    dockerfile.write_text(
+        re.sub(
+            r"ADD --checksum=sha256:\w+",
+            f"ADD --checksum=sha256:{checksum}",
+            dockerfile.read_text(),
+        )
+    )
+    run("git", "init", "-q")
+    run(
+        "git",
+        "add",
+        "--",
+        "deploy",
+        "src",
+        "LICENSE",
+        "THIRD_PARTY.md",
+        "README.md",
+        "pyproject.toml",
+        "uv.lock",
+    )
+    run(
+        "git",
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=fixture",
+        "commit",
+        "-qm",
+        "fixture",
+    )
+    for tool, script in {
+        "curl": 'while [ "$1" != -o ]; do shift; done; printf fixture > "$2"',
+        "docker": "tar -cf - LICENSE",
+    }.items():
+        path = tmp_path / tool
+        path.write_text("#!/bin/sh\nset -eu\n" + script + "\n")
+        path.chmod(0o755)
+    stale = tmp_path / "dist/speech"
+    stale.mkdir(parents=True)
+    (stale / "runtime.whl").touch()
+    (stale / "model.safetensors").touch()
+    run("just", "speech-sources")
+    with tarfile.open(tmp_path / "dist/speech-sources.tar") as archive:
+        files = {Path(item.name).name: item for item in archive if item.isfile()}
+        assert ("debian.tar" in files) == (tag == "speech"), "wrong speech source packages"
+        assert "notices.tar" in files
+        assert not {"runtime.whl", "model.safetensors"} & files.keys()
+        build = archive.extractfile(files["build.tar"])
+        assert build is not None
+        with tarfile.open(fileobj=build) as sources:
+            assert not any(
+                name.endswith((".whl", ".safetensors", ".bin")) for name in sources.getnames()
+            )
+            for name in ("nvidia.lock", "nvidia_runtime.py", "sources.sha256", "runtime.lock"):
+                member = sources.extractfile(f"deploy/speech/{name}")
+                assert member is not None and member.read() == (speech / name).read_bytes()
