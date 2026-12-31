@@ -90,6 +90,7 @@ else:
     docker.chmod(0o700)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(decoder_gate, "METADATA", tmp_path)
+    monkeypatch.setattr(decoder_gate, "MANIFEST", data["manifest_sha256"])
     monkeypatch.setattr(decoder_gate, "CHILDREN", CHILDREN)
     oci = tmp_path / "raw"
     oci.write_text(
@@ -130,12 +131,16 @@ else:
     return run, args, oci, index
 
 
-def test_gate_checks_both_children(gate, tmp_path):
+@pytest.mark.parametrize("arch", ["amd64", "arm64"])
+def test_gate_checks_both_children(gate, tmp_path, arch):
     run, _, _, _ = gate
     out, _ = run(0)
     assert "amd64" in out and "arm64" in out
-    (tmp_path / "arm64/payload").write_text("amd64")
-    run(1)
+    payload = tmp_path / arch / "payload"
+    payload.write_text("substitution")
+    assert arch in run(1)[1]
+    payload.unlink()  # Copy failure must clean up the stopped container too.
+    assert arch in run(1)[1]
 
 
 @pytest.mark.parametrize("fault", ["raw", "child", "arch", "media", "extra"])
@@ -172,6 +177,14 @@ def test_gate_rejects_wrong_membership(gate, monkeypatch, fault):
 def test_gate_checks_exact_release_files(gate, path):
     run, _, _, index = gate
     (index.parent / path).write_text("substitution")
+    run(1)
+
+
+def test_gate_rejects_aliased_sources(gate, tmp_path):
+    run, _, _, index = gate
+    source = index.parent / "inputs/radio.tgz"
+    source.unlink()
+    source.symlink_to(tmp_path / "upstream/radio.tgz")
     run(1)
 
 
