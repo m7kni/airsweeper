@@ -90,6 +90,21 @@ def test_module_loads_only_with_the_running_service(kit):
     assert result.stdout.strip() and not Path(result.stdout.strip()).exists()
 
 
+def test_unloadable_module_stops_before_service_or_command(kit, monkeypatch):
+    # A successful compiler exit does not mean the worker can map the result.
+    compiler = kit / "bin/g++"
+    compiler.write_text(
+        f"#!{sys.executable}\nimport pathlib, sys\n"
+        "pathlib.Path(sys.argv[sys.argv.index('-o') + 1]).write_bytes(b'invalid module')\n"
+    )
+    compiler.chmod(0o700)
+    monkeypatch.setenv("PATH", str(kit / "bin"), prepend=os.pathsep)
+    result = launch(kit, "1", "print('started')")
+    assert result.returncode != 0, "unloadable SDRplay module reached the command"
+    assert not result.stdout and not (kit / "running").exists()
+    assert "SDRplay" in result.stderr and "noexec" in result.stderr
+
+
 def test_service_exit_before_readiness_stops_the_command(kit):
     (kit / "bin/sdrplay_apiService").write_text("#!/bin/sh\nexit 1\n")
     result = launch(kit, "1", "print('started')")
