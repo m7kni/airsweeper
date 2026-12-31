@@ -22,6 +22,11 @@
       "sha256": "0877d528fdbab426f2a10ca0bcc14fc091eefe6ea95ddd74bae975ab7397d33f",
       "components": ["dsd-fme", "dsd-fme-neo", "dsd-pool"]
     },
+    "pffft-neo.tgz": {
+      "url": "https://codeload.github.com/arancormonk/pffft-neo/tar.gz/e8596da7ce2b28b325b3224bf95bcf88427aefbb",
+      "sha256": "db95437f1deb7022cc5c551a35743e94635c6bf9e1124c6ab710a7ba727a7c09",
+      "components": ["dsd-fme-neo", "dsd-pool"]
+    },
     "mbeneo.tgz": {
       "url": "https://codeload.github.com/arancormonk/mbelib-neo/legacy.tar.gz/9366601040556d1ccd65996ba98343bcc7971065",
       "sha256": "bc62b64672880555ca6e714068fa3efdf21df581e20fe000c65f1697fd6088f6",

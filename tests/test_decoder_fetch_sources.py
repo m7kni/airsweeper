@@ -99,6 +99,31 @@ def test_bad_digest_leaves_no_inputs(inputs, url):
     assert not list(output.iterdir())
 
 
+@pytest.mark.parametrize("program", ["dsd-fme-neo", "dsd-pool"])
+@pytest.mark.parametrize("missing", [True, False])
+def test_require_pffft_source(inputs, program, missing, capsys):
+    output, downloads = inputs
+    notices = output.parent / "notices/notice-inputs.json"
+    selected = json.loads(notices.read_text())
+    selected[program] = selected.pop("demo")
+    notices.write_text(json.dumps(selected))
+    lock = output.parent / "upstream.json"
+    data = json.loads(lock.read_text())
+    data["archives"]["demo.tgz"]["components"] = [program]
+    if not missing:
+        url = "https://codeload.github.com/arancormonk/pffft-neo/tar.gz/e8596da7ce2b28b325b3224bf95bcf88427aefbb"
+        data["archives"]["pffft-neo.tgz"] = {
+            "url": url,
+            "sha256": "db95437f1deb7022cc5c551a35743e94635c6bf9e1124c6ab710a7ba727a7c09",
+            "components": [program],
+        }
+        downloads[url] = b"substituted"
+    lock.write_text(json.dumps(data))
+    assert fetch.main(["--output", str(output)]) == 1
+    assert "pffft-neo.tgz" in capsys.readouterr().err
+    assert not list(output.iterdir())
+
+
 def test_refuse_redirect(inputs):
     output, downloads = inputs
     downloads[RAW] = None

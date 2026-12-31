@@ -13,7 +13,7 @@ from pathlib import Path
 import httpx
 
 from tools import decoder_sources as sources
-from tools.decoder_upstream import archive_url
+from tools.decoder_upstream import archive_url, require_pffft
 
 ROOT = Path(__file__).resolve().parents[1] / "deploy/decoder-sources"
 RAW = r"https://raw\.githubusercontent\.com/(?:[\w.-]+/){3}[\w./-]+"
@@ -77,6 +77,7 @@ def _fetch(client: httpx.Client, work: Path) -> None:
     if "bundle" not in programs or len(programs) < 2:
         raise ValueError("missing decoder selection")
     archives = _load(ROOT / "upstream.json")["archives"]
+    require_pffft(archives, programs)
     upstream = work / "upstream"
     upstream.mkdir()
     for name, row in archives.items():
