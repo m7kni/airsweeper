@@ -119,6 +119,27 @@ def test_nvidia_model_selection_and_pins(models, model, folder, content, capsys)
     assert "model checksum mismatch" in capsys.readouterr().err
 
 
+def test_nvidia_image_smoke_without_runtime(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from airsweeper import listen_transcribe
+
+    monkeypatch.syspath_prepend(str(SPEECH.resolve()))
+    main = runpy.run_path(str(SPEECH / "service.py"))["main"]
+    # Stand in for the two image interpreters and the bundled MP3 reader. No
+    # third-party packages, model volume, card or database in the smoke run.
+    python = tmp_path / "python"
+    python.write_text(
+        f"#!{sys.executable} -S\nimport sys\nsys.version_info = (3, 12, 16)\nexec(sys.argv[3])\n"
+    )
+    python.chmod(0o700)
+    monkeypatch.setitem(main.__globals__, "PYTHON", str(python))
+    monkeypatch.setattr(sys, "argv", ["service.py", "--backend", "nvidia", "--smoke"])
+    monkeypatch.setitem(main.__globals__, "sys", SimpleNamespace(version_info=(3, 15, 3)))
+    monkeypatch.setattr(listen_transcribe, "_pcm", lambda data, rate: SimpleNamespace(size=1))
+    main()
+
+
 def test_nvidia_service(models, monkeypatch, tmp_path):
     from airsweeper.listen.openvino_job import _options
 
