@@ -325,7 +325,9 @@ def compact_focus(page: Page, viewer: Viewer, peer: Radios) -> None:
     started = timer.inner_text()
     failures = []
 
-    controls = (
+    controls: tuple[
+        tuple[Literal["slider", "button", "spinbutton", "combobox"], str | re.Pattern], ...
+    ] = (
         ("slider", re.compile("^Squelch 1")),
         ("button", "Tune"),
         ("spinbutton", "VFO 2 MHz"),
@@ -837,6 +839,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
             with page.expect_response(re.compile("/radios/A/tune$")) as response:
                 press("Tune")
             sent = response.value.request.post_data_json
+            assert isinstance(sent, dict)
             assert (sent["rfgr"], sent["ifgr"]) == (1, 27) and "gain" not in sent
             expect(page.get_by_text(re.compile("Applied: RF step 1.*IF 27 dB"))).to_be_visible()
             peer.a.update(ifgr=None)
@@ -845,6 +848,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
             with page.expect_response(re.compile("/radios/A/tune$")) as response:
                 press("Tune")
             sent = response.value.request.post_data_json
+            assert isinstance(sent, dict)
             assert sent["rfgr"] == 2 and "ifgr" not in sent and "gain" not in sent
 
 

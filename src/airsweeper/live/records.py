@@ -48,7 +48,7 @@ class Recording:
     centre_hz: int
     rate_hz: int
     usable_hz: int
-    gain: float
+    gain: float | None
     format: str
     seconds: float  # asked for
     asked: str
@@ -64,6 +64,7 @@ class Recording:
     full_scale: float = 0.0
     publish: bool = False
     published: list[str] = field(default_factory=list)
+    rf_chain: dict[str, object] | None = None
 
     @property
     def part_samples(self) -> int:
@@ -151,6 +152,9 @@ class Records:
         chosen = {name: facts[name] for name in names}
         chosen["full_scale"] = facts.get("full_scale", 0.0)
         one = Recording(made, radio, driver, seconds=seconds, asked=now(), **chosen)
+        if "rfgr" in facts:
+            stages = {name: facts[name] for name in ("rfgr", "ifgr") if facts[name] is not None}
+            one.rf_chain = {"gains": stages, "agc": facts["ifgr"] is None}
         # Only recordings requested while the loader is enabled may be published.
         one.publish = bool(os.environ.get("AIRSWEEPER_LIVE_DSN_FILE"))
         self.save(one)
@@ -237,6 +241,7 @@ class Records:
                         radio=label_of(one.radio),
                         usable_hz=one.usable_hz,
                         gain=one.gain,
+                        rf_chain=one.rf_chain,
                         dropped=one.dropped if len(files) == 1 else dropped,
                         gaps=gaps,
                         pass_name=one.id,

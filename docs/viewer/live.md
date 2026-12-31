@@ -68,6 +68,8 @@ Choose a radio, enter the frequency in MHz, choose the mode and press **Tune**. 
 
 After tuning, choose **RF gain** from the steps the radio offers and press **Tune** again to apply it. While recording, you can change the frequency and mode if the whole channel fits inside the band shown. You cannot change the gain or release the radio until recording ends.
 
+For SDRplay, including SoapyRemote, use **RF attenuation** and **IF attenuation** instead. More attenuation means a weaker signal. Before the first tune you can use the configured step or step 0. After tuning, RF steps show approximate dB at the current radio centre, in order of attenuation. The choices depend on the model, antenna and frequency. An unknown model allows only step 0. If the step is unavailable when you retune, choose step 0 and try again. Set IF attenuation in whole dB from 20 to 59. With automatic IF gain the radio controls that stage, so you see only the RF control. Press **Tune** and check the applied values before recording.
+
 Set the duration in seconds and press **Record** on the tuned radio. To record on another radio at the same time, select it and repeat these steps. Use the strip above any screen to stop a particular recording, even if the selected radio is busy. If the link fails, wait for the service to confirm the outcome. **Processing** shows the state of each part and links to its items as they arrive in the search copy.
 
 ## What a planned recording does
@@ -132,7 +134,7 @@ The others start with `/api/v1/live` as well. A change is a `POST` with JSON.
 | `GET /radios/{radio}/events` | Server-sent events: `status`, `spectrum`, `warning`, `released` and `lost` |
 | `WebSocket /radios/{radio}/audio` | PCM frames tagged by receiver. Mono by default. Add `?stereo=1` for WFM stereo. Local streaming only |
 | `GET /radios/{radio}/sound` | Mono WAV stream. Reopen it after a retune that changes the sample rate |
-| `POST /radios/{radio}/tune` | `hz`, `mode` (`am`, `nfm`, `usb` or `lsb`) and optionally `gain` and `width_hz`. Specify `slot` 0 or 1 for VFO operation, including `cw`, `wfm` and optional `squelch_dbfs`. Send only `slot` 1 and `remove` true to remove the second receiver |
+| `POST /radios/{radio}/tune` | `hz`, `mode` (`am`, `nfm`, `usb` or `lsb`) and optionally `gain` and `width_hz`. For SDRplay, omit `gain` or use `"auto"`. Numeric gain is refused. Send `rfgr` and `ifgr` together (start with 0 and 40), or just `rfgr` with automatic IF gain. Omit both to keep the applied values or start with the radio settings. The reply includes `rf_steps`, `rfgr` and `ifgr` (null for automatic IF gain). Specify `slot` 0 or 1 for VFO operation, including `cw`, `wfm` and optional `squelch_dbfs`. Send only `slot` 1 and `remove` true to remove the second receiver |
 | `POST /radios/{radio}/record` | `seconds`, up to `longest_s` |
 | `POST /radios/{radio}/release` | Gives the radio back |
 | `GET /recordings/{id}` | How it ended, and how far its processing is |

@@ -9,8 +9,10 @@ from starlette.testclient import TestClient
 
 from airsweeper.config import load
 from airsweeper.live.app import create_app
+from airsweeper.sigmf import read_meta
 from airsweeper.viewer.openapi import SCHEMAS
 from tests.live.programs import Bench
+from tests.live.waiting import until
 
 TUNE = "/v1/radios/local/tune"
 CHANNEL = {"hz": 100_000_000, "mode": "nfm", "slot": 0}
@@ -19,7 +21,9 @@ CHANNEL = {"hz": 100_000_000, "mode": "nfm", "slot": 0}
 @pytest.fixture
 def service(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setenv("AIRSWEEPER_LOCKS", bench.env["AIRSWEEPER_LOCKS"])
-    bench.folder.config.write_text("""[live]
+    bench.folder.config.write_text("""[storage]
+reserve_gb = 0
+[live]
 labels = ["local", "remote", "unknown"]
 [[radio]]
 label = "local"
@@ -29,6 +33,7 @@ allowed_drivers = ["sdrplay"]
 gains = { rfgr = 2, ifgr = 45 }
 [[radio]]
 label = "remote"
+rate_hz = 2000000
 driver = "sdrplay"
 soapy_driver = "remote"
 allowed_drivers = ["remote"]
@@ -36,6 +41,7 @@ device_args = { remote = "receiver.invalid", "remote:driver" = "sdrplay" }
 agc = true
 [[radio]]
 label = "unknown"
+rate_hz = 2000000
 driver = "sdrplay"
 soapy_driver = "sdrplay"
 allowed_drivers = ["sdrplay"]
@@ -55,6 +61,9 @@ def test_refuse_overall_gain(service: TestClient, label: str) -> None:
 
 
 def test_live_adjustment_and_retune(service: TestClient) -> None:
+    before = service.get("/v1/status").json()["radios"][0]
+    assert before["initial_reductions"] == {"rfgr": 2, "ifgr": 45}
+    assert "rfgr" not in before
     first = service.post(TUNE, json=CHANNEL).json()
     Draft202012Validator(SCHEMAS["LiveRadio"]).validate(first)
     assert (first["gain"], first["rfgr"], first["ifgr"]) == (None, 2, 45)
@@ -90,6 +99,22 @@ def test_remote_if_agc(service: TestClient) -> None:
 def test_unknown_model(service: TestClient) -> None:
     path = "/v1/radios/unknown/tune"
     assert service.post(path, json=CHANNEL | {"rfgr": 1, "ifgr": 20}).status_code == 409
+    assert service.get("/v1/status").json()["radios"][2]["state"] == "free"
     tuned = service.post(path, json=CHANNEL).json()
     assert tuned["rf_steps"] == [{"step": 0, "db": 0}]
     assert (tuned["rfgr"], tuned["ifgr"]) == (0, 40)
+
+
+def test_recording_locks_and_keeps_applied_stages(service: TestClient, bench: Bench) -> None:
+    assert service.post(TUNE, json=CHANNEL | {"gain": "auto"}).status_code == 200
+    assert service.post(TUNE, json=CHANNEL | {"rfgr": 3, "ifgr": 28}).status_code == 200
+    reply = service.post("/v1/radios/local/record", json={"seconds": 1})
+    assert reply.status_code == 201, reply.text
+    assert service.post(TUNE, json=CHANNEL | {"rfgr": 0, "ifgr": 40}).status_code == 409
+    assert service.post(TUNE, json=CHANNEL | {"hz": 100_010_000}).status_code == 200
+    name = reply.json()["recording"]["id"]
+    path = bench.folder.recordings / f"{name}.sigmf-meta"
+    until(path.exists, what="recorded SDRplay clip")
+    meta = read_meta(path)
+    assert meta.gain is None
+    assert meta.rf_chain == {"gains": {"rfgr": 3, "ifgr": 29}, "agc": False}
