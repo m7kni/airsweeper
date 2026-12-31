@@ -21,7 +21,7 @@ from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator
 from airsweeper.synth.gen2 import pie, query, query_train
 from airsweeper.synth.scene import Placement, mix, write_scene
-from airsweeper.trial import examine_iq
+from airsweeper.trial import examine_iq, one
 from airsweeper.web import create_app
 
 _CENTRE = 433_000_000
@@ -138,6 +138,49 @@ def test_gen2_facts_reach_the_catalogue_and_page(tmp_path: Path) -> None:
             if evidence["detector"] == "rfid-gen2"
         ]
         assert found == [("checked", facts, [])]
+
+
+def test_gen2_companion_suppression_keeps_measured_signal(tmp_path: Path) -> None:
+    # Replay the clean benchmark's seed 15001 at 15 dB. The search finds
+    # a slightly higher peak in a wider envelope around the measured carrier.
+    carrier = 867_915_808
+    placed = [Placement(generators()["rfid-uhf"], carrier, 15.0)]
+    iq = mix(placed, carrier, _RATE, 1.0, np.random.default_rng(15_001))
+    write_scene(tmp_path, "companions", iq, carrier, _RATE)
+    folder = Folder(tmp_path / "data")
+    folder.make()
+    folder.config.write_text("[storage]\nreserve_gb = 0.001\n")
+    args = ["--data", str(folder.root)]
+    assert main(["import", *args, str(tmp_path)]) == 0
+    assert main(["analyse", *args, "--once"]) == 0
+
+    with closing(sqlite3.connect(folder.catalogue)) as db:
+        assert db.execute("SELECT state FROM recording").fetchall() == [("done",)]
+        assert db.execute(
+            "SELECT certainty FROM observation WHERE type = 'rfid-uhf'"
+        ).fetchall() == [(Certainty.MEASURED,)]
+        signals = db.execute(
+            "SELECT centre_hz, certainty FROM signal WHERE type = 'rfid-uhf'"
+        ).fetchall()
+        assert signals, "measured Gen2 carrier is missing from the catalogue signal list"
+        ((centre, certainty),) = signals
+        assert abs(centre - carrier) < 6_000
+        assert certainty == Certainty.MEASURED
+        assert db.execute(
+            "SELECT 1 FROM observation WHERE inside = 1 AND type IS NULL AND signal IS NULL"
+            " AND centre_hz BETWEEN ? AND ?",
+            (carrier - 25_000, carrier + 25_000),
+        ).fetchone(), "unnamed companions should still be absent from the signal list"
+
+
+def test_gen2_companion_suppression_excludes_hidden_trial_rows() -> None:
+    # With no detectors, the same capture's stronger narrow candidate is
+    # still a companion. It must not beat the visible envelope in scoring.
+    near, visible = one("rfid-uhf", 15.0, seed=15_001, detectors=())
+    assert near is not None, "the envelope should still be visible"
+    assert not near.inside, "trial selected an observation hidden from the catalogue"
+    assert near in visible
+    assert all(not row.inside for row in visible), "trial counted hidden observations"
 
 
 def _fixed_queries(*, damaged: bool = False, with_ofdm: bool = False) -> IQ:
