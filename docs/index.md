@@ -88,8 +88,9 @@ Other rows of regularly spaced lines remain ordinary combs.
 
 Local electronic interference can be recognised beside other carriers or combs. This check needs
 at least 4 seconds of samples. Above 2.5 MS/s and up to 10 MS/s, the sample rate must be a multiple
-of 100 kHz and only the strongest qualifying group is checked. At other rates above 2.5 MS/s the
-check does not run. Recognition has been tested with synthetic recordings.
+of 100 kHz. The detector checks the strongest group first. If it finds no interference there, it
+can check one weaker group with a steady strongest line. At other rates above 2.5 MS/s the check
+does not run. Recognition has been tested with synthetic recordings.
 
 Display timing needs both a frame rate and a matching line rate in the envelope. A 60 Hz peak alone
 cannot identify a display. Mains-rate pulses must repeat sharply, and drifting harmonics must sweep

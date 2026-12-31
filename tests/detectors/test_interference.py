@@ -142,6 +142,43 @@ def test_local_spurs_in_wider_recordings(rate: int) -> None:
     assert len(row.candidate.teeth) == 3
 
 
+@pytest.mark.parametrize("target", ["local-spurs", "cw"])
+def test_wide_spurs_beside_stronger_group(target: str) -> None:
+    waves = generators()
+    centre = 121_000_000
+    placed = [
+        Placement(waves["carrier"], centre + hz, snr)
+        for hz, snr in [(46_000, 36), (60_000, 40), (73_000, 36)]
+    ]
+    hz = centre + 100_000
+    if target == "local-spurs":
+        placed.append(Placement(waves[target], hz, 15))
+    else:
+        # A keyed transmission between two drifting tones must not be counted as a spur.
+        placed.extend(
+            [
+                Placement(waves[target], hz, 29),
+                Placement(waves["carrier"], hz - 12_500, 15, drift_hz=-10),
+                Placement(waves["carrier"], hz + 11_750, 15, drift_hz=9),
+            ]
+        )
+    found = analyse(
+        placed, centre, 5, rate_hz=3_000_000, detectors=["steady-comb", "carrier", "cw"]
+    )
+    assert not any(f.error for o in found for f in o.findings)
+    named = [o for o in found if o.named.type == target and o.named.certainty >= Certainty.MEASURED]
+    summary = [o.named.type for o in found]
+    if target == "local-spurs":
+        assert named, f"weaker spur group was not named: {summary}"
+        assert len(summary) == 4 and summary.count("carrier") == 3
+    else:
+        assert "local-spurs" not in summary
+    (signal,) = named
+    assert signal.candidate.low_hz <= hz <= signal.candidate.high_hz
+    if target == "local-spurs":
+        assert len(signal.candidate.teeth) == 3
+
+
 @pytest.mark.parametrize("rate", [1_000_000, 4_000_000])
 def test_a_close_group_of_plain_carriers_is_not_local_spurs(rate: int) -> None:
     centre = 60_000_000

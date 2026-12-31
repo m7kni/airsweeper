@@ -38,7 +38,7 @@ RASTERS_HZ = (6250, 12_500, 25_000, 50_000, 100_000, 200_000)
 RASTER_SLACK_HZ = 125
 CLUSTER_HZ = 16_000  # local spurs lie this close to the strongest of them
 # Up to this rate four one-second transforms of the whole slice are cheap. Above it
-# only one band of BAND_HZ is looked at.
+# the fine spectra cover only the tuned bands around candidate groups.
 FULL_RATE_HZ = 2_500_000
 WIDEST_RATE_HZ = 10_000_000
 BAND_HZ = 100_000
@@ -248,7 +248,7 @@ def _hum(power: NDArray[np.float32], track: NDArray[np.int64], floor: float) -> 
 
 class SteadyComb:
     name = "steady-comb"
-    version = 6
+    version = 7
     scope = "slice"
     types = ("comb-steady", "ethernet-100tx", "local-spurs")
     needs: tuple[str, ...] = ()
@@ -327,15 +327,21 @@ class SteadyComb:
         if len(narrow) < 3 or sum(c.duty > 0.85 for c in narrow) < 2:
             return
         if wide:
-            # One tuned band bounds the input, a whole ratio bounds the filter.
+            # Use a whole ratio to bound the filter. If the strongest group is not
+            # interference, give the next group its own spectrum, but tune at most twice.
             if survey.rate_hz > WIDEST_RATE_HZ or survey.rate_hz % BAND_HZ:
                 return
-            for anchor in _cluster_anchors(narrow)[:1]:
+            for attempt, anchor in enumerate(_cluster_anchors(narrow)[:2]):
+                # A keyed transmission can leave a fine peak in every one-second
+                # window. Require a steady anchor before naming a fallback group.
+                if attempt and anchor.duty <= 0.85:
+                    break
                 power = _line_spectra(subject, anchor.centre_hz)
                 zero = anchor.centre_hz - BAND_HZ // 2
                 tracks = _persistent_lines(power, narrow, zero)
-                if anchor in tracks:
-                    yield from _spurs(power, tracks, zero, anchor)
+                if anchor in tracks and (found := list(_spurs(power, tracks, zero, anchor))):
+                    yield from found
+                    break
             return
         power = _line_spectra(subject)
         zero = survey.centre_hz - survey.rate_hz // 2
