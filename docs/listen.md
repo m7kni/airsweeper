@@ -981,6 +981,89 @@ The watcher uses the same delays as the SQLite watcher. A single run retries
 without waiting. Invalid audio stops retries until the stored MP3 path changes.
 Restarting resumes unfinished work. Automatic words can be wrong.
 
+#### Run the Intel job in Docker
+
+Use an amd64 Linux host with Docker Compose, one supported discrete Intel GPU
+and the [grouped search database](#search-a-private-copy) in Docker. This is
+an alternative to installing the job and model environments above. Stop the
+previous writer before comparing readings. Do not run two watchers.
+
+From the checkout root, build the model tool. Use a trusted directory outside
+the checkout, with room for the checkpoints, conversion and temporary files.
+The preparation container needs the internet but no audio, GPU or database.
+It downloads over 12 GB. Read the model terms before running it:
+[Cohere and its processor](https://huggingface.co/CohereLabs/cohere-transcribe-2.0/tree/e7a14c47621a0b2f905fe22e42f601ac0e218201)
+and the INT8 conversion above use Apache 2.0. The ATC model above uses MIT.
+
+```sh
+export SPEECH_UID=$(id -u) SPEECH_GID=$(id -g)
+export SPEECH_MODELS="$HOME/speech-data/intel"
+mkdir -p -m 700 "$HOME/speech-data"
+docker build -f deploy/speech/Dockerfile --target prepare -t speech-prepare .
+docker run --rm --user "$SPEECH_UID:$SPEECH_GID" \
+  -v "$HOME/speech-data:/data" speech-prepare prepare /data/intel
+docker run --rm --network none --user "$SPEECH_UID:$SPEECH_GID" \
+  -v "$SPEECH_MODELS:/models:ro" speech-prepare verify /models
+```
+
+The tool checks pinned source checksums before exporting ATC to INT8. Its
+`models.json` records licences, revisions and local file checksums. The service
+checks these again on start. Protect the receipt like the weights: it detects
+accidental changes to the local export, not a malicious replacement of both.
+For another export choose a new directory rather than overwriting the old one.
+
+Use a non-root account that can read both audio directories. Set the two prefixes
+to the corresponding paths **as stored in the database**. If you have one audio
+folder, use an empty readable directory and an unused prefix for the second.
+Set `SPEECH_DSN` to the private search writer file, not the connection string.
+Use `host=speech-postgres` in that file for the network alias below. Replace the
+example paths, render node and database container name with yours.
+
+```sh
+export SPEECH_AUDIO=/mnt/audio SPEECH_OLDER_AUDIO=/mnt/older
+export SPEECH_PREFIX=/stored/current SPEECH_OLDER_PREFIX=/stored/older
+export SPEECH_DSN="$HOME/speech-data/writer.dsn"
+chmod 600 "$SPEECH_DSN"
+export SPEECH_RENDER=/dev/dri/renderD128
+export SPEECH_RENDER_GID=$(stat -c %g "$SPEECH_RENDER")
+speech() { docker compose -p speech -f deploy/speech/compose.yml "$@"; }
+speech create speech-intel
+docker network connect --alias speech-postgres speech_speech-db <database-container>
+speech run --rm speech-intel --status
+```
+
+Join only the database to this internal network. If you combine Compose files,
+add `speech-db` to the database service's networks with the same alias instead
+of using `docker network connect`. Keep its other networks. To build the worker
+locally instead of pulling the `speech` tag, set `SPEECH_IMAGE=speech:local`,
+export it and run `docker build -f deploy/speech/Dockerfile -t speech:local .`
+before `speech create`.
+
+Run the read-only comparison on saved readings. Choose a count from 1 to 200
+that you already have. With no saved readings a comparison cannot pass. Use
+`--status` first and compare after the first readings are available. Stop the
+watcher for a comparison. Check the counts for failures before continuing.
+
+```sh
+speech run --rm speech-intel --check 20
+speech up -d speech-intel
+speech logs --tail 20 speech-intel
+speech run --rm speech-intel --status
+```
+
+If startup fails, check the render device and its group, access to both audio
+folders and ownership of the login file. For a checksum error prepare a fresh
+set rather than changing the receipt. The watcher runs at low CPU and idle
+disk priority. Replacing the container releases the database lock. A call
+interrupted before commit remains eligible. Completed readings stay in the
+search database under `openvino-int8-1`.
+
+Before an automatic update, keep the previous image digest and model directory.
+To go back, pause the updater, run `speech stop speech-intel`, export
+`SPEECH_IMAGE` with the previous image including its digest and restore the
+matching `SPEECH_MODELS` path. Repeat the comparison and start commands.
+Alternatively leave the container stopped and restart the previous writer.
+
 ## Search a private copy
 
 Install the optional `search` extra. The database needs PostgreSQL with pg_search, PostGIS and vector. Give the writer a private `radio` schema and permission to create temporary tables. Keep that schema out of the web application's search path. The login file contains one libpq connection string. Restrict it and the settings file to the account running the command.

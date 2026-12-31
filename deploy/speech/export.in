@@ -1,0 +1,6 @@
+optimum-intel==2.4.1
+nncf==3.5.0
+torchvision @ https://download-r2.pytorch.org/whl/cpu/torchvision-0.29.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=a6bab91c40d469a656d361b8ec60ebdfd86c515ad47b2cd5037d17db30414d75
+openvino==2026.5.1
+openvino-tokenizers==2026.5.1.0
+torch @ https://download-r2.pytorch.org/whl/cpu/torch-2.14.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=a09987c95ec4cffdb6df798d3d641558110a334cfccce22f2f046d83142bc260
