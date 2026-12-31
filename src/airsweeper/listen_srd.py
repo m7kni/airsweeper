@@ -6,6 +6,7 @@ from scipy import ndimage
 from airsweeper import fsk_checks
 from airsweeper.channel import Channel, percentile
 from airsweeper.detectors import srd
+from airsweeper.framing import burst_edges, fsk_discrim
 from airsweeper.listen_bursts import spans as transmissions
 from airsweeper.model import Candidate, Span
 
@@ -41,7 +42,7 @@ def _telemetry_bursts(x, rate):
             floor = 0.0
     threshold = max(2 * floor, 1e-10 * power.max())
     active = ndimage.maximum_filter1d(power > threshold, 13)
-    edges = np.flatnonzero(np.diff(np.r_[False, active, False])).reshape(-1, 2)
+    edges = burst_edges(active)
     for first, stop in edges:
         # 40 carrier chips, 32 preamble chips and 144 Manchester chips.
         if (stop - first) * step < srd.TELEMETRY.min_burst_s * rate:
@@ -50,7 +51,7 @@ def _telemetry_bursts(x, rate):
         a = (first + 5) * step if first else 0
         b = (stop - 5) * step if stop < count else len(x)
         iq = x[a:b]
-        track = np.angle(iq[1:] * iq[:-1].conj()) * (rate / (2 * np.pi))
+        track = fsk_discrim(iq, rate)
         low, high = np.percentile(track[::5], [20, 85])
         # A shifted copy of the tone pair that wraps
         # around Nyquist can also give a valid, inverted bit stream.

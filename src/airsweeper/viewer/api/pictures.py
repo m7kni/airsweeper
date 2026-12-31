@@ -22,14 +22,17 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from airsweeper.picture_rules import MOST_EDGE, MOST_PIXELS, PNG, PPM
+from airsweeper.picture_rules import MOST_EDGE, MOST_PIXELS, PNG, PPM, SATELLITE_VARIANTS
 from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.query import match
 from airsweeper.viewer.settings import Root
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Mapping
+
+    from airsweeper.viewer.query import Filter
 
 MOST_BYTES = 16 << 20
 PAGE = 12
@@ -41,12 +44,12 @@ _FIELDS = """a.key,a.recording,a.t,a.frequency,a.source,a.version,a.channel,a.wi
     e.snr_db,e.fields->'decoded'->'satellite' AS satellite,
     coalesce(e.fields->'decoded'->'norad',e.fields->'decoded'->'predicted_norad') AS norad,
     e.fields->'decoded'->'elevation_deg' AS elevation_deg"""
-# A load can withdraw a picture before the worker sees it. Never serve an old reference then.
-_CURRENT = f"""FROM viewer_derived.picture a
+_FROM = """FROM viewer_derived.picture a
     CROSS JOIN LATERAL (SELECT * FROM radio.event WHERE id=a.event AND event_key=a.key OFFSET 0) e
     JOIN radio.recording r ON r.id=e.recording_id AND r.uid=a.recording
-    LEFT JOIN radio.call c ON c.event_id=e.id
-    WHERE NOT {content.ENCRYPTED} AND (
+    LEFT JOIN radio.call c ON c.event_id=e.id"""
+# A load can withdraw a picture before the worker sees it. Never serve an old reference then.
+_ADMITTED = f"""NOT {content.ENCRYPTED} AND (
       (e.checked='passed' AND e.kind='frame' AND a.filename LIKE '%%.png'
        AND e.fields->'decoded'->>'image'=a.filename)
       OR (e.kind='signal' AND a.source IN ('SSTV','WEFAX') AND a.filename LIKE '%%.ppm'
@@ -54,9 +57,12 @@ _CURRENT = f"""FROM viewer_derived.picture a
        AND e.fields->'decoded'->>'certainty'='measured'
        AND e.fields->'decoded'->>'file'=a.filename
        AND e.fields->'decoded'->>'sha256'=left(a.filename,64)))"""
+_CURRENT = f"{_FROM} WHERE {_ADMITTED}"
 
 
-async def _rows(conn: AsyncConnection, query: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
+async def _rows(
+    conn: AsyncConnection, query: str, params: tuple[Any, ...] | dict[str, Any]
+) -> list[dict[str, Any]]:
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(query.encode(), params)
         return await cur.fetchall()
@@ -138,6 +144,37 @@ async def gallery(request: Request) -> JSONResponse:
             "through": items[-1]["t"] if items else None,
         }
     )
+
+
+async def for_reports(
+    conn: AsyncConnection, given: Filter, marker: int | None
+) -> list[dict[str, Any]]:
+    """Read up to eight checked satellite pictures independently of the report page size."""
+    if not await refresh.existing(conn, _TABLE):
+        return []
+    fits = await match.compile(conn, given, marker)
+    if fits.nothing:
+        return []
+    # Match the live event as well as the catalogue. Push the time bounds onto
+    # picture_newest so a narrow range needn't walk other days of thumbnails.
+    edges = []
+    values = fits.params | {"satellite_types": list(SATELLITE_VARIANTS)}
+    if given.start is not None:
+        edges.append("AND a.t>=%(picture_start)s")
+        values["picture_start"] = given.start
+    if given.end is not None:
+        edges.append("AND a.t<%(picture_end)s")
+        values["picture_end"] = given.end
+    rows = await _rows(
+        conn,
+        f"""SELECT a.key,a.recording,a.t,a.frequency,a.width,a.height,p.name AS type
+            {_FROM} JOIN radio.protocol p ON p.id=e.protocol_id
+            WHERE {_ADMITTED} AND e.kind='frame' AND p.name=ANY(%(satellite_types)s)
+            AND e.t=a.t AND e.freq_hz=a.frequency {" ".join(edges)} AND ({fits.where})
+            ORDER BY a.t DESC,a.key DESC,a.recording DESC LIMIT 8""",
+        values,
+    )
+    return [_published(row) for row in rows]
 
 
 async def runs(request: Request) -> JSONResponse:

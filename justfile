@@ -11,7 +11,7 @@ setup: hooks
 # Install the optional waveform CPU environment separately from the viewer
 [group('dev')]
 setup-waveform:
-    uv venv --allow-existing --python 3.12 tools/waveform/.venv
+    uv venv --project tools/waveform --allow-existing tools/waveform/.venv
     uv pip sync --python tools/waveform/.venv/bin/python --only-binary :all: --require-hashes tools/waveform/requirements.lock
 
 # Refit the local waveform projection on invented samples

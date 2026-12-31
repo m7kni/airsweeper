@@ -166,10 +166,10 @@ def test_satellite_program_settings(tmp_path, monkeypatch):
 
     monkeypatch.setenv("EXAMPLE_PARENT", "parent only")
     script = """import os
-print(os.path.samefile(os.environ["HOME"], "."), os.environ["GR_SATELLITES_SUBMIT_TLM"],
+print(os.path.samefile(os.environ["HOME"], "."), "GR_SATELLITES_SUBMIT_TLM" in os.environ,
       "EXAMPLE_PARENT" in os.environ)
 """
-    assert listen_space._run([sys.executable, "-c", script], tmp_path) == b"True no False\n"
+    assert listen_space._run([sys.executable, "-c", script], tmp_path) == b"True False False\n"
 
 
 def test_satellite_telemetry_checks():

@@ -22,7 +22,7 @@ from starlette.routing import Route
 
 from airsweeper import listen_conversations
 from airsweeper.viewer import content, files, ids, receptions, refresh
-from airsweeper.viewer.api import voices
+from airsweeper.viewer.api import during, voices
 from airsweeper.viewer.api.search import _filter, _limit, frozen
 from airsweeper.viewer.api.summary import _open, _public
 from airsweeper.viewer.errors import Problem
@@ -217,7 +217,12 @@ async def _grouping(conn: AsyncConnection, group: Row, protocol: str | None) -> 
 
 
 async def conversation(
-    conn: AsyncConnection, key: str, recording: UUID, side: str = "around"
+    conn: AsyncConnection,
+    key: str,
+    recording: UUID,
+    side: str = "around",
+    *,
+    messages: str | None = None,
 ) -> Row:
     """The calls around this one, or those just before or after it. None if the item is no call."""
     [item] = await _rows(
@@ -257,7 +262,13 @@ async def conversation(
             call["boundary"] = membership.decisions[row["id"]]
     _alternatives(rows, calls, readings)
     await voices.attach(conn, rows, calls, group)
+    extra = (
+        {}
+        if messages is None
+        else await during.messages(conn, membership.relation, group, item["id"], messages)
+    )
     return {
+        **extra,
         "kind": "call",
         "grouping": await _grouping(conn, group, item["type"]) if group else None,
         "start": stamp(group["start"]) if group else None,
@@ -276,6 +287,8 @@ async def show(request: Request) -> JSONResponse:
     A long one comes in parts. "earlier" and "later" say how many calls are left out, and "side",
     before or after, asks for the ones next to a call. With "q" and "filter" as for a search, "from"
     and "to" repeat the time range of that search. An item that is no call has no calls.
+    Set messages=1 for checked, clear messages. Repeat the literal "during" query to see a
+    matching message beyond the first 100 on the selected call.
     """
     key = ids.item(request.path_params["key"])
     side = request.query_params.get("side", "around")
@@ -292,7 +305,12 @@ async def show(request: Request) -> JSONResponse:
         if len(places) > 1:
             return JSONResponse({"several": True, "items": places})
         [place] = places
-        found = await conversation(conn, place["key"], ids.recording(place["recording"]), side)
+        messages = None
+        if request.query_params.get("messages") == "1":
+            messages = during.words(request) if "during" in request.query_params else ""
+        found = await conversation(
+            conn, place["key"], ids.recording(place["recording"]), side, messages=messages
+        )
     return JSONResponse(
         {
             "several": False,
@@ -355,9 +373,15 @@ async def choices(request: Request) -> JSONResponse:
 
 
 async def show_page(request: Request) -> JSONResponse:
-    """Find conversations with a call that fits, newest such call first. The search is as for items."""
+    """Find conversations with a call that fits, newest such call first.
+
+    By default the search is as for items. With "during", return one literal transcript or
+    checked message hit per conversation instead of cards. Pass "next" as "offset" to continue.
+    """
     given, read = _filter(request.query_params)
     async with _open(request) as conn:
+        if "during" in request.query_params:
+            return JSONResponse(await during.search(conn, given, request, _limit(request)))
         found = await conversations.page(
             conn, given, request.query_params.get("after"), _limit(request)
         )

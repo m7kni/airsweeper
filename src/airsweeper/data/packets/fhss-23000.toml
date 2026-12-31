@@ -1,5 +1,9 @@
 # Existing measured tone pair. Listen also gates against the local background.
 name = "Hopper"
+preamble = 64
+preamble_errors = 8
+sync = "2DD4"
+octets = 64
 baud = 23000
 tolerance = 0.01
 widths_hz = [22000, 110000]

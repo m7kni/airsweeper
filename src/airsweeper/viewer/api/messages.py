@@ -7,10 +7,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import content
+from airsweeper.viewer import content, paging
+from airsweeper.viewer.api import pictures
 from airsweeper.viewer.api.changes import tables
 from airsweeper.viewer.api.items import _all, _Item, _texts
 from airsweeper.viewer.api.search import _filter, _limit, _there
+from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
 from airsweeper.viewer.query import Filter, search
 
@@ -144,4 +146,17 @@ async def show(request: Request) -> JSONResponse:
     )
 
 
-routes = [Route("/messages", show)]
+async def report_pictures(request: Request) -> JSONResponse:
+    """Read the gallery for a checked and clear report filter and its optional page marker."""
+    given, _ = _filter(request.query_params)
+    if given.message_group != "reports" or not given.checked_clear:
+        raise Problem("bad_filter", "Choose checked and clear protocol reports for this gallery.")
+    after_load = request.query_params.get("marker")
+    marker = paging._open(after_load).marker if after_load is not None else None
+    async with tables(request.app.state.db.read()) as conn:
+        await _there(conn)
+        items = await pictures.for_reports(conn, given, marker)
+    return JSONResponse({"items": items})
+
+
+routes = [Route("/messages", show), Route("/messages/pictures", report_pictures)]

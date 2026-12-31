@@ -67,7 +67,7 @@ export const playButton = (item, title) =>
 /** The time range of the search on this screen, which may also be in what was typed. */
 function search() {
   try {
-    const { t, ...filters } = address().filters;
+    const { t, during, ...filters } = address().filters;
     return question(filters);
   } catch {
     return {}; // another screen's own filters
@@ -88,6 +88,35 @@ function memory(item, about) {
 function join({ gap, uncertain }) {
   const pause = gap > 0 ? `${seconds(gap)} pause` : "No pause";
   return h("li", { class: uncertain ? "join guess" : "join" }, uncertain ? `${pause}. Joined by a guess` : pause);
+}
+
+function checked(endpoint, about, signal) {
+  if (address().screen !== "calls") return null;
+  const during = address().filters.during?.[0];
+  const note = ({ t, mode, text }) => h("p", {}, h("span", { class: "quiet small" }, `${full(t)} · ${mode || "Message"} `), text);
+  const body = h("div", { "aria-live": "polite" });
+  const label = "Checked messages during calls";
+  let loaded = false;
+  async function toggle({ target }) {
+    if (!target.open || loaded) return;
+    loaded = true;
+    body.textContent = "Loading messages…";
+    try {
+      const { messages, more_messages: more, message_match: match } = await get(endpoint, { ...about, messages: "1", during }, signal);
+      if (signal.aborted) return;
+      if (!messages) body.textContent = "Messages are unavailable for this call.";
+      else if (!messages.length) body.textContent = "No checked messages to show.";
+      else body.replaceChildren(...[
+        more && h("p", {}, "Only the first 100 messages are shown."),
+        match && h("div", {}, h("strong", {}, "Later match"), note(match)),
+        ...messages.map(note),
+      ].filter(Boolean));
+    } catch (error) {
+      loaded = false;
+      if (!signal.aborted) body.textContent = error.message;
+    }
+  }
+  return h("section", { "aria-label": label }, h("details", { open: !!during, on: { toggle } }, h("summary", {}, label), body));
 }
 
 function reasons({ grouping, total, calls }, mine) {
@@ -488,6 +517,6 @@ export default {
       found.calls.some((call) => timed(call.transcript)) && check("Follow spoken words", { checked: settings.followWords,
         on: { change: ({ target }) => keep({ followWords: target.checked }) } }),
       found.calls.some((call) => call.transcript.state === "done") && h("p", { class: "quiet small" }, "The words are automatic text and may contain mistakes."),
-      top, list, bottom, selected?.audio === "stored" && controls?.writable && voiceSettings(signal, selected, controls), reasons(found, remembered));
+      top, list, bottom, checked(endpoint, about, signal), selected?.audio === "stored" && controls?.writable && voiceSettings(signal, selected, controls), reasons(found, remembered));
   },
 };

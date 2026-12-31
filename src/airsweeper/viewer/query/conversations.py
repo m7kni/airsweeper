@@ -42,7 +42,8 @@ _CARDS = """WITH line AS MATERIALIZED (
         UNION ALL SELECT 'call '||one,0,one,NULL FROM unnest(%(_alone)s::bigint[]) one),
     known AS MATERIALIZED (SELECT line.*,e.event_key AS key,r.uid AS recording,e.uid,e.t,e.seconds,e.freq_hz,
             {encrypted} AS encrypted,coalesce(p.name,'') AS type,
-            p.title,w_c.mp3 IS NOT NULL AS stored,coalesce(w_s.transcript,'')<>'' AS said,({where}) AS fits
+            p.title,w_c.mp3 IS NOT NULL AS stored,coalesce(w_s.transcript,'')<>'' AS said,
+            ({done}) AS transcribed,({where}) AS fits
         FROM line CROSS JOIN LATERAL (SELECT * FROM event WHERE id=line.call AND kind='call' OFFSET 0) e
         JOIN recording r ON r.id=e.recording_id
         LEFT JOIN call w_c ON w_c.event_id=e.id LEFT JOIN protocol p ON p.id=e.protocol_id
@@ -50,6 +51,7 @@ _CARDS = """WITH line AS MATERIALIZED (
             AND w_s.event=e.id AND w_s.t=e.t)
     SELECT id,count(*) FILTER (WHERE copy_of IS NULL) AS calls,
         count(DISTINCT coalesce(copy_of,call)) FILTER (WHERE fits) AS matching,
+        count(DISTINCT coalesce(copy_of,call)) FILTER (WHERE transcribed) AS transcribed,
         (array_agg(call ORDER BY t,uid,recording) FILTER (WHERE fits))[1] AS first_match,
         (array_agg(call ORDER BY ordinal))[1] AS first_call,min(t) AS start,
         max(t+coalesce(seconds,0)*interval '1 second') AS end,bool_and(encrypted) AS encrypted,
@@ -97,13 +99,9 @@ async def _begin(
 ) -> tuple[Match, _Token | None, int]:
     await conn.execute("SET LOCAL jit=off")
     token = _Token.open(after, purpose, given) if after else None
-    if token:
-        marker = token.marker
-    elif listed is not None:
-        marker = paging._open(listed).marker
-    else:
-        marker = await paging.last_id(conn)
-    return await matching.compile(conn, given, marker), token, marker
+    edge = await search._edge(conn, given, token, listed)
+    match = await matching.compile(conn, given, edge.marker, document=edge.document)
+    return match, token, edge.marker
 
 
 async def _new(
@@ -179,11 +177,15 @@ async def page(
     empty, last = None, None
     if not chosen and not after and not place:
         empty, last = await _empty(conn, match, behind)
-    following = _Token(marker, place, stretch).seal("conversations", given) if place else None
+    following = (
+        _Token(marker, place, stretch, document=match.document).seal("conversations", given)
+        if place
+        else None
+    )
     return {
         "items": await _cards(conn, match, members, chosen),
         "after": following,
-        "marker": paging._seal(paging._Place(marker)),
+        "marker": paging._seal(paging._Place(marker, document=match.document)),
         "complete": place is None,
         "searched_back_to": stamp(place.t) if place else None,
         "empty": empty,
@@ -225,7 +227,7 @@ async def _said(conn: AsyncConnection, events: set[int]) -> dict[int, str]:
         JOIN recording r ON r.id=e.recording_id
         JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid AND s.event=e.id AND s.t=e.t
         LEFT JOIN call c ON c.event_id=e.id
-        WHERE e.id=ANY(%(_events)s) AND s.transcript<>'' AND NOT {content.ENCRYPTED}""",
+        WHERE e.kind='call' AND e.id=ANY(%(_events)s) AND s.transcript<>'' AND NOT {content.ENCRYPTED}""",
         {"_events": sorted(events)},
     )
     return {row["id"]: content.words(row, row["transcript"]) or "" for row in rows}
@@ -238,7 +240,10 @@ async def _cards(
         return []
     alone = [int(name[5:]) for name in chosen if name.startswith("call ")]
     groups = {"_groups": [name for name in chosen if not name.startswith("call ")], "_alone": alone}
-    query = _CARDS.replace("{members}", members).replace("{where}", match.where)
+    done = (await matching.transcript(conn, match, predicate=True)).replace("c.", "w_c.")
+    query = (
+        _CARDS.replace("{members}", members).replace("{done}", done).replace("{where}", match.where)
+    )
     rows = {row["id"]: row for row in await _dicts(conn, query, match.params | groups)}
     people: dict[str, list[dict[str, Any]]] = {}
     for one in await _dicts(conn, _PEOPLE.replace("{members}", members), groups):
@@ -251,7 +256,7 @@ async def _cards(
     numbers = await _dicts(
         conn,
         """SELECT e.id,e.event_key,r.uid FROM event e JOIN recording r ON r.id=e.recording_id
-        WHERE e.id=ANY(%(_e)s)""",
+        WHERE e.kind='call' AND e.id=ANY(%(_e)s)""",
         {"_e": events},
     )
     keys = {one["id"]: (one["event_key"], one["uid"].hex) for one in numbers}
@@ -296,6 +301,7 @@ def _card(
         "seconds": (row["end"] - row["start"]).total_seconds(),
         "calls": row["calls"],
         "matching": row["matching"],
+        "transcribed": row["transcribed"],
         "matched": call["matched"],
         "tags": call["tags"],
         "speakers": list(speakers.values())[:_SPEAKERS],
@@ -368,7 +374,9 @@ async def count(
             behind, _ = await _age(conn, match)
             return {"count": counted, "state": "stale" if behind else "exact", "after": None}
         if clock.left <= 0.05:
-            following = _Token(marker, place, stretch, counted).seal("count conversations", given)
+            following = _Token(marker, place, stretch, counted, match.document).seal(
+                "count conversations", given
+            )
             return {"count": counted, "state": "working", "after": following}
 
 
@@ -376,12 +384,13 @@ async def arrivals(conn: AsyncConnection, given: Filter, marker: str) -> dict[st
     """How many conversations got a call that fits since a page."""
     await conn.execute("SET LOCAL jit=off")
     match = await matching.compile(conn, _calls(given))
-    values = {"_marker": paging._open(marker).marker, "_most": COUNTED + 1}
+    later, number = paging._open(marker).later(transcripts="transcript" in given.has)
+    values = {"_marker": number, "_most": COUNTED + 1}
     [row] = await _dicts(
         conn,
         f"""SELECT count(*) AS calls,count(DISTINCT coalesce(m.conversation,'call '||f.id)) AS n FROM (
             SELECT e.id FROM event e JOIN recording r ON r.id=e.recording_id
-            WHERE e.id>%(_marker)s AND {match.where} LIMIT %(_most)s) f
+            WHERE e.{later} AND {match.where} LIMIT %(_most)s) f
         LEFT JOIN {await _members(conn)} m ON m.call=f.id""",
         match.params | values,
     )
@@ -393,8 +402,11 @@ async def freeze(
 ) -> tuple[UUID, int]:
     """Write down every call of the conversations that have one that fits, without the copies."""
     await conn.execute("SET LOCAL jit=off")
-    edge = paging._open(marker).marker if marker else None
-    match = await matching.compile(conn, _calls(given), edge)
+    listed = paging._open(marker) if marker else None
+    edge = listed.marker if listed else None
+    match = await matching.compile(
+        conn, _calls(given), edge, document=listed.document if listed else None
+    )
     members = await _members(conn)
     before = f"AND n.call<={match.value(edge)}" if edge is not None else ""
     where = f"""e.kind='call' AND e.id IN (WITH hit AS MATERIALIZED (SELECT e.id FROM event e

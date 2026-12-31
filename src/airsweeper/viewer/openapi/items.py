@@ -7,6 +7,7 @@ from airsweeper.viewer.openapi.schema import (
     KEY,
     MARKER,
     REC,
+    SEARCH,
     B,
     I,
     N,
@@ -277,6 +278,26 @@ OPERATIONS = {
         ),
         query=_WITHIN,
         description="Returns up to 100 identities. If several is true, choose a recording.",
+    ),
+    "GET /messages/pictures": op(
+        obj(
+            items=arr(
+                obj(
+                    key=KEY,
+                    recording=REC,
+                    t=T,
+                    frequency=I,
+                    type=enum("lrpt", "hrpt"),
+                    width=I,
+                    height=I,
+                )
+            )
+            | {"maxItems": 8}
+        ),
+        query=SEARCH | {"marker": S | {"description": "Marker from the report page, if given."}},
+        description="Requires message_group reports and checked_clear true. Returns the newest "
+        "matching satellite pictures independently of the report page size. Fetch pixels separately "
+        "by recording and key; a listed file may be unavailable.",
     ),
     "GET /pictures": op(
         obj(

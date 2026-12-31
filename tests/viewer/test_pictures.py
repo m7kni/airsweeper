@@ -19,9 +19,11 @@ import pytest
 from PIL import Image
 from starlette.testclient import TestClient
 
-from airsweeper import listen_search
+from airsweeper import listen_search, listen_store
 from airsweeper.viewer import create_app, export
-from tests.viewer.data import pictures, servers
+from airsweeper.web import message_feed
+from tests.test_web_messages import _client as snapshot_client
+from tests.viewer.data import AUDIO, Recording, pictures, servers
 from tests.viewer.test_app import settings
 
 
@@ -201,6 +203,86 @@ def test_picture_availability_reuses_checks(
         target.write_bytes(b"X" + payload[1:])
         assert client.get(url).status_code == 422
     assert lifecycle == ["open", "start", "check", "close"]
+
+
+@pytest.mark.skipif(os.getenv("TEST_PARADEDB") != "1", reason="needs the disposable ParadeDB")
+def test_checked_satellite_picture_from_the_same_harvest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One reader result feeds the snapshot and the search copy, without copying snapshot rows."""
+    pixels = Image.new("RGB", (24, 12), (24, 72, 132))
+    pixels.putpixel((1, 2), (200, 112, 14))
+    png = io.BytesIO()
+    pixels.save(png, "PNG")
+    body = png.getvalue()
+    name = hashlib.sha256(body).hexdigest() + ".png"
+    media = tmp_path / "pictures"
+    media.mkdir(mode=0o700)
+    image = media / name
+    image.write_bytes(body)
+    image.chmod(0o600)
+    hz = 137_100_000
+    capture = Recording("example-lrpt", "EX-Picture", datetime(2025, 1, 1, tzinfo=UTC), hz)
+    for second, passed in ((3, True), (4, False)):
+        capture.add(
+            "messages",
+            "lrpt",
+            second,
+            decoder="packet-lrpt",
+            decoder_version="f" * 64,
+            passed=passed,
+            check="CCSDS Reed-Solomon (255,223)",
+            decoded={
+                "type": "lrpt",
+                "variant": "meteor_m2-x_lrpt",
+                "image": name,
+                "width": 24,
+                "height": 12,
+                "frames_in_run": 5,
+            },
+        )
+    source = tmp_path / "harvest.db"
+    with listen_store.run(source, {}, program="harvest") as (db, run):
+        listen_store.insert(db, run, AUDIO, capture.rows, capture.source)
+    snapshot = tmp_path / "snapshot.db"
+    message_feed.local(source, snapshot)
+    monkeypatch.setenv("AIRSWEEPER_MESSAGES", str(snapshot))
+    monkeypatch.setenv("AIRSWEEPER_PICTURES", str(media))
+    with snapshot_client(tmp_path) as client:
+        reply = client.get("/api/messages", params={"type": "lrpt", "low": hz, "high": hz})
+        assert reply.status_code == 200
+        [prior] = reply.json()["pictures"]
+        old_image = client.get(f"/api/messages/pictures/{prior['picture']}")
+        assert old_image.status_code == 200
+    with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
+        listen_search.initialise(pg)
+        listen_search.sync(pg, source)
+        reader = servers.reader(pg, dsn)
+        pictures.catalogue(dsn, reader)
+        with TestClient(
+            create_app(settings(tmp_path, pictures.ROOT, reader)), "http://localhost"
+        ) as client:
+            reply = client.get("/api/v1/pictures")
+            assert reply.status_code == 200
+            [current] = reply.json()["items"]
+            assert current["recording"] == capture.source["uid"][:32]
+            assert current["t"] == prior["utc"] == "2025-01-01T00:00:03.000000Z"
+            assert current["frequency"] == prior["hz"] == hz
+            assert current["source"] == "meteor_m2-x_lrpt"
+            quality = {
+                "width": current["width"],
+                "height": current["height"],
+                "frames_in_run": current["frames"],
+            }
+            assert quality == prior["fields"] == {"width": 24, "height": 12, "frames_in_run": 5}
+            new_image = client.get(
+                f"/api/v1/pictures/{current['recording']}/{current['key']}/image"
+            )
+            assert new_image.status_code == 200
+    for reply in (old_image, new_image):
+        with Image.open(io.BytesIO(reply.content)) as shown:
+            assert shown.format == "PNG" and shown.size == pixels.size
+            assert shown.convert("RGB").tobytes() == pixels.tobytes()
 
 
 @pytest.mark.skipif(os.getenv("TEST_PARADEDB") != "1", reason="needs the disposable ParadeDB")

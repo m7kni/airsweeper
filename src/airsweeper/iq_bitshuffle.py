@@ -5,6 +5,7 @@ keeps these copies out of the path of existing SigMF and concatenated Zstd reade
 """
 
 import json
+from collections.abc import Iterator
 from compression import zstd
 from dataclasses import dataclass
 from itertools import pairwise
@@ -44,6 +45,10 @@ class FrameIndex:
 
     def read_second(self, source: BinaryIO, second: int) -> bytes:
         """Read just one indexed frame as ci16_le, including a possible short last second."""
+        return b"".join(self.blocks(source, second))
+
+    def blocks(self, source: BinaryIO, second: int) -> Iterator[bytes]:
+        """Restore one frame at a time, yielding whole bit planes and the short tail."""
         if not 0 <= second < len(self.offsets) - 1:
             raise IndexError(second)
         start, end = self.offsets[second : second + 2]
@@ -51,14 +56,32 @@ class FrameIndex:
         if end - start > expected * 5 + 1024:
             raise ValueError(f"oversized frame at second {second}")
         source.seek(start)
-        packed = source.read(end - start)
-        if len(packed) != end - start:
-            raise ValueError(f"short read at second {second}")
-        decoder = zstd.ZstdDecompressor()
-        shuffled = decoder.decompress(packed, expected * 4 + 1)
-        if len(shuffled) != expected * 4 or not decoder.eof or decoder.unused_data:
+        decoder = zstd.ZstdDecompressor(options={zstd.DecompressionParameter.window_log_max: 27})
+        packed_left = end - start
+        remaining = expected * 4
+        plane = bytearray()
+        while not decoder.eof:
+            chunk = b""
+            if decoder.needs_input:
+                size = min(packed_left, _BLOCK)
+                if not size:
+                    raise ValueError(f"incomplete frame at second {second}")
+                chunk = source.read(size)
+                if len(chunk) != size:
+                    raise ValueError(f"short read at second {second}")
+                packed_left -= size
+            part = decoder.decompress(chunk, min(_BLOCK - len(plane), remaining + 1))
+            remaining -= len(part)
+            if remaining < 0:
+                raise ValueError(f"wrong sample count at second {second}")
+            plane.extend(part)
+            if len(plane) == _BLOCK:
+                yield _transpose(bytes(plane), inverse=True)
+                plane.clear()
+        if remaining or packed_left or decoder.unused_data:
             raise ValueError(f"wrong sample count at second {second}")
-        return _transpose(shuffled, inverse=True)
+        if plane:
+            yield _transpose(bytes(plane), inverse=True)
 
 
 def write_frames(target: BinaryIO, raw: bytes, rate_hz: int) -> FrameIndex:
@@ -103,14 +126,14 @@ def read_index(source: BinaryIO) -> tuple[FrameIndex, dict]:
     rate, samples = info["core:sample_rate"], info["airsweeper:samples"]
     if (
         info["core:datatype"] != "ci16_le"
-        or not isinstance(rate, int)
+        or type(rate) is not int
         or not 1000 <= rate <= 1_000_000_000
-        or not isinstance(samples, int)
+        or type(samples) is not int
         or samples <= 0
         or len(offsets) != (samples + rate - 1) // rate + 1
         or offsets[0] != 0
         or offsets[-1] != start
-        or not all(isinstance(n, int) for n in offsets)
+        or not all(type(n) is int for n in offsets)
         or any(first >= stop for first, stop in pairwise(offsets))
         or not info.get("core:sha512")
     ):

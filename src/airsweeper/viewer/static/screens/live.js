@@ -73,8 +73,9 @@ function live(view, ctx) {
 
   function showWall() {
     const labels = together && status.live_streams ? status.radios.filter((r) => ready(r) && r.radio !== selected).map((r) => r.radio) : [];
-    for (const [label, { card, socket }] of others) {
+    for (const [label, { card, socket, resetPlot }] of others) {
       if (labels.includes(label)) continue;
+      resetPlot();
       socket.close();
       card.remove();
       others.delete(label);
@@ -97,7 +98,7 @@ function live(view, ctx) {
       drafts.set(label, drafts.get(label) ?? {});
       wall.append(card);
       const socket = socketFor(`${path(label)}/waterfall`);
-      others.set(label, { card, socket, record, sound });
+      others.set(label, { card, socket, record, sound, resetPlot });
       socket.onmessage = ({ data }) => { if (others.get(label)?.socket === socket) paint(unpack(data)); };
       socket.onclose = () => {
         if (others.get(label)?.socket !== socket) return;
@@ -317,7 +318,7 @@ function live(view, ctx) {
     lookup?.abort();
     lookup = null;
     closeStream();
-    for (const { card, socket } of others.values()) { card.remove(); socket.close(); }
+    for (const { card, socket, resetPlot } of others.values()) { resetPlot(); card.remove(); socket.close(); }
     others.clear();
     if (listening) silence();
   }

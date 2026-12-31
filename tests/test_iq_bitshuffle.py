@@ -97,6 +97,18 @@ def test_export_seek_and_restore(tmp_path: Path, bits: int) -> None:
     assert original.read_bytes() == before and data.read_bytes() == raw
 
 
+def test_frame_streaming() -> None:
+    class Chunked(BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            assert size and 0 < size <= 256 * 1024, "expected a bounded input read"
+            return super().read(size)
+
+    raw = adc_noise(14, 300_003)
+    stream = Chunked()
+    index = write_frames(stream, raw, 1_000_000_000)
+    assert index.read_second(stream, 0) == raw
+
+
 def test_known_planes_and_short_tail() -> None:
     # Eight words: bit 0 in the second, bit 15 in the seventh. One extra IQ pair stays raw.
     raw = bytes(2) + b"\x01" + bytes(10) + b"\x80" + bytes(2) + b"\xff\xff\x00\x80"

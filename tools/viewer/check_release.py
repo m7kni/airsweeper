@@ -108,13 +108,30 @@ def measure(page: Page, viewer: Viewer, press: Press) -> None:
     page.keyboard.type(str(symbols))
     expect(estimate).to_contain_text("1200 symbols/s")
     press(page.get_by_role("button", name="Save bookmark"))
-    expect(page.get_by_role("link", name="Permanent link")).to_be_visible()
+    permanent = page.get_by_role("link", name="Permanent link")
+    expect(permanent).to_be_visible()
+    address = permanent.evaluate("link => link.href")
+    # A recipient has neither the sender's session history nor their local storage.
+    browser = page.context.browser
+    assert browser
+    recipient = browser.new_context(color_scheme=viewer.theme)
+    try:
+        other = recipient.new_page()
+        other.goto(address)
+        expect(other.get_by_label("Rate estimate")).to_contain_text("1200 symbols/s")
+        expect(other.get_by_label("Symbols", exact=True)).to_have_value("48")
+        link = other.get_by_role("region", name="Signal A").get_by_role(
+            "link", name="Workbench", exact=True
+        )
+        href = link.get_attribute("href")
+        assert href
+        workbench = parse_qs(urlsplit(href).fragment.partition("?")[2])
+        assert workbench["key"] == [key] and workbench["recording"] == [rec]
+    finally:
+        recipient.close()
     page.reload()
     expect(estimate).to_contain_text("1200 symbols/s")
     expect(page.get_by_label("Symbols", exact=True)).to_have_value("48")
-    signal = page.get_by_role("region", name="Signal A")
-    link = signal.get_by_role("link", name="Workbench", exact=True).get_attribute("href")
-    assert link and f"key={key}" in link and f"recording={rec}" in link
 
 
 def name_and_tag(page: Page, viewer: Viewer, press: Press) -> None:
