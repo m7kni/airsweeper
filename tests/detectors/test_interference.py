@@ -114,6 +114,42 @@ def test_independently_drifting_lines_are_one_local_source() -> None:
     assert len(row.candidate.teeth) == 3
 
 
+def lines_beside_spurs(offsets: tuple[int, ...], rate: int) -> list[tuple[str, int]]:
+    """Weak local spurs 100 kHz up, with stronger unrelated carriers at the offsets."""
+    waves = generators()
+    centre = 60_000_000
+    placed = [Placement(waves["local-spurs"], centre + 100_000, 15)]
+    placed.extend(Placement(waves["carrier"], centre + hz, 36) for hz in offsets)
+    found = analyse(placed, centre, 4, rate_hz=rate, detectors=["steady-comb", "carrier"])
+    return sorted((str(o.named.type), len(o.candidate.teeth)) for o in found)
+
+
+SCATTERED = (-347_000, -304_000, -201_000, -167_000, -121_000, 207_000, 268_000, 329_000)
+GROUP = (-75_000, -61_000, -46_500)
+
+
+@pytest.mark.parametrize("offsets", [SCATTERED[:1], SCATTERED, GROUP], ids=["one", "busy", "group"])
+def test_local_spurs_beside_stronger_carriers(offsets: tuple[int, ...]) -> None:
+    carriers = [("carrier", 0)] * len(offsets)
+    assert lines_beside_spurs(offsets, 1_000_000) == [*carriers, ("local-spurs", 3)]
+
+
+@pytest.mark.parametrize("rate", [3_000_000, 10_000_000])
+def test_local_spurs_in_wider_recordings(rate: int) -> None:
+    row = assert_named(
+        "local-spurs", Certainty.MEASURED, 15, seed=200, detectors=["steady-comb"], rate_hz=rate
+    )
+    assert len(row.candidate.teeth) == 3
+
+
+@pytest.mark.parametrize("rate", [1_000_000, 4_000_000])
+def test_a_close_group_of_plain_carriers_is_not_local_spurs(rate: int) -> None:
+    centre = 60_000_000
+    placed = [Placement(generators()["carrier"], centre + hz, 20) for hz in (*SCATTERED, *GROUP)]
+    found = analyse(placed, centre, 4, rate_hz=rate, detectors=["steady-comb", "carrier"])
+    assert [o.named.type for o in found] == ["carrier"] * len(placed)
+
+
 @pytest.mark.parametrize(("hum", "pilot"), [(True, False), (False, False), (True, True)])
 def test_fixed_lines_need_mains_sidebands_without_a_pilot(hum: bool, pilot: bool) -> None:
     def make(rng: np.random.Generator, seconds: float) -> np.ndarray:
