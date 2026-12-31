@@ -24,6 +24,7 @@ __all__ = ["shelf", "world"]
 
 CENTRE, RATE = 200_000_000, 192_000
 GAP, LOST = RATE * 2, RATE // 4
+PARENT_START = datetime(2026, 1, 1, 1, tzinfo=UTC)
 PER_SET, TOTAL = 5_000_000, 15_000_000
 
 
@@ -74,6 +75,7 @@ def test_shared_harvest_media_recovers_and_serves(shelf: Shelf, monkeypatch) -> 
                 "channels": [f"{page.centre_hz}:15000:packet-pocsag"],
             }
         )
+    entries[0].update(timing="parent-only", parent_start=PARENT_START.isoformat())
     plan.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
     settings.write_text(json.dumps(cfg))
 
@@ -109,7 +111,9 @@ def test_shared_harvest_media_recovers_and_serves(shelf: Shelf, monkeypatch) -> 
     pg.execute(
         "INSERT INTO radio.metadata_range VALUES (%s,%s,15000,0,%s)", (second[1], CENTRE, 4 * RATE)
     )
-    assert run(1, TOTAL)["budget"] == 3
+    limited = run(1, TOTAL)
+    assert limited.get("unreadable", 0) == 0, "media refused the loaded parent-only recording"
+    assert limited["budget"] == 3
 
     settings.write_text(
         json.dumps(
@@ -166,6 +170,8 @@ def test_shared_harvest_media_recovers_and_serves(shelf: Shelf, monkeypatch) -> 
         response = client.get(f"{rec}/spectrum")
         assert response.status_code == 200, response.text
         assert response.json()["seconds"] == 4.0
+        if uid == first[0]:
+            assert datetime.fromisoformat(response.json()["start"]) == PARENT_START
         assert response.json()["gaps"] == ([{"second": 2.0, "samples": LOST}] if gaps else [])
         tile = client.get(f"{rec}/spectrum/0/mean/0/0")
         assert tile.status_code == 200 and len(set(tile.content)) > 1
@@ -187,9 +193,9 @@ def test_shared_harvest_media_recovers_and_serves(shelf: Shelf, monkeypatch) -> 
             assert not at < GAP < at + count
             if at >= GAP:
                 after.append(clip)
-                assert datetime.fromisoformat(clip["start"]) == datetime(
-                    2026, 1, 1, tzinfo=UTC
-                ) + timedelta(seconds=(at + LOST) / RATE)
+                assert datetime.fromisoformat(clip["start"]) == PARENT_START + timedelta(
+                    seconds=(at + LOST) / RATE
+                )
         if position >= GAP:
             reply = client.get(f"{item}/clip.sigmf-data")
             assert reply.status_code == 200 and len(reply.content) == 4 * clips[0]["samples"]
