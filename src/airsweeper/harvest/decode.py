@@ -579,6 +579,12 @@ class Work:
     raise_scan_errors: bool = False
     exchange: Path | None = None
     helper: int = 0
+    staged: Path | None = None
+
+    @property
+    def input_path(self) -> Path:
+        """Read bytes from here; the original path still identifies all results."""
+        return self.staged or self.path
 
 
 @dataclass
@@ -749,7 +755,7 @@ def source(
                 completed(window=False)
 
             yield from windows(
-                work.path,
+                work.input_path,
                 work.meta,
                 tunings,
                 on_bytes,
@@ -1026,7 +1032,7 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
 
     from .store import input_stamp
 
-    stamp = input_stamp(work.path, work.meta)
+    stamp = input_stamp(work.input_path, work.meta)
     if work.stamp and work.stamp != stamp:
         raise RecordingError("recording changed before channel passes")
     rows: Results = {}
@@ -1069,7 +1075,7 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
             scratch=scratch,
         )
         if work.helper and work.exchange:
-            if not failed and stamp == input_stamp(work.path, work.meta):
+            if not failed and stamp == input_stamp(work.input_path, work.meta):
                 pass_exchange.publish(
                     work.exchange, staging, part, found, seconds, neighbours, actual
                 )
@@ -1078,7 +1084,7 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
             digest, source_digest = checksum, actual
         elif actual != source_digest:
             raise RecordingError("recording changed between channel passes")
-        if stamp != input_stamp(work.path, work.meta):
+        if stamp != input_stamp(work.input_path, work.meta):
             raise RecordingError("recording changed between channel passes")
         # A pass with only failed readers still consumed its share of the input.
         # Keep the individual errors and continue with the other tunings.
@@ -1146,7 +1152,7 @@ def _scan(
         if work.saved:
             checksum = work.saved[0].get("checksum")
         elif work.retain and source_digest is None:
-            checksum = json.loads(work.path.read_bytes())["global"].get("core:sha512")
+            checksum = json.loads(work.input_path.read_bytes())["global"].get("core:sha512")
         identify = work.retain and not work.saved and source_digest is None
         digest = hashlib.sha256() if identify and not checksum else None
         protected = {(hz, width) for hz, width, _, _ in work.protected}
@@ -1252,7 +1258,7 @@ def _scan(
             # Only an unindexed compressed recording needs a counting pass.
             samples = meta.samples or sum(
                 block.size
-                for block in sequential_blocks(work.path.parent, meta, 1_000_000, job=job)
+                for block in sequential_blocks(work.input_path.parent, meta, 1_000_000, job=job)
             )
             probes = mobile.Probes(samples, meta.rate_hz)
 

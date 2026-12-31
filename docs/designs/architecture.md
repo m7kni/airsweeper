@@ -422,7 +422,18 @@ for a disposable database. The agent needs schema usage and select, insert and u
 In Recordings, choose Operations. Pin channel holds the invented stream at 100 MHz.
 Resume sweep cycles through three centres. Refresh radios shows the last tuning the agent
 confirmed, not merely the requested mode. A replacement session fences the previous one.
-A silent agent goes offline after ten seconds. This does not operate physical radios.
+A silent agent goes offline after ten seconds.
+
+To give Operations control of a physical receiver, replace `--synthetic` with
+`--configured --radio LABEL --centre-hz HZ`. Use a separate slot: the agent inherits its
+last assignment. Choose an Airspy with a supported `rate_hz` in its radio settings.
+The agent explicitly switches antenna power off and rejects `bias_t = true`.
+Check that you may receive at the chosen centre and at 48 and 96 kHz above it.
+Pin holds the first centre. Resume cycles through all three. The viewer cannot choose
+other frequencies. This mode discards samples and does not accept `--spool`.
+A planned recording takes priority. Restart the agent after it yields the receiver or
+reports a connection or input failure. The assignment path was tested with an invented
+Airspy input, not hardware.
 
 The Queues panel counts work across the viewer, harvest, transcription and embedding stores.
 It can pause and resume a viewer job between committed steps. A pause puts the job back in
@@ -448,6 +459,13 @@ as a hint to repeat its search. This is not a speech, hardware or sustained load
 
 The edit role runs `viewer migrate` for `viewer` and `viewer_derived` in one transaction.
 Neither writer needs permission to migrate the other writer's tables.
+
+The [optional viewer startup upgrade](../viewer/deploy.md#apply-the-last-load-change-at-viewer-start)
+takes the loader and viewer migration locks in that order. A short-lived owner connection
+executes only explicitly approved, schema-qualified SQL with a matching digest. A pending
+file outside that list stops the whole transaction. Admit only additive changes that older
+writers can tolerate. Keep reloads, large index builds and irreversible changes offline.
+Readiness still checks the committed result with the ordinary service roles.
 
 Start with a new database, not one with untracked tables or a name-only migration history.
 Keep the original database, recordings and sidecars separate. Run the loader, then the viewer
@@ -1099,6 +1117,12 @@ changes can be a harmonic. The worker records them separately under
 `facts.periodicity` and leaves the symbol rate open. Even a steady carrier
 with a power ripple tied to the recording clock gets only a likely
 explanation under `facts.clock`. These measurements use synthetic tests.
+
+The [satellite planning command](../operations.md#plan-satellite-passes) uses
+station coordinates in memory to predict passes. Its recorder and attachment
+writer project only the frequency, mode, catalogue ID, seconds on the sample
+clock and Doppler curve into `airsweeper:passes`. Harvest reads that field or
+a private manifest and retains the selected route for repeat reads.
 
 When a checked packet takes the place of a burst on a predicted track,
 a signal replay still needs the adjacent cuts for Doppler correction.
@@ -2284,6 +2308,11 @@ kept by choice retain their full reader index and existing replica rows.
 
 ### Queue and replica
 
+For a fixed plan, `cluster-plan` resolves [channel rules](../operations.md#keep-channel-rules-in-a-file)
+before the queue sees the rows. Workers read the resulting channel lists, not
+an external settings file. The queue key binds the saved rules as well as the
+channel lists and release.
+
 `harvest/leases.py` installs the queue at seed time. All times come from the
 server. An empty node label controls the plan. The following is the DDL used
 by the queue and the additional source table created by `harvest/replica.py`
@@ -2456,6 +2485,13 @@ floors are non-negative bytes. Optional `reserve_bytes` reserves estimated space
 per open child at admission. Enforce hard limits separately. The optional
 `nodes` object lists the capacities seed and retry may use, defaulting to this
 node. Optional wall and idle limits above show the defaults in seconds.
+For slow mounted inputs, set `stage_dir` to a private directory on local disk.
+The workers that share it also share `copy_slots` and the disk reserve in
+`stage_floor_bytes` (by default `floor_bytes`). A verified SigMF pair remains
+available across restarts and can be evicted under pressure only when no reader
+has it open. The source files and their paths in the results do not change.
+Read-ahead overlaps one eligible fetch with running readers without claiming its
+job. Set `stage_read_ahead` to `false` to copy only on demand.
 An optional `env` maps strings to child environment values. Arithmetic settings
 must be exported before Python starts. The distributed worker hides CUDA.
 Set `reference_plan` and `reference_results` together to gate joining.
@@ -2466,7 +2502,8 @@ and never calls the queue or replica initialisers.
 
 `input` and `processor` are optional trusted module:callable strings.
 `input(entry, cfg)` returns a context manager making the original paths available.
-The default reads them in place. A fetcher limits concurrent copies using
+Use it instead of `stage_dir` for other storage types. Without either setting,
+workers read the source in place. A fetcher limits concurrent copies using
 `HARVEST_SLOTS`, checks free space and length, and preserves metadata and sample
 modification times to the nanosecond. For processor-side staging, keep the
 original path for identity and use the temporary file only for sample reads.

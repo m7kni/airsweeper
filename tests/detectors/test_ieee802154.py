@@ -33,6 +33,64 @@ def test_raster_and_offset(hz: int, channel: int) -> None:
     assert hit and hit.facts == {"channel": channel}
 
 
+@pytest.mark.parametrize("rate_hz", [2_400_000, 6_000_000, 10_000_000])
+def test_ieee802154_burst_fragments(rate_hz: int) -> None:
+    hz = 2_430_000_000
+    wave = generators()["ieee802154"]
+    seen = analyse(
+        [Placement(wave, hz, 15)],
+        hz,
+        0.5,
+        rate_hz=rate_hz,
+        detectors=["ieee802154", "pulsed-comb"],
+    )
+    visible = [o for o in seen if not o.inside]
+    (channel,) = [o for o in visible if o.named.type == "ieee802154"]
+    assert channel.candidate.centre_hz == hz
+    assert channel.named.certainty == Certainty.MEASURED
+    fragments = [
+        o
+        for o in visible
+        if o.named.type == "comb-pulsed"
+        or (
+            o.named.type is None
+            and o.candidate.snr_db > 0
+            and hz - 1_250_000 <= o.candidate.low_hz <= o.candidate.high_hz <= hz + 1_250_000
+        )
+    ]
+    assert not fragments, "IEEE 802.15.4 fragments or pulsed comb still listed"
+
+
+@pytest.mark.parametrize("offset", [710_000, 320_000], ids=["gap-only", "mixed-spans"])
+def test_ieee802154_burst_fragments_leave_quiet_gap_signal_visible(offset: int) -> None:
+    hz = 2_430_000_000
+    tone_hz = hz + offset
+    waves = generators()
+    seen = analyse(
+        [
+            Placement(waves["ieee802154"], hz, 15, 0.0, 0.18),
+            Placement(waves["ieee802154"], hz, 15, 0.67, 0.22),
+            Placement(waves["carrier"], tone_hz, 34, 0.24, 0.36),
+        ],
+        hz,
+        0.9,
+        rate_hz=6_000_000,
+        detectors=["ieee802154", "pulsed-comb"],
+    )
+    (channel,) = [o for o in seen if not o.inside and o.named.type == "ieee802154"]
+    spans = channel.candidate.spans
+    assert any(s.stop <= 0.18 for s in spans)
+    assert any(s.start >= 0.67 for s in spans)
+    assert all(s.stop <= 0.24 or s.start >= 0.60 for s in spans)
+    assert any(
+        not o.inside
+        and o.candidate.low_hz <= tone_hz <= o.candidate.high_hz
+        and o.candidate.width_hz < 20_000
+        and any(s.start < 0.58 and s.stop > 0.26 for s in o.candidate.spans)
+        for o in seen
+    ), "separate narrow signal in the quiet gap was hidden"
+
+
 def test_half_sine_chips() -> None:
     # IEEE 802.15.4-2006, Table 24, c0 first. At the pulse peaks the axes alternate.
     wave = generators()["ieee802154"]

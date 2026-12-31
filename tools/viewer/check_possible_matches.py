@@ -232,14 +232,30 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(dialog.get_by_role("row")).to_have_count(6)
     expect(dialog.get_by_role("cell", name="length unknown")).to_have_count(2)
     expect(dialog.locator("audio")).to_have_count(0)
-    viewer.tab_to(page, dialog.get_by_role("button", name="Previous 50"))
+    previous = dialog.get_by_role("button", name="Previous 50")
+    next_page = dialog.get_by_role("button", name="Next 50")
+    expect(previous, "The last matches page must focus the surviving pager").to_be_focused()
     page.keyboard.press("Enter")
     expect(dialog.get_by_role("row")).to_have_count(51)
+    expect(next_page, "The first matches page must focus the surviving pager").to_be_focused()
     page.keyboard.press("Escape")
     expect(find).to_be_focused()
     open_page()
-    viewer.tab_to(page, dialog.get_by_role("button", name="Next 50"))
-    open_page()
+    viewer.tab_to(page, next_page)
+    # Hold the real read so a user can move to Close before the next page arrives.
+    with viewer.pg.transaction():
+        viewer.pg.execute("SET LOCAL lock_timeout='3s'")
+        viewer.pg.execute("LOCK TABLE radio.event IN ACCESS EXCLUSIVE MODE")
+        with page.expect_request(lambda r: "/sweep/possible-calls?" in r.url):
+            page.keyboard.press("Enter")
+        expect(
+            dialog.locator(":focus"), "Pending matches must keep focus in the dialog"
+        ).to_have_count(1)
+        close = dialog.get_by_role("button", name="Close")
+        page.keyboard.press("Shift+Tab")
+        expect(close).to_be_focused()
+    expect(dialog.get_by_role("row")).to_have_count(6)
+    expect(close, "A matches reply must not take focus back from Close").to_be_focused()
     call_links(dialog.get_by_role("table", name="Possible matches"))
     twin = dialog.get_by_role("row").filter(has_text="length unknown").first.get_by_role("link")
     viewer.tab_to(page, twin)

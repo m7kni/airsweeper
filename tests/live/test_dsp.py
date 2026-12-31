@@ -26,7 +26,8 @@ def test_short_burst_is_visible(rate: int) -> None:
     for start in (0, 1, *range(len(burst), len(iq), len(burst))):
         stop = start + len(burst)
         iq[start:stop] = burst
-        _assert_burst(dsp.spectrum(iq), start)
+        peak, _ = next(dsp.Spectrum(len(iq)).feed(iq))
+        _assert_burst(peak, start)
         iq[start:stop] = 0
 
 
@@ -36,7 +37,8 @@ def test_tail_burst_is_visible() -> None:
     burst = _carrier(1024, 2_400_000)
     iq = np.zeros(start + len(burst), dtype=np.complex64)
     iq[start:] = burst
-    _assert_burst(dsp.spectrum(iq), start)
+    peak, _ = next(dsp.Spectrum(len(iq)).feed(iq))
+    _assert_burst(peak, start)
 
 
 def test_streaming_rows_do_not_join_across_a_gap() -> None:
@@ -47,8 +49,9 @@ def test_streaming_rows_do_not_join_across_a_gap() -> None:
     assert not list(levels.feed(tone[:-1]))
     levels.reset()
     rows = list(levels.feed(np.concatenate((quiet, tone, tone[:8193]))))
-    assert rows == [dsp.spectrum_levels(quiet), dsp.spectrum_levels(tone)]
-    assert levels.finish() == dsp.spectrum_levels(tone[:8193])
+    assert rows == [next(dsp.Spectrum(size).feed(iq)) for iq in (quiet, tone)]
+    tail = tone[:8193]
+    assert levels.finish() == next(dsp.Spectrum(len(tail)).feed(tail))
     assert not levels.pending
 
 
@@ -57,7 +60,7 @@ def test_mean_spectrum_counts_quiet_time() -> None:
     iq = np.zeros(rate // 5, dtype=np.complex64)
     burst = _carrier(rate // 200, rate)
     iq[-len(burst) :] = burst
-    peak, mean = dsp.spectrum_levels(iq)
+    peak, mean = next(dsp.Spectrum(len(iq)).feed(iq))
     carrier = len(peak) * 13 // 32
     assert -13 <= peak[carrier] <= -11  # 0.25 of full-scale amplitude is about -12 dBFS
     assert -30 <= mean[carrier] <= -26  # a 1/40 duty cycle reduces mean power by about 16 dB

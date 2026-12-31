@@ -1,5 +1,6 @@
 """A strong signal cannot explain a weaker burst while it is off air."""
 
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -49,7 +50,7 @@ def test_only_simultaneous_pieces_are_inside(tmp_path: Path, covers: bool) -> No
         examiner = Examiner(reader, only=[])
         evidence = Evidence("dab", Certainty.MEASURED, covers=(BLOCKER.low_hz, BLOCKER.high_hz))
         findings = {0: [Finding("ofdm", 1, evidence)]}
-        inside = examiner._explained if covers else examiner._covered
+        inside = examiner._explained if covers else partial(examiner._covered, burst_row_s=0.001)
         assert inside([BLOCKER, burst(0.75, 20_000)], findings) == {1}
         assert inside([BLOCKER, burst(0.5, 20_000)], findings) == set()
 

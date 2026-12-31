@@ -38,6 +38,7 @@ class Settings:
     copies: Path | None
     cleaner: tuple[Path, ...]  # the Python and the model for cleaned copies, or empty
     live: str
+    upgrade: tuple[Path, Path] | None = field(default=None, kw_only=True, repr=False)
     mcp_enabled: bool = field(default=False, kw_only=True)
     waveform: SignalEmbedding | None = field(default=None, kw_only=True, repr=False)
     waveform_error: str = field(default="", kw_only=True)
@@ -138,6 +139,8 @@ def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Setting
     for group, limit in raw.rate_limits.items():
         if group not in groups or type(limit) is not int or limit < 1:
             raise ConfigError("viewer.rate_limits needs known groups and positive integer limits")
+    if bool(raw.upgrade_dsn_file) != bool(raw.upgrade_volume):
+        raise ConfigError("viewer needs both upgrade_dsn_file and upgrade_volume")
     if not raw.read_dsn_file:
         raise ConfigError("viewer needs read_dsn_file")
     if not 0 < raw.port < 65536:
@@ -242,6 +245,9 @@ def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Setting
         listen=raw.listen,
         port=raw.port,
         hosts=raw.hosts,
+        upgrade=(base / raw.upgrade_dsn_file, base / raw.upgrade_volume)
+        if raw.upgrade_dsn_file
+        else None,
         read_dsn=_dsn("read_dsn_file", raw.read_dsn_file, base),
         edit_dsn=_dsn("edit_dsn_file", raw.edit_dsn_file, base) if raw.edit_dsn_file else "",
         mcp_enabled=raw.mcp.enabled,

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from airsweeper import taxonomy
 from airsweeper.model import FOUND_BY, NAMED_BY
@@ -242,6 +243,23 @@ def listen(path: Path, audio: Path | None) -> Iterator[Find]:
                 )
 
 
+def manual_sighting(db: sqlite3.Connection, hz: int, time: str, kind: str, note: str) -> None:
+    """Group a person's observation like an import, without claiming detector evidence."""
+    kind = kind.strip()
+    if not 0 < hz < 2**63 or not kind or not note.strip():
+        raise ValueError("Supply a positive frequency in Hz, a type and a note")
+    try:
+        if not datetime.fromisoformat(time).tzinfo:
+            raise ValueError
+        start = timestamp(time)
+    except (ValueError, OverflowError) as error:
+        raise ValueError("Supply an ISO 8601 time with a UTC offset or Z") from error
+    key = "manual-" + uuid4().hex
+    add(db, Find(key, kind, hz, start, 0, 0, -math.inf, "Manual", kind, {"note": note}, None))
+    if not db.execute("SELECT 1 FROM sightings WHERE id=?", (key,)).fetchone():
+        raise ValueError("This signal type is excluded from the collection")
+
+
 def add(db: sqlite3.Connection, f: Find) -> None:
     kind = f.kind.casefold().strip().replace("_", "-")
     types = taxonomy.load()
@@ -259,7 +277,7 @@ def add(db: sqlite3.Connection, f: Find) -> None:
         "Microwave",
     )
     shape = None
-    if kind in ("unknown", "unidentified", ""):
+    if kind in ("unknown", "unidentified", "") and f.source != "Manual":
         shape = (
             round(math.log2(max(1, f.width))),
             round(math.log2(max(0.001, f.facts.get("burst_s") or 0))),
@@ -313,7 +331,7 @@ def add(db: sqlite3.Connection, f: Find) -> None:
             json.dumps(f.facts),
         ),
     )
-    if action == "strip media":
+    if action == "strip media" or f.source == "Manual":
         return
     update_example(db, slug, f, kind)
 
