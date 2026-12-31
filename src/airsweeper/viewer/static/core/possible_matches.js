@@ -1,9 +1,10 @@
 // Ask for metadata only, and only when someone chooses a recording or visit.
+import { link } from "./address.js";
 import { get } from "./api.js";
 import { inform } from "./dialog.js";
 import { h } from "./dom.js";
 import { mhz, seconds } from "./format.js";
-import { button, note } from "./parts.js";
+import { anchor, button, note } from "./parts.js";
 import { table } from "./rows.js";
 
 function show(bounds, signal) {
@@ -20,10 +21,13 @@ function show(bounds, signal) {
   async function load(after) {
     results.textContent = "Looking for calls…";
     try {
-      const page = await get("/sweep/possible-calls", { ...bounds, after }, active);
+      const page = await get("/sweep/possible-calls", { ...bounds, after, links: 1 }, active);
       results.replaceChildren(page.calls.length ? table({ label: "Possible matches", rows: page.calls, columns: [
         { label: "Result", cell: () => "Possible match" },
-        { label: "Start (UTC)", cell: (r) => r.t },
+        { label: "Start (UTC)", cell: ({ t, freq_hz, item }) => item?.key && item.recording
+          ? anchor(t, link("calls", { item: { key: item.key, rec: item.recording } }), {
+            cls: "", aria: `Open possible call at ${t}, ${mhz(freq_hz)}`,
+          }) : t },
         { label: "Frequency", cell: (r) => mhz(r.freq_hz) },
         { label: "Length", cell: (r) => seconds(r.seconds) },
         { label: "Type", cell: (r) => r.type || "Unknown" },
