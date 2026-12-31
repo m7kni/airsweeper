@@ -80,7 +80,7 @@ Path(sys.argv[-2]).write_bytes((base/Path(url).name).read_bytes())""",
         )
         path.chmod(0o700)
 
-    def stage(*, stale=False, plan=False, approval=None):
+    def stage(*, stale=False, plan=False, approval=None, metadata_only=False):
         raw = json.dumps(manifest).encode()
         local("manifest", raw)
         local(
@@ -98,9 +98,9 @@ Path(sys.argv[-2]).write_bytes((base/Path(url).name).read_bytes())""",
                 str(tmp_path / "manifest"),
                 "--metadata",
                 str(tmp_path),
-                "--inputs",
-                str(tmp_path),
             ]
+            if not metadata_only:
+                args.extend(["--inputs", str(tmp_path)])
             if approval is not None:
                 args.extend(["--output", str(tmp_path / "out")])
                 if approval:
@@ -158,6 +158,30 @@ def staged(tmp_path, release):
     }
     (tmp_path / "upstream.json").write_text(json.dumps(upstream))
     return stage
+
+
+def test_stage_font_free_satdump(tmp_path, release, staged):
+    manifest, _, _ = release
+    manifest["programs"]["satdump"] = manifest["programs"].pop("radio")
+    notice_path = tmp_path / "notices/notice-inputs.json"
+    notices = json.loads(notice_path.read_text())
+    notices["satdump"] = notices.pop("radio")
+    notice_path.write_text(json.dumps(notices))
+    lock = tmp_path / "upstream.json"
+    upstream = json.loads(lock.read_text())
+    upstream["archives"] = {
+        "satdump.tgz": {"components": ["satdump"], "sha256": "1" * 64},
+        "fonts-roboto.dsc": {"components": ["satdump"], "sha256": "2" * 64},
+        "fonts-roboto.orig.tar.xz": {"components": ["satdump"], "sha256": "3" * 64},
+    }
+    lock.write_text(json.dumps(upstream))
+    proposal = staged(plan=True, metadata_only=True)
+    assert proposal.returncode == 0, proposal.stderr
+    assert json.loads(proposal.stdout)["components"]["satdump"]["sources"] == {
+        "satdump.tgz": "4e01cd47442374d4bb728063a4574fbc802ff20ffc9fd53e338765ca3396d59d",
+        "fonts-roboto.dsc": "2" * 64,
+        "fonts-roboto.orig.tar.xz": "3" * 64,
+    }
 
 
 def test_stage_requires_independent_approval(tmp_path, staged):
