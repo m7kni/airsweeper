@@ -10,6 +10,7 @@ from threading import Thread
 from time import monotonic, sleep
 
 import pytest
+from psycopg import AsyncCursor
 from psycopg.errors import CheckViolation
 from starlette.testclient import TestClient
 
@@ -590,6 +591,56 @@ def test_removing_both_roles_leaves_no_follow(world: World) -> None:
     assert row is None, "Concurrent follow and alert removal left an orphan"
 
 
+def test_alert_work_with_underestimated_calls(world: World, monkeypatch) -> None:
+    for n in (1, 2):
+        made = Recording(f"pair-{n}", f"EX-Radio-{n}", calls.SIX, calls.CHANNEL)
+        for i in range(300):
+            made.add("calls", "dmr", **calls.lamp(10 + 4 * i, f"{n}-{i}", source="EX-302"))
+        load(world, made)
+    catch_up(world)
+    group(world)
+    world.pg.execute("UPDATE radio.conversation_members SET copy_of=NULL")
+    world.pg.execute("ANALYZE radio.hot_event,radio.call,radio.conversation_members")
+    execute = AsyncCursor.execute
+    work = []
+
+    async def explain(cursor, query, *args, **kwargs):
+        if isinstance(query, bytes) and b"bit_xor" in query:
+            async with (
+                cursor.connection.transaction(force_rollback=True),
+                cursor.connection.cursor() as probe,
+            ):
+                await execute(
+                    probe,
+                    b"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query,
+                    *args,
+                    **kwargs,
+                )
+                [[plan]] = await probe.fetchall()
+            nodes = [plan[0]["Plan"]]
+            for node in nodes:
+                nodes.extend(node.get("Plans", []))
+            # Count rejected pairs, not elapsed time. A search can look like only
+            # a handful of rows to the planner even when every call matches.
+            work.append(
+                sum(n["Actual Loops"] * n.get("Rows Removed by Join Filter", 0) for n in nodes)
+            )
+        return await execute(cursor, query, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncCursor, "execute", explain)
+    client = world.browser()
+    enable(client, 300, name="Lamp", search={"filter": {"kinds": ["call"]}})
+    assert len(work) == 2
+    later = Recording("later", "EX-Other", calls.SIX + timedelta(days=2), calls.CHANNEL)
+    later.add("calls", "dmr", **calls.lamp(10, "new", source="EX-999"))
+    load(world, later)
+    catch_up(world)
+    assert inbox(client)["Lamp"]["unread"]["items"][0]["key"] == keys(world)["ex-lamp-new.mp3"]
+    # One pass over membership is fine. Comparing every pair is not.
+    assert len(work) == 3 and work[-1] <= 600
+    assert max(work) < 600 * 50, "alert joins compared calls pairwise"
+
+
 def test_first_is_across_the_archive_and_one_report_per_transmission(world: World) -> None:
     client = world.browser()
     for when in ("identity", "group", "protocol"):
@@ -630,6 +681,27 @@ def test_auto_tags_settle_before_alerts_and_rebuilds_keep_receipts(world: World)
     world.pg.execute("DELETE FROM viewer_derived.loaded")
     catch_up(world)
     assert inbox(client)["Tagged"]["unread"] == result
+
+
+def test_alert_history_counts_days_before_filtering(world: World) -> None:
+    for day in (0, 1, 2, 30, 31, 32, 33, 65):
+        made = Recording(f"day-{day}", "EX-Radio", calls.SIX + timedelta(days=day), calls.CHANNEL)
+        made.heard("dmr", 1, decoded={"type": "control"})
+        made.add("calls", "dmr", **calls.lamp(10, f"day-{day}", source="EX-321"))
+        load(world, made)
+    catch_up(world)
+    client = world.browser()
+    # The first frame wins even when the search shows only calls. Day 30
+    # still has three preceding days, including day zero, but day 65 has none.
+    search = {"filter": {"kinds": ["call"]}}
+    enable(client, 0, name="First", when="protocol", search=search)
+    draft = {"name": "Rare", "when": "rare", "search": search}
+    result = post(client, "/preview", draft)
+    stored = keys(world)
+    assert [item["key"] for item in result["items"]] == [
+        stored[f"ex-lamp-day-{day}.mp3"] for day in (65, 2, 1, 0)
+    ]
+    post(client, "/save", draft | {"token": result["token"]})
 
 
 def test_days_and_returning_devices(world: World) -> None:
