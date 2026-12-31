@@ -32,6 +32,7 @@ Place the source inputs in `/inputs`. Unpack each upstream tar archive below int
 | `mbeneo` | `arancormonk/mbelib-neo` | `9366601` |
 | `lean` | `pabr/leansdr` | `e6416aa` |
 | `multimon` | `EliasOenal/multimon-ng` | `0722194` |
+| `rtl433` | `merbanan/rtl_433` | `c7b4bc9a4bd333b304b8cf8f92625f74a63ae9de` |
 | `sonde` | `projecthorus/radiosonde_auto_rx` | `53d03c7` |
 | `toolkit` | `muccc/iridium-toolkit` | `8888124` |
 | `griridium` | `muccc/gr-iridium` | `a09b254` |
@@ -89,7 +90,7 @@ compile() {
 
 Start from fresh source trees in the disposable environment. The [D-STAR patch](fme-dstar-header.patch) replaces the header reader with MIT code derived from this project's `detectors/fourfsk.py`. The four whole-file deletions below are part of the patch. The [TETRAPOL patch](tetrapol.patch) changes the feature macros and cmocka test interface. Neither patch requires timestamps or space prefixes on blank context lines.
 
-Remove the mbelib-neo TETRA directory and all five CMake references to its four C files before configuration. Do not distribute the removed tables. If using a source archive already stripped of that directory, skip only the directory removal. Check the resulting files against [the patched source hashes](decoder-patched.sha256).
+The distributed mbelib-neo source omits `src/tetra`. The commands below also handle an upstream tree that still contains that directory. Remove all five CMake references to its four C files before configuration. Do not distribute the removed tables. Check the resulting files against [the patched source hashes](decoder-patched.sha256).
 
 ```bash
 (
@@ -160,6 +161,23 @@ mkdir -p "$lib"
 cp -L /b/c2/src/libcodec2.so.1.2 libmp3lame/.libs/libmp3lame.so.0 "$lib/"
 ```
 
+## rtl_433
+
+Both architectures use `rtl433-parts` rather than the distribution's executable. File input needs no TLS. Disable OpenSSL explicitly even though the common environment contains its headers. Check that neither OpenSSL library appears in the dependencies before placing the file under the decoder root.
+
+```bash
+jobs=3
+release rtl433 -DBUILD_DOCUMENTATION=OFF -DENABLE_OPENSSL=OFF
+compile rtl433
+install -D /b/rtl433/src/rtl_433 /out/rtl_433
+libraries=$(ldd /out/rtl_433)
+printf '%s\n' "$libraries"
+if grep -E 'ssl|crypto' <<< "$libraries"; then
+    exit 1
+fi
+install -Dm755 /out/rtl_433 /out/usr/local/bin/rtl_433
+```
+
 ## Standalone programs and Python toolkit
 
 ```bash
@@ -205,10 +223,11 @@ CI=1 cmake --build /b/satdump -j"$sat_jobs"
 DESTDIR=/out cmake --install /b/satdump
 ```
 
-Omit headers, icons and desktop entries. For both architectures remove the GUI resources from the installed tree. Keep `fonts/font.ttf` for offline rendering.
+Omit headers, icons and desktop entries. The distributed sources already omit the GUI themes, icon and all fonts except `fonts/font.ttf`, which offline rendering needs. Check that font and remove any remaining GUI resources from the installed tree on both architectures.
 
 ```bash
 resources=/out/usr/share/satdump/resources
+test -f "$resources/fonts/font.ttf"
 find "$resources/fonts" -mindepth 1 -maxdepth 1 ! -name font.ttf -exec rm -r {} +
 rm -rf "$resources/themes" "$resources/icon.png"
 ```
@@ -225,7 +244,9 @@ g++ -O2 -std=c++17 -fsigned-char -ffp-contract=off -DSOURCE_PATH_SIZE=0 \
     -o /aero/usr/local/bin/satframe -lsatdump_core
 ```
 
-For `arm64-parts` start again from the compiler environment with fresh SatDump sources. The separate link used the arm64 `libsatdump_core.so` from the existing SatDump installation, not a second full build. Place that library in `/src`. The version queries describe the tools to record, not a verified compiler transcript.
+For `arm64-parts` start again from the common compiler environment with fresh SatDump sources. The separate link used the arm64 `libsatdump_core.so` from the existing SatDump installation, not a second full build. Place that library in `/src`.
+
+The reported arm64 environment used `g++-15` `15.2.0-16ubuntu1`, `libc6-dev` `2.43-2ubuntu2.9`, `libvolk-dev` `3.3.0-2` and `libsqlite3-dev` `3.46.1-9ubuntu0.5`. The supplied arm64 `satframe` and `tetrapol_dump` came from earlier compilations of these sources. Fresh builds produced different hashes. Use the release inventory to verify the supplied files, not the hashes of a rebuild.
 
 ```bash
 cp /inputs/satframe.cpp /src/
@@ -265,7 +286,7 @@ JS8 came from the Debian binary package `js8call_2.2.0+ds-5+b1` for the target a
 
 ## TETRAPOL
 
-Both the amd64 build and `arm64-parts` use the patched sources and six build jobs. On arm64 take `tetrapol_dump` and `satframe` from their respective `usr/local/bin` directories.
+Both the amd64 build and `arm64-parts` use the patched sources and six build jobs. Use the common C and C++ flags `-O2 -fsigned-char -ffp-contract=off` and the [arm64 environment above](#satdump-and-satframe) for the arm64 build.
 
 ```bash
 apt-get install -y libglib2.0-dev libcmocka-dev libjson-c-dev
