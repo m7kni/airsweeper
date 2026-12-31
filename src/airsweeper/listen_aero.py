@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from shutil import which
 from typing import BinaryIO
 
+from airsweeper.decoder_programs import find
 from airsweeper.listen_readers import ReaderError
 
 MODE = "inmarsat-aero-1200"
@@ -52,7 +52,7 @@ def offline_command(args: list[str]) -> list[str]:
     """Run a trusted local adapter with socket creation blocked, or fail closed."""
     if sys.platform != "linux":
         raise ReaderError("the file-only Aero adapter needs Linux and libseccomp")
-    executable = which(PROGRAM)
+    executable = find(PROGRAM)
     if executable is None:
         raise ReaderError("satframe, the file-only SatDump Aero adapter, is required on PATH")
     return [

@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 from scipy.signal import resample_poly
 
-from airsweeper import listen_aero
+from airsweeper import decoder_programs, listen_aero
 from airsweeper.listen.decoder import capture
 from airsweeper.listen_readers import ReaderError
 
@@ -267,7 +267,7 @@ def read(iq, rate, mode, *, centre=1624500000, norad=None, output=None):
                 ],
                 work,
             )
-            parser = os.getenv("IRIDIUM_PARSER", "/usr/src/iridium-toolkit/iridium-parser.py")
+            parser = decoder_programs.configured_target("iridium-parser.py")
             if simplex:
                 yield from listen_itl.frames(bursts, parser, work, _parse)
                 return

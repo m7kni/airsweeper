@@ -1,12 +1,7 @@
 """Select harvest readers by scan type and report the executables each reader uses."""
 
-import os
-import shutil
-from pathlib import Path
-
+from airsweeper.decoder_programs import dsd_program, find, programs_for
 from airsweeper.detectors import detectors_by_type
-from airsweeper.listen.decoder import Dsd
-from airsweeper.listen_devices import FLDIGI
 from airsweeper.taxonomy import load
 
 from . import amateur, events
@@ -113,59 +108,21 @@ def programs(name):
     """List required executables without starting any decoder."""
     if name in registry():
         return registry()[name].needs
-    if name.startswith("listen-"):
-        mode = name[7:]
-        if mode in amateur.CALLS:
-            return ("ffmpeg",) if mode in events.ANALOGUE else ("ffmpeg", Dsd.program(mode))
-        if mode in FLDIGI:
-            return ("fldigi-benchmark",)
-        if mode.startswith("js8"):
-            return ("js8", "python3")
-        if mode == "wspr":
-            return ("wsprd",)
-        if mode in amateur.PERIOD:
-            return ("jt9",)
-        if mode.startswith("packet-"):
-            return ("atest",)
-        if mode == "ardop":
-            return ("ardopcf",)
-        if mode.startswith("datv-"):
-            return ("leandvb", "ffmpeg")
-    if name in {"packet-rs41", "packet-dfm", "packet-m10", "packet-m20"}:
-        from airsweeper.listen_sondes import PROGRAMS
-
-        return (PROGRAMS[name[7:]][0],)
-    if name in {
-        "packet-sensor-rtl433",
-        "packet-tyre-rtl433",
-        "packet-toyota-tpms",
-        "packet-eurochron",
-        "packet-x3d",
-    }:
-        return ("rtl_433",)
-    if name in {"packet-hrpt", "packet-lrpt", "packet-inmarsat-c", "packet-orbcomm"}:
-        return ("satdump",)
-    if name == "packet-inmarsat-aero-1200":
-        from airsweeper.listen_aero import PROGRAM
-
-        return (PROGRAM,)
-    if name == "packet-sat-telemetry":
-        return ("gr_satellites",)
-    if name == "packet-iridium":
-        return ("iridium-extractor", "iridium-parser.py")
-    if name == "packet-flex":
-        return ("multimon-ng",)
-    return ()
+    if name not in EXTRA:
+        return ()
+    mode = name.removeprefix("listen-")
+    if mode in amateur.CALLS - events.ANALOGUE:
+        return ("ffmpeg", dsd_program(mode))
+    return tuple(
+        program
+        for program in programs_for(name)
+        if program not in {"gnuradio-config-info", "js8py"}
+        and not (name == "packet-iridium" and program == "python3")
+    )
 
 
 def tools(names):
     """Report executable presence on this node, without exposing the search paths."""
     for name in sorted(set(names)):
         for program in programs(name):
-            target = program
-            if program == "iridium-parser.py":
-                target = os.getenv("IRIDIUM_PARSER", "/usr/src/iridium-toolkit/iridium-parser.py")
-            if name in {"packet-rs41", "packet-dfm", "packet-m10", "packet-m20"}:
-                folder = Path(os.getenv("AUTORX_DIR", "/usr/share/radiosonde_auto_rx"))
-                target = shutil.which(program) or str(folder / program)
-            yield name, program, bool(shutil.which(target))
+            yield name, program, find(program) is not None

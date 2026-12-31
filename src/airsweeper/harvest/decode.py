@@ -20,7 +20,14 @@ from tempfile import TemporaryFile
 
 import numpy as np
 
-from airsweeper import diagnostics, dmr_keyring, listen_dmr, listen_fields, telemetry
+from airsweeper import (
+    decoder_programs,
+    diagnostics,
+    dmr_keyring,
+    listen_dmr,
+    listen_fields,
+    telemetry,
+)
 from airsweeper.channel import Channel
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import ChannelDetector, Context
@@ -872,7 +879,7 @@ def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, s
         and sum(req.decoder == SENSOR for req in work.requests) > 1
     )
     voice_pool = nullcontext()
-    if launcher := os.environ.get("AIRSWEEPER_HARVEST_DECODER_POOL"):
+    if launcher := os.environ.get(decoder_programs.HARVEST_POOL_VARIABLE):
         from airsweeper.listen.pool import decoder_pool
 
         digital = {f"listen-{mode}" for mode in amateur.CALLS - events.ANALOGUE}
