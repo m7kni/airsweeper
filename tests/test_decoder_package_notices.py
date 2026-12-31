@@ -27,6 +27,11 @@ def export(tmp_path: Path, monkeypatch):
         doc = share / "doc/toy"
         doc.mkdir(parents=True)
         (doc / "copyright").write_bytes(b"Toy\r\nSee /usr/share/common-licenses/GPL")
+        bundle = share / "doc/bundle-sources"
+        (bundle / "roboto").mkdir(parents=True)
+        (bundle / "roboto/copyright").write_bytes(b"Sample font terms\r\n")
+        (bundle / "satdump").mkdir()
+        (bundle / "satdump/CHANGES").write_bytes(b"Sample font replacement\n")
         (base / "opt/decoders/manifest.json").write_text(json.dumps(inventory))
         links = []
         for alias, target in [("GFDL", "GFDL-1.3"), ("GPL", "GPL-3"), ("LGPL", "LGPL-3")]:
@@ -47,7 +52,10 @@ def export(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(notices, "INDEXES", pins)
     originals = tmp_path / "originals"
     locations = {}
-    hashes = {}
+    hashes = {
+        "roboto-copyright": hashlib.sha256(b"Sample font terms\r\n").hexdigest(),
+        "satdump-CHANGES": hashlib.sha256(b"Sample font replacement\n").hexdigest(),
+    }
     names = {"toy", *(f"extra-{i}" for i in range(6))}
     for package in names:
         name = f"{package}-copyright"
@@ -88,6 +96,8 @@ def test_stage_both_architectures(export, tmp_path):
     notices.main(export)
     expected = {f"extra-{i}-copyright": f"Sample extra-{i}\r\n".encode() for i in range(6)}
     expected["toy-copyright"] = b"Toy\r\nSee /usr/share/common-licenses/GPL"
+    expected["roboto-copyright"] = b"Sample font terms\r\n"
+    expected["satdump-CHANGES"] = b"Sample font replacement\n"
     assert {f.name: f.read_bytes() for f in external.iterdir()} == {
         **expected,
         "other": b"fetched earlier",
@@ -122,6 +132,8 @@ def test_stage_both_architectures(export, tmp_path):
         "external-link",
         "conflict",
         "member",
+        "bundle-pin",
+        "bundle-arch",
     ],
 )
 def test_reject_changed_export_before_staging(export, tmp_path, change):
@@ -164,6 +176,20 @@ def test_reject_changed_export_before_staging(export, tmp_path, change):
     elif change == "external-link":
         (tmp_path / "stage").mkdir()
         (tmp_path / "stage/external").symlink_to(tmp_path)
+    elif change == "bundle-pin":
+        path = tmp_path / "notice-inputs.json"
+        inputs = json.loads(path.read_text())
+        inputs["sample"]["external"]["roboto-copyright"] = "f" * 64
+        path.write_text(json.dumps(inputs))
+    elif change == "bundle-arch":
+        changes = share / "doc/bundle-sources/satdump/CHANGES"
+        old = hashlib.sha256(changes.read_bytes()).hexdigest()
+        changes.write_bytes(b"Different replacement")
+        index = tmp_path / "arm64.sha256"
+        index.write_text(
+            index.read_text().replace(old, hashlib.sha256(changes.read_bytes()).hexdigest())
+        )
+        notices.INDEXES["arm64"] = hashlib.sha256(index.read_bytes()).hexdigest()
     elif change == "conflict":
         path = tmp_path / "notice-inputs.json"
         inputs = json.loads(path.read_text())

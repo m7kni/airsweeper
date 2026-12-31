@@ -1,4 +1,4 @@
-"""Stage runtime package notices from the offline 20261231-6 text export."""
+"""Stage runtime package notices from the offline 20261231-7 text export."""
 
 import argparse
 import hashlib
@@ -9,12 +9,17 @@ import stat
 from pathlib import Path
 
 INDEXES = {
-    "amd64": "baccde3a9616b09d343036cf391b13e61a85ed23c7218d8c4e24e9ca2bae4a33",
-    "arm64": "f42bc1560217f1623f182c4bc5d54aa8f7ee0a1df8807988f3538b2921d2d03a",
+    "amd64": "52d469ce16e09cdec46406f4e6b15c25f072cfa7494fef061bd97a75a6af8950",
+    "arm64": "c45204f34d85fbb76e35e4b93c20fe97dcc3b011b5e6155e911524c50cd7a1c4",
 }
 METADATA = Path(__file__).resolve().parents[1] / "deploy/decoder-sources/notices"
 ORIGINALS = {"direwolf", "ffmpeg", "fldigi", "gnuradio", "js8call", "libcodec2-1.2", "libmp3lame0"}
 SHARE = Path("opt/decoders/root/usr/share")
+BUNDLE = SHARE / "doc/bundle-sources"
+BUNDLE_NOTICES = {
+    "roboto-copyright": BUNDLE / "roboto/copyright",
+    "satdump-CHANGES": BUNDLE / "satdump/CHANGES",
+}
 COMMON = SHARE / "common-licenses"
 LINKS = {
     COMMON / "GFDL": "GFDL-1.3",
@@ -113,9 +118,9 @@ def _packages(raw: bytes) -> dict:
 def _pins() -> dict[str, str]:
     locations = json.loads(_read(METADATA / "external-notices.json"), object_pairs_hook=_unique)
     inputs = json.loads(_read(METADATA / "notice-inputs.json"), object_pairs_hook=_unique)
-    pins = {}
+    required = set(BUNDLE_NOTICES)
     for name, row in locations.items():
-        if "{arch}" not in row["url"] or not row["url"].endswith(".deb"):
+        if name in BUNDLE_NOTICES or "{arch}" not in row["url"] or not row["url"].endswith(".deb"):
             continue
         package = name.removesuffix("-copyright")
         if (
@@ -125,16 +130,21 @@ def _pins() -> dict[str, str]:
             or row["sha256"].keys() != INDEXES.keys()
         ):
             raise ValueError("invalid package notice location")
+        required.add(name)
+    if required != {f"{package}-copyright" for package in ORIGINALS} | BUNDLE_NOTICES.keys():
+        raise ValueError("incomplete package notice locations")
+    pins = {}
+    for name in sorted(required):
         hashes = {item["external"][name] for item in inputs.values() if name in item["external"]}
         if len(hashes) != 1 or not re.fullmatch("[a-f0-9]{64}", digest := hashes.pop()):
             raise ValueError(f"missing or conflicting pin for {name}")
-        pins[package] = digest
-    if pins.keys() != ORIGINALS:
-        raise ValueError("incomplete package notice locations")
+        pins[name] = digest
     return pins
 
 
-def _originals(staged: dict[Path, tuple[bytes, bytes]], extra: Path | None) -> dict[str, bytes]:
+def _originals(
+    staged: dict[Path, tuple[bytes, bytes]], bundle: dict[str, bytes], extra: Path | None
+) -> dict[str, bytes]:
     # Moved executables can lack their own documentation directory. Only accept
     # another package's original if its entire file matches the notice pin.
     by_hash = {
@@ -143,8 +153,12 @@ def _originals(staged: dict[Path, tuple[bytes, bytes]], extra: Path | None) -> d
     }
     result = {}
     missing = []
-    for package, digest in _pins().items():
-        name = f"{package}-copyright"
+    for name, digest in _pins().items():
+        if name in BUNDLE_NOTICES:
+            if hashlib.sha256(bundle[name]).hexdigest() != digest:
+                raise ValueError(f"wrong bundle notice pin for {name}")
+            result[name] = bundle[name]
+            continue
         for arch in INDEXES:
             data = by_hash.get((arch, digest))
             if data is None:
@@ -161,12 +175,19 @@ def _originals(staged: dict[Path, tuple[bytes, bytes]], extra: Path | None) -> d
     return result
 
 
-def _project(root: Path, arch: str, packages: dict) -> dict[Path, tuple[bytes, bytes]]:
+def _project(
+    root: Path, arch: str, packages: dict, bundle: dict[str, bytes]
+) -> dict[Path, tuple[bytes, bytes]]:
     files = _verified(root, arch)
     if _packages(files[Path("opt/decoders/manifest.json")]) != packages:
         raise ValueError("package versions or sources differ from the notice export")
+    for name, path in BUNDLE_NOTICES.items():
+        if bundle.setdefault(name, files[path]) != files[path]:
+            raise ValueError(f"architecture mismatch for {name}")
     notices = {SHARE / "doc" / name / "copyright" for name in packages[arch]}
-    if not notices or notices != {p for p in files if p.name == "copyright"}:
+    if not notices or notices != {
+        p for p in files if p.name == "copyright" and p not in BUNDLE_NOTICES.values()
+    }:
         raise ValueError("package coverage mismatch")
 
     # Include the complete shared set. Some notices cite the directory rather
@@ -201,11 +222,12 @@ def main(argv: list[str] | None = None) -> None:
             raise ValueError("expected real directories")
         packages = _packages(_read(args.manifest))
         staged = {}
+        bundle = {}
         for arch in INDEXES:
-            staged.update(_project(args.root, arch, packages))
+            staged.update(_project(args.root, arch, packages, bundle))
             if os.path.lexists(args.output / arch):
                 raise ValueError("architecture directory already exists")
-        originals = _originals(staged, args.originals)
+        originals = _originals(staged, bundle, args.originals)
         external = args.output / "external"
         if external.is_symlink() or any(os.path.lexists(external / name) for name in originals):
             raise ValueError("invalid or occupied external notice destination")
