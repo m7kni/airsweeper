@@ -1,10 +1,13 @@
 # docker compose up -d      then open http://localhost:8080
 services:
   airsweeper:
-    image: ghcr.io/rknightion/airsweeper:latest
+    image: ghcr.io/m7kni/airsweeper:main
     restart: unless-stopped
     read_only: true
-    tmpfs: ["/tmp:mode=1777,size=1g"]
+    tmpfs:
+      - /tmp:mode=1777,size=1g,noexec,nodev,nosuid
+      # Only the optional SDRplay module needs executable scratch space.
+      - /run/airsweeper-modules:uid=10001,gid=10001,mode=0700,size=8m,exec,nodev,nosuid
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:

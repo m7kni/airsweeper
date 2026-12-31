@@ -10,7 +10,7 @@ The demo needs no radio. The analysis-only demo can run from a checkout without 
 
 ## Choose the image
 
-Compose and the radio and viewer examples use `ghcr.io/rknightion/airsweeper`. Pulling `latest` there does not follow a repository move. Switch to `ghcr.io/m7kni/airsweeper` only when the [release notes](https://github.com/m7kni/airsweeper/releases) confirm that address and you can pull the exact version you need.
+The radio Compose file uses `ghcr.io/m7kni/airsweeper:main`. This tag follows the main branch. Pulling `latest` from the old address does not follow the move. To pin a release instead, check the [release notes](https://github.com/m7kni/airsweeper/releases) and confirm that you can pull the exact version you need.
 
 1. Back up your data. Save the current image address and digest and keep the image locally for rollback.
 2. Set `image:` in `compose.yml` to the verified address and version without the leading `v`. Run `docker compose pull` before restarting. If you build your own radio image, change its `FROM` line and rebuild it.
@@ -92,7 +92,7 @@ The Compose file gives the container a read-only system, a temporary folder at `
 
 Before connecting a shared aerial, check that no receiver supplies power to it. Remove `bias_t = true` from your settings or airsweeper will refuse to start. The image built from this checkout includes receive-only [HackRF support](radios.md#hackrf-and-sdrplay).
 
-For SDRplay, follow the [offline kit setup](extra-decoders.md#add-the-sdrplay-api) before probing. In Compose, add `./decoders:/decoders:ro` to the receiving service's `volumes` and keep the `/data` volume. Set `AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE: "1"` in its `environment` only after accepting the licence. Keep the service offline by default: remove its `ports` section and set `network_mode: none`. The web page is not reachable through that container. If you are upgrading, [remove numeric SDRplay gain settings](configuration.md#upgrade-sdrplay-gain-settings) before starting a sweep.
+For SDRplay, follow the [offline kit setup](extra-decoders.md#add-the-sdrplay-api) before probing. If you keep a local Compose file, add the [private module mount](radios.md#hackrf-and-sdrplay). In Compose, add `./decoders:/decoders:ro` to the receiving service's `volumes` and keep the `/data` volume. Set `AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE: "1"` in its `environment` only after accepting the licence. Keep the service offline by default: remove its `ports` section and set `network_mode: none`. The web page is not reachable through that container. If you are upgrading, [remove numeric SDRplay gain settings](configuration.md#upgrade-sdrplay-gain-settings) before starting a sweep.
 
 Once you have permission to probe, plug the radio in and ask what airsweeper sees:
 
