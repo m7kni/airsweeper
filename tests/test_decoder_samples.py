@@ -42,6 +42,50 @@ INVENTORY = {
 }
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the release image uses Linux inotify")
+def test_release_afsk(bundle, monkeypatch):
+    # The pinned AFSK demodulator needs both parameters for the 1200/2200 Hz tones.
+    bundle(
+        "gr_satellites",
+        """
+lines = Path(sys.argv[1]).read_text().splitlines()
+assert '    af_carrier: 1700' in lines and '    deviation: 500' in lines
+assert Path(sys.argv[sys.argv.index('--rawfile') + 1]).read_bytes()
+Path(sys.argv[sys.argv.index('--kiss_out') + 1]).touch()
+""",
+    )
+    monkeypatch.setattr(samples, "CASES", {samples.space: ("gr_satellites",)})
+    inventory = {"gr_satellites": {"result": "candidate", "path": "tools/bin/gr_satellites"}}
+    assert samples.main(inventory) == 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the release image uses Linux inotify")
+def test_release_sensor(bundle, monkeypatch, tmp_path):
+    debian = tmp_path / "usr/bin/rtl_433"
+    debian.parent.mkdir(parents=True)
+    monkeypatch.setattr(samples, "DEBIAN_RTL", debian, raising=False)
+    monkeypatch.setenv("PATH", f"{debian.parent}:{tmp_path}/bin")
+    monkeypatch.setattr(samples, "CASES", {samples.sensor: ("rtl_433",)})
+    candidate = "usr/local/bin/rtl_433"
+    inventory = {"rtl_433": {"result": "candidate", "path": candidate}}
+    report = 'print(\'{"model":"Toyota","mic":"CRC"}\')'
+    debian.write_text(f"#!{sys.executable}\nimport sys\nassert sys.stdin.buffer.read()\n{report}")
+    debian.chmod(0o700)
+    assert samples.main(inventory) == 0
+    for leftover in (tmp_path / "bin/rtl_433", tmp_path / "root" / candidate):
+        leftover.parent.mkdir(parents=True, exist_ok=True)
+        leftover.symlink_to(debian)
+        assert samples.main(inventory) == 1
+        leftover.unlink()
+    assert samples.main({"rtl_433": {"result": "candidate", "path": "other"}}) == 1
+    debian.write_text(f"#!{sys.executable}\n{report}")
+    assert samples.main(inventory) == 1
+    debian.rename(tmp_path / "airsweeper/bin/rtl_433")
+    monkeypatch.setenv("PATH", str(tmp_path / "airsweeper/bin"))
+    with pytest.raises(ValueError):
+        samples.selected("rtl_433", candidate)
+
+
 def test_image_lookup(bundle, tmp_path, monkeypatch):
     # The app's Python comes before the decoder launchers. Never substitute a
     # second Python just for the sample, or a missing reader import would pass.
