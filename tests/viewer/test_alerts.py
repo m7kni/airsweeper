@@ -216,9 +216,9 @@ def test_alert_off_preserves_history(
     receipts = "SELECT ref FROM viewer.alert_key WHERE follow=%s ORDER BY ref"
     history = world.pg.execute(receipts, (key,)).fetchall()
     assert history
+    path = f"/{key}/off-if-current" if checked else f"/{key}/off"
+    draft = {"revision": before["revision"]} if checked else {}
     if checked:
-        path = f"/{key}/off-if-current"
-        draft = {"revision": before["revision"]}
         for headers, status, code in (
             ({"Origin": "http://elsewhere.invalid"}, 403, "foreign_origin"),
             ({"Content-Type": "text/plain"}, 415, "not_json"),
@@ -230,15 +230,13 @@ def test_alert_off_preserves_history(
         token.write_text("r" * 40)
         with world.config.open("a") as config_file:
             config_file.write("[viewer.auth]\nmode='token'\nreader_token_file='reader.key'\n")
-        world.settings = resolve(config(world.config).viewer, world.folder)
+        world.settings = resolve(config(world.config).viewer, world.folder, auth_supported=True)
         reader = world.browser()
         reader.headers["Authorization"] = "Bearer " + "r" * 40
         assert inbox(reader)["Lamp"] == before
         assert post(reader, path, draft, 403)["error"]["code"] == "owner_required"
         assert inbox(client)["Lamp"] == before and _pending(world, key) == (1, [(item, True)])
-        assert post(client, path, draft) == {}
-    else:
-        assert post(client, f"/{key}/off", {}) == {}
+    assert post(client, path, draft) == {}
     after = inbox(client)["Lamp"]
     assert after["revision"] != before["revision"]
     assert after == before | {"enabled": False, "revision": after["revision"]}
@@ -248,6 +246,10 @@ def test_alert_off_preserves_history(
     assert world.pg.execute(
         "SELECT alert ? 'snoozed_until' FROM viewer.follow WHERE id=%s", (key,)
     ).fetchone() == (False,)
+    if checked:
+        assert post(client, path, draft, 409)["error"]["code"] == "stale_preview"
+        assert post(client, path, {"revision": after["revision"]}) == {}
+        assert inbox(client)["Lamp"] == after
 
 
 def test_alert_off_if_current_rejects_changed_or_missing(
