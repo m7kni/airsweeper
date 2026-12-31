@@ -191,6 +191,69 @@ def test_elf_library_check_without_running_the_binary(tmp_path):
     assert row["extra_state"] == "missing_library" and row["source"] == "missing"
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux ELF run paths")
+def test_private_library_runpath(tmp_path, monkeypatch):
+    import numpy as np
+
+    from airsweeper import decoder_programs, listen_sensors
+
+    prefix = tmp_path / "extras" / "rtl_433"
+    lib = prefix / "lib"
+    lib.mkdir(parents=True)
+    (prefix / "bin").mkdir()
+    exe = prefix / "bin" / "rtl_433"
+    audio = lib / "libinvented_audio.so"
+    codec = lib / "libinvented_codec.so"
+
+    def build(target, source, *args):
+        subprocess.run(
+            ["cc", "-x", "c", "-", "-o", target, f"-L{lib}", *args],
+            input=source,
+            text=True,
+            check=True,
+            timeout=15,
+        )
+
+    build(codec, 'char *model(void) { return "BMW-GEN5"; }', "-shared", "-fPIC")
+    wrapper = "extern char *model(void); char *read_model(void) { return model(); }"
+    shared = ("-shared", "-fPIC", "-linvented_codec")
+    build(audio, wrapper, *shared)
+    main = r"""
+        #include <stdio.h>
+        extern char *read_model(void);
+        int main(void) {
+            printf("{\"model\":\"%s\",\"mic\":\"CRC\"}\n", read_model());
+            return 0;
+        }
+    """
+    link = ("-linvented_audio", f"-Wl,-rpath-link,{lib}", "-Wl,-rpath,$ORIGIN/../lib")
+    build(exe, main, *link, "-Wl,--enable-new-dtags")
+    _tool(tmp_path, "rtl_433", 'echo \'{"model":"Toyota","mic":"CRC"}\'')
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(prefix.parent))
+
+    def check(state, source, model):
+        row = _inventory(_command(tmp_path, "list", "--json"))["rtl_433"]
+        assert row["extra_state"] == state, "private codec lookup must respect RUNPATH"
+        assert row["source"] == source
+        with monkeypatch.context() as env:
+            env.setenv("PATH", str(tmp_path))
+            rows = decoder_programs.inventory(probe=False)["programs"]
+            assert next(r for r in rows if r["program"] == "rtl_433")["source"] == source
+            [(_, _, fields)] = listen_sensors.read(np.ones(10000, complex), 250000, "sensor-rtl433")
+            assert fields["model"] == model
+
+    # A program's RUNPATH stops at audio. Its legacy RPATH reaches the codec too.
+    check("missing_library", "installed", "Toyota")
+    build(exe, main, *link, "-Wl,--disable-new-dtags")
+    check("ready", "extra", "BMW-GEN5")
+    build(exe, main, *link, "-Wl,--enable-new-dtags")
+    build(audio, wrapper, *shared, "-Wl,-rpath,$ORIGIN")
+    check("ready", "extra", "BMW-GEN5")
+    codec.unlink()
+    check("missing_library", "installed", "Toyota")
+
+
 def test_list_does_not_attribute_installed_version_to_unlabelled_extra(tmp_path):
     _tool(tmp_path, "rtl_433", 'echo "rtl_433 version 91.2 inputs file" >&2')
     row = _inventory(_command(tmp_path, "list", "--json"))["rtl_433"]
