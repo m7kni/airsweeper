@@ -1200,7 +1200,12 @@ def command(argv=None, *, prog=None):
             if args.action == "finalise":
                 legacy = args.legacy.absolute() if args.legacy else None
                 replica.compare(pg, cfg, plan, legacy, args.clips)
-            replica.refresh(pg, plan, final=args.action == "finalise")
+            replica.refresh(
+                pg,
+                plan,
+                final=args.action == "finalise",
+                scan_count=len(entries) if deferred else None,
+            )
         elif args.action == "release":
             if not args.node:
                 parser.error("name the dead node with --node")
