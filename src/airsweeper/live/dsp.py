@@ -34,19 +34,6 @@ def samples(data: bytes, format_: str, full_scale: float = 0.0) -> IQ:
     return raw.view(np.complex64)
 
 
-def spectrum(iq: IQ) -> list[int]:
-    """Peak-hold power in dB below full scale, lowest frequency first. Needs BINS samples."""
-    peak, _ = spectrum_levels(iq)
-    return peak
-
-
-def spectrum_levels(iq: IQ) -> tuple[list[int], list[int]]:
-    """Return peak and mean FFT power in dBFS, lowest frequency first. Needs BINS samples."""
-    if len(iq) < BINS:
-        raise ValueError("spectrum needs at least one FFT block")
-    return next(Spectrum(len(iq)).feed(iq))
-
-
 class Spectrum:
     """Count complete sample intervals, not wall time or receiver reads.
 
