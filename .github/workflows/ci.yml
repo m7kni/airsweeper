@@ -413,6 +413,53 @@ jobs:
       - *queue-current
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, fetch-depth: 0}
+      # Both jobs scan all refs. Checkout can land between Release Please
+      # truncating the warning sign and release-please.yml replacing the tip.
+      # Read only the public notes ref, without the scanner's private terms.
+      - &release-notes
+        name: Wait for the UTF-8 replacement of truncated release notes
+        run: |
+          python3 -I - <<'PY'
+          import re
+          import subprocess
+          import time
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], timeout=20)
+
+          branch = 'release-please--branches--main--release-notes'
+          ref = f'refs/remotes/origin/{branch}'
+          # Long notes are optional. Absence at checkout needs no refresh.
+          if subprocess.call(['git', 'show-ref', '--verify', '--quiet', ref], timeout=20) == 1:
+              raise SystemExit(0)
+          old = git('rev-parse', '--verify', ref).decode().strip()
+          if not git('ls-tree', old, '--', 'release-notes.md'):
+              raise SystemExit(0)
+          notes = git('cat-file', 'blob', old + ':release-notes.md')
+          try:
+              notes.decode('utf-8')
+          except UnicodeDecodeError:
+              heading = r'(?m)^### \xa0 BREAKING CHANGES$'
+              # Only the known heading may contain invalid UTF-8. Match the
+              # writer's Latin-1 conversion for the rest of the file.
+              re.sub(heading.encode(), b'', notes).decode('utf-8')
+              expected = re.sub(heading, '### ⚠ BREAKING CHANGES', notes.decode('latin1')).encode()
+              for delay in (0, 2, 4, 8, 16):
+                  time.sleep(delay)
+                  git('fetch', '--no-tags', '--no-recurse-submodules', '--refmap=',
+                      'origin', f'+refs/heads/{branch}:{ref}')
+                  if git('rev-parse', '--verify', ref).decode().strip() != old:
+                      break
+              else:
+                  raise SystemExit('Release notes remained invalid')
+              # The writer keeps the parents, message and all other paths.
+              metadata = ('show', '-s', '--format=%P%x00%B')
+              if git(*metadata, old) != git(*metadata, ref):
+                  raise SystemExit('Unexpected release notes history')
+              git('diff', '--quiet', old, ref, '--', ':(exclude)release-notes.md')
+              if git('cat-file', 'blob', ref + ':release-notes.md') != expected:
+                  raise SystemExit('Unexpected release notes replacement')
+          PY
       - uses: rknightion/.github/.github/actions/setup-just@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
@@ -548,46 +595,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, fetch-depth: 0}
-      # Checkout can land between Release Please truncating the warning sign and
-      # release-please.yml replacing that commit. Read only the public notes ref,
-      # before either scan and without the scanner's private terms.
-      - name: Wait for the UTF-8 replacement of truncated release notes
-        run: |
-          python3 -I - <<'PY'
-          import re
-          import subprocess
-          import time
-
-          def git(*args):
-              return subprocess.check_output(['git', *args], timeout=20)
-
-          branch = 'release-please--branches--main--release-notes'
-          ref = f'refs/remotes/origin/{branch}'
-          old = git('rev-parse', '--verify', ref).decode().strip()
-          notes = git('cat-file', 'blob', old + ':release-notes.md')
-          try:
-              notes.decode('utf-8')
-          except UnicodeDecodeError:
-              heading = r'(?m)^### \xa0 BREAKING CHANGES$'
-              # Only the known heading may contain invalid UTF-8. Match the
-              # writer's Latin-1 conversion for the rest of the file.
-              re.sub(heading.encode(), b'', notes).decode('utf-8')
-              expected = re.sub(heading, '### ⚠ BREAKING CHANGES', notes.decode('latin1')).encode()
-              for delay in (0, 2, 4, 8, 16):
-                  time.sleep(delay)
-                  git('fetch', '--no-tags', '--no-recurse-submodules', '--refmap=',
-                      'origin', f'+refs/heads/{branch}:{ref}')
-                  if git('rev-parse', '--verify', ref).decode().strip() != old:
-                      break
-              else:
-                  raise SystemExit('Release notes remained invalid')
-              # The writer keeps the parents and all other paths unchanged.
-              if git('show', '-s', '--format=%P', old) != git('show', '-s', '--format=%P', ref):
-                  raise SystemExit('Unexpected release notes history')
-              git('diff', '--quiet', old, ref, '--', ':(exclude)release-notes.md')
-              if git('cat-file', 'blob', ref + ':release-notes.md') != expected:
-                  raise SystemExit('Unexpected release notes replacement')
-          PY
+      - *release-notes
       - if: ${{ !github.event.pull_request.head.repo.fork }}
         env:
           LEAK_TERMS: ${{ secrets.LEAK_TERMS }}
