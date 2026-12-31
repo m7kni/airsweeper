@@ -182,10 +182,21 @@ quality family: image
     docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/src/airsweeper/data/quality:$data" airsweeper:dev \
         bench --family {{ family }} --profile full --update-quality
 
+# Print source mappings offline. Add --output NEW_DIRECTORY to fetch pinned archives.
+[group('build')]
+[positional-arguments]
+decoder-upstream *args:
+    @uv run --locked --offline python tools/decoder_upstream.py "$@"
+
 # Link a standalone Linux launcher from a trusted local DSD-FME build
 [group('build')]
 decoder-pool directory output:
     python3 tools/build_dsd_pool.py "{{ directory }}" "{{ output }}"
+
+# Trim pinned mbelib-neo and SatDump sources into a new directory for approval
+[group('build')]
+decoder-trim inputs output lock="deploy/decoder-sources/upstream.json":
+    uv run --locked python tools/decoder_trim.py {{ quote(inputs) }} {{ quote(output) }} --lock {{ quote(lock) }}
 
 # Link both Linux readers with an isolated copy of mbelib-neo
 [group('build')]
@@ -389,6 +400,11 @@ image-sources tag="airsweeper:dev":
         echo "$sum  ${url##*/}" | sha256sum -c >&2
         tar -c .' > dist/debian-sources.tar
     tar -tf dist/debian-sources.tar
+
+# Print the format 1 decoder manifest for the payload verifier and source collector
+[group('release')]
+decoder-manifest inventory="deploy/decoder-sources/manifest.toml":
+    @uv run --locked --offline python -m tools.decoder_manifest {{ quote(inventory) }}
 
 # Install the leak-gate git hooks
 [group('dev')]

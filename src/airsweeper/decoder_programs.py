@@ -125,6 +125,7 @@ PROGRAMS = {
         Program("wsprd", _listen("wspr")),
         Program("multimon-ng", (*_packet("flex"), "viewer-flex")),
         Program("satdump", _packet("hrpt", "lrpt", "inmarsat-c", "orbcomm")),
+        Program("satframe", _packet("inmarsat-aero-1200")),
         Program(
             "rtl_433",
             (
