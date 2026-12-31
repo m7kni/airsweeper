@@ -61,6 +61,14 @@ def test_reports_missing_programs_without_failing(tmp_path):
         "availability": "missing",
         "version": None,
         "readers": ["packet-inmarsat-aero-1200"],
+        "source": "missing",
+        "extra_state": "missing",
+        "extra_version": None,
+        "expected_version": None,
+        "licence": None,
+        "reason": None,
+        "override": "AIRSWEEPER_PREFER_SATFRAME",
+        "action": "Copy a trusted program into the decoder folder.",
     }
     assert "packet-inmarsat-aero-1200" not in rows["satdump"]["readers"]
 
