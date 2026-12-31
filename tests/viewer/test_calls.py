@@ -442,6 +442,13 @@ def groups(world: World, where: str = "true") -> list[set[str]]:
     return [set(keys) for keys, _ in rows]
 
 
+def test_oldest_conversation_first(world: World, client: TestClient) -> None:
+    catch_up(world)
+    first = client.get(LIST, params={"sort": "oldest", "limit": 1}).json()
+    assert keys(world)["ex-lamp-one.mp3"] in members(first["items"][0]), "oldest sort ignored"
+    assert first["sort"] == "oldest"
+
+
 def test_boundary_survives_regroup_and_undo(world: World, client: TestClient) -> None:
     catch_up(world)
     key = keys(world)
