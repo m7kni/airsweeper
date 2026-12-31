@@ -311,8 +311,16 @@ image-bundle:
     '
     image=$(docker build --quiet --build-arg DECODER_IMAGE=invented-decoders .)
     docker run --rm --network none --pull never --entrypoint sh "$image" -ec '
-        uname -m
+        machine=$(uname -m)
+        echo "Checking decoder layout on $machine"
         test "$(id -u)" = 10001
+        test -x /opt/decoders/run
+        test "$(readlink /usr/share/satdump)" = /opt/decoders/root/usr/share/satdump || {
+            echo "unexpected SatDump data link" >&2; exit 1
+        }
+        test "$(readlink /usr/lib/satdump)" = "/opt/decoders/root/usr/lib/$machine-linux-gnu/satdump" || {
+            echo "unexpected SatDump plugin link" >&2; exit 1
+        }
         test "${PATH##*:}" = /opt/decoders/bin
         test ! -w /opt/decoders/bin/probe
         test "$(command -v probe)" = /opt/decoders/bin/probe
