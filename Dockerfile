@@ -1,4 +1,5 @@
-# Only the trusted publisher should override this with a reviewed image@sha256 pin.
+# Never pass a private reference here: build args, logs and cache layers can be public.
+# The trusted publisher needs a source-cleared, public image@sha256 pin.
 ARG DECODER_IMAGE=empty-decoders
 FROM scratch AS empty-decoders
 WORKDIR /opt/decoders
@@ -21,6 +22,7 @@ COPY tools/decoder-fixture/sample ./root/usr/bin/ffmpeg
 
 # A second local fixture for the release-only package selection.
 FROM invented-decoders AS invented-release
+WORKDIR /opt/decoders
 COPY --chmod=755 tools/decoder-fixture/probe ./bin/rtl_433
 COPY --chmod=755 tools/decoder-fixture/probe ./bin/ffmpeg-video
 
@@ -102,12 +104,38 @@ FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fdd
 LABEL org.opencontainers.image.source=https://github.com/m7kni/airsweeper \
       org.opencontainers.image.description="Sweeps radio spectrum and works out what every signal is"
 # Debian radio packages keep their own licences: see THIRD_PARTY.md
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends libairspy0 libmp3lame0 rtl-433 rtl-sdr soapysdr0.8-module-bladerf tini && \
-    rm -rf /var/lib/apt/lists/* && \
-    python -m pip uninstall -y --root-user-action=ignore pip && \
-    rm -rf "$(python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')/ensurepip" && \
-    install -d -o 10001 -g 10001 /data
+ARG DECODER_IMAGE
+RUN <<'EOF'
+set -eu
+case "$DECODER_IMAGE" in
+    empty-decoders|invented-decoders) set -- rtl-433 ;;
+    invented-release) set -- xvfb xauth ;;
+    *@sha256:*)
+        # Leave disabled until BOTH architectures and their exact sources,
+        # notices and patches have been approved and made available together.
+        approved=''
+        test "$DECODER_IMAGE" = "$approved" || { echo 'unapproved decoder digest' >&2; exit 1; }
+        set -- xvfb xauth ;;
+    *) echo 'expected a pinned decoder image' >&2; exit 1 ;;
+esac
+# Record the source versions for all added packages, including Xvfb dependencies,
+# before the source collector installs any of its own tools.
+sources() {
+    dpkg-query -W -f='${source:Package}=${source:Version}\n' > /tmp/packages
+    LC_ALL=C sort -u /tmp/packages > "$1"
+}
+sources /tmp/before
+apt-get update
+apt-get install -y --no-install-recommends libairspy0 libmp3lame0 "$@" rtl-sdr soapysdr0.8-module-bladerf tini
+sources /tmp/after
+mkdir -p /usr/share/doc/airsweeper
+LC_ALL=C comm -13 /tmp/before /tmp/after > /usr/share/doc/airsweeper/added-sources
+rm /tmp/packages /tmp/before /tmp/after
+rm -rf /var/lib/apt/lists/*
+python -m pip uninstall -y --root-user-action=ignore pip
+rm -rf "$(python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')/ensurepip"
+install -d -o 10001 -g 10001 /data
+EOF
 COPY --from=decoders /out/ /usr/local/
 COPY --from=decoders /notices/ /usr/share/doc/airsweeper/decoders/
 RUN ldconfig
@@ -117,21 +145,10 @@ COPY --from=ffmpeg /ffmpeg/COPYING.LGPLv2.1 /ffmpeg/LICENSE.md /usr/share/doc/ff
 COPY LICENSE THIRD_PARTY.md /usr/share/doc/airsweeper/
 # Mount rather than inherit the input: never import its environment, user or
 # system files. Only copy the reviewed tree, after ldconfig has finished.
-ARG DECODER_IMAGE
 ARG TARGETARCH
-RUN --network=none --mount=from=decoder-input,target=/input <<'EOF'
+RUN --network=none --mount=from=decoder-input,target=/input --mount=target=/context <<'EOF'
 set -eu
-case "$DECODER_IMAGE" in
-    empty-decoders) exit 0 ;;
-    invented-decoders) ;;
-    *@sha256:*)
-        # Set this literal only alongside the matching notices, sources and
-        # release checks. A build argument alone cannot approve a new image.
-        approved=''
-        test "$DECODER_IMAGE" = "$approved" || { echo 'unapproved decoder digest' >&2; exit 1; }
-        ;;
-    *) echo 'expected a pinned decoder image' >&2; exit 1 ;;
-esac
+if [ "$DECODER_IMAGE" = empty-decoders ]; then exit 0; fi
 cd /input/opt/decoders
 test -f run
 test -x run
@@ -154,6 +171,26 @@ ln -sT "/opt/decoders/root$lib/satdump" "$lib/satdump"
 mkdir /opt/decoders
 cp -a --no-preserve=ownership . /opt/decoders/
 chmod -R go-w,a-s /opt/decoders
+if [ "$DECODER_IMAGE" != invented-decoders ]; then
+    test -x /opt/decoders/bin/ffmpeg-video
+    test -x /opt/decoders/bin/rtl_433
+    test ! -e /usr/bin/rtl_433
+fi
+case "$DECODER_IMAGE" in
+    *@sha256:*)
+        # Pin the exported inventory alongside the image pin above. Checking
+        # selected files alone cannot authorise the wrappers or libraries.
+        manifest_sha256=''
+        cd /tmp
+        /usr/local/bin/python -IS /context/tools/decoder_manifest.py \
+            /context/deploy/decoder-sources/manifest.toml > decoder-manifest.json
+        echo "$manifest_sha256  decoder-manifest.json" > manifest.sha256
+        sha256sum --check --strict manifest.sha256
+        cp /context/tools/decoder_payload.py /tmp/decoder_payload.py
+        /usr/local/bin/python -IS /tmp/decoder_payload.py --manifest /tmp/decoder-manifest.json \
+            --image-root / --arch "$TARGETARCH"
+        rm decoder-manifest.json decoder_payload.py manifest.sha256 ;;
+esac
 EOF
 ENV PATH=/opt/airsweeper/bin:$PATH:/opt/decoders/bin \
     PYTHONUNBUFFERED=1 \

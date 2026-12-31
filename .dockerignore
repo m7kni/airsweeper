@@ -7,4 +7,7 @@
 !src
 !tools/meshcore-phy.cpp
 !tools/decoder-fixture
+!tools/decoder_manifest.py
+!tools/decoder_payload.py
+!deploy/decoder-sources/manifest.toml
 **/__pycache__

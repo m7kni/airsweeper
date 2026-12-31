@@ -305,6 +305,7 @@ image-bundle:
     normal=$(docker build --quiet .)
     docker run --rm --network none --pull never --entrypoint sh "$normal" -ec '
         test ! -e /opt/decoders
+        grep -q '^rtl-433=' /usr/share/doc/airsweeper/added-sources
         test ! -L /usr/share/satdump
         test ! -L /usr/lib/satdump
         test ! -L "/usr/lib/$(uname -m)-linux-gnu/satdump"
@@ -344,6 +345,8 @@ image-bundle:
     docker run --rm --network none --pull never --read-only --tmpfs /tmp --entrypoint sh "$release" -ec '
         test "$(id -u)" = 10001
         test ! -e /usr/bin/rtl_433
+        grep -q '^xauth=' /usr/share/doc/airsweeper/added-sources
+        grep -q '^xorg-server=' /usr/share/doc/airsweeper/added-sources
         test "$(command -v rtl_433)" = /opt/decoders/bin/rtl_433
         test "$(rtl_433 invented)" = invented
         test "$(command -v ffmpeg-video)" = /opt/decoders/bin/ffmpeg-video
@@ -384,8 +387,15 @@ image-sources tag="airsweeper:dev":
         apt-get update -qq >&2
         apt-get install -y -qq --no-install-recommends curl dpkg-dev >&2
         mkdir /tmp/sources && cd /tmp/sources
-        dpkg-query -W -f "\${source:Package}=\${source:Version}\n" rtl-433 rtl-sdr librtlsdr0 libairspy0 libsoapysdr0.8 soapysdr0.8-module-bladerf libbladerf2 libusb-1.0-0 libmp3lame0 tini |
-            sort -u | xargs apt-get source -qq --download-only >&2
+        set -- rtl-sdr librtlsdr0 libairspy0 libsoapysdr0.8 soapysdr0.8-module-bladerf libbladerf2 libusb-1.0-0 libmp3lame0 tini
+        added=/usr/share/doc/airsweeper/added-sources
+        if [ ! -f "$added" ]; then
+            # Standalone images from before the package inventory.
+            added=/dev/null
+            set -- "$@" rtl-433
+        fi
+        dpkg-query -W -f "\${source:Package}=\${source:Version}\n" "$@" |
+            sort -u - "$added" | xargs apt-get source -qq --download-only >&2
         curl -fsSLO "$url"
         echo "$sum  ${url##*/}" | sha256sum -c >&2
         tar -c .' > dist/debian-sources.tar
