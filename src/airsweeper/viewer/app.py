@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from socket import socket
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+import psycopg
 import uvicorn
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -24,7 +26,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from airsweeper import __version__, diagnostics
 from airsweeper.config import ConfigError, Viewer
-from airsweeper.viewer import api, mcp_http, mcp_services, openapi, paging, worker
+from airsweeper.listen_search import private
+from airsweeper.viewer import api, mcp_http, mcp_services, migrate, openapi, paging, worker
 from airsweeper.viewer.access import Access
 from airsweeper.viewer.api.events import Notices
 from airsweeper.viewer.api.health import healthz, readyz
@@ -34,6 +37,9 @@ from airsweeper.viewer.files import Files
 from airsweeper.viewer.request_telemetry import RequestTelemetry, observe_problem
 from airsweeper.viewer.settings import Settings, collector_origin, resolve
 from airsweeper.web.app import Guard, authority
+
+if TYPE_CHECKING:
+    from opentelemetry.metrics import Meter
 
 _READS = ("GET", "HEAD")
 _MAX_BODY = 2 * 1024 * 1024
@@ -183,6 +189,33 @@ class _Assets(StaticFiles):
         return response
 
 
+async def _upgrade(settings: Settings, meter: Meter | None) -> bool:
+    """Keep owner credentials out of the service pools, worker and diagnostics."""
+    assert settings.upgrade is not None
+    path, volume = settings.upgrade
+    log = logging.getLogger("uvicorn.error")
+    events = meter.create_counter("airsweeper.viewer.upgrade") if meter else None
+
+    def report(stage: str) -> None:
+        log.warning("database upgrade: %s", stage)
+        if events:
+            events.add(1, {"stage": stage})
+
+    report("waiting")
+    try:
+        dsn = await asyncio.to_thread(private, path)
+        if not dsn:
+            raise ValueError("empty upgrade connection")
+        async with await psycopg.AsyncConnection.connect(dsn, connect_timeout=5) as owner:
+            changed = await migrate.upgrade(owner, settings, volume)
+    except (OSError, ValueError, psycopg.Error) as error:
+        report("failed")
+        log.error("check upgrade settings, disk and migration history (%s)", type(error).__name__)
+        return False
+    report("applied" if changed else "current")
+    return True
+
+
 def create_app(
     settings: Settings,
     *,
@@ -212,12 +245,22 @@ def create_app(
         )
         await app.state.db.open()
         app.state.files = Files(settings, app.state.db)
+        upgrade = (
+            asyncio.create_task(_upgrade(settings, signals[1] if signals else None))
+            if settings.upgrade
+            else None
+        )
+        app.state.upgrade = upgrade
         try:
             await app.state.db.start_serving()
             with TemporaryDirectory() as folder:
                 app.state.openapi = openapi.write(folder, native)
                 yield
         finally:
+            if upgrade is not None:
+                upgrade.cancel()
+                with suppress(asyncio.CancelledError):
+                    await upgrade
             await app.state.notices.close()
             await app.state.files.close()
             await app.state.db.close()
@@ -307,7 +350,7 @@ def serve(viewer: Viewer, base: Path) -> None:
             await notices.close()
             await super().shutdown(sockets)
 
-    with worker.beside(replace(settings, auth=None)):
+    with worker.beside(replace(settings, auth=None, upgrade=None)):
         config = uvicorn.Config(
             create_app(settings, notices=notices),
             host=listen,

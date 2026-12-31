@@ -449,6 +449,13 @@ as a hint to repeat its search. This is not a speech, hardware or sustained load
 The edit role runs `viewer migrate` for `viewer` and `viewer_derived` in one transaction.
 Neither writer needs permission to migrate the other writer's tables.
 
+The [optional viewer startup upgrade](../viewer/deploy.md#apply-the-last-load-change-at-viewer-start)
+takes the loader and viewer migration locks in that order. A short-lived owner connection
+executes only explicitly approved, schema-qualified SQL with a matching digest. A pending
+file outside that list stops the whole transaction. Admit only additive changes that older
+writers can tolerate. Keep reloads, large index builds and irreversible changes offline.
+Readiness still checks the committed result with the ordinary service roles.
+
 Start with a new database, not one with untracked tables or a name-only migration history.
 Keep the original database, recordings and sidecars separate. Run the loader, then the viewer
 migration before starting an editable viewer. On later releases, add numbered SQL files in

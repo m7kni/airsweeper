@@ -300,6 +300,38 @@ For the changes to copy mark and member change lookups (`0102_copy-mark-lookup` 
 
 The viewer and the search copy must have the same schema version. When the release notes name a new one, upgrade the program that loads the search copy as well.
 
+### Apply the last-load change at viewer start
+
+Use this option only on a database that is current or lacks just `0105_last-loaded`.
+It adds a nullable timestamp to the harvest queue. It does not prepare a new database,
+rebuild indexes, change the queue design or run other pending migrations. Use the manual
+steps above for those upgrades. Back up first and keep older services stopped until you
+have checked that they support the new layout.
+
+Add both settings under `[viewer]` in the new viewer's own configuration:
+
+```toml
+upgrade_dsn_file = "upgrade.dsn"
+upgrade_volume = "/mnt/database-space"
+```
+
+Use a separate file with mode `600` for a non-superuser that owns `radio.harvest_job`
+where present and can insert into `radio.migration`. All connections must reach the same
+writable database. Keep the read and edit roles separate from this role. The viewer process
+can read the owner file, so enable this only where you trust that process. Do not share the
+new configuration with older images.
+
+Mount an empty directory from the database filesystem read-only at `upgrade_volume`.
+Do not mount the database files. The viewer checks for at least 1 GiB free there before
+applying the change. It cannot tell whether you mounted the right filesystem.
+
+Use `/healthz` for liveness. While the viewer waits for the writers or applies the change,
+`/readyz` returns `503` with `upgrading`. It waits up to five minutes for each writer lock.
+With telemetry on, `airsweeper.viewer.upgrade` counts stages (`waiting`, `current`, `applied`
+or `failed`). For `upgrade_failed`, check the log, roles, free space and migration history,
+then restart. The change and its ledger entry commit together. Remove both settings to
+return to manual upgrades.
+
 ### Update the database image
 
 When the pinned database image changes, the search extension inside each existing database must change too.
