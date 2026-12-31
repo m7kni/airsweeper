@@ -9,7 +9,7 @@ from io import BytesIO
 
 import numpy as np
 import pytest
-from scipy.signal import resample_poly
+from scipy.signal import fftconvolve
 
 from airsweeper import cli, listen_space
 from airsweeper.channel import Channel
@@ -41,8 +41,15 @@ def _wave():
     interleaved[:, :, np.arange(64) * 27 % 64] = np.array(coded, np.uint8).reshape(2, 9, 64)
     sync = [int(bit) for bit in "11100001010110101110100010010011"]
     frame = np.r_[sync, np.zeros(16), interleaved.transpose(0, 2, 1).ravel()]
-    chips = np.tile(frame * 2 - 1, 7)
-    return (0.4 * resample_poly(np.repeat(chips, 10), 25, 6)).astype("c8")
+    # Each bit turns the carrier a quarter turn, one way or the other. The pulses are
+    # root raised cosine with a roll-off of 0.4, 125 steps a symbol before the cut to 50 kS/s.
+    symbols = np.exp(0.5j * np.pi * np.cumsum(np.tile(frame * 2 - 1, 7)))
+    t = np.arange(-1500, 1501) / 125 + 1e-9
+    pulse = np.sin(0.6 * np.pi * t) + 1.6 * t * np.cos(1.4 * np.pi * t)
+    pulse /= np.pi * t * (1 - (1.6 * t) ** 2)
+    steps = np.zeros(symbols.size * 125, complex)
+    steps[::125] = symbols
+    return (0.4 * fftconvolve(steps, pulse, "same")[::3]).astype("c8")
 
 
 @pytest.fixture
