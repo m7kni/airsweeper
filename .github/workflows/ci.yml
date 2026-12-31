@@ -581,7 +581,9 @@ jobs:
       # A push with queue proof but no native proof still fills caches and scans.
       - name: Test the native image
         if: github.event_name != 'push' || needs.changes.outputs.ordinary != 'false'
-        run: just image-check airsweeper:ci
+        run: |
+          just image-check airsweeper:ci
+          just image-decoder-samples airsweeper:ci
       - name: Check shared harvest recovery
         if: matrix.arch == 'arm64' && (github.event_name != 'push' || needs.changes.outputs.ordinary != 'false')
         timeout-minutes: 6

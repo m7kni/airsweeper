@@ -255,8 +255,10 @@ def direct(path: str, change: str) -> set[str]:
         selected = {"ordinary"}
         if path.startswith("deploy/upstream/"):
             selected.add("database")
-        if in_image(path) or path.startswith(
-            ("deploy/cluster/", "deploy/upstream/", "tools/check_")
+        if (
+            in_image(path)
+            or path == "tools/decoder_samples.py"
+            or path.startswith(("deploy/cluster/", "deploy/upstream/", "tools/check_"))
         ):
             selected.add("image")
         return selected
