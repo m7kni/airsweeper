@@ -165,13 +165,14 @@ def test_blocked_save_yields_to_newer_answer(postgres, tmp_path):
             # A loader can publish an answer while the worker holds its session claim.
             pg.execute("SET LOCAL lock_timeout='2s'")
             assert transcript_queue.save(pg, job, "new", "other answer", [], None, backend="nvidia")
-        output, errors = worker.communicate(timeout=20)
+        _, errors = worker.communicate(timeout=20)
         assert worker.returncode == 0, errors
-        assert json.loads(output.splitlines()[-1]) == {"done": 1, "waiting": 0, "failed": 0}
     finally:
         if worker and worker.poll() is None:
             worker.kill()
             worker.wait(timeout=10)
+    # The losing worker made no progress, so its last poll predates the loader's commit.
+    assert _run(command, "--status") == {"done": 1, "waiting": 0, "failed": 0}
     assert pg.execute("SELECT source,text,attempts FROM radio.transcript").fetchall() == [
         ("nvidia", "other answer", 1)
     ]
