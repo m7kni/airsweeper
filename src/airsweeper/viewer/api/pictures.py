@@ -22,12 +22,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from airsweeper.picture_rules import MOST_EDGE, MOST_PIXELS, PNG, PPM
 from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
-from airsweeper.viewer.refresh.pictures import MOST_EDGE, MOST_PIXELS, PPM
 from airsweeper.viewer.settings import Root
-from airsweeper.web.message_feed import PNG
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Mapping

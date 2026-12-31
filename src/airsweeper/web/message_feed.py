@@ -11,11 +11,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from airsweeper import listen_sondes, listen_store
+from airsweeper.picture_rules import SATELLITE_CHECK, SATELLITE_VARIANTS, valid_satellite_picture
 
-PICTURES = {
-    "lrpt": ("meteor_m2-x_lrpt", "meteor_m2-x_lrpt_80k"),
-    "hrpt": ("meteor_hrpt", "metop_ahrpt", "fengyun3_ab_ahrpt", "fengyun3_c_ahrpt"),
-}
 SIGNALLING = {
     "orbcomm": {"sync": ("channel_hz",), "channel list": ("list_index",)},
     "inmarsat-c": {"bulletin": ("network_version", "frame", "signalling_channels", "services")},
@@ -27,9 +24,8 @@ CHECKS = {
     "m10": "Meteomodem checksum",
     "m20": "Meteomodem checksum",
     "sat-telemetry": "GEOSCAN CRC16",
-    **dict.fromkeys(PICTURES, "CCSDS Reed-Solomon (255,223)"),
+    **dict.fromkeys(SATELLITE_VARIANTS, SATELLITE_CHECK),
 }
-PNG = re.compile(r"[a-f0-9]{64}\.png")
 _APP_ID = int.from_bytes(b"ASMR", "big")
 _SCHEMA = f"""
 PRAGMA application_id={_APP_ID};
@@ -93,20 +89,15 @@ def _number(value):
 
 
 def _readings(mode, data, variant, position):
-    if mode in PICTURES:
-        if variant not in PICTURES[mode] or set(data) - _WINDOW - {
-            "variant",
-            "image",
-            "width",
-            "height",
-            "frames_in_run",
-        }:
+    if mode in SATELLITE_VARIANTS:
+        if set(data) - _WINDOW - {"variant", "image", "width", "height", "frames_in_run"}:
             return None
-        if not PNG.fullmatch(data["image"]):
+        frames = data["frames_in_run"]
+        if not valid_satellite_picture(mode, variant, data["image"], frames):
             return None
-        fields = {key: data[key] for key in ("width", "height", "frames_in_run")}
-        if all(type(n) is int and n > 0 for n in fields.values()) and fields["frames_in_run"] >= 3:
-            return fields
+        width, height = data["width"], data["height"]
+        if all(type(n) is int and n > 0 for n in (width, height)):
+            return {"width": width, "height": height, "frames_in_run": frames}
         return None
     if mode in SIGNALLING:
         names = SIGNALLING[mode][variant]
