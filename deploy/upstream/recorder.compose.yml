@@ -20,7 +20,8 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    tmpfs: ["/tmp:mode=1777"]
+    # Continuous recording uses Airspy or synthetic input, not the SDRplay launcher.
+    tmpfs: ["/tmp:mode=1777,noexec,nodev,nosuid"]
     stop_grace_period: 1m
     labels:
       com.centurylinklabs.watchtower.enable: "${RECORDER_WATCHTOWER_ENABLE:-false}"

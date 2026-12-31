@@ -11,6 +11,8 @@ from types import FrameType
 
 KIT = Path(os.environ.get("AIRSWEEPER_DECODER_DIR") or "/decoders") / "sdrplay"
 SOURCE = Path(__file__).parent / "play"
+MODULE_ROOT = Path("/run/airsweeper-modules")
+MODULE = "libsdrPlaySupport.so"
 
 
 def build(kit: Path, modules: Path) -> None:
@@ -34,7 +36,7 @@ def build(kit: Path, modules: Path) -> None:
             "-lsdrplay_api",
             "-lSoapySDR",
             "-o",
-            modules / "libsdrPlaySupport.so",
+            modules / MODULE,
         ],
         timeout=180,
         check=True,
@@ -87,6 +89,26 @@ def supervise(kit: Path, modules: Path, args: list[str]) -> int:
             "Missing SDRplay service, headers or library in the decoder folder (default /decoders/sdrplay)"
         )
     build(kit, modules)
+    # A successful link on noexec still leaves SoapySDR unable to map the
+    # module. Check in a disposable process before starting the vendor API.
+    try:
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import ctypes, sys; ctypes.CDLL(sys.argv[1])",
+                modules / MODULE,
+            ],
+            timeout=5,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except subprocess.SubprocessError:
+        sys.exit(
+            f"Cannot load SDRplay module: check the API library and mount a private tmpfs "
+            f"with exec (not noexec) at {MODULE_ROOT}"
+        )
     with subprocess.Popen(
         [service],
         env={**os.environ, "LD_LIBRARY_PATH": str(kit / "lib")},
@@ -127,7 +149,9 @@ def main(args: list[str], kit: Path = KIT) -> int:
     signal.signal(signal.SIGINT, interrupted)
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        with tempfile.TemporaryDirectory(prefix="soapy-") as modules:
+        # Plain docker run can still use its ordinary temporary directory.
+        root = MODULE_ROOT if MODULE_ROOT.is_dir() else None
+        with tempfile.TemporaryDirectory(prefix="soapy-", dir=root) as modules:
             return supervise(kit, Path(modules), args)
     except OSError, subprocess.SubprocessError:
         sys.exit("Cannot start SDRplay: check the service, API kit and image architecture")

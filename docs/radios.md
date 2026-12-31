@@ -101,6 +101,14 @@ stream_args = { "remote:mtu" = 1400, "remote:window" = 65536 }
 
 The container image built from this checkout includes the patched HackRF module. For local SDRplay, follow [Add the SDRplay API](extra-decoders.md#add-the-sdrplay-api) to supply your own copy of the official kit and read its licence. Install from the local kit with networking disabled. Nothing is installed on the host. Mount the kit read-only and keep the receiving container offline by default. The container does not start the vendor service until you opt in after accepting the licence.
 
+The radio [Compose file](https://github.com/m7kni/airsweeper/blob/main/compose.yml) keeps the system read-only and `/tmp` non-executable. Linux can build the SDRplay module on a `noexec` mount but cannot load it there. If you see `Cannot load SDRplay module`, check the kit library and the receiving service's `tmpfs` list. For the default container user, keep the `/tmp` entry and add this separate entry if missing:
+
+```yaml
+- /run/airsweeper-modules:uid=10001,gid=10001,mode=0700,size=8m,exec,nodev,nosuid
+```
+
+Recreate the container. The launcher checks that the module loads before starting the service. This mount was tested with an invented shared library, not a radio.
+
 HackRF is receive only; airsweeper does not transmit. A powered aerial feed can damage another radio on a splitter. Keep aerial power off. On each open, airsweeper asks HackRF and SDRplay to switch it off and checks the reply. If the check fails, reception stops. Do not bypass it.
 
 For HackRF use `driver = "soapy"`, `soapy_driver = "hackrf"` and `allowed_drivers = ["hackrf"]`. The stock SoapyHackRF module can report the requested setting even after a failed write. It is refused. The image's module confirms a successful power-off write through `airsweeper_bias_off_verified`. The receiver keeps the amplifier off and records native CS8, two bytes per IQ pair. A new capture attempt after a driver failure reopens the selected device.
@@ -253,7 +261,7 @@ RUN git clone --depth 1 --branch v1.0.10 https://github.com/airspy/airspyone_hos
 RUN sed -i 's/RAW_BUFFER_COUNT (8)/RAW_BUFFER_COUNT (128)/' /src/libairspy/src/airspy.c && grep -q 'COUNT (128)' /src/libairspy/src/airspy.c
 RUN cmake -S /src/libairspy -B /build -DCMAKE_BUILD_TYPE=Release && cmake --build /build && cmake --install /build
 
-FROM ghcr.io/rknightion/airsweeper:latest
+FROM ghcr.io/m7kni/airsweeper:main
 USER root
 COPY --from=airspy /usr/local/lib/ /opt/airspy/
 ENV LD_LIBRARY_PATH=/opt/airspy
