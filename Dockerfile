@@ -140,11 +140,12 @@ case "$TARGETARCH" in
     arm64) machine=aarch64 ;;
     *) echo 'unsupported decoder architecture' >&2; exit 1 ;;
 esac
-plugins=root/usr/lib/$machine-linux-gnu/satdump
+lib=/usr/lib/$machine-linux-gnu
 test -d root/usr/share/satdump
-test -d "$plugins"
+test -d "root$lib/satdump"
 ln -sT /opt/decoders/root/usr/share/satdump /usr/share/satdump
-ln -sT "/opt/decoders/$plugins" /usr/lib/satdump
+mkdir -p "$lib"
+ln -sT "/opt/decoders/root$lib/satdump" "$lib/satdump"
 mkdir /opt/decoders
 cp -a --no-preserve=ownership . /opt/decoders/
 chmod -R go-w,a-s /opt/decoders
