@@ -124,6 +124,11 @@ chunks = 2
     assert main(args) == 0
     (saved,) = (tmp_path / "recordings").glob("*.sigmf-meta")
     meta = read_meta(saved)
+    if mode == "pinned":
+        assert meta.format == "cf32_le"  # processed channel, not native samples
+    else:
+        assert meta.format == "ci16_le"
+        assert meta.full_scale == (4096 if mode == "roving" else 2048)
     assert meta.gain is None, "recorded a placeholder combined gain"
     assert meta.rf_chain and meta.rf_chain["gains"] == expected
     assert meta.rf_chain["agc"] is (mode == "roving") and "gain" not in meta.rf_chain

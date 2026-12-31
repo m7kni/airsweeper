@@ -105,7 +105,7 @@ def test_sweep_reuses_pair_and_saves_only_readback(
 
 def test_numeric_pass_gain_rejected_even_with_fixed_stages(tmp_path: Path) -> None:
     source = Receiver()
-    with pytest.raises(ConfigError, match="rfgr = 0 and ifgr = 40"):
+    with pytest.raises(ConfigError, match=r"gains = \{ rfgr = 0, ifgr = 40 \}"):
         sweep(tmp_path, source, replace(RADIO, gains=Reductions().stages()), gain=0)
     assert not source.choices
 

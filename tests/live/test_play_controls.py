@@ -56,7 +56,7 @@ allowed_drivers = ["sdrplay"]
 def test_refuse_overall_gain(service: TestClient, label: str) -> None:
     reply = service.post(f"/v1/radios/{label}/tune", json=CHANNEL | {"gain": 0})
     assert reply.status_code == 400, "numeric SDRplay gain must be refused before opening"
-    assert "rfgr = 0 and ifgr = 40" in reply.json()["error"]["message"]
+    assert "gains = { rfgr = 0, ifgr = 40 }" in reply.json()["error"]["message"]
     assert all(r["state"] == "free" for r in service.get("/v1/status").json()["radios"])
 
 
