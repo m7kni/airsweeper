@@ -53,6 +53,42 @@ def test_offline_mapping(pins, capsys, monkeypatch):
     assert decoder_upstream.main(["unknown"]) == 1
 
 
+# Independent build requirement from mbelib-neo's tools/ci-dependency-pins.env.
+PFFFT = "db95437f1deb7022cc5c551a35743e94635c6bf9e1124c6ab710a7ba727a7c09"
+PFFFT_URL = "https://codeload.github.com/arancormonk/pffft-neo/tar.gz/e8596da7ce2b28b325b3224bf95bcf88427aefbb"
+
+
+@pytest.mark.parametrize("program", ["dsd-fme-neo", "dsd-pool"])
+def test_pffft_build_dependency(program, capsys):
+    assert decoder_upstream.main([program]) == 0
+    sources = json.loads(capsys.readouterr().out)[program]["sources"]
+    assert sources.get("pffft-neo.tgz") == PFFFT, "missing pinned PFFFT source"
+
+
+@pytest.mark.parametrize("program", ["dsd-fme-neo", "dsd-pool"])
+@pytest.mark.parametrize("change", ["absent", "digest", "commit", "project", "filename"])
+def test_reject_missing_or_substituted_pffft(pins, program, change):
+    data = json.loads(pins.read_text())
+    archives = data["archives"]
+    archives["example.tgz"]["components"].append(program)
+    row = {"components": [program], "url": PFFFT_URL, "sha256": PFFFT}
+    archives["pffft-neo.tgz"] = row
+    pins.write_text(json.dumps(data))
+    assert decoder_upstream.main([program]) == 0
+    if change == "absent":
+        del archives["pffft-neo.tgz"]
+    elif change == "digest":
+        row["sha256"] = "0" * 64
+    elif change == "commit":
+        row["url"] = PFFFT_URL[:-1] + "0"
+    elif change == "project":
+        row["url"] = PFFFT_URL.replace("pffft-neo", "example")
+    else:
+        archives["other.tgz"] = archives.pop("pffft-neo.tgz")
+    pins.write_text(json.dumps(data))
+    assert decoder_upstream.main([program]) == 1
+
+
 def test_only_exact_debian_font_source(pins, capsys):
     name = "fonts-roboto_0~20170802.orig.tar.xz"
     url = f"https://deb.debian.org/debian/pool/main/f/fonts-roboto/{name}"
