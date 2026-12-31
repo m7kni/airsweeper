@@ -6,6 +6,7 @@ import threading
 from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import uvicorn
@@ -203,7 +204,11 @@ def main():
                         keyboard(desktop, url)
                     exercise(page, url, folder.root / STORE)
                     signal = page.request.get(url.rstrip("/") + SIGNAL).json()
-            with browser.new_context() as context, serve(folder, Web()) as url:
+            with (
+                patch.dict("os.environ", AIRSWEEPER_MESSAGES="", AIRSWEEPER_PICTURES=""),
+                browser.new_context() as context,
+                serve(folder, Web()) as url,
+            ):
                 page = context.new_page()
                 page.goto(url + "#/signal/1")
                 assert page.request.get(url.rstrip("/") + SIGNAL).json() == signal
@@ -214,6 +219,22 @@ def main():
                     page.get_by_role("heading", name="Conversations are not set up")
                 ).to_be_visible()
                 expect(page.get_by_role("search")).to_have_count(0)
+                main = page.get_by_role("main")
+                expect(main).to_contain_text("Calls in the viewer")
+                page.goto(url + "#/messages")
+                expect(main).to_contain_text("Messages and data")
+                expect(main).to_contain_text("Protocol reports")
+                expect(main.get_by_role("button", name="Filter")).to_have_count(0)
+                expect(page).to_have_url(url + "#/messages")
+                main.get_by_role("link", name="Back to Spectrum").click()
+                expect(page).to_have_url(url + "#/")
+                for route, heading in (
+                    ("unknown", "Unknown signals"),
+                    ("recordings", "Recordings"),
+                    ("types", "What airsweeper knows"),
+                ):
+                    page.goto(url + "#/" + route)
+                    expect(main.get_by_role("heading", name=heading, exact=True)).to_be_visible()
     print(
         "API and Chromium: both visit bounds, UTC rollover, history, feed revision, empty and disabled views, unchanged signal JSON and no audio passed"
     )
