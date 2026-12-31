@@ -10,13 +10,16 @@ import sys
 from base64 import b64encode
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from airsweeper.config import Radio, check_sdrplay_gain, is_sdrplay
+
 if TYPE_CHECKING:
     from airsweeper.agent_pool import Pool
-    from airsweeper.config import Radio
+    from airsweeper.roving import Watchlist
     from airsweeper.sources.recording_session import RecordingSession
     from airsweeper.sources.session import SessionConfig, SourceSession
 
@@ -26,13 +29,39 @@ def _say(**fields: object) -> None:
     sys.stdout.flush()
 
 
-def _roam(args: argparse.Namespace, folder: Path, pool: Pool | None) -> None:
-    from airsweeper.roving import load_watchlist, run_watchlist, sweep
+def _agent_radio(radio: Radio) -> Radio:
+    """An agent has no sweep gain search. Select stages before opening the stream."""
+    check_sdrplay_gain(radio, radio.gain)
+    if not is_sdrplay(radio):
+        return radio
+    defaults = {"rfgr": 0.0} if radio.agc else {"rfgr": 0.0, "ifgr": 40.0}
+    return replace(radio, gains=radio.gains or defaults, bias_t=False)
+
+
+def _watchlist(path: Path, pool: Pool) -> Watchlist:
+    from airsweeper.roving import load_watchlist
+
+    plan = load_watchlist(path)
+    for tuner in plan.tuner:
+        radio = pool.known.get(tuner.label)
+        if radio is None or tuner.label == pool.pinned:
+            continue
+        check_sdrplay_gain(radio, tuner.gain)
+        for watch in plan.watch:
+            if watch.allows(tuner):
+                check_sdrplay_gain(radio, watch.gain)
+    return plan
+
+
+def _roam(
+    args: argparse.Namespace, folder: Path, pool: Pool | None, plan: Watchlist | None
+) -> None:
+    from airsweeper.roving import run_watchlist, sweep
 
     if pool is None:
         results = run_watchlist(args.roving, folder, args.carrier_hz)
     else:
-        plan = load_watchlist(args.roving)
+        assert plan is not None
         results = sweep(
             plan.watch,
             lambda: pool.tuners(plan.tuner),
@@ -104,9 +133,9 @@ def _commands(continuous: bool) -> Iterator[str | None]:
             yield line.decode()
 
 
-def _control(stream: RecordingSession, folder: Path, continuous: bool) -> None:
+def _control(stream: RecordingSession, folder: Path, radio: Radio | None) -> None:
     end = 0
-    for line in _commands(continuous):
+    for line in _commands(radio is not None):
         if line is None:
             chunk = next(stream)
             end = chunk.first + chunk.iq.size
@@ -121,7 +150,10 @@ def _control(stream: RecordingSession, folder: Path, continuous: bool) -> None:
                     chunk = next(stream)
                     end = chunk.first + chunk.iq.size
             case ["gain", gain]:
-                stream.set_gain(float(gain))
+                value = float(gain)
+                if radio is not None:
+                    check_sdrplay_gain(radio, value)
+                stream.set_gain(value)
             case ["tune", centre]:
                 stream.retune(int(centre))
             case ["record"]:
@@ -148,6 +180,10 @@ def run(args: argparse.Namespace, folder: Path, radios: Sequence[Radio] = ()) ->
     from airsweeper.sources.synthetic import Synthetic
     from airsweeper.sources.synthetic_session import SyntheticStream
 
+    if args.configured and args.gain is not None:
+        for candidate in radios:
+            if not args.radio or candidate.label == args.radio:
+                check_sdrplay_gain(candidate, args.gain)
     if args.control_dsn_file is not None or args.slot is not None or args.spool is not None:
         if not args.control_dsn_file or not args.slot or args.slot < 1:
             raise ValueError("viewer control needs --control-dsn-file and a positive --slot")
@@ -179,18 +215,19 @@ def run(args: argparse.Namespace, folder: Path, radios: Sequence[Radio] = ()) ->
         raise ValueError("--packed-real requires --synthetic and --pinned")
     if args.synthetic and (args.radio or args.discover):
         raise ValueError("--radio and --discover require --configured")
-    pool = Pool(radios, args.radio or "") if args.configured else None
+    pool = Pool([_agent_radio(r) for r in radios], args.radio or "") if args.configured else None
     if pool and args.discover:
         if args.pinned or args.roving or args.radio:
             raise ValueError("--discover cannot be combined with a tuning")
         for item in pool.inventory():
             _say(**item)
         return
+    plan = _watchlist(args.roving, pool) if pool and args.roving else None
     folder.mkdir(parents=True, exist_ok=True)
     if args.roving and not args.pinned:
         if args.radio:
             raise ValueError("set roving labels in the watchlist")
-        _roam(args, folder, pool)
+        _roam(args, folder, pool, plan)
         return
     if pool and not args.radio:
         raise ValueError("--configured needs --radio LABEL for this operation")
@@ -198,6 +235,8 @@ def run(args: argparse.Namespace, folder: Path, radios: Sequence[Radio] = ()) ->
     rate = (
         args.rate_hz if args.rate_hz is not None else (radio.rate_hz if radio else 0) or 2_400_000
     )
+    # As in the recorder, staged settings replace the scalar session request.
+    # Claimed reads back the applied gain for pinned and recorded chunks.
     gain = (
         args.gain
         if args.gain is not None
@@ -228,7 +267,7 @@ def run(args: argparse.Namespace, folder: Path, radios: Sequence[Radio] = ()) ->
                 raise ValueError("pinned channel outside usable bandwidth")
             if args.roving:
                 with ThreadPoolExecutor(1) as workers:
-                    sweep = workers.submit(_roam, args, folder, pool)
+                    sweep = workers.submit(_roam, args, folder, pool, plan)
                     _pin(args, folder, config, receiver, radio)
                     sweep.result()
             else:
@@ -246,7 +285,7 @@ def run(args: argparse.Namespace, folder: Path, radios: Sequence[Radio] = ()) ->
             max_bytes=limit if args.history_bytes is None else args.history_bytes,
         )
         try:
-            _control(stream, folder, radio is not None)
+            _control(stream, folder, radio)
         finally:
             stream.stop()
     finally:

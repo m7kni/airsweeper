@@ -60,6 +60,29 @@ def test_bad_reductions(setting: str, tmp_path: Path) -> None:
         config.load(path)
 
 
+@pytest.mark.parametrize("radio", [LOCAL, REMOTE])
+def test_generic_soapy_cannot_bypass_isolation(radio: str, tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    alias = radio.replace('driver = "sdrplay"', 'driver = "soapy"', 1)
+    path.write_text(alias + "gain=0")
+    with pytest.raises(config.ConfigError) as error:
+        config.load(path)
+    migration(str(error.value))
+    path.write_text(alias)
+    with pytest.raises(config.ConfigError, match="separate process"):
+        config.load(path)
+
+
+def test_discovered_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "config.toml").write_text('[[pass]]\nname="quick"\ngain=0')
+    monkeypatch.setattr(sources, "discover", lambda problems: [config.Radio("test", "sdrplay")])
+    monkeypatch.setattr(sources, "describe", lambda *a, **kw: pytest.fail("probed a receiver"))
+    assert cli.main(["plan", "--data", str(tmp_path)]) != 0
+    migration(capsys.readouterr().err)
+
+
 @pytest.mark.parametrize("where", ["start", "tuner", "watch", "duo"])
 def test_before_open(
     where: str, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
@@ -73,7 +96,7 @@ def test_before_open(
         text = (
             tuner + tuner.replace('"test"', '"other"') + 'channel=1\n[[pass]]\nname="quick"\ngain=0'
         )
-        args = ["record-duo", "--out", str(tmp_path)]
+        args = ["record-duo", "--pass", "quick", "--out", str(tmp_path)]
     elif where != "start":
         path = tmp_path / "watch.toml"
         path.write_text(f"""[[tuner]]

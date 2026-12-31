@@ -376,6 +376,7 @@ def _check(config: Config) -> None:
             raise ConfigError(
                 "set a positive acq_scale_factor and non-negative attenuation_db together"
             )
+        check_sdrplay_plan(radio, config.passes)
         _check_gain(radio.gain, {"auto"})
         _check_front_end(radio)
         _check_soapy(radio)
@@ -386,6 +387,35 @@ def _check(config: Config) -> None:
         if any(low >= high for low, high in plan.ranges_mhz):
             raise ConfigError(f"pass {plan.name}: a range must run from low to high")
         _check_gain(plan.gain, {"", "auto"})
+
+
+SDRPLAY_GAIN_ERROR = (
+    "SDRplay does not accept a single numeric gain. Remove it and start with "
+    "gains = { rfgr = 0, ifgr = 40 } on the radio (RF step and IF reduction in dB). "
+    "With IF AGC, omit ifgr."
+)
+
+
+def is_sdrplay(radio: Radio) -> bool:
+    """Recognise local and remote selectors without granting permission to load a module."""
+    return (
+        radio.driver == "sdrplay"
+        or radio.soapy_driver == "sdrplay"
+        or (radio.soapy_driver == "remote" and radio.device_args.get("remote:driver") == "sdrplay")
+    )
+
+
+def check_sdrplay_gain(radio: Radio, gain: str | float | None) -> None:
+    """Reject a combined user gain before an automatic or inherited choice becomes numeric."""
+    if is_sdrplay(radio) and gain not in (None, "", "auto"):
+        raise ConfigError(SDRPLAY_GAIN_ERROR)
+
+
+def check_sdrplay_plan(radio: Radio, passes: tuple[PassPlan, ...]) -> None:
+    """Any pass may be assigned to this configured or discovered receiver."""
+    check_sdrplay_gain(radio, radio.gain)
+    for plan in passes:
+        check_sdrplay_gain(radio, plan.gain)
 
 
 def check_ka9q(radio: Radio) -> None:
@@ -414,7 +444,7 @@ def _check_front_end(radio: Radio) -> None:
         raise ConfigError(f"{where}: antenna_port cannot be less than 0")
     if radio.ppm is not None and not math.isfinite(radio.ppm):
         raise ConfigError(f"{where}: ppm must be finite")
-    if radio.gains and radio.agc:
+    if radio.gains and radio.agc and not is_sdrplay(radio):
         raise ConfigError(f"{where}: gains cannot be combined with agc")
     if (
         radio.driver == "rtlsdr"
@@ -425,10 +455,16 @@ def _check_front_end(radio: Radio) -> None:
     if radio.bias_t:
         raise ConfigError(f"{where}: keep antenna power off (bias_t=false)")
     if radio.driver == "sdrplay":
-        if radio.gains and set(radio.gains) != {"rfgr", "ifgr"}:
+        if radio.agc and radio.gains.keys() - {"rfgr"}:
+            raise ConfigError(f"{where}: IF AGC allows only rfgr, not fixed ifgr")
+        if not radio.agc and radio.gains and set(radio.gains) != {"rfgr", "ifgr"}:
             raise ConfigError(f"{where}: set both rfgr and ifgr gain reductions")
-        if any(not float(value).is_integer() or value < 0 for value in radio.gains.values()):
-            raise ConfigError(f"{where}: gain reductions must be non-negative integers")
+        if (step := radio.gains.get("rfgr")) is not None and (not step.is_integer() or step < 0):
+            raise ConfigError(f"{where}: rfgr must be a non-negative integer step")
+        if (db := radio.gains.get("ifgr")) is not None and (
+            not db.is_integer() or not 20 <= db <= 59
+        ):
+            raise ConfigError(f"{where}: ifgr must be a whole number from 20 to 59 dB")
         if radio.device_args.get("mode") == "DT":
             if radio.rate_hz > 2_000_000 or (radio.bandwidth_hz or 0) > 1_536_000:
                 raise ConfigError(f"{where}: above 2 MS/s or 1.536 MHz use one tuner (mode ST)")
@@ -486,7 +522,7 @@ def _check_soapy(radio: Radio) -> None:
             raise ConfigError(
                 f"{where}: sdrplay requires an explicit local or remote sdrplay module"
             )
-    elif driver == "sdrplay" or remote_play:
+    elif is_sdrplay(radio):
         raise ConfigError(f"{where}: soapy_driver sdrplay needs a separate process")
     if any("bias" in key.lower() for key in radio.device_args):
         raise ConfigError(f"{where}: antenna power must stay off")
