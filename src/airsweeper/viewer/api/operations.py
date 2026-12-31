@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
+from dataclasses import asdict
 from datetime import timedelta
+from pathlib import Path
 
 from psycopg import errors
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from airsweeper import duo_control
 from airsweeper.heartbeats import Capabilities, Heartbeat, Registration
 from airsweeper.viewer import operations, redecode
 from airsweeper.viewer.api.changes import body, tables
@@ -56,7 +61,39 @@ async def fleet(request: Request) -> JSONResponse:
                         "health": state.health(now=now, timeout=timedelta(seconds=10)),
                     }
                 )
-    return JSONResponse({"radios": radios, "writable": bool(request.app.state.settings.edit_dsn)})
+    result = {"radios": radios, "writable": bool(request.app.state.settings.edit_dsn)}
+    if folder := os.getenv("AIRSWEEPER_DUO_CONTROL"):
+        try:
+            state = await asyncio.to_thread(duo_control.control, Path(folder))
+        except OSError, ValueError:
+            state = None
+        result["duo"] = asdict(state) if state else None
+    return JSONResponse(result)
+
+
+async def assign_duo(request: Request) -> JSONResponse:
+    """Queue a preconfigured receiver profile, never arbitrary tuning parameters."""
+    folder = os.getenv("AIRSWEEPER_DUO_CONTROL")
+    if not folder or not request.app.state.settings.edit_dsn:
+        raise Problem("read_only", "RSPduo control is not enabled.", 403)
+    data = await body(request)
+    if (
+        set(data) != {"revision", "mode"}
+        or not isinstance(data["revision"], str)
+        or data["mode"] not in duo_control.MODES
+    ):
+        raise Problem("bad_assignment", "Choose an available RSPduo mode.")
+    try:
+        state = await asyncio.to_thread(
+            duo_control.control, Path(folder), data["revision"], data["mode"]
+        )
+    except OSError, ValueError:
+        state = None
+    if not state:
+        raise Problem(
+            "stale_assignment", "Mode unavailable or recorder changed. Refresh radios.", 409
+        )
+    return JSONResponse({"revision": state.revision})
 
 
 async def assign(request: Request) -> JSONResponse:
@@ -128,6 +165,7 @@ async def change(request: Request) -> JSONResponse:
 routes = [
     Route("/operations/radios", fleet),
     Route("/operations/radios", assign, methods=["POST"]),
+    Route("/operations/duo", assign_duo, methods=["POST"]),
     Route("/operations/queues", queues),
     Route("/operations/jobs/{id:uuid}", change, methods=["POST"]),
 ]
