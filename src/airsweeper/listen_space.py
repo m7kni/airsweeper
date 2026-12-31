@@ -13,8 +13,19 @@ from airsweeper.listen.decoder import capture
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_space"
-VERSION = 3
+VERSION = 4
 MODES = ("orbcomm", "inmarsat-c", "iridium", "sat-telemetry", "lrpt", "hrpt")
+
+# gr_satellites and SatDump sometimes stop working without exiting. Offline, SatDump
+# needs a minute even for a short input, so do not shorten the limit for one try.
+_TRY_SECONDS = 150
+_TRIES = 6
+# iridium-extractor reserved 7.5 GiB on 24 processors, whatever its arenas and threads.
+_MEMORY_GIB = {"iridium-extractor": 16}
+
+
+class ReaderTimeout(ReaderError):
+    """A satellite tool reached its time limit on every try."""
 
 
 # The toolkit imports tables beside its parser. In isolated mode add only that
@@ -33,18 +44,43 @@ def _parse(args, work, data):
     return _run(["python3", "-I", "-c", _PARSER, str(parser), *args[1:]], work, data)
 
 
-def _run(args, work, data=None, *, restarted=False):
-    try:
-        done = capture(
-            args,
-            cwd=work,
-            input=data,
-            timeout=150,
-            GR_SATELLITES_SUBMIT_TLM="no",
-            restarted=restarted,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ReaderError("satellite decoder failed") from exc
+def _clear(work, keep):
+    """Remove what a stopped tool left behind, so that a later try cannot read it."""
+    for path in work.iterdir():
+        if path.name in keep:
+            continue
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+
+
+def _run(args, work, data=None):
+    """Run one tool, starting it again only after a timeout. Every other failure is final."""
+    keep = {path.name for path in work.iterdir()}
+    for left in reversed(range(_TRIES)):
+        try:
+            done = capture(
+                args,
+                cwd=work,
+                input=data,
+                timeout=_TRY_SECONDS,
+                restarted=left < _TRIES - 1,
+                memory_gib=_MEMORY_GIB.get(args[0], 4),
+                GR_SATELLITES_SUBMIT_TLM="no",
+                # GNU Radio runs a thread per block. Without these, the address space it
+                # reserves grows with the processors until a thread cannot start, and
+                # then the tool can wait for that thread for ever.
+                MALLOC_ARENA_MAX="2",
+                OPENBLAS_NUM_THREADS="1",
+            )
+            break
+        except subprocess.TimeoutExpired as exc:
+            if not left:
+                raise ReaderTimeout("satellite decoder timed out") from exc
+            _clear(work, keep)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ReaderError("satellite decoder failed") from exc
     output = done.stdout + done.stderr
     # SatDump 2.0 logs exceptions despite exiting zero. The 1.x offline
     # command also exits zero when a pipeline is missing from the build.
@@ -231,8 +267,6 @@ def read(iq, rate, mode, *, centre=1624500000, norad=None, output=None):
                 str(rate),
                 "--kiss_out",
                 str(target),
-                "--dump_path",
-                tmp,
             ]
             _run(args, work)
             # Preserve the normal wide-deviation run. A narrow 1200 baud
@@ -259,21 +293,7 @@ def read(iq, rate, mode, *, centre=1624500000, norad=None, output=None):
             yield from pictures(work, source, mode, params, len(iq) / rate, output=output)
             return
         if mode == "orbcomm":
-            # Replay the closed input once after a timeout. A killed pipeline
-            # can leave a partial frame file, so never reuse its output folder.
-            for retry in (False, True):
-                work = Path(tmp) / ("retry" if retry else "first")
-                work.mkdir(mode=0o700)
-                try:
-                    _run(
-                        _satdump_pipeline_args("orbcomm_stx", source, work, params),
-                        work,
-                        restarted=retry,
-                    )
-                    break
-                except ReaderError as exc:
-                    if retry or not isinstance(exc.__cause__, subprocess.TimeoutExpired):
-                        raise
+            _run(_satdump_pipeline_args("orbcomm_stx", source, work, params), work)
         elif mode == "inmarsat-c":
             _run(
                 [

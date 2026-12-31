@@ -18,6 +18,14 @@ from airsweeper import telemetry
 from . import bundles, decode, parse, progress, store
 
 
+class ReadersFailed(ValueError):
+    """Carry the reader names of the plan and the error classes, never a message."""
+
+    def __init__(self, errors):
+        super().__init__("reader failed")
+        self.readers = sorted({(request.decoder, reason) for request, reason in errors.items()})
+
+
 def hook(spec):
     module, name = spec.split(":")
     return getattr(importlib.import_module(module), name)
@@ -67,7 +75,10 @@ def record(cfg, entry, folder, target, *, journal=None):
                 decoding = replace(work, folder=journal, checkpoint=True, raise_scan_errors=True)
             rows, errors, seconds, checksum = processor(decoding, task.token)
             if errors:
-                raise ValueError("reader failed")
+                failed = ReadersFailed(errors)
+                for name, reason in failed.readers:
+                    task.reader_failed(name, reason)
+                raise failed
             if journal:
                 for name in ("marks", "checks", "audio"):
                     if (journal / name).is_dir():
@@ -215,11 +226,17 @@ def failure_report(error):
         }
     ):
         message = error.args[0]
-    return {
+    report = {
         "error": type(error).__name__,
         "message": message,
         "traceback": detail["exception.stacktrace"],
     }
+    if isinstance(error, ReadersFailed):
+        report["readers"] = [
+            {"reader": name, "error": telemetry._failure(reason)["exception.type"]}
+            for name, reason in error.readers
+        ]
+    return report
 
 
 if __name__ == "__main__":

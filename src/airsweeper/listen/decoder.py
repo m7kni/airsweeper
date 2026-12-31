@@ -105,8 +105,9 @@ def stop_group(pid: int) -> None:
         os.killpg(pid, SIGKILL)
 
 
-def _execute(command, *, timeout, input, **kwargs):
-    with subprocess.Popen(launcher(command, timeout), start_new_session=True, **kwargs) as child:
+def _execute(command, *, timeout, input, memory_gib=4, **kwargs):
+    launch = launcher(command, timeout, memory_gib=memory_gib)
+    with subprocess.Popen(launch, start_new_session=True, **kwargs) as child:
         try:
             stdout, stderr = child.communicate(input, timeout=timeout)
         except subprocess.TimeoutExpired as error:
@@ -141,7 +142,7 @@ def run_program(
             job.child(command[0], time.monotonic() - began, code, restarted=restarted)
 
 
-def capture(command, *, timeout, cwd=None, input=None, restarted=False, **settings):
+def capture(command, *, timeout, cwd=None, input=None, restarted=False, memory_gib=4, **settings):
     """Collect a reader's output in its private workspace, creating one for pipe-only tools."""
     with TemporaryDirectory() if cwd is None else nullcontext(cwd) as folder:
         return run_program(
@@ -154,6 +155,7 @@ def capture(command, *, timeout, cwd=None, input=None, restarted=False, **settin
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             restarted=restarted,
+            memory_gib=memory_gib,
         )
 
 

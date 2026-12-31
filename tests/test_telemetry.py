@@ -973,7 +973,7 @@ def test_cluster_label(receiver, monkeypatch):
     )
 
 
-def test_orbcomm_timeout_restarts_once_in_fresh_directory(receiver, monkeypatch):
+def test_orbcomm_timeout_restarts_without_partial_output(receiver, monkeypatch):
     import subprocess
     from pathlib import Path
 
@@ -1004,11 +1004,11 @@ def test_orbcomm_timeout_restarts_once_in_fresh_directory(receiver, monkeypatch)
         assert attempts == [iq.tobytes()] * 2
         with pytest.raises(ReaderError):
             list(listen_space.read(iq, 96000, "orbcomm"))
-        assert len(attempts) == 4
+        assert len(attempts) == 8
         failure = subprocess.CalledProcessError(1, "satdump")
         with pytest.raises(ReaderError):
             list(listen_space.read(iq, 96000, "orbcomm"))
-        assert len(attempts) == 5
+        assert len(attempts) == 9
     job.finish()
     ot.shutdown()
     _, _, metrics = signals(receiver)
@@ -1022,5 +1022,25 @@ def test_orbcomm_timeout_restarts_once_in_fresh_directory(receiver, monkeypatch)
                 a.key == "radio.command" and a.value.string_value == "satdump" for a in p.attributes
             )
         )
-        == 2
+        == 6
     )
+
+
+def test_failed_reader_is_named_with_its_class_only(receiver):
+    ot.init("example", decoders=["packet-orbcomm"])
+    job = ot.start()
+    job.reader_failed("packet-orbcomm", "ReaderTimeout")
+    job.reader_failed("secret-reader", "secret text")
+    job.finish()
+    ot.shutdown()
+    logs, _, _ = signals(receiver)
+    assert all(b"secret" not in body for _, body in receiver)
+    failed = [
+        {a.key: a.value.string_value for a in r.attributes}
+        for r in logs
+        if r.body.string_value == "reader_error"
+    ]
+    assert [(f["radio.decoder"], f["radio.reason"]) for f in failed] == [
+        ("packet-orbcomm", "ReaderTimeout"),
+        ("other", "Error"),
+    ]

@@ -2493,7 +2493,8 @@ stop or timeout sends SIGKILL and waits. Both deadlines still apply after
 sealing. A publication error gets at most five tries with waits of one, two,
 four and eight seconds. The worker holds the ordinal lock throughout.
 A child reports an exception class in `error.json`. This means error
-immediately. A SIGKILL with an increased cgroup v2 oom_kill counter also means
+immediately. If readers failed, `readers` in that file names each one and its
+error class, without any received content. A SIGKILL with an increased cgroup v2 oom_kill counter also means
 error unless stopped deliberately. Use an isolated cgroup and disable group
 kills. The counter alone cannot distinguish simultaneous independent kills.
 Other unreported exits count towards three crashes, including timed out decodes.
