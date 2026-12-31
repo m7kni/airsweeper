@@ -2,11 +2,14 @@
 
 import asyncio
 import hashlib
-from datetime import timedelta
+from datetime import date, timedelta
+from functools import partial
 
 import pytest
 from psycopg import AsyncConnection, AsyncCursor, AsyncServerCursor
+from psycopg.types.json import Jsonb
 
+from airsweeper import listen_replace, listen_search, listen_store
 from airsweeper.harvest import leases, replica
 from airsweeper.viewer import embedding, export, joined, migrate, paging, receptions
 from airsweeper.viewer.api import calls, collections, messages, resolve
@@ -413,6 +416,153 @@ def test_copy_mark_work(postgres) -> None:
         == [("ok", "invented.mp3", False)] * 3
     )
     assert after - before < 500, "copy marks read unrelated events"
+
+
+# Rows read from the event tables. Compare two readings in one transaction: the
+# first one can still hold counts from the setup.
+_EVENT_ROWS = """SELECT sum(seq_tup_read+coalesce(idx_tup_fetch,0)) FROM pg_stat_xact_user_tables
+    WHERE schemaname='radio' AND relname ~ '^(hot_event|frame|archived_fact)'"""
+
+
+def _event_rows(pg, work) -> int:
+    with pg.transaction():
+        [(before,)] = pg.execute(_EVENT_ROWS).fetchall()
+        work()
+        [(after,)] = pg.execute(_EVENT_ROWS).fetchall()
+    return after - before
+
+
+def _new_calls(pg, count: int) -> list[tuple[int, str]]:
+    """Add call events after the monthly fixture, without their call rows."""
+    pg.execute(
+        """INSERT INTO event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,
+                          protocol_id,decoder_id,kind,checked,encrypted)
+        SELECT '2025-01-01Z',i,400000000,left(k,32)::uuid,decode(k,'hex'),1,1,1,'call','passed',false
+        FROM (SELECT i,encode(sha256(int8send(i)),'hex') k
+              FROM generate_series(40000,40000+%s-1) i) a""",
+        (count,),
+    )
+    pg.execute("ANALYZE hot_event")
+    return pg.execute(
+        "SELECT id,event_key FROM event WHERE sample_start>=40000 ORDER BY sample_start"
+    ).fetchall()
+
+
+def test_member_change_work(postgres) -> None:
+    pg, _ = postgres
+    _monthly(pg)
+    ids = [event for event, _ in _new_calls(pg, 10)]
+    # This one is already the next day in London.
+    pg.execute("UPDATE event SET t='2025-06-30T23:30Z' WHERE id=%s", (ids[0],))
+    pg.execute(
+        """INSERT INTO call(event_id,status,observed_encrypted,observed_available,restricted)
+        SELECT unnest(%s::bigint[]),'ok',false,true,false""",
+        (ids,),
+    )
+    pg.execute("INSERT INTO conversations(id,version,reason,uncertain) VALUES ('example',1,'x',0)")
+    days = [(date(2025, 1, 1),), (date(2025, 7, 1),)]
+    work = {}
+    for name, statement, params in (
+        (
+            "insert",
+            """INSERT INTO conversation_members(conversation,ordinal,call)
+            SELECT 'example',o,i FROM unnest(%s::bigint[]) WITH ORDINALITY a(i,o)""",
+            (ids,),
+        ),
+        ("update", "UPDATE conversation_members SET speaker='example'", ()),
+        ("delete", "DELETE FROM conversation_members", ()),
+    ):
+        pg.execute("DELETE FROM dirty_day")
+        pg.execute("DELETE FROM regroup")
+        work[name] = _event_rows(pg, partial(pg.execute, statement, params))
+        assert pg.execute("SELECT day FROM dirty_day ORDER BY day").fetchall() == days
+    # A lost membership asks for its recording to be grouped again.
+    assert pg.execute("SELECT recording_id FROM regroup").fetchall() == [(1,)]
+    assert {name: rows for name, rows in work.items() if rows >= 500} == {}
+
+
+def test_arrived_call_reading_work(postgres) -> None:
+    pg, _ = postgres
+    _monthly(pg)
+    # Enough calls and encrypted events that a plain join reads the frame tables.
+    calls_given = _new_calls(pg, 5000)
+    arrived = calls_given[:100]
+    keys = [key for _, key in arrived]
+    saved = _event_rows(
+        pg,
+        partial(
+            pg.execute,
+            """INSERT INTO transcript(event_key,model,version,state,text,attempts,priority,settings,
+                                     run_started,source,digest)
+            SELECT k,'example','1','done','invented words',1,1,'{}',now(),'example','example'
+            FROM unnest(%s::text[]) k""",
+            (keys,),
+        ),
+    )
+    assert pg.execute("SELECT count(*) FROM document WHERE part='transcript'").fetchone() == (100,)
+    # Three of the calls that arrive are encrypted, and so are others that do not.
+    secret = [event for event, _ in arrived[:3] + calls_given[100::50]]
+    pg.execute("UPDATE hot_event SET encrypted=true WHERE id=ANY(%s)", (secret,))
+    pg.execute("ANALYZE hot_event; ANALYZE transcript", prepare=False)
+    work = _event_rows(
+        pg,
+        lambda: pg.execute(
+            """INSERT INTO call(event_id,status,observed_encrypted,observed_available,restricted)
+            SELECT unnest(%s::bigint[]),'ok',false,true,false""",
+            ([event for event, _ in arrived],),
+        ),
+    )
+    assert pg.execute("SELECT event_key FROM transcript ORDER BY event_key").fetchall() == sorted(
+        (key,) for _, key in arrived[3:]
+    )
+    assert pg.execute("SELECT count(*) FROM document WHERE part='transcript'").fetchone() == (97,)
+    assert saved < 1000, "saved readings read unrelated events"
+    assert work < 1000, "arriving calls read unrelated events"
+
+
+def test_saved_text_load_work(postgres) -> None:
+    pg, _ = postgres
+    _monthly(pg)
+    # Text from an earlier release, which a load puts back on its call.
+    keys = [listen_store._key("example", i) for i in range(2)]
+    pg.execute(
+        """INSERT INTO harvest_transcript(event_key,body,body_hash)
+        SELECT k,'invented words',md5(k)::uuid FROM unnest(%s::text[]) k""",
+        (keys,),
+    )
+    first, second = [
+        rid
+        for (rid,) in pg.execute(
+            """INSERT INTO recording(uid,path,start) VALUES
+            (md5('new 1')::uuid,'/invented/new1','2025-01-01Z'),
+            (md5('new 2')::uuid,'/invented/new2','2025-01-01Z') RETURNING id"""
+        )
+    ]
+    body = {"encrypted": 0, "observed_encrypted": False, "observed_available": True}
+
+    def reader() -> None:
+        call = listen_replace.Event(
+            keys[0], "example", "call", "2025-01-01T01:00:00Z", 400000000, body, {}
+        )
+        listen_replace.replace_reader(pg, first, 1, [call])
+
+    def sealed() -> None:
+        listen_replace._prepare(pg)
+        pg.execute(
+            """INSERT INTO pg_temp.incoming(uid,digest,rid,protocol,reader,version,kind,event_key,t,hz,v,f)
+            VALUES(%s,'example',%s,'example','example','1','call',%s,'2025-01-01T01:00:00Z',
+                   400000000,%s,'{}')""",
+            (keys[1][:32], second, keys[1], Jsonb(body)),
+        )
+        listen_search._replace_recording(pg, "example", second, "example", False)
+
+    work = {"reader": _event_rows(pg, reader), "sealed": _event_rows(pg, sealed)}
+    assert pg.execute(
+        """SELECT e.recording_id,d.text FROM document d JOIN event e ON e.id=d.event_id
+        WHERE e.recording_id=ANY(%s) ORDER BY 1""",
+        ([first, second],),
+    ).fetchall() == [(first, "invented words"), (second, "invented words")]
+    assert {name: rows for name, rows in work.items() if rows >= 500} == {}
 
 
 def test_saved_boundary_work(postgres) -> None:
