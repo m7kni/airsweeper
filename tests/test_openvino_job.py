@@ -1,6 +1,7 @@
 """Drive the command with invented tones, a disposable replica and a model process stand-in."""
 
 import json
+import os
 import select
 import subprocess
 import sys
@@ -47,15 +48,28 @@ def _reader(tmp_path: Path):
     program.write_text(
         f"#!{sys.executable}\n"
         + """
-import json, sys
+import json, os, select, sys
 from pathlib import Path
 marker=Path(sys.argv[-1]) / 'invocations'
+report=marker.with_name('selection')
+if report.exists():
+    report.write_text(json.dumps([os.getenv('CUDA_VISIBLE_DEVICES'), 'OTHER_SETTING' in os.environ]))
+if marker.with_name('absent').exists():
+    print('{"failure":"card"}',flush=True)
+    sys.exit(1)
 print('{"ready":true}',flush=True)
 while header:=sys.stdin.buffer.read(4):
     size=int.from_bytes(header,'little')
     assert size>0 and len(sys.stdin.buffer.read(size))==size
     with marker.open('a') as stream:
         print(sys.argv[-2],file=stream)
+    if '--nvidia' in sys.argv and marker.with_name('claimed').exists():
+        marker.with_name('claimed').write_bytes(b'1')
+        with marker.with_name('resume').open('rb') as resume:
+            assert select.select([resume], [], [], 65)[0] and resume.read(1) == b'1'
+    if marker.with_name('full').exists():
+        print('{"failure":"memory"}',flush=True)
+        sys.exit(1)
     if marker.with_name('hang').exists():
         sys.stdin.buffer.read(1)
     text='example gate' if sys.argv[-2]=='atc-whisper' else 'example dock'
@@ -102,6 +116,26 @@ def _run(command, *args):
     return json.loads(result.stdout.splitlines()[-1])
 
 
+def test_model_device_selection(postgres, tmp_path, monkeypatch):
+    command = _command(postgres, tmp_path, "marine-fm")
+    report = tmp_path / "selection"
+    report.touch()
+    monkeypatch.setenv("OTHER_SETTING", "invented")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
+    _run(command, "--backend", "nvidia")
+    assert json.loads(report.read_text()) == ["2", False], (
+        "NVIDIA selector lost or environment leaked"
+    )
+    _run(command, "--check", "1")
+    assert json.loads(report.read_text()) == [None, False]
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    _run(command, "--backend", "nvidia", "--check", "1")
+    assert json.loads(report.read_text()) == ["", False]
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
+    _run(command, "--backend", "nvidia", "--check", "1")
+    assert json.loads(report.read_text()) == [None, False]
+
+
 def test_job_writes_model_readings_and_check_is_read_only(postgres, tmp_path):
     pg, _ = postgres
     command = _command(postgres, tmp_path, "marine-fm", "military-am")
@@ -121,6 +155,69 @@ def test_job_writes_model_readings_and_check_is_read_only(postgres, tmp_path):
     assert check["atc-whisper"] == {"compared": 1, "words": 2, "edits": 1, "identical": 0}
     assert check["cohere-transcribe-2"]["identical"] == 1
     assert pg.execute("SELECT * FROM radio.transcript ORDER BY model").fetchall() == before
+
+
+def test_mixed_workers_claim_distinct_calls_and_keep_provenance(postgres, tmp_path):
+    pg, _ = postgres
+    command = _command(postgres, tmp_path, "marine-fm", "nfm", "military-am")
+    nvidia = [*command, "--backend", "nvidia"]
+    for name in ("claimed", "resume"):
+        os.mkfifo(tmp_path / name)
+    with (
+        (tmp_path / "claimed").open("r+b", buffering=0) as claimed,
+        (tmp_path / "resume").open("r+b", buffering=0) as resume,
+        subprocess.Popen(nvidia, stdout=subprocess.PIPE) as worker,
+    ):
+        try:
+            assert select.select([claimed], [], [], 20)[0]
+            assert claimed.read(1) == b"1"
+            assert _run(command) == {"done": 2, "waiting": 1, "failed": 0}
+            resume.write(b"1")
+            assert worker.wait(timeout=20) == 0
+        finally:
+            if worker.poll() is None:
+                resume.write(b"1")
+                worker.kill()
+                worker.wait(timeout=10)
+    before = pg.execute("SELECT * FROM radio.transcript_model ORDER BY model").fetchall()
+    assert _run(nvidia)["done"] == _run(command)["done"] == 3
+    assert pg.execute("SELECT * FROM radio.transcript_model ORDER BY model").fetchall() == before
+    assert pg.execute(
+        "SELECT model,source,version FROM radio.transcript ORDER BY model,source"
+    ).fetchall() == [
+        ("atc-whisper", "openvino", "openvino-int8-1"),
+        ("cohere-transcribe-2", "nvidia", "cohere-bf16-1"),
+        ("cohere-transcribe-2", "openvino", "openvino-int8-1"),
+    ]
+    assert (tmp_path / "invocations").read_text().splitlines() == [
+        "cohere-transcribe-2",
+        "cohere-transcribe-2",
+        "atc-whisper",
+    ]
+
+
+def test_nvidia_profile_leaves_airband_for_intel(postgres, tmp_path):
+    pg, _ = postgres
+    command = _command(postgres, tmp_path, "airband-am", "marine-fm")
+    config = tmp_path / "profile.toml"
+    config.write_text(f"""[speech]
+backend='nvidia'
+model='cohere-transcribe-2-nano'
+dsn_file='{command[4]}'
+root=['{command[6]}']
+python='{command[8]}'
+models='{command[10]}'
+""")
+    args = [sys.executable, "-m", "airsweeper", "listen", "transcribe", "--config", str(config)]
+    assert _run(args) == {"done": 1, "waiting": 1, "failed": 0}
+    assert _run(command, "--model", "cohere-transcribe-2-nano")["done"] == 2
+    assert (tmp_path / "invocations").read_text().splitlines() == [
+        "cohere-transcribe-2-nano",
+        "atc-whisper",
+    ]
+    pg.execute("SELECT pg_advisory_lock(119323303)")
+    refused = subprocess.run(command, timeout=15, capture_output=True, check=False)
+    assert refused.returncode != 0 and b"older transcription worker" in refused.stderr
 
 
 def test_openvino_profile(postgres, tmp_path):
@@ -200,6 +297,26 @@ def test_replica_watcher_delays_timeout(postgres, tmp_path):
             watcher.wait(timeout=10)
 
 
+def test_card_errors_leave_attempts_for_another_worker(postgres, tmp_path):
+    pg, _ = postgres
+    command = _command(postgres, tmp_path, "nfm")
+    for fault, diagnostic in (("absent", "NVIDIA card"), ("full", "card memory")):
+        marker = tmp_path / fault
+        marker.touch()
+        failed = subprocess.run(
+            [*command, "--backend", "nvidia"],
+            capture_output=True,
+            timeout=20,
+            check=False,
+            text=True,
+        )
+        assert failed.returncode != 0 and diagnostic in failed.stderr
+        assert pg.execute("SELECT attempts FROM radio.transcript").fetchall() == []
+        marker.unlink()
+    assert _run(command)["done"] == 1
+    assert pg.execute("SELECT attempts FROM radio.transcript").fetchall() == [(1,)]
+
+
 def test_replica_rejects_bad_audio_once_and_continues(postgres, tmp_path):
     pg, _ = postgres
     command = _command(postgres, tmp_path, "nfm", "marine-fm")
@@ -210,7 +327,7 @@ def test_replica_rejects_bad_audio_once_and_continues(postgres, tmp_path):
     ).fetchall() == [("invalid_audio", 1)]
 
 
-def test_watcher_takes_new_audio_after_idle_and_excludes_another_reader(postgres, tmp_path):
+def test_watcher_takes_new_audio_after_idle_and_shares_queue(postgres, tmp_path):
     pg, _ = postgres
     command = _command(postgres, tmp_path, "nfm")
     pg.execute("UPDATE radio.call SET mp3=NULL")
@@ -223,7 +340,7 @@ def test_watcher_takes_new_audio_after_idle_and_excludes_another_reader(postgres
 
             assert counts()["waiting"] == 0
             second = subprocess.run(command, timeout=15, capture_output=True, check=False)
-            assert second.returncode != 0 and b"RuntimeError" in second.stderr
+            assert second.returncode == 0, "second speech worker refused"
             pg.execute("UPDATE radio.call SET mp3=%s", (str(AUDIO / "1.mp3"),))
             for _ in range(10):
                 if counts()["done"] == 1:

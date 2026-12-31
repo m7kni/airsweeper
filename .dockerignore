@@ -14,5 +14,6 @@
 !tools/radio/start.py
 !tools/decoder_manifest.py
 !tools/decoder_payload.py
+!tools/decoder_python_links.py
 !deploy/decoder-sources/manifest.toml
 **/__pycache__

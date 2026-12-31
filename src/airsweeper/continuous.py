@@ -45,6 +45,10 @@ class Dwell:
         return self.samples(radio) * 17 + 98304 + math.ceil(self.seconds) * 128
 
 
+class _LostWatch(SourceError):
+    """Only a failed read on an already configured receiver is recoverable."""
+
+
 class _TimedStream(Iterator[IQChunk]):
     """End at the requested sample, not at an arbitrary device block boundary."""
 
@@ -53,15 +57,22 @@ class _TimedStream(Iterator[IQChunk]):
         self.stream = stream
         self.config = applied_config(stream, config)
         self.remaining = samples
-        self.clipped = self.lost = 0
+        self.clipped = 0
+        self.lost: int | None = 0
         self.first = 0
 
     def __next__(self) -> IQChunk:
-        chunk = next(self.stream)
-        self.lost += max(0, chunk.first - self.first - chunk.discarded)
+        try:
+            chunk = next(self.stream)
+        except SourceError, StopIteration:
+            self.lost = None
+            raise _LostWatch from None
+        if chunk.config != self.config or chunk.discarded:
+            raise SourceError("unexpected receiver setting or discard")
         iq = chunk.iq[: self.remaining]
-        if not iq.size:
-            raise SourceError("empty receiver block")
+        if not iq.size or chunk.first != self.first:
+            self.lost = chunk.first - self.first if iq.size and chunk.first > self.first else None
+            raise _LostWatch
         self.first = chunk.first + iq.size
         self.remaining -= iq.size
         self.clipped += int(np.count_nonzero(np.abs(iq.view(np.float32)) >= 0.985))
@@ -82,17 +93,31 @@ class _Health:
 
     def __init__(self) -> None:
         self.lock = Lock()
-        self.lost = self.clipped = 0
+        self.lost = self.clipped = self.rejected = self.unknown = 0
 
-    def report(self, stream: _TimedStream) -> None:
+    def report(self, stream: _TimedStream, *, rejected: bool) -> None:
         with self.lock:
-            self.lost += stream.lost
+            self.rejected += int(rejected)
+            if stream.lost is None:
+                self.unknown += 1
+            else:
+                self.lost += stream.lost
             self.clipped += stream.clipped
-            telemetry.update(lost_samples=self.lost, clipped_values=self.clipped)
+            telemetry.update(
+                lost_samples=None if self.unknown else self.lost,
+                loss_unknown=self.unknown,
+                rejected_watches=self.rejected,
+                clipped_values=self.clipped,
+            )
+            lost = "unknown" if stream.lost is None else str(stream.lost)
+            print(
+                f"lost_samples={lost} clipped_values={stream.clipped} rejected_watches={self.rejected}",
+                flush=True,
+            )
 
 
 def _capture(folder: Path, radio: Radio, watch: Dwell, stop: Event, health: _Health) -> None:
-    config = SessionConfig(watch.hz, radio.rate_hz, float(radio.gain))
+    config = SessionConfig(watch.hz, radio.rate_hz, float(radio.gain), recording_buffer=True)
     with closing(sources.open_source(radio)) as source:
         info = source.describe()
         stream = _TimedStream(source.start(config), config, watch.samples(radio), info)
@@ -108,11 +133,21 @@ def _capture(folder: Path, radio: Radio, watch: Dwell, stop: Event, health: _Hea
             clip.start_recording(folder)
             part, fd = clip.active_part()
             marked = continuous_parts.mark(part, fd)
-            while stream.remaining:
-                if stop.is_set():
-                    continuous_parts.finish(part, fd, marked, interrupted=True)
-                    return
-                next(clip)
+            # RecordingSession closes its writer on a failed read. Pin the
+            # original inode so even a spool without attributes can retire it.
+            pinned = os.dup(fd)
+            try:
+                while stream.remaining:
+                    if stop.is_set():
+                        continuous_parts.finish(part, pinned, marked, interrupted=True)
+                        return
+                    next(clip)
+            except _LostWatch:
+                continuous_parts.finish(part, pinned, marked, interrupted=True)
+                health.report(stream, rejected=True)
+                return
+            finally:
+                os.close(pinned)
             stream.stop()
             continuous_parts.finish(part, fd, marked, interrupted=False)
             meta = clip.stop_recording()
@@ -121,8 +156,7 @@ def _capture(folder: Path, radio: Radio, watch: Dwell, stop: Event, health: _Hea
             _claim(sigmf.meta_path(folder, meta.name), folder / meta.file)
         finally:
             clip.abort()
-            health.report(stream)
-            print(f"lost_samples={stream.lost} clipped_values={stream.clipped}", flush=True)
+        health.report(stream, rejected=False)
 
 
 class _Share(Folder):
@@ -437,6 +471,7 @@ def run(
         handoff()
         turn = 0
         while not stop.is_set() and (passes is None or turn < passes * len(watches)):
+            rejected_before = health.rejected
             jobs = [(r, watches[(turn + i) % len(watches)]) for i, r in enumerate(radios)]
             needed = sum(w.budget(r) for r, w in jobs)
             with space.reserve(needed) as reason:
@@ -473,8 +508,11 @@ def run(
                 else:
                     telemetry.update(temperature_c=temperature)
                     print(f"temperature_c={temperature:g}", flush=True)
+            if passes is None and health.rejected > rejected_before:
+                # A permanently failing receiver must not spin through opens.
+                stop.wait(1)
         waiting = handoff(flush=True)
-        return int(bool(waiting) and passes is not None)
+        return int(bool(waiting or health.rejected) and passes is not None)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

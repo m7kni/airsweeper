@@ -22,6 +22,15 @@
   ],
   "packageRules": [
     {
+      "description": "The speech model and exporter use cp312 CPU wheels. Keep the job interpreter independent.",
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": ["deploy/speech/Dockerfile"],
+      "matchDepNames": ["python"],
+      "matchCurrentValue": "/^3\\.12\\./",
+      "allowedVersions": "/^3\\.12\\./",
+      "prBodyNotes": ["For Python patch updates, update the exact model interpreter check in deploy/speech/service.py and run the image with --smoke."]
+    },
+    {
       "matchFileNames": ["tools/waveform/pyproject.toml", "tools/waveform/requirements.lock"],
       "prBodyNotes": ["Update the waveform CPU manifest and the reviewed wheel hashes in tools/waveform/requirements.lock together. Run just setup-waveform and just check-waveform."]
     },

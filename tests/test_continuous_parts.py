@@ -9,7 +9,6 @@ import pytest
 
 from airsweeper import continuous, sigmf
 from airsweeper.sources import synthetic_session
-from airsweeper.sources.base import SourceError
 
 
 @pytest.fixture
@@ -77,7 +76,9 @@ def failed_part(command, tmp_path, monkeypatch):
     def disconnect(stream):
         chunk = read(stream)
         if chunk.first:
-            raise SourceError("invented interruption")
+            # A fatal I/O fault leaves a draft for restart. Receiver losses
+            # now retire theirs immediately while the inode is pinned.
+            raise OSError("invented I/O interruption")
         return chunk
 
     monkeypatch.setattr(synthetic_session._Session, "__next__", disconnect)
@@ -129,7 +130,7 @@ def test_replacement_at_retirement_survives(command, tmp_path, monkeypatch, caps
         chunk = read(stream)
         if chunk.first:
             if restart:
-                raise SourceError("invented interruption")
+                raise OSError("invented I/O interruption")
             handler = signal.getsignal(signal.SIGTERM)
             assert callable(handler)
             handler(signal.SIGTERM, None)

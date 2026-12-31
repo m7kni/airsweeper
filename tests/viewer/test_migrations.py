@@ -39,9 +39,23 @@ def earlier(world: World) -> World:
     return world
 
 
-@pytest.mark.parametrize("fault", ["space", "offline", "owner", "checksum", "partial"])
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("space", None),
+        ("offline", "manual upgrade required"),
+        ("owner", None),
+        ("checksum", "migration checksum mismatch"),
+        ("unknown", "unknown migration"),
+        ("partial", None),
+    ],
+)
 def test_upgrade_refuses_unsafe_start(
-    earlier: World, monkeypatch: pytest.MonkeyPatch, fault: str
+    earlier: World,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    fault: str,
+    reason: str | None,
 ) -> None:
     pg = earlier.pg
     if fault == "space":
@@ -55,10 +69,19 @@ def test_upgrade_refuses_unsafe_start(
         pg.execute("ALTER TABLE viewer_derived.loaded DROP COLUMN recording CASCADE")
     elif fault == "owner":
         (earlier.folder / "upgrade.dsn").write_text((earlier.folder / "local").read_text())
+    elif fault == "unknown":
+        pg.execute("UPDATE viewer.migration SET name='9999_invented' WHERE name='0004_edits'")
     else:
         pg.execute("UPDATE viewer.migration SET checksum=repeat('0',64) WHERE name='0004_edits'")
     earlier.settings = resolve(load(earlier.config).viewer, earlier.folder)
-    assert _settled(earlier.browser()) == "upgrade_failed"
+    client = earlier.browser()
+    assert _settled(client) == "upgrade_failed"
+    response = client.get("/readyz")
+    assert response.status_code == 503
+    assert "9999_invented" not in caplog.text + response.text
+    if reason:
+        assert reason not in response.text
+        assert reason in caplog.messages, "missing safe upgrade reason"
     assert (
         pg.execute("SELECT name FROM radio.migration WHERE name='0105_last-loaded'").fetchall()
         == []
@@ -118,7 +141,7 @@ def test_upgrade_starts_worker(earlier: World) -> None:
         pytest.fail("worker did not process the cancellation after upgrading")
 
 
-def test_upgrade_on_start(earlier: World) -> None:
+def test_upgrade_on_start(earlier: World, caplog: pytest.LogCaptureFixture) -> None:
     """Two viewers on the layout just before the last-load migration."""
     world = earlier
     pg = world.pg
@@ -132,6 +155,8 @@ def test_upgrade_on_start(earlier: World) -> None:
     failed = world.browser()
     assert failed.get("/healthz").status_code == 200
     assert _settled(failed) == "upgrade_failed"
+    assert "invented interruption" not in caplog.text + failed.get("/readyz").text
+    assert "RaiseException" not in caplog.text
     assert pg.execute("""SELECT count(*) FROM information_schema.columns WHERE table_schema='radio'
         AND table_name='harvest_job' AND column_name='last_loaded'""").fetchone() == (0,)
     pg.execute("DROP TRIGGER interrupt ON radio.migration")

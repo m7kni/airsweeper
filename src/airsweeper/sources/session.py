@@ -26,6 +26,8 @@ class SessionConfig:
     rate_hz: int
     gain: float  # unused (zero) for SDRplay; use reductions instead
     reductions: Reductions | None = None
+    # Callback queue policy, not part of the applied tuning.
+    recording_buffer: bool = field(default=False, kw_only=True, compare=False)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
