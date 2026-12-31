@@ -2384,8 +2384,11 @@ at 18 seconds. Both schedules run the same 36 seconds of work and leave
 omitted and previously accepted recordings alone. These are model times,
 not a measured speed-up.
 
-The first pass and final join still run in sequence. The finish estimate
+The first pass and final join still run in sequence. Remaining cost
 counts each outstanding bank and keeps one share of the cost for the join.
+The [queue observer](../telemetry.md#observe-a-running-queue) reads the same
+attempt fences as the supervisor. Pass completion sets `advanced_at` so the
+observer can project a finish from each open recording's own pace.
 To check the gain, replay the same jobs with
 the same limits and compare elapsed time, idle time, peak memory, CPU time,
 bytes transferred and retries. Check that every selected recording still

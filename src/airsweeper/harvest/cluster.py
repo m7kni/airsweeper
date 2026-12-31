@@ -21,9 +21,9 @@ from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from airsweeper import dmr_keyring, listen_search, telemetry
+from airsweeper import dmr_keyring, job_snapshots, listen_search, telemetry
 
-from . import bundles, discovery, leases, pass_exchange, pass_queue, progress, recording
+from . import bundles, discovery, leases, pass_exchange, pass_queue, progress, recording, reporting
 
 
 def settings(path, *, reference=False):
@@ -1168,6 +1168,9 @@ def run(cfg, plan, entries):
     with (spool / "node.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         readers = Readbacks(cfg, plan, lock)
+        reporter = job_snapshots.Reporter(cfg["node"])
+        next_sample = 0
+        last_reading = None
         try:
             while True:
                 readers.poll()
@@ -1181,9 +1184,7 @@ def run(cfg, plan, entries):
                         entries = work_entries(pg, plan, entries)
                         # Older queues lack a fenced progress channel. Leave
                         # their recording workers independent until a new seed.
-                        cfg["_passes"] = pg.execute("""SELECT count(*)=2 FROM pg_attribute
-                            WHERE attrelid=to_regclass('radio.harvest_pass') AND NOT attisdropped
-                            AND attname IN ('work_tick','advanced_at')""").fetchone()[0]
+                        cfg["_passes"] = reporting.supports_passes(pg)
                     pg.execute("SELECT 1")
                     now = time.monotonic()
                     if now - last >= cfg["lease_seconds"]:
@@ -1201,27 +1202,32 @@ def run(cfg, plan, entries):
                         now - connected >= cfg["lease_seconds"],
                         readers,
                     )
-                    if telemetry.enabled():
-                        remaining = (
-                            pass_queue.remaining(pg, plan)[0]
-                            if cfg["_passes"]
-                            else pg.execute(
-                                "SELECT coalesce(sum(cost),0) FROM radio.harvest_job WHERE plan=%s AND state<>'done'",
-                                (plan,),
-                            ).fetchone()[0]
-                        )
-                        if initial is None:
-                            initial = remaining
-                        speed = max(0, initial - remaining) / max(1, time.monotonic() - began)
-                        telemetry.update(
-                            **leases.metrics(pg, plan, cfg["node"]),
-                            free_bytes=shutil.disk_usage(spool).free,
-                            seconds_waiting=remaining,
-                            speed=speed,
-                            finish_time=time.time() + remaining / speed
-                            if speed and remaining
-                            else 0,
-                        )
+                    if reporter.enabled and (done or now >= next_sample):
+                        next_sample = now + 15
+                        try:
+                            values, nodes = reporting.snapshot(
+                                pg, plan, cfg["_passes"], supervising=True
+                            )
+                            reading = values | nodes.get(
+                                cfg["node"], {"node.open": 0, "node.done": 0}
+                            )
+                            if not done or reading != last_reading:
+                                reporter.snapshot(plan, reading)
+                                last_reading = reading
+                            if telemetry.enabled():
+                                remaining = values["seconds.waiting"]
+                                if initial is None:
+                                    initial = remaining
+                                telemetry.update(
+                                    **leases.metrics(pg, plan, cfg["node"]),
+                                    free_bytes=shutil.disk_usage(spool).free,
+                                    seconds_waiting=remaining,
+                                    speed=max(0, initial - remaining) / max(1, now - began),
+                                    finish_time=values["finish"],
+                                )
+                        except driver.Error, OSError, ArithmeticError, ValueError, KeyError:
+                            # Missing reporting privileges must not interrupt a lease.
+                            pass
                     if done:
                         return
                 except driver.OperationalError, driver.InterfaceError:
@@ -1234,6 +1240,7 @@ def run(cfg, plan, entries):
             for child in active.values():
                 child.signal(signal.SIGKILL)
             try:
+                reporter.close()
                 readers.close()
             finally:
                 if pg is not None:
@@ -1306,6 +1313,7 @@ def command(argv=None, *, prog=None):
         "adopt": "Adopt completed work from a closed store and release kept rows.",
         "import-acceptance": "Restore selected accepted results offline into a paused plan.",
         "status": "Print JSON totals, controls, errors and node counts.",
+        "report": "Send one read-only snapshot of every plan and node to OTLP.",
         "run": "Recover and supervise work until stopped, drained or complete.",
         "clean-preview": "List retained attempts and sizes on an idle node without deleting anything.",
         "clean-attempt": "Check and remove one selected local attempt on an idle node.",
@@ -1378,6 +1386,13 @@ def command(argv=None, *, prog=None):
         if args.clips and args.action == "load":
             parser.error("--ordinal conflicts with --clips")
     cfg = settings(args.settings, reference=args.action in ("reference-build", "reference-check"))
+    if args.action == "report":
+        if not job_snapshots.observing():
+            raise leases.PlanError("enable an OTLP metrics endpoint for queue reporting")
+        with connect(cfg) as pg:
+            pg.execute("SET statement_timeout='10s'")
+            reporting.observe(pg, cfg["node"])
+        return
     if args.action == "import-acceptance" and (
         not args.acceptance or not args.expected or args.expected < 1
     ):

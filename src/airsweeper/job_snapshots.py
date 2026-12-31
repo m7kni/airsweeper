@@ -26,6 +26,15 @@ _PASS = {
     "progress": "s",
     "paused": "1",
 }
+_QUEUE = {
+    "files.done": "{file}",
+    "files.waiting": "{file}",
+    "files.open": "{file}",
+    "seconds.waiting": "s",
+    "finish": "s",
+    "node.open": "{job}",
+    "node.done": "{file}",
+}
 _MACHINE = {"processors": "{processor}", "load": "{process}", "memory": "By"}
 _ERRORS = (OSError, ValueError, TypeError, OverflowError, ImportError, RuntimeError, AttributeError)
 
@@ -55,9 +64,15 @@ def _valid(row):
         and type(stamp) is int
         and 0 < stamp < 2**63
         and isinstance(values, dict)
-        and _PASS.keys() <= values.keys() <= (_PASS | _MACHINE).keys()
+        and _PASS.keys() <= values.keys() <= (_PASS | _MACHINE | _QUEUE).keys()
         and all(
-            (type(value) is int or (key in {"load", "progress"} and type(value) is float))
+            (
+                type(value) is int
+                or (
+                    key in {"load", "progress", "seconds.waiting", "finish"}
+                    and type(value) is float
+                )
+            )
             and 0 <= value < 2**63
             and math.isfinite(value)
             for key, value in values.items()
@@ -90,7 +105,9 @@ def _export(row):
     for key, value in row["values"].items():
         attrs = labels if key in _MACHINE else {**labels, "radio.plan": row["plan"]}
         point = NumberDataPoint(attrs, 0, row["time_ns"], value)
-        metrics.append(Metric("radio.harvest." + key, "", (_PASS | _MACHINE)[key], Gauge([point])))
+        metrics.append(
+            Metric("radio.harvest." + key, "", (_PASS | _MACHINE | _QUEUE)[key], Gauge([point]))
+        )
     scope = ScopeMetrics(InstrumentationScope("airsweeper.harvest"), metrics, "")
     data = MetricsData([ResourceMetrics(resource, [scope], "")])
     exporter = OTLPMetricExporter(timeout=2)
@@ -118,6 +135,29 @@ def _write(directory, row):
         path.replace(directory / f"{row['time_ns']:019d}-{secrets.token_hex(8)}.gauge")
 
 
+def _snapshot(node, plan, values, stamp):
+    return {
+        "node": node,
+        "time_ns": stamp,
+        "plan": hashlib.sha256(plan.encode()).hexdigest()[:16],
+        "values": values,
+    }
+
+
+def observing():
+    """A standalone database observer sends directly, never via a worker spool."""
+    return not _disabled() and bool(_endpoint())
+
+
+def observe(node, plan, values, stamp):
+    """Send an observed queue without attributing this machine to a remote node."""
+    if observing():
+        with contextlib.suppress(*_ERRORS):
+            row = _snapshot(node, plan, values, stamp)
+            return bool(_valid(row) and _export(row))
+    return False
+
+
 class Reporter:
     """One coordinator per node. Call report with whole-plan counts, never worker deltas."""
 
@@ -135,26 +175,32 @@ class Reporter:
             return
         self.thread = thread
 
+    @property
+    def enabled(self):
+        """Skip optional queries when neither delivery route is available."""
+        return self.thread is not None
+
     def report(
         self, plan: str, *, done: int, opened: int, left: int, progress: float, paused: bool
     ):
         """Progress is Unix seconds (zero if unknown). Left includes in-flight passes."""
-        if self.thread is None or self.pending.qsize() >= 64:
-            return
-        row = {
-            "node": self.node,
-            "time_ns": time.time_ns(),
-            "plan": hashlib.sha256(plan.encode()).hexdigest()[:16],
-            "values": {
+        self.snapshot(
+            plan,
+            {
                 "passes.done": done,
                 "passes.open": opened,
                 "passes.left": left,
                 "progress": progress,
                 "paused": int(paused),
             },
-        }
+        )
+
+    def snapshot(self, plan, values):
+        """Queue absolute readings without waiting for the exporter."""
+        if self.thread is None or self.pending.qsize() >= 64:
+            return
         with contextlib.suppress(queue.Full):
-            self.pending.put_nowait(row)
+            self.pending.put_nowait(_snapshot(self.node, plan, dict(values), time.time_ns()))
 
     def _send(self):
         while (row := self.pending.get()) is not None:

@@ -55,11 +55,13 @@ def coordinate(pg, plan, cfg, lease, root):
             # checkpoint wins too. Never adopt an unfinished helper's lease.
             pg.execute(
                 """INSERT INTO radio.harvest_pass AS p
-                (plan,ordinal,parent,part,profile,settings,source,state)
-                SELECT %s,%s,%s,n,%s,%s,%s,CASE WHEN n=ANY(%s::int[]) THEN 'done'
+                (plan,ordinal,parent,part,profile,settings,source,advanced_at,state)
+                SELECT %s,%s,%s,n,%s,%s,%s,CASE WHEN n=2 AND NOT n=ANY(%s::int[]) THEN clock_timestamp() END,
+                    CASE WHEN n=ANY(%s::int[]) THEN 'done'
                     WHEN n=2 THEN 'parent' ELSE 'ready' END FROM generate_series(2,%s::int) n
                 ON CONFLICT(plan,ordinal,part) DO UPDATE SET parent=excluded.parent,
-                node=NULL,expires=NULL,state=CASE WHEN p.digest IS NOT NULL THEN 'done' ELSE excluded.state END
+                node=NULL,expires=NULL,advanced_at=excluded.advanced_at,work_tick=0,
+                state=CASE WHEN p.digest IS NOT NULL THEN 'done' ELSE excluded.state END
                 WHERE p.parent<>excluded.parent AND p.settings=excluded.settings AND p.source=excluded.source
                     AND p.profile=excluded.profile""",
                 (
@@ -67,6 +69,7 @@ def coordinate(pg, plan, cfg, lease, root):
                     profile(cfg),
                     ask["settings"],
                     ask["source"],
+                    ask["saved"],
                     ask["saved"],
                     ask["total"],
                 ),
@@ -81,7 +84,7 @@ def coordinate(pg, plan, cfg, lease, root):
                 return
         else:
             pg.execute(
-                """UPDATE radio.harvest_pass SET state='done' WHERE plan=%s AND ordinal=%s
+                """UPDATE radio.harvest_pass SET state='done',advanced_at=clock_timestamp() WHERE plan=%s AND ordinal=%s
                 AND parent=%s AND part=%s AND state='parent' """,
                 (*identity, i - 1),
             )
@@ -165,7 +168,7 @@ def settle(pg, plan, cfg, lease, *, renew=False, digest=None, tick=0.0):
         return bool(
             pg.execute(
                 """UPDATE radio.harvest_pass SET state=%s,
-            advanced_at=CASE WHEN expires<=clock_timestamp() THEN NULL
+            advanced_at=CASE WHEN %s THEN clock_timestamp() WHEN expires<=clock_timestamp() THEN NULL
                 WHEN %s>work_tick THEN clock_timestamp() ELSE advanced_at END,
             work_tick=greatest(work_tick,%s),
             expires=CASE WHEN %s THEN clock_timestamp()+%s*interval '1 second' END,
@@ -173,6 +176,7 @@ def settle(pg, plan, cfg, lease, *, renew=False, digest=None, tick=0.0):
             AND generation=%s AND node=%s AND state='running' """,
                 (
                     "running" if renew else "done" if digest else "parent",
+                    bool(digest) and not renew,
                     tick,
                     tick,
                     renew,

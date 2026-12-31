@@ -222,6 +222,8 @@ def _prometheus_cases(queries):
     sdk = {"service_name": "job", "service_instance_id": "short"}
     main = _labels(radio_program="example", radio_role="main")
     phase = _labels(radio_phase="decode")
+    shared = _labels(radio_program="example", radio_plan="shared")
+    separate = _labels(radio_program="example", radio_plan="separate")
     stage_times = [
         (_labels(radio_program="example", radio_phase="decode", radio_decoder=decoder), value)
         for decoder, value in (("example-short", 4), ("example-long", 3))
@@ -243,6 +245,9 @@ def _prometheus_cases(queries):
         case("ov-files-waiting", [("{}", 29)]),
         case("ov-input-remaining", [("{}", 42)]),
         case("ov-eta", [("{}", 815000)]),
+        case("job-eta", [(shared, 815000), (separate, 806000)]),
+        case("job-eta", [(shared, 95), (separate, 86)], "B"),
+        case("job-eta", [(shared, 30), (separate, 12)], "C"),
         case("harvest-passes", [("{}", 15)]),
         case("harvest-passes", [("{}", 5)], "B"),
         case("harvest-passes", [("{}", 21)], "C"),
@@ -352,6 +357,9 @@ def test_job_dashboard_delivery():
 def test_job_dashboard_counts_single_sample_series(tmp_path):
     # The hosted Python proof job has no promtool. Keep an always-on guard for
     # the known lossy operators, and check actual values with the engine locally.
+    for panel in ("ov-files-waiting", "ov-input-remaining", "ov-eta", "job-eta"):
+        expr = _job_queries()[panel, "A"]
+        assert "radio_plan" in expr and "radio_harvest_paused_ratio" in expr
     if shutil.which("promtool"):
         check_prometheus(tmp_path)
     lossy = re.compile(
