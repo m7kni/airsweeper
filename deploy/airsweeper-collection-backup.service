@@ -1,0 +1,8 @@
+[Unit]
+Description=Encrypt and check the personal signal collection
+
+[Service]
+Type=oneshot
+UMask=0077
+WorkingDirectory=%h/.config/airsweeper
+ExecStart=/usr/bin/env %h/airsweeper/.venv/bin/python -m airsweeper.web.collection backup %h/collection-backups --identity %h/.config/airsweeper/collection.agekey --keep 7
