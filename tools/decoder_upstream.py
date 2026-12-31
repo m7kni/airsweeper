@@ -15,10 +15,23 @@ from pathlib import Path
 import httpx
 
 LOCK = Path(__file__).resolve().parents[1] / "deploy/decoder-sources/upstream.json"
+ROBOTO = "fonts-roboto_0~20170802.orig.tar.xz"
+ROBOTO_URL = f"https://deb.debian.org/debian/pool/main/f/fonts-roboto/{ROBOTO}"
 URL = re.compile(
     r"https://(?:codeload\.github\.com/[\w.-]+/[\w.-]+/legacy\.tar\.gz|snapshot\.debian\.org/file)/[a-f0-9]{40}",
     re.ASCII,
 )
+
+
+def archive_url(filename: str, url: str) -> str:
+    """Allow the one Debian font source alongside commit and snapshot pins."""
+    if filename == ROBOTO and url == ROBOTO_URL:
+        return url
+    if not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9.+_-]*\.(?:tgz|dsc|tar\.xz)", filename
+    ) or not URL.fullmatch(url):
+        raise ValueError("invalid source pin")
+    return url
 
 
 def unique(pairs):
@@ -42,10 +55,9 @@ def plan(data: dict, selected: list[str]) -> dict:
         components[name] = {"sources": {}, "ubuntu": packages}
     for filename, entry in data["archives"].items():
         names = entry["components"]
+        archive_url(filename, entry["url"])
         if (
-            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+_-]*\.(?:tgz|dsc|tar\.xz)", filename)
-            or not URL.fullmatch(entry["url"])
-            or not re.fullmatch(r"[a-f0-9]{64}", entry["sha256"])
+            not re.fullmatch(r"[a-f0-9]{64}", entry["sha256"])
             or not isinstance(names, list)
             or not names
         ):

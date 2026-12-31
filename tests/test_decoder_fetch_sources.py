@@ -34,7 +34,11 @@ def inputs(tmp_path, monkeypatch):
     (tmp_path / "upstream.json").write_text(json.dumps({"archives": pins}))
     notices = tmp_path / "notices"
     notices.mkdir()
-    shared = {"snippet": sha(b"abcdef\n")}
+    shared = {
+        "snippet": sha(b"abcdef\n"),
+        "roboto-copyright": sha(b"font licence"),
+        "satdump-CHANGES": sha(b"changes"),
+    }
     selection = {
         "demo": {"external": {**shared, "terms": sha(b"text"), "package": sha(b"package")}},
         "bundle": {"external": shared},
@@ -43,6 +47,11 @@ def inputs(tmp_path, monkeypatch):
         "snippet": {"url": RAW, "bytes": [1, 12], "join_cpp_strings": True},
         "terms": {"url": DEBIAN, "member": "debian/copyright", "sha256": sha(downloads[DEBIAN])},
         "package": {"url": "https://example.invalid/{arch}.deb"},
+        "roboto-copyright": {
+            "url": "https://example.invalid/font.deb",
+            "bundle_member": "font/copyright",
+        },
+        "satdump-CHANGES": {"bundle_member": "demo/CHANGES"},
     }
     (notices / "notice-inputs.json").write_text(json.dumps(selection))
     (notices / "external-notices.json").write_text(json.dumps(locations))
@@ -69,9 +78,13 @@ def test_fetch_preserves_package_inputs(inputs):
     package.write_bytes(b"prior")
     (output / "external").mkdir()
     (output / "external/package").write_bytes(b"package")
+    (output / "external/roboto-copyright").write_bytes(b"font licence")
+    (output / "external/satdump-CHANGES").write_bytes(b"changes")
     assert fetch.main(["--output", str(output)]) == 0
     assert package.read_bytes() == b"prior"
     assert (output / "external/package").read_bytes() == b"package"
+    assert (output / "external/roboto-copyright").read_bytes() == b"font licence"
+    assert (output / "external/satdump-CHANGES").read_bytes() == b"changes"
     assert (output / "upstream/demo.tgz").read_bytes() == b"source"
     assert not (output / "upstream/unused.tgz").exists()
     assert (output / "external/snippet").read_bytes() == b"abcdef\n"

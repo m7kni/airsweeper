@@ -87,6 +87,11 @@
       "sha256": "909769e8ef5ceb33b1346cb8d36daa40ac029c74c8fd50cd234ed5d44118c6dd",
       "components": ["rtl_433"]
     },
+    "fonts-roboto_0~20170802.orig.tar.xz": {
+      "url": "https://deb.debian.org/debian/pool/main/f/fonts-roboto/fonts-roboto_0~20170802.orig.tar.xz",
+      "sha256": "28729751815fa424282f9e534ac21ce11313969b67bb4ab278268fdcb23967e1",
+      "components": ["satdump", "satframe"]
+    },
     "satdump.tgz": {
       "url": "https://codeload.github.com/SatDump/SatDump/legacy.tar.gz/9fee0793c7d42bea2d401d330422e18c33c126fa",
       "sha256": "a9be4fb45ea71b35a09c3c9a2ca206f89555097d950ee85ac41803cd46c03fd0",

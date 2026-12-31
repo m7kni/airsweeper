@@ -53,6 +53,30 @@ def test_offline_mapping(pins, capsys, monkeypatch):
     assert decoder_upstream.main(["unknown"]) == 1
 
 
+def test_only_exact_debian_font_source(pins, capsys):
+    name = "fonts-roboto_0~20170802.orig.tar.xz"
+    url = f"https://deb.debian.org/debian/pool/main/f/fonts-roboto/{name}"
+    digest = hashlib.sha256(b"invented font source").hexdigest()
+    data = json.loads(pins.read_text())
+    row = {"components": ["demo"], "url": url, "sha256": digest}
+    data["archives"][name] = row
+    pins.write_text(json.dumps(data))
+    assert decoder_upstream.main(["demo"]) == 0
+    assert json.loads(capsys.readouterr().out)["demo"]["sources"] == {name: digest}
+    for other in (
+        url.replace("20170802", "20170803"),
+        url + "?other",
+        url.replace("https:", "http:"),
+    ):
+        row["url"] = other
+        pins.write_text(json.dumps(data))
+        assert decoder_upstream.main(["demo"]) == 1
+    data["archives"]["other.tar.xz"] = data["archives"].pop(name)
+    row["url"] = url
+    pins.write_text(json.dumps(data))
+    assert decoder_upstream.main(["demo"]) == 1
+
+
 def test_download_all_or_nothing(pins, monkeypatch, tmp_path):
     source = b"changed"
 
