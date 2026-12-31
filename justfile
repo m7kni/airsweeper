@@ -381,7 +381,7 @@ image-check tag: (image-demo tag) (image-test tag) (image-decoders tag)
 speech-promote:
     set -euo pipefail
     tag=${SPEECH_TAG-speech}
-    [[ $tag == speech || $tag == speech-nvidia ]]
+    [[ $tag == speech || $tag == speech-nvidia-test ]]
     [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
     revision() {
         docker buildx imagetools inspect --format '{{{{json .Image}}' "$1" | jq -er '
@@ -398,13 +398,14 @@ speech-promote:
     fi
     oras tag "$IMAGE@$DIGEST" "$tag"
 
-# Collect the corresponding source and notices before publishing the Intel runtime
+# Collect the corresponding source and notices before publishing either worker
 [group('release')]
 [script("bash")]
 speech-sources:
     set -euo pipefail
     mkdir -p dist/speech
-    git archive HEAD LICENSE THIRD_PARTY.md deploy/speech src pyproject.toml uv.lock > dist/speech/build.tar
+    git archive HEAD LICENSE README.md THIRD_PARTY.md deploy/speech src pyproject.toml uv.lock > dist/speech/build.tar
+    tar -tf dist/speech/build.tar | awk '/\.(whl|safetensors|bin|onnx|pt)$/ {bad=1} END {exit bad}'
     read -r sum url < <(sed -n 's/^ADD --checksum=sha256:\([0-9a-f]*\) \(https:[^ ]*\) .*/\1 \2/p' deploy/speech/Dockerfile)
     curl --fail --location --retry 3 -o "dist/speech/${url##*/}" "$url"
     echo "$sum  dist/speech/${url##*/}" | sha256sum -c
@@ -413,7 +414,13 @@ speech-sources:
         find usr/share/doc opt/model opt/job -type f \( -path "usr/share/doc/*" -o \
             -iname "licen*" -o -iname "notice*" -o -iname "copying*" -o -path "*/licenses/*" \) \
             -print0 | tar -c --null -T -' > dist/speech/notices.tar
-    # The libraries stage extracts .debs without registering them with dpkg.
+    # Name each attachment explicitly: never sweep up a previous build or private inputs.
+    files=(build.tar notices.tar "${url##*/}")
+    if [[ ${SPEECH_TAG-speech} != speech ]]; then
+        tar -cf dist/speech-sources.tar -C dist/speech "${files[@]}"
+        exit 0
+    fi
+    # Only Intel uses the libraries stage, which extracts .debs without registering them with dpkg.
     # Debian pool directories give source names, not binary package names.
     awk -F/ '/^amd64 https:\/\/deb.debian.org\// {split($NF, a, "_"); print $(NF-1) "=" a[2]}' \
         deploy/speech/libraries.lock | sort -u > dist/speech/packages
@@ -424,7 +431,7 @@ speech-sources:
         mkdir /tmp/sources && cd /tmp/sources
         xargs apt-get source -qq --only-source --download-only >&2
         tar -c .' < dist/speech/packages > dist/speech/debian.tar
-    tar -cf dist/speech-sources.tar -C dist/speech .
+    tar -cf dist/speech-sources.tar -C dist/speech "${files[@]}" packages debian.tar
 
 # Plan decoder sources, or collect with an approval file and new output directory
 [group('release')]

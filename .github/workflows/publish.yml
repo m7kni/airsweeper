@@ -54,11 +54,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tag: [speech, speech-nvidia]
-        # No registry writes (including staging) until redistribution of the
-        # locked CUDA and cuDNN wheels and their notices has been cleared.
-        exclude:
-          - tag: speech-nvidia
+        include:
+          - {tag: speech, target: runtime}
+          # Keep the worker on the test tag until the signed image passes on a card.
+          - {tag: speech-nvidia-test, target: nvidia}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -81,7 +80,7 @@ jobs:
         with:
           context: .
           file: deploy/speech/Dockerfile
-          target: ${{ matrix.tag == 'speech-nvidia' && 'nvidia' || 'runtime' }}
+          target: ${{ matrix.target }}
           platforms: linux/amd64
           load: true
           tags: speech:ci
@@ -108,6 +107,23 @@ jobs:
       - run: |
           just speech-sources
           syft docker:speech:ci -o spdx-json=dist/speech.spdx.json -o cyclonedx-json=dist/speech.cdx.json
+      - name: Match the archived worker and pins to the scanned image
+        if: matrix.target == 'nvidia'
+        shell: bash
+        run: |
+          tar -xOf dist/speech-sources.tar build.tar |
+            docker run --rm -i --network none --entrypoint python speech:ci -c '
+          import pathlib, sys, tarfile
+          files = {"nvidia.lock", "nvidia_runtime.py", "models.py", "service.py", "sources.sha256"}
+          with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
+              for entry in archive:
+                  path = pathlib.PurePosixPath(entry.name)
+                  if str(path.parent) == "deploy/speech" and path.name in files:
+                      if archive.extractfile(entry).read() != pathlib.Path(path.name).read_bytes():
+                          sys.exit("Source mismatch: " + entry.name)
+                      files.remove(path.name)
+          if files:
+              sys.exit("Incomplete NVIDIA worker source")'
       - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with: {version: 1.3.3}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
