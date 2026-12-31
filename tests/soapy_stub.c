@@ -89,6 +89,16 @@ Args *SoapySDRDevice_enumerate(const Args *filter, size_t *n) {
     allocated++;
     return found;
 }
+static bool powered;
+int SoapySDRDevice_writeSetting(void *d, const char *name, const char *value) {
+    if (strcmp(name, "biasT_ctrl") || strcmp(value, "false") || fault("bias-write")) return -1;
+    powered = fault("bias-stuck");
+    return 0;
+}
+char *SoapySDRDevice_readSetting(void *d, const char *name) {
+    allocated++;
+    return powered ? "true" : "false";
+}
 static int gain_status;
 int SoapySDRDevice_lastStatus(void) { return gain_status; }
 void SoapySDRKwargsList_clear(Args *p, size_t n) { allocated--; }
@@ -98,6 +108,7 @@ void *SoapySDRDevice_make(const Args *args) {
     is_remote = !strcmp(driver, "remote");
     is_play = !strcmp(driver, "sdrplay") || (is_remote && !strcmp(arg(args, "remote:driver"), "sdrplay"));
     if (is_play) {
+        powered = true;
         const char *path = getenv("TEST_PLAY_IQ");
         FILE *file = path ? fopen(path, "rb") : NULL;
         if (!file || strcmp(arg(args, "serial"), "isolated")) return NULL;

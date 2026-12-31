@@ -127,6 +127,16 @@ def test_worker_failure_allows_fresh_session(
         assert next(fresh).first == 0
 
 
+@pytest.mark.parametrize("failure", ["bias-write", "bias-stuck"])
+def test_refuse_unconfirmed_power_off(
+    play: tuple[config.Radio, np.ndarray], monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    radio, _ = play
+    monkeypatch.setenv("TEST_SOAPY_FAULT", failure)
+    with pytest.raises(sources.SourceError):
+        sources.describe(radio)
+
+
 def test_worker_open_has_deadline(
     play: tuple[config.Radio, np.ndarray], monkeypatch: pytest.MonkeyPatch
 ) -> None:
