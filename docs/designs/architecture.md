@@ -488,6 +488,12 @@ file outside that list stops the whole transaction. Admit only additive changes 
 writers can tolerate. Keep reloads, large index builds and irreversible changes offline.
 Readiness still checks the committed result with the ordinary service roles.
 
+For each migration, state in the pull request whether it runs automatically online or
+requires a manual upgrade. Explain how it stays compatible with the previous commit on
+`main` when services restart in either order. Describe how to recover after a failed
+upgrade. Include the commands and results that prove compatibility and recovery on a
+throwaway database with invented data.
+
 Start with a new database, not one with untracked tables or a name-only migration history.
 Keep the original database, recordings and sidecars separate. Run the loader, then the viewer
 migration before starting an editable viewer. On later releases, add numbered SQL files in
