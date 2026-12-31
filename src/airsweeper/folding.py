@@ -62,21 +62,40 @@ def _follow(
     """
     met = np.zeros(column.size, np.int64)
     last, count = first.copy(), np.zeros(column.size)
+    index = np.arange(column.size)
+    met_all, last_all, count_all = np.empty_like(met), np.empty_like(last), np.empty_like(count)
     size = hit.shape[1]
     for k in range(1, steps + 1):
         expected = last + way * (k - count) * interval
         place = np.rint(expected).astype(np.int64)
         inside = (place >= 0) & (place < size)
-        offset = np.where(inside, hit[column, np.clip(place, 0, size - 1)], 9)
-        good = offset != 9
-        if not inside.any():
+        live = np.count_nonzero(inside)
+        if not live:
             break
+        # Without a hit the predictions keep moving in the same direction, so a train
+        # that has left the map cannot return. Only compact when enough have left.
+        if live < 0.9 * place.size:
+            drop, keep = np.flatnonzero(~inside), np.flatnonzero(inside)
+            ended = index[drop]
+            met_all[ended], last_all[ended], count_all[ended] = met[drop], last[drop], count[drop]
+            index, met, last, count = index[keep], met[keep], last[keep], count[keep]
+            column, first, interval, place = column[keep], first[keep], interval[keep], place[keep]
+            offset = hit[column, place]
+        elif live == place.size:
+            offset = hit[column, place]
+        else:
+            offset = np.where(inside, hit[column, np.clip(place, 0, size - 1)], 9)
+        good = offset != 9
         met += good
         last = np.where(good, place + offset, last)
         count = np.where(good, k, count)
         # a first estimate from two bursts is only good to a row, one from many much better
-        interval = np.where(good & (k > 1), np.abs(last - first) / np.maximum(count, 1), interval)
-    return met, last, count
+        if k > 1:
+            interval = np.where(good, np.abs(last - first) / np.maximum(count, 1), interval)
+    if index.size == met_all.size:
+        return met, last, count
+    met_all[index], last_all[index], count_all[index] = met, last, count
+    return met_all, last_all, count_all
 
 
 def _four_bursts(

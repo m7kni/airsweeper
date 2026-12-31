@@ -415,6 +415,9 @@ html:has(.live-mix + #player) { --open-live-mix: calc(var(--live-mix-height, 0px
   }
 }
 @media (forced-colors: active) {
+  .cross { border-inline-start: 1px solid CanvasText; }
+  /* Separate the cursor point from both the plot and the strokes beneath it. */
+  .dotm { border: 2px solid CanvasText; outline: 1px solid Canvas; }
   /* Background washes and shadows disappear. Outlines keep the state without moving the content. */
   .row.open, tr.open > :first-child, #bottom a[aria-current],
   [aria-current]:not([aria-current=false]), [aria-pressed=true] {

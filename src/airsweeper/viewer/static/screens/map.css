@@ -60,6 +60,10 @@
 }
 .map-dot.cluster::before { content: none; }
 .map-dot.cluster.current { box-shadow: 0 0 0 3px var(--ink); }
+@media (forced-colors: active) {
+  .map-dot.cluster[aria-current] { outline: 3px solid CanvasText; outline-offset: 0; }
+  .map-dot.cluster[aria-current]:focus-visible { outline: 5px double CanvasText; outline-offset: 1px; }
+}
 .map-reports {
   display: grid; gap: 6px; list-style: decimal; padding: 5px 6px 5px 38px;
   max-height: 65vh; overflow: auto;

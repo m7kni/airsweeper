@@ -112,6 +112,20 @@ The container runs as an ordinary user, so the computer has to allow ordinary us
 
 4. An RTL-SDR that Linux has taken for a television receiver says that it is busy. Run `sudo modprobe -r dvb_usb_rtl28xxu`.
 
+### Keep USB access after reconnecting
+
+Linux can give a reconnected radio a new USB device node. The default `devices` mapping does not pick up that node. If the recorder needs to reopen a radio after an unplug, remove the `/dev/bus/usb` entry from `devices` in `compose.yml` (and remove `devices` if empty). Under `services.airsweeper`, keep the `/data` volume and add the USB bind mount and device rule:
+
+```yaml
+volumes:
+  - airsweeper:/data
+  - /dev/bus/usb:/dev/bus/usb
+device_cgroup_rules:
+  - 'c 189:* rw'
+```
+
+Recreate the container with the updated Compose file. This exposes the whole USB bus to the container, not just the radio. Host USB permissions still apply, including any group access set above.
+
 ## See what a sweep needs
 
 ```sh

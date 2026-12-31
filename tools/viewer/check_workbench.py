@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from itertools import combinations
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -340,6 +341,37 @@ def _shift_wheel(page: Page, recording: str) -> None:
         assert abs(width - expected) < 0.01, "horizontal Shift+wheel zoomed in the wrong direction"
 
 
+def _identity_targets(page: Page, table: Locator) -> None:
+    cell = table.get_by_role("cell").filter(
+        has=page.get_by_role("link", name="Example radio EX-W1", exact=True)
+    )
+    links = cell.get_by_role("link")
+    expect(links).to_have_count(7)
+    size = page.viewport_size
+    assert size
+    undersized = {}
+    try:
+        for width, height in ((1280, 800), (375, 667)):
+            page.set_viewport_size({"width": width, "height": height})
+            boxes = links.evaluate_all(
+                "nodes => nodes.map(n => n.getBoundingClientRect().toJSON())"
+            )
+            assert min(b["bottom"] for b in boxes) <= max(b["top"] for b in boxes), (
+                f"Identity links did not wrap at {width}px"
+            )
+            for a, b in combinations(boxes, 2):
+                assert not (
+                    max(a["left"], b["left"]) < min(a["right"], b["right"])
+                    and max(a["top"], b["top"]) < min(a["bottom"], b["bottom"])
+                ), f"Identity links overlap at {width}px: {a}, {b}"
+            small = [(b["width"], b["height"]) for b in boxes if min(b["width"], b["height"]) < 24]
+            if small:
+                undersized[width] = small
+    finally:
+        page.set_viewport_size(size)
+    assert not undersized, f"Workbench identity targets below 24x24 CSS px: {undersized}"
+
+
 def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: str) -> None:
     page.goto(f"{viewer.url}#/recordings?recording={recording}")
     with page.expect_response(lambda reply: f"/{recording}/clip-areas?" in reply.url) as coverage:
@@ -393,10 +425,22 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
             assert float(after_zoom["low"][0]) > float(before_zoom["low"][0])
     _tile_colours(page)
 
+    # Mix long and short invented labels so links wrap at both widths without all going multiline.
+    viewer.pg.execute(
+        """WITH parties AS (
+            INSERT INTO party(scheme,value)
+            SELECT 'example-radio','EX-W'||i||' test classroom station' FROM generate_series(2,5) s(i)
+            UNION ALL SELECT 'sensor','A' UNION ALL SELECT 'sensor','B'
+            RETURNING id)
+        INSERT INTO event_party(event_id,party_id,role,t)
+        SELECT e.id,p.id,'sender',e.t FROM event e,parties p WHERE e.event_key=%s""",
+        (key,),
+    )
     page.goto("about:blank")
     page.goto(f"{viewer.url}#/workbench?recording={recording}&key={key}")
     table = page.get_by_role("table", name="Visible items")
     expect(table).to_contain_text("Start only")
+    _identity_targets(page, table)
     table.get_by_role("button", name=re.compile(r"^3 .+ control frames at")).click()
     folded = page.get_by_role("list", name="Folded control frames")
     expect(folded.get_by_role("button")).to_have_count(3)

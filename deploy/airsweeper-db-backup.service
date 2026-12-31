@@ -1,0 +1,19 @@
+[Unit]
+Description=Back up the airsweeper PostgreSQL database
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=airsweeper
+UMask=0077
+StateDirectory=airsweeper-db-backup
+StateDirectoryMode=0700
+Environment=AIRSWEEPER_DB_BACKUP_KEEP=7
+EnvironmentFile=-/etc/airsweeper/telemetry.env
+ExecStart=/usr/bin/env python3 -m airsweeper.viewer.backup ${STATE_DIRECTORY} --service-file /etc/airsweeper/backup.pgservice --keep ${AIRSWEEPER_DB_BACKUP_KEEP}
+TimeoutStartSec=6h
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
