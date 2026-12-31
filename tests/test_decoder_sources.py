@@ -162,6 +162,10 @@ def test_collects_exact_sources(tmp_path, release):
         ("unapproved", "need exact program approvals"),
         ("forbidden", "unexpected program selection"),
         ("wrapper", "missing matching dsd-pool wrapper"),
+        ("ardopcf", "unexpected program selection"),
+        ("satframe", "missing trimmed satdump.tgz"),
+        ("dsd-fme-neo", "missing trimmed mbeneo.tgz"),
+        ("rtl_433", "expected OpenSSL-free rtl_433"),
         ("digest", "missing arm64 digest"),
         ("stale", "approval does not match inventory"),
         ("unsigned", "retrieval failed"),
@@ -184,6 +188,9 @@ def test_refuses_incomplete_sources(tmp_path, release, fault, message):
             del components["radio"]
         case "forbidden":
             manifest["programs"]["dsd-neo"] = manifest["programs"]["radio"]
+        case "ardopcf" | "satframe" | "dsd-fme-neo" | "rtl_433":
+            manifest["programs"][fault] = manifest["programs"].pop("radio")
+            components[fault] = components.pop("radio")
         case "wrapper":
             manifest["programs"]["dsd-pool"] = manifest["programs"].pop("radio")
             components["dsd-pool"] = components.pop("radio")
