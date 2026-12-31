@@ -1,0 +1,119 @@
+--- a/include/dsd.h
++++ b/include/dsd.h
+@@ -1575,7 +1575,6 @@
+ void InitAllFecFunction(void);
+ void resetState (dsd_state * state);
+ void reset_dibit_buffer(dsd_state * state);
+-void dstar_header_decode(dsd_state * state, int radioheaderbuffer[660]);
+
+ //P25 PDU Handler
+ void process_MAC_VPDU(dsd_opts * opts, dsd_state * state, int type, unsigned long long int MAC[24]);
+--- a/src/dstar.c
++++ b/src/dstar.c
+@@ -1,6 +1,19 @@
+ #include "dsd.h"
+ #include "dstar_const.h"
+-#include "fcs.h"
++
++// CRC-16/X.25 of the slow data copy of the header, low bit first.
++static uint16_t header_crc(const uint8_t *data, int size)
++{
++  uint16_t crc = 0xFFFF;
++  for (int i = 0; i < size; i++)
++  {
++    crc ^= data[i];
++    for (int bit = 0; bit < 8; bit++)
++      crc = (crc & 1) ? (uint16_t)((crc >> 1) ^ 0x8408) : (uint16_t)(crc >> 1);
++  }
++  crc = (uint16_t)~crc;
++  return (uint16_t)((crc << 8) | (crc >> 8)); // first received byte high
++}
+
+ //simplified DSTAR
+ void processDSTAR(dsd_opts * opts, dsd_state * state)
+@@ -59,16 +72,70 @@
+
+ }
+
+-void processDSTAR_HD(dsd_opts * opts, dsd_state * state)
++// The 660-bit radio header: undo the interleaver and scrambler, then the rate 1/2 code with
++// polynomials 7 and 5. From airsweeper's detectors/fourfsk.py, which follows the JARL D-STAR text.
++// SPDX-License-Identifier: MIT, Copyright (c) 2026 Rob Knight
++static void radio_header(dsd_state * state, const uint8_t sent[660])
+ {
++  uint8_t coded[660], from[330][4], head[41] = {0};
++  int at = 0, shift = 0x7F, cost[4] = {0, 1000, 1000, 1000};
++  for (int row = 0; row < 24; row++)
++    for (int place = row; place < 660; place += 24, at++)
++    {
++      int noise = ((shift >> 6) ^ (shift >> 3)) & 1;
++      shift = ((shift << 1) | noise) & 0x7F;
++      coded[place] = sent[at] ^ (uint8_t)noise;
++    }
++  for (int step = 0; step < 330; step++)
++  {
++    int next[4];
++    for (int to = 0; to < 4; to++) // the newest bit is the lowest
++    {
++      int best = 0;
++      for (int way = 0; way < 2; way++)
++      {
++        int source = (to >> 1) | (way << 1), bit = to & 1, one = source & 1, two = source >> 1;
++        int sum = cost[source] + ((bit ^ one ^ two) != coded[2 * step]) + ((bit ^ two) != coded[2 * step + 1]);
++        if (way == 0 || sum < best)
++        {
++          best = sum;
++          from[step][to] = (uint8_t)source;
++        }
++      }
++      next[to] = best;
++    }
++    memcpy(cost, next, sizeof(cost));
++  }
++  for (int step = 329, now = 0; step >= 0; step--)
++  {
++    if (step < 328 && (now & 1)) head[step / 8] |= (uint8_t)(1 << (step % 8));
++    now = from[step][now];
++  }
++  char rpt2[9] = {0}, rpt1[9] = {0}, dst[9] = {0}, src[13] = {0};
++  memcpy (rpt2, head+3, 8);
++  memcpy (rpt1, head+11, 8);
++  memcpy (dst, head+19, 8);
++  memcpy (src, head+27, 12);
++  fprintf (stderr, " RPT 2: %s RPT 1: %s DST: %s SRC: %s", rpt2, rpt1, dst, src);
++  if (head[0] & 0x80) fprintf (stderr, " DATA");
++  if (head[0] & 0x40) fprintf (stderr, " REPEATER");
++  if (head[0] & 0x20) fprintf (stderr, " INTERRUPTED");
++  if (head[0] & 0x10) fprintf (stderr, " CONTROL SIGNAL");
++  if (head[0] & 0x08) fprintf (stderr, " URGENT");
++  memcpy (state->dstar_rpt2, rpt2, sizeof(rpt2));
++  memcpy (state->dstar_rpt1, rpt1, sizeof(rpt1));
++  memcpy (state->dstar_dst, dst, sizeof(dst));
++  memcpy (state->dstar_src, src, sizeof(src));
++}
+
+-  int i;
+-  int radioheaderbuffer[660];
++void processDSTAR_HD(dsd_opts * opts, dsd_state * state)
++{
+
+-  for (i = 0; i < 660; i++)
+-    radioheaderbuffer[i] = getDibit(opts, state);
++  uint8_t sent[660];
++  for (int i = 0; i < 660; i++)
++    sent[i] = (uint8_t)(getDibit(opts, state) & 1);
++  radio_header(state, sent);
+
+-  dstar_header_decode(state, radioheaderbuffer);
+   processDSTAR(opts, state);
+
+ }
+@@ -134,7 +201,7 @@
+
+   //works on header format -- may not work on others
+   uint16_t crc_ext = (hd_bytes[39] << 8) + hd_bytes[40];
+-  uint16_t crc_cmp = calc_fcs(hd_bytes, 39);
++  uint16_t crc_cmp = header_crc(hd_bytes, 39);
+
+   char str1[9];
+   char str2[9];
