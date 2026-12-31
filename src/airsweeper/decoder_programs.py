@@ -12,7 +12,7 @@ from shutil import which
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from airsweeper import decoder_extra, diagnostics
+from airsweeper import decoder_extra, decoder_kit, diagnostics
 from airsweeper.decoder_process import execute
 from airsweeper.listen_devices import FAMILIES, FLDIGI
 
@@ -34,7 +34,7 @@ class Program:
     readers: tuple[str, ...]
     version_args: tuple[str, ...] = ()
     banner: str = ""
-    location: Literal["path", "sonde", "script", "pool", "module"] = "path"
+    location: Literal["path", "sonde", "script", "pool", "module", "kit"] = "path"
     licence: str = ""
     reason: str = ""
     expected_version: str = ""
@@ -178,6 +178,14 @@ PROGRAMS = {
         Program("dumphfdl", _listen("dumphfdl"), ("--version",), r"dumphfdl "),
         Program("acarsdec", _listen("acarsdec")),
         Program("readsb", _listen("readsb")),
+        Program(
+            "sdrplay",
+            ("SDRplay receiver",),
+            location="kit",
+            licence="SDRplay proprietary API licence",
+            reason="Not redistributed. Supply your own unpacked kit.",
+            terms="Read the vendor licence supplied with your SDRplay API kit.",
+        ),
     )
 }
 
@@ -225,7 +233,7 @@ def _installed(item: Program, path: str | None, readable_script: bool) -> str | 
             return str(parser) if parser.is_file() and os.access(parser, os.R_OK) else None
         case "pool" if os.getenv(HARVEST_POOL_VARIABLE):
             return which(str(Path(target).absolute()))
-        case "module":
+        case "module" | "kit":
             return None  # Not a subprocess entry point.
         case _:
             return which(target, path=path)
@@ -304,12 +312,12 @@ def lookup_variables() -> set[str]:
         "AUTORX_DIR",
         HARVEST_POOL_VARIABLE,
         decoder_extra.DIRECTORY_VARIABLE,
-        *(_override(item) for item in PROGRAMS.values()),
+        *(_override(item) for item in PROGRAMS.values() if item.location != "kit"),
     }
 
 
 def _extra(item: Program, readable_script: bool) -> tuple[str | None, str, str | None]:
-    if item.location == "module":
+    if item.location in ("module", "kit"):
         return None, "missing", None
     target, state = decoder_extra.inspect(
         item.name, script=item.location == "script" and readable_script
@@ -327,6 +335,8 @@ def _extra(item: Program, readable_script: bool) -> tuple[str | None, str, str |
 
 def extra_state(item: Program) -> str:
     """Check a local installation including its receipt without running a probe."""
+    if item.location == "kit":
+        return decoder_kit.inspect(decoder_extra.directory() / item.name)
     return _extra(item, True)[1]
 
 
@@ -382,7 +392,12 @@ def inventory(*, extras_only: bool = False) -> dict:
         elif target:
             version = _version(item, Path(target))
         action = decoder_extra.ACTIONS[state]
-        if extra and not selected:
+        source = "extra" if selected else "installed" if target else "missing"
+        if item.location == "kit":
+            state = extra_state(item)
+            action = decoder_kit.ACTIONS[state]
+            source = "extra" if state == "installed" else "missing"
+        elif extra and not selected:
             action = f"Set {override}=1 to use the extra copy."
         elif installed and state == "missing":
             action = decoder_extra.ACTIONS["ready"]
@@ -391,10 +406,10 @@ def inventory(*, extras_only: bool = False) -> dict:
         rows.append(
             {
                 "program": name,
-                "availability": "present" if target else "missing",
+                "availability": "missing" if source == "missing" else "present",
                 "version": version,
                 "readers": sorted(item.readers),
-                "source": "extra" if selected else "installed" if target else "missing",
+                "source": source,
                 "extra_state": state,
                 "extra_version": receipt,
                 "expected_version": item.pin,
@@ -402,7 +417,8 @@ def inventory(*, extras_only: bool = False) -> dict:
                 "reason": item.reason or None,
                 "terms": item.terms or None,
                 "download_available": item.download is not None,
-                "override": override,
+                "override": None if item.location == "kit" else override,
+                "local_kit": item.location == "kit",
                 "action": action,
             }
         )

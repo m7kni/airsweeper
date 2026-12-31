@@ -408,6 +408,7 @@ def _parser() -> argparse.ArgumentParser:
     listing.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     fetch = modes.add_parser("fetch", help="install pinned publisher releases into /decoders")
     fetch.add_argument("program", help="one program name or all")
+    fetch.add_argument("--kit", type=Path, help="unpacked local kit for fetch sdrplay only")
     fetch.add_argument("--accept-terms", action="store_true", help="agree without prompting")
     command = commands.add_parser("_job", parents=[shared])
     command.add_argument("kind", choices=("prepare", "examine"))
@@ -1314,7 +1315,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.mode == "fetch":
             from airsweeper.decoder_install import fetch_programs
 
-            return fetch_programs(args.program, accept_terms=args.accept_terms)
+            return fetch_programs(args.program, accept_terms=args.accept_terms, kit=args.kit)
         report = inventory(extras_only=args.mode == "list")
         if args.json:
             print(json.dumps(report))
@@ -1329,7 +1330,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     print(f"  Terms: {row['terms']}")
                     if row["download_available"]:
                         print(f"  airsweeper decoder-programs fetch {row['program']}")
-                    else:
+                    elif not row["local_kit"]:
                         print("  Manual installation: see the extra decoder guide.")
                 if row["expected_version"]:
                     print(

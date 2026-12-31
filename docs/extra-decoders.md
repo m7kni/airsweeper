@@ -40,6 +40,32 @@ docker compose run --rm --user "$(id -u):$(id -g)" -v "$PWD/decoders:/decoders:r
 docker compose run --rm decoder-tools decoder-programs list
 ```
 
+## Supply an SDRplay kit offline
+
+Use your own trusted, unpacked Linux API kit for the image processor. Read the vendor licence first. Only proceed if it allows this local copy and use. You do not need to install anything on the host. `fetch all` never includes this kit.
+
+Put these files under `kit` beside the `decoders` folder:
+
+- `bin/sdrplay_apiService`
+- `include/sdrplay_api.h` and the other `.h` files it needs in `include`
+- `lib/libsdrplay_api.so` and its versioned files in `lib`
+
+Use real directories and files. Library links can point to another file name in the same directory. The installer copies their contents as regular files. It refuses an existing `decoders/sdrplay` folder, even if empty.
+
+With the image already available locally, mount the kit read-only and allow writes to the destination for this one command:
+
+```sh
+image=ghcr.io/m7kni/airsweeper:main
+docker run --rm -it --network none --user "$(id -u):$(id -g)" \
+  -v "$PWD/kit:/kit:ro" -v "$PWD/decoders:/decoders" \
+  "$image" decoder-programs fetch sdrplay --kit /kit
+docker run --rm --network none -v "$PWD/decoders:/decoders:ro" "$image" decoder-programs list
+```
+
+Answer the prompt or add `--accept-terms` for unattended copying. `installed` means the files and processor passed inspection. It does not confirm library dependencies, API compatibility or a working receiver. For `invalid`, check the file layout and permissions. For `wrong_processor`, use the Linux kit for the architecture printed by `list`.
+
+Keep `/decoders` read-only on the receiving service. To start the vendor service, you must separately set `AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE=1` on that service. Leave it unset for the installer and file checks.
+
 ## Copy by hand
 
 Use a clean folder. For a verified [publisher release](https://github.com/pflarue/ardop/releases/tag/1.0.4.1.3), choose `ardopcf_amd64_Linux_64` for x86_64 or `ardopcf_arm_Linux_64` for aarch64. Compare `sha256sum` with the checksum printed by `fetch ardopcf` before agreeing. For example:

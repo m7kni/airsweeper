@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from airsweeper import decoder_extra
+from airsweeper import decoder_extra, decoder_kit
 from airsweeper.decoder_programs import PROGRAMS, Download, Program, extra_state
 
 _GUIDE = "https://github.com/m7kni/airsweeper/blob/main/docs/extra-decoders.md"
@@ -69,10 +69,50 @@ def _install(root: Path, item: Program, asset: Download) -> None:
         stage.rename(root / item.name)
 
 
-def fetch_programs(name: str, *, accept_terms: bool) -> int:
+def _agreed() -> bool:
+    try:
+        answer = input("Do you agree to the listed publisher and component terms? [y/N] ")
+    except EOFError:
+        return False
+    return answer.strip().lower() in ("yes", "y")
+
+
+def _copy_kit(item: Program, root: Path, kit: Path | None, accept_terms: bool) -> int:
+    print(f"{item.licence}. {item.reason}\nTerms: {item.terms}", flush=True)
+    if kit is None:
+        print(decoder_kit.ACTIONS["missing"], file=sys.stderr)
+        return 2
+    destination = root / item.name
+    if destination.exists() or destination.is_symlink():
+        print("SDRplay folder already exists. Not replacing it.", file=sys.stderr)
+        return 1
+    if not accept_terms and not _agreed():
+        print("Terms not accepted. Nothing copied.", file=sys.stderr)
+        return 1
+    try:
+        decoder_kit.install(kit, destination)
+    except ValueError as error:
+        state = "wrong_processor" if str(error) == "wrong_processor" else "invalid"
+        print(f"{state}: {decoder_kit.ACTIONS[state]}", file=sys.stderr)
+        return 1
+    except OSError:
+        print("Cannot copy the kit. Check files, links and folder permissions.", file=sys.stderr)
+        return 1
+    print(f"Installed SDRplay kit. {decoder_kit.ACTIONS['installed']}")
+    return 0
+
+
+def fetch_programs(name: str, *, accept_terms: bool, kit: Path | None = None) -> int:
     """Install missing downloads only. Report manual builds separately for 'all'."""
     root = decoder_extra.directory()
-    items = [p for p in PROGRAMS.values() if p.reason and name in ("all", p.name)]
+    if (program := PROGRAMS.get(name)) and program.location == "kit":
+        return _copy_kit(program, root, kit, accept_terms)
+    if kit is not None:
+        print("Use --kit only with fetch sdrplay.", file=sys.stderr)
+        return 2
+    items = [
+        p for p in PROGRAMS.values() if p.reason and p.location != "kit" and name in ("all", p.name)
+    ]
     if not items or not root.is_absolute():
         print(
             "Choose a name from decoder-programs list and an absolute decoder folder.",
@@ -96,16 +136,9 @@ def fetch_programs(name: str, *, accept_terms: bool) -> int:
         print(f"{asset.url}\nSHA-256: {asset.sha256}")
         pending.append((item, asset))
     sys.stdout.flush()
-    if pending and not accept_terms:
-        try:
-            answer = input(
-                "Do you agree to the publisher and component terms for the downloads? [y/N] "
-            )
-        except EOFError:
-            answer = ""
-        if answer.strip().lower() not in ("yes", "y"):
-            print("Terms not accepted. Nothing downloaded.", file=sys.stderr)
-            return 1
+    if pending and not accept_terms and not _agreed():
+        print("Terms not accepted. Nothing downloaded.", file=sys.stderr)
+        return 1
     for item, asset in pending:
         try:
             _install(root, item, asset)
