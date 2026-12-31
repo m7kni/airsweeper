@@ -23,6 +23,11 @@ registry. Installing a helper does not change which decoder reads an existing
 mode. A failed helper is an error, not an empty observation. See the
 [listen guide](../listen.md#choose-an-offline-decoder-explicitly).
 
+The [decoder program registry](../../src/airsweeper/decoder_programs.py) owns
+external program names, their reader relationships and local lookup rules.
+The inventory command and harvest preflight share those rules. Program
+availability does not change which reader handles a mode.
+
 ## Offline voice export
 
 `listen` is an explicit offline operation outside the recorder, examiner, catalogue and web page.

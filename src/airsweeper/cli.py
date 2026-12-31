@@ -405,6 +405,10 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument(
         "--fixed-hz", type=int, help="hold tuner 2 here instead of sharing the sweep"
     )
+    command = commands.add_parser(
+        "decoder-programs", help="list local decoder programs and readers"
+    )
+    command.add_argument("--json", action="store_true", help="write the inventory as JSON")
     command = commands.add_parser("_job", parents=[shared])
     command.add_argument("kind", choices=("prepare", "examine"))
     command.add_argument("name")
@@ -1336,6 +1340,21 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         return store_command(values[1:])
     args = _parser().parse_args(values)
+    if args.command == "decoder-programs":
+        from airsweeper.decoder_programs import inventory
+
+        report = inventory()
+        if args.json:
+            print(json.dumps(report))
+        else:
+            print(f"Architecture: {report['architecture']}")
+            print("Program\tAvailability\tVersion\tReaders")
+            for row in report["programs"]:
+                print(
+                    f"{row['program']}\t{row['availability']}\t{row['version'] or 'unknown'}\t"
+                    + ", ".join(row["readers"])
+                )
+        return OK
     # a stop asked for by Docker or systemd should end every command as Ctrl+C does
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
