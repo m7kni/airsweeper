@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -23,7 +22,7 @@ from typing import Literal, Protocol
 import numpy as np
 from scipy import signal
 
-from airsweeper import diagnostics
+from airsweeper import decoder_programs, diagnostics
 from airsweeper.listen import frames as speech
 from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.positions import Fix, checked
@@ -280,7 +279,7 @@ def decode(
     seconds = data.size / decoder.rate
     if isinstance(decoder, Dsd) and tx.mode != "m17":
         (folder / ".voice").mkdir(mode=0o700)
-    if tx.mode == "ysf" and isinstance(decoder, Dsd) and (neo := shutil.which("dsd-neo")):
+    if tx.mode == "ysf" and isinstance(decoder, Dsd) and (neo := decoder_programs.find("dsd-neo")):
         # Neo retains short Fusion fragments lost by FME. Its command must not
         # go through the resident FME pool, which ignores the executable name.
         (folder / "calls").mkdir()
@@ -431,11 +430,7 @@ class Dsd:
 
     @staticmethod
     def program(mode: str) -> str:
-        if mode == "ysf" and shutil.which("dsd-neo"):
-            return "dsd-neo"
-        if mode != "m17" and shutil.which("dsd-fme-neo"):
-            return "dsd-fme-neo"
-        return "dsd-fme"
+        return decoder_programs.dsd_program(mode)
 
     def command(self, mode: str, path: Path) -> list[str]:
         return [

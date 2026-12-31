@@ -5,8 +5,8 @@ from __future__ import annotations
 import importlib
 import pkgutil
 from functools import cache
-from shutil import which
 
+from airsweeper.decoder_programs import find
 from airsweeper.detectors.base import Detector
 
 
@@ -31,4 +31,4 @@ def detectors_by_type() -> dict[str, list[str]]:
 
 
 def missing_programs(detector: Detector) -> list[str]:
-    return [program for program in detector.needs if which(program) is None]
+    return [program for program in detector.needs if find(program) is None]
