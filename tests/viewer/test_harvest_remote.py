@@ -2,6 +2,7 @@
 
 import json
 import os
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -182,10 +183,11 @@ def test_object_round_trip(postgres, objects, tmp_path):
         "OMP_THREAD_LIMIT": "2",
         "VOLK_GENERIC": "1",
     }
+    login_marker = secrets.token_hex(16)
     worker_env = {
         **limits,
         "PATH": str(tools) + os.pathsep + os.environ["PATH"],
-        "PGPASSWORD": "invented-login",
+        "PGPASSWORD": login_marker,
         "AWS_SESSION_TOKEN": "invented-session",
         "OTEL_EXPORTER_OTLP_HEADERS": "sample=invented-header",
         "OTEL_SDK_DISABLED": "false",
@@ -205,7 +207,7 @@ def test_object_round_trip(postgres, objects, tmp_path):
         assert result.returncode == int(fails), result.stderr
         for token in (
             b"ticket=",
-            b"invented-login",
+            login_marker.encode(),
             b"invented-session",
             b"invented-header",
             dsn.read_bytes(),
