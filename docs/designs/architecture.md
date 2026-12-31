@@ -2550,6 +2550,41 @@ basename and SHA-256. Append positions joined to the message event key in messag
 id order. Exclude run bookkeeping, derived groups, auxiliary files and SQLite
 page layout. There is no numeric tolerance.
 
+### Remote harvest through object storage
+
+The [remote worker](../remote-harvest.md) moves one fixed-plan recording across
+an object store without extending the queue to the rented machine. At home,
+`harvest.remote` claims an ordinary lease and keeps the node settings and
+PostgreSQL login there. The worker has no queue access. The operator must
+isolate its network, run it unprivileged and provide an empty directory at the
+original absolute path so the recording keeps its identity. The worker and
+its host must be trusted with plaintext samples, paths and decoded results.
+Matching configured image digests does not attest the running image.
+
+For each attempt the operator issues short-lived, method-specific signed URLs
+for individual objects. The worker can GET input and PUT output and encrypted
+progress. Only home needs HEAD and DELETE. Neither a storage account key nor
+a database login belongs on the worker. Keep URLs, local spools and private
+keys out of logs. Each end retains its own decryption key and gets the other
+end's public certificate through an authenticated channel.
+
+`harvest.remote_store` encrypts each part with OpenSSL CMS before upload and
+writes the encrypted index last. The index binds the parts to their checksums.
+Encryption alone does not identify the sender. The operator supplies the worker
+with the SHA-256 pin of the encrypted input index over an authenticated channel
+independent of the store. The worker checks it before decryption. The returned
+index must echo a fresh challenge from that input. Home checks the challenge,
+sealed manifest and indexed recording path before publishing the bundle.
+Only `leases.recover` can accept it for that attempt. The normal loader checks
+the winning result. A progress object is not proof of completion.
+
+Retries reuse the same private spool, verified parts and recording checkpoints.
+The worker deadline bounds its process group, not the lifetime of the machine.
+Home does not renew the lease. If a worker disappears, a new claim after expiry
+fences out its late result. Use a fresh spool, prefix and keys for the new
+attempt. Removing the reserved objects is explicit and does not erase local
+plaintext or retained object versions.
+
 ### Loading and identity
 
 `replica.consume` checks a local private copy (directory 0700, file 0600) against
