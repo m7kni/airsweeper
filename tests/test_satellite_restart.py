@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -40,7 +41,10 @@ def tool(tmp_path, monkeypatch):
 from pathlib import Path
 source = next(a for a in sys.argv if a.endswith('input.c64'))
 assert Path(source).stat().st_size == 800
-assert not {{p.name for p in Path('.').iterdir()}} - {{'input.c64'}}, 'left over output'
+settings = {{'.config/satdump/settings.json', '.gr_satellites/config.ini'}}
+files = {{p.as_posix() for p in Path('.').rglob('*') if p.is_file()}}
+assert not files - {{'input.c64'}} - settings, 'left over output'
+assert not Path('folder').exists(), 'left over directory'
 tries = Path({str(tries)!r})
 tries.write_text(tries.read_text() + 'x')
 if len(tries.read_text()) <= {hangs}:
@@ -92,6 +96,58 @@ def test_tool_error_is_not_tried_again(tool, mode):
     with pytest.raises(ReaderError, match="satellite decoder failed"):
         read()
     assert tries() == 1
+
+
+@pytest.mark.parametrize("stream", ["stderr", "stdout"])
+def test_offline_satellite_block_failure(tool, monkeypatch, stream):
+    monkeypatch.setattr(listen_space, "_TRY_SECONDS", 2.5)
+    monkeypatch.setattr(listen_space, "_TRIES", 2)
+    install, tries = tool
+    body = f"""try:
+    raise RuntimeError('invented block exception')
+except RuntimeError as error:
+    stream = sys.{stream}
+    print('thread_body_wrapper :error: ERROR ', end='', file=stream, flush=True)
+    time.sleep(0.05)
+    print('thread[thread-per-block[1]: <block invented(2)>]:', error, file=stream, flush=True)
+    time.sleep(30)
+"""
+    read = install("sat-telemetry", hangs=0, then=body)
+    began = time.monotonic()
+    with pytest.raises(ReaderError) as caught:
+        read()
+    assert tries() == 1, "a reported block exception must not be retried"
+    assert time.monotonic() - began < 2.5
+    assert str(caught.value) == "satellite decoder failed"
+
+
+def test_offline_satellite_telemetry_cannot_inherit_submission(tool, tmp_path, monkeypatch):
+    home = tmp_path / "parent"
+    config = home / ".gr_satellites" / "config.ini"
+    config.parent.mkdir(parents=True)
+    config.write_text("[Groundstation]\nsubmit_tlm = true\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GR_SATELLITES_SUBMIT_TLM", "true")
+    install, tries = tool
+    body = """from configparser import ConfigParser
+import os
+assert 'GR_SATELLITES_SUBMIT_TLM' not in os.environ
+config = ConfigParser()
+config.read(Path.home() / '.gr_satellites' / 'config.ini')
+assert not config.getboolean('Groundstation', 'submit_tlm')
+"""
+    (row,) = install("sat-telemetry", hangs=0, then=body)()
+    assert row[2]["octets"] == len(FRAME) and tries() == 1
+
+
+def test_offline_satellite_satdump_disables_kepler_auto_update(tool):
+    install, tries = tool
+    body = """import json
+settings = json.loads((Path.home() / '.config/satdump/settings.json').read_text())
+assert settings['satdump_general']['kepler_update_interval']['value'] == 'Never'
+"""
+    (row,) = install("orbcomm", hangs=0, then=body)()
+    assert row[2]["channel_hz"] == 137250000 and tries() == 1
 
 
 @pytest.mark.parametrize(("runaway", "fits"), [(0, True), (5000, False)])
