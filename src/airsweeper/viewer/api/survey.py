@@ -12,6 +12,7 @@ from starlette.routing import Route
 from airsweeper import detectors, reference, taxonomy
 from airsweeper.viewer.api.recordings import _jobs, _may_read
 from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.paging import stamp
 
 _ATTRIBUTION = (
     "Contains information from the Ofcom Wireless Telegraphy Register, © Ofcom, "
@@ -88,8 +89,36 @@ async def harvest(request: Request) -> JSONResponse:
     return JSONResponse({"published": published, "waiting": waiting})
 
 
+async def harvest_status(request: Request) -> JSONResponse:
+    """Read the last load, accepted recordings and hours in the shared harvest search copy."""
+    headers = {"cache-control": "private, no-store"}
+    async with request.app.state.db.read() as conn:
+        jobs = await _jobs(conn, latest_load=True)
+        if not jobs or not await _may_read(conn, "radio.harvest_job"):
+            return JSONResponse({"status": None}, headers=headers)
+        # A failed top-up leaves the previous load in place. An explicitly rejected
+        # job loses its loaded mark, even if an earlier attempt had a last load.
+        result = await conn.execute(f"""SELECT max(last_loaded) FILTER (WHERE loaded IS NOT NULL), count(loaded),
+            count(*) FILTER (WHERE loaded IS NULL),
+            coalesce(sum(seconds) FILTER (WHERE loaded IS NOT NULL), 0)/3600.0
+            FROM {jobs} AS accepted WHERE state IN ('done','waiting','import_failed')""")
+        [(last, loaded, waiting, hours)] = await result.fetchall()
+    return JSONResponse(
+        {
+            "status": {
+                "last_loaded": stamp(last) if last else None,
+                "loaded": loaded,
+                "waiting": waiting,
+                "hours": hours,
+            }
+        },
+        headers=headers,
+    )
+
+
 routes = [
     Route("/detectors", capabilities),
     Route("/register", register),
     Route("/harvest", harvest),
+    Route("/harvest/status", harvest_status),
 ]
