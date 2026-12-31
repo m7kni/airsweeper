@@ -106,7 +106,25 @@ def _without_nul(value):
     if isinstance(value, str):
         return value.replace("\0", "\ufffd")
     if isinstance(value, dict):
-        return {_without_nul(k): _without_nul(v) for k, v in value.items()}
+        cleaned = {}
+        collisions = []
+        # Prefer the original NUL-free key. Otherwise use a stable order for ties.
+        for key in sorted(value):
+            safe = key.replace("\0", "\ufffd")
+            item = _without_nul(value[key])
+            if key != safe and (safe in value or safe in cleaned):
+                collisions.append((safe, item))
+            else:
+                cleaned[safe] = item
+        # Assign suffixes only after reserving every key's usual sanitised name.
+        suffixes = {}
+        for key, item in collisions:
+            suffix = suffixes.get(key, 2)
+            while f"{key}#{suffix}" in cleaned:
+                suffix += 1
+            cleaned[f"{key}#{suffix}"] = item
+            suffixes[key] = suffix + 1
+        return cleaned
     if isinstance(value, list):
         return [_without_nul(v) for v in value]
     return value
