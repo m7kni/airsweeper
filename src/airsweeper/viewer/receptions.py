@@ -17,9 +17,9 @@ _KNOWN = """SELECT m.call,coalesce(m.copy_of,m.call) AS original FROM conversati
         m.call IN (SELECT copy_of FROM conversation_members WHERE copy_of IS NOT NULL))"""
 # Two equality joins let a busy follow hash the members once. An OR here
 # makes it scan every conversation member for every matched copy.
-_KNOWN_MEMBERS = """SELECT k.call,m.call AS peer,k.original,'known' AS reason FROM known k
+_KNOWN_MEMBERS = """SELECT k.call,m.call AS peer,k.original,'known' AS reason FROM {units} k
     JOIN conversation_members m ON m.call=k.original
-    UNION ALL SELECT k.call,m.call,k.original,'known' FROM known k
+    UNION ALL SELECT k.call,m.call,k.original,'known' FROM {units} k
     JOIN conversation_members m ON m.copy_of=k.original AND m.call<>k.original"""
 # Keep the two anti-joins hashable even when the alert has materialised
 # membership for the relevant conversations and there are no indexes on it.
@@ -62,6 +62,7 @@ BANDS = """SELECT uid,radio,int8range(centre_hz-rate/2,centre_hz+(rate+1::bigint
 # if any member could also match an item outside that set. One reception
 # per recording, and overlapping recording windows if both lengths are known.
 _LINKS = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
+    {leaders}
     nearby AS {batch} (
         SELECT w.id AS call,b.key,b.t,b.recording,b.evidence,b.signature
         FROM wanted w {resolve}
@@ -110,29 +111,40 @@ _LINKS = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
     grouped AS (
         SELECT call,array_agg(ref ORDER BY ref) AS members FROM identified GROUP BY call),
     {choices}
-    SELECT i.*,g.members,d.previous,coalesce(d.matches=1,false) AS decided,
+    {result}"""
+
+_RESULT = """SELECT i.*,g.members,d.previous,coalesce(d.matches=1,false) AS decided,
         coalesce(d.matches=1 AND d.preferred IS NULL,false) AS separate,
         CASE WHEN d.matches=1 THEN i.ref=d.preferred ELSE i.original=i.peer END AS preferred
-    FROM grouped g {decision} JOIN identified i USING(call)"""
-
-_DECISION = """LEFT JOIN LATERAL (
+    FROM grouped g LEFT JOIN LATERAL (
         SELECT d.preferred,count(*) OVER (PARTITION BY d.stored=g.members,d.members=g.members) AS matches,
             jsonb_agg(to_jsonb(d.stored)) OVER () AS previous
         FROM resolved d WHERE d.members <@ g.members AND (d.preferred IS NOT NULL OR d.members=g.members)
         ORDER BY (d.stored=g.members) DESC,(d.members=g.members) DESC LIMIT 1
-    ) d ON true"""
+    ) d ON true JOIN identified i USING(call)"""
 
 # A subset must contain its first member. Hash on that member before checking
 # containment. Repeated peers must not turn one saved decision into a tie.
-_ARCHIVE_DECISION = """LEFT JOIN (
+_ARCHIVE_RESULT = """, decision AS (
     SELECT DISTINCT ON (a.call) a.call,d.preferred,
-        count(*) OVER (PARTITION BY a.call,d.stored=a.members,d.members=a.members) AS matches,
-        jsonb_agg(to_jsonb(d.stored)) OVER (PARTITION BY a.call) AS previous
-    FROM grouped a JOIN (SELECT DISTINCT call,ref FROM identified) p USING(call)
-    JOIN resolved d ON d.members[1]=p.ref
+        count(*) OVER (PARTITION BY a.call,d.stored=a.members,d.members=a.members) AS matches
+    FROM (SELECT DISTINCT call,ref FROM identified) p JOIN resolved d ON d.members[1]=p.ref
+    JOIN grouped a USING(call)
     WHERE d.members <@ a.members AND (d.preferred IS NOT NULL OR d.members=a.members)
     ORDER BY a.call,(d.stored=a.members) DESC,(d.members=a.members) DESC
-    ) d USING(call)"""
+    ), copies AS MATERIALIZED (
+        SELECT i.call,i.peer,i.ref,coalesce(d.matches=1 AND d.preferred IS NULL,false) AS separate,
+            CASE WHEN d.matches=1 THEN i.ref=d.preferred ELSE i.original=i.peer END AS preferred
+        FROM identified i LEFT JOIN decision d USING(call))
+    SELECT * FROM copies
+    UNION ALL SELECT k.call,c.peer,c.ref,c.separate,c.preferred
+    FROM known k JOIN leaders l USING(original) JOIN copies c ON c.call=l.call
+    WHERE k.call<>l.call AND c.preferred AND NOT c.separate"""
+
+# The archive needs each receipt once, not every (matching call, peer) pair.
+# Resolve a known unit under one matching call, then give its other matches
+# only the winning peer. Unmatched peers are still present under the leader.
+_LEADERS = """leaders AS (SELECT original,min(call) AS call FROM known GROUP BY original),"""
 
 
 async def links(
@@ -143,6 +155,7 @@ async def links(
     A decision to keep items separate applies only to the full set. If two
     choices tie after regrouping, leave the default in place until the user picks.
     A keyed target already supplies the event's key and recording beside its id.
+    Archive alerts consume only the compact peer receipts and winning links.
     """
     grouped = bool(await refresh.existing(conn, "radio.conversation_members"))
     return _LINKS.format(
@@ -157,9 +170,14 @@ async def links(
         recording="w.recording" if keyed else "s.uid",
         key="w.key" if keyed else "v.event_key",
         choices=_CHOICES.format(latest=_ARCHIVE_LATEST if archive else _LATEST),
-        decision=_ARCHIVE_DECISION if archive else _DECISION,
-        known=_KNOWN if grouped else "SELECT NULL::bigint AS call WHERE false",
-        members=_KNOWN_MEMBERS + " UNION ALL " if grouped else "",
+        result=_ARCHIVE_RESULT if archive else _RESULT,
+        leaders=_LEADERS if archive else "",
+        known=_KNOWN
+        if grouped
+        else "SELECT NULL::bigint AS call,NULL::bigint AS original WHERE false",
+        members=_KNOWN_MEMBERS.format(units="leaders" if archive else "known") + " UNION ALL "
+        if grouped
+        else "",
         exclude=_NOT_KNOWN if grouped else "",
         encrypted=content.ENCRYPTED,
     )
