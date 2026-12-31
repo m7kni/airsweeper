@@ -272,6 +272,18 @@ def _override(item: Program) -> str:
     return "AIRSWEEPER_PREFER_" + re.sub("[^A-Z0-9]", "_", item.name.upper())
 
 
+def lookup_variables() -> set[str]:
+    """Limit worker preflight overrides to settings read by program selection."""
+    return {
+        "PATH",
+        "IRIDIUM_PARSER",
+        "AUTORX_DIR",
+        HARVEST_POOL_VARIABLE,
+        decoder_extra.DIRECTORY_VARIABLE,
+        *(_override(item) for item in PROGRAMS.values()),
+    }
+
+
 def _extra(item: Program, readable_script: bool) -> tuple[str | None, str, str | None]:
     if item.location == "module":
         return None, "missing", None

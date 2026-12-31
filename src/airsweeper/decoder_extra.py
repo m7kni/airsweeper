@@ -8,6 +8,7 @@ import struct
 from pathlib import Path
 from typing import BinaryIO
 
+DIRECTORY_VARIABLE = "AIRSWEEPER_DECODER_DIR"
 ACTIONS = {
     "missing": "Copy a trusted program into the decoder folder.",
     "not_executable": "Check the file, its execute permission and the mount options.",
@@ -20,7 +21,7 @@ ACTIONS = {
 
 def directory() -> Path:
     """The service mounts this folder read-only. An empty setting means the default."""
-    return Path(os.getenv("AIRSWEEPER_DECODER_DIR") or "/decoders")
+    return Path(os.getenv(DIRECTORY_VARIABLE) or "/decoders")
 
 
 def _read(file: BinaryIO, offset: int, size: int) -> bytes:
