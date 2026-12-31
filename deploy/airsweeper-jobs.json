@@ -1048,6 +1048,175 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
+                        "expr": "max by (radio_program, radio_role, service_instance_id) (radio_job_finish_time_seconds{radio_program=~\"$program\"} > 0) * 1000",
+                        "format": "table",
+                        "instant": true,
+                        "range": false
+                      },
+                      "version": "v0"
+                    },
+                    "refId": "A"
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "query": {
+                      "datasource": {
+                        "name": "${ds_prometheus}"
+                      },
+                      "group": "prometheus",
+                      "kind": "DataQuery",
+                      "spec": {
+                        "expr": "max by (radio_program, radio_role, service_instance_id) (radio_job_finish_time_seconds{radio_program=~\"$program\"} > 0) - time()",
+                        "format": "table",
+                        "instant": true,
+                        "range": false
+                      },
+                      "version": "v0"
+                    },
+                    "refId": "B"
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "query": {
+                      "datasource": {
+                        "name": "${ds_prometheus}"
+                      },
+                      "group": "prometheus",
+                      "kind": "DataQuery",
+                      "spec": {
+                        "expr": "max by (radio_program, radio_role, service_instance_id) (radio_job_seconds_waiting{radio_program=~\"$program\"} > 0)",
+                        "format": "table",
+                        "instant": true,
+                        "range": false
+                      },
+                      "version": "v0"
+                    },
+                    "refId": "C"
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": [
+                {
+                  "group": "merge",
+                  "kind": "Transformation",
+                  "spec": {
+                    "options": {}
+                  }
+                },
+                {
+                  "group": "organize",
+                  "kind": "Transformation",
+                  "spec": {
+                    "options": {
+                      "excludeByName": {
+                        "Time": true
+                      },
+                      "renameByName": {
+                        "Value #A": "Finish",
+                        "Value #B": "Time left",
+                        "Value #C": "Input left",
+                        "radio_program": "Program",
+                        "radio_role": "Role",
+                        "service_instance_id": "Instance"
+                      },
+                      "indexByName": {
+                        "radio_program": 0,
+                        "radio_role": 1,
+                        "Value #A": 3,
+                        "Value #B": 4,
+                        "Value #C": 5,
+                        "service_instance_id": 2
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "description": "When each queue should be empty at the present speed. It moves, because some recordings are much harder than others.",
+          "id": 37,
+          "links": [],
+          "subtitle": "Estimated finish and time left per process at its current rate.",
+          "title": "Queue estimates",
+          "vizConfig": {
+            "group": "table",
+            "kind": "VizConfig",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {},
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Finish"
+                    },
+                    "properties": [
+                      {
+                        "id": "unit",
+                        "value": "dateTimeAsIso"
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Time left"
+                    },
+                    "properties": [
+                      {
+                        "id": "unit",
+                        "value": "s"
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Input left"
+                    },
+                    "properties": [
+                      {
+                        "id": "unit",
+                        "value": "s"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "options": {
+                "cellHeight": "sm",
+                "showHeader": true
+              }
+            },
+            "version": ""
+          }
+        }
+      },
+      "harvest-eta": {
+        "kind": "Panel",
+        "spec": {
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "query": {
+                      "datasource": {
+                        "name": "${ds_prometheus}"
+                      },
+                      "group": "prometheus",
+                      "kind": "DataQuery",
+                      "spec": {
                         "expr": "max by (radio_program, radio_plan) ((radio_harvest_finish_seconds{radio_program=~\"$program\"} > 0) and topk by (radio_plan) (1, timestamp(radio_harvest_paused_ratio{radio_program=~\"$program\"})) and (radio_harvest_paused_ratio{radio_program=~\"$program\"} == 0)) * 1000",
                         "format": "table",
                         "instant": true,
@@ -1090,7 +1259,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "max by (radio_program, radio_plan) ((radio_harvest_seconds_waiting{radio_program=~\"$program\"} > 0) and topk by (radio_plan) (1, timestamp(radio_harvest_paused_ratio{radio_program=~\"$program\"})) and (radio_harvest_paused_ratio{radio_program=~\"$program\"} == 0)) or max by (radio_program, radio_role, service_instance_id) (radio_job_seconds_waiting{radio_program=~\"$program\",radio_node=\"\"} > 0)",
+                        "expr": "max by (radio_program, radio_plan) ((radio_harvest_seconds_waiting{radio_program=~\"$program\"} > 0) and topk by (radio_plan) (1, timestamp(radio_harvest_paused_ratio{radio_program=~\"$program\"})) and (radio_harvest_paused_ratio{radio_program=~\"$program\"} == 0))",
                         "format": "table",
                         "instant": true,
                         "range": false
@@ -1123,17 +1292,14 @@
                         "Value #B": "Time left",
                         "Value #C": "Input left",
                         "radio_plan": "Plan",
-                        "radio_program": "Program",
-                        "radio_role": "Role",
-                        "service_instance_id": "Instance"
+                        "radio_program": "Program"
                       },
                       "indexByName": {
                         "radio_program": 0,
-                        "radio_role": 1,
-                        "Value #A": 3,
-                        "Value #B": 4,
-                        "Value #C": 5,
-                        "service_instance_id": 2
+                        "radio_plan": 1,
+                        "Value #A": 2,
+                        "Value #B": 3,
+                        "Value #C": 4
                       }
                     }
                   }
@@ -1142,10 +1308,10 @@
             }
           },
           "description": "The slowest open recording sets the finish estimate. No estimate until every unfinished recording has a measured pass pace.",
-          "id": 37,
+          "id": 115,
           "links": [],
           "subtitle": "Estimated finish and time left per active plan.",
-          "title": "Queue estimates",
+          "title": "Harvest plan estimates",
           "vizConfig": {
             "group": "table",
             "kind": "VizConfig",
@@ -1570,7 +1736,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "max((radio_harvest_finish_seconds{radio_program=~\"$program\"} > 0) and topk by (radio_plan) (1, timestamp(radio_harvest_paused_ratio{radio_program=~\"$program\"})) and (radio_harvest_paused_ratio{radio_program=~\"$program\"} == 0)) * 1000",
+                        "expr": "max(((radio_harvest_finish_seconds{radio_program=~\"$program\"} > 0) and topk by (radio_plan) (1, timestamp(radio_harvest_paused_ratio{radio_program=~\"$program\"})) and (radio_harvest_paused_ratio{radio_program=~\"$program\"} == 0)) or (radio_job_finish_time_seconds{radio_program=~\"$program\",radio_node=\"\"} > 0)) * 1000",
                         "instant": true,
                         "legendFormat": "Finish",
                         "range": false
@@ -1585,7 +1751,7 @@
               "transformations": []
             }
           },
-          "description": "Latest finish among active plans with enough timed passes.",
+          "description": "Latest estimated finish among local jobs and active harvest plans.",
           "id": 26,
           "links": [],
           "title": "Queue finish",
@@ -6394,6 +6560,15 @@
                         "element": {
                           "kind": "ElementReference",
                           "name": "harvest-progress"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "AutoGridLayoutItem",
+                      "spec": {
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "harvest-eta"
                         }
                       }
                     },
