@@ -300,6 +300,17 @@ For the changes to copy mark and member change lookups (`0102_copy-mark-lookup` 
 
 The viewer and the search copy must have the same schema version. When the release notes name a new one, upgrade the program that loads the search copy as well.
 
+### Update the database image
+
+When the pinned database image changes, the search extension inside each existing database must change too.
+
+1. Stop the viewer and the loader. [Back up](#back-up) the edits and keep a full dump.
+2. Recreate the database container with the new image and the same data folder.
+3. Run `ALTER EXTENSION pg_search UPDATE` as the database owner in every database that has the extension, including `template1`.
+4. Check that `SELECT extversion FROM pg_extension WHERE extname='pg_search'` gives the new version, then start the loader and viewer.
+
+If a step fails, restore the dump into the old image. Do not try to move the extension back.
+
 ## After a large load or an upgrade
 
 After migrations and a bulk load, restore or upgrade, run this on the loader

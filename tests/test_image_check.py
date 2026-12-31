@@ -36,7 +36,7 @@ fi
 step() { echo "$1" >>"$TRACE"; }
 stage() { step "$1"; [[ $FAILURE != "$1" ]] || exit 1; }
 case "$*" in
-    'image inspect --format {{.Id}} paradedb/paradedb:18-v0.28.0')
+    'image inspect --format {{.Id}} paradedb/paradedb:18-v0.28.4')
         echo "$PINNED_DB"; exit ;;
     'run -d --pull never --network none --name airsweeper-image-demo-'*"-db -e POSTGRES_PASSWORD -e POSTGRES_DB=airsweeper_demo $PINNED_DB -c listen_addresses=127.0.0.1")
         [[ -n $POSTGRES_PASSWORD ]] || exit 2
@@ -99,7 +99,7 @@ echo viewer
             "FAILURE": failure,
             "TRACE": str(trace),
             # Classic Docker can expose a cached image by platform config ID only.
-            "PINNED_DB": "sha256:acb08ed0684383eade6e6524b0dc081f6a04de4266d40c593d69572013854552",
+            "PINNED_DB": "sha256:8a0ee226bcad3617b9691d0a05f3b15845b586b035d7a712a281d4cb4306b709",
         },
         stdin=subprocess.DEVNULL,
         capture_output=True,
