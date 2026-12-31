@@ -18,6 +18,7 @@ import numpy as np
 from airsweeper import iq_bitshuffle, maintain
 from airsweeper.catalogue import Catalogue
 from airsweeper.sigmf import (
+    DTYPES,
     Meta,
     Reader,
     RecordingError,
@@ -31,6 +32,44 @@ from airsweeper.sigmf import (
 from airsweeper.storage import Folder
 
 BUNDLES = (".sigmf", ".sigmf-collection", ".iqz")
+_MAX_JSON = 16 << 20
+_CONVERSIONS = {
+    "ri16_le": ("<i2", "ci16_le"),
+    "rf32_le": ("<f4", "cf32_le"),
+    "cu16_le": ("<u2", "ci16_le"),
+}
+
+
+def _document(path: Path) -> dict:
+    with path.open("rb") as handle:
+        raw = handle.read(_MAX_JSON + 1)
+    if len(raw) > _MAX_JSON:
+        raise RecordingError("recording metadata too large")
+    return json.loads(raw.decode("utf-8"))
+
+
+def _metadata_bytes(document: dict) -> bytes:
+    raw = json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode()
+    if len(raw) > _MAX_JSON:
+        raise RecordingError("recording metadata too large")
+    return raw
+
+
+def _space(stage: Path, size: int) -> None:
+    if size < 0 or size > shutil.disk_usage(stage).free:
+        raise RecordingError("not enough temporary space for recording")
+
+
+def _check_size(info: dict, size: int) -> None:
+    kind = info["core:datatype"]
+    width = (
+        np.dtype(_CONVERSIONS[kind][0]).itemsize * (2 if kind == "cu16_le" else 1)
+        if kind in _CONVERSIONS
+        else 2 * DTYPES[kind].itemsize
+    )
+    samples = info.get("airsweeper:samples", size // width)
+    if type(samples) is not int or samples <= 0 or samples * width != size:
+        raise RecordingError("incomplete SigMF dataset")
 
 
 def _name(value: str) -> str:
@@ -85,11 +124,14 @@ def _restore(path: Path, stage: Path) -> Path:
         data = stage / filename
         if data.suffix != ".sigmf-data":
             raise RecordingError("invalid IQZ dataset name")
+        metadata = _metadata_bytes(document)
+        _space(stage, index.samples * 4 + len(metadata))
         with data.open("xb") as out:
             for second in range(len(index.offsets) - 1):
-                out.write(index.read_second(source, second))
+                for block in index.blocks(source, second):
+                    out.write(block)
         sidecar = data.with_suffix(".sigmf-meta")
-        sidecar.write_text(json.dumps(document), encoding="utf-8")
+        sidecar.write_bytes(metadata)
         return sidecar
 
 
@@ -203,7 +245,7 @@ def export(
 
 
 def _collection(path: Path) -> list[Path]:
-    streams = json.loads(path.read_text("utf-8"))["collection"]["core:streams"]
+    streams = _document(path)["collection"]["core:streams"]
     if not isinstance(streams, list) or not streams:
         raise RecordingError("empty or invalid SigMF collection")
     pairs: list[Path] = []
@@ -219,42 +261,58 @@ def _collection(path: Path) -> list[Path]:
 
 def _unpack(path: Path, stage: Path) -> Path:
     # Only copy regular files to fresh basenames. Never restore tar attributes or links.
-    files: list[Path] = []
-    with tarfile.open(path, "r:") as archive:
+    files: dict[str, tarfile.TarInfo] = {}
+    length = path.stat().st_size
+    with tarfile.TarFile(path, "r", stream=True) as archive:
         for member in archive:
             parts = Path(member.name).parts
+            if member.issparse():
+                raise RecordingError("expected plain SigMF files")
             if member.isdir() and len(parts) == 1:
                 continue
-            if not member.isfile() or len(parts) != 2 or len(files) >= 2:
+            suffix = Path(member.name).suffix
+            if not member.isfile() or len(parts) != 2 or suffix in files:
                 raise RecordingError("expected a single SigMF pair in the archive")
             name = _name(parts[0])
             if parts[1] not in (name + ".sigmf-meta", name + ".sigmf-data"):
                 raise RecordingError("invalid SigMF archive member")
+            if member.size < 0 or member.size > length - member.offset_data:
+                raise RecordingError("invalid SigMF archive size")
+            files[suffix] = member
+        if len(files) != 2:
+            raise RecordingError("incomplete SigMF archive")
+        meta, data = files[".sigmf-meta"], files[".sigmf-data"]
+        if Path(meta.name).stem != Path(data.name).stem or meta.size > _MAX_JSON:
+            raise RecordingError("invalid SigMF pair")
+        _space(stage, meta.size + data.size)
+        sidecar = stage / Path(meta.name).name
+        # Always read the metadata first, regardless of the order in the tar.
+        for member in (meta, data):
+            if member is data:
+                _check_size(_document(sidecar)["global"], data.size)
             source = archive.extractfile(member)
             if source is None:
                 raise RecordingError("missing SigMF archive member")
-            target = stage / parts[1]
+            target = stage / Path(member.name).name
             with source, target.open("xb") as handle:
-                shutil.copyfileobj(source, handle)
-            files.append(target)
-    if len(files) != 2 or files[0].stem != files[1].stem:
-        raise RecordingError("incomplete SigMF archive")
-    return meta_path(stage, files[0].stem)
+                remaining = member.size
+                while remaining:
+                    chunk = source.read(min(remaining, 1 << 20))
+                    if not chunk:
+                        raise RecordingError("incomplete SigMF archive member")
+                    handle.write(chunk)
+                    remaining -= len(chunk)
+        return sidecar
 
 
 def _convert(sidecar: Path, stage: Path, *, move: bool) -> Path:
     """Present unsigned or real input to every existing reader as ordinary complex IQ."""
-    document = json.loads(sidecar.read_text("utf-8"))
+    document = _document(sidecar)
     info = document["global"]
     kind = info["core:datatype"]
-    formats = {
-        "ri16_le": ("<i2", "ci16_le"),
-        "rf32_le": ("<f4", "cf32_le"),
-        "cu16_le": ("<u2", "ci16_le"),
-    }
     if info.get("core:metadata_only"):
         raise RecordingError("metadata only")
-    if kind not in formats:
+    if kind not in _CONVERSIONS:
         return sidecar
     source = sidecar.with_suffix(".sigmf-data")
     if (
@@ -267,10 +325,19 @@ def _convert(sidecar: Path, stage: Path, *, move: bool) -> Path:
         raise RecordingError("conversion requires a plain, local pair and a copy")
     if info.get("core:sha512") is not None and file_sha512(source) != info["core:sha512"]:
         raise RecordingError("dataset hash mismatch")
-    dtype, info["core:datatype"] = formats[kind]
+    size = source.stat().st_size
+    _check_size(info, size)
+    dtype, info["core:datatype"] = _CONVERSIONS[kind]
+    # Reserve the exact encoded size before the converted dataset's digest is known.
+    info["core:sha512"] = "0" * 128
+    _space(stage, size * (1 if kind == "cu16_le" else 2) + len(_metadata_bytes(document)))
     target = stage / source.name
     with source.open("rb") as src, target.open("xb") as out:
-        while raw := src.read(1 << 20):
+        while size:
+            raw = src.read(min(1 << 20, size))
+            if not raw:
+                raise RecordingError("incomplete SigMF dataset")
+            size -= len(raw)
             values = np.frombuffer(raw, dtype)
             if kind == "cu16_le":
                 if len(values) % 2:
@@ -282,7 +349,7 @@ def _convert(sidecar: Path, stage: Path, *, move: bool) -> Path:
             out.write(converted.tobytes())
     info["core:sha512"] = file_sha512(target)
     output = stage / sidecar.name
-    output.write_text(json.dumps(document), encoding="utf-8")
+    output.write_bytes(_metadata_bytes(document))
     return output
 
 
@@ -318,6 +385,7 @@ def inputs(path: Path, move: bool) -> Generator[list[Path]]:
             TypeError,
             KeyError,
             OverflowError,
+            RecursionError,
             tarfile.TarError,
             zstd.ZstdError,
         ) as error:

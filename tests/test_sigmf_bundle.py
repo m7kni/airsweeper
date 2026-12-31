@@ -1,6 +1,7 @@
 """Local archive interchange through the command line with invented samples."""
 
 import json
+import shutil
 import tarfile
 from dataclasses import replace
 from hashlib import sha512
@@ -41,6 +42,32 @@ def test_tar_round_trip(tmp_path: Path) -> None:
     assert (Folder(root).recordings / "first.sigmf-data").read_bytes() == raw
     assert main(["import", str(output), "--move", "--data", str(other)]) != 0
     assert output.exists()
+
+
+@pytest.mark.parametrize("suffix", [".sigmf", ".iqz"])
+def test_staging_capacity(tmp_path: Path, suffix: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, output = tmp_path / "original", tmp_path / f"copy{suffix}"
+    raw = _source(root, "first", 7)
+    assert main(["export", "first", "--data", str(root), "--out", str(output)]) == 0
+    usage = shutil.disk_usage(tmp_path)._replace(free=len(raw) - 1)
+    target = Folder(tmp_path / "copy")
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "disk_usage", lambda path: usage)
+        assert main(["import", str(output), "--data", str(target.root)]) != 0
+    assert not meta_path(target.recordings, "first").exists()
+    assert main(["import", str(output), "--data", str(target.root)]) == 0
+    assert (target.recordings / "first.sigmf-data").read_bytes() == raw
+
+
+def test_archive_requires_plain_members(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, output = tmp_path / "original", tmp_path / "copy.sigmf"
+    _source(root, "first", 7)
+    assert main(["export", "first", "--data", str(root), "--out", str(output)]) == 0
+    # Keep the real archive intact and vary just the archive reader's classification.
+    monkeypatch.setattr(tarfile.TarInfo, "issparse", lambda member: member.name.endswith("-data"))
+    target = Folder(tmp_path / "copy")
+    assert main(["import", str(output), "--data", str(target.root)]) != 0
+    assert not meta_path(target.recordings, "first").exists()
 
 
 def test_collection_round_trip_and_mismatch(tmp_path: Path) -> None:
