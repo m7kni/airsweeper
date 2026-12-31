@@ -5,16 +5,68 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import shutil
+import time
 
 import pytest
 
 from airsweeper import cli, listen_search
+from airsweeper.config import load
 from airsweeper.viewer import jobs, migrate, worker
+from airsweeper.viewer.settings import resolve
 from airsweeper.viewer.db import Database
 from tests.viewer.test_edits import World, world
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
+
+
+def test_upgrade_on_start(world: World) -> None:
+    """Two viewers on the layout just before the last-load migration."""
+    pg = world.pg
+    pg.execute("ALTER TABLE radio.harvest_job DROP COLUMN last_loaded")
+    pg.execute("DELETE FROM radio.migration WHERE name='0105_last-loaded'")
+    assert world.browser().get("/readyz").status_code == 503
+    world.config.write_text(
+        world.config.read_text() + "upgrade_dsn_file='local'\nupgrade_volume='.'\n"
+    )
+    world.settings = resolve(load(world.config).viewer, world.folder)
+    # Interrupt between DDL and its ledger entry. Neither may survive.
+    pg.execute("""CREATE FUNCTION radio.interrupt() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'invented interruption'; END $$;
+        CREATE TRIGGER interrupt BEFORE INSERT ON radio.migration
+        FOR EACH ROW EXECUTE FUNCTION radio.interrupt()""")
+    failed = world.browser()
+    assert failed.get("/healthz").status_code == 200
+    assert _settled(failed) == "upgrade_failed"
+    assert pg.execute("""SELECT count(*) FROM information_schema.columns WHERE table_schema='radio'
+        AND table_name='harvest_job' AND column_name='last_loaded'""").fetchone() == (0,)
+    pg.execute("DROP TRIGGER interrupt ON radio.migration")
+    # Hold the same transaction lock a loader would take until both starts overlap.
+    with pg.transaction():
+        pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+        viewers = [world.browser(), world.browser()]
+        for client in viewers:
+            assert client.get("/healthz").status_code == 200
+            assert client.get("/readyz").json()["error"]["code"] == "upgrading"
+    for client in viewers:
+        assert _settled(client) == "ready"
+        assert client.get("/api/v1/changes").status_code == 200
+    assert pg.execute("SELECT last_loaded FROM radio.harvest_job").fetchall() == []
+    assert pg.execute(
+        "SELECT name FROM radio.migration WHERE name='0105_last-loaded'"
+    ).fetchall() == [("0105_last-loaded",)]
+
+
+def _settled(client) -> str:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        reply = client.get("/readyz").json()
+        if "status" in reply:
+            return reply["status"]
+        if reply["error"]["code"] != "upgrading":
+            return reply["error"]["code"]
+        time.sleep(0.02)
+    pytest.fail("upgrade did not finish")
 
 
 def test_startup_gate_requests(world: World) -> None:
