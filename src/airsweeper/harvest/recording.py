@@ -121,16 +121,17 @@ def _execute(root, cfg, spec, journal):
     target = Path(spec["target"])
     entry = json.loads((root / "input.jsonl").read_bytes())
     folder = root / "result"
+    with (root / "clock").open("w+b") as out:
+        out.truncate(16)
+        decode._clock = memoryview(mmap.mmap(out.fileno(), 16)).cast("d")
     if "discovery" in entry:
         from .planner import discover
 
         with prepare(cfg, entry, folder):
-            selected = discover(entry)
+            # Examiner steps show progress but are not decoded windows.
+            selected = discover(entry, step=lambda _: decode.completed(window=False))
         progress.write(root / "receipt.json", {"scan": selected})
         return
-    with (root / "clock").open("w+b") as out:
-        out.truncate(16)
-        decode._clock = memoryview(mmap.mmap(out.fileno(), 16)).cast("d")
     if not (folder / "manifest.json").exists():
         with prepare(cfg, entry, folder):
             telemetry.init(

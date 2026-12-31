@@ -47,7 +47,7 @@ def _inputs(source):
             yield meta_path(folder, name), (identity, findings)
 
 
-def _observations(reader, saved):
+def _observations(reader, saved, *, step=lambda _: None):
     meta = reader.meta
     if saved is not None:
         (_, state, centre, rate, start, seconds, errors), findings = saved
@@ -65,7 +65,7 @@ def _observations(reader, saved):
         ):
             raise PlanError("scan no longer matches recording")
         return findings
-    result = Examiner(reader, serial=True).run()
+    result = Examiner(reader, serial=True, step=step).run()
     if result.errors:
         raise PlanError(_FAILED)
     return [
@@ -164,7 +164,7 @@ def _pending(path, meta, policy):
     }
 
 
-def discover(row):
+def discover(row, *, step=lambda _: None):
     """Apply the frozen selection to one staged recording, never treating errors as silence."""
     path = Path(row["metadata"])
     meta = read_meta(path)
@@ -175,7 +175,7 @@ def discover(row):
     ):
         raise PlanError("recording changed after planning")
     with Reader(path.parent, meta) as reader:
-        findings = _observations(reader, None)
+        findings = _observations(reader, None, step=step)
     channels = _channels(
         meta,
         findings,
