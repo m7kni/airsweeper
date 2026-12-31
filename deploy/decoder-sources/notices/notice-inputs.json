@@ -208,22 +208,17 @@
       "satdump-mqttc-MIT": "3801fa6d93acab1f267ba18dcc26090024ffcb234fb1396bed94dc5ce12e24b8",
       "satdump-libintl-tiny-BSL": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
       "satdump-fkyaml-MIT": "eb52ee6928213d7d162a389b6f31fe8ee3abbc8398a19a139f1b281f0752a88b",
-      "LGPL-2.1": "57b2195cdeab970fd6432779eed1bfa8308c74bc62a2df7031ea21543b897ac2"
+      "LGPL-2.1": "57b2195cdeab970fd6432779eed1bfa8308c74bc62a2df7031ea21543b897ac2",
+      "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
     },
     "external": {
       "satdump-bzlib-LICENSE": "4919cfb14a73cd64fcef67b107613970cf1659a09aa675dba31314f373bc7204",
       "satdump-mbelib-COPYRIGHT": "59df7c481fca54d6ccab5ef36fe1ae6a8217b7f5e13ee4d18f63684a29871b8b",
       "mbelib-README": "41a181b300e6fc6c784a03095a1be23c4eaaaf603b330ad16de48ae12187882e",
       "satdump-fkyaml-NOTICE": "8eecb347487353bda801c72176b9fdde3d90367ff345beae23a41f2f797a1a16",
-      "nerd-fonts-LICENSE": "245b522abb5aba0d8e84898bf6d5e95102620637626106bfd0061189a2370360",
-      "nerd-fonts-audit": "742c39b81714a4982e7a9570146dd74ba9783a00f051577f28b70d9ba929f6d0",
-      "codicons-LICENSE": "d6239afa918961b465b07bf7411cbe34ff6685854f58553db7966f4881a0211f",
-      "powerline-symbols-LICENSE": "46d5355e4734468135d8e4a30d0916292cc4df2b3ec30aa68c866f82497933be",
-      "weather-icons-LICENSE": "69cdedc8a4f57a30d68e4f045af8b9cce0ec3b1a6e7eec1ad41737c894f26790",
-      "font-awesome-LICENSE": "e779748dfe75e84f974df3c7bc07f842011a100159158b0f1f49b2f2a5a515cb",
-      "pomicons-LICENSE": "cb4797a9745683f287c28833db596e9d68ec43082d59359b3a49c504f0f610ce",
-      "font-logos-LICENSE": "88d9b4eb60579c191ec391ca04c16130572d7eedc4a86daa58bf28c6e14c9bcd",
-      "satdump-debian-copyright": "29adda592183bc8aeb5b9e73d4d61050f49af656638144f7d0c340e7144b5ce7"
+      "satdump-debian-copyright": "29adda592183bc8aeb5b9e73d4d61050f49af656638144f7d0c340e7144b5ce7",
+      "roboto-copyright": "118c7ab1d05b205ee2c7d4c3277865d51d4f461778bca398bb9a9952f955564c",
+      "satdump-CHANGES": "e9a8ce51ba67f21b0367e584c5bcb95b1f7b43bc9e654eb8a459d8fc006ea0fa"
     }
   },
   "satframe": {
@@ -240,22 +235,17 @@
       "satdump-mqttc-MIT": "3801fa6d93acab1f267ba18dcc26090024ffcb234fb1396bed94dc5ce12e24b8",
       "satdump-libintl-tiny-BSL": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
       "satdump-fkyaml-MIT": "eb52ee6928213d7d162a389b6f31fe8ee3abbc8398a19a139f1b281f0752a88b",
-      "LGPL-2.1": "57b2195cdeab970fd6432779eed1bfa8308c74bc62a2df7031ea21543b897ac2"
+      "LGPL-2.1": "57b2195cdeab970fd6432779eed1bfa8308c74bc62a2df7031ea21543b897ac2",
+      "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
     },
     "external": {
       "satdump-bzlib-LICENSE": "4919cfb14a73cd64fcef67b107613970cf1659a09aa675dba31314f373bc7204",
       "satdump-mbelib-COPYRIGHT": "59df7c481fca54d6ccab5ef36fe1ae6a8217b7f5e13ee4d18f63684a29871b8b",
       "mbelib-README": "41a181b300e6fc6c784a03095a1be23c4eaaaf603b330ad16de48ae12187882e",
       "satdump-fkyaml-NOTICE": "8eecb347487353bda801c72176b9fdde3d90367ff345beae23a41f2f797a1a16",
-      "nerd-fonts-LICENSE": "245b522abb5aba0d8e84898bf6d5e95102620637626106bfd0061189a2370360",
-      "nerd-fonts-audit": "742c39b81714a4982e7a9570146dd74ba9783a00f051577f28b70d9ba929f6d0",
-      "codicons-LICENSE": "d6239afa918961b465b07bf7411cbe34ff6685854f58553db7966f4881a0211f",
-      "powerline-symbols-LICENSE": "46d5355e4734468135d8e4a30d0916292cc4df2b3ec30aa68c866f82497933be",
-      "weather-icons-LICENSE": "69cdedc8a4f57a30d68e4f045af8b9cce0ec3b1a6e7eec1ad41737c894f26790",
-      "font-awesome-LICENSE": "e779748dfe75e84f974df3c7bc07f842011a100159158b0f1f49b2f2a5a515cb",
-      "pomicons-LICENSE": "cb4797a9745683f287c28833db596e9d68ec43082d59359b3a49c504f0f610ce",
-      "font-logos-LICENSE": "88d9b4eb60579c191ec391ca04c16130572d7eedc4a86daa58bf28c6e14c9bcd",
-      "satdump-debian-copyright": "29adda592183bc8aeb5b9e73d4d61050f49af656638144f7d0c340e7144b5ce7"
+      "satdump-debian-copyright": "29adda592183bc8aeb5b9e73d4d61050f49af656638144f7d0c340e7144b5ce7",
+      "roboto-copyright": "118c7ab1d05b205ee2c7d4c3277865d51d4f461778bca398bb9a9952f955564c",
+      "satdump-CHANGES": "e9a8ce51ba67f21b0367e584c5bcb95b1f7b43bc9e654eb8a459d8fc006ea0fa"
     }
   },
   "tetrapol_dump": {
