@@ -72,11 +72,13 @@ def test_release_sensor(bundle, monkeypatch, tmp_path):
     debian.write_text(f"#!{sys.executable}\nimport sys\nassert sys.stdin.buffer.read()\n{report}")
     debian.chmod(0o700)
     assert samples.main(inventory) == 0
+    assert samples.main({"rtl_433": {"result": "included", "path": candidate}}) == 1
     for leftover in (tmp_path / "bin/rtl_433", tmp_path / "root" / candidate):
         leftover.parent.mkdir(parents=True, exist_ok=True)
-        leftover.symlink_to(debian)
-        assert samples.main(inventory) == 1
-        leftover.unlink()
+        for target in (debian, tmp_path / "missing"):
+            leftover.symlink_to(target)
+            assert samples.main(inventory) == 1
+            leftover.unlink()
     assert samples.main({"rtl_433": {"result": "candidate", "path": "other"}}) == 1
     debian.write_text(f"#!{sys.executable}\n{report}")
     assert samples.main(inventory) == 1

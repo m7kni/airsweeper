@@ -38,6 +38,7 @@ from airsweeper.synth import (
 )
 
 BUNDLE = Path("/opt/decoders")
+DEBIAN_RTL = Path("/usr/bin/rtl_433")
 IN_ACCESS = 0x01
 IN_OPEN = 0x20
 # Some adapters report a transport failure on either stream but still exit zero.
@@ -153,7 +154,13 @@ def sensor(work, program):
     generator = next(g for g in sensors.GENERATORS if g.type == "sensor-weather")
     iq = generator.make(rng, 1)
     iq = iq + 0.001 * (rng.normal(size=iq.size) + 1j * rng.normal(size=iq.size))
-    if not any(listen_sensors.read(iq, int(generator.rate_hz), "sensor-rtl433")):
+    # Check file consumption independently of the reader's pipe and decoded report.
+    source = work / "weather.cs16"
+    samples = np.ascontiguousarray(iq, dtype=np.complex64).view(np.float32)
+    (samples * (28000 / np.max(abs(iq)))).astype("<i2").tofile(source)
+    rate = int(generator.rate_hz)
+    run(source, [str(program), "-r", "cs16:-", "-s", str(rate), "-F", "json"], stdin=True)
+    if not any(listen_sensors.read(iq, rate, "sensor-rtl433")):
         raise ValueError("missing weather report")
 
 
@@ -184,6 +191,7 @@ def space(work, program):
         definition.write_text(
             "name: Test\nnorad: 1\ndata:\n  Test: unknown\n"
             "transmitters:\n  Test:\n    frequency: 100000000\n    modulation: AFSK\n"
+            "    af_carrier: 1700\n    deviation: 500\n"
             "    baudrate: 1200\n    framing: AX.25\n    data:\n      - Test\n"
         )
         iq = hdlc.ax25_1200(rng, 2)
@@ -319,14 +327,26 @@ def selected(name, relative):
     if item and item.location == "kit":
         raise ValueError("not a decoder")
     root = BUNDLE / "root"
-    payload = (root / relative).resolve(strict=True)
-    if not payload.is_relative_to(root):
-        raise ValueError("invalid payload path")
     target = "python3" if name == "js8py" else name
     found = decoder_programs.find(target, readable_script=True)
     if not found:
         raise ValueError("missing program")
     launcher = Path(found)
+    # The verified input contains a newer rtl_433 which changes reader results.
+    # The release must leave it out and select Debian's copy instead.
+    if name == "rtl_433":
+        if relative != "usr/local/bin/rtl_433" or launcher != DEBIAN_RTL or launcher.is_symlink():
+            raise ValueError("wrong sensor program selected")
+        for path in (BUNDLE / "bin" / name, root / relative):
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            raise ValueError("unexpected bundled sensor program")
+        return launcher, require_read(launcher, IN_OPEN)
+    payload = (root / relative).resolve(strict=True)
+    if not payload.is_relative_to(root):
+        raise ValueError("invalid payload path")
     if name == "js8py":
         # The adapter checks the imported module, not the Python executable.
         if payload != root / "tools/js8env" or not payload.is_dir():
@@ -351,6 +371,8 @@ def main(inventory):
     failed = False
     for name, check in cases.items():
         try:
+            if name == "rtl_433" and inventory[name]["result"] != "candidate":
+                raise ValueError("unexpected sensor inventory")
             path, watch = selected(name, inventory[name]["path"])
             with TemporaryDirectory() as tmp, watch:
                 check(Path(tmp), path)
