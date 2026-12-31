@@ -76,23 +76,47 @@ def test_rejected_tune_squelch_and_removal_leave_other_audio_unchanged() -> None
     assert list(bank.feed(carrier)) == list(reference.feed(carrier))
 
 
-def test_wide_meter_is_metadata_only_alongside_narrow_audio() -> None:
+def test_wide_stereo_playback_and_meter_alongside_narrow_audio() -> None:
     rate = 480_000
     centre = 100_000_000
-    bank = vfo.Bank(centre, rate, 400_000)
-    bank.tune(0, centre - 100_000, "wfm", squelch_dbfs=-20)
+    bank = vfo.Bank(centre, rate, 420_000)
+    bank.tune(0, centre - 100_011, "wfm", squelch_dbfs=-20)
     bank.tune(1, centre + 100_000, "nfm")
     t = np.arange(rate // 2) / rate
-    wide = np.complex64(0.25) * fm(-100_000 + 70_000 * np.sin(2 * np.pi * 2000 * t), rate)
+    # Invented left and right tones, with an arbitrary pilot phase. An extra
+    # subcarrier checks that 57 kHz does not fold back into the programme.
+    pilot = 2 * np.pi * 19_002 * t + 0.8
+    left = 0.4 * np.sin(2 * np.pi * 2000 * t)
+    right = 0.4 * np.sin(2 * np.pi * 11_000 * t)
+    composite = (left + right + (left - right) * np.sin(2 * pilot)) / 2
+    composite += 0.09 * np.sin(pilot) + 0.03 * np.cos(3 * pilot)
+    wide = np.complex64(0.25) * fm(-99_874 + 75_000 * composite, rate)
     narrow = np.complex64(0.5) * fm(100_000 + 2500 * np.sin(2 * np.pi * 950 * t), rate)
-    pairs = list(bank.feed(wide + narrow))[3:]
+    mixed = wide + narrow
+    all_frames = [
+        pair
+        for start in range(0, len(mixed), 8191)
+        for pair in bank.feed(mixed[start : start + 8191])
+    ]
+    first = all_frames[0][0]
+    assert not first.squelched and first.pcm == bytes(3840)
+    pairs = all_frames[4:]
     _tone([pair[1] for pair in pairs], 950)
     for pair in pairs:
-        meter = pair[0]
-        assert meter.dbfs == pytest.approx(-12.04, abs=0.1)
-        assert not meter.squelched
-        assert meter.rate_hz is None and meter.pcm == b""
-    assert list(bank.feed(narrow))[-1][0].squelched
+        frame = pair[0]
+        assert frame.dbfs == pytest.approx(-12.04, abs=0.1)
+        assert not frame.squelched
+        assert frame.rate_hz == 48_000 and len(frame.pcm) == 3840
+    pcm = np.frombuffer(b"".join(pair[0].pcm for pair in pairs), "<i2").reshape(-1, 2)
+    power = np.abs(np.fft.rfft(pcm * np.hanning(len(pcm))[:, None], axis=0)) ** 2
+    hz = np.fft.rfftfreq(len(pcm), 1 / 48_000)
+    for channel, pitch in enumerate((2000, 11_000)):
+        assert np.std(pcm[:, channel]) > 400
+        assert power[abs(hz - pitch) < 15, channel].sum() > 0.98 * power[:, channel].sum()
+    bank.tune(0, centre - 100_011, "wfm", squelch_dbfs=0)
+    quiet = list(bank.feed(mixed))[-1][0]
+    assert quiet.squelched and quiet.dbfs == pytest.approx(-12.04, abs=0.1)
+    assert quiet.pcm == bytes(3840)
 
 
 def test_partial_hop_does_not_hold_the_entire_source_read() -> None:
