@@ -12,6 +12,57 @@ from airsweeper.harvest import leases, replica
 pytest_plugins = ["tests.test_listen_search"]
 
 
+@pytest.mark.parametrize("loader", ["ordinary", "harvest", "winners"])
+def test_nul_text(postgres, tmp_path, loader):
+    """PostgreSQL holds no NUL, so one in a decoded text must not stop its recording."""
+    from airsweeper import listen_search
+    from airsweeper.listen_replace import replace_sources
+    from tests.viewer.test_harvest_legacy import capture, result
+
+    pg, _ = postgres
+    path = result(tmp_path / "result", "loose", [(1, capture(tmp_path, 1))])
+    literal = r"literal \u0000 stays"
+
+    def add(name, text, note):
+        fields = {"decoder": "observe", "decoder_version": "old-1", "decoded": note}
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute(
+                """INSERT INTO messages(event_key,run,recording,utc,frequency_hz,protocol,passed,
+                encrypted,text,fields,decoder,version)
+                VALUES(?,1,1,'2026-01-01T00:00:01.500Z',200000000,'example',1,0,?,?,'observe','old-1')""",
+                (listen_store._key(name), text, json.dumps(fields)),
+            )
+
+    add("plain", "plain text", {"text": "plain text"})
+    add("literal", literal, {"text": literal})
+    if loader == "ordinary":
+        listen_search.initialise(pg)
+        listen_search.sync(pg, path)
+    else:
+        pg.execute(leases.SCHEMA, prepare=False)
+        replica.initialise(pg)
+    add("nul", "before\0after", {"text": literal + "\0", "parts\0": ["a\0b"]})
+    sealed = path.read_bytes()
+    if loader == "ordinary":
+        assert listen_search.sync(pg, path)[1] == 1, "rows without a NUL were loaded again"
+    elif loader == "harvest":
+        listen_search.sync(pg, path, owner="example", part="events", digest="a")
+    else:
+        replace_sources(pg, "example", "a", [(path, 1, ["observe"], path.parent)], {"observe"}, {})
+
+    assert path.read_bytes() == sealed
+    rows = pg.execute("""SELECT e.event_key,d.text,e.fields->'decoded' FROM radio.event e
+        JOIN radio.document d ON d.event_id=e.id""").fetchall()
+    assert {key: (text, decoded) for key, text, decoded in rows} == {
+        listen_store._key("plain"): ("plain text", {"text": "plain text"}),
+        listen_store._key("literal"): (literal, {"text": literal}),
+        listen_store._key("nul"): (
+            "before\ufffdafter",
+            {"text": literal + "\ufffd", "parts\ufffd": ["a\ufffdb"]},
+        ),
+    }
+
+
 def test_writer_rebuild(postgres):
     """The same session can outlive the replica and its event_kind type."""
     from airsweeper.listen_replace import Event, replace_reader
