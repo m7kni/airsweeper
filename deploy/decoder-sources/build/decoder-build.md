@@ -23,7 +23,7 @@ Acquire::Retries "5";
 APT::Update::Error-Mode "any";
 ```
 
-Place the source inputs in `/inputs`. Unpack each upstream tar archive below into `/src/NAME` with `tar xzf` and `--strip-components=1`. Do not use a Git working tree: some build systems inspect Git tags. The source archive checksums belong to the release inventory. The prefixes here identify the trees used by the commands.
+Place the source inputs in `/inputs`. Use the reduced SatDump archive from the release, not a fresh upstream checkout. Leave the separate Debian Roboto archive packed until the font installation step. Unpack each tar archive in the table below into `/src/NAME` with `tar xzf` and `--strip-components=1`. Do not use a Git working tree: some build systems inspect Git tags. The source archive checksums belong to the release inventory. The prefixes here identify the trees used by the commands.
 
 | NAME | Upstream tree | Revision |
 | --- | --- | --- |
@@ -223,14 +223,23 @@ CI=1 cmake --build /b/satdump -j"$sat_jobs"
 DESTDIR=/out cmake --install /b/satdump
 ```
 
-Omit headers, icons and desktop entries. The distributed sources already omit the GUI themes, icon and all fonts except `fonts/font.ttf`, which offline rendering needs. Check that font and remove any remaining GUI resources from the installed tree on both architectures.
+Omit headers, icons and desktop entries. The reduced SatDump sources omit the GUI themes, icon and all upstream fonts. Offline rendering needs `fonts/font.ttf`. Both architectures use plain Roboto Medium from Debian `fonts-roboto-unhinted` version `2:0~20170802-4` (Apache-2.0). The font change needs no decoder rebuild.
+
+To reproduce that file alone, use the separate [Debian source archive](https://deb.debian.org/debian/pool/main/f/fonts-roboto/fonts-roboto_0~20170802.orig.tar.xz). Take the unhinted output, not the hinted file of the same name. Set `inputs` to the archive directory and `dest` to a fresh staging root if you are not using `/inputs` and `/out`.
 
 ```bash
-resources=/out/usr/share/satdump/resources
-test -f "$resources/fonts/font.ttf"
-find "$resources/fonts" -mindepth 1 -maxdepth 1 ! -name font.ttf -exec rm -r {} +
-rm -rf "$resources/themes" "$resources/icon.png"
+(
+    set -euo pipefail
+    archive=${inputs:-/inputs}/fonts-roboto_0~20170802.orig.tar.xz
+    font=${dest:-/out}/usr/share/satdump/resources/fonts/font.ttf
+    printf '28729751815fa424282f9e534ac21ce11313969b67bb4ab278268fdcb23967e1  %s\n' "$archive" | sha256sum -c -
+    mkdir -p "${font%/*}"
+    tar -xJOf "$archive" fonts-roboto-0~20170802/out/RobotoTTF/Roboto-Medium.ttf > "$font"
+    printf '7984aafeaf437899ce89b251d2875fc5048cb7d290152eac070239cca7ff726c  %s\n' "$font" | sha256sum -c -
+)
 ```
+
+Keep the Roboto copyright notice and the full Apache 2.0 licence with the distribution. The source archive contains the licence in `fonts-roboto-0~20170802/LICENSE`.
 
 On amd64 use that build to link [satframe.cpp](satframe.cpp):
 
