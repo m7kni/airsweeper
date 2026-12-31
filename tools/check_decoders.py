@@ -56,12 +56,12 @@ def check_release():
     assert launcher == "/opt/decoders/bin/rtl_433"
     assert not Path("/usr/bin/rtl_433").exists()
     # The c7b4bc9a build's banner only reports 25.12. Check the binary too.
-    expected = {
-        "x86_64": "374027624da257adf29175bb260e3a630b5b9a2ba777b225f9439515db87b02e",
-        "aarch64": "94927052535c9e581a486e554e1ec8198b91460da3df7d4f00a27b049b856785",
-    }
-    with Path("/opt/decoders/root/usr/local/bin/rtl_433").open("rb") as payload:
-        assert file_digest(payload, "sha256").hexdigest() == expected[platform.machine()]
+    manifest = Path("/usr/share/doc/airsweeper/decoder-manifest.json")
+    sensor = json.loads(manifest.read_bytes())["programs"]["rtl_433"]
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
+    assert sensor["version"] == "25.12-515-gc7b4bc9a"
+    with (Path("/opt/decoders/root") / sensor["path"]).open("rb") as payload:
+        assert file_digest(payload, "sha256").hexdigest() == sensor[f"sha256_{arch}"]
     banner = subprocess.check_output([launcher, "-V"], stderr=subprocess.STDOUT, timeout=10)
     assert banner.startswith(b"rtl_433 version 25.12 ")
     frame = listen_amateur._js8("000000 -10  0.0 1500 A  aabbccddeeff         2\n")

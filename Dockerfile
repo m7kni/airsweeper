@@ -221,6 +221,7 @@ case "$DECODER_IMAGE" in
         cp /context/tools/decoder_payload.py /tmp/decoder_payload.py
         /usr/local/bin/python -IS /tmp/decoder_payload.py --manifest /tmp/decoder-manifest.json \
             --image-root / --arch "$TARGETARCH"
+        install -m 644 decoder-manifest.json /usr/share/doc/airsweeper/decoder-manifest.json
         rm decoder-manifest.json decoder_payload.py manifest.sha256
         # The benchmark opens an X display even for file input. Give just this
         # process a temporary display and the reviewed font already in SatDump.

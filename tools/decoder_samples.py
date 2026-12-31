@@ -379,4 +379,5 @@ if __name__ == "__main__":
     # The entry point is PID 1, so do not rely on default signal termination.
     signal.signal(signal.SIGALRM, lambda *_: sys.exit("decoder sample deadline exceeded"))
     signal.alarm(600)
-    sys.exit(main(json.loads(sys.argv[1])))
+    manifest = Path("/usr/share/doc/airsweeper/decoder-manifest.json")
+    sys.exit(main(json.loads(manifest.read_bytes())["programs"]))

@@ -328,11 +328,10 @@ image-decoders tag="airsweeper:dev":
 [script("bash")]
 image-decoder-samples tag="airsweeper:dev":
     set -euo pipefail
-    inventory=$(just decoder-manifest | uv run --locked --offline python -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["programs"]))')
     docker run --rm -i --network none --pull never --read-only --tmpfs /tmp:size=512m \
         --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 3g \
         --env HOME=/tmp --env OPENBLAS_NUM_THREADS=1 --env MALLOC_ARENA_MAX=2 \
-        --entrypoint python {{ quote(tag) }} -I - "$inventory" < tools/decoder_samples.py
+        --entrypoint python {{ quote(tag) }} -I - < tools/decoder_samples.py
 
 # Build on each native platform with only the tiny local decoder fixture.
 [group('build')]

@@ -91,11 +91,11 @@ For a distribution, use `decoders/NAME/bin/NAME`, with its own data and librarie
 
 ### Choose a sensor decoder
 
-A ready `decoders/rtl_433` takes priority over Debian's copy without an environment setting. Different builds can give different sensor results. To keep using Debian's copy, move any extra `rtl_433` and its receipt out of the mounted folder before upgrading.
+A ready `decoders/rtl_433` takes priority over the image's copy without an environment setting. Different builds can give different sensor results. To keep using the image's copy, move any extra `rtl_433` and its receipt out of the mounted folder before upgrading.
 
 To use your own trusted Linux build, run `install -m 755 rtl_433 decoders/rtl_433`. Check `decoder-programs list --json` for `source` and `version`. The check never runs the extra program. Its version is unknown unless you supply `decoders/rtl_433.version`.
 
-If the extra is absent or fails the file checks, `source` shows `installed` when Debian's copy is available. The command reports the program version, not the package revision. For example, Debian's arm64 package `25.02-1+deb13u1` reports `25.02`.
+If the extra is absent or fails the file checks, `source` shows `installed`. The bundled build at `c7b4bc9a` reports `25.12`. For the full revision and the checksums for both architectures, see `/usr/share/doc/airsweeper/decoder-manifest.json` in the image.
 
 ### Build DSD-neo for local use
 
