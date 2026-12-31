@@ -1,8 +1,7 @@
 """Two independent receivers on one stream of normalised IQ.
 
 The source owner passes each block once and drains the iterator before tuning
-again. No radio, recording or output queue belongs to the bank. Broadcast FM
-is metadata only: the meter and squelch work but there is no programme audio.
+again. No radio, recording or output queue belongs to the bank.
 """
 
 from __future__ import annotations
@@ -19,21 +18,21 @@ from airsweeper.live import dsp
 # 40 ms Hann windows, advanced by 20 ms. Adjacent windows add to unity.
 _HOPS = 50
 _BIN_HZ = _HOPS // 2
-_POINTS = dsp.MIDDLE_HZ // _BIN_HZ
 _PITCH = 700
 WIDTHS = dsp.WIDTHS | {"cw": 500, "wfm": 200_000}
 
 
 @dataclass(frozen=True, slots=True)
 class Frame:
-    """One 20 ms reading and signed 16-bit little-endian mono PCM, absent for WFM."""
+    """One 20 ms reading and signed 16-bit little-endian PCM, interleaved for WFM."""
 
     hz: int
     mode: str
     dbfs: float
     squelched: bool
-    rate_hz: int | None
+    rate_hz: int
     pcm: bytes
+    channels: int = 1
 
 
 class _Receiver:
@@ -49,13 +48,21 @@ class _Receiver:
         # A whole turn per hop keeps successive inverse transforms in phase.
         centre = round(offset / _HOPS) * _HOPS
         residual = offset - centre
-        bins = np.arange(-_POINTS // 2, _POINTS // 2)
-        if mode == "cw":
+        middle = dsp.WFM_CHANNEL_HZ if mode == "wfm" else dsp.MIDDLE_HZ
+        self.points = middle // _BIN_HZ
+        bins = np.arange(-self.points // 2, self.points // 2)
+        if mode == "wfm":
+            relative = bins * _BIN_HZ - residual
+            bins = bins[(-width // 2 <= relative) & (relative < width // 2)]
+        elif mode == "cw":
             bins = bins[np.abs(bins * _BIN_HZ - residual) <= width // 2]
         self.indices = bins + centre // _BIN_HZ
-        self.dest = bins % _POINTS
-        self.tail = np.zeros(_POINTS // 2, np.complex64)
-        self.sound = dsp.Sound(dsp.MIDDLE_HZ, residual, mode, width) if mode in dsp.WIDTHS else None
+        self.dest = bins % self.points
+        self.tail = np.zeros(self.points // 2, np.complex64)
+        if mode == "wfm":
+            self.sound: dsp.Sound | dsp.BroadcastSound | None = dsp.BroadcastSound(len(self.tail))
+        else:
+            self.sound = dsp.Sound(middle, residual, mode, width) if mode in dsp.WIDTHS else None
         self.step = (_PITCH - residual) / dsp.MIDDLE_HZ
         self.phase = 0.0
 
@@ -63,12 +70,9 @@ class _Receiver:
         power = float(np.sum(np.abs(spectrum[self.meter]) ** 2, dtype=np.float64)) / scale
         level = 10 * math.log10(max(1e-16, power))
         muted = level < self.threshold
-        if self.mode == "wfm":
-            return Frame(self.hz, self.mode, level, muted, None, b"")
-
-        band = np.zeros(_POINTS, np.complex64)
+        band = np.zeros(self.points, np.complex64)
         band[self.dest] = spectrum[self.indices]
-        channel = fft.ifft(band) * np.float32(_POINTS / len(spectrum))
+        channel = fft.ifft(band) * np.float32(self.points / len(spectrum))
         first, last = np.split(channel, 2)
         iq = first + self.tail
         self.tail = last.copy()
@@ -81,8 +85,15 @@ class _Receiver:
             self.phase = (self.phase + self.step * len(iq)) % 1
             tone = (iq[::2] * np.exp(2j * np.pi * phase)).real
             pcm = (np.clip(tone, -1, 1) * 32_767).astype("<i2").tobytes()
+        wide = self.mode == "wfm"
         return Frame(
-            self.hz, self.mode, level, muted, dsp.SOUND_HZ, bytes(len(pcm)) if muted else pcm
+            self.hz,
+            self.mode,
+            level,
+            muted,
+            dsp.WFM_SOUND_HZ if wide else dsp.SOUND_HZ,
+            bytes(len(pcm)) if muted else pcm,
+            2 if wide else 1,
         )
 
 
