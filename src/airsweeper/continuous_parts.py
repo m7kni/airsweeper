@@ -71,15 +71,17 @@ def finish(part: Path, fd: int, marked: bool, *, interrupted: bool) -> None:
         raise ValueError("cannot verify continuous recording part") from None
     if info.st_nlink != 1 or not os.path.samestat(info, os.fstat(fd)):
         raise ValueError("continuous recording part changed")
-    if interrupted:
-        try:
-            if _retire(part, fd, marked=marked):
-                return
-        except OSError:
-            raise ValueError("could not retire interrupted recording part") from None
-        raise ValueError("changed recording part preserved in retirement folder")
-    elif marked:
-        os.removexattr(fd, _ATTRIBUTE)
+    if not interrupted:
+        # Keep the mark through flush, sync and rename. It binds the original
+        # .part name, so it is inert on the renamed raw file and disappears with
+        # that inode when the verified compressed copy replaces it.
+        return
+    try:
+        if _retire(part, fd, marked=marked):
+            return
+    except OSError:
+        raise ValueError("could not retire interrupted recording part") from None
+    raise ValueError("changed recording part preserved in retirement folder")
 
 
 def _recover(part: Path) -> bool:
