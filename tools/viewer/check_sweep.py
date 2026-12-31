@@ -13,7 +13,7 @@ from airsweeper.synth.scene import Placement
 from airsweeper.viewer.import_sweep import import_sweep
 from airsweeper.web.app import create_app
 from tests.helpers import record
-from tests.viewer.data.sweep import SNAPSHOT, fill
+from tests.viewer.data.sweep import PAGER, SNAPSHOT, fill
 from tests.viewer.test_app import _serving
 from tests.viewer.test_survey_faults import scene
 from tools.viewer.check_player import until
@@ -188,6 +188,21 @@ def detector_outcomes(page: Page, viewer: Viewer) -> None:
 
 def keyboard(page: Page, viewer: Viewer) -> None:
     begin(page, viewer)
+    # Add a second page of both visits and observations for the same invented signal.
+    viewer.pg.execute(
+        """INSERT INTO viewer_derived.sweep_hearing(sweep,signal,visit,at,radio,stage,seconds,hz)
+        SELECT sweep,signal,n,at-interval '1 day','EX later page',stage,seconds,hz
+        FROM viewer_derived.sweep_hearing CROSS JOIN generate_series(3,51) AS n
+        WHERE sweep=%s AND signal=%s AND visit=2""",
+        (SNAPSHOT, PAGER),
+    )
+    viewer.pg.execute(
+        """INSERT INTO viewer_derived.sweep_observation
+        SELECT sweep,n,recording,signal,hz,inside,jsonb_set(detail,'{rivals}','[]')
+        FROM viewer_derived.sweep_observation CROSS JOIN generate_series(2,51) AS n
+        WHERE sweep=%s AND signal=%s AND observation=1""",
+        (SNAPSHOT, PAGER),
+    )
     zoom = page.get_by_label("Zoom to band")
     viewer.tab_to(page, zoom)
     page.keyboard.press("ArrowDown")
@@ -203,14 +218,52 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(history).to_be_visible()
     viewer.tab_to(page, history)
     page.keyboard.press("Enter")
-    expect(page.get_by_role("table", name="Visits when heard")).to_contain_text("EX-A")
-    viewer.tab_to(page, page.get_by_role("button", name="Show observations"))
+    dialog = page.get_by_role("dialog", name="Signal history")
+    visits = dialog.get_by_role("table", name="Visits when heard")
+    expect(visits).to_contain_text("EX-A")
+    viewer.tab_to(page, dialog.get_by_role("button", name="Show observations"))
     page.keyboard.press("Enter")
-    disputed = page.get_by_text("EX pager · measured (disputed)", exact=False)
-    expect(disputed).to_be_visible()
-    viewer.tab_to(page, disputed)
+    disputed = dialog.get_by_text("EX pager · measured (disputed)", exact=False)
+    expect(disputed).to_have_count(50)
+    expect(disputed.first, "Show observations must focus the first new reading").to_be_focused()
     page.keyboard.press("Enter")
     expect(page.get_by_text("Rival names: EX pulse")).to_be_visible()
+    more = dialog.get_by_role("button", name="More observations")
+    viewer.tab_to(page, more)
+    page.keyboard.press("Space")
+    expect(more).to_have_count(0)
+    expect(disputed).to_have_count(51)
+    expect(disputed.last, "The last observation page must focus its new reading").to_be_focused()
+
+    ask = dialog.get_by_role("button", name="Check Ofcom register")
+    viewer.tab_to(page, ask)
+    page.keyboard.press("Enter")
+    status = dialog.get_by_role("status")
+    register = status.filter(has_text="A licence does not identify a signal.").or_(
+        status.filter(has_text="No register available.")
+    )
+    expect(register, "The register lookup must focus its result").to_be_focused()
+
+    next_page = dialog.get_by_role("button", name="Next 50")
+    previous = dialog.get_by_role("button", name="Previous 50")
+    viewer.tab_to(page, next_page)
+    page.keyboard.press("Enter")
+    expect(visits.get_by_role("row")).to_have_count(2)
+    expect(previous, "The last visit page must focus the surviving pager").to_be_focused()
+    page.keyboard.press("Enter")
+    expect(visits.get_by_role("row")).to_have_count(51)
+    expect(next_page, "The first visit page must focus the surviving pager").to_be_focused()
+
+    neighbour = dialog.get_by_role("button", name="150.025 MHz · EX mesh", exact=False)
+    viewer.tab_to(page, neighbour)
+    page.keyboard.press("Space")
+    heading = dialog.get_by_role("heading", name="150.025 MHz · EX mesh", exact=True)
+    expect(heading, "Neighbour navigation must focus the new signal heading").to_be_focused()
+    viewer.tab_to(page, dialog.get_by_role("button", name="Show observations"))
+    page.keyboard.press("Enter")
+    expect(dialog.locator(":focus"), "Empty observations must focus the result").to_have_text(
+        "No individual readings were saved."
+    )
     page.keyboard.press("Escape")
     expect(history).to_be_focused()
     viewer.tab_to(page, page.get_by_role("link", name="EX pager", exact=True))
