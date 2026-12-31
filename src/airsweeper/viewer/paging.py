@@ -28,6 +28,7 @@ from airsweeper.viewer.errors import Problem
 COUNTED = 10_000
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _PLACE = struct.Struct(">Qq16s16s")
+_DOCUMENT = struct.Struct(">Q")
 _TEMPORARY = secrets.token_bytes(32)
 _KEY = ContextVar("paging_key", default=_TEMPORARY)
 _NIL = UUID(int=0)
@@ -39,6 +40,16 @@ class _Place:
     t: datetime = _EPOCH
     uid: UUID = _NIL
     recording: UUID = _NIL
+    document: int | None = None
+
+    def later(self, *, transcripts: bool) -> tuple[LiteralString, int]:
+        """The IDs to check for arrivals, including old calls with new words."""
+        if transcripts and self.document is not None:
+            return (
+                "id IN (SELECT event_id FROM document WHERE part='transcript' AND id>%(_marker)s)",
+                self.document,
+            )
+        return "id>%(_marker)s", self.marker
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,8 +59,8 @@ class Page:
     marker: str  # give this to arrivals()
 
 
-def _mask(nonce: bytes) -> bytes:
-    return hashlib.shake_256(_KEY.get() + nonce).digest(_PLACE.size)
+def _mask(nonce: bytes, size: int) -> bytes:
+    return hashlib.shake_256(_KEY.get() + nonce).digest(size)
 
 
 def _xor(a: bytes, b: bytes) -> bytes:
@@ -60,21 +71,31 @@ def _seal(place: _Place) -> str:
     """Hide the marker, because it is a row number. Use the current viewer's key."""
     micros = (place.t - _EPOCH) // timedelta(microseconds=1)
     plain = _PLACE.pack(place.marker, micros, place.uid.bytes, place.recording.bytes)
+    if place.document is not None:
+        plain += _DOCUMENT.pack(place.document)
     tag = hmac.digest(_KEY.get(), plain, "sha256")
-    return base64.urlsafe_b64encode(tag + _xor(plain, _mask(tag))).rstrip(b"=").decode()
+    return base64.urlsafe_b64encode(tag + _xor(plain, _mask(tag, len(plain)))).rstrip(b"=").decode()
 
 
 def _open(text: str) -> _Place:
     try:
         raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
-        tag, plain = raw[:32], _xor(raw[32:], _mask(raw[:32]))
+        size = len(raw) - 32
+        if size not in (_PLACE.size, _PLACE.size + _DOCUMENT.size):
+            raise ValueError
+        tag, plain = raw[:32], _xor(raw[32:], _mask(raw[:32], size))
     except ValueError:
         tag, plain = b"", b""
     if not hmac.compare_digest(tag, hmac.digest(_KEY.get(), plain, "sha256")):
         raise Problem("list_expired", "This list has expired. Load it again from the start.", 410)
-    marker, micros, uid, recording = _PLACE.unpack(plain)
+    marker, micros, uid, recording = _PLACE.unpack_from(plain)
+    document = _DOCUMENT.unpack_from(plain, _PLACE.size)[0] if len(plain) > _PLACE.size else None
     return _Place(
-        marker, _EPOCH + timedelta(microseconds=micros), UUID(bytes=uid), UUID(bytes=recording)
+        marker,
+        _EPOCH + timedelta(microseconds=micros),
+        UUID(bytes=uid),
+        UUID(bytes=recording),
+        document,
     )
 
 
@@ -179,12 +200,14 @@ async def arrivals(
     *,
     where: LiteralString = "TRUE",
     params: Mapping[str, Any] | None = None,
+    transcripts: bool = False,
 ) -> dict[str, Any]:
     """Count what was loaded since the first page. Above COUNTED, the count is "at least"."""
-    values = {**(params or {}), "_marker": _open(marker).marker, "_most": COUNTED + 1}
+    later, edge = _open(marker).later(transcripts=transcripts)
+    values = {**(params or {}), "_marker": edge, "_most": COUNTED + 1}
     rows = await conn.execute(
         f"""SELECT count(*) FROM (SELECT FROM event e JOIN recording r ON r.id=e.recording_id
-        WHERE e.id>%(_marker)s AND ({where}) LIMIT %(_most)s) found""",
+        WHERE e.{later} AND ({where}) LIMIT %(_most)s) found""",
         values,
     )
     row = await rows.fetchone()

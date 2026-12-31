@@ -25,6 +25,10 @@ async def members(conn: AsyncConnection, targets: str, match: Match | None) -> s
     # With an implicit choice of kinds, edits can bring frames back into a word search.
     if match and not match.filter.kinds and (match.edits or match.terms):
         kinds = None
+    call_only = ""
+    if match and "transcript" in match.filter.has:
+        kinds = ("call",)
+        call_only = "AND kind='call'"
     scope = calls = ""
     if targets:
         scope = f"""AND (recording,best) IN (SELECT recording,best FROM viewer_derived.tuning
@@ -43,7 +47,7 @@ async def members(conn: AsyncConnection, targets: str, match: Match | None) -> s
     # rebuild, so the public keys of a derived row must agree with the current load too.
     return f"""SELECT g.best,g.preference,e.id,e.uid,e.kind::text AS kind,e.event_key AS key,r.uid AS recording,
         e.freq_hz,e.snr_db,e.event_key||r.uid::text AS ref,({where}) AS fits
-        FROM ({groups}) g CROSS JOIN LATERAL (SELECT * FROM event WHERE id=g.event OFFSET 0) e
+        FROM ({groups}) g CROSS JOIN LATERAL (SELECT * FROM event WHERE id=g.event {call_only} OFFSET 0) e
         JOIN recording r ON r.id=e.recording_id
         WHERE (g.uid IS NULL OR (g.uid,g.recording)=(e.uid,r.uid))"""
 

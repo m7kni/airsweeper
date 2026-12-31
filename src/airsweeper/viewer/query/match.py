@@ -25,7 +25,7 @@ from typing import Any
 
 from psycopg import AsyncConnection
 
-from airsweeper.viewer import content, ids
+from airsweeper.viewer import content, ids, refresh
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.filter import PLACES, Exactly, Field, Filter, Range, Who, Word
@@ -105,6 +105,7 @@ class Match:
     filter: Filter
     marker: int | None
     params: dict[str, Any] = field(default_factory=dict)
+    document: int | None = None
     conditions: list[str] = field(default_factory=list)
     received: list[str] = field(default_factory=list)  # the same, without corrected fields
     unproven: list[str] = field(default_factory=list)  # what a search row does not settle itself
@@ -498,8 +499,41 @@ def _call_visibility(match: Match) -> None:
     match.add(hidden if visibility == "hidden" else f"NOT {hidden}")
 
 
+async def transcript(conn: AsyncConnection, match: Match, *, predicate: bool = False) -> str:
+    """State or a test for words, over e and c. No text goes into the reply.
+
+    The first finished reading creates a document. More models update it in place.
+    Check the words, not the joined heading, unless this is an older, joined-only load.
+    """
+    match.params.update(content.SHORT_PARAMS)
+    edge = f"AND d.id<={match.value(match.document)}" if match.document is not None else ""
+    words = "d.text ~ '[[:alnum:]]'"
+    states = ""
+    if await refresh.existing(conn, "radio.transcript"):
+        words = f"""coalesce((SELECT bool_or(h.text ~ '[[:alnum:]]') FROM transcript h
+            WHERE h.event_key=e.event_key AND h.state='done'),{words})"""
+        states = """WHEN EXISTS(SELECT FROM transcript h WHERE h.event_key=e.event_key
+                    AND h.state IN ('no speech','done')) THEN 'no_speech'
+            WHEN EXISTS(SELECT FROM transcript h WHERE h.event_key=e.event_key
+                    AND h.state='failed') THEN 'failed'"""
+    forbidden = f"({content.ENCRYPTED} OR ({content.SHORT_CALL}) IS TRUE)"
+    done = f"""EXISTS(SELECT FROM document d WHERE d.event_id=e.id AND d.part='transcript'
+            {edge} AND {words})"""
+    if predicate:
+        return f"NOT {forbidden} AND {done}"
+    return f"""CASE WHEN {forbidden} THEN 'not_allowed'
+        WHEN {done} THEN 'done'
+        {states}
+        WHEN c.mp3 IS NULL OR c.status='failed' THEN 'not_allowed' ELSE 'waiting' END"""
+
+
 async def compile(
-    conn: AsyncConnection, given: Filter, marker: int | None = None, *, hidden: bool = False
+    conn: AsyncConnection,
+    given: Filter,
+    marker: int | None = None,
+    *,
+    hidden: bool = False,
+    document: int | None = None,
 ) -> Match:
     """Look up the names in a filter and build its condition.
 
@@ -507,7 +541,7 @@ async def compile(
     routine frames that it leaves out.
     """
     await _needs_a_time(conn, given)
-    match = Match(given, marker)
+    match = Match(given, marker, document=document)
     if marker is not None:
         edge = match.value(marker)
         match.add(f"e.id<={edge}")
@@ -602,7 +636,11 @@ async def compile(
         for condition in veto.conditions:
             match.add(f"NOT ({condition})")
     await _kinds(conn, match, hidden=hidden)
-    if "audio" in given.has:
+    if "transcript" in given.has:
+        done = await transcript(conn, match, predicate=True)
+        match.add(f"e.kind='call' AND EXISTS(SELECT FROM call c WHERE c.event_id=e.id AND {done})")
+        match.hints.append("s.kind='call'")
+    if "audio" in given.has or "transcript" in given.has:
         match.nothing |= match.kinds is not None and "call" not in match.kinds
         match.kinds = ("call",)
     return match
@@ -651,7 +689,7 @@ async def _edits(conn: AsyncConnection, match: Match) -> None:
             _EDITED.format(f" AND d.kind='tag' AND d.subject=ANY({match.value(numbers)})")
         )
     for kind in given.has:
-        if kind not in ("audio", "position"):
+        if kind not in ("audio", "position", "transcript"):
             match.edits.append(_EDITED.format(f" AND d.kind='{kind}'"))
     if match.edits:
         match.add(_ITEM.format(" AND ".join(match.edits)))

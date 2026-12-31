@@ -437,8 +437,10 @@ def test_transcript_states(world: World, client: TestClient) -> None:
     assert states[key["ex-lamp-two.mp3"]] == "waiting"
     assert states[key["ex-night-late.mp3"]] == "no_speech"
     assert states[key["encrypted-skip"]] == "not_allowed"
+    world.pg.execute("UPDATE radio.transcript SET state='done',text='   ' WHERE state='no speech'")
     [card] = listed(client, q="has:transcript")
     assert (card["key"], card["transcribed"]) == (three, 1)
+    assert card["first_words"] is None  # status does not bypass the preview index
     world.pg.execute("UPDATE radio.call SET audio_seconds=0.01")
     assert {row["transcript"] for row in in_search(client)} == {"not_allowed"}
     assert not listed(client, q="has:transcript")
@@ -464,10 +466,19 @@ def test_transcript_arrivals(world: World, client: TestClient, path: str) -> Non
     first = reply.json()
     assert [row["key"] for row in first["items"]] == [late]
     assert first["after"]
+    # A second reading of an existing match must neither hide it nor count as an arrival.
+    world.pg.execute(
+        """INSERT INTO radio.transcript(event_key,model,version,state,text,attempts,
+            priority,settings,run_started,source,digest)
+            VALUES(%s,'model-b','1','done','lantern',1,2,'{}',now(),'example','example')""",
+        (three,),
+    )
     finish(one)  # older than the cursor, in the same conversation as three
     second = client.get(path, params={**query, "after": first["after"]}).json()
     assert [row["key"] for row in second["items"]] == [three]
     assert second["complete"] and second["marker"] == first["marker"]
+    if path == LIST:
+        assert second["items"][0]["transcribed"] == 1
     held = {"q": "has:transcript", "marker": first["marker"]}
     assert client.get(path + "/count", params=held).json()["count"] == 2
     assert client.get(path + "/arrivals", params=held).json() == {"count": 1, "state": "exact"}
