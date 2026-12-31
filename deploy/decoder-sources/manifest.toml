@@ -1,0 +1,816 @@
+# Edit this inventory, then run just decoder-manifest to export format 1 JSON.
+format = 1
+layout = "/opt/decoders"
+
+[programs."ardopcf"]
+result = "left out"
+
+[programs."atest"]
+result = "candidate"
+path = "tools/bin/atest"
+version = "Dire Wolf 1.8.1+dfsg-2"
+sha256_amd64 = "07a8408195df0c9c715f7c1cf2ac5ef8c4375a829cf81e9e96c1711a392deb14"
+sha256_arm64 = "6f37e2a0097e95f9c25c6b784f3bde6fd42516b61c5fa56661855970ebffed59"
+
+[programs."dfm09mod"]
+result = "candidate"
+path = "usr/share/radiosonde_auto_rx/dfm09mod"
+version = "radiosonde_auto_rx 1.9.0"
+sha256_amd64 = "e4191b05d95f060ed2865700965bffd7155ee04484de6384a402c48b076fcbb0"
+sha256_arm64 = "5e9f2e501b81a43e2e63c1a45d94de12423a5bd27a21a63b75a66aab770aff15"
+
+[programs."dsd-fme"]
+result = "candidate"
+path = "voice/dsd-fme"
+version = "d2b36f9a"
+sha256_amd64 = "bdd96637df0497f2ebd5276b7e1aa7ba25cb7b5f69c54ab50c8f1aee4814c49a"
+sha256_arm64 = "e3bed7968e38c6443d966296f4703b009eb47426e2172b6257a69a356a07bd07"
+
+[programs."dsd-fme-neo"]
+result = "candidate"
+path = "voice/dsd-fme-neo"
+version = "d2b36f9a + mbelib-neo 9366601"
+sha256_amd64 = "aed8ecc83243211ad3fd757eaed3cde2532644495ec7451dbe240295dfeb674e"
+sha256_arm64 = "2d859856bc8d94ab3fcfb2c473303779293a1eb490e7f0dafb99a85e9292eb30"
+
+[programs."dsd-neo"]
+result = "left out"
+
+[programs."dsd-pool"]
+result = "candidate"
+path = "voice/dsd-pool"
+version = "d2b36f9a + mbelib-neo 9366601"
+sha256_amd64 = "f97273e60fe46deab18840fd4c533cf30b978f6b2ec3bd8afdc6ec5d5eb896b1"
+sha256_arm64 = "ab5ef717b3e2b0acc37496101161e7012501ff2a7e52ea80d144ee290ccd421d"
+
+[programs."ffmpeg-video"]
+result = "candidate"
+path = "tools/bin/ffmpeg"
+version = "8.0.1-3ubuntu2"
+sha256_amd64 = "bdf6aabffdba7411edff8d36c389d695257fcdf823d196020176e117612862f6"
+sha256_arm64 = "bb9604bbc4b83a1ad1d8fe1ca910f81531fcc6bd64210cf11c5c981d0f354aac"
+
+[programs."fldigi-benchmark"]
+result = "candidate"
+path = "tools/bin/fldigi-benchmark"
+version = "4.2.10"
+sha256_amd64 = "a79a37cf214ac9ecb7c3e99a8f523f82185f62b8b8a412f7677d3064c64302bb"
+sha256_arm64 = "4307baf7b4140e3b20844c012ef3af3e7db1b4257685fbe7154d87e166842f6a"
+
+[programs."gr_satellites"]
+result = "candidate"
+path = "usr/bin/gr_satellites"
+version = "4210dc4"
+sha256_amd64 = "46fe2075c27592af209ee6614a1b6e9a84a52c94f5f48e6406b4999840acd2fa"
+sha256_arm64 = "46fe2075c27592af209ee6614a1b6e9a84a52c94f5f48e6406b4999840acd2fa"
+
+[programs."iridium-extractor"]
+result = "candidate"
+path = "usr/bin/iridium-extractor"
+version = "a09b254"
+sha256_amd64 = "268fcc6d298c408f55badc989f74888983e5818e0c3af2d51727bc7c1a44feed"
+sha256_arm64 = "268fcc6d298c408f55badc989f74888983e5818e0c3af2d51727bc7c1a44feed"
+
+[programs."iridium-parser.py"]
+result = "candidate"
+path = "usr/src/iridium-toolkit/iridium-parser.py"
+version = "8888124"
+sha256_amd64 = "e0c1c64a35aee5717501a46cc8a78cc87d3a91e6b69fbaee760e8768ca33b9ac"
+sha256_arm64 = "e0c1c64a35aee5717501a46cc8a78cc87d3a91e6b69fbaee760e8768ca33b9ac"
+
+[programs."js8"]
+result = "candidate"
+path = "tools/bin/js8"
+version = "JS8Call 2.2.0+ds-5+b1"
+sha256_amd64 = "697935fac65e04b3bc68bb707b4073d7008fa91015f6a9e11fba3ba4f7c91874"
+sha256_arm64 = "48d3d92d31afb3a47522235ee7b0e95b6319acee340ca868b5207fa01677903a"
+
+[programs."js8py"]
+result = "candidate"
+path = "tools/js8env"
+version = "0.2.0 f7e394b"
+sha256_amd64 = "8b7b3c8b9467ec97ba5fc4d448a95852f0db0e3a4093538cd7254de70154dedf"
+sha256_arm64 = "8b7b3c8b9467ec97ba5fc4d448a95852f0db0e3a4093538cd7254de70154dedf"
+sha256_jsc_map_pickle = "4dc4fe0d32dd1245453b6f99c4524cc43c1a59ba6a3a191348dda7a9a2d9f6bc"
+
+[programs."jt9"]
+result = "candidate"
+path = "tools/bin/jt9"
+version = "WSJT-X 3.0.2"
+sha256_amd64 = "ce40d632545ffed2bfec168e43e046342676d1f2f1ed009770e1d5c8aadee831"
+sha256_arm64 = "2865ba0f5606786fbf26fb08077af891855a76b23c1717d62f4f429e00718ad1"
+
+[programs."leandvb"]
+result = "candidate"
+path = "tools/bin/leandvb"
+version = "e6416aa"
+sha256_amd64 = "4163872d7c2bb103754fb27b3f24966c3d9602c48de143537d19769ec7dbc939"
+sha256_arm64 = "3905c52bdc00af94289b7f72a4b9e411249f7c0767eed602cea8f6cfecdc387c"
+
+[programs."m10mod"]
+result = "candidate"
+path = "usr/share/radiosonde_auto_rx/m10mod"
+version = "radiosonde_auto_rx 1.9.0"
+sha256_amd64 = "2578359952455cca1a21e296ec0586fd386b7e45bcc30601e3911b4ab8327765"
+sha256_arm64 = "dfe3a37240b17f5dd99adb772bd98f54cfaff5adeeb7ba4236e6898b7fab3bdf"
+
+[programs."m20mod"]
+result = "candidate"
+path = "usr/share/radiosonde_auto_rx/m20mod"
+version = "radiosonde_auto_rx 1.9.0"
+sha256_amd64 = "e5c5ac059e880716a2f874c40ab3b79634e48df7ecfa3a566799dd1c25c4e721"
+sha256_arm64 = "fa0040fdc442e6d9921346f876cbecccccfa259c087aad63cc7e1bab324f508a"
+
+[programs."multimon-ng"]
+result = "candidate"
+path = "usr/bin/multimon-ng"
+version = "1.6.2"
+sha256_amd64 = "e6c2e24fc0443aabe4620b714db22c077b198ec3293f744a319345399730b909"
+sha256_arm64 = "d3f707c0c2edc8955d32668be7e708184ca037c4e840e7e340bba0760ff6c672"
+
+[programs."rs41mod"]
+result = "candidate"
+path = "usr/share/radiosonde_auto_rx/rs41mod"
+version = "radiosonde_auto_rx 1.9.0"
+sha256_amd64 = "1b4995359bab471e4f95c44bfd258c42a65c4f344d5b3800d2162c2b34f7d6ff"
+sha256_arm64 = "84f6d6746923441604ace97b70d3198d65d33cf3ab56c24c95267eb1e772e7fa"
+
+[programs."rtl_433"]
+result = "candidate"
+path = "usr/local/bin/rtl_433"
+version = "25.12-515-gc7b4bc9a"
+sha256_amd64 = "374027624da257adf29175bb260e3a630b5b9a2ba777b225f9439515db87b02e"
+sha256_arm64 = "94927052535c9e581a486e554e1ec8198b91460da3df7d4f00a27b049b856785"
+
+[programs."satdump"]
+result = "candidate"
+path = "usr/bin/satdump"
+version = "2.0.0-alpha 9fee079"
+sha256_amd64 = "0c86d55577a854878eeef9531ff51f7e040540f9178de0e2465e5d56ca5f66ac"
+sha256_arm64 = "904765e8df4c5dac61dc44fb549b67e3846ad8b31e4de9b5d0cdcdce8bb2806b"
+
+[programs."satframe"]
+result = "candidate"
+path = "usr/local/bin/satframe"
+version = "SatDump 9fee079"
+sha256_amd64 = "ede7528d5bda4b5bb2aee10957b1219b515af2c5eed7e60babcbeb2faf266000"
+sha256_arm64 = "8ff5e6b988d155a659ca8c90899a32ab50425e82b78fd9a10065bf8a9f9fd464"
+
+[programs."tetrapol_dump"]
+result = "candidate"
+path = "usr/local/bin/tetrapol_dump"
+version = "8378fec8"
+sha256_amd64 = "7caca38e18376ee4911d14d1bf8c4e00e4e05a16ef8dcab6c0fae88facebc748"
+sha256_arm64 = "1f816247be5ec4ca1cbc72b54eff9aca9f5a5453c70facc6c75e48f29f22e80a"
+
+[programs."wsprd"]
+result = "candidate"
+path = "tools/bin/wsprd"
+version = "WSJT-X 3.0.2"
+sha256_amd64 = "0c348b1646ccdba7a8be870aef65e437fc0799a9637e114cecb4f384090906b2"
+sha256_arm64 = "3204728ede95e6830628e26674206c9462df5aaac2e3e26862b06bb6334b0be2"
+
+[packages]
+archive = "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/ (resolute, resolute-updates, resolute-security)"
+
+[packages.amd64]
+"gnuradio" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"gnuradio-dev" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"gr-fosphor" = { version = "3.9~git20240323.74d54fc-1ubuntu1", source = { name = "gr-fosphor", version = "3.9~git20240323.74d54fc-1ubuntu1" } }
+"gr-iqbal" = { version = "0.38.3-1", source = { name = "gr-iqbal", version = "0.38.3-1" } }
+"libad9361-0" = { version = "0.3-4", source = { name = "libad9361-iio", version = "0.3-4" } }
+"libaom3" = { version = "3.13.1-2ubuntu0.1", source = { name = "aom", version = "3.13.1-2ubuntu0.1" } }
+"libapparmor1" = { version = "5.0.2-0ubuntu1~26.04.1", source = { name = "apparmor", version = "5.0.2-0ubuntu1~26.04.1" } }
+"libasound2t64" = { version = "1.2.15.3-1ubuntu1.3", source = { name = "alsa-lib", version = "1.2.15.3-1ubuntu1.3" } }
+"libass9" = { version = "1:0.17.4-2", source = { name = "libass", version = "1:0.17.4-2" } }
+"libasyncns0" = { version = "0.8-7", source = { name = "libasyncns", version = "0.8-7" } }
+"libatomic1" = { version = "16-20260322-1ubuntu1.1", source = { name = "gcc-16", version = "16-20260322-1ubuntu1.1" } }
+"libavahi-client3" = { version = "0.8-18ubuntu1.1.26.04.1", source = { name = "avahi", version = "0.8-18ubuntu1.1.26.04.1" } }
+"libavahi-common3" = { version = "0.8-18ubuntu1.1.26.04.1", source = { name = "avahi", version = "0.8-18ubuntu1.1.26.04.1" } }
+"libavc1394-0" = { version = "0.5.4-5build4", source = { name = "libavc1394", version = "0.5.4-5build4" } }
+"libavcodec62" = { version = "7:8.0.1-3ubuntu2", source = { name = "ffmpeg", version = "7:8.0.1-3ubuntu2" } }
+"libavdevice62" = { version = "7:8.0.1-3ubuntu2", source = { name = "ffmpeg", version = "7:8.0.1-3ubuntu2" } }
+"libavfilter11" = { version = "7:8.0.1-3ubuntu2", source = { name = "ffmpeg", version = "7:8.0.1-3ubuntu2" } }
+"libavformat62" = { version = "7:8.0.1-3ubuntu2", source = { name = "ffmpeg", version = "7:8.0.1-3ubuntu2" } }
+"libavutil60" = { version = "7:8.0.1-3ubuntu2", source = { name = "ffmpeg", version = "7:8.0.1-3ubuntu2" } }
+"libblas3" = { version = "3.12.1-7ubuntu1", source = { name = "lapack", version = "3.12.1-7ubuntu1" } }
+"libblkid1" = { version = "2.41.3-3ubuntu2.4", source = { name = "util-linux", version = "2.41.3-3ubuntu2.4" } }
+"libbluray3" = { version = "1:1.4.1-1", source = { name = "libbluray", version = "1:1.4.1-1" } }
+"libboost-chrono1.90-dev" = { version = "1.90.0-6ubuntu1", source = { name = "boost1.90", version = "1.90.0-6ubuntu1" } }
+"libboost-chrono1.90.0" = { version = "1.90.0-6ubuntu1", source = { name = "boost1.90", version = "1.90.0-6ubuntu1" } }
+"libboost-filesystem1.90-dev" = { version = "1.90.0-6ubuntu1", source = { name = "boost1.90", version = "1.90.0-6ubuntu1" } }
+"libboost-filesystem1.90.0" = { version = "1.90.0-6ubuntu1", source = { name = "boost1.90", version = "1.90.0-6ubuntu1" } }
+"libboost-program-options1.90-dev" = { version = "1.90.0-6ubuntu1", source = { name = "boost1.90", version = "1.90.0-6ubuntu1" } }
+"libboost-program-options1.90.0" = { version = "1.90.0-6ubuntu1", source = { name = "boost1.90", version = "1.90.0-6ubuntu1" } }
+"libboost-serialization1.90-dev" = { version = "1.90.0-6ubuntu1", source = { name = "boost1.90", version = "1.90.0-6ubuntu1" } }
+"libboost-serialization1.90.0" = { version = "1.90.0-6ubuntu1", source = { name = "boost1.90", version = "1.90.0-6ubuntu1" } }
+"libboost-thread1.90-dev" = { version = "1.90.0-6ubuntu1", source = { name = "boost1.90", version = "1.90.0-6ubuntu1" } }
+"libboost-thread1.90.0" = { version = "1.90.0-6ubuntu1", source = { name = "boost1.90", version = "1.90.0-6ubuntu1" } }
+"libbrotli1" = { version = "1.2.0-3ubuntu0.1", source = { name = "brotli", version = "1.2.0-3ubuntu0.1" } }
+"libbs2b0" = { version = "3.1.0+dfsg-8build1", source = { name = "libbs2b", version = "3.1.0+dfsg-8build1" } }
+"libbsd0" = { version = "0.12.2-2build2", source = { name = "libbsd", version = "0.12.2-2build2" } }
+"libbz2-1.0" = { version = "1.0.8-6ubuntu0.1", source = { name = "bzip2", version = "1.0.8-6ubuntu0.1" } }
+"libc-bin" = { version = "2.43-2ubuntu2.9", source = { name = "glibc", version = "2.43-2ubuntu2.9" } }
+"libc6" = { version = "2.43-2ubuntu2.9", source = { name = "glibc", version = "2.43-2ubuntu2.9" } }
+"libc6-dev" = { version = "2.43-2ubuntu2.9", source = { name = "glibc", version = "2.43-2ubuntu2.9" } }
+"libcairo-gobject2" = { version = "1.18.4-3", source = { name = "cairo", version = "1.18.4-3" } }
+"libcairo2" = { version = "1.18.4-3", source = { name = "cairo", version = "1.18.4-3" } }
+"libcdio-cdda2t64" = { version = "10.2+2.0.2-2", source = { name = "libcdio-paranoia", version = "10.2+2.0.2-2" } }
+"libcdio-paranoia2t64" = { version = "10.2+2.0.2-2", source = { name = "libcdio-paranoia", version = "10.2+2.0.2-2" } }
+"libcdio19t64" = { version = "2.2.0-4build1", source = { name = "libcdio", version = "2.2.0-4build1" } }
+"libchromaprint1" = { version = "1.6.0-2build1", source = { name = "chromaprint", version = "1.6.0-2build1" } }
+"libcjson1" = { version = "1.7.19-2", source = { name = "cjson", version = "1.7.19-2" } }
+"libcodec2-1.2" = { version = "1.2.0-4", source = { name = "codec2", version = "1.2.0-4" } }
+"libcom-err2" = { version = "1.47.2-3ubuntu4", source = { name = "e2fsprogs", version = "1.47.2-3ubuntu4" } }
+"libcurl4t64" = { version = "8.18.0-1ubuntu2.9", source = { name = "curl", version = "8.18.0-1ubuntu2.9" } }
+"libdatrie1" = { version = "0.2.14-1", source = { name = "libdatrie", version = "0.2.14-1" } }
+"libdav1d7" = { version = "1.5.3-1", source = { name = "dav1d", version = "1.5.3-1" } }
+"libdb5.3t64" = { version = "5.3.28+dfsg2-10ubuntu1", source = { name = "db5.3", version = "5.3.28+dfsg2-10ubuntu1" } }
+"libdbus-1-3" = { version = "1.16.2-2ubuntu4.1", source = { name = "dbus", version = "1.16.2-2ubuntu4.1" } }
+"libdc1394-25" = { version = "2.2.6-6", source = { name = "libdc1394", version = "2.2.6-6" } }
+"libdeflate0" = { version = "1.23-2ubuntu1", source = { name = "libdeflate", version = "1.23-2ubuntu1" } }
+"libdouble-conversion3" = { version = "3.4.0-1", source = { name = "double-conversion", version = "3.4.0-1" } }
+"libdrm2" = { version = "2.4.134-3~ubuntu0.26.04.1", source = { name = "libdrm", version = "2.4.134-3~ubuntu0.26.04.1" } }
+"libdvdnav4" = { version = "7.0.0-2", source = { name = "libdvdnav", version = "7.0.0-2" } }
+"libdvdread8t64" = { version = "7.0.1-1", source = { name = "libdvdread", version = "7.0.1-1" } }
+"libexpat1" = { version = "2.7.4-1ubuntu0.5", source = { name = "expat", version = "2.7.4-1ubuntu0.5" } }
+"libexpat1-dev" = { version = "2.7.4-1ubuntu0.5", source = { name = "expat", version = "2.7.4-1ubuntu0.5" } }
+"libffi8" = { version = "3.5.2-4", source = { name = "libffi", version = "3.5.2-4" } }
+"libfftw3-dev" = { version = "3.3.10-2fakesync1build3", source = { name = "fftw3", version = "3.3.10-2fakesync1build3" } }
+"libfftw3-double3" = { version = "3.3.10-2fakesync1build3", source = { name = "fftw3", version = "3.3.10-2fakesync1build3" } }
+"libfftw3-single3" = { version = "3.3.10-2fakesync1build3", source = { name = "fftw3", version = "3.3.10-2fakesync1build3" } }
+"libflac14" = { version = "1.5.0+ds-5", source = { name = "flac", version = "1.5.0+ds-5" } }
+"libflite1" = { version = "2.2-7build1", source = { name = "flite", version = "2.2-7build1" } }
+"libfltk-images1.3t64" = { version = "1.3.11-3", source = { name = "fltk1.3", version = "1.3.11-3" } }
+"libfltk1.3t64" = { version = "1.3.11-3", source = { name = "fltk1.3", version = "1.3.11-3" } }
+"libfmt-dev" = { version = "10.1.1+ds1-4build1", source = { name = "fmtlib", version = "10.1.1+ds1-4build1" } }
+"libfmt10" = { version = "10.1.1+ds1-4build1", source = { name = "fmtlib", version = "10.1.1+ds1-4build1" } }
+"libfontconfig1" = { version = "2.17.1-3ubuntu1", source = { name = "fontconfig", version = "2.17.1-3ubuntu1" } }
+"libfreetype6" = { version = "2.14.2+dfsg-1ubuntu0.2", source = { name = "freetype", version = "2.14.2+dfsg-1ubuntu0.2" } }
+"libfribidi0" = { version = "1.0.16-5", source = { name = "fribidi", version = "1.0.16-5" } }
+"libgcc-15-dev" = { version = "15.2.0-16ubuntu1", source = { name = "gcc-15", version = "15.2.0-16ubuntu1" } }
+"libgcc-s1" = { version = "16-20260322-1ubuntu1.1", source = { name = "gcc-16", version = "16-20260322-1ubuntu1.1" } }
+"libgdbm6t64" = { version = "1.26-1build1", source = { name = "gdbm", version = "1.26-1build1" } }
+"libgdk-pixbuf-2.0-0" = { version = "2.44.5+dfsg-4ubuntu1", source = { name = "gdk-pixbuf", version = "2.44.5+dfsg-4ubuntu1" } }
+"libgfortran5" = { version = "16-20260322-1ubuntu1.1", source = { name = "gcc-16", version = "16-20260322-1ubuntu1.1" } }
+"libgl1" = { version = "1.7.0-3", source = { name = "libglvnd", version = "1.7.0-3" } }
+"libglfw3" = { version = "3.4-4", source = { name = "glfw3", version = "3.4-4" } }
+"libglib2.0-0t64" = { version = "2.88.0-1ubuntu0.1", source = { name = "glib2.0", version = "2.88.0-1ubuntu0.1" } }
+"libglvnd0" = { version = "1.7.0-3", source = { name = "libglvnd", version = "1.7.0-3" } }
+"libglx0" = { version = "1.7.0-3", source = { name = "libglvnd", version = "1.7.0-3" } }
+"libglycin-2-0" = { version = "2.1.5+ds-0ubuntu0.2", source = { name = "glycin", version = "2.1.5+ds-0ubuntu0.2" } }
+"libgme0" = { version = "0.6.4-1", source = { name = "game-music-emu", version = "0.6.4-1" } }
+"libgmp-dev" = { version = "2:6.3.0+dfsg-5ubuntu2", source = { name = "gmp", version = "2:6.3.0+dfsg-5ubuntu2" } }
+"libgmp10" = { version = "2:6.3.0+dfsg-5ubuntu2", source = { name = "gmp", version = "2:6.3.0+dfsg-5ubuntu2" } }
+"libgnuradio-analog3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-audio3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-blocks3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-channels3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-digital3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-dtv3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-fec3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-fft3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-filter3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-fosphor3.9.0" = { version = "3.9~git20240323.74d54fc-1ubuntu1", source = { name = "gr-fosphor", version = "3.9~git20240323.74d54fc-1ubuntu1" } }
+"libgnuradio-iio3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-iqbalance3.9.0" = { version = "0.38.3-1", source = { name = "gr-iqbal", version = "0.38.3-1" } }
+"libgnuradio-network3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-pdu3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-pmt3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-qtgui3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-runtime3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-soapy3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-trellis3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-uhd3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-video-sdl3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-vocoder3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-wavelet3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-zeromq3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnutls30t64" = { version = "3.8.12-2ubuntu1.1", source = { name = "gnutls28", version = "3.8.12-2ubuntu1.1" } }
+"libgomp1" = { version = "16-20260322-1ubuntu1.1", source = { name = "gcc-16", version = "16-20260322-1ubuntu1.1" } }
+"libgpiod3" = { version = "2.2.1-3build1", source = { name = "libgpiod", version = "2.2.1-3build1" } }
+"libgps32" = { version = "3.27.5-0.1", source = { name = "gpsd", version = "3.27.5-0.1" } }
+"libgraphite2-3" = { version = "1.3.14-11ubuntu1.1", source = { name = "graphite2", version = "1.3.14-11ubuntu1.1" } }
+"libgsl28" = { version = "2.8+dfsg-6", source = { name = "gsl", version = "2.8+dfsg-6" } }
+"libgslcblas0" = { version = "2.8+dfsg-6", source = { name = "gsl", version = "2.8+dfsg-6" } }
+"libgsm1" = { version = "1.0.23-2", source = { name = "libgsm", version = "1.0.23-2" } }
+"libgsm1-dev" = { version = "1.0.23-2", source = { name = "libgsm", version = "1.0.23-2" } }
+"libgssapi-krb5-2" = { version = "1.22.1-2ubuntu4.4", source = { name = "krb5", version = "1.22.1-2ubuntu4.4" } }
+"libhamlib4t64" = { version = "4.6.5-5build1", source = { name = "hamlib", version = "4.6.5-5build1" } }
+"libharfbuzz0b" = { version = "12.3.2-2", source = { name = "harfbuzz", version = "12.3.2-2" } }
+"libhdf5-310" = { version = "1.14.6+repack-2", source = { name = "hdf5", version = "1.14.6+repack-2" } }
+"libhdf5-cpp-310" = { version = "1.14.6+repack-2", source = { name = "hdf5", version = "1.14.6+repack-2" } }
+"libhdf5-hl-310" = { version = "1.14.6+repack-2", source = { name = "hdf5", version = "1.14.6+repack-2" } }
+"libhogweed6t64" = { version = "3.10.2-1", source = { name = "nettle", version = "3.10.2-1" } }
+"libhwy1t64" = { version = "1.3.0-2", source = { name = "highway", version = "1.3.0-2" } }
+"libicu78" = { version = "78.2-2ubuntu1.1", source = { name = "icu", version = "78.2-2ubuntu1.1" } }
+"libidn2-0" = { version = "2.3.8-4build1", source = { name = "libidn2", version = "2.3.8-4build1" } }
+"libiec61883-0" = { version = "1.2.0-8", source = { name = "libiec61883", version = "1.2.0-8" } }
+"libiio0" = { version = "0.26-2build2", source = { name = "libiio", version = "0.26-2build2" } }
+"libindiclient1" = { version = "1.9.9+dfsg-6", source = { name = "indi", version = "1.9.9+dfsg-6" } }
+"libjack0" = { version = "1:0.126.0-5build1", source = { name = "jack-audio-connection-kit", version = "1:0.126.0-5build1" } }
+"libjbig0" = { version = "2.1-6.1ubuntu3", source = { name = "jbigkit", version = "2.1-6.1ubuntu3" } }
+"libjemalloc2" = { version = "5.3.0-4", source = { name = "jemalloc", version = "5.3.0-4" } }
+"libjpeg-turbo8" = { version = "2.1.5-4ubuntu4", source = { name = "libjpeg-turbo", version = "2.1.5-4ubuntu4" } }
+"libjxl0.11" = { version = "0.11.1-6ubuntu4.4", source = { name = "jpeg-xl", version = "0.11.1-6ubuntu4.4" } }
+"libk5crypto3" = { version = "1.22.1-2ubuntu4.4", source = { name = "krb5", version = "1.22.1-2ubuntu4.4" } }
+"libkeyutils1" = { version = "1.6.3-6ubuntu3", source = { name = "keyutils", version = "1.6.3-6ubuntu3" } }
+"libkrb5-3" = { version = "1.22.1-2ubuntu4.4", source = { name = "krb5", version = "1.22.1-2ubuntu4.4" } }
+"libkrb5support0" = { version = "1.22.1-2ubuntu4.4", source = { name = "krb5", version = "1.22.1-2ubuntu4.4" } }
+"liblapack3" = { version = "3.12.1-7ubuntu1", source = { name = "lapack", version = "3.12.1-7ubuntu1" } }
+"liblcms2-2" = { version = "2.17-1ubuntu0.2", source = { name = "lcms2", version = "2.17-1ubuntu0.2" } }
+"libldap2" = { version = "2.6.13+dfsg-0ubuntu0.26.04.1", source = { name = "openldap", version = "2.6.13+dfsg-0ubuntu0.26.04.1" } }
+"liblerc4" = { version = "4.0.0+ds-5ubuntu2", source = { name = "lerc", version = "4.0.0+ds-5ubuntu2" } }
+"liblilv-0-0" = { version = "0.26.2-1", source = { name = "lilv", version = "0.26.2-1" } }
+"liblzma5" = { version = "5.8.3-1ubuntu0.1", source = { name = "xz-utils", version = "5.8.3-1ubuntu0.1" } }
+"libmbedcrypto16" = { version = "3.6.5-0.1ubuntu2", source = { name = "mbedtls", version = "3.6.5-0.1ubuntu2" } }
+"libmbedtls21" = { version = "3.6.5-0.1ubuntu2", source = { name = "mbedtls", version = "3.6.5-0.1ubuntu2" } }
+"libmbedx509-7" = { version = "3.6.5-0.1ubuntu2", source = { name = "mbedtls", version = "3.6.5-0.1ubuntu2" } }
+"libmd0" = { version = "1.1.0-2build4", source = { name = "libmd", version = "1.1.0-2build4" } }
+"libmd4c0" = { version = "0.5.2-2build1", source = { name = "md4c", version = "0.5.2-2build1" } }
+"libmount1" = { version = "2.41.3-3ubuntu2.4", source = { name = "util-linux", version = "2.41.3-3ubuntu2.4" } }
+"libmp3lame0" = { version = "3.101~svn6525+dfsg-2ubuntu0.1", source = { name = "lame", version = "3.101~svn6525+dfsg-2ubuntu0.1" } }
+"libmpg123-0t64" = { version = "1.33.3-2", source = { name = "mpg123", version = "1.33.3-2" } }
+"libmysofa1" = { version = "1.3.3+dfsg-1ubuntu2", source = { name = "libmysofa", version = "1.3.3+dfsg-1ubuntu2" } }
+"libncursesw6" = { version = "6.6+20251231-1", source = { name = "ncurses", version = "6.6+20251231-1" } }
+"libnettle8t64" = { version = "3.10.2-1", source = { name = "nettle", version = "3.10.2-1" } }
+"libnghttp2-14" = { version = "1.68.0-2ubuntu0.3", source = { name = "nghttp2", version = "1.68.0-2ubuntu0.3" } }
+"libnng1" = { version = "1.11-3", source = { name = "nng", version = "1.11-3" } }
+"libnorm1t64" = { version = "1.5.9+dfsg-4", source = { name = "norm", version = "1.5.9+dfsg-4" } }
+"libnova-0.16-0t64" = { version = "0.16-6", source = { name = "libnova", version = "0.16-6" } }
+"libnuma1" = { version = "2.0.19-1build1", source = { name = "numactl", version = "2.0.19-1build1" } }
+"libogg0" = { version = "1.3.6-2", source = { name = "libogg", version = "1.3.6-2" } }
+"libopenal1" = { version = "1:1.25.1-2", source = { name = "openal-soft", version = "1:1.25.1-2" } }
+"libopengl0" = { version = "1.7.0-3", source = { name = "libglvnd", version = "1.7.0-3" } }
+"libopenjp2-7" = { version = "2.5.4-1ubuntu0.2", source = { name = "openjpeg2", version = "2.5.4-1ubuntu0.2" } }
+"libopenmpt0t64" = { version = "0.8.4-1", source = { name = "libopenmpt", version = "0.8.4-1" } }
+"libopus0" = { version = "1.6.1-1", source = { name = "opus", version = "1.6.1-1" } }
+"liborc-0.4-0t64" = { version = "1:0.4.42-2", source = { name = "orc", version = "1:0.4.42-2" } }
+"libp11-kit0" = { version = "0.26.2-2", source = { name = "p11-kit", version = "0.26.2-2" } }
+"libpango-1.0-0" = { version = "1.57.0-1ubuntu0.1", source = { name = "pango1.0", version = "1.57.0-1ubuntu0.1" } }
+"libpangocairo-1.0-0" = { version = "1.57.0-1ubuntu0.1", source = { name = "pango1.0", version = "1.57.0-1ubuntu0.1" } }
+"libpangoft2-1.0-0" = { version = "1.57.0-1ubuntu0.1", source = { name = "pango1.0", version = "1.57.0-1ubuntu0.1" } }
+"libpcre2-16-0" = { version = "10.46-1ubuntu0.1", source = { name = "pcre2", version = "10.46-1ubuntu0.1" } }
+"libpcre2-8-0" = { version = "10.46-1ubuntu0.1", source = { name = "pcre2", version = "10.46-1ubuntu0.1" } }
+"libpgm-5.3-0t64" = { version = "5.3.128~dfsg-2.1build2", source = { name = "libpgm", version = "5.3.128~dfsg-2.1build2" } }
+"libpixman-1-0" = { version = "0.46.4-1", source = { name = "pixman", version = "0.46.4-1" } }
+"libplacebo360" = { version = "7.360.0-3", source = { name = "libplacebo", version = "7.360.0-3" } }
+"libpng16-16t64" = { version = "1.6.57-1ubuntu0.1", source = { name = "libpng1.6", version = "1.6.57-1ubuntu0.1" } }
+"libportaudio2" = { version = "19.7.0+git20260206.e1b70d33-0ubuntu1", source = { name = "portaudio19", version = "19.7.0+git20260206.e1b70d33-0ubuntu1" } }
+"libpsl5t64" = { version = "0.21.2-1.1build2", source = { name = "libpsl", version = "0.21.2-1.1build2" } }
+"libpulse0" = { version = "1:17.0+dfsg1-2ubuntu4", source = { name = "pulseaudio", version = "1:17.0+dfsg1-2ubuntu4" } }
+"libpython3.14" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"libpython3.14-dev" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"libpython3.14-minimal" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"libpython3.14-stdlib" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"libqt5core5t64" = { version = "5.15.18+dfsg-1ubuntu1", source = { name = "qtbase-opensource-src", version = "5.15.18+dfsg-1ubuntu1" } }
+"libqt5gui5t64" = { version = "5.15.18+dfsg-1ubuntu1", source = { name = "qtbase-opensource-src", version = "5.15.18+dfsg-1ubuntu1" } }
+"libqt5opengl5t64" = { version = "5.15.18+dfsg-1ubuntu1", source = { name = "qtbase-opensource-src", version = "5.15.18+dfsg-1ubuntu1" } }
+"libqt5svg5" = { version = "5.15.18-1", source = { name = "qtsvg-opensource-src", version = "5.15.18-1" } }
+"libqt5widgets5t64" = { version = "5.15.18+dfsg-1ubuntu1", source = { name = "qtbase-opensource-src", version = "5.15.18+dfsg-1ubuntu1" } }
+"libqwt-qt5-6" = { version = "6.1.4-2build3", source = { name = "qwt", version = "6.1.4-2build3" } }
+"librabbitmq4" = { version = "0.15.0-1ubuntu0.26.04.2", source = { name = "librabbitmq", version = "0.15.0-1ubuntu0.26.04.2" } }
+"librav1e0.8" = { version = "0.8.1-7", source = { name = "rust-rav1e", version = "0.8.1-7" } }
+"libraw1394-11" = { version = "2.1.2-2build4", source = { name = "libraw1394", version = "2.1.2-2build4" } }
+"libreadline8t64" = { version = "8.3-4", source = { name = "readline", version = "8.3-4" } }
+"librist4" = { version = "0.2.11+dfsg-1build1", source = { name = "librist", version = "0.2.11+dfsg-1build1" } }
+"librsvg2-2" = { version = "2.61.3+dfsg-3ubuntu0.1", source = { name = "librsvg", version = "2.61.3+dfsg-3ubuntu0.1" } }
+"librtlsdr0" = { version = "2.0.2-2build1", source = { name = "rtl-sdr", version = "2.0.2-2build1" } }
+"librtmp1" = { version = "2.4+20151223.gitfa8646d.1-3", source = { name = "rtmpdump", version = "2.4+20151223.gitfa8646d.1-3" } }
+"librubberband3" = { version = "4.0.0+dfsg-2ubuntu1", source = { name = "rubberband", version = "4.0.0+dfsg-2ubuntu1" } }
+"libsamplerate0" = { version = "0.2.2-4build2", source = { name = "libsamplerate", version = "0.2.2-4build2" } }
+"libsasl2-2" = { version = "2.1.28+dfsg1-9ubuntu3.1", source = { name = "cyrus-sasl2", version = "2.1.28+dfsg1-9ubuntu3.1" } }
+"libsdl1.2debian" = { version = "1.2.72-1", source = { name = "sdl12-compat", version = "1.2.72-1" } }
+"libseccomp2" = { version = "2.6.0-2ubuntu5", source = { name = "libseccomp", version = "2.6.0-2ubuntu5" } }
+"libselinux1" = { version = "3.9-4build1", source = { name = "libselinux", version = "3.9-4build1" } }
+"libserd-0-0" = { version = "0.32.6-1", source = { name = "serd", version = "0.32.6-1" } }
+"libserialport0" = { version = "0.1.2-1build1", source = { name = "libserialport", version = "0.1.2-1build1" } }
+"libsharpyuv0" = { version = "1.5.0-0.1build1", source = { name = "libwebp", version = "1.5.0-0.1build1" } }
+"libshine3" = { version = "3.1.1-3build1", source = { name = "shine", version = "3.1.1-3build1" } }
+"libsnappy1v5" = { version = "1.2.2-2", source = { name = "snappy", version = "1.2.2-2" } }
+"libsndfile1" = { version = "1.2.2-4ubuntu0.26.04.2", source = { name = "libsndfile", version = "1.2.2-4ubuntu0.26.04.2" } }
+"libsoapysdr0.8" = { version = "0.8.1-7build1", source = { name = "soapysdr", version = "0.8.1-7build1" } }
+"libsodium23" = { version = "1.0.18-2", source = { name = "libsodium", version = "1.0.18-2" } }
+"libsord-0-0" = { version = "0.16.20-1", source = { name = "sord", version = "0.16.20-1" } }
+"libsoxr0" = { version = "0.1.3-4.1", source = { name = "libsoxr", version = "0.1.3-4.1" } }
+"libspdlog-dev" = { version = "1:1.15.3+ds-1build1", source = { name = "spdlog", version = "1:1.15.3+ds-1build1" } }
+"libspdlog1.15" = { version = "1:1.15.3+ds-1build1", source = { name = "spdlog", version = "1:1.15.3+ds-1build1" } }
+"libspeex1" = { version = "1.2.1-3ubuntu0.26.04.1", source = { name = "speex", version = "1.2.1-3ubuntu0.26.04.1" } }
+"libsqlite3-0" = { version = "3.46.1-9ubuntu0.5", source = { name = "sqlite3", version = "3.46.1-9ubuntu0.5" } }
+"libsratom-0-0" = { version = "0.6.20-1", source = { name = "sratom", version = "0.6.20-1" } }
+"libsrt1.5-gnutls" = { version = "1.5.4-3", source = { name = "srt", version = "1.5.4-3" } }
+"libssh-4" = { version = "0.11.3-1ubuntu2.1", source = { name = "libssh", version = "0.11.3-1ubuntu2.1" } }
+"libssh2-1t64" = { version = "1.11.1-1ubuntu0.26.04.4", source = { name = "libssh2", version = "1.11.1-1ubuntu0.26.04.4" } }
+"libssl3t64" = { version = "3.5.5-1ubuntu3.8", source = { name = "openssl", version = "3.5.5-1ubuntu3.8" } }
+"libstdc++6" = { version = "16-20260322-1ubuntu1.1", source = { name = "gcc-16", version = "16-20260322-1ubuntu1.1" } }
+"libsvtav1enc2" = { version = "2.3.0+dfsg-1build1", source = { name = "svt-av1", version = "2.3.0+dfsg-1build1" } }
+"libswresample6" = { version = "7:8.0.1-3ubuntu2", source = { name = "ffmpeg", version = "7:8.0.1-3ubuntu2" } }
+"libswscale9" = { version = "7:8.0.1-3ubuntu2", source = { name = "ffmpeg", version = "7:8.0.1-3ubuntu2" } }
+"libsystemd0" = { version = "259.9-0ubuntu0.1", source = { name = "systemd", version = "259.9-0ubuntu0.1" } }
+"libsz2" = { version = "1.1.5-1", source = { name = "libaec", version = "1.1.5-1" } }
+"libtasn1-6" = { version = "4.21.0-2", source = { name = "libtasn1-6", version = "4.21.0-2" } }
+"libtcl8.6" = { version = "8.6.17+dfsg-1build1", source = { name = "tcl8.6", version = "8.6.17+dfsg-1build1" } }
+"libthai0" = { version = "0.1.30-1", source = { name = "libthai", version = "0.1.30-1" } }
+"libtheoradec2" = { version = "1.2.0+dfsg-6", source = { name = "libtheora", version = "1.2.0+dfsg-6" } }
+"libtheoraenc2" = { version = "1.2.0+dfsg-6", source = { name = "libtheora", version = "1.2.0+dfsg-6" } }
+"libthrift-0.22.0" = { version = "0.22.0-3ubuntu1", source = { name = "thrift", version = "0.22.0-3ubuntu1" } }
+"libthrift-dev" = { version = "0.22.0-3ubuntu1", source = { name = "thrift", version = "0.22.0-3ubuntu1" } }
+"libtiff6" = { version = "4.7.0-3ubuntu5.2", source = { name = "tiff", version = "4.7.0-3ubuntu5.2" } }
+"libtinfo6" = { version = "6.6+20251231-1", source = { name = "ncurses", version = "6.6+20251231-1" } }
+"libtk8.6" = { version = "8.6.17-1build1", source = { name = "tk8.6", version = "8.6.17-1build1" } }
+"libtwolame0" = { version = "0.4.0-2build4", source = { name = "twolame", version = "0.4.0-2build4" } }
+"libudev1" = { version = "259.9-0ubuntu0.1", source = { name = "systemd", version = "259.9-0ubuntu0.1" } }
+"libudfread3" = { version = "1.2.0-2", source = { name = "libudfread", version = "1.2.0-2" } }
+"libuhd4.9.0" = { version = "4.9.0.1-1ubuntu1", source = { name = "uhd", version = "4.9.0.1-1ubuntu1" } }
+"libunibreak6" = { version = "6.1-3build1", source = { name = "libunibreak", version = "6.1-3build1" } }
+"libunistring5" = { version = "1.3-2build1", source = { name = "libunistring", version = "1.3-2build1" } }
+"libunwind8" = { version = "1.8.3-0ubuntu1", source = { name = "libunwind", version = "1.8.3-0ubuntu1" } }
+"libusb-1.0-0" = { version = "2:1.0.29-2build1", source = { name = "libusb-1.0", version = "2:1.0.29-2build1" } }
+"libuuid1" = { version = "2.41.3-3ubuntu2.4", source = { name = "util-linux", version = "2.41.3-3ubuntu2.4" } }
+"libva-drm2" = { version = "2.23.0-1ubuntu1.1", source = { name = "libva", version = "2.23.0-1ubuntu1.1" } }
+"libva-x11-2" = { version = "2.23.0-1ubuntu1.1", source = { name = "libva", version = "2.23.0-1ubuntu1.1" } }
+"libva2" = { version = "2.23.0-1ubuntu1.1", source = { name = "libva", version = "2.23.0-1ubuntu1.1" } }
+"libvdpau1" = { version = "1.5-4", source = { name = "libvdpau", version = "1.5-4" } }
+"libvidstab1.1" = { version = "1.1.0-2.1", source = { name = "libvidstab", version = "1.1.0-2.1" } }
+"libvolk-dev" = { version = "3.3.0-2", source = { name = "volk", version = "3.3.0-2" } }
+"libvolk3.3" = { version = "3.3.0-2", source = { name = "volk", version = "3.3.0-2" } }
+"libvorbis0a" = { version = "1.3.7-3build2", source = { name = "libvorbis", version = "1.3.7-3build2" } }
+"libvorbisenc2" = { version = "1.3.7-3build2", source = { name = "libvorbis", version = "1.3.7-3build2" } }
+"libvorbisfile3" = { version = "1.3.7-3build2", source = { name = "libvorbis", version = "1.3.7-3build2" } }
+"libvpl2" = { version = "1:2.16.0-1", source = { name = "libvpl", version = "1:2.16.0-1" } }
+"libvpx12" = { version = "1.16.0-3", source = { name = "libvpx", version = "1.16.0-3" } }
+"libvulkan1" = { version = "1.4.341.0-1", source = { name = "vulkan-loader", version = "1.4.341.0-1" } }
+"libwebp7" = { version = "1.5.0-0.1build1", source = { name = "libwebp", version = "1.5.0-0.1build1" } }
+"libwebpmux3" = { version = "1.5.0-0.1build1", source = { name = "libwebp", version = "1.5.0-0.1build1" } }
+"libx11-6" = { version = "2:1.8.13-1ubuntu0.1", source = { name = "libx11", version = "2:1.8.13-1ubuntu0.1" } }
+"libx11-xcb1" = { version = "2:1.8.13-1ubuntu0.1", source = { name = "libx11", version = "2:1.8.13-1ubuntu0.1" } }
+"libx264-165" = { version = "2:0.165.3222+gitb35605ac-3build1", source = { name = "x264", version = "2:0.165.3222+gitb35605ac-3build1" } }
+"libx265-215" = { version = "4.1-4", source = { name = "x265", version = "4.1-4" } }
+"libxau6" = { version = "1:1.0.11-1build2", source = { name = "libxau", version = "1:1.0.11-1build2" } }
+"libxcb-dri3-0" = { version = "1.17.0-2ubuntu1", source = { name = "libxcb", version = "1.17.0-2ubuntu1" } }
+"libxcb-render0" = { version = "1.17.0-2ubuntu1", source = { name = "libxcb", version = "1.17.0-2ubuntu1" } }
+"libxcb-shape0" = { version = "1.17.0-2ubuntu1", source = { name = "libxcb", version = "1.17.0-2ubuntu1" } }
+"libxcb-shm0" = { version = "1.17.0-2ubuntu1", source = { name = "libxcb", version = "1.17.0-2ubuntu1" } }
+"libxcb-xfixes0" = { version = "1.17.0-2ubuntu1", source = { name = "libxcb", version = "1.17.0-2ubuntu1" } }
+"libxcb1" = { version = "1.17.0-2ubuntu1", source = { name = "libxcb", version = "1.17.0-2ubuntu1" } }
+"libxcursor1" = { version = "1:1.2.3-1build1", source = { name = "libxcursor", version = "1:1.2.3-1build1" } }
+"libxdmcp6" = { version = "1:1.1.5-2", source = { name = "libxdmcp", version = "1:1.1.5-2" } }
+"libxext6" = { version = "2:1.3.4-1build3", source = { name = "libxext", version = "2:1.3.4-1build3" } }
+"libxfixes3" = { version = "1:6.0.0-2build2", source = { name = "libxfixes", version = "1:6.0.0-2build2" } }
+"libxft2" = { version = "2.3.6-1build2", source = { name = "xft", version = "2.3.6-1build2" } }
+"libxinerama1" = { version = "2:1.1.4-3build2", source = { name = "libxinerama", version = "2:1.1.4-3build2" } }
+"libxml2-16" = { version = "2.15.2+dfsg-0.1ubuntu0.3", source = { name = "libxml2", version = "2.15.2+dfsg-0.1ubuntu0.3" } }
+"libxrender1" = { version = "1:0.9.12-1ubuntu0.26.04.1", source = { name = "libxrender", version = "1:0.9.12-1ubuntu0.26.04.1" } }
+"libxss1" = { version = "1:1.2.3-1build4", source = { name = "libxss", version = "1:1.2.3-1build4" } }
+"libxv1" = { version = "2:1.0.13-1", source = { name = "libxv", version = "2:1.0.13-1" } }
+"libxvidcore4" = { version = "2:1.3.7-3", source = { name = "xvidcore", version = "2:1.3.7-3" } }
+"libyaml-0-2" = { version = "0.2.5-2build3", source = { name = "libyaml", version = "0.2.5-2build3" } }
+"libzimg2" = { version = "3.0.6+ds1-1", source = { name = "zimg", version = "3.0.6+ds1-1" } }
+"libzix-0-0" = { version = "0.8.0-1", source = { name = "zix", version = "0.8.0-1" } }
+"libzmq5" = { version = "4.3.5-1build3", source = { name = "zeromq3", version = "4.3.5-1build3" } }
+"libzstd1" = { version = "1.5.7+dfsg-3ubuntu0.1", source = { name = "libzstd", version = "1.5.7+dfsg-3ubuntu0.1" } }
+"libzvbi0t64" = { version = "0.2.44-1ubuntu2", source = { name = "zvbi", version = "0.2.44-1ubuntu2" } }
+"ocl-icd-libopencl1" = { version = "2.3.4-1", source = { name = "ocl-icd", version = "2.3.4-1" } }
+"python3-brotli" = { version = "1.2.0-3ubuntu0.1", source = { name = "brotli", version = "1.2.0-3ubuntu0.1" } }
+"python3-certifi" = { version = "2026.1.4+ds-1", source = { name = "python-certifi", version = "2026.1.4+ds-1" } }
+"python3-chardet" = { version = "5.2.0+dfsg-2build1", source = { name = "chardet", version = "5.2.0+dfsg-2build1" } }
+"python3-construct" = { version = "2.10.68+dfsg1-3", source = { name = "construct", version = "2.10.68+dfsg1-3" } }
+"python3-crcmod" = { version = "1.7+dfsg-3build8", source = { name = "python-crcmod", version = "1.7+dfsg-3build8" } }
+"python3-dateutil" = { version = "2.9.0-4build1", source = { name = "python-dateutil", version = "2.9.0-4build1" } }
+"python3-idna" = { version = "3.11-1ubuntu0.1", source = { name = "python-idna", version = "3.11-1ubuntu0.1" } }
+"python3-jaraco.context" = { version = "6.0.1-2", source = { name = "jaraco.context", version = "6.0.1-2" } }
+"python3-jaraco.functools" = { version = "4.1.0-1build1", source = { name = "python-jaraco.functools", version = "4.1.0-1build1" } }
+"python3-jaraco.text" = { version = "4.0.0-1build1", source = { name = "jaraco.text", version = "4.0.0-1build1" } }
+"python3-minimal" = { version = "3.14.3-0ubuntu2", source = { name = "python3-defaults", version = "3.14.3-0ubuntu2" } }
+"python3-more-itertools" = { version = "10.8.0-1build1", source = { name = "more-itertools", version = "10.8.0-1build1" } }
+"python3-numpy" = { version = "1:2.3.5+ds-3ubuntu1", source = { name = "numpy", version = "1:2.3.5+ds-3ubuntu1" } }
+"python3-numpy-dev" = { version = "1:2.3.5+ds-3ubuntu1", source = { name = "numpy", version = "1:2.3.5+ds-3ubuntu1" } }
+"python3-packaging" = { version = "26.0-1", source = { name = "python-packaging", version = "26.0-1" } }
+"python3-pkg-resources" = { version = "78.1.1-0.1ubuntu0.26.04.1", source = { name = "setuptools", version = "78.1.1-0.1ubuntu0.26.04.1" } }
+"python3-requests" = { version = "2.32.5+dfsg-1ubuntu1.1", source = { name = "requests", version = "2.32.5+dfsg-1ubuntu1.1" } }
+"python3-setuptools" = { version = "78.1.1-0.1ubuntu0.26.04.1", source = { name = "setuptools", version = "78.1.1-0.1ubuntu0.26.04.1" } }
+"python3-six" = { version = "1.17.0-2build1", source = { name = "six", version = "1.17.0-2build1" } }
+"python3-typing-extensions" = { version = "4.15.0-2", source = { name = "python-typing-extensions", version = "4.15.0-2" } }
+"python3-urllib3" = { version = "2.6.3-1ubuntu1.2", source = { name = "python-urllib3", version = "2.6.3-1ubuntu1.2" } }
+"python3-websocket" = { version = "1.9.0-1", source = { name = "websocket-client", version = "1.9.0-1" } }
+"python3-yaml" = { version = "6.0.3-1build1", source = { name = "pyyaml", version = "6.0.3-1build1" } }
+"python3-zmq" = { version = "27.1.0-1build1", source = { name = "pyzmq", version = "27.1.0-1build1" } }
+"python3.14-gdbm" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"python3.14-minimal" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"python3.14-tk" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"python3.14-venv" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"zlib1g" = { version = "1:1.3.dfsg+really1.3.1-1ubuntu3.2", source = { name = "zlib", version = "1:1.3.dfsg+really1.3.1-1ubuntu3.2" } }
+"zlib1g-dev" = { version = "1:1.3.dfsg+really1.3.1-1ubuntu3.2", source = { name = "zlib", version = "1:1.3.dfsg+really1.3.1-1ubuntu3.2" } }
+
+[packages.arm64]
+"dash" = { version = "0.5.12-12ubuntu3", source = { name = "dash", version = "0.5.12-12ubuntu3" } }
+"gnuradio" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"gr-fosphor" = { version = "3.9~git20240323.74d54fc-1ubuntu1", source = { name = "gr-fosphor", version = "3.9~git20240323.74d54fc-1ubuntu1" } }
+"gr-iqbal" = { version = "0.38.3-1", source = { name = "gr-iqbal", version = "0.38.3-1" } }
+"libad9361-0" = { version = "0.3-4", source = { name = "libad9361-iio", version = "0.3-4" } }
+"libaom3" = { version = "3.13.1-2ubuntu0.1", source = { name = "aom", version = "3.13.1-2ubuntu0.1" } }
+"libapparmor1" = { version = "5.0.2-0ubuntu1~26.04.1", source = { name = "apparmor", version = "5.0.2-0ubuntu1~26.04.1" } }
+"libasound2t64" = { version = "1.2.15.3-1ubuntu1.3", source = { name = "alsa-lib", version = "1.2.15.3-1ubuntu1.3" } }
+"libass9" = { version = "1:0.17.4-2", source = { name = "libass", version = "1:0.17.4-2" } }
+"libasyncns0" = { version = "0.8-7", source = { name = "libasyncns", version = "0.8-7" } }
+"libatomic1" = { version = "16-20260322-1ubuntu1.1", source = { name = "gcc-16", version = "16-20260322-1ubuntu1.1" } }
+"libavahi-client3" = { version = "0.8-18ubuntu1.1.26.04.1", source = { name = "avahi", version = "0.8-18ubuntu1.1.26.04.1" } }
+"libavahi-common3" = { version = "0.8-18ubuntu1.1.26.04.1", source = { name = "avahi", version = "0.8-18ubuntu1.1.26.04.1" } }
+"libavc1394-0" = { version = "0.5.4-5build4", source = { name = "libavc1394", version = "0.5.4-5build4" } }
+"libavcodec62" = { version = "7:8.0.1-3ubuntu2", source = { name = "ffmpeg", version = "7:8.0.1-3ubuntu2" } }
+"libavdevice62" = { version = "7:8.0.1-3ubuntu2", source = { name = "ffmpeg", version = "7:8.0.1-3ubuntu2" } }
+"libavfilter11" = { version = "7:8.0.1-3ubuntu2", source = { name = "ffmpeg", version = "7:8.0.1-3ubuntu2" } }
+"libavformat62" = { version = "7:8.0.1-3ubuntu2", source = { name = "ffmpeg", version = "7:8.0.1-3ubuntu2" } }
+"libavutil60" = { version = "7:8.0.1-3ubuntu2", source = { name = "ffmpeg", version = "7:8.0.1-3ubuntu2" } }
+"libblas3" = { version = "3.12.1-7ubuntu1", source = { name = "lapack", version = "3.12.1-7ubuntu1" } }
+"libblkid1" = { version = "2.41.3-3ubuntu2.4", source = { name = "util-linux", version = "2.41.3-3ubuntu2.4" } }
+"libbluray3" = { version = "1:1.4.1-1", source = { name = "libbluray", version = "1:1.4.1-1" } }
+"libboost-chrono1.90.0" = { version = "1.90.0-6ubuntu1", source = { name = "boost1.90", version = "1.90.0-6ubuntu1" } }
+"libboost-filesystem1.90.0" = { version = "1.90.0-6ubuntu1", source = { name = "boost1.90", version = "1.90.0-6ubuntu1" } }
+"libboost-program-options1.90.0" = { version = "1.90.0-6ubuntu1", source = { name = "boost1.90", version = "1.90.0-6ubuntu1" } }
+"libboost-serialization1.90.0" = { version = "1.90.0-6ubuntu1", source = { name = "boost1.90", version = "1.90.0-6ubuntu1" } }
+"libboost-thread1.90.0" = { version = "1.90.0-6ubuntu1", source = { name = "boost1.90", version = "1.90.0-6ubuntu1" } }
+"libbrotli1" = { version = "1.2.0-3ubuntu0.1", source = { name = "brotli", version = "1.2.0-3ubuntu0.1" } }
+"libbs2b0" = { version = "3.1.0+dfsg-8build1", source = { name = "libbs2b", version = "3.1.0+dfsg-8build1" } }
+"libbsd0" = { version = "0.12.2-2build2", source = { name = "libbsd", version = "0.12.2-2build2" } }
+"libbz2-1.0" = { version = "1.0.8-6ubuntu0.1", source = { name = "bzip2", version = "1.0.8-6ubuntu0.1" } }
+"libc6" = { version = "2.43-2ubuntu2.9", source = { name = "glibc", version = "2.43-2ubuntu2.9" } }
+"libcairo-gobject2" = { version = "1.18.4-3", source = { name = "cairo", version = "1.18.4-3" } }
+"libcairo2" = { version = "1.18.4-3", source = { name = "cairo", version = "1.18.4-3" } }
+"libcdio-cdda2t64" = { version = "10.2+2.0.2-2", source = { name = "libcdio-paranoia", version = "10.2+2.0.2-2" } }
+"libcdio-paranoia2t64" = { version = "10.2+2.0.2-2", source = { name = "libcdio-paranoia", version = "10.2+2.0.2-2" } }
+"libcdio19t64" = { version = "2.2.0-4build1", source = { name = "libcdio", version = "2.2.0-4build1" } }
+"libchromaprint1" = { version = "1.6.0-2build1", source = { name = "chromaprint", version = "1.6.0-2build1" } }
+"libcjson1" = { version = "1.7.19-2", source = { name = "cjson", version = "1.7.19-2" } }
+"libcodec2-1.2" = { version = "1.2.0-4", source = { name = "codec2", version = "1.2.0-4" } }
+"libcom-err2" = { version = "1.47.2-3ubuntu4", source = { name = "e2fsprogs", version = "1.47.2-3ubuntu4" } }
+"libcurl4t64" = { version = "8.18.0-1ubuntu2.9", source = { name = "curl", version = "8.18.0-1ubuntu2.9" } }
+"libdatrie1" = { version = "0.2.14-1", source = { name = "libdatrie", version = "0.2.14-1" } }
+"libdav1d7" = { version = "1.5.3-1", source = { name = "dav1d", version = "1.5.3-1" } }
+"libdb5.3t64" = { version = "5.3.28+dfsg2-10ubuntu1", source = { name = "db5.3", version = "5.3.28+dfsg2-10ubuntu1" } }
+"libdbus-1-3" = { version = "1.16.2-2ubuntu4.1", source = { name = "dbus", version = "1.16.2-2ubuntu4.1" } }
+"libdc1394-25" = { version = "2.2.6-6", source = { name = "libdc1394", version = "2.2.6-6" } }
+"libdeflate0" = { version = "1.23-2ubuntu1", source = { name = "libdeflate", version = "1.23-2ubuntu1" } }
+"libdouble-conversion3" = { version = "3.4.0-1", source = { name = "double-conversion", version = "3.4.0-1" } }
+"libdrm2" = { version = "2.4.134-3~ubuntu0.26.04.1", source = { name = "libdrm", version = "2.4.134-3~ubuntu0.26.04.1" } }
+"libdvdnav4" = { version = "7.0.0-2", source = { name = "libdvdnav", version = "7.0.0-2" } }
+"libdvdread8t64" = { version = "7.0.1-1", source = { name = "libdvdread", version = "7.0.1-1" } }
+"libexpat1" = { version = "2.7.4-1ubuntu0.5", source = { name = "expat", version = "2.7.4-1ubuntu0.5" } }
+"libffi8" = { version = "3.5.2-4", source = { name = "libffi", version = "3.5.2-4" } }
+"libfftw3-double3" = { version = "3.3.10-2fakesync1build3", source = { name = "fftw3", version = "3.3.10-2fakesync1build3" } }
+"libfftw3-single3" = { version = "3.3.10-2fakesync1build3", source = { name = "fftw3", version = "3.3.10-2fakesync1build3" } }
+"libflac14" = { version = "1.5.0+ds-5", source = { name = "flac", version = "1.5.0+ds-5" } }
+"libflite1" = { version = "2.2-7build1", source = { name = "flite", version = "2.2-7build1" } }
+"libfltk-images1.3t64" = { version = "1.3.11-3", source = { name = "fltk1.3", version = "1.3.11-3" } }
+"libfltk1.3t64" = { version = "1.3.11-3", source = { name = "fltk1.3", version = "1.3.11-3" } }
+"libfmt10" = { version = "10.1.1+ds1-4build1", source = { name = "fmtlib", version = "10.1.1+ds1-4build1" } }
+"libfontconfig1" = { version = "2.17.1-3ubuntu1", source = { name = "fontconfig", version = "2.17.1-3ubuntu1" } }
+"libfreetype6" = { version = "2.14.2+dfsg-1ubuntu0.2", source = { name = "freetype", version = "2.14.2+dfsg-1ubuntu0.2" } }
+"libfribidi0" = { version = "1.0.16-5", source = { name = "fribidi", version = "1.0.16-5" } }
+"libgcc-s1" = { version = "16-20260322-1ubuntu1.1", source = { name = "gcc-16", version = "16-20260322-1ubuntu1.1" } }
+"libgdbm6t64" = { version = "1.26-1build1", source = { name = "gdbm", version = "1.26-1build1" } }
+"libgdk-pixbuf-2.0-0" = { version = "2.44.5+dfsg-4ubuntu1", source = { name = "gdk-pixbuf", version = "2.44.5+dfsg-4ubuntu1" } }
+"libgfortran5" = { version = "16-20260322-1ubuntu1.1", source = { name = "gcc-16", version = "16-20260322-1ubuntu1.1" } }
+"libgl1" = { version = "1.7.0-3", source = { name = "libglvnd", version = "1.7.0-3" } }
+"libglfw3" = { version = "3.4-4", source = { name = "glfw3", version = "3.4-4" } }
+"libglib2.0-0t64" = { version = "2.88.0-1ubuntu0.1", source = { name = "glib2.0", version = "2.88.0-1ubuntu0.1" } }
+"libglvnd0" = { version = "1.7.0-3", source = { name = "libglvnd", version = "1.7.0-3" } }
+"libglx0" = { version = "1.7.0-3", source = { name = "libglvnd", version = "1.7.0-3" } }
+"libglycin-2-0" = { version = "2.1.5+ds-0ubuntu0.2", source = { name = "glycin", version = "2.1.5+ds-0ubuntu0.2" } }
+"libgme0" = { version = "0.6.4-1", source = { name = "game-music-emu", version = "0.6.4-1" } }
+"libgmp10" = { version = "2:6.3.0+dfsg-5ubuntu2", source = { name = "gmp", version = "2:6.3.0+dfsg-5ubuntu2" } }
+"libgnuradio-analog3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-audio3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-blocks3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-channels3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-digital3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-dtv3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-fec3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-fft3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-filter3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-fosphor3.9.0" = { version = "3.9~git20240323.74d54fc-1ubuntu1", source = { name = "gr-fosphor", version = "3.9~git20240323.74d54fc-1ubuntu1" } }
+"libgnuradio-iio3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-iqbalance3.9.0" = { version = "0.38.3-1", source = { name = "gr-iqbal", version = "0.38.3-1" } }
+"libgnuradio-network3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-pdu3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-pmt3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-qtgui3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-runtime3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-soapy3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-trellis3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-uhd3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-video-sdl3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-vocoder3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-wavelet3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnuradio-zeromq3.10.12" = { version = "3.10.12.0-6", source = { name = "gnuradio", version = "3.10.12.0-6" } }
+"libgnutls30t64" = { version = "3.8.12-2ubuntu1.1", source = { name = "gnutls28", version = "3.8.12-2ubuntu1.1" } }
+"libgomp1" = { version = "16-20260322-1ubuntu1.1", source = { name = "gcc-16", version = "16-20260322-1ubuntu1.1" } }
+"libgpiod3" = { version = "2.2.1-3build1", source = { name = "libgpiod", version = "2.2.1-3build1" } }
+"libgps32" = { version = "3.27.5-0.1", source = { name = "gpsd", version = "3.27.5-0.1" } }
+"libgraphite2-3" = { version = "1.3.14-11ubuntu1.1", source = { name = "graphite2", version = "1.3.14-11ubuntu1.1" } }
+"libgsl28" = { version = "2.8+dfsg-6", source = { name = "gsl", version = "2.8+dfsg-6" } }
+"libgslcblas0" = { version = "2.8+dfsg-6", source = { name = "gsl", version = "2.8+dfsg-6" } }
+"libgsm1" = { version = "1.0.23-2", source = { name = "libgsm", version = "1.0.23-2" } }
+"libgssapi-krb5-2" = { version = "1.22.1-2ubuntu4.4", source = { name = "krb5", version = "1.22.1-2ubuntu4.4" } }
+"libhamlib4t64" = { version = "4.6.5-5build1", source = { name = "hamlib", version = "4.6.5-5build1" } }
+"libharfbuzz0b" = { version = "12.3.2-2", source = { name = "harfbuzz", version = "12.3.2-2" } }
+"libhdf5-310" = { version = "1.14.6+repack-2", source = { name = "hdf5", version = "1.14.6+repack-2" } }
+"libhdf5-cpp-310" = { version = "1.14.6+repack-2", source = { name = "hdf5", version = "1.14.6+repack-2" } }
+"libhdf5-hl-310" = { version = "1.14.6+repack-2", source = { name = "hdf5", version = "1.14.6+repack-2" } }
+"libhogweed6t64" = { version = "3.10.2-1", source = { name = "nettle", version = "3.10.2-1" } }
+"libhwy1t64" = { version = "1.3.0-2", source = { name = "highway", version = "1.3.0-2" } }
+"libicu78" = { version = "78.2-2ubuntu1.1", source = { name = "icu", version = "78.2-2ubuntu1.1" } }
+"libidn2-0" = { version = "2.3.8-4build1", source = { name = "libidn2", version = "2.3.8-4build1" } }
+"libiec61883-0" = { version = "1.2.0-8", source = { name = "libiec61883", version = "1.2.0-8" } }
+"libiio0" = { version = "0.26-2build2", source = { name = "libiio", version = "0.26-2build2" } }
+"libindiclient1" = { version = "1.9.9+dfsg-6", source = { name = "indi", version = "1.9.9+dfsg-6" } }
+"libjack0" = { version = "1:0.126.0-5build1", source = { name = "jack-audio-connection-kit", version = "1:0.126.0-5build1" } }
+"libjbig0" = { version = "2.1-6.1ubuntu3", source = { name = "jbigkit", version = "2.1-6.1ubuntu3" } }
+"libjemalloc2" = { version = "5.3.0-4", source = { name = "jemalloc", version = "5.3.0-4" } }
+"libjpeg-turbo8" = { version = "2.1.5-4ubuntu4", source = { name = "libjpeg-turbo", version = "2.1.5-4ubuntu4" } }
+"libjxl0.11" = { version = "0.11.1-6ubuntu4.4", source = { name = "jpeg-xl", version = "0.11.1-6ubuntu4.4" } }
+"libk5crypto3" = { version = "1.22.1-2ubuntu4.4", source = { name = "krb5", version = "1.22.1-2ubuntu4.4" } }
+"libkeyutils1" = { version = "1.6.3-6ubuntu3", source = { name = "keyutils", version = "1.6.3-6ubuntu3" } }
+"libkrb5-3" = { version = "1.22.1-2ubuntu4.4", source = { name = "krb5", version = "1.22.1-2ubuntu4.4" } }
+"libkrb5support0" = { version = "1.22.1-2ubuntu4.4", source = { name = "krb5", version = "1.22.1-2ubuntu4.4" } }
+"liblapack3" = { version = "3.12.1-7ubuntu1", source = { name = "lapack", version = "3.12.1-7ubuntu1" } }
+"liblcms2-2" = { version = "2.17-1ubuntu0.2", source = { name = "lcms2", version = "2.17-1ubuntu0.2" } }
+"libldap2" = { version = "2.6.13+dfsg-0ubuntu0.26.04.1", source = { name = "openldap", version = "2.6.13+dfsg-0ubuntu0.26.04.1" } }
+"liblerc4" = { version = "4.0.0+ds-5ubuntu2", source = { name = "lerc", version = "4.0.0+ds-5ubuntu2" } }
+"liblilv-0-0" = { version = "0.26.2-1", source = { name = "lilv", version = "0.26.2-1" } }
+"liblzma5" = { version = "5.8.3-1ubuntu0.1", source = { name = "xz-utils", version = "5.8.3-1ubuntu0.1" } }
+"libmbedcrypto16" = { version = "3.6.5-0.1ubuntu2", source = { name = "mbedtls", version = "3.6.5-0.1ubuntu2" } }
+"libmbedtls21" = { version = "3.6.5-0.1ubuntu2", source = { name = "mbedtls", version = "3.6.5-0.1ubuntu2" } }
+"libmbedx509-7" = { version = "3.6.5-0.1ubuntu2", source = { name = "mbedtls", version = "3.6.5-0.1ubuntu2" } }
+"libmd0" = { version = "1.1.0-2build4", source = { name = "libmd", version = "1.1.0-2build4" } }
+"libmd4c0" = { version = "0.5.2-2build1", source = { name = "md4c", version = "0.5.2-2build1" } }
+"libmount1" = { version = "2.41.3-3ubuntu2.4", source = { name = "util-linux", version = "2.41.3-3ubuntu2.4" } }
+"libmp3lame0" = { version = "3.101~svn6525+dfsg-2ubuntu0.1", source = { name = "lame", version = "3.101~svn6525+dfsg-2ubuntu0.1" } }
+"libmpg123-0t64" = { version = "1.33.3-2", source = { name = "mpg123", version = "1.33.3-2" } }
+"libmysofa1" = { version = "1.3.3+dfsg-1ubuntu2", source = { name = "libmysofa", version = "1.3.3+dfsg-1ubuntu2" } }
+"libncursesw6" = { version = "6.6+20251231-1", source = { name = "ncurses", version = "6.6+20251231-1" } }
+"libnettle8t64" = { version = "3.10.2-1", source = { name = "nettle", version = "3.10.2-1" } }
+"libnghttp2-14" = { version = "1.68.0-2ubuntu0.3", source = { name = "nghttp2", version = "1.68.0-2ubuntu0.3" } }
+"libnng1" = { version = "1.11-3", source = { name = "nng", version = "1.11-3" } }
+"libnorm1t64" = { version = "1.5.9+dfsg-4", source = { name = "norm", version = "1.5.9+dfsg-4" } }
+"libnova-0.16-0t64" = { version = "0.16-6", source = { name = "libnova", version = "0.16-6" } }
+"libnuma1" = { version = "2.0.19-1build1", source = { name = "numactl", version = "2.0.19-1build1" } }
+"libogg0" = { version = "1.3.6-2", source = { name = "libogg", version = "1.3.6-2" } }
+"libopenal1" = { version = "1:1.25.1-2", source = { name = "openal-soft", version = "1:1.25.1-2" } }
+"libopengl0" = { version = "1.7.0-3", source = { name = "libglvnd", version = "1.7.0-3" } }
+"libopenjp2-7" = { version = "2.5.4-1ubuntu0.2", source = { name = "openjpeg2", version = "2.5.4-1ubuntu0.2" } }
+"libopenmpt0t64" = { version = "0.8.4-1", source = { name = "libopenmpt", version = "0.8.4-1" } }
+"libopus0" = { version = "1.6.1-1", source = { name = "opus", version = "1.6.1-1" } }
+"liborc-0.4-0t64" = { version = "1:0.4.42-2", source = { name = "orc", version = "1:0.4.42-2" } }
+"libp11-kit0" = { version = "0.26.2-2", source = { name = "p11-kit", version = "0.26.2-2" } }
+"libpango-1.0-0" = { version = "1.57.0-1ubuntu0.1", source = { name = "pango1.0", version = "1.57.0-1ubuntu0.1" } }
+"libpangocairo-1.0-0" = { version = "1.57.0-1ubuntu0.1", source = { name = "pango1.0", version = "1.57.0-1ubuntu0.1" } }
+"libpangoft2-1.0-0" = { version = "1.57.0-1ubuntu0.1", source = { name = "pango1.0", version = "1.57.0-1ubuntu0.1" } }
+"libpcre2-16-0" = { version = "10.46-1ubuntu0.1", source = { name = "pcre2", version = "10.46-1ubuntu0.1" } }
+"libpcre2-8-0" = { version = "10.46-1ubuntu0.1", source = { name = "pcre2", version = "10.46-1ubuntu0.1" } }
+"libpgm-5.3-0t64" = { version = "5.3.128~dfsg-2.1build2", source = { name = "libpgm", version = "5.3.128~dfsg-2.1build2" } }
+"libpixman-1-0" = { version = "0.46.4-1", source = { name = "pixman", version = "0.46.4-1" } }
+"libplacebo360" = { version = "7.360.0-3", source = { name = "libplacebo", version = "7.360.0-3" } }
+"libpng16-16t64" = { version = "1.6.57-1ubuntu0.1", source = { name = "libpng1.6", version = "1.6.57-1ubuntu0.1" } }
+"libportaudio2" = { version = "19.7.0+git20260206.e1b70d33-0ubuntu1", source = { name = "portaudio19", version = "19.7.0+git20260206.e1b70d33-0ubuntu1" } }
+"libpsl5t64" = { version = "0.21.2-1.1build2", source = { name = "libpsl", version = "0.21.2-1.1build2" } }
+"libpulse0" = { version = "1:17.0+dfsg1-2ubuntu4", source = { name = "pulseaudio", version = "1:17.0+dfsg1-2ubuntu4" } }
+"libpython3.14" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"libpython3.14-dev" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"libpython3.14-minimal" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"libpython3.14-stdlib" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"libqt5core5t64" = { version = "5.15.18+dfsg-1ubuntu1", source = { name = "qtbase-opensource-src", version = "5.15.18+dfsg-1ubuntu1" } }
+"libqt5gui5t64" = { version = "5.15.18+dfsg-1ubuntu1", source = { name = "qtbase-opensource-src", version = "5.15.18+dfsg-1ubuntu1" } }
+"libqt5opengl5t64" = { version = "5.15.18+dfsg-1ubuntu1", source = { name = "qtbase-opensource-src", version = "5.15.18+dfsg-1ubuntu1" } }
+"libqt5svg5" = { version = "5.15.18-1", source = { name = "qtsvg-opensource-src", version = "5.15.18-1" } }
+"libqt5widgets5t64" = { version = "5.15.18+dfsg-1ubuntu1", source = { name = "qtbase-opensource-src", version = "5.15.18+dfsg-1ubuntu1" } }
+"libqwt-qt5-6" = { version = "6.1.4-2build3", source = { name = "qwt", version = "6.1.4-2build3" } }
+"librabbitmq4" = { version = "0.15.0-1ubuntu0.26.04.2", source = { name = "librabbitmq", version = "0.15.0-1ubuntu0.26.04.2" } }
+"librav1e0.8" = { version = "0.8.1-7", source = { name = "rust-rav1e", version = "0.8.1-7" } }
+"libraw1394-11" = { version = "2.1.2-2build4", source = { name = "libraw1394", version = "2.1.2-2build4" } }
+"libreadline8t64" = { version = "8.3-4", source = { name = "readline", version = "8.3-4" } }
+"librist4" = { version = "0.2.11+dfsg-1build1", source = { name = "librist", version = "0.2.11+dfsg-1build1" } }
+"librsvg2-2" = { version = "2.61.3+dfsg-3ubuntu0.1", source = { name = "librsvg", version = "2.61.3+dfsg-3ubuntu0.1" } }
+"librtlsdr0" = { version = "2.0.2-2build1", source = { name = "rtl-sdr", version = "2.0.2-2build1" } }
+"librtmp1" = { version = "2.4+20151223.gitfa8646d.1-3", source = { name = "rtmpdump", version = "2.4+20151223.gitfa8646d.1-3" } }
+"librubberband3" = { version = "4.0.0+dfsg-2ubuntu1", source = { name = "rubberband", version = "4.0.0+dfsg-2ubuntu1" } }
+"libsamplerate0" = { version = "0.2.2-4build2", source = { name = "libsamplerate", version = "0.2.2-4build2" } }
+"libsasl2-2" = { version = "2.1.28+dfsg1-9ubuntu3.1", source = { name = "cyrus-sasl2", version = "2.1.28+dfsg1-9ubuntu3.1" } }
+"libsdl1.2debian" = { version = "1.2.72-1", source = { name = "sdl12-compat", version = "1.2.72-1" } }
+"libseccomp2" = { version = "2.6.0-2ubuntu5", source = { name = "libseccomp", version = "2.6.0-2ubuntu5" } }
+"libselinux1" = { version = "3.9-4build1", source = { name = "libselinux", version = "3.9-4build1" } }
+"libserd-0-0" = { version = "0.32.6-1", source = { name = "serd", version = "0.32.6-1" } }
+"libserialport0" = { version = "0.1.2-1build1", source = { name = "libserialport", version = "0.1.2-1build1" } }
+"libsharpyuv0" = { version = "1.5.0-0.1build1", source = { name = "libwebp", version = "1.5.0-0.1build1" } }
+"libshine3" = { version = "3.1.1-3build1", source = { name = "shine", version = "3.1.1-3build1" } }
+"libsnappy1v5" = { version = "1.2.2-2", source = { name = "snappy", version = "1.2.2-2" } }
+"libsndfile1" = { version = "1.2.2-4ubuntu0.26.04.2", source = { name = "libsndfile", version = "1.2.2-4ubuntu0.26.04.2" } }
+"libsoapysdr0.8" = { version = "0.8.1-7build1", source = { name = "soapysdr", version = "0.8.1-7build1" } }
+"libsodium23" = { version = "1.0.18-2", source = { name = "libsodium", version = "1.0.18-2" } }
+"libsord-0-0" = { version = "0.16.20-1", source = { name = "sord", version = "0.16.20-1" } }
+"libsoxr0" = { version = "0.1.3-4.1", source = { name = "libsoxr", version = "0.1.3-4.1" } }
+"libspdlog1.15" = { version = "1:1.15.3+ds-1build1", source = { name = "spdlog", version = "1:1.15.3+ds-1build1" } }
+"libspeex1" = { version = "1.2.1-3ubuntu0.26.04.1", source = { name = "speex", version = "1.2.1-3ubuntu0.26.04.1" } }
+"libsqlite3-0" = { version = "3.46.1-9ubuntu0.5", source = { name = "sqlite3", version = "3.46.1-9ubuntu0.5" } }
+"libsratom-0-0" = { version = "0.6.20-1", source = { name = "sratom", version = "0.6.20-1" } }
+"libsrt1.5-gnutls" = { version = "1.5.4-3", source = { name = "srt", version = "1.5.4-3" } }
+"libssh-4" = { version = "0.11.3-1ubuntu2.1", source = { name = "libssh", version = "0.11.3-1ubuntu2.1" } }
+"libssh2-1t64" = { version = "1.11.1-1ubuntu0.26.04.4", source = { name = "libssh2", version = "1.11.1-1ubuntu0.26.04.4" } }
+"libssl3t64" = { version = "3.5.5-1ubuntu3.8", source = { name = "openssl", version = "3.5.5-1ubuntu3.8" } }
+"libstdc++6" = { version = "16-20260322-1ubuntu1.1", source = { name = "gcc-16", version = "16-20260322-1ubuntu1.1" } }
+"libsvtav1enc2" = { version = "2.3.0+dfsg-1build1", source = { name = "svt-av1", version = "2.3.0+dfsg-1build1" } }
+"libswresample6" = { version = "7:8.0.1-3ubuntu2", source = { name = "ffmpeg", version = "7:8.0.1-3ubuntu2" } }
+"libswscale9" = { version = "7:8.0.1-3ubuntu2", source = { name = "ffmpeg", version = "7:8.0.1-3ubuntu2" } }
+"libsystemd0" = { version = "259.9-0ubuntu0.1", source = { name = "systemd", version = "259.9-0ubuntu0.1" } }
+"libsz2" = { version = "1.1.5-1", source = { name = "libaec", version = "1.1.5-1" } }
+"libtasn1-6" = { version = "4.21.0-2", source = { name = "libtasn1-6", version = "4.21.0-2" } }
+"libtcl8.6" = { version = "8.6.17+dfsg-1build1", source = { name = "tcl8.6", version = "8.6.17+dfsg-1build1" } }
+"libthai0" = { version = "0.1.30-1", source = { name = "libthai", version = "0.1.30-1" } }
+"libtheoradec2" = { version = "1.2.0+dfsg-6", source = { name = "libtheora", version = "1.2.0+dfsg-6" } }
+"libtheoraenc2" = { version = "1.2.0+dfsg-6", source = { name = "libtheora", version = "1.2.0+dfsg-6" } }
+"libthrift-0.22.0" = { version = "0.22.0-3ubuntu1", source = { name = "thrift", version = "0.22.0-3ubuntu1" } }
+"libtiff6" = { version = "4.7.0-3ubuntu5.2", source = { name = "tiff", version = "4.7.0-3ubuntu5.2" } }
+"libtinfo6" = { version = "6.6+20251231-1", source = { name = "ncurses", version = "6.6+20251231-1" } }
+"libtk8.6" = { version = "8.6.17-1build1", source = { name = "tk8.6", version = "8.6.17-1build1" } }
+"libtwolame0" = { version = "0.4.0-2build4", source = { name = "twolame", version = "0.4.0-2build4" } }
+"libudev1" = { version = "259.9-0ubuntu0.1", source = { name = "systemd", version = "259.9-0ubuntu0.1" } }
+"libudfread3" = { version = "1.2.0-2", source = { name = "libudfread", version = "1.2.0-2" } }
+"libuhd4.9.0" = { version = "4.9.0.1-1ubuntu1", source = { name = "uhd", version = "4.9.0.1-1ubuntu1" } }
+"libunibreak6" = { version = "6.1-3build1", source = { name = "libunibreak", version = "6.1-3build1" } }
+"libunistring5" = { version = "1.3-2build1", source = { name = "libunistring", version = "1.3-2build1" } }
+"libunwind8" = { version = "1.8.3-0ubuntu1", source = { name = "libunwind", version = "1.8.3-0ubuntu1" } }
+"libusb-1.0-0" = { version = "2:1.0.29-2build1", source = { name = "libusb-1.0", version = "2:1.0.29-2build1" } }
+"libuuid1" = { version = "2.41.3-3ubuntu2.4", source = { name = "util-linux", version = "2.41.3-3ubuntu2.4" } }
+"libva-drm2" = { version = "2.23.0-1ubuntu1.1", source = { name = "libva", version = "2.23.0-1ubuntu1.1" } }
+"libva-x11-2" = { version = "2.23.0-1ubuntu1.1", source = { name = "libva", version = "2.23.0-1ubuntu1.1" } }
+"libva2" = { version = "2.23.0-1ubuntu1.1", source = { name = "libva", version = "2.23.0-1ubuntu1.1" } }
+"libvdpau1" = { version = "1.5-4", source = { name = "libvdpau", version = "1.5-4" } }
+"libvidstab1.1" = { version = "1.1.0-2.1", source = { name = "libvidstab", version = "1.1.0-2.1" } }
+"libvolk3.3" = { version = "3.3.0-2", source = { name = "volk", version = "3.3.0-2" } }
+"libvorbis0a" = { version = "1.3.7-3build2", source = { name = "libvorbis", version = "1.3.7-3build2" } }
+"libvorbisenc2" = { version = "1.3.7-3build2", source = { name = "libvorbis", version = "1.3.7-3build2" } }
+"libvorbisfile3" = { version = "1.3.7-3build2", source = { name = "libvorbis", version = "1.3.7-3build2" } }
+"libvpx12" = { version = "1.16.0-3", source = { name = "libvpx", version = "1.16.0-3" } }
+"libvulkan1" = { version = "1.4.341.0-1", source = { name = "vulkan-loader", version = "1.4.341.0-1" } }
+"libwebp7" = { version = "1.5.0-0.1build1", source = { name = "libwebp", version = "1.5.0-0.1build1" } }
+"libwebpmux3" = { version = "1.5.0-0.1build1", source = { name = "libwebp", version = "1.5.0-0.1build1" } }
+"libx11-6" = { version = "2:1.8.13-1ubuntu0.1", source = { name = "libx11", version = "2:1.8.13-1ubuntu0.1" } }
+"libx11-xcb1" = { version = "2:1.8.13-1ubuntu0.1", source = { name = "libx11", version = "2:1.8.13-1ubuntu0.1" } }
+"libx264-165" = { version = "2:0.165.3222+gitb35605ac-3build1", source = { name = "x264", version = "2:0.165.3222+gitb35605ac-3build1" } }
+"libx265-215" = { version = "4.1-4", source = { name = "x265", version = "4.1-4" } }
+"libxau6" = { version = "1:1.0.11-1build2", source = { name = "libxau", version = "1:1.0.11-1build2" } }
+"libxcb-dri3-0" = { version = "1.17.0-2ubuntu1", source = { name = "libxcb", version = "1.17.0-2ubuntu1" } }
+"libxcb-render0" = { version = "1.17.0-2ubuntu1", source = { name = "libxcb", version = "1.17.0-2ubuntu1" } }
+"libxcb-shape0" = { version = "1.17.0-2ubuntu1", source = { name = "libxcb", version = "1.17.0-2ubuntu1" } }
+"libxcb-shm0" = { version = "1.17.0-2ubuntu1", source = { name = "libxcb", version = "1.17.0-2ubuntu1" } }
+"libxcb-xfixes0" = { version = "1.17.0-2ubuntu1", source = { name = "libxcb", version = "1.17.0-2ubuntu1" } }
+"libxcb1" = { version = "1.17.0-2ubuntu1", source = { name = "libxcb", version = "1.17.0-2ubuntu1" } }
+"libxcursor1" = { version = "1:1.2.3-1build1", source = { name = "libxcursor", version = "1:1.2.3-1build1" } }
+"libxdmcp6" = { version = "1:1.1.5-2", source = { name = "libxdmcp", version = "1:1.1.5-2" } }
+"libxext6" = { version = "2:1.3.4-1build3", source = { name = "libxext", version = "2:1.3.4-1build3" } }
+"libxfixes3" = { version = "1:6.0.0-2build2", source = { name = "libxfixes", version = "1:6.0.0-2build2" } }
+"libxft2" = { version = "2.3.6-1build2", source = { name = "xft", version = "2.3.6-1build2" } }
+"libxinerama1" = { version = "2:1.1.4-3build2", source = { name = "libxinerama", version = "2:1.1.4-3build2" } }
+"libxml2-16" = { version = "2.15.2+dfsg-0.1ubuntu0.3", source = { name = "libxml2", version = "2.15.2+dfsg-0.1ubuntu0.3" } }
+"libxrender1" = { version = "1:0.9.12-1ubuntu0.26.04.1", source = { name = "libxrender", version = "1:0.9.12-1ubuntu0.26.04.1" } }
+"libxss1" = { version = "1:1.2.3-1build4", source = { name = "libxss", version = "1:1.2.3-1build4" } }
+"libxv1" = { version = "2:1.0.13-1", source = { name = "libxv", version = "2:1.0.13-1" } }
+"libxvidcore4" = { version = "2:1.3.7-3", source = { name = "xvidcore", version = "2:1.3.7-3" } }
+"libyaml-0-2" = { version = "0.2.5-2build3", source = { name = "libyaml", version = "0.2.5-2build3" } }
+"libzimg2" = { version = "3.0.6+ds1-1", source = { name = "zimg", version = "3.0.6+ds1-1" } }
+"libzix-0-0" = { version = "0.8.0-1", source = { name = "zix", version = "0.8.0-1" } }
+"libzmq5" = { version = "4.3.5-1build3", source = { name = "zeromq3", version = "4.3.5-1build3" } }
+"libzstd1" = { version = "1.5.7+dfsg-3ubuntu0.1", source = { name = "libzstd", version = "1.5.7+dfsg-3ubuntu0.1" } }
+"libzvbi0t64" = { version = "0.2.44-1ubuntu2", source = { name = "zvbi", version = "0.2.44-1ubuntu2" } }
+"ocl-icd-libopencl1" = { version = "2.3.4-1", source = { name = "ocl-icd", version = "2.3.4-1" } }
+"python3-brotli" = { version = "1.2.0-3ubuntu0.1", source = { name = "brotli", version = "1.2.0-3ubuntu0.1" } }
+"python3-certifi" = { version = "2026.1.4+ds-1", source = { name = "python-certifi", version = "2026.1.4+ds-1" } }
+"python3-chardet" = { version = "5.2.0+dfsg-2build1", source = { name = "chardet", version = "5.2.0+dfsg-2build1" } }
+"python3-construct" = { version = "2.10.68+dfsg1-3", source = { name = "construct", version = "2.10.68+dfsg1-3" } }
+"python3-crcmod" = { version = "1.7+dfsg-3build8", source = { name = "python-crcmod", version = "1.7+dfsg-3build8" } }
+"python3-dateutil" = { version = "2.9.0-4build1", source = { name = "python-dateutil", version = "2.9.0-4build1" } }
+"python3-idna" = { version = "3.11-1ubuntu0.1", source = { name = "python-idna", version = "3.11-1ubuntu0.1" } }
+"python3-jaraco.context" = { version = "6.0.1-2", source = { name = "jaraco.context", version = "6.0.1-2" } }
+"python3-jaraco.functools" = { version = "4.1.0-1build1", source = { name = "python-jaraco.functools", version = "4.1.0-1build1" } }
+"python3-jaraco.text" = { version = "4.0.0-1build1", source = { name = "jaraco.text", version = "4.0.0-1build1" } }
+"python3-more-itertools" = { version = "10.8.0-1build1", source = { name = "more-itertools", version = "10.8.0-1build1" } }
+"python3-numpy" = { version = "1:2.3.5+ds-3ubuntu1", source = { name = "numpy", version = "1:2.3.5+ds-3ubuntu1" } }
+"python3-numpy-dev" = { version = "1:2.3.5+ds-3ubuntu1", source = { name = "numpy", version = "1:2.3.5+ds-3ubuntu1" } }
+"python3-packaging" = { version = "26.0-1", source = { name = "python-packaging", version = "26.0-1" } }
+"python3-pkg-resources" = { version = "78.1.1-0.1ubuntu0.26.04.1", source = { name = "setuptools", version = "78.1.1-0.1ubuntu0.26.04.1" } }
+"python3-requests" = { version = "2.32.5+dfsg-1ubuntu1.1", source = { name = "requests", version = "2.32.5+dfsg-1ubuntu1.1" } }
+"python3-setuptools" = { version = "78.1.1-0.1ubuntu0.26.04.1", source = { name = "setuptools", version = "78.1.1-0.1ubuntu0.26.04.1" } }
+"python3-six" = { version = "1.17.0-2build1", source = { name = "six", version = "1.17.0-2build1" } }
+"python3-typing-extensions" = { version = "4.15.0-2", source = { name = "python-typing-extensions", version = "4.15.0-2" } }
+"python3-urllib3" = { version = "2.6.3-1ubuntu1.2", source = { name = "python-urllib3", version = "2.6.3-1ubuntu1.2" } }
+"python3-websocket" = { version = "1.9.0-1", source = { name = "websocket-client", version = "1.9.0-1" } }
+"python3-yaml" = { version = "6.0.3-1build1", source = { name = "pyyaml", version = "6.0.3-1build1" } }
+"python3-zmq" = { version = "27.1.0-1build1", source = { name = "pyzmq", version = "27.1.0-1build1" } }
+"python3.14-gdbm" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"python3.14-minimal" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"python3.14-tk" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"python3.14-venv" = { version = "3.14.4-1ubuntu0.2", source = { name = "python3.14", version = "3.14.4-1ubuntu0.2" } }
+"rust-coreutils" = { version = "0.10.0-1ubuntu2~26.04.2", source = { name = "rust-coreutils", version = "0.10.0-1ubuntu2~26.04.2" } }
+"tzdata" = { version = "2026f-0ubuntu0.26.04.1", source = { name = "tzdata", version = "2026f-0ubuntu0.26.04.1" } }
+"util-linux" = { version = "2.41.3-3ubuntu2.4", source = { name = "util-linux", version = "2.41.3-3ubuntu2.4" } }
+"zlib1g" = { version = "1:1.3.dfsg+really1.3.1-1ubuntu3.2", source = { name = "zlib", version = "1:1.3.dfsg+really1.3.1-1ubuntu3.2" } }

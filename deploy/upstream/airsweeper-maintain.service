@@ -1,0 +1,8 @@
+[Unit]
+Description=Maintain the airsweeper search copy
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/upstream-example/deploy/upstream
+ExecStart=/usr/bin/docker compose run --rm -T maintain
+TimeoutStartSec=2h

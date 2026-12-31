@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -36,27 +37,40 @@ class Job:
     event: int = 0
     attempts: int = 0
     missing: list[int] = field(default_factory=list, compare=False, repr=False)
+    locks: tuple[int, ...] = field(default=(), repr=False)
 
 
-def register(pg, version: str, general: str = Automatic.model):
+def register(pg, version: str, general: str = Automatic.model, backend: str = "openvino"):
     """Make call_transcript show waiting only for the model which will read each call."""
     with pg.transaction():
         pg.execute("SELECT pg_advisory_xact_lock(119323301)")
-        pg.execute(
-            "DELETE FROM transcript_model WHERE source='openvino' AND model=ANY(%s) AND model<>%s",
-            (list(MODELS), general),
-        )
         for model, protocols in (
             ("atc-whisper", list(_AIR)),
             (general, sorted(AUDIBLE.difference(_AIR))),
         ):
+            # Earlier Intel workers only wrote the version column. Keep that
+            # route visible to old readers regardless of worker start order.
+            previous = pg.execute(
+                """SELECT source,version,settings FROM transcript_model
+                WHERE model=%s AND source IN ('openvino','nvidia','speech')""",
+                (model,),
+            ).fetchone()
+            versions = {}
+            if previous:
+                source, registered, versions = previous
+                if source != "speech":
+                    versions[source] = registered
+            if backend != "nvidia" or model != "atc-whisper":
+                versions[backend] = version
+            # NVIDIA alone still advertises waiting ATC work, not a CUDA reading.
+            source = next((name for name in ("openvino", "nvidia") if name in versions), "speech")
             pg.execute(
-                """INSERT INTO transcript_model AS m VALUES(%s,%s,%s,'{}',now(),'openvino')
+                """INSERT INTO transcript_model AS m VALUES(%s,%s,%s,%s,now(),%s)
                 ON CONFLICT(model) DO UPDATE SET version=excluded.version,protocols=excluded.protocols,
                 settings=excluded.settings,run_started=excluded.run_started,source=excluded.source
-                WHERE (m.version,m.protocols,m.source) IS DISTINCT FROM
-                      (excluded.version,excluded.protocols,excluded.source)""",
-                (model, version, protocols),
+                WHERE (m.version,m.protocols,m.settings,m.source) IS DISTINCT FROM
+                      (excluded.version,excluded.protocols,excluded.settings,excluded.source)""",
+                (model, versions.get(source, "shared"), protocols, json.dumps(versions), source),
             )
 
 
@@ -126,7 +140,8 @@ def _queue(pg, *, single=False):
             bool_or(done) AS reuse,max(attempts) AS attempts,
             (array_agg(rejected ORDER BY preferred DESC,id))[1]
                 OR max(attempts)>=%(attempts)s AS exhausted,
-            array_agg(id) FILTER (WHERE NOT done) AS missing
+            array_agg(id) FILTER (WHERE NOT done) AS missing,
+            array_agg(hashtext(key) ORDER BY id) AS locks
         FROM readings GROUP BY model,unit)"""
 
 
@@ -149,7 +164,7 @@ def _jobs(pg, model, limit, check, event=None):
         _queue(pg, single=event is not None)
         + f"""
         SELECT e.event_key,w.model,c.mp3,p.name,CASE WHEN %(check)s THEN coalesce(t.text,'') END,
-            w.reuse AND NOT %(check)s,r.uid,w.leader,w.attempts,w.missing
+            w.reuse AND NOT %(check)s,r.uid,w.leader,w.attempts,w.missing,w.locks
         FROM (SELECT * FROM work WHERE {where} ORDER BY leader LIMIT %(limit)s) w
         -- OFFSET 0 keeps one lookup by id for each job, not a read of every call.
         CROSS JOIN LATERAL (SELECT id,event_key,recording_id,protocol_id FROM event
@@ -161,8 +176,20 @@ def _jobs(pg, model, limit, check, event=None):
     if model in MODELS:
         params["general"] = model
     return [
-        Job(key, model, mp3, protocol, ref, reuse, recording.hex, leader, tries, missing or [])
-        for key, model, mp3, protocol, ref, reuse, recording, leader, tries, missing in pg.execute(
+        Job(
+            key,
+            model,
+            mp3,
+            protocol,
+            ref,
+            reuse,
+            recording.hex,
+            leader,
+            tries,
+            missing or [],
+            tuple(locks),
+        )
+        for key, model, mp3, protocol, ref, reuse, recording, leader, tries, missing, locks in pg.execute(
             sql, params
         )
     ]
@@ -173,8 +200,47 @@ def pending(pg, model: str, limit: int, *, check: bool = False) -> list[Job]:
     return _jobs(pg, model, limit, check)
 
 
+@contextmanager
+def claim(pg, job: Job, seconds: int):
+    """Lease every reception to this dedicated autocommit session for one inference.
+
+    PostgreSQL owns both the claim and the deadline. A stopped process loses its
+    session, so it cannot send a late save. No idle transaction or durable queue
+    survives a restart or a restore. Hash collisions only defer unrelated work.
+    """
+    if not pg.autocommit or not job.locks or seconds < 1:
+        raise ValueError("expected a dedicated worker session and a positive timeout")
+    previous = pg.execute("SHOW idle_session_timeout").fetchone()[0]
+    pg.execute("SELECT set_config('idle_session_timeout',%s,false)", (f"{seconds}s",))
+    acquired = []
+    try:
+        acquired = [
+            key
+            for key, ok in pg.execute(
+                "SELECT k,pg_try_advisory_lock(119323305,k) FROM unnest(%s::integer[]) k",
+                (list(job.locks),),
+            )
+            if ok
+        ]
+        # The candidate list can predate another worker's commit or a regroup.
+        yield len(acquired) == len(job.locks) and _jobs(pg, job.model, 1, False, job.event) == [job]
+    finally:
+        if not pg.closed:
+            pg.execute(
+                "SELECT pg_advisory_unlock(119323305,k) FROM unnest(%s::integer[]) k", (acquired,)
+            )
+            pg.execute("SELECT set_config('idle_session_timeout',%s,false)", (previous,))
+
+
 def save(
-    pg, job: Job, version: str, text: str | None, segments: list[dict], failure: str | None
+    pg,
+    job: Job,
+    version: str,
+    text: str | None,
+    segments: list[dict],
+    failure: str | None,
+    *,
+    backend: str = "openvino",
 ) -> bool:
     """Commit only a still-current answer. A job marked reuse needs no model output."""
     with pg.transaction():
@@ -198,9 +264,9 @@ def save(
                 failure,
                 job.attempts + 1,
                 int(job.model in MODELS),
-                {"audio": audio},
+                {"audio": audio, "backend": backend},
                 datetime.now(UTC),
-                "openvino",
+                backend,
             )
             listen_transcripts.write(pg, row)
             if failure is not None:
@@ -234,7 +300,7 @@ def save(
                     priority,
                     link,
                     started,
-                    "openvino",
+                    "nvidia" if settings.get("backend") == "nvidia" else "openvino",
                 )
                 listen_transcripts.write(pg, row)
         return True

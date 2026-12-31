@@ -1,0 +1,10 @@
+# Focused synthetic benchmark at 6 MS/s: 0/4 at 10 dB, 4/4 at 15 dB and 4/4 at 20 dB.
+# CI cross-checks higher trial counts and other formats.
+
+[legacy-interrogation]
+experimental = false
+weak = false
+floor = 0.4
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

@@ -148,6 +148,21 @@ def test_reader_preview_reports_tools_without_changing_the_plan(
     assert "multimon-ng (installed" in available.err
 
 
+def test_aero_preview_requires_an_explicit_1200_channel(scan, capsys, monkeypatch, tmp_path):
+    with closing(Catalogue(scan.catalogue)) as db:
+        db.db.execute("UPDATE observation SET type='inmarsat-aero'")
+    args = ["cluster-plan", str(scan.catalogue)]
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert cli.main(args) == 1
+    automatic = capsys.readouterr()
+    assert not automatic.out and "no channel reader for inmarsat-aero" in automatic.err
+    channel = "200031000:12000:packet-inmarsat-aero-1200"
+    assert cli.main([*args, "--channel", channel]) == 0
+    manual = capsys.readouterr()
+    assert json.loads(manual.out)["channels"] == [channel]
+    assert "packet-inmarsat-aero-1200 needs satframe (missing" in manual.err
+
+
 @pytest.mark.parametrize("kind", ["wfm", "rds", "dab", "lte", "nr", "gsm", "umts"])
 def test_protected_scan_types_never_select_audio(kind):
     from airsweeper.harvest import readers

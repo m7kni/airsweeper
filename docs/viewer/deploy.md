@@ -302,11 +302,21 @@ The viewer and the search copy must have the same schema version. When the relea
 
 ### Apply the last-load change at viewer start
 
-Use this option only on a database that is current or lacks just `0105_last-loaded`.
-It adds a nullable timestamp to the harvest queue. It does not prepare a new database,
-rebuild indexes, change the queue design or run other pending migrations. Use the manual
-steps above for those upgrades. Back up first and keep older services stopped until you
-have checked that they support the new layout.
+For a database with a migration history, use this option if it is current or lacks only
+`0105_last-loaded`. That change adds a nullable timestamp to the harvest queue. It does
+not rebuild large indexes or run other pending migrations. Use the manual steps above
+for those upgrades. Back up first and keep older services stopped until you have checked
+that they support the new layout.
+
+The viewer also recognises an empty search template from v0.6.0 on PostgreSQL 18.
+Stop the old loader and replace it before loading anything. Use a read-only viewer
+without an edit connection, on a database with no control or viewer schemas. The
+upgrade role must own the search tables and be able to create tables in `radio`.
+Set the [reader grants](#create-the-database-roles), including default privileges for
+that owner. The viewer checks the table definitions and indexes and looks for rows in
+every table. Only the version marker may contain a row. It installs the remaining
+search tables in one transaction. For a copy with data but no migration history, use
+[a separate import](#separate-import).
 
 Add both settings under `[viewer]` in the new viewer's own configuration:
 
@@ -331,6 +341,19 @@ With telemetry on, `airsweeper.viewer.upgrade` counts stages (`waiting`, `curren
 or `failed`). For `upgrade_failed`, check the log, roles, free space and migration history,
 then restart. The change and its ledger entry commit together. Remove both settings to
 return to manual upgrades.
+
+### Separate import
+
+If the log says `no verified search history`, the viewer could not verify an empty
+template. A version number alone cannot establish which changes ran. The viewer leaves
+the copy untouched. Do not create migration records by hand.
+
+1. Keep the old database, recordings, result folders and backups intact. If the only
+   copy of your results is in that database, stop here and keep using its matching image.
+2. Prepare a new database. [Load saved results](../listen.md#search-a-private-copy) or
+   [import the recordings](../operations.md#import-recordings) and run the readers again.
+3. Point the new viewer at the new database. Check `/readyz`, search results and playback
+   before switching over.
 
 ### Update the database image
 
