@@ -74,7 +74,7 @@ def one(
     *,
     impairment: Profile | None = None,
 ) -> tuple[Observed | None, tuple[Observed, ...]]:
-    """Place a signal in noise and return the match and all observations eligible for the catalogue."""
+    """Return the best visible match in noise and all observations for diagnostics."""
     generator = generators()[type_id]
     if impairment is not None:
         rate_hz = impairment.rate_hz
@@ -92,9 +92,11 @@ def one(
     else:
         iq = stressed(placed[0], centre, seconds, seed, impairment)
         everything = examine_iq(iq, centre, rate_hz, detectors, format_=impairment.format)
-    # Like the catalogue's signal list, the trial does not count suppressed pieces.
-    visible = tuple(o for o in everything if not o.inside)
     middle = hz + generator.offset_hz
-    near = [o for o in visible if o.candidate.low_hz - 2000 <= middle <= o.candidate.high_hz + 2000]
+    near = [
+        o
+        for o in everything
+        if not o.inside and o.candidate.low_hz - 2000 <= middle <= o.candidate.high_hz + 2000
+    ]
     near.sort(key=lambda o: (o.named.certainty, o.candidate.snr_db), reverse=True)
-    return (near[0] if near else None), visible
+    return (near[0] if near else None), everything

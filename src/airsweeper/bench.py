@@ -221,9 +221,10 @@ def work(task: Task) -> Result:
         count = len(found)
         result = Result(task, others=wrong, candidates=count, seconds=seconds)
     else:
-        near, found = one(
+        near, observations = one(
             task.name, task.snr_db, seed=task.seed, rate_hz=task.rate_hz, impairment=task.impairment
         )
+        found = [o for o in observations if not o.inside]
         named = near.named if near else None
         right = bool(named and named.type and known.is_a(named.type, task.name))
         wrong = tuple(
