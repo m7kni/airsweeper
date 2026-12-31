@@ -260,7 +260,7 @@ class Session:
             except ValueError as error:
                 raise Refusal(str(error)) from error
             if choice.rfgr not in steps:
-                raise Refusal("rfgr unavailable at this centre frequency. Try RF step 0.")
+                raise Refusal("this RF step is unavailable at this centre frequency. Try RF step 0")
             target["rf_steps"] = [{"step": step, "db": db} for step, db in steps.items()]
         if slot is not None or self.bank:
             try:
