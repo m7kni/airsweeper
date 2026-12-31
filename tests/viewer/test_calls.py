@@ -447,7 +447,10 @@ def test_transcript_states(world: World, client: TestClient) -> None:
 
 
 @pytest.mark.parametrize("path", ["/api/v1/search", LIST])
-def test_transcript_arrivals(world: World, client: TestClient, path: str) -> None:
+@pytest.mark.parametrize("punctuation", [False, True])
+def test_transcript_arrivals(
+    world: World, client: TestClient, path: str, punctuation: bool
+) -> None:
     key = keys(world)
     late, three, one = (
         key[name] for name in ("ex-night-late.mp3", "ex-lamp-three.mp3", "ex-lamp-one.mp3")
@@ -460,6 +463,11 @@ def test_transcript_arrivals(world: World, client: TestClient, path: str) -> Non
         )
 
     finish(late)
+    if punctuation:
+        world.pg.execute(
+            "UPDATE radio.transcript SET state='done',text='...',failure=NULL WHERE event_key=%s",
+            (one,),
+        )
     query = {"filter": json.dumps({"has": ["transcript"]})}
     reply = client.get(path, params={**query, "limit": 1})
     assert reply.status_code == 200, reply.text
