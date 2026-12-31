@@ -193,6 +193,11 @@ decoder-upstream *args:
 decoder-pool directory output:
     python3 tools/build_dsd_pool.py "{{ directory }}" "{{ output }}"
 
+# Trim pinned mbelib-neo and SatDump sources into a new directory for approval
+[group('build')]
+decoder-trim inputs output lock="deploy/decoder-sources/upstream.json":
+    uv run --locked python tools/decoder_trim.py {{ quote(inputs) }} {{ quote(output) }} --lock {{ quote(lock) }}
+
 # Link both Linux readers with an isolated copy of mbelib-neo
 [group('build')]
 decoder-neo directory prefix output:
