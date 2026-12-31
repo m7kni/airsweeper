@@ -1,0 +1,133 @@
+{
+  "direwolf-copyright": {
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/universe/d/direwolf/direwolf_1.8.1+dfsg-2_{arch}.deb",
+    "sha256": {
+      "amd64": "88aa7f3382a54322076d7625a784de4db287f29ae0a0aeccf09776aba719e37b",
+      "arm64": "075b2aa53e51ed5be207a6e7862d541fd005e6f2dc19727715402796a75a950a"
+    },
+    "member": "usr/share/doc/direwolf/copyright"
+  },
+  "ffmpeg-copyright": {
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/universe/f/ffmpeg/ffmpeg_8.0.1-3ubuntu2_{arch}.deb",
+    "sha256": {
+      "amd64": "15056a9a2e0c2e85a2b9dd141334a2f4585666fee60d0219017bac2e6f33b14c",
+      "arm64": "5a4094b0a761bee603fbb8ed6d10c226f652c5d69e2a80faa2068ae8910d6c4c"
+    },
+    "member": "usr/share/doc/ffmpeg/copyright"
+  },
+  "fldigi-copyright": {
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/universe/f/fldigi/fldigi_4.2.10-1_{arch}.deb",
+    "sha256": {
+      "amd64": "23e6b132164f36e9742f7311e5cea26c57d916cdefee9f2e7848099730ad8ea9",
+      "arm64": "b0a1c390ca7253d888f9dd0d8feafccb9edf55d09aa0bd419022d56385ce9247"
+    },
+    "member": "usr/share/doc/fldigi/copyright"
+  },
+  "fme-COPYRIGHT": {
+    "url": "https://raw.githubusercontent.com/lwvmobile/dsd-fme/d2b36f9a6478d3c58ec261278f0fb33e16de9f6f/COPYRIGHT"
+  },
+  "gnuradio-copyright": {
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/universe/g/gnuradio/gnuradio_{version}_{arch}.deb",
+    "sha256": {
+      "amd64": "57f23c7b62e56f0d01ff82341c22d029c3ad522bec971135edd74ab5a5eea95d",
+      "arm64": "ba7af7a869ce48dbdfbcfa2845577c505e9536472eca0ece44d3599e8d11f7bf"
+    },
+    "member": "usr/share/doc/gnuradio/copyright"
+  },
+  "gr-iridium-manifest": {
+    "url": "https://raw.githubusercontent.com/muccc/gr-iridium/a09b2546194a644bc756c6f25589ba8869c45433/MANIFEST.md"
+  },
+  "grsat-copyright": {
+    "url": "https://raw.githubusercontent.com/daniestevez/gr-satellites/4210dc45c9725e30d8f612eeec614f3f353cd09c/debian/copyright"
+  },
+  "grsat-randomizer-MIT": {
+    "url": "https://raw.githubusercontent.com/daniestevez/gr-satellites/4210dc45c9725e30d8f612eeec614f3f353cd09c/lib/randomizer.c",
+    "bytes": [
+      0,
+      1183
+    ]
+  },
+  "js8call-copyright": {
+    "url": "https://snapshot.debian.org/archive/debian/20240321T160517Z/pool/main/j/js8call/js8call_2.2.0+ds-5+b1_{arch}.deb",
+    "sha256": {
+      "amd64": "52890d8716e15c339c465ba2b9da8a0a77b80842563684eaab6737103af81c0d",
+      "arm64": "449355e5e5bed7b6f3c2ec61eb67189a6bc696a30ed9c0120cd1450e903826a4"
+    },
+    "member": "usr/share/doc/js8call/copyright"
+  },
+  "js8py-copyright": {
+    "url": "https://raw.githubusercontent.com/jketterl/js8py/f7e394b7892d26cbdcce5d43c0b4081a2a6a48f6/debian/copyright"
+  },
+  "libcodec2-1.2-copyright": {
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/universe/c/codec2/libcodec2-1.2_1.2.0-4_{arch}.deb",
+    "sha256": {
+      "amd64": "1e585d61c9993704947df3fe2d1dedae4f9173d2eb087ad891ccb862c369c32e",
+      "arm64": "567d3c2b05378c248e12d1df06b0855e95c9f8a13ae48998b3a63d7b318233b3"
+    },
+    "member": "usr/share/doc/libcodec2-1.2/copyright"
+  },
+  "libmp3lame0-copyright": {
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/l/lame/libmp3lame0_3.101~svn6525+dfsg-2ubuntu0.1_{arch}.deb",
+    "sha256": {
+      "amd64": "bc765461943344b160f208572c296360011a9aa14ca886fac5865dac4ba8730c",
+      "arm64": "50339fd02fe84a9044014a13e0f2e5152327504d37953ef08facc96081b0265d"
+    },
+    "member": "usr/share/doc/libmp3lame0/copyright"
+  },
+  "mbelib-COPYRIGHT": {
+    "url": "https://raw.githubusercontent.com/szechyjs/mbelib/9a04ed5c78176a9965f3d43f7aa1b1f5330e771f/COPYRIGHT"
+  },
+  "mbelib-README": {
+    "url": "https://raw.githubusercontent.com/szechyjs/mbelib/9a04ed5c78176a9965f3d43f7aa1b1f5330e771f/README.md"
+  },
+  "mongoose-header": {
+    "url": "https://raw.githubusercontent.com/merbanan/rtl_433/c7b4bc9a4bd333b304b8cf8f92625f74a63ae9de/include/mongoose.h"
+  },
+  "mongoose-source": {
+    "url": "https://raw.githubusercontent.com/merbanan/rtl_433/c7b4bc9a4bd333b304b8cf8f92625f74a63ae9de/src/mongoose.c"
+  },
+  "neo-ISC": {
+    "url": "https://raw.githubusercontent.com/arancormonk/mbelib-neo/9366601040556d1ccd65996ba98343bcc7971065/LICENSES/ISC.txt"
+  },
+  "pffft-LICENSE": {
+    "url": "https://raw.githubusercontent.com/arancormonk/pffft-neo/e8596da7ce2b28b325b3224bf95bcf88427aefbb/third_party/pffft/LICENSE.txt"
+  },
+  "pffft-NOTICE": {
+    "url": "https://raw.githubusercontent.com/arancormonk/pffft-neo/e8596da7ce2b28b325b3224bf95bcf88427aefbb/third_party/pffft/LicenseRef-PFFFT.txt"
+  },
+  "roboto-copyright": {
+    "bundle_member": "opt/decoders/root/usr/share/doc/bundle-sources/roboto/copyright",
+    "url": "https://deb.debian.org/debian/pool/main/f/fonts-roboto/fonts-roboto-unhinted_0~20170802-4_all.deb",
+    "sha256": "048f1e05cfb1ad1e5cd1c283cd61f2276c6a36f75e85032ddfd65db252b4634e",
+    "member": "usr/share/doc/fonts-roboto-unhinted/copyright"
+  },
+  "satdump-CHANGES": {
+    "bundle_member": "opt/decoders/root/usr/share/doc/bundle-sources/satdump/CHANGES"
+  },
+  "satdump-bzlib-LICENSE": {
+    "url": "https://raw.githubusercontent.com/SatDump/SatDump/9fee0793c7d42bea2d401d330422e18c33c126fa/src-core/libs/bzlib/LICENSE"
+  },
+  "satdump-debian-copyright": {
+    "url": "https://deb.debian.org/debian/pool/main/s/satdump/satdump_1.2.2+git20260527.6e4757c31+dfsg-3.debian.tar.xz",
+    "sha256": "8a7657af183be94206f3a9b8f0357b9c740f8435f1470174260c81f3e0c92590",
+    "member": "debian/copyright"
+  },
+  "satdump-fkyaml-NOTICE": {
+    "url": "https://raw.githubusercontent.com/SatDump/SatDump/9fee0793c7d42bea2d401d330422e18c33c126fa/src-core/libs/fkyaml/node.hpp",
+    "bytes": [
+      284,
+      359
+    ]
+  },
+  "satdump-mbelib-COPYRIGHT": {
+    "url": "https://raw.githubusercontent.com/SatDump/SatDump/9fee0793c7d42bea2d401d330422e18c33c126fa/plugins/inmarsat_support/aero/mbelib/COPYRIGHT"
+  },
+  "wsjtx-NOTICE": {
+    "url": "https://raw.githubusercontent.com/WSJTX/wsjtx/ccdfaf3c1c109010d15399674ce278167cfde848/widgets/mainwindow.cpp",
+    "bytes": [
+      216141,
+      216977
+    ],
+    "join_cpp_strings": true
+  }
+}

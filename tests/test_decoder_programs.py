@@ -52,6 +52,13 @@ def test_reports_missing_programs_without_failing(tmp_path):
     assert rows["js8py"]["availability"] == "missing"
     assert rows["iridium-extractor"]["availability"] == "missing"
     assert rows["iridium-extractor"]["readers"] == ["packet-iridium"]
+    assert rows["satframe"] == {
+        "program": "satframe",
+        "availability": "missing",
+        "version": None,
+        "readers": ["packet-inmarsat-aero-1200"],
+    }
+    assert "packet-inmarsat-aero-1200" not in rows["satdump"]["readers"]
 
 
 def test_reports_probed_and_provisioned_versions_without_showing_logs(tmp_path):
@@ -61,6 +68,8 @@ def test_reports_probed_and_provisioned_versions_without_showing_logs(tmp_path):
     _tool(tmp_path, "welle-cli", 'printf "invented diagnostic, not a version\\n" >&2\n')
     _tool(tmp_path, "dsd-neo", f"printf unexpected > {tmp_path / 'ran-decoder'}\n")
     (tmp_path / "dsd-neo.version").write_text("v90.8-rc1\n")
+    _tool(tmp_path, "satframe", f"printf unexpected > {tmp_path / 'ran-decoder'}\n")
+    (tmp_path / "satframe.version").write_text("1.2.3\n")
     _tool(tmp_path, "dsd-fme", "exit 2\n")
     (tmp_path / "dsd-fme.version").write_text("1.2.3" + " " * 128 + "not a version")
     (tmp_path / "invented-parser.py").write_text("raise RuntimeError('not a version probe')\n")
@@ -74,6 +83,7 @@ def test_reports_probed_and_provisioned_versions_without_showing_logs(tmp_path):
     assert "invented diagnostic" not in output and os.fspath(tmp_path) not in output
     assert rows["rtl_433"]["version"] == "99.2-test"
     assert rows["dsd-neo"]["version"] == "v90.8-rc1"
+    assert rows["satframe"]["version"] == "1.2.3"
     assert rows["dsd-fme"]["version"] is None
     assert rows["rs41mod"]["version"] == "10.6"
     assert rows["rs41mod"]["readers"] == ["packet-rs41"]

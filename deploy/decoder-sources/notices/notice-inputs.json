@@ -1,0 +1,266 @@
+{
+  "ardopcf": {
+    "local": {
+      "ardop-MIT": "aa6612a358b53bb03303eb395bef592f3e0ab9a2878b312438ae9f0c2d344c68",
+      "hid-original": "235a14d52823619fc63cc384631df4cb7176db08d8de063976dfb2d91cf79d3d",
+      "RawHID-NOTICE": "9721f301aa3dba4cc0328afedcea7341ac948b0216f9e588e334fdeb4f3be934",
+      "zf_log-MIT": "2ac8a0282c5c3ea66b4b541facab1ceeced00c6a338c2ba0b519817874aab2df"
+    },
+    "external": {}
+  },
+  "atest": {
+    "local": {
+      "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+      "LGPL-2.1": "57b2195cdeab970fd6432779eed1bfa8308c74bc62a2df7031ea21543b897ac2"
+    },
+    "external": {
+      "direwolf-copyright": "aee9777e7e66aa8f2afeebfe2b2e9feb53bf1b02b571dff3eff43764f905d3a9"
+    }
+  },
+  "bundle": {
+    "local": {
+      "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
+      "LGPL-2.1": "57b2195cdeab970fd6432779eed1bfa8308c74bc62a2df7031ea21543b897ac2"
+    },
+    "external": {
+      "libcodec2-1.2-copyright": "fd07bd00dbf40eff6b292e2b6774cd2a01f3d839137c6a7622d6f088af220d97",
+      "libmp3lame0-copyright": "0e4b0e56bb8e5b72a5d3af0629b617c9d78c2c8fb42a722f4b0a0d9bb3cac202"
+    }
+  },
+  "dfm09mod": {
+    "local": {
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2"
+    },
+    "external": {}
+  },
+  "dsd-fme": {
+    "local": {
+      "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
+      "mbelib-ISC": "4cbfe438a0dbf4c6c61769033e53570870aee6fb671af4c550e751af3446fea8",
+      "airsweeper-MIT": "93fe4303403cdc2eb4d4aadd96be4208ef217537a454a220648afbb21fe89bc8"
+    },
+    "external": {
+      "fme-COPYRIGHT": "4865d309708c8ba55c9cdcd88b6238f4e73708b0a74960c4076cd03bb89014a8",
+      "mbelib-COPYRIGHT": "59df7c481fca54d6ccab5ef36fe1ae6a8217b7f5e13ee4d18f63684a29871b8b",
+      "mbelib-README": "41a181b300e6fc6c784a03095a1be23c4eaaaf603b330ad16de48ae12187882e"
+    }
+  },
+  "dsd-fme-neo": {
+    "local": {
+      "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
+      "mbelib-ISC": "4cbfe438a0dbf4c6c61769033e53570870aee6fb671af4c550e751af3446fea8",
+      "airsweeper-MIT": "93fe4303403cdc2eb4d4aadd96be4208ef217537a454a220648afbb21fe89bc8"
+    },
+    "external": {
+      "fme-COPYRIGHT": "4865d309708c8ba55c9cdcd88b6238f4e73708b0a74960c4076cd03bb89014a8",
+      "neo-ISC": "632cba6a8358807859d62b042fe74e0c31b98ff94915220360f7aafe3ed841c2",
+      "pffft-LICENSE": "6c99fce38c991ff104307ecebe20ff014b5e1f5d9e3426da292da8417c7a78cd",
+      "pffft-NOTICE": "c2bc1b84e8eb267b46fc25cc62bab7db5ba6b0ad538ed50e802cfd6b139fb2b0",
+      "mbelib-COPYRIGHT": "59df7c481fca54d6ccab5ef36fe1ae6a8217b7f5e13ee4d18f63684a29871b8b",
+      "mbelib-README": "41a181b300e6fc6c784a03095a1be23c4eaaaf603b330ad16de48ae12187882e"
+    }
+  },
+  "dsd-pool": {
+    "local": {
+      "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
+      "mbelib-ISC": "4cbfe438a0dbf4c6c61769033e53570870aee6fb671af4c550e751af3446fea8",
+      "airsweeper-MIT": "93fe4303403cdc2eb4d4aadd96be4208ef217537a454a220648afbb21fe89bc8"
+    },
+    "external": {
+      "fme-COPYRIGHT": "4865d309708c8ba55c9cdcd88b6238f4e73708b0a74960c4076cd03bb89014a8",
+      "neo-ISC": "632cba6a8358807859d62b042fe74e0c31b98ff94915220360f7aafe3ed841c2",
+      "pffft-LICENSE": "6c99fce38c991ff104307ecebe20ff014b5e1f5d9e3426da292da8417c7a78cd",
+      "pffft-NOTICE": "c2bc1b84e8eb267b46fc25cc62bab7db5ba6b0ad538ed50e802cfd6b139fb2b0",
+      "mbelib-COPYRIGHT": "59df7c481fca54d6ccab5ef36fe1ae6a8217b7f5e13ee4d18f63684a29871b8b",
+      "mbelib-README": "41a181b300e6fc6c784a03095a1be23c4eaaaf603b330ad16de48ae12187882e"
+    }
+  },
+  "ffmpeg-video": {
+    "local": {
+      "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
+      "LGPL-2.1": "57b2195cdeab970fd6432779eed1bfa8308c74bc62a2df7031ea21543b897ac2"
+    },
+    "external": {
+      "ffmpeg-copyright": "3a48e975751c49cc38db6f7254afba9f1065062b12cf65941c400f1009012cf3"
+    }
+  },
+  "fldigi-benchmark": {
+    "local": {
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2"
+    },
+    "external": {
+      "fldigi-copyright": "e9a6043f0edaf852ebbba986b8d228df5231293317dd179df37835a127e5a2b3"
+    }
+  },
+  "gr_satellites": {
+    "local": {
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
+      "LGPL-2.1": "57b2195cdeab970fd6432779eed1bfa8308c74bc62a2df7031ea21543b897ac2",
+      "Apache-2.0": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+      "SoftwareMill-MIT": "0ea5de10811667d24609c40dcce82c08cf92912782dca623c60741cdcbba58df"
+    },
+    "external": {
+      "gnuradio-copyright": "e55bf9b0e3c84a5878f5f3bb340f324c24ed1969a785d8b6aa2e25969006b487",
+      "grsat-copyright": "5f040306c2d1369431c8aaa2b3eba21aaa25ccd0bc524baec9d66323a71fd25f",
+      "grsat-randomizer-MIT": "ce1233f2458116be4cf218002cd3771195b9746ad93a74840e7ca894cd638171"
+    }
+  },
+  "iridium-extractor": {
+    "local": {
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2"
+    },
+    "external": {
+      "gnuradio-copyright": "e55bf9b0e3c84a5878f5f3bb340f324c24ed1969a785d8b6aa2e25969006b487",
+      "gr-iridium-manifest": "4a57e005d83f67f612810432987aa6435effd1a2bddb410816b5f8b0c568595c"
+    }
+  },
+  "iridium-parser.py": {
+    "local": {
+      "iridium-toolkit-NOTICE": "cba5dea56be172a59d4a0e79bbe3b45f979e528be643bcad25bff17d54ce728b"
+    },
+    "external": {}
+  },
+  "js8": {
+    "local": {
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2"
+    },
+    "external": {
+      "js8call-copyright": "eb5c2b393c76f8e0294ef0c7538ad2f47a64f3741b23eb5abdb0240b32ff6e4a"
+    }
+  },
+  "js8py": {
+    "local": {
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2"
+    },
+    "external": {
+      "js8call-copyright": "eb5c2b393c76f8e0294ef0c7538ad2f47a64f3741b23eb5abdb0240b32ff6e4a",
+      "js8py-copyright": "735228a5e0e406cbedabd8bb15676be3bf59008f608747921356fa54201621d1"
+    }
+  },
+  "jt9": {
+    "local": {
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
+      "fftw3-header-BSD": "11862f6a22812c675ca40128a8598a5ac710d3f86787b5e3c5db70c0f0418c15"
+    },
+    "external": {
+      "wsjtx-NOTICE": "88be37cfe7fc6325b19959a2d6a0d87d12b807c03fab54690897ea4973d236a5"
+    }
+  },
+  "leandvb": {
+    "local": {
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2"
+    },
+    "external": {}
+  },
+  "m10mod": {
+    "local": {
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2"
+    },
+    "external": {}
+  },
+  "m20mod": {
+    "local": {
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2"
+    },
+    "external": {}
+  },
+  "multimon-ng": {
+    "local": {
+      "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
+      "cJSON-MIT": "3384d75264549cd04a5c00538a15871785f3f6ba60a779781df747d591655892"
+    },
+    "external": {}
+  },
+  "rs41mod": {
+    "local": {
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2"
+    },
+    "external": {}
+  },
+  "rtl_433": {
+    "local": {
+      "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+      "Apache-2.0": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+      "microtar-MIT": "4e99b2a48eb92664a8460a431a14f635e70762d64cc50b36f924b9e2e4036338",
+      "LGPL-2.1": "57b2195cdeab970fd6432779eed1bfa8308c74bc62a2df7031ea21543b897ac2"
+    },
+    "external": {
+      "mongoose-header": "42de59d879506c68d4c6bae04533b4bdfa8b52da2a7bf3d870561646ff65acfe",
+      "mongoose-source": "18122075f48a426b9d9730a43ba92f7ded3b7554ab1362626809c6394eb0c6fc"
+    }
+  },
+  "satdump": {
+    "local": {
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
+      "Apache-2.0": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+      "mbelib-ISC": "4cbfe438a0dbf4c6c61769033e53570870aee6fb671af4c550e751af3446fea8",
+      "satdump-aec-LICENSE": "e6fef6a5eed489a928819894dcea3530f47a20aa86d894279ac98c6dc8ad6f92",
+      "satdump-miniz-LICENSE": "6f20fa7672b00e2e975c291df737cf227addf3ad32e36fef3fe0f416e4664d3d",
+      "satdump-muparser-LICENSE": "3f8478de95e7204280324fe148fd5b15e1599ba007aad1494abffc631e8b81a5",
+      "satdump-turbo-LICENSE": "4fcb2528d7c5f57cbeb8fd0237d6cec3af5bc5f5df6a2f0d2b0bad44d72dc622",
+      "satdump-muparserx-BSD": "3f71aa103b53a11a68e875f671165cc25e27ff36963a44cf3ee4c6c9e1c8b945",
+      "satdump-mqttc-MIT": "3801fa6d93acab1f267ba18dcc26090024ffcb234fb1396bed94dc5ce12e24b8",
+      "satdump-libintl-tiny-BSL": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+      "satdump-fkyaml-MIT": "eb52ee6928213d7d162a389b6f31fe8ee3abbc8398a19a139f1b281f0752a88b",
+      "LGPL-2.1": "57b2195cdeab970fd6432779eed1bfa8308c74bc62a2df7031ea21543b897ac2",
+      "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+    },
+    "external": {
+      "satdump-bzlib-LICENSE": "4919cfb14a73cd64fcef67b107613970cf1659a09aa675dba31314f373bc7204",
+      "satdump-mbelib-COPYRIGHT": "59df7c481fca54d6ccab5ef36fe1ae6a8217b7f5e13ee4d18f63684a29871b8b",
+      "mbelib-README": "41a181b300e6fc6c784a03095a1be23c4eaaaf603b330ad16de48ae12187882e",
+      "satdump-fkyaml-NOTICE": "8eecb347487353bda801c72176b9fdde3d90367ff345beae23a41f2f797a1a16",
+      "satdump-debian-copyright": "29adda592183bc8aeb5b9e73d4d61050f49af656638144f7d0c340e7144b5ce7",
+      "roboto-copyright": "118c7ab1d05b205ee2c7d4c3277865d51d4f461778bca398bb9a9952f955564c",
+      "satdump-CHANGES": "e9a8ce51ba67f21b0367e584c5bcb95b1f7b43bc9e654eb8a459d8fc006ea0fa"
+    }
+  },
+  "satframe": {
+    "local": {
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
+      "Apache-2.0": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+      "mbelib-ISC": "4cbfe438a0dbf4c6c61769033e53570870aee6fb671af4c550e751af3446fea8",
+      "satdump-aec-LICENSE": "e6fef6a5eed489a928819894dcea3530f47a20aa86d894279ac98c6dc8ad6f92",
+      "satdump-miniz-LICENSE": "6f20fa7672b00e2e975c291df737cf227addf3ad32e36fef3fe0f416e4664d3d",
+      "satdump-muparser-LICENSE": "3f8478de95e7204280324fe148fd5b15e1599ba007aad1494abffc631e8b81a5",
+      "satdump-turbo-LICENSE": "4fcb2528d7c5f57cbeb8fd0237d6cec3af5bc5f5df6a2f0d2b0bad44d72dc622",
+      "airsweeper-MIT": "93fe4303403cdc2eb4d4aadd96be4208ef217537a454a220648afbb21fe89bc8",
+      "satdump-muparserx-BSD": "3f71aa103b53a11a68e875f671165cc25e27ff36963a44cf3ee4c6c9e1c8b945",
+      "satdump-mqttc-MIT": "3801fa6d93acab1f267ba18dcc26090024ffcb234fb1396bed94dc5ce12e24b8",
+      "satdump-libintl-tiny-BSL": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+      "satdump-fkyaml-MIT": "eb52ee6928213d7d162a389b6f31fe8ee3abbc8398a19a139f1b281f0752a88b",
+      "LGPL-2.1": "57b2195cdeab970fd6432779eed1bfa8308c74bc62a2df7031ea21543b897ac2",
+      "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+    },
+    "external": {
+      "satdump-bzlib-LICENSE": "4919cfb14a73cd64fcef67b107613970cf1659a09aa675dba31314f373bc7204",
+      "satdump-mbelib-COPYRIGHT": "59df7c481fca54d6ccab5ef36fe1ae6a8217b7f5e13ee4d18f63684a29871b8b",
+      "mbelib-README": "41a181b300e6fc6c784a03095a1be23c4eaaaf603b330ad16de48ae12187882e",
+      "satdump-fkyaml-NOTICE": "8eecb347487353bda801c72176b9fdde3d90367ff345beae23a41f2f797a1a16",
+      "satdump-debian-copyright": "29adda592183bc8aeb5b9e73d4d61050f49af656638144f7d0c340e7144b5ce7",
+      "roboto-copyright": "118c7ab1d05b205ee2c7d4c3277865d51d4f461778bca398bb9a9952f955564c",
+      "satdump-CHANGES": "e9a8ce51ba67f21b0367e584c5bcb95b1f7b43bc9e654eb8a459d8fc006ea0fa"
+    }
+  },
+  "tetrapol_dump": {
+    "local": {
+      "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+    },
+    "external": {}
+  },
+  "wsprd": {
+    "local": {
+      "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
+      "fftw3-header-BSD": "11862f6a22812c675ca40128a8598a5ac710d3f86787b5e3c5db70c0f0418c15"
+    },
+    "external": {
+      "wsjtx-NOTICE": "88be37cfe7fc6325b19959a2d6a0d87d12b807c03fab54690897ea4973d236a5"
+    }
+  }
+}
