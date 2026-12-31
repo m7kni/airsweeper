@@ -12,11 +12,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
-from airsweeper.harvest import bundles, cluster, leases, recording, staging
+from airsweeper.harvest import bundles, cluster, decode, leases, progress, recording, staging
 from airsweeper.synth.scene import mix, write_scene
 
 
@@ -100,6 +101,85 @@ def local_only(work, token):
     (ok,) = verified(cfg)
     assert payload([ok.parent / path.name for path in paths]) == before
     assert payload(paths) == before
+
+
+@pytest.mark.parametrize("phase", ["copy", "readback", "reuse"])
+def test_stage_progress_keeps_active_worker_alive(tmp_path, monkeypatch, phase):
+    cfg = settings(tmp_path, idle_seconds=5, timeout_seconds=20)
+    meta, samples = source(tmp_path, "scene")
+    cached = None
+    if phase == "reuse":
+        with staging.acquire(cfg, meta) as local:
+            cached = local.parent / samples.name
+    entry = {"metadata": str(meta), "channels": ["200000000:10000:observe"]}
+    root = cluster.setup(cfg, "invented", entry, leases.Lease(1, 1, 512, 1), 1, tmp_path)
+    began = now = 1000.0
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(cluster, "time", clock)
+    monkeypatch.setattr(progress, "time", clock)
+    monkeypatch.setattr(decode, "_clock", None)
+    monkeypatch.setattr(recording.os, "environ", dict(recording.os.environ))
+    monkeypatch.delenv("AIRSWEEPER_RUN_CLOCK", raising=False)
+    child = cluster.Child(root, Mock(), 1, began=began, last=began)
+    real_open = staging._open
+
+    class ProbeComplete(Exception):
+        """Stop before decoding once both deadlines have been exercised."""
+
+    @contextmanager
+    def slow_blocks(path, flags, mode):
+        nonlocal now
+        with real_open(path, flags, mode) as stream:
+            blocks = 0
+            previous_tick = 0.0
+
+            def read(size):
+                nonlocal blocks, now, previous_tick
+                blocks += 1
+                if blocks == 2:
+                    # Consume the first tick; a one-off signal cannot protect the next block.
+                    assert not child.stalled(cfg)
+                    previous_tick = child.tick
+                if blocks <= 2:
+                    now += 3
+                elif blocks == 3:
+                    assert not child.stalled(cfg), "progressing staging worker marked stalled"
+                    assert child.tick > previous_tick and child.windows == 0
+                    previous_tick = child.tick
+                    # No bytes complete during this blocked read.
+                    now += 6
+                    assert child.stalled(cfg), "blocked staging read did not stall"
+                else:
+                    now = began + cfg["timeout_seconds"] + 1
+                    assert child.stalled(cfg), "staging escaped the overall deadline"
+                    assert child.tick > previous_tick and child.last == now
+                    raise ProbeComplete
+                return stream.read(min(size, 16_384))
+
+            def readinto(buffer):
+                block = read(len(buffer))
+                buffer[: len(block)] = block
+                return len(block)
+
+            yield SimpleNamespace(
+                read=read, readinto=readinto, readable=stream.readable, fileno=stream.fileno
+            )
+
+    def staged_open(path, flags, mode):
+        watched = {
+            "copy": path == samples,
+            "readback": path.parent.name == "partial" and path.name == samples.name,
+            "reuse": path == cached,
+        }[phase]
+        return (
+            slow_blocks(path, flags, mode)
+            if watched and mode == "rb"
+            else real_open(path, flags, mode)
+        )
+
+    monkeypatch.setattr(staging, "_open", staged_open)
+    with pytest.raises(ProbeComplete):
+        recording.execute(root)
 
 
 @pytest.mark.parametrize(
