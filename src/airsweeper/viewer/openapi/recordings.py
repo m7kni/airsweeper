@@ -1,5 +1,6 @@
 """Saved recordings, search coverage and the viewer's live radio proxy."""
 
+from airsweeper import decoder_extra, decoder_kit
 from airsweeper.duo_control import MODES
 from airsweeper.viewer import embedding
 from airsweeper.viewer.openapi.schema import (
@@ -181,6 +182,23 @@ _RADIO_SLOT = obj(
 )
 
 OPERATIONS = {
+    "GET /operations/decoders": op(
+        obj(
+            programs=arr(
+                obj(
+                    program=S,
+                    readers=arr(S),
+                    source=enum("extra", "installed", "missing"),
+                    extra_state=enum(
+                        *sorted(decoder_extra.ACTIONS.keys() | decoder_kit.ACTIONS.keys())
+                    ),
+                    local_kit=B,
+                    action=S,
+                )
+            )
+        ),
+        description="Read-only status for the viewer service, not for remote workers. Owner only.",
+    ),
     "GET /operations/queues": op(
         obj(
             queues=obj(

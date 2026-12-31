@@ -109,6 +109,28 @@ def test_reports_probed_and_provisioned_versions_without_showing_logs(tmp_path):
     assert "dsd-neo\tpresent\tv90.8-rc1\tlisten-ysf" in _command(tmp_path)
 
 
+def test_passive_inventory_keeps_receipts_and_omits_unchecked_modules(tmp_path, monkeypatch):
+    from airsweeper.decoder_programs import inventory
+
+    extras = tmp_path / "extras"
+    extras.mkdir()
+    _tool(tmp_path, "ffmpeg", "exit 1\n")
+    (tmp_path / "ffmpeg.version").write_text("2.3.4\n")
+    _tool(extras, "rtl_433", "exit 1\n")
+    (extras / "rtl_433.version").write_text("3.4.5\n")
+    _tool(tmp_path, "python3", 'printf "present\\n9.2.1\\n"\n')
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(extras))
+    monkeypatch.setenv("AUTORX_DIR", str(tmp_path / "sondes"))
+    monkeypatch.setenv("IRIDIUM_PARSER", str(tmp_path / "invented-parser.py"))
+    monkeypatch.delenv("AIRSWEEPER_HARVEST_DECODER_POOL", raising=False)
+    rows = {row["program"]: row for row in inventory(probe=False)["programs"]}
+    assert (rows["ffmpeg"]["source"], rows["ffmpeg"]["version"]) == ("installed", "2.3.4")
+    assert (rows["rtl_433"]["source"], rows["rtl_433"]["version"]) == ("extra", "3.4.5")
+    assert rows["python3"]["source"] == "installed" and rows["python3"]["version"] is None
+    assert "js8py" not in rows
+
+
 def test_sonde_inventory_uses_same_path_precedence_as_reader(tmp_path, monkeypatch):
     from airsweeper.listen_sonde_cli import iq_program
 
