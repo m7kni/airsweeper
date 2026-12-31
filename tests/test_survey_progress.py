@@ -87,12 +87,16 @@ Examiner.ask = pause
             time.sleep(0.02)
         assert started.exists()
         short_stall_s = 1.0
-        monkeypatch.setattr(analyse, "STALL_S", short_stall_s)
         while runner.children:
             now = time.monotonic()
             assert now < deadline
             waiting = paused.exists() and not resume.exists()
-            runner._watch(child)
+            # A new marker resets the watchdog. Use the short limit only while
+            # the last observed marker is a survey, including surveys after a gap.
+            with monkeypatch.context() as watchdog:
+                if child.step.endswith("|survey"):
+                    watchdog.setattr(analyse, "STALL_S", short_stall_s)
+                runner._watch(child)
             # Give the watchdog a full short interval with no detector progress
             # before releasing the child. A delayed parent cannot miss the pause.
             if waiting and now - child.changed > short_stall_s:
