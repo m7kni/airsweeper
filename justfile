@@ -385,6 +385,9 @@ image-bundle:
         airsweeper --help >/dev/null
     '
 
+    docker run --rm -i --network none --pull never --read-only --tmpfs /tmp --entrypoint python3 \
+        "$release" -I - < tools/decoder_python_check.py
+
     # Keep the native runtime and select only the other invented layout.
     case $(docker run --rm --network none --pull never --entrypoint uname "$normal" -m) in
         aarch64) other=amd64; machine=x86_64 ;;
