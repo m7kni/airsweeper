@@ -10,12 +10,17 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
+from airsweeper.candidates import merge_spans
 from airsweeper.detectors.base import Context, SliceSubject
 from airsweeper.model import Candidate, Certainty, Evidence, Fact, Span
 
 RATE = 4_000_000
 WIDTH = 2_000_000
-HEADER = 10 * 32 * 2
+REACH = 1_250_000  # include the detectable skirts outside the tuning filter
+SYMBOL = 32 * 2
+HEADER = 10 * SYMBOL
+MAX_FRAME = HEADER + (1 + 127) * 2 * SYMBOL  # PHY length byte and up to 127 data bytes
+MAX_FRAME_S = MAX_FRAME / RATE
 
 
 def _turns(word: int) -> NDArray[np.float32]:
@@ -31,8 +36,8 @@ def _turns(word: int) -> NDArray[np.float32]:
 ZERO, SEVEN, TEN = map(_turns, (0xD9C3522E, 0x9C3522ED, 0x7B8C9607))
 
 
-def _find(iq: NDArray[np.complex64]) -> int | None:
-    """Find a full synchronisation header, trying both sample phases."""
+def _headers(iq: NDArray[np.complex64]) -> Iterator[int]:
+    """Find every full synchronisation header, trying both sample phases."""
     for phase in range(2):
         x = iq[phase::2]
         if len(x) < HEADER // 2:
@@ -54,14 +59,23 @@ def _find(iq: NDArray[np.complex64]) -> int | None:
             indices = starts + offset
             values = turns[indices[:, None] + np.arange(31)]
             starts = starts[(values @ code) > 0.55 * energy[indices]]
-        if starts.size:
-            return phase + 2 * int(starts[0])
-    return None
+        yield from (phase + 2 * at for at in starts.tolist())
+
+
+def _burst(iq: NDArray[np.complex64], at: int, noise: float) -> tuple[int, float]:
+    """Follow energy from a proved header, stopping at quiet or the PHY length limit."""
+    power = float(np.mean(abs(iq[at : at + HEADER]) ** 2))
+    data = iq[at + HEADER : at + MAX_FRAME]
+    blocks = data[: data.size // SYMBOL * SYMBOL].reshape(-1, SYMBOL)
+    levels = np.mean(abs(blocks) ** 2, axis=1)
+    quiet = np.flatnonzero(levels < max(2 * noise, power / 4))
+    stop = at + HEADER + (int(quiet[0]) * SYMBOL if quiet.size else data.size)
+    return stop, power
 
 
 class IEEE802154:
     name = "ieee802154"
-    version = 1
+    version = 2
     scope: Literal["slice"] = "slice"
     types = ("ieee802154",)
     needs: tuple[str, ...] = ()
@@ -78,33 +92,38 @@ class IEEE802154:
             if abs(hz - survey.centre_hz) + WIDTH // 2 - 50_000 > survey.usable_hz / 2:
                 continue
             low, high = hz - WIDTH // 2, hz + WIDTH // 2
+            noise = survey.noise_density(low, high) * WIDTH
             # Sample about a second per channel on long slices. On shorter
-            # ones overlap by a header so we do not split a lone preamble.
-            length = min(0.1 + HEADER / RATE, survey.seconds)
+            # ones overlap by a whole frame so we can follow its tail.
+            length = min(0.1 + MAX_FRAME_S, survey.seconds)
             count = min(10, int(np.ceil(survey.seconds / 0.1)))
+            found: list[Span] = []
+            strongest = 0.0
             for start in np.linspace(0, survey.seconds - length, count).tolist():
                 iq = subject.tune(hz, WIDTH, start, length, RATE)
-                at = _find(iq)
-                if at is None:
-                    continue
-                power = float(np.mean(abs(iq[at : at + HEADER]) ** 2))
-                noise = survey.noise_density(low, high) * WIDTH
-                span = Span(start + at / RATE, min(survey.seconds, start + (at + HEADER) / RATE))
-                candidate = Candidate(
-                    -1,
-                    low,
-                    high,
-                    hz,
-                    10 * float(np.log10(max(power / max(noise, 1e-25) - 1, 1e-3))),
-                    float(survey.max_db[survey.index(low) : survey.index(high) + 1].max()),
-                    span.seconds / survey.seconds,
-                    (span,),
-                    origin="detector",
-                )
-                yield Evidence(
-                    self.types[0], Certainty.MEASURED, 0.9, {"channel": number}, candidate
-                )
-                break
+                for at in _headers(iq):
+                    stop, power = _burst(iq, at, noise)
+                    strongest = max(strongest, power)
+                    found.append(Span(start + at / RATE, min(survey.seconds, start + stop / RATE)))
+            if not found:
+                continue
+            # The two sample phases and overlapping reads can see the same burst.
+            spans = tuple(merge_spans(found, 0.0))
+            half_capture = survey.rate_hz // 2
+            low = max(hz - REACH, survey.centre_hz - half_capture)
+            high = min(hz + REACH, survey.centre_hz + half_capture)
+            candidate = Candidate(
+                -1,
+                low,
+                high,
+                hz,
+                10 * float(np.log10(max(strongest / max(noise, 1e-25) - 1, 1e-3))),
+                float(survey.max_db[survey.index(low) : survey.index(high) + 1].max()),
+                sum(span.seconds for span in spans) / survey.seconds,
+                spans,
+                origin="detector",
+            )
+            yield Evidence(self.types[0], Certainty.MEASURED, 0.9, {"channel": number}, candidate)
 
 
 DETECTORS = (IEEE802154(),)

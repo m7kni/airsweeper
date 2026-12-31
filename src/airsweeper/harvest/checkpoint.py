@@ -88,7 +88,7 @@ def staging(work, *, groups=()):
         # reader policy, pass layout and any external satellite selection too.
         spec = (
             key,
-            store.input_stamp(work.path, work.meta),
+            store.input_stamp(work.input_path, work.meta),
             work.gate_sensors,
             groups,
             satellite.routes(work),

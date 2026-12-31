@@ -8,8 +8,10 @@ import math
 import random
 import secrets
 from collections import OrderedDict
+from collections.abc import Buffer
 from contextlib import ExitStack
 from dataclasses import replace
+from io import BufferedRandom
 from tempfile import TemporaryFile
 from typing import Any
 from uuid import UUID
@@ -17,10 +19,10 @@ from zipfile import ZipFile, ZipInfo
 
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
-from starlette.background import BackgroundTask
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
+from starlette.types import Receive, Scope, Send
 
 from airsweeper.viewer import content, export, files, listening, paging, refresh
 from airsweeper.viewer.api import media
@@ -505,6 +507,38 @@ async def leaderboard(request: Request) -> JSONResponse:
     return JSONResponse({"models": scores})
 
 
+# Leave room on the viewer's temporary volume for cleaning and clip indexes.
+_BENCHMARK_TEMP_BYTES = 256 << 20
+
+
+class _ArchiveOutput(BufferedRandom):
+    """Count ZIP headers and the central directory as well as the dataset."""
+
+    def write(self, data: Buffer, /) -> int:
+        with memoryview(data) as view:
+            if self.tell() + view.nbytes > _BENCHMARK_TEMP_BYTES:
+                raise Problem("too_large", "Choose fewer calls for the benchmark.", 413)
+            return super().write(view)
+
+
+class _Download(StreamingResponse):
+    def __init__(self, output: _ArchiveOutput, stack: ExitStack) -> None:
+        super().__init__(
+            iter(lambda: output.read(65536), b""),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": 'attachment; filename="benchmark.zip"',
+                "Cache-Control": "no-store",
+            },
+        )
+        self._cleanup = stack.pop_all()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # A failed send can skip the response's background task.
+        with self._cleanup:
+            await super().__call__(scope, receive, send)
+
+
 async def benchmark(request: Request) -> Response:
     """Download this test's verified references and original audio in a private ZIP."""
     query = request.query_params
@@ -514,8 +548,16 @@ async def benchmark(request: Request) -> Response:
     except ValueError as error:
         raise Problem("bad_snr", "Enter signal to noise ratios in dB.") from error
     state = request.app.state
+    if not hasattr(state, "benchmark_slot"):
+        state.benchmark_slot = asyncio.Lock()
+    slot = state.benchmark_slot
+    if slot.locked():
+        raise Problem("benchmark_busy", "Another benchmark is downloading.", 503, retry=True)
     with ExitStack() as stack:
-        output = stack.enter_context(TemporaryFile())
+        await slot.acquire()
+        stack.callback(slot.release)
+        raw = stack.enter_context(TemporaryFile(buffering=0))
+        output = stack.enter_context(_ArchiveOutput(raw))
         with ZipFile(output, "w") as archive:
             await dataset(
                 state.db,
@@ -525,19 +567,10 @@ async def benchmark(request: Request) -> Response:
                 mode=query.get("mode", ""),
                 minimum=minimum,
                 maximum=maximum,
-                limit=state.settings.export_limit_bytes,
+                limit=min(state.settings.export_limit_bytes, _BENCHMARK_TEMP_BYTES),
             )
         output.seek(0)
-        cleanup = stack.pop_all()
-    return StreamingResponse(
-        iter(lambda: output.read(65536), b""),
-        media_type="application/zip",
-        headers={
-            "Content-Disposition": 'attachment; filename="benchmark.zip"',
-            "Cache-Control": "no-store",
-        },
-        background=BackgroundTask(cleanup.close),
-    )
+        return _Download(output, stack)
 
 
 routes = [

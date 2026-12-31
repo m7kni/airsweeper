@@ -63,6 +63,9 @@ _GAUGES = {
     "fetched": ("fetch.bytes", "By"),
     "published": ("publish.bytes", "By"),
     "free_bytes": ("disk.free", "By"),
+    "lost_samples": ("lost.samples", "{sample}"),
+    "clipped_values": ("clipped.values", "{value}"),
+    "temperature_c": ("temperature", "Cel"),
     "load_delay": ("load.delay", "s"),
     "files_waiting": ("files.waiting", "{file}"),
     "seconds_done": ("seconds.done", "s"),
@@ -438,6 +441,9 @@ def update(*, worker_idle=None, **gauges):
     """Absolute queue readings, including finish_time in Unix seconds."""
     if _run and _run.pid == os.getpid():
         values = {k: v for k, v in gauges.items() if k in _GAUGES and _number(v)}
+        temperature = gauges.get("temperature_c")
+        if isinstance(temperature, (float, int)) and -273.15 <= temperature < 0:
+            values["temperature_c"] = temperature
         idle = None
         if worker_idle is not None:
             idle = {

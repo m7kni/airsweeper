@@ -81,6 +81,26 @@ The `radio.recorder` label carries that alias. Under the `radio.recorder.` prefi
 
 `saved` (seconds), `bytes` (before compression) and `lost` (missing samples) accumulate for this process when a recording enters the catalogue. Loss includes shortfalls and drops the driver reports, not discarded attempts. A driver that cannot detect drops can understate loss. These readings cover every driver through the same recorder. They were checked with an invented source, not a radio.
 
+### Check continuous recording
+
+`python -m airsweeper.continuous` reports one set of readings across all its radios. It ignores `AIRSWEEPER_RECORDER_NAME`. It sends no radio label, tuning or recording name with these readings.
+
+Try two passes with an invented radio and a fresh local destination:
+
+```sh
+work=$(mktemp -d)
+mkdir "$work/out"
+printf '%s\n' '[storage]' 'reserve_gb = 0.0' '[[radio]]' 'label = "example"' 'driver = "synthetic"' 'rate_hz = 8000' 'gain = 0' > "$work/config.toml"
+python -m airsweeper.continuous --data "$work" --destination "$work/out" \
+  --watch 100000000 0.5 --watch 110000000 1 --passes 2
+```
+
+Expect four compressed pairs. To load them into a search copy, [point incremental ingest at the destination](ingest.md#connect-a-continuous-recorder). Each watch gives the centre in Hz and the duration in seconds. Omit `--passes` to repeat until stopped. Set a free space reserve before recording for long periods. The storage limits apply separately to local recordings and the destination. Use a dedicated local data folder and an existing destination that supports hard links and directory sync.
+
+The recorder verifies the samples before publishing the description. It removes its own local pair only after verifying the destination. If the destination is unavailable, the recorder keeps completed pairs locally until the local limit stops capture. Run the same command with `--passes 0` to retry delivery without recording. Keep the `continuous` folder and its receipts together. If a receipt is missing or the recording changed, the recorder stops rather than taking ownership. Preserve the files for inspection.
+
+Watch `radio.job.files.waiting` for undelivered recordings and `radio.job.disk.free` for free local bytes. `radio.job.clipped.values` counts individual I and Q values at or above 0.985 of full scale in magnitude. `radio.job.lost.samples` counts gaps that the receiver can quantify. Both counts accumulate across attempts for the life of the process. A receiver that reports only a failure can understate loss. Point `--temperature-file` at a sensor that returns millidegrees Celsius to report the last successful reading as `radio.job.temperature` in degrees Celsius. These readings were checked with invented samples and a simulated sensor, not hardware.
+
 ## Relay harvest snapshots
 
 With an OTLP metrics endpoint or a snapshot directory, `cluster run` reports every 15 seconds and when it completes, drains or stops if the queue changed. The [publisher](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/job_snapshots.py) sends the public node alias from the settings and replaces the plan key with a stable digest label. Use only public aliases, following the recorder alias rules. The publisher samples the logical processor count, one minute load and physical memory where available. It does not collect host names. `OTEL_SDK_DISABLED=true` also disables the directory.
@@ -172,15 +192,16 @@ Program names match the `radio.program` label. In the table, **SDK** means any p
 | `radio.job.child.duration` | seconds | `airsweeper`, `radio-harvest`, telemetry wrapper | Counter of time spent in child invocations. Not charted: stage times show where work is slow, and child logs give individual timings. |
 | `radio.job.child.restarts` | restarts | `airsweeper`, `radio-harvest` | Counter of reported child program restarts. |
 | `radio.job.claims.expired` | claims | Shared harvest | Claims past their expiry on this node. |
+| `radio.job.clipped.values` | values | Continuous recorder | Individual I and Q values at or above 0.985 of full scale in magnitude since startup. |
 | `radio.job.crashes` | crashes | Shared harvest | Sum of recorded crashes for this node's work in the plan. This is a queue snapshot, not a counter. |
-| `radio.job.disk.free` | bytes | Shared harvest | Free space on the node's spool filesystem. |
+| `radio.job.disk.free` | bytes | Shared harvest, continuous recorder | Free space on the node's spool filesystem. |
 | `radio.job.elapsed` | seconds | SDK | Elapsed time of the longest live job. |
 | `radio.job.errors` | errors | SDK, when a job fails | Counter of reported job errors, excluding failures already reported by a child job. |
 | `radio.job.fetch.bytes` | bytes | Shared harvest | Recorded transfer from shared storage for this node's work. Not charted: this is a plan total, not a transfer rate or a measure of stalled work. |
 | `radio.job.files.done` | files | SDK; `radio-harvest` also supplies plan counts | Completed recording jobs. |
 | `radio.job.files.errors` | files | Shared harvest | Files in error or with a load error on this node. |
 | `radio.job.files.open` | files | Local and shared harvest | Files being worked on locally. |
-| `radio.job.files.waiting` | files | `airsweeper` (bench and record), `radio-harvest` | Files still to finish. Local and shared harvest include open files. Shared harvest includes errors. |
+| `radio.job.files.waiting` | files | `airsweeper` (bench and record), `radio-harvest`, continuous recorder | Files still to finish. Local and shared harvest include open files. Shared harvest includes errors. |
 | `radio.job.finish.time` | Unix seconds | Shared harvest | Estimated plan finish timestamp; zero if no estimate is available. |
 | `radio.job.gpu.memory` | bytes | Transcription (OpenVINO) | Reported GPU memory use; zero when the model worker exits. |
 | `radio.job.heartbeat` | Unix seconds | SDK | Timestamp of the latest metrics measurement. The dashboard shows its age. |
@@ -188,8 +209,10 @@ Program names match the `radio.program` label. In the table, **SDK** means any p
 | `radio.job.input.wait` | seconds | `radio-harvest` | Age of the longest current input read in the process. |
 | `radio.job.load.delay` | seconds | Shared harvest | Age of the oldest accepted result on this node that has not been loaded. |
 | `radio.job.lost` | events | SDK | Telemetry events lost in the airsweeper dispatcher. |
+| `radio.job.lost.samples` | samples | Continuous recorder | Samples the receivers reported lost since startup. Excludes gaps of unknown length. |
 | `radio.job.memory` | bytes | SDK on Linux | Resident memory of the process. |
 | `radio.job.paused` | flag (0 or 1) | Local and shared harvest | 1 when paused, otherwise 0. |
+| `radio.job.temperature` | degrees Celsius | Continuous recorder | Last successful reading from the configured temperature sensor. |
 | `radio.job.phase` | jobs | SDK | Number of live jobs by phase. Idle is reported as one when there are no live jobs. |
 | `radio.job.publish.bytes` | bytes | Shared harvest | Recorded transfer to shared storage for this node's work. Not charted: the plan total does not show when an accepted result is stuck waiting to load. |
 | `radio.job.queue.oldest` | seconds | `airsweeper` (bench, record and queued listen work), `radio-harvest`, Search, Transcription | Age of the oldest outstanding work, zero when none is outstanding. For a finite batch the age starts when the batch becomes available. |

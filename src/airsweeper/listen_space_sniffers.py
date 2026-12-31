@@ -1,13 +1,11 @@
 """Offline open signalling. Keep external tools separate and discard their logs."""
 
 import json
-import os
-import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from airsweeper import diagnostics
+from airsweeper import decoder_programs, diagnostics
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_space_sniffers"
@@ -55,7 +53,7 @@ def check_sniffer(tool):
     """Check the optional file interface without opening a recording or radio."""
     if tool not in SNIFFERS:
         raise ReaderError("unknown satellite sniffer")
-    if not shutil.which(tool):
+    if not decoder_programs.find(tool):
         raise ReaderError(f"{tool} not installed")
     with TemporaryDirectory() as tmp:
         help_text = _run([tool, "--help"], Path(tmp))
@@ -182,7 +180,7 @@ def read(iq, rate, mode, *, centre):
             yield from _safetynet(output, len(iq) / rate)
             return
         bursts = _sniff("iridium-sniffer", source, work, rate, centre)
-        parser = os.getenv("IRIDIUM_PARSER", "/usr/src/iridium-toolkit/iridium-parser.py")
-        if not Path(shutil.which(parser) or parser).is_file():
+        parser = decoder_programs.find("iridium-parser.py", readable_script=True)
+        if parser is None:
             raise ReaderError("iridium-toolkit parser missing: check IRIDIUM_PARSER")
         yield from _broadcasts(parser, bursts, work, len(iq) / rate)

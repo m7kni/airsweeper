@@ -153,17 +153,20 @@ async def relay_stream(socket: WebSocket) -> None:
         await socket.close()
         return
     await socket.accept()
+    stereo = kind == "audio" and socket.query_params.get("stereo") == "1"
 
     async def relay() -> None:
-        frames = Live(settings.live).frames(f"/radios/{label}/{kind}")
+        suffix = "?stereo=1" if stereo else ""
+        frames = Live(settings.live).frames(f"/radios/{label}/{kind}{suffix}")
         async with aclosing(frames):
             async for frame in frames:
                 if kind == "audio":
                     rate = int.from_bytes(frame[1:5], "little")
+                    stride = 4 if frame[0] & 0x80 else 2
                     if (
-                        not 7 <= len(frame) <= 3205
-                        or len(frame) % 2 != 1
-                        or frame[0] > 1
+                        not 5 + stride <= len(frame) <= 3205
+                        or (len(frame) - 5) % stride
+                        or frame[0] not in ((0, 1, 0x80, 0x81) if stereo else (0, 1))
                         or not 8000 <= rate <= 48000
                     ):
                         raise ValueError("invalid live PCM")
