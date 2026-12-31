@@ -10,6 +10,7 @@ from threading import Thread
 from time import monotonic, sleep
 
 import pytest
+from psycopg import AsyncCursor
 from psycopg.errors import CheckViolation
 from starlette.testclient import TestClient
 
@@ -590,6 +591,275 @@ def test_removing_both_roles_leaves_no_follow(world: World) -> None:
     assert row is None, "Concurrent follow and alert removal left an orphan"
 
 
+def _alert_plans(monkeypatch):
+    execute = AsyncCursor.execute
+    work = []
+
+    async def explain(cursor, query, *args, **kwargs):
+        if isinstance(query, bytes) and b"bit_xor" in query:
+            async with (
+                cursor.connection.transaction(force_rollback=True),
+                cursor.connection.cursor() as probe,
+            ):
+                await execute(
+                    probe,
+                    b"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query,
+                    *args,
+                    **kwargs,
+                )
+                [[plan]] = await probe.fetchall()
+            nodes = [plan[0]["Plan"]]
+            for node in nodes:
+                nodes.extend(node.get("Plans", []))
+            work.append(nodes)
+        return await execute(cursor, query, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncCursor, "execute", explain)
+    return work
+
+
+def _call_pairs(world: World, count: int) -> None:
+    for n in (1, 2):
+        made = Recording(f"pair-{n}", f"EX-Radio-{n}", calls.SIX, calls.CHANNEL)
+        for i in range(count):
+            made.add("calls", "dmr", **calls.lamp(10 + 4 * i, f"{n}-{i}", source="EX-302"))
+        load(world, made)
+    catch_up(world)
+    group(world)
+
+
+def test_alert_work_with_underestimated_calls(world: World, monkeypatch) -> None:
+    _call_pairs(world, 300)
+    world.pg.execute("UPDATE radio.conversation_members SET copy_of=NULL")
+    world.pg.execute("ANALYZE radio.hot_event,radio.call,radio.conversation_members")
+    plans = _alert_plans(monkeypatch)
+    client = world.browser()
+    enable(client, 300, name="Lamp", search={"filter": {"kinds": ["call"]}})
+    assert len(plans) == 2
+    later = Recording("later", "EX-Other", calls.SIX + timedelta(days=2), calls.CHANNEL)
+    later.add("calls", "dmr", **calls.lamp(10, "new", source="EX-999"))
+    load(world, later)
+    catch_up(world)
+    assert inbox(client)["Lamp"]["unread"]["items"][0]["key"] == keys(world)["ex-lamp-new.mp3"]
+    # Count rejected pairs, not elapsed time. A search can look like only
+    # a handful of rows to the planner even when every call matches.
+    work = [
+        sum(n["Actual Loops"] * n.get("Rows Removed by Join Filter", 0) for n in nodes)
+        for nodes in plans
+    ]
+    # One pass over membership is fine. Comparing every pair is not.
+    assert len(work) == 3 and work[-1] <= 600
+    assert max(work) < 600 * 50, "alert joins compared calls pairwise"
+
+
+def test_alert_archive_work_with_choices(world: World, monkeypatch) -> None:
+    _call_pairs(world, 160)
+    # Half the links come from conversations, half from reception evidence.
+    world.pg.execute("""UPDATE radio.conversation_members SET copy_of=NULL
+        WHERE ordinal>=160""")
+    # The first choice predates a move. Its missing reference should still
+    # separate the pair, just like the other 79 decisions to keep both.
+    world.pg.execute("""WITH first AS (SELECT e.*,r.uid AS rec FROM radio.event e
+        JOIN radio.recording r ON r.id=e.recording_id ORDER BY e.t,e.id LIMIT 1),
+        anchor AS (INSERT INTO viewer.item(key,recording,kind,freq_hz,t,alone,event)
+            SELECT event_key,rec,'call',freq_hz,t,true,id FROM first RETURNING id,recording),
+        action AS (INSERT INTO viewer.change_set(source,edit) VALUES ('example','{}') RETURNING seq)
+        INSERT INTO viewer.change(change_set,kind,subject,source,item,before,result)
+        SELECT seq,'link','example','example',id,jsonb_build_object('key',repeat('a',64),
+            'recording',recording),'done' FROM anchor,action""")
+    world.pg.execute("""WITH refs AS (SELECT t,CASE WHEN row_number() OVER (ORDER BY e.t,e.id)=1
+            THEN repeat('a',64) ELSE event_key END || r.uid::text AS ref
+            FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id),
+        pairs AS (SELECT array_agg(ref ORDER BY ref) AS members,row_number() OVER (ORDER BY t) AS n
+            FROM refs GROUP BY t)
+        INSERT INTO viewer.reception_choice SELECT members,CASE WHEN n%2=0 THEN members[1] END FROM pairs""")
+    world.pg.execute("ANALYZE radio.hot_event,radio.call,radio.conversation_members")
+    plans = _alert_plans(monkeypatch)
+    enable(world.browser(), 240, name="Pairs", search={"filter": {"kinds": ["call"]}})
+    assert len(plans) == 2
+    for nodes in plans:
+        rejected = sum(
+            n["Actual Loops"]
+            * (n.get("Rows Removed by Filter", 0) + n.get("Rows Removed by Join Filter", 0))
+            for n in nodes
+        )
+        assert rejected < 320 * 40, "alert compared unrelated saved choices"
+        # A hash join can reject no rows but still rebuild its entire input
+        # inside each reception lookup. Count rows read too, not only rejects.
+        scanned = sum(
+            n["Actual Loops"] * n["Actual Rows"] for n in nodes if n["Node Type"].endswith("Scan")
+        )
+        assert scanned < 320 * 100, "alert rebuilt call tables per reception"
+
+
+def test_alert_copy_unit_work(world: World, monkeypatch) -> None:
+    # One conversation, two independent originals and an ordinary call.
+    load(world, calls.long(161))
+    catch_up(world)
+    group(world)
+    world.pg.execute("""UPDATE radio.conversation_members m SET copy_of=o.call
+        FROM radio.conversation_members o WHERE o.ordinal IN (0,8)
+        AND m.ordinal>o.ordinal AND m.ordinal<CASE WHEN o.ordinal=0 THEN 8 ELSE 160 END""")
+    world.pg.execute("""WITH members AS (SELECT m.ordinal,e.event_key||r.uid::text AS ref
+        FROM radio.conversation_members m JOIN radio.event e ON e.id=m.call
+        JOIN radio.recording r ON r.id=e.recording_id WHERE m.ordinal<8 OR m.ordinal IN (8,158))
+        INSERT INTO viewer.reception_choice SELECT array_agg(ref ORDER BY ref),
+            max(ref) FILTER(WHERE ordinal=158) FROM members GROUP BY ordinal<8""")
+    world.pg.execute("ANALYZE radio.hot_event,radio.call,radio.conversation_members")
+    plans = _alert_plans(monkeypatch)
+    client = world.browser()
+    draft = {"name": "Units", "search": {"filter": {"kinds": ["call"]}}}
+    found = post(client, "/preview", draft)
+    assert found["count"] == 10
+    stored = keys(world)
+    assert [item["key"] for item in found["items"]] == [
+        stored[f"ex-long-{n}.mp3"] for n in (160, 158, 7, 6, 5)
+    ]
+    key = post(client, "/save", draft | {"token": found["token"]})["id"]
+    assert world.pg.execute(
+        "SELECT count(*) FROM viewer.alert_key WHERE follow=%s", (key,)
+    ).fetchone() == (161,)
+    assert len(plans) == 2
+    for nodes in plans:
+        reads = sum(
+            n["Actual Loops"] * n["Actual Rows"]
+            for n in nodes
+            if n.get("Relation Name") == "hot_event"
+        )
+        assert reads < 161 * 10, "archive expanded every known copy against every peer"
+
+
+def test_rare_daily_work(world: World, monkeypatch) -> None:
+    made = Recording("busy", "EX-Radio", calls.SIX, calls.CHANNEL)
+    made.heard("dmr", 1, decoded={"type": "control"})
+    load(world, made)
+    catch_up(world)
+    [(first,)] = world.pg.execute("SELECT event_key FROM radio.frame")
+    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,
+            protocol_id,decoder_id,kind,checked)
+        SELECT t+n*interval '1 ms',freq_hz,left(encode(k,'hex'),32)::uuid,k,recording_id,
+            protocol_id,decoder_id,kind,checked FROM radio.frame
+        CROSS JOIN (SELECT n,sha256(int8send(n)) k FROM generate_series(1,4096) n) keys""")
+    world.pg.execute("ANALYZE radio.frame")
+    plans = _alert_plans(monkeypatch)
+    client = world.browser()
+    draft = {"name": "Busy", "when": "rare", "search": {"q": "kind:frame"}}
+    result = post(client, "/preview", draft)
+    assert result["count"] == 1, "rare counted frames instead of occupied days"
+    assert [item["key"] for item in result["items"]] == [first]
+    post(client, "/save", draft | {"token": result["token"]})
+    assert len(plans) == 2
+    for nodes in plans:
+        visited = sum(
+            n["Actual Loops"] * (n["Actual Rows"] + n.get("Rows Removed by Filter", 0))
+            for n in nodes
+            if n.get("Relation Name", "").startswith("frame_")
+        )
+        assert visited < 512, "rare scanned past the first matching frame"
+
+
+def test_rare_daily_receipts(world: World) -> None:
+    start = calls.SIX.replace(hour=23, minute=59, second=0)
+    made = Recording("midnight", "EX-Radio", start, calls.CHANNEL)
+    made.heard("dmr", 5, decoded={"type": "control"})
+    for n in (20, 30, 60, 70):
+        made.add("calls", "dmr", **calls.lamp(n, f"at-{n}", source="EX-321"))
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    draft = {"name": "Daily", "when": "rare", "search": {"q": "kind:call"}}
+    result = post(client, "/preview", draft)
+    stored = keys(world)
+    assert [item["key"] for item in result["items"]] == [
+        stored[f"ex-lamp-at-{n}.mp3"] for n in (60, 20)
+    ]
+    post(client, "/save", draft | {"token": result["token"]})
+    for n, day in enumerate((0, 1, 1)):
+        later = Recording(f"later-{n}", "EX-Other", start + timedelta(days=day), calls.CHANNEL)
+        for second in (61, 71):
+            later.add("calls", "dmr", **calls.lamp(second, f"{n}-{second}", source="EX-322"))
+        load(world, later)
+        catch_up(world)
+        unread = inbox(client)["Daily"]["unread"]
+        if n == 0:
+            assert unread is None
+        else:
+            assert unread["count"] == 1
+            assert unread["items"][0]["key"] == keys(world)["ex-lamp-1-61.mp3"]
+
+
+def test_rare_daily_word_and_reclassification(world: World) -> None:
+    client = world.browser()
+    draft = {"name": "Words", "when": "rare", "search": {"q": "lantern"}}
+    post(client, "/save", preview(client, draft, 0))
+    for version, protocol in enumerate(("dmr", "nxdn", "dmr"), start=1):
+        made = Recording("changed", "EX-Radio", calls.SIX, calls.CHANNEL)
+        for n, text in enumerate(("lamp", "green lantern", "blue lantern")):
+            made.heard(protocol, 1 + n, decoded={"text": text})
+        load(world, made, version=str(version))
+        catch_up(world)
+        [(key,)] = world.pg.execute("SELECT event_key FROM radio.event ORDER BY t OFFSET 1 LIMIT 1")
+        result = post(client, "/preview", draft)
+        assert [item["key"] for item in result["items"]] == [key]
+        unread = inbox(client)["Words"]["unread"]
+        assert unread["count"] == min(version, 2)
+        assert {item["type"] for item in unread["items"]} == (
+            {"dmr"} if version == 1 else {"dmr", "nxdn"}
+        )
+
+
+def test_rare_daily_legacy_and_snooze(world: World) -> None:
+    load(world, calls.long(1))
+    catch_up(world)
+    client = world.browser()
+    key = enable(client, 1, name="Daily", when="rare")
+    # Restore the old receipt format, with an item anchor but no daily key.
+    world.pg.execute("DELETE FROM viewer.alert_key WHERE follow=%s", (key,))
+    world.pg.execute(
+        "INSERT INTO viewer.alert_key(follow,ref) SELECT %s,key||recording::text FROM viewer.item",
+        (key,),
+    )
+    assert world.pg.execute("SELECT count(*) FROM viewer.alert_key").fetchone() == (1,)
+    for n, minutes in enumerate((None, 60, 0)):
+        if minutes is not None:
+            post(
+                client,
+                f"/{key}/snooze",
+                {"revision": inbox(client)["Daily"]["revision"], "minutes": minutes},
+            )
+        made = Recording(
+            f"more-{n}", "EX-Other", calls.SIX + timedelta(days=int(n > 0)), calls.CHANNEL
+        )
+        made.add("calls", "dmr", **calls.lamp(5, f"new-{n}", source="EX-111"))
+        load(world, made)
+        catch_up(world)
+        assert inbox(client)["Daily"]["unread"] is None
+
+
+def test_alert_archive_work_skips_common_days(world: World, monkeypatch) -> None:
+    for day in range(4):
+        made = Recording(f"day-{day}", "EX-Radio", calls.SIX + timedelta(days=day), calls.CHANNEL)
+        made.heard("dmr", 1, decoded={"type": "control"})
+        load(world, made)
+    catch_up(world)
+    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,
+            protocol_id,decoder_id,kind,checked)
+        SELECT t+n*interval '1 ms',freq_hz,left(encode(k,'hex'),32)::uuid,k,recording_id,
+            protocol_id,decoder_id,kind,checked FROM (SELECT * FROM radio.frame ORDER BY t DESC LIMIT 1) f
+        CROSS JOIN (SELECT n,sha256(int8send(n)) k FROM generate_series(1,4096) n) keys""")
+    world.pg.execute("ANALYZE radio.frame")
+    plans = _alert_plans(monkeypatch)
+    enable(world.browser(), 3, name="Rare", when="rare", search={"q": "kind:frame"})
+    assert len(plans) == 2
+    for nodes in plans:
+        visited = sum(
+            n["Actual Loops"] * (n["Actual Rows"] + n.get("Rows Removed by Filter", 0))
+            for n in nodes
+            if n.get("Relation Name", "").startswith("frame_")
+        )
+        assert visited < 512, "rare alert read frames on a common day"
+
+
 def test_first_is_across_the_archive_and_one_report_per_transmission(world: World) -> None:
     client = world.browser()
     for when in ("identity", "group", "protocol"):
@@ -630,6 +900,27 @@ def test_auto_tags_settle_before_alerts_and_rebuilds_keep_receipts(world: World)
     world.pg.execute("DELETE FROM viewer_derived.loaded")
     catch_up(world)
     assert inbox(client)["Tagged"]["unread"] == result
+
+
+def test_alert_history_counts_days_before_filtering(world: World) -> None:
+    for day in (0, 1, 2, 30, 31, 32, 33, 65):
+        made = Recording(f"day-{day}", "EX-Radio", calls.SIX + timedelta(days=day), calls.CHANNEL)
+        made.heard("dmr", 1, decoded={"type": "control"})
+        made.add("calls", "dmr", **calls.lamp(10, f"day-{day}", source="EX-321"))
+        load(world, made)
+    catch_up(world)
+    client = world.browser()
+    # The first frame wins even when the search shows only calls. Day 30
+    # still has three preceding days, including day zero, but day 65 has none.
+    search = {"filter": {"kinds": ["call"]}}
+    enable(client, 0, name="First", when="protocol", search=search)
+    draft = {"name": "Rare", "when": "rare", "search": search}
+    result = post(client, "/preview", draft)
+    stored = keys(world)
+    assert [item["key"] for item in result["items"]] == [
+        stored[f"ex-lamp-day-{day}.mp3"] for day in (65, 2, 1, 0)
+    ]
+    post(client, "/save", draft | {"token": result["token"]})
 
 
 def test_days_and_returning_devices(world: World) -> None:
