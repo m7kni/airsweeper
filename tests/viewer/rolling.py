@@ -1,0 +1,147 @@
+"""Run explicitly with the full repository history, once per database CI group."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+from starlette.testclient import TestClient
+
+from airsweeper.config import load
+from airsweeper.viewer.app import create_app
+from airsweeper.viewer.settings import Settings, resolve
+from tests.viewer.data import servers
+from tests.viewer.test_migrations import _settled
+
+pytest_plugins = ["tests.test_listen_search"]
+
+# Last main without 0105. Exercise actual DDL even on otherwise identical layouts.
+_BEFORE_LAST_LOAD = "be2b7867d9a41b9b3c9ef91fcc746ed38eaa8b28"
+
+
+def _source(folder: Path, revision: str) -> Path:
+    assert re.fullmatch("[0-9a-f]{40}", revision)
+    archive = folder / "source.tar"
+    subprocess.run(
+        ["git", "archive", "-o", str(archive), revision, "src/airsweeper"], check=True, timeout=60
+    )
+    with tarfile.open(archive) as files:
+        files.extractall(folder, filter="data")
+    return folder / "src"
+
+
+def _service(folder: Path, source: Path, phase: str) -> None:
+    script = Path(__file__).with_name("rolling_service.py")
+    subprocess.run(
+        [sys.executable, "-P", script, source, folder, phase],
+        env={**os.environ, "PYTHONPATH": str(source)},
+        check=True,
+        timeout=60,
+    )
+
+
+def _history(pg) -> list:
+    return pg.execute("""SELECT 'radio',* FROM radio.migration
+        UNION ALL SELECT 'control',* FROM control.migration
+        UNION ALL SELECT 'viewer',* FROM viewer.migration
+        UNION ALL SELECT 'derived',* FROM viewer_derived.migration ORDER BY 1,2""").fetchall()
+
+
+def _interrupt_each(pg, settings: Settings, before: list, source: Path, folder: Path) -> int:
+    # Sequence advances survive rollback. On attempt N, interrupt after ledger
+    # insert N. An unrelated startup failure must not count as an interruption.
+    pg.execute(f"""CREATE SEQUENCE public.countdown INCREMENT -1 MINVALUE 1 MAXVALUE 1000;
+        GRANT USAGE ON SEQUENCE public.countdown TO {servers.READER};
+        CREATE FUNCTION public.interrupt() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF nextval('public.countdown') = 1 THEN
+                RAISE EXCEPTION 'invented interruption';
+            END IF;
+            RETURN NEW;
+        END $$""")
+    for schema in ("radio", "control", "viewer", "viewer_derived"):
+        pg.execute(
+            sql.SQL("""CREATE TRIGGER interrupt AFTER INSERT ON {}.migration
+            FOR EACH ROW EXECUTE FUNCTION public.interrupt()""").format(sql.Identifier(schema))
+        )
+    for attempt in range(1, 1001):
+        pg.execute("SELECT setval('public.countdown', %s, false)", (attempt,))
+        with TestClient(create_app(settings), "http://localhost") as client:
+            result = _settled(client)
+            if result == "ready":
+                return attempt - 1
+            assert result == "upgrade_failed"
+            assert pg.execute("SELECT last_value,is_called FROM public.countdown").fetchone() == (
+                1,
+                True,
+            )
+            assert _history(pg) == before
+            assert client.get("/healthz").status_code == 200
+        # The same old code must still be able to serve, edit and load.
+        _service(folder, source, f"retry{attempt}")
+        assert _history(pg) == before
+    pytest.fail("upgrade did not converge")
+
+
+@pytest.mark.parametrize("baseline", ["previous", "before-last-load"])
+def test_rolling_start(postgres, tmp_path: Path, baseline: str) -> None:
+    previous = os.environ["UPGRADE_BASE"] if baseline == "previous" else _BEFORE_LAST_LOAD
+    source = _source(tmp_path, previous)
+    pg, local = postgres
+    pg.execute(f"""CREATE ROLE example_read LOGIN; CREATE ROLE example_edit LOGIN;
+        CREATE ROLE {servers.READER} LOGIN;
+        ALTER SCHEMA radio OWNER TO {servers.READER};
+        CREATE SCHEMA control AUTHORIZATION {servers.READER};
+        GRANT CREATE ON DATABASE one_test TO example_edit""")
+    for name, role in [
+        ("read", "example_read"),
+        ("edit", "example_edit"),
+        ("loader", servers.READER),
+    ]:
+        path = tmp_path / f"{name}.dsn"
+        path.write_text(make_conninfo(local.read_text(), user=role))
+        path.chmod(0o600)
+    config = tmp_path / "viewer.toml"
+    config.write_text("[viewer]\nread_dsn_file='read.dsn'\nedit_dsn_file='edit.dsn'\n")
+    _service(tmp_path, source, "install")
+    before = _history(pg)
+    settings = resolve(load(config).viewer, tmp_path)
+    with TestClient(create_app(settings), "http://localhost") as off:
+        if baseline == "before-last-load":
+            assert off.get("/readyz").status_code == 503
+        assert _history(pg) == before
+    upgrade = tmp_path / "upgrade.toml"
+    upgrade.write_text(config.read_text() + "upgrade_dsn_file='loader.dsn'\nupgrade_volume='.'\n")
+    settings = resolve(load(upgrade).viewer, tmp_path)
+    interrupted = _interrupt_each(pg, settings, before, source, tmp_path)
+    expected = [("install",)] + [(f"retry{i}",) for i in range(1, interrupted + 1)]
+    with TestClient(create_app(settings), "http://localhost") as client:
+        assert _settled(client) == "ready"
+        assert client.get("/").status_code == 200
+        assert client.get("/api/v1/changes").status_code == 200
+        edits = "SELECT value FROM viewer.edit WHERE kind='name' ORDER BY value"
+        assert pg.execute(edits).fetchall() == sorted(expected)
+        after = _history(pg)
+        assert len(after) - len(before) == interrupted
+        assert set(before) <= set(after)
+        if baseline == "before-last-load":
+            assert after != before
+            assert pg.execute("SELECT last_loaded FROM radio.harvest_job").fetchall() == []
+        _service(tmp_path, source, "old" if after == before else "incompatible")
+        if after != before:
+            assert pg.execute("SELECT count(*) FROM viewer.change_set").fetchone() == (
+                len(expected),
+            )
+        else:
+            expected.append(("old",))
+        _service(tmp_path, Path("src").resolve(), "current")
+        assert _history(pg) == after
+        assert pg.execute(edits).fetchall() == sorted([*expected, ("current",)])
+        assert client.get("/readyz").status_code == 200

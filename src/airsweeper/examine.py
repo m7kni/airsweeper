@@ -428,7 +428,10 @@ class Examiner:
         inside = self._covered(found, findings, made.burst_row_s) | self._explained(
             found, findings, before_channels=True
         )
-        inside |= candidates.companions([c for c in found if c.id not in inside], made.burst_row_s)
+        protected = {index for index, rows in findings.items() if self._own(rows)}
+        inside |= candidates.companions(
+            [c for c in found if c.id not in inside], made.burst_row_s, protected=protected
+        )
         self.context = replace(self.context, subchannel_seconds=made.seconds)
         neighbours: dict[int, list[Finding]] = {}
         measured: dict[int, Measurements] = {}

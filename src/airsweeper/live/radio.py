@@ -229,7 +229,7 @@ class Session:
             except ValueError as error:
                 raise Refusal(str(error)) from error
             self.second = channel
-            self.say("tuned", sound_hz=dsp.SOUND_HZ, **self._facts())
+            self._bank_tuned()
             return self._facts()
         if self.second and not inside:
             raise Refusal("remove VFO 2 before changing the radio band or gain")
@@ -270,7 +270,7 @@ class Session:
             raise Refusal("no VFO is running")
         self.bank.remove(1)
         self.second = None
-        self.say("tuned", sound_hz=dsp.SOUND_HZ, **self._facts())
+        self._bank_tuned()
         return self._facts()
 
     def _gain(self, wanted: float | None) -> float:
@@ -356,7 +356,7 @@ class Session:
         if self.bank:
             if restart:
                 self._reset_bank()
-            self.say("tuned", sound_hz=dsp.SOUND_HZ, **self._facts())
+            self._bank_tuned()
             return
         self.sound = dsp.Sound(
             rate,
@@ -365,6 +365,10 @@ class Session:
             self.tuning["width_hz"],
         )
         self.say("tuned", sound_hz=self.sound.rate_hz, **self._facts())
+
+    def _bank_tuned(self) -> None:
+        rate = dsp.WFM_SOUND_HZ if self.tuning["mode"] == "wfm" else dsp.SOUND_HZ
+        self.say("tuned", sound_hz=rate, **self._facts())
 
     def _reset_bank(self) -> None:
         rate = self.tuning["rate_hz"]
@@ -451,6 +455,7 @@ class Session:
                             frame.pcm,
                             slot=slot,
                             rate_hz=frame.rate_hz,
+                            channels=frame.channels,
                         )
                 now = time.monotonic()
                 if now >= self.next_meter:

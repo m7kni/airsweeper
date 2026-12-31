@@ -6,7 +6,7 @@ import asyncio
 import logging
 import os
 from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
@@ -30,7 +30,7 @@ from airsweeper.listen_search import private
 from airsweeper.viewer import api, mcp_http, mcp_services, migrate, openapi, paging, worker
 from airsweeper.viewer.access import Access
 from airsweeper.viewer.api.events import Notices
-from airsweeper.viewer.api.health import healthz, readyz
+from airsweeper.viewer.api.health import healthz, readyz, upgrade_problem
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import HANDLERS, Problem
 from airsweeper.viewer.files import Files
@@ -118,6 +118,23 @@ class WriteCheck:
         await self.app(scope, replay, send)
 
 
+class UpgradeGate:
+    """Do not rely on a proxy polling readiness before forwarding traffic."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] == "http"
+            and scope["path"] not in ("/healthz", "/readyz")
+            and (problem := upgrade_problem(Request(scope)))
+        ):
+            await problem.reply()(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 class SchemaGate:
     """Keep diagnostics reachable, but do not run API handlers against known drift."""
 
@@ -189,7 +206,9 @@ class _Assets(StaticFiles):
         return response
 
 
-async def _upgrade(settings: Settings, meter: Meter | None) -> bool:
+async def _upgrade(
+    settings: Settings, meter: Meter | None, db: Database, start_worker: Callable[[], None] | None
+) -> bool:
     """Keep owner credentials out of the service pools, worker and diagnostics."""
     assert settings.upgrade is not None
     path, volume = settings.upgrade
@@ -208,7 +227,11 @@ async def _upgrade(settings: Settings, meter: Meter | None) -> bool:
             raise ValueError("empty upgrade connection")
         async with await psycopg.AsyncConnection.connect(dsn, connect_timeout=5) as owner:
             changed = await migrate.upgrade(owner, settings, volume)
-    except (OSError, ValueError, psycopg.Error) as error:
+        # After commit, check the actual limited pools before opening either gate.
+        await db.check()
+        if start_worker:
+            start_worker()
+    except (OSError, ValueError, psycopg.Error, Problem) as error:
         report("failed")
         log.error("check upgrade settings, disk and migration history (%s)", type(error).__name__)
         return False
@@ -220,6 +243,7 @@ def create_app(
     settings: Settings,
     *,
     notices: Notices | None = None,
+    start_worker: Callable[[], None] | None = None,
     mcp_can_read: Callable[[Request], bool] | None = None,
 ) -> ASGIApp:
     """Handlers find the pools at request.app.state.db and the settings at .settings."""
@@ -246,13 +270,16 @@ def create_app(
         await app.state.db.open()
         app.state.files = Files(settings, app.state.db)
         upgrade = (
-            asyncio.create_task(_upgrade(settings, signals[1] if signals else None))
+            asyncio.create_task(
+                _upgrade(settings, signals[1] if signals else None, app.state.db, start_worker)
+            )
             if settings.upgrade
             else None
         )
         app.state.upgrade = upgrade
         try:
-            await app.state.db.start_serving()
+            if upgrade is None:
+                await app.state.db.start_serving()
             with TemporaryDirectory() as folder:
                 app.state.openapi = openapi.write(folder, native)
                 yield
@@ -292,6 +319,8 @@ def create_app(
         Mount(api.PREFIX, routes=api_routes, middleware=[Middleware(SchemaGate)]),
     ]
     middleware = [Middleware(WriteCheck), Middleware(StopWhenDropped)]
+    if settings.upgrade:
+        middleware.append(Middleware(UpgradeGate))
     if settings.paging_key is not None:
         middleware.insert(0, Middleware(_PagingKey, key=settings.paging_key))
     if settings.auth or settings.rate_limits or settings.live_streams:
@@ -350,9 +379,15 @@ def serve(viewer: Viewer, base: Path) -> None:
             await notices.close()
             await super().shutdown(sockets)
 
-    with worker.beside(replace(settings, auth=None, upgrade=None)):
+    with ExitStack() as services:
+
+        def start_worker() -> None:
+            services.enter_context(worker.beside(replace(settings, auth=None, upgrade=None)))
+
+        if not settings.upgrade:
+            start_worker()
         config = uvicorn.Config(
-            create_app(settings, notices=notices),
+            create_app(settings, notices=notices, start_worker=start_worker),
             host=listen,
             port=settings.port,
             log_level="warning",
