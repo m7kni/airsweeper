@@ -23,6 +23,11 @@ registry. Installing a helper does not change which decoder reads an existing
 mode. A failed helper is an error, not an empty observation. See the
 [listen guide](../listen.md#choose-an-offline-decoder-explicitly).
 
+The [decoder program registry](../../src/airsweeper/decoder_programs.py) owns
+external program names, their reader relationships and local lookup rules.
+The inventory command and harvest preflight share those rules. Program
+availability does not change which reader handles a mode.
+
 ## Offline voice export
 
 `listen` is an explicit offline operation outside the recorder, examiner, catalogue and web page.
@@ -120,6 +125,10 @@ Once there are enough short exchanges and long pauses to distinguish them, use
 `--gap dmr=5` (an example in seconds) in place of `--gaps` to save a limit and regroup.
 Repeat the option for more modes. The search copy keeps its own settings, so repeat with
 `--dsn-file FILE` in place of `--database PATH` there.
+
+### Shared harvest media
+
+The separate [media worker](../viewer/clip-format.md#prepare-media-after-a-shared-harvest) reads the accepted job and its committed search recording. It uses the harvest's existing input staging and checks the capture identity again before sealing. The viewer worker imports the resulting clip sets, with no change to the harvest lease, loader or viewer database layout. A restart finds pending work by comparing loaded jobs with sealed sets on disk.
 
 ### Prepared survey media
 

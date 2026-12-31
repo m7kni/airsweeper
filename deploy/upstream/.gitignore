@@ -1,0 +1,8 @@
+/.env
+/compose.override.yml
+/config/
+/copies/
+/decoders/
+/media/
+/recordings/
+/state/

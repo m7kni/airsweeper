@@ -23,7 +23,15 @@ from pathlib import Path
 
 import numpy as np
 
-from airsweeper import diagnostics, dmr_keyring, listen_air_cli, listen_dmr, listen_store, telemetry
+from airsweeper import (
+    decoder_programs,
+    diagnostics,
+    dmr_keyring,
+    listen_air_cli,
+    listen_dmr,
+    listen_store,
+    telemetry,
+)
 from airsweeper.config import Content
 from airsweeper.listen import analogue
 from airsweeper.listen import frames as speech
@@ -1089,7 +1097,7 @@ def listen(
                 if decoder is None and mode not in analogue.PROFILES
                 else ("ffmpeg",)
             ):
-                if not shutil.which(program):
+                if not decoder_programs.find(program):
                     diagnostics.log("skip", "MissingTool")
                     raise ValueError(f"{program} is required for voice export")
         store = None

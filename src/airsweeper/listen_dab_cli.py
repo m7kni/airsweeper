@@ -1,14 +1,13 @@
 """Count DAB services in an offline snapshot (ETSI EN 300 401, welle.io v2.7)."""
 
 import re
-import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from airsweeper import diagnostics
+from airsweeper import decoder_programs, diagnostics
 from airsweeper.listen_readers import ReaderError
 
 NAME = "welle-cli"
@@ -17,7 +16,7 @@ RATE = 2_048_000
 
 
 def _run(work, args, timeout):
-    if not shutil.which(NAME):
+    if not decoder_programs.find(NAME):
         raise ReaderError("welle-cli missing")
     try:
         if args == ["-v"]:
