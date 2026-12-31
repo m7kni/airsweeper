@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -169,19 +170,23 @@ def _stamp(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def _local_hash(path):
+def _local_hash(path, step):
+    digest = hashlib.sha512()
     with _open(path, os.O_RDONLY | os.O_NOFOLLOW, "rb") as src:
         info = os.fstat(src.fileno())
         before = _stamp(info)
         if info.st_nlink != 1:
             raise StageChanged("unexpected staging link")
-        digest = hashlib.file_digest(src, "sha512").hexdigest()
+        while block := src.read(4 << 20):
+            digest.update(block)
+            if step is not None:
+                step()
         if before != _stamp(os.fstat(src.fileno())):
             raise StageChanged("staging changed during verification")
-        return digest
+        return digest.hexdigest()
 
 
-def _copy(source, target, stamp):
+def _copy(source, target, stamp, step):
     digest = hashlib.sha512()
     with (
         _open(source, os.O_RDONLY, "rb") as src,
@@ -198,23 +203,25 @@ def _copy(source, target, stamp):
                 raise StageChanged("short staging write")
             digest.update(block)
             remaining -= len(block)
+            if step is not None:
+                step()
         if _stamp(os.fstat(src.fileno())) != stamp:
             raise StageChanged("recording changed during staging")
         out.flush()
         os.utime(out.fileno(), ns=(stamp[3], stamp[3]))
         os.fsync(out.fileno())
-    if _local_hash(target) != digest.hexdigest():
+    if _local_hash(target, step) != digest.hexdigest():
         raise StageChanged("staging readback mismatch")
     return digest.hexdigest()
 
 
-def _ready(pair, sources, stamps):
+def _ready(pair, sources, stamps, step):
     try:
         digests = json.loads((pair / ".verified").read_bytes())
         return all(
             (pair / path.name).stat().st_mtime_ns == stamp[3]
             and (pair / path.name).stat().st_size == stamp[2]
-            and _local_hash(pair / path.name) == digests[path.name]
+            and _local_hash(pair / path.name, step) == digests[path.name]
             for path, stamp in zip(sources, stamps, strict=True)
         )
     except OSError, KeyError, TypeError, ValueError:
@@ -226,7 +233,7 @@ def _unchanged(sources, stamps):
         raise StageChanged("recording changed during staging")
 
 
-def _fill(cache, folder, slot, floor, sources, stamps):
+def _fill(cache, folder, slot, floor, sources, stamps, step):
     pair, partial = folder / "pair", folder / "partial"
     _remove(partial)  # A killed copier may have left a draft, but never a reusable pair.
     _remove(pair)
@@ -236,7 +243,7 @@ def _fill(cache, folder, slot, floor, sources, stamps):
     _private(partial)
     try:
         digests = {
-            path.name: _copy(path, partial / path.name, stamp)
+            path.name: _copy(path, partial / path.name, stamp, step)
             for path, stamp in zip(sources, stamps, strict=True)
         }
         info = json.loads((partial / sources[0].name).read_bytes())["global"]
@@ -256,8 +263,8 @@ def _fill(cache, folder, slot, floor, sources, stamps):
 
 
 @contextmanager
-def acquire(cfg, source: Path, *, speculative=False):
-    """Yield a verified local sidecar and pin its pair until the last reader exits."""
+def acquire(cfg, source: Path, *, speculative=False, step: Callable[[], None] | None = None):
+    """Pin a verified pair; report completed copy and verification blocks, not waits."""
     base = Path(cfg["stage_dir"])
     _private(base)
     cache = base / "recordings-v1"
@@ -283,13 +290,13 @@ def acquire(cfg, source: Path, *, speculative=False):
     pair = folder / "pair"
     while True:
         with _pin(cache, folder, fcntl.LOCK_SH) as pin:
-            if pin is not None and _ready(pair, sources, stamps):
+            if pin is not None and _ready(pair, sources, stamps, step):
                 _unchanged(sources, stamps)
                 yield pair / source.name
                 return
         with _pin(cache, folder, fcntl.LOCK_EX) as pin:
             if pin is not None:
-                if not _ready(pair, sources, stamps):
+                if not _ready(pair, sources, stamps, step):
                     with _slot(cache, cfg["copy_slots"], speculative) as slot:
                         if slot is None:
                             yield None
@@ -301,6 +308,7 @@ def acquire(cfg, source: Path, *, speculative=False):
                             cfg.get("stage_floor_bytes", cfg["floor_bytes"]),
                             sources,
                             stamps,
+                            step,
                         )
                 # flock conversion may drop the old lock before getting the new one.
                 # The gate excludes every other opener and evictor during the change.

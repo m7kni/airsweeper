@@ -32,7 +32,7 @@ def hook(spec):
 
 
 @contextmanager
-def prepare(cfg, entry, folder):
+def prepare(cfg, entry, folder, *, stage_step=None):
     """Set up the worker, yielding a different read path only for built-in staging."""
     os.environ.update(cfg.get("env", {}))
     os.environ.update(
@@ -44,7 +44,7 @@ def prepare(cfg, entry, folder):
     )
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
     if cfg.get("stage_dir"):
-        with staging.acquire(cfg, Path(entry["metadata"])) as local:
+        with staging.acquire(cfg, Path(entry["metadata"]), step=stage_step) as local:
             yield local
     elif spec := cfg.get("input"):
         with hook(spec)(entry, cfg):
@@ -150,25 +150,29 @@ def _execute(root, cfg, spec, journal):
     with (root / "clock").open("w+b") as out:
         out.truncate(16)
         decode._clock = memoryview(mmap.mmap(out.fileno(), 16)).cast("d")
+
+    def input_progress():
+        decode.completed(window=False)
+
     if "discovery" in entry:
         from .planner import discover
 
-        with prepare(cfg, entry, folder) as local:
-            # Examiner steps show progress but are not decoded windows.
+        with prepare(cfg, entry, folder, stage_step=input_progress) as local:
+            # Staging and examiner steps both move the clock without counting windows.
             if local is not None:
-                decode.completed(window=False)
+                input_progress()
             selected = discover(
                 dict(entry, metadata=str(local)) if local is not None else entry,
-                step=lambda _: decode.completed(window=False),
+                step=lambda _: input_progress(),
             )
             if selected and local is not None:
                 selected["metadata"] = entry["metadata"]
         progress.write(root / "receipt.json", {"scan": selected})
         return
     if not (folder / "manifest.json").exists():
-        with prepare(cfg, entry, folder) as local:
+        with prepare(cfg, entry, folder, stage_step=input_progress) as local:
             if local is not None:
-                decode.completed(window=False)
+                input_progress()
             telemetry.init(
                 "radio-harvest",
                 instance=f"worker-{spec['slot']}",
