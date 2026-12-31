@@ -82,6 +82,8 @@ elif command == "cp":
     root = Path(args[1]) / "decoders/root/not-for-release"
     root.mkdir(parents=True)
     (root / "radio").write_bytes((base / children[child] / "payload").read_bytes())
+    for program in (base / children[child]).glob("*.program"):
+        (root.parents[1] / program.stem).write_bytes(program.read_bytes())
     fonts = root.parent / "usr/share/satdump/resources/fonts"
     fonts.mkdir(parents=True)
     font = base / children[child] / "font"
@@ -149,6 +151,16 @@ def test_gate_checks_both_children(gate, tmp_path, arch):
     payload.write_text("substitution")
     assert arch in run(1)[1]
     payload.unlink()  # Copy failure must clean up the stopped container too.
+    assert arch in run(1)[1]
+
+
+@pytest.mark.parametrize("arch", ["amd64", "arm64"])
+@pytest.mark.parametrize("name", ["ardopcf", "dsd-neo"])
+def test_gate_rejects_excluded_program_outside_root(gate, tmp_path, name, arch):
+    run, _, _, _ = gate
+    (tmp_path / arch / "dsd-fme-neo.program").write_bytes(b"allowed")
+    run(0)
+    (tmp_path / arch / f"{name}.program").write_bytes(b"excluded")
     assert arch in run(1)[1]
 
 
