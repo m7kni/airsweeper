@@ -69,6 +69,55 @@ def postgres(postgres_template, tmp_path):
             pg.execute(f"DROP ROLE IF EXISTS example_read, example_edit, {servers.READER}")
 
 
+def test_sync_retains_colliding_decoded_keys(postgres, tmp_path, capsys):
+    pg, dsn = postgres
+    path = tmp_path / "example.db"
+    decoded = {
+        "part\0": "NUL key",
+        "part\ufffd": "literal key",
+        "part\ufffd#2": "literal suffix",
+        "part\0#3": "non-colliding NUL key",
+        "nested": [{"\0\ufffd": "first", "\ufffd\0": "second\0"}],
+    }
+    with listen_store.run(path, {}) as (db, run), db:
+        listen_store.insert(
+            db,
+            run,
+            tmp_path,
+            [
+                (
+                    "observations",
+                    {
+                        "mode": "example",
+                        "utc": "2025-01-01T00:00:00Z",
+                        "frequency_hz": 100000,
+                        "sample_offset": 10,
+                        "decoded": decoded,
+                    },
+                )
+            ],
+            {"path": "example"},
+        )
+        assert (
+            json.loads(db.execute("SELECT fields FROM observations").fetchone()[0])["decoded"]
+            == decoded
+        )
+
+    args = ["listen", "sync", "--dsn-file", str(dsn), "--database", str(path)]
+    assert cli.main(args) == 0
+    [(stored,)] = pg.execute("SELECT fields->'decoded' FROM radio.event").fetchall()
+    assert stored == {
+        "part\ufffd": "literal key",
+        "part\ufffd#2": "literal suffix",
+        "part\ufffd#3": "non-colliding NUL key",
+        "part\ufffd#4": "NUL key",
+        "nested": [{"\ufffd\ufffd": "first", "\ufffd\ufffd#2": "second\ufffd"}],
+    }, "decoded fields must survive NUL key collisions"
+    capsys.readouterr()
+    assert cli.main(args) == 0
+    assert "read 1 written 0 skipped 1" in capsys.readouterr().out
+
+
 def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
     pg, dsn = postgres
     paths = [tmp_path / "a.db", tmp_path / "b.db"]

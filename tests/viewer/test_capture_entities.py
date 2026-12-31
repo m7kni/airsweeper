@@ -93,21 +93,17 @@ def test_capture_ingest(postgres, tmp_path: Path) -> None:
     assert pg.execute("SELECT sha256 FROM radio.media_asset").fetchall() == [(digest,)]
 
 
-def test_network_scoped_parties(postgres) -> None:
+def test_network_scoped_parties(postgres, tmp_path: Path) -> None:
     from airsweeper.harvest import leases, replica
-    from airsweeper.listen_replace import Event, replace_reader
+    from tests.reader_results import Reading, publisher
 
     pg, _ = postgres
     pg.execute(leases.SCHEMA, prepare=False)
     replica.initialise(pg)
-    (rid,) = pg.execute("""INSERT INTO recording(uid,path,start,seconds)
-        VALUES(gen_random_uuid(),'example','2025-01-01',1.123456) RETURNING id""").fetchone()
-    (did,) = pg.execute(
-        "INSERT INTO decoder(name,version) VALUES('example','1') RETURNING id"
-    ).fetchone()
+    publish = publisher(pg, tmp_path)
     sender = {"scheme": "dmr-radio", "value": "EX-A"}
     events = [
-        Event(
+        Reading(
             listen_store._key("example", number),
             "dmr",
             "frame",
@@ -125,7 +121,13 @@ def test_network_scoped_parties(postgres) -> None:
         )
         for number, network in enumerate(("first", "second", None))
     ]
-    replace_reader(pg, rid, did, events)
+    recording = {
+        "path": "example",
+        "uid": listen_store._key("recording", "example"),
+        "start": "2025-01-01T00:00:00Z",
+        "seconds": 1.123456,
+    }
+    publish("example", "example", events, recording=recording)
     assert pg.execute(
         "SELECT scheme,value,count(*) FROM party GROUP BY 1,2 ORDER BY 1"
     ).fetchall() == [("dmr-group", "EX-B", 3), ("dmr-radio", "EX-A", 3)]

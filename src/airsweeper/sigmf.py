@@ -108,6 +108,13 @@ class Meta:
     def sample_bytes(self) -> int:
         return 2 * DTYPES[self.format].itemsize
 
+    def utc_at(self, sample: int) -> datetime:
+        """Map a stored sample to the recording clock, counting known loss at its boundary."""
+        lost = sum(count for at, count in self.gaps if at <= sample)
+        return datetime.fromisoformat(self.start) + timedelta(
+            seconds=(sample + lost) / self.rate_hz
+        )
+
 
 def recording_name(start: datetime, centre_hz: int, radio: str) -> str:
     """The time goes down to a millisecond, because short captures of one frequency can follow within a second."""

@@ -2,13 +2,12 @@
 
 import sqlite3
 from contextlib import closing
-from dataclasses import replace
 
 import pytest
 
 from airsweeper import listen_search, listen_store
 from airsweeper.harvest import leases, replica
-from airsweeper.listen_replace import Event, replace_reader, replace_sources
+from airsweeper.listen_replace import replace_sources
 from tests.test_call_state import put, reading
 from tests.viewer.test_harvest_legacy import result
 
@@ -153,25 +152,32 @@ def test_selected_input(postgres, tmp_path):
     assert pg.execute("SELECT digest FROM harvest_source").fetchall() == [("one",)]
 
 
-def test_direct_input(postgres):
+@pytest.mark.parametrize("invalid", ["missing", "non-integer", "null", "historical"])
+def test_invalid_winner_call_input(postgres, tmp_path, invalid):
     pg, _ = postgres
-    pg.execute(leases.SCHEMA, prepare=False)
-    replica.initialise(pg)
-    (rid,) = pg.execute("""INSERT INTO recording(uid,path,start)
-        VALUES(gen_random_uuid(),'example','2026-01-01') RETURNING id""").fetchone()
-    (did,) = pg.execute(
-        "INSERT INTO decoder(name,version) VALUES('example','a') RETURNING id"
-    ).fetchone()
-    body = {"observed_encrypted": False, "observed_available": True, "encrypted": 1}
-    call = Event("1" * 64, "example", "call", "2026-01-01T00:00:00Z", 100000, body, {})
-    replace_reader(pg, rid, did, [call])
-    for invalid in (
-        {},
-        {"observed_available": 1},
-        {"observed_encrypted": None},
-        {"historical_reason": "old"},
-    ):
-        bad = replace(call, event_key="2" * 64, body=body | invalid if invalid else {})
-        with pytest.raises(ValueError, match=r"call observations.*reload"):
-            replace_reader(pg, rid, did, [call, bad])
-        assert _calls(pg) == [(False, True, False, None, True, None)]
+    path = _sealed(pg, tmp_path)
+    inputs = [(path, 1, ["observe"], path.parent)]
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE call_observations(call INTEGER PRIMARY KEY, encrypted, available)")
+        db.execute("INSERT INTO call_observations VALUES(1,0,1)")
+        db.execute("UPDATE calls SET encrypted=1,mp3=NULL WHERE id=1")
+    replace_sources(pg, "example", "one", inputs, {"observe"}, {})
+    expected = [(False, True, False, None, True, None)]
+    assert _calls(pg) == expected
+    before = pg.execute("SELECT id,event_key FROM event ORDER BY id").fetchall()
+
+    # A valid selected call must not be partially republished beside an invalid one.
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE calls SET protocol='observe',recording=1 WHERE id=3")
+        if invalid == "historical":
+            # Only the historical loader accepts a legacy file without the table.
+            db.execute("DROP TABLE call_observations")
+        elif invalid == "non-integer":
+            db.execute("INSERT INTO call_observations VALUES(3,0,'1')")
+        elif invalid == "null":
+            db.execute("INSERT INTO call_observations VALUES(3,NULL,1)")
+    with pytest.raises(ValueError, match=r"call observations.*reload"):
+        replace_sources(pg, "example", "two", inputs, {"observe"}, {})
+    assert _calls(pg) == expected
+    assert pg.execute("SELECT id,event_key FROM event ORDER BY id").fetchall() == before
+    assert pg.execute("SELECT digest FROM harvest_source").fetchall() == [("one",)]

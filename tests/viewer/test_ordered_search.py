@@ -95,13 +95,19 @@ def test_visible_orders(postgres) -> None:
             # Only the copy of one pair has the common word. It must now keep its own position.
             await conn.execute("""UPDATE viewer_derived.search_item SET title='different'
                 WHERE event=(SELECT id FROM event WHERE kind='call' AND sample_start=40002)""")
-            for words in ([], [{"text": "example"}]):
-                given = Filter.read({"call_visibility": "visible", "words": words})
+            # Initially only the copy has speech in one pair; neither does in the next.
+            document = """INSERT INTO document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
+                SELECT id,'transcript',t,freq_hz,protocol_id,'a lantern',md5('a lantern')::uuid
+                FROM event WHERE kind='call' AND sample_start>=40000 AND sample_start"""
+            await conn.execute((document + " NOT IN (40002,40004,40005)").encode())
+            for extra in ({}, {"words": [{"text": "example"}]}, {"has": ["transcript"]}):
+                given = Filter.read({"call_visibility": "visible", **extra})
                 for sort in ORDERS:
                     wanted = [
                         row
                         for row in expected
-                        if (row[4] % 2 == 0) != (bool(words) and row[4] in (40002, 40003))
+                        if (row[4] % 2 == 0) != (bool(extra) and row[4] in (40002, 40003))
+                        and not (given.has and row[4] in (202, 40004))
                     ]
                     if sort == "oldest":
                         wanted.reverse()
@@ -114,15 +120,26 @@ def test_visible_orders(postgres) -> None:
                             key=lambda row: (row[column] is None, sign * (row[column] or 0))
                         )
                     after, rows = None, []
-                    for _ in range(30):
-                        page = await search.page(conn, given, after, limit=179, sort=sort)
-                        rows.extend((item["key"], item["seconds"]) for item in page["items"])
-                        if sort not in ("newest", "oldest"):
-                            assert page["searched_back_to"] is None
-                        if not (after := page["after"]):
-                            break
-                    assert page["complete"], (words, sort)
-                    assert rows == [row[:2] for row in wanted], (words, sort)
+                    async with conn.transaction(force_rollback=True):
+                        for index in range(30):
+                            page = await search.page(conn, given, after, limit=179, sort=sort)
+                            if index == 0:
+                                marker = page["marker"]
+                                if given.has:
+                                    # Later words must not change the winner or add a transmission.
+                                    await conn.execute(
+                                        (document + " IN (40002,40004,40005)").encode()
+                                    )
+                            assert page["marker"] == marker
+                            if given.has:
+                                assert all(item["transcript"] == "done" for item in page["items"])
+                            rows.extend((item["key"], item["seconds"]) for item in page["items"])
+                            if sort not in ("newest", "oldest"):
+                                assert page["searched_back_to"] is None
+                            if not (after := page["after"]):
+                                break
+                    assert page["complete"], (extra, sort)
+                    assert rows == [row[:2] for row in wanted], (extra, sort)
 
     asyncio.run(read())
 

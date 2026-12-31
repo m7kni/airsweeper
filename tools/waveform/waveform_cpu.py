@@ -1,4 +1,4 @@
-"""One bounded WFV1 batch on a local CPU. Standalone on Python 3.12."""
+"""One bounded WFV1 batch in the standalone local CPU environment."""
 
 import resource
 import sys

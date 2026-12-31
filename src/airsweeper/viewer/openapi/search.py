@@ -87,7 +87,15 @@ SCHEMAS = {
     # A role is a separate term from the identity it qualifies.
     "SearchTerm": obj(text=S, at=_OFFSETS, says=S, filter=either(ref("Filter"), obj(roles=arr(S)))),
     "SearchMatch": obj(asked=S, **{"in": arr(S)}, optional={"identities": arr(obj(id=S, role=S))}),
-    "SearchItem": obj(**_ITEM, sound=B, optional={"unconfirmed": B}),
+    "SearchItem": obj(
+        **_ITEM,
+        sound=B,
+        optional={
+            "unconfirmed": B,
+            "transcript": enum("done", "no_speech", "waiting", "failed", "not_allowed")
+            | {"description": "Calls only. Only done matches has:transcript."},
+        },
+    ),
     "MessagePreview": obj(
         **_ITEM,
         sound=nullable(B),  # Redacted on encrypted messages.
@@ -124,6 +132,7 @@ SCHEMAS = {
         seconds=N,
         calls=I,
         matching=I,
+        transcribed=I | {"description": "Calls with words, counting duplicate receptions once."},
         matched=arr(ref("SearchMatch")),
         tags=arr(S),
         speakers=arr(_CALLER),

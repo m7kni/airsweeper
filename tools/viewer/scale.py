@@ -626,7 +626,7 @@ def measure_screens(
         try:
             with screens.client(dsn) as viewer:
                 viewer.get("/readyz").raise_for_status()
-                with load.during(dsn, name) if load else nullcontext() as gets:
+                with load.during(dsn, name, repeat=repeat) if load else nullcontext() as gets:
                     read = partial(screens.read, viewer, name, uid.hex, frames, gets)
                     cold = read()
                     if load and gets is not None:

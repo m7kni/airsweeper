@@ -225,20 +225,22 @@ def test_copy_order_before_store(seconds, start, expected):
         )
 
 
-def test_copy_order_after_store(postgres):
-    from airsweeper.listen_replace import Event, replace_reader
+def test_copy_order_after_store(postgres, tmp_path):
+    from tests.reader_results import Reading, publisher
 
     pg, _ = postgres
     pg.execute(leases.SCHEMA, prepare=False)
     replica.initialise(pg)
-    rid, uid = pg.execute("""INSERT INTO recording(uid,path,start,rate)
-        VALUES(gen_random_uuid(),'example','2026-01-01T00:00:00Z',48000) RETURNING id,uid""").fetchone()
-    (did,) = pg.execute(
-        "INSERT INTO decoder(name,version) VALUES('calls','a') RETURNING id"
-    ).fetchone()
+    publish = publisher(pg, tmp_path)
+    recording = {
+        "path": "example",
+        "uid": listen_store._key("recording", "example"),
+        "start": "2026-01-01T00:00:00Z",
+        "fs": 48000,
+    }
 
     def event(at, duration, flag):
-        return Event(
+        return Reading(
             listen_store._key("example", int(flag)),
             "dmr",
             "call",
@@ -246,8 +248,6 @@ def test_copy_order_after_store(postgres):
             HZ,
             {
                 "encrypted": int(flag),
-                "observed_encrypted": flag,
-                "observed_available": False,
                 "seconds": duration,
                 "slot": 1,
                 "status": "encrypted-skip" if flag else "unknown",
@@ -260,7 +260,8 @@ def test_copy_order_after_store(postgres):
             first, second = event(2, duration, True), event(start, 1, False)
             outcomes = []
             for pair in ((first, second), (second, first)):
-                replace_reader(pg, rid, did, pair)
+                publish("example", "calls", pair, recording=recording)
+                (uid,) = pg.execute("SELECT uid FROM recording").fetchone()
                 rows = mark_copies.correct(pg).get(uid, [])
                 outcomes.append([key for _, key, _, _ in rows])
             assert outcomes == ([[second.event_key]] * 2 if start == 2 else [[], []])

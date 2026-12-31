@@ -385,7 +385,14 @@ async def _quietest(conn: AsyncConnection, groups: list[list[int]]) -> list[int]
 
 async def bounds(conn: AsyncConnection, match: Match) -> tuple[Place, datetime] | None:
     """The first place of the list and the earliest time in it, or None without any item."""
-    first, newest = await paging.times(conn)
+    if "transcript" in match.filter.has:
+        row = await (
+            await conn.execute("SELECT min(t),max(t) FROM event WHERE kind='call'")
+        ).fetchone()
+        assert row
+        first, newest = row
+    else:
+        first, newest = await paging.times(conn)
     if first is None or newest is None:
         return None
     given = match.filter

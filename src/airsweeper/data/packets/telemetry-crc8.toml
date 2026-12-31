@@ -1,5 +1,7 @@
 # Measured chip rate. Listen checks the separation of the two tones before framing.
 name = "Telemetry"
+carrier_chips = 40
+preamble_pairs = 16
 baud = 2420.25
 tolerance = 0.01
 widths_hz = [45000, 140000]

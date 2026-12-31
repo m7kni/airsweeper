@@ -37,6 +37,7 @@ Meaning orders groups of identical text by relevance. **Hybrid ranking** combine
 | `snr>=30`, `level:-70..-60`, `width>12.5kHz`, `length<5s` | Ranges of numbers |
 | `on:2025-10-26`, `from:2025-10-26T20:00`, `to:...` | Times, in London unless they name a zone |
 | `tag:wrong`, `has:note`, `note:kettle` | The owner's own edits |
+| `has:transcript` | Clear calls with words from at least one finished transcript |
 | `opcode:4`, `field.header.length:12` | A decoder's own field with exactly this value |
 | `routine:yes` | Routine control frames too |
 
@@ -60,6 +61,14 @@ A bare field name works if no filter has that name. `field.` in front always mea
 - A correction by the owner is found by its value, both as a word and as the field that it corrects.
 - Names, tags, notes and corrections are always read from the owner's edits, in both modes. A new or changed one is found at once, and an old one is not. The search rows hold copies of some of them, but a search never uses those.
 - A routine frame gets its search row at the worker's next look after its first edit. Until then a search finds the frame by its identities and by the edit, but not by the words of its type.
+
+## Calls with words
+
+Use `has:transcript` or the JSON filter `{"has":["transcript"]}` for search and conversations. A conversation matches when one call fits. Its `transcribed` count covers the whole conversation and counts duplicate receptions once.
+
+On a search result for a call, `transcript` is `done` when it has words. Only this state matches. The other states are `no_speech`, `waiting`, `failed` and `not_allowed`. Encrypted calls and calls too short for reliable words are `not_allowed`. The state contains no text.
+
+Keep the page `marker` for counts and arrivals. With this filter, a call that gets its first words after the first page stays out of later pages and the count. Arrivals include it even if the recording was already there. Conversation arrivals count each conversation that got such a call once. Start a fresh list to see the new matches.
 
 ## Historical calls
 
