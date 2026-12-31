@@ -193,15 +193,26 @@ def main(argv=None):
     if _disabled() or not _endpoint():
         parser.error("enable an OTLP metrics endpoint on the relay")
     failed = False
+    deferred = set()
     for path in sorted(args.directory.glob("*.gauge")):
         if not re.fullmatch(r"[0-9]{19}-[a-f0-9]{16}\.gauge", path.name):
             continue
         try:
             row = _read(path)
-            if not _valid(row) or row["node"] not in args.node or not _export(row):
+            if not _valid(row) or row["node"] not in args.node:
+                failed = True
+                continue
+            node = row["node"]
+            if node in deferred:
+                continue
+            # Machine gauges share a series across plans. Only advance this
+            # node once both delivery and removal of the older file succeed.
+            deferred.add(node)
+            if not _export(row):
                 failed = True
                 continue
             path.unlink()
+            deferred.remove(node)
         except (*_ERRORS, RecursionError):
             failed = True
     return int(failed)

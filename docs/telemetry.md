@@ -91,7 +91,7 @@ On one trusted machine with the `otel` extra and the metrics endpoint configured
 python -m airsweeper.job_snapshots ./gauges --node gold --node green
 ```
 
-The relay keeps the observation time and node. Keep clocks in sync and relay often enough for the receiver to accept old samples. It removes files after a successful export. A non-zero exit means some files may need attention. Check access, approved aliases and delivery before retrying. A crash after delivery but before removal can repeat a gauge at the same timestamp. These are absolute readings, not increments. The relay was checked with invented snapshots and a local receiver.
+The relay keeps the observation time and node. Keep clocks in sync and relay often enough for the receiver to accept old samples. It removes files after a successful export. If export or removal fails, the relay leaves that file and later snapshots from the same node for the next run. This applies across plans because they share machine readings. Other approved nodes continue. A non-zero exit means some files may need attention. Check access, approved aliases and delivery before retrying. A crash after delivery but before removal can repeat a gauge at the same timestamp. These are absolute readings, not increments. The relay was checked with invented snapshots and a local receiver.
 
 ## Follow live radio
 
