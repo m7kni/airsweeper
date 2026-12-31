@@ -170,6 +170,124 @@ def test_edit_and_snooze_keep_history_without_replaying_matches(world: World) ->
     assert resumed["unread"]["items"][1:] == old["unread"]["items"]
 
 
+def _alert_with_pending(world: World, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setattr(
+        jobs, "settings", replace(world.settings, alert_webhook="http://127.0.0.1/digest")
+    )
+    key = follow(client, {"kinds": ["message"]}).rsplit("/", 1)[1]
+    enable(client, follow=key)
+    world.load("first", ("paper lantern", 1))
+    catch_up(world)
+    first = inbox(client)["Lamp"]
+    post(client, f"/{key}/seen", {"marker": first["unread"]["marker"]})
+    post(client, f"/{key}/snooze", {"minutes": 60, "revision": first["revision"]})
+    # Let the snooze expire without sleeping. A later match can now be pending.
+    world.pg.execute(
+        "UPDATE viewer.follow SET alert=alert || jsonb_build_object('snoozed_until',now()-interval '1 minute')"
+        " WHERE id=%s",
+        (key,),
+    )
+    world.load("second", ("blue lantern", 2))
+    catch_up(world)
+    return key
+
+
+def _pending(world: World, key: str) -> tuple[int, list[tuple[str, bool]]]:
+    [(count,)] = world.pg.execute(
+        "SELECT pending FROM viewer.follow WHERE id=%s", (key,)
+    ).fetchall()
+    calls = world.pg.execute(
+        "SELECT key,waiting FROM viewer.alert_call WHERE follow=%s ORDER BY key", (key,)
+    ).fetchall()
+    return count, calls
+
+
+@pytest.mark.parametrize("checked", [True, False], ids=["checked", "legacy"])
+def test_alert_off_preserves_history(
+    world: World, monkeypatch: pytest.MonkeyPatch, checked: bool
+) -> None:
+    client = world.browser()
+    key = _alert_with_pending(world, client, monkeypatch)
+    before = inbox(client)["Lamp"]
+    assert before["listed"] and before["enabled"]
+    assert before["seen"]["count"] == before["unread"]["count"] == 1
+    item = before["unread"]["items"][0]["key"]
+    assert _pending(world, key) == (1, [(item, True)])
+    receipts = "SELECT ref FROM viewer.alert_key WHERE follow=%s ORDER BY ref"
+    history = world.pg.execute(receipts, (key,)).fetchall()
+    assert history
+    if checked:
+        path = f"/{key}/off-if-current"
+        draft = {"revision": before["revision"]}
+        for headers, status, code in (
+            ({"Origin": "http://elsewhere.invalid"}, 403, "foreign_origin"),
+            ({"Content-Type": "text/plain"}, 415, "not_json"),
+        ):
+            forbidden = client.post(ROOT + path, headers=headers, json=draft)
+            assert forbidden.status_code == status and forbidden.json()["error"]["code"] == code
+        token = world.folder / "reader.key"
+        token.touch(mode=0o600)
+        token.write_text("r" * 40)
+        with world.config.open("a") as config_file:
+            config_file.write("[viewer.auth]\nmode='token'\nreader_token_file='reader.key'\n")
+        world.settings = resolve(config(world.config).viewer, world.folder)
+        reader = world.browser()
+        reader.headers["Authorization"] = "Bearer " + "r" * 40
+        assert inbox(reader)["Lamp"] == before
+        assert post(reader, path, draft, 403)["error"]["code"] == "owner_required"
+        assert inbox(client)["Lamp"] == before and _pending(world, key) == (1, [(item, True)])
+        assert post(client, path, draft) == {}
+    else:
+        assert post(client, f"/{key}/off", {}) == {}
+    after = inbox(client)["Lamp"]
+    assert after["revision"] != before["revision"]
+    assert after == before | {"enabled": False, "revision": after["revision"]}
+    assert client.get(FOLLOWS).json()["follows"] == [{"id": key, "name": "Lamp"}]
+    assert _pending(world, key) == (0, [(item, False)])
+    assert world.pg.execute(receipts, (key,)).fetchall() == history
+    assert world.pg.execute(
+        "SELECT alert ? 'snoozed_until' FROM viewer.follow WHERE id=%s", (key,)
+    ).fetchone() == (False,)
+
+
+def test_alert_off_if_current_rejects_changed_or_missing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = world.browser()
+    key = _alert_with_pending(world, client, monkeypatch)
+    before = inbox(client)["Lamp"]
+    pending = _pending(world, key)
+    assert pending == (1, [(before["unread"]["items"][0]["key"], True)])
+    path = f"/{key}/off-if-current"
+    assert post(client, path, {}, 409)["error"]["code"] == "stale_preview"
+    assert inbox(client)["Lamp"] == before and _pending(world, key) == pending
+
+    # A competing edit holds the row while the request still has the old revision.
+    with ThreadPoolExecutor(1) as pool:
+        with world.pg.transaction():
+            world.pg.execute(
+                """UPDATE viewer.follow SET alert=alert || '{"when":"word","word":"beacon"}'
+                WHERE id=%s""",
+                (key,),
+            )
+            result = pool.submit(post, client, path, {"revision": before["revision"]}, 409)
+            end = monotonic() + 4
+            while not world.pg.execute(
+                "SELECT 1 FROM pg_locks WHERE NOT granted AND %s=ANY(pg_blocking_pids(pid))",
+                (world.pg.info.backend_pid,),
+            ).fetchone():
+                assert not result.done() and monotonic() < end, (
+                    "the write did not wait for the edit"
+                )
+                sleep(0.02)
+        assert result.result(timeout=15)["error"]["code"] == "stale_preview"
+
+    after = inbox(client)["Lamp"]
+    assert after["revision"] != before["revision"]
+    assert after == before | {"revision": after["revision"], "when": "word", "word": "beacon"}
+    assert _pending(world, key) == pending
+
+
 def test_plain_words_find_public_edits_on_encrypted_calls(world: World) -> None:
     client = world.browser()
     public: dict = {"name": "Public", "search": {"q": "orchard spindle plum"}}
