@@ -40,6 +40,7 @@ class Program:
     expected_version: str = ""
     downloads: tuple[Download, ...] = ()
     terms: str = ""
+    prefer_extra: bool = False
 
     @property
     def download(self) -> Download | None:
@@ -158,6 +159,7 @@ PROGRAMS = {
             ),
             ("-V",),
             r"rtl_433 version ",
+            prefer_extra=True,
         ),
         Program("rs41mod", _packet("rs41"), location="sonde"),
         Program("dfm09mod", _packet("dfm"), location="sonde"),
@@ -351,11 +353,11 @@ def extra_state(item: Program) -> str:
 
 
 def _prefer_extra(item: Program, installed: str | None) -> bool:
-    return not installed or os.getenv(_override(item)) == "1"
+    return not installed or item.prefer_extra or os.getenv(_override(item)) == "1"
 
 
 def find(name: str, *, path: str | None = None, readable_script: bool = False) -> str | None:
-    """Keep installed precedence unless the operator opts into a usable extra copy."""
+    """Prefer a usable extra for rtl_433 or when the operator opts in."""
     item = PROGRAMS.get(name)
     if not item:
         return which(name, path=path)
@@ -383,7 +385,7 @@ def inventory(*, extras_only: bool = False) -> dict:
     rows = []
     for name, item in sorted(PROGRAMS.items()):
         extra, state, receipt = _extra(item, True)
-        if extras_only and not item.reason and state == "missing":
+        if extras_only and not (item.reason or item.prefer_extra) and state == "missing":
             continue
         installed = _installed(
             PROGRAMS["python3"] if item.location == "module" else item, None, True
@@ -429,7 +431,7 @@ def inventory(*, extras_only: bool = False) -> dict:
                 "reason": item.reason or None,
                 "terms": item.terms or None,
                 "download_available": item.download is not None,
-                "override": None if item.location == "kit" else override,
+                "override": None if item.location == "kit" or item.prefer_extra else override,
                 "local_kit": item.location == "kit",
                 "action": action,
             }

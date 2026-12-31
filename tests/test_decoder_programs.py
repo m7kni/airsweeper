@@ -169,6 +169,18 @@ def test_elf_library_check_without_running_the_binary(tmp_path):
     assert row["extra_state"] == "missing_library" and row["source"] == "missing"
 
 
+def test_list_does_not_attribute_installed_version_to_unlabelled_extra(tmp_path):
+    _tool(tmp_path, "rtl_433", 'echo "rtl_433 version 91.2 inputs file" >&2')
+    row = _inventory(_command(tmp_path, "list", "--json"))["rtl_433"]
+    assert (row["source"], row["version"]) == ("installed", "91.2")
+    extras = tmp_path / "extras"
+    extras.mkdir()
+    _tool(extras, "rtl_433", 'echo "rtl_433 version 92.3" >&2')
+    row = _inventory(_command(tmp_path, "list", "--json"))["rtl_433"]
+    assert row["source"] == "extra" and row["version"] is None
+    assert row["override"] is None
+
+
 def test_sensor_reader_prefers_ready_extra_rtl_433(tmp_path, monkeypatch):
     import numpy as np
 
