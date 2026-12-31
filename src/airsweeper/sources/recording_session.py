@@ -182,6 +182,7 @@ class RecordingSession(Iterator[IQChunk]):
         # Two triggers can share the same first sample while history fills.
         data = self._part.with_name(f"{name}_{self._part.stem}.sigmf-data")
         self._part.rename(data)
+        reductions = self._config.reductions
         meta = sigmf.Meta(
             name=data.stem,
             format="cf32_le",
@@ -191,7 +192,12 @@ class RecordingSession(Iterator[IQChunk]):
             start=start.isoformat(),
             file=data.name,
             radio=self._label,
-            gain=self._config.gain,
+            gain=self._config.gain if reductions is None else None,
+            rf_chain=(
+                {"gains": reductions.stages(), "agc": reductions.ifgr is None}
+                if reductions is not None
+                else None
+            ),
             dropped=0 if self._synthetic else None,
             synthetic=self._synthetic,
         )

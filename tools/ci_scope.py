@@ -130,6 +130,7 @@ BENCH = {
     "packet_rules",
     "packet_spec",
     "packs",
+    "reductions",
     "sigmf",
     "slicing",
     "storage",

@@ -143,11 +143,11 @@ def test_worker_stream_gain_readback(play: tuple[config.Radio, np.ndarray]) -> N
     with closing(sources.open_source(radio)) as source:
         info = source.describe()
         assert info.rsp_model == "RSPduo" and info.rsp_hiz is False and not info.gains
-        with pytest.raises(sources.SourceError, match="rfgr = 0 and ifgr = 40"):
+        with pytest.raises(sources.SourceError, match=r"gains = \{ rfgr = 0, ifgr = 40 \}"):
             source.start(replace(TUNING, gain=10.8))
         stream = source.start(replace(TUNING, reductions=Reductions(6, 21)))
         assert next(stream).config.reductions == Reductions(6, 21)
-        with pytest.raises(sources.SourceError, match="rfgr = 0 and ifgr = 40"):
+        with pytest.raises(sources.SourceError, match=r"gains = \{ rfgr = 0, ifgr = 40 \}"):
             stream.set_gain(18.1)
         stream.retune(70_000_000)
         sdrplay.set_reductions(stream, Reductions(9, 59))

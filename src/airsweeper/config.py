@@ -10,6 +10,9 @@ from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Any, Union, get_args, get_origin, get_type_hints
 
+from airsweeper.reductions import GAIN_ERROR as SDRPLAY_GAIN_ERROR
+from airsweeper.reductions import Reductions, configured
+
 
 class ConfigError(ValueError):
     pass
@@ -390,11 +393,12 @@ def _check(config: Config) -> None:
         _check_gain(plan.gain, {"", "auto"})
 
 
-SDRPLAY_GAIN_ERROR = (
-    "SDRplay does not accept a single numeric gain. Remove it and start with "
-    "gains = { rfgr = 0, ifgr = 40 } on the radio (RF step and IF reduction in dB). "
-    "With IF AGC, omit ifgr."
-)
+def sdrplay_reductions(radio: Radio) -> Reductions:
+    """Resolve manual stages or IF AGC, leaving model and band checks to the driver."""
+    try:
+        return configured(radio.gains, agc=bool(radio.agc))
+    except ValueError as error:
+        raise ConfigError(f"radio {radio.label}: {error}") from error
 
 
 def is_sdrplay(radio: Radio) -> bool:
@@ -456,16 +460,7 @@ def _check_front_end(radio: Radio) -> None:
     if radio.bias_t:
         raise ConfigError(f"{where}: keep antenna power off (bias_t=false)")
     if radio.driver == "sdrplay":
-        if radio.agc and radio.gains.keys() - {"rfgr"}:
-            raise ConfigError(f"{where}: IF AGC allows only rfgr, not fixed ifgr")
-        if not radio.agc and radio.gains and set(radio.gains) != {"rfgr", "ifgr"}:
-            raise ConfigError(f"{where}: set both rfgr and ifgr gain reductions")
-        if (step := radio.gains.get("rfgr")) is not None and (not step.is_integer() or step < 0):
-            raise ConfigError(f"{where}: rfgr must be a non-negative integer step")
-        if (db := radio.gains.get("ifgr")) is not None and (
-            not db.is_integer() or not 20 <= db <= 59
-        ):
-            raise ConfigError(f"{where}: ifgr must be a whole number from 20 to 59 dB")
+        sdrplay_reductions(radio)
         if radio.device_args.get("mode") == "DT":
             if radio.rate_hz > 2_000_000 or (radio.bandwidth_hz or 0) > 1_536_000:
                 raise ConfigError(f"{where}: above 2 MS/s or 1.536 MHz use one tuner (mode ST)")

@@ -3,7 +3,11 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-GAIN_ERROR = "SDRplay does not accept numeric gain. Set rfgr = 0 and ifgr = 40 to start."
+GAIN_ERROR = (
+    "SDRplay does not accept a single numeric gain. Remove it and start with "
+    "gains = { rfgr = 0, ifgr = 40 } on the radio (RF step and IF reduction in dB). "
+    "With IF AGC, omit ifgr."
+)
 IF_MIN, IF_MAX = 20, 59
 
 # SDRplay API specification 3.15 section 5, pp. 38-39. Upper edge (MHz),

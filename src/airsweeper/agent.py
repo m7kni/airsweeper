@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from airsweeper.config import Radio, check_sdrplay_gain, is_sdrplay
+from airsweeper.config import Radio, check_sdrplay_gain, is_sdrplay, sdrplay_reductions
 
 if TYPE_CHECKING:
     from airsweeper.agent_pool import Pool
@@ -34,8 +34,7 @@ def _agent_radio(radio: Radio) -> Radio:
     check_sdrplay_gain(radio, radio.gain)
     if not is_sdrplay(radio):
         return radio
-    defaults = {"rfgr": 0.0} if radio.agc else {"rfgr": 0.0, "ifgr": 40.0}
-    return replace(radio, gains=radio.gains or defaults, bias_t=False)
+    return replace(radio, gains=sdrplay_reductions(radio).stages(), bias_t=False)
 
 
 def _watchlist(path: Path, pool: Pool) -> Watchlist:
