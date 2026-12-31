@@ -9,7 +9,6 @@ from collections.abc import Generator, Sequence
 from compression import zstd
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import datetime, timedelta
 from hashlib import sha512
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -125,13 +124,9 @@ def _clips(folder: Folder, catalogue: Catalogue, meta: Meta, stage: Path) -> lis
         # Leave transition room and keep even thin lines wide enough for a listener.
         guard = max(2000, width // 10, (24_001 - width) // 2)
         for start, stop in _windows(meta, row["spans"]):
-            # cut() measures from the first stored sample. Earlier gaps move its UTC origin.
-            first = round(start * meta.rate_hz)
-            lost = sum(count for at, count in meta.gaps if at <= first)
-            origin = datetime.fromisoformat(meta.start) + timedelta(seconds=lost / meta.rate_hz)
             made = maintain.cut(
                 folder,
-                replace(meta, start=origin.isoformat()),
+                meta,
                 low - guard,
                 high + guard,
                 stage,

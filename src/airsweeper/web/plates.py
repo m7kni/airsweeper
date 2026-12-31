@@ -7,7 +7,6 @@ import json
 import struct
 import wave
 import zlib
-from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -84,7 +83,7 @@ def render(
         return {}
     base = samples * np.exp(-2j * np.pi * delta / rate * np.arange(samples.size))
     iq = resample_poly(base, 1, step) if step > 1 else base
-    stamp = (datetime.fromisoformat(meta.start) + timedelta(seconds=start / rate)).isoformat()
+    stamp = meta.utc_at(start).isoformat()
     info = {
         "global": {"core:datatype": "ci16_le", "core:sample_rate": output, "core:version": "1.0.0"},
         "captures": [{"core:sample_start": 0, "core:frequency": hz, "core:datetime": stamp}],
@@ -105,9 +104,7 @@ def render(
         "burst": (".png", plot(burst, 128, 512)),
     }
     if length < len(iq):
-        info["captures"][0]["core:datetime"] = (
-            datetime.fromisoformat(stamp) + timedelta(seconds=peak / output)
-        ).isoformat()
+        info["captures"][0]["core:datetime"] = meta.utc_at(start + peak * step).isoformat()
         files["clip"] = (".sigmf-data", data[4 * peak : 4 * (peak + length)])
         files["clipmeta"] = (".sigmf-meta", json.dumps(info).encode())
     details["burst_ms"] = round(length * 1000 / output, 2)

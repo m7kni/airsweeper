@@ -9,7 +9,6 @@ import re
 import shutil
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
-from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -260,10 +259,15 @@ def cut(
         name = f"{meta.name}_clip_{clip_number:06d}"
     first, last = round(start * meta.rate_hz), round((start + length) * meta.rate_hz)
     placed = sum(count for _, count in meta.gaps) == meta.dropped
-    inside = [(at - first, count) for at, count in meta.gaps if first < at < last]
-    began = datetime.fromisoformat(meta.start) + timedelta(seconds=first / meta.rate_hz)
+    began = meta.utc_at(first)
     with Reader(folder.recordings, meta) as reader:
         mixer = _MixDown(meta.rate_hz, centre - meta.centre_hz, high_hz - low_hz)
+        gaps: dict[int, int] = {}
+        for at, count in meta.gaps:
+            if first < at < last:
+                # The first output sample precedes every in-window gap, even after rounding.
+                index = max(1, (at - first) // mixer.step)
+                gaps[index] = gaps.get(index, 0) + max(1, count // mixer.step)
         made = replace(
             meta,
             name=name,
@@ -280,8 +284,8 @@ def cut(
             rf_chain=None,
             global_index=None,
             # with a loss whose place is not known, nobody can say whether this part is whole
-            dropped=sum(n for _, n in inside) // mixer.step if placed else None,
-            gaps=tuple((at // mixer.step, count // mixer.step) for at, count in inside),
+            dropped=sum(gaps.values()) if placed else None,
+            gaps=tuple(sorted(gaps.items())),
         )
         block = mixer.block(BLOCK_S)
         written = 0
