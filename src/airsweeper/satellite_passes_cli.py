@@ -210,8 +210,9 @@ def _capture(
     duration = event.end - (event.start if simulate else max(time.time(), event.start))
     if duration < 1:
         raise PassError("pass ended before capture could start")
+    wanted = round(rate * duration)
     sample_bytes = 2 * sigmf.DTYPES[info.format].itemsize
-    if ceil(rate * duration) * sample_bytes > shutil.disk_usage(folder).free:
+    if wanted * sample_bytes > shutil.disk_usage(folder).free:
         raise PassError("insufficient free space for the pass")
     gain = float(radio.gain) if radio.gain != "auto" else info.gains[len(info.gains) // 2]
     if not isfinite(gain):
@@ -223,6 +224,8 @@ def _capture(
         start = datetime.fromtimestamp(event.start, UTC) if simulate else got.start
         if got.gaps or got.dropped:
             raise PassError("capture had known sample loss; no pass recording was published")
+        if got.samples != wanted:
+            raise PassError("capture did not return the requested sample count")
         if draft.stat().st_size != got.samples * sample_bytes:
             raise PassError("capture byte count did not match the sample count")
         links = [event.link(start.timestamp(), got.samples // rate)]
