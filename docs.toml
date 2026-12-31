@@ -30,6 +30,9 @@ Settings = "configuration.md"
 "Recover accepted results" = "acceptance-export.md"
 
 [[site.nav]]
+"Remote harvest workers" = "remote-harvest.md"
+
+[[site.nav]]
 "Preview a SondeHub handoff" = "sondehub-operations.md"
 
 [[site.nav]]
