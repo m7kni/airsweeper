@@ -1067,6 +1067,8 @@ airsweeper listen packet trial.toml burst.sigmf-meta
 
 Supply one centred SigMF recording with no known gaps and at most four million samples. Keep the rule within 16 KiB. The command reads the whole file as one channel. It prints JSON with the number of framed bursts, distinct complete check trials, matches and certainty. It saves no packet, changes no installed rule and writes no catalogue or listen rows.
 
+The two commands above also accept the version 2 rules below. Invalid rules are rejected before the recording is opened. A sample rate outside the rule's range is an error.
+
 For a different 2-FSK layout, try this version 2 rule. It uses a plain alternating lead and a plain sync word, then reads the body most significant bit first. Supply at least ten samples per three symbols and at most 1024 samples per symbol.
 
 ```toml
@@ -1093,9 +1095,71 @@ check = "CMS"
 
 Omit `check` for an unchecked body. The CRC choices are `MAXIM-DOW`, `CMS`, `UMTS`, `ARC` and `IBM-3740-LE`. The last two send the low byte first. Use `check_start` to exclude leading bytes from the check. All offsets start at zero after sync. `sum8` tests the low byte of the sum but cannot establish a decode.
 
-The optional `facts` above are the only public fields. Put `repeats = 3` before `[body]` to require three equal bodies. Add `private_bits = [0, 8]` there to compare just the first byte of equal-length bodies. The end bit is exclusive. These values stay in memory and never appear in the summary.
+The optional `facts` above are the only public fields. Put `repeats = 3` before `[body]` to require three equal bodies. Add `private_bits = [0, 8]` there to compare just the first byte of equal-length bodies. The end bit is exclusive. These values stay in memory and never appear in the summary. Framed bursts can count even when their check fails. Trials and matches are counted before the repeat filter, so they need not equal the burst count. `facts` appears only when a burst is accepted.
+
+The version 2 `2-fsk` rule uses these top-level settings. Unless a default is shown, the setting is required. Bounds are inclusive unless stated otherwise.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `version` | - | `2`. |
+| `format` | - | `"2-fsk"`. |
+| `baud` | - | Integer symbol rate from `100` to `1000000`. |
+| `deviation_hz` | - | Two increasing integer bounds from `1` to `baud`; measured deviation must be strictly between them. |
+| `max_offset_hz` | - | Integer from `0` to `baud`. |
+| `burst_symbols` | - | Two increasing integer bounds from `1` to `4096`. Every allowed frame must fit strictly inside them. |
+| `preamble_symbols` | - | Two increasing integer bounds from `16` to `1024` for the alternating lead. |
+| `missed_transitions` | - | Integer from `0` to one quarter of the lower preamble bound, rounded down. |
+| `sync` | - | Exact sync as 2 to 16 hexadecimal octets. |
+| `lengths` | - | For a length-prefixed body, 1 to 255 permitted total sizes, each at most `255` octets. Omit for a fixed body. |
+| `repeats` | `1` | Number of matching bodies required, from `1` to `32`. |
+| `private_bits` | omitted | Half-open bit range within every allowed body. Requires `repeats` greater than `1`. |
+| `facts` | `[]` | Up to two entries, chosen from `"symbol_rate"` and `"octets"`. |
+
+The `[body]` settings describe the bytes after sync. Set exactly one of `octets` and `length_octet`.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `octets` | - | Fixed total body size, at most `255`, including the check. |
+| `length_octet` | - | Zero-based position of the non-zero length byte, from `0` to `254`. |
+| `extra_octets` | `0` | Integer up to `255` added to the length byte. For a length-prefixed body it must exceed `length_octet`; omit for a fixed body. |
+| `coding` | `"nrz"` | `"nrz"` or `"manchester"`. |
+| `whitening` | `"none"` | `"none"` or `"pn9"`. |
+| `check` | `"none"` | `"none"`, `"sum8"`, `"MAXIM-DOW"`, `"CMS"`, `"UMTS"`, `"ARC"` or `"IBM-3740-LE"`. |
+| `check_start` | `0` | Zero-based first protected octet, up to `255`. A non-zero value requires a check. |
+
+A body must include its length byte, if used. If it has a check, it must include at least one octet from `check_start` before the terminal check. Each allowed length must also exceed `extra_octets`.
 
 For pulse gaps, add `version = 2` and `format = "ppm"` to the [pulse example](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/data/packets/ppm-24.toml). Durations are in microseconds. The count is of matching trains, not rows. For a repeated header, take the [coherent example](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/data/packets/repeated-fsk-header.toml), replace `widths_hz` with `version = 2` and add `format = "coherent-header"`. The count excludes the first occurrence. Both formats measure repetition only.
+
+All settings in these two version 2 formats are required. For `ppm`, use integers and a sample rate no greater than `4000000` samples/s, with at least four samples in the shorter of `high` and `short`.
+
+| Setting | Meaning |
+| --- | --- |
+| `version` | `2`. |
+| `format` | `"ppm"`. |
+| `bits` | Bits per row, from `8` to `128`. |
+| `repeats` | Matching rows per train, from `2` to `32`. |
+| `high` | Pulse duration from `100` to `5000` microseconds. |
+| `short` | Short gap duration, at least `100` microseconds. |
+| `long` | Long gap duration. |
+| `separator` | Gap between rows. |
+| `tolerance` | Gap tolerance, at least `1` and less than `short`. |
+
+The timings must satisfy `short + 2 * tolerance < long` and `long + tolerance < 0.77 * separator <= 7700`. Each matching row must contain both short and long gaps.
+
+For `coherent-header`, the recording rate must be at least twice the largest configured rate and at most `4000000` samples/s.
+
+| Setting | Meaning |
+| --- | --- |
+| `version` | `2`. |
+| `format` | `"coherent-header"`. |
+| `rates` | One or two symbol rates from `20000` to `200000` baud. |
+| `tolerance` | Fractional clock tolerance greater than `0` and at most `0.05`. |
+| `preamble` | Even number of alternating symbols from `16` to `128`. |
+| `octets` | Header size from `4` to `32` octets. |
+| `repeat_errors` | Maximum differing bits in matching headers, from `0` to `octets`. |
+
+Each header is compared with up to 16 preceding headers. A repeated header counts once for each occurrence that matches a predecessor.
 
 No framing match gives `UNKNOWN`. Framing alone gives `MEASURED`. Only a verified CRC without a repeat filter can reach `DECODED`, using the distinct-trial test below. Even a 16-bit CRC receives credit for only eight bits. That result applies to the format in this file only, not to individual packets or a wider recording. Choose the rule before testing on a fresh recording. Trying different rules on the same data invalidates the single-test probability bound. The CLI checks used synthetic recordings only.
 
