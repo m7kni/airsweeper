@@ -1,4 +1,4 @@
-"""Control the registered radios through the viewer's normal edit boundary."""
+"""Show local service status and control registered radios and viewer jobs."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import os
 from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
+from time import monotonic
 
 from psycopg import errors
 from starlette.requests import Request
@@ -14,6 +15,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from airsweeper import duo_control
+from airsweeper.decoder_programs import inventory
 from airsweeper.heartbeats import Capabilities, Heartbeat, Registration
 from airsweeper.viewer import operations, redecode
 from airsweeper.viewer.api.changes import body, tables
@@ -162,7 +164,55 @@ async def change(request: Request) -> JSONResponse:
     return JSONResponse({"accepted": True})
 
 
+def _decoder_report() -> dict:
+    # Keep only the public installation facts. In particular, never send a local version receipt.
+    fields = ("program", "readers", "source", "extra_state", "local_kit", "action")
+    programs = []
+    for row in inventory(extras_only=True, probe=False)["programs"]:
+        public = {key: row[key] for key in fields}
+        if row["local_kit"]:
+            public["action"] = (
+                "See the extra decoder guide. Starting the service requires separate, "
+                "explicit licence acceptance."
+            )
+        elif row["extra_state"] == "ready" and row["source"] == "installed":
+            public["action"] = "See the extra decoder guide to prefer the extra copy."
+        programs.append(public)
+    return {"programs": programs}
+
+
+class _DecoderReport:
+    """Share one off-loop inspection per viewer, even when the last caller disconnects."""
+
+    task: asyncio.Task[dict] | None = None
+    expires = 0.0
+
+    async def _load(self) -> dict:
+        try:
+            return await asyncio.to_thread(_decoder_report)
+        finally:
+            self.expires = monotonic() + 15
+
+    async def get(self) -> dict:
+        task = self.task
+        if task is None or (task.done() and monotonic() >= self.expires):
+            self.task = task = asyncio.create_task(self._load())
+        return await asyncio.shield(task)
+
+
+async def decoders(request: Request) -> JSONResponse:
+    """Show extra decoder installation state on this viewer for the owner only."""
+    if request.query_params:
+        raise Problem("bad_parameters", "Decoder status takes no parameters.")
+    state = request.app.state
+    report = getattr(state, "decoder_report", None)
+    if report is None:
+        state.decoder_report = report = _DecoderReport()
+    return JSONResponse(await report.get(), headers={"cache-control": "no-store"})
+
+
 routes = [
+    Route("/operations/decoders", decoders),
     Route("/operations/radios", fleet),
     Route("/operations/radios", assign, methods=["POST"]),
     Route("/operations/duo", assign_duo, methods=["POST"]),

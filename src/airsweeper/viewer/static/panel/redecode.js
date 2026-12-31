@@ -3,6 +3,7 @@ import { get, send } from "../core/api.js";
 import { nextChange, version } from "../core/events.js";
 import { h, styles } from "../core/dom.js";
 import { apply, publicItem } from "../core/editing.js";
+import { extraDecoders } from "../core/extra-decoders.js";
 import { button } from "../core/parts.js";
 import { full } from "../core/time.js";
 import { about, words } from "./shared/item.js";
@@ -185,6 +186,7 @@ function form(item, path, state, signal) {
     state.clips.length > 1 && label("Samples", clip),
     h("div", { class: "interval" }, label("Start (ms)", start), label("End (ms)", end), label("Offset (Hz)", offset)),
     h("div", { class: "interval" }, label("Decoder", decoder), label("Mode", mode), label("Listen", audio)),
+    extraDecoders(signal, "viewer-flex", "FLEX extra decoder status"),
     h("div", { class: "acts" }, run, play), progress, note, history, result, preview);
   show(state);
   const active = state.runs.find((one) => ["running", "waiting"].includes(one.state));
