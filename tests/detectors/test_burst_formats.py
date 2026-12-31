@@ -15,7 +15,7 @@ from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ
 from airsweeper.synth.burst_formats import framed, pairs, ppm
-from tests.harness import assert_named, evidence
+from tests.harness import assert_named, evidence, one
 
 
 @pytest.mark.parametrize("format_id", BurstFormats.types)
@@ -26,6 +26,15 @@ def test_format_certainty(format_id: str) -> None:
     found = evidence(observed, format_id)
     assert found and found.certainty == expected
     assert not found.facts and not found.content
+
+
+@pytest.mark.parametrize("mode", ["ppm-24", "ppm-36"])
+def test_noisy_ppm_at_the_low_channel_rate(mode: str) -> None:
+    # A 2 MS/s sweep cuts these narrow signals at 25 kS/s. One seed is a matter of luck.
+    seeds = range(200, 212)
+    runs = [one(mode, 15, seed=n, detectors=["burst-formats"], rate_hz=2_000_000) for n in seeds]
+    found = [hit is not None and hit.named.type == mode for hit, _ in runs]
+    assert sum(found) >= 9, f"{sum(found)} of {len(found)}"
 
 
 def measure(iq: IQ, rate: int, width: int) -> list[str]:
