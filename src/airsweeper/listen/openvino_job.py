@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import os
+import secrets
 import struct
 import subprocess
 import sys
@@ -254,13 +255,32 @@ def _key(job):
     return job.model, job.event, job.mp3
 
 
-async def _batch(
-    pg, backend: SpeechBackend[queue.Job, _Responses], jobs, report, args, retries, done
-):
+@dataclass
+class _Progress:
+    retries: Retries[tuple[str, int, str]]
+    done: int = 0
+
+
+async def _wait_for_lock():
+    print("Transcription queue locked; retrying shortly", file=sys.stderr, flush=True)
+    await asyncio.sleep(0.5 + secrets.randbelow(500) / 1000)
+
+
+async def _save(pg, job, version, text, segments, failure, *, backend="openvino"):
+    # Stay inside the session claim. Each save opens a fresh transaction and
+    # rechecks the job, so a rolled-back insert never costs another inference.
+    while True:
+        try:
+            return queue.save(pg, job, version, text, segments, failure, backend=backend)
+        except psycopg.errors.LockNotAvailable:
+            await _wait_for_lock()
+
+
+async def _batch(pg, backend: SpeechBackend[queue.Job, _Responses], jobs, report, args, progress):
     for job in jobs:
         if job.reuse:
             with queue.claim(pg, job, 30) as owned:
-                if owned and queue.save(pg, job, "", None, [], None):
+                if owned and await _save(pg, job, "", None, [], None):
                     report["copies"] += 1
     refresh = time.monotonic() + 60
     async with aclosing(backend.read([job for job in jobs if not job.reuse], None)) as results:
@@ -276,14 +296,15 @@ async def _batch(
                 ):
                     report[failure] += 1
             if not args.check:
-                if queue.save(
+                if await _save(
                     pg, job, VERSIONS[args.backend], text, segments, failure, backend=args.backend
                 ):
                     if failure:
-                        retries.record(_key(job), failure, job.attempts + 1)
+                        progress.retries.record(_key(job), failure, job.attempts + 1)
                     else:
                         report["done"] += 1
-                        telemetry.update(calls_done=done + report["done"])
+                        progress.done += 1
+                        telemetry.update(calls_done=progress.done)
             elif not failure:
                 _compare(report, job.reference, text)
             if time.monotonic() >= refresh:
@@ -291,16 +312,13 @@ async def _batch(
                 refresh = time.monotonic() + 60
 
 
-async def _run(pg, store, args):
+async def _run(pg, store, args, progress):
     # Earlier workers take the exclusive form for the whole command.
     if not pg.execute("SELECT pg_try_advisory_lock_shared(119323303)").fetchone()[0]:
         raise WorkerError("Stop the older transcription worker before sharing the queue")
     if not args.check:
         queue.register(pg, VERSIONS[args.backend], args.model, args.backend)
-    done = 0
-    if not args.check:
-        telemetry.update(calls_done=0, speed=0, gpu_memory=0)
-    retries = Retries[tuple[str, int, str]](bool(args.watch))
+    retries = progress.retries
     models = (args.model, "atc-whisper") if args.backend == "openvino" else (args.model,)
     backends = [_Replica(pg, args, store, model) for model in models]
     while True:
@@ -332,8 +350,7 @@ async def _run(pg, store, args):
         for backend, jobs in zip(backends, batches, strict=True):
             if jobs:
                 reports[backend.model] = Counter()
-                await _batch(pg, backend, jobs, reports[backend.model], args, retries, done)
-                done += reports[backend.model]["done"]
+                await _batch(pg, backend, jobs, reports[backend.model], args, progress)
         if args.check:
             print(json.dumps(reports), flush=True)
             if sum(r["compared"] for r in reports.values()) != args.check:
@@ -353,6 +370,21 @@ async def _command(args):
     cfg = settings.resolve(
         config.Viewer(read_dsn_file=args.dsn_file, roots=config.FileRoots(*args.root)), Path.cwd()
     )
+    progress = _Progress(Retries(bool(args.watch)))
+    if not args.status and not args.check:
+        telemetry.update(calls_done=0, speed=0, gpu_memory=0)
+    while True:
+        try:
+            return await _session(cfg, args, progress)
+        except psycopg.errors.LockNotAvailable:
+            if args.status or args.check:
+                raise
+            # Outside a save, discard any partial session locks and stale batch.
+            # The connection and transaction contexts have already unwound.
+            await _wait_for_lock()
+
+
+async def _session(cfg, args, progress):
     with psycopg.connect(cfg.read_dsn, autocommit=True, connect_timeout=5) as pg:
         if args.status or args.check:
             pg.execute("SET default_transaction_read_only=on")
@@ -369,7 +401,7 @@ async def _command(args):
         store = files.Files(cfg, pool)
         await pool.open()
         try:
-            await _run(pg, store, args)
+            await _run(pg, store, args, progress)
         finally:
             await store.close()
             await pool.close()
