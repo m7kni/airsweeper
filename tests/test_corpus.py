@@ -5,10 +5,12 @@ import os
 import shlex
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
+from airsweeper.sigmf import write_meta
 from airsweeper.synth import analogue, modes
 from airsweeper.synth.dmr_data import packet
 from airsweeper.synth.scene import mix, write_scene
@@ -178,6 +180,43 @@ def test_survey_counts_invented_mode_s_frames(tmp_path):
         "",
         "1 ok frames_passing=5/5\n1 checked, 1 ok, 0 failed\n",
     )
+
+
+def test_survey_counts_overlapping_mode_s_findings_once(tmp_path):
+    rate, hz = 8_000_000, 1_090_000_000
+    rng = np.random.default_rng(3)
+    iq = mix([], hz, rate, 0.8, rng, noise_rms=0.005)
+    all_call = modes._pulses(modes._acquisition(0xF00001))
+    squitter = modes._pulses(modes._squitter(rng, 0xF00001))
+    # Both findings describe the first five frames. The gap makes the last
+    # four frames a distinct Mode S observation, which still needs counting.
+    for ms, frame in [
+        (11, squitter),
+        (35, squitter),
+        (86, squitter),
+        (144, all_call),
+        (179, all_call),
+        (411, all_call),
+        (435, all_call),
+        (486, all_call),
+        (544, all_call),
+    ]:
+        start = ms * rate // 1000
+        iq[start : start + len(frame)] += 0.5 * frame
+    meta = write_scene(tmp_path, "invented-separated-transponders", iq, hz, rate)
+    write_meta(tmp_path, replace(meta, gaps=((2 * rate // 5, rate // 10),), dropped=rate // 10))
+    path = _manifest(
+        tmp_path,
+        {
+            "recording": "invented-separated-transponders.sigmf-meta",
+            "reader": "mode-s",
+            "expected": {"frames_passing": 9},
+        },
+    )
+    got = _command("check", tmp_path, path)
+    item, summary = got.stdout.splitlines()
+    assert item == "1 ok frames_passing=9/9"
+    assert (got.returncode, got.stderr, summary) == (0, "", "1 checked, 1 ok, 0 failed")
 
 
 def test_decoder_failure_is_not_an_empty_result_or_a_diagnostic(tmp_path):
