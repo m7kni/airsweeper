@@ -117,6 +117,40 @@ def test_local_kit_and_inventory(paths, monkeypatch, capsys, cpu, machine):
     assert cli.main(args) == 1 and service.read_bytes() == b"bad"
 
 
+def test_repeat_fetch_preserves_verified_kit(paths, monkeypatch):
+    source, root = paths
+    source.write_bytes(_archive(monkeypatch))
+    args = [*_FETCH, "--input", str(source), "--accept-terms"]
+    assert cli.main(args) == 0
+
+    def snapshot():
+        tree = {}
+        for path in root.rglob("*"):
+            info = path.lstat()
+            content = (
+                path.readlink()
+                if path.is_symlink()
+                else None
+                if path.is_dir()
+                else path.read_bytes()
+            )
+            tree[path] = (info.st_ino, info.st_mode, info.st_mtime_ns, content)
+        return tree
+
+    installed = snapshot()
+    source.unlink()
+    assert cli.main(args) == 0, "repeat fetch rejected a verified SDRplay kit"
+    assert cli.main(_FETCH) == 0
+    assert snapshot() == installed
+
+    service = root / "sdrplay/bin/sdrplay_apiService"
+    for incompatible in (_elf(183, service=True), _elf(62, service=True) + b"changed"):
+        service.write_bytes(incompatible)
+        damaged = snapshot()
+        assert cli.main(_FETCH) == 1
+        assert snapshot() == damaged
+
+
 @pytest.mark.parametrize("problem", ["outside", "header", "directory", "loop"])
 def test_installed_kit_rejects_unsafe_links(paths, monkeypatch, capsys, problem):
     source, root = paths
@@ -197,7 +231,9 @@ def test_direct_vendor_fetch_requires_separate_agreement(paths, monkeypatch, cap
     data = _archive(monkeypatch)
     monkeypatch.setattr("sys.stdin", io.StringIO("no\n"))
     assert cli.main(_FETCH) == 1 and not root.exists()
-    prompt = capsys.readouterr().out
+    result = capsys.readouterr()
+    assert "Nothing installed" in result.err
+    prompt = result.out
     assert "sdrplay_license.txt" in prompt and "https://sdrplay.com/hardware-api/" in prompt
 
     class Connection(io.BytesIO):
@@ -252,6 +288,7 @@ def test_cli_refuses_unverified_input(paths):
     args = ("sdrplay", "--input", str(source))
     result = run(*args, answer="no\n")
     assert result.returncode == 1 and "SDRplay API licence" in result.stdout
+    assert "Nothing installed" in result.stderr
     result = run(*args)
     assert result.returncode == 1 and "checksum mismatch" in result.stderr
     assert not root.exists()
