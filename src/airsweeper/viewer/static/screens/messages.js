@@ -1,5 +1,6 @@
 // The message lists share Search filters, counts and cursors.
 import { link } from "../core/address.js";
+import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { mhz } from "../core/format.js";
 import { roleHeading } from "../core/names.js";
@@ -24,15 +25,34 @@ const PAGER_TYPES = ["pocsag", "flex"];
 const isPager = (type) => PAGER_TYPES.includes(type);
 const onlyPagers = (types = []) => types.length > 0 && types.every(isPager);
 
+// Report controls speak whole hertz, with both edges included. Links and Search
+// keep the existing exclusive upper edge. Leave other linked frequency forms alone.
+function reportBounds(freq) {
+  const exact = /^(\d+)(?:~0)?$/.exec(freq);
+  if (exact) return { low: exact[1], high: exact[1] };
+  const [, low = "", edge = ""] = /^(\d*)\.\.(\d*)$/.exec(freq) || [];
+  return { low, high: Number(edge) > 0 ? String(Number(edge) - 1) : "" };
+}
+
 function controls(ctx, group) {
   const now = ctx.address.filters;
   const names = (name) => name === "q" ? now.q?.join(" ") : now[name]?.[0];
   const reports = group === "reports";
   const clear = reports && ["yes", "true"].includes(names("checked_clear"));
+  const bounds = reportBounds(names("freq"));
   function apply(event) {
     event.preventDefault();
     const filters = { ...now };
-    for (const [name, value] of new FormData(event.target)) {
+    const data = new FormData(event.target);
+    if (reports) {
+      const low = data.get("low"), high = data.get("high");
+      if (low !== bounds.low || high !== bounds.high) {
+        filters.freq = low || high ? `${low ? Number(low) : ""}..${high ? Number(high) + 1 : ""}` : "";
+      }
+      data.delete("low");
+      data.delete("high");
+    }
+    for (const [name, value] of data) {
       if (reports && name === "check") {
         if (value === "clear") {
           delete filters.check;
@@ -42,7 +62,10 @@ function controls(ctx, group) {
         delete filters.checked_clear;
       }
       // An unchanged single-value control must not replace a repeated filter from a link.
-      if (value.trim() !== (names(name) || "")) filters[name] = value.trim();
+      const text = value.trim();
+      if (text === (names(name) || "")) continue;
+      const utc = reports && (name === "from" || name === "to") && text && !/(?:Z|[+-]\d{2}:?\d{2})$/.test(text);
+      filters[name] = utc ? `${text}Z` : text;
     }
     if (filters.mode === "exact") delete filters.mode;
     ctx.go(link("messages", { tab: ctx.tab, filters }), { replace: true });
@@ -50,9 +73,17 @@ function controls(ctx, group) {
   const pager = (group === "messages" || group === "pages") &&
     h("fieldset", { hidden: true, disabled: true }, h("legend", {}, "Pager filters"),
       PAGER.map(([label, key]) => field(label, { name: `field.${key}`, value: names(`field.${key}`), ...FORM[key] })));
+  const reading = { type: "number", min: 0, max: 1e13, step: 1 };
   const node = h("form", { class: "message-controls controls", "aria-label": "Filter messages", on: { submit: apply } },
     group === "messages" && field("Words", { name: "q", type: "search", value: names("q") }),
     group === "messages" && field("Match", { name: "mode", "aria-label": "Match", value: names("mode"), options: [["exact", "Exact"], ["fuzzy", "Fuzzy"]] }),
+    reports && [
+      field("Protocol", { name: "type", value: names("type"), placeholder: "e.g. lrpt" }),
+      field("From (UTC)", { name: "from", value: names("from"), placeholder: "YYYY-MM-DDTHH:MM" }),
+      field("Before (UTC)", { name: "to", value: names("to"), placeholder: "YYYY-MM-DDTHH:MM" }),
+      field("Low (Hz)", { name: "low", value: bounds.low, ...reading }),
+      field("High (Hz, inclusive)", { name: "high", value: bounds.high, ...reading }),
+    ],
     field("Check", { name: "check", "aria-label": "Check", value: clear ? "clear" : names("check"),
       options: reports ? [...CHECK, ["clear", "Checked and clear"]] : CHECK }),
     pager, h("button", { class: "btn main", type: "submit" }, "Apply filters"));
@@ -99,22 +130,62 @@ function columns(group) {
   ].filter(Boolean);
 }
 
+function picture(one) {
+  const type = one.type.toUpperCase();
+  const url = `/api/v1/pictures/${one.recording}/${one.key}/image`;
+  const thumb = h("a", { href: url, "aria-label": `Open full-size ${type} picture, ${full(one.t)}, ${mhz(one.frequency)}` });
+  const img = h("img", { alt: `${type} satellite image`, width: one.width, height: one.height, loading: "lazy",
+    on: { error: () => thumb.replaceWith(h("p", { class: "quiet", role: "status" }, "Picture unavailable")) } });
+  thumb.append(img);
+  img.src = `${url}?preview=1`;
+  return h("figure", {}, thumb, h("figcaption", {}, type, " · ", h("time", { datetime: one.t }, full(one.t)), " · ", mhz(one.frequency)));
+}
+
+function reportGallery() {
+  const status = h("p", { class: "quiet", role: "status" });
+  const grid = h("div", { class: "report-picture-grid" });
+  const node = h("section", { hidden: true, class: "report-pictures", "aria-label": "Satellite pictures" },
+    h("h2", {}, "Satellite pictures"), status, grid);
+  let shown;
+  async function show(reply, signal) {
+    if (!reply.filter.checked_clear || shown === reply) return;
+    node.hidden = false;
+    status.textContent = "Loading satellite pictures…";
+    grid.replaceChildren();
+    try {
+      const { items } = await get("/messages/pictures", { filter: JSON.stringify(reply.filter), marker: reply.marker }, signal);
+      if (signal.aborted) return;
+      shown = reply;
+      status.textContent = items.length ? "Up to eight pictures, newest first." : "No satellite pictures match these filters.";
+      grid.replaceChildren(...items.map(picture));
+    } catch (error) {
+      if (!signal.aborted) status.textContent = error.status === 404
+        ? "This viewer does not support pictures alongside reports."
+        : "Satellite pictures could not be loaded.";
+    }
+  }
+  return { node, show };
+}
+
 function render(view, ctx) {
   const group = Object.hasOwn(MESSAGE_GROUPS, ctx.tab) ? ctx.tab : "messages";
   const form = controls(ctx, group);
+  const gallery = group === "reports" && reportGallery();
   const shortcut = group === "messages" && h("span", { hidden: true }, " ",
     anchor("Pager messages only", link("messages", { filters: { ...ctx.address.filters, type: PAGER_TYPES } }), { cls: "" }));
   const list = resultList(ctx, {
-    answered({ filter: { types = [] } }) {
+    answered(reply, signal) {
       // Include type restrictions in Words, not just those in the address.
+      const { types = [] } = reply.filter;
       form.scope(types);
       if (shortcut) shortcut.hidden = types.length > 0;
+      gallery && gallery.show(reply, signal);
     },
     fixed: { message_group: group }, endpoint: "/messages", grid: { label: MESSAGE_GROUPS[group], columns: columns(group) },
   });
   const words = {
     messages: "Choose Fuzzy to allow small spelling differences. A passed header check does not mean the handset text was assembled.",
-    reports: "Choose Checked and clear to leave out failed checks, missing checks and reports that are not clear. Select a row for details.",
+    reports: "Choose Checked and clear for satellite pictures and to leave out failed checks, missing checks and reports that are not clear. Select a row for details.",
     pages: "These pages have an address, but no message text was read.",
     batches: "These checks cover words in a batch. They do not establish a page or a message.",
   };
@@ -133,7 +204,7 @@ function render(view, ctx) {
   }
   view.append(...ctx.head(), h("section", { class: "message-list", "aria-label": MESSAGE_GROUPS[group] },
     tabs("Message lists", Object.entries(MESSAGE_GROUPS).map(([value, label]) => [label, address(value), value === group])),
-    h("p", { class: "quiet" }, words[group], shortcut), form.node, list.node));
+    h("p", { class: "quiet" }, words[group], shortcut), form.node, gallery && gallery.node, list.node));
   views.set(view, list);
 }
 
