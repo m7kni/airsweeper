@@ -29,6 +29,7 @@ static Args duo[] = {{3, duo_keys, single_values}, {3, duo_keys, dual_values}};
 static char *hack_values[] = {"hackrf", "receiver"};
 static Args hack = {2, keys, hack_values};
 static size_t offset_b;
+static bool reset_done[2];
 static int stream_b;
 static double reductions[2][2], tuned[2];
 static bool settings[2][3];
@@ -329,9 +330,22 @@ int SoapySDRDevice_readStream(void *d, void *s, void **buffers, size_t n, int *f
         if (getenv("TEST_FIXED") && tuned[1] != 50050000) return -2;
         if (reductions[b][0] != 1+b || reductions[b][1] != 30+b) return -2;
         size_t *pos = b ? &offset_b : &offset;
+        if (!reset_done[b] && ((!b && fault("startup-a") && *pos == 0) ||
+                              (b && fault("startup-b") && *pos == 4093))) {
+            // A fresh fixture starts after the lost block. Discard the full prefix again.
+            reset_done[b] = true;
+            *pos = 0;
+            return -4;
+        }
+        if (b && fault("startup-repeat")) { usleep(1000); return -4; }
+        if (b && fault("startup-abrupt")) { *flags = 8; return -4; }
+        if (b && fault("startup-timeout")) return -1;
+        if (b && fault("kept-first") && *pos == 100000) return -4;
+        if (!b && fault("kept-later") && *pos == 104093) return -4;
+        if (b && fault("kept-tail") && *pos == samples - 1) return -4;
         if (n > 4093) n = 4093;
         if (*pos + n > samples) return -2;
-        *flags = 4;
+        *flags = getenv("TEST_UNTIMED") ? 0 : 4;
         *ns = 500LL * (*pos + (b && *pos > 100000 ? 17 : 0));
         int16_t *out = buffers[0];
         for (size_t i=0; i<2*n; i++) out[i] = native_iq[2*(*pos)+i] * (b ? -1 : 1);
@@ -339,6 +353,7 @@ int SoapySDRDevice_readStream(void *d, void *s, void **buffers, size_t n, int *f
         return n;
     }
     if (!active || s != &stream || timeout <= 0 || fault("timeout")) return -1;
+    if (is_play && fault("startup-a") && !reset_done[0]) { reset_done[0] = true; return -4; }
     if (is_play && fault("crash-read")) _exit(23);
     if (is_play && fault("stall-read")) pause();
     if (offset == samples - 1 && (fault("overflow") || (fault("retry") && attempts == 1))) return -4;
