@@ -134,6 +134,10 @@ OPERATIONS = {
         query={"hz": required(I | {"minimum": 1, "maximum": 6_000_000_000}), "type": S},
     ),
     "GET /harvest": op(obj(published=nullable(I), waiting=nullable(I))),
+    "GET /harvest/status": op(
+        obj(status=nullable(obj(last_loaded=nullable(T), loaded=I, waiting=I, hours=N))),
+        description="Shared harvest recordings in the search copy. Hours cover loaded recordings only. Null when the queue is unavailable.",
+    ),
     "GET /sweep": op(
         obj(
             snapshot=nullable(ref("SweepSnapshot")),
