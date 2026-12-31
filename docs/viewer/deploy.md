@@ -359,7 +359,7 @@ For a compatible rollback, put the earlier release in `VIEWER_IMAGE` and run `do
 | --- | --- |
 | Schema `viewer` | Yes. The edits ZIP includes history, listening tests and answers, collections, catalogue records, follows, alerts, name suggestions and refusals |
 | `compose.yml`, `.env` and `config/` | Yes, in a private place. The connection files hold passwords |
-| Full database | Keep a dump as well. The ZIP omits `radio` and `viewer_derived`, including transcripts, the import queue, the [meaning search budget and vectors](search-coverage.md) and imported survey data |
+| Full database | [Schedule a full dump](#schedule-a-full-database-backup). The ZIP omits the search copy, the harvest queue and derived data such as transcripts |
 | Files behind the records | Keep the source results, audio, clips, pictures, spectra and catalogue files separately. A restored link needs its file |
 | The copies folder | Only the exports that you want to keep. Cleaned copies can be made again |
 
@@ -399,10 +399,38 @@ docker compose run --rm viewer viewer restore /data/FILE.zip --config /etc/airsw
 
 Replace `FILE.zip` with the [edits backup](edits-and-backup.md#restore) in the copies folder. If the restore fails, leave the viewer stopped. Keep both the original schema and the ZIP. Check the version and permissions before trying again in a fresh schema. The restore marks waiting and running edit jobs as failed. Check History before repeating any part of a job.
 
+### Schedule a full database backup
+
+The PostgreSQL custom archive includes the search copy, harvest queue and viewer edits in that database. It does not include files on disk, cluster roles or the data behind foreign tables. If the queue lives in a separate database, run a second job with its own service file and backup directory. You can make a consistent dump while writers are running, but its snapshot only includes transactions committed when it starts.
+
+Install `pg_dump` and `pg_restore` from the source server's PostgreSQL major version. Give a dedicated login read access to all dumped schemas, tables and sequences, including new ones. In a database with row-level security, use a role that can read every row without a policy filter. A viewer serving role is not a full backup role.
+
+Create a libpq service file with an `[airsweeper-backup]` section and explicit `host`, `dbname` and `user` settings. Add your connection's TLS settings. Put a required password in that file or refer to a separate private password file with `passfile`. Both files must be readable by the backup user only; use mode `0600` and keep them out of your home directory for the service below. Do not put passwords in arguments or the service unit.
+
+Run the backup from the Python environment that has airsweeper installed:
+
+```sh
+python3 -m airsweeper.viewer.backup /var/lib/airsweeper-db-backup \
+    --service-file /etc/airsweeper/backup.pgservice --keep 7
+```
+
+Use a private directory owned by the account running the job, on a filesystem that supports hard links. An archive appears as `airsweeper-db-*.dump` only after `pg_restore --list` can read its contents list. This is not a check of every data block. Rehearse a restore before relying on it. Failed dumps do not replace or prune earlier backups. After each successful dump, the job keeps the requested number of its own archives and ignores files it did not publish. Keep the hidden retention state with the directory. Copy good archives to a separate disk with private access, since they contain the database contents.
+
+For a native installation, install the [full database service](https://github.com/m7kni/airsweeper/blob/main/deploy/airsweeper-db-backup.service) and [timer](https://github.com/m7kni/airsweeper/blob/main/deploy/airsweeper-db-backup.timer) under `/etc/systemd/system`. Check the Python path and account in the service; use the installed virtual environment's interpreter if needed. To change the number kept, set `AIRSWEEPER_DB_BACKUP_KEEP` in a service drop-in. To change the location, use a separate private directory and adapt the service's writable paths and command together. Verify and start the service before enabling the timer:
+
+```sh
+systemd-analyze verify /etc/systemd/system/airsweeper-db-backup.service \
+    /etc/systemd/system/airsweeper-db-backup.timer
+systemctl daemon-reload
+systemctl start airsweeper-db-backup.service
+```
+
+After checking the archive and rehearsing its restore, run `systemctl enable --now airsweeper-db-backup.timer`. It runs daily and catches up after downtime. Check failed runs in the service journal. With [telemetry](../telemetry.md) and metrics export enabled, each run emits `radio.backup.duration` in seconds and `radio.backup.failures` (0 or 1). If a good archive is known, it also emits `radio.backup.last_success` in Unix seconds and `radio.backup.size` in bytes for that archive. Set a stable public `service.instance.id` in `OTEL_RESOURCE_ATTRIBUTES` for this job to group readings across invocations. Monitor failures, stale or missing success readings, and free space.
+
 ## Rehearse a database move
 
-1. Take a full dump and an edits ZIP while writers are stopped. Record the software and extension versions, table counts and the time of each copy. Keep the originals until the move has passed its checks.
-2. Use a separate PostgreSQL instance with matching extensions, empty storage and no route to the working services. Create the roles named in the dump first. A single database dump omits cluster roles and passwords. Restore into a fresh database with `pg_restore --exit-on-error` for a custom archive. Let the dump create its own schemas.
+1. Take a [full dump](#schedule-a-full-database-backup) and an edits ZIP while writers are stopped. Record the PostgreSQL, extension and airsweeper versions, table counts and the time of each copy. Keep the originals until the move has passed its checks.
+2. Use an isolated PostgreSQL instance with the same major version and matching extensions for the rehearsal. Create the roles named in the dump first, including object owners and grantees. The dump omits cluster roles and passwords, so keep role definitions separately. If the source uses non-default tablespaces, prepare them too. Use a restore administrator that can create the extensions and restore ownership and grants. Restore into a fresh database with `pg_restore --exit-on-error --dbname=restored FILE.dump`. Let the dump create its own schemas.
 3. Compare the restored tables with the counts taken at backup. Check recording keys, history and spending records too. A later count from a busy database can differ even after a good restore.
 4. Keep the edits from the dump unless you need a different snapshot. A ZIP replaces the whole set. To test it, use the [restore steps](#back-up) with the copy’s own connection files. Leave out the start command. Keep the old schema aside. Otherwise run the viewer migration on the copy. Check the [role grants](#create-the-database-roles) and [analyse the restored tables](#after-a-large-load-or-an-upgrade).
 5. Start a separate viewer with only the copy's reading connection. This keeps the worker off. Check `/readyz`, open a recording, compare a collection and a listening result, and check the alert inbox. Mount copies of the files read-only and play a known call before relying on the move.
