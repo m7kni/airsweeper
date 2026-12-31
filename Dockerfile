@@ -224,6 +224,19 @@ case "$DECODER_IMAGE" in
             --image-root / --arch "$TARGETARCH"
         rm decoder-manifest.json decoder_payload.py manifest.sha256 ;;
 esac
+# Expose only the reviewed package to isolated app Python, after verification.
+# The parser's default path also works without a container-wide environment override.
+if [ "$DECODER_IMAGE" != invented-decoders ]; then
+    root=/opt/decoders/root
+    parser=$root/usr/src/iridium-toolkit/iridium-parser.py
+    package=$root/tools/js8env/lib/python3.14/site-packages/js8py
+    test -r "$parser"
+    test -r "$package/__init__.py"
+    mkdir -p /usr/src/iridium-toolkit
+    ln -sT "$parser" /usr/src/iridium-toolkit/iridium-parser.py
+    site=$(/opt/airsweeper/bin/python3 -I -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+    ln -sT "$package" "$site/js8py"
+fi
 EOF
 ENV PATH=/opt/airsweeper/bin:$PATH:/opt/decoders/bin \
     PYTHONUNBUFFERED=1 \
