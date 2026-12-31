@@ -17,7 +17,6 @@ from airsweeper import (
     listen_transcribe,
 )
 from tests import test_listen_search
-from tests.test_web_conversations import API, _client
 
 postgres = test_listen_search.postgres
 
@@ -335,12 +334,8 @@ def test_automatic_history_search_and_replacement(automatic, tmp_path, capsys):
             "yellow"
         ) < text.index("orange")
         for term in ("yellow", "orange"):
-            assert sum(r["call"] == 1 for r in listen_conversations._search(db, term)) == 1
-            with _client(tmp_path, conversation_database=path.name) as client:
-                items = client.get(API, params={"words": term}).json()["items"]
-                assert (
-                    sum(part["transcript"] == text for item in items for part in item["parts"]) == 1
-                )
+            [hit] = [r for r in listen_conversations._search(db, term) if r["call"] == 1]
+            assert hit["text"] == text
         # Issue 328: a transcript is stored beside the call and never changes it.
         assert "transcript" not in json.loads(next(listen_search._rows(db, "calls"))[10])
         file.write_text(file.read_text().replace("general-v1", "general-v2"))
@@ -436,8 +431,8 @@ def test_automatic_watcher_backs_off_per_model(automatic, monkeypatch):
     assert calls[-1] == (2, now)
 
 
-def test_search_replica_indexes_both_readings(postgres, automatic, tmp_path):
-    pg, dsn = postgres
+def test_search_replica_indexes_both_readings(postgres, automatic):
+    pg, _ = postgres
     path, _, args = automatic
     listen_search.initialise(pg)
     listen_search.sync(pg, path)
@@ -447,17 +442,12 @@ def test_search_replica_indexes_both_readings(postgres, automatic, tmp_path):
     assert pg.execute("select count(*) from radio.document where part='transcript'").fetchone() == (
         3,
     )
-    with _client(tmp_path, conversation_dsn_file=str(dsn)) as client:
-        for word in ("yellow", "orange"):
-            items = client.get(API, params={"words": word}).json()["items"]
-            assert (
-                sum(
-                    "orange" in p["transcript"] and "yellow" in p["transcript"]
-                    for item in items
-                    for p in item["parts"]
-                )
-                == 1
-            )
+    for word in ("yellow", "orange"):
+        rows = pg.execute(
+            "SELECT text FROM radio.document WHERE part='transcript' AND text LIKE %s",
+            (f"%{word}%",),
+        )
+        assert sum("orange" in text and "yellow" in text for (text,) in rows) == 1
 
 
 def test_encrypted_audio_never_reaches_a_model(automatic, monkeypatch):

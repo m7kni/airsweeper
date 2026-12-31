@@ -167,8 +167,9 @@ Run this on your own trusted exports. It checks the model again, reads one
 call at a time and limits attenuation to 12 dB. It skips existing copies,
 broadcast FM, digital modes and encrypted calls. If you replace an original,
 remove its old listening copy before running the command again. For sealed shared
-results, use the [private listening-copy directory](web-page.md#browse-a-shared-harvest)
-instead of writing beside the originals.
+results, use the [viewer's cleaned copies](viewer/files.md#cleaned-copies)
+instead of writing beside the originals. For existing page exports, see
+[older commands](viewer/replacing-old-pages.md#older-commands).
 
 ## Read NXDN Type C control messages
 
@@ -603,7 +604,7 @@ Synthetic tests cover sync for all listed voice modes, output handling and the M
 
 ## Keep results in a private database
 
-For SQLite, choose a private output folder on a local disk and use MP3. The store keeps call rows and restart checkpoints. Add `--save-data` to keep checked positions and messages. The existing `--data` flag chooses the input data folder. The web page can search this database when you configure conversation search below.
+For SQLite, choose a private output folder on a local disk and use MP3. The store keeps call rows and restart checkpoints. Add `--save-data` to keep checked positions and messages. The existing `--data` flag chooses the input data folder. Use [conversation search](#search-and-play-conversations) to read the store locally.
 
 ```sh
 airsweeper listen 440 --out calls --database calls/listen.db
@@ -776,17 +777,7 @@ Pause counts use half-second bins for consecutive calls on the same route, recor
 
 By default, `--play` reads MP3 clips under the database folder. `listen import` leaves clips in their original folder and records their absolute paths. If you imported `old-results` outside the database folder, add `--audio-root old-results` to `--play`. Choose a folder containing all the clips for that conversation. It replaces the default folder for this command only. Relative clip names start there, but absolute paths do not change.
 
-To enable the browser view, add one store to `[web]` in `config.toml`:
-
-```toml
-[web]
-conversation_database = "calls/listen.db"
-conversation_audio = "calls"
-```
-
-Paths are absolute or relative to the data folder. For the search copy, use `conversation_dsn_file` instead of `conversation_database` and install the `search` extra. The connection file must be private. SQLite defaults the audio root to the database directory; PostgreSQL playback requires `conversation_audio`. Only MP3 files inside that root are playable. FFmpeg joins them on request.
-
-Open **Conversations** on the web page. Search by words, UTC time, frequency, type, talk group or radio ID. A matching transcript or checked message returns the whole conversation. The page lists up to 100 related messages per conversation. When a word search matches a message beyond that list but none in it, the page shows a matching excerpt separately. The web server has no login: anyone who can reach it can read this private data and play its audio. Keep it on a private interface. If the store is unavailable, check the paths and regroup it. If audio is unavailable, check the audio root and original files.
+For browser playback, [load a search copy](#search-a-private-copy), then open **Calls** in the [private viewer](viewer/replacing-old-pages.md#conversations). The built-in web page does not open the private store.
 
 ### Combine clear digital voice records
 

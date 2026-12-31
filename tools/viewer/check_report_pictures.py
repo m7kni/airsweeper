@@ -15,12 +15,6 @@ from tools.viewer.run import Viewer
 
 def viewer_settings(folder: Path, pg: psycopg.Connection) -> str:
     data.load(pg, folder)
-    with data.legacy(folder) as client:
-        answer = client.get("/api/messages", params=data.bounds())
-        assert answer.status_code == 200
-        assert [row["utc"] for row in answer.json()["pictures"]] == [
-            data.stamp(i) for i in range(11, 3, -1)
-        ]
     # The synchronous browser driver owns this thread's event loop.
     with ThreadPoolExecutor(max_workers=1) as worker:
         worker.submit(pictures.catalogue, pg.info.dsn, servers.as_reader(pg.info.dsn)).result()
@@ -63,7 +57,7 @@ def _check(page: Page, viewer: Viewer, *, keys_only: bool) -> None:
         apply.click()
 
     def shown(newest: int) -> None:
-        # Compare the DOM, not the URL or the viewer's reply, with the snapshot's bounds.
+        # Compare the DOM, not the URL or the viewer's reply, with the invented bounds.
         tiles = gallery.get_by_role("figure")
         expect(tiles).to_have_count(8)
         expect(tiles.first.locator("time")).to_have_attribute("datetime", data.stamp(newest))

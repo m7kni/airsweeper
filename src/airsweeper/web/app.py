@@ -30,7 +30,6 @@ from airsweeper.maintain import cut
 from airsweeper.model import FOUND_BY, NAMED_BY
 from airsweeper.sigmf import RecordingError, meta_path, read_meta
 from airsweeper.storage import Folder
-from airsweeper.web import conversations
 from airsweeper.web.queries import LEVELS, SORTS, NotFound, Queries, meta_row
 
 STATIC = Path(__file__).parent / "static"
@@ -261,14 +260,18 @@ def create_app(folder: Folder, config: Config) -> Starlette:
             packed, media_type="application/x-tar", filename=packed.name, background=done
         )
 
-    from airsweeper.web import messages
+    def moved_audio(request):
+        return JSONResponse(
+            {"error": "Conversation audio has moved. Open Calls in the viewer."}, 404
+        )
 
-    message_routes, options = messages.routes(folder)
-    options["conversation_search"] = conversations.configured(config.web)
+    def moved_picture(request):
+        return JSONResponse({"error": "Pictures have moved. Open Pictures in the viewer."}, 404)
+
     routes = [
-        *conversations.routes(folder, config.web),
-        *message_routes,
-        Route("/api/status", answer(lambda q, _: {**q.status(), **options})),
+        Route("/api/conversations/{key}.mp3", moved_audio),
+        Route("/api/messages/pictures/{name}", moved_picture),
+        Route("/api/status", answer(lambda q, _: {**q.status(), "conversation_search": False})),
         Route("/api/signals", answer(signals)),
         Route("/api/signals/{id:int}", answer(lambda q, r: q.signal(r.path_params["id"]))),
         Route(

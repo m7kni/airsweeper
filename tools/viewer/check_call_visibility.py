@@ -1,18 +1,11 @@
-"""Compare the feed and Calls on invented metadata. No media root or audio is needed."""
+"""Check visibility thresholds, encryption and checked overlap without media."""
 
 from __future__ import annotations
 
 import json
-import sqlite3
-from contextlib import closing
-from datetime import datetime
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from playwright.sync_api import Page, expect
 
-from airsweeper import listen_feed, listen_store
-from tests.test_web_conversations import _client
 from tests.viewer import data
 from tools.viewer.check_calls import load
 from tools.viewer.check_player import until
@@ -46,36 +39,11 @@ def scene() -> data.Recording:
     return made
 
 
-def legacy(made: data.Recording) -> tuple[list[int], list[int]]:
-    with TemporaryDirectory() as folder:
-        source, feed = Path(folder) / "source.db", Path(folder) / "feed.db"
-        with listen_store.run(source, {}) as (db, run):
-            listen_store.insert(db, run, data.AUDIO, made.rows, made.source)
-        listen_feed.publish(source, feed, Path(folder))
-        # Supply the feed's measured silence bit directly instead of decoding a file.
-        with closing(sqlite3.connect(feed)) as db:
-            db.execute("UPDATE calls SET hidden=1 WHERE fields->>'audio_peak_dbfs' < -50")
-            db.commit()
-        with _client(Path(folder), conversation_database=feed.name) as client:
-
-            def read(all_calls: int) -> list[int]:
-                reply = client.get("/api/conversations", params={"all": all_calls})
-                assert reply.status_code == 200
-                return [
-                    int((datetime.fromisoformat(part["utc"]) - made.start).total_seconds()) // 30
-                    for item in reply.json()["items"]
-                    for part in item["parts"]
-                ]
-
-            return read(0), read(1)
-
-
 def compare(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
     made = scene()
-    old, every = legacy(made)
-    assert old == [3, 1] and every == list(reversed(range(9))), (old, every)
-    # Unlike the feed, the viewer keeps encryption and checked overlap visible.
-    visible = [5, 4, *old]
+    every = list(reversed(range(9)))
+    # The inclusive duration and level boundaries, encryption and checked overlap.
+    visible = [5, 4, 3, 1]
     load(viewer, made)
     prepare(viewer)
     keys = [

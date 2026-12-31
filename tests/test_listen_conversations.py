@@ -8,7 +8,7 @@ from contextlib import closing
 
 import pytest
 
-from airsweeper import cli, listen_store, listen_transcribe
+from airsweeper import cli, listen_automatic, listen_store, listen_transcribe
 from airsweeper.listen_speakers import Speakers
 
 
@@ -102,6 +102,39 @@ def test_network_reference_and_private_radios(tmp_path):
         ("private", 1, "7"),
         ("private", 1, "8"),
     ]
+
+
+@pytest.mark.parametrize("name", [None, "retry.mp3"])
+def test_call_update(tmp_path, name):
+    with listen_store.run(tmp_path / "calls.db", {}) as (db, run):
+        first = {
+            "mode": "p25",
+            "frequency_hz": 440000000,
+            "utc": "2025-01-01T09:00:00Z",
+            "event_index": 1,
+            "seconds": 2,
+            "encrypted": False,
+            "file": "first.mp3",
+            "status": "audio",
+        }
+        listen_store.write(db, run, tmp_path, [("calls", first)])
+        query = "SELECT encrypted,mp3 FROM calls"
+        assert [tuple(row) for row in db.execute(query)] == [(0, str(tmp_path / "first.mp3"))]
+        retry = dict(first, encrypted=True, status="encrypted-skip", seconds=1, file=name)
+        listen_store.write(db, run, tmp_path, [("calls", retry)])
+        assert [tuple(row) for row in db.execute(query)] == [(1, None)]
+
+
+def test_encrypted_document_not_searchable(tmp_path):
+    args = _calls(tmp_path, (0, {"seconds": 2}), (30, {"encrypted": True, "seconds": 2}))
+    with closing(sqlite3.connect(tmp_path / "listen.db")) as db, db:
+        db.executescript(listen_transcribe._SCHEMA + listen_automatic._SCHEMA)
+        db.execute("""INSERT INTO automatic_transcripts
+            SELECT id,'fixture','1',run,1,'placeholder','en','[]',1,NULL,1 FROM calls""")
+    out = tmp_path / "results"
+    assert cli.main([*args, "--words", "placeholder", "--output", str(out)]) == 0
+    [row] = [json.loads(line) for line in out.read_text().splitlines()]
+    assert row["call"] == 1 and "placeholder" in row["text"]
 
 
 def test_tone_copy_and_phrase(tmp_path):

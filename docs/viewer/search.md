@@ -134,11 +134,10 @@ message list stays the same.
 
 Set **Check** to **Checked and clear** and apply the filters. Unlike **Passed**, this also
 requires the report to be clear. Choose **Any** to include failed and missing checks again.
-This changes which reports appear, not which fields you can read. The
-[snapshot](../web-page.md#messages) has its own list of protocols and fields and stops at
-50 results. The viewer counts all matches and lets you page through them. The report
-controls accept an inclusive upper frequency in whole hertz. The general search filter's
-upper edge is exclusive.
+This changes which reports appear, not which fields you can read. The viewer counts
+all matches and lets you page through them. The report controls accept an inclusive
+upper frequency in whole hertz. The general search filter's upper edge is exclusive.
+If you used the old Messages page, see [how to transfer its filters](replacing-old-pages.md#messages-and-pictures).
 
 With **Checked and clear**, the same protocol, UTC and frequency filters also show up to
 eight matching satellite pictures, newest first. Open a thumbnail for the full-size image.

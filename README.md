@@ -24,9 +24,7 @@ Every signal has its own page, with what its name rests on and a waterfall.
 
 ![The page of a DMR signal, with its facts above a waterfall](docs/images/signal.png)
 
-Calls that you export can be searched and played, with transcripts and messages.
-
-![The conversations view, with a list of calls beside the transcript and messages of one](docs/images/conversations.png)
+[Search and play exported calls](docs/listen.md#search-and-play-conversations) locally, or open **Calls** in the private viewer for transcripts and messages.
 
 A personal collection keeps examples of each kind of signal over time.
 

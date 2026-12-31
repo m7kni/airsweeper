@@ -209,7 +209,7 @@ def detail_and_links(page: Page, viewer: Viewer, recording: str, keys: dict[int,
 def check(page: Page, viewer: Viewer) -> None:
     with TemporaryDirectory() as folder:
         recording, keys = messages.load(viewer.pg, Path(folder))
-        snapshot = messages.report_snapshot(viewer.pg, Path(folder))
+        messages.load_reports(viewer.pg, Path(folder))
     viewer.pg.execute(
         "UPDATE event SET t=t+interval '0.123456 seconds',freq_hz=150000207 WHERE event_key=%s",
         (keys[6],),
@@ -239,14 +239,14 @@ def check(page: Page, viewer: Viewer) -> None:
     ):
         expect(reports).to_contain_text(part)
     expect(page.get_by_role("group", name="Pager filters")).to_be_hidden()
-    checked_reports(page, viewer, snapshot)
+    checked_reports(page, viewer)
 
 
-def checked_reports(page: Page, viewer: Viewer, snapshot: list[str]) -> None:
+def checked_reports(page: Page, viewer: Viewer) -> None:
     visit(
         page,
         viewer,
-        # Viewer ranges exclude their upper edge. The snapshot includes its last whole hertz.
+        # Viewer ranges exclude their upper edge. Include the last whole hertz.
         "#/messages?tab=reports&type=sat-telemetry&freq=400000000..400012501"
         "&from=2025-01-01T00:00:01Z&to=2025-01-01T00:00:57Z",
     )
@@ -264,7 +264,9 @@ def checked_reports(page: Page, viewer: Viewer, snapshot: list[str]) -> None:
         expect(count(page)).to_have_text(f"{number} items")
     stamps = table.locator("tbody tr td:first-of-type time")
     expect(stamps).to_have_count(50)
-    assert stamps.evaluate_all("nodes => nodes.map(n => n.dateTime)") == snapshot
+    assert stamps.evaluate_all("nodes => nodes.map(n => n.dateTime)") == [
+        f"2025-01-01T00:00:{i:02}.000000Z" for i in range(54, 4, -1)
+    ]
     expect(table.get_by_text("Octets: 32", exact=True)).to_have_count(50)
     viewer.tab_to(page, page.get_by_role("button", name="Show more"), most=300)
     page.keyboard.press("Enter")
