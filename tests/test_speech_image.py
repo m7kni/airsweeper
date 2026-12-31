@@ -1,6 +1,7 @@
 """Exercise the image commands with tiny invented model files and no GPU or network."""
 
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -23,6 +24,7 @@ def models(tmp_path, monkeypatch):
     files = {
         "cohere/tokenizer.json": b"processor",
         "cohere/model.safetensors": b"original weights",
+        "cohere-nano/model.safetensors": b"small weights",
         "ir/encoder.bin": b"quantised weights",
         "original/config.json": b"source",
     }
@@ -32,6 +34,8 @@ def models(tmp_path, monkeypatch):
 
     def fetch(url, timeout):
         name = url.rsplit("/", 1)[-1]
+        if "cohere-transcribe-2.0-nano/" in url:
+            return io.BytesIO(files["cohere-nano/" + name])
         return io.BytesIO(next(value for path, value in files.items() if path.endswith("/" + name)))
 
     monkeypatch.setattr(urllib.request, "urlopen", fetch)
@@ -58,11 +62,11 @@ for name in ("config", "generation_config", "preprocessor_config"):
     return script, tmp_path / "ready"
 
 
-def _run(script, action, directory):
+def _run(script, action, directory, *options):
     previous = os.umask(0o077)
     try:
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(sys, "argv", [str(script), action, str(directory)])
+            patch.setattr(sys, "argv", [str(script), action, str(directory), *options])
             runpy.run_path(str(script), run_name="__main__")
     finally:
         os.umask(previous)
@@ -87,6 +91,89 @@ def test_prepare_and_check_models(models, capsys):
     with pytest.raises(SystemExit, match="1"):
         _run(script, "verify", directory)
     assert "checksum" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("model", "folder", "content"),
+    [
+        ("cohere-transcribe-2", "cohere", b"original weights"),
+        ("cohere-transcribe-2-nano", "cohere-nano", b"small weights"),
+    ],
+)
+def test_nvidia_model_selection_and_pins(models, model, folder, content, capsys):
+    script, directory = models
+    flags = ["--backend", "nvidia", "--model", model]
+    _run(script, "prepare", directory, *flags)
+    assert {p.name for p in directory.iterdir()} == {folder, "models.json"}
+    weights = directory / folder / "model.safetensors"
+    assert weights.read_bytes() == content
+    receipt = directory / "models.json"
+    metadata = json.loads(receipt.read_text())
+    assert list(metadata["licences"]) == [folder]
+    subprocess.run([sys.executable, script, "verify", directory, *flags], check=True, timeout=10)
+    weights.write_bytes(b"changed")
+    metadata["sha256"][folder + "/model.safetensors"] = hashlib.sha256(b"changed").hexdigest()
+    receipt.write_text(json.dumps(metadata, sort_keys=True, indent=2) + "\n")
+    with pytest.raises(SystemExit, match="1"):
+        _run(script, "verify", directory, *flags)
+    assert "model checksum mismatch" in capsys.readouterr().err
+
+
+def test_nvidia_service(models, monkeypatch, tmp_path):
+    from airsweeper.listen.openvino_job import _options
+
+    script, directory = models
+    flags = ["--backend", "nvidia", "--model", "cohere-transcribe-2-nano"]
+    _run(script, "prepare", directory, *flags)
+    monkeypatch.syspath_prepend(str(SPEECH.resolve()))
+    monkeypatch.setattr(importlib.import_module("models"), "PINS", tmp_path / "sources.sha256")
+    main = runpy.run_path(str(SPEECH / "service.py"))["main"]
+    dsn = tmp_path / "dsn"
+    dsn.write_text("invented")
+    dsn.chmod(0o600)
+    # Exercise the real CUDA probe expression with a stand-in for the model interpreter.
+    python = tmp_path / "python"
+    python.write_text(f"#!{sys.executable}\nimport sys\nexec(sys.argv[3])\n")
+    python.chmod(0o700)
+    (tmp_path / "torch.py").write_text(
+        """import os
+class cuda:
+    def device_count(): return int(os.environ['COUNT'])
+    def is_bf16_supported(including_emulation): return including_emulation or os.environ['BF16']=='yes'
+    def mem_get_info(): return int(os.environ['FREE']), 100
+"""
+    )
+    monkeypatch.setenv("SPEECH_PREFIX", "/saved")
+    monkeypatch.setattr(sys, "argv", ["service.py", *flags, "--word-timestamps", "--watch"])
+    monkeypatch.setitem(main.__globals__, "ROOTS", [("SPEECH_PREFIX", tmp_path)])
+    monkeypatch.setitem(main.__globals__, "DSN", dsn)
+    monkeypatch.setitem(main.__globals__, "MODELS", directory)
+    monkeypatch.setitem(main.__globals__, "PYTHON", str(python))
+    commands = []
+    monkeypatch.setattr(os, "execv", lambda executable, command: commands.append(command))
+    for count, bf16, free, message in [
+        (0, "yes", 100, "one accessible"),
+        (2, "yes", 100, "one accessible"),
+        (1, "no", 100, "native BF16"),
+        (1, "yes", 1, "card memory"),
+        (1, "yes", "unknown", "CUDA"),
+    ]:
+        monkeypatch.setenv("COUNT", str(count))
+        monkeypatch.setenv("BF16", bf16)
+        monkeypatch.setenv("FREE", str(free))
+        with pytest.raises(SystemExit, match=message):
+            main()
+    assert not commands
+    monkeypatch.setenv("FREE", "100")
+    main()
+    [command] = commands
+    assert command[1:3] == ["-m", "airsweeper.listen.openvino_job"]
+    args = _options(command[3:])
+    assert args.backend == "nvidia" and args.model == "cohere-transcribe-2-nano"
+    assert args.word_timestamps and args.watch and args.models == directory
+    (directory / "cohere-nano/model.safetensors").unlink()
+    with pytest.raises(SystemExit, match="checksum"):
+        main()
 
 
 def test_bad_download_never_published(models, monkeypatch, capsys):
