@@ -1,7 +1,4 @@
 {
-  "codicons-LICENSE": {
-    "url": "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v2.2.2/src/glyphs/codicons/LICENSE.txt"
-  },
   "direwolf-copyright": {
     "url": "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/universe/d/direwolf/direwolf_1.8.1+dfsg-2_{arch}.deb",
     "sha256": {
@@ -28,12 +25,6 @@
   },
   "fme-COPYRIGHT": {
     "url": "https://raw.githubusercontent.com/lwvmobile/dsd-fme/d2b36f9a6478d3c58ec261278f0fb33e16de9f6f/COPYRIGHT"
-  },
-  "font-awesome-LICENSE": {
-    "url": "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v2.2.2/src/glyphs/font-awesome/LICENSE.txt"
-  },
-  "font-logos-LICENSE": {
-    "url": "https://raw.githubusercontent.com/Lukas-W/font-logos/0b10f1ca42d323f27d0e41f2f38c695ff28f0eae/LICENSE"
   },
   "gnuradio-copyright": {
     "url": "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/universe/g/gnuradio/gnuradio_{version}_{arch}.deb",
@@ -98,23 +89,20 @@
   "neo-ISC": {
     "url": "https://raw.githubusercontent.com/arancormonk/mbelib-neo/9366601040556d1ccd65996ba98343bcc7971065/LICENSES/ISC.txt"
   },
-  "nerd-fonts-LICENSE": {
-    "url": "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v2.2.2/LICENSE"
-  },
-  "nerd-fonts-audit": {
-    "url": "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v2.2.2/license-audit.md"
-  },
   "pffft-LICENSE": {
     "url": "https://raw.githubusercontent.com/arancormonk/pffft-neo/e8596da7ce2b28b325b3224bf95bcf88427aefbb/third_party/pffft/LICENSE.txt"
   },
   "pffft-NOTICE": {
     "url": "https://raw.githubusercontent.com/arancormonk/pffft-neo/e8596da7ce2b28b325b3224bf95bcf88427aefbb/third_party/pffft/LicenseRef-PFFFT.txt"
   },
-  "pomicons-LICENSE": {
-    "url": "https://raw.githubusercontent.com/gabrielelana/pomicons/fedf571f29f6e64b7ad9438f402d107ade77cb11/LICENSE"
+  "roboto-copyright": {
+    "bundle_member": "opt/decoders/root/usr/share/doc/bundle-sources/roboto/copyright",
+    "url": "https://deb.debian.org/debian/pool/main/f/fonts-roboto/fonts-roboto-unhinted_0~20170802-4_all.deb",
+    "sha256": "048f1e05cfb1ad1e5cd1c283cd61f2276c6a36f75e85032ddfd65db252b4634e",
+    "member": "usr/share/doc/fonts-roboto-unhinted/copyright"
   },
-  "powerline-symbols-LICENSE": {
-    "url": "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v2.2.2/src/glyphs/powerline-symbols/LICENSE.txt"
+  "satdump-CHANGES": {
+    "bundle_member": "opt/decoders/root/usr/share/doc/bundle-sources/satdump/CHANGES"
   },
   "satdump-bzlib-LICENSE": {
     "url": "https://raw.githubusercontent.com/SatDump/SatDump/9fee0793c7d42bea2d401d330422e18c33c126fa/src-core/libs/bzlib/LICENSE"
@@ -133,9 +121,6 @@
   },
   "satdump-mbelib-COPYRIGHT": {
     "url": "https://raw.githubusercontent.com/SatDump/SatDump/9fee0793c7d42bea2d401d330422e18c33c126fa/plugins/inmarsat_support/aero/mbelib/COPYRIGHT"
-  },
-  "weather-icons-LICENSE": {
-    "url": "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v2.2.2/src/glyphs/weather-icons/OFL.txt"
   },
   "wsjtx-NOTICE": {
     "url": "https://raw.githubusercontent.com/WSJTX/wsjtx/ccdfaf3c1c109010d15399674ce278167cfde848/widgets/mainwindow.cpp",

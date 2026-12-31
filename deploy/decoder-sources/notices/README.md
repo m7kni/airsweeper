@@ -1,6 +1,6 @@
 # Optional decoder notices and source map
 
-Set `20261231-6` has 23 candidate programs for amd64 and arm64. This is not a
+Set `20261231-7` has 23 candidate programs for amd64 and arm64. This is not a
 published image, an offer of source or permission to publish. Supply matching
 sources, package patches, build and installation scripts, dated changes and
 notices alongside each image. Keep the notices with the programs too. Do not
@@ -15,16 +15,20 @@ notice bytes, not executables. `local` files are here. For `external` files use
 [these retrieval instructions](external-notices.json). Keep a single copy of
 shared files. The `ardopcf` row is evidence for an exclusion, not a selection.
 
-1. Read `url` as data. Replace `{arch}` with `amd64` or `arm64` and `{version}`
+1. For `bundle_member`, take the named file from each verified offline notice
+   export. Check both copies against the pin and each other. Stage one copy
+   under its notice name in `external`. Do not fetch these entries over the
+   network. The Debian URL is for independent verification.
+2. For the other entries read `url` as data. Replace `{arch}` with `amd64` or `arm64` and `{version}`
    with the `gnuradio` binary version in that architecture's release inventory.
    For an archive, verify its `sha256` (by architecture for a Debian binary package), then read
    `member` from the tar archive or the package's data archive. No installation
    or source execution is necessary.
-2. Where present, take `bytes` as a zero-based range, start included and end
+3. Where present, take `bytes` as a zero-based range, start included and end
    excluded. For `join_cpp_strings` only, replace each pair of double quotes
    separated by whitespace with nothing and append one LF. Otherwise keep bytes
    unchanged, including line endings.
-3. Check the result against the program's external hash. Stop on an absent file
+4. Check the result against the program's external hash. Stop on an absent file
    or a mismatch. Keep original attributions, including public contact details
    in the retrieved notices. Do not replace them with this summary.
 
@@ -162,18 +166,21 @@ from [the upstream licence](https://github.com/fktn-k/fkYAML/blob/v0.4.3/LICENSE
 Include `satdump-fkyaml-NOTICE` too: the bundled `node.hpp` has a later
 copyright year. Keep the other core library licences and source headers.
 
-**Font check before publication:** omit the window fonts, themes and icon from
-both payload and distributed source. The retained `resources/fonts/font.ttf`
-(SHA-256 `c2c017f74fee7ea5b0bff49cc7f69096c947d524227637dfd428468f80544a2a`)
-is unchanged from the baseline. It credits Google Inc., copyright 2011, and
-states Apache 2.0 for Roboto. It also identifies itself as Roboto Medium Nerd
-Font Complete, Nerd Fonts 2.2.2. Do not assume the base font grant covers all
-added glyphs. Keep the Nerd Fonts notices and check the [glyph sources](https://github.com/ryanoasis/nerd-fonts/tree/v2.2.2/src/glyphs).
-The version's audit is not definitive: the Pomicons font matches the upstream
-SIL OFL 1.1 revision and Font Logos has an Unlicense dedication. The retrieval
-map includes those grants and the four licence files in the glyph folders.
-Confirm the remaining glyph attributions and any reserved-name conditions
-before distributing this font. The inventory alone does not verify them.
+**Font replacement, 31 December 2026.** Exclude all upstream fonts, including
+`resources/fonts/font.ttf`, the window themes and the icon from the distributed
+SatDump source and payload. The installed `resources/fonts/font.ttf` is a
+renamed copy of `usr/share/fonts/truetype/roboto/unhinted/RobotoTTF/Roboto-Medium.ttf`
+from Debian `fonts-roboto-unhinted` version `2:0~20170802-4`, architecture `all`.
+Its SHA-256 is `7984aafeaf437899ce89b251d2875fc5048cb7d290152eac070239cca7ff726c`
+on both architectures. This is a resource change, not a decoder rebuild.
+
+Supply the plain font or its [Debian source](https://deb.debian.org/debian/pool/main/f/fonts-roboto/fonts-roboto_0~20170802-4.dsc).
+The font is copyright 2015 Google Inc., [Apache 2.0](Apache-2.0). The Debian
+copyright file separately covers `third_party/spiro` (GPL v2 or later) and
+`debian` (GPL v3 or later). Keep `roboto-copyright` and `satdump-CHANGES`
+unchanged. Preserve the `bundle-sources/roboto/copyright` and
+`bundle-sources/satdump/CHANGES` layout in the image so the change notice's
+relative reference still works.
 
 ## Left out
 
