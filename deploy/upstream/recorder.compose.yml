@@ -1,0 +1,29 @@
+# Separate project on the recorder host. Start with the synthetic check in README.md.
+services:
+  recorder:
+    image: ${VIEWER_IMAGE:?set VIEWER_IMAGE in .env}
+    user: ${VIEWER_USER:?set VIEWER_USER to the private file owner}
+    init: true
+    restart: unless-stopped
+    entrypoint: [python, -m, airsweeper.continuous]
+    command:
+      - --data
+      - /data
+      - --destination
+      - /handoff
+      - --watch
+      - "${RECORDER_HZ:?set RECORDER_HZ in .env}"
+      - "${RECORDER_SECONDS:?set RECORDER_SECONDS in .env}"
+    environment:
+      AIRSWEEPER_LOCKS: /data/locks
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:mode=1777"]
+    stop_grace_period: 1m
+    labels:
+      com.centurylinklabs.watchtower.enable: "${RECORDER_WATCHTOWER_ENABLE:-false}"
+    volumes:
+      - {type: bind, source: ./state/recorder, target: /data, bind: {create_host_path: false}}
+      - {type: bind, source: ./recordings, target: /handoff, bind: {create_host_path: false}}

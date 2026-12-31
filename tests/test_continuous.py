@@ -4,6 +4,8 @@ import json
 import os
 import shutil
 import signal
+from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -73,6 +75,33 @@ def test_repeat_and_publish_description_last(command, tmp_path, monkeypatch, cap
     assert "temperature_c=32.5" in capsys.readouterr().out
 
 
+def test_slow_delivery_does_not_delay_next_dwell(command, tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    second = Event()
+    link = os.link
+    open_source = continuous.sources.open_source
+    starts = 0
+
+    def receive(radio):
+        nonlocal starts
+        source = open_source(radio)
+        starts += 1
+        if starts == 2:
+            second.set()
+        return source
+
+    def slow_share(source, target):
+        if target.parent == out:
+            assert second.wait(3), "delivery blocked the next dwell"
+        link(source, target)
+
+    monkeypatch.setattr(continuous.sources, "open_source", receive)
+    monkeypatch.setattr(os, "link", slow_share)
+    assert continuous.main([*command, "--passes", "1"]) == 0
+    assert _read(out) == PAIR
+
+
 def test_missing_then_full_share_and_restart(command, tmp_path):
     spool = tmp_path / "continuous" / "recordings"
     assert continuous.main([*command, "--passes", "1"]) == 1
@@ -97,21 +126,80 @@ def test_stop_and_resume_after_samples_were_linked(command, tmp_path, monkeypatc
     out.mkdir()
     link = os.link
 
+    publishing = Event()
+    stopped = Event()
+    sensor = tmp_path / "sensor"
+    read_text = Path.read_text
+
+    def stop_at_publication(path, *args, **kwargs):
+        if path == sensor:
+            assert publishing.wait(3)
+            signal.raise_signal(signal.SIGTERM)
+            stopped.set()
+            return "25000"
+        return read_text(path, *args, **kwargs)
+
     def interrupt(source, target):
         if target.parent == out and target.suffix == ".sigmf-meta":
-            signal.raise_signal(signal.SIGTERM)
+            publishing.set()
+            assert stopped.wait(3)
             raise OSError("share disconnected")
         link(source, target)
 
     with monkeypatch.context() as mp:
         mp.setattr(os, "link", interrupt)
-        assert continuous.main([*command, "--passes", "2"]) == 1
+        mp.setattr(Path, "read_text", stop_at_publication)
+        assert continuous.main([*command, "--passes", "2", "--temperature-file", str(sensor)]) == 1
     assert not _read(out)
     (data,) = out.glob("*.zst")
     before = data.stat().st_ino
     assert _read(tmp_path / "continuous" / "recordings") == PAIR[:1]
     assert continuous.main([*command, "--passes", "0"]) == 0
     assert data.stat().st_ino == before and _read(out) == PAIR[:1]
+
+
+def test_local_pressure_waits_for_delivery_then_resumes(command, tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    settings = tmp_path / "config.toml"
+    # Enough for either watch in isolation, not the second while the first remains.
+    settings.write_text(settings.read_text().replace("[storage]", "[storage]\nlimit_gb = 0.000235"))
+    link = os.link
+    paused = Event()
+    update = continuous.telemetry.update
+
+    def observe(**values):
+        if values.get("paused"):
+            paused.set()
+        update(**values)
+
+    def slow_share(source, target):
+        if target.parent == out:
+            assert paused.wait(3), "no backpressure from the local limit"
+        link(source, target)
+
+    monkeypatch.setattr(continuous.telemetry, "update", observe)
+    monkeypatch.setattr(os, "link", slow_share)
+    assert continuous.main([*command, "--passes", "1"]) == 0
+    assert _read(out) == PAIR
+
+
+@pytest.mark.parametrize("copy_first", [False, True])
+def test_shared_disk_reserves_in_flight_writes(command, tmp_path, monkeypatch, copy_first):
+    settings = tmp_path / "config.toml"
+    settings.write_text(settings.read_text().replace("reserve_gb = 0.0", "reserve_gb = 0.001"))
+    monkeypatch.setattr(continuous.Folder, "free", lambda _: 1300000)
+    space = continuous._Space(continuous.Folder(tmp_path), continuous.load(settings))
+    # Capture and a same-device copy each fit alone. Neither can spend the
+    # other's reserved bytes, even before any draft has appeared on disk.
+    with space.reserve(200000, copy=copy_first) as first:
+        assert first is None
+        with space.reserve(100001, copy=not copy_first) as blocked:
+            assert blocked
+        with space.reserve(100000, copy=not copy_first) as fits:
+            assert fits is None
+    with space.reserve(300000) as released:
+        assert released is None
 
 
 def test_reserve_two_radios_before_start(command, tmp_path):
@@ -138,7 +226,7 @@ gain = 0
     assert _read(out) == [*PAIR, ("second", 100000000, 4000), ("second", 110000000, 8000)]
 
 
-def test_restart_after_local_archive_link(command, tmp_path, monkeypatch):
+def test_restart_after_local_archive_link(command, tmp_path, monkeypatch, capsys):
     out = tmp_path / "out"
     out.mkdir()
     link = os.link
@@ -151,9 +239,11 @@ def test_restart_after_local_archive_link(command, tmp_path, monkeypatch):
     with monkeypatch.context() as mp:
         mp.setattr(os, "link", interrupt)
         assert continuous.main([*command, "--passes", "1"]) == 1
+    assert "interrupted before local description changed" in capsys.readouterr().err
     assert not _read(out)
     assert continuous.main([*command, "--passes", "0"]) == 0
-    assert _read(out) == PAIR[:1]
+    # The next dwell runs alongside the failing compressor. Both must survive.
+    assert _read(out) == PAIR
 
 
 def test_conflicting_samples_never_overwritten(command, tmp_path):
