@@ -20,10 +20,10 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
 from airsweeper.viewer.paging import COUNTED, stamp
 from airsweeper.viewer.query import match as matching
-from airsweeper.viewer.query import tunings
+from airsweeper.viewer.query import ordered, tunings
 from airsweeper.viewer.query.filter import Field, Filter, Word
 from airsweeper.viewer.query.match import Match, Person
-from airsweeper.viewer.query.walk import FIRST, Clock, Found, Place, Row, candidates, walk
+from airsweeper.viewer.query.walk import FIRST, Clock, Place, candidates, walk
 from airsweeper.viewer.refresh import search_items, summaries
 
 SECONDS = 0.8  # for the search itself, so that a reply takes less than one second
@@ -88,57 +88,6 @@ async def _age(conn: AsyncConnection, match: Match) -> tuple[bool, dict[str, Any
     return False, await refresh.status(conn)
 
 
-# Non-chronological lists seek from the previous event, never an offset. Equal
-# values use newest first, and missing measurements follow all measured ones.
-_ORDERS = {
-    "oldest": "",
-    "frequency": "-e.freq_hz",
-    "strongest": "coalesce(e.snr_db,'-Infinity'::real)",
-    "longest": "coalesce(e.seconds,'-Infinity'::real)",
-}
-
-
-async def _ordered(
-    conn: AsyncConnection, match: Match, sort: str, token: _Token | None, want: int, clock: Clock
-) -> Found:
-    columns = ["e.t", "e.uid", "r.uid"]
-    if _ORDERS[sort]:
-        columns.insert(0, _ORDERS[sort])
-    key = ",".join(columns)
-    direction, comparison = ("ASC", ">") if sort == "oldest" else ("DESC", "<")
-    source = "event e JOIN recording r ON r.id=e.recording_id"
-    params = match.params | {"_limit": want}
-    seek = ""
-    if token:
-        # Use the same native precision for real values on both sides of the cursor.
-        edge = await (
-            await conn.execute(
-                f"SELECT {key} FROM {source} WHERE (e.t,e.uid,r.uid)=(%s,%s,%s) AND e.id<=%s".encode(),
-                (*token.place, token.marker),
-            )
-        ).fetchone()
-        if not edge:
-            raise Problem("list_expired", "The last item changed. Load the list again.", 410)
-        values = []
-        for index, value in enumerate(edge):
-            params[f"edge{index}"] = value
-            values.append(f"%(edge{index})s")
-        seek = f"AND ({key}) {comparison} ({','.join(values)})"
-    order = ",".join(f"{column} {direction}" for column in columns)
-    sql = f"""SELECT e.t,e.uid,r.uid,e.id FROM {source}
-        WHERE ({await candidates(conn, match)}) AND ({match.where}) {seek}
-        AND e.id NOT IN ({await tunings.others(conn, match)})
-        ORDER BY {order} LIMIT %(_limit)s"""
-    try:
-        async with clock.limit(conn):
-            rows = await (await conn.execute(sql.encode(), params)).fetchall()
-    except errors.QueryCanceled as error:
-        raise Problem(
-            "sort_timeout", "Choose a shorter time range or sort by newest.", 400
-        ) from error
-    return Found([Row(*row) for row in rows], None, FIRST)
-
-
 async def page(
     conn: AsyncConnection,
     given: Filter,
@@ -159,10 +108,14 @@ async def page(
     await conn.execute("SET LOCAL jit=off")
     if sort == "-t":  # saved addresses from before the sort control
         sort = "newest"
-    if sort != "newest" and sort not in _ORDERS:
-        raise Problem("bad_sort", "Choose newest, oldest, strongest, frequency or longest.")
+    if sort != "newest" and sort not in ordered.ORDERS:
+        raise Problem(
+            "bad_sort", "Choose newest, oldest, strongest, frequency, longest or shortest."
+        )
     purpose = "page" if sort == "newest" else f"page:{sort}"
-    token = _Token.open(after, purpose, given) if after else None
+    start, delimiter, progress = (after or "").partition("!")
+    token = _Token.open(start, purpose + delimiter + progress, given) if after else None
+    check = 0
     marker = token.marker if token else await paging.last_id(conn)
     match = await matching.compile(conn, given, marker)
     if sort == "newest":
@@ -176,12 +129,26 @@ async def page(
             transmissions=project is None,
         )
     else:
-        found = await _ordered(conn, match, sort, token, limit + 1, clock)
+        found, check, progress = await ordered.page(
+            conn,
+            match,
+            sort,
+            token.place if token else None,
+            token.counted if token else 0,
+            progress,
+            limit,
+            clock,
+        )
     rows, place = found.rows, found.place
     if len(rows) > limit:
         rows = rows[:limit]
         place = rows[-1].place
-    following = _Token(marker, place, found.stretch).seal(purpose, given) if place else None
+    suffix = f"!{progress}" if progress else ""
+    following = (
+        _Token(marker, place, found.stretch, check).seal(purpose + suffix, given) + suffix
+        if place
+        else None
+    )
     behind, state = await _age(conn, match)
     # Later loads are outside the marker of this list and cannot make its count stale.
     if not after and project is None and not behind:
@@ -194,7 +161,9 @@ async def page(
         "after": following,
         "marker": paging._seal(paging._Place(marker)),
         "complete": place is None,
-        "searched_back_to": stamp(place.t) if place else None,
+        "searched_back_to": stamp(place.t)
+        if place and (sort == "newest" or (sort == "oldest" and not progress))
+        else None,
         "empty": empty,
         "captured": empty != "no_capture",
         "last_recorded": last,
@@ -253,7 +222,8 @@ async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list
     rows = await _dicts(
         conn,
         f"""SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS kind,
-            coalesce(p.name,'') AS type,p.title,e.freq_hz,e.seconds,e.snr_db,e.checked::text AS checked,
+            coalesce(p.name,'') AS type,p.title,e.freq_hz,{ordered.LENGTH} AS seconds,
+            e.snr_db,e.checked::text AS checked,
             {content.ENCRYPTED} AS encrypted,e.frame_type,r.radio AS receiver,
             CASE WHEN e.kind='call' AND {content.SHORT_CALL} AND s.heard IS NOT NULL
                 THEN %(_short_warning)s ELSE coalesce(s.text,s.transcript) END AS text,

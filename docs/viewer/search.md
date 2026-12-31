@@ -79,12 +79,20 @@ All are under `/api/v1` and take `q` (the text), `filter` (the JSON form), `mode
 
 | Address | Reply |
 | --- | --- |
-| `GET /search` | Items, with `sort` set to `newest` (default), `oldest`, `strongest`, `frequency` or `longest`. Keep the order when passing `after`. Each says in `matched` where every part of the search was found |
+| `GET /search` | Items and the applied `sort`: `newest` (default), `oldest`, `strongest`, `frequency`, `longest` or `shortest`. Each item says in `matched` where every part of the search was found |
 | `GET /search/count` | How many items fit. With `routine`, how many routine frames were left out. With the `marker` of a page, items that were loaded after it do not count |
 | `GET /search/identities` | Each identity that is meant, with its items by role and kind. One number on two systems gives two |
 | `GET /search/arrivals` | How many fitting items were loaded since a page. Give its `marker` |
 | `GET /search/fields` | The names for the box and the fields of each type |
 | `POST /search/freeze` | Writes a fixed list for a bulk edit or an export, and gives its exact size |
+
+### Search order
+
+`frequency` starts at the lowest frequency. `strongest` starts at the highest signal to noise ratio. For `longest` and `shortest`, the result's `seconds` uses the audio length of a call when known, otherwise the recorded event length. A search window for an encrypted call does not count as its length. Missing measurements come last in both directions.
+
+Equal measurements show the newest item first. At the same instant, the item and then recording identifiers break ties in descending order. `oldest` reverses the whole time order. If several tunings match one transmission, the winning tuning keeps its own place in the order, even when a copy falls on another page.
+
+Pass `after` with the same filter and order. Start again on `409 other_search` if either changed, or `410 list_expired` if the ordered page boundary disappeared or its sort value changed. A reply without `sort` does not confirm the requested order.
 
 ### Alert rules
 
@@ -129,7 +137,7 @@ all the other filters. The original text and any owner correction stay side by s
 
 ### Unfinished answers
 
-A search looks for at most 0.8 seconds. If that is not enough, `complete` is false, `searched_back_to` says how far back it looked, and `after` goes on from there. The page can be short or empty then.
+A search has a budget of 0.8 seconds. If that is not enough, `complete` is false and `after` goes on from there. Keep going until `after` is null, even on a short or empty page. For a time order, `searched_back_to` gives the time reached when known. For other orders it is null.
 
 An empty and finished search says why in `empty`:
 

@@ -25,12 +25,22 @@ async def members(conn: AsyncConnection, targets: str, match: Match | None) -> s
     # With an implicit choice of kinds, edits can bring frames back into a word search.
     if match and not match.filter.kinds and (match.edits or match.terms):
         kinds = None
-    scope = calls = ""
+    call_only = ""
+    if match and (match.filter.call_visibility or match.kinds == ("call",)):
+        kinds = ("call",)
+        call_only = "AND kind='call'"
+    scope = ""
+    calls = "conversation_members"
     if targets:
         scope = f"""AND (recording,best) IN (SELECT recording,best FROM viewer_derived.tuning
             WHERE event IN ({targets}))"""
-        calls = f"""WHERE (conversation,coalesce(copy_of,call)) IN (
-            SELECT conversation,coalesce(copy_of,call) FROM conversation_members WHERE call IN ({targets}))"""
+        # Seek the original and its copies using their separate indexes. A join on
+        # coalesce(copy_of,call) alone scans the whole membership table per batch.
+        calls = f"""(SELECT DISTINCT conversation,coalesce(copy_of,call) AS original
+            FROM conversation_members WHERE call IN ({targets})) wanted
+            CROSS JOIN LATERAL (SELECT call,copy_of FROM conversation_members
+                WHERE conversation=wanted.conversation AND (call=original OR copy_of=original)
+                AND coalesce(copy_of,call)=original OFFSET 0) peers"""
     allowed = ",".join(f"'{kind}'" for kind in kinds) if kinds else ""
     eligible = f"kind IN ({allowed})" if allowed else "TRUE"
     groups = f"SELECT event,recording,uid,best,preference FROM viewer_derived.tuning WHERE {eligible} {scope}"
@@ -38,12 +48,12 @@ async def members(conn: AsyncConnection, targets: str, match: Match | None) -> s
         conn, "radio.conversation_members"
     ):
         groups += f""" UNION ALL SELECT call,NULL,NULL,coalesce(copy_of,call),
-            (copy_of IS NOT NULL)::int FROM conversation_members {calls}"""
+            (copy_of IS NOT NULL)::int FROM {calls}"""
     # Read by primary key, never by scanning every event. Row numbers can be reused after a
     # rebuild, so the public keys of a derived row must agree with the current load too.
     return f"""SELECT g.best,g.preference,e.id,e.uid,e.kind::text AS kind,e.event_key AS key,r.uid AS recording,
         e.freq_hz,e.snr_db,e.event_key||r.uid::text AS ref,({where}) AS fits
-        FROM ({groups}) g CROSS JOIN LATERAL (SELECT * FROM event WHERE id=g.event OFFSET 0) e
+        FROM ({groups}) g CROSS JOIN LATERAL (SELECT * FROM event WHERE id=g.event {call_only} OFFSET 0) e
         JOIN recording r ON r.id=e.recording_id
         WHERE (g.uid IS NULL OR (g.uid,g.recording)=(e.uid,r.uid))"""
 
