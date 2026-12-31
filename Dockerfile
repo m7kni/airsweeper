@@ -25,15 +25,8 @@ FROM invented-decoders AS invented-release
 WORKDIR /opt/decoders
 COPY --chmod=755 tools/decoder-fixture/probe ./bin/rtl_433
 COPY --chmod=755 tools/decoder-fixture/probe ./bin/ffmpeg-video
-COPY <<'PY' ./root/usr/src/iridium-toolkit/iridium-parser.py
-print('invented parser')
-PY
-COPY <<'PY' ./root/tools/js8env/lib/python3.14/site-packages/js8py/__init__.py
-Js8 = 'invented module'
-PY
-COPY <<'PY' ./root/tools/js8env/lib/python3.14/site-packages/js8py/message.py
-Js8Message = 'invented message'
-PY
+COPY tools/decoder-fixture/python/iridium-parser.py ./root/usr/src/iridium-toolkit/iridium-parser.py
+COPY tools/decoder-fixture/python/js8py/ ./root/tools/js8env/lib/python3.14/site-packages/js8py/
 COPY tools/decoder-fixture/sample ./root/tools/js8env/lib/python3.14/site-packages/unrelated_fixture.py
 
 # renovate: datasource=docker depName=python versioning=docker
