@@ -54,7 +54,7 @@ For example, `GET /search?q=kind%3Acall&limit=20` can return these fields when t
 
 Ask for `GET /search?q=kind%3Acall&limit=20&after=example-token` using the actual token, URL encoded. Read each page until `after` is null. An empty `items` array alone does not mean you are done.
 
-Use `after` for all paged lists. For pictures encode the returned object as JSON, then URL encode it. You can also send its `key` and `recording` separately. For a rule preview take `after` from the list you want and include the rule `id` and `token` in the next preview. Devices, packets and sweep pages also return the same value as `next`. Sweep pages accept `offset` instead of `after`.
+Use `after` for paged lists except the [literal search during calls](search.md#search-during-calls), which uses `offset`. For pictures encode the returned object as JSON, then URL encode it. You can also send its `key` and `recording` separately. For a rule preview take `after` from the list you want and include the rule `id` and `token` in the next preview. Devices, packets and sweep pages also return the same value as `next`. Sweep pages accept `offset` instead of `after`.
 
 To check saved links together, `POST /items/resolve` with `Content-Type: application/json`
 and an `Origin` matching the viewer, including the port. Send a JSON object with

@@ -17,7 +17,9 @@ You may see two kinds of evidence.
 
 In **Visits when heard**, choose **Find possible calls**. The viewer uses that visit's start and length, not the whole history of the signal. It looks either side of the visit frequency by half the saved width, rounding out to whole hertz. A snapshot keeps the centre and width, not the original edges, so an off-centre peak may give different results from the catalogue. From **One recording**, the same button uses the recording's usable band instead.
 
-A call centre on either frequency edge counts. A call already in progress counts too, but not one ending exactly at the start or starting exactly at the end. For a call of unknown length only its start counts. A **possible match** is not proof of a shared source. This list shows no content and does not fetch audio.
+A call centre on either frequency edge counts. A call already in progress counts too, but not one ending exactly at the start or starting exactly at the end. For a call of unknown length only its start counts. A **possible match** is not proof of a shared source. This list shows no content and does not fetch audio. Select a call's start time to open it in **Calls**. This link was checked with invented data.
+
+An app can set `links=1` on `GET /sweep/possible-calls` to include each call's `item` reference, with its `key` and `recording`.
 
 ## Explore the band
 
