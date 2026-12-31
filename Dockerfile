@@ -142,7 +142,7 @@ case "$DECODER_IMAGE" in
         # both architectures approved by the source gate.
         approved='ghcr.io/m7kni/airsweeper-decoder-inputs@sha256:afeacfe3e3959fdc56442bbed45ee92650915dc00d4340d58626da1ee5a74528'
         test "$DECODER_IMAGE" = "$approved" || { echo 'unapproved decoder digest' >&2; exit 1; }
-        set -- rtl-433 xvfb xauth ;;
+        set -- xvfb xauth ;;
     *) echo 'expected a pinned decoder image' >&2; exit 1 ;;
 esac
 # Record the source versions for all added packages, including Xvfb dependencies,
@@ -206,7 +206,7 @@ chmod -R go-w,a-s /opt/decoders
 if [ "$DECODER_IMAGE" != invented-decoders ]; then
     test -x /opt/decoders/bin/ffmpeg-video
     test -x /opt/decoders/bin/rtl_433
-    if [ "$DECODER_IMAGE" = invented-release ]; then test ! -e /usr/bin/rtl_433; fi
+    test ! -e /usr/bin/rtl_433
 fi
 case "$DECODER_IMAGE" in
     *@sha256:*)
@@ -222,11 +222,6 @@ case "$DECODER_IMAGE" in
         /usr/local/bin/python -IS /tmp/decoder_payload.py --manifest /tmp/decoder-manifest.json \
             --image-root / --arch "$TARGETARCH"
         rm decoder-manifest.json decoder_payload.py manifest.sha256
-        # The candidate changes sensor results. Verify the entire input first,
-        # then omit both files before this layer is committed. Keep Debian's.
-        rm /opt/decoders/bin/rtl_433 /opt/decoders/root/usr/local/bin/rtl_433
-        test -x /usr/bin/rtl_433
-        test -z "$(find /opt/decoders -name rtl_433 -print -quit)"
         # The benchmark opens an X display even for file input. Give just this
         # process a temporary display and the reviewed font already in SatDump.
         test -s /usr/share/satdump/resources/fonts/font.ttf

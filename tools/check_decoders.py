@@ -1,10 +1,12 @@
 """Exercise the image's offline decoders through listen and the private SQLite writer."""
 
 import json
+import platform
 import sqlite3
 import subprocess
 import tempfile
 from contextlib import closing
+from hashlib import file_digest
 from pathlib import Path
 
 import numpy as np
@@ -50,8 +52,18 @@ def listen(mode, mhz, iq, rate):
 
 def check_release():
     """Check the installed readers, not just the presence of their launchers."""
-    assert decoder_programs.find("rtl_433") == "/usr/bin/rtl_433"
-    assert not list(Path("/opt/decoders").rglob("rtl_433"))
+    launcher = decoder_programs.find("rtl_433")
+    assert launcher == "/opt/decoders/bin/rtl_433"
+    assert not Path("/usr/bin/rtl_433").exists()
+    # The c7b4bc9a build's banner only reports 25.12. Check the binary too.
+    expected = {
+        "x86_64": "374027624da257adf29175bb260e3a630b5b9a2ba777b225f9439515db87b02e",
+        "aarch64": "94927052535c9e581a486e554e1ec8198b91460da3df7d4f00a27b049b856785",
+    }
+    with Path("/opt/decoders/root/usr/local/bin/rtl_433").open("rb") as payload:
+        assert file_digest(payload, "sha256").hexdigest() == expected[platform.machine()]
+    banner = subprocess.check_output([launcher, "-V"], stderr=subprocess.STDOUT, timeout=10)
+    assert banner.startswith(b"rtl_433 version 25.12 ")
     frame = listen_amateur._js8("000000 -10  0.0 1500 A  aabbccddeeff         2\n")
     assert frame["thread"] == 2 and len(bytes.fromhex(frame["frame_hex"])) == 9
     parser = decoder_programs.find("iridium-parser.py", readable_script=True)
@@ -62,7 +74,7 @@ def check_release():
     # benchmark. No text is expected from a tone.
     tone = np.exp(2j * np.pi * 100 * np.arange(48000 * 4) / 48000)
     assert not list(listen_amateur.read(tone, 48000, "psk63"))
-    print("Debian rtl_433, JS8Py, Iridium parser and headless fldigi passed")
+    print("Bundled rtl_433 c7b4bc9a, JS8Py, Iridium parser and headless fldigi passed")
 
 
 def main():
