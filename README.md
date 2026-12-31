@@ -70,12 +70,12 @@ docker compose up -d
 | --- | --- |
 | Airspy Mini | Recorded on hardware at 3 and 6 MS/s |
 | RTL-SDR | Recorded on two sticks at 2.4 MS/s |
-| Airspy R2 | Recorded on hardware and resumed after a USB reconnect |
-| SDRplay RSPduo | Experimental, limited single-tuner and paired checks on a candidate image |
-| bladeRF, HackRF, other SDRplay and SoapySDR receivers, HF+, HydraSDR and ka9q | Experimental, not proved on hardware |
+| Airspy R2 | [Recording and recovery checked on hardware](docs/radios.md#airspy-r2-recording-checks) |
+| HackRF One and SDRplay RSPduo | Experimental, [checked on hardware in receive-only use](docs/radios.md#hackrf-one-and-rspduo-hardware-checks) |
+| bladeRF, other SDRplay and SoapySDR receivers, HF+, HydraSDR and ka9q | Experimental, not proved on hardware |
 | Recordings from other radios | [Import supported SigMF recordings](docs/operations.md#import-recordings) |
 
-See [radio test results](docs/radios.md) for the limits of those checks. They do not cover live use from the viewer.
+See [radio test results](docs/radios.md) for the scope and limits of those checks.
 
 ## What it needs
 

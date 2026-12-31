@@ -10,7 +10,10 @@ reader: operator
 
 The browser only talks to the viewer. The viewer passes everything on to this service.
 
-The [hardware tests](../radios.md) cover ordinary recording, not live use from the viewer. Tests of live listening, recording triggers, in-place retuning and sharing an agent input used simulated radios only. Do the [test with a real radio](#test-it-with-a-real-radio) before you rely on the service.
+The [RSPduo hardware checks](../radios.md#hackrf-one-and-rspduo-hardware-checks) cover live gain and short
+recordings, not the full viewer workflow. Tests of live listening, in-place retuning and sharing an agent
+input used simulated radios. Do the [test with a real radio](#test-it-with-a-real-radio) before you rely
+on the service.
 
 ## Before you start
 

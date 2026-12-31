@@ -61,7 +61,7 @@ Check the files without starting the service:
 docker run --rm --network none -v "$PWD/decoders:/decoders:ro" "$image" decoder-programs list
 ```
 
-`installed` checks files and processor, not dependencies, API compatibility or a receiver. For `invalid` or `wrong_processor`, move the old kit aside and repeat the installation in the target image. The vendor tests Linux on Ubuntu LTS through 24.04. See [radio test results](radios.md#hackrf-and-sdrplay) for the limits of the Debian candidate image check.
+`installed` checks files and processor, not dependencies, API compatibility or a receiver. For `invalid` or `wrong_processor`, move the old kit aside and repeat the installation in the target image. The vendor tests Linux on Ubuntu LTS through 24.04. See the [RSPduo hardware checks](radios.md#hackrf-one-and-rspduo-hardware-checks) for what the read-only Compose setup verified.
 
 Only on a receiving container, separately set `AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE=1` to start the vendor service. For example, after authorising a radio probe on Linux, set `device` to the USB device node for that radio. Check that its group has read and write access, then run:
 
