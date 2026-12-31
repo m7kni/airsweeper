@@ -1,0 +1,351 @@
+"""Repeat receive-only dwells and deliver verified SigMF pairs, description last."""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import math
+import os
+import shutil
+import signal
+import sys
+from collections.abc import Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Event
+
+import numpy as np
+
+from airsweeper import sigmf, sources, telemetry
+from airsweeper.config import Config, Radio, load
+from airsweeper.sources.base import SourceError
+from airsweeper.sources.recording_session import RecordingSession
+from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession, applied_config
+from airsweeper.storage import Folder, lacks_room
+
+
+@dataclass(frozen=True)
+class Dwell:
+    """One frequency and the time to spend there on each pass."""
+
+    hz: int
+    seconds: float
+
+    def samples(self, radio: Radio) -> int:
+        return round(self.seconds * radio.rate_hz)
+
+    def budget(self, radio: Radio) -> int:
+        # Complex float32 staging plus worst-case zstd expansion, both sidecars
+        # and a frame offset per second. All active radios reserve together.
+        return self.samples(radio) * 17 + 98304 + math.ceil(self.seconds) * 128
+
+
+class _TimedStream(Iterator[IQChunk]):
+    """End at the requested sample, not at an arbitrary device block boundary."""
+
+    def __init__(self, stream: SourceSession, config: SessionConfig, samples: int):
+        self.stream = stream
+        self.config = applied_config(stream, config)
+        self.remaining = samples
+        self.clipped = self.lost = 0
+        self.first = 0
+
+    def __next__(self) -> IQChunk:
+        chunk = next(self.stream)
+        self.lost += max(0, chunk.first - self.first - chunk.discarded)
+        iq = chunk.iq[: self.remaining]
+        if not iq.size:
+            raise SourceError("empty receiver block")
+        self.first = chunk.first + iq.size
+        self.remaining -= iq.size
+        self.clipped += int(np.count_nonzero(np.abs(iq.view(np.float32)) >= 0.985))
+        return replace(chunk, iq=iq)
+
+    def stop(self) -> None:
+        self.stream.stop()
+
+    def retune(self, centre_hz: int) -> None:
+        raise SourceError("fixed dwell")
+
+    def set_gain(self, gain: float) -> None:
+        raise SourceError("fixed dwell")
+
+
+def _capture(folder: Path, radio: Radio, watch: Dwell, stop: Event) -> sigmf.Meta | None:
+    config = SessionConfig(watch.hz, radio.rate_hz, float(radio.gain))
+    with closing(sources.open_source(radio)) as source:
+        stream = _TimedStream(source.start(config), config, watch.samples(radio))
+        clip = RecordingSession(
+            stream,
+            config,
+            epoch=datetime.now(UTC),
+            synthetic=radio.driver == "synthetic",
+            label=radio.label,
+            pre_trigger_s=0,
+        )
+        try:
+            clip.start_recording(folder)
+            while stream.remaining:
+                if stop.is_set():
+                    # RecordingSession keeps an interrupted .part private.
+                    return None
+                next(clip)
+            stream.stop()
+            meta = clip.stop_recording()
+            if meta is None:
+                raise SourceError("empty dwell")
+            return meta
+        finally:
+            clip.abort()
+            telemetry.update(lost_samples=stream.lost, clipped_values=stream.clipped)
+            print(f"lost_samples={stream.lost} clipped_values={stream.clipped}", flush=True)
+
+
+class _Share(Folder):
+    @property
+    def recordings(self) -> Path:
+        return self.root
+
+
+def _publish(source: Path, target: Path, digest: str) -> None:
+    # No cross-device rename and no overwrite. A crash after linking samples
+    # leaves a reusable file, never a reader-visible incomplete description.
+    if not target.exists():
+        with NamedTemporaryFile(dir=target.parent, prefix=".incoming-") as draft:
+            with source.open("rb") as handle:
+                shutil.copyfileobj(handle, draft, 1024 * 1024)
+            draft.flush()
+            os.fsync(draft.fileno())
+            if sigmf.file_sha512(Path(draft.name)) != digest:
+                raise OSError("copy failed verification")
+            os.link(draft.name, target)
+    if target.is_symlink() or sigmf.file_sha512(target) != digest:
+        raise OSError("conflicting destination file")
+    sigmf.sync_folder(target.parent)
+
+
+def _deliver(sidecar: Path, meta: sigmf.Meta, share: Folder, config: Config) -> bool:
+    data = sidecar.parent / meta.file
+    target = share.recordings / data.name
+    ready = share.recordings / sidecar.name
+    opened = share.recordings.stat()
+    if share.recordings.samefile(sidecar.parent):
+        raise ValueError("the destination cannot be the recording spool")
+    if ready.exists() and not target.exists():
+        raise OSError("description already present without samples")
+    wanted = sum(p.stat().st_size for p in (data, sidecar) if not (share.root / p.name).exists())
+    if wanted and lacks_room(share, config, wanted):
+        return False
+    digest = json.loads(sidecar.read_bytes())["global"]["core:sha512"]
+    _publish(data, target, digest)
+    if not os.path.samestat(opened, share.recordings.stat()):
+        raise OSError("destination changed during transfer")
+    _publish(sidecar, ready, sigmf.file_sha512(sidecar))
+    if not os.path.samestat(opened, share.recordings.stat()):
+        raise OSError("destination changed during transfer")
+    # Only retire our own spool copy after both durable destination links.
+    sidecar.unlink()
+    sigmf.sync_folder(sidecar.parent)
+    data.unlink()
+    return True
+
+
+def _drain(local: Folder, share: Folder, config: Config) -> int:
+    folder = local.recordings
+    pending = sorted(folder.glob("*.sigmf-meta"))
+    waiting = len(pending)
+    available = True
+    for sidecar in pending:
+        meta = sigmf.read_meta(sidecar)
+        if (
+            sidecar.is_symlink()
+            or (folder / meta.file).is_symlink()
+            or meta.file != meta.name + (".sigmf-data.zst" if meta.frames else ".sigmf-data")
+        ):
+            raise ValueError("unexpected recording in spool")
+        if not meta.frames:
+            raw_size = (folder / meta.file).stat().st_size
+            if lacks_room(local, config, raw_size * 1.1 + 65536):
+                continue
+            # Archive links the packed file before switching the description.
+            # Preserve an interrupted draft rather than overwriting or trusting it.
+            packed = folder / f"{meta.file}.zst"
+            if packed.exists():
+                with NamedTemporaryFile(dir=folder, prefix=".interrupted-", delete=False) as draft:
+                    packed.replace(draft.name)
+                sigmf.sync_folder(folder)
+            sigmf.archive(folder, meta, 0, lossless=True)
+            meta = sigmf.read_meta(sidecar)
+        sigmf.finish_staging(folder, meta, keep_raw=False)
+        if available:
+            try:
+                available = _deliver(sidecar, meta, share, config)
+            except OSError:
+                available = False
+            if available:
+                waiting -= 1
+            else:
+                print("handoff unavailable; keeping local recordings", file=sys.stderr)
+    free = local.free()
+    telemetry.update(free_bytes=free, files_waiting=waiting)
+    print(f"free_bytes={free} files_waiting={waiting}", flush=True)
+    return waiting
+
+
+def _settings(config: Config, watches: Sequence[Dwell]) -> list[Radio]:
+    radios = []
+    if not config.radios or not watches:
+        raise ValueError("supply at least one radio and one frequency")
+    for size in (config.storage.reserve_gb, config.storage.limit_gb):
+        if not 0 <= size < math.inf:
+            raise ValueError("invalid storage limit")
+    for radio in config.radios:
+        if radio.bias_t or radio.driver not in {"synthetic", "airspy"}:
+            raise ValueError("use synthetic or Airspy with antenna power off")
+        if (
+            len(radio.label) > 128
+            or not 1000 <= radio.rate_hz <= 1_000_000_000
+            or isinstance(radio.gain, str)
+            or not math.isfinite(radio.gain)
+        ):
+            raise ValueError("set rate_hz and numeric gain on each radio")
+        if any(
+            not 0 < w.hz < 2**32 or not 0 < w.seconds <= 86400 or w.samples(radio) < 1
+            for w in watches
+        ):
+            raise ValueError("invalid frequency or dwell time")
+        if radio.driver == "airspy":
+            radio = replace(radio, bias_t=False)
+        else:
+            radio = replace(radio, serial=radio.label, bias_t=None)
+        radios.append(radio)
+    return radios
+
+
+def run(
+    data: Path,
+    destination: Path,
+    config: Config,
+    watches: Sequence[Dwell],
+    stop: Event,
+    *,
+    passes: int | None = None,
+    temperature_file: Path | None = None,
+) -> int:
+    """On stop, send only completed dwells. Return 1 for blocked finite runs."""
+    radios = _settings(config, watches)
+    local = Folder(data / "continuous")
+    share = _Share(destination)
+    local.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (local.root / "recorder.lock").open("a") as lock, ThreadPoolExecutor(len(radios)) as pool:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if local.root.is_symlink() or local.recordings.is_symlink():
+            raise ValueError("the spool must not be a symbolic link")
+        local.recordings.mkdir(mode=0o700, exist_ok=True)
+        marker = local.root / "spool-v1"
+        if not marker.is_file():
+            if any(local.recordings.iterdir()):
+                raise ValueError("refusing to adopt existing recordings")
+            marker.touch(exist_ok=False)
+            sigmf.sync_folder(local.root)
+        if destination.absolute() == local.recordings.absolute():
+            raise ValueError("the destination cannot be the recording spool")
+        metrics = telemetry.RecorderMetrics()
+        waiting = _drain(local, share, config)
+        turn = 0
+        while not stop.is_set() and (passes is None or turn < passes * len(watches)):
+            jobs = [(r, watches[(turn + i) % len(watches)]) for i, r in enumerate(radios)]
+            needed = sum(w.budget(r) for r, w in jobs)
+            if reason := lacks_room(local, config, needed):
+                metrics.state("paused")
+                print(reason, file=sys.stderr)
+                if passes is not None:
+                    return 1
+                if stop.wait(5):
+                    break
+            else:
+                tasks = []
+                for radio, watch in jobs:
+                    metrics.state("recording", frequency=watch.hz, sample_rate=radio.rate_hz)
+                    tasks.append(pool.submit(_capture, local.recordings, radio, watch, stop))
+                for task in tasks:
+                    meta = task.result()
+                    if meta is not None:
+                        metrics.saved(
+                            meta.seconds, meta.samples * meta.sample_bytes, meta.dropped or 0
+                        )
+                turn += 1
+            waiting = _drain(local, share, config)
+            if temperature_file is not None:
+                try:
+                    temperature = int(temperature_file.read_text("ascii")) / 1000
+                except OSError, ValueError, OverflowError:
+                    print("temperature unavailable", file=sys.stderr)
+                else:
+                    telemetry.update(temperature_c=temperature)
+                    print(f"temperature_c={temperature:g}", flush=True)
+        metrics.state("finished")
+        return int(bool(waiting) and passes is not None)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run until SIGINT or SIGTERM unless a pass count is given."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--data",
+        required=True,
+        type=Path,
+        help="local folder containing config.toml ([[radio]] synthetic or airspy, numeric gain and rate_hz, [storage] limits for both folders)",
+    )
+    parser.add_argument(
+        "--destination",
+        required=True,
+        type=Path,
+        help="existing shared folder supporting hard links and directory sync",
+    )
+    parser.add_argument(
+        "--watch", required=True, nargs=2, action="append", metavar=("HZ", "SECONDS")
+    )
+    parser.add_argument(
+        "--passes", type=int, help="passes per radio, 0 to retry pending transfers only"
+    )
+    parser.add_argument(
+        "--temperature-file", type=Path, help="optional thermal sensor in millidegrees Celsius"
+    )
+    args = parser.parse_args(argv)
+    if args.passes is not None and args.passes < 0:
+        parser.error("passes cannot be negative")
+    stop = Event()
+
+    def request_stop(*_: object) -> None:
+        stop.set()
+
+    previous = {s: signal.signal(s, request_stop) for s in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        telemetry.init("radio-recorder", source=__file__)
+        watches = [Dwell(int(hz), float(seconds)) for hz, seconds in args.watch]
+        return run(
+            args.data,
+            args.destination,
+            load(args.data / "config.toml"),
+            watches,
+            stop,
+            passes=args.passes,
+            temperature_file=args.temperature_file,
+        )
+    except (ValueError, SourceError, sigmf.RecordingError, OSError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        telemetry.shutdown()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
