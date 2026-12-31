@@ -169,3 +169,23 @@ def test_replacement_at_retirement_survives(command, tmp_path, monkeypatch, caps
     assert error and str(spool) not in error
     assert continuous.main([*command, "--passes", "0"]) == 0
     assert capsys.readouterr().err
+
+
+def test_restart_reclaims_failed_publication(command, tmp_path, monkeypatch, capsys):
+    rename = os.rename
+
+    def interrupt(source, target, *args, **kwargs):
+        if str(source).endswith(".part") and str(target).endswith(".sigmf-data"):
+            raise OSError("invented failure before sample publication")
+        return rename(source, target, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "rename", interrupt)
+        assert continuous.main([*command, "--passes", "1"]) == 1
+    assert "invented failure before sample publication" in capsys.readouterr().err
+    spool = tmp_path / "continuous" / "recordings"
+    (part,) = spool.iterdir()
+    assert part.suffix == ".part" and part.stat().st_size > 0
+    assert continuous.main([*command, "--passes", "0"]) == 0
+    assert not list(spool.iterdir()), "failed publication stranded a completed part"
+    assert not list((tmp_path / "out").iterdir())
