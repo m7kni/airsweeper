@@ -117,11 +117,12 @@ def fetch_programs(name: str, *, accept_terms: bool, source: Path | None = None)
     pending = []
     for item in items:
         state = extra_state(item)
+        if state == ("installed" if item.location == "kit" else "ready"):
+            print(f"{item.name}: already installed. No changes made.")
+            continue
         if state != "missing":
             print(f"{item.name}: already exists. Check decoder-programs list. Not replacing it.")
-            if state != "ready":
-                return 1
-            continue
+            return 1
         print(f"{item.name} {item.pin}: {item.licence}. {item.reason}\nTerms: {item.terms}")
         if not (asset := item.download):
             if item.location == "kit":
@@ -138,7 +139,7 @@ def fetch_programs(name: str, *, accept_terms: bool, source: Path | None = None)
         pending.append((item, asset))
     sys.stdout.flush()
     if pending and not accept_terms and not _agreed():
-        print("Terms not accepted. Nothing downloaded.", file=sys.stderr)
+        print("Terms not accepted. Nothing installed.", file=sys.stderr)
         return 1
     for item, asset in pending:
         try:
