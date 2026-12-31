@@ -40,31 +40,44 @@ docker compose run --rm --user "$(id -u):$(id -g)" -v "$PWD/decoders:/decoders:r
 docker compose run --rm decoder-tools decoder-programs list
 ```
 
-## Supply an SDRplay kit offline
+## Add the SDRplay API
 
-Use your own trusted, unpacked Linux API kit for the image processor. Read the vendor licence first. Only proceed if it allows this local copy and use. You do not need to install anything on the host. `fetch all` never includes this kit.
+Read the [SDRplay API licence](https://sdrplay.com/hardware-api/) effective 12 January 2021 before proceeding. It covers SDRplay radios only and gives no clear right to redistribute the kit. Keep it out of shared images. Section 6 allows device details to be sent to SDRplay without notice. Keep the receiving container offline by default.
 
-Put these files under `kit` beside the `decoders` folder:
+Use the `decoders` directory above. Run **one** of the following commands. `fetch all` excludes this kit. Answer the separate licence prompt or add `--accept-terms` for unattended installation. Only the direct fetch needs internet access once you have the image.
 
-- `bin/sdrplay_apiService`
-- `include/sdrplay_api.h` and the other `.h` files it needs in `include`
-- `lib/libsdrplay_api.so` and its versioned files in `lib`
+```sh
+image=ghcr.io/m7kni/airsweeper:main
+docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD/decoders:/decoders" \
+  "$image" decoder-programs fetch sdrplay
+```
 
-Use real directories and files. Library links can point to another file name in the same directory. The installer copies their contents as regular files. It refuses an existing `decoders/sdrplay` folder, even if empty.
-
-With the image already available locally, mount the kit read-only and allow writes to the destination for this one command:
+For an offline install, place the original `SDRplay_RSP_API-Linux-3.15.2.run` beside `decoders`. Mount the file read-only:
 
 ```sh
 image=ghcr.io/m7kni/airsweeper:main
 docker run --rm -it --network none --user "$(id -u):$(id -g)" \
-  -v "$PWD/kit:/kit:ro" -v "$PWD/decoders:/decoders" \
-  "$image" decoder-programs fetch sdrplay --kit /kit
+  -v "$PWD/SDRplay_RSP_API-Linux-3.15.2.run:/vendor.run:ro" -v "$PWD/decoders:/decoders" \
+  "$image" decoder-programs fetch sdrplay --input /vendor.run
+```
+
+Both paths check the entire file against the same pinned SHA-256 before reading its archive. Neither executes the installer or installs anything on the host. The command puts the service in `sdrplay/bin`, ten headers in `sdrplay/include`, the library and relative links in `sdrplay/lib` and the licence in `sdrplay/sdrplay_license.txt`. It never replaces an existing `sdrplay` folder. If the checksum fails, check the vendor version rather than unpacking it yourself.
+
+Check the files without starting the service:
+
+```sh
 docker run --rm --network none -v "$PWD/decoders:/decoders:ro" "$image" decoder-programs list
 ```
 
-Answer the prompt or add `--accept-terms` for unattended copying. `installed` means the files and processor passed inspection. It does not confirm library dependencies, API compatibility or a working receiver. For `invalid`, check the file layout and permissions. For `wrong_processor`, use the Linux kit for the architecture printed by `list`.
+`installed` checks files and processor, not dependencies, API compatibility or a receiver. For `invalid` or `wrong_processor`, move the old kit aside and repeat the installation in the target image. The vendor tests Linux on Ubuntu LTS through 24.04. The Debian image still needs a real radio check.
 
-Keep `/decoders` read-only on the receiving service. To start the vendor service, you must separately set `AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE=1` on that service. Leave it unset for the installer and file checks.
+Only on a receiving container, separately set `AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE=1` to start the vendor service. For example, after authorising a radio probe on Linux, set `device` to the USB device node for that radio. Check that its group has read and write access, then run:
+
+```sh
+docker run --rm --network none --device "${device:?set the SDRplay USB device path}" \
+  --group-add "$(stat -c %g "$device")" -e AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE=1 \
+  -v "$PWD/decoders:/decoders:ro" "$image" doctor
+```
 
 ## Copy by hand
 

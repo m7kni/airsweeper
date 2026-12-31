@@ -1,15 +1,24 @@
-"""Invented, non-runnable Linux files through decoder-programs. No vendor API."""
+"""Invented, non-runnable Linux files and a synthetic Makeself archive. No vendor API."""
 
+import hashlib
+import io
 import json
 import os
 import platform
 import struct
 import subprocess
 import sys
+import tarfile
+from dataclasses import replace
 
 import pytest
 
-from airsweeper import cli
+from airsweeper import cli, decoder_install, decoder_kit
+from airsweeper.decoder_programs import PROGRAMS, Download
+
+_FETCH = ["decoder-programs", "fetch", "sdrplay"]
+_URL = "https://www.sdrplay.com/software/invented.run"
+_PREFIX = b"#!/bin/sh\nexit 99\n".ljust(12758, b" ")
 
 
 def _elf(machine, *, service=False):
@@ -20,26 +29,53 @@ def _elf(machine, *, service=False):
     return bytes(header) + struct.pack("<II48x", 1, 5)
 
 
-def _kit(source, machine):
-    for folder in ("bin", "lib", "include"):
-        (source / folder).mkdir(parents=True)
-    (source / "include/sdrplay_api.h").write_text('#include "support.h"\n')
-    (source / "include/support.h").write_text("// invented\n")
-    service = source / "bin/sdrplay_apiService"
-    service.write_bytes(_elf(machine, service=True))
-    service.chmod(0o755)
-    (source / "lib/libsdrplay_api.so.9.1").write_bytes(_elf(machine))
-    (source / "lib/libsdrplay_api.so.9").symlink_to("libsdrplay_api.so.9.1")
-    (source / "lib/libsdrplay_api.so").symlink_to("libsdrplay_api.so.9")
+def _archive(monkeypatch, problem=""):
+    payload = {
+        "inc/sdrplay_api.h": b"// invented",
+        **{f"inc/support{i}.h": b"// invented" for i in range(9)},
+        "sdrplay_license.txt": b"invented licence",
+        "amd64/sdrplay_apiService": _elf(62, service=True),
+        "amd64/libsdrplay_api.so.3.15": _elf(183 if problem == "wrong_library" else 62),
+        "arm64/sdrplay_apiService": _elf(183, service=True),
+        "arm64/libsdrplay_api.so.3.15": _elf(183),
+        "inc/../../escape.h": b"not a header",
+        "setup.sh": b"not selected",
+    }
+    pins = {name: hashlib.sha256(data).hexdigest() for name, data in payload.items()}
+    if problem == "missing":
+        del payload["inc/support8.h"]
+    if problem == "digest":
+        payload["sdrplay_license.txt"] = b"changed"
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as archive:
+        for name, data in payload.items():
+            member = tarfile.TarInfo("./" + name)
+            if problem in ("link", "hardlink") and name == "inc/support2.h":
+                member.type = tarfile.SYMTYPE if problem == "link" else tarfile.LNKTYPE
+                member.linkname = "../../outside"
+            else:
+                member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+            if problem == "duplicate" and name == "inc/support3.h":
+                archive.addfile(member, io.BytesIO(data))
+    data = _PREFIX + out.getvalue()
+    monkeypatch.setattr(decoder_kit, "SIZE", len(data))
+    monkeypatch.setattr(decoder_kit, "_PINS", pins)
+    asset = Download(platform.machine(), _URL, hashlib.sha256(data).hexdigest())
+    monkeypatch.setitem(PROGRAMS, "sdrplay", replace(PROGRAMS["sdrplay"], downloads=(asset,)))
+    return data
 
 
 @pytest.fixture
 def paths(tmp_path, monkeypatch):
-    source = tmp_path / "kit"
+    source = tmp_path / "vendor.run"
     root = tmp_path / "decoders"
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(root))
     monkeypatch.delenv("AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE", raising=False)
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(decoder_install, "HTTPSConnection", lambda *a, **kw: pytest.fail("network"))
     return source, root
 
 
@@ -54,21 +90,25 @@ def _list(capsys):
 def test_local_kit_and_inventory(paths, monkeypatch, capsys, cpu, machine):
     source, root = paths
     monkeypatch.setattr(platform, "machine", lambda: cpu)
-    _kit(source, machine)
+    data = _archive(monkeypatch)
+    source.write_bytes(data)
+    source.chmod(0o444)
     assert _list(capsys)["extra_state"] == "missing"
-    args = ["decoder-programs", "fetch", "sdrplay", "--kit", str(source), "--accept-terms"]
+    args = [*_FETCH, "--input", str(source), "--accept-terms"]
     assert cli.main(args) == 0
     installed = root / "sdrplay"
     assert os.access(installed / "bin/sdrplay_apiService", os.X_OK)
-    for name in ("libsdrplay_api.so", "libsdrplay_api.so.9", "libsdrplay_api.so.9.1"):
+    for name in ("libsdrplay_api.so", "libsdrplay_api.so.3"):
         library = installed / "lib" / name
-        assert library.read_bytes() == _elf(machine) and not library.is_symlink()
-    assert (source / "lib/libsdrplay_api.so").is_symlink()
-    assert (installed / "include/support.h").read_text() == "// invented\n"
+        assert library.read_bytes() == _elf(machine) and not library.readlink().is_absolute()
+    assert source.read_bytes() == data
+    assert (installed / "include/support8.h").read_bytes() == b"// invented"
+    assert (installed / "sdrplay_license.txt").read_bytes() == b"invented licence"
+    assert not (installed / "setup.sh").exists() and not (root / "escape.h").exists()
     assert "AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE" not in os.environ
     row = _list(capsys)
     assert row["extra_state"] == "installed" and row["availability"] == "present"
-    assert row["version"] is None and "AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE=1" in row["action"]
+    assert row["version"] == "3.15.2" and "AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE=1" in row["action"]
     service = installed / "bin/sdrplay_apiService"
     service.write_bytes(_elf(183 if machine == 62 else 62, service=True))
     assert _list(capsys)["extra_state"] == "wrong_processor"
@@ -77,45 +117,66 @@ def test_local_kit_and_inventory(paths, monkeypatch, capsys, cpu, machine):
     assert cli.main(args) == 1 and service.read_bytes() == b"bad"
 
 
+@pytest.mark.parametrize("problem", ["outside", "header", "directory", "loop"])
+def test_installed_kit_rejects_unsafe_links(paths, monkeypatch, capsys, problem):
+    source, root = paths
+    source.write_bytes(_archive(monkeypatch))
+    assert cli.main([*_FETCH, "--input", str(source), "--accept-terms"]) == 0
+    kit = root / "sdrplay"
+    outside = root.parent / "outside"
+    outside.write_bytes(_elf(62))
+    link = kit / "lib/libsdrplay_api.so"
+    if problem == "directory":
+        (kit / "lib").rename(root.parent / "other")
+        (kit / "lib").symlink_to(root.parent / "other")
+    elif problem == "header":
+        (kit / "include/extra.h").symlink_to(outside)
+    else:
+        link.unlink()
+        link.symlink_to("../../../outside" if problem == "outside" else link.name)
+    assert _list(capsys)["extra_state"] == "invalid"
+    assert outside.read_bytes() == _elf(62)
+
+
 @pytest.mark.parametrize(
-    "problem", ["outside", "header", "directory", "loop", "wrong_library", "empty_dest"]
+    "problem",
+    [
+        "missing",
+        "link",
+        "hardlink",
+        "digest",
+        "duplicate",
+        "wrong_library",
+        "empty_dest",
+        "checksum",
+        "size",
+    ],
 )
 def test_unsafe_or_incompatible_copy_refused(paths, monkeypatch, capsys, problem):
     source, root = paths
-    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
-    _kit(source, 62)
-    outside = root.parent / "outside"
-    outside.write_bytes(_elf(62))
-    link = source / "lib/libsdrplay_api.so"
-    if problem == "directory":
-        (source / "lib").rename(root.parent / "other")
-        (source / "lib").symlink_to(root.parent / "other")
-    elif problem == "header":
-        (source / "include/extra.h").symlink_to(outside)
-    elif problem == "wrong_library":
-        (source / "lib/libsdrplay_api.so.9.1").write_bytes(_elf(183))
-    elif problem == "empty_dest":
+    data = _archive(monkeypatch, problem)
+    if problem == "empty_dest":
         (root / "sdrplay").mkdir(parents=True)
-    else:
-        link.unlink()
-        link.symlink_to("../../outside" if problem == "outside" else link.name)
-    assert (
-        cli.main(["decoder-programs", "fetch", "sdrplay", "--kit", str(source), "--accept-terms"])
-        == 1
-    )
+    if problem == "checksum":
+        data = b"X" + data[1:]
+    if problem == "size":
+        monkeypatch.setattr(decoder_kit, "SIZE", len(data) + 1)
+    source.write_bytes(data)
+    assert cli.main([*_FETCH, "--input", str(source), "--accept-terms"]) == 1
+    error = capsys.readouterr().err
     if problem == "wrong_library":
-        assert "wrong_processor" in capsys.readouterr().err
+        assert "wrong_processor" in error
+    if problem == "checksum":
+        assert "checksum mismatch" in error
     if problem == "empty_dest":
         assert not list((root / "sdrplay").iterdir())
     else:
         assert not root.exists() or not list(root.iterdir())
-    assert outside.read_bytes() == _elf(62)
 
 
 def test_failed_publication_removes_only_new_kit(paths, monkeypatch):
     source, root = paths
-    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
-    _kit(source, 62)
+    source.write_bytes(_archive(monkeypatch))
     root.mkdir()
     keep = root / "other"
     keep.write_text("unchanged")
@@ -127,16 +188,49 @@ def test_failed_publication_removes_only_new_kit(paths, monkeypatch):
         return rename(src, dst)
 
     monkeypatch.setattr(os, "rename", interrupt)
-    assert (
-        cli.main(["decoder-programs", "fetch", "sdrplay", "--kit", str(source), "--accept-terms"])
-        == 1
-    )
+    assert cli.main([*_FETCH, "--input", str(source), "--accept-terms"]) == 1
     assert list(root.iterdir()) == [keep] and keep.read_text() == "unchanged"
 
 
-def test_explicit_consent_and_local_source_required(paths):
+def test_direct_vendor_fetch_requires_separate_agreement(paths, monkeypatch, capsys):
+    _, root = paths
+    data = _archive(monkeypatch)
+    monkeypatch.setattr("sys.stdin", io.StringIO("no\n"))
+    assert cli.main(_FETCH) == 1 and not root.exists()
+    prompt = capsys.readouterr().out
+    assert "sdrplay_license.txt" in prompt and "https://sdrplay.com/hardware-api/" in prompt
+
+    class Connection(io.BytesIO):
+        status = 200
+
+        def __init__(self, host, timeout):
+            assert host == "www.sdrplay.com" and timeout > 0
+            super().__init__(data)
+
+        def request(self, method, path, headers):
+            assert method == "GET" and path == "/software/invented.run"
+            assert "Authorization" not in headers
+
+        def getresponse(self):
+            return self
+
+    monkeypatch.setattr(decoder_install, "HTTPSConnection", Connection)
+    monkeypatch.setattr("sys.stdin", io.StringIO("yes\n"))
+    assert cli.main(_FETCH) == 0
+    assert (root / "sdrplay/lib/libsdrplay_api.so").read_bytes() == _elf(62)
+
+
+def test_all_excludes_hardware_agreement(paths, monkeypatch, capsys):
+    _, root = paths
+    _archive(monkeypatch)
+    monkeypatch.delitem(PROGRAMS, "ardopcf")
+    assert cli.main(["decoder-programs", "fetch", "all", "--accept-terms"]) == 0
+    assert "SDRplay" not in capsys.readouterr().out and not root.exists()
+
+
+def test_cli_refuses_unverified_input(paths):
     source, root = paths
-    _kit(source, 183 if platform.machine() in ("aarch64", "arm64") else 62)
+    source.write_bytes(b"invented unverified file")
 
     def run(*args, answer="yes\n"):
         return subprocess.run(
@@ -153,12 +247,11 @@ def test_explicit_consent_and_local_source_required(paths):
             check=False,
         )
 
-    assert run("sdrplay", "--accept-terms").returncode == 2
-    assert run("all", "--kit", str(source)).returncode == 2
-    args = ("sdrplay", "--kit", str(source))
+    assert run("sdrplay", "--kit", str(root)).returncode == 2
+    assert run("all", "--input", str(source)).returncode == 2
+    args = ("sdrplay", "--input", str(source))
     result = run(*args, answer="no\n")
-    assert result.returncode == 1 and "SDRplay proprietary" in result.stdout
-    assert not root.exists()
+    assert result.returncode == 1 and "SDRplay API licence" in result.stdout
     result = run(*args)
-    assert result.returncode == 0, result.stderr
-    assert (root / "sdrplay/lib/libsdrplay_api.so").is_file()
+    assert result.returncode == 1 and "checksum mismatch" in result.stderr
+    assert not root.exists()

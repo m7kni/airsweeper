@@ -22,7 +22,12 @@ class _InstallError(Exception):
 def _release(url: str) -> bytes:
     # GitHub serves release assets via one signed redirect. Never echo signed URLs,
     # send credentials or follow redirects to arbitrary mirrors.
-    for host in ("github.com", "release-assets.githubusercontent.com"):
+    hosts = (
+        ("www.sdrplay.com",)
+        if urlsplit(url).netloc == "www.sdrplay.com"
+        else ("github.com", "release-assets.githubusercontent.com")
+    )
+    for host in hosts:
         parsed = urlsplit(url)
         if parsed.scheme != "https" or parsed.netloc != host:
             raise _InstallError("Unexpected publisher or redirect.")
@@ -44,10 +49,25 @@ def _release(url: str) -> bytes:
     raise _InstallError("Unexpected publisher redirect.")
 
 
-def _install(root: Path, item: Program, asset: Download) -> None:
-    data = _release(asset.url)
+def _install(root: Path, item: Program, asset: Download, source: Path | None) -> None:
+    if source is not None:
+        if source.is_symlink() or not source.is_file():
+            raise _InstallError("Use a regular, unmodified .run file with --input.")
+        with source.open("rb") as stream:
+            data = stream.read(decoder_kit.SIZE + 1)
+    else:
+        data = _release(asset.url)
     if hashlib.sha256(data).hexdigest() != asset.sha256:
         raise _InstallError("SHA-256 checksum mismatch. Check the release before retrying.")
+    if item.location == "kit":
+        if len(data) != decoder_kit.SIZE:
+            raise _InstallError("Unexpected installer size.")
+        try:
+            decoder_kit.install(data, root / item.name)
+        except ValueError as error:
+            state = "wrong_processor" if str(error) == "wrong_processor" else "invalid"
+            raise _InstallError(f"{state}: {decoder_kit.ACTIONS[state]}") from error
+        return
     root.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=root) as temp:
         stage = Path(temp)
@@ -77,41 +97,16 @@ def _agreed() -> bool:
     return answer.strip().lower() in ("yes", "y")
 
 
-def _copy_kit(item: Program, root: Path, kit: Path | None, accept_terms: bool) -> int:
-    print(f"{item.licence}. {item.reason}\nTerms: {item.terms}", flush=True)
-    if kit is None:
-        print(decoder_kit.ACTIONS["missing"], file=sys.stderr)
-        return 2
-    destination = root / item.name
-    if destination.exists() or destination.is_symlink():
-        print("SDRplay folder already exists. Not replacing it.", file=sys.stderr)
-        return 1
-    if not accept_terms and not _agreed():
-        print("Terms not accepted. Nothing copied.", file=sys.stderr)
-        return 1
-    try:
-        decoder_kit.install(kit, destination)
-    except ValueError as error:
-        state = "wrong_processor" if str(error) == "wrong_processor" else "invalid"
-        print(f"{state}: {decoder_kit.ACTIONS[state]}", file=sys.stderr)
-        return 1
-    except OSError:
-        print("Cannot copy the kit. Check files, links and folder permissions.", file=sys.stderr)
-        return 1
-    print(f"Installed SDRplay kit. {decoder_kit.ACTIONS['installed']}")
-    return 0
-
-
-def fetch_programs(name: str, *, accept_terms: bool, kit: Path | None = None) -> int:
+def fetch_programs(name: str, *, accept_terms: bool, source: Path | None = None) -> int:
     """Install missing downloads only. Report manual builds separately for 'all'."""
     root = decoder_extra.directory()
-    if (program := PROGRAMS.get(name)) and program.location == "kit":
-        return _copy_kit(program, root, kit, accept_terms)
-    if kit is not None:
-        print("Use --kit only with fetch sdrplay.", file=sys.stderr)
+    if source is not None and name != "sdrplay":
+        print("Use --input only with fetch sdrplay.", file=sys.stderr)
         return 2
     items = [
-        p for p in PROGRAMS.values() if p.reason and p.location != "kit" and name in ("all", p.name)
+        p
+        for p in PROGRAMS.values()
+        if p.reason and (name == p.name or (name == "all" and p.location != "kit"))
     ]
     if not items or not root.is_absolute():
         print(
@@ -129,6 +124,12 @@ def fetch_programs(name: str, *, accept_terms: bool, kit: Path | None = None) ->
             continue
         print(f"{item.name} {item.pin}: {item.licence}. {item.reason}\nTerms: {item.terms}")
         if not (asset := item.download):
+            if item.location == "kit":
+                print(
+                    "Use the Linux amd64 or arm64 image to install the SDRplay API.",
+                    file=sys.stderr,
+                )
+                return 1
             print(f"No pinned download for this platform. Install manually: {_GUIDE}")
             if name != "all":
                 return 1
@@ -141,7 +142,7 @@ def fetch_programs(name: str, *, accept_terms: bool, kit: Path | None = None) ->
         return 1
     for item, asset in pending:
         try:
-            _install(root, item, asset)
+            _install(root, item, asset, source)
         except _InstallError as error:
             print(f"{item.name}: {error}", file=sys.stderr)
             return 1
@@ -152,4 +153,6 @@ def fetch_programs(name: str, *, accept_terms: bool, kit: Path | None = None) ->
             )
             return 1
         print(f"Installed {item.name} {item.pin}. Check decoder-programs list.")
+        if item.location == "kit":
+            print(decoder_kit.ACTIONS["installed"])
     return 0

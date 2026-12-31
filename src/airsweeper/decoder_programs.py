@@ -182,9 +182,18 @@ PROGRAMS = {
             "sdrplay",
             ("SDRplay receiver",),
             location="kit",
-            licence="SDRplay proprietary API licence",
-            reason="Not redistributed. Supply your own unpacked kit.",
-            terms="Read the vendor licence supplied with your SDRplay API kit.",
+            licence="SDRplay API licence (sdrplay_license.txt), effective 12 January 2021",
+            reason="SDRplay radios only. No clear redistribution right. Section 6 may send device details to SDRplay without notice. Keep the receiving container offline.",
+            terms="https://sdrplay.com/hardware-api/",
+            expected_version="3.15.2",
+            downloads=tuple(
+                Download(
+                    machine,
+                    "https://www.sdrplay.com/software/SDRplay_RSP_API-Linux-3.15.2.run",
+                    "3a97ca764263bbe76fb0f2220e6408942357e8864c19e1408a6d6987af382fe3",
+                )
+                for machine in ("x86_64", "aarch64")
+            ),
         ),
     )
 }
@@ -397,6 +406,8 @@ def inventory(*, extras_only: bool = False) -> dict:
             state = extra_state(item)
             action = decoder_kit.ACTIONS[state]
             source = "extra" if state == "installed" else "missing"
+            if state == "installed":
+                receipt = version = item.pin
         elif extra and not selected:
             action = f"Set {override}=1 to use the extra copy."
         elif installed and state == "missing":
