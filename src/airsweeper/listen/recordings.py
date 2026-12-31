@@ -149,8 +149,8 @@ def _entries(
             yield from _entries(db, child.resolve() if child.is_dir() else child, seen, report)
 
 
-def _cuts(info: dict, after: datetime | None, before: datetime | None) -> Iterator[Cut]:
-    path = info["path"]
+def sample_path(path: Path, info: dict) -> Path:
+    """Resolve a listen sidecar's dataset name, including the compressed fallback."""
     name = (
         info.get("airsweeper:file")
         or info.get("core:dataset")
@@ -161,6 +161,12 @@ def _cuts(info: dict, after: datetime | None, before: datetime | None) -> Iterat
     data = path.with_name(name)
     if not data.exists() and not data.name.endswith(".zst"):
         data = data.with_name(name + ".zst")
+    return data
+
+
+def _cuts(info: dict, after: datetime | None, before: datetime | None) -> Iterator[Cut]:
+    path = info["path"]
+    data = sample_path(path, info)
     if not data.is_file():
         raise ValueError(f"missing samples for {path}")
     datatype = info["core:datatype"]

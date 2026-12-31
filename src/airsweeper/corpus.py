@@ -175,18 +175,30 @@ def _survey(path, meta):
     return counts
 
 
+def _confined_file(root: Path, path: Path) -> Path:
+    path = path.resolve(strict=True)
+    if not path.is_relative_to(root) or not path.is_file():
+        raise ValueError
+    return path
+
+
 def _decode(root: Path, item: Item) -> dict[str, int | float] | None:
     from airsweeper import cli, sigmf
 
-    path = (root / item.recording).resolve(strict=True)
-    if not path.is_relative_to(root) or not path.is_file() or path.suffix != ".sigmf-meta":
+    path = _confined_file(root, root / item.recording)
+    if path.suffix != ".sigmf-meta":
         raise ValueError
-    meta = sigmf.read_meta(path, sequential=True, allow_missing_data=True)
-    data = (path.parent / meta.file).resolve(strict=True)
-    if not data.is_file() or not data.is_relative_to(root):
-        raise ValueError
-    if item.engine == "survey":
-        return _survey(path, meta)
+    if item.engine == "listen":
+        from airsweeper.listen.recordings import sample_path
+
+        # Check the same dataset listen will open, without interpreting its captures.
+        info = json.loads(path.read_text("utf-8"))["global"]
+        _confined_file(root, sample_path(path, info))
+    else:
+        meta = sigmf.read_meta(path, sequential=True, allow_missing_data=True)
+        _confined_file(root, path.parent / meta.file)
+        if item.engine == "survey":
+            return _survey(path, meta)
     out = Path.cwd() / "out"
     if item.engine == "harvest":
         db = out / "harvest.db"
