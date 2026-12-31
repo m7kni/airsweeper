@@ -55,7 +55,18 @@ def compare(page: Page, viewer: Viewer, *, keys: bool) -> None:
         ({"protected": True}, {"payload_state": "encrypted"}, {"file": "example.txt"})
     ):
         made.heard("dmr", 11.1 + n / 10, decoded={"text": "blocked example.txt", **fields})
+    made.heard("dmr", 12.5, decoded={"text": "blocked cipher"})
+    made.add("calls", "dmr", 30, seconds=4, slot=1, status="encrypted-skip", encrypted=True)
+    made.heard("dmr", 31, decoded={"text": "blocked call"})
+    made.add("calls", "dmr", 60, seconds=4, slot=1, status="audio", channel=2)
+    made.heard("dmr", 61, channel=2, decoded={"text": "example later"})
     load(viewer, *recordings)
+    # Keep a document on an encrypted event, as a stale load might.
+    viewer.pg.execute("""UPDATE event SET encrypted=true WHERE id IN
+        (SELECT event_id FROM document WHERE text='blocked cipher')""")
+    viewer.pg.execute("""INSERT INTO document(event_id,part,t,freq_hz,text,text_hash)
+        SELECT id,'transcript',t,freq_hz,'spoken example',uid FROM event
+        WHERE kind='call' AND freq_hz=453000000 AND NOT encrypted""")
     prepare(viewer)
     visit(page, viewer, f"#/calls?freq={HZ}")
     settled(page)
@@ -66,6 +77,16 @@ def compare(page: Page, viewer: Viewer, *, keys: bool) -> None:
     assert reply.get("during") == "TAILMARKER", "Joined search did not run"
     [hit] = reply["items"]
     assert MATCH_MARKUP in hit["text"] and len(hit["text"]) < len(MATCH)
+    [spoken] = page.request.get(search, params={"during": "spoken example"}).json()["items"]
+    assert spoken["key"] == hit["key"] and spoken["kind"] == "transcript"
+    asked = {"during": "example", "limit": 1}
+    first = page.request.get(search, params=asked).json()
+    assert first["items"][0]["text"] == "example later"
+    second = page.request.get(search, params=asked | {"offset": first["next"]}).json()
+    assert second["items"][0]["key"] == hit["key"] and second["next"] is None
+    assert not page.request.get(
+        search, params={"during": "tailmarker", "filter": '{"frequencies":[{"hz":454000000}]}'}
+    ).json()["items"]
     for term in ("unrelated", "blocked"):
         assert not page.request.get(search, params={"during": term}).json()["items"]
     detail = api + f"items/{hit['key']}/conversation"

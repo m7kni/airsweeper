@@ -9,6 +9,7 @@ import { statusName, systemName } from "../core/names.js";
 import { button, check, choice, field, fieldErrors } from "../core/parts.js";
 import { playAllButton, playedMarker, readingList } from "../core/player-scan.js";
 import { firstPage, question, resultList } from "../core/results.js";
+import { full } from "../core/time.js";
 import { voiceSettings } from "../panel/shared/voices.js";
 import { band, ticks, times } from "./search.js";
 
@@ -114,10 +115,48 @@ function person(label, name, filters, open, signal) {
   return { node, suggest, leave: () => stop?.abort(), resume: look };
 }
 
+/** Keep literal matches separate from the normal list, its counts and play queue. */
+function duringCalls(ctx, initial) {
+  const box = h("input", { type: "search", "aria-label": "Words during calls", autocomplete: "off", maxlength: 500, value: initial, required: true });
+  const hits = h("div", { "aria-live": "polite" });
+  const limit = 50;
+  let pending;
+  async function find(during, offset = 0) {
+    pending?.abort();
+    pending = new AbortController();
+    const signal = AbortSignal.any([pending.signal, ctx.signal]);
+    hits.textContent = "Searching…";
+    try {
+      const { filters } = ctx.address;
+      const asked = question({ ...filters, ...callFilters(filters) });
+      const page = await get("/calls/conversations", { ...asked, during, offset, limit }, signal);
+      if (signal.aborted) return;
+      if (page.during !== during) {
+        hits.textContent = "Update the viewer to search messages during calls.";
+        return;
+      }
+      hits.replaceChildren(h("p", {}, page.items.length ? `Conversations matching “${during}”` : "No conversations match."),
+        ...page.items.map(({ key, recording, kind, t, text }) => {
+          const href = link("calls", { ...ctx.address, filters: { ...filters, during }, item: { key, rec: recording } });
+          return h("p", {}, h("a", { href }, `${full(t)} · ${kind === "message" ? "Message" : "Transcript"}: ${text}`));
+        }));
+      if (offset) hits.append(button("Previous matches", () => find(during, Math.max(0, offset - limit))));
+      if (page.next !== null) hits.append(button("Next matches", () => find(during, page.next)));
+    } catch (error) {
+      if (!signal.aborted) hits.textContent = error.message;
+    }
+  }
+  if (initial) find(initial);
+  return h("details", { open: !!initial }, h("summary", {}, "Search transcripts and checked messages"),
+    h("p", { class: "quiet small" }, "Find this exact text during clear calls in the current results. The list and play queue below stay unchanged."),
+    form(() => find(box.value.trim()), box, h("button", { class: "btn small" }, "Find conversations")), hits);
+}
+
 function render(view, ctx) {
-  // A time in the linked call is not a date or a filter on the results.
-  if (ctx.address.filters.t) {
-    const { t, ...rest } = ctx.address.filters;
+  // Neither the playback time nor the joined search belongs to the ordinary result list.
+  const initial = one(ctx.address.filters, "during");
+  if (ctx.address.filters.t || initial) {
+    const { t, during, ...rest } = ctx.address.filters;
     ctx = { ...ctx, filters: rest, address: { ...ctx.address, filters: rest } };
   }
   const { filters } = ctx.address;
@@ -267,6 +306,7 @@ function render(view, ctx) {
   view.append(...ctx.head("Calls close together on one channel are one conversation. Open a call to see all of it."),
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search the calls"), box, h("button", { class: "btn main" }, "Search")),
     problem,
+    duringCalls(ctx, initial),
     h("div", { class: "sbar" },
       check("Include short and silent calls", {
         id: "c-include", checked: one(filters, "call_visibility") === "all",
