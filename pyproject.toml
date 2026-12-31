@@ -28,6 +28,7 @@ search = ["psycopg[binary]>=3.2", "psycopg-pool>=3.2", "tiktoken>=0.9"]
 
 [project.scripts]
 airsweeper = "airsweeper.cli:main"
+airsweeper-harvest-media = "airsweeper.harvest.media:main"
 
 [dependency-groups]
 dev = [
