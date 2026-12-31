@@ -118,7 +118,7 @@ jobs:
       BROWSER: ${{ github.event_name == 'push' || needs.changes.outputs.browser != 'none' }}
       DATABASE: ${{ github.event_name == 'push' || needs.changes.outputs.database == 'true' || needs.changes.outputs.browser != 'none' }}
       PLAYWRIGHT: '1.66.1'
-      PARADEDB: sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
+      PARADEDB: sha256:b02c2d1c725da4332d2973e6db2494683686e850f400c1a0cea11eeea7054b37
     steps:
       - id: keys
         run: |
@@ -173,8 +173,8 @@ jobs:
           mkdir ~/ci-database
           cd ~/ci-database
           docker pull "paradedb/paradedb@$PARADEDB"
-          docker tag "paradedb/paradedb@$PARADEDB" paradedb/paradedb:18-v0.28.0
-          docker save -o database.tar paradedb/paradedb:18-v0.28.0
+          docker tag "paradedb/paradedb@$PARADEDB" paradedb/paradedb:18-v0.28.4
+          docker save -o database.tar paradedb/paradedb:18-v0.28.4
           sha256sum database.tar > database.sha256
   check:
     name: just check (${{ matrix.share }})
@@ -287,7 +287,7 @@ jobs:
           docker load -i database.tar
       - &verify-db
         name: Check the test database is local before starting any containers
-        run: docker image inspect --format '{{.Id}}' paradedb/paradedb:18-v0.28.0
+        run: docker image inspect --format '{{.Id}}' paradedb/paradedb:18-v0.28.4
       - run: just test-search "$SHARE"
         env: {SHARE: '${{ matrix.share }}'}
   viewer-browser:
@@ -481,7 +481,7 @@ jobs:
           - {arch: arm64, runner: ubuntu-24.04-arm, cache_arch: arm64}
     env:
       # Match test-tools on x64. Image-only changes can skip that job entirely.
-      PARADEDB: sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
+      PARADEDB: sha256:b02c2d1c725da4332d2973e6db2494683686e850f400c1a0cea11eeea7054b37
     permissions: {contents: read}
     steps:
       - *queue-current
@@ -519,7 +519,7 @@ jobs:
             docker load -i database.tar
           else
             docker pull "paradedb/paradedb@$PARADEDB"
-            docker tag "paradedb/paradedb@$PARADEDB" paradedb/paradedb:18-v0.28.0
+            docker tag "paradedb/paradedb@$PARADEDB" paradedb/paradedb:18-v0.28.4
           fi
       - *verify-db
       - name: Export the locked runner outside the runtime image

@@ -70,6 +70,8 @@ Import copies the pairs and queues them. Use a folder of pairs or give it one `.
 
 Use one SigMF channel and tuning, with at least 0.1 seconds of samples beside the metadata. Rates from 1 kS/s to 1 GS/s and formats `ci8`, `cu8`, `ci16_le`, `ci16_be`, `ci32_le`, `cf32_le` and `cf32_be` are accepted. For plain pairs, import can also centre `cu16_le` on zero and supply a zero Q component for real `ri16_le` or `rf32_le` samples. These conversions keep the original pair. Import keeps recognised fields such as gain, scale and gaps. It omits the author and position.
 
+Metadata documents may be at most 16777216 bytes. Archives and converted inputs need temporary space as well as space for the imported recording. If import reports insufficient temporary space, free space on the temporary filesystem and retry. Import rejects incomplete archive datasets and incomplete inputs that require conversion.
+
 ## Exchange recordings
 
 ```sh
@@ -86,6 +88,8 @@ For a smaller private copy of `ci16_le` samples, use `airsweeper export first --
 This groups equal bit positions before compressing each second separately. Synthetic 12 and 14 bit samples took less space than plain Zstd. Other inputs may not. The original stays in place. This is an airsweeper format, not a SigMF archive. Run `airsweeper import /out/first.iqz` to recover the plain pair and check its sample hash. Allow space for the temporary uncompressed copy as well as the imported recording.
 
 To copy only observed signals after analysis, run `airsweeper export first --clips --out /out/clips/signals.sigmf-collection`. Each clip includes extra bandwidth and up to 125 ms before and after the observation. Overlapping windows for the same observation share a clip. An observation with no times keeps the whole duration. Unknown signals are included. Point `listen` at the clip folder, not at the manifest. The command keeps the original and does not change automatic removal settings. The clips may take more space than the original on a busy band. Replay was checked with synthetic AX.25 packets.
+
+`airsweeper cut` uses stored sample offsets. Its output start time includes known sample losses at or before the cut, and gaps inside the cut remain marked at the output rate. These timings were checked with synthetic recordings.
 
 ## Manage wideband copies
 

@@ -1,4 +1,4 @@
-"""Binary live waterfall rows and a one-row buffer for each asynchronous sender.
+"""Binary live waterfall rows.
 
 One binary message carries one row. The 24-byte little-endian header is
 ``ASWF`` (4 bytes), version (u8, 1), codec (u8, 0 raw or 1 Zstd), bin count
@@ -16,7 +16,6 @@ can be decoded on its own after a dropped row or a retune.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Sequence
 from compression import zstd
 from dataclasses import dataclass
@@ -95,37 +94,3 @@ def decode_frame(message: bytes) -> WaterfallFrame:
             raise ValueError("wrong waterfall payload length")
         raw = message[_HEADER.size :]
     return WaterfallFrame(sequence, centre, rate, raw[:count], raw[count:])
-
-
-class LatestFrame:
-    """Keep only the newest pending row per client, on the sender's event loop.
-
-    Use one receiver per buffer. Wait for the transport to send each row before
-    receiving the next, so nothing in front of the transport can build up.
-    """
-
-    def __init__(self) -> None:
-        self._ready = asyncio.Event()
-        self._pending: bytes | None = None
-        self._closed = False
-
-    def offer(self, message: bytes) -> None:
-        """Replace any pending row without waiting for this client."""
-        if not self._closed:
-            self._pending = message
-            self._ready.set()
-
-    async def receive(self) -> bytes | None:
-        """Take the newest pending row, or return None once closed."""
-        await self._ready.wait()
-        if self._closed:
-            return None
-        message, self._pending = self._pending, None
-        self._ready.clear()
-        return message
-
-    def close(self) -> None:
-        """Discard any pending row and wake a waiting receiver."""
-        self._closed = True
-        self._pending = None
-        self._ready.set()

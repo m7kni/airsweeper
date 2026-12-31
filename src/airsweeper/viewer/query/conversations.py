@@ -1,15 +1,16 @@
 """Conversations with a call that fits a filter: pages, counts, arrivals and frozen lists.
 
-The list is walked call by call, as every other list, and a conversation stands at its newest call
+By default the list is walked call by call, and a conversation stands at its newest call
 that fits. When a page meets a conversation, it asks whether a newer call of it fits too. If so, an
-earlier page has shown it. That needs no memory of the pages before, so it also holds when the calls
-were grouped again in between.
+earlier page has shown it. Other orders rank the matching groups at once. Both kinds of cursor
+expire when the grouping of the calls in the original list changes.
 
 A call that is in no conversation, such as one that is not grouped yet, stands alone.
 """
 
 from __future__ import annotations
 
+import hmac
 import re
 from dataclasses import replace
 from typing import Any
@@ -21,8 +22,8 @@ from airsweeper.viewer import content, files, paging, refresh
 from airsweeper.viewer.edits import boundaries, bulk
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import COUNTED, stamp
+from airsweeper.viewer.query import conversation_order, search
 from airsweeper.viewer.query import match as matching
-from airsweeper.viewer.query import search
 from airsweeper.viewer.query.filter import Filter, Word
 from airsweeper.viewer.query.match import Match
 from airsweeper.viewer.query.search import SECONDS, _age, _dicts, _empty, _Token, _value
@@ -143,51 +144,74 @@ async def page(
     after: str | None = None,
     limit: int = 50,
     seconds: float = SECONDS,
+    *,
+    sort: str = "newest",
 ) -> dict[str, Any]:
-    """Conversations with a call that fits, the one with the newest such call first.
+    """Conversations with a call that fits, newest first by default.
 
     The reply has the parts that search.page() has. The key of a card is its earliest call that fits.
     """
     given = _calls(given)
     clock = Clock(seconds)
-    match, token, marker = await _begin(conn, given, after, None, "conversations")
-    members = await _members(conn)
+    purpose = conversation_order.purpose(sort)
+    cursor, _, signature = (after or "").rpartition(".")
+    if after and not cursor:
+        raise conversation_order.expired()
+    match, token, marker = await _begin(conn, given, cursor, None, purpose)
+    effective = await membership(conn)
+    members = effective.relation
+    groups = await conversation_order.partition(conn, match, effective, clock) if token else None
+    if groups and (
+        not signature.isascii()
+        or not hmac.compare_digest(signature, search._sign(groups, given, cursor))
+    ):
+        raise conversation_order.expired()
     place, stretch = (token.place, token.stretch) if token else (None, FIRST)
     chosen: list[str] = []
-    done = False
-    while not done:
+    if sort != "newest":
+        chosen, place = await conversation_order.ranked(
+            conn, match, members, sort, place, limit, clock
+        )
+    while sort == "newest":
         found = await walk(conn, match, place, max(20, 2 * limit), clock, stretch)
         stretch = found.stretch
         last = place
+        full = False
         for row, name in zip(
             found.rows, await _new(conn, match, members, found.rows, place), strict=True
         ):
             if name and name not in chosen:
                 if len(chosen) == limit:
-                    done = True
+                    full = True
                     break
                 chosen.append(name)
             last = row.place
-        if done:  # the rest of these calls is for the next page
-            place = last
-        else:
-            place = found.place
-            done = place is None or clock.left <= 0.05
+        place = last if full else found.place
+        if token and place is not None and place >= token.place:
+            # Preparing a snapshot can use the whole budget before walk takes
+            # its first step. Never return the same continuation indefinitely.
+            raise conversation_order.expired()
+        if full or place is None or clock.left <= 0.05:
+            break
     behind, state = await _age(conn, match)
     empty, last = None, None
     if not chosen and not after and not place:
         empty, last = await _empty(conn, match, behind)
     following = (
-        _Token(marker, place, stretch, document=match.document).seal("conversations", given)
+        _Token(marker, place, stretch, document=match.document).seal(purpose, given)
         if place
         else None
     )
+    if following:
+        groups = groups or await conversation_order.partition(conn, match, effective, clock)
+        following += "." + search._sign(groups, given, following)
     return {
+        "sort": sort,
         "items": await _cards(conn, match, members, chosen),
         "after": following,
         "marker": paging._seal(paging._Place(marker, document=match.document)),
         "complete": place is None,
-        "searched_back_to": stamp(place.t) if place else None,
+        "searched_back_to": stamp(place.t) if place and sort == "newest" else None,
         "empty": empty,
         "captured": empty != "no_capture",
         "last_recorded": last,

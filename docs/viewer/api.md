@@ -44,7 +44,7 @@ The tools return metadata only. They omit message text, audio, identity values, 
 1. Start with `GET /search?q=kind%3Acall&limit=20`. For structured [search filters](search.md), encode the object once as JSON, then URL encode it as the `filter` parameter. Use times with offsets. `from` includes its instant and `to` excludes it. Read UTC timestamps with fractional seconds.
 2. Keep the full `key` and `recording` together. Supply both when opening `/items/{key}?recording={recording}`. A key can occur in several recordings. A new decode can move an item.
 3. Repeat the query with the returned `after`, even after a short or empty page. Stop at null. Keep tokens opaque. Counts have their own continuation. Start afresh on `410 list_expired` or `409 other_search`.
-4. Keep the first page's `marker`. While the list is visible, poll `/search/arrivals` with the same filters and that marker. A positive count means more items were loaded, possibly from older recordings. Refresh from page one for a new marker. For conversation lists use `/calls/conversations/arrivals`. Live radio events describe a radio, so they cannot tell you about new search results.
+4. Keep the first page's `marker`. While the list is visible, poll `/search/arrivals` with the same filters and that marker. A positive count means more items were loaded, possibly from older recordings. Refresh from page one for a new marker. For [sorted conversations](conversation-order.md) use `/calls/conversations/arrivals`. Live radio events describe a radio, so they cannot tell you about new search results.
 
 For example, `GET /search?q=kind%3Acall&limit=20` can return these fields when the viewer has checked part of the list but found no matches yet:
 
@@ -54,7 +54,7 @@ For example, `GET /search?q=kind%3Acall&limit=20` can return these fields when t
 
 Ask for `GET /search?q=kind%3Acall&limit=20&after=example-token` using the actual token, URL encoded. Read each page until `after` is null. An empty `items` array alone does not mean you are done.
 
-Use `after` for all paged lists. For pictures encode the returned object as JSON, then URL encode it. You can also send its `key` and `recording` separately. For a rule preview take `after` from the list you want and include the rule `id` and `token` in the next preview. Devices, packets and sweep pages also return the same value as `next`. Sweep pages accept `offset` instead of `after`.
+Use `after` for paged lists except the [literal search during calls](search.md#search-during-calls), which uses `offset`. For pictures encode the returned object as JSON, then URL encode it. You can also send its `key` and `recording` separately. For a rule preview take `after` from the list you want and include the rule `id` and `token` in the next preview. Devices, packets and sweep pages also return the same value as `next`. Sweep pages accept `offset` instead of `after`.
 
 To check saved links together, `POST /items/resolve` with `Content-Type: application/json`
 and an `Origin` matching the viewer, including the port. Send a JSON object with

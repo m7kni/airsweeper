@@ -102,9 +102,8 @@ def test_waveform_cache(world: World) -> None:
         assert pg.execute(
             "SELECT recording,vec FROM viewer_derived.signal_embedding"
         ).fetchall() == [(source, None)]
-        async with db.edit() as conn:
-            await cache.purge(conn)
-        assert pg.execute("SELECT count(*) FROM viewer_derived.signal_embedding").fetchone() == (0,)
-        assert pg.execute("SELECT count(*) FROM viewer_derived.clip_set").fetchone() == (2,)
+        assert pg.execute(
+            "SELECT ordinal,seal FROM viewer_derived.clip_set ORDER BY ordinal"
+        ).fetchall() == [(1, "new"), (3, "old")]
 
     on(world, exercise)

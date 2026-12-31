@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -220,6 +221,20 @@ async def seen(request: Request) -> JSONResponse:
     return JSONResponse({})
 
 
+async def _lock_current(
+    conn: AsyncConnection, key: UUID, revision: object, *, allow_disabled: bool = False
+) -> dict:
+    rows = await conn.execute(
+        """SELECT name,filters,alert,alert_on FROM viewer.follow
+        WHERE id=%s AND alert IS NOT NULL AND (alert_on OR %s) FOR UPDATE""",
+        (key, allow_disabled),
+    )
+    row = await rows.fetchone()
+    if not row or revision != _revision(*row):
+        raise rules.stale()
+    return row[2]
+
+
 async def snooze(request: Request) -> JSONResponse:
     """Silence future matches for a fixed interval. Zero resumes immediately."""
     asked = await body(request)
@@ -228,14 +243,7 @@ async def snooze(request: Request) -> JSONResponse:
         raise Problem("bad_snooze", "Choose a snooze of 0 to 525600 whole minutes.")
     key = request.path_params["id"]
     async with tables(request.app.state.db.edit()) as conn:
-        rows = await conn.execute(
-            "SELECT name,filters,alert,alert_on FROM viewer.follow WHERE id=%s AND alert_on FOR UPDATE",
-            (key,),
-        )
-        row = await rows.fetchone()
-        if not row or asked.get("revision") != _revision(*row):
-            raise rules.stale()
-        rule = row[2]
+        rule = await _lock_current(conn, key, asked.get("revision"))
         if minutes:
             rule["snoozed_until"] = (datetime.now(UTC) + timedelta(minutes=minutes)).isoformat()
         else:
@@ -249,17 +257,30 @@ async def snooze(request: Request) -> JSONResponse:
     return JSONResponse({})
 
 
+async def _turn_off(conn: AsyncConnection, key: UUID) -> None:
+    await conn.execute(
+        "UPDATE viewer.follow SET alert_on=false,alert=alert-'snoozed_until',pending=0 WHERE id=%s",
+        (key,),
+    )
+    await conn.execute(
+        "UPDATE viewer.alert_call SET waiting=false WHERE follow=%s AND waiting", (key,)
+    )
+
+
 async def off(request: Request) -> JSONResponse:
     """Pause this alert without losing its receipts or changing Following."""
     async with tables(request.app.state.db.edit()) as conn:
-        await conn.execute(
-            "UPDATE viewer.follow SET alert_on=false,alert=alert-'snoozed_until',pending=0 WHERE id=%s",
-            (request.path_params["id"],),
-        )
-        await conn.execute(
-            "UPDATE viewer.alert_call SET waiting=false WHERE follow=%s AND waiting",
-            (request.path_params["id"],),
-        )
+        await _turn_off(conn, request.path_params["id"])
+    return JSONResponse({})
+
+
+async def off_if_current(request: Request) -> JSONResponse:
+    """Turn off an alert only if it still matches the supplied revision."""
+    asked = await body(request)
+    key = request.path_params["id"]
+    async with tables(request.app.state.db.edit()) as conn:
+        await _lock_current(conn, key, asked.get("revision"), allow_disabled=True)
+        await _turn_off(conn, key)
     return JSONResponse({})
 
 
@@ -292,5 +313,6 @@ routes = [
     Route("/alerts/{id:uuid}/seen", seen, methods=["POST"]),
     Route("/alerts/{id:uuid}/snooze", snooze, methods=["POST"]),
     Route("/alerts/{id:uuid}/off", off, methods=["POST"]),
+    Route("/alerts/{id:uuid}/off-if-current", off_if_current, methods=["POST"]),
     Route("/alerts/{id:uuid}", remove, methods=["DELETE"]),
 ]
