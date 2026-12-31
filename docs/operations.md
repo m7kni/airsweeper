@@ -1148,6 +1148,65 @@ Use `restore BACKUP_FOLDER` with a configuration pointing at a new, absent colle
 Restore checks the SHA-256 digest before copying. Use only your own trusted backups.
 Keep the database even if you discard the generated site. Run `build` to recreate the pages.
 
+### Enter a sighting by hand
+
+Give the frequency in whole Hz, a time with its UTC offset, the signal type and a note.
+For example, with invented data:
+
+```sh
+python -m airsweeper.web.collection add 12345678 2026-01-01T10:20Z Tone "Two short pulses"
+```
+
+Each run counts as another sighting. The entry shows the original type and note under
+**Entered by hand**, even after a merge. A manual sighting does not confirm an identification.
+The usual exclusions apply. Keep sensitive details out of notes. They appear on the site
+and the command may stay in your shell history.
+
+### Encrypt and check a collection backup
+
+The ordinary `export` is not encrypted. For encrypted backups install `age` and `age-keygen`
+on the machine running the command. Generate a dedicated identity once:
+
+```sh
+umask 077
+mkdir -p "$HOME/.config/airsweeper"
+key="$HOME/.config/airsweeper/collection.agekey"
+age-keygen -o "$key"
+python -m airsweeper.web.collection backup "$HOME/collection-backups" --identity "$key" --keep 7
+```
+
+Keep the identity readable only by the account running the backup. It needs the secret key
+for the read-back check. Store a second copy offline, separate from both the machine and the
+backups. Never sync it with the backup directory. Anyone with the key can read your backups.
+Without it you cannot recover them.
+
+Choose a separate private backup directory on a filesystem that supports hard links.
+Allow room in the collection for two temporary database copies. The command decrypts the
+new file, compares it with the snapshot and checks the SQLite database before publishing
+the `.age` file. Only then can it prune older files. It keeps the last seven by default,
+using a local record of names and checksums for this destination. It prints the new path.
+If you lose that record or interrupt publication, extra files may remain.
+
+To test recovery on another machine, install airsweeper and a compatible version of `age`.
+Set `storage.collection` to a folder that does not exist yet. Bring the key separately and
+use only a trusted file. Run this beside the new configuration, then open the rebuilt site:
+
+```sh
+python -m airsweeper.web.collection recover BACKUP.age --identity PATH_TO_RECOVERY_KEY
+```
+
+For daily backups, copy the example [service](https://github.com/m7kni/airsweeper/blob/main/deploy/airsweeper-collection-backup.service)
+and [timer](https://github.com/m7kni/airsweeper/blob/main/deploy/airsweeper-collection-backup.timer)
+into `~/.config/systemd/user/`. Adjust the Python path, configuration directory and destination
+in the service first. Check that `age` is on the service's search path. Test the service before
+enabling the timer:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user start airsweeper-collection-backup.service
+systemctl --user enable --now airsweeper-collection-backup.timer
+```
+
 ### Add new finds
 
 After each sweep or harvest, run the build again with any combination of trusted local inputs.

@@ -288,6 +288,18 @@ def main(argv: list[str] | None = None) -> None:
         sub.add_argument("value")
     for action in ("export", "restore", "legacy"):
         commands.add_parser(action).add_argument("folder", type=Path)
+    manual = commands.add_parser("add", help="Enter a sighting by hand")
+    manual.add_argument("hz", type=int, help="Frequency in whole Hz")
+    manual.add_argument("time", help="ISO 8601 time with a UTC offset or Z")
+    manual.add_argument("kind", help="Signal type")
+    manual.add_argument("note")
+    backup = commands.add_parser("backup", help="Encrypt and check a collection snapshot with age")
+    backup.add_argument("directory", type=Path)
+    backup.add_argument("--keep", type=int, default=7)
+    recover = commands.add_parser("recover", help="Restore an age backup to a new collection")
+    recover.add_argument("archive", type=Path)
+    for command in (backup, recover):
+        command.add_argument("--identity", type=Path, required=True, help="Local age identity file")
     build = commands.add_parser("build")
     for key in ("survey", "sensitive", "listen", "audio"):
         build.add_argument("--" + key, type=Path)
@@ -296,7 +308,17 @@ def main(argv: list[str] | None = None) -> None:
     if not setting:
         parser.error("Set storage.collection in your config file")
     folder = args.config.resolve().parent / Path(setting).expanduser()
-    if args.action == "restore":
+    if args.action in ("backup", "recover"):
+        from airsweeper.web.collection_backup import recover, save
+
+        try:
+            if args.action == "backup":
+                print(save(folder, args.directory, args.identity, args.keep))
+                return
+            recover(args.archive, folder, args.identity)
+        except (ValueError, OSError, sqlite3.Error) as error:
+            parser.error(str(error))
+    elif args.action == "restore":
         transfer(args.folder, folder, restore=True)
     elif args.action == "export":
         transfer(folder, args.folder, restore=False)
@@ -313,7 +335,14 @@ def main(argv: list[str] | None = None) -> None:
                     from airsweeper.web.finds import collect
 
                     collect(db, args.survey, args.sensitive, args.listen, args.audio)
-            elif args.action != "restore":
+            elif args.action == "add":
+                from airsweeper.web.finds import manual_sighting
+
+                try:
+                    manual_sighting(db, args.hz, args.time, args.kind, args.note)
+                except ValueError as error:
+                    parser.error(str(error))
+            elif args.action not in ("restore", "recover"):
                 edit(db, args.action, args.entry, args.value)
         from airsweeper.web.gallery import publish
 
