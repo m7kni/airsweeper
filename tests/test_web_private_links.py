@@ -9,14 +9,15 @@ from airsweeper.web import create_app
 
 
 @pytest.mark.parametrize(
-    ("path", "screen"),
+    ("path", "screen", "snapshot"),
     [
-        ("/api/conversations/{}.mp3", "Calls"),
-        ("/api/messages/pictures/{}.png", "Pictures"),
+        ("/api/conversations/{}.mp3", "Calls", ""),
+        ("/api/messages/pictures/{}.png", "Pictures", ""),
+        ("/api/messages/pictures/{}.png", "Pictures", "unavailable.db"),
     ],
 )
-def test_disabled_media_moved(tmp_path, monkeypatch, path, screen):
-    monkeypatch.delenv("AIRSWEEPER_MESSAGES", raising=False)
+def test_disabled_media_moved(tmp_path, monkeypatch, path, screen, snapshot):
+    monkeypatch.setenv("AIRSWEEPER_MESSAGES", snapshot)
     monkeypatch.delenv("AIRSWEEPER_PICTURES", raising=False)
     with TestClient(create_app(Folder(tmp_path), Config()), "http://localhost") as client:
         for key in ("a" * 64, "invented"):

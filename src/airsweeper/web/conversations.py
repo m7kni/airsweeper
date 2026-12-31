@@ -398,6 +398,10 @@ def routes(folder, web):
 
     def handle(request, *, status=False):
         if not configured(web):
+            if "key" in request.path_params:
+                return JSONResponse(
+                    {"error": "Conversation audio has moved. Open Calls in the viewer."}, 404
+                )
             return JSONResponse(
                 {
                     "error": "Set conversation_database or conversation_dsn_file under [web] to search calls."
