@@ -428,6 +428,75 @@ def listed(client: TestClient, limit: int = 50, **more: Any) -> list[dict[str, A
             return cards
 
 
+def test_transcript_states(world: World, client: TestClient) -> None:
+    key = keys(world)
+    three = key["ex-lamp-three.mp3"]
+    states = {row["key"]: row["transcript"] for row in in_search(client)}
+    assert states[three] == "done"
+    assert states[key["ex-lamp-one.mp3"]] == "failed"
+    assert states[key["ex-lamp-two.mp3"]] == "waiting"
+    assert states[key["ex-night-late.mp3"]] == "no_speech"
+    assert states[key["encrypted-skip"]] == "not_allowed"
+    world.pg.execute("UPDATE radio.transcript SET state='done',text='   ' WHERE state='no speech'")
+    [card] = listed(client, q="has:transcript")
+    assert (card["key"], card["transcribed"]) == (three, 1)
+    assert card["first_words"] is None  # status does not bypass the preview index
+    world.pg.execute("UPDATE radio.call SET audio_seconds=0.01")
+    assert {row["transcript"] for row in in_search(client)} == {"not_allowed"}
+    assert not listed(client, q="has:transcript")
+
+
+@pytest.mark.parametrize("path", ["/api/v1/search", LIST])
+@pytest.mark.parametrize("punctuation", [False, True])
+def test_transcript_arrivals(
+    world: World, client: TestClient, path: str, punctuation: bool
+) -> None:
+    key = keys(world)
+    late, three, one = (
+        key[name] for name in ("ex-night-late.mp3", "ex-lamp-three.mp3", "ex-lamp-one.mp3")
+    )
+
+    def finish(call: str) -> None:
+        world.pg.execute(
+            "UPDATE radio.transcript SET state='done', text='a lantern', failure=NULL WHERE event_key=%s",
+            (call,),
+        )
+
+    finish(late)
+    if punctuation:
+        world.pg.execute(
+            "UPDATE radio.transcript SET state='done',text='...',failure=NULL WHERE event_key=%s",
+            (one,),
+        )
+    query = {"filter": json.dumps({"has": ["transcript"]})}
+    reply = client.get(path, params={**query, "limit": 1})
+    assert reply.status_code == 200, reply.text
+    first = reply.json()
+    assert [row["key"] for row in first["items"]] == [late]
+    assert first["after"]
+    # A second reading of an existing match must neither hide it nor count as an arrival.
+    world.pg.execute(
+        """INSERT INTO radio.transcript(event_key,model,version,state,text,attempts,
+            priority,settings,run_started,source,digest)
+            VALUES(%s,'model-b','1','done','lantern',1,2,'{}',now(),'example','example')""",
+        (three,),
+    )
+    finish(one)  # older than the cursor, in the same conversation as three
+    second = client.get(path, params={**query, "after": first["after"]}).json()
+    assert [row["key"] for row in second["items"]] == [three]
+    assert second["complete"] and second["marker"] == first["marker"]
+    if path == LIST:
+        assert second["items"][0]["transcribed"] == 1
+    held = {"q": "has:transcript", "marker": first["marker"]}
+    assert client.get(path + "/count", params=held).json()["count"] == 2
+    assert client.get(path + "/arrivals", params=held).json() == {"count": 1, "state": "exact"}
+    fresh = client.get(path, params=query).json()["items"]
+    if path == LIST:
+        assert [(row["key"], row["transcribed"]) for row in fresh] == [(late, 1), (one, 2)]
+    else:
+        assert [row["key"] for row in fresh] == [late, three, one]
+
+
 def members(card: dict[str, Any]) -> set[str]:
     return {one["key"] for one in card["members"]}
 
