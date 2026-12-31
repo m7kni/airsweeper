@@ -48,7 +48,7 @@ _REPLICA = """SELECT e.id AS cid,e.t AS at_utc,e.freq_hz AS hz,p.name AS mode,
     CASE WHEN NOT e.encrypted THEN c.mp3 END AS audio,
     CASE WHEN NOT e.encrypted THEN t.text END AS transcript,
     m.speaker,FALSE AS saved_speaker,m.conversation,m.ordinal,m.copy_of
-    FROM call c JOIN event e ON e.id=c.event_id JOIN protocol p ON p.id=e.protocol_id
+    FROM call c JOIN event e ON e.id=c.event_id AND e.kind='call' JOIN protocol p ON p.id=e.protocol_id
     JOIN conversation_members m ON m.call=e.id
     LEFT JOIN document t ON t.event_id=e.id AND t.part='transcript'"""
 _LOCAL_MESSAGES = """SELECT id AS mid,recording AS rec,utc AS sent,frequency_hz AS hz,

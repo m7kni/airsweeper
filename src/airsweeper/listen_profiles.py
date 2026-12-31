@@ -191,7 +191,7 @@ async def sync(pg, store, speakers):
         return {"turns": 0}
     groups = pg.execute(
         f"""SELECT DISTINCT m.conversation FROM radio.conversation_members m
-        JOIN radio.event e ON e.id=m.call JOIN radio.call c ON c.event_id=e.id
+        JOIN radio.event e ON e.id=m.call AND e.kind='call' JOIN radio.call c ON c.event_id=e.id
         JOIN radio.protocol p ON p.id=e.protocol_id
         JOIN radio.recording r ON r.id=e.recording_id
         WHERE m.copy_of IS NULL AND NOT {content.ENCRYPTED} AND c.mp3 IS NOT NULL

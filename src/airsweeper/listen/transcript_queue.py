@@ -61,6 +61,7 @@ def register(pg, version: str, general: str = Automatic.model):
 
 
 def _queue(pg, *, single=False):
+    # Say that a call's event is a call. PostgreSQL otherwise reads every frame of the event view to join it by id.
     # A harvest can load a new reception before it regroups the calls. Wait for
     # membership rather than enqueueing each of its tunings independently.
     grouped, choices = pg.execute("""SELECT to_regclass('radio.conversation_members') IS NOT NULL,
@@ -92,7 +93,8 @@ def _queue(pg, *, single=False):
                 ELSE %(general)s END AS model,
             e.kind='call' AND p.name=ANY(%(audible)s) AND c.status='audio'
                 AND right(c.mp3,4)='.mp3' AS allowed
-        FROM call c JOIN event e ON e.id=c.event_id JOIN recording r ON r.id=e.recording_id
+        FROM call c JOIN event e ON e.id=c.event_id AND e.kind='call'
+        JOIN recording r ON r.id=e.recording_id
         LEFT JOIN protocol p ON p.id=e.protocol_id JOIN {members} m ON m.call=e.id {scope}),
     clear AS (
         SELECT original,array_agg(ref ORDER BY ref) AS members FROM linked l
@@ -148,7 +150,7 @@ def _jobs(pg, model, limit, check, event=None):
         SELECT e.event_key,w.model,c.mp3,p.name,CASE WHEN %(check)s THEN coalesce(t.text,'') END,
             w.reuse AND NOT %(check)s,r.uid,w.leader,w.attempts,w.missing
         FROM (SELECT * FROM work WHERE {where} ORDER BY leader LIMIT %(limit)s) w
-        JOIN event e ON e.id=w.leader JOIN recording r ON r.id=e.recording_id
+        JOIN event e ON e.id=w.leader AND e.kind='call' JOIN recording r ON r.id=e.recording_id
         JOIN call c ON c.event_id=e.id JOIN protocol p ON p.id=e.protocol_id
         LEFT JOIN transcript t ON t.event_key=e.event_key AND t.model=w.model ORDER BY w.leader"""
     )
@@ -211,7 +213,7 @@ def save(
             )
             for key, audio in pg.execute(
                 """SELECT e.event_key,encode(sha256(convert_to(c.mp3,'UTF8')),'hex')
-                FROM call c JOIN event e ON e.id=c.event_id
+                FROM call c JOIN event e ON e.id=c.event_id AND e.kind='call'
                 WHERE c.event_id=ANY(%s) AND e.event_key<>%s""",
                 (copies, job.key),
             ):
