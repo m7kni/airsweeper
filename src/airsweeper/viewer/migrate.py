@@ -175,11 +175,25 @@ def _checked_history(conn: Connection, schema: str, expected: dict[str, str]) ->
     return done
 
 
+class UnknownMigration(ValueError):
+    """The database records a migration absent from this release."""
+
+
+class ChecksumMismatch(ValueError):
+    """An installed migration differs from its recorded checksum."""
+
+
+class ManualUpgradeRequired(ValueError):
+    """The pending changes are not approved for automatic startup."""
+
+
 def _validate_history(schema: str, expected: dict[str, str], done: dict[str, str]) -> None:
-    if _LEDGER not in done or not done.keys() <= expected.keys():
+    if not done.keys() <= expected.keys():
+        raise UnknownMigration(f"missing migration for {schema}; check the installed release")
+    if _LEDGER not in done:
         raise ValueError(f"missing migration for {schema}; check the installed release")
     if any(expected[name] != checksum for name, checksum in done.items()):
-        raise ValueError(f"migration checksum mismatch for {schema}")
+        raise ChecksumMismatch(f"migration checksum mismatch for {schema}")
 
 
 def _insert(schema: str) -> sql.Composed:
@@ -355,7 +369,7 @@ async def _start_template(owner: AsyncConnection, reader: str, volume: Path) -> 
         hashlib.sha256(baseline.encode()).hexdigest()
         != "3cc26de54baf8c60b49a9d32a57abcdd7cfcdc0a4eb50f1bc1004c14350f5bd6"
     ):
-        raise ValueError("manual upgrade required")
+        raise ManualUpgradeRequired("manual upgrade required")
     await owner.execute("SET LOCAL search_path=radio,public")
     if await (await owner.execute("SELECT current_schema()")).fetchone() != ("radio",):
         raise ValueError("cannot use the radio schema")
@@ -431,7 +445,7 @@ async def upgrade(owner: AsyncConnection, settings: Settings, volume: Path) -> b
             for name, checksum in expected.items():
                 if name not in done:
                     if _ONLINE.get(group, {}).get(name) != checksum:
-                        raise ValueError("manual upgrade required")
+                        raise ManualUpgradeRequired("manual upgrade required")
                     pending.append((schema, name, checksum, scripts[name]))
         await _verify_radio(reader)
         await _verify_viewer(reader, installed)

@@ -238,10 +238,14 @@ async def _upgrade(
                 "no verified search history: follow the separate import in the viewer deployment "
                 "guide; use a new database and reload saved results or recordings"
             )
+        elif isinstance(error, migrate.ChecksumMismatch):
+            log.error("migration checksum mismatch")
+        elif isinstance(error, migrate.UnknownMigration):
+            log.error("unknown migration")
+        elif isinstance(error, migrate.ManualUpgradeRequired):
+            log.error("manual upgrade required")
         else:
-            log.error(
-                "check upgrade settings, disk and migration history (%s)", type(error).__name__
-            )
+            log.error("check upgrade settings, disk and migration history")
         return False
     report("applied" if changed else "current")
     return True
