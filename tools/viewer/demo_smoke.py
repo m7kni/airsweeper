@@ -78,7 +78,15 @@ def exercise(url: str, shots: Path | None) -> None:
             rows = page.request.get(api + "recordings").json()["recordings"]
             recording = rows[0]
             assert recording["receiver"] == "synthetic"
-            root = api + f"recordings/{recording['recording']}/"
+            uid = recording["recording"]
+            page.goto(url + f"#/recordings?recording={uid}")
+            page.get_by_role("link", name="See its spectrum").click()
+            expect(page.get_by_role("region", name="Signal picture")).to_be_visible()
+            with page.expect_download() as download:
+                page.get_by_role("button", name="Download visible range (SigMF tar)").click()
+            saved = download.value
+            assert saved.suggested_filename == "cut.tar" and saved.path().stat().st_size > 0
+            root = api + f"recordings/{uid}/"
             assert page.request.get(root + "spectrum").json()["source"] == "stored"
             params = {"frequency": recording["centre_hz"], "first": 1024, "samples": 4096}
             cut = page.request.get(root + "clip.sigmf-data", params=params)
@@ -141,14 +149,7 @@ def live_processing(dsn: str, shots: Path | None) -> None:
             bench.end()
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--shots", type=Path)
-    args = parser.parse_args()
-    with database() as (normal, dsn):
-        owned = volumes(normal)
-        live_processing(dsn, args.shots)
-    removed(normal, owned)
+def cli_demo(stop: signal.Signals, shots: Path | None) -> None:
     with closing(socket.create_server(("127.0.0.1", 0))) as free:
         port = free.getsockname()[1]
     url = f"http://127.0.0.1:{port}/"
@@ -178,19 +179,33 @@ def main() -> None:
             name = next(line.split()[-1] for line in log if line.startswith("Demo database: "))
             container = docker("inspect", "--format", "{{.Id}}", name)
             owned = volumes(container)
-            exercise(url, args.shots)
+            if stop == signal.SIGINT:
+                exercise(url, shots)
         except BaseException:
             failed = True
             raise
         finally:
             if process.poll() is None:
-                process.send_signal(signal.SIGINT)
+                process.send_signal(stop)
             result = process.wait(timeout=90)
             log.seek(0)
             if failed or result:
                 print(log.read()[-1400:])
-        assert result == 0
+        assert result == 0, f"demo did not stop cleanly on {stop.name}: {result}"
         removed(container, owned)
+        print(f"Demo exited cleanly on {stop.name}.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shots", type=Path)
+    args = parser.parse_args()
+    with database() as (normal, dsn):
+        owned = volumes(normal)
+        live_processing(dsn, args.shots)
+    removed(normal, owned)
+    cli_demo(signal.SIGINT, args.shots)
+    cli_demo(signal.SIGTERM, None)
 
 
 if __name__ == "__main__":
