@@ -19,6 +19,11 @@ COPY tools/decoder-fixture/sample ./root/usr/lib/libpython3.15.so.1.0
 COPY tools/decoder-fixture/sample ./root/usr/bin/python
 COPY tools/decoder-fixture/sample ./root/usr/bin/ffmpeg
 
+# A second local fixture for the release-only package selection.
+FROM invented-decoders AS invented-release
+COPY --chmod=755 tools/decoder-fixture/probe ./bin/rtl_433
+COPY --chmod=755 tools/decoder-fixture/probe ./bin/ffmpeg-video
+
 # renovate: datasource=docker depName=python versioning=docker
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS python-tools
 COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /usr/local/bin/uv

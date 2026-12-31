@@ -339,6 +339,23 @@ image-bundle:
         airsweeper --help >/dev/null
     '
 
+    # Exercise the replacement tools without any external decoder input.
+    release=$(docker build --quiet --build-arg DECODER_IMAGE=invented-release .)
+    docker run --rm --network none --pull never --read-only --tmpfs /tmp --entrypoint sh "$release" -ec '
+        test "$(id -u)" = 10001
+        test ! -e /usr/bin/rtl_433
+        test "$(command -v rtl_433)" = /opt/decoders/bin/rtl_433
+        test "$(rtl_433 invented)" = invented
+        test "$(command -v ffmpeg-video)" = /opt/decoders/bin/ffmpeg-video
+        test "$(xvfb-run -a ffmpeg-video invented)" = invented
+        test "$(command -v ffmpeg)" = /usr/local/bin/ffmpeg
+        ffmpeg -version >/dev/null
+        test "$(command -v python)" = /opt/airsweeper/bin/python
+        test "${LD_LIBRARY_PATH-unset}" = unset
+        test "${PYTHONPATH-unset}" = unset
+        airsweeper --help >/dev/null
+    '
+
     # Keep the native runtime and select only the other invented layout.
     case $(docker run --rm --network none --pull never --entrypoint uname "$normal" -m) in
         aarch64) other=amd64; machine=x86_64 ;;
