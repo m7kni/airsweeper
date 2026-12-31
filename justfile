@@ -327,6 +327,11 @@ image-sources tag="airsweeper:dev":
         tar -c .' > dist/debian-sources.tar
     tar -tf dist/debian-sources.tar
 
+# Print the format 1 decoder manifest for the payload verifier and source collector
+[group('release')]
+decoder-manifest inventory="deploy/decoder-sources/manifest.toml":
+    @uv run --locked --offline python -m tools.decoder_manifest {{ quote(inventory) }}
+
 # Install the leak-gate git hooks
 [group('dev')]
 [script("bash")]
