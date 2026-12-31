@@ -935,8 +935,8 @@ def mode_tables() -> list[str]:
         lines += [f"### {title}", "", *show_rows(rows)]
     rows = {}
     for name in sorted(harvest - covered):
-        helpers = helpers_for(name, {name})
         if name in decode.EXTRA:
+            helpers = helpers_for(name, {name})
             prefix, _, rest = name.partition("-")
             mode = rest if prefix in {"packet", "metadata"} else name
             info = detail("dmr-data" if mode == "dmr" else mode, prefix)
@@ -950,7 +950,7 @@ def mode_tables() -> list[str]:
                 "Detector findings and evidence",
                 "[Recognition tests](detectors.md)",
             )
-            helpers = tuple(dict.fromkeys((*helpers, *detector.needs)))
+            helpers = detector.needs
         add_row(rows, info, helpers, readers=[name])
     lines += ["### Other harvest readers", "", *show_rows(rows)]
     info = MODE_NOTES["viewer-flex"]

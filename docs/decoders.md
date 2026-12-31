@@ -338,7 +338,7 @@ and [Outside programs](#outside-programs) for versions and upstream links.
 | Packet radio, 9600 baud | None | `ax25-9600` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | 406 MHz emergency beacon | None | `beacon-406` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Second-generation 406 MHz beacon | None | `beacon-406-sgb` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
-| Broadcast FM | None | `broadcast-fm` | Sweep recognition and detector checks, not a private listen export | `ffmpeg` | Yes | Detector findings and evidence | [Recognition tests](detectors.md) |
+| Broadcast FM | None | `broadcast-fm` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Repeated 24-bit pulse positions | None | `burst-formats` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | MDC1200 | None | `calling` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Bare carrier | None | `carrier` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
@@ -353,10 +353,10 @@ and [Outside programs](#outside-programs) for versions and upstream links.
 | Repeated 76.8 kbaud FSK header | None | `fast-pair` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | FLEX pager | None | `flex` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | DMR | None | `fourfsk` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
-| FreeDV RADE V2 | None | `freedv-rade` | Sweep recognition and detector checks, not a private listen export | `rade_rx_iq` | No; supply missing tools | Detector findings and evidence | [Recognition tests](detectors.md) |
+| FreeDV RADE V2 | None | `freedv-rade` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | 9600 baud FSK with CRC-8 | None | `fsk-checks` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
-| FT4 | None | `ft4` | Sweep recognition and detector checks, not a private listen export | `jt9` | No; candidate tools only | Detector findings and evidence | [Recognition tests](detectors.md) |
-| FT8 | None | `ft8` | Sweep recognition and detector checks, not a private listen export | `jt9` | No; candidate tools only | Detector findings and evidence | [Recognition tests](detectors.md) |
+| FT4 | None | `ft4` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
+| FT8 | None | `ft8` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | UHF RFID reader queries | None | `gen2-query` | Built-in query timing and check bits | None | Built in | Query counts only; no tag data | Synthetic |
 | GSM | None | `gsm` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | HFDL | None | `hfdl` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
@@ -364,7 +364,7 @@ and [Outside programs](#outside-programs) for versions and upstream links.
 | ILS landing aid | None | `ils` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Inmarsat-C | None | `inmarsat-c` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Iridium | None | `iridium` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
-| JS8Call | None | `js8` | Sweep recognition and detector checks, not a private listen export | `js8`, `python3`, `js8py` | No; candidate tools only | Detector findings and evidence | [Recognition tests](detectors.md) |
+| JS8Call | None | `js8` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | LJ1200 tracking tower | None | `lj1200` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | LoRa | None | `lora` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Weather satellite picture (LRPT) | None | `lrpt` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
