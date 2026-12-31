@@ -218,10 +218,15 @@ async def saved(request: Request) -> JSONResponse:
     return JSONResponse({"searches": found})
 
 
-def _saved_input(asked: dict[str, Any]) -> dict[str, Any]:
-    name, filters, sort = (asked.get(part) for part in ("name", "filters", "sort"))
+def _saved_name(name: Any) -> str:
     if not isinstance(name, str) or not name.strip() or len(name) > 120:
         raise Problem("bad_name", "Give the saved search a name of up to 120 characters.")
+    return name.strip()
+
+
+def _saved_input(asked: dict[str, Any]) -> dict[str, Any]:
+    name = _saved_name(asked.get("name"))
+    filters, sort = asked.get("filters"), asked.get("sort")
     reserved = {"item", "rec", "tab", "sort"}
     if (
         not isinstance(filters, dict)
@@ -233,7 +238,7 @@ def _saved_input(asked: dict[str, Any]) -> dict[str, Any]:
         or not isinstance(sort, str | None)
     ):
         raise Problem("bad_filter", "Give the filters and sort from the search address.")
-    return {"name": name.strip(), "filters": filters, "sort": sort}
+    return {"name": name, "filters": filters, "sort": sort}
 
 
 async def save_search(request: Request) -> JSONResponse:
@@ -244,6 +249,44 @@ async def save_search(request: Request) -> JSONResponse:
         change = await store.save(conn, store.Edit("saved_search", value, public), [None])
         reply = await store.details(conn, change)
     return JSONResponse(reply | {"saved": {"id": public, **value}}, 201)
+
+
+async def rename_search(request: Request) -> JSONResponse:
+    """Rename an unchanged saved search without moving it to a new identifier."""
+    public = str(request.path_params["id"])
+    asked = await body(request)
+    if asked.keys() != {"name", "previous"}:
+        raise Problem("bad_rename", "Give the new name and the displayed saved search.")
+    name = _saved_name(asked["name"])
+    previous = asked["previous"]
+    fields = {"name", "filters", "sort"}
+    if not isinstance(previous, dict) or previous.keys() not in (fields, fields | {"id"}):
+        raise Problem("bad_previous", "Give the displayed name, filters and sort in previous.")
+    if "id" in previous and previous["id"] != public:
+        raise Problem("bad_id", "The displayed saved search must match the address.")
+    seen = _saved_input(previous) | {"name": previous["name"]}  # Compare it without trimming.
+    async with tables(request.app.state.db.edit()) as conn:
+        await store.lock(conn)
+        rows = await conn.execute(
+            """SELECT value FROM viewer.edit WHERE kind='saved_search' AND subject=%s
+            AND source='hand' AND item IS NULL""",
+            (public,),
+        )
+        row = await rows.fetchone()
+        if row is None:
+            raise Problem("no_saved_search", "This saved search is not there.", 404)
+        (current,) = row
+        # The usual writer accepts an already-applied value. Rename always checks the snapshot.
+        if current != seen:
+            raise Problem(
+                "changed_meanwhile",
+                "This saved search changed. Read it again before renaming.",
+                409,
+            )
+        value = current | {"name": name}
+        change = await store.save(conn, store.Edit("saved_search", value, public), [None], seen)
+        reply = await store.details(conn, change)
+    return JSONResponse(reply | {"saved": {"id": public, **value}})
 
 
 async def remove_search(request: Request) -> JSONResponse:
@@ -271,4 +314,5 @@ routes = [
     Route("/edits/saved-searches", save_search, methods=["POST"]),
     Route("/edits/saved-searches/{id:uuid}", saved),
     Route("/edits/saved-searches/{id:uuid}", remove_search, methods=["DELETE"]),
+    Route("/edits/saved-searches/{id:uuid}/rename", rename_search, methods=["POST"]),
 ]

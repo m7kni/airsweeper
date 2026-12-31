@@ -450,6 +450,18 @@ OPERATIONS = {
     "DELETE /edits/saved-searches/{id}": op(
         ref("Change"), body=obj(**_SAVED, optional={"sort": nullable(S), "id": UUID})
     ),
+    "POST /edits/saved-searches/{id}/rename": op(
+        obj(**CHANGE_FIELDS, saved=ref("SavedSearch")),
+        body=obj(name=_NAME, previous=obj(**_SAVED, sort=nullable(S), optional={"id": UUID})),
+        description=(
+            "Send the displayed search as previous, including sort (null if unset). "
+            "If supplied, its id must match the address. Only the name changes. Undo through History."
+        ),
+        responses={
+            "404": response(ref("Error"), description="Saved search no longer exists."),
+            "409": response(ref("Error"), description="Saved search changed. Read it again."),
+        },
+    ),
     "GET /jobs": op(obj(jobs=arr(ref("Job")) | {"maxItems": 100})),
     "GET /jobs/{id}": op(ref("Job")),
     "POST /jobs/{id}/cancel": op(ref("Job")),
