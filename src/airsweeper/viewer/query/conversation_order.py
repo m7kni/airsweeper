@@ -4,10 +4,14 @@ from __future__ import annotations
 
 from psycopg import AsyncConnection, errors
 
+from airsweeper.viewer import refresh
+from airsweeper.viewer.edits.boundaries import Membership
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.query.match import Match
 from airsweeper.viewer.query.search import _dicts, _value
 from airsweeper.viewer.query.walk import Clock, Place, candidates
+
+_EXACT_MEMBERS = 256
 
 # Larger scores come first. Oldest needs only the time of the first match.
 _SCORE = {
@@ -30,21 +34,49 @@ def expired() -> Problem:
     return Problem("list_expired", "The conversations changed. Load the list again.", 410)
 
 
-async def partition(conn: AsyncConnection, match: Match, members: str) -> str:
-    """Fingerprint the partition of existing calls, not the mutable names of groups.
+async def partition(
+    conn: AsyncConnection, match: Match, effective: Membership, clock: Clock
+) -> str:
+    """Sign small partitions exactly and use the loader's revisions for large ones.
 
-    Adding an earlier call may rename a group and change every ordinal. Combine
-    unordered member hashes per group, then hash again before combining groups
-    so a split or join changes the result. Unlinked calls already stand alone.
+    An arrival can rename a group without moving any existing call. Where the
+    partition fits, compare just the old calls, ignoring names and ordinals.
+    Otherwise a change to the loader's daily membership revisions invalidates
+    the list conservatively. Hand edits have their own resolved membership.
     """
-    groups = await _value(
-        conn,
-        f"""SELECT bit_xor(hashint8extended(members,0)) FROM (
-            SELECT bit_xor(hashint8extended(call,coalesce(copy_of,0))) AS members
-            FROM {members} WHERE call<=%s GROUP BY conversation HAVING count(*)>1) grouped""",
-        (match.marker,),
-    )
-    return f"groups:{groups}"
+    try:
+        async with clock.limit(conn):
+            rows = await _dicts(
+                conn,
+                f"""SELECT call,conversation,copy_of FROM {effective.relation}
+                    WHERE call<=%(_marker)s LIMIT %(_cap)s""",
+                {"_marker": match.marker, "_cap": _EXACT_MEMBERS + 1},
+            )
+            if len(rows) <= _EXACT_MEMBERS:
+                groups: dict[str, list[tuple[int, int | None]]] = {}
+                for row in rows:
+                    groups.setdefault(row["conversation"], []).append((row["call"], row["copy_of"]))
+                parts = sorted(sorted(group) for group in groups.values() if len(group) > 1)
+                return f"groups:{parts}"
+            if not await refresh.existing(conn, "radio.dirty_day"):
+                # Old copies without revision triggers can still page if the
+                # original membership check fits within the statement budget.
+                legacy = await _value(
+                    conn,
+                    f"""SELECT bit_xor(hashint8extended(members,0)) FROM (
+                        SELECT bit_xor(hashint8extended(call,coalesce(copy_of,0))) AS members
+                        FROM {effective.relation} WHERE call<=%s GROUP BY conversation
+                        HAVING count(*)>1) grouped""",
+                    (match.marker,),
+                )
+                return f"groups:{legacy}"
+            revision = await _value(
+                conn, "SELECT bit_xor(hashtextextended(revision::text,0)) FROM radio.dirty_day"
+            )
+    except errors.QueryCanceled as error:
+        raise expired() from error
+    edits = sorted((call, group["conversation"]) for call, group in effective.groups.items())
+    return f"days:{revision}:{edits}"
 
 
 async def ranked(

@@ -160,8 +160,9 @@ async def page(
     if after and not cursor:
         raise conversation_order.expired()
     match, token, marker = await _begin(conn, given, cursor, None, purpose)
-    members = await _members(conn)
-    groups = await conversation_order.partition(conn, match, members) if token else None
+    effective = await membership(conn)
+    members = effective.relation
+    groups = await conversation_order.partition(conn, match, effective, clock) if token else None
     if groups and (
         not signature.isascii()
         or not hmac.compare_digest(signature, search._sign(groups, given, cursor))
@@ -188,6 +189,10 @@ async def page(
                 chosen.append(name)
             last = row.place
         place = last if full else found.place
+        if token and place is not None and place >= token.place:
+            # Preparing a snapshot can use the whole budget before walk takes
+            # its first step. Never return the same continuation indefinitely.
+            raise conversation_order.expired()
         if full or place is None or clock.left <= 0.05:
             break
     behind, state = await _age(conn, match)
@@ -196,7 +201,7 @@ async def page(
         empty, last = await _empty(conn, match, behind)
     following = _Token(marker, place, stretch).seal(purpose, given) if place else None
     if following:
-        groups = groups or await conversation_order.partition(conn, match, members)
+        groups = groups or await conversation_order.partition(conn, match, effective, clock)
         following += "." + search._sign(groups, given, following)
     return {
         "sort": sort,

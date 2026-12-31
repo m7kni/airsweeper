@@ -866,13 +866,54 @@ def test_an_alternative_cannot_name_the_leads_file(world: World, client: TestCli
     assert "alternative" not in first["transcript"]
 
 
-def test_a_long_conversation_is_one_card(world: World, client: TestClient) -> None:
+@pytest.mark.parametrize("legacy", [False, True])
+def test_a_long_conversation_is_one_card(world: World, client: TestClient, legacy: bool) -> None:
     load(world, calls.long())
     group(world)
     catch_up(world)
+    if legacy:
+        world.pg.execute("DROP TABLE radio.dirty_day")
     cards = listed(client, 1)
     assert [members(card) for card in cards] == groups(world)
     assert max(card["calls"] for card in cards) == 450
+
+
+def test_large_list_regroup_expires_cursor(world: World, client: TestClient) -> None:
+    load(world, calls.long())
+    group(world)
+    catch_up(world)
+
+    def first() -> str:
+        return client.get(LIST, params={"limit": 1}).json()["after"]
+
+    def expired(after: str) -> None:
+        reply = client.get(LIST, params={"after": after})
+        assert reply.status_code == 410 and reply.json()["error"]["code"] == "list_expired"
+
+    before = first()
+    change(client, "boundary", "start", keys(world)["ex-lamp-three.mp3"], was=None)
+    expired(before)
+    before = first()
+    world.pg.execute("DELETE FROM radio.conversations WHERE start_utc >= '2025-07-10T22:00:00Z'")
+    expired(before)
+
+
+def test_no_time_to_continue_expires_the_list(world: World) -> None:
+    from airsweeper.viewer.db import Database
+    from airsweeper.viewer.errors import Problem
+    from airsweeper.viewer.query import conversations
+    from airsweeper.viewer.query.filter import Filter
+    from tests.viewer.test_refresh import on
+
+    async def resume(db: Database) -> None:
+        async with db.read() as conn:
+            page = await conversations.page(conn, Filter(), limit=1)
+            assert page["after"]
+            with pytest.raises(Problem) as error:
+                await conversations.page(conn, Filter(), page["after"], limit=1, seconds=0)
+            assert error.value.status == 410 and error.value.body["error"]["code"] == "list_expired"
+
+    on(world, resume)
 
 
 def test_the_list_before_the_first_grouping(world: World, client: TestClient) -> None:
