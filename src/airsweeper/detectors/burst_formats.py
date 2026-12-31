@@ -215,7 +215,10 @@ def _ppm_detect(
     max_offset: float,
     formats: tuple[_Format, ...],
 ) -> list[tuple[int, int, int, int]]:
-    power = ndimage.uniform_filter1d(y.real * y.real + y.imag * y.imag, max(1, round(52e-6 * fs_y)))
+    # At 25 kS/s 52 us rounds to one sample, which leaves single noise peaks in the
+    # envelope. Two samples average most of them out. Three would widen the 240 us pulses too much.
+    size = max(2, round(52e-6 * fs_y))
+    power = ndimage.uniform_filter1d(y.real * y.real + y.imag * y.imag, size)
     low, high = np.percentile(power, [8, 99.6])
     if high <= 7 * low:
         return []
@@ -345,7 +348,7 @@ def _pairs(bursts: list[tuple[int, int]]) -> Iterator[str]:
 
 class BurstFormats:
     name = "burst-formats"
-    version = 4
+    version = 5
     types = ("ppm-24", "ppm-36", "fsk-pairs", LENGTH_FORMAT)
     scope: Literal["channel"] = "channel"
     needs = ()
