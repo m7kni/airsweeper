@@ -78,8 +78,8 @@ class PacketTrials:
             return self._matched_channels.copy()
         return set()
 
-    def _count(self, checked: bytes, channel_id: int) -> None:
-        agrees = _maxim_dow(checked[:-1]) == checked[-1]
+    def count_crc(self, checked: bytes, channel_id: int, agrees: bool) -> None:
+        """Count complete protected suffixes, conservatively crediting at most eight CRC bits."""
         if agrees:
             self._matched_channels.add(channel_id)
         # Include the received check itself: different guesses for the same
@@ -90,8 +90,8 @@ class PacketTrials:
 
 
 @dataclass(frozen=True, slots=True)
-class PacketSpec:
-    """A validated framing rule. The spec cannot set its own certainty or emit payloads."""
+class FskGate:
+    """One clock and polarity per burst, with an exact marker after alternating symbols."""
 
     baud: int
     deviation_hz: tuple[int, int]
@@ -100,56 +100,19 @@ class PacketSpec:
     preamble_symbols: tuple[int, int]
     missed_transitions: int
     sync: bytes
-    lengths: tuple[int, ...]
-    tail_tolerance_bits: int
-    crc: str | None = None
-
-    certainty: Certainty = field(default=Certainty.MEASURED, init=False)
-
-    def _length(
-        self, bits: NDArray[np.bool_], trials: PacketTrials | None, channel_id: int
-    ) -> int | None:
-        first, last = self.preamble_symbols
-        marker = np.unpackbits(np.frombuffer(self.sync, dtype=np.uint8)).tobytes()
-        pos = bits.tobytes().find(marker, first, last + len(marker))
-        if pos < 0 or np.count_nonzero(np.diff(bits[:pos])) < pos - 1 - self.missed_transitions:
-            return None
-        start = pos + len(marker)
-        if len(bits) < start + 8:
-            return None
-        size = int(np.packbits(bits[start : start + 8])[0])
-        end = start + (size + 1) * 8
-        if size not in self.lengths or abs(len(bits) - end) > self.tail_tolerance_bits:
-            return None
-        if self.crc is None:
-            return size
-        if trials is not None and len(bits) >= end:
-            checked = np.packbits(bits[start + 16 : end], bitorder="big").tobytes()
-            trials._count(checked, channel_id)
-        # Measure the size from the symbol count. The two possible durations
-        # are 24 symbols apart, more than twice the framing tolerance.
-        return min(self.lengths, key=lambda length: abs(len(bits) - start - 8 * (length + 1)))
 
     def supports_rate(self, fs: int) -> bool:
         return 3 * fs >= 10 * self.baud
 
-    def bursts(
-        self,
-        x: NDArray[np.complex64],
-        fs: int,
-        *,
-        trials: PacketTrials | None = None,
-        channel_id: int = 0,
-    ) -> Iterator[tuple[int, float, int]]:
-        """Yield start, offset and size. Exhaust the iterator to count every trial."""
+    def payloads(
+        self, x: NDArray[np.complex64], fs: int
+    ) -> Iterator[tuple[int, float, NDArray[np.bool_]]]:
+        """Yield start, offset and private post-sync chips for one bounded window."""
         step = fs / self.baud
         shortest, longest = self.burst_symbols
-        if not self.supports_rate(fs):
-            if trials is not None:
-                trials.complete = False
-                trials.below_rate[channel_id] += 1
-            return
-        if len(x) < shortest * step:
+        first, last = self.preamble_symbols
+        marker = np.unpackbits(np.frombuffer(self.sync, dtype=np.uint8)).tobytes()
+        if not self.supports_rate(fs) or len(x) < shortest * step:
             return
         # Empirical filter, power and clock choices for this family, in symbol units.
         taps = signal.firwin(round(4 * step) | 1, 1.5 * self.baud, fs=fs).astype("f4")
@@ -182,9 +145,52 @@ class PacketSpec:
             low, high = self.deviation_hz
             if abs(offset) > self.max_offset_hz or not low < np.mean(abs(u - offset)) < high:
                 continue
-            size = self._length(z > offset, trials, channel_id)
-            if size is not None:
-                yield int(a), offset, size
+            bits = z > offset
+            pos = bits.tobytes().find(marker, first, last + len(marker))
+            if (
+                pos >= 0
+                and np.count_nonzero(np.diff(bits[:pos])) >= pos - 1 - self.missed_transitions
+            ):
+                yield int(a), offset, bits[pos + len(marker) :]
+
+
+@dataclass(frozen=True, slots=True)
+class PacketSpec(FskGate):
+    """Version one: an unsigned length and an optional empirical MAXIM-DOW check."""
+
+    lengths: tuple[int, ...]
+    tail_tolerance_bits: int
+    crc: str | None = None
+    certainty: Certainty = field(default=Certainty.MEASURED, init=False)
+
+    def bursts(
+        self,
+        x: NDArray[np.complex64],
+        fs: int,
+        *,
+        trials: PacketTrials | None = None,
+        channel_id: int = 0,
+    ) -> Iterator[tuple[int, float, int]]:
+        """Yield start, offset and size. Exhaust the iterator to count every trial."""
+        if not self.supports_rate(fs):
+            if trials is not None:
+                trials.complete = False
+                trials.below_rate[channel_id] += 1
+            return
+        for at, offset, bits in self.payloads(x, fs):
+            if len(bits) < 8:
+                continue
+            size = int(np.packbits(bits[:8])[0])
+            end = (size + 1) * 8
+            if size not in self.lengths or abs(len(bits) - end) > self.tail_tolerance_bits:
+                continue
+            if self.crc is not None:
+                if trials is not None and len(bits) >= end:
+                    checked = np.packbits(bits[16:end], bitorder="big").tobytes()
+                    trials.count_crc(checked, channel_id, _maxim_dow(checked[:-1]) == checked[-1])
+                # Report the nearest duration, even for an incomplete terminal octet.
+                size = min(self.lengths, key=lambda length: abs(len(bits) - 8 * (length + 1)))
+            yield at, offset, size
 
 
 def _number(value: object, key: str, minimum: int, maximum: int) -> int:
@@ -193,9 +199,8 @@ def _number(value: object, key: str, minimum: int, maximum: int) -> int:
     return value
 
 
-def parse_packet_spec(text: str) -> PacketSpec:
-    """Compile one TOML document. Reject unknown keys, unsupported checks and impossible gates."""
-    data = tomllib.loads(text)
+def parse_gate(data: dict) -> FskGate:
+    """Consume the shared physical bounds and sync from a TOML table."""
 
     def number(key: str, minimum: int, maximum: int) -> int:
         return _number(data.pop(key, None), key, minimum, maximum)
@@ -207,9 +212,6 @@ def parse_packet_spec(text: str) -> PacketSpec:
         lo = _number(values[0], key, minimum, maximum - 1)
         return lo, _number(values[1], key, lo + 1, maximum)
 
-    number("version", 1, 1)
-    if data.pop("format", None) != "2-fsk-length-u8":
-        raise ValueError("expected format 2-fsk-length-u8")
     baud = number("baud", 100, 1_000_000)
     deviation = bounds("deviation_hz", 1, baud)
     offset = number("max_offset_hz", 0, baud)
@@ -219,21 +221,40 @@ def parse_packet_spec(text: str) -> PacketSpec:
     marker = data.pop("sync", None)
     if not isinstance(marker, str) or not re.fullmatch(r"(?:[0-9a-fA-F]{2}){2,16}", marker):
         raise ValueError("sync needs 2 to 16 hexadecimal octets")
-    sync = bytes.fromhex(marker)
+    return FskGate(baud, deviation, offset, burst, preamble, misses, bytes.fromhex(marker))
+
+
+def parse_packet_spec(text: str) -> PacketSpec:
+    """Compile a version-one rule for the viewer, sweep or listen reader."""
+    data = tomllib.loads(text)
+    _number(data.pop("version", None), "version", 1, 1)
+    if data.pop("format", None) != "2-fsk-length-u8":
+        raise ValueError("expected format 2-fsk-length-u8")
+    gate = parse_gate(data)
     sizes = data.pop("lengths", None)
     if not isinstance(sizes, list) or not 1 <= len(sizes) <= 255:
         raise ValueError("lengths needs a list of payload sizes")
     lengths = tuple(_number(size, "lengths", 1, 255) for size in sizes)
-    tolerance = number("tail_tolerance_bits", 0, 7)
+    tolerance = _number(data.pop("tail_tolerance_bits", None), "tail_tolerance_bits", 0, 7)
     crc = data.pop("crc", None)
     if crc is not None and (crc != "CRC-8/MAXIM-DOW" or min(lengths) < 3):
         raise ValueError("crc requires CRC-8/MAXIM-DOW and lengths of at least three")
     if data:
         raise ValueError(f"unknown packet spec key: {next(iter(data))}")
+    burst, preamble = gate.burst_symbols, gate.preamble_symbols
     for size in lengths:
-        symbols = (len(sync) + 1 + size) * 8
+        symbols = (len(gate.sync) + 1 + size) * 8
         if not burst[0] < preamble[0] + symbols <= preamble[1] + symbols < burst[1]:
             raise ValueError("burst_symbols must contain every allowed frame length")
     return PacketSpec(
-        baud, deviation, offset, burst, preamble, misses, sync, lengths, tolerance, crc
+        gate.baud,
+        gate.deviation_hz,
+        gate.max_offset_hz,
+        burst,
+        preamble,
+        gate.missed_transitions,
+        gate.sync,
+        lengths,
+        tolerance,
+        crc,
     )

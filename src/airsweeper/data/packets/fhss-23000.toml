@@ -3,10 +3,14 @@ name = "Hopper"
 preamble = 64
 preamble_errors = 8
 sync = "2DD4"
-octets = 64
 baud = 23000
 tolerance = 0.01
 widths_hz = [22000, 110000]
 tone_hz = 11910
 listen_pad_s = 0.001
 margin_hz = 10000
+
+[body]
+octets = 64
+check = "ARC"
+check_start = 4

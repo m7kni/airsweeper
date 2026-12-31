@@ -1,6 +1,7 @@
 """Burst boundaries, signal projections and line coding for packet detectors."""
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 from functools import cache
 from typing import Literal
 
@@ -151,3 +152,98 @@ def reflected_crc(data: bytes, polynomial: int) -> int:
         for _ in range(8):
             value = (value >> 1) ^ (polynomial if value & 1 else 0)
     return value
+
+
+def private_field(data: bytes, bounds: tuple[int, int]) -> int:
+    """Read a half-open MSB-first field for an in-memory comparison, not a public fact."""
+    start, end = bounds
+    return int.from_bytes(data) >> (8 * len(data) - end) & ((1 << (end - start)) - 1)
+
+
+@dataclass(frozen=True, slots=True)
+class PacketBody:
+    """MSB-first octets after sync. Offsets count from the first plain octet.
+
+    A fixed body has ``octets`` bytes. Otherwise add ``extra_octets`` to the
+    unsigned byte at ``length_octet`` to get the size including the check.
+    Neither a valid layout nor an additive sum grants decode certainty.
+    """
+
+    octets: int = 0
+    length_octet: int | None = None
+    extra_octets: int = 0
+    coding: str = "nrz"
+    whitening: str = "none"
+    check: str = "none"
+    check_start: int = 0
+
+    def __post_init__(self) -> None:
+        for key in ("octets", "extra_octets", "check_start"):
+            value = getattr(self, key)
+            if type(value) is not int or not 0 <= value <= 255:
+                raise ValueError(f"{key} needs a byte count in 0..255")
+        if self.coding not in ("nrz", "manchester") or self.whitening not in ("none", "pn9"):
+            raise ValueError("unsupported coding or whitening")
+        if self.check not in ("none", "sum8", "MAXIM-DOW", "CMS", "ARC", "IBM-3740-LE", "UMTS"):
+            raise ValueError("unsupported check")
+        if self.length_octet is None:
+            if self.extra_octets or self.octets < self.minimum:
+                raise ValueError("invalid fixed body length")
+        elif (
+            type(self.length_octet) is not int
+            or not 0 <= self.length_octet < 255
+            or self.octets
+            or self.extra_octets <= self.length_octet
+        ):
+            raise ValueError("invalid length_octet or extra_octets")
+        if self.check == "none" and self.check_start:
+            raise ValueError("check_start requires a check")
+
+    @property
+    def minimum(self) -> int:
+        """At least one octet of data must precede a terminal check."""
+        width = 0 if self.check == "none" else 1 if self.check in ("sum8", "MAXIM-DOW") else 2
+        # A configured length must not double as any part of the received check.
+        return max(self.check_start, self.length_octet or 0) + width + 1
+
+    @property
+    def symbols_per_octet(self) -> int:
+        return 16 if self.coding == "manchester" else 8
+
+    def unpack(self, chips: NDArray) -> bytes | None:
+        """Take exactly one complete body, before testing the check."""
+        stride = self.symbols_per_octet
+        limit = self.octets or 255 + self.extra_octets
+        bits = chips[: limit * stride]
+        if self.coding == "manchester":
+            bits = manchester(bits, chip=0)
+        bits = bits[: bits.size // 8 * 8]
+        if self.whitening == "pn9":
+            # CC1101 sends the low bit of the register first in each octet.
+            bits = bits ^ pn9_whiten(bits.size).reshape(-1, 8)[:, ::-1].ravel()
+        data = np.packbits(bits).tobytes()
+        size = self.octets
+        if self.length_octet is not None:
+            if self.length_octet >= len(data) or not data[self.length_octet]:
+                return None
+            size = data[self.length_octet] + self.extra_octets
+        return data[:size] if self.minimum <= size <= len(data) else None
+
+    def agrees(self, data: bytes) -> bool:
+        """Test only the protected suffix. A missing check never matches."""
+        if len(data) < self.minimum:
+            return False
+        frame = data[self.check_start :]
+        match self.check:
+            case "sum8":
+                return sum(frame[:-1]) % 256 == frame[-1]
+            case "MAXIM-DOW":
+                return reflected_crc(frame[:-1], 0x8C) == frame[-1]
+            case "ARC":
+                return reflected_crc(frame[:-2], 0xA001) == int.from_bytes(frame[-2:], "little")
+            case "IBM-3740-LE":
+                return crc_check(frame, 0x1021, 0xFFFF, order="little")
+            case "CMS" | "UMTS":
+                return crc_check(frame, 0x8005, 0xFFFF if self.check == "CMS" else 0)
+            case _:
+                return False

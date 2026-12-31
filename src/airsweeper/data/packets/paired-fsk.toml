@@ -7,4 +7,7 @@ tone_hz = 36000
 preamble = 40
 min_transitions = 34
 prefix_bits = 24
-size_octet = 42
+
+[body]
+octets = 43
+check = "IBM-3740-LE"

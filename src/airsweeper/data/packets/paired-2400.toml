@@ -9,4 +9,7 @@ preamble = 24
 min_transitions = 21
 min_contrast = 0.55
 sync = "2DD4"
+
+[body]
 octets = 12
+check = "sum8"
