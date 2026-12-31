@@ -128,7 +128,12 @@ def test_shared_harvest_media_recovers_and_serves(shelf: Shelf, monkeypatch) -> 
     assert stopped.returncode == -signal.SIGKILL, stopped.stderr
     settings.write_text(json.dumps({**cfg, "node": "second"}))
     [plan_root] = [folder for folder in shelf.root.iterdir() if len(folder.name) == 64]
-    [seal] = (plan_root / "1").glob("*/manifest.json")
+
+    def published() -> list[Path]:
+        # A staged set has its manifest before the rename, but is not published yet.
+        return [p for p in plan_root.glob("*/*/manifest.json") if p.parent.name.isdecimal()]
+
+    [seal] = published()
     [unfinished] = (plan_root / "2").glob(".*/manifest.json")
     inode = seal.stat().st_ino
     size = sum(p.stat().st_size for p in seal.parent.rglob("*") if p.is_file())
@@ -154,7 +159,7 @@ def test_shared_harvest_media_recovers_and_serves(shelf: Shelf, monkeypatch) -> 
                 assert select.select([watcher.stdout], [], [], 15)[0]
                 assert json.loads(watcher.stdout.readline())["unreadable"] == 1
                 data.write_bytes(original)
-                soon(lambda: len(list(plan_root.glob("*/*/manifest.json"))) == 3, 15)
+                soon(lambda: len(published()) == 3, 15)
             finally:
                 watcher.send_signal(signal.SIGINT)
                 watcher.wait(timeout=10)
