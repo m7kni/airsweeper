@@ -2284,6 +2284,11 @@ kept by choice retain their full reader index and existing replica rows.
 
 ### Queue and replica
 
+For a fixed plan, `cluster-plan` resolves [channel rules](../operations.md#keep-channel-rules-in-a-file)
+before the queue sees the rows. Workers read the resulting channel lists, not
+an external settings file. The queue key binds the saved rules as well as the
+channel lists and release.
+
 `harvest/leases.py` installs the queue at seed time. All times come from the
 server. An empty node label controls the plan. The following is the DDL used
 by the queue and the additional source table created by `harvest/replica.py`
