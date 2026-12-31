@@ -298,10 +298,10 @@ def _receipt(executable: Path) -> str | None:
     return None
 
 
-def _version(item: Program, executable: Path) -> str | None:
+def _version(item: Program, executable: Path, *, probe: bool) -> str | None:
     if receipt := _receipt(executable):
         return receipt
-    if item.version_args:
+    if probe and item.version_args:
         banner = _probe(executable, item.version_args).decode("ascii", errors="replace")
         if match := re.search(
             rf"^{item.banner}({_VERSION})(?=\s|$)", banner, re.MULTILINE | re.IGNORECASE
@@ -378,10 +378,15 @@ def command_for(command: list[str]) -> list[str]:
     return command
 
 
-def inventory(*, extras_only: bool = False) -> dict:
-    """Report local presence and exact versions when known, without disclosing paths or logs."""
+def inventory(*, extras_only: bool = False, probe: bool = True) -> dict:
+    """Report local presence and versions without disclosing paths or logs.
+
+    With probe=False, use file checks and receipts only. Omit unchecked Python modules.
+    """
     rows = []
     for name, item in sorted(PROGRAMS.items()):
+        if not probe and item.location == "module":
+            continue
         extra, state, receipt = _extra(item, True)
         if extras_only and not item.reason and state == "missing":
             continue
@@ -400,7 +405,7 @@ def inventory(*, extras_only: bool = False) -> dict:
             token = raw.decode("ascii", errors="replace").strip()
             version = token if re.fullmatch(_VERSION, token) else None
         elif target:
-            version = _version(item, Path(target))
+            version = _version(item, Path(target), probe=probe)
         action = decoder_extra.ACTIONS[state]
         source = "extra" if selected else "installed" if target else "missing"
         if item.location == "kit":

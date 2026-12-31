@@ -168,7 +168,7 @@ def _decoder_report() -> dict:
     # Keep only the public installation facts. In particular, never send a local version receipt.
     fields = ("program", "readers", "source", "extra_state", "local_kit", "action")
     programs = []
-    for row in inventory(extras_only=True)["programs"]:
+    for row in inventory(extras_only=True, probe=False)["programs"]:
         public = {key: row[key] for key in fields}
         if row["local_kit"]:
             public["action"] = (
