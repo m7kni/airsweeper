@@ -136,6 +136,43 @@ def test_coherent_header(run, unique):
     )
 
 
+@pytest.mark.parametrize(
+    ("second_header", "expected"),
+    [("complete", "MEASURED"), ("incomplete", "UNKNOWN"), ("different", "UNKNOWN")],
+)
+def test_coherent_header_long_bursts(run, second_header, expected):
+    rule = """
+version = 2
+format = "coherent-header"
+rates = [20000]
+tolerance = 0.003
+preamble = 128
+octets = 32
+repeat_errors = 3
+"""
+    rate, baud = 200_000, 20_000
+    sps = rate // baud
+    prefix = np.tile(np.array([0, 1], np.uint8), 64)
+    header = np.random.default_rng(61).integers(0, 2, 256, dtype=np.uint8)
+    header[-8:] = 0  # The short copy must not match merely by filling in zeros.
+    other = header.copy()
+    if second_header == "incomplete":
+        other = other[:-8]
+    elif second_header == "different":
+        other[:32] ^= 1
+
+    iq = np.zeros(rate // 10, np.complex64)
+    # Each full burst lasts 19.2 ms. Leave quiet before, between and after them.
+    for start, word in ((rate // 100, header), (rate // 20, other)):
+        wave = gfsk(np.r_[prefix, word], sps, rate, baud / 2, 0)
+        iq[start : start + wave.size] = wave
+
+    report = run(rule, iq, rate)
+    assert report["certainty"] == expected
+    assert report["bursts"] == (1 if expected == "MEASURED" else 0)
+    assert report["trials"] == report["matches"] == 0 and "facts" not in report
+
+
 def test_telemetry_private_counter():
     rate = 387240
     iq = np.zeros(rate * 4, np.complex64)
