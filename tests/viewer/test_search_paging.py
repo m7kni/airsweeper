@@ -439,17 +439,23 @@ def test_the_states_of_a_count(
 
     monkeypatch.setattr(search, "Clock", BusyClock)
 
-    async def go(conn: Any) -> list[dict[str, Any]]:
-        found, after = [], None
-        for _ in range(200):
-            found.append(await search.count(conn, parse("kettle")[0], after, seconds=0.07))
-            after = found[-1]["after"]
-            if not after:
-                return found
-        raise AssertionError("count did not finish after slow setup")
+    # Force a short first request only. Repeating it can leave too little
+    # time to start even one step. Resume as the viewer does, via the API.
+    async def start(conn: Any) -> dict[str, Any]:
+        return await search.count(conn, parse("kettle")[0], seconds=0.07)
 
-    states = world.run(go)
+    states = [world.run(start)]
     assert states[0]["state"] == "working"
+    assert states[0]["count"] == 0
+    for _ in range(200):
+        after = states[-1]["after"]
+        assert after
+        states.append(ask(client, "/count", q="kettle", after=after))
+        if not states[-1]["after"]:
+            break
+        assert states[-1]["state"] == "working"
+    else:
+        raise AssertionError("count did not finish after slow setup")
     numbers = [one["count"] for one in states]
     assert numbers == sorted(numbers)
     assert (states[-1]["count"], states[-1]["state"]) == (exact, "exact")
