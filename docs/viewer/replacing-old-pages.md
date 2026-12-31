@@ -22,7 +22,7 @@ Keep both sets of links private. Filters can contain names or message text.
 ## Catalogue tasks
 
 - **Spectrum** (`#/`). With an imported survey, viewer [Sweep history](sweep.md) has the chart, band names, visits and receiver comparisons. Without one, use the catalogue. Its sorted CSV of filtered, loaded signals exists only there. In the catalogue, **Radio** limits the curve, marks and rows, but names, strengths and visit counts still cover all radios. Viewer **Search** and [Export](export.md) work on items, not those signal rows.
-- **One signal** (`#/signal/ID`). In [Sweep history](sweep.md), select a signal and choose **Show observations** for the measurements, detector scores and rival names. Use **Slices** to check detector failures. In the visit history, choose **Find possible calls**. Each match opens the call. Use Back to return. A call can already be in progress at the start of the visit.
+- **One signal** (`#/signal/ID`). In [Sweep history](sweep.md), select a signal and choose **Show observations** for the measurements, detector scores and rival names. Use **Slices** to check detector failures. In the visit history or **Recordings**, choose **Find possible calls**. Each match links to the call. Use Back to return. A call can already be in progress at the start of the visit.
 - **Unknown** (`#/unknown` and `#/unknown/ID`). The catalogue groups similar shapes and links to all unknown signals, including isolated ones. The viewer groups saved readings independently in [Unknown signals](signal.md#unknown-signals). Compare measurements, not group numbers.
 - **Recordings** (`#/recordings` and `#/recordings/ID`). Filter the catalogue list even for empty recordings. Keep the detail page for sample loss, storage, quiet averages and signals heard across the range. In viewer **Recordings**, open a start time and choose **See its items** for that recording alone or **See its spectrum** for the [Workbench](signal.md#workbench).
 - **Waterfalls and samples**. The catalogue lets you switch visits, zoom, adjust colours and cut a timed SigMF archive from retained samples. The viewer can zoom and adjust contrast on available spectra. [SigMF downloads](signal.md#sigmf-files) need a raw clip. They do not recover the original recording from a picture.
@@ -31,15 +31,17 @@ Keep both sets of links private. Filters can contain names or message text.
 
 ## Private snapshots
 
-Old `#/conversations` and `#/messages` bookmarks name the new screens and link back to Spectrum. They do not identify a result. An old MP3 or picture address returns a moved notice with HTTP 404. The catalogue does not look up the private item or send its key to another service.
+Old `#/conversations` and `#/messages` bookmarks name the new screens and link back to Spectrum. They do not identify a result or transfer old filters. If the originating signal is still in browser history, **Back to signal** opens it.
+
+`/api/conversations/KEY.mp3` and `/api/messages/pictures/NAME` return a moved notice with HTTP 404. The old audio key identifies a grouping and the picture name is a content hash. Neither is a viewer address. The catalogue does not look up the private item or redirect the request. Use the [search steps above](#find-the-same-item) before saving a new address.
 
 ### Conversations
 
 | To do this | In the viewer |
 | --- | --- |
-| Find a conversation | Open **Calls**, then **Conversations**. Filter by time, frequency, type, group or radio. Check the newest matching call, page through results or clear the filters. Word and identity searches can give different results from the old page. |
-| Check the grouping | Select a call to see the members, speakers, timing, grouping reason and duplicate receptions. **Include short and silent calls** widens the list. Encrypted calls and calls with overlapping checked messages can already be visible. |
-| Find a message during a call | Choose **Search transcripts and checked messages**. The panel lists up to 100 checked, clear messages matching the recording, frequency, slot and time. A later hit can appear as a separate excerpt. Check transcript availability on each call. |
+| Find a conversation | Open **Calls**, then **Conversations**. Filter by time, frequency, type, group or radio. The default order uses the newest matching call, not the start of the group. Page through results or clear the filters. The time range includes the start but not the end. Word and identity searches can give different results from the old page. |
+| Check the grouping | Select a call to see the members, speakers, timing, grouping reason and duplicate receptions. Use **Include short and silent calls** for calls shorter than 0.7 seconds or below −50 dBFS. Encrypted calls and calls with overlapping checked messages can already be visible. |
+| Find a message during a call | Choose **Search transcripts and checked messages**. This [literal search](search.md#search-during-calls) returns one hit per conversation without changing the ordinary list or play queue. The panel lists up to 100 checked, clear messages matching the recording, frequency, time and slot when known. A later hit can appear as a separate excerpt. Check transcript availability on each call. |
 | Listen or save an MP3 | Play the conversation or [download the original or cleaned version](files.md#download-a-conversation). The viewer skips duplicate receptions and shortens long pauses. A missing or encrypted turn prevents a joined download. It never substitutes an original for a missing cleaned copy. |
 | Check whether new results have arrived | Open **Sweep history**, then **Detectors** for the last load, recordings loaded and waiting, and recorded hours. These refer to the search copy, not a frozen page. Refresh when ready. The notice does not replace your player. |
 
@@ -47,7 +49,7 @@ Old `#/conversations` and `#/messages` bookmarks name the new screens and link b
 
 In **Messages and data**, choose [Protocol reports](search.md#messages-and-batch-checks), set **Check** to **Checked and clear**, then filter by protocol, UTC and frequency. The viewer covers more reports and fields than the snapshot. Check the decoded fields on a row and use **Show more** for later pages.
 
-For a high edge labelled **inclusive**, enter the last whole hertz to include. In an exclusive search range, add one hertz to that value. Follow the picture link to carry the filters across. The report gallery shows up to eight previews. Open a thumbnail for the full PNG, or check the [picture files](files.md#satellite-pictures) if an image is unavailable.
+The report controls include the last whole hertz you enter. In a general search range, add one hertz to that value for the exclusive upper edge. For one channel, use its exact frequency. The same report filters apply to the gallery of up to eight satellite pictures, newest first. Open a thumbnail for the full PNG, or check the [picture files](files.md#satellite-pictures) if an image is unavailable.
 
 ### Older commands
 

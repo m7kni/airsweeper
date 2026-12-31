@@ -82,6 +82,14 @@ The filter chooses which calls can bring a conversation into the results. Openin
 
 The JSON filter `call_visibility` selects `visible`, `hidden` or `all` calls. Search without this filter keeps its usual behaviour.
 
+## Search during calls
+
+In **Calls**, open **Search transcripts and checked messages** and enter the exact text. This case-insensitive substring search applies the current call filters and returns one hit per conversation. It searches transcripts and checked, clear messages during clear calls. Messages must share the recording and frequency, and the slot when known. The ordinary results and play queue do not change.
+
+Open a hit and expand **Checked messages during calls** to read up to the first 100 messages. If the selected call has a later matching message, its excerpt appears separately. These paths were checked with invented data.
+
+For an app, send `during` with 1 to 500 characters to `GET /calls/conversations`. The reply has `during`, `items` and `next`; pass `next` as `offset` until it is null. Each item has the call `key` and `recording`, the hit time `t`, `kind` and an excerpt in `text`. To include messages in `GET /items/{key}/conversation`, set `messages=1` and provide the recording. Repeat `during` to request an excerpt of a later match on the selected call. The reply gives `messages`, `more_messages` and, when applicable, `message_match`.
+
 ## Addresses
 
 All are under `/api/v1` and take `q` (the text), `filter` (the JSON form), `mode` (`exact` or `fuzzy`) and `zone`. With both `q` and `filter`, both must fit. If they set one button to different values, the reply is an error.
@@ -127,13 +135,22 @@ message list stays the same.
 Set **Check** to **Checked and clear** and apply the filters. Unlike **Passed**, this also
 requires the report to be clear. Choose **Any** to include failed and missing checks again.
 This changes which reports appear, not which fields you can read. The viewer counts
-all matches and lets you page through them. If you used the old Messages page,
-see [how to transfer its filters](replacing-old-pages.md#messages-and-pictures).
+all matches and lets you page through them. The report controls accept an inclusive
+upper frequency in whole hertz. The general search filter's upper edge is exclusive.
+If you used the old Messages page, see [how to transfer its filters](replacing-old-pages.md#messages-and-pictures).
+
+With **Checked and clear**, the same protocol, UTC and frequency filters also show up to
+eight matching satellite pictures, newest first. Open a thumbnail for the full-size image.
+A picture can become unavailable after it is listed. This was checked with invented pictures.
 
 For the report list through `GET /messages`, set `message_group` to `"reports"` in the JSON
 filter. Add `checked_clear: true` for checked and clear reports only.
 The optional `report` field summarises visible metadata, such as a spreading factor or frame number.
 This list does not include text previews.
+
+Send the same filter and the report page's `marker` to `GET /messages/pictures` for the
+matching gallery, independently of the report page size. Fetch pixels separately with
+the picture's `recording` and `key` through `/pictures/{recording}/{key}/image`.
 
 `GET /messages` adds message previews and the handset payload state to the same paged list.
 It defaults to `message_group: "messages"` in the JSON filter. Use `"pages"` for pager addresses

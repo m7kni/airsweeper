@@ -140,5 +140,18 @@ OPERATIONS |= {
         responses={"409": response(ref("Error"), description="Refresh the inbox.")},
     ),
     "POST /alerts/{id}/off": op(obj(), body=obj()),
+    "POST /alerts/{id}/off-if-current": op(
+        obj(),
+        body=obj(revision=S),
+        description="Send the revision from the alert shown to the user. If an older viewer "
+        "returns 404, do not fall back to the unchecked off route.",
+        responses={
+            "409": response(
+                ref("Error"),
+                description="Missing or stale revision (stale_preview). "
+                "Refresh the alert. Pending work is unchanged.",
+            ),
+        },
+    ),
     "DELETE /alerts/{id}": op(obj()),
 }
