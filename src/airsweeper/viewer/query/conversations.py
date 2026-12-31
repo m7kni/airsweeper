@@ -167,7 +167,7 @@ async def page(
     ):
         raise conversation_order.expired()
     place, stretch = (token.place, token.stretch) if token else (None, FIRST)
-    chosen: list[str] = []
+    chosen: dict[str, float | None] = {}
     if sort != "newest":
         chosen, place = await conversation_order.ranked(
             conn, match, members, sort, place, limit, clock
@@ -184,7 +184,7 @@ async def page(
                 if len(chosen) == limit:
                     full = True
                     break
-                chosen.append(name)
+                chosen[name] = None
             last = row.place
         place = last if full else found.place
         if token and place is not None and place >= token.place:
@@ -258,7 +258,7 @@ async def _said(conn: AsyncConnection, events: set[int]) -> dict[int, str]:
 
 
 async def _cards(
-    conn: AsyncConnection, match: Match, members: str, chosen: list[str]
+    conn: AsyncConnection, match: Match, members: str, chosen: dict[str, float | None]
 ) -> list[dict[str, Any]]:
     if not chosen:
         return []
@@ -295,7 +295,8 @@ async def _cards(
             said,
             words,
         )
-        for name in chosen
+        | ({"matching_seconds": length} if length is not None else {})
+        for name, length in chosen.items()
     ]
 
 

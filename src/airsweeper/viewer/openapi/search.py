@@ -132,9 +132,18 @@ SCHEMAS = {
         key=KEY,
         recording=REC,
         start=T,
-        seconds=N,
+        seconds=N | {"description": "The whole conversation span, including gaps."},
         calls=I,
         matching=I,
+        optional={
+            "matching_seconds": N
+            | {
+                "minimum": 0,
+                "description": "Audio total used to rank this card. Only present for longest and "
+                "shortest. Counts one reception per matching call. Uses the call duration if the "
+                "audio length is missing, zero if both are missing, and floors negative lengths at zero.",
+            },
+        },
         transcribed=I | {"description": "Calls with words, counting duplicate receptions once."},
         matched=arr(ref("SearchMatch")),
         tags=arr(S),

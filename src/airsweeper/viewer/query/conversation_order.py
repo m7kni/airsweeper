@@ -87,8 +87,9 @@ async def ranked(
     place: Place | None,
     limit: int,
     clock: Clock,
-) -> tuple[list[str], Place | None]:
-    """Seek from the last card's matching call, using the same snapshot for its score."""
+) -> tuple[dict[str, float | None], Place | None]:
+    """Seek from the last card and carry the ranked audio total for length orders."""
+    length = sort in ("longest", "shortest")
     direction, comparison = ("ASC", ">=") if sort == "oldest" else ("DESC", "<=")
     order = ",".join(f"{name} {direction}" for name in ("t", "uid", "recording"))
     params = match.params | {"_limit": limit + 1 + int(place is not None)}
@@ -102,7 +103,7 @@ async def ranked(
     # Prefer the original when it fits. Numeric addition is independent of plan order.
     query = f"""WITH hits AS (
         SELECT coalesce(m.conversation,'call '||e.id) AS name,e.t,e.uid,r.uid AS recording,
-            coalesce(c.audio_seconds,e.seconds,0)::numeric AS seconds,
+            greatest(coalesce(c.audio_seconds,e.seconds,0),0)::numeric AS seconds,
             row_number() OVER (PARTITION BY coalesce(m.copy_of,e.id)
                 ORDER BY m.copy_of IS NOT NULL,e.id) AS reception
         FROM event e JOIN recording r ON r.id=e.recording_id
@@ -111,7 +112,7 @@ async def ranked(
     cards AS (
         SELECT DISTINCT ON (name) name,t,uid,recording,{_SCORE[sort]} AS score
         FROM hits WINDOW card AS (PARTITION BY name) ORDER BY name,{order})
-    SELECT name,t,uid,recording FROM cards {seek} ORDER BY score DESC,{order} LIMIT %(_limit)s"""
+    SELECT name,t,uid,recording,score FROM cards {seek} ORDER BY score DESC,{order} LIMIT %(_limit)s"""
     try:
         async with clock.limit(conn):
             rows = await _dicts(conn, query, params)
@@ -126,4 +127,7 @@ async def ranked(
         rows = rows[:limit]
         last = rows[-1]
         following = Place(last["t"], last["uid"], last["recording"])
-    return [row["name"] for row in rows], following
+    # Shortest negates the score to sort it. Do not expose that sign or recompute the sum.
+    return {
+        row["name"]: float(row["score"].copy_abs()) if length else None for row in rows
+    }, following
