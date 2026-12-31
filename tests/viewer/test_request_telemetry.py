@@ -20,7 +20,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from airsweeper import diagnostics
-from airsweeper.viewer import api, create_app
+from airsweeper.viewer import api, create_app, request_telemetry
 from tests.test_telemetry import signals
 from tests.viewer.test_app import _serving, _until, settings
 
@@ -221,6 +221,81 @@ def test_viewer_requests_export_only_safe_signals(receiver, monkeypatch, tmp_pat
         "db.client.connection.timeouts",
     ):
         assert [metric for metric in metrics if metric.name == name], name
+
+
+@pytest.mark.parametrize("status", [200, 500], ids=["stream", "error"])
+def test_viewer_request_duration_matches_span_to_the_nanosecond(
+    receiver, monkeypatch, tmp_path, status
+):
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER", "always_on")
+    now = 1_000_000_000
+    first_ns, total_ns = 1_000_003, 42_000_001
+    # A float clock makes this interval land just below its true nanosecond count.
+    monkeypatch.setattr(request_telemetry, "monotonic", lambda: now / 1_000_000_000, raising=False)
+    monkeypatch.setattr(request_telemetry, "monotonic_ns", lambda: now, raising=False)
+
+    async def timed(_):
+        nonlocal now
+        if status == 500:
+            now += total_ns
+            raise ValueError("invented error")
+
+        async def output():
+            nonlocal now
+            now += first_ns
+            yield b"first"
+            now += total_ns - first_ns
+            yield b"last"
+
+        return StreamingResponse(output())
+
+    monkeypatch.setattr(api, "discover", lambda: [Route("/timed", timed)])
+    with socket.socket() as unavailable:
+        # No database is needed. Reserve a port so the pool cannot find a real service.
+        unavailable.bind(("127.0.0.1", 0))
+        dsn = f"host=127.0.0.1 port={unavailable.getsockname()[1]} user=example dbname=example"
+        with (
+            diagnostics.command("viewer"),
+            TestClient(
+                create_app(settings(tmp_path, dsn=dsn)),
+                "http://localhost",
+                raise_server_exceptions=False,
+            ) as client,
+        ):
+            reply = client.get("/api/v1/timed")
+            assert reply.status_code == status
+            if status == 200:
+                assert reply.content == b"firstlast"
+
+    _, spans, metrics = signals(receiver)
+    (span,) = (s for s in spans if s.name == "GET /api/v1/timed")
+    attrs = _attributes(span)
+
+    def duration(name):
+        point = max(
+            (
+                p
+                for metric in metrics
+                if metric.name == name
+                for p in metric.histogram.data_points
+                if _attributes(p) == attrs
+            ),
+            key=lambda p: p.time_unix_nano,
+        )
+        assert point.count == 1
+        return point.sum
+
+    took = duration("http.server.request.duration")
+    span_ns = span.end_time_unix_nano - span.start_time_unix_nano
+    assert span_ns == round(took * 1_000_000_000), (
+        "request span and histogram disagree at the nanosecond boundary"
+    )
+    assert took == total_ns / 1_000_000_000
+    if status == 200:
+        assert duration("radio.viewer.response.first_byte.duration") == first_ns / 1_000_000_000
+        assert duration("radio.viewer.response.stream.duration") == (
+            (total_ns - first_ns) / 1_000_000_000
+        )
 
 
 def test_viewer_contract_with_telemetry_enabled(receiver, tmp_path):
