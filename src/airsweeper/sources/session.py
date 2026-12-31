@@ -15,6 +15,8 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 from numpy.typing import NDArray
 
+from airsweeper.reductions import Reductions
+
 
 @dataclass(frozen=True, slots=True)
 class SessionConfig:
@@ -22,7 +24,8 @@ class SessionConfig:
 
     centre_hz: int
     rate_hz: int
-    gain: float
+    gain: float  # unused (zero) for SDRplay; use reductions instead
+    reductions: Reductions | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -54,7 +57,7 @@ def applied_config(stream: SourceSession, requested: SessionConfig) -> SessionCo
     config. Other sources apply gain exactly. Never waive centre or rate checks.
     """
     if isinstance(stream, _Readback):
-        return replace(requested, gain=stream.config.gain)
+        return replace(requested, gain=stream.config.gain, reductions=stream.config.reductions)
     return requested
 
 

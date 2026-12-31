@@ -23,6 +23,7 @@ from typing import BinaryIO
 import numpy as np
 
 from airsweeper.config import Radio
+from airsweeper.reductions import GAIN_ERROR, Reductions, configured, model_name, rf_steps
 from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
 from airsweeper.sources.session import IQChunk, SessionConfig
 
@@ -109,6 +110,7 @@ def _bind(lib: CDLL) -> None:
     bind("Device_make", device, POINTER(_Args))
     bind("Device_unmake", c_int, device)
     bind("Device_getHardwareInfo", _Args, device)
+    bind("Device_getHardwareKey", c_void_p, device)
     for scope, args in (("", (device,)), ("Channel", channel)):
         bind("Device_write" + scope + "Setting", c_int, *args, c_char_p, c_char_p)
         bind("Device_read" + scope + "Setting", c_void_p, *args, c_char_p)
@@ -120,6 +122,7 @@ def _bind(lib: CDLL) -> None:
     bind("Device_getGainRange", _Range, *channel)
     bind("Device_hasGainMode", c.c_bool, *channel)
     bind("Device_setGainMode", c_int, *channel, c.c_bool)
+    bind("Device_getGainMode", c.c_bool, *channel)
     # SoapySDR 0.8.1 Device.h (1cf5a539), BSL-1.0. Returned strings belong to the caller.
     for source in ("ClockSource", "TimeSource"):
         bind("Device_set" + source, c_int, device, c_char_p)
@@ -345,6 +348,9 @@ class Soapy:
                 raise SourceError("SoapySDR RX channel is not available")
             if device_serial := selected.get(b"serial"):
                 self._verify_serial(device_serial, required=self._driver in {BLADE, "hackrf"})
+            self._model = self._rsp_model() if self._play else ""
+            if self._dual and self._model != "RSPduo":
+                raise SourceError("cannot verify RSPduo model")
             self.full_scale = 1.0 if legacy else self._native_scale()
             self._format = "cf32_le" if legacy else "ci8" if self._hack else "ci16_le"
             self._dtype = np.dtype({"cf32_le": "f4", "ci8": "i1", "ci16_le": "i2"}[self._format])
@@ -388,6 +394,46 @@ class Soapy:
                 raise SourceError("SoapySDR could not verify the selected device")
         finally:
             lib.SoapySDRKwargs_clear(byref(hardware))
+
+    def _rsp_model(self) -> str:
+        lib = self._lib
+        key = lib.SoapySDRDevice_getHardwareKey(self._device)
+        try:
+            _check(lib.SoapySDRDevice_lastStatus(), "read SDRplay hardware key")
+            model = model_name(c.string_at(key).decode(errors="replace")) if key else ""
+        finally:
+            if key:
+                lib.SoapySDR_free(key)
+        info = lib.SoapySDRDevice_getHardwareInfo(self._device)
+        try:
+            _check(lib.SoapySDRDevice_lastStatus(), "read SDRplay model")
+            for name, value in info.pairs().items():
+                if name.lower() in (b"hardware_version", b"model", b"hardware"):
+                    other = model_name(value.decode(errors="replace"))
+                    if model and other and model != other:
+                        raise SourceError("conflicting SDRplay models")
+                    model = model or other
+        finally:
+            lib.SoapySDRKwargs_clear(byref(info))
+        return model
+
+    def _hiz(self) -> bool | None:
+        if self._model not in {"RSPduo", "RSP2"}:
+            return None
+        lib = self._lib
+        port = lib.SoapySDRDevice_getAntenna(self._device, RX, self._channel)
+        try:
+            _check(lib.SoapySDRDevice_lastStatus(), "read SDRplay antenna")
+            if port:
+                name = c.string_at(port).lower().replace(b"-", b"").replace(b" ", b"")
+                if b"hiz" in name:
+                    return True
+                if b"50ohm" in name or name in {b"antennaa", b"antennab", b"a", b"b"}:
+                    return False
+            return None
+        finally:
+            if port:
+                lib.SoapySDR_free(port)
 
     def _native_scale(self) -> float:
         lib = self._lib
@@ -452,23 +498,23 @@ class Soapy:
             )
             if self._dual:
                 rates = tuple(rate for rate in rates if rate <= 2_000_000)
-        gain = lib.SoapySDRDevice_getGainRange(self._device, RX, self._channel)
-        _check(lib.SoapySDRDevice_lastStatus(), "read the RX gain range")
-        if (
-            not rates
-            or not 0 <= low < high < math.inf
-            or not -200 <= gain.minimum <= gain.maximum <= 200
-        ):
+        if not rates or not 0 <= low < high < math.inf:
             raise SourceError("SoapySDR cannot determine usable RX settings")
-        step = max(1.0, gain.step)
-        gains = tuple(
-            gain.minimum + i * step for i in range(1 + int((gain.maximum - gain.minimum) / step))
-        )
+        gains: tuple[float, ...] = ()
+        if not self._play:
+            gain = lib.SoapySDRDevice_getGainRange(self._device, RX, self._channel)
+            _check(lib.SoapySDRDevice_lastStatus(), "read the RX gain range")
+            if not -200 <= gain.minimum <= gain.maximum <= 200:
+                raise SourceError("SoapySDR cannot determine usable RX settings")
+            step = max(1.0, gain.step)
+            gains = tuple(
+                gain.minimum + i * step
+                for i in range(1 + int((gain.maximum - gain.minimum) / step))
+            )
         widths = ()
         if self._play:
             limit = self._settings.bandwidth_hz or (1_536_000 if self._dual else 8_000_000)
             widths = tuple((rate, min(limit, int(rate * 0.8))) for rate in rates)
-            gains = tuple(reversed(gains))
         if self._hack:
             gains = tuple(float(i) for i in range(0, 103, 2))
         return RadioInfo(
@@ -485,6 +531,12 @@ class Soapy:
             if self._play or self._hack
             else (),
             self._channels,
+            self._model,
+            # A requested port is selected later, at capture time. Until then
+            # do not advertise steps specific to the previously active port.
+            self._hiz()
+            if self._settings.antenna is None and self._settings.antenna_port is None
+            else None,
         )
 
     def _supports_rate(self, hz: int, ranges: list[tuple[float, float, float]]) -> bool:
@@ -520,20 +572,26 @@ class Soapy:
 
     def start(self, config: SessionConfig) -> _Session:
         """Receive until stopped, converting to normalised IQ only for session readers."""
-        gain = self._configure(config.centre_hz, config.rate_hz, config.gain)
-        return _Session(self, replace(config, gain=gain))
+        return _Session(self, self._configure(config))
 
     def capture(
-        self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
+        self,
+        centre_hz: int,
+        rate_hz: int,
+        seconds: float,
+        gain: float,
+        path: Path,
+        *,
+        reductions: Reductions | None = None,
     ) -> Capture:
         # Recorder retries the slice under the same lock. Never reuse a stale USB
         # handle or switch to another receiver when the original returns.
         if self._hack and not self._device:
             self._open_selected()
         try:
-            applied = self._configure(centre_hz, rate_hz, gain)
+            applied = self._configure(SessionConfig(centre_hz, rate_hz, gain, reductions))
             with path.open("wb") as out, self._stream() as stream:
-                return self._receive(stream, rate_hz, seconds, applied, out)
+                return self._receive(stream, rate_hz, seconds, applied.gain, out)
         except SourceError:
             if self._hack:
                 self.close()
@@ -552,7 +610,7 @@ class Soapy:
         with ExitStack() as stack:
             channels = (self, peer)
             gains = [
-                source._configure(centre, rate_hz, 0)
+                source._configure(SessionConfig(centre, rate_hz, 0)).gain
                 for source, centre in zip(channels, centres, strict=True)
             ]
             files = [stack.enter_context(Path(path).open("xb")) for path in paths]
@@ -670,7 +728,30 @@ class Soapy:
             applied[key] = actual
         self._chain["gains"] = applied
 
-    def _configure(self, centre_hz: int, rate_hz: int, gain: float) -> float:
+    def _validate_step(self, centre_hz: int, choice: Reductions) -> None:
+        try:
+            available = rf_steps(self._model, centre_hz, hiz=self._hiz())
+        except ValueError as error:
+            raise SourceError(str(error)) from None
+        if choice.rfgr not in available:
+            raise SourceError("rfgr unavailable for this model, frequency or antenna")
+
+    def _set_reductions(self, centre_hz: int, choice: Reductions) -> None:
+        self._validate_step(centre_hz, choice)
+        channel = (self._device, RX, self._channel)
+        automatic = choice.ifgr is None
+        if not self._lib.SoapySDRDevice_hasGainMode(*channel):
+            raise SourceError("SDRplay requires adjustable IF gain mode")
+        _check(self._lib.SoapySDRDevice_setGainMode(*channel, automatic), "select IF gain mode")
+        self._stages(choice.stages())
+        actual = self._lib.SoapySDRDevice_getGainMode(*channel)
+        _check(self._lib.SoapySDRDevice_lastStatus(), "read IF gain mode")
+        if actual != automatic:
+            raise SourceError("SDRplay refused IF gain mode")
+        self._chain["agc"] = automatic
+
+    def _configure(self, config: SessionConfig) -> SessionConfig:
+        centre_hz, rate_hz = config.centre_hz, config.rate_hz
         lib = self._lib
         channel = (self._device, RX, self._channel)
         self._chain = {}
@@ -685,13 +766,30 @@ class Soapy:
         if not math.isfinite(actual) or round(actual) != rate_hz:
             raise SourceError("SoapySDR did not accept the requested sample rate")
         self._front_end()
+        choice = config.reductions
+        if self._play:
+            if config.gain != 0 or self._settings.gain != "auto":
+                raise SourceError(GAIN_ERROR)
+            try:
+                default = configured(self._settings.gains, agc=bool(self._agc))
+            except ValueError as error:
+                raise SourceError(str(error)) from None
+            choice = choice or default
+            if self._agc and choice.ifgr is not None:
+                raise SourceError("IF AGC takes rfgr only, not ifgr")
+            self._validate_step(centre_hz, choice)
+        elif choice is not None:
+            raise SourceError("RFGR and IFGR require SDRplay")
         _check(lib.SoapySDRDevice_setFrequency(*channel, centre_hz, None), "tune")
+        if choice is not None:
+            self._set_reductions(centre_hz, choice)
+            return replace(config, reductions=choice)
         if self._driver == BLADE or lib.SoapySDRDevice_hasGainMode(*channel):
             _check(lib.SoapySDRDevice_setGainMode(*channel, bool(self._agc)), "select gain mode")
         elif self._agc is not None:
             raise SourceError("SoapySDR RX channel has no adjustable gain mode")
-        self._apply_gain(gain)
-        return self._read_gain()
+        self._apply_gain(config.gain)
+        return replace(config, gain=self._read_gain())
 
     def _apply_gain(self, gain: float) -> None:
         stages = self._settings.gains
@@ -813,8 +911,10 @@ class Soapy:
         dropped, gaps = pace.finish()
         if gaps and dropped is None:
             dropped = sum(length for _, length in gaps)
-        chain = self._chain | {"channel": self._channel, "gain": gain}
-        if self._agc is not None:
+        chain = self._chain | {"channel": self._channel}
+        if not self._play:
+            chain["gain"] = gain
+        if not self._play and self._agc is not None:
             chain["agc"] = self._agc
         return Capture(
             kept,
@@ -822,7 +922,7 @@ class Soapy:
             start,
             elapsed,
             gaps,
-            gain=gain,
+            gain=None if self._play else gain,
             rf_chain=chain,
             global_index=global_index,
         )
@@ -860,18 +960,24 @@ class _Session(Iterator[IQChunk]):
             return
         source = self.source
         channel = (source._device, RX, source._channel)
+        if config.reductions is not None:
+            source._validate_step(config.centre_hz, config.reductions)
         if config.centre_hz != self.config.centre_hz:
             _check(
                 source._lib.SoapySDRDevice_setFrequency(*channel, config.centre_hz, None), "tune"
             )
-        else:
+        elif config.reductions is None:
             if source._agc or source._settings.gains:
                 raise SourceError(
                     "overall gain is unavailable during automatic or staged gain control"
                 )
             source._apply_gain(config.gain)
         try:
-            self.config = replace(config, gain=source._read_gain())
+            if config.reductions is not None:
+                source._set_reductions(config.centre_hz, config.reductions)
+                self.config = config
+            else:
+                self.config = replace(config, gain=source._read_gain())
         except SourceError:
             # The setter succeeded. The old tuning is no longer safe to publish.
             self.stop()
@@ -882,7 +988,14 @@ class _Session(Iterator[IQChunk]):
         self._change(replace(self.config, centre_hz=centre_hz))
 
     def set_gain(self, gain: float) -> None:
+        if self.source._play:
+            raise SourceError(GAIN_ERROR)
         self._change(replace(self.config, gain=gain))
+
+    def set_reductions(self, choice: Reductions) -> None:
+        if not self.source._play:
+            raise SourceError("RFGR and IFGR require SDRplay")
+        self._change(replace(self.config, reductions=choice))
 
     def stop(self) -> None:
         self.stopped = True
