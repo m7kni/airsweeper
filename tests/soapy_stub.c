@@ -209,6 +209,12 @@ Range *SoapySDRDevice_getSampleRateRange(void *d, int dir, size_t ch, size_t *n)
     static Range rates = {1000000, 2000000, 1}, discrete = {2400000, 2400000, 0};
     *n = d == &device && rx(dir, ch);
     allocated++;
+    if (*n && fault("fast-rates")) {
+        static Range fast[] = {{2000000, 2000000, 0}, {8000000, 8000000, 0},
+                               {10000000, 10000000, 0}, {10660000, 10660000, 0}};
+        *n = sizeof fast / sizeof fast[0];
+        return fast;
+    }
     return is_local || is_remote ? &discrete : &rates;
 }
 void SoapySDR_free(void *p) { allocated--; }
@@ -334,6 +340,7 @@ void *SoapySDRDevice_setupStream(void *d, int dir, const char *fmt, size_t *ch, 
 int SoapySDRDevice_activateStream(void *d, void *s, int flags, long long ns, size_t n) {
     if (s == &stream_b) { active++; offset_b = 0; return 0; }
     if (s != &stream || flags || ns || n || fault("activate")) return -2;
+    if (is_play && fault("fast-rates") && rate == 10660000) return -2;
     active++;
     attempts++;
     offset = 0;

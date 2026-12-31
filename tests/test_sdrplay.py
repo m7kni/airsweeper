@@ -134,6 +134,74 @@ chunks = 2
     assert meta.rf_chain["agc"] is (mode == "roving") and "gain" not in meta.rf_chain
 
 
+@pytest.mark.usefixtures("play")
+@pytest.mark.parametrize("mode", ["ST", "remote", "DT"])
+def test_usable_sdrplay_rates(
+    mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setenv("TEST_SOAPY_FAULT", "fast-rates")
+    monkeypatch.setenv("TEST_DUO", "1")
+    monkeypatch.setenv("AIRSWEEPER_LOCKS", str(tmp_path / "locks"))
+    path = tmp_path / "radio.toml"
+    if mode == "remote":
+        path.write_text("""[[radio]]
+label = "fixture"
+driver = "sdrplay"
+soapy_driver = "remote"
+allowed_drivers = ["remote"]
+channel = 1
+device_args = { remote = "receiver.invalid", "remote:driver" = "sdrplay" }
+stream_args = { "remote:mtu" = 1400, "remote:window" = 65536 }
+""")
+    else:
+        path.write_text(path.read_text() + f'device_args = {{ mode = "{mode}" }}\n')
+    assert main(["doctor", "--data", str(tmp_path), "--config", str(path)]) == 0
+    report = capsys.readouterr().out.splitlines()[0]
+    assert "10.66" not in report, "advertised unusable SDRplay rate"
+    if mode == "DT":
+        assert "best rate 2 MS/s" in report and "2/1.536" in report
+    else:
+        assert "best rate 10 MS/s" in report and "10/8, 8/6.4, 2/1.6" in report
+
+
+def test_sdrplay_rate_override(play, tmp_path: Path, capsys) -> None:
+    path = tmp_path / "radio.toml"
+    text = path.read_text()
+    args = ["check-bandplan", "--data", str(tmp_path), "--config", str(path)]
+    path.write_text(text + "rate_hz = 10000000\n")
+    assert main(args) == 0
+    path.write_text(text + "rate_hz = 10660000\n")
+    assert main(args) != 0, "accepted an unusable SDRplay rate override"
+    assert "10 MS/s" in capsys.readouterr().err
+
+
+def test_worker_rate_override(play, monkeypatch: pytest.MonkeyPatch) -> None:
+    radio, _ = play
+    monkeypatch.setenv("TEST_SOAPY_FAULT", "fast-rates")
+    with closing(sources.open_source(radio)) as source:
+        with pytest.raises(sources.SourceError, match="10 MS/s"):
+            source.start(replace(TUNING, rate_hz=10_660_000))
+
+
+def test_worker_capture_error_is_private(play, tmp_path: Path) -> None:
+    radio, _ = play
+    with closing(sources.open_source(radio)) as source:
+        with pytest.raises(sources.SourceError) as refused:
+            source.capture(50_050_000, 2_000_000, 0.1, 0, tmp_path / "missing" / "capture")
+        assert str(refused.value) == "SDRplay worker refused capture"
+
+
+def test_worker_activation_failure(play, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    radio, _ = play
+    monkeypatch.setenv("TEST_SOAPY_FAULT", "activate")
+    with closing(sources.open_source(radio)) as source:
+        with pytest.raises(sources.SourceError) as refused:
+            source.capture(50_050_000, 2_000_000, 0.1, 0, tmp_path / "capture")
+        assert str(refused.value) == "SDRplay worker refused capture: could not activate reception"
+        monkeypatch.delenv("TEST_SOAPY_FAULT")
+        assert source.capture(50_050_000, 2_000_000, 0.1, 0, tmp_path / "retry").samples == 200000
+
+
 def test_default_reductions(play, tmp_path: Path) -> None:
     radio, _ = play
     with closing(sources.open_source(radio)) as source:
