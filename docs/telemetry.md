@@ -81,7 +81,7 @@ The `radio.recorder` label carries that alias. Under the `radio.recorder.` prefi
 
 ## Relay harvest snapshots
 
-The [snapshot publisher](../src/airsweeper/job_snapshots.py) and relay can be used independently of the queue. The harvest commands do not yet publish these snapshots. The publisher takes one public node alias and whole-plan pass counts. Node aliases follow the recorder alias rules. It replaces the plan key with a stable digest label and samples the logical processor count, one minute load and physical memory where available. It does not collect host names.
+With an OTLP metrics endpoint or a snapshot directory, `cluster run` reports every 15 seconds and on exit if the queue changed. The [publisher](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/job_snapshots.py) sends the public node alias from the settings and replaces the plan key with a stable digest label. Use only public aliases, following the recorder alias rules. The publisher samples the logical processor count, one minute load and physical memory where available. It does not collect host names. `OTEL_SDK_DISABLED=true` also disables the directory.
 
 On a node without a collector, give the publisher an existing private directory via `AIRSWEEPER_HARVEST_METRICS_DIR`. This takes precedence over direct snapshot export. Leave all OTLP settings and credentials off that node. The publisher writes one small file per observation. Give the relay access to the files and permission to remove them. Use a dedicated directory, trusted writers and a quota. The publisher drops readings rather than blocking work when storage stalls or fills.
 
@@ -92,6 +92,20 @@ python -m airsweeper.job_snapshots ./gauges --node gold --node green
 ```
 
 The relay keeps the observation time and node. Keep clocks in sync and relay often enough for the receiver to accept old samples. It removes files after a successful export. If export or removal fails, the relay leaves that file and later snapshots from the same node for the next run. This applies across plans because they share machine readings. Other approved nodes continue. A non-zero exit means some files may need attention. Check access, approved aliases and delivery before retrying. A crash after delivery but before removal can repeat a gauge at the same timestamp. These are absolute readings, not increments. The relay was checked with invented snapshots and a local receiver.
+
+## Observe a running queue
+
+If the workers started without telemetry, set an OTLP metrics endpoint on one trusted machine. Install the `search` and `otel` extras. Use a [node settings file](shared-harvest.md) with a private connection file. Check that every node alias in this database is safe to share. Run this command periodically, for example once a minute:
+
+```sh
+airsweeper cluster node.json report
+```
+
+This reads all seeded plans in the database once. It does not open the plan file, start workers, claim work or change the queue. It needs read access to the queue tables. It sends directly, not through the spool. It reports nodes with controls or assigned work and uses the observer alias for an unassigned plan. It cannot measure remote machines. A delivery failure gives a non-zero exit. Check the endpoint before retrying.
+
+Under `radio.harvest.`, `files.done`, `files.open`, `files.waiting` and `seconds.waiting` describe the whole plan. The last is remaining cost, not elapsed time. `node.open` counts local recording and helper jobs and `node.done` counts completed recordings. `paused` covers a plan-wide pause or stop, not a pause on one machine.
+
+For open recordings with a published pass list, `passes.done` includes the first pass. `passes.left` includes `passes.open`. Older queues without pass tracking still report files. `progress` is the last known pass advance or recording acceptance in Unix seconds. `finish` projects the remaining passes from each recording's last advance at its own measured pace. The slowest projection wins. Zero means unknown, including when any unfinished recording lacks two timed pass completions. The estimate excludes the final join and can fall behind if work stalls. These reports were checked with invented queues and a local receiver, not recordings.
 
 ## Follow live radio
 

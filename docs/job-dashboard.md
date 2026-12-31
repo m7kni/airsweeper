@@ -33,9 +33,11 @@ Choose a program in **Overview**. If its queue stops moving:
 
 ## Machines, passes and recorders
 
-Keep `radio_node`, `radio_plan` and `radio_recorder` on the metrics. Select all programs to see both the [recorder readings](telemetry.md#follow-a-recorder) and [harvest snapshots](telemetry.md#relay-harvest-snapshots). The snapshot panels need a publisher. The ordinary job heartbeat alone does not supply these readings.
+Keep `radio_node`, `radio_plan` and `radio_recorder` on the metrics. Select all programs to see both the [recorder readings](telemetry.md#follow-a-recorder) and [harvest snapshots](telemetry.md#relay-harvest-snapshots). Enable snapshots on each coordinator or [observe the queue](telemetry.md#observe-a-running-queue) without restarting workers. Only coordinators supply machine readings. The ordinary job heartbeat alone does not supply these readings.
 
 Compare the one minute load with the processor count for each node. Memory is physical capacity, not free space. For open recordings the dashboard takes the latest report for each plan, excludes paused plans and adds the remaining plans together. An open pass is already included in the passes left. The progress panel shows the age of the last known advance per active plan. An unknown time leaves a gap. These queries were checked with invented plans in Prometheus, not a running harvest.
+
+**Files waiting** and **Input remaining** in **Overview** combine local jobs with one report per active shared plan. Keep `radio_node` on coordinator job gauges or those copies will count as local jobs. **Queue estimates** shows a row per process. Do not add those rows together. Use **Harvest plan estimates** in **Machines, passes and recorders** for one row per active plan. It uses the slowest projected finish in that plan, not the average cost speed. A plan with too little pass history has no finish time. **Queue finish** in **Overview** takes the latest estimate across local jobs and active plans.
 
 For a recorder, check the state before interpreting a flat line. Saved time and bytes advance only when a capture is saved. A retry can leave them unchanged. Compare missing samples with the sample rate to judge how much time is missing.
 

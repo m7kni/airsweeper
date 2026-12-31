@@ -99,11 +99,23 @@ def _sample_series():
             ("passes_open", opened),
             ("passes_left", left),
             ("progress_seconds", progress),
+            ("files_waiting", left),
+            ("seconds_waiting", 2 * left),
+            ("finish_seconds", 800 + left),
         ):
             yield {
                 "series": "radio_harvest_" + key + labels,
                 "values": "_ " * (11 if old else 12) + str(value),
             }
+    for instance, finish, waiting in (("alpha", 830, 20), ("beta", 940, 40)):
+        labels = _labels(radio_program="local", radio_role="main", service_instance_id=instance)
+        for key, value in (("finish_time_seconds", finish), ("seconds_waiting", waiting)):
+            yield {"series": "radio_job_" + key + labels, "values": "_ " * 12 + str(value)}
+    for key in ("files_waiting", "seconds_waiting", "finish_time_seconds"):
+        yield {
+            "series": "radio_job_" + key + _labels(radio_program="example", radio_node="green"),
+            "values": "_ " * 12 + "999",
+        }
     # The short worker exits before its first periodic export. It flushes at 10m,
     # then goes stale. The long worker exports before and within the window.
     hist = "stage_duration_seconds"
@@ -214,6 +226,10 @@ def _prometheus_cases(queries):
     sdk = {"service_name": "job", "service_instance_id": "short"}
     main = _labels(radio_program="example", radio_role="main")
     phase = _labels(radio_phase="decode")
+    alpha = _labels(radio_program="local", radio_role="main", service_instance_id="alpha")
+    beta = _labels(radio_program="local", radio_role="main", service_instance_id="beta")
+    shared = _labels(radio_program="example", radio_plan="shared")
+    separate = _labels(radio_program="example", radio_plan="separate")
     stage_times = [
         (_labels(radio_program="example", radio_phase="decode", radio_decoder=decoder), value)
         for decoder, value in (("example-short", 4), ("example-long", 3))
@@ -232,6 +248,17 @@ def _prometheus_cases(queries):
         case("hl-delivery", [(_labels(**sdk, otel_component_type="otlp_http_span_exporter"), 5)]),
         case("hl-delivery", [(_labels(**sdk), 8)], "B"),
         case("hl-delivery", [(_labels(**sdk), 9)], "C"),
+        case("ov-files-waiting", [("{}", 29)]),
+        case("ov-input-remaining", [("{}", 42)]),
+        case("ov-eta", [("{}", 815000)]),
+        case("ov-eta", [("{}", 940000)], program="local"),
+        case("ov-eta", [("{}", 940000)], program=".*"),
+        case("job-eta", [(alpha, 830000), (beta, 940000)], program="local"),
+        case("job-eta", [(alpha, 110), (beta, 220)], "B", program="local"),
+        case("job-eta", [(alpha, 20), (beta, 40)], "C", program="local"),
+        case("harvest-eta", [(shared, 815000), (separate, 806000)]),
+        case("harvest-eta", [(shared, 95), (separate, 86)], "B"),
+        case("harvest-eta", [(shared, 30), (separate, 12)], "C"),
         case("harvest-passes", [("{}", 15)]),
         case("harvest-passes", [("{}", 5)], "B"),
         case("harvest-passes", [("{}", 21)], "C"),
@@ -277,7 +304,22 @@ def _prometheus_cases(queries):
         case("hl-job-errors", [(_labels(radio_program="example"), 1)]),
         case("st-reader-elapsed", [(_labels(radio_program="example", radio_decoder="dmr"), 23)]),
         *[
-            case(panel, [(f"radio_job_{metric}" + main, value)], ref)
+            case(
+                panel,
+                [(f"radio_job_{metric}" + main, value)]
+                + (
+                    [
+                        (
+                            "radio_job_files_waiting"
+                            + _labels(radio_program="example", radio_node="green"),
+                            999,
+                        )
+                    ]
+                    if metric == "files_waiting"
+                    else []
+                ),
+                ref,
+            )
             for panel, ref, metric, value in _GAUGE_PANELS
         ],
     ]
@@ -326,6 +368,18 @@ def test_job_dashboard_delivery():
 def test_job_dashboard_counts_single_sample_series(tmp_path):
     # The hosted Python proof job has no promtool. Keep an always-on guard for
     # the known lossy operators, and check actual values with the engine locally.
+    spec = json.loads(_DASHBOARD.read_text())["spec"]
+    tab = next(
+        tab["spec"]
+        for tab in spec["layout"]["spec"]["tabs"]
+        if tab["spec"]["title"] == "Machines, passes and recorders"
+    )
+    assert "harvest-eta" in {
+        item["spec"]["element"]["name"] for item in tab["layout"]["spec"]["items"]
+    }, "missing separate active plan estimates"
+    for panel in ("ov-files-waiting", "ov-input-remaining", "ov-eta", "harvest-eta"):
+        expr = _job_queries()[panel, "A"]
+        assert "radio_plan" in expr and "radio_harvest_paused_ratio" in expr
     if shutil.which("promtool"):
         check_prometheus(tmp_path)
     lossy = re.compile(

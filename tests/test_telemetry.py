@@ -183,12 +183,29 @@ def test_dashboard_uses_exported_metrics(receiver, monkeypatch, sdk_diagnostics,
         if name.startswith("create_"):
             monkeypatch.setattr(Meter, name, track(getattr(Meter, name)))
 
+    from airsweeper import job_snapshots
     from tests.test_job_snapshots import invented_machine, publish
 
     with monkeypatch.context() as patch:
         patch.delenv("AIRSWEEPER_HARVEST_METRICS_DIR", raising=False)
         invented_machine(patch)
         publish("gold", "first")
+        # A standalone observer supplies the queue gauges as well as pass counts.
+        assert job_snapshots.observe(
+            "green",
+            "second",
+            {
+                "passes.done": 2,
+                "passes.open": 1,
+                "passes.left": 3,
+                "progress": 100,
+                "paused": 0,
+                "files.waiting": 1,
+                "seconds.waiting": 30.0,
+                "finish": 130.0,
+            },
+            time.time_ns(),
+        )
     monkeypatch.setenv("AIRSWEEPER_RECORDER_NAME", "ochre")
     ot.init("example")
     recorder = ot.RecorderMetrics()

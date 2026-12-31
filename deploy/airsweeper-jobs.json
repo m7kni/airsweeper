@@ -1199,6 +1199,173 @@
           }
         }
       },
+      "harvest-eta": {
+        "kind": "Panel",
+        "spec": {
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "query": {
+                      "datasource": {
+                        "name": "${ds_prometheus}"
+                      },
+                      "group": "prometheus",
+                      "kind": "DataQuery",
+                      "spec": {
+                        "expr": "max by (radio_program, radio_plan) ((radio_harvest_finish_seconds{radio_program=~\"$program\"} > 0) and topk by (radio_plan) (1, timestamp(radio_harvest_paused_ratio{radio_program=~\"$program\"})) and (radio_harvest_paused_ratio{radio_program=~\"$program\"} == 0)) * 1000",
+                        "format": "table",
+                        "instant": true,
+                        "range": false
+                      },
+                      "version": "v0"
+                    },
+                    "refId": "A"
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "query": {
+                      "datasource": {
+                        "name": "${ds_prometheus}"
+                      },
+                      "group": "prometheus",
+                      "kind": "DataQuery",
+                      "spec": {
+                        "expr": "max by (radio_program, radio_plan) ((radio_harvest_finish_seconds{radio_program=~\"$program\"} > 0) and topk by (radio_plan) (1, timestamp(radio_harvest_paused_ratio{radio_program=~\"$program\"})) and (radio_harvest_paused_ratio{radio_program=~\"$program\"} == 0)) - time()",
+                        "format": "table",
+                        "instant": true,
+                        "range": false
+                      },
+                      "version": "v0"
+                    },
+                    "refId": "B"
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "query": {
+                      "datasource": {
+                        "name": "${ds_prometheus}"
+                      },
+                      "group": "prometheus",
+                      "kind": "DataQuery",
+                      "spec": {
+                        "expr": "max by (radio_program, radio_plan) ((radio_harvest_seconds_waiting{radio_program=~\"$program\"} > 0) and topk by (radio_plan) (1, timestamp(radio_harvest_paused_ratio{radio_program=~\"$program\"})) and (radio_harvest_paused_ratio{radio_program=~\"$program\"} == 0))",
+                        "format": "table",
+                        "instant": true,
+                        "range": false
+                      },
+                      "version": "v0"
+                    },
+                    "refId": "C"
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": [
+                {
+                  "group": "merge",
+                  "kind": "Transformation",
+                  "spec": {
+                    "options": {}
+                  }
+                },
+                {
+                  "group": "organize",
+                  "kind": "Transformation",
+                  "spec": {
+                    "options": {
+                      "excludeByName": {
+                        "Time": true
+                      },
+                      "renameByName": {
+                        "Value #A": "Finish",
+                        "Value #B": "Time left",
+                        "Value #C": "Input left",
+                        "radio_plan": "Plan",
+                        "radio_program": "Program"
+                      },
+                      "indexByName": {
+                        "radio_program": 0,
+                        "radio_plan": 1,
+                        "Value #A": 2,
+                        "Value #B": 3,
+                        "Value #C": 4
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "description": "The slowest open recording sets the finish estimate. No estimate until every unfinished recording has a measured pass pace.",
+          "id": 115,
+          "links": [],
+          "subtitle": "Estimated finish and time left per active plan.",
+          "title": "Harvest plan estimates",
+          "vizConfig": {
+            "group": "table",
+            "kind": "VizConfig",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {},
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Finish"
+                    },
+                    "properties": [
+                      {
+                        "id": "unit",
+                        "value": "dateTimeAsIso"
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Time left"
+                    },
+                    "properties": [
+                      {
+                        "id": "unit",
+                        "value": "s"
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Input left"
+                    },
+                    "properties": [
+                      {
+                        "id": "unit",
+                        "value": "s"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "options": {
+                "cellHeight": "sm",
+                "showHeader": true
+              }
+            },
+            "version": ""
+          }
+        }
+      },
       "job-progress": {
         "kind": "Panel",
         "spec": {
@@ -1569,7 +1736,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "max(radio_job_finish_time_seconds{radio_program=~\"$program\"} > 0) * 1000",
+                        "expr": "max(((radio_harvest_finish_seconds{radio_program=~\"$program\"} > 0) and topk by (radio_plan) (1, timestamp(radio_harvest_paused_ratio{radio_program=~\"$program\"})) and (radio_harvest_paused_ratio{radio_program=~\"$program\"} == 0)) or (radio_job_finish_time_seconds{radio_program=~\"$program\",radio_node=\"\"} > 0)) * 1000",
                         "instant": true,
                         "legendFormat": "Finish",
                         "range": false
@@ -1584,7 +1751,7 @@
               "transformations": []
             }
           },
-          "description": "Latest estimated completion at the current rate.",
+          "description": "Latest estimated finish among local jobs and active harvest plans.",
           "id": 26,
           "links": [],
           "title": "Queue finish",
@@ -1785,7 +1952,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "sum(radio_job_files_waiting{radio_program=~\"$program\"}) or vector(0)",
+                        "expr": "sum((radio_harvest_files_waiting{radio_program=~\"$program\"} and topk by (radio_plan) (1, timestamp(radio_harvest_paused_ratio{radio_program=~\"$program\"})) and (radio_harvest_paused_ratio{radio_program=~\"$program\"} == 0)) or radio_job_files_waiting{radio_program=~\"$program\",radio_node=\"\"}) or vector(0)",
                         "legendFormat": "Files waiting"
                       },
                       "version": "v0"
@@ -1864,7 +2031,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "sum(radio_job_seconds_waiting{radio_program=~\"$program\"}) or vector(0)",
+                        "expr": "sum((radio_harvest_seconds_waiting{radio_program=~\"$program\"} and topk by (radio_plan) (1, timestamp(radio_harvest_paused_ratio{radio_program=~\"$program\"})) and (radio_harvest_paused_ratio{radio_program=~\"$program\"} == 0)) or radio_job_seconds_waiting{radio_program=~\"$program\",radio_node=\"\"}) or vector(0)",
                         "legendFormat": "Remaining"
                       },
                       "version": "v0"
@@ -6393,6 +6560,15 @@
                         "element": {
                           "kind": "ElementReference",
                           "name": "harvest-progress"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "AutoGridLayoutItem",
+                      "spec": {
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "harvest-eta"
                         }
                       }
                     },
