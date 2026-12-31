@@ -1,0 +1,113 @@
+{
+  "evidence": {
+    "amd64": "Source inputs for the compiled decoders, not redistribution approvals. Project wrappers, build scripts and local patches are separate inputs.",
+    "arm64": "Same archive pins. The separate satframe build links SatDump. The tetrapol_dump source is recorded in the inventory but its build is absent from the arm64 recipe. Confirm before approval.",
+    "js8": "Debian js8call 2.2.0+ds-5+b1 on both architectures declares Source: js8call (2.2.0+ds-5). The Debian tarball includes debian/patches/series and the patches.",
+    "js8call_2.2.0+ds-5+b1_amd64.deb": "52890d8716e15c339c465ba2b9da8a0a77b80842563684eaab6737103af81c0d",
+    "js8call_2.2.0+ds-5+b1_arm64.deb": "449355e5e5bed7b6f3c2ec61eb67189a6bc696a30ed9c0120cd1450e903826a4"
+  },
+  "archives": {
+    "ardop.tgz": {
+      "url": "https://codeload.github.com/pflarue/ardop/legacy.tar.gz/96dec85fc96d7e6d3dd90379fd809ba6cf83b6cc",
+      "sha256": "cf845e1095d96020b5a36959e76f34336a27b147cfddba7fd308dfcc3e52280f",
+      "components": ["ardopcf"]
+    },
+    "fme.tgz": {
+      "url": "https://codeload.github.com/lwvmobile/dsd-fme/legacy.tar.gz/d2b36f9a6478d3c58ec261278f0fb33e16de9f6f",
+      "sha256": "44f6caa49e95761cef73a328a77a11171897ec0f39b4a98442a8f51b264c9d59",
+      "components": ["dsd-fme", "dsd-fme-neo", "dsd-pool"]
+    },
+    "mbelib.tgz": {
+      "url": "https://codeload.github.com/szechyjs/mbelib/legacy.tar.gz/9a04ed5c78176a9965f3d43f7aa1b1f5330e771f",
+      "sha256": "0877d528fdbab426f2a10ca0bcc14fc091eefe6ea95ddd74bae975ab7397d33f",
+      "components": ["dsd-fme", "dsd-fme-neo", "dsd-pool"]
+    },
+    "mbeneo.tgz": {
+      "url": "https://codeload.github.com/arancormonk/mbelib-neo/legacy.tar.gz/9366601040556d1ccd65996ba98343bcc7971065",
+      "sha256": "bc62b64672880555ca6e714068fa3efdf21df581e20fe000c65f1697fd6088f6",
+      "components": ["dsd-fme-neo", "dsd-pool"]
+    },
+    "grsat.tgz": {
+      "url": "https://codeload.github.com/daniestevez/gr-satellites/legacy.tar.gz/4210dc45c9725e30d8f612eeec614f3f353cd09c",
+      "sha256": "2f8610030770f2a461f1d5a3e22574f2423bf883b2f02f49fd681e168bd6400e",
+      "components": ["gr_satellites"]
+    },
+    "griridium.tgz": {
+      "url": "https://codeload.github.com/muccc/gr-iridium/legacy.tar.gz/a09b2546194a644bc756c6f25589ba8869c45433",
+      "sha256": "80a648a3f5e95fbc98fcb2cad18969209fd3911a0653c96592cb06e030ff0004",
+      "components": ["iridium-extractor"]
+    },
+    "toolkit.tgz": {
+      "url": "https://codeload.github.com/muccc/iridium-toolkit/legacy.tar.gz/88881243cf5f60f1e9625ab1bee7853a791c4285",
+      "sha256": "171e063a8b53479aed10ded672a09ef3f514d4f7e48632bedcc55da4aca61b50",
+      "components": ["iridium-parser.py"]
+    },
+    "js8call_2.2.0+ds-5.dsc": {
+      "url": "https://snapshot.debian.org/file/a14a5c6bf646e360cc719e6fea522d035e8f5aab",
+      "sha256": "7b9d086f3b3c08941fc9f16c01beb3493c1ecddc99938a0fa9af04f638aebe8b",
+      "components": ["js8"]
+    },
+    "js8call_2.2.0+ds.orig.tar.xz": {
+      "url": "https://snapshot.debian.org/file/a55ce5e40d011888eaa45ad41800007443e8c42f",
+      "sha256": "9a73458dfe2515eb793f04221ed14bbb3ba83e0c2cd8bbe6cb06ca7dd7b56b18",
+      "components": ["js8"]
+    },
+    "js8call_2.2.0+ds-5.debian.tar.xz": {
+      "url": "https://snapshot.debian.org/file/aebd533c783085a163ac8b2715e7551ebe3f4ec4",
+      "sha256": "4cc76519bf4fb167bbfabd58f789836b54dba105400b913c75d49a0725993e81",
+      "components": ["js8"]
+    },
+    "js8py.tgz": {
+      "url": "https://codeload.github.com/jketterl/js8py/legacy.tar.gz/f7e394b7892d26cbdcce5d43c0b4081a2a6a48f6",
+      "sha256": "dae26b69f4bd37c4ab40fa309387b2d386f21b009c322e49b1a997d9fc34e710",
+      "components": ["js8py"]
+    },
+    "wsjtx.tgz": {
+      "url": "https://codeload.github.com/WSJTX/wsjtx/legacy.tar.gz/ccdfaf3c1c109010d15399674ce278167cfde848",
+      "sha256": "221e535354b52301fbc819336e87a460128086f439c07d2fa60b7f1b88293dd4",
+      "components": ["jt9", "wsprd"]
+    },
+    "lean.tgz": {
+      "url": "https://codeload.github.com/pabr/leansdr/legacy.tar.gz/e6416aa323fdfa553b7cb1420c3291acaeb7b65a",
+      "sha256": "89c6c07e1662b488ba7894a73c5f0eda2f06f2e4be75b9eb52679f85d96be4fd",
+      "components": ["leandvb"]
+    },
+    "multimon.tgz": {
+      "url": "https://codeload.github.com/EliasOenal/multimon-ng/legacy.tar.gz/0722194b7739748e49f18ac1fc76f236d4ca390d",
+      "sha256": "0dac5a441d178bd9109c1521bd803612c77f1ebb7bed4a3fe366376c1b1b8779",
+      "components": ["multimon-ng"]
+    },
+    "sonde.tgz": {
+      "url": "https://codeload.github.com/projecthorus/radiosonde_auto_rx/legacy.tar.gz/53d03c72ad18ce4357c0cedd1f4acf2bf1efb36e",
+      "sha256": "7c4aba133ac179183f08f15f1db5ff7f57df19583853a2b2bb187e309dedc2a6",
+      "components": ["dfm09mod", "m10mod", "m20mod", "rs41mod"]
+    },
+    "rtl433.tgz": {
+      "url": "https://codeload.github.com/merbanan/rtl_433/legacy.tar.gz/c7b4bc9a4bd333b304b8cf8f92625f74a63ae9de",
+      "sha256": "909769e8ef5ceb33b1346cb8d36daa40ac029c74c8fd50cd234ed5d44118c6dd",
+      "components": ["rtl_433"]
+    },
+    "fonts-roboto_0~20170802.orig.tar.xz": {
+      "url": "https://deb.debian.org/debian/pool/main/f/fonts-roboto/fonts-roboto_0~20170802.orig.tar.xz",
+      "sha256": "28729751815fa424282f9e534ac21ce11313969b67bb4ab278268fdcb23967e1",
+      "components": ["satdump", "satframe"]
+    },
+    "satdump.tgz": {
+      "url": "https://codeload.github.com/SatDump/SatDump/legacy.tar.gz/9fee0793c7d42bea2d401d330422e18c33c126fa",
+      "sha256": "a9be4fb45ea71b35a09c3c9a2ca206f89555097d950ee85ac41803cd46c03fd0",
+      "components": ["satdump", "satframe"]
+    },
+    "tetrapol.tgz": {
+      "url": "https://codeload.github.com/TenGbps/tetrapol-kit/legacy.tar.gz/8378fec8d0e8555c8604714e78f177e2e728db99",
+      "sha256": "1503672dadfeb4eeef28661414b8443604761ac6b26201cdfa2672007b2bddaa",
+      "components": ["tetrapol_dump"]
+    }
+  },
+  "ubuntu": {
+    "atest": ["direwolf=1.8.1+dfsg-2"],
+    "bundle": ["codec2=1.2.0-4", "lame=3.101~svn6525+dfsg-2ubuntu0.1"],
+    "ffmpeg-video": ["ffmpeg=7:8.0.1-3ubuntu2"],
+    "fldigi-benchmark": ["fldigi=4.2.10-1"],
+    "js8py": ["python3.14=3.14.4-1ubuntu0.2"]
+  }
+}

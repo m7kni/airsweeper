@@ -52,6 +52,13 @@ _CALL_LAYOUT = """SELECT (SELECT count(*) FROM pg_attribute
         '(((historical_reason IS NULL) AND (observed_encrypted IS NOT NULL) AND (observed_available IS NOT NULL)) '
         'OR ((historical_reason IS NOT NULL) AND (historical_reason = ''accepted_without_observations''::text) '
         'AND (observed_encrypted IS NULL) AND (observed_available IS NULL)))')"""
+# ADD COLUMN IF NOT EXISTS can succeed even if an earlier queue created a
+# column with the wrong type. A search-only installation has no queue at all.
+_LAST_LOADED = """SELECT to_regclass('radio.harvest_job') IS NULL OR EXISTS(
+    SELECT FROM pg_attribute WHERE attrelid=to_regclass('radio.harvest_job')
+    AND attname='last_loaded' AND NOT attisdropped AND NOT attnotnull AND NOT atthasdef
+    AND atttypid='timestamptz'::regtype AND atttypmod=-1)"""
+_QUEUE_CONFLICT = "check radio.harvest_job.last_loaded before loading or serving"
 _FOLDER = Path(__file__).with_name("sql")
 _LOCK = 319000401
 _LOADER_LOCK = 119323301
@@ -247,6 +254,8 @@ def initialise_radio(conn: Connection) -> None:
     if conn.execute("SELECT to_regnamespace('control')").fetchone() != (None,):
         apply(conn, "control")
     apply(conn, "radio")
+    if conn.execute(_LAST_LOADED).fetchone() != (True,):
+        raise ValueError(_QUEUE_CONFLICT)
 
 
 async def upgrade(owner: AsyncConnection, settings: Settings, volume: Path) -> bool:
@@ -271,16 +280,20 @@ async def upgrade(owner: AsyncConnection, settings: Settings, volume: Path) -> b
     if settings.edit_dsn:
         async with await AsyncConnection.connect(settings.edit_dsn, connect_timeout=5) as editor:
             await check_target(editor)
+            await editor.execute("SET LOCAL lock_timeout='10s'")
+            await _verify_viewer(editor, SCHEMAS.values())
     async with await AsyncConnection.connect(settings.read_dsn, connect_timeout=5) as reader:
         await check_target(reader)
         await reader.execute("SET LOCAL lock_timeout='10s'")
         pending = []
+        installed = set()
         for group, schema in _ALL.items():
             namespace = await reader.execute("SELECT to_regnamespace(%s)", (schema,))
             if await namespace.fetchone() == (None,):
                 if group == "radio" or (group in SCHEMAS and settings.edit_dsn):
                     raise ValueError("prepare the database first")
                 continue
+            installed.add(schema)
             scripts = await asyncio.to_thread(_scripts, group)
             expected = _checksums(scripts)
             done = dict(await (await reader.execute(_history(schema))).fetchall())
@@ -291,9 +304,8 @@ async def upgrade(owner: AsyncConnection, settings: Settings, volume: Path) -> b
                         raise ValueError("manual upgrade required")
                     pending.append((schema, name, checksum, scripts[name]))
         await _verify_radio(reader)
-    if not pending:
-        return False
-    if (
+        await _verify_viewer(reader, installed)
+    if pending and (
         not await asyncio.to_thread(volume.is_dir)
         or (await asyncio.to_thread(shutil.disk_usage, volume)).free < 1024**3
     ):
@@ -303,7 +315,9 @@ async def upgrade(owner: AsyncConnection, settings: Settings, volume: Path) -> b
     for schema, name, checksum, body in pending:
         await owner.execute(body, prepare=False)
         await owner.execute(_insert(schema), (name, checksum))
-    return True
+    if await (await owner.execute(_LAST_LOADED)).fetchone() != (True,):
+        raise ValueError(_QUEUE_CONFLICT)
+    return bool(pending)
 
 
 def require_call_layout(conn: Connection) -> None:
@@ -356,11 +370,15 @@ async def verify(
     # Also resolve the core columns: a ledger alone cannot serve a page after a partial restore.
     if "radio" in expected:
         await _verify_radio(conn)
-    if "viewer" in expected:
-        await conn.execute("SELECT item,value FROM viewer.edit LIMIT 0")
-    if "viewer_derived" in expected:
-        await conn.execute("SELECT step,recording FROM viewer_derived.loaded LIMIT 0")
+    await _verify_viewer(conn, expected)
     return "radio" in expected
+
+
+async def _verify_viewer(conn: AsyncConnection, schemas: Collection[str]) -> None:
+    if "viewer" in schemas:
+        await conn.execute("SELECT item,value FROM viewer.edit LIMIT 0")
+    if "viewer_derived" in schemas:
+        await conn.execute("SELECT step,recording FROM viewer_derived.loaded LIMIT 0")
 
 
 async def _verify_radio(conn: AsyncConnection) -> None:

@@ -13,9 +13,9 @@ from pathlib import Path
 import httpx
 
 from tools import decoder_sources as sources
+from tools.decoder_upstream import archive_url
 
 ROOT = Path(__file__).resolve().parents[1] / "deploy/decoder-sources"
-ARCHIVE = r"https://(?:codeload\.github\.com/[\w.-]+/[\w.-]+/legacy\.tar\.gz|snapshot\.debian\.org/file)/[a-f0-9]{40}"
 RAW = r"https://raw\.githubusercontent\.com/(?:[\w.-]+/){3}[\w./-]+"
 DEBIAN = r"https://deb\.debian\.org/debian/pool/main/s/satdump/satdump_[\w.+~-]+\.debian\.tar\.xz"
 NOTICE_LIMIT = 8 * 1024 * 1024
@@ -82,9 +82,10 @@ def _fetch(client: httpx.Client, work: Path) -> None:
     for name, row in archives.items():
         if not programs.intersection(row["components"]):
             continue
-        path = upstream / sources.checked(name, rf"{sources.FILE}\.(?:tgz|dsc|tar\.xz)")
+        url = archive_url(name, row["url"])
+        path = upstream / sources.checked(name, sources.FILE)
         print(f"Fetching {name}", flush=True)
-        _download(client, sources.checked(row["url"], ARCHIVE), path, SOURCE_LIMIT)
+        _download(client, url, path, SOURCE_LIMIT)
         _verify(path, row["sha256"])
 
     if sources.TRIMMED:
@@ -106,7 +107,9 @@ def _fetch(client: httpx.Client, work: Path) -> None:
     for name, sha in pins.items():
         row = locations[name]
         # The offline package notice collector supplies these from both architectures.
-        if "{arch}" in row["url"] and row["url"].endswith(".deb"):
+        if name in {"roboto-copyright", "satdump-CHANGES"} or (
+            "{arch}" in row["url"] and row["url"].endswith(".deb")
+        ):
             continue
         sources.checked(name, sources.FILE)
         print(f"Fetching {name}", flush=True)
