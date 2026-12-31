@@ -422,7 +422,18 @@ for a disposable database. The agent needs schema usage and select, insert and u
 In Recordings, choose Operations. Pin channel holds the invented stream at 100 MHz.
 Resume sweep cycles through three centres. Refresh radios shows the last tuning the agent
 confirmed, not merely the requested mode. A replacement session fences the previous one.
-A silent agent goes offline after ten seconds. This does not operate physical radios.
+A silent agent goes offline after ten seconds.
+
+To give Operations control of a physical receiver, replace `--synthetic` with
+`--configured --radio LABEL --centre-hz HZ`. Use a separate slot: the agent inherits its
+last assignment. Choose an Airspy with a supported `rate_hz` in its radio settings.
+The agent explicitly switches antenna power off and rejects `bias_t = true`.
+Check that you may receive at the chosen centre and at 48 and 96 kHz above it.
+Pin holds the first centre. Resume cycles through all three. The viewer cannot choose
+other frequencies. This mode discards samples and does not accept `--spool`.
+A planned recording takes priority. Restart the agent after it yields the receiver or
+reports a connection or input failure. The assignment path was tested with an invented
+Airspy input, not hardware.
 
 The Queues panel counts work across the viewer, harvest, transcription and embedding stores.
 It can pause and resume a viewer job between committed steps. A pause puts the job back in
