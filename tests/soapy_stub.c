@@ -115,6 +115,7 @@ Args *SoapySDRDevice_enumerate(const Args *filter, size_t *n) {
     return found;
 }
 static bool powered;
+static char *antenna;
 int SoapySDRDevice_writeSetting(void *d, const char *name, const char *value) {
     if (strcmp(name, is_hack ? "bias_tx" : "biasT_ctrl") || strcmp(value, "false") || fault("bias-write")) return -1;
     powered = fault("bias-stuck");
@@ -154,6 +155,7 @@ void *SoapySDRDevice_make(const Args *args) {
     if (is_hack) {
         powered = true;
     } else if (is_play) {
+        antenna = NULL;
         powered = true;
         settings[0][0] = settings[1][0] = true;
         const char *path = getenv("TEST_PLAY_IQ");
@@ -259,7 +261,7 @@ int SoapySDRDevice_setGainMode(void *d, int dir, size_t ch, bool automatic) {
 static char *ports[] = {"RX", "RX2"};
 static char *stages[] = {"LNA", "Mixer", "VGA"};
 static double stage_gains[3], correction, bandwidth;
-static char *antenna, *clock_source, *time_source;
+static char *clock_source, *time_source;
 char **SoapySDRDevice_listAntennas(void *d, int dir, size_t ch, size_t *n) {
     allocated++; *n = rx(dir, ch) ? 2 : 0; return ports;
 }
@@ -275,7 +277,8 @@ int SoapySDRDevice_setAntenna(void *d, int dir, size_t ch, const char *name) {
 }
 char *SoapySDRDevice_getAntenna(void *d, int dir, size_t ch) {
     allocated++;
-    if (is_play) return fault("hiz") ? "Tuner 1 Hi-Z" : "Tuner 1 50 ohm";
+    // Report the default impedance only until the caller selects RX or RX2.
+    if (is_play && !antenna) return fault("hiz") ? "Tuner 1 Hi-Z" : "Tuner 1 50 ohm";
     return antenna;
 }
 int SoapySDRDevice_setClockSource(void *d, const char *source) {
