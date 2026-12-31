@@ -162,12 +162,14 @@ def _survey(path, meta):
     if result.errors:
         raise ValueError
     counts = dict.fromkeys(METRICS, 0)
+    # The detector always reports the total as Mode S. Its optional ADS-B
+    # finding carries the same total, not a second set of frames.
     counts["frames_passing"] = sum(
         int(evidence.facts["frames"])
         for observation in result.observations
         for finding in observation.findings
         if (evidence := finding.evidence)
-        and evidence.type in ("mode-s", "ads-b")
+        and evidence.type == "mode-s"
         and evidence.certainty == Certainty.DECODED
     )
     return counts
