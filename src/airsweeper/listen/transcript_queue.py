@@ -116,9 +116,10 @@ def _queue(pg, *, single=False):
             AND (t.settings->>'audio' IS NULL OR
                  t.settings->>'audio'=encode(sha256(convert_to(a.mp3,'UTF8')),'hex'))),
     readings AS (
-        SELECT h.*,h.success AND (h.parent IS NULL OR s.id IS NOT NULL) AS done
-        FROM held h LEFT JOIN held s ON s.unit=h.unit AND s.model=h.model AND s.key=h.parent
-            AND s.success AND s.parent IS NULL AND s.digest=h.source_digest),
+        -- A set, not a self-join: PostgreSQL expects one held row, so it would compare every pair.
+        SELECT h.*,h.success AND (h.parent IS NULL OR coalesce((h.unit,h.model,h.parent,h.source_digest)
+            IN (SELECT unit,model,key,digest FROM held WHERE success AND parent IS NULL),false)) AS done
+        FROM held h),
     work AS (
         SELECT model,unit,
             (array_agg(id ORDER BY (done AND parent IS NULL) DESC,preferred DESC,id))[1] AS leader,
@@ -150,7 +151,9 @@ def _jobs(pg, model, limit, check, event=None):
         SELECT e.event_key,w.model,c.mp3,p.name,CASE WHEN %(check)s THEN coalesce(t.text,'') END,
             w.reuse AND NOT %(check)s,r.uid,w.leader,w.attempts,w.missing
         FROM (SELECT * FROM work WHERE {where} ORDER BY leader LIMIT %(limit)s) w
-        JOIN event e ON e.id=w.leader AND e.kind='call' JOIN recording r ON r.id=e.recording_id
+        -- OFFSET 0 keeps one lookup by id for each job, not a read of every call.
+        CROSS JOIN LATERAL (SELECT id,event_key,recording_id,protocol_id FROM event
+            WHERE id=w.leader AND kind='call' OFFSET 0) e JOIN recording r ON r.id=e.recording_id
         JOIN call c ON c.event_id=e.id JOIN protocol p ON p.id=e.protocol_id
         LEFT JOIN transcript t ON t.event_key=e.event_key AND t.model=w.model ORDER BY w.leader"""
     )
