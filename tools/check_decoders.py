@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 from scipy import signal
 
+from airsweeper import decoder_programs, listen_amateur, listen_space
 from airsweeper.synth import acars
 from airsweeper.synth import offline_decoders as synth
 from airsweeper.synth.scene import write_scene
@@ -47,7 +48,25 @@ def listen(mode, mhz, iq, rate):
             return [json.loads(raw)["decoded"] for (raw,) in rows]
 
 
+def check_release():
+    """Check the installed readers, not just the presence of their launchers."""
+    assert decoder_programs.find("rtl_433") == "/usr/bin/rtl_433"
+    assert not list(Path("/opt/decoders").rglob("rtl_433"))
+    frame = listen_amateur._js8("000000 -10  0.0 1500 A  aabbccddeeff         2\n")
+    assert frame["thread"] == 2 and len(bytes.fromhex(frame["frame_hex"])) == 9
+    parser = decoder_programs.find("iridium-parser.py", readable_script=True)
+    assert parser
+    with tempfile.TemporaryDirectory() as folder:
+        assert b"usage:" in listen_space._parse([parser, "--help"], Path(folder), b"")
+    # A centred tone passes the reader's power gate and exercises the headless
+    # benchmark. No text is expected from a tone.
+    tone = np.exp(2j * np.pi * 100 * np.arange(48000 * 4) / 48000)
+    assert not list(listen_amateur.read(tone, 48000, "psk63"))
+    print("Debian rtl_433, JS8Py, Iridium parser and headless fldigi passed")
+
+
 def main():
+    check_release()
     iq = signal.resample_poly(synth.meshcore(), 2, 1)
     [packet] = listen("meshcore-soft", 869, iq, 500000)
     assert packet["decisions"] == "MeshCoreSniffer soft" and packet["payload_checked"]

@@ -23,6 +23,19 @@ def test_isolated_python_links(tmp_path, monkeypatch):
     script = root / "usr/src/iridium-toolkit/iridium-parser.py"
     script.parent.mkdir(parents=True)
     shutil.copyfile(fixture / "python/iridium-parser.py", script)
+    dist = root / "usr/lib/python3/dist-packages"
+    for name in (
+        "crcmod",
+        "pkg_resources",
+        "jaraco",
+        "more_itertools",
+        "packaging",
+        "setuptools/_vendor/platformdirs",
+    ):
+        package = dist / name
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("# invented dependency\n")
+    (dist / "unrelated_fixture.py").write_text("# must not be importable\n")
     app = tmp_path / "opt/airsweeper"
     venv.EnvBuilder(with_pip=False).create(app)
     python = app / "bin/python3"
@@ -86,6 +99,18 @@ def check():
 def check_js8py(root: Path):
     assert not any(Path(path).is_relative_to(root) for path in sys.path)
     assert find_spec("unrelated_fixture") is None
+    dist = root / "usr/lib/python3/dist-packages"
+    for name in (
+        "crcmod",
+        "pkg_resources",
+        "jaraco",
+        "more_itertools",
+        "packaging",
+        "platformdirs",
+    ):
+        spec = find_spec(name)
+        assert spec and spec.origin, f"missing isolated decoder dependency: {name}"
+        assert Path(spec.origin).resolve().is_relative_to(dist)
     js8py = import_module("js8py")
     assert js8py.__file__ and Path(js8py.__file__).resolve().is_relative_to(root / "tools/js8env")
     assert js8py.Js8 == "invented module"
