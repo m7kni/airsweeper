@@ -676,6 +676,57 @@ pass. Memory covers the largest pass. Check these estimates against a trial
 run. Keep the finished file unchanged on all machines. The release and every byte of the plan determine
 which queue the nodes use.
 
+### Keep channel rules in a file
+
+Put rules you want to reuse in a TOML file. This example uses invented frequencies:
+
+```toml
+[[rules]]
+kind = "channel"
+reader = "observe"
+centre_hz = 200_001_000
+width_hz = 10_000
+
+[[rules]]
+kind = "mobile"
+reader = "metadata-lte"
+width_hz = 2_000_000
+step_hz = 1_200_000
+
+[[rules]]
+kind = "exclude"
+reader = "observe"
+low_hz = 200_020_000
+high_hz = 200_030_000
+```
+
+A `channel` rule needs the whole passband to fit inside the usable recording.
+A `mobile` rule places `metadata-lte` or `metadata-nr` windows across that band,
+with a fitting window at each edge. Use a whole-kHz width large enough for the
+[reader](#check-known-channels) and a step no larger than the width. A shorter
+last step is allowed so there is no gap at the far edge. A band narrower than
+one window gets a single window if the reader can use it. If a rule needs more
+than 256 windows on a recording, increase `step_hz` before making a plan.
+
+Additions run in file order after the scan selection. The last addition at the
+same centre for the same reader sets the width. A `--channel` choice can replace
+it. `--reader` and `--detectors-only` filter only the scan selection.
+Exclusions apply last, including to `--channel` choices. With both bounds given,
+an exclusion removes passbands that overlap that range, including at an endpoint.
+Without bounds it removes every channel for that reader.
+
+```sh
+airsweeper cluster-plan captures --rules read-rules.toml --dry-run
+airsweeper cluster-plan captures --rules read-rules.toml --output jobs.jsonl
+```
+
+Dry run explains additions, exclusions and unmatched rules by rule number. It
+scans the input but writes no plan and does not contact the queue. Keep the
+explanation private too. Use these options with an immediate or saved scan,
+not with `--defer-scan`. The saved plan contains the checked rules, not the
+path to the file. A changed rule gives a different queue key even if the
+selected channels stay the same. Comments and formatting do not change it.
+
 ### Share a long recording
 
 On a newly seeded queue, the parent worker runs the first pass to verify the
