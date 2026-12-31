@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("failure", ["", "demo", "tests", "viewer", "decoders"])
+@pytest.mark.parametrize(
+    "failure", ["", "database", "demo", "probe", "stop", "volume", "tests", "viewer", "decoders"]
+)
 def test_image_check_launch(tmp_path: Path, failure: str) -> None:
     shutil.copyfile(Path(__file__).parents[1] / "justfile", tmp_path / "justfile")
     scripts = tmp_path / "scripts"
@@ -23,6 +25,7 @@ if [[ $0 == "$JUST_TEMPDIR"/* && -x $0 ]]; then
 fi
 """)
     docker = tmp_path / "docker"
+    trace = tmp_path / "demo-steps"
     viewer = tmp_path / "tools/viewer/image_smoke.sh"
     viewer.parent.mkdir(parents=True)
     docker.write_text("""#!/bin/bash
@@ -59,6 +62,7 @@ echo viewer
             "JUST_TEMPDIR": str(scripts),
             "BASH_ENV": str(guard),
             "FAILURE": failure,
+            "TRACE": str(trace),
         },
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -66,8 +70,29 @@ echo viewer
         timeout=15,
         check=False,
     )
-    assert (run.returncode != 0) == bool(failure), run.stderr
-    expected = ["decoders", "demo", "tests"]
+    demo_failures = {"database", "demo", "probe", "stop", "volume"}
+    expected = ["decoders", "tests"]
+    if failure not in {"database", "demo", "probe"}:
+        expected.append("demo")
+    if failure not in demo_failures:
+        expected.append("Image demo exited cleanly and removed both containers and their volumes.")
     if failure != "tests":
         expected.append("viewer")
-    assert sorted(run.stdout.splitlines()) == expected, run.stderr
+    assert sorted(run.stdout.splitlines()) == sorted(expected), run.stderr
+    assert (run.returncode != 0) == bool(failure), run.stderr
+    steps = [
+        "database",
+        "demo",
+        "inspect",
+        "probe",
+        "stop",
+        "wait",
+        "remove-demo",
+        "remove-db",
+        "volumes",
+    ]
+    last = {"database": "database", "demo": "demo", "probe": "probe", "stop": "wait"}
+    reached = steps[: steps.index(last.get(failure, "volumes")) + 1]
+    assert trace.read_text().splitlines() == [*reached, "cleanup"]
+    if failure == "volume":
+        assert "Image demo left a volume behind." in run.stderr
