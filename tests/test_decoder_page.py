@@ -43,3 +43,26 @@ def test_decoder_page_covers_listen_and_harvest_once():
     assert Counter(
         reader for row in rows for reader in re.findall(r"`([^`]+)`", row[3])
     ) == Counter(EXTRA | registry().keys())
+
+
+def test_detector_dependencies_stay_separate():
+    page = PAGE.read_text(encoding="utf-8").split("## Modes and readers\n")[1]
+    tables = page.split("### Other harvest readers\n")
+    listen, harvest = (
+        [line.split("|") for line in table.splitlines() if line.startswith("| ")]
+        for table in tables
+    )
+    cases = {
+        "ft8": ("jt9",),
+        "ft4": ("jt9",),
+        "js8": ("js8", "python3", "js8py"),
+        "freedv-rade": ("rade_rx_iq",),
+    }
+    for name, tools in cases.items():
+        [detector] = [row for row in harvest if f"`{name}`" in row[3]]
+        assert detector[5].strip() == "None", (
+            f"{name} detector should not require listen-mode tools"
+        )
+        assert detector[6].strip() == "Built in"
+        [mode] = [row for row in listen if f"`{name}`" in row[2]]
+        assert re.findall(r"`([^`]+)`", mode[5]) == list(tools)
