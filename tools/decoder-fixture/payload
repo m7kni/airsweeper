@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+test "$LD_LIBRARY_PATH" = "/opt/decoders/root/usr/lib/$(uname -m)-linux-gnu"
+test "$(cat /usr/share/satdump/sample)" = invented
+test "$(cat /usr/lib/satdump/sample)" = invented
+printf '%s\n' "$1"

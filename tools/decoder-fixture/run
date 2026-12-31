@@ -1,4 +1,7 @@
 #!/bin/sh
 set -eu
-export LD_LIBRARY_PATH=/opt/decoders/usr/lib
-exec "$@"
+program=$1
+shift
+machine=$(uname -m)
+export LD_LIBRARY_PATH="/opt/decoders/root/usr/lib/$machine-linux-gnu"
+exec "/opt/decoders/root/$program" "$@"

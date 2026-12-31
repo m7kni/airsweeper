@@ -4,14 +4,20 @@ FROM scratch AS empty-decoders
 WORKDIR /opt/decoders
 
 # A local test input. BuildKit skips this stage for normal builds.
-FROM empty-decoders AS invented-decoders
+FROM empty-decoders AS fixture-amd64
+COPY tools/decoder-fixture/sample ./root/usr/lib/x86_64-linux-gnu/satdump/sample
+
+FROM empty-decoders AS fixture-arm64
+COPY tools/decoder-fixture/sample ./root/usr/lib/aarch64-linux-gnu/satdump/sample
+
+FROM fixture-${TARGETARCH} AS invented-decoders
 COPY --chmod=755 tools/decoder-fixture/run ./run
 COPY --chmod=755 tools/decoder-fixture/probe ./bin/probe
-COPY tools/decoder-fixture/sample ./usr/share/satdump/sample
-COPY tools/decoder-fixture/sample ./usr/lib/satdump/sample
-COPY tools/decoder-fixture/sample ./usr/lib/libpython3.15.so.1.0
-COPY tools/decoder-fixture/sample ./usr/bin/python
-COPY tools/decoder-fixture/sample ./usr/bin/ffmpeg
+COPY --chmod=755 tools/decoder-fixture/payload ./root/usr/bin/probe
+COPY tools/decoder-fixture/sample ./root/usr/share/satdump/sample
+COPY tools/decoder-fixture/sample ./root/usr/lib/libpython3.15.so.1.0
+COPY tools/decoder-fixture/sample ./root/usr/bin/python
+COPY tools/decoder-fixture/sample ./root/usr/bin/ffmpeg
 
 # renovate: datasource=docker depName=python versioning=docker
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS python-tools
@@ -107,6 +113,7 @@ COPY LICENSE THIRD_PARTY.md /usr/share/doc/airsweeper/
 # Mount rather than inherit the input: never import its environment, user or
 # system files. Only copy the reviewed tree, after ldconfig has finished.
 ARG DECODER_IMAGE
+ARG TARGETARCH
 RUN --network=none --mount=from=decoder-input,target=/input <<'EOF'
 set -eu
 case "$DECODER_IMAGE" in
@@ -128,10 +135,16 @@ for wrapper in bin/*; do
     test -f "$wrapper"
     test -x "$wrapper"
 done
-for path in usr/share/satdump usr/lib/satdump; do
-    test -d "$path"
-    ln -sT "/opt/decoders/$path" "/$path"
-done
+case "$TARGETARCH" in
+    amd64) machine=x86_64 ;;
+    arm64) machine=aarch64 ;;
+    *) echo 'unsupported decoder architecture' >&2; exit 1 ;;
+esac
+plugins=root/usr/lib/$machine-linux-gnu/satdump
+test -d root/usr/share/satdump
+test -d "$plugins"
+ln -sT /opt/decoders/root/usr/share/satdump /usr/share/satdump
+ln -sT "/opt/decoders/$plugins" /usr/lib/satdump
 mkdir /opt/decoders
 cp -a --no-preserve=ownership . /opt/decoders/
 chmod -R go-w,a-s /opt/decoders

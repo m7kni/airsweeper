@@ -1,8 +1,3 @@
 #!/bin/sh
 set -eu
-exec /opt/decoders/run sh -ec '
-    test "$LD_LIBRARY_PATH" = /opt/decoders/usr/lib
-    test "$(cat /usr/share/satdump/sample)" = invented
-    test "$(cat /usr/lib/satdump/sample)" = invented
-    printf "%s\n" "$1"
-' probe "$@"
+exec /opt/decoders/run usr/bin/probe "$@"
