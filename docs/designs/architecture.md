@@ -1107,6 +1107,12 @@ changes can be a harmonic. The worker records them separately under
 with a power ripple tied to the recording clock gets only a likely
 explanation under `facts.clock`. These measurements use synthetic tests.
 
+The [satellite planning command](../operations.md#plan-satellite-passes) uses
+station coordinates in memory to predict passes. Its recorder and attachment
+writer project only the frequency, mode, catalogue ID, seconds on the sample
+clock and Doppler curve into `airsweeper:passes`. Harvest reads that field or
+a private manifest and retains the selected route for repeat reads.
+
 When a checked packet takes the place of a burst on a predicted track,
 a signal replay still needs the adjacent cuts for Doppler correction.
 It reads the pass as context and writes only the selected samples.
