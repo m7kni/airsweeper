@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from airsweeper import listen_search, listen_store
+from airsweeper.listen import transcript_queue
 from airsweeper.synth.base import fm
 from tests.viewer.data import AUDIO, Recording, calls
 
@@ -147,6 +148,32 @@ def test_worker_recovers_from_queue_lock(postgres, tmp_path, backend):
     assert (tmp_path / "invocations").read_text().splitlines() == ["cohere-transcribe-2"]
     assert pg.execute("SELECT source,text,attempts FROM radio.transcript").fetchall() == [
         (backend, "example dock", 1)
+    ]
+
+
+def test_blocked_save_yields_to_newer_answer(postgres, tmp_path):
+    pg, _ = postgres
+    command = _command(postgres, tmp_path, "marine-fm")
+    [job] = transcript_queue.pending(pg, "cohere-transcribe-2", 1)
+    worker = None
+    try:
+        with pg.transaction():
+            pg.execute("LOCK radio.transcript IN SHARE MODE")
+            worker = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            assert worker.stderr and select.select([worker.stderr], [], [], 20)[0]
+            assert b"retry" in worker.stderr.readline()
+            # A loader can publish an answer while the worker holds its session claim.
+            pg.execute("SET LOCAL lock_timeout='2s'")
+            assert transcript_queue.save(pg, job, "new", "other answer", [], None, backend="nvidia")
+        output, errors = worker.communicate(timeout=20)
+        assert worker.returncode == 0, errors
+        assert json.loads(output.splitlines()[-1]) == {"done": 1, "waiting": 0, "failed": 0}
+    finally:
+        if worker and worker.poll() is None:
+            worker.kill()
+            worker.wait(timeout=10)
+    assert pg.execute("SELECT source,text,attempts FROM radio.transcript").fetchall() == [
+        ("nvidia", "other answer", 1)
     ]
 
 
