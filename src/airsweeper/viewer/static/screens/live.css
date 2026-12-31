@@ -11,6 +11,9 @@ html:has(#strip:not([hidden])) { scroll-padding-top: calc(var(--sticky-top-heigh
 .live-radios { margin-bottom: 18px; }
 .live-wall { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 12px; }
 .live-wall figure { margin: 0; min-width: 0; }
+.live-cursor { display: block; }
+.live-cursor input { display: block; width: 100%; }
+.live-wall figure:has(.live-cursor input:focus-visible) canvas { outline: 2px solid var(--s1); outline-offset: 2px; }
 .live-ranges { display: grid; grid-template-columns: 1fr 1fr 1.5fr; gap: 12px; margin: 6px 0; }
 .live-ranges label { min-width: 0; }
 .live-ranges input { display: block; width: 100%; min-width: 0; }
