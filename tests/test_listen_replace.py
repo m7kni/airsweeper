@@ -8,6 +8,7 @@ import pytest
 
 from airsweeper import listen_store
 from airsweeper.harvest import leases, replica
+from tests.reader_results import Reading, publisher
 
 pytest_plugins = ["tests.test_listen_search"]
 
@@ -63,25 +64,20 @@ def test_nul_text(postgres, tmp_path, loader):
     }
 
 
-def test_writer_rebuild(postgres):
+def test_writer_rebuild(postgres, tmp_path):
     """The same session can outlive the replica and its event_kind type."""
-    from airsweeper.listen_replace import Event, replace_reader
-
     pg, _ = postgres
+    publish = publisher(pg, tmp_path)
     for generation in (1, 2):
         if generation == 2:
             pg.execute("DROP SCHEMA radio CASCADE; CREATE SCHEMA radio")
         pg.execute(leases.SCHEMA, prepare=False)
         replica.initialise(pg)
-        (rid,) = pg.execute("""INSERT INTO recording(uid,path,start)
-            VALUES(gen_random_uuid(),'example','2025-01-01') RETURNING id""").fetchone()
-        (did,) = pg.execute(
-            "INSERT INTO decoder(name,version) VALUES('example','a') RETURNING id"
-        ).fetchone()
         for kind in ("frame", "message"):
             key = listen_store._key("example", generation, kind)
-            row = Event(key, "example", kind, "2025-01-01T01:00:00Z", 100000, {}, {})
-            replace_reader(pg, rid, did, [row])
+            columns = {"text": "invented"} if kind == "message" else {}
+            row = Reading(key, "example", kind, "2025-01-01T01:00:00Z", 100000, columns, {})
+            publish("example", "example", [row])
             assert pg.execute("SELECT event_key,kind::text FROM radio.event").fetchall() == [
                 (key, kind)
             ]
@@ -224,17 +220,13 @@ def test_shared_observation_moves(postgres, tmp_path, reverse, weak):
     publish([old, kept], {a}, (a, "old"))
 
 
-def test_reader_privacy(postgres):
-    from airsweeper.listen_replace import Event, replace_reader
-
+def test_reader_privacy(postgres, tmp_path):
     pg, _ = postgres
     pg.execute(leases.SCHEMA, prepare=False)
     replica.initialise(pg)
-    rid, uid = pg.execute("""INSERT INTO recording(uid,path,start)
-        VALUES(gen_random_uuid(),'example','2025-01-01') RETURNING id,uid""").fetchone()
-    (did,) = pg.execute(
-        "INSERT INTO decoder(name,version) VALUES('calls','a') RETURNING id"
-    ).fetchone()
+    publish = publisher(pg, tmp_path)
+    publish("example", "calls", [])
+    (uid,) = pg.execute("SELECT uid FROM recording").fetchone()
     key = listen_store._key("example", "protected")
     pg.execute(
         """INSERT INTO encrypted_copy(recording,event_key,status,encrypted)
@@ -246,58 +238,41 @@ def test_reader_privacy(postgres):
         VALUES(%s,'invented',gen_random_uuid())""",
         (key,),
     )
-    call = Event(
+    call = Reading(
         key,
         "example",
         "call",
         "2025-01-01T01:00:00Z",
         100000,
-        {
-            "encrypted": 0,
-            "mp3": "example.mp3",
-            "status": "audio",
-            "observed_encrypted": False,
-            "observed_available": True,
-        },
+        {"mp3": "example.mp3", "status": "audio"},
         {},
     )
     check = """SELECT e.encrypted,c.status,c.mp3,d.text FROM event e JOIN call c ON c.event_id=e.id
         LEFT JOIN document d ON d.event_id=e.id"""
     for _ in range(2):
-        replace_reader(pg, rid, did, [call])
+        folder = publish("example", "calls", [call])
         assert pg.execute(check).fetchall() == [(True, "encrypted-skip", None, None)]
         assert pg.execute("SELECT event_key,mp3 FROM encrypted_copy").fetchall() == [
-            (key, "example.mp3")
+            (key, str(folder / "audio/example.mp3"))
         ]
     pg.execute("DROP TABLE encrypted_copy")
     with pytest.raises(ValueError, match="copy marks"):
-        replace_reader(pg, rid, did, [call])
+        publish("example", "calls", [call])
     assert pg.execute(check).fetchall() == [(True, "encrypted-skip", None, None)]
 
 
-def test_replace_reader(postgres):
+def test_winner_scope_and_rollback(postgres, tmp_path):
     from psycopg.errors import UniqueViolation
 
-    from airsweeper.listen_replace import Event, replace_reader
     from tests.viewer.data import servers
 
     pg, dsn = postgres
     pg.execute(leases.SCHEMA, prepare=False)
     replica.initialise(pg)
-    first, second = [
-        row[0]
-        for row in pg.execute("""INSERT INTO recording(uid,path,start)
-            VALUES(gen_random_uuid(),'first','2025-01-01'),(gen_random_uuid(),'second','2025-01-01')
-            RETURNING id""")
-    ]
-    reader, other = [
-        row[0]
-        for row in pg.execute("""INSERT INTO decoder(name,version)
-            VALUES('one','a'),('two','b') RETURNING id""")
-    ]
+    publish = publisher(pg, tmp_path)
 
     def event(i):
-        return Event(
+        return Reading(
             listen_store._key("example", i),
             "example",
             "message",
@@ -324,8 +299,10 @@ def test_replace_reader(postgres):
         ).fetchall()
 
     # The same event key can occur on another recording in the dedicated replica.
-    replace_reader(pg, second, reader, [event(0)])
-    replace_reader(pg, first, other, [event(99)])
+    publish("second", "one", [event(0)])
+    publish("first", "two", [event(99)])
+    (first,) = pg.execute("SELECT id FROM recording WHERE path='first'").fetchone()
+    (reader,) = pg.execute("SELECT id FROM decoder WHERE name='one'").fetchone()
     assert (
         pg.execute("""SELECT attname FROM pg_attribute
         WHERE attrelid='event'::regclass AND atttypid='bytea'::regtype AND attname LIKE 'event_key%'""").fetchall()
@@ -337,13 +314,13 @@ def test_replace_reader(postgres):
     before = retained()
     assert [row[3] for row in before] == ["invented 0", "invented 99"]
     for i in range(14):
-        replace_reader(pg, first, reader, [event(i)])
+        publish("first", "one", [event(i)])
         assert current() == [(100000 + i, f"invented {i}", event(i).event_key, 1)]
         assert retained() == before
 
     # A conflicting key fails during insertion, after the old events were removed.
     with pytest.raises(UniqueViolation):
-        replace_reader(pg, first, reader, [event(14), event(99)])
+        publish("first", "one", [event(14), event(99)])
     assert current() == [(100013, "invented 13", event(13).event_key, 1)]
     assert retained() == before
 
@@ -355,12 +332,12 @@ def test_replace_reader(postgres):
         ]
     # A caller publishing several readers can still roll the entire recording back.
     with pytest.raises(UniqueViolation), pg.transaction():
-        replace_reader(pg, first, reader, [event(15)])
+        publish("first", "one", [event(15)])
         assert current() == [(100015, "invented 15", event(15).event_key, 1)]
-        replace_reader(pg, first, other, [event(15)])
+        publish("first", "two", [event(15)])
     assert current() == [(100013, "invented 13", event(13).event_key, 1)]
     assert retained() == before
-    replace_reader(pg, first, reader, [])
+    publish("first", "one", [])
     assert pg.execute("SELECT count(*) FROM event").fetchone() == (2,)
     assert pg.execute("SELECT count(*) FROM batch").fetchone() == (2,)
     assert retained() == before

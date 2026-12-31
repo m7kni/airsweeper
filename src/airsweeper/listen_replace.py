@@ -3,28 +3,12 @@
 import hashlib
 import json
 import re
-from collections.abc import Iterable
 from contextlib import ExitStack, closing
-from dataclasses import dataclass
 from pathlib import Path
 
 from airsweeper import listen_search, listen_store, listen_transcripts
 from airsweeper.harvest import evidence
 from airsweeper.viewer import migrate
-
-
-@dataclass(frozen=True)
-class Event:
-    """Call bodies require boolean observed_encrypted and observed_available."""
-
-    event_key: str
-    protocol: str
-    kind: str
-    utc: str
-    frequency_hz: int
-    body: dict
-    fields: dict
-
 
 _INCOMING = "uid,rid,protocol,reader,version,kind,event_key,t,hz,v,f"
 _PROJECTIONS = {
@@ -110,44 +94,6 @@ def _publish(pg, recording_id, decoders):
             AND NOT EXISTS(SELECT FROM transcript t WHERE t.event_key=r.event_key)
             ON CONFLICT(event_id,part) DO NOTHING""")
     evidence._summarise(pg, recording_id)
-
-
-def replace_reader(pg, recording_id: int, decoder_id: int, events: Iterable[Event]) -> None:
-    """Replace one registered pair, including an empty result, on a dedicated writer session."""
-    with pg.transaction():
-        _prepare(pg)
-        decoder = pg.execute(
-            """SELECT d.name,d.version FROM recording r CROSS JOIN decoder d
-            WHERE r.id=%s AND d.id=%s FOR KEY SHARE""",
-            (recording_id, decoder_id),
-        ).fetchone()
-        if decoder is None:
-            raise ValueError("unknown recording or decoder")
-        with pg.cursor().copy(f"COPY pg_temp.incoming({_INCOMING}) FROM STDIN") as copy:
-            for row in events:
-                if not re.fullmatch("[0-9a-f]{64}", row.event_key):
-                    raise ValueError("invalid event key")
-                if row.kind == "call" and (
-                    not isinstance(row.body.get("observed_encrypted"), bool)
-                    or not isinstance(row.body.get("observed_available"), bool)
-                    or row.body.get("historical_reason") is not None
-                ):
-                    raise ValueError("reader: invalid call observations; reload results")
-                copy.write_row(
-                    (
-                        row.event_key[:32],
-                        recording_id,
-                        row.protocol,
-                        *decoder,
-                        row.kind,
-                        row.event_key,
-                        row.utc,
-                        row.frequency_hz,
-                        json.dumps(row.body, allow_nan=False),
-                        json.dumps(row.fields, allow_nan=False),
-                    )
-                )
-        _publish(pg, recording_id, [decoder_id])
 
 
 def _recording(pg, db, local, owner):

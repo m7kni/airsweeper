@@ -7,7 +7,6 @@ from functools import partial
 
 import pytest
 from psycopg import AsyncConnection, AsyncCursor, AsyncServerCursor
-from psycopg.types.json import Jsonb
 
 from airsweeper import listen_replace, listen_search, listen_store
 from airsweeper.harvest import leases, replica
@@ -20,6 +19,7 @@ from airsweeper.viewer.query.filter import Filter
 from airsweeper.viewer.query.match import Match
 from airsweeper.viewer.query.walk import Clock, Items, Place, bounds
 from airsweeper.viewer.refresh import rules, search_items
+from tests.reader_results import Reading, write_result
 
 pytest_plugins = ["tests.test_listen_search"]
 
@@ -520,7 +520,7 @@ def test_arrived_call_reading_work(postgres) -> None:
     assert work < 1000, "arriving calls read unrelated events"
 
 
-def test_saved_text_load_work(postgres) -> None:
+def test_saved_text_load_work(postgres, tmp_path) -> None:
     pg, _ = postgres
     _monthly(pg)
     # Text from an earlier release, which a load puts back on its call.
@@ -530,33 +530,33 @@ def test_saved_text_load_work(postgres) -> None:
         SELECT k,'invented words',md5(k)::uuid FROM unnest(%s::text[]) k""",
         (keys,),
     )
+    paths = {}
+    for owner, key in zip(("reader", "sealed"), keys, strict=True):
+        recording = {
+            "path": f"/invented/{owner}",
+            "uid": listen_store._key("recording", owner),
+            "start": "2025-01-01T00:00:00Z",
+        }
+        call = Reading(
+            key, "example", "call", "2025-01-01T01:00:00Z", 400000000, {"mp3": "example.mp3"}, {}
+        )
+        paths[owner] = write_result(tmp_path / f"{owner}.db", recording, "example", [call])
+
+    def reader() -> None:
+        listen_replace.replace_sources(
+            pg, "reader", "first", [(paths["reader"], 1, ["example"], tmp_path)], {"example"}, {}
+        )
+
+    def sealed() -> None:
+        listen_search.sync(pg, paths["sealed"], owner="sealed", digest="first", part="events")
+
+    work = {"reader": _event_rows(pg, reader), "sealed": _event_rows(pg, sealed)}
     first, second = [
         rid
         for (rid,) in pg.execute(
-            """INSERT INTO recording(uid,path,start) VALUES
-            (md5('new 1')::uuid,'/invented/new1','2025-01-01Z'),
-            (md5('new 2')::uuid,'/invented/new2','2025-01-01Z') RETURNING id"""
+            "SELECT recording_id FROM harvest_source WHERE source IN ('reader','sealed') ORDER BY source"
         )
     ]
-    body = {"encrypted": 0, "observed_encrypted": False, "observed_available": True}
-
-    def reader() -> None:
-        call = listen_replace.Event(
-            keys[0], "example", "call", "2025-01-01T01:00:00Z", 400000000, body, {}
-        )
-        listen_replace.replace_reader(pg, first, 1, [call])
-
-    def sealed() -> None:
-        listen_replace._prepare(pg)
-        pg.execute(
-            """INSERT INTO pg_temp.incoming(uid,digest,rid,protocol,reader,version,kind,event_key,t,hz,v,f)
-            VALUES(%s,'example',%s,'example','example','1','call',%s,'2025-01-01T01:00:00Z',
-                   400000000,%s,'{}')""",
-            (keys[1][:32], second, keys[1], Jsonb(body)),
-        )
-        listen_search._replace_recording(pg, "example", second, "example", False)
-
-    work = {"reader": _event_rows(pg, reader), "sealed": _event_rows(pg, sealed)}
     assert pg.execute(
         """SELECT e.recording_id,d.text FROM document d JOIN event e ON e.id=d.event_id
         WHERE e.recording_id=ANY(%s) ORDER BY 1""",
