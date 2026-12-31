@@ -22,10 +22,11 @@ EXCLUDED = {"dsd-neo", "ardopcf"}
 VOICE = {"dsd-fme", "dsd-fme-neo", "dsd-pool"}
 TRIMMED = {
     "mbeneo.tgz": "6db1ed930382d3a6c38895060f15fe6ab415af13b8d7b6d6269759750f2ea4f1",
-    "satdump.tgz": "51fe82b8bb4b8fd6abd17ef463008feb6e82943a7bfe0466b0b6ca15b14d4603",
+    "satdump.tgz": "4e01cd47442374d4bb728063a4574fbc802ff20ffc9fd53e338765ca3396d59d",
 }
 # Reject known excluded archives even if renamed or filed as a different input.
 WITHHELD = {
+    "51fe82b8bb4b8fd6abd17ef463008feb6e82943a7bfe0466b0b6ca15b14d4603",  # retained font.ttf
     "cf845e1095d96020b5a36959e76f34336a27b147cfddba7fd308dfcc3e52280f",  # ardop
     "bc62b64672880555ca6e714068fa3efdf21df581e20fe000c65f1697fd6088f6",  # mbeneo
     "a9be4fb45ea71b35a09c3c9a2ca206f89555097d950ee85ac41803cd46c03fd0",  # SatDump
