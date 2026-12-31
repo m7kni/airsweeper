@@ -158,10 +158,10 @@ async def _labels(conn: AsyncConnection, items: list[Record]) -> dict[store.Plac
     if not places or not await store.copy_there(conn):
         return {}
     rows = await conn.execute(
-        """SELECT w.key,w.recording,e.t,e.freq_hz,p.name,e.kind FROM
+        f"""SELECT w.key,w.recording,e.t,e.freq_hz,p.name,e.kind FROM
         unnest(%s::text[],%s::uuid[]) w(key,recording)
         JOIN recording r ON r.uid=w.recording
-        JOIN event e ON e.recording_id=r.id AND e.uid=left(w.key,32)::uuid AND e.event_key=w.key
+        JOIN {store.KEYED_EVENT.format(w="w")}
         LEFT JOIN protocol p ON p.id=e.protocol_id""",
         ([key for key, _ in places], [uid for _, uid in places]),
     )

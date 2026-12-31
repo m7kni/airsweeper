@@ -1,14 +1,15 @@
 """Bound the work of making one recording searchable on a monthly replica."""
 
 import asyncio
+import hashlib
 from datetime import timedelta
 
 import pytest
-from psycopg import AsyncConnection, AsyncCursor
+from psycopg import AsyncConnection, AsyncCursor, AsyncServerCursor
 
 from airsweeper.harvest import leases, replica
-from airsweeper.viewer import export, joined, migrate, paging, receptions
-from airsweeper.viewer.api import calls, messages
+from airsweeper.viewer import embedding, export, joined, migrate, paging, receptions
+from airsweeper.viewer.api import calls, collections, messages, resolve
 from airsweeper.viewer.edits import boundaries, items
 from airsweeper.viewer.query import conversations, search
 from airsweeper.viewer.query import match as matching
@@ -95,11 +96,11 @@ def test_page_edge_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
     assert 0 < work < 500, "page boundaries scanned unrelated events"
 
 
-def _frame_counts(node):
-    if node.get("Relation Name", "").startswith("frame_"):
+def _frame_counts(node, tables=("frame_",)):
+    if node.get("Relation Name", "").startswith(tables):
         yield node["Actual Loops"] * (node["Actual Rows"] + node.get("Rows Removed by Filter", 0))
     for child in node.get("Plans", []):
-        yield from _frame_counts(child)
+        yield from _frame_counts(child, tables)
 
 
 def test_message_window_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -164,22 +165,31 @@ def test_message_preview_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None
     assert scanned and sum(scanned) < 500, "message previews scanned unrelated frames"
 
 
-def _measure_frames(monkeypatch, scanned: dict[str, int], step) -> None:
-    """Add up the frames that each step reads, from the plan of every query on events."""
-    execute = AsyncCursor.execute
+def _measure_events(monkeypatch, scanned: dict[str, int], step) -> None:
+    """Add up the events that each step reads, frames or not, from the plan of every query."""
+    plain, named = AsyncCursor.execute, AsyncServerCursor.execute
 
-    async def measure(cursor, query, *args, **kwargs):
+    async def explain(cursor, query, args, kwargs):
         text = query.decode() if isinstance(query, bytes) else str(query)
         if "event" in text and text.startswith(("SELECT", "WITH")):
             async with cursor.connection.cursor() as probe:
-                explain = f"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {text}".encode()
-                await execute(probe, explain, *args, **kwargs)
+                analyse = f"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {text}".encode()
+                await plain(probe, analyse, *args, **kwargs)
                 row = await probe.fetchone()
                 assert row is not None
                 name = step()
-                scanned[name] = scanned.get(name, 0) + sum(_frame_counts(row[0][0]["Plan"]))
-        return await execute(cursor, query, *args, **kwargs)
+                work = sum(_frame_counts(row[0][0]["Plan"], ("frame_", "hot_event")))
+                scanned[name] = scanned.get(name, 0) + work
 
+    async def measure(cursor, query, *args, **kwargs):
+        await explain(cursor, query, args, kwargs)
+        return await plain(cursor, query, *args, **kwargs)
+
+    async def measure_named(cursor, query, *args, **kwargs):
+        await explain(cursor, query, args, kwargs)
+        return await named(cursor, query, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncServerCursor, "execute", measure_named)
     monkeypatch.setattr(AsyncCursor, "execute", measure)
 
 
@@ -218,7 +228,7 @@ def test_conversation_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
         nonlocal step
         async with await AsyncConnection.connect(dsn.read_text()) as conn:
             await conn.execute("SET search_path=radio,public")
-            _measure_frames(monkeypatch, scanned, lambda: step)
+            _measure_events(monkeypatch, scanned, lambda: step)
             step, cards, after = "list", [], None
             while True:
                 page = await conversations.page(conn, Filter(), after, limit=2)
@@ -279,7 +289,7 @@ def test_list_work_by_id(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
         nonlocal step
         async with await AsyncConnection.connect(dsn.read_text()) as conn:
             await conn.execute("SET search_path=radio,public")
-            _measure_frames(monkeypatch, scanned, lambda: step)
+            _measure_events(monkeypatch, scanned, lambda: step)
             step = "identity"
             who = Filter.read({"identities": [{"id": "example::RARE"}], "kinds": ["frame"]})
             named = (await search.page(conn, who))["items"]
@@ -303,6 +313,60 @@ def test_list_work_by_id(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
     assert chosen
     assert {key for (key,) in heard} == {places[n][0] for n in (1, 300)}
     assert set(scanned) == {"identity", "notes", "export", "receptions"}
+    assert {name: work for name, work in scanned.items() if work >= 500} == {}
+
+
+def test_saved_key_work(postgres, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg, dsn = postgres
+    _monthly(pg)
+    pg.execute(
+        """INSERT INTO document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
+        SELECT id,'message',t,freq_hz,protocol_id,'please bring the invented parcel to door '||sample_start,uid
+        FROM event WHERE kind='message' AND sample_start<=20;
+        ANALYZE document; ANALYZE viewer.item; ANALYZE viewer.edit;""",
+        prepare=False,
+    )
+    places = {
+        sample: (key, recording)
+        for sample, key, recording in pg.execute(
+            """SELECT e.sample_start,e.event_key,r.uid FROM event e JOIN recording r
+            ON r.id=e.recording_id WHERE e.sample_start IN (1,201,6000)"""
+        )
+    }
+    [[passage]] = pg.execute("SELECT id FROM event WHERE sample_start=7 AND kind='message'")
+    digest = hashlib.sha256(b"please bring the invented parcel to door 7").digest()
+    options = {"speech": False, "allowed": ["example"], "model": "example", "dimensions": 3}
+    other = places[1][1]
+    links = [places[1], (places[201][0][:32], places[201][1]), (places[6000][0], other)]
+    scanned: dict[str, int] = {}
+    step = ""
+
+    async def read():
+        nonlocal step
+        async with await AsyncConnection.connect(dsn.read_text()) as conn:
+            await conn.execute("SET search_path=radio,public")
+            _measure_events(monkeypatch, scanned, lambda: step)
+            step = "one passage"
+            one = embedding.passages(conn, options, candidates={digest: passage})
+            texts = [row["text"] async for row in one]
+            step = "all passages"
+            total = len([row["text"] async for row in embedding.passages(conn, options)])
+            step = "resolve"
+            answers = await resolve._resolve(conn, links)
+            step = "labels"
+            asked = [{"key": key, "recording": uid.hex} for key, uid in places.values()]
+            labels = await collections._labels(conn, asked)
+            step = "edited frames"
+            edited = await search._edited_frames(conn, Filter())
+            return texts, total, answers, labels, edited
+
+    texts, total, answers, labels, edited = asyncio.run(read())
+    assert (texts, total) == (["please bring the invented parcel to door 7"], 20)
+    assert [answers[link]["status"] for link in links] == ["current", "current", "moved"]
+    assert [answers[link]["key"] for link in links] == [places[n][0] for n in (1, 201, 6000)]
+    assert set(labels) == set(places.values())
+    assert edited == 2
+    assert set(scanned) >= {"one passage", "all passages", "resolve", "labels", "edited frames"}
     assert {name: work for name, work in scanned.items() if work >= 500} == {}
 
 

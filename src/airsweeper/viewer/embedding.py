@@ -170,12 +170,13 @@ async def passages(
     if recording is not None:
         found.add(f"r.uid={found.value(recording)}")
     if events is not None:
-        found.add(f"e.id=ANY({found.value(events)}::bigint[])")
+        found.add(f"d.event_id=ANY({found.value(events)}::bigint[])")
     distinct = ""
     if candidates is not None:
         # One call can have many readings. Only fetch the exact pairs in this slice.
         ids = found.value(list(candidates.values()))
         digests = found.value(list(candidates))
+        found.add(f"d.event_id=ANY({ids}::bigint[])")
         found.add(f"(e.id,h.digest) IN (SELECT * FROM unnest({ids}::bigint[],{digests}::bytea[]))")
         distinct = "DISTINCT ON (e.id,h.digest)"
     raw = f"""SELECT {distinct} e.event_key,e.id,p.name,r.uid,e.fields,r.path,c.mp3,e.freq_hz,e.t,e.t::date AS day,
@@ -273,7 +274,7 @@ async def ranked(
         # word match to a different reading or to a stripped routing prefix.
         speech = options["speech"] and bool(await refresh.existing(conn, "radio.transcript"))
         check_text = f"""WHERE EXISTS (SELECT {sender.source(speech)}
-            AND e.id=eligible.event AND h.digest=eligible.digest
+            AND d.event_id=eligible.event AND h.digest=eligible.digest
             AND regexp_split_to_array(lower(a.text),'[^[:alnum:]]+') @>
                 array_remove(regexp_split_to_array(lower({terms}),'[^[:alnum:]]+'),''))"""
     groups = f"""eligible AS MATERIALIZED (

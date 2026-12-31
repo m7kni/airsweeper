@@ -472,7 +472,8 @@ async def _term_ids(conn: AsyncConnection, match: Match, *, live: bool) -> list[
         by_row, parties = await _ways(conn, match)
         if by_row:
             parts.append(f"""SELECT c.id FROM viewer_derived.search_item s JOIN recording o ON o.uid=s.recording
-                JOIN event c ON c.recording_id=o.id AND c.uid=s.uid AND c.id=s.event
+                CROSS JOIN LATERAL (SELECT id FROM event
+                    WHERE id=s.event AND recording_id=o.id AND uid=s.uid OFFSET 0) c
                 WHERE {" AND ".join(match.hints)}""")
     if parties:
         numbers = ",".join(map(str, parties))

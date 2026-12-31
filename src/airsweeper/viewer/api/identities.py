@@ -25,6 +25,7 @@ from airsweeper.viewer import ids, paging, refresh
 from airsweeper.viewer.api.changes import tables
 from airsweeper.viewer.api.search import _there
 from airsweeper.viewer.api.summary import _name
+from airsweeper.viewer.edits import store
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
 from airsweeper.viewer.paging import stamp
@@ -171,8 +172,8 @@ class Reader:
         """Frames with an edit of the owner. Every list shows them among the ordinary items."""
         [row] = await _rows(
             self.conn,
-            """SELECT count(*) AS n FROM viewer.item v JOIN recording r ON r.uid=v.recording
-            JOIN event e ON e.recording_id=r.id AND e.uid=left(v.key,32)::uuid AND e.event_key=v.key
+            f"""SELECT count(*) AS n FROM viewer.item v JOIN recording r ON r.uid=v.recording
+            JOIN {store.KEYED_EVENT.format(w="v")}
             WHERE v.kind='frame' AND e.kind='frame' AND e.id<=%(marker)s
                 AND (%(_start)s::timestamptz IS NULL OR e.t>=%(_start)s)
                 AND (%(_end)s::timestamptz IS NULL OR e.t<%(_end)s)

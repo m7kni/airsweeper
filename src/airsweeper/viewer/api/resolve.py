@@ -12,7 +12,7 @@ from starlette.routing import Route
 
 from airsweeper.viewer import ids, refresh
 from airsweeper.viewer.api.changes import body, tables
-from airsweeper.viewer.edits.store import copy_there
+from airsweeper.viewer.edits import store
 from airsweeper.viewer.errors import Problem
 
 _LIMIT = 200
@@ -38,18 +38,18 @@ def _links(asked: dict[str, Any]) -> list[_Link]:
 
 # As in items.place, prefer a direct match in the named recording, then the newest
 # kept link for that pair. Only then consider the same key in other recordings.
-_HISTORY = """UNION ALL
+_HISTORY = f"""UNION ALL
     SELECT DISTINCT k.n,e.event_key,r.uid,false FROM (
         SELECT DISTINCT ON (w.n,h.key) w.n,h.item FROM missing w
         JOIN viewer.known_key h ON h.recording=w.recording AND
             (h.key=w.key OR (length(w.key)=32 AND left(h.key,32)=w.key))
         ORDER BY w.n,h.key,h.link IS NOT NULL,h.link DESC) k
     JOIN viewer.item i ON i.id=k.item JOIN recording r ON r.uid=i.recording
-    JOIN event e ON e.recording_id=r.id AND e.uid=left(i.key,32)::uuid AND e.event_key=i.key"""
+    JOIN {store.KEYED_EVENT.format(w="i")}"""
 
 
 async def _resolve(conn: AsyncConnection, links: list[_Link]) -> dict[_Link, dict[str, Any]]:
-    if not await copy_there(conn):
+    if not await store.copy_there(conn):
         raise Problem("no_copy", "The search copy is not there now.", 503, retry=True)
     history = await refresh.existing(conn, "viewer.known_key", "viewer.item")
     # Calls, messages, frames and signals share the same event table. Take one
@@ -60,8 +60,9 @@ async def _resolve(conn: AsyncConnection, links: list[_Link]) -> dict[_Link, dic
         ), direct AS (
             SELECT w.n,e.event_key,r.uid,true AS present FROM wanted w
             JOIN recording r ON r.uid=w.recording
-            JOIN event e ON e.recording_id=r.id AND e.uid=left(w.key,32)::uuid
-                AND (length(w.key)=32 OR e.event_key=w.key)
+            CROSS JOIN LATERAL (SELECT event_key FROM event
+                WHERE recording_id=r.id AND uid=left(w.key,32)::uuid
+                    AND (length(w.key)=32 OR event_key=w.key) OFFSET 0) e
         ), missing AS (
             SELECT * FROM wanted WHERE n NOT IN (SELECT n FROM direct)
         ), known AS (
@@ -70,7 +71,8 @@ async def _resolve(conn: AsyncConnection, links: list[_Link]) -> dict[_Link, dic
         ), matches AS (
             SELECT * FROM known UNION ALL
             SELECT w.n,e.event_key,r.uid,false FROM missing w
-            JOIN event e ON e.uid=left(w.key,32)::uuid AND (length(w.key)=32 OR e.event_key=w.key)
+            CROSS JOIN LATERAL (SELECT recording_id,event_key FROM event WHERE uid=left(w.key,32)::uuid
+                AND (length(w.key)=32 OR event_key=w.key) OFFSET 0) e
             JOIN recording r ON r.id=e.recording_id WHERE w.n NOT IN (SELECT n FROM known)
         ), choices AS (
             SELECT *,row_number() OVER (PARTITION BY n ORDER BY uid,event_key) AS pos FROM matches
