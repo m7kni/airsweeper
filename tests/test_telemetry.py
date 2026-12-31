@@ -1,6 +1,7 @@
 """Live HTTP receiver, generated workloads and parsed OTLP messages."""
 
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -13,14 +14,21 @@ from airsweeper import telemetry as ot
 
 @pytest.fixture
 def receiver(monkeypatch):
+    with receiving(monkeypatch) as seen:
+        yield seen
+
+
+@contextmanager
+def receiving(monkeypatch, status_for=None):
     seen = []
     for signal in ("TRACES", "METRICS", "LOGS"):
         monkeypatch.delenv(f"OTEL_EXPORTER_OTLP_{signal}_ENDPOINT", raising=False)
 
     class Sink(BaseHTTPRequestHandler):
         def do_POST(self):
-            seen.append((self.path, self.rfile.read(int(self.headers["Content-Length"]))))
-            self.send_response(200)
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            seen.append((self.path, body))
+            self.send_response(200 if status_for is None else status_for(self.path, body))
             self.send_header("Content-Type", "application/x-protobuf")
             self.end_headers()
 

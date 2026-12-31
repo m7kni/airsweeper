@@ -3,12 +3,13 @@
 import json
 import os
 import threading
+from types import SimpleNamespace
 
 import pytest
 from opentelemetry.sdk.metrics.export import MetricExportResult
 
 from airsweeper import job_snapshots
-from tests.test_telemetry import signals
+from tests.test_telemetry import receiving, signals
 
 pytest_plugins = ("tests.test_telemetry",)
 
@@ -111,6 +112,57 @@ def test_retry_after_failure(receiver, tmp_path, monkeypatch):
         assert job_snapshots.main(args) == 1
     assert job_snapshots.main(args) == 0
     assert any(metric.name == "radio.harvest.passes.left" for metric in signals(receiver)[2])
+
+
+def test_relay_retries_snapshots_in_node_order(tmp_path, monkeypatch):
+    monkeypatch.setenv("AIRSWEEPER_HARVEST_METRICS_DIR", str(tmp_path))
+    samples = [
+        ("green", "second", 400),
+        ("green", "first", 100),
+        ("green", "first", 300),
+        ("gold", "first", 200),
+    ]
+    clock = iter(stamp for _, _, stamp in samples)
+    monkeypatch.setattr(job_snapshots, "time", SimpleNamespace(time_ns=clock.__next__))
+    for node, plan, _ in samples:
+        publish(node, plan)
+
+    accepted = []
+    latest = {}
+    reject_oldest = True
+
+    def status_for(endpoint, body):
+        # The processor gauge has a single series per node, shared across plans.
+        (processors,) = (
+            metric
+            for metric in signals([(endpoint, body)])[2]
+            if metric.name == "radio.harvest.processors"
+        )
+        (point,) = processors.gauge.data_points
+        (node,) = (a.value.string_value for a in point.attributes if a.key == "radio.node")
+        stamp = point.time_unix_nano
+        # A non-retryable HTTP status leaves the retry to the next relay invocation.
+        if (reject_oldest and (node, stamp) == ("green", 100)) or stamp <= latest.get(node, 0):
+            return 400
+        latest[node] = stamp
+        accepted.append((node, stamp))
+        return 200
+
+    args = [str(tmp_path), "--node", "green", "--node", "gold"]
+    with receiving(monkeypatch, status_for):
+        assert job_snapshots.main(args) == 1
+        first_accepted = accepted.copy()
+        remaining = sorted(json.loads(path.read_text())["time_ns"] for path in tmp_path.iterdir())
+        reject_oldest = False
+        retry_exit = job_snapshots.main(args)
+
+    assert accepted == [("gold", 200), ("green", 100), ("green", 300), ("green", 400)], (
+        "relay retry did not deliver every snapshot in node order"
+    )
+    assert first_accepted == [("gold", 200)]
+    assert remaining == [100, 300, 400]
+    assert retry_exit == 0
+    assert not list(tmp_path.iterdir())
 
 
 def test_stalled_export_does_not_block_producer(receiver, monkeypatch):
