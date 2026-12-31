@@ -87,6 +87,21 @@ class Child:
     last: float = field(default_factory=time.monotonic)
     tick: float = 0
     windows: int = 0
+    waiting: pass_queue.Sample | None = None
+
+    def observe_helper(self, sample: pass_queue.Sample | None):
+        # The first sample is only a baseline: it can predate this wait.
+        previous, self.waiting = self.waiting, sample
+        if (
+            previous is not None
+            and sample is not None
+            and sample.part == previous.part
+            and sample.generation == previous.generation
+            and sample.tick > previous.tick
+            and sample.age is not None
+            and sample.age >= 0
+        ):
+            self.last = max(self.last, time.monotonic() - sample.age)
 
     def read_clock(self):
         with suppress(FileNotFoundError):
@@ -876,7 +891,14 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, 
                 if (
                     mode != "stop"
                     and (child.paused or not child.stalled(cfg))
-                    and pass_queue.settle(pg, plan, cfg, lease, renew=True)
+                    and pass_queue.settle(
+                        pg,
+                        plan,
+                        cfg,
+                        lease,
+                        renew=True,
+                        tick=child.tick if not child.paused else 0.0,
+                    )
                 ):
                     continue
                 reap(child)
@@ -893,10 +915,11 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, 
         stopping = mode == "stop"
         if child.proc.poll() is None:
             freeze(child, mode == "pause")
+            if cfg.get("_passes") and not stopping:
+                sample = None if child.paused else pass_queue.coordinate(pg, plan, cfg, lease, root)
+                child.observe_helper(sample)
             timeout = not child.paused and child.stalled(cfg)
             if not stopping and not timeout:
-                if cfg.get("_passes") and not child.paused:
-                    pass_queue.coordinate(pg, plan, cfg, lease, root)
                 continue
             reap(child)
         if not reconcile(pg, plan, cfg, root, lease, readers):
@@ -1007,9 +1030,11 @@ def run(cfg, plan, entries):
                         from .changeover import work_entries
 
                         entries = work_entries(pg, plan, entries)
-                        cfg["_passes"] = bool(
-                            pg.execute("SELECT to_regclass('radio.harvest_pass')").fetchone()[0]
-                        )
+                        # Older queues lack a fenced progress channel. Leave
+                        # their recording workers independent until a new seed.
+                        cfg["_passes"] = pg.execute("""SELECT count(*)=2 FROM pg_attribute
+                            WHERE attrelid=to_regclass('radio.harvest_pass') AND NOT attisdropped
+                            AND attname IN ('work_tick','advanced_at')""").fetchone()[0]
                     pg.execute("SELECT 1")
                     now = time.monotonic()
                     if now - last >= cfg["lease_seconds"]:

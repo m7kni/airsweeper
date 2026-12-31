@@ -40,6 +40,9 @@ CREATE TABLE IF NOT EXISTS radio.harvest_pass(
  FOREIGN KEY(plan,ordinal) REFERENCES radio.harvest_job ON DELETE CASCADE,
  CHECK ((state='running')=(expires IS NOT NULL)),
  CHECK ((artifact IS NULL)=(digest IS NULL)));
+ALTER TABLE radio.harvest_pass
+ ADD COLUMN IF NOT EXISTS work_tick double precision NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS advanced_at timestamptz;
 CREATE INDEX IF NOT EXISTS harvest_available ON radio.harvest_job(plan,ordinal)
  WHERE state IN ('ready','running');
 CREATE INDEX IF NOT EXISTS harvest_load ON radio.harvest_job(plan,ordinal)

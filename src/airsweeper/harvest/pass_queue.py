@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 
 from . import leases, progress
@@ -15,6 +16,16 @@ class Helper(leases.Lease):
     generation: int
     source: str
     settings: str
+
+
+@dataclass(frozen=True)
+class Sample:
+    """Compare ticks only within one helper lifetime, never across node clocks."""
+
+    part: int
+    generation: int
+    tick: float
+    age: float | None
 
 
 def profile(cfg):
@@ -75,13 +86,18 @@ def coordinate(pg, plan, cfg, lease, root):
                 (*identity, i - 1),
             )
         row = pg.execute(
-            """SELECT state,expires>clock_timestamp(),artifact,generation,digest
-            FROM radio.harvest_pass WHERE plan=%s AND ordinal=%s AND parent=%s AND part=%s
-            FOR UPDATE""",
+            """SELECT state,expires>clock_timestamp(),artifact,generation,digest,work_tick,
+                extract(epoch FROM clock_timestamp()-advanced_at)::float8,
+                NOT EXISTS (SELECT 1 FROM radio.harvest_control c WHERE c.plan=p.plan
+                    AND c.node IN ('',p.node) AND c.mode IN ('pause','stop'))
+            FROM radio.harvest_pass p WHERE plan=%s AND ordinal=%s AND parent=%s AND part=%s
+            FOR UPDATE OF p""",
             (*identity, i),
         ).fetchone()
-        if not row or (row[0] == "running" and row[1]):
+        if not row:
             return
+        if row[0] == "running" and row[1]:
+            return Sample(i, row[3], row[5], row[6]) if row[7] else None
         if row[0] != "done":
             pg.execute(
                 """UPDATE radio.harvest_pass SET state='parent',node=NULL,expires=NULL
@@ -126,15 +142,19 @@ def claim(pg, plan, cfg, active, takeover):
             return None
         generation = pg.execute(
             """UPDATE radio.harvest_pass SET generation=generation+1,
-            state='running',node=%s,expires=clock_timestamp()+%s*interval '1 second'
+            state='running',node=%s,expires=clock_timestamp()+%s*interval '1 second',
+            work_tick=0,advanced_at=NULL
             WHERE plan=%s AND ordinal=%s AND part=%s RETURNING generation""",
             (node, cfg["lease_seconds"], plan, row[0], row[4]),
         ).fetchone()[0]
         return Helper(*row[:5], generation, *row[5:])
 
 
-def settle(pg, plan, cfg, lease, *, renew=False, digest=None):
+def settle(pg, plan, cfg, lease, *, renew=False, digest=None, tick=0.0):
     """A failed helper returns its bank to the parent, not an unbounded retry loop."""
+    # A late renewal can retain ownership but must not revive stale progress.
+    if not renew or not math.isfinite(tick) or tick <= 0:
+        tick = 0.0
     with pg.transaction():
         if not pg.execute(
             """SELECT 1 FROM radio.harvest_job WHERE plan=%s AND ordinal=%s
@@ -145,11 +165,16 @@ def settle(pg, plan, cfg, lease, *, renew=False, digest=None):
         return bool(
             pg.execute(
                 """UPDATE radio.harvest_pass SET state=%s,
+            advanced_at=CASE WHEN expires<=clock_timestamp() THEN NULL
+                WHEN %s>work_tick THEN clock_timestamp() ELSE advanced_at END,
+            work_tick=greatest(work_tick,%s),
             expires=CASE WHEN %s THEN clock_timestamp()+%s*interval '1 second' END,
             artifact=%s,digest=%s WHERE plan=%s AND ordinal=%s AND parent=%s AND part=%s
             AND generation=%s AND node=%s AND state='running' """,
                 (
                     "running" if renew else "done" if digest else "parent",
+                    tick,
+                    tick,
                     renew,
                     cfg["lease_seconds"],
                     lease.attempt if digest else None,

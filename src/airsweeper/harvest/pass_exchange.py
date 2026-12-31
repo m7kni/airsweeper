@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import bundles, checkpoint, progress
+from . import bundles, checkpoint, decode, progress
 
 
 def location(target, attempt, part, generation):
@@ -20,6 +20,16 @@ def location(target, attempt, part, generation):
 
 def _identity(staging):
     return progress.read(staging / "settings.json")["key"]
+
+
+def _digest(stream):
+    # A large shared-folder readback can take longer than the idle budget.
+    # Account for completed chunks, never time spent waiting for the next one.
+    digest = hashlib.sha256()
+    while chunk := stream.read(1 << 20):
+        digest.update(chunk)
+        decode.completed(window=False)
+    return digest.hexdigest()
 
 
 def publish(root, staging, work, rows, seconds, neighbours, source):
@@ -54,7 +64,7 @@ def publish(root, staging, work, rows, seconds, neighbours, source):
             for (tune, first), trace in neighbours.traces.items():
                 archive.writestr(f"trace/{tunes[tune]}/{first}", memoryview(trace))
         out.seek(0)
-        digest = hashlib.file_digest(out, "sha256").hexdigest()
+        digest = _digest(out)
         out.seek(0)
         with tempfile.NamedTemporaryFile(dir=dest.parent) as upload:
             while chunk := out.read(1 << 20):
@@ -63,10 +73,12 @@ def publish(root, staging, work, rows, seconds, neighbours, source):
                 ] + len(chunk):
                     raise OSError("pass disk floor")
                 upload.write(chunk)
+                decode.completed(window=False)
             upload.flush()
             os.fsync(upload.fileno())
-            if bundles.sha(Path(upload.name)) != digest:
-                raise ValueError("pass digest mismatch")
+            with Path(upload.name).open("rb") as readback:
+                if _digest(readback) != digest:
+                    raise ValueError("pass digest mismatch")
             # Exclusive creation, never replace a previous generation.
             os.link(upload.name, dest)
             bundles.sync_folder(dest.parent)
@@ -104,8 +116,9 @@ def receive(root, staging, work, index, total, source, neighbours, saved):
                 ):
                     raise OSError("pass disk floor")
                 copy.write(chunk)
+                decode.completed(window=False)
         copy.seek(0)
-        if hashlib.file_digest(copy, "sha256").hexdigest() != answer["digest"]:
+        if _digest(copy) != answer["digest"]:
             raise ValueError("pass digest mismatch")
         with zipfile.ZipFile(copy) as archive:
             key, actual, part, seconds = json.loads(archive.read("identity"))
@@ -122,7 +135,9 @@ def receive(root, staging, work, index, total, source, neighbours, saved):
                     folder = staging / "audio"
                     folder.mkdir(mode=0o700, exist_ok=True)
                     with tempfile.NamedTemporaryFile(dir=folder) as tmp, archive.open(item) as src:
-                        shutil.copyfileobj(src, tmp)
+                        while chunk := src.read(1 << 20):
+                            tmp.write(chunk)
+                            decode.completed(window=False)
                         tmp.flush()
                         try:
                             os.link(tmp.name, folder / name)
