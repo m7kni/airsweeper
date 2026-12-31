@@ -9,7 +9,6 @@ import pytest
 
 from airsweeper import record, satellite_passes_cli, sigmf
 from airsweeper.config import Config, ConfigError, PassPlan, Radio, Storage
-from airsweeper.plan import Slice
 from airsweeper.reductions import Reductions
 from airsweeper.satellite_passes import Downlink, Pass
 from airsweeper.sources.base import Capture, RadioInfo
@@ -18,7 +17,15 @@ from airsweeper.synth.interference import carrier
 
 RADIO = Radio("bench", "sdrplay", bias_t=False)
 INFO = RadioInfo(
-    "sdrplay", 1_000_000, 500_000_000, (96_000,), 0.8, (), "ci16_le", 8192, rsp_model="RSPduo"
+    "sdrplay",
+    1_000_000,
+    500_000_000,
+    (384_000, 96_000),
+    0.8,
+    (),
+    "ci16_le",
+    8192,
+    rsp_model="RSPduo",
 )
 START = datetime(2025, 1, 1, tzinfo=UTC)
 
@@ -57,17 +64,18 @@ class Receiver:
 @pytest.mark.parametrize(("hz", "first"), [(55_000_000, 4), (65_000_000, 6)])
 def test_probe_rejects_overload_without_clipping(tmp_path: Path, hz: int, first: int) -> None:
     source = Receiver()
-    item = Slice("bench", hz, 96_000, 76_800)
-    choice = record.choose_gain(source, INFO, item, tmp_path / "probe")
-    assert choice == Reductions(2, 40)
+    sweep(tmp_path, source, RADIO, mhz=hz / 1e6)
+    assert source.choices[-2:] == [Reductions(2, 40)] * 2
     assert source.choices[0] == Reductions(first, 40)
     assert Reductions(0, 50) in source.choices
-    assert len(source.choices) <= 6
-    assert not list(tmp_path.iterdir())
+    assert len(source.choices) <= 6 + 2
+    assert not list(Folder(tmp_path).recordings.glob("*.part"))
 
 
-def sweep(tmp_path: Path, source: Receiver, radio: Radio, gain: str | float = "") -> None:
-    plan = PassPlan("short", ((65, 65.01),), 0.1, visits=2, gain=gain)
+def sweep(
+    tmp_path: Path, source: Receiver, radio: Radio, gain: str | float = "", mhz: float = 65
+) -> None:
+    plan = PassPlan("short", ((mhz, mhz + 0.01),), 0.1, visits=2, gain=gain)
     job = record.Recorder(
         Folder(tmp_path), Config(storage=Storage(reserve_gb=0)), radio, [(radio, INFO)], source
     )
