@@ -233,7 +233,15 @@ async def _upgrade(
             start_worker()
     except (OSError, ValueError, psycopg.Error, Problem) as error:
         report("failed")
-        log.error("check upgrade settings, disk and migration history (%s)", type(error).__name__)
+        if isinstance(error, migrate.UntrackedCopy):
+            log.error(
+                "no verified search history: follow the separate import in the viewer deployment "
+                "guide; use a new database and reload saved results or recordings"
+            )
+        else:
+            log.error(
+                "check upgrade settings, disk and migration history (%s)", type(error).__name__
+            )
         return False
     report("applied" if changed else "current")
     return True

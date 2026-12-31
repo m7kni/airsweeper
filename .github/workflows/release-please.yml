@@ -74,12 +74,16 @@ jobs:
           CREATED_SHA: ${{ steps.release.outputs.sha }}
           CREATED_TAG: ${{ steps.release.outputs.tag_name }}
         run: |
-          if [ "$CREATED_SHA" = "$GITHUB_SHA" ]; then
-            tag=$CREATED_TAG
-          else
-            tag=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=1" \
-              --jq '.[] | select(.draft == false and .target_commitish == env.GITHUB_SHA) | .tag_name')
-          fi
+          set -o pipefail
+          # Check draft status even for a newly created tag. Source-only releases
+          # can precede the tested version, so search across pages in API order.
+          tag=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -sr '
+              [.[][] | select(.draft == false and (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+\\z")))]
+              | first(.[] | select(env.CREATED_SHA == env.GITHUB_SHA and .tag_name == env.CREATED_TAG) | .tag_name)
+                // first(.[] | select(.target_commitish == env.GITHUB_SHA) | .tag_name)
+                // ""
+            ')
           echo "name=$tag" >> "$GITHUB_OUTPUT"
   publish:
     needs: release-please

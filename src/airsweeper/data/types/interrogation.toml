@@ -1,0 +1,7 @@
+[legacy-interrogation]
+label = "1030 MHz legacy interrogation"
+kind = "signal"
+parent = "aviation"
+told_by = "timing"
+timing = true
+description = "Secondary surveillance radar. The sweep measures repeated legacy Mode A/C pulse triplets, not replies or aircraft identities."
