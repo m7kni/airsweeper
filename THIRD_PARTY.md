@@ -82,13 +82,14 @@ The viewer ships the unmodified main and worker modules from [MapLibre GL JS 6.2
 ## Optional decoder bundle
 
 The [decoder notices and source map](deploy/decoder-sources/notices/README.md)
-cover candidate set `20261231-6` for amd64 and arm64, not a published image.
+cover candidate set `20261231-7` for amd64 and arm64, not a published image.
 It uses an Ubuntu runtime separate from the Debian base above. Its `rtl_433`
 replaces the Debian program in this set. Its GPL video build of FFmpeg is
-separate from the audio build. The map records the patched voice programs,
-the two exclusions (`ardopcf` and `dsd-neo`) and outstanding checks on the
-notices and sources. Do not treat the base image's source archive as the
-source for this set.
+separate from the audio build. SatDump uses Debian's plain Roboto Medium
+(Apache 2.0), not the patched font in upstream's archive. The map records the
+patched voice programs, the two exclusions (`ardopcf` and `dsd-neo`) and
+outstanding checks on the notices and sources. Do not treat the base image's
+source archive as the source for this set.
 
 ## Decoders supplied by the operator
 
