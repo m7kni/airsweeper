@@ -83,14 +83,17 @@ export async function listenTo(radio, slot = 0) {
   archive.pause();
   const context = new AudioContext({ latencyHint: "interactive" });
   const label = slot ? `${radio} VFO 2` : radio;
-  const t = { label, context, gain: context.createGain(), pan: context.createStereoPanner(), muted: false };
+  const pans = [context.createStereoPanner(), context.createStereoPanner()];
+  const t = { label, context, gain: context.createGain(), muted: false };
   tracks.set(id, t);
   t.mute = button("Mute", () => { t.muted = !t.muted; volumes(); }, { cls: "small" });
   t.solo = button("Solo", () => { solo = solo === t ? null : t; volumes(); }, { cls: "small" });
   t.stop = button(`Stop ${label} audio`, () => stop(radio, slot), { cls: "small" });
   t.row = h("div", { class: "acts", role: "group", "aria-label": `Live ${label}` }, h("b", {}, `Live ${label}`),
     t.mute, t.solo, h("input", { type: "range", min: -1, max: 1, step: 0.05, value: 0, "aria-label": `Pan ${label}`,
-      on: { input: ({ target }) => t.pan.pan.setTargetAtTime(Number(target.value), context.currentTime, 0.01) } }),
+      on: { input: ({ target }) => {
+        for (const { pan } of pans) pan.setTargetAtTime(Number(target.value), context.currentTime, 0.01);
+      } } }),
     t.stop);
   dock.append(t.row);
   volumes();
@@ -103,8 +106,10 @@ export async function listenTo(radio, slot = 0) {
     await context.resume();
     await context.audioWorklet.addModule(new URL("./live-pcm.js", import.meta.url));
     if (tracks.get(id) !== t) return;
-    t.node = new AudioWorkletNode(context, "live-pcm", { numberOfInputs: 0, outputChannelCount: [1] });
-    t.node.connect(t.gain).connect(t.pan).connect(context.destination);
+    // Keep mono on its original pan law; an upmixed stereo signal pans differently.
+    t.node = new AudioWorkletNode(context, "live-pcm", { numberOfInputs: 0, numberOfOutputs: 2, outputChannelCount: [1, 2] });
+    pans.forEach((pan, output) => t.node.connect(pan, output).connect(t.gain));
+    t.gain.connect(context.destination);
     t.node.onprocessorerror = lost;
     t.node.port.onmessage = ({ data }) => {
       t.row.dataset.rendered = data.frame;
@@ -112,9 +117,9 @@ export async function listenTo(radio, slot = 0) {
       t.row.dataset.gain = t.gain.gain.value.toFixed(2);
       if (!t.playing) { t.playing = true; notify(); }
     };
-    t.socket = socketFor(`/live/radios/${encodeURIComponent(radio)}/audio`);
+    t.socket = socketFor(`/live/radios/${encodeURIComponent(radio)}/audio?stereo=1`);
     t.socket.onmessage = ({ data }) => {
-      if (new DataView(data).getUint8(0) === slot) t.node.port.postMessage(data, [data]);
+      if ((new DataView(data).getUint8(0) & 0x7f) === slot) t.node.port.postMessage(data, [data]);
     };
     t.socket.onclose = lost;
   } catch { lost(); }
