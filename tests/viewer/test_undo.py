@@ -3,14 +3,10 @@
 from __future__ import annotations
 
 from typing import Any
-from uuid import UUID
 
-import pytest
 from starlette.testclient import TestClient
 
-from airsweeper.viewer import ids
 from airsweeper.viewer.edits import items
-from airsweeper.viewer.errors import Problem
 from tests.viewer.test_edits import World, change, nine, world
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -204,35 +200,37 @@ def test_undo_while_the_search_copy_is_away(world: World) -> None:
     assert world.edits() == [("note", "", "mine", "invented 1")]
 
 
-def test_the_list_can_undo_and_remove_on_an_item_that_is_gone(world: World) -> None:
-    keys = nine(world)
+def test_review_and_note_removal_respect_the_list_and_current_value(world: World) -> None:
+    key = nine(world)[1]
     client = world.browser()
-    change(client, "note", "first", keys[1])
-    second = change(client, "note", "second", keys[1], was="first")
-    batch = change(client, "tag", True, *keys, tag="wrong")
-    shown = client.get(f"/api/v1/changes/{second['id']}").json()["changes"][0]["item"]
-    where = ids.recording(shown["recording"])
+    change(client, "note", "first", key)
+    second = change(client, "note", "second", key, was="first")
+    item = second["changes"][0]["item"]
+    path = "/api/v1/edits/review"
 
-    def undo(made: dict[str, Any]) -> None:
-        world.run(lambda conn: items.undo(conn, keys[1], where, UUID(made["id"])))
+    def refuse_keep() -> None:
+        reply = client.post(
+            path, json={"item": {"key": key, "recording": item["recording"]}, "action": "keep"}
+        )
+        assert reply.status_code == 404, reply.text
+        assert reply.json()["error"]["code"] == "no_item"
 
-    def remove(was: Any) -> None:
-        world.run(lambda conn: items.remove(conn, keys[1], where, "note", was=was))
-
-    # While the item is there, the list has no say.
-    with pytest.raises(Problem, match="not on the list"):
-        undo(second)
+    refuse_keep()  # An item still in the search copy is not on the list.
     moved(world, "2", -1)
-    undo(second)
-    undo(batch)
-    [listed] = world.run(items.look)
-    assert [(e["kind"], e["value"]) for e in listed["edits"]] == [("note", "first")]
-    assert len(world.tagged("wrong")) == 8
-    with pytest.raises(Problem, match="another window"):
-        remove("second")
-    remove("first")
-    assert world.run(items.look) == []
-    assert [row for row in world.edits() if row[0] == "note"] == []
-    # With no edit left it is off the list, and nothing can be written until the item is back.
-    with pytest.raises(Problem, match="not on the list"):
-        undo(second)
+    world.run(items.relink)
+    [listed] = client.get(path).json()["items"]
+    assert (listed["key"], listed["edits"]) == (key, ["note"])
+    refused = change(client, "note", None, key, was="second", status=404)
+    assert refused["error"]["code"] == "no_item"
+    assert world.edits() == [("note", "", "second", None)]
+
+    moved(world, "3", 1)
+    stale = change(client, "note", None, key, was="first", status=409)["error"]
+    assert (stale["code"], stale["current"]) == ("changed_meanwhile", "second")
+    change(client, "note", None, key, was="second")
+    moved(world, "4", -1)
+    world.run(items.relink)
+    # Even a missing item is off the list if it has no edit left to review.
+    assert client.get(path).json()["items"] == []
+    refuse_keep()
+    assert world.edits() == []

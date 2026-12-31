@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from airsweeper import diagnostics
+from airsweeper.decoder_programs import HARVEST_POOL_VARIABLE
 from airsweeper.listen.decoder import Dsd
 
 
@@ -103,7 +104,7 @@ def decoder_pool(path: Path | None, *, forward_program: bool = False) -> Generat
     if path is None:
         yield None
         return
-    option = "AIRSWEEPER_HARVEST_DECODER_POOL" if forward_program else "--decoder-pool"
+    option = HARVEST_POOL_VARIABLE if forward_program else "--decoder-pool"
     if not sys.platform.startswith("linux"):
         raise ValueError(f"{option} requires Linux")
     path = path.resolve()

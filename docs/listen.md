@@ -27,6 +27,21 @@ airsweeper listen 440 440.025 --in archive --in cuts --out channel-audio \
 
 The first command looks in the recordings under `--data` or `AIRSWEEPER_DATA` and writes MP3s under `calls`. The second command also searches two folders and restricts the input interval. Give the UTC offset in both times. The end is exclusive.
 
+## Check installed decoder programs
+
+Run `airsweeper decoder-programs` inside the installation you want to check, or
+add `--json` for a scripted check. It lists the machine architecture, exact
+program names, which programs are present and which readers can use each one.
+It does not open a radio or a recording. A missing program does not make the
+command fail. Some readers have a fallback or only use a program when you
+select an option.
+
+A version comes from a local version probe or a `PROGRAM.version` file beside
+the selected executable. `unknown` (JSON `null`) means no version was found. A
+present program is not proof that it can decode: it may need compatible
+libraries, a particular file interface or additional configuration. The
+listing does not change which decoder a reader selects.
+
 ## Check a broadcast block offline
 
 Use `airsweeper listen station MODE --rate-hz RATE FILE` on one centred block of

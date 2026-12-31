@@ -9,6 +9,10 @@ dialog.saved-drawer { margin-right: 0; height: 100dvh; max-height: 100dvh; }
 .rail-links { overflow: auto; padding: 4px 10px 90px; scroll-padding-block: 4px; }
 #side .rail-toggle { width: 100%; justify-content: start; }
 .rail-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--good); }
+@media (forced-colors: active) {
+  /* The Canvas border separates the dot from the current link's outline in the rail. */
+  .rail-dot { forced-color-adjust: none; background: CanvasText; border: 1px solid Canvas; }
+}
 
 /* Phones keep their labelled drawer, even after a desktop width was saved. */
 body.rail { --side-width: 56px; }

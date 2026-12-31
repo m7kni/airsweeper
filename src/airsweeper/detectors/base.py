@@ -9,14 +9,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from shutil import which
 from typing import TYPE_CHECKING, Literal, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
 from scipy import signal
 
-from airsweeper import diagnostics
+from airsweeper import decoder_programs, diagnostics
 from airsweeper.channel import Channel
 from airsweeper.diagnostics import run_program
 from airsweeper.model import Candidate, Certainty, Evidence, Fact
@@ -64,7 +63,7 @@ def run_tool(argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> b
     Returns at most 4 MB of what it printed. Nothing it prints is ever logged, because it may hold messages.
     """
     program = argv[0]
-    if which(program) is None:
+    if decoder_programs.find(program) is None:
         diagnostics.log("skip", "MissingTool")
         raise ToolError(program, "missing")
     with tempfile.TemporaryDirectory(prefix="airsweeper-") as folder:
