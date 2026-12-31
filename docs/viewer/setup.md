@@ -56,6 +56,29 @@ Running `airsweeper agent --synthetic` with both `--control-dsn-file` and `--spo
 invented calls to the database named in the connection file. Never give it the connection
 file for your real search copy. Use a separate private spool directory for each test slot.
 
+### Control an Airspy from Operations
+
+After the loader creates the `control` schema, the agent's database role needs
+schema usage and select, insert and update on `control.agent`. A separate viewer
+editor needs schema usage, select on that table and update on its `mode` and
+`revision` columns. Use a private connection file for the agent.
+
+Configure an Airspy with `rate_hz` of at least 1000000 and antenna power off.
+Choose frequencies you may receive at the centre and 48000 and 96000 Hz above it.
+Then start the agent with the radio data folder and a separate positive slot:
+
+```sh
+airsweeper agent --data /srv/airsweeper --configured --radio roof \
+  --control-dsn-file /private/control.dsn --slot 1 --centre-hz 100000000
+```
+
+In **Recordings**, open **Operations**. Pin holds the first centre and Resume
+cycles through all three. The viewer cannot choose other frequencies. The agent
+discards samples and does not accept `--spool` in this mode. A planned recording
+takes priority. Restart the agent after it yields the receiver or reports a
+connection or input failure. The assignment path was tested with an invented
+Airspy input, not hardware.
+
 ## Browse saved results
 
 Open `http://127.0.0.1:8090/` in a desktop browser. Under **Messages and data**, choose **Sensors** or **Meters** to compare devices and open their readings. Choose **Packets** to inspect individual packets and their checks. To see all the roles of [one radio or device](identities.md), open its identity instead. To follow a saved channel or talkgroup down to its frames, see [Trunked radio](trunked.md).

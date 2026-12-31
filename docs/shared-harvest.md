@@ -42,6 +42,7 @@ docker compose up -d one
 
 Fix any [check failures](operations.md#check-a-shared-harvest-node) before
 seeding. Seed once. The queue starts paused. Keep the plan unchanged.
+For slow mounted inputs, you can [stage recordings on local disk](operations.md#stage-recordings-on-local-disk).
 
 ## Add the second worker
 

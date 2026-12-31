@@ -128,7 +128,27 @@ recording rather than reporting silence. Neither changes the samples to make
 them fit. Check the exporting program's scale and correct the metadata on a copy
 before trying again. Integer recordings keep their declared scales.
 
+## Export a survey for review
+
+You can preview band counts from a local `catalogue.db` without changing it.
+Use the installed Python environment:
+
+```sh
+python -m airsweeper.survey_export catalogue.db
+python -m airsweeper.survey_export catalogue.db --output survey.html
+```
+
+The preview shows the first 10 occupied 1 MHz bands. The new HTML file contains
+all occupied bands and their signal counts, without exact frequencies, times,
+positions, identities, messages or media. Counts can still reveal activity in a
+band. Open the file and review it before sharing. The command refuses an
+unreviewed catalogue schema or an existing output file. These exports were
+checked with invented catalogues.
+
 ## Check local radios and recordings
+
+For repeated recording and delivery to shared storage, see the
+[continuous recorder](telemetry.md#check-continuous-recording).
 
 After `just setup`, run `just hil-check CONFIG` with a private configuration file.
 The check opens each configured idle radio and compares its advertised rates with
@@ -899,6 +919,25 @@ A node with an `input` hook takes uploads in order of estimated work per byte.
 The hook runs on that node for both scan and read. Cache the upload there to avoid
 copying it twice. The hook must accept a discovery row without a channel list.
 The pre-flight check cannot inspect files the hook has not fetched yet.
+
+### Stage recordings on local disk
+
+For slow mounted inputs, add these optional settings to the worker's node JSON.
+Use a local directory owned by the worker with no group or other access. Keep it
+separate from the source recordings.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `stage_dir` | unset | Absolute path without `..` for the private staging cache. Do not combine it with an `input` hook. |
+| `stage_floor_bytes` | `floor_bytes` | Free bytes to leave on the staging filesystem. |
+| `stage_read_ahead` | `true` | Copy one eligible recording ahead while a reader is active. Set to `false` for on-demand copying. |
+
+Workers share the existing `copy_slots` limit. Each SigMF pair is copied and
+verified before use. A verified pair can be reused after a restart and evicted
+when space is needed and no reader holds it. Original paths still identify the
+results. The source files are not removed. If staging reports `staging disk floor`,
+free space or adjust the floor before retrying. Staging was checked with synthetic
+recordings.
 
 ## Check a shared harvest node
 

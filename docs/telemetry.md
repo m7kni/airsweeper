@@ -95,7 +95,7 @@ python -m airsweeper.continuous --data "$work" --destination "$work/out" \
   --watch 100000000 0.5 --watch 110000000 1 --passes 2
 ```
 
-Expect four compressed pairs. Each watch gives the centre in Hz and the duration in seconds. Omit `--passes` to repeat until stopped. Set a free space reserve before recording for long periods. The storage limits apply separately to local recordings and the destination. Use a dedicated local data folder and an existing destination that supports hard links and directory sync.
+Expect four compressed pairs. Each watch gives the centre in Hz and the duration in seconds. Omit `--passes` to repeat until stopped. Use only synthetic radios or Airspy receivers with antenna power off, and set a numeric gain and sample rate for each radio. Set a free space reserve before recording for long periods. The storage limits apply separately to local recordings and the destination. Use a dedicated local data folder and an existing destination that supports hard links and directory sync.
 
 The recorder verifies the samples before publishing the description. It removes its own local pair only after verifying the destination. If the destination is unavailable, the recorder keeps completed pairs locally until the local limit stops capture. Run the same command with `--passes 0` to retry delivery without recording. Keep the `continuous` folder and its receipts together. If a receipt is missing or the recording changed, the recorder stops rather than taking ownership. Preserve the files for inspection.
 
@@ -211,7 +211,7 @@ Program names match the `radio.program` label. In the table, **SDK** means any p
 | `radio.job.lost` | events | SDK | Telemetry events lost in the airsweeper dispatcher. |
 | `radio.job.lost.samples` | samples | Continuous recorder | Samples the receivers reported lost since startup. Excludes gaps of unknown length. |
 | `radio.job.memory` | bytes | SDK on Linux | Resident memory of the process. |
-| `radio.job.paused` | flag (0 or 1) | Local and shared harvest | 1 when paused, otherwise 0. |
+| `radio.job.paused` | flag (0 or 1) | Local and shared harvest, continuous recorder | 1 when paused, otherwise 0. The continuous recorder pauses when local storage limits prevent another dwell. |
 | `radio.job.temperature` | degrees Celsius | Continuous recorder | Last successful reading from the configured temperature sensor. |
 | `radio.job.phase` | jobs | SDK | Number of live jobs by phase. Idle is reported as one when there are no live jobs. |
 | `radio.job.publish.bytes` | bytes | Shared harvest | Recorded transfer to shared storage for this node's work. Not charted: the plan total does not show when an accepted result is stuck waiting to load. |
