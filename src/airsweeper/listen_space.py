@@ -16,10 +16,10 @@ NAME = "listen_space"
 VERSION = 4
 MODES = ("orbcomm", "inmarsat-c", "iridium", "sat-telemetry", "lrpt", "hrpt")
 
-# gr_satellites and SatDump sometimes stop working without exiting. Offline, SatDump
-# needs a minute even for a short input, so do not shorten the limit for one try.
+# A stalled tool may leave no diagnostic. Keep a time limit for those runs.
 _TRY_SECONDS = 150
 _TRIES = 6
+_GNU_RADIO_BLOCK_ERROR = b"thread_body_wrapper :error: ERROR thread["
 # iridium-extractor reserved 7.5 GiB on 24 processors, whatever its arenas and threads.
 _MEMORY_GIB = {"iridium-extractor": 16}
 
@@ -55,19 +55,36 @@ def _clear(work, keep):
             path.unlink()
 
 
+def _offline_settings(program, work):
+    if program == "gr_satellites":
+        # Use the config file so the tool never has to parse a submit override.
+        path = work / ".gr_satellites" / "config.ini"
+        text = "[Groundstation]\nsubmit_tlm = false\n"
+    elif program == "satdump":
+        # SatDump 2.0 waits for its background orbital data retries before exiting.
+        path = work / ".config" / "satdump" / "settings.json"
+        text = json.dumps({"satdump_general": {"kepler_update_interval": {"value": "Never"}}})
+    else:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
 def _run(args, work, data=None):
     """Run one tool, starting it again only after a timeout. Every other failure is final."""
+    program = args[0]
     keep = {path.name for path in work.iterdir()}
     for left in reversed(range(_TRIES)):
         try:
+            _offline_settings(program, work)
             done = capture(
                 args,
                 cwd=work,
                 input=data,
                 timeout=_TRY_SECONDS,
                 restarted=left < _TRIES - 1,
-                memory_gib=_MEMORY_GIB.get(args[0], 4),
-                GR_SATELLITES_SUBMIT_TLM="no",
+                memory_gib=_MEMORY_GIB.get(program, 4),
+                fatal_output=_GNU_RADIO_BLOCK_ERROR if program == "gr_satellites" else b"",
                 # GNU Radio runs a thread per block. Without these, the address space it
                 # reserves grows with the processors until a thread cannot start, and
                 # then the tool can wait for that thread for ever.
