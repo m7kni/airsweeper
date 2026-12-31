@@ -14,7 +14,7 @@ import pytest
 
 from airsweeper import listen_space, satellite_passes, sigmf, sources
 from airsweeper.cli import main as harvest_cli
-from airsweeper.config import Radio
+from airsweeper.config import ConfigError, Radio, load
 from airsweeper.satellite_passes_cli import main
 from airsweeper.sources import lock
 from airsweeper.sources.base import Capture, RadioInfo
@@ -229,8 +229,14 @@ def test_receive_avoids_existing_plan_and_forces_airspy_power_off(
         '[[radio]]\nlabel="reserved"\ndriver="airspy"\nserial="a1"\n'
         '[[radio]]\nlabel="unsupported"\ndriver="sdrplay"\nsoapy_driver="sdrplay"\n'
         'allowed_drivers=["sdrplay"]\n'
-        '[[radio]]\nlabel="free"\ndriver="airspy"\nserial="b2"\nbias_t=true\n'
+        '[[radio]]\nlabel="free"\ndriver="airspy"\nserial="b2"\n'
     )
+    # Power requests are refused before a pass can select a receiver. With no
+    # setting, reception must still explicitly turn power off at the driver.
+    powered = tmp_path / "powered.toml"
+    powered.write_text(config.read_text() + "bias_t=true\n")
+    with pytest.raises(ConfigError, match="antenna power off"):
+        load(powered)
     rate = 1_000_000
 
     class StandIn:

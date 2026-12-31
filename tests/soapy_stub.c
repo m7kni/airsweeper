@@ -21,7 +21,19 @@ static char *remote_vals[] = {"remote", "tcp://receiver.invalid:55132", "fixture
 static Args remote = {4, remote_keys, remote_vals};
 static char *play_values[] = {"sdrplay", "isolated"};
 static Args play = {2, keys, play_values};
-static bool is_play;
+static bool is_play, is_dual, is_hack;
+static char *duo_keys[] = {"driver", "serial", "mode"};
+static char *single_values[] = {"sdrplay", "isolated", "ST"};
+static char *dual_values[] = {"sdrplay", "isolated", "DT"};
+static Args duo[] = {{3, duo_keys, single_values}, {3, duo_keys, dual_values}};
+static char *hack_values[] = {"hackrf", "receiver"};
+static Args hack = {2, keys, hack_values};
+static size_t offset_b;
+static bool reset_done[2];
+static int stream_b;
+static double reductions[2][2], tuned[2];
+static bool settings[2][3];
+int tx_calls;
 static char *modules[] = {"/modules/libbladeRFSupport.so"};
 static int device, stream, quiet;
 static bool is_local, is_remote, integer_stream;
@@ -43,6 +55,8 @@ static const char *arg(const Args *args, const char *key) {
     return "";
 }
 static bool rx(int dir, size_t ch) {
+    if (dir != 1) tx_calls++;
+    if (is_dual) return dir == 1 && ch < 2;
     return dir == 1 && ch == (is_local || is_remote ? 1u : 0u);
 }
 const char *SoapySDR_getABIVersion(void) { return fault("abi") ? "0.7" : "0.8"; }
@@ -57,8 +71,19 @@ Args *SoapySDRDevice_enumerate(const Args *filter, size_t *n) {
     *n = 0;
     if (!quiet) return NULL;
     const char *driver = arg(filter, "driver");
+    if (!strcmp(driver, "hackrf") && getenv("TEST_HACK")) {
+        *n = 1;
+        allocated++;
+        return &hack;
+    }
     if (!strcmp(driver, "sdrplay")) {
+        if (fault("service-stopped")) return NULL;
         if (fault("stall-open")) pause();
+        if (getenv("TEST_DUO")) {
+            *n = 2;
+            allocated++;
+            return duo;
+        }
         *n = 1;
         allocated++;
         return &play;
@@ -89,6 +114,33 @@ Args *SoapySDRDevice_enumerate(const Args *filter, size_t *n) {
     allocated++;
     return found;
 }
+static bool powered;
+int SoapySDRDevice_writeSetting(void *d, const char *name, const char *value) {
+    if (strcmp(name, is_hack ? "bias_tx" : "biasT_ctrl") || strcmp(value, "false") || fault("bias-write")) return -1;
+    powered = fault("bias-stuck");
+    return 0;
+}
+char *SoapySDRDevice_readSetting(void *d, const char *name) {
+    allocated++;
+    if (!strcmp(name, "airsweeper_bias_off_verified")) return fault("unverified") ? "" : "true";
+    return powered ? "true" : "false";
+}
+static int setting(const char *name) {
+    if (!strcmp(name, "biasT_ctrl")) return 0;
+    if (!strcmp(name, "rfnotch_ctrl")) return 1;
+    if (!strcmp(name, "dabnotch_ctrl")) return 2;
+    return -1;
+}
+int SoapySDRDevice_writeChannelSetting(void *d, int dir, size_t ch, const char *name, const char *value) {
+    int index = setting(name);
+    if (!rx(dir,ch) || index < 0) return -1;
+    settings[ch][index] = !strcmp(value, "true");
+    return 0;
+}
+char *SoapySDRDevice_readChannelSetting(void *d, int dir, size_t ch, const char *name) {
+    allocated++;
+    return settings[ch][setting(name)] ? "true" : "false";
+}
 static int gain_status;
 int SoapySDRDevice_lastStatus(void) { return gain_status; }
 void SoapySDRKwargsList_clear(Args *p, size_t n) { allocated--; }
@@ -97,7 +149,13 @@ void *SoapySDRDevice_make(const Args *args) {
     is_local = !strcmp(driver, "fixture");
     is_remote = !strcmp(driver, "remote");
     is_play = !strcmp(driver, "sdrplay") || (is_remote && !strcmp(arg(args, "remote:driver"), "sdrplay"));
-    if (is_play) {
+    is_dual = is_play && !strcmp(arg(args,"mode"),"DT");
+    is_hack = !strcmp(driver,"hackrf");
+    if (is_hack) {
+        powered = true;
+    } else if (is_play) {
+        powered = true;
+        settings[0][0] = settings[1][0] = true;
         const char *path = getenv("TEST_PLAY_IQ");
         FILE *file = path ? fopen(path, "rb") : NULL;
         if (!file || strcmp(arg(args, "serial"), "isolated")) return NULL;
@@ -118,15 +176,16 @@ void *SoapySDRDevice_make(const Args *args) {
 }
 Args SoapySDRDevice_getHardwareInfo(void *d) {
     allocated++;
-    return is_play ? play : is_remote ? remote : found[fault("two") || fault("swapped")];
+    return is_hack ? hack : is_play ? play : is_remote ? remote : found[fault("two") || fault("swapped")];
 }
 size_t SoapySDRDevice_getNumChannels(void *d, int dir) {
-    return d == &device && dir == 1 ? (is_local || is_remote ? 2 : 1) : 0;
+    return d == &device && dir == 1 ? (is_dual || is_local || is_remote ? 2 : 1) : 0;
 }
 char *SoapySDRDevice_getNativeStreamFormat(void *d, int dir, size_t ch, double *full) {
     if (d != &device || !rx(dir, ch)) return NULL;
     *full = fault("native-scale") ? NAN : (is_remote ? 4096 : is_local ? 8192 : 2048);
     allocated++;
+    if (is_hack) { *full = 128; return "CS8"; }
     return fault("native-format") ? "CF32" : "CS16";
 }
 void SoapySDRKwargs_clear(Args *p) { allocated--; }
@@ -165,6 +224,10 @@ int SoapySDRDevice_setFrequency(void *d, int dir, size_t ch, double hz, Args *ar
         gain = 9.5;
         return 0;
     }
+    if (is_dual && rx(dir,ch) && (hz == 50050000 || hz == 51050000)) {
+        tuned[ch] = hz;
+        return 0;
+    }
     return !rx(dir, ch) || args || hz != 50050000;
 }
 bool SoapySDRDevice_hasGainMode(void *d, int dir, size_t ch) {
@@ -185,7 +248,10 @@ char **SoapySDRDevice_listAntennas(void *d, int dir, size_t ch, size_t *n) {
     allocated++; *n = rx(dir, ch) ? 2 : 0; return ports;
 }
 char **SoapySDRDevice_listGains(void *d, int dir, size_t ch, size_t *n) {
-    allocated++; *n = rx(dir, ch) ? 3 : 0; return stages;
+    static char *play_stages[] = {"IFGR", "RFGR"};
+    static char *hack_stages[] = {"AMP", "LNA", "VGA"};
+    allocated++; *n = rx(dir, ch) ? (is_play ? 2 : 3) : 0;
+    return is_play ? play_stages : is_hack ? hack_stages : stages;
 }
 int SoapySDRDevice_setAntenna(void *d, int dir, size_t ch, const char *name) {
     if (!rx(dir, ch)) return -2;
@@ -205,27 +271,40 @@ int SoapySDRDevice_setFrequencyCorrection(void *d, int dir, size_t ch, double pp
 double SoapySDRDevice_getFrequencyCorrection(void *d, int dir, size_t ch) { return correction; }
 int SoapySDRDevice_setBandwidth(void *d, int dir, size_t ch, double hz) { bandwidth = round(hz / 1000) * 1000; return 0; }
 double SoapySDRDevice_getBandwidth(void *d, int dir, size_t ch) { return bandwidth; }
+Range SoapySDRDevice_getGainElementRange(void *d, int dir, size_t ch, const char *name) {
+    return !strcmp(name,"IFGR") ? (Range){20,59,1} : (Range){0,9,1};
+}
 int SoapySDRDevice_setGainElement(void *d, int dir, size_t ch, const char *name, double db) {
+    if (!rx(dir,ch)) return -1;
+    if (is_play) { reductions[ch][!strcmp(name,"IFGR")] = db; return 0; }
+    if (is_hack && !strcmp(name,"AMP")) return db == 0 ? 0 : -1;
     for (int i=0; i<3; i++) if (!strcmp(stages[i], name)) {
         stage_gains[i] = round(db); gain = stage_gains[0] + stage_gains[1] + stage_gains[2]; return 0;
     }
     return -2;
 }
 double SoapySDRDevice_getGainElement(void *d, int dir, size_t ch, const char *name) {
+    if (is_play) return reductions[ch][!strcmp(name,"IFGR")];
+    if (is_hack && !strcmp(name,"AMP")) return 0;
     for (int i=0; i<3; i++) if (!strcmp(stages[i], name)) return stage_gains[i];
     return NAN;
 }
 int SoapySDRDevice_setGain(void *d, int dir, size_t ch, double db) {
-    if (!rx(dir, ch) || db < 0 || db > 25) return -2;
+    if (is_hack || !rx(dir, ch) || db < 0 || db > 25) return -2;
     gain = round(db);
     return 0;
 }
 double SoapySDRDevice_getGain(void *d, int dir, size_t ch) {
+    if (is_dual) return reductions[ch][0] + reductions[ch][1];
     gain_status = fault("gain-status") ? -1 : 0;
     return fault("gain") || !rx(dir, ch) ? NAN : gain;
 }
 void *SoapySDRDevice_setupStream(void *d, int dir, const char *fmt, size_t *ch, size_t n, Args *args) {
+    if (dir != 1) { tx_calls++; return NULL; }
     if (d != &device || n != 1 || !ch || !rx(dir, *ch)) return NULL;
+    if ((is_hack || is_play) && powered) return NULL;
+    if (is_dual && settings[*ch][0]) return NULL;
+    if (is_hack && !strcmp(fmt, "CS8")) { streams++; return &stream; }
     integer_stream = !strcmp(fmt, "CS16");
     if (!integer_stream && (is_local || is_remote || strcmp(fmt, "CF32"))) return NULL;
     if (is_remote) {
@@ -233,9 +312,10 @@ void *SoapySDRDevice_setupStream(void *d, int dir, const char *fmt, size_t *ch, 
             strcmp(arg(args, "remote:window"), "65536")) return NULL;
     } else if (args) return NULL;
     streams++;
-    return &stream;
+    return is_dual && *ch ? &stream_b : &stream;
 }
 int SoapySDRDevice_activateStream(void *d, void *s, int flags, long long ns, size_t n) {
+    if (s == &stream_b) { active++; offset_b = 0; return 0; }
     if (s != &stream || flags || ns || n || fault("activate")) return -2;
     active++;
     attempts++;
@@ -243,7 +323,37 @@ int SoapySDRDevice_activateStream(void *d, void *s, int flags, long long ns, siz
     return 0;
 }
 int SoapySDRDevice_readStream(void *d, void *s, void **buffers, size_t n, int *flags, long long *ns, long timeout) {
+    if (is_dual) {
+        bool b = s == &stream_b;
+        if (active != 2 || (b && fault("duo-lost"))) return -2;
+        if (!getenv("TEST_FIXED") && (tuned[0] != 50050000 || tuned[1] != 51050000)) return -2;
+        if (getenv("TEST_FIXED") && tuned[1] != 50050000) return -2;
+        if (reductions[b][0] != 1+b || reductions[b][1] != 30+b) return -2;
+        size_t *pos = b ? &offset_b : &offset;
+        if (!reset_done[b] && ((!b && fault("startup-a") && *pos == 0) ||
+                              (b && fault("startup-b") && *pos == 4093))) {
+            // A fresh fixture starts after the lost block. Discard the full prefix again.
+            reset_done[b] = true;
+            *pos = 0;
+            return -4;
+        }
+        if (b && fault("startup-repeat")) { usleep(1000); return -4; }
+        if (b && fault("startup-abrupt")) { *flags = 8; return -4; }
+        if (b && fault("startup-timeout")) return -1;
+        if (b && fault("kept-first") && *pos == 100000) return -4;
+        if (!b && fault("kept-later") && *pos == 104093) return -4;
+        if (b && fault("kept-tail") && *pos == samples - 1) return -4;
+        if (n > 4093) n = 4093;
+        if (*pos + n > samples) return -2;
+        *flags = getenv("TEST_UNTIMED") ? 0 : 4;
+        *ns = 500LL * (*pos + (b && *pos > 100000 ? 17 : 0));
+        int16_t *out = buffers[0];
+        for (size_t i=0; i<2*n; i++) out[i] = native_iq[2*(*pos)+i] * (b ? -1 : 1);
+        *pos += n;
+        return n;
+    }
     if (!active || s != &stream || timeout <= 0 || fault("timeout")) return -1;
+    if (is_play && fault("startup-a") && !reset_done[0]) { reset_done[0] = true; return -4; }
     if (is_play && fault("crash-read")) _exit(23);
     if (is_play && fault("stall-read")) pause();
     if (offset == samples - 1 && (fault("overflow") || (fault("retry") && attempts == 1))) return -4;
@@ -254,7 +364,10 @@ int SoapySDRDevice_readStream(void *d, void *s, void **buffers, size_t n, int *f
     }
     if (n > 4093) n = 4093;
     if (offset + n > samples) return -2;
-    if (integer_stream) {
+    if (is_hack) {
+        int8_t *out = buffers[0];
+        for (size_t i=0; i<2*n; i++) out[i] = (int8_t)(iq[2*offset+i]*128);
+    } else if (integer_stream) {
         if (!native_iq) return -2;
         memcpy(buffers[0], native_iq + 2*offset, n*2*sizeof(int16_t));
     } else memcpy(buffers[0], iq + 2*offset, n*2*sizeof(float));
@@ -262,4 +375,4 @@ int SoapySDRDevice_readStream(void *d, void *s, void **buffers, size_t n, int *f
     return (int)n;
 }
 int SoapySDRDevice_deactivateStream(void *d, void *s, int flags, long long ns) { active--; return 0; }
-int SoapySDRDevice_closeStream(void *d, void *s) { if (!active) streams--; return 0; }
+int SoapySDRDevice_closeStream(void *d, void *s) { if (!active || is_dual) streams--; return 0; }
