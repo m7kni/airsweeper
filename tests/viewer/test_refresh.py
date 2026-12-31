@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from airsweeper import listen_feed, listen_search, listen_store
+from airsweeper import listen_search, listen_store
 from airsweeper.harvest import cluster, mark_copies, move
 from airsweeper.viewer import refresh, worker
 from airsweeper.viewer.db import Database
@@ -500,11 +500,7 @@ def test_a_rebuilt_copy_with_the_same_numbers(world: World, evening_in: list) ->
     assert joined == (len(first["search_item"]),)
 
 
-def test_a_release_move_and_its_return(
-    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The optional loudness probe is not part of the search extra.
-    monkeypatch.setattr(listen_feed, "_quiet", lambda name, root: False)
+def test_a_release_move_and_its_return(world: World, tmp_path: Path) -> None:
     dsn = tmp_path / "local"
     args, _, _ = half_finished(world.pg, dsn, tmp_path)
     settings = json.loads(Path(args[0]).read_bytes())

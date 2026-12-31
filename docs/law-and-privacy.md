@@ -25,8 +25,8 @@ Other countries draw the line elsewhere. In some, owning a receiver for certain 
 - **To prove a type, a detector may check a message.** It counts the checksums that were right and throws the message away. Names, addresses, call signs, radio numbers and positions are never stored as facts.
 - **Storing messages is off until you turn it on**, for each type, with `store_for` under `[content]`. If you do, what you may do with the result is up to your law and to you.
 - **It does not break encryption.** TETRA, DMR and others are named from the parts that are always sent in the open.
-- **The recorder and analyser leave voice as samples.** Running [listen](listen.md) or [harvest](operations.md#check-known-channels) is a separate, explicit choice to retain speech and identifying information. It does not change the content settings of a sweep. Use it only where you have lawful authority. Calls marked as encrypted have no audio. The optional conversation page can expose retained calls to anyone who can reach the web server.
-- **The optional [Messages view](web-page.md#messages) exposes selected reports and positions** to anyone who can reach the web server. It uses a separate snapshot from Conversations.
+- **The recorder and analyser leave voice as samples.** Running [listen](listen.md) or [harvest](operations.md#check-known-channels) is a separate, explicit choice to retain speech and identifying information. It does not change the content settings of a sweep. Use it only where you have lawful authority. Calls marked as encrypted have no audio.
+- **Keep the [viewer](viewer/setup.md) and any old page snapshots private.** They can contain calls, messages, reports and positions. Retiring a page does not erase its files.
 
 The export can identify people through file names, times, voices, source and destination numbers, and locations. Keep the whole folder private, including its CSV and position files. Only give the reader trusted recordings. The decoder runs locally and may create temporary files containing these details. Deleting a recording leaves your exports in place.
 

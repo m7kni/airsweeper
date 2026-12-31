@@ -1,4 +1,4 @@
-"""Shared satellite picture contracts at the two HTTP readers."""
+"""Satellite picture eligibility and pixel privacy at the viewer HTTP reader."""
 
 from __future__ import annotations
 
@@ -15,11 +15,7 @@ from PIL import Image, PngImagePlugin
 from starlette.testclient import TestClient
 
 from airsweeper import listen_search, listen_store
-from airsweeper.config import Config
-from airsweeper.storage import Folder
 from airsweeper.viewer import create_app
-from airsweeper.web import create_app as create_catalogue
-from airsweeper.web import message_feed
 from tests.viewer.data import Recording, pictures, servers
 from tests.viewer.test_app import settings
 
@@ -44,7 +40,7 @@ def test_viewer_without_snapshot_publisher() -> None:
 
 
 @pytest.mark.skipif(os.getenv("TEST_PARADEDB") != "1", reason="needs the disposable ParadeDB")
-def test_satellite_picture_parity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_satellite_picture_parity(tmp_path: Path) -> None:
     root = tmp_path / "pictures"
     root.mkdir(mode=0o700)
     raster = io.BytesIO()
@@ -100,18 +96,7 @@ def test_satellite_picture_parity(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
             assert clean.format == "PNG" and clean.size == (2, 1) and not clean.info
             assert clean.getpixel((1, 0)) == colour
 
-    feed = tmp_path / "messages.db"
-    message_feed.local(source, feed)
-    monkeypatch.setenv("AIRSWEEPER_MESSAGES", str(feed))
-    monkeypatch.setenv("AIRSWEEPER_PICTURES", str(root))
     when = "2025-01-01T00:00:01.000000Z"
-    with TestClient(create_catalogue(Folder(tmp_path), Config()), "http://localhost") as client:
-        page = client.get("/api/messages")
-        assert page.status_code == 200
-        [old] = page.json()["pictures"]
-        assert old["utc"] == when and old["picture"] == filename
-        assert old["fields"] == {"width": 2, "height": 1, "frames_in_run": 3}
-        read_pixels(client.get(f"/api/messages/pictures/{filename}"))
 
     with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
         listen_search.initialise(pg)

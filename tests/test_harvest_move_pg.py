@@ -9,8 +9,17 @@ from pathlib import Path
 
 import pytest
 
-from airsweeper import harvest, listen_feed, listen_shared, listen_store
-from airsweeper.harvest import bundles, cluster, decode, leases, move, move_schema, recording
+from airsweeper import harvest
+from airsweeper.harvest import (
+    bundles,
+    cluster,
+    decode,
+    leases,
+    move,
+    move_schema,
+    recording,
+    winners,
+)
 from tests.test_harvest_cluster import example
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -135,9 +144,28 @@ def run_queue(args):
     )
 
 
-def test_switch_and_revert(postgres, tmp_path, capsys, monkeypatch):
-    # The optional soundfile loudness probe is not part of the search extra.
-    monkeypatch.setattr(listen_feed, "_quiet", lambda name, root: False)
+def indexed_calls(root, jobs, legacy=None):
+    """Read the accepted source files independently of PostgreSQL's call projection."""
+    calls = []
+    for job in jobs:
+        with winners.sources(root, job["ordinal"], job["layers"], legacy) as sources:
+            for path, recording_id, readers, folder in sources:
+                with bundles.immutable(path) as db:
+                    for key, reader, encrypted, mp3 in db.execute(
+                        "SELECT event_key,decoder,encrypted,mp3 FROM calls WHERE recording=?",
+                        (recording_id,),
+                    ):
+                        if reader in readers:
+                            audio = (
+                                str(folder / "audio" / Path(mp3).name)
+                                if mp3 and not encrypted
+                                else None
+                            )
+                            calls.append((key, audio))
+    return sorted(calls)
+
+
+def test_switch_and_revert(postgres, tmp_path, capsys):
     pg, dsn = postgres
     args, old, _ = half_finished(pg, dsn, tmp_path)
     settings = json.loads(Path(args[0]).read_bytes())
@@ -177,39 +205,25 @@ def test_switch_and_revert(postgres, tmp_path, capsys, monkeypatch):
         """SELECT array_agg(name ORDER BY name) FROM radio.reading
         JOIN radio.decoder ON decoder.id=decoder_id GROUP BY recording_id"""
     ).fetchall() == [(["listen-am", "observe"],), (["listen-am", "observe"],)]
-    seed = tmp_path / "seed.db"
-    legacy = root / "legacy"
-    legacy.mkdir(mode=0o700)
-    with listen_store.run(legacy / "harvest.db", {}):
-        pass
-    listen_feed.publish(legacy / "harvest.db", seed, legacy)
-    page = tmp_path / "page.db"
-    index = tmp_path / "index"
 
     def rebuild():
         capsys.readouterr()
         move.command(["index", args[0]])
-        index.write_text(capsys.readouterr().out)
-        listen_shared.publish(index, page, root, legacy, seed=seed)
+        return indexed_calls(root, json.loads(capsys.readouterr().out)["recordings"])
 
-    rebuild()
-    with bundles.immutable(page) as db:
-        assert db.execute("SELECT mp3 FROM calls WHERE event_key=?", (old_key,)).fetchall() == [
-            (audio,)
-        ]
-        assert db.execute("SELECT count(*) FROM calls").fetchone() == (2,)
-    saved = bundles.sha(page)
+    saved = rebuild()
+    assert len(saved) == 2 and (old_key, audio) in saved
+    query = "SELECT event_key,mp3 FROM radio.event JOIN radio.call ON event.id=call.event_id ORDER BY event_key"
+    assert pg.execute(query).fetchall() == saved
     manifest = root / plan / "2/1/manifest.json"
     raw = manifest.read_bytes()
     manifest.write_text("{}")
     with pytest.raises(ValueError, match="digest"):
         rebuild()
-    assert bundles.sha(page) == saved
+    assert pg.execute(query).fetchall() == saved
     manifest.write_bytes(raw)
     move.command(["revert", args[0]])
-    rebuild()
-    with bundles.immutable(page) as db:
-        assert db.execute("SELECT event_key,mp3 FROM calls").fetchall() == [(old_key, audio)]
+    assert rebuild() == [(old_key, audio)]
     assert pg.execute("SELECT event_key FROM radio.event").fetchall() == [(old_key,)]
     bundles.verify(original, digest)
     # The withdrawn recording leaves the hourly counts, and the kept one stays counted.
@@ -270,8 +284,7 @@ def empty_reader(work, token):
     return rows, errors, seconds, checksum
 
 
-def test_zero_replacement_and_failed_move(postgres, tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(listen_feed, "_quiet", lambda name, root: False)
+def test_zero_replacement_and_failed_move(postgres, tmp_path, capsys):
     pg, dsn = postgres
     args, old, _ = half_finished(pg, dsn, tmp_path)
     settings = json.loads(Path(args[0]).read_bytes())
@@ -298,31 +311,20 @@ def test_zero_replacement_and_failed_move(postgres, tmp_path, capsys, monkeypatc
     assert pg.execute(
         "SELECT reader,source_plan FROM radio.harvest_winner WHERE ordinal=1 ORDER BY reader"
     ).fetchall() == [("listen-am", plan), ("observe", old)]
-    legacy = root / "legacy"
-    legacy.mkdir(mode=0o700)
-    with listen_store.run(legacy / "harvest.db", {}):
-        pass
-    seed, page, index = (tmp_path / name for name in ("seed.db", "page.db", "index"))
-    listen_feed.publish(legacy / "harvest.db", seed, legacy)
     capsys.readouterr()
     move.command(["index", args[0]])
-    index.write_text(capsys.readouterr().out)
-    listen_shared.publish(index, page, root, legacy, seed=seed)
-    with bundles.immutable(page) as db:
-        assert not db.execute("SELECT 1 FROM calls WHERE event_key=?", (key,)).fetchone()
-        assert db.execute("SELECT count(*) FROM recordings").fetchone() == (2,)
+    jobs = json.loads(capsys.readouterr().out)["recordings"]
+    assert [job["ordinal"] for job in jobs] == [1, 2]
+    assert key not in dict(indexed_calls(root, jobs))
     move.command(["revert", args[0]])
     assert pg.execute("SELECT event_key FROM radio.event").fetchall() == [(key,)]
 
 
-def test_legacy_retention(postgres, tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(listen_feed, "_quiet", lambda name, root: False)
+def test_legacy_retention(postgres, tmp_path, capsys):
     pg, dsn = postgres
     args, old, entries = half_finished(pg, dsn, tmp_path, frozen=True)
     root = tmp_path / "results"
     legacy = root / "legacy/harvest.db"
-    seed = tmp_path / "seed.db"
-    listen_feed.publish(legacy, seed, legacy.parent)
     capsys.readouterr()
     move.command(
         [
@@ -346,25 +348,17 @@ def test_legacy_retention(postgres, tmp_path, capsys, monkeypatch):
     ).fetchone() == (old, 1)
     capsys.readouterr()
     move.command(["index", args[0]])
-    index = tmp_path / "index"
-    index.write_text(capsys.readouterr().out)
-    page = tmp_path / "page.db"
-    listen_shared.publish(index, page, root, legacy.parent, seed=seed)
-    with bundles.immutable(seed) as db:
+    calls = indexed_calls(root, json.loads(capsys.readouterr().out)["recordings"], legacy)
+    with bundles.immutable(legacy) as db:
         [(key, audio)] = db.execute("SELECT event_key,mp3 FROM calls")
-    with bundles.immutable(page) as db:
-        assert db.execute("SELECT mp3 FROM calls WHERE event_key=?", (key,)).fetchall() == [
-            (str(legacy.parent / "audio" / Path(audio).name),)
-        ]
-        assert db.execute("SELECT count(*) FROM calls").fetchone() == (2,)
+    assert len(calls) == 2
+    assert (key, str(legacy.parent / "audio" / Path(audio).name)) in calls
 
     def publish(settings):
         capsys.readouterr()
         move.command(["index", settings])
-        index.write_text(capsys.readouterr().out)
-        listen_shared.publish(index, page, root, legacy.parent, seed=seed)
-        with bundles.immutable(page) as db:
-            [(name,)] = db.execute("SELECT mp3 FROM calls WHERE event_key=?", (key,))
+        jobs = json.loads(capsys.readouterr().out)["recordings"]
+        [name] = [path for event, path in indexed_calls(root, jobs, legacy) if event == key]
         return Path(name).relative_to(root).parts[0]
 
     # C replaces the last legacy reader. Its index must still match the frozen seed.
@@ -450,8 +444,7 @@ def test_missing_after_preview(postgres, tmp_path, capsys):
     assert pg.execute("SELECT count(*) FROM radio.call").fetchone() == (2,)
 
 
-def test_keep_others_and_resume_omitted_work(postgres, tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(listen_feed, "_quiet", lambda name, root: False)
+def test_keep_others_and_resume_omitted_work(postgres, tmp_path, capsys):
     pg, dsn = postgres
     args, old, entries = half_finished(pg, dsn, tmp_path, extra=True)
     cfg = json.loads(Path(args[0]).read_bytes())
@@ -523,28 +516,17 @@ def test_keep_others_and_resume_omitted_work(postgres, tmp_path, capsys, monkeyp
     with pytest.raises(leases.PlanError, match="finish the new queue"):
         move.command(["accept", args[0]])
     run_queue(args)
-    seed = tmp_path / "seed.db"
-    legacy = root / "legacy"
-    legacy.mkdir(mode=0o700)
-    with listen_store.run(legacy / "harvest.db", {}):
-        pass
-    listen_feed.publish(legacy / "harvest.db", seed, legacy)
 
     def published(command, plans):
         move.command([command, args[0]])
         assert kept_call() == before
         capsys.readouterr()
         move.command(["index", args[0]])
-        index = tmp_path / "index"
-        index.write_text(capsys.readouterr().out)
-        jobs = json.loads(index.read_bytes())["recordings"]
+        jobs = json.loads(capsys.readouterr().out)["recordings"]
         assert [(job["ordinal"], job["layers"][0]["plan"]) for job in jobs] == list(
             zip((1, 3), plans, strict=True)
         )
-        page = tmp_path / "page.db"
-        listen_shared.publish(index, page, root, legacy, seed=seed)
-        with bundles.immutable(page) as db:
-            calls = db.execute("SELECT event_key,mp3 FROM calls ORDER BY event_key").fetchall()
+        calls = indexed_calls(root, jobs)
         assert (
             calls
             == pg.execute(

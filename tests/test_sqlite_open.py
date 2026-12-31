@@ -5,11 +5,8 @@ import sqlite3
 from contextlib import closing
 from importlib.resources import files
 
-import pytest
-
 from airsweeper import listen_store
 from airsweeper.catalogue import Catalogue
-from airsweeper.web import message_feed
 
 
 def _record(paths, start, label):
@@ -44,35 +41,6 @@ def test_catalogue_simultaneous_first_open(tmp_path):
         with closing(Catalogue(path, readonly=True)) as cat:
             assert cat.rows("PRAGMA journal_mode")[0][0] == "wal"
             assert sorted(row[0] for row in cat.rows("SELECT label FROM radio")) == sorted(labels)
-
-
-def test_local_during_transcription(tmp_path):
-    from tests.test_web_messages import _generate
-
-    root = tmp_path / "source"
-    _generate(tmp_path, root)
-    source = root / "harvest.db"
-    feed = tmp_path / "messages.db"
-    with listen_store.run(source, {}, "transcribe"):
-        message_feed.local(source, feed)
-        with message_feed.snapshot(feed) as db:
-            assert [r[0] for r in db.execute("SELECT mode FROM reports ORDER BY mode")] == [
-                "lrpt",
-                "rs41",
-                "sat-telemetry",
-            ]
-        with (
-            listen_store.run(source, {}, "harvest"),
-            pytest.raises(ValueError, match="harvest finishes"),
-        ):
-            message_feed.local(source, feed)
-
-
-def test_local_ignores_checkpointed_watcher(tmp_path):
-    source = tmp_path / "harvest.db"
-    with listen_store.run(source, {}, "transcribe") as (db, _):
-        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        message_feed.local(source, tmp_path / "messages.db")
 
 
 def test_upgrade_v1_indexes_current_message_text(tmp_path):

@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from airsweeper import harvest, listen_feed, listen_shared, listen_store
+from airsweeper import harvest
 from airsweeper.harvest import bundles, cluster, leases, move
-from tests.test_harvest_move_pg import half_finished, run_queue, successor
+from tests.test_harvest_move_pg import half_finished, indexed_calls, run_queue, successor
 
 pytest_plugins = ["tests.test_listen_search"]
 
@@ -61,32 +61,19 @@ def test_rejected_source_refuses_stage(postgres, tmp_path):
     assert pg.execute("SELECT event_key FROM radio.event").fetchall() == [(key,)]
 
 
-def test_later_failure_and_direct_revert(postgres, tmp_path, monkeypatch):
+def test_later_failure_and_direct_revert(postgres, tmp_path):
     # Each recording commits independently even without a batch-size override.
-    monkeypatch.setattr(listen_feed, "_quiet", lambda name, root: False)
     pg, dsn = postgres
     args, old, settings, _, key = published(pg, dsn, tmp_path)
     root = Path(settings["results"])
     plan, _ = leases.read_plan(Path(settings["plan"]), "new")
-    legacy = root / "legacy"
-    (legacy / "audio").mkdir(parents=True, mode=0o700)
-    legacy.chmod(0o700)
-    with listen_store.run(legacy / "harvest.db", {}):
-        pass
-    page = tmp_path / "page.db"
-    listen_feed.publish(legacy / "harvest.db", page, legacy)
-    index = tmp_path / "accepted.csv"
-    digest = bundles.sha(root / old / "1/1/manifest.json")
-    index.write_text(f"{old},1,1,,{digest}\n")
-    listen_shared.publish(index, page, root, legacy)
-    snapshot = bundles.sha(page)
+    original = root / old / "1/1"
+    digest = bundles.sha(original / "manifest.json")
 
     def check_views():
-        assert bundles.sha(page) == snapshot
-        with bundles.immutable(page) as db:
-            assert db.execute(
-                "SELECT event_key FROM calls JOIN conversation_members ON calls.id=conversation_members.call"
-            ).fetchall() == [(key,)]
+        bundles.verify(original, digest)
+        with bundles.immutable(original / "harvest.db") as db:
+            assert db.execute("SELECT event_key FROM calls").fetchall() == [(key,)]
         assert pg.execute("SELECT event_key FROM radio.event").fetchall() == [(key,)]
         assert pg.execute(
             "SELECT event_key FROM radio.event JOIN radio.conversation_parts ON event.id=conversation_parts.call"
@@ -111,37 +98,28 @@ def test_later_failure_and_direct_revert(postgres, tmp_path, monkeypatch):
     check_views()
 
 
-def test_second_move(postgres, tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(listen_feed, "_quiet", lambda name, root: False)
+def test_second_move(postgres, tmp_path, capsys):
     pg, dsn = postgres
     first, original, settings, prior, _ = published(pg, dsn, tmp_path)
     middle, entries = leases.read_plan(Path(settings["plan"]), "new")
     root = Path(settings["results"])
-    legacy = root / "legacy"
-    legacy.mkdir(mode=0o700)
-    seed, page, index = (tmp_path / name for name in ("seed.db", "page.db", "index"))
-    with listen_store.run(legacy / "harvest.db", {}):
-        pass
-    listen_feed.publish(legacy / "harvest.db", seed, legacy)
 
     def views(args):
         capsys.readouterr()
         move.command(["index", args[0]])
-        index.write_text(capsys.readouterr().out)
-        listen_shared.publish(index, page, root, legacy, seed=seed)
-        with bundles.immutable(page) as db:
-            browser = db.execute("SELECT event_key,mp3 FROM calls ORDER BY event_key").fetchall()
+        jobs = json.loads(capsys.readouterr().out)["recordings"]
+        expected = indexed_calls(root, jobs)
         calls = pg.execute(
             """SELECT event_key,mp3,d.name,d.version FROM radio.event e
             JOIN radio.call c ON e.id=c.event_id JOIN radio.decoder d ON d.id=e.decoder_id
             ORDER BY event_key"""
         ).fetchall()
-        assert browser == [row[:2] for row in calls]
-        assert all(Path(audio).is_file() for _, audio in browser)
+        assert expected == [row[:2] for row in calls]
+        assert all(Path(audio).is_file() for _, audio in expected)
         sources = pg.execute(
             "SELECT source,digest FROM radio.harvest_source ORDER BY source"
         ).fetchall()
-        return json.loads(index.read_bytes())["recordings"], calls, sources
+        return jobs, calls, sources
 
     move.command(["stage", *first, "--rerun", "observe"])
     run_queue(first)
@@ -211,8 +189,7 @@ def test_second_move(postgres, tmp_path, capsys, monkeypatch):
         bundles.verify(manifest.parent, digest)
 
 
-def test_three_sources_and_lost_original(postgres, tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(listen_feed, "_quiet", lambda name, root: False)
+def test_three_sources_and_lost_original(postgres, tmp_path, capsys):
     pg, dsn = postgres
     first, original, entries = half_finished(pg, dsn, tmp_path, third_reader=True)
     old = json.loads(Path(first[1]).read_bytes())
@@ -260,17 +237,14 @@ def test_three_sources_and_lost_original(postgres, tmp_path, capsys, monkeypatch
     move.command(["accept", third[0]])
     capsys.readouterr()
     move.command(["index", third[0]])
-    index = tmp_path / "index"
-    index.write_text(capsys.readouterr().out)
-    layers = json.loads(index.read_bytes())["recordings"][0]["layers"]
+    jobs = json.loads(capsys.readouterr().out)["recordings"]
+    layers = jobs[0]["layers"]
     assert [layer["plan"] for layer in layers] == [original, middle, latest]
-    seed, page, legacy = tmp_path / "seed.db", tmp_path / "page.db", root / "legacy"
-    legacy.mkdir(mode=0o700)
-    with listen_store.run(legacy / "harvest.db", {}):
-        pass
-    listen_feed.publish(legacy / "harvest.db", seed, legacy)
-    listen_shared.publish(index, page, root, legacy, seed=seed)
-    with bundles.immutable(page) as db:
-        assert {
-            Path(p).relative_to(root).parts[0] for (p,) in db.execute("SELECT mp3 FROM calls")
-        } == {original, middle}
+    calls = indexed_calls(root, jobs)
+    assert {Path(p).relative_to(root).parts[0] for _, p in calls} == {original, middle}
+    assert (
+        calls
+        == pg.execute(
+            "SELECT event_key,mp3 FROM radio.event JOIN radio.call ON event.id=call.event_id ORDER BY event_key"
+        ).fetchall()
+    )

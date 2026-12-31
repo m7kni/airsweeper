@@ -31,10 +31,6 @@ listen = "127.0.0.1"       # the container sets this to every address
 port = 8080
 hosts = []                 # additional names and addresses for the page
 share_samples = false      # true lets the page hand out pieces of recordings
-conversation_database = "" # call database for the Conversations view, see "The web page"
-conversation_dsn_file = "" # or a file with a PostgreSQL connection string, not both
-conversation_audio = ""    # MP3 folder, required for PostgreSQL playback
-conversation_copies = ""   # optional private copies for a shared harvest
 
 [viewer]                   # optional: see "Set up the viewer"
 listen = "127.0.0.1"
@@ -115,10 +111,7 @@ The following settings use the table names shown above. There is no default loca
 | `web.port` | `8080` | Page port. |
 | `web.hosts` | `[]` | Additional names and IP addresses accepted by the page. |
 | `web.share_samples` | `false` | Allow browsers to download samples. |
-| `web.conversation_database` | `""` | SQLite store for conversation search. |
-| `web.conversation_dsn_file` | `""` | PostgreSQL connection file for conversation search. Choose this or `web.conversation_database`. |
-| `web.conversation_audio` | `""` | MP3 folder. Defaults to the database folder for SQLite. Required for PostgreSQL playback. See [conversation search](listen.md#search-and-play-conversations). |
-| `web.conversation_copies` | `""` | Private directory for [shared listening copies](web-page.md#browse-a-shared-harvest), absolute or relative to the data folder. |
+| `web.conversation_database`, `web.conversation_dsn_file`, `web.conversation_audio`, `web.conversation_copies` | `""` | Accepted for [old configurations](viewer/replacing-old-pages.md#older-commands) only. These do not enable private pages. |
 | `viewer.listen` | `127.0.0.1` | Viewer listen address. See [Set up the viewer](viewer/setup.md). |
 | `viewer.port` | `8090` | Viewer port. |
 | `viewer.reference_plan` | `"generic"` | Country pack or local band plan for the [reference strip](viewer/sweep.md#explore-the-band). It does not change the survey. |
@@ -263,8 +256,6 @@ pass. Leave it off to resume an ordinary sweep.
 | `AIRSWEEPER_DMR_KEYRING` | path of the private [DMR keyring](listen.md#use-your-own-access-words). `dmr.keyring_file` overrides it. |
 | `AIRSWEEPER_DATA` | the data folder. The container uses `/data` |
 | `AIRSWEEPER_LISTEN` | overrides `listen` for the web page, viewer and live service |
-| `AIRSWEEPER_MESSAGES` | private Messages snapshot, absolute or relative to the data folder. Unset by default. See [Messages](web-page.md#messages). |
-| `AIRSWEEPER_PICTURES` | private satellite picture folder, absolute or relative to the data folder. Unset by default. See [Messages](web-page.md#messages). |
 | `AIRSWEEPER_RF_HEALTH_DIR` | optional directory for [RF health metrics](telemetry.md#monitor-rf-health). |
 
 `--data` on the command line overrides `AIRSWEEPER_DATA`.

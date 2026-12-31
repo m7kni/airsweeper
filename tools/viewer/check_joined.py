@@ -1,22 +1,19 @@
-"""Download generated tones without playing them. Compare the old page's joined MP3."""
+"""Check downloaded MP3 bytes and independently measure the generated tones and gaps."""
 
 from __future__ import annotations
 
 import hashlib
 import shutil
 import subprocess
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 from playwright.sync_api import Page
 
-from airsweeper import listen_enhance, listen_store
-from airsweeper.catalogue import Catalogue
-from airsweeper.config import Web
-from airsweeper.storage import Folder
+from airsweeper import listen_conversations, listen_enhance
 from tests.viewer.data import Recording, calls
-from tools.check_recording_calls import serve
 from tools.viewer.check_calls import keys, load
 from tools.viewer.check_player import show, tone, until
 from tools.viewer.check_search import prepare
@@ -91,37 +88,24 @@ def check(page: Page, viewer: Viewer) -> None:
     assert viewer.audio and viewer.copies
     with TemporaryDirectory() as work:
         folder = Path(work)
-        with listen_store.run(folder / "old.db", {}) as (db, run):
-            listen_store.insert(db, run, viewer.audio, made.rows, made.source)
-        legacy = Folder(folder)
-        legacy.make()
-        Catalogue(legacy.catalogue).close()
-        web = Web(conversation_database="old.db", conversation_audio=str(viewer.audio))
-        browser = page.context.browser
-        assert browser
-        with serve(legacy, web) as url, browser.new_context(color_scheme=viewer.theme) as context:
-            old = context.new_page()
-            old.add_init_script("HTMLMediaElement.prototype.play = async () => {}")
-            old.goto(url + "#/conversations")
-            player = old.locator('audio[aria-label="Play conversation"]')
-            player.wait_for()
-            cleaned = player.evaluate("node => node.src")
-            old.get_by_role("button", name="Play original").click()
-            original = player.evaluate("node => node.src")
-            for version, pitches, source in (
-                ("original", (300, 400, 500), original),
-                ("cleaned", (600, 700, 800), cleaned),
-            ):
-                data = _download(page, version)
-                _tones(data, pitches)
-                assert data == old.request.get(source).body()
-
-            # The old page silently mixes versions. The viewer must not send even the first turn.
-            last = viewer.audio / NAMES[-1]
-            last.with_suffix(".listening.mp3").unlink()
-            digest = hashlib.sha256(last.read_bytes()).hexdigest()
-            listen_enhance._copy_path(Path(listen_enhance.SHA256, digest), viewer.copies).unlink()
-            _tones(old.request.get(cleaned).body(), (600, 700, 500))
+        for version, pitches in (("original", (300, 400, 500)), ("cleaned", (600, 700, 800))):
+            data = _download(page, version)
+            _tones(data, pitches)
+            # Compare with a direct render of the known ordered fixture, bypassing
+            # the viewer's lookup, file selection and response handling.
+            expected = folder / f"{version}.mp3"
+            rows = []
+            for name, offset in zip(NAMES, (0, 1.5, 5), strict=True):
+                source = viewer.audio / name
+                if version == "cleaned":
+                    source = source.with_suffix(".listening.mp3")
+                rows.append((source, (made.start + timedelta(seconds=offset)).isoformat(), 1))
+            listen_conversations.render_parts(rows, expected)
+            assert data == expected.read_bytes()
+    # Never mix versions, even if a neighbouring copy is present.
+    last = viewer.audio / NAMES[-1]
+    digest = hashlib.sha256(last.read_bytes()).hexdigest()
+    listen_enhance._copy_path(Path(listen_enhance.SHA256, digest), viewer.copies).unlink()
     path = f"/api/v1/items/{item}/conversation/audio"
     viewer.expected.add(f"404 for {path}")
     with page.expect_response(lambda r: path in r.url) as missing:

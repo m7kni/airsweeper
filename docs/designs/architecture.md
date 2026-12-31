@@ -48,8 +48,7 @@ With SQLite output selected, listen_store writes a separate private WAL database
 Only an explicit data export stores messages and fixes. For narrow FM the command also reads
 calling tones from the channel before discarding the working file. DTMF and five-tone messages
 have no checksum and do not qualify as checked frames. The MDC1200 and FleetSync readers share
-their frame checks with the sweep, which keeps counts only. The web server opens the database
-only when configured for conversation search.
+their frame checks with the sweep, which keeps counts only. The catalogue web server does not open this database.
 The same store accepts harvest rows from any band inside the queue writer's transaction.
 For broadcast FM, the harvest takes checked RDS service fields from the same block run
 as the detector, separately from detector facts. It never asks for RadioText. The checked
@@ -130,59 +129,13 @@ For recordings already in the search copy, the viewer can also read [prepared su
 
 A live service with a loader connection keeps a publication mark per part in the recording's state file. It runs the channel detector and observation reader in a child process, then passes the sealed result to `listen_search.sync` with a stable source key. Only a committed part gets a mark. The viewer finds the public recording IDs by capture pass, without knowing a file path. The separate survey analyser still owns the catalogue queue. See [automatic publication](../viewer/live.md#publish-saved-items-automatically).
 
-### Browser snapshots
-
-The optional [page feed](../web-page.md#browse-a-growing-call-store) takes separate ID high
-water marks for recordings, calls and messages, so a later batch can add rows to an older
-recording. It closes each bounded read before sleeping, opening audio or writing locally.
-New call windows can bring in earlier messages. New messages also match existing windows,
-without scanning old calls. Observations stay in the source. A single writer stages the
-previous snapshot, refreshes transcripts and regroups locally when calls change. An atomic
-rename publishes the snapshot and its cursors together. Requests already reading the old
-file can finish on that version. Start a fresh snapshot if rows are replaced or decoded again.
-
-For a shared harvest the [shared feed](../web-page.md#browse-a-shared-harvest)
-takes accepted attempts from the job ledger. A sealed folder can survive a lost lease,
-so directory order cannot select the winner. Recording and message IDs are local to
-each result. The feed assigns new IDs and keeps the original event keys unique.
-A separate transcript source joins the staged calls by those keys without changing
-which result supplies the audio. It groups across recording boundaries locally.
-Optional listening copies live outside the sealed results and follow the accepted
-original's path, not a call ID or a bare filename. The player and listings check
-this private directory on demand, without republishing the snapshot. If either
-media mount is absent, search still works from the published snapshot.
-
-The shared publisher records how much of its last accepted list is published
-and how much is still waiting. These counts do not describe the full harvest
-plan. They move with the snapshot, so a failed run leaves the last good state
-visible. Conversations checks this metadata without opening the job ledger or
-repeating a search. Only changed results prompt a refresh; listening continues
-until the user chooses to refresh.
-
-The optional [Messages snapshot](../web-page.md#messages) has a separate publication
-step and file. The publisher reads completed harvest runs or the same accepted shared
-sources as the call feed. It joins positions before leaving the source and checks the
-reader, frame, protocol and integrity check together. Only selected numeric values and
-picture references cross that boundary. Rebuilding and replacing this file atomically
-keeps private reports out of the call snapshot and avoids changing the reader builds.
-The page opens no harvest database for Messages. Pictures need a separate private mount.
-
 ### Listening in the browser
 
-Set `conversation_database` under `[web]` to the private SQLite file, or set
-`conversation_dsn_file` to a private connection file for ParadeDB with the search extra
-installed. Paths are absolute or relative to the data folder. Set `conversation_audio` to
-the directory containing the original MP3 files. It defaults to the database directory for
-SQLite and is required for playback with ParadeDB. Keep the default loopback address.
-The server has no login and anyone who can reach it can read the enabled store.
-
-Open Conversations in `airsweeper web`. All filters apply to the same transmission.
-From includes its UTC start and Until excludes it. A phrase in a transcript or a checked
-message returns the whole conversation. Messages must fall within a transmission on the
-same recording and frequency, with matching slots when known. The page shows the first
-100 messages. SQLite shows local transcripts when available. The private search copy receives
-automatic transcripts during sync. Grouping does not copy transcripts.
-The player joins clear clips on demand with FFmpeg and omits duplicate receptions.
+Only the [private viewer](../viewer/replacing-old-pages.md) reads the search copy for
+calls, reports and pictures. The catalogue does not open a listen database, page snapshot,
+private media root or connection file. Old screen bookmarks open static instructions and
+old media requests get a fixed answer without an item lookup. Recording visits show the
+UTC and frequency interval for finding possible matches without sending it elsewhere.
 
 ## Sigfox uplink
 
@@ -247,7 +200,7 @@ uses the same three-attempt policy as the verified profiles, separately for each
 Empty readings have no searchable text. No-speech detection and verification in the
 other profiles do not apply here.
 
-The local conversation page and command use `automatic_document` to show one entry per
+The local conversation command uses `automatic_document` to show one entry per
 call. Airband readings appear first, then general readings. Within each group the latest
 run appears first. Each text carries its model and version. The warning “automatic, may
 contain mistakes” applies to all of them. Earlier verified-only readings stay local.
@@ -2143,14 +2096,11 @@ Foreign keys are on. Ids are never used twice. JSON columns hold objects with th
 ### JSON interface
 
 All are `GET`. Errors are `{"error": "<text>"}` with 400 for a bad parameter, 403 for a refused host or cut, 404 for an
-unknown id and 409 while another cut runs. Messages also returns 404 when disabled or a picture is unavailable,
-and 503 when its snapshot is unavailable.
+unknown id and 409 while another cut runs. Old call MP3 and message picture URLs return 404 with directions to the viewer.
 
 | Path | Parameters | Returns |
 | --- | --- | --- |
-| `/api/status` | | version, synthetic, parts (from `status`), recordings by state, disk used and free, pass and recording counts; `messages: true` when the Messages snapshot is configured |
-| `/api/messages` | `type`, `from`, `to`, `low`, `high` | selected reports and picture references from the private [Messages snapshot](../web-page.md#messages) |
-| `/api/messages/pictures/{name}` | | the referenced satellite picture as PNG |
+| `/api/status` | | version, synthetic, parts (from `status`), recordings by state, disk used and free, pass and recording counts; `conversation_search` is always false |
 | `/api/signals` | `low`, `high`, `type`, `certainty`, `kind`, `group`, `found`, `basis`, `radio` (label), `sort`, `limit` (500, at most 5,000), `offset`, `prefix` | total and signal rows with label, family, kind, band and "also heard as"; with `prefix=1`, ordered-id checks for joining pages |
 | `/api/signals/{id}` | | the signal, its observations with radio, recording quality, measurements and evidence, covering recordings, neighbours, band and channel, possible users, and content for the types switched on |
 | `/api/groups` | `limit`, `offset` | unknown groups with size, signature and signal ids |
@@ -2297,13 +2247,13 @@ commit together. One plan owns the replica. A [release move](../operations.md#mo
 keeps the original plan and ordinal as the source key even for a replacement.
 The additional tables in `harvest/move_schema.py` separate the proposed reader
 selection from the published winners. The supervisor filters requests before
-starting a child. Each new attempt still seals a separate directory. Both the
-replica and the optional browser snapshot use `harvest/winners.py` to authenticate
+starting a child. Each new attempt still seals a separate directory. The
+replica uses `harvest/winners.py` to authenticate
 the selected files. The replica reads each file separately, without attaching
 SQLite databases. Its writer reuses temporary tables across recording commits.
 Only changed readers lose their old rows. The winner index records ownership
 even if a reader found nothing. Reverting selects the original sources without
-decoding. The browser snapshot builds its own SQLite views of those sources.
+decoding.
 
 A move limited to named ordinals can leave unfinished recordings out of the
 new queue. The plan keeps its original numbering. The move stores these gaps

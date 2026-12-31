@@ -1,13 +1,12 @@
 """Generated visits and marker-only calls for the recording-to-search boundary."""
 
-import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 import numpy as np
 from starlette.testclient import TestClient
 
-from airsweeper import listen_feed, listen_store
+from airsweeper import listen_store
 from airsweeper.catalogue import Analysis, Catalogue, Observed
 from airsweeper.config import Config, Web
 from airsweeper.model import Candidate, Certainty, Span
@@ -26,11 +25,11 @@ SIGNAL = "/api/signals/1"
 SEARCH = "/api/conversations"
 LOCAL = "http://localhost"
 BOUNDS = {"from": START, "to": END, "low": "199999000", "high": "200001000"}
-STORE = "calls/snapshot.db"
+STORE = "calls/source.db"
 
 
 def make_recording_calls(root: Path) -> Folder:
-    """Make two synthetic visits and a private, disposable snapshot of marker calls."""
+    """Make two synthetic visits and a private, disposable SQLite store of marker calls."""
     folder = Folder(root)
     folder.make()
     carrier = generators()["carrier"]
@@ -59,9 +58,8 @@ def make_recording_calls(root: Path) -> Folder:
                 "UPDATE observation SET low_hz=low_hz+0.75, high_hz=high_hz-0.75 WHERE recording=1"
             )
 
-    snapshot = root / STORE
-    snapshot.parent.mkdir(mode=0o700)
-    source = snapshot.with_name("source.db")
+    source = root / STORE
+    source.parent.mkdir(mode=0o700)
     calls = [
         (START, 199_999_000),
         (LAST, 200_001_000),
@@ -76,7 +74,7 @@ def make_recording_calls(root: Path) -> Folder:
         listen_store.write(
             db,
             run,
-            snapshot.parent,
+            source.parent,
             [
                 (
                     "calls",
@@ -92,43 +90,24 @@ def make_recording_calls(root: Path) -> Folder:
                 for number, (utc, hz) in enumerate(calls)
             ],
         )
-    listen_feed.publish(source, snapshot, snapshot.parent)
-    marker = snapshot.parent.resolve() / "call-marker.mp3"
-    marker.write_bytes(b"fixture marker only")
-    # Advertise playable paths and a feed revision without decoding any audio.
-    with closing(sqlite3.connect(snapshot)) as db, db:
-        db.execute("UPDATE calls SET mp3=?", (str(marker),))
-        db.execute("INSERT INTO documents SELECT id,'[fixture marker]' FROM calls")
-        db.execute("CREATE TABLE shared_publication(recordings,waiting,revision)")
-        db.execute("INSERT INTO shared_publication VALUES(1,0,'fixture-one')")
     return folder
 
 
 def test_recording_call_search_boundary(tmp_path: Path) -> None:
     folder = make_recording_calls(tmp_path)
-    with TestClient(create_app(folder, Config()), base_url=LOCAL) as disabled:
-        assert disabled.get("/api/status").json().get("conversation_search") is False
-        assert disabled.get(SEARCH, params=BOUNDS).status_code == 404
-        response = disabled.get(SIGNAL)
+    with TestClient(create_app(folder, Config()), base_url=LOCAL) as public:
+        assert public.get(SEARCH, params=BOUNDS).status_code == 404
+        response = public.get(SIGNAL)
         assert response.status_code == 200
+        assert "independent-marker" not in response.text
         signal = response.json()
-    app = create_app(folder, Config(web=Web(conversation_database=STORE)))
-    with TestClient(app, base_url=LOCAL) as enabled:
-        assert enabled.get("/api/status").json().get("conversation_search") is True
-        assert enabled.get(SIGNAL).json() == signal
-        assert "[fixture marker]" not in str(signal)
-        hits = []
-        for offset in (0, 12):
-            reply = enabled.get(SEARCH, params={**BOUNDS, "offset": str(offset)})
-            assert reply.status_code == 200
-            hits.extend(
-                (p["utc"], p["hz"]) for item in reply.json()["items"] for p in item["parts"]
-            )
-        assert sorted(hits) == [
-            (START, 199_999_000),
-            *(("2000-01-02T00:00:00.001000Z", CENTRE + i) for i in range(11)),
-            (LAST, 200_001_000),
+        assert sorted((r["start"], r["seconds"]) for r in signal["observations"]) == [
+            (START, 0.125),
+            (RECENT, 0.25),
         ]
-    app = create_app(folder, Config(web=Web(conversation_dsn_file="not-opened")))
-    with TestClient(app, base_url=LOCAL) as pg:
-        assert pg.get("/api/status").json().get("conversation_search") is True
+    for web in (Web(conversation_database=STORE), Web(conversation_dsn_file="not-opened")):
+        with TestClient(create_app(folder, Config(web=web)), base_url=LOCAL) as client:
+            assert client.get(SIGNAL).json() == signal
+            status = client.get("/api/status").json()
+            assert status["conversation_search"] is False and not status.get("messages")
+            assert client.get(SEARCH, params=BOUNDS).status_code == 404

@@ -1,28 +1,21 @@
-"""One invented harvest for both the legacy report snapshot and the viewer."""
+"""One invented harvest for the viewer's report list and picture gallery."""
 
 from __future__ import annotations
 
 import hashlib
 import io
-import os
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
-from unittest.mock import patch
 
 from PIL import Image
 
 from airsweeper import listen_search, listen_store
-from airsweeper.web import message_feed
-from tests import test_web_messages
 from tests.viewer import data
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
     from pathlib import Path
 
     import psycopg
-    from starlette.testclient import TestClient
 
 START = datetime(2025, 2, 1, 12, tzinfo=UTC)
 LOW, HIGH = 123_400_000, 123_412_500
@@ -80,19 +73,7 @@ def load(pg: psycopg.Connection, folder: Path) -> str:
     with listen_store.run(source, {}, program="harvest") as (db, run):
         listen_store.insert(db, run, folder, capture.rows, capture.source)
     listen_search.sync(pg, source)
-    message_feed.local(source, folder / "report-snapshot.db")
     return capture.source["uid"][:32]
-
-
-@contextmanager
-def legacy(folder: Path) -> Generator[TestClient]:
-    with (
-        patch.dict(
-            os.environ, AIRSWEEPER_MESSAGES="report-snapshot.db", AIRSWEEPER_PICTURES="pictures"
-        ),
-        test_web_messages._client(folder) as client,
-    ):
-        yield client
 
 
 def bounds(high: int = HIGH) -> dict[str, str | int]:

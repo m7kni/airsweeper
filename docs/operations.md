@@ -793,10 +793,10 @@ spool by deleting its contents or move files out of the results mount.
 Use the new installation for all the commands below. Keep the exact same plan
 file, dedicated PostgreSQL replica and results mount. Only the release changes.
 You can move again from the latest accepted release. Keep every queue,
-inventory, sealed result, frozen legacy database and browser seed that supplies
+inventory, sealed result and frozen legacy database that supplies
 a reader or a way back. A reader can still use a result from the first release
 after several moves. The procedure does not transfer clip stores. Do not use
-the ordinary loader or the single-plan browser export for a moved queue.
+the ordinary loader for a moved queue.
 
 ### Change over to reader stamps without service files
 
@@ -920,8 +920,7 @@ settings. Keep B drained. The preview compares each reader with the release
 that produced it, which can still be A. Supply the frozen database whenever
 a reader still uses it or a rollback would restore it. A missing original
 keeps the previous set of readers. PostgreSQL loads one result at a time, so
-there is no attachment limit on a move. Only the optional SQLite browser
-snapshot still needs all the selected results to fit its attachment limit.
+there is no attachment limit on a move.
 
 Only one move can be in progress. Finish or revert it before starting another.
 A load hold belongs to a particular plan and node. Check the producing queues
@@ -930,23 +929,17 @@ on its own queue and repeat the interrupted command.
 
 ### Publish or go back
 
-Use the [shared browser prerequisites](web-page.md#browse-a-shared-harvest).
+The viewer reads the accepted search copy. To inspect the selected sources,
+export the move index after the switch completes.
 For the index command give the export account read access to `harvest_move`
 (columns `plan`, `previous`, `phase`), `harvest_selection` (`plan`, `ordinal`,
 `prior_legacy`, `prior_digest`, `prior_artifact`, `decision`) and all columns
-of `harvest_winner`. Keep the index private. Use a frozen seed, never the
-current output. Keep `PAGE.db` outside `ROOT`. Put the frozen database at
-`LEGACY/harvest.db` beside its
-`audio` directory under `ROOT`. With no legacy recordings use an empty
-browser seed and an empty legacy directory.
+of `harvest_winner`. Keep the index private.
 
 ```sh
 python -m airsweeper.harvest.move index NEW_NODE.json > index.json
-python -m airsweeper.listen_shared index.json PAGE.db ROOT LEGACY --seed SEED.db
 ```
 
-The feed rebuilds privately and renames the complete snapshot. It keeps the
-previous page on failure. PostgreSQL and the browser switch separately.
 To abandon a staged, failed or accepted move, drain the new workers, wait for
 them to exit and run the following command. It needs no original samples.
 
@@ -954,8 +947,8 @@ them to exit and run the following command. It needs no original samples.
 python -m airsweeper.harvest.move revert NEW_NODE.json
 ```
 
-Repeat the index and feed commands with the same new settings to publish the
-old view. Reverting C restores B's accepted readers and media paths without
+Repeat the index command with the same new settings to check the old view.
+Reverting C restores B's accepted readers and media paths without
 decoding. Leave B drained and use its move index for subsequent exports.
 To go back further, revert B next. Resume ordinary loads and workers only
 when you have returned to the original queue.

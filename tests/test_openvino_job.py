@@ -6,11 +6,40 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
+
 from airsweeper import listen_search, listen_store
-from tests.test_web_feed_receptions import _audio
+from airsweeper.synth.base import fm
 from tests.viewer.data import AUDIO, Recording, calls
 
 pytest_plugins = ["tests.test_listen_search"]
+
+
+def _audio(path: Path) -> None:
+    seconds, pitch = 0.5, 400
+    rate = 16000
+    tone = fm(np.full(round(rate * seconds), pitch, dtype=float), rate).real
+    pcm = (tone * 8000).astype("<i2")
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "s16le",
+            "-ar",
+            str(rate),
+            "-ac",
+            "1",
+            "-i",
+            "pipe:0",
+            str(path),
+        ],
+        input=pcm.tobytes(),
+        check=True,
+        timeout=10,
+    )
 
 
 def _reader(tmp_path: Path):
@@ -43,7 +72,7 @@ def _command(postgres, tmp_path, *modes):
     rec = Recording("invented", "EX-a", calls.SIX, calls.CHANNEL)
     for i, mode in enumerate(modes, 1):
         rec.add("calls", mode, i, seconds=0.5, status="audio", file=f"{i}.mp3")
-        _audio(tmp_path / f"{i}.mp3", 0.5, 400, False)
+        _audio(tmp_path / f"{i}.mp3")
     path = tmp_path / "source.db"
     with listen_store.run(path, {}) as (db, run):
         listen_store.insert(db, run, AUDIO, rec.rows, rec.source)

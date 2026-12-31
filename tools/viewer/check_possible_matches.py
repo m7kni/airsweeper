@@ -1,4 +1,4 @@
-"""Compare the old recording search and the viewer on the same invented visits and calls."""
+"""Find the exact calls overlapping invented visits and open individual results."""
 
 import sqlite3
 from collections.abc import Callable
@@ -10,32 +10,11 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Locator, Page, expect
 
 from airsweeper import listen_search, listen_store
-from airsweeper.config import Web
-from airsweeper.storage import Folder
 from airsweeper.viewer.import_sweep import import_sweep
 from tests.test_web_recording_calls import BOUNDS, CENTRE, LAST, START, STORE, make_recording_calls
-from tools import check_recording_calls as old
 from tools.viewer.check_player import until
 from tools.viewer.check_search import prepare, visit
 from tools.viewer.run import Viewer
-
-
-def catalogue(page: Page, folder: Folder) -> list[tuple[str, int]]:
-    browser = page.context.browser
-    assert browser
-    with old.serve(folder, Web(conversation_database=STORE)) as url, browser.new_page() as legacy:
-        legacy.goto(url + "#/signal/1")
-        first = old.query(legacy, old.visit(legacy, "second-visit").click, BOUNDS)
-        expect(legacy.locator(".call-row")).to_have_count(12)
-        older = legacy.get_by_role("button", name="Older")
-        last = old.query(legacy, older.click, {**BOUNDS, "offset": "12"})
-        expect(legacy.locator(".call-row")).to_have_count(1)
-        return sorted(
-            (p["utc"], p["hz"])
-            for result in (first, last)
-            for item in result["items"]
-            for p in item["parts"]
-        )
 
 
 def repeated_key(viewer: Viewer, hz: int) -> tuple[str, str, str]:
@@ -96,14 +75,18 @@ def check(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
     with TemporaryDirectory() as tmp:
         folder = make_recording_calls(Path(tmp))
-        # Use whole hertz for the snapshot's integer width. Both applications read these edges.
+        # Use whole hertz for the imported visit bounds.
         with closing(sqlite3.connect(folder.catalogue)) as db, db:
             db.execute(
                 "UPDATE observation SET low_hz=199999000, high_hz=200001000 WHERE recording=1"
             )
-        expected = catalogue(page, folder)
+        expected = [
+            (START, 199_999_000),
+            (LAST, 200_001_000),
+            *(("2000-01-02T00:00:00.001000Z", CENTRE + i) for i in range(11)),
+        ]
         import_sweep(viewer.pg, folder)
-        listen_search.sync(viewer.pg, (folder.root / STORE).with_name("source.db"))
+        listen_search.sync(viewer.pg, folder.root / STORE)
     key, duplicate, original = repeated_key(viewer, CENTRE + 1000)
     paths = []
     page.on("request", lambda r: paths.append(r.url))
@@ -132,7 +115,7 @@ def check(page: Page, viewer: Viewer) -> None:
     assert set(old_result) == {"calls", "start", "after"}
     assert old_result["after"] is None and len(old_result["calls"]) == len(result["calls"])
     assert all(set(r) == {"t", "freq_hz", "seconds", "type"} for r in old_result["calls"])
-    # The old search uses start times only. The earlier one-second call is still in progress.
+    # Include the call in progress and the repeated key.
     expected.extend([("2000-01-01T23:59:59.912344Z", CENTRE), (LAST, CENTRE + 1000)])
     dialog = page.get_by_role("dialog", name="Possible call matches")
     found = dialog.get_by_role("table", name="Possible matches")
@@ -169,7 +152,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
     with TemporaryDirectory() as tmp:
         folder = make_recording_calls(Path(tmp))
-        source = (folder.root / STORE).with_name("source.db")
+        source = folder.root / STORE
         earlier = "2000-01-01T23:59:58.912345Z"
         # Add a tie across the page boundary, one touching call and two unknown lengths.
         with listen_store.run(source, {}) as (db, run):

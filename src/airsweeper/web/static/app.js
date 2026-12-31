@@ -1,5 +1,3 @@
-import { conversations } from "./conversations.js";
-import { messages } from "./messages.js";
 import { Spectrum, mhz, signalCategory, stretches, waterfall, width } from "./charts.js";
 
 const view = document.getElementById("view");
@@ -537,7 +535,6 @@ function captureFacts(recording) {
 }
 
 async function signal(mine, id) {
-  const capability = get("status").catch(() => null);
   const s = await get(`signals/${id}`);
   if (mine !== turn) return;
   const best = s.observations.reduce((a, b) => (b.snr_db > a.snr_db ? b : a), s.observations[0]);
@@ -548,7 +545,10 @@ async function signal(mine, id) {
     const name = `visit ${i + 1}: ${o.recording_name}, ${when(o.start)}`;
     const button = el("button", { type: "button", "aria-controls": "visit-waterfall", "aria-pressed": "false",
       "aria-label": `Show waterfall for ${name}`, onclick: () => showWaterfall(o) }, "Show waterfall");
-    return [o, { name, button, search: el("p", { hidden: true }) }];
+    const fields = recordingCallFields(o);
+    const search = fields && el("p", {}, "In the viewer, open Sweep history and choose Find possible calls. ",
+      `Recording interval: ${fields.from} to ${fields.to}, ${fields.low} to ${fields.high} MHz. Time and frequency matches are candidates only.`);
+    return [o, { name, button, search }];
   }));
   const reading = (o) => el("details", { open: o === best }, el("summary", {}, `${when(o.start)}: `, o.radio && `${o.radio}, `, o.type ? o.type.label : "unknown", ", ", o.certainty, `, ${o.snr_db} dB`, o.disputed ? ", disputed" : ""),
     el("p", {}, "Recording: ", el("a", { href: `#/recordings/${o.recording}` }, o.recording_name)),
@@ -579,18 +579,6 @@ async function signal(mine, id) {
       s.band_detail ? el("section", { class: "panel" }, el("h2", {}, "What the band plan says"), facts([["Band", s.band_detail.name], ["From", `${mhz(s.band_detail.low_hz)} MHz`], ["To", `${mhz(s.band_detail.high_hz)} MHz`], ["Expected", s.band_detail.types.map((t) => t.label).join(", ")], ["Channel spacing", s.band_detail.raster_hz ? width(s.band_detail.raster_hz) : ""], ["Channel", s.channel], ["Allocated to", s.allocated_to.join(", ")], ["Source", s.band_detail.source]])) : null,
       s.neighbours.length ? el("section", { class: "panel" }, el("h2", {}, "Close by"), table([["Frequency (MHz)", { num: true }], ["Name"], ["Certainty"]], s.neighbours.map((n) => ({ href: `#/signal/${n.id}`, cells: [el("a", { href: `#/signal/${n.id}` }, mhz(n.centre_hz)), label(n), level(n.certainty, n.disputed)] })))) : null)].filter(Boolean));
   if (best) showWaterfall(best);
-  capability.then((s) => {
-    if (mine !== turn || !s?.conversation_search) return;
-    for (const [o, { search }] of visits) {
-      const fields = recordingCallFields(o);
-      if (!fields) continue;
-      search.append(el("button", { type: "button", onclick: () => {
-        history.pushState({ calls: { fields, all: false, offset: 0, signal: id } }, "", "#/conversations");
-        route(true);
-      } }, "Find calls in this recording interval"));
-      search.hidden = false;
-    }
-  });
 
   async function showWaterfall(o) {
     if (mine !== turn) return;
@@ -709,8 +697,15 @@ function setTitle(heading) {
   if (document.title !== title) document.title = title;
 }
 
+function moved(name, instructions) {
+  const signal = history.state?.calls?.signal;
+  view.replaceChildren(el("section", { class: "panel" }, el("h1", {}, `${name} have moved`),
+    el("p", {}, instructions),
+    /^\d+$/.test(signal) && el("p", {}, el("a", { href: `#/signal/${signal}` }, "Back to signal")),
+    el("a", { href: "#/" }, "Back to Spectrum")));
+}
+
 async function route(moveFocus = false, prepared) {
-  view.querySelector(".call-detail audio")?.pause();
   const mine = ++turn;
   const [, page = "", id = ""] = (location.hash || "#/").split("/");
   routePending = true;
@@ -722,8 +717,8 @@ async function route(moveFocus = false, prepared) {
   }
   try {
     await ({ signal, unknown, recordings, types,
-      conversations: () => conversations(view, el, get, () => mine === turn),
-      messages: () => messages(view, el, get, table, () => mine === turn),
+      conversations: () => moved("Conversations", "To search and play recorded conversations, open Calls in the viewer."),
+      messages: () => moved("Messages", "In the viewer, open Messages and data, then Protocol reports. Choose Checked and clear to filter reports. Open Pictures to browse images."),
     }[page] || overview)(mine, id, prepared);
   } catch (error) {
     if (mine === turn) view.replaceChildren(el("section", { class: "panel" }, el("h1", {}, "This could not be shown"), el("p", {}, error.message)));
@@ -751,11 +746,6 @@ async function pulse() {
   const line = document.getElementById("state"), notice = document.getElementById("notice");
   try {
     const s = await get("status");
-    if (s.messages && !document.querySelector('nav a[href="#/messages"]')) {
-      const link = el("a", { href: "#/messages" }, "Messages");
-      if (location.hash === "#/messages") link.setAttribute("aria-current", "page");
-      document.querySelector("nav").append(link);
-    }
     const busy = s.parts.filter((p) => ["recording", "working", "paused", "retrying"].includes(p.state)).map((p) => (p.part === "analyse" ? `Analysing ${p.detail}` : `${p.part.replace("record:", "")}: ${p.state} ${p.detail}`));
     line.textContent = busy.join("; ") || `version ${s.version}`;
     const says = [];

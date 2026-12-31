@@ -118,10 +118,9 @@ message list stays the same.
 
 Set **Check** to **Checked and clear** and apply the filters. Unlike **Passed**, this also
 requires the report to be clear. Choose **Any** to include failed and missing checks again.
-This changes which reports appear, not which fields you can read. The
-[snapshot](../web-page.md#messages) has its own list of protocols and fields and stops at
-50 results. The viewer counts all matches and lets you page through them. To match the
-snapshot's inclusive upper frequency, set the viewer's upper edge one hertz higher.
+This changes which reports appear, not which fields you can read. The viewer counts
+all matches and lets you page through them. If you used the old Messages page,
+see [how to transfer its filters](replacing-old-pages.md#messages-and-pictures).
 
 For the report list through `GET /messages`, set `message_group` to `"reports"` in the JSON
 filter. Add `checked_clear: true` for checked and clear reports only.
