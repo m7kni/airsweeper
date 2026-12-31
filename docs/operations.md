@@ -618,6 +618,44 @@ The connection reads the radio schema in a read-only transaction. The
 local harvest database still supplies sample ranges and receives all
 writes. Resynchronise the replica after a successful run.
 
+## Plan satellite passes
+
+Use `python -m airsweeper.satellite_passes_cli --help` from the installed
+Python environment. Start with invented elements and a synthetic radio.
+The `cache` command accepts a local two-line elements (TLE) file. Only an
+explicit `cache --fetch` contacts CelesTrak, and it sends only the chosen
+catalogue IDs. Each cache records when it was written. Planning is offline
+and refuses elements whose orbital epoch is more than seven days from any
+part of the requested time window.
+
+Keep the station in a local JSON file with `latitude`, `longitude` (degrees,
+north and east positive) and `height_m` (metres above the reference
+ellipsoid). Give that file to `plan`, not to `record` or `harvest`. Specify
+an offset on both times and supply each downlink as `NORAD:HZ:WIDTH:MODE`.
+`WIDTH` is the occupied bandwidth before Doppler shift. The preview lists
+numbered passes and the wider harvest channel to use for each one. The
+plan and recording omit the coordinates, but pass times and Doppler
+curves depend on location. Keep the files and the preview local.
+
+Review the plan before running `record` with the chosen `--select` numbers
+and an explicit radio configuration file. Use `--simulate` with a
+`driver = "synthetic"` radio to check the path without waiting or touching
+hardware. Only use `--receive` when you have permission to make the recording.
+It uses configured Airspy receivers with explicit serials, or HydraSDR,
+with antenna power off. The runner tries other configured receivers if a
+radio is busy, reserved or unsuitable. It records one pass at a time, skips
+selected overlaps and reports incomplete selections with a non-zero exit.
+A planned recording announced later can still take precedence.
+
+Run `airsweeper harvest --channel <channel> <recording.sigmf-meta>` with
+the channel shown by `record`. The Doppler data is already in the sidecar;
+no separate manifest is needed. To use an existing recording instead, run
+`attach` with the reviewed plan, selection and local SigMF sidecar before
+starting harvest. It changes only the metadata, clips the prediction to
+whole seconds on the recording clock and refuses known sample gaps or
+losses. If you use `AIRSWEEPER_PASSES`, an entry for that recording still
+takes precedence over the embedded data.
+
 ## Resume a harvest
 
 Repeat the `harvest` command after an interruption. The `work` table records
