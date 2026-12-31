@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
-from time import monotonic, time_ns
+from time import monotonic_ns, time_ns
 from typing import TYPE_CHECKING
 
 from starlette._utils import get_route_path
@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from opentelemetry.trace import Tracer
 
 _SCOPE = "airsweeper.viewer.observed"
+_NS_PER_SECOND = 1_000_000_000
 _METHODS = {"CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "QUERY", "TRACE"}
 _SECONDS = (0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10)
 # Problem codes are part of the API, not arbitrary labels. A new 5xx code defaults
@@ -148,7 +149,7 @@ class RequestTelemetry:
         from opentelemetry.context import Context
         from opentelemetry.trace import SpanKind, use_span
 
-        began = monotonic()
+        began = monotonic_ns()
         stamp = time_ns()
         path = get_route_path(scope)
         api = path == PREFIX or path.startswith(PREFIX + "/")
@@ -187,13 +188,13 @@ class RequestTelemetry:
                 status = message["status"]
             elif message["type"] == "http.response.body":
                 if first is None and method != "HEAD" and message.get("body"):
-                    first = monotonic()
+                    first = monotonic_ns()
                 if message.get("more_body"):
                     streaming = True
                 else:
-                    end = monotonic()
+                    end = monotonic_ns()
             elif message["type"] == "http.response.pathsend":
-                end = monotonic()
+                end = monotonic_ns()
 
         try:
             if span is None:
@@ -208,7 +209,8 @@ class RequestTelemetry:
             unexpected = error
             raise
         finally:
-            took = (end if end is not None else monotonic()) - began
+            finished = end if end is not None else monotonic_ns()
+            elapsed_ns = finished - began
             if (route := self._route(scope)) is not None:
                 attrs["http.route"] = route
             if status is not None:
@@ -220,19 +222,20 @@ class RequestTelemetry:
             elif dropped:
                 attrs["radio.viewer.cancelled"] = True
             self.active.add(-1, active)
-            self.duration.record(took, attrs)
+            self.duration.record(elapsed_ns / _NS_PER_SECOND, attrs)
             if first is not None:
-                self.first_byte.record(first - began, attrs)
+                self.first_byte.record((first - began) / _NS_PER_SECOND, attrs)
                 if streaming:
-                    self.stream.record(took - (first - began), attrs)
+                    self.stream.record((finished - first) / _NS_PER_SECOND, attrs)
             if span is not None:
                 if route is not None:
                     span.update_name(f"{name} {route}")
                 span.set_attributes(attrs)
+                end_stamp = stamp + elapsed_ns
                 try:
-                    self._finish(span, stamp + int(took * 1e9), attrs, unexpected)
+                    self._finish(span, end_stamp, attrs, unexpected)
                 finally:
-                    span.end(end_time=stamp + int(took * 1e9))
+                    span.end(end_time=end_stamp)
 
     def _finish(self, span, stamp: int, attrs, unexpected: Exception | None) -> None:
         from opentelemetry.context import Context
