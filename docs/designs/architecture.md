@@ -1019,7 +1019,9 @@ without sharing a socket between recording jobs.
 The planner and worker pack tunings by the highest output rate their readers
 need. The narrow tunings share one pass because their combined rate sets
 the window length. Each pass starts a fresh bank and finishes its calls.
-Only the first feeds the full-band observer and computes the source digests.
+Only the first feeds the full-band observer and establishes the source
+identity. Every later retained pass checks the stored bytes against that
+digest before the worker accepts the pass.
 An accelerated burst observer spools batches privately until its backend
 finishes. On a backend failure the worker discards the failed attempt and
 restarts on the CPU. The worker checks coverage across passes before it
@@ -1073,9 +1075,11 @@ on a shared monotonic clock. This lets the parent stop a stalled worker
 while other recordings finish. A managed pause freezes all of the unit's
 processes and the run clock. With checkpointing enabled, a private SQLite
 journal holds completed batches until the main transaction commits.
-On a multi-pass input it also holds each completed pass. The narrow bank
-runs last so neighbour traces stay in memory only. Its final join replaces
-the provisional pass rows in one transaction. Replaying an interrupted
+On a multi-pass input it also holds each completed pass, including the
+last, with its share of the recording's bounded neighbour traces. These
+private batches let a worker restart the join without reading the input
+again. The join replaces the provisional rows and removes the traces in
+one transaction. Replaying an interrupted
 bank reconstructs ownership and joins any open calls from
 their original PCM. The reader build, input, tuning and guard samples
 determine whether a saved batch can be reused.

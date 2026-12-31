@@ -66,8 +66,7 @@ def passes(tunings: set[Tuning], rate: int, minimum: dict[Tuning, int]) -> list[
         else:
             groups.append({tune: output})
             remaining.append(target - output)
-    # A single wider tuning gets a pass of its own. The narrow group
-    # finishes last so no neighbour traces have to survive a restart.
+    # Keep the historical order for checkpoint identity and publication.
     return groups[1:] + groups[:1] if total else groups or [{}]
 
 

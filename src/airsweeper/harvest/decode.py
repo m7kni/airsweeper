@@ -961,8 +961,7 @@ def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, s
                     publish_pair(staging, work, cut)
         neighbours.join(rows)
         if len(groups) > 1 and not errors:
-            # The final (narrow) bank owns the join. Its frequency traces
-            # never enter the journal, only the finished result does.
+            # Replace provisional passes and their private traces atomically.
             checkpoint.save_pass(0, work, rows, elapsed, digest)
         return rows, errors, elapsed, digest
 
@@ -1040,10 +1039,14 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
             observer=work.observer if index == 1 else None,
             protected=work.protected + declared,
         )
-        saved = checkpoint.load_pass(index, part)
-        found, failed, seconds, checksum, source_digest = saved or _scan(
+        saved = checkpoint.load_pass(index, part, neighbours=neighbours)
+        found, failed, seconds, checksum, actual = saved or _scan(
             part, parent, staging, pool, width, neighbours, voice_decoder, source_digest
         )
+        if index == 1:
+            digest, source_digest = checksum, actual
+        elif actual != source_digest:
+            raise RecordingError("recording changed between channel passes")
         if stamp != input_stamp(work.path, work.meta):
             raise RecordingError("recording changed between channel passes")
         # A pass with only failed readers still consumed its share of the input.
@@ -1051,10 +1054,10 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
         # A retired reader also completes its tuning without producing rows.
         retired = {r.tuning for r in part.requests if r.decoder == "widechirp"}
         covered.update({r.tuning for r, _ in found} | {r.tuning for r in failed} | retired)
-        if index == 1:
-            digest = checksum
-        if not saved and not failed and index < len(groups):
-            checkpoint.save_pass(index, part, found, seconds, digest, source_digest)
+        if not saved and not failed:
+            checkpoint.save_pass(
+                index, part, found, seconds, digest, source_digest, neighbours=neighbours
+            )
         elapsed = max(elapsed, seconds)
         errors.update(failed)
         rows.update(found)
@@ -1119,7 +1122,8 @@ def _scan(
             for r in work.requests
             if r.decoder in DECLARED or r.decoder == "dvbt-tps"
         )
-        disk = hashlib.sha256() if identify else None
+        # Every retained pass must read the same bytes, even on a different node.
+        disk = hashlib.sha256() if work.retain and not work.saved else None
         retained = {(c["hz"], c["width"], c["start"]): c for c in work.saved}
         histories = {}
         sensor_history: dict[Request, events.SensorOverlap] = defaultdict(events.SensorOverlap)
