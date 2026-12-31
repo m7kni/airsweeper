@@ -174,6 +174,49 @@ def test_loss_report_and_pressure(tmp_path: Path, problem: str) -> None:
         assert read_meta(meta_path(folder.recordings, "first")).removed
 
 
+def test_loss_without_search_extra(tmp_path: Path) -> None:
+    folder = _complete(tmp_path)
+    original = _source_files(folder)
+    # A new interpreter has not yet imported the viewer used to build the fixture.
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import runpy, sys
+from contextlib import closing
+from pathlib import Path
+
+for module in ('psycopg', 'psycopg_pool', 'tiktoken'):
+    sys.modules[module] = None
+from airsweeper.catalogue import Catalogue
+from airsweeper.config import Config, Storage
+from airsweeper.storage import Folder, remove_oldest
+
+folder = Folder(Path(sys.argv[1]))
+try:
+    runpy.run_module('airsweeper.loss', run_name='__main__')
+except SystemExit as exit:
+    assert exit.code == 0
+else:
+    raise AssertionError('preview did not finish')
+next((folder.root / 'clips').rglob('*.zst')).unlink()
+settings = Storage(delete_oldest=True, require_loss_report=True, limit_gb=0.001)
+with closing(Catalogue(folder.catalogue)) as catalogue:
+    assert remove_oldest(folder, Config(storage=settings), catalogue, wanted=2_000_000) == 0
+""",
+            str(folder.root),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert run.returncode == 0, run.stderr
+    assert "Recording 1" in run.stdout
+    assert _source_files(folder) == original
+
+
 def test_preview_never_authorises_later_removal(tmp_path: Path) -> None:
     folder = _complete(tmp_path)
     original = _snapshot(folder.root)
