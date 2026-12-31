@@ -218,7 +218,10 @@ image-demo tag="airsweeper:dev":
     demo=$name-viewer
     cleanup() {
         status=$?
-        if [ "$status" != 0 ]; then docker logs --tail 30 "$demo" >&2 || true; fi
+        if [ "$status" != 0 ] && [ -n "${app:-}" ]; then
+            docker inspect --format 'Image demo state and exit code: {{{{.State.Status}} {{{{.State.ExitCode}}' "$app" >&2 || true
+            docker logs --tail 30 "$demo" >&2 || true
+        fi
         docker rm --force --volumes "$demo" "$database" >/dev/null 2>&1 || true
     }
     trap cleanup EXIT
@@ -241,19 +244,21 @@ image-demo tag="airsweeper:dev":
 
     http = build_opener(ProxyHandler({}))
 
-    def get(path):
-        with http.open("http://127.0.0.1:8080/" + path, timeout=5) as response:
+    def get(path, timeout=5):
+        with http.open("http://127.0.0.1:8080/" + path, timeout=timeout) as response:
             return json.load(response)
 
+    last = "no request made"
     deadline = time.monotonic() + 240
-    while True:
+    while (remaining := deadline - time.monotonic()) > 0:
         try:
-            get("readyz")
+            get("readyz", min(5, remaining))
             break
-        except (HTTPError, URLError, TimeoutError):
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(1)
+        except (HTTPError, URLError, TimeoutError) as error:
+            last = str(error)[:200] or type(error).__name__
+            time.sleep(max(0, min(1, deadline - time.monotonic())))
+    else:
+        raise SystemExit(f"Image demo: /readyz not ready after 240 seconds. Last error: {last}")
     sweep = get("api/v1/sweep")
     assert sweep["cells"] and sweep["snapshot"]["main"] > 0
     assert any(row["label"] == "Bare carrier" for row in get("api/v1/detectors")["types"])
@@ -304,8 +309,18 @@ image-decoders tag="airsweeper:dev":
 
 # Prove the demo and the installed tools in separate containers on the same image
 [group('build')]
+[script("bash")]
+image-check tag:
+    set -euo pipefail
+    # The viewer cannot listen until the full synthetic sweep has been analysed.
+    # Give it the runner's CPUs, then run both other checks even if the demo failed.
+    status=0
+    just image-demo {{ quote(tag) }} || status=$?
+    just _image-tools {{ quote(tag) }}
+    exit "$status"
+
 [parallel]
-image-check tag: (image-demo tag) (image-test tag) (image-decoders tag)
+_image-tools tag: (image-test tag) (image-decoders tag)
 
 # Fetch the source of the programs in an image, for a release
 [group('release')]
