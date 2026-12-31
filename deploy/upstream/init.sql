@@ -9,6 +9,8 @@ CREATE ROLE viewer_read LOGIN;
 CREATE ROLE viewer_edit LOGIN;
 CREATE ROLE radio_maintenance LOGIN;
 CREATE ROLE radio_backup LOGIN;
+CREATE ROLE radio_embedding LOGIN;
+CREATE ROLE radio_speech LOGIN;
 
 -- The image also creates the paradedb database. Application logins need only search.
 REVOKE CONNECT, TEMPORARY ON DATABASE postgres, paradedb, template1, search FROM PUBLIC;

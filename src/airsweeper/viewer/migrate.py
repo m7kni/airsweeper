@@ -175,11 +175,25 @@ def _checked_history(conn: Connection, schema: str, expected: dict[str, str]) ->
     return done
 
 
+class UnknownMigration(ValueError):
+    """The database records a migration absent from this release."""
+
+
+class ChecksumMismatch(ValueError):
+    """An installed migration differs from its recorded checksum."""
+
+
+class ManualUpgradeRequired(ValueError):
+    """The pending changes are not approved for automatic startup."""
+
+
 def _validate_history(schema: str, expected: dict[str, str], done: dict[str, str]) -> None:
-    if _LEDGER not in done or not done.keys() <= expected.keys():
+    if not done.keys() <= expected.keys():
+        raise UnknownMigration(f"missing migration for {schema}; check the installed release")
+    if _LEDGER not in done:
         raise ValueError(f"missing migration for {schema}; check the installed release")
     if any(expected[name] != checksum for name, checksum in done.items()):
-        raise ValueError(f"migration checksum mismatch for {schema}")
+        raise ChecksumMismatch(f"migration checksum mismatch for {schema}")
 
 
 def _insert(schema: str) -> sql.Composed:
@@ -258,6 +272,124 @@ def initialise_radio(conn: Connection) -> None:
         raise ValueError(_QUEUE_CONFLICT)
 
 
+class UntrackedCopy(ValueError):
+    """No reliable history and not a recognised empty search template."""
+
+
+# PostgreSQL 18 catalogues from the released search SQL. Include the definitions,
+# not OIDs, storage paths or owners. A name list or a comment cannot prove the layout.
+_TEMPLATE_LAYOUT = """WITH objects AS (
+    SELECT * FROM pg_class WHERE relnamespace='radio'::regnamespace
+), definitions AS (
+    SELECT json_build_array('relation',relname,relkind,relpersistence,relrowsecurity,
+        relhassubclass,relispartition,relhasrules)::text AS entry FROM objects
+    UNION ALL SELECT json_build_array('column',relname,attnum,attname,
+        format_type(atttypid,atttypmod),attnotnull,attidentity,attgenerated,
+        pg_get_expr(adbin,adrelid))::text FROM objects c JOIN pg_attribute ON attrelid=c.oid
+        LEFT JOIN pg_attrdef ON adrelid=c.oid AND adnum=attnum WHERE attnum>0
+    UNION ALL SELECT json_build_array('constraint',relname,conname,pg_get_constraintdef(k.oid),
+        convalidated,conenforced)::text FROM objects c JOIN pg_constraint k ON conrelid=c.oid
+    UNION ALL SELECT json_build_array('index',pg_get_indexdef(indexrelid),indisvalid)::text
+        FROM objects c JOIN pg_index ON indrelid=c.oid
+    UNION ALL SELECT json_build_array('enum',typname,enumlabel,enumsortorder)::text
+        FROM pg_type JOIN pg_enum ON enumtypid=pg_type.oid WHERE typnamespace='radio'::regnamespace
+    UNION ALL SELECT json_build_array('trigger',relname,tgname,tgenabled)::text
+        FROM objects c JOIN pg_trigger ON tgrelid=c.oid WHERE NOT tgisinternal
+    UNION ALL SELECT json_build_array('function',proname)::text FROM pg_proc
+        WHERE pronamespace='radio'::regnamespace
+) SELECT string_agg(entry, E'\\n' ORDER BY entry COLLATE "C") FROM definitions"""
+
+
+async def _check_space(volume: Path) -> None:
+    if (
+        not await asyncio.to_thread(volume.is_dir)
+        or (await asyncio.to_thread(shutil.disk_usage, volume)).free < 1024**3
+    ):
+        raise ValueError("check database volume space")
+
+
+async def _template_baseline(owner: AsyncConnection) -> set[str]:
+    """Recognise only the released search tables with optional indexes and replica metadata."""
+    query = """SELECT relname FROM pg_class WHERE relnamespace='radio'::regnamespace
+        AND relkind='r' ORDER BY relname"""
+    tables = await (await owner.execute(query)).fetchall()
+    if not tables:
+        raise UntrackedCopy
+    # Exclude inserts between the emptiness check and installation, including
+    # writers that predate our advisory locks. Readers can still finish.
+    await owner.execute(
+        sql.SQL("LOCK TABLE {} IN SHARE MODE").format(
+            sql.SQL(",").join(sql.Identifier("radio", name) for (name,) in tables)
+        )
+    )
+    layout = await (await owner.execute(_TEMPLATE_LAYOUT)).fetchone()
+    if not layout or not layout[0] or await (await owner.execute(query)).fetchall() != tables:
+        raise UntrackedCopy
+    digest = hashlib.sha256(layout[0].encode()).hexdigest()
+    if digest not in {
+        "fd0d9c6090444822fdff927372bd7738e37340c757444c83c6fe27b00e11c53e",  # search
+        "61e7cca5c40d7d68ed20639840a26ae21749971986b75e145249648d115f752b",  # with indexes
+        "edded425956b873007aacf3d076536ec202cda7c45b7232cfca4eb450b8c3b88",  # replica
+        "16ba40e78bf239e41301283cb154e721004678b2cd12269e77c358ad46503df5",  # both
+    }:
+        raise UntrackedCopy
+    installed = {"0081_search"}
+    await owner.execute("SET LOCAL row_security=off")
+    for (name,) in tables:
+        if name == "search_version":
+            if await (
+                await owner.execute("SELECT version FROM radio.search_version")
+            ).fetchall() != [(1,)]:
+                raise UntrackedCopy
+            installed.add("0081_replica")
+        else:
+            rows = await owner.execute(
+                sql.SQL("SELECT FROM radio.{} LIMIT 1").format(sql.Identifier(name))
+            )
+            if await rows.fetchone() is not None:
+                raise UntrackedCopy
+
+    return installed
+
+
+async def _start_template(owner: AsyncConnection, reader: str, volume: Path) -> bool:
+    await owner.execute("SET LOCAL lock_timeout='10s'")
+    installed = await _template_baseline(owner)
+    await _check_space(volume)
+    scripts = await asyncio.to_thread(_scripts, "radio")
+    expected = _checksums(scripts)
+    # Pin the reviewed empty install through 0104. Later files need the same
+    # explicit approval as a tracked upgrade, even on a verified empty copy.
+    baseline = "".join(
+        name + checksum
+        for name, checksum in expected.items()
+        if _ONLINE["radio"].get(name) != checksum
+    )
+    if (
+        hashlib.sha256(baseline.encode()).hexdigest()
+        != "3cc26de54baf8c60b49a9d32a57abcdd7cfcdc0a4eb50f1bc1004c14350f5bd6"
+    ):
+        raise ManualUpgradeRequired("manual upgrade required")
+    await owner.execute("SET LOCAL search_path=radio,public")
+    if await (await owner.execute("SELECT current_schema()")).fetchone() != ("radio",):
+        raise ValueError("cannot use the radio schema")
+    # As in apply(), do not replay CREATE TABLE on the verified baseline.
+    for name, body in scripts.items():
+        if name not in installed:
+            await owner.execute(body, prepare=False)
+        await owner.execute(_insert("radio"), (name, expected[name]))
+    await _verify_radio(owner)
+    grants = await owner.execute(
+        """SELECT has_schema_privilege(%s,'radio','USAGE') AND
+        bool_and(has_table_privilege(%s,oid,'SELECT')) FROM pg_class
+        WHERE relnamespace='radio'::regnamespace AND relkind IN ('r','p','v')""",
+        (reader, reader),
+    )
+    if await grants.fetchone() != (True,):
+        raise ValueError("check default reader grants")
+    return True
+
+
 async def upgrade(owner: AsyncConnection, settings: Settings, volume: Path) -> bool:
     """Check every installed ledger under both writer locks before applying reviewed DDL."""
     await owner.execute("SET LOCAL search_path=pg_catalog")
@@ -277,6 +409,18 @@ async def upgrade(owner: AsyncConnection, settings: Settings, volume: Path) -> b
         if service.info.user == owner.info.user or await lock.fetchone() != (False,):
             raise ValueError("check the upgrade connection")
 
+    state = await owner.execute("""SELECT to_regnamespace('radio') IS NOT NULL,
+        to_regclass('radio.migration') IS NULL, to_regnamespace('control') IS NULL
+        AND to_regnamespace('viewer') IS NULL AND to_regnamespace('viewer_derived') IS NULL""")
+    row = await state.fetchone()
+    assert row
+    radio, untracked, standalone = row
+    if radio and untracked:
+        if not standalone or settings.edit_dsn:
+            raise UntrackedCopy
+        async with await AsyncConnection.connect(settings.read_dsn, connect_timeout=5) as reader:
+            await check_target(reader)
+            return await _start_template(owner, reader.info.user, volume)
     if settings.edit_dsn:
         async with await AsyncConnection.connect(settings.edit_dsn, connect_timeout=5) as editor:
             await check_target(editor)
@@ -301,15 +445,12 @@ async def upgrade(owner: AsyncConnection, settings: Settings, volume: Path) -> b
             for name, checksum in expected.items():
                 if name not in done:
                     if _ONLINE.get(group, {}).get(name) != checksum:
-                        raise ValueError("manual upgrade required")
+                        raise ManualUpgradeRequired("manual upgrade required")
                     pending.append((schema, name, checksum, scripts[name]))
         await _verify_radio(reader)
         await _verify_viewer(reader, installed)
-    if pending and (
-        not await asyncio.to_thread(volume.is_dir)
-        or (await asyncio.to_thread(shutil.disk_usage, volume)).free < 1024**3
-    ):
-        raise ValueError("check database volume space")
+    if pending:
+        await _check_space(volume)
     # Execute exactly the checked bytes, without bootstrapping or repairing tables.
     await owner.execute("SET LOCAL lock_timeout='10s'")
     for schema, name, checksum, body in pending:

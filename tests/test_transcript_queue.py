@@ -1,5 +1,10 @@
 """Invented calls in the private search replica, with no speech service or files."""
 
+import select
+
+import psycopg
+import pytest
+
 from airsweeper import listen_conversations, listen_search, listen_store
 from airsweeper.harvest import leases, replica
 from airsweeper.listen import transcript_queue as queue
@@ -99,6 +104,29 @@ def test_older_reading_supplies_later_copies_without_inference(postgres, tmp_pat
     assert queue.pending(pg, GENERAL, 1, check=True) == []
 
 
+def test_rolling_model_register_preserves_intel_route(postgres):
+    pg, _ = postgres
+    listen_search.initialise(pg)
+    # The earlier Intel worker stored its version in columns, not settings.
+    pg.execute("""INSERT INTO transcript_model VALUES
+        ('cohere-transcribe-2','previous',NULL,'{}',now(),'openvino'),
+        ('atc-whisper','previous',NULL,'{}',now(),'openvino')""")
+
+    def routes():
+        return pg.execute("""SELECT model,version FROM transcript_model
+            WHERE source='openvino' ORDER BY model""").fetchall()
+
+    queue.register(pg, "cuda", backend="nvidia")
+    assert routes() == [(AIR, "previous"), (GENERAL, "previous")], "Intel route lost on upgrade"
+    queue.register(pg, "current")
+    queue.register(pg, "cuda-next", backend="nvidia")
+    assert routes() == [(AIR, "current"), (GENERAL, "current")]
+    assert pg.execute("SELECT model,settings FROM transcript_model ORDER BY model").fetchall() == [
+        (AIR, {"openvino": "current"}),
+        (GENERAL, {"openvino": "current", "nvidia": "cuda-next"}),
+    ]
+
+
 def test_routes_only_clear_audio_and_rechecks_replacements(postgres, tmp_path):
     pg, _ = postgres
     listen_search.initialise(pg)
@@ -139,6 +167,32 @@ def test_routes_only_clear_audio_and_rechecks_replacements(postgres, tmp_path):
     ]
     pg.execute("UPDATE call SET mp3='later.mp3' WHERE event_id=%s", (job.event,))
     assert queue.count(pg) == (0, 1, 0)
+
+
+def test_stalled_session_loses_whole_group_and_cannot_save_late(postgres, tmp_path):
+    pg, dsn = postgres
+    listen_search.initialise(pg)
+    _copy(pg, tmp_path, "first", 10)
+    _copy(pg, tmp_path, "other", 10.05)
+    [job] = queue.pending(pg, GENERAL, 2)
+    with psycopg.connect(dsn.read_text(), autocommit=True) as stalled:
+        stalled.execute("SET search_path=radio,public")
+        with queue.claim(stalled, job, 2) as first:
+            assert first
+            with queue.claim(pg, job, 5) as second:
+                assert not second
+            # A disconnected or stopped worker cannot renew an idle session.
+            assert select.select([stalled], [], [], 10)[0]
+            with queue.claim(pg, job, 5) as replacement:
+                assert replacement
+                assert queue.save(pg, job, "new", "current", [], None, backend="nvidia")
+            with pytest.raises(psycopg.OperationalError):
+                queue.save(stalled, job, "late", "obsolete", [], None)
+    assert queue.count(pg) == (1, 0, 0)
+    assert pg.execute("SELECT version,source,text FROM transcript").fetchall() == [
+        ("new", "nvidia", "current"),
+        ("new", "nvidia", "current"),
+    ]
 
 
 def test_queue_never_reads_the_frames(postgres):

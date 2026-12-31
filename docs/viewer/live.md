@@ -108,6 +108,11 @@ A recording on request that a plan interrupts is kept as partial.
 | `partial` | Shorter. `reason` says why: stopped on request, a plan, a lost radio, a full disk or a restart |
 | `failed` | No samples |
 
+In **Processing**, **Dropped samples: not counted** means the API reports `dropped: null`.
+This is not zero. A zero means the capture path supplied a count of zero.
+The Airspy live stream stops when the driver reports a loss, but does not pass a loss count to the recording.
+A `complete` recording has the requested number of saved samples. It does not prove that there were no gaps.
+
 While the service waits for the catalogue, `recorded_s` shows the length of the samples it captured, not the time spent waiting. The optional `save_note` explains the automatic retry. You do not need to start another recording.
 
 After a restart, the service puts away what it finds and reports it in one of the last three states.
@@ -181,7 +186,8 @@ Do this when no recording is planned. It takes about 15 minutes and needs one ra
 
 1. Check that nothing uses the radio: `airsweeper doctor --data /srv/airsweeper` must show its range, not a problem.
 2. Start the service and tune to a station that you may listen to. Check that the spectrum moves, that the sound is right and that the frequency is right.
-3. Record 30 seconds. Check that it ends as `complete`, that `dropped` is 0 and that its processing reaches `done`.
+3. Record 30 seconds. Check that it ends as `complete`, saves 30 seconds of samples and reaches `done` in **Processing**.
+   Expect **Dropped samples: not counted** for Airspy live. Do not treat that as a zero count.
 4. Start a recording of 300 seconds. In another terminal, announce a short plan for three minutes from now, with a separate data folder and a short pass:
 
     ```sh

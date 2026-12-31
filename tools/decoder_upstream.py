@@ -15,10 +15,40 @@ from pathlib import Path
 import httpx
 
 LOCK = Path(__file__).resolve().parents[1] / "deploy/decoder-sources/upstream.json"
+ROBOTO = "fonts-roboto_0~20170802.orig.tar.xz"
+ROBOTO_URL = f"https://deb.debian.org/debian/pool/main/f/fonts-roboto/{ROBOTO}"
+# mbelib-neo's cmake/Pffft.cmake uses these tools/ci-dependency-pins.env values.
+PFFFT_URL = "https://codeload.github.com/arancormonk/pffft-neo/tar.gz/e8596da7ce2b28b325b3224bf95bcf88427aefbb"
+PFFFT_SHA256 = "db95437f1deb7022cc5c551a35743e94635c6bf9e1124c6ab710a7ba727a7c09"
 URL = re.compile(
     r"https://(?:codeload\.github\.com/[\w.-]+/[\w.-]+/legacy\.tar\.gz|snapshot\.debian\.org/file)/[a-f0-9]{40}",
     re.ASCII,
 )
+
+
+def require_pffft(archives: dict, programs: set[str]) -> None:
+    """Check the separate source dependency before planning or fetching either relink."""
+    required = programs & {"dsd-fme-neo", "dsd-pool"}
+    pin = archives.get("pffft-neo.tgz", {})
+    if required and (
+        pin.get("sha256") != PFFFT_SHA256 or not required.issubset(pin.get("components", []))
+    ):
+        raise ValueError("missing or wrong pffft-neo.tgz pin")
+
+
+def archive_url(filename: str, url: str) -> str:
+    """Allow only exact exceptions to the legacy and snapshot archive formats."""
+    if filename == "pffft-neo.tgz":
+        if url != PFFFT_URL:
+            raise ValueError("invalid pffft-neo.tgz URL")
+        return url
+    if filename == ROBOTO and url == ROBOTO_URL:
+        return url
+    if not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9.+_-]*\.(?:tgz|dsc|tar\.xz)", filename
+    ) or not URL.fullmatch(url):
+        raise ValueError("invalid source pin")
+    return url
 
 
 def unique(pairs):
@@ -42,10 +72,9 @@ def plan(data: dict, selected: list[str]) -> dict:
         components[name] = {"sources": {}, "ubuntu": packages}
     for filename, entry in data["archives"].items():
         names = entry["components"]
+        archive_url(filename, entry["url"])
         if (
-            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+_-]*\.(?:tgz|dsc|tar\.xz)", filename)
-            or not URL.fullmatch(entry["url"])
-            or not re.fullmatch(r"[a-f0-9]{64}", entry["sha256"])
+            not re.fullmatch(r"[a-f0-9]{64}", entry["sha256"])
             or not isinstance(names, list)
             or not names
         ):
@@ -59,6 +88,7 @@ def plan(data: dict, selected: list[str]) -> dict:
         or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) for name in components)
     ):
         raise ValueError("empty plan or unknown component")
+    require_pffft(data["archives"], set(components))
     return {name: components[name] for name in selected} if selected else components
 
 

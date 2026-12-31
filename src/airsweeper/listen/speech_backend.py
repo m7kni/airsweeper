@@ -2,8 +2,8 @@
 
 In the SQLite command, [speech].backend selects http (two local models),
 parakeet (CPU), cohere (verified GPU) or automatic (private search readings).
-Omit it to infer the profile from existing settings. Choose openvino explicitly
-for the PostgreSQL replica. Neither automatic nor openvino writes verified results.
+Omit it to infer the profile from existing settings. Choose openvino or nvidia
+for the PostgreSQL replica. Neither replica backend writes verified results.
 
 Each watcher delays transient retries without blocking later calls.
 Deadlines belong to that watcher, not the recording. Restarting clears the

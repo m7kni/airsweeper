@@ -9,7 +9,20 @@ import pytest
 
 
 @pytest.mark.parametrize(
-    "failure", ["", "database", "demo", "probe", "stop", "volume", "tests", "viewer", "decoders"]
+    "failure",
+    [
+        "",
+        "database",
+        "demo",
+        "probe",
+        "deadline",
+        "exited",
+        "stop",
+        "volume",
+        "tests",
+        "viewer",
+        "decoders",
+    ],
 )
 def test_image_check_launch(tmp_path: Path, failure: str) -> None:
     root = Path(__file__).parents[1]
@@ -32,6 +45,39 @@ fi
     trace = tmp_path / "demo-steps"
     viewer = tmp_path / "tools/viewer/image_smoke.sh"
     viewer.parent.mkdir(parents=True)
+    # Exercise the actual probe with a synthetic clock and HTTP transport.
+    (tmp_path / "probe.py").write_text("""
+import io, json, os, sys, time, urllib.request
+from urllib.error import URLError
+
+elapsed = 0
+def sleep(seconds):
+    global elapsed
+    elapsed += seconds
+    assert elapsed <= 240
+
+time.sleep = sleep
+time.monotonic = lambda: elapsed
+responses = {
+    "api/v1/sweep": {"cells": [1], "snapshot": {"main": 1}},
+    "api/v1/detectors": {"types": [{"label": "Bare carrier"}]},
+    "api/v1/recordings": {"recordings": [{"receiver": "synthetic", "recording": "one"}]},
+    "api/v1/recordings/one/spectrum": {"source": "stored"},
+}
+
+def request(self, url, timeout):
+    path = url.removeprefix("http://127.0.0.1:8080/")
+    if path == "readyz":
+        if elapsed < 230 or os.environ["FAILURE"] == "deadline":
+            raise URLError(ConnectionRefusedError("connection refused"))
+        return io.StringIO("{}")
+    assert elapsed >= 230
+    return io.StringIO(json.dumps(responses.pop(path)))
+
+urllib.request.OpenerDirector.open = request
+exec(sys.stdin.read())
+assert not responses
+""")
     docker.write_text("""#!/bin/bash
 step() { echo "$1" >>"$TRACE"; }
 stage() { step "$1"; [[ $FAILURE != "$1" ]] || exit 1; }
@@ -47,7 +93,12 @@ case "$*" in
     'inspect --format '*' db-id demo-id')
         step inspect; printf '%s\\n' db-volume demo-volume; exit ;;
     'exec -i demo-id python -')
-        stage probe; echo demo; exit ;;
+        stage probe
+        if [[ $FAILURE == exited ]]; then exit 137; fi
+        exec python3 probe.py ;;
+    'inspect --format '*' demo-id')
+        if [[ $FAILURE == exited ]]; then echo 'exited 17'; else echo 'running 0'; fi
+        exit ;;
     'stop --timeout 30 demo-id')
         step stop; exit ;;
     'wait demo-id')
@@ -71,6 +122,10 @@ case "$*" in
     *) exit 2 ;;
 esac
 if [[ $leg == tests ]]; then
+    if [[ -z $FAILURE ]] && ! grep -qx cleanup "$TRACE"; then
+        echo 'image tests competing with demo startup' >&2
+        exit 5
+    fi
     # The ordinary shards lack rtl_433 and can skip the channel-width check.
     [[ " $* " == *' tests/test_listen_sensors.py '* ]] || exit 4
 fi
@@ -107,10 +162,13 @@ echo viewer
         timeout=15,
         check=False,
     )
-    demo_failures = {"database", "demo", "probe", "stop", "volume"}
+    assert "image tests competing with demo startup" not in run.stderr
+    demo_failures = {"database", "demo", "probe", "deadline", "exited", "stop", "volume"}
     expected = ["decoders", "tests"]
-    if failure not in {"database", "demo", "probe"}:
-        expected.append("demo")
+    if failure not in {"database", "demo", "probe", "deadline", "exited"}:
+        expected.append(
+            "Image demo served sweep, detectors and invented recordings from PostgreSQL."
+        )
     if failure not in demo_failures:
         expected.append("Image demo exited cleanly and removed both containers and their volumes.")
     if failure != "tests":
@@ -129,6 +187,11 @@ echo viewer
         "volumes",
     ]
     last = {"database": "database", "demo": "demo", "probe": "probe", "stop": "wait"}
+    last.update(deadline="probe", exited="probe")
+    if failure == "deadline":
+        assert "readyz" in run.stderr and "240" in run.stderr and "running" in run.stderr
+    if failure == "exited":
+        assert "exited 17" in run.stderr
     reached = steps[: steps.index(last.get(failure, "volumes")) + 1]
     assert trace.read_text().splitlines() == [*reached, "cleanup"]
     if failure == "volume":

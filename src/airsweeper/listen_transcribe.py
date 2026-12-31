@@ -564,12 +564,16 @@ def command(argv: list[str]) -> int:
         speech_settings = settings["speech"]
         if not isinstance(speech_settings, dict):
             raise TypeError
-        if speech_settings.get("backend") == "openvino":
+        if speech_settings.get("backend") in ("openvino", "nvidia"):
             from airsweeper.listen import openvino_job
 
             if args.database or args.call is not None:
                 raise ValueError
-            openvino_job.profile(args.watch, **speech_settings)
+            try:
+                openvino_job.profile(args.watch, **speech_settings)
+            except openvino_job.WorkerError as error:
+                print(str(error), file=sys.stderr)
+                return 1
             return 0
         if not args.database:
             raise ValueError
