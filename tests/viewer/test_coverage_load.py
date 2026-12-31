@@ -8,6 +8,7 @@ from uuid import UUID
 from airsweeper.viewer import embedding, meaning
 from airsweeper.viewer.refresh import coverage, search_items
 from tests.viewer import data
+from tests.viewer.data.embeddings import MODEL
 from tests.viewer.test_edits import EVENT_READS, change
 from tests.viewer.test_meaning import BASE, MESSAGE, OPTIONS, browser, world
 from tests.viewer.test_refresh import catch_up, frames_for_many, load, on, remove
@@ -273,18 +274,23 @@ def test_ranking_thousands_of_vectors(world, browser, monkeypatch):
         settings = OPTIONS | {"allowed": ["flex"]}
         assert client.post(BASE + "meaning/settings", json=settings).is_success
         # Only the new passages get a vector. One has the wrong length.
+        model = (MODEL, 1024)  # the dimensions used by the loopback gateway fixture
         pg.execute(
-            """INSERT INTO radio.embedding_model(name,dimensions) VALUES(%s,1024)
+            """INSERT INTO radio.embedding_model(name,dimensions) VALUES(%s,%s)
             ON CONFLICT DO NOTHING""",
-            (embedding.sender.MODEL,),
+            model,
         )
-        pg.execute(f"""INSERT INTO radio.embedding(text_hash,model,vec)
-            SELECT left(encode(digest,'hex'),32)::uuid,{embedding.MODEL_ID},
-            CASE WHEN n=1 THEN '[0,1]'::halfvec
-                ELSE array_cat(ARRAY[n::real,1],array_fill(0::real,ARRAY[1022]))::halfvec END
+        pg.execute(
+            """INSERT INTO radio.embedding(text_hash,model,vec)
+            SELECT left(encode(digest,'hex'),32)::uuid,
+                (SELECT id FROM radio.embedding_model WHERE name=%s AND dimensions=%s),
+                CASE WHEN n=1 THEN '[0,1]'::halfvec
+                    ELSE array_cat(ARRAY[n::real,1],array_fill(0::real,ARRAY[1022]))::halfvec END
             FROM (SELECT digest,row_number() OVER (ORDER BY t) n
                 FROM viewer_derived.coverage_passage JOIN radio.recording r ON r.uid=recording
-                WHERE r.radio='EX-Receiver-2' AND protocol='flex') x""")
+                WHERE r.radio='EX-Receiver-2' AND protocol='flex') x""",
+            model,
+        )
         # On a real copy nearly every event is a frame, so the planner expects few passages.
         pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
                 decoder_id,kind,checked,frame_type)

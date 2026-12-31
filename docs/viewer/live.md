@@ -50,9 +50,9 @@ When the browser, viewer and live service run on the same machine, use loopback 
 
 **Tune live** in a Search or Calls item, Sweep history or the Signal workbench fills the frequency box. Press **Tune** to apply it. Opening a shared address never changes a radio by itself.
 
-The waterfall shows peak power in blue and mean power in green. The shaded edges fall outside the usable band. Hover for frequency and power, click to tune, or drag an amber edge to set the passband. The sliders below the plot also work with the keyboard. Zoom and pan change only the display.
+The waterfall shows peak power as a solid blue line and mean power, when available, as a dashed green line. The shaded edges fall outside the usable band. Hover for frequency and power, click to tune, or drag an amber edge to set the passband. Use **Spectrum cursor** to read frequency and power with the keyboard. Zoom and pan change only the display.
 
-The UK plan supplies band names and boundaries. Pink marks show up to 100 decoded or measured signals from the latest saved sweep. They do not identify what is on air now.
+The UK plan supplies band names and boundaries. Pink marks show up to 100 decoded or measured signals from the latest saved sweep. Open **Latest sweep marks** for their frequencies and types as text. They do not identify what is on air now. The plot and its keyboard controls were checked with invented data.
 
 After tuning, set **VFO 2 MHz** to a second channel in the usable band and press **Tune VFO 2**. Both receivers share one wideband input. Remove the second before moving the radio outside that band or changing gain. Use the squelch sliders and press the corresponding **Tune** button to silence channels below the chosen level. The meters show power relative to full scale, not calibrated antenna power. A near-overload warning means a sample came within one per cent of the converter limit. CW produces a 700 Hz tone. WFM shows strength and squelch only, never programme audio.
 

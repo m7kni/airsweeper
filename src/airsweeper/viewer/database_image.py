@@ -2,17 +2,17 @@
 
 import subprocess
 
-INDEX = "sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c"
+INDEX = "sha256:b02c2d1c725da4332d2973e6db2494683686e850f400c1a0cea11eeea7054b37"
 IMAGE = f"paradedb/paradedb@{INDEX}"
 
 # docker manifest inspect -v paradedb/paradedb@<index>: the two Linux
 # platform manifests and their config digests (classic Docker image IDs).
 LOCAL_IDS = {
     INDEX,
-    "sha256:b5568c2d4cf5d4634773a9b884a12502728906e8ba6a0dd5c4a4efa25fd8ee7a",
-    "sha256:2657ef088754fd459838dd5b5e70b1c3458787b3a159d1ac3e0cacd2743a96f6",
-    "sha256:acb08ed0684383eade6e6524b0dc081f6a04de4266d40c593d69572013854552",
-    "sha256:57e5b344a4d656b3a653c606834d98f77ec52759fee7c4bf391982c81f855572",
+    "sha256:850482019796adf13f2efe14c374b6963ebc19a1fddbc44b47bd960832e50f9b",
+    "sha256:d30ac36a4f983170cf05da3a114d302e359ee5f45c28ff9ffb2c6963a29bf81b",
+    "sha256:8a0ee226bcad3617b9691d0a05f3b15845b586b035d7a712a281d4cb4306b709",
+    "sha256:93b2a388b7fd57906c244cc3f1ed1a0e92e14b3a143eb35c16547aa04197afd5",
 }
 
 
@@ -20,7 +20,7 @@ def database_image() -> str:
     """Return an immutable run target even when docker load lost the repository digest."""
     try:
         cached = subprocess.check_output(
-            ["docker", "image", "inspect", "--format", "{{.Id}}", "paradedb/paradedb:18-v0.28.0"],
+            ["docker", "image", "inspect", "--format", "{{.Id}}", "paradedb/paradedb:18-v0.28.4"],
             stderr=subprocess.PIPE,
             text=True,
             timeout=15,

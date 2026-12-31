@@ -12,7 +12,7 @@ from airsweeper.viewer import content, paging
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.query import tunings
 from airsweeper.viewer.query.match import Match
-from airsweeper.viewer.query.walk import FIRST, NIL, Clock, Found, Place, Row
+from airsweeper.viewer.query.walk import FIRST, NIL, Clock, Found, Place, Row, _term_ids
 
 # Match items.known_length for calls without an audio measurement. An encrypted
 # search window is not an audio length. Keep the existing event value for other kinds.
@@ -29,6 +29,7 @@ ORDERS = {
     "shortest": f"coalesce(-{LENGTH},'-Infinity'::real)",
 }
 _START = Place(paging._Place(0).t)
+_RECORDING = "(SELECT uid FROM recording WHERE id=e.recording_id)"
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,70 @@ async def _read(conn: AsyncConnection, sql: str, params: dict[str, Any]) -> list
     return [_Candidate(Row(*row[:4]), row[4]) async for row in rows]
 
 
+async def _sparse(conn: AsyncConnection, match: Match, clock: Clock) -> list[int] | None:
+    """Try the word index separately. Its union makes a poor join plan against event."""
+    cap = 20_000
+    if "transcript" in match.filter.has:
+        # The document key is (event_id,part). The full condition still checks
+        # the arrival marker, clear audio and whether there are actual words.
+        query = "SELECT event_id FROM document WHERE part='transcript'"
+    elif match.terms:
+        parts = await _term_ids(conn, match, live=True)
+        if not parts:
+            return []
+        query = f"SELECT DISTINCT id FROM ({' UNION ALL '.join(parts)}) hits(id)"
+    else:
+        return None
+    try:
+        async with clock.limit(conn):
+            rows = await conn.execute(
+                f"{query} LIMIT {cap + 1}".encode(), match.params, prepare=False
+            )
+            if rows.rowcount <= cap:
+                return [event async for (event,) in rows]
+    except errors.QueryCanceled:
+        pass
+    return None
+
+
+async def _batch(
+    conn: AsyncConnection,
+    sql: str,
+    params: dict[str, Any],
+    sort: str,
+    size: int,
+    last: _Candidate | None,
+) -> list[_Candidate]:
+    # Only identical times and event keys need the recording key. Leaving it
+    # out of the inner sort postpones its lookup until after the limit. Read
+    # one extra row to detect a tie across the cut and resolve that in SQL.
+    oldest = sort == "oldest"
+    direction, comparison = ("ASC", ">") if oldest else ("DESC", "<")
+    order = f" ORDER BY 5 {direction},1 {direction},2 {direction}"
+    inclusive = seek = ""
+    if last:
+        params.update(_v=last.value, _t=last.row.t, _u=last.row.uid, _r=last.row.recording)
+        columns, edge = "e.t,e.uid", "%(_t)s,%(_u)s"
+        if not oldest:
+            # Compare decimal readings like 0.1 as float4 on both sides.
+            cast = "" if sort == "frequency" else "::real"
+            columns, edge = f"{ORDERS[sort]},{columns}", f"%(_v)s{cast},{edge}"
+        inclusive = f" AND ({columns}) {comparison}= ({edge})"
+        seek = f" AND ({columns},{_RECORDING}) {comparison} ({edge},%(_r)s)"
+    take = size + 1 + int(last is not None)
+    raw = await _read(conn, sql + inclusive + order + f" LIMIT {take}", params)
+    full = len(raw) == take
+    raw.sort(key=lambda item: item.key, reverse=not oldest)
+    if last:
+        raw = [item for item in raw if (item.key > last.key if oldest else item.key < last.key)]
+    if full and (
+        len(raw) <= size
+        or (raw[size - 1].value == raw[size].value and raw[size - 1].row[:2] == raw[size].row[:2])
+    ):
+        return await _read(conn, sql + seek + order + f",3 {direction} LIMIT {size}", params)
+    return raw[:size]
+
+
 async def page(
     conn: AsyncConnection,
     match: Match,
@@ -68,24 +133,32 @@ async def page(
     assert match.marker is not None
     value = ORDERS[sort]
     oldest = sort == "oldest"
-    direction, comparison = ("ASC", ">") if oldest else ("DESC", "<")
-    source = "event e JOIN recording r ON r.id=e.recording_id"
-    if sort in ("longest", "shortest"):
-        source += " LEFT JOIN call c ON c.event_id=e.id"
     given = match.filter
     # Keep the monthly frame partitions out even without an explicit kind filter.
-    calls = given.call_visibility or match.kinds == ("call",)
+    calls = given.call_visibility or match.kinds == ("call",) or "transcript" in given.has
     scope = "e.kind='call'" if calls else "TRUE"
     if not calls and match.kinds and (given.kinds or not (match.terms or match.edits)):
         kinds = ",".join(f"'{kind}'" for kind in match.kinds)
         scope = f"e.kind IN ({kinds})"
-    select = f"SELECT e.t,e.uid,r.uid,e.id,{value} FROM {source} WHERE {scope} AND e.id<=%(_high)s"
+    # Only frames move into the monthly partitions and archive. Read the
+    # partial time index directly, without a union or its frame anchors.
+    table = "event"
+    if (
+        calls or (scope != "TRUE" and match.kinds and "frame" not in match.kinds)
+    ) and await paging.monthly(conn):
+        table = "radio.hot_event"
+        scope += " AND e.kind<>'frame'"
+    source = f"{table} e"
+    if sort in ("longest", "shortest"):
+        source += " LEFT JOIN call c ON c.event_id=e.id"
+    select = f"SELECT e.t,e.uid,{_RECORDING},e.id,{value} FROM {source} WHERE {scope} AND e.id<=%(_high)s"
     params = {"_high": match.marker, "_start": given.start, "_end": given.end}
 
     async def edge(at: Place) -> _Candidate:
         rows = await _read(
             conn,
-            select + " AND (e.t,e.uid,r.uid)=(%(_t)s,%(_u)s,%(_r)s)",
+            select
+            + " AND (e.t,e.uid,e.recording_id)=(%(_t)s,%(_u)s,(SELECT id FROM recording WHERE uid=%(_r)s))",
             params | {"_t": at.t, "_u": at.uid, "_r": at.recording},
         )
         if not rows:
@@ -106,23 +179,24 @@ async def page(
         select += " AND e.t>=%(_start)s"
     if given.end:
         select += " AND e.t<%(_end)s"
-    order = ",".join(f"{column} {direction}" for column in ("5", "1", "2", "3"))
-    # A decimal reading like 0.1 must compare as float4 on both sides. Binding
-    # Python's float as double precision can repeat an entire batch of ties.
-    cast = "" if sort in ("oldest", "frequency") else "::real"
-    seek = f" AND ({value},e.t,e.uid,r.uid) {comparison} (%(_v)s{cast},%(_t)s,%(_u)s,%(_r)s)"
-    omitted = await tunings.others(conn, match, "SELECT unnest(%(_ids)s::bigint[])")
-    accept = f"""SELECT e.id FROM event e JOIN recording r ON r.id=e.recording_id
-        WHERE {scope} AND e.id=ANY(%(_ids)s) AND ({match.where}) AND e.id NOT IN ({omitted})"""
+    if not scanning and not match.nothing and clock.left > 0.02:
+        ids = await _sparse(conn, match, clock)
+        if ids is not None:
+            if not ids:
+                return Found([], None, FIRST), 0, ""
+            select += " AND e.id=ANY(%(_hits)s::bigint[])"
+            params["_hits"] = ids
+    omitted = await tunings.others(conn, match, "SELECT id FROM eligible")
+    accept = f"""WITH eligible AS MATERIALIZED (
+        SELECT e.id FROM {table} e JOIN recording r ON r.id=e.recording_id
+        WHERE {scope} AND e.id=ANY(%(_ids)s) AND ({match.where}))
+        SELECT id FROM eligible WHERE id NOT IN ({omitted})"""
     found: list[Row] = []
     batch = max(100, 2 * limit)
     span = 10_000
     done = match.nothing
     while not done and len(found) < limit and clock.left > 0.02:
         sql = select
-        if last:
-            sql += seek
-            params.update(_v=last.value, _t=last.row.t, _u=last.row.uid, _r=last.row.recording)
         # A catalogue without a measurement index can time out even before
         # filtering. Reduce disjoint ID ranges to their best candidate. Keep
         # that provisional winner private until every range has been seen.
@@ -130,13 +204,15 @@ async def page(
         if scanning:
             high = min(high, examined + span)
             sql += " AND e.id>%(_low)s"
-        sql += f" ORDER BY {order} LIMIT %(_size)s"
         try:
             async with clock.limit(conn):
-                raw = await _read(
+                raw = await _batch(
                     conn,
                     sql,
-                    params | {"_high": high, "_low": examined, "_size": 1 if scanning else batch},
+                    params | {"_high": high, "_low": examined},
+                    sort,
+                    1 if scanning else batch,
+                    last,
                 )
             if scanning:
                 if raw:

@@ -6,10 +6,10 @@ import pytest
 
 from airsweeper.viewer import demo
 
-INDEX = "sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c"
+INDEX = "sha256:b02c2d1c725da4332d2973e6db2494683686e850f400c1a0cea11eeea7054b37"
 # Docker's classic store keeps the platform config ID, not the repository digest.
-AMD64 = "sha256:acb08ed0684383eade6e6524b0dc081f6a04de4266d40c593d69572013854552"
-ARM64 = "sha256:57e5b344a4d656b3a653c606834d98f77ec52759fee7c4bf391982c81f855572"
+AMD64 = "sha256:8a0ee226bcad3617b9691d0a05f3b15845b586b035d7a712a281d4cb4306b709"
+ARM64 = "sha256:93b2a388b7fd57906c244cc3f1ed1a0e92e14b3a143eb35c16547aa04197afd5"
 
 
 @pytest.mark.parametrize(

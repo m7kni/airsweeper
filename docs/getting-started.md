@@ -48,7 +48,7 @@ To inspect that same catalogue in the [built-in web page](web-page.md), run `air
 For a fresh sweep in the separate viewer, run these commands from the checkout on the Docker host:
 
 ```sh
-docker pull paradedb/paradedb@sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
+docker pull paradedb/paradedb@sha256:b02c2d1c725da4332d2973e6db2494683686e850f400c1a0cea11eeea7054b37
 uv run --locked --no-dev --extra search airsweeper demo
 ```
 
@@ -69,7 +69,7 @@ With a POSIX shell and OpenSSL, run this block together. The two containers shar
   export AIRSWEEPER_DEMO_SIDECAR="$POSTGRES_PASSWORD"
   db=$(docker run -d -p 127.0.0.1:8080:8080 -e POSTGRES_PASSWORD \
     -e POSTGRES_DB=airsweeper_demo \
-    paradedb/paradedb@sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c \
+    paradedb/paradedb@sha256:b02c2d1c725da4332d2973e6db2494683686e850f400c1a0cea11eeea7054b37 \
     -c listen_addresses=127.0.0.1)
   trap 'docker rm -fv "$db"' EXIT
   docker run --rm --network "container:$db" -e AIRSWEEPER_DEMO_SIDECAR \
