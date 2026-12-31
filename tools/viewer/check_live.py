@@ -811,6 +811,41 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         assert peer.a == before, "a palette jump must not retune the radio"
         if keyboard:
             compact_focus(page, viewer, peer)
+        else:
+            peer.a.update(
+                driver="sdrplay",
+                gains=[],
+                gain=None,
+                second=None,
+                rfgr=2,
+                ifgr=40,
+                rf_steps=[{"step": 2, "db": 19}, {"step": 1, "db": 24}],
+            )
+            rf = page.get_by_role("combobox", name="RF attenuation")
+            intermediate = page.get_by_role("spinbutton", name="IF attenuation")
+            expect(rf).to_be_disabled()
+            expect(intermediate).to_be_disabled()
+            expect(gain).to_have_count(0)
+            peer.a.update(state="listening", recording=None)
+            peer.recordings[1].update(state="complete", recorded_s=60)
+            expect(rf).to_be_enabled()
+            expect(rf).to_have_value("2")
+            expect(rf.locator("option").first).to_contain_text("19 dB")
+            expect(intermediate).to_have_value("40")
+            rf.select_option("1")
+            intermediate.fill("27")
+            with page.expect_response(re.compile("/radios/A/tune$")) as response:
+                press("Tune")
+            sent = response.value.request.post_data_json
+            assert (sent["rfgr"], sent["ifgr"]) == (1, 27) and "gain" not in sent
+            expect(page.get_by_text(re.compile("Applied: RF step 1.*IF 27 dB"))).to_be_visible()
+            peer.a.update(ifgr=None)
+            expect(intermediate).to_have_count(0)
+            rf.select_option("2")
+            with page.expect_response(re.compile("/radios/A/tune$")) as response:
+                press("Tune")
+            sent = response.value.request.post_data_json
+            assert sent["rfgr"] == 2 and "ifgr" not in sent and "gain" not in sent
 
 
 def check(page: Page, viewer: Viewer) -> None:

@@ -1,0 +1,95 @@
+"""SDRplay live tuning through the service, guard and holder, without hardware."""
+
+import sys
+from collections.abc import Iterator
+
+import pytest
+from jsonschema import Draft202012Validator
+from starlette.testclient import TestClient
+
+from airsweeper.config import load
+from airsweeper.live.app import create_app
+from airsweeper.viewer.openapi import SCHEMAS
+from tests.live.programs import Bench
+
+TUNE = "/v1/radios/local/tune"
+CHANNEL = {"hz": 100_000_000, "mode": "nfm", "slot": 0}
+
+
+@pytest.fixture
+def service(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    monkeypatch.setenv("AIRSWEEPER_LOCKS", bench.env["AIRSWEEPER_LOCKS"])
+    bench.folder.config.write_text("""[live]
+labels = ["local", "remote", "unknown"]
+[[radio]]
+label = "local"
+driver = "sdrplay"
+soapy_driver = "sdrplay"
+allowed_drivers = ["sdrplay"]
+gains = { rfgr = 2, ifgr = 45 }
+[[radio]]
+label = "remote"
+driver = "sdrplay"
+soapy_driver = "remote"
+allowed_drivers = ["remote"]
+device_args = { remote = "receiver.invalid", "remote:driver" = "sdrplay" }
+agc = true
+[[radio]]
+label = "unknown"
+driver = "sdrplay"
+soapy_driver = "sdrplay"
+allowed_drivers = ["sdrplay"]
+""")
+    command = (sys.executable, "-m", "tests.live.play_receiver")
+    app = create_app(bench.folder, load(bench.folder.config), command)
+    with TestClient(app, base_url="http://localhost", headers={"X-Airsweeper-Viewer": "1"}) as page:
+        yield page
+
+
+@pytest.mark.parametrize("label", ["local", "remote"])
+def test_refuse_overall_gain(service: TestClient, label: str) -> None:
+    reply = service.post(f"/v1/radios/{label}/tune", json=CHANNEL | {"gain": 0})
+    assert reply.status_code == 400, "numeric SDRplay gain must be refused before opening"
+    assert "rfgr = 0 and ifgr = 40" in reply.json()["error"]["message"]
+    assert all(r["state"] == "free" for r in service.get("/v1/status").json()["radios"])
+
+
+def test_live_adjustment_and_retune(service: TestClient) -> None:
+    first = service.post(TUNE, json=CHANNEL).json()
+    Draft202012Validator(SCHEMAS["LiveRadio"]).validate(first)
+    assert (first["gain"], first["rfgr"], first["ifgr"]) == (None, 2, 45)
+    assert {"step": 9, "db": 62} in first["rf_steps"]
+    for bad in (
+        {"rfgr": 1},
+        {"ifgr": 20},
+        {"rfgr": True, "ifgr": 40},
+        *({"rfgr": 1, "ifgr": value} for value in [19, 59.1, 24.5, None]),
+    ):
+        assert service.post(TUNE, json=CHANNEL | bad).status_code == 400
+    changed = service.post(TUNE, json=CHANNEL | {"rfgr": 9, "ifgr": 28}).json()
+    assert (changed["rfgr"], changed["ifgr"]) == (9, 29)
+    low = CHANNEL | {"hz": 50_000_000}
+    assert service.post(TUNE, json=low).status_code == 409
+    current = service.get("/v1/status").json()["radios"][0]
+    assert (current["hz"], current["rfgr"], current["ifgr"]) == (100_000_000, 9, 29)
+    moved = service.post(TUNE, json=low | {"rfgr": 6, "ifgr": 59}).json()
+    assert moved["rf_steps"][-1] == {"step": 6, "db": 61}
+    assert (moved["rfgr"], moved["ifgr"]) == (6, 59)
+    assert service.post(TUNE, json=low | {"slot": 1}).status_code == 200
+    assert service.post(TUNE, json=low | {"rfgr": 1, "ifgr": 20}).status_code == 409
+
+
+def test_remote_if_agc(service: TestClient) -> None:
+    path = "/v1/radios/remote/tune"
+    assert service.post(path, json=CHANNEL | {"rfgr": 1, "ifgr": 40}).status_code == 400
+    for step in (3, 5):
+        tuned = service.post(path, json=CHANNEL | {"rfgr": step}).json()
+        assert (tuned["rfgr"], tuned["ifgr"]) == (step, None)
+
+
+def test_unknown_model(service: TestClient) -> None:
+    path = "/v1/radios/unknown/tune"
+    assert service.post(path, json=CHANNEL | {"rfgr": 1, "ifgr": 20}).status_code == 409
+    tuned = service.post(path, json=CHANNEL).json()
+    assert tuned["rf_steps"] == [{"step": 0, "db": 0}]
+    assert (tuned["rfgr"], tuned["ifgr"]) == (0, 40)
