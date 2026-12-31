@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import islice
 
 import numpy as np
@@ -44,7 +44,7 @@ class Pinned(Iterator[IQChunk]):
         real_adc: bool = False,
     ) -> None:
         config = applied_config(source, config)
-        self.config = SessionConfig(frequencies[2], RATE, config.gain)
+        self.config = replace(config, centre_hz=frequencies[2], rate_hz=RATE)
         self._source = source
         # A real source describes the ADC clock and zero-frequency edge.
         self._tuning = (

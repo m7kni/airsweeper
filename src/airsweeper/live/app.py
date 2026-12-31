@@ -24,6 +24,7 @@ from airsweeper.config import Config
 from airsweeper.live.metrics import Metrics
 from airsweeper.live.records import shown
 from airsweeper.live.service import COMMAND, CaptureInterrupted, Refused, Service
+from airsweeper.reductions import GAIN_ERROR, configured
 from airsweeper.storage import Folder
 from airsweeper.web.app import Guard, _same_machine
 
@@ -93,7 +94,9 @@ async def status(request: Request) -> JSONResponse:
 
 async def tune(request: Request) -> JSONResponse:
     station = _service(request).station(request.path_params["radio"])
-    body = await _body(request, "hz", "mode", "gain", "width_hz", "slot", "squelch_dbfs", "remove")
+    body = await _body(
+        request, "hz", "mode", "gain", "rfgr", "ifgr", "width_hz", "slot", "squelch_dbfs", "remove"
+    )
     slot = body.get("slot")
     if slot is not None and (type(slot) is not int or slot not in (0, 1)):
         raise Refused("bad_value", "Choose slot 0 or 1.", 400)
@@ -107,7 +110,19 @@ async def tune(request: Request) -> JSONResponse:
     hz = _number(body, "hz", 1, 1e11)
     if hz is None or not isinstance(body.get("mode"), str):
         raise Refused("bad_value", "Give hz and mode.", 400)
-    gain = _number(body, "gain", -200, 200)
+    stages = {name: body[name] for name in ("rfgr", "ifgr") if name in body}
+    if station.radio.driver == "sdrplay":
+        if body.get("gain") not in (None, "auto"):
+            raise Refused("bad_value", GAIN_ERROR, 400)
+        gain = None
+        try:
+            configured(stages, agc=bool(station.radio.agc))
+        except ValueError as error:
+            raise Refused("bad_value", str(error), 400) from error
+    else:
+        if stages:
+            raise Refused("bad_value", "rfgr and ifgr require SDRplay.", 400)
+        gain = _number(body, "gain", -200, 200)
     width = _number(body, "width_hz", 500, 200000 if body["mode"] == "wfm" else 20000)
     return JSONResponse(
         await station.tune(
@@ -117,6 +132,7 @@ async def tune(request: Request) -> JSONResponse:
             width_hz=round(width) if width else None,
             slot=slot,
             squelch_dbfs=threshold if threshold is not None else -160,
+            **stages,
         )
     )
 
