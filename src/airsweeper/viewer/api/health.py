@@ -19,8 +19,21 @@ async def healthz(_: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
+def upgrade_problem(request: Request) -> Problem | None:
+    """Keep the request gate and readiness probe in agreement."""
+    upgrade = request.app.state.upgrade
+    if upgrade is not None:
+        if not upgrade.done():
+            return Problem("upgrading", "Checking the database layout.", 503, retry=True)
+        if not upgrade.result():
+            return Problem("upgrade_failed", "Check the database upgrade log and restart.", 503)
+    return None
+
+
 async def readyz(request: Request) -> JSONResponse:
     """Say whether the search database can be used. Files and live radio do not count."""
+    if problem := upgrade_problem(request):
+        raise problem
     await request.app.state.db.check()
     return JSONResponse({"status": "ready"})
 

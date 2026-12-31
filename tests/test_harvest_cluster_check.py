@@ -195,6 +195,49 @@ def test_decoder_path_is_the_worker_path(node, monkeypatch, tmp_path, capsys):
     assert "env" in capsys.readouterr().err
 
 
+def test_node_extra_decoder_selection(node, monkeypatch, tmp_path):
+    from airsweeper.harvest import readers
+
+    settings, cfg, _ = node
+    plan = Path(cfg["plan"])
+    row = json.loads(plan.read_text())
+    row.update(channels=["200000000:10000:packet-flex"])
+    plan.write_text(json.dumps(row))
+    extra = tmp_path / "extras" / "multimon-ng"
+    extra.parent.mkdir()
+    extra.write_text("#!/bin/sh\nexit 1\n")
+    extra.chmod(0o700)
+    directory = "AIRSWEEPER_DECODER_DIR"
+    preference = "AIRSWEEPER_PREFER_MULTIMON_NG"
+    monkeypatch.setenv(directory, str(tmp_path / "absent"))
+    monkeypatch.delenv(preference, raising=False)
+    cfg["env"] = {"PATH": str(tmp_path), directory: str(extra.parent)}
+    settings.write_text(json.dumps(cfg))
+    assert cli.main(["cluster-check", str(settings)]) == 0, "node-only multimon-ng rejected"
+
+    # Both files count as installed. Observe the actual selection before preflight
+    # reduces it to a presence flag, without starting either decoder.
+    installed = tmp_path / "multimon-ng"
+    installed.write_text("#!/bin/sh\nexit 2\n")
+    installed.chmod(0o700)
+    selected = []
+    lookup = readers.find
+
+    def resolve(name):
+        path = lookup(name)
+        selected.append(path)
+        return path
+
+    monkeypatch.setattr(readers, "find", resolve)
+    for prefer in ("0", "1"):
+        cfg["env"][preference] = prefer
+        settings.write_text(json.dumps(cfg))
+        assert cli.main(["cluster-check", str(settings)]) == 0
+        assert os.environ[directory] == str(tmp_path / "absent")
+        assert preference not in os.environ
+    assert selected == [str(installed), str(extra)]
+
+
 def test_check_missing_input_and_invalid_plan(node, tmp_path, capsys):
     settings, cfg, _ = node
     plan = Path(cfg["plan"])

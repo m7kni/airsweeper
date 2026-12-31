@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
@@ -10,15 +11,20 @@ import sys
 import wave
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
 from zipfile import ZipFile
 
 import numpy as np
 import pytest
+from starlette.requests import ClientDisconnect, Request
 
 from airsweeper import cli, listen_enhance
 from airsweeper.synth.base import fm
-from airsweeper.viewer import listening
+from airsweeper.viewer import files, listening
 from airsweeper.viewer.api import listening as listening_api
+from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.settings import Root
 from tests.viewer.data import AUDIO, calls
 from tests.viewer.test_backup import destination, run
@@ -468,6 +474,76 @@ def test_compare_existing_cleaned_copy(world: World, tmp_path: Path) -> None:
     assert [c["models"] for c, seconds in zip(choices, lengths, strict=True) if seconds < 1.5] == [
         ["DPDFNet2"]
     ]
+
+
+@pytest.fixture
+def benchmark_request() -> Request:
+    key = UUID(int=1)
+    rows = AsyncMock()
+    rows.fetchall.return_value = [
+        ("sample", key, "dmr", 12, {"verdict": "words", "text": "Boat"}, [])
+    ]
+    db = MagicMock()
+    db.read.return_value.__aenter__.return_value.execute = AsyncMock(return_value=rows)
+    source = AsyncMock()
+    source.audio.side_effect = lambda *_: files.Audio(
+        4, "a" * 64, True, bytearray(b"clip"), files.Space(4)
+    )
+    state = SimpleNamespace(
+        db=db, files=source, settings=SimpleNamespace(export_limit_bytes=1 << 30)
+    )
+    return Request(
+        {
+            "type": "http",
+            "asgi": {"spec_version": "2.4"},
+            "app": SimpleNamespace(state=state),
+            "path_params": {"id": key},
+            "query_string": b"",
+        }
+    )
+
+
+def test_benchmark_sizes(benchmark_request: Request, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def exercise():
+        state = benchmark_request.app.state
+        state.settings.export_limit_bytes = 1
+        with pytest.raises(Problem) as configured:
+            await listening_api.benchmark(benchmark_request)
+        assert configured.value.status == 413
+        state.settings.export_limit_bytes = 1 << 30
+        # Enough for the clip and manifest, but not the complete ZIP.
+        monkeypatch.setattr(listening_api, "_BENCHMARK_TEMP_BYTES", 300, raising=False)
+        with pytest.raises(Problem) as temporary:
+            await listening_api.benchmark(benchmark_request)
+        assert temporary.value.status == 413
+        monkeypatch.setattr(listening_api, "_BENCHMARK_TEMP_BYTES", 4096)
+        response = await listening_api.benchmark(benchmark_request)
+        await response(benchmark_request.scope, AsyncMock(), AsyncMock())
+        assert response.status_code == 200
+
+    asyncio.run(exercise())
+
+
+def test_benchmark_stream_lifetime(benchmark_request: Request) -> None:
+    async def exercise():
+        async def disconnect(message):
+            if message["type"] == "http.response.body":
+                with pytest.raises(Problem) as busy:
+                    await listening_api.benchmark(benchmark_request)
+                assert busy.value.status == 503 and busy.value.body["error"]["retry"]
+                raise OSError
+
+        response = await listening_api.benchmark(benchmark_request)
+        with pytest.raises(ClientDisconnect):
+            await response(benchmark_request.scope, AsyncMock(), disconnect)
+        for _ in range(2):
+            response = await listening_api.benchmark(benchmark_request)
+            send = AsyncMock()
+            await response(benchmark_request.scope, AsyncMock(), send)
+            with ZipFile(io.BytesIO(send.await_args_list[1].args[0]["body"])) as archive:
+                assert archive.read("audio/000001.mp3") == b"clip"
+
+    asyncio.run(exercise())
 
 
 def test_offline_benchmark_matches_viewer_and_omits_encrypted_calls(

@@ -56,7 +56,7 @@ def _group(path: str) -> str:
             return "meaning"
         case ["recordings", _, "read-clip"]:
             return "redecode"
-        case ["items", _, "conversation", "audio"]:
+        case ["items", _, "conversation", "audio"] | ["listening", _, "benchmark"]:
             return "audio"
         case ["listening", _, _, "audio", _] | ["items", _, "audio", *_]:
             return "audio"

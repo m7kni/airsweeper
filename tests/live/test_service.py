@@ -204,16 +204,21 @@ def test_two_live_receivers(bench: Bench) -> None:
     assert both["centre_hz"] == first["centre_hz"]
     assert bench.post(path, second | {"hz": AIR_HZ + RATE})[0] == 409
 
-    def packets() -> dict[int, bytes]:
+    def packets(*, wide: bool = False, stereo: bool = False) -> dict[int, bytes]:
         with closing(http.client.HTTPConnection("127.0.0.1", bench.port, timeout=10)) as link:
-            link.request("GET", "/v1/radios/a/audio", headers={"X-Airsweeper-Viewer": "1"})
+            suffix = "?stereo=1" if stereo else ""
+            link.request("GET", "/v1/radios/a/audio" + suffix, headers={"X-Airsweeper-Viewer": "1"})
             reply = link.getresponse()
             assert reply.status == 200
             samples = {0: b"", 1: b""}
             for _ in range(24):
                 data = reply.read(int.from_bytes(reply.read(4), "little"))
-                assert int.from_bytes(data[1:5], "little") == 16000
-                samples[data[0]] += data[5:]
+                tag = data[0]
+                slot = tag & 0x7F
+                assert tag == (0x81 if stereo and slot == 1 else slot)
+                assert int.from_bytes(data[1:5], "little") == (48000 if wide and slot else 16000)
+                assert (len(data) - 5) % (4 if tag == 0x81 else 2) == 0
+                samples[slot] += data[5:]
             return samples
 
     heard = packets()
@@ -229,9 +234,28 @@ def test_two_live_receivers(bench: Bench) -> None:
     assert not levels[0]["squelched"]
     code, wide = bench.post(path, second | {"mode": "wfm", "hz": first["centre_hz"]})
     assert code == 200 and wide["second"]["mode"] == "wfm"
-    metadata = packets()
-    assert any(metadata[0]) and not metadata[1]
+    mono = packets(wide=True)
+    assert any(mono[0]) and any(mono[1])
+    stereo = packets(wide=True, stereo=True)
+    pcm = np.frombuffer(stereo[1], "<i2").reshape(-1, 2)
+    assert any(stereo[0]) and np.ptp(pcm[:, 0].astype(np.int32)) > 500
+    # The invented radio has no stereo pilot, so left and right carry the same programme.
+    assert np.array_equal(pcm[:, 0], pcm[:, 1])
     assert bench.post(path, {"slot": 1, "remove": True})[1]["second"] is None
+
+    assert bench.post(path, {"slot": 0, "hz": VOICE_HZ, "mode": "wfm"})[0] == 200
+    with closing(http.client.HTTPConnection("127.0.0.1", bench.port, timeout=10)) as link:
+        link.request("GET", "/v1/radios/a/sound", headers={"X-Airsweeper-Viewer": "1"})
+        reply = link.getresponse()
+        assert reply.status == 200
+        header = reply.read(44)
+        assert header[:4] == b"RIFF"
+        assert int.from_bytes(header[22:24], "little") == 1
+        assert int.from_bytes(header[24:28], "little") == 48_000
+        audio = np.frombuffer(reply.read(13_440), "<i2")[1920:].astype(np.int32)
+        assert np.ptp(audio) > 500
+        peak = np.argmax(np.abs(np.fft.rfft(audio * np.hanning(len(audio)))))
+        assert abs(peak * 48000 / len(audio) - 1000) <= 10
 
 
 def test_binary_waterfall(bench: Bench) -> None:
