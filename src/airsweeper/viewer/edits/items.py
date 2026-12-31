@@ -325,31 +325,6 @@ async def keep(conn: AsyncConnection, key: str, recording: UUID) -> None:
     await conn.execute("UPDATE viewer.item SET state='kept',reason=NULL WHERE id=%s", (row["id"],))
 
 
-async def remove(
-    conn: AsyncConnection,
-    key: str,
-    recording: UUID,
-    kind: str,
-    subject: str = "",
-    source: str = "hand",
-    was: Any = None,
-) -> UUID:
-    """Remove one edit from an item on the list. "was" is the value that the list showed."""
-    await locate(conn, [(key, recording)])  # it may be back
-    row = await _looked(conn, key, recording)
-    edit = store.Edit(kind, None, subject, source)
-    return await store.save(conn, edit, [row["id"]], was, listed=True)
-
-
-async def undo(conn: AsyncConnection, key: str, recording: UUID, change: UUID) -> dict[str, Any]:
-    """Undo a change on one item on the list, and only there."""
-    await locate(conn, [(key, recording)])  # it may be back
-    row = await _looked(conn, key, recording)
-    seq, attempt, _ = await store.begin(conn, change, "undo", row["id"])
-    await store.turn(conn, seq, "undo", attempt, listed=row["id"])
-    return await store.details(conn, change, held=True)
-
-
 async def link(conn: AsyncConnection, key: str, recording: UUID, to: str, within: str = "") -> None:
     """Move the edits of an item on the list to the item that the owner chose."""
     await store.lock(conn)
