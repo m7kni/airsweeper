@@ -591,16 +591,7 @@ def test_removing_both_roles_leaves_no_follow(world: World) -> None:
     assert row is None, "Concurrent follow and alert removal left an orphan"
 
 
-def test_alert_work_with_underestimated_calls(world: World, monkeypatch) -> None:
-    for n in (1, 2):
-        made = Recording(f"pair-{n}", f"EX-Radio-{n}", calls.SIX, calls.CHANNEL)
-        for i in range(300):
-            made.add("calls", "dmr", **calls.lamp(10 + 4 * i, f"{n}-{i}", source="EX-302"))
-        load(world, made)
-    catch_up(world)
-    group(world)
-    world.pg.execute("UPDATE radio.conversation_members SET copy_of=NULL")
-    world.pg.execute("ANALYZE radio.hot_event,radio.call,radio.conversation_members")
+def _alert_plans(monkeypatch):
     execute = AsyncCursor.execute
     work = []
 
@@ -620,25 +611,103 @@ def test_alert_work_with_underestimated_calls(world: World, monkeypatch) -> None
             nodes = [plan[0]["Plan"]]
             for node in nodes:
                 nodes.extend(node.get("Plans", []))
-            # Count rejected pairs, not elapsed time. A search can look like only
-            # a handful of rows to the planner even when every call matches.
-            work.append(
-                sum(n["Actual Loops"] * n.get("Rows Removed by Join Filter", 0) for n in nodes)
-            )
+            work.append(nodes)
         return await execute(cursor, query, *args, **kwargs)
 
     monkeypatch.setattr(AsyncCursor, "execute", explain)
+    return work
+
+
+def _call_pairs(world: World, count: int) -> None:
+    for n in (1, 2):
+        made = Recording(f"pair-{n}", f"EX-Radio-{n}", calls.SIX, calls.CHANNEL)
+        for i in range(count):
+            made.add("calls", "dmr", **calls.lamp(10 + 4 * i, f"{n}-{i}", source="EX-302"))
+        load(world, made)
+    catch_up(world)
+    group(world)
+
+
+def test_alert_work_with_underestimated_calls(world: World, monkeypatch) -> None:
+    _call_pairs(world, 300)
+    world.pg.execute("UPDATE radio.conversation_members SET copy_of=NULL")
+    world.pg.execute("ANALYZE radio.hot_event,radio.call,radio.conversation_members")
+    plans = _alert_plans(monkeypatch)
     client = world.browser()
     enable(client, 300, name="Lamp", search={"filter": {"kinds": ["call"]}})
-    assert len(work) == 2
+    assert len(plans) == 2
     later = Recording("later", "EX-Other", calls.SIX + timedelta(days=2), calls.CHANNEL)
     later.add("calls", "dmr", **calls.lamp(10, "new", source="EX-999"))
     load(world, later)
     catch_up(world)
     assert inbox(client)["Lamp"]["unread"]["items"][0]["key"] == keys(world)["ex-lamp-new.mp3"]
+    # Count rejected pairs, not elapsed time. A search can look like only
+    # a handful of rows to the planner even when every call matches.
+    work = [
+        sum(n["Actual Loops"] * n.get("Rows Removed by Join Filter", 0) for n in nodes)
+        for nodes in plans
+    ]
     # One pass over membership is fine. Comparing every pair is not.
     assert len(work) == 3 and work[-1] <= 600
     assert max(work) < 600 * 50, "alert joins compared calls pairwise"
+
+
+def test_alert_archive_work_with_choices(world: World, monkeypatch) -> None:
+    _call_pairs(world, 160)
+    # Half the links come from conversations, half from reception evidence.
+    world.pg.execute("""UPDATE radio.conversation_members SET copy_of=NULL
+        WHERE ordinal>=160""")
+    # The first choice predates a move. Its missing reference should still
+    # separate the pair, just like the other 79 decisions to keep both.
+    world.pg.execute("""WITH first AS (SELECT e.*,r.uid AS rec FROM radio.event e
+        JOIN radio.recording r ON r.id=e.recording_id ORDER BY e.t,e.id LIMIT 1),
+        anchor AS (INSERT INTO viewer.item(key,recording,kind,freq_hz,t,alone,event)
+            SELECT event_key,rec,'call',freq_hz,t,true,id FROM first RETURNING id,recording),
+        action AS (INSERT INTO viewer.change_set(source,edit) VALUES ('example','{}') RETURNING seq)
+        INSERT INTO viewer.change(change_set,kind,subject,source,item,before,result)
+        SELECT seq,'link','example','example',id,jsonb_build_object('key',repeat('a',64),
+            'recording',recording),'done' FROM anchor,action""")
+    world.pg.execute("""WITH refs AS (SELECT t,CASE WHEN row_number() OVER (ORDER BY e.t,e.id)=1
+            THEN repeat('a',64) ELSE event_key END || r.uid::text AS ref
+            FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id),
+        pairs AS (SELECT array_agg(ref ORDER BY ref) AS members,row_number() OVER (ORDER BY t) AS n
+            FROM refs GROUP BY t)
+        INSERT INTO viewer.reception_choice SELECT members,CASE WHEN n%2=0 THEN members[1] END FROM pairs""")
+    world.pg.execute("ANALYZE radio.hot_event,radio.call,radio.conversation_members")
+    plans = _alert_plans(monkeypatch)
+    enable(world.browser(), 240, name="Pairs", search={"filter": {"kinds": ["call"]}})
+    assert len(plans) == 2
+    for nodes in plans:
+        rejected = sum(
+            n["Actual Loops"]
+            * (n.get("Rows Removed by Filter", 0) + n.get("Rows Removed by Join Filter", 0))
+            for n in nodes
+        )
+        assert rejected < 320 * 40, "alert compared unrelated saved choices"
+
+
+def test_alert_archive_work_skips_common_days(world: World, monkeypatch) -> None:
+    for day in range(4):
+        made = Recording(f"day-{day}", "EX-Radio", calls.SIX + timedelta(days=day), calls.CHANNEL)
+        made.heard("dmr", 1, decoded={"type": "control"})
+        load(world, made)
+    catch_up(world)
+    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,
+            protocol_id,decoder_id,kind,checked)
+        SELECT t+n*interval '1 ms',freq_hz,left(encode(k,'hex'),32)::uuid,k,recording_id,
+            protocol_id,decoder_id,kind,checked FROM (SELECT * FROM radio.frame ORDER BY t DESC LIMIT 1) f
+        CROSS JOIN (SELECT n,sha256(int8send(n)) k FROM generate_series(1,4096) n) keys""")
+    world.pg.execute("ANALYZE radio.frame")
+    plans = _alert_plans(monkeypatch)
+    enable(world.browser(), 3, name="Rare", when="rare", search={"q": "kind:frame"})
+    assert len(plans) == 2
+    for nodes in plans:
+        visited = sum(
+            n["Actual Loops"] * (n["Actual Rows"] + n.get("Rows Removed by Filter", 0))
+            for n in nodes
+            if n.get("Relation Name", "").startswith("frame_")
+        )
+        assert visited < 512, "rare alert read frames on a common day"
 
 
 def test_first_is_across_the_archive_and_one_report_per_transmission(world: World) -> None:
