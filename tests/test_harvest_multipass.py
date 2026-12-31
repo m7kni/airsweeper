@@ -87,7 +87,7 @@ def test_split_preserves_results_and_replay_fingerprints(tmp_path, monkeypatch):
     single = harvest(250000)
     assert feeds == [(True, True)]
     assert harvest(100000) == single
-    assert feeds == [(True, True), (False, False), (False, False)]
+    assert feeds == [(True, True), (False, True), (False, True)]
 
 
 def test_busy_narrow_windows_stay_together(tmp_path, monkeypatch):
@@ -336,7 +336,7 @@ def test_missing_program_before_first_window_is_request_scoped(tmp_path, monkeyp
     assert decode.scan(work, None) == expected
 
 
-@pytest.mark.parametrize("failure", ["read", "identity"])
+@pytest.mark.parametrize("failure", ["read", "identity", "digest"])
 def test_recording_failure_aborts_remaining_passes(tmp_path, monkeypatch, failure):
     iq = mix([], CENTRE, 192000, 0.2, np.random.default_rng(20))
     meta = write_scene(tmp_path, "broken", iq, CENTRE, 192000)
@@ -352,8 +352,15 @@ def test_recording_failure_aborts_remaining_passes(tmp_path, monkeypatch, failur
         if started == 2:
             if failure == "read":
                 raise OSError("synthetic input failed")
-            stamp = path.stat().st_mtime_ns + 1_000_000_000
-            os.utime(path, ns=(stamp, stamp))
+            if failure == "digest":
+                # Same file stamp, different bytes delivered to the second pass.
+                other = tmp_path / "other"
+                other.mkdir()
+                write_scene(other, "broken", -iq, CENTRE, 192000)
+                args = (other, *args[1:])
+            else:
+                stamp = path.stat().st_mtime_ns + 1_000_000_000
+                os.utime(path, ns=(stamp, stamp))
         yield from read(*args, **kwargs)
 
     monkeypatch.setattr(stream, "PASS_RATE", 100000)
@@ -363,8 +370,9 @@ def test_recording_failure_aborts_remaining_passes(tmp_path, monkeypatch, failur
     else:
         with pytest.raises(RecordingError, match="recording changed"):
             decode.scan(work, None)
-        with pytest.raises(ValueError, match="changed since interruption"):
-            decode.scan(work, None)
+        if failure == "identity":
+            with pytest.raises(ValueError, match="changed since interruption"):
+                decode.scan(work, None)
     assert started == 2
 
 
