@@ -506,7 +506,11 @@ async def transcript(conn: AsyncConnection, match: Match, *, predicate: bool = F
     Check the words, not the joined heading, unless this is an older, joined-only load.
     """
     match.params.update(content.SHORT_PARAMS)
-    edge = f"AND d.id<={match.value(match.document)}" if match.document is not None else ""
+    edge = ""
+    if match.document is not None:
+        limit = match.value(match.document)
+        edge = f"""AND d.id<={limit} AND NOT EXISTS(SELECT FROM first_words f
+            WHERE f.document_id=d.id AND f.arrival>{limit})"""
     words = "d.text ~ '[[:alnum:]]'"
     states = ""
     if await refresh.existing(conn, "radio.transcript"):

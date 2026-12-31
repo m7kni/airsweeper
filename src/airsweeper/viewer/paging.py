@@ -46,7 +46,9 @@ class _Place:
         """The IDs to check for arrivals, including old calls with new words."""
         if transcripts and self.document is not None:
             return (
-                "id IN (SELECT event_id FROM document WHERE part='transcript' AND id>%(_marker)s)",
+                """id IN (SELECT event_id FROM document WHERE part='transcript' AND id>%(_marker)s
+                    UNION ALL SELECT d.event_id FROM first_words f JOIN document d ON d.id=f.document_id
+                    WHERE f.arrival>%(_marker)s)""",
                 self.document,
             )
         return "id>%(_marker)s", self.marker

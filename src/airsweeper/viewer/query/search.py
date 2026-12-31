@@ -156,7 +156,11 @@ async def _edge(
         return paging._open(listed)
     if "transcript" in given.has:
         marker = await _value(conn, "SELECT coalesce(max(event_id),0) FROM call")
-        document = await _value(conn, "SELECT coalesce(max(id),0) FROM document")
+        document = await _value(
+            conn,
+            """SELECT greatest(0,(SELECT max(id) FROM document),
+                (SELECT max(arrival) FROM first_words))""",
+        )
         return paging._Place(marker, document=document)
     return paging._Place(await paging.last_id(conn))
 

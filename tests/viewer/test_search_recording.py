@@ -9,8 +9,8 @@ import pytest
 from psycopg import AsyncConnection, AsyncCursor, AsyncServerCursor
 from psycopg.types.json import Jsonb
 
-from airsweeper import listen_replace, listen_search, listen_store
-from airsweeper.harvest import leases, replica
+from airsweeper import listen_replace, listen_search, listen_store, listen_transcripts
+from airsweeper.harvest import evidence, leases, replica
 from airsweeper.viewer import embedding, export, joined, migrate, paging, receptions
 from airsweeper.viewer.api import calls, collections, messages, resolve
 from airsweeper.viewer.edits import boundaries, items
@@ -57,6 +57,73 @@ def _monthly(pg) -> None:
         ANALYZE hot_event; ANALYZE frame; ANALYZE recording;""",
         prepare=False,
     )
+
+
+@pytest.mark.parametrize("monthly", [False, True])
+def test_transcript_upgrade(postgres, monthly) -> None:
+    pg, dsn = postgres
+    with pg.transaction():
+        migrate.apply(pg, "radio", only=[n for n in migrate._scripts("radio") if n < "0104"])
+        if monthly:
+            replica._dedicated(pg)
+            evidence.migrate(pg)
+            pg.execute("CALL radio.install_monthly()")
+            pg.execute("CALL radio.install_monthly_lookups()")
+        else:
+            pg.execute(listen_search._sql("indexes"), prepare=False)
+        for group in migrate.SCHEMAS:
+            migrate.apply(pg, group)
+    pg.execute(
+        """SET search_path=radio,public;
+        INSERT INTO recording(uid,path,start) VALUES(gen_random_uuid(),'example','2025-01-01Z');
+        INSERT INTO decoder(name,version) VALUES('example','1');
+        INSERT INTO event(t,freq_hz,uid,event_key_bytes,recording_id,decoder_id,kind,checked)
+        SELECT r.start,100000,left(k,32)::uuid,decode(k,'hex'),r.id,d.id,'call','none'
+        FROM recording r CROSS JOIN decoder d CROSS JOIN (SELECT repeat('ab',32) AS k) value;
+        INSERT INTO call(event_id,status,observed_encrypted,observed_available,restricted)
+        SELECT id,'ok',false,true,false FROM event""",
+        prepare=False,
+    )
+    (key,) = pg.execute("SELECT event_key FROM event WHERE kind='call'").fetchone()
+
+    def write(model, text):
+        reading = listen_transcripts.reading(
+            key, model, "1", text, None, "[]", None, None, 1, 1, {}, "2025-01-01Z", "example"
+        )
+        with pg.transaction():
+            pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+            listen_transcripts.write(pg, reading)
+
+    write("model-a", "...")
+    before = pg.execute("SELECT id,event_id,xmin FROM document").fetchone()
+    assert before and pg.execute("SELECT to_regclass('radio.first_words')").fetchone() == (None,)
+    initialise = replica.initialise if monthly else listen_search.initialise
+    initialise(pg)
+    assert pg.execute("SELECT id,event_id,xmin FROM document").fetchone() == before
+    given = Filter.read({"has": ["transcript"]})
+
+    async def page_and_arrivals(marker=None):
+        async with await AsyncConnection.connect(dsn.read_text()) as conn:
+            await conn.execute("SET search_path=radio,public")
+            page = await search.page(conn, given)
+            if marker:
+                assert (await search.count(conn, given, listed=marker))["count"] == 0
+                assert (await search.arrivals(conn, given, marker))["count"] == 1
+            assert (await search.arrivals(conn, given, page["marker"]))["count"] == 0
+            return page
+
+    held = asyncio.run(page_and_arrivals())
+    assert not held["items"]
+    write("model-b", "lantern")
+    fresh = asyncio.run(page_and_arrivals(held["marker"]))
+    assert [row["key"] for row in fresh["items"]] == [key]
+    write("model-b", "lantern again")
+    assert asyncio.run(page_and_arrivals(held["marker"]))["marker"] == fresh["marker"]
+    assert pg.execute("SELECT id,event_id FROM document WHERE text @@@ 'lantern'").fetchall() == [
+        before[:2]
+    ]
+    pg.execute("DELETE FROM transcript")
+    assert pg.execute("SELECT count(*) FROM first_words").fetchone() == (0,)
 
 
 def test_transcript_plan(postgres) -> None:
