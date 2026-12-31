@@ -63,7 +63,7 @@ def install(image: Path) -> None:
         "packaging",
         "jaraco",
         "more_itertools",
-        "setuptools/_vendor/platformdirs",
+        "platformdirs",
     ):
         source = dist / relative
         if not source.is_dir() or source.resolve() != source:
