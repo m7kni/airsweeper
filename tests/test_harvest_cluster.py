@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from airsweeper import harvest
+from airsweeper import cli, harvest
 from airsweeper.harvest import bundles, cluster, leases, recording
 from airsweeper.synth import analogue
 from airsweeper.synth.scene import mix, write_scene
@@ -57,6 +57,82 @@ def test_single_recording_parity(tmp_path):
     Path(audio).write_bytes(b"damaged")
     with pytest.raises(ValueError, match="digest"):
         bundles.verify(target, digest)
+
+
+def test_discovery_releases_large_read_before_small_scan(postgres, tmp_path, capsys, monkeypatch):
+    pg, dsn = postgres
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    rng = np.random.default_rng(6)
+    for name, seconds in [("a", 1), ("b", 4)]:
+        samples = mix([], 200000000, 192000, seconds, rng)
+        write_scene(tmp_path, name, samples, 200000000, 192000)
+    command = [
+        "cluster-plan",
+        str(tmp_path),
+        "--reader",
+        "observe",
+        "--channel",
+        "200000000:15000:observe",
+    ]
+    plan = tmp_path / "plan"
+    fixed = tmp_path / "fixed"
+    assert cli.main([*command, "--output", str(fixed)]) == 0
+    assert cli.main([*command, "--defer-scan", "--output", str(plan)]) == 0
+    _, originals = leases.read_plan(fixed, "test")
+    key, entries = leases.read_plan(plan, "test", discovery=True)
+    settings = tmp_path / "node"
+    results = tmp_path / "results"
+    results.mkdir()
+    spool = tmp_path / "spool" / key
+    spool.mkdir(parents=True)
+    cfg = {
+        "node": "first",
+        "release": "test",
+        "dsn_file": str(dsn),
+        "plan": str(plan),
+        "results": str(results),
+        "spool": str(spool.parent),
+        "workers": 1,
+        "threads": 1,
+        "budget_mib": 1024,
+        "copy_slots": 1,
+        "floor_bytes": 0,
+        "result_floor_bytes": 0,
+        "lease_seconds": 60,
+    }
+    settings.write_text(json.dumps(cfg))
+
+    def act(*args):
+        assert cli.main(["cluster", str(settings), *args]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    act("seed")
+    act("resume", "--all")
+    largest, small = act("status")["unscanned"]
+    assert largest["ordinal"] == 2 and largest["cost"] > small["cost"] > 0
+    active = {}
+    with (spool / "node.lock").open("a") as lock:
+        # Advance at child boundaries so this cannot depend on machine speed.
+        try:
+            for ordinal, attempt in [(2, 1), (2, 2), (1, 1), (1, 2)]:
+                cluster.supervise(pg, cfg, key, entries, spool, active, lock, False, False)
+                [(lease, child)] = active.items()
+                assert (lease.ordinal, lease.attempt) == (ordinal, attempt)
+                assert child.proc.wait(timeout=30) == 0
+                if ordinal == 2 and attempt == 2:
+                    assert [s["ordinal"] for s in act("status")["unscanned"]] == [1]
+            cluster.supervise(pg, cfg, key, entries, spool, active, lock, False, False)
+        finally:
+            for child in active.values():
+                if child.proc.poll() is None:
+                    child.proc.kill()
+                    child.proc.wait(timeout=10)
+    status = act("status")
+    assert not status["unscanned"] and status["done"] == 2
+    for i, original in enumerate(originals, 1):
+        target = tmp_path / f"original{i}"
+        recording.record(cfg, original, target, target)
+        assert bundles.audit_hash(target) == bundles.audit_hash(results / key / str(i) / "2")
 
 
 def test_cluster_replay(postgres, tmp_path):

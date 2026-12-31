@@ -89,7 +89,33 @@ def _check_copies(pg, *, apply=False):
     return marked, confirmed
 
 
-def refresh(pg, plan, *, final=False, rollup=False):
+def _loaded(pg, plan, scan_count):
+    jobs, complete = pg.execute(
+        """SELECT count(*),bool_and(state='done' AND loaded IS NOT NULL AND load_error IS NULL)
+        FROM radio.harvest_job WHERE plan=%s""",
+        (plan,),
+    ).fetchone()
+    if jobs and not complete:
+        return False
+    if not pg.execute("SELECT to_regclass('radio.harvest_scan')").fetchone()[0]:
+        return scan_count is None and jobs > 0
+
+    # Discovery removes the job only for a successful scan with no channels.
+    # Account for every ordinal, including an entirely silent manifest. A NULL
+    # selection is still pending, not an omission.
+    scans, last, matched, settled = pg.execute(
+        """SELECT count(*),max(s.ordinal),count(j.ordinal),
+            bool_and(s.entry IS NOT NULL AND (s.entry='{}'::jsonb)=(j.ordinal IS NULL))
+        FROM radio.harvest_scan s LEFT JOIN radio.harvest_job j USING(plan,ordinal)
+        WHERE s.plan=%s""",
+        (plan,),
+    ).fetchone()
+    if not scans:
+        return scan_count is None and jobs > 0
+    return settled and matched == jobs and scans == last and scan_count in (None, scans)
+
+
+def refresh(pg, plan, *, final=False, rollup=False, scan_count=None):
     """Group live calls and refresh hourly counts at finalisation or a move batch boundary."""
     initialise(pg)
     with pg.transaction():
@@ -97,13 +123,7 @@ def refresh(pg, plan, *, final=False, rollup=False):
         if _offline(pg, plan):
             _check_copies(pg)
         if final or rollup:
-            if (
-                final
-                and not pg.execute(
-                    "SELECT bool_and(loaded IS NOT NULL) FROM radio.harvest_job WHERE plan=%s",
-                    (plan,),
-                ).fetchone()[0]
-            ):
+            if final and not _loaded(pg, plan, scan_count):
                 raise PlanError("finish loading this plan first")
             if evidence.outdated(pg):
                 # Recordings from an earlier release have no counts of their own yet.
@@ -288,6 +308,17 @@ def _consume(pg, cfg, plan, legacy, load, ordinal, offline):
                         raise PlanError("offline import started; repeat the load")
                     old_layout = _check_layout(local)
                     key = hashlib.sha256(f"recording:{plan}:{i}".encode()).hexdigest()
+                    if topup:
+                        # Another loader may have topped this up between selection and the
+                        # job lock. Recheck under the same lock as sync before marking it.
+                        pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+                        current = pg.execute(
+                            """SELECT 1 FROM radio.harvest_source
+                            WHERE source=%s AND digest=%s AND loader>=%s""",
+                            (key, digest, evidence.LOADER),
+                        ).fetchone()
+                        if current:
+                            continue
                     listen_search.sync(
                         pg,
                         local,
@@ -299,8 +330,8 @@ def _consume(pg, cfg, plan, legacy, load, ordinal, offline):
                         historical=old_layout and job[0] is True,
                     )
                     pg.execute(
-                        """UPDATE radio.harvest_job SET loaded=coalesce(loaded,clock_timestamp()),
-                        load_error=NULL WHERE plan=%s AND ordinal=%s""",
+                        """UPDATE radio.harvest_job SET loaded=coalesce(loaded,statement_timestamp()),
+                        last_loaded=statement_timestamp(),load_error=NULL WHERE plan=%s AND ordinal=%s""",
                         (plan, i),
                     )
             if topup:
@@ -366,6 +397,8 @@ def compare(pg, cfg, plan, legacy, clips_path):
         """SELECT ordinal,digest,artifact,legacy_id FROM radio.harvest_job WHERE plan=%s ORDER BY ordinal""",
         (plan,),
     ).fetchall():
+        if digest is None:
+            raise PlanError("finish loading this plan first")
         if rid is not None:
             if prior is None:
                 prior = bundles.sha(legacy)

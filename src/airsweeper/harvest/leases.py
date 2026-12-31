@@ -9,6 +9,10 @@ from pathlib import Path
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS radio.harvest_plan(
  plan text PRIMARY KEY, created timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS radio.harvest_scan(
+ plan text REFERENCES radio.harvest_plan, ordinal int CHECK(ordinal>0),
+ band bigint NOT NULL, rate_hz bigint NOT NULL, fetch_bytes bigint NOT NULL CHECK(fetch_bytes>0),
+ entry jsonb, PRIMARY KEY(plan,ordinal));
 CREATE TABLE IF NOT EXISTS radio.harvest_control(
  plan text REFERENCES radio.harvest_plan, node text, mode text NOT NULL CHECK(mode IN ('resume','pause','drain','stop')),
  hold_load boolean NOT NULL DEFAULT false,
@@ -23,7 +27,7 @@ CREATE TABLE IF NOT EXISTS radio.harvest_job(
  state text NOT NULL CHECK(state IN ('kept','ready','running','done','error')),
  node text, attempt bigint NOT NULL DEFAULT 0, heartbeat timestamptz, expires timestamptz,
  load_error text, crashes int DEFAULT 0,
- digest text, error text, loaded timestamptz, legacy_id bigint, artifact bigint,
+ digest text, error text, loaded timestamptz, legacy_id bigint, artifact bigint, last_loaded timestamptz,
  PRIMARY KEY(plan,ordinal),
  CHECK ((state='done')=(digest IS NOT NULL)),
  CHECK ((state='running')=(expires IS NOT NULL)));
@@ -68,12 +72,12 @@ def node_name(name):
     return name
 
 
-def read_plan(path: Path, release: str):
+def read_plan(path: Path, release: str, *, discovery=False):
     """Bind ordinal, policy and decoder release to a single queue identity."""
-    return parse_plan(path.read_bytes(), release)
+    return parse_plan(path.read_bytes(), release, discovery=discovery)
 
 
-def parse_plan(raw: bytes, release: str):
+def parse_plan(raw: bytes, release: str, *, discovery=False):
     """Use the same bytes for queue identity and any independent export checks."""
     if not release:
         raise PlanError("missing release")
@@ -82,7 +86,16 @@ def parse_plan(raw: bytes, release: str):
     seen = set()
     for row in entries:
         path = Path(row["metadata"])
-        if not path.is_absolute() or path in seen or not row["channels"]:
+        if "discovery" in row:
+            if (
+                not discovery
+                or "channels" in row
+                or any(row[k] <= 0 for k in ("seconds", "rate_hz", "fetch_bytes", "cost"))
+            ):
+                raise PlanError("invalid or unsupported discovery plan")
+        elif not row["channels"]:
+            raise PlanError("expected unique absolute recordings with channels")
+        if not path.is_absolute() or path in seen:
             raise PlanError("expected unique absolute recordings with channels")
         seen.add(path)
         if row.get("only_node") is not None:
@@ -95,6 +108,8 @@ def parse_plan(raw: bytes, release: str):
             raise PlanError("invalid admission settings")
     if not entries:
         raise PlanError("empty plan")
+    if any(("discovery" in row) != ("discovery" in entries[0]) for row in entries):
+        raise PlanError("cannot mix discovery and fixed entries")
     return plan, entries
 
 
@@ -108,6 +123,13 @@ def seed(pg, plan, entries, completed, *, nodes=None, kept=(), omit=()):
         pg.execute(
             "INSERT INTO radio.harvest_control(plan,node,mode) VALUES(%s,'','pause')", (plan,)
         )
+        if entries and "discovery" in entries[0]:
+            if completed or kept or omit:
+                raise PlanError("discovery needs a fresh queue")
+            with pg.cursor().copy("""COPY radio.harvest_scan
+                 (plan,ordinal,band,rate_hz,fetch_bytes) FROM STDIN""") as scans:
+                for i, row in enumerate(entries, 1):
+                    scans.write_row((plan, i, row["band"], row["rate_hz"], row["fetch_bytes"]))
         with pg.cursor().copy("""COPY radio.harvest_job
          (plan,ordinal,cost,memory_mib,threads,only_node,state,digest,legacy_id,seconds)
          FROM STDIN""") as copy:
@@ -171,21 +193,36 @@ def mode_of(pg, plan, node):
     return max(rows.values(), key=("resume", "drain", "pause", "stop").index)
 
 
-def claim(pg, plan, cfg, active, *, takeover=False):
-    """Prefer local resumes, then pinned work, then the costliest recording that fits."""
+def claim(pg, plan, cfg, active, *, takeover=False, discovery=False):
+    """Prefer local resumes and pins for fixed plans, outstanding work for discovery."""
     node = cfg["node"]
     if len(active) >= cfg["workers"]:
         return None
     with pg.transaction():
         if mode_of(pg, plan, node) != "resume":
             return None
+        join = ""
+        order = "resume_node IS NULL,only_node IS NULL,cost DESC,ordinal"
+        if discovery:
+            join = "JOIN radio.harvest_scan s USING(plan,ordinal)"
+            # Compete on total work. At equal cost free the scan dependency first.
+            order = "cost DESC, s.entry IS NOT NULL, ordinal"
+            if cfg.get("input"):
+                # Compare reads with the largest outstanding upload, then choose
+                # among uploads by expected work per byte at this destination.
+                order = """CASE WHEN s.entry IS NULL THEN (
+                    SELECT max(q.cost) FROM radio.harvest_job q
+                    JOIN radio.harvest_scan t USING(plan,ordinal)
+                    WHERE q.plan=%s AND t.entry IS NULL AND q.state='ready'
+                    AND (q.only_node IS NULL OR q.only_node=%s)) ELSE cost END DESC NULLS LAST,
+                    s.entry IS NOT NULL, cost/s.fetch_bytes DESC, cost DESC, ordinal"""
         row = pg.execute(
-            """SELECT ordinal,memory_mib,threads FROM radio.harvest_job
+            f"""SELECT ordinal,memory_mib,threads FROM radio.harvest_job j {join}
           WHERE plan=%s AND (only_node IS NULL OR only_node=%s) AND (resume_node IS NULL OR resume_node=%s)
           AND memory_mib<=%s AND threads<=%s AND ordinal<>ALL(%s::int[]) AND
           (state='ready' OR (state='running' AND (node=%s OR %s) AND expires<=clock_timestamp()))
-          ORDER BY resume_node IS NULL,only_node IS NULL,cost DESC,ordinal
-          LIMIT 1 FOR UPDATE SKIP LOCKED""",
+          ORDER BY {order}
+          LIMIT 1 FOR UPDATE OF j SKIP LOCKED""",
             (
                 plan,
                 node,
@@ -195,6 +232,7 @@ def claim(pg, plan, cfg, active, *, takeover=False):
                 [x.ordinal for x in active],
                 node,
                 takeover,
+                *((plan, node) if discovery and cfg.get("input") else ()),
             ),
         ).fetchone()
         if row is None:
@@ -389,7 +427,7 @@ def retry(pg, plan, ordinal, nodes, *, node=None, memory=None):
 def metrics(pg, plan, node):
     values = pg.execute(
         """SELECT coalesce(sum(seconds) FILTER (WHERE state='done' AND node=%s),0),
-        sum(seconds),count(*) FILTER(WHERE node=%s AND (state='error' OR load_error IS NOT NULL)),
+        coalesce(sum(seconds),0),count(*) FILTER(WHERE node=%s AND (state='error' OR load_error IS NOT NULL)),
         coalesce(sum(crashes) FILTER(WHERE node=%s),0),
         count(*) FILTER(WHERE node=%s AND expires<=now()),
         coalesce(extract(epoch FROM now()-min(heartbeat) FILTER(WHERE node=%s AND state='running')),0),

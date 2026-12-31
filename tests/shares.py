@@ -21,6 +21,7 @@ SEARCH = {
     "test_call_input",
     "test_call_rebuild",
     "test_leases",
+    "test_discovery_finalise",
     "test_harvest_cluster",
     "test_listen_automatic",
     "test_harvest_move_pg",

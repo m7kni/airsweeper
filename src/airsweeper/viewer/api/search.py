@@ -58,6 +58,7 @@ async def show(request: Request) -> JSONResponse:
     """Find items in the requested order. Give "after" and the same order back to go on."""
     given, read = _filter(request.query_params)
     limit = _limit(request)
+    sort = request.query_params.get("sort", "newest")
     numbers = [
         part["text"]
         for part in read
@@ -70,14 +71,21 @@ async def show(request: Request) -> JSONResponse:
             given,
             request.query_params.get("after"),
             limit,
-            sort=request.query_params.get("sort", "newest"),
+            sort=sort,
         )
         same = await search.same_number(conn, numbers)
     for item in found["items"]:
         item["title"] = item["title"] or title(item["type"])
     titles = {name: title(name) for name in given.types}
     return JSONResponse(
-        {"read": read, "filter": given.json(), "titles": titles, "also_identities": same, **found}
+        {
+            "read": read,
+            "filter": given.json(),
+            "titles": titles,
+            "also_identities": same,
+            "sort": "newest" if sort == "-t" else sort,
+            **found,
+        }
     )
 
 

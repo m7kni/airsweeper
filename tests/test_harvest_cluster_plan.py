@@ -1,8 +1,10 @@
 """Build plans from synthetic SigMF pairs and from the same scan saved in SQLite."""
 
 import json
-from contextlib import closing
+import shutil
+from contextlib import closing, contextmanager
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -10,7 +12,7 @@ import pytest
 from airsweeper import cli
 from airsweeper.catalogue import Catalogue
 from airsweeper.examine import Examiner
-from airsweeper.harvest import bundles, decode, leases, recording
+from airsweeper.harvest import bundles, cluster, decode, leases, recording
 from airsweeper.sigmf import Reader, meta_path, read_meta, write_meta
 from airsweeper.storage import Folder
 from airsweeper.synth import generators
@@ -52,6 +54,33 @@ def test_scan_and_catalogue_feed_the_same_plan_to_a_worker(scan, tmp_path, capsy
         assert db.execute("SELECT protocol FROM harvest WHERE decoder='pocsag'").fetchone() == (
             "pocsag",
         )
+
+
+def test_remote_scan_uses_staged_samples(scan, tmp_path, monkeypatch, capsys):
+    args = ["cluster-plan", str(scan.recordings), "--reader", "pocsag"]
+    assert cli.main(args) == 0
+    expected = json.loads(capsys.readouterr().out)
+    assert cli.main([*args, "--defer-scan"]) == 0
+    row = json.loads(capsys.readouterr().out)
+    assert "channels" not in row
+    destination = tmp_path / "remote"
+    row["metadata"] = str(destination / Path(row["metadata"]).name)
+
+    @contextmanager
+    def upload(entry, cfg):
+        assert cfg["node"] == "second"
+        assert Path(entry["metadata"]).parent == destination
+        shutil.copytree(scan.recordings, destination)
+        yield
+
+    # Prepare changes the worker environment, so isolate it from other tests.
+    monkeypatch.setattr(recording.os, "environ", dict(recording.os.environ))
+    monkeypatch.setattr(recording, "hook", lambda spec: upload)
+    cfg = {"node": "second", "input": "mock:upload", "copy_slots": 1, "results": str(tmp_path)}
+    root = cluster.setup(cfg, "p", row, leases.Lease(1, 1, 1024, 1), 1, tmp_path)
+    recording.execute(root)
+    actual = json.loads((root / "receipt.json").read_bytes())["scan"]
+    assert actual == dict(expected, metadata=row["metadata"])
 
 
 def test_default_plan_seals_pager_messages(tmp_path):

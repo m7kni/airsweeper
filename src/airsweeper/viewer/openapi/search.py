@@ -106,7 +106,12 @@ SCHEMAS = {
             "payload_state": nullable(enum("complete", "incomplete", "encrypted")),
         },
     ),
-    "SearchPage": obj(**_RESULT, items=arr(ref("SearchItem")), also_identities=arr(S)),
+    "SearchPage": obj(
+        **_RESULT,
+        items=arr(ref("SearchItem")),
+        also_identities=arr(S),
+        sort=enum("newest", "oldest", "strongest", "frequency", "longest", "shortest"),
+    ),
     "SearchCount": obj(
         count=I, state=enum("exact", "at least", "working", "stale"), after=nullable(AFTER)
     )
@@ -237,7 +242,8 @@ _CHOICE = S | {"maxLength": 500, "description": "Exact number or part of a name.
 OPERATIONS = {
     "GET /search": op(
         ref("SearchPage"),
-        query=_LIST | {"sort": enum("newest", "oldest", "strongest", "frequency", "longest", "-t")},
+        query=_LIST
+        | {"sort": enum("newest", "oldest", "strongest", "frequency", "longest", "shortest", "-t")},
         description="Continue until after is null, even on a short or empty page. "
         "Keep the filter and sort unchanged. Start again on 409 (other search) or 410 (expired list).",
     ),
