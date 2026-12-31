@@ -39,6 +39,7 @@ from airsweeper.synth import (
 
 BUNDLE = Path("/opt/decoders")
 DEBIAN_RTL = Path("/usr/bin/rtl_433")
+FLDIGI_LAUNCHER = Path("/usr/local/bin/fldigi-benchmark")
 IN_ACCESS = 0x01
 IN_OPEN = 0x20
 # Some adapters report a transport failure on either stream but still exit zero.
@@ -354,7 +355,12 @@ def selected(name, relative):
         return launcher, nullcontext()
     if not payload.is_file() or payload.name != ("ffmpeg" if name == "ffmpeg-video" else name):
         raise ValueError("incorrect program file")
-    if launcher != BUNDLE / "bin" / name and launcher.resolve() != payload:
+    # The image wraps only fldigi in Xvfb. Still watch the original payload.
+    display_wrapper = name == "fldigi-benchmark" and launcher == FLDIGI_LAUNCHER
+    if display_wrapper:
+        if launcher.is_symlink():
+            raise ValueError("wrong display launcher selected")
+    elif launcher != BUNDLE / "bin" / name and launcher.resolve() != payload:
         raise ValueError("wrong launcher selected")
     return launcher, require_read(payload, IN_OPEN)
 
