@@ -1,10 +1,10 @@
 # Build from the checkout root. The separate prepare target never serves calls.
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
-FROM python:3.12.16-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS model-python
+FROM python:3.12.16-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS build-python
 COPY --from=uv /uv /bin/uv
 WORKDIR /speech
 
-FROM model-python AS prepare
+FROM build-python AS prepare
 COPY deploy/speech/export.lock ./
 RUN uv pip install --only-binary :all: --system --no-cache -r export.lock && optimum-cli export openvino --help >/dev/null
 COPY deploy/speech/models.py deploy/speech/sources.sha256 ./
@@ -13,9 +13,13 @@ ENV HOME=/tmp HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 OPENVINO_TELEMETRY_DIS
 USER 10001:10001
 ENTRYPOINT ["nice", "-n", "19", "python", "models.py"]
 
-FROM model-python AS libraries
+FROM build-python AS libraries
 COPY deploy/speech/libraries.lock deploy/speech/libraries.py ./
 RUN python libraries.py
+
+# Both worker interpreters use uv for installation. Neither needs pip or its bootstrap wheel.
+FROM build-python AS model-python
+RUN python -m pip uninstall -y pip && rm -r /usr/local/lib/python3.12/ensurepip
 
 FROM model-python AS model
 COPY deploy/speech/runtime.lock ./
@@ -24,6 +28,8 @@ RUN uv pip install --only-binary :all: --system --no-cache -r runtime.lock && \
     rm -f /usr/local/lib/python3.12/site-packages/imageio_ffmpeg/binaries/ffmpeg-*
 
 FROM python:3.15.3-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS job-python
+RUN python -m pip uninstall -y pip && rm -r /usr/local/lib/python3.15/ensurepip
+
 FROM job-python AS job
 COPY --from=uv /uv /bin/uv
 WORKDIR /build
