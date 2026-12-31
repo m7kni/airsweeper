@@ -62,7 +62,7 @@ kind = "signal"
 parent = "satellite"
 recognition = "none"
 description = "Aircraft messages by satellite."
-reason = "The Inmarsat-C check does not cover this aircraft data link."
+reason = "The sweep does not demodulate Aero. The standalone 1200 bit/s signal-unit check needs already-demodulated frames."
 
 [inmarsat-bgan]
 label = "Inmarsat BGAN"

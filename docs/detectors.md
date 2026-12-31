@@ -211,6 +211,12 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Pulsed carrier with a 16 ms rhythm | good | real and synthetic recordings | Tested at one site only, on three channels with two receivers. The number of sources is unknown. | A split rhythm and a millisecond clock accompany nearly constant bursts lasting about 2.9 ms. A quiet gap and a short pulse follow each burst. |
 | Interference: broadband pulses | experimental | synthetic recordings | - | Very short bursts that fill the whole slice, from sparks, switches, motors or electric fences. |
 
+## interrogation
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| 1030 MHz legacy interrogation | good | synthetic recordings | - | Secondary surveillance radar. The sweep measures repeated legacy Mode A/C pulse triplets, not replies or aircraft identities. |
+
 ## lj1200
 
 | Type | Status | Tested against | Also checked with | What it is |
@@ -446,7 +452,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | HRPT | Reception usually needs a directional aerial that follows the satellite. | Full-quality weather satellite pictures near 1.7 GHz. |
 | iDEN | The mobile network checks do not cover iDEN signalling. | An older trunked phone and radio system. |
 | ILS marker beacon | The beam points upwards. The ILS check looks for guidance tones, not the marker’s keyed tone. | A beam at 75 MHz that aircraft pass over on approach. |
-| Inmarsat Aero | The Inmarsat-C check does not cover this aircraft data link. | Aircraft messages by satellite. |
+| Inmarsat Aero | The sweep does not demodulate Aero. The standalone 1200 bit/s signal-unit check needs already-demodulated frames. | Aircraft messages by satellite. |
 | Inmarsat BGAN | The Inmarsat-C check does not identify BGAN frames on the same band. | Satellite internet at 1.5 GHz. |
 | ISDB-T | The digital television checks cover DVB-T and DVB-T2, not ISDB-T. | Terrestrial digital television. |
 | LTE-M | Recognising an LTE carrier does not show whether it carries LTE-M traffic. | Mobile network service for devices, inside an LTE carrier. |

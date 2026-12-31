@@ -103,6 +103,16 @@ voice. A framing match does not establish whether traffic is encrypted.
 Both have been tested only with synthetic input: intact markers, damaged markers, the wrong cadence
 or too few markers, and noise. Do not treat a synthetic match as confirmation on the air.
 
+The 1030 MHz legacy interrogation detector measures repeated Mode A or C pulse triplets, including
+P2. It needs a recording at 5 MS/s or more with 4 MHz of usable spectrum centred on 1030 MHz. It
+reports timing and counts in a matching window, not replies or aircraft identities. Its tests use
+synthetic IQ only.
+
+The [standalone Aero check](../src/airsweeper/listen_aero.py) counts complete signal units with a
+valid CRC from aligned frame files made by an external offline SatDump front end. It accepts only
+the 1200 bit/s layout. Tests use invented frame files, not a SatDump run on IQ. It neither identifies
+Aero in a sweep nor adds a listen or harvest mode.
+
 ## Add a packet reader too
 
 A sweep detector names signals. Reading individual packets also needs a single-channel reader.
