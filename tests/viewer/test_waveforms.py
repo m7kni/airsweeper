@@ -40,7 +40,7 @@ def _cpu(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     if os.environ.get("TEST_WAVEFORM_CPU") == "1":
         return Path("tools/waveform").absolute()
 
-    # Ordinary CI lacks the isolated 3.12 wheels. Stand in only for the CPU process.
+    # Ordinary CI does not install the optional runtime. Stand in only for the CPU process.
     def run(command, *, input, **kwargs):
         offset = 8 + int.from_bytes(input[4:8], "little")
         patches = np.frombuffer(input[offset:], dtype="<f4").reshape(-1, 64, 128)
