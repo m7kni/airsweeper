@@ -25,6 +25,11 @@ def test_invalid_group_or_limit(tmp_path: Path, entry: str):
         ("redecode", "redecode/example/item", "redecode/example/another/listen"),
         ("redecode", "redecode/example/item", "recordings/another/read-clip"),
         ("audio", "items/example/audio", "items/another/conversation/audio"),
+        (
+            "audio",
+            "items/example/audio",
+            "listening/00000000-0000-4000-8000-000000000000/benchmark",
+        ),
         ("rules", "rules/preview", "rules/preview"),
         ("alerts", "alerts/preview", "alerts/preview"),
         ("meaning", "meaning/query", "meaning/query"),
