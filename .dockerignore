@@ -6,4 +6,5 @@
 !THIRD_PARTY.md
 !src
 !tools/meshcore-phy.cpp
+!tools/decoder-fixture
 **/__pycache__

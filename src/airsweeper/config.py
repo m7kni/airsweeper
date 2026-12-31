@@ -126,6 +126,8 @@ class Viewer:
     hosts: tuple[str, ...] = ()
     read_dsn_file: str = ""
     edit_dsn_file: str = ""
+    upgrade_dsn_file: str = field(default="", kw_only=True)
+    upgrade_volume: str = field(default="", kw_only=True)
     embedding_file: str = ""
     roots: FileRoots = field(default_factory=FileRoots)
     copies: str = ""
@@ -421,7 +423,7 @@ def _check_front_end(radio: Radio) -> None:
     ):
         raise ConfigError(f"{where}: rtl_sdr needs whole ppm in the signed integer range")
     if radio.bias_t:
-        raise ConfigError(f"{where}: antenna power must stay off")
+        raise ConfigError(f"{where}: keep antenna power off (bias_t=false)")
     if radio.driver == "sdrplay":
         if radio.gains and set(radio.gains) != {"rfgr", "ifgr"}:
             raise ConfigError(f"{where}: set both rfgr and ifgr gain reductions")

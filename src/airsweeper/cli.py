@@ -312,9 +312,11 @@ def _parser() -> argparse.ArgumentParser:
     choice.add_argument("--configured", action="store_true")
     command.add_argument("--radio", metavar="LABEL")
     command.add_argument(
-        "--control-dsn-file", type=Path, help="follow viewer assignments on an invented radio"
+        "--control-dsn-file",
+        type=Path,
+        help="follow viewer assignments on a synthetic radio or configured Airspy (antenna power off)",
     )
-    command.add_argument("--slot", type=int, help="positive control slot for this synthetic agent")
+    command.add_argument("--slot", type=int, help="positive control slot for this agent")
     command.add_argument("--spool", type=Path, help="private outbox for synthetic pinned calls")
     command.add_argument("--discover", action="store_true", help="probe configured radios once")
     command.add_argument("--centre-hz", type=int, default=100_000_000)

@@ -119,6 +119,8 @@ The following settings use the table names shown above. There is no default loca
 | `viewer.hosts` | `[]` | Additional names and IP addresses accepted by the viewer. |
 | `viewer.read_dsn_file` | `""` | PostgreSQL connection file for reading. The viewer does not start without it. |
 | `viewer.edit_dsn_file` | `""` | PostgreSQL connection file for edits. Empty turns editing off. See [Edits and backup](viewer/edits-and-backup.md). |
+| `viewer.upgrade_dsn_file` | `""` | Separate owner connection file for the [last-load change at viewer start](viewer/deploy.md#apply-the-last-load-change-at-viewer-start). Leave both upgrade settings empty for manual upgrades. |
+| `viewer.upgrade_volume` | `""` | Directory on the database filesystem for the free space check. Required with `upgrade_dsn_file`. |
 | `viewer.roots.audio.prefix`, `viewer.roots.audio.folder` | `""` | `prefix` and `folder` of the audio files. See [Give the viewer its files](viewer/files.md). |
 | `viewer.roots.older_audio.prefix`, `viewer.roots.older_audio.folder` | `""` | The same for a second place that audio was stored in. |
 | `viewer.roots.clips.prefix`, `viewer.roots.clips.folder` | `""` | The same for [clip sets](viewer/clip-format.md), which hold signal clips and spectrums. |
