@@ -67,17 +67,42 @@ class PulseRule:
             raise ValueError("invalid or overlapping pulse timings")
 
     def supports_rate(self, fs: int) -> bool:
-        return 20_000 <= fs <= 4_000_000 and fs * min(self.high, self.short) >= 4_000_000
+        return fs <= 4_000_000 and fs * min(self.high, self.short) >= 4_000_000
 
     def trains(self, x: IQ, fs: int) -> Iterator[tuple[int, int, int]]:
-        """Run the same filtered train detector on one local rule."""
+        """Read a centred clip with the same row and repetition tests as the sweep."""
         # As in _rows, each non-constant row needs at least one long gap.
         # Only the last stop pulse may be clipped. No trailing separator is needed.
         high = 0.64 * self.high
         row = self.bits * (high + self.short - self.tolerance) + (self.long - self.short)
         between = high + 0.77 * self.separator
         minimum_us = self.repeats * row + (self.repeats - 1) * between + 0.30 * self.high
-        yield from _ppm_bursts(x, fs, _ppm_taps(fs), formats=(self,), minimum_s=minimum_us * 1e-6)
+        minimum_s = minimum_us * 1e-6
+        if not self.supports_rate(fs) or x.size < minimum_s * fs:
+            return
+        if fs >= 20_000:
+            hits = _ppm_bursts(x, fs, _ppm_taps(fs), formats=(self,), minimum_s=minimum_s)
+            if (first := next(hits, None)) is not None:
+                yield first
+                yield from hits
+                return
+        # A centred clip can be below the carrier filters' sample rate, or
+        # too sparse to register in their fixed percentiles. Retry directly
+        # on the envelope with thresholds from half a minimum train.
+        scale = 50 * self.bits * self.repeats * fs * 1e-6 / x.size
+        power = abs(x) ** 2
+        low, top = np.percentile(
+            power, [min(8, scale * (self.short - self.tolerance)), 100 - min(0.4, scale * high)]
+        )
+        if top <= 7 * low:
+            return
+        mask = power > low + 0.31 * (top - low)
+        edges = np.flatnonzero(np.diff(mask, prepend=False, append=False)).reshape(-1, 2)
+        edges = edges[edges[:, 1] - edges[:, 0] >= 0.30 * self.high * fs * 1e-6]
+        for a, b in _rows(*edges.T, fs, self):
+            offset = round(float(np.angle(np.vdot(x[a : b - 1], x[a + 1 : b])) * fs / (2 * np.pi)))
+            if abs(offset) <= min(_PPM_MAX_OFFSET_HZ + 1_000, 0.44 * fs):
+                yield a, self.bits, offset
 
 
 def _ppm_format(bits: int) -> PulseRule:

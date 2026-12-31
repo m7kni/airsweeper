@@ -105,7 +105,7 @@ class FskGate:
         return 3 * fs >= 10 * self.baud
 
     def payloads(
-        self, x: NDArray[np.complex64], fs: int
+        self, x: NDArray[np.complex64], fs: int, *, count_symbols: bool = False
     ) -> Iterator[tuple[int, float, NDArray[np.bool_]]]:
         """Yield start, offset and private post-sync chips for one bounded window."""
         step = fs / self.baud
@@ -117,12 +117,17 @@ class FskGate:
         # Empirical filter, power and clock choices for this family, in symbol units.
         taps = signal.firwin(round(4 * step) | 1, 1.5 * self.baud, fs=fs).astype("f4")
         y = signal.fftconvolve(x, taps, mode="same")
-        power = ndimage.uniform_filter1d(abs(y) ** 2, round(3 * step))
-        floor = percentile(power, 10)
+        smooth = round(3 * step)
+        power = ndimage.uniform_filter1d(abs(y) ** 2, smooth)
+        # Version one measures the filtered run. Local version two bounds the
+        # recovered symbols instead: allow for both filters at the coarse gate,
+        # and do not assume a tenth of a tightly cropped clip is background.
+        margin = len(taps) + smooth if count_symbols else 0
+        floor = percentile(power, 1 if count_symbols else 10)
         active = ndimage.binary_closing(power > 8 * floor, iterations=round(2 * step))
         edges = np.flatnonzero(np.diff(np.r_[False, active, False])).reshape(-1, 2)
         for lo, hi in edges:
-            if not shortest * step < hi - lo < longest * step:
+            if not shortest * step < hi - lo < longest * step + margin:
                 continue
             if np.vdot(y[lo:hi], y[lo:hi]).real < 0.18 * np.vdot(x[lo:hi], x[lo:hi]).real:
                 continue
@@ -138,6 +143,8 @@ class FskGate:
             phase = np.angle(np.sum(abs(np.diff(fm)) * np.exp(2j * np.pi * i / step)))
             ticks = np.arange((phase / (2 * np.pi) + 0.5) % 1 * step, len(fm) - 1, step)
             z = fm[ticks.round().astype(int)]
+            if count_symbols and not shortest < len(z) < longest:
+                continue
             if len(z) < self.preamble_symbols[0]:
                 continue
             u = z[: self.preamble_symbols[0]]

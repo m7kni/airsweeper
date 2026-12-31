@@ -29,7 +29,7 @@ class LocalFsk:
 
     def measure(self, iq: IQ, fs: int, trials: PacketTrials) -> tuple[int, dict]:
         groups: Counter[tuple[int, int]] = Counter()
-        for _, _, chips in self.gate.payloads(iq, fs):
+        for _, _, chips in self.gate.payloads(iq, fs, count_symbols=True):
             frame = self.body.unpack(chips)
             if not frame or len(frame) not in self.lengths:
                 continue
@@ -144,7 +144,7 @@ def measure(spec: Rule, iq: IQ, fs: int) -> dict:
     if isinstance(spec, LocalFsk):
         bursts, facts = spec.measure(iq, fs, trials)
     elif isinstance(spec, FskRule):
-        bursts = sum(fast_pair.repeats(iter((iq,)), fs, spec))
+        bursts = sum(fast_pair.repeats(iter((iq,)), fs, spec, local=True))
     elif isinstance(spec, PulseRule):
         bursts = sum(1 for _ in spec.trains(iq, fs))
     else:

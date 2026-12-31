@@ -34,7 +34,7 @@ class FskRule:
         object.__setattr__(self, "rates", tuple(self.rates))
 
     def supports_rate(self, fs: int) -> bool:
-        return max(200_000, 2 * max(self.rates)) <= fs <= 4_000_000
+        return 2 * max(self.rates) <= fs <= 4_000_000
 
 
 def fsk(key: str) -> tuple[FskRule, tuple[int, int]]:
