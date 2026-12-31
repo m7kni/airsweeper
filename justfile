@@ -410,6 +410,18 @@ image-check tag:
 [parallel]
 _image-tools tag: (image-test tag) (image-decoders tag)
 
+# Check both local decoder images against an independently reviewed source release
+[group('release')]
+[positional-arguments]
+decoder-gate *args:
+    @uv run --locked --offline python -m tools.decoder_gate "$@"
+
+# Check the decoder source selection before collecting an approved release
+[group('release')]
+[positional-arguments]
+decoder-stage manifest *args:
+    @uv run --locked --offline python -m tools.decoder_stage "$@"
+
 # Plan decoder sources, or collect with an approval file and new output directory
 [group('release')]
 [positional-arguments]

@@ -49,7 +49,7 @@ def _require_path(root: Path, relative: Path, *, directory: bool = False) -> Pat
 
 
 def _denied(name: str) -> bool:
-    return name in ("dsd-neo", "libmbe-neo.so.2") or name.startswith("libmbe-neo.so.2.")
+    return name in ("ardopcf", "dsd-neo", "libmbe-neo.so.2") or name.startswith("libmbe-neo.so.2.")
 
 
 def _walk_error(exc: OSError) -> None:
