@@ -162,7 +162,7 @@ def _extra(rule: Rule, compiled: match.Match, monthly: bool) -> str:
     return "TRUE"
 
 
-async def _copies(conn: AsyncConnection) -> str:
+async def _copies(conn: AsyncConnection, *, archive: bool = False) -> str:
     """The same choice as Following, plus alternate tunings of a message or signal."""
     grouped = await refresh.existing(conn, "radio.conversation_members")
     # copy_of has no leading index. Restrict that lookup to the conversations
@@ -176,7 +176,10 @@ async def _copies(conn: AsyncConnection) -> str:
         else ""
     )
     links = await receptions.links(
-        conn, "SELECT id,key,recording FROM hits WHERE kind IN ('call','message')", keyed=True
+        conn,
+        "SELECT id,key,recording FROM hits WHERE kind IN ('call','message')",
+        keyed=True,
+        archive=archive,
     )
     tunes = await tunings.readings(conn, "SELECT id FROM hits WHERE kind<>'call'", None)
     return f"""{nearby}
@@ -206,12 +209,14 @@ async def evaluate(
     local = recording is not None
     # A partial frame must neither fire a follow nor change its history. Party
     # probes already exclude these frames because the writer creates no party.
-    history = rule["when"] in ("protocol", "pause") or (rule["when"] == "rare" and not local)
+    archive_rare = rule["when"] == "rare" and not local
+    by_day = archive_rare and not (compiled.terms and not compiled.edits)
+    history = rule["when"] in ("protocol", "pause") or archive_rare
     monthly = history and await paging.monthly(conn)
     where = [
         compiled.where or "TRUE",
         "e.fields->'partial_decode' IS NULL",
-        _extra(rule, compiled, monthly),
+        "TRUE" if by_day else _extra(rule, compiled, monthly),
     ]
     # Never let stale index text or a place in a protected body trigger an alert.
     for term in compiled.terms:
@@ -241,7 +246,7 @@ async def evaluate(
         prefix = """here AS NOT MATERIALIZED (SELECT * FROM event
             WHERE recording_id=(SELECT id FROM recording WHERE uid=%(rec)s) OFFSET 0),"""
         source = "here"
-    if rule["when"] == "rare" and not local:
+    if archive_rare:
         prefix = _rare_days(monthly)
     elif rule["when"] == "rare":
         # Do the three history probes once per type and day, not once per frame.
@@ -258,6 +263,15 @@ async def evaluate(
             where.append(await walk.candidates(conn, compiled))
         elif compiled.terms and not compiled.edits:
             source = await walk.follow_source(conn, compiled, live=False)
+        elif by_day:
+            # Keep the indexed half-open UTC day inside each arm of the event
+            # view. The ordinary search can hide all frames, but edits can
+            # bring individual frames back even with implicit kinds.
+            skip_frames = compiled.kinds and "frame" not in compiled.kinds and not compiled.edits
+            kinds = "AND kind<>'frame'" if skip_frames else ""
+            source = f"""rare d CROSS JOIN LATERAL (SELECT * FROM event
+                WHERE protocol_id=d.protocol_id AND t>=d.t AND t<d.t+1 {kinds} OFFSET 0)"""
+            where.append(await walk.candidates(conn, compiled))
         else:
             where.append(await walk.candidates(conn, compiled))
     remember = "SELECT ref FROM refs"
@@ -323,7 +337,7 @@ async def evaluate(
             FROM {source} e JOIN recording r ON r.id=e.recording_id
             LEFT JOIN protocol p ON p.id=e.protocol_id LEFT JOIN call c ON c.event_id=e.id
             WHERE {" AND ".join(f"({part})" for part in where)}),
-        {await _copies(conn)},
+        {await _copies(conn, archive=not local)},
         fresh AS MATERIALIZED (SELECT DISTINCT ON (unit) * FROM units u {unseen}
             ORDER BY unit,(id=unit) DESC,t,key,recording) {write}
         SELECT count(*),bit_xor(hashtextextended(key||recording::text,0)),
@@ -342,6 +356,9 @@ async def evaluate(
         # index probes remain parameterised. Only this request's transaction
         # runs the archive query; a recording refresh keeps the usual planner.
         await conn.execute("SET LOCAL enable_nestloop=off")
+        # Resolve each batch of event IDs before joining recordings. Otherwise
+        # even the save's anchor lookup can hash all recordings once per ID.
+        await conn.execute("SET LOCAL join_collapse_limit=1")
     [(count, check, examples, deferred_refs)] = await (
         await conn.execute(query.encode(), params)
     ).fetchall()
