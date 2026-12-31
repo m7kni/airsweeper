@@ -23,7 +23,7 @@ import numpy as np
 
 from airsweeper import sigmf, sources, telemetry
 from airsweeper.config import Config, Radio, load
-from airsweeper.sources.base import SourceError
+from airsweeper.sources.base import RadioInfo, SourceError
 from airsweeper.sources.recording_session import RecordingSession
 from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession, applied_config
 from airsweeper.storage import GB, Folder, lacks_room
@@ -48,7 +48,8 @@ class Dwell:
 class _TimedStream(Iterator[IQChunk]):
     """End at the requested sample, not at an arbitrary device block boundary."""
 
-    def __init__(self, stream: SourceSession, config: SessionConfig, samples: int):
+    def __init__(self, stream: SourceSession, config: SessionConfig, samples: int, info: RadioInfo):
+        self.native_info = info
         self.stream = stream
         self.config = applied_config(stream, config)
         self.remaining = samples
@@ -93,7 +94,8 @@ class _Health:
 def _capture(folder: Path, radio: Radio, watch: Dwell, stop: Event, health: _Health) -> None:
     config = SessionConfig(watch.hz, radio.rate_hz, float(radio.gain))
     with closing(sources.open_source(radio)) as source:
-        stream = _TimedStream(source.start(config), config, watch.samples(radio))
+        info = source.describe()
+        stream = _TimedStream(source.start(config), config, watch.samples(radio), info)
         clip = RecordingSession(
             stream,
             config,
