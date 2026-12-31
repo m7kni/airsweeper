@@ -1007,7 +1007,11 @@ The watcher uses the same delays as the SQLite watcher. A single run retries
 without waiting. Invalid audio stops retries until the stored MP3 path changes.
 Restarting resumes unfinished work. Automatic words can be wrong.
 
-The printed counts cover the whole queue, not each worker. With telemetry
+An incomplete `--check` exits with an error. Its per-model summary counts
+`failures` and shows the reasons that occurred: `missing_audio`, `invalid_audio`,
+`invalid_response` or `timeout`. It does not list individual calls.
+
+Queue totals are shared across workers. With telemetry
 enabled, use the `queue` role from one status command for totals. The
 `openvino` and `nvidia` roles report calls completed by each worker since
 startup, speed and card memory. Do not add the queue total to worker counts.
@@ -1046,6 +1050,12 @@ For another export choose a new directory rather than overwriting the old one.
 Use a non-root account that can read both audio directories. Set the two prefixes
 to the corresponding paths **as stored in the database**. If you have one audio
 folder, use an empty readable directory and an unused prefix for the second.
+
+For either worker, copy sealed harvest results with their directory structure
+intact. Include each matching `manifest.json` beside its `audio` directory.
+Copying just the MP3 files can give `invalid_audio` because the worker cannot
+verify them against the manifest.
+
 Set `SPEECH_DSN` to the private search writer file, not the connection string.
 Use `host=speech-postgres` in that file for the network alias below. Replace the
 example paths, render node and database container name with yours.
