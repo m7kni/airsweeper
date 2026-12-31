@@ -13,7 +13,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
-from airsweeper.viewer import content, receptions, refresh, unknown
+from airsweeper.viewer import content, paging, receptions, refresh, unknown
 from airsweeper.viewer.edits import items
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.query import Filter, match, tunings, walk
@@ -43,7 +43,21 @@ def condition(asked: Rule) -> Rule:
     return result
 
 
-def _first(when: str, local: bool) -> str:
+def _edges(monthly: bool, query: str) -> str:
+    """Seek each branch separately as in paging.times, not a sort of the event view."""
+    if not monthly:
+        return query.format(source="event", scope="")
+    return " UNION ALL ".join(
+        f"({query.format(source=table, scope=scope)})"
+        for table, scope in (
+            ("radio.hot_event", "AND kind<>'frame'"),
+            ("radio.frame", ""),
+            ("radio.archived_fact", ""),
+        )
+    )
+
+
+def _first(when: str, local: bool, monthly: bool) -> str:
     """First in the archive, even when the follow has a narrower date or receiver.
 
     Keep a receipt for the subject too. A late import can change the earliest
@@ -51,9 +65,10 @@ def _first(when: str, local: bool) -> str:
     """
     if when == "protocol":
         scope = "AND p.id IN (SELECT protocol_id FROM here)" if local else ""
+        # Seek by (protocol_id,t) first. Ordering by (t,id) directly lets the
+        # planner walk a month's primary key even for an absent protocol.
         return f"""SELECT hit.id,'type:'||p.name AS subject,p.name AS label FROM protocol p CROSS JOIN LATERAL (
-            SELECT e.id FROM event e WHERE e.protocol_id=p.id AND e.fields->'partial_decode' IS NULL
-            ORDER BY e.t,e.id LIMIT 1
+            SELECT id FROM ({_earliest(monthly, "p.id", ties=True)}) earliest ORDER BY t,id LIMIT 1
             ) hit WHERE p.name<>'unknown' {scope}"""
     role = "AND x.role='group'" if when == "group" else ""
     scope = (
@@ -74,6 +89,33 @@ def _first(when: str, local: bool) -> str:
         ORDER BY p.scheme,p.value,hit.t,e.uid,r.uid"""
 
 
+def _earliest(monthly: bool, protocol: str, *, ties: bool = False) -> str:
+    # Keep both index columns in the ordering. A single equality makes
+    # protocol_id redundant to the planner, so a time-only index could win.
+    # The strict bound also guarantees progress from the -infinity seed.
+    after = "" if ties else "AND e.t>d.t AND e.t>=d.t+interval '1 day'"
+    limit = "FETCH FIRST ROW WITH TIES" if ties else "LIMIT 1"
+    return _edges(
+        monthly,
+        f"""SELECT id,t FROM {{source}} e
+        WHERE e.protocol_id>={protocol} AND e.protocol_id<={protocol} {after} {{scope}}
+        AND fields->'partial_decode' IS NULL ORDER BY protocol_id,t {limit}""",
+    )
+
+
+def _rare_days(monthly: bool) -> str:
+    """Visit each occupied UTC day once, including days outside the search."""
+    return f"""RECURSIVE days(protocol_id,t) AS (
+        SELECT id,'-infinity'::timestamptz FROM protocol WHERE name<>'unknown'
+        UNION ALL SELECT d.protocol_id,date_trunc('day',hit.t) FROM days d
+        CROSS JOIN LATERAL (SELECT t FROM ({_earliest(monthly, "d.protocol_id")}) edges
+            ORDER BY t LIMIT 1) hit WHERE d.t<'infinity'),
+        rare AS MATERIALIZED (SELECT protocol_id,t::date FROM (
+            SELECT protocol_id,t,lag(t,3) OVER (PARTITION BY protocol_id ORDER BY t) AS third
+            FROM days WHERE isfinite(t)) occupied
+            WHERE third IS NULL OR third<t-interval '30 days'),"""
+
+
 def _rare() -> str:
     """Three indexed seeks for different UTC days, not a count of every past frame."""
     edge = "date_trunc('day',e.t)"
@@ -84,10 +126,8 @@ def _rare() -> str:
     return f"""coalesce({edge}<date_trunc('day',e.t)-interval '30 days',true)"""
 
 
-def _extra(rule: Rule, compiled: match.Match) -> str:
+def _extra(rule: Rule, compiled: match.Match, monthly: bool) -> str:
     when = rule["when"]
-    if when in _FIRST:
-        return "EXISTS(SELECT FROM firsts f WHERE f.id=e.id)"
     if when == "rare":
         return "p.name<>'unknown' AND (e.protocol_id,e.t::date) IN (SELECT * FROM rare)"
     if when == "similar":
@@ -98,15 +138,22 @@ def _extra(rule: Rule, compiled: match.Match) -> str:
         # One precise identity means its activity on any channel. Otherwise
         # each matched frequency has its own clock. The first sighting is not a return.
         who = compiled.filter.identities
-        source = "event v WHERE v.freq_hz=e.freq_hz AND v.fields->'partial_decode' IS NULL"
         if len(who) == 1 and who[0].id:
             if not compiled.terms[0].people:
                 return "FALSE"
             parties = compiled.value([one.party for one in compiled.terms[0].people])
-            source = f"event_party v WHERE v.party_id=ANY({parties}::bigint[])"
+            previous = f"""SELECT v.t FROM event_party v WHERE v.party_id=ANY({parties}::bigint[])
+                AND v.t<e.t ORDER BY v.t DESC LIMIT 1"""
+        else:
+            edges = _edges(
+                monthly,
+                """SELECT v.t FROM {source} v
+                WHERE v.freq_hz>=e.freq_hz AND v.freq_hz<=e.freq_hz AND v.t<e.t {scope}
+                AND v.fields->'partial_decode' IS NULL ORDER BY v.freq_hz DESC,v.t DESC LIMIT 1""",
+            )
+            previous = f"SELECT max(t) FROM ({edges}) edges"
         minutes = compiled.value(rule["minutes"])
-        return f"""(SELECT v.t FROM {source} AND v.t<e.t ORDER BY v.t DESC LIMIT 1)
-            <=e.t-{minutes}*interval '1 minute'"""
+        return f"({previous})<=e.t-{minutes}*interval '1 minute'"
     if when == "word":
         pattern = compiled.value(match._whole(rule["word"]))
         return f"""NOT {content.ENCRYPTED} AND EXISTS(SELECT FROM viewer_derived.search_item s
@@ -159,7 +206,13 @@ async def evaluate(
     local = recording is not None
     # A partial frame must neither fire a follow nor change its history. Party
     # probes already exclude these frames because the writer creates no party.
-    where = [compiled.where or "TRUE", "e.fields->'partial_decode' IS NULL", _extra(rule, compiled)]
+    history = rule["when"] in ("protocol", "pause") or (rule["when"] == "rare" and not local)
+    monthly = history and await paging.monthly(conn)
+    where = [
+        compiled.where or "TRUE",
+        "e.fields->'partial_decode' IS NULL",
+        _extra(rule, compiled, monthly),
+    ]
     # Never let stale index text or a place in a protected body trigger an alert.
     for term in compiled.terms:
         if not isinstance(term.asked, Word) or term.asked.place not in (
@@ -188,14 +241,22 @@ async def evaluate(
         prefix = """here AS NOT MATERIALIZED (SELECT * FROM event
             WHERE recording_id=(SELECT id FROM recording WHERE uid=%(rec)s) OFFSET 0),"""
         source = "here"
-    if rule["when"] == "rare":
+    if rule["when"] == "rare" and not local:
+        prefix = _rare_days(monthly)
+    elif rule["when"] == "rare":
         # Do the three history probes once per type and day, not once per frame.
         prefix += f"""days AS MATERIALIZED (
             SELECT DISTINCT protocol_id,t::date AS t FROM {source} WHERE protocol_id IS NOT NULL),
             rare AS MATERIALIZED (SELECT e.* FROM days e WHERE {_rare()}),"""
     if not local:
         # Restrict preview and save to the usual candidates, not the day counts above.
-        if compiled.terms and not compiled.edits:
+        if rule["when"] in _FIRST:
+            # First in the archive, then filter. Seek just those event IDs,
+            # once even when several subjects share their first transmission.
+            source = """(SELECT DISTINCT id FROM firsts) wanted
+                CROSS JOIN LATERAL (SELECT * FROM event WHERE id=wanted.id OFFSET 0)"""
+            where.append(await walk.candidates(conn, compiled))
+        elif compiled.terms and not compiled.edits:
             source = await walk.follow_source(conn, compiled, live=False)
         else:
             where.append(await walk.candidates(conn, compiled))
@@ -209,7 +270,7 @@ async def evaluate(
     labels = "ARRAY[]::text[]"
     if rule["when"] in _FIRST:
         labels = "ARRAY(SELECT label FROM firsts WHERE id=fresh.id ORDER BY label LIMIT 5)"
-        prefix += f"firsts AS MATERIALIZED ({_first(rule['when'], local)}),"
+        prefix += f"firsts AS MATERIALIZED ({_first(rule['when'], local, monthly)}),"
         if local:
             where.append("""EXISTS(SELECT FROM firsts f WHERE f.id=e.id AND NOT EXISTS(
                 SELECT FROM viewer.alert_key k WHERE k.follow=%(follow)s AND k.ref=f.subject))""")
@@ -275,6 +336,12 @@ async def evaluate(
         "examples": EXAMPLES,
         "waiting": waiting,
     }
+    if not local:
+        # A broad search can be estimated at a single row. Prefer set joins
+        # between the materialised links, tunings and units even then. Lateral
+        # index probes remain parameterised. Only this request's transaction
+        # runs the archive query; a recording refresh keeps the usual planner.
+        await conn.execute("SET LOCAL enable_nestloop=off")
     [(count, check, examples, deferred_refs)] = await (
         await conn.execute(query.encode(), params)
     ).fetchall()

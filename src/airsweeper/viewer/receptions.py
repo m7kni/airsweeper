@@ -21,8 +21,10 @@ _KNOWN_MEMBERS = """SELECT k.call,m.call AS peer,k.original,'known' AS reason FR
     JOIN conversation_members m ON m.call=k.original
     UNION ALL SELECT k.call,m.call,k.original,'known' FROM known k
     JOIN conversation_members m ON m.copy_of=k.original AND m.call<>k.original"""
-_NOT_KNOWN = """AND NOT EXISTS(SELECT FROM conversation_members m
-    WHERE m.copy_of=e.id OR (m.call=e.id AND m.copy_of IS NOT NULL))"""
+# Keep the two anti-joins hashable even when the alert has materialised
+# membership for the relevant conversations and there are no indexes on it.
+_NOT_KNOWN = """AND NOT EXISTS(SELECT FROM conversation_members m WHERE m.copy_of=e.id)
+    AND NOT EXISTS(SELECT FROM conversation_members m WHERE m.call=e.id AND m.copy_of IS NOT NULL)"""
 
 # A live reference wins over history. Otherwise follow the edit store's active
 # link, but do not let two saved members collapse to the same current item.
@@ -84,7 +86,7 @@ _LINKS = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
     likely AS MATERIALIZED (
         SELECT * FROM candidates a WHERE NOT EXISTS(SELECT FROM viewer_derived.reception b
             WHERE b.signature=a.signature AND b.t BETWEEN a.first_t-interval '100 ms' AND a.last_t+interval '100 ms'
-                AND b.t NOT BETWEEN a.first_t AND a.last_t)),
+                AND b.t NOT BETWEEN a.first_t AND a.last_t OFFSET 0)),
     pairs AS ({members}
         SELECT n.call,n.peer,l.original,n.evidence AS reason FROM neighbours n JOIN likely l USING(call)),
     identified AS (
