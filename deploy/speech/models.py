@@ -82,10 +82,10 @@ def _download(directory, sources):
             raise ValueError(f"download checksum mismatch: {source}/{name}")
 
 
-def _inventory(directory, sources):
+def checksums(directory, folders):
+    """Hash regular files only. A link could load unchecked code or weights."""
     files = {}
-    intel = "ir" in sources
-    for folder in ("cohere", "atc") if intel else sources:
+    for folder in folders:
         root = directory / folder
         if root.is_symlink() or not root.is_dir():
             raise ValueError(f"missing or linked model directory: {folder}")
@@ -94,6 +94,12 @@ def _inventory(directory, sources):
                 raise ValueError("unexpected entry in model directory")
             if path.is_file():
                 files[path.relative_to(directory).as_posix()] = _digest(path)
+    return files
+
+
+def _inventory(directory, sources):
+    intel = "ir" in sources
+    files = checksums(directory, ("cohere", "atc") if intel else sources)
     expected = {
         f"{'cohere' if source == 'ir' else source}/{name}": digest
         for source, name, digest in _pins(sources)
