@@ -885,7 +885,7 @@ The transcription settings file is separate from the sweep configuration. Choose
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `speech.backend` | inferred from the other settings | Choose `parakeet` (CPU), `http` (local server), `cohere` (verified GPU), `automatic` (unverified search) or `openvino` (grouped replica). Existing files need no change. Naming the same profile does not reprocess completed calls. |
+| `speech.backend` | inferred from the other settings | Choose `parakeet` (CPU), `http` (local server), `cohere` (verified GPU), `automatic` (unverified search), `openvino` or `nvidia` (grouped replica). Existing files need no change. Naming the same profile does not reprocess completed calls. |
 | `speech.directory` | required for CUDA and Parakeet | Local model directory for Parakeet or Cohere. |
 | `speech.ten_vad` | unset | Local TEN VAD model for pause detection on long calls. |
 | `speech.word_timestamps` | `false` | Request native Cohere word times from a compatible local model. |
@@ -942,10 +942,10 @@ GRANT UPDATE (name), DELETE ON radio.voice_profile TO viewer_edit;
 GRANT UPDATE (revision, enabled, exclude_hz, exclude_protocols) ON radio.voice_policy TO viewer_edit;
 ```
 
-### Transcribe a grouped search copy on Intel graphics
+### Transcribe a grouped search copy on Intel or NVIDIA graphics
 
 Install the `openvino` extra for the job and FFmpeg for the original MP3s. The
-model process needs its own Python 3.12 with the pins in
+model process needs its own Python 3.12. For Intel, use the pins in
 [`openvino_speech.py`](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/listen/openvino_speech.py).
 Expose one discrete Intel GPU. Under the model directory put the
 [INT8 Cohere conversion](https://huggingface.co/chadouming/cohere-transcribe-2.0-int8-ov/tree/e5a131989f2d1f2a80e09fb50d0092c1d5ec7f75)
@@ -953,10 +953,16 @@ in `cohere` and the OpenVINO GenAI INT8 export of the
 [ATC fine-tune](https://huggingface.co/jacktol/whisper-large-v3-finetuned-for-ATC/tree/d82c726fc7021239f28988126005285ee91c338e)
 in `atc`. The worker runs offline.
 
-For CUDA or OpenVINO, `speech.model` selects `cohere-transcribe-2` (default)
-or `cohere-transcribe-2-nano`. Keep the matching CUDA weights in the configured
-directory. OpenVINO reads Nano from `cohere-nano` instead of `cohere`. The
-reader expects an encoder and decoder with stacked caches and static layer,
+For NVIDIA, expose one card with native BF16 support and use the pins in
+[`cohere_batch.py`](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/cohere_batch.py).
+Set `backend = "nvidia"` in the example below. Use the original Cohere weights
+and processor, not the Intel conversion. NVIDIA leaves airband and military AM
+waiting for an Intel worker.
+
+For either backend, `speech.model` selects `cohere-transcribe-2` (default)
+or `cohere-transcribe-2-nano`. Put the matching files in `cohere` or
+`cohere-nano` under the model directory. The OpenVINO reader expects an
+encoder and decoder with stacked caches and static layer,
 head and head-width dimensions. The two models keep separate readings.
 
 For word times set `speech.word_timestamps = true` and install torchaudio
@@ -965,8 +971,13 @@ for OpenVINO, an encoder with the `word_timestamp_logits` output. Text-only
 exports cannot produce word times. Use new versions for changed CUDA settings.
 The replica resumes existing readings rather than replacing them.
 
-Stop the previous writer. Use `airsweeper listen transcribe --config speech.toml`
-without a SQLite database. The root list takes one or two audio mounts.
+Stop any worker from an older release first. Run one worker per card on one
+or more machines with `airsweeper listen transcribe --config speech.toml`
+without a SQLite database. Give each worker its own settings file. Use the
+same model and search copy, a direct PostgreSQL connection and one or two
+mounts for the same audio. Do not use transaction pooling: each claim belongs
+to one session. A stopped worker loses its claim after the call timeout plus
+30 seconds of database inactivity at most.
 
 ```toml
 [speech]
@@ -986,7 +997,7 @@ python -m airsweeper.listen.openvino_job --dsn-file writer.dsn \
 ```
 
 Repeat `--root` once for a second audio mount. The check compares existing
-readings without writing. Stop the previous writer before removing `--check 20`
+readings without writing. Add `--backend nvidia` for CUDA. Remove `--check 20`
 to catch up. Add `--watch` to poll every five minutes when idle. Use
 `--status` with the private login file alone for counts. Keep grouping the
 calls as results arrive. The job processes one reception per group and links
@@ -996,12 +1007,17 @@ The watcher uses the same delays as the SQLite watcher. A single run retries
 without waiting. Invalid audio stops retries until the stored MP3 path changes.
 Restarting resumes unfinished work. Automatic words can be wrong.
 
+The printed counts cover the whole queue, not each worker. With telemetry
+enabled, use the `queue` role from one status command for totals. The
+`openvino` and `nvidia` roles report calls completed by each worker since
+startup, speed and card memory. Do not add the queue total to worker counts.
+
 #### Run the Intel job in Docker
 
 Use an amd64 Linux host with Docker Compose, one supported discrete Intel GPU
 and the [grouped search database](#search-a-private-copy) in Docker. This is
 an alternative to installing the job and model environments above. Stop the
-previous writer before comparing readings. Do not run two watchers.
+previous writer before comparing readings. Run only one watcher on this card.
 
 From the checkout root, build the model tool. Use a trusted directory outside
 the checkout, with room for the checkpoints, conversion and temporary files.

@@ -234,7 +234,10 @@ image-demo tag="airsweeper:dev":
     demo=$name-viewer
     cleanup() {
         status=$?
-        if [ "$status" != 0 ]; then docker logs --tail 30 "$demo" >&2 || true; fi
+        if [ "$status" != 0 ] && [ -n "${app:-}" ]; then
+            docker inspect --format 'Image demo state and exit code: {{{{.State.Status}} {{{{.State.ExitCode}}' "$app" >&2 || true
+            docker logs --tail 30 "$demo" >&2 || true
+        fi
         docker rm --force --volumes "$demo" "$database" >/dev/null 2>&1 || true
     }
     trap cleanup EXIT
@@ -257,19 +260,21 @@ image-demo tag="airsweeper:dev":
 
     http = build_opener(ProxyHandler({}))
 
-    def get(path):
-        with http.open("http://127.0.0.1:8080/" + path, timeout=5) as response:
+    def get(path, timeout=5):
+        with http.open("http://127.0.0.1:8080/" + path, timeout=timeout) as response:
             return json.load(response)
 
+    last = "no request made"
     deadline = time.monotonic() + 240
-    while True:
+    while (remaining := deadline - time.monotonic()) > 0:
         try:
-            get("readyz")
+            get("readyz", min(5, remaining))
             break
-        except (HTTPError, URLError, TimeoutError):
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(1)
+        except (HTTPError, URLError, TimeoutError) as error:
+            last = str(error)[:200] or type(error).__name__
+            time.sleep(max(0, min(1, deadline - time.monotonic())))
+    else:
+        raise SystemExit(f"Image demo: /readyz not ready after 240 seconds. Last error: {last}")
     sweep = get("api/v1/sweep")
     assert sweep["cells"] and sweep["snapshot"]["main"] > 0
     assert any(row["label"] == "Bare carrier" for row in get("api/v1/detectors")["types"])
@@ -380,6 +385,9 @@ image-bundle:
         airsweeper --help >/dev/null
     '
 
+    docker run --rm -i --network none --pull never --read-only --tmpfs /tmp --entrypoint python3 \
+        "$release" -I - < tools/decoder_python_check.py
+
     # Keep the native runtime and select only the other invented layout.
     case $(docker run --rm --network none --pull never --entrypoint uname "$normal" -m) in
         aarch64) other=amd64; machine=x86_64 ;;
@@ -392,8 +400,79 @@ image-bundle:
 
 # Prove the demo and the installed tools in separate containers on the same image
 [group('build')]
+[script("bash")]
+image-check tag:
+    set -euo pipefail
+    # The viewer cannot listen until the full synthetic sweep has been analysed.
+    # Give it the runner's CPUs, then run both other checks even if the demo failed.
+    status=0
+    just image-demo {{ quote(tag) }} || status=$?
+    just _image-tools {{ quote(tag) }}
+    exit "$status"
+
 [parallel]
-image-check tag: (image-demo tag) (image-test tag) (image-decoders tag)
+_image-tools tag: (image-test tag) (image-decoders tag)
+
+# Move the Intel tag inside the publisher's shared lock, never on a stale retry
+[group('release')]
+[script("bash")]
+speech-promote:
+    set -euo pipefail
+    [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
+    revision() {
+        docker buildx imagetools inspect --format '{{{{json .Image}}' "$1" | jq -er '
+            (if has("config") then [.] else [.[]] end)
+            | map(.config.Labels["org.opencontainers.image.revision"]) | unique
+            | select(length == 1) | .[0] | strings | select(test("^[0-9a-f]{40}$"))'
+    }
+    candidate=$(revision "$IMAGE@$DIGEST")
+    test "$candidate" = "$GITHUB_SHA"
+    current=$(revision "$IMAGE:main")
+    if [[ $current != "$candidate" ]]; then
+        echo "Not moving speech: main is at $current"
+        exit 0
+    fi
+    oras tag "$IMAGE@$DIGEST" speech
+
+# Collect the corresponding source and notices before publishing the Intel runtime
+[group('release')]
+[script("bash")]
+speech-sources:
+    set -euo pipefail
+    mkdir -p dist/speech
+    git archive HEAD LICENSE THIRD_PARTY.md deploy/speech src pyproject.toml uv.lock > dist/speech/build.tar
+    read -r sum url < <(sed -n 's/^ADD --checksum=sha256:\([0-9a-f]*\) \(https:[^ ]*\) .*/\1 \2/p' deploy/speech/Dockerfile)
+    curl --fail --location --retry 3 -o "dist/speech/${url##*/}" "$url"
+    echo "$sum  dist/speech/${url##*/}" | sha256sum -c
+    docker run --rm --network none --entrypoint bash speech:ci -euo pipefail -c '
+        cd /
+        find usr/share/doc opt/model opt/job -type f \( -path "usr/share/doc/*" -o \
+            -iname "licen*" -o -iname "notice*" -o -iname "copying*" -o -path "*/licenses/*" \) \
+            -print0 | tar -c --null -T -' > dist/speech/notices.tar
+    # The libraries stage extracts .debs without registering them with dpkg.
+    # Debian pool directories give source names, not binary package names.
+    awk -F/ '/^amd64 https:\/\/deb.debian.org\// {split($NF, a, "_"); print $(NF-1) "=" a[2]}' \
+        deploy/speech/libraries.lock | sort -u > dist/speech/packages
+    test -s dist/speech/packages
+    docker run --rm -i --user root --entrypoint bash speech:ci -euo pipefail -c '
+        sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
+        apt-get update -qq >&2
+        mkdir /tmp/sources && cd /tmp/sources
+        xargs apt-get source -qq --only-source --download-only >&2
+        tar -c .' < dist/speech/packages > dist/speech/debian.tar
+    tar -cf dist/speech-sources.tar -C dist/speech .
+
+# Check both local decoder images against an independently reviewed source release
+[group('release')]
+[positional-arguments]
+decoder-gate *args:
+    @uv run --locked --offline python -m tools.decoder_gate "$@"
+
+# Check the decoder source selection before collecting an approved release
+[group('release')]
+[positional-arguments]
+decoder-stage manifest *args:
+    @uv run --locked --offline python -m tools.decoder_stage "$@"
 
 # Plan decoder sources, or collect with an approval file and new output directory
 [group('release')]

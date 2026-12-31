@@ -25,6 +25,9 @@ FROM invented-decoders AS invented-release
 WORKDIR /opt/decoders
 COPY --chmod=755 tools/decoder-fixture/probe ./bin/rtl_433
 COPY --chmod=755 tools/decoder-fixture/probe ./bin/ffmpeg-video
+COPY tools/decoder-fixture/python/iridium-parser.py ./root/usr/src/iridium-toolkit/iridium-parser.py
+COPY tools/decoder-fixture/python/js8py/ ./root/tools/js8env/lib/python3.14/site-packages/js8py/
+COPY tools/decoder-fixture/sample ./root/tools/js8env/lib/python3.14/site-packages/unrelated_fixture.py
 
 # renovate: datasource=docker depName=python versioning=docker
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS python-tools
@@ -214,6 +217,11 @@ case "$DECODER_IMAGE" in
             --image-root / --arch "$TARGETARCH"
         rm decoder-manifest.json decoder_payload.py manifest.sha256 ;;
 esac
+# Expose only the reviewed package to isolated app Python, after verification.
+# The parser's default path also works without a container-wide environment override.
+if [ "$DECODER_IMAGE" != invented-decoders ]; then
+    /opt/airsweeper/bin/python3 -IS /context/tools/decoder_python_links.py /
+fi
 EOF
 ENV PATH=/opt/airsweeper/bin:$PATH:/opt/decoders/bin \
     PYTHONUNBUFFERED=1 \
