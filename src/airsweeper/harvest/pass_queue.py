@@ -190,6 +190,32 @@ def settle(pg, plan, cfg, lease, *, renew=False, digest=None, tick=0.0):
         )
 
 
+def rejected(pg, plan, cfg, lease, digest):
+    """Lock both fences until unlink. Missing, locked or adopted rows prove nothing."""
+    row = pg.execute(
+        """SELECT j.attempt,j.state,p.parent,p.generation,p.state,p.node,p.artifact,p.digest
+        FROM radio.harvest_job j JOIN radio.harvest_pass p USING(plan,ordinal)
+        WHERE plan=%s AND ordinal=%s AND p.part=%s AND p.profile=%s AND p.source=%s AND p.settings=%s
+        FOR UPDATE OF j,p SKIP LOCKED""",
+        (plan, lease.ordinal, lease.part, profile(cfg), lease.source, lease.settings),
+    ).fetchone()
+    if not row:
+        return False
+    attempt, state, parent, generation, status, node, artifact, winner = row
+    if not attempt >= parent >= lease.attempt or generation < lease.generation:
+        return False
+    if digest == winner or (artifact == lease.attempt and generation == lease.generation):
+        return False
+    if generation == lease.generation and node not in (None, cfg["node"]):
+        return False
+    return (
+        attempt > lease.attempt
+        or state != "running"
+        or generation > lease.generation
+        or status != "running"
+    )
+
+
 def remaining(pg, plan):
     """Reserve one share of each recording's cost for its join and publication."""
     return pg.execute(

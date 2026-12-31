@@ -16,13 +16,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from airsweeper import dmr_keyring, listen_search, telemetry
 
-from . import bundles, discovery, leases, pass_queue, progress, recording
+from . import bundles, discovery, leases, pass_exchange, pass_queue, progress, recording
 
 
 def settings(path, *, reference=False):
@@ -777,7 +778,144 @@ def clean_marks(pg, plan, spool, active, cfg, *, preview=False, deadline=None):
         print("retained inaccessible spool work", file=sys.stderr)
 
 
+_HELPER = re.compile(
+    r"([1-9][0-9]{0,9})-([1-9][0-9]{0,18})-pass-([1-9][0-9]{0,9})-([1-9][0-9]{0,18})"
+)
+
+
+def _helper_files(fd):
+    owner = os.fstat(fd)
+    if owner.st_uid != os.geteuid() or owner.st_mode & 0o077:
+        raise ValueError("unexpected helper owner")
+    names = set(os.listdir(fd))
+    if names - {
+        "input.jsonl",
+        "clock",
+        "attempt.json",
+        "receipt.json",
+        "pending.json",
+        "error.json",
+    }:
+        raise ValueError("unexpected helper files")
+    if len(names & {"receipt.json", "pending.json"}) != 1 or "attempt.json" not in names:
+        raise ValueError("missing helper receipt")
+    files = {n: os.stat(n, dir_fd=fd, follow_symlinks=False) for n in names}
+    if any(
+        not stat.S_ISREG(f.st_mode) or f.st_nlink != 1 or f.st_uid != os.geteuid()
+        for f in files.values()
+    ):
+        raise ValueError("invalid helper files")
+    return files
+
+
+def _helper_spec(fd, plan, cfg):
+    spec = _json_file(fd, "attempt.json")
+    lease = pass_queue.Helper(**spec["lease"])
+    target = Path(cfg["results"]) / plan / str(lease.ordinal) / str(lease.attempt)
+    if spec["target"] != str(target) or any(
+        spec["settings"][key] != cfg[key] for key in ("node", "release", "spool", "results")
+    ):
+        raise ValueError("helper ownership changed")
+    return lease
+
+
+def _clean_helper(pg, plan, base, cfg, match, deadline):
+    """Retry a refused helper off the heartbeat path. Uncertainty retains both copies."""
+    ordinal, attempt, part, generation = map(int, match.groups())
+    target = Path(cfg["results"]) / plan / str(ordinal) / str(attempt)
+    path = pass_exchange.location(target, attempt, part, generation)
+    with _directory(base, match[0]) as local:
+        files = _helper_files(local)
+        lease = _helper_spec(local, plan, cfg)
+        if (lease.ordinal, lease.attempt, lease.part, lease.generation) != (
+            ordinal,
+            attempt,
+            part,
+            generation,
+        ):
+            return
+        pending = "pending.json" in files
+        receipt = _json_file(local, "pending.json" if pending else "receipt.json")
+        digest = receipt["digest"]
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            return
+        with _spool_fd(path.parent) as remote:
+            directory = os.fstat(remote)
+            info = os.stat(path.name, dir_fd=remote, follow_symlinks=False)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or directory.st_mode & 0o077
+                or info.st_mode & 0o077
+                or info.st_uid != directory.st_uid
+                or info.st_dev != directory.st_dev
+            ):
+                return
+            if (pending or "inode" in receipt or "device" in receipt) and (
+                info.st_dev,
+                info.st_ino,
+            ) != (receipt["device"], receipt["inode"]):
+                return
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(path.name, flags, dir_fd=remote), "rb") as src:
+                if (
+                    not os.path.samestat(info, os.fstat(src.fileno()))
+                    or hashlib.file_digest(src, "sha256").hexdigest() != digest
+                ):
+                    return
+                with zipfile.ZipFile(src) as archive:
+                    member = archive.getinfo("identity")
+                    if (
+                        archive.namelist().count("identity") != 1
+                        or member.flag_bits & 1
+                        or member.file_size > 4096
+                        or member.compress_type != zipfile.ZIP_STORED
+                    ):
+                        return
+                    settings_key, source, bank, _ = json.loads(archive.read(member))
+                    if (settings_key, source, bank) != (lease.settings, lease.source, part):
+                        return
+            # Match the stored artifact, not just current ownership. A later
+            # parent can adopt the old digest without moving the archive.
+            with pg.transaction():
+                if not pass_queue.rejected(pg, plan, cfg, lease, digest):
+                    return
+                with _spool_fd(path.parent) as current:
+                    if _snapshot({"folder": directory}) != _snapshot({"folder": os.fstat(current)}):
+                        return
+                with _spool_fd(Path(cfg["spool"]) / plan) as current_spool:
+                    if not os.path.samestat(os.fstat(base), os.fstat(current_spool)):
+                        return
+                if not os.path.samestat(
+                    os.fstat(local), os.stat(match[0], dir_fd=base, follow_symlinks=False)
+                ):
+                    return
+                if _snapshot(files) != _snapshot(_helper_files(local)):
+                    return
+                current = os.stat(path.name, dir_fd=remote, follow_symlinks=False)
+                if (
+                    _snapshot({"file": current}) != _snapshot({"file": info})
+                    or current.st_nlink != 1
+                ):
+                    return
+                if deadline is not None and time.monotonic() >= deadline:
+                    return
+                os.unlink(path.name, dir_fd=remote)
+            os.fsync(remote)
+            _discard(local, files, False)
+            os.rmdir(match[0], dir_fd=base)
+
+
 def _clean_pending(pg, plan, base, busy, preview, cfg, deadline=None):
+    if not preview:
+        for name in os.listdir(base):
+            if deadline is not None and time.monotonic() >= deadline:
+                return
+            if (match := _HELPER.fullmatch(name)) and int(match[1]) not in busy:
+                try:
+                    _clean_helper(pg, plan, base, cfg, match, deadline)
+                except OSError, ValueError, TypeError, KeyError, zipfile.BadZipFile:
+                    print(f"retained protected helper ordinal={match[1]}", file=sys.stderr)
     if "marks" not in os.listdir(base):
         return
     with _directory(base, "marks") as marks:
@@ -860,11 +998,22 @@ def _finish_helper(pg, plan, cfg, lease, root):
     if root.parent != Path(cfg["spool"]) / plan:
         raise leases.PlanError("helper outside configured spool")
     with _spool_fd(root.parent) as base, _directory(base, root.name) as fd:
-        try:
-            digest = _json_file(fd, "receipt.json")["digest"]
-        except FileNotFoundError:
-            digest = None
-        pass_queue.settle(pg, plan, cfg, lease, digest=digest)
+        names = os.listdir(fd)
+        digest = None
+        if "receipt.json" in names:
+            try:
+                if _helper_spec(fd, plan, cfg) != lease:
+                    return
+                digest = _json_file(fd, "receipt.json")["digest"]
+                if not re.fullmatch(r"[0-9a-f]{64}", digest) or "pending.json" in names:
+                    return
+            except OSError, ValueError, KeyError, TypeError:
+                return
+        accepted = pass_queue.settle(pg, plan, cfg, lease, digest=digest)
+        if (digest is not None and not accepted) or "pending.json" in names:
+            # Keep both the lease and the digest for the bounded journal sweep.
+            # A false result can also mean the original commit already won.
+            return
         for name in ("input.jsonl", "clock", "receipt.json", "attempt.json"):
             with suppress(FileNotFoundError):
                 os.unlink(name, dir_fd=fd)

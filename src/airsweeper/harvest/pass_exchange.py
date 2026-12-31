@@ -79,10 +79,19 @@ def publish(root, staging, work, rows, seconds, neighbours, source):
             with Path(upload.name).open("rb") as readback:
                 if _digest(readback) != digest:
                     raise ValueError("pass digest mismatch")
-            # Exclusive creation, never replace a previous generation.
+            # A kill between linking and reporting must leave cleanup evidence,
+            # not an accepted receipt. Bind the intent to this upload's inode so
+            # a failed exclusive link cannot authorise removing a pre-existing file.
+            info = os.fstat(upload.fileno())
+            progress.write(
+                root / "pending.json",
+                {"digest": digest, "device": info.st_dev, "inode": info.st_ino},
+            )
+            bundles.sync_folder(root)
             os.link(upload.name, dest)
             bundles.sync_folder(dest.parent)
-    progress.write(root / "receipt.json", {"digest": digest})
+    os.replace(root / "pending.json", root / "receipt.json")
+    bundles.sync_folder(root)
 
 
 def receive(root, staging, work, index, total, source, neighbours, saved):
