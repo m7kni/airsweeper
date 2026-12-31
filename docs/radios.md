@@ -31,6 +31,8 @@ On 29 December, `doctor` found the Airspy Mini and its tuning range. A pass over
 
 An Airspy Mini at 6 MS/s and an RTL-SDR at 2.4 MS/s also recorded together for about a minute on one computer while it was analysing recordings. Both recordings were complete. Neither check reported a loss, but the RTL-SDR check used the clock alone.
 
+Recovery after unplugging was not tested with the RTL-SDR or either Airspy Mini.
+
 In an Airspy R2 sweep with the published `:main` image, the radio was unplugged and plugged back in mid-pass. The recorder reported a USB error, retried after 2 s and 4 s, and resumed without intervention. It completed all 36 ten-second slices with no lost samples reported. The container needed a [USB bus bind mount and device rule](getting-started.md#keep-usb-access-after-reconnecting) to see the reconnected radio.
 
 Radios sharing a pass divide the work. If the wider radio covers the whole range, the other can finish normally without recording anything.
