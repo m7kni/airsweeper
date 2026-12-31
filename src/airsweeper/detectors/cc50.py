@@ -19,12 +19,14 @@ from scipy import fft, ndimage, signal
 
 from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.base import Context
-from airsweeper.detectors.srd import _cc_fast, _Frame
+from airsweeper.detectors.srd import CCFraming, _cc_fast, _Frame
+from airsweeper.framing import coherent_2fsk
 from airsweeper.model import Candidate, Certainty, Evidence, Fact
 
 _RULE = tomllib.loads(
     files("airsweeper").joinpath("data/packets/cc-50000.toml").read_text(encoding="utf-8")
 )
+FRAMING = CCFraming.compile(_RULE["framing"])
 RATE = _RULE["baud"]
 SPACING_TOLERANCE_HZ = _RULE["spacing_tolerance_hz"]
 MIN_RATE_HZ = _RULE["min_rate_hz"]
@@ -69,14 +71,13 @@ def _packets(x: NDArray, fs: int, *, offset_tolerant: bool = False) -> Iterator[
     # At modulation index one both tones return to the same relative
     # phase at each boundary. Project onto both and integrate over a symbol.
     n = np.arange(len(x))
-    base = x * np.exp((-2j * np.pi / fs) * freq[:, None] * n)
-    low, high = (base / base.mean(1)[:, None]).real
+    track = coherent_2fsk(x, fs, freq)
     step = fs / RATE
     ticks = np.arange(0, len(x) - step, step)[None, :] + np.arange(12)[:, None] * step / 12
-    soft = np.diff(np.interp(ticks, n, (high - low).cumsum()), axis=1)
+    soft = np.diff(np.interp(ticks, n, track.cumsum()), axis=1)
     power = np.diff(np.interp(ticks, n, (abs(x) ** 2).cumsum()), axis=1)
     for j in np.argsort(-np.mean(abs(soft), axis=1))[:3]:
-        frames = [f for f in _cc_fast(soft[j], power[j]) if f.checked]
+        frames = [f for f in _cc_fast(soft[j], power[j], FRAMING) if f.checked]
         if frames:
             yield from frames
             return

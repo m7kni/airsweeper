@@ -762,6 +762,14 @@ The short-range detectors share their burst search across X3D, RAMSES II, Toyota
 Si443x packets and the unnamed CRC-8 sensor. The same search supplies the following packet formats.
 These checks run in process and have synthetic tests. None needs another program.
 
+The sweep and the corresponding packet readers load the same packaged timing and framing rules.
+The body reader handles line coding, whitening, size and the terminal check. Specialised readers
+still verify block boundaries, alternate header layouts and relationships between fields. The
+[local packet commands](../listen.md#test-a-local-packet-rule) reuse those body, pulse-train and
+repeated-header tests without installing rules. They use one centred clip, not the survey's
+channel search. Only aggregate measurements leave that test. The viewer accepts the version 1
+length rule only.
+
 *   For offline CRC-8 telemetry the reader estimates background power in quarter-millisecond
     blocks. A louder short transmission can otherwise hide the sensor. Only spans long enough
     for the carrier, preamble and Manchester data reach clock recovery. The reader checks the

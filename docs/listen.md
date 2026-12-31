@@ -1074,9 +1074,39 @@ airsweeper analyse packet trial.toml burst.sigmf-meta
 airsweeper listen packet trial.toml burst.sigmf-meta
 ```
 
-Supply one centred SigMF recording with no known gaps, at most four million samples and at least ten samples per three symbols. The command reads the whole file as one channel. It prints JSON with the number of framed bursts, distinct complete CRC trials, matches and certainty. It saves no packet, changes no installed rule and writes no catalogue or listen rows.
+Supply one centred SigMF recording with no known gaps and at most four million samples. Keep the rule within 16 KiB. The command reads the whole file as one channel. It prints JSON with the number of framed bursts, distinct complete check trials, matches and certainty. It saves no packet, changes no installed rule and writes no catalogue or listen rows.
 
-No framing match gives `UNKNOWN`. Framing alone gives `MEASURED`. Only a rule with CRC-8/MAXIM-DOW can reach `DECODED`, using the distinct-trial test below. That result applies to the format in this file only, not to individual packets or a wider recording. Choose the rule before testing on a fresh recording. Trying different rules on the same data invalidates the single-test probability bound. The CLI checks used synthetic recordings only.
+For a different 2-FSK layout, try this version 2 rule. It uses a plain alternating lead and a plain sync word, then reads the body most significant bit first. Supply at least ten samples per three symbols and at most 1024 samples per symbol.
+
+```toml
+version = 2
+format = "2-fsk"
+baud = 30000
+deviation_hz = [12000, 27000]
+max_offset_hz = 9000
+burst_symbols = [100, 330]
+preamble_symbols = [58, 70]
+missed_transitions = 2
+sync = "0ABC"
+facts = ["symbol_rate", "octets"]
+lengths = [15, 16]
+
+[body]
+length_octet = 0
+extra_octets = 3
+whitening = "pn9"
+check = "CMS"
+```
+
+`lengths` lists permitted total sizes after sync, including the check. Add `extra_octets` to the non-zero byte at `length_octet` to get that size. For a fixed size, omit all three settings and put `octets = 15` in `body`. Omit `whitening` for plain bytes. Set `coding = "manchester"` in `body` to take the first chip of each opposite pair before removing whitening. The body must be complete and fewer than eight extra chips may follow it.
+
+Omit `check` for an unchecked body. The CRC choices are `MAXIM-DOW`, `CMS`, `UMTS`, `ARC` and `IBM-3740-LE`. The last two send the low byte first. Use `check_start` to exclude leading bytes from the check. All offsets start at zero after sync. `sum8` tests the low byte of the sum but cannot establish a decode.
+
+The optional `facts` above are the only public fields. Put `repeats = 3` before `[body]` to require three equal bodies. Add `private_bits = [0, 8]` there to compare just the first byte of equal-length bodies. The end bit is exclusive. These values stay in memory and never appear in the summary.
+
+For pulse gaps, add `version = 2` and `format = "ppm"` to the [pulse example](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/data/packets/ppm-24.toml). Durations are in microseconds. The count is of matching trains, not rows. For a repeated header, take the [coherent example](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/data/packets/repeated-fsk-header.toml), replace `widths_hz` with `version = 2` and add `format = "coherent-header"`. The count excludes the first occurrence. Both formats measure repetition only.
+
+No framing match gives `UNKNOWN`. Framing alone gives `MEASURED`. Only a verified CRC without a repeat filter can reach `DECODED`, using the distinct-trial test below. Even a 16-bit CRC receives credit for only eight bits. That result applies to the format in this file only, not to individual packets or a wider recording. Choose the rule before testing on a fresh recording. Trying different rules on the same data invalidates the single-test probability bound. The CLI checks used synthetic recordings only.
 
 #### How much does a 30 kbaud match tell you?
 

@@ -1,4 +1,3 @@
-name = "Header"
 # Mains link clock (32 MHz / 417) and the nominal rate of the generic header.
 rates = [76738.60911270983, 76800]
 widths_hz = [60000, 260000]

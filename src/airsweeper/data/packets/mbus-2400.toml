@@ -2,6 +2,9 @@
 name = "N"
 sync = "F68D"
 preamble = 16
+sync_errors = 1
+# A shorter lead requires two checked blocks instead of one.
+single_block_preamble = 24
 baud = 2400
 tolerance = 0.01
 widths_hz = [4000, 26000]
