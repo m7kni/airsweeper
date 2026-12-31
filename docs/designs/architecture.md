@@ -1207,6 +1207,15 @@ For a program without hooks, run `python -m airsweeper.telemetry -- PROGRAM ARGS
 The wrapper preserves the exit code, forwards output locally and reports only approved
 diagnostics. It sees the child lifetime. Internal stage timings require application hooks.
 
+Recorder readings use the same dispatcher, with an explicit public alias rather than a
+configured radio label. The [harvest snapshot publisher](../telemetry.md#relay-harvest-snapshots)
+has its own bounded queue so a node without the SDK can write gauges to shared storage.
+Each snapshot contains one observation time, a node alias, a digest of the plan key and
+numeric readings from a fixed list. Publish it by atomic rename. A single trusted relay
+validates the schema and approved aliases before building OTLP points with the original
+time. Direct delivery uses the same conversion. Never relay arbitrary OTLP payloads or
+accept routing details from a worker.
+
 ### Recording states
 
 ```text

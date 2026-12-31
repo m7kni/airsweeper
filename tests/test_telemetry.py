@@ -175,7 +175,17 @@ def test_dashboard_uses_exported_metrics(receiver, monkeypatch, sdk_diagnostics,
         if name.startswith("create_"):
             monkeypatch.setattr(Meter, name, track(getattr(Meter, name)))
 
+    from tests.test_job_snapshots import invented_machine, publish
+
+    with monkeypatch.context() as patch:
+        patch.delenv("AIRSWEEPER_HARVEST_METRICS_DIR", raising=False)
+        invented_machine(patch)
+        publish("gold", "first")
+    monkeypatch.setenv("AIRSWEEPER_RECORDER_NAME", "ochre")
     ot.init("example")
+    recorder = ot.RecorderMetrics()
+    recorder.state("recording", frequency=50000000, sample_rate=500000)
+    recorder.saved(2, 8000000, 0)
     job = ot.start()
     job.phase("decode")
     job.stage("decode", 1, "dmr", passed=2, failed=1, results=2)
@@ -250,7 +260,7 @@ def test_dashboard_uses_exported_metrics(receiver, monkeypatch, sdk_diagnostics,
     for metric in metrics:
         name = metric.name.replace(".", "_")
         # Prometheus skips a unit already present as a token, such as seconds_done.
-        unit = {"s": "seconds", "By": "bytes", "1": "ratio"}.get(metric.unit)
+        unit = {"s": "seconds", "By": "bytes", "1": "ratio", "Hz": "hertz"}.get(metric.unit)
         if unit and unit not in name.split("_"):
             name += "_" + unit
         if metric.HasField("histogram"):

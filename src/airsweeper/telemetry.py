@@ -448,6 +448,43 @@ def update(*, worker_idle=None, **gauges):
         _run.put("update", None, values, idle)
 
 
+_RECORDER_STATES = {"finished": 0, "recording": 1, "paused": 2, "retrying": 3, "interrupted": 4}
+_RECORDER_UNITS = {
+    "state": "{state}",
+    "frequency": "Hz",
+    "sample_rate": "{samples_per_second}",
+    "saved": "s",
+    "bytes": "By",
+    "lost": "{sample}",
+}
+
+
+class RecorderMetrics:
+    """Report only a deliberate public alias and numeric capture readings."""
+
+    def __init__(self):
+        self.alias = os.getenv("AIRSWEEPER_RECORDER_NAME", "")
+        self.active = enabled() and bool(re.fullmatch("[a-z][a-z0-9_-]{0,23}", self.alias))
+        self.values = {"saved": 0.0, "bytes": 0, "lost": 0}
+
+    def state(self, state, *, frequency=None, sample_rate=None):
+        """Queue the latest state without sending status text or device settings."""
+        if not self.active or state not in _RECORDER_STATES:
+            return
+        if frequency is not None and sample_rate is not None:
+            self.values.update(frequency=frequency, sample_rate=sample_rate)
+        if _run and enabled():
+            _run.put("recorder", self.alias, {**self.values, "state": _RECORDER_STATES[state]})
+
+    def saved(self, seconds, size, missing):
+        """Count only committed captures, never probes or rejected attempts."""
+        if self.active:
+            self.values["saved"] += seconds
+            self.values["bytes"] += size
+            self.values["lost"] += max(0, missing)
+            self.state("recording")
+
+
 def enabled() -> bool:
     """Skip optional queue accounting when the telemetry SDK is off."""
     return _run is not None and _run.pid == os.getpid() and not _run.closed
@@ -790,6 +827,10 @@ class _Providers:
             k: meter.create_gauge("radio.job." + name, unit=unit)
             for k, (name, unit) in _GAUGES.items()
         }
+        self.recorder = {
+            key: meter.create_gauge("radio.recorder." + key, unit=unit)
+            for key, unit in _RECORDER_UNITS.items()
+        }
         self.duration = meter.create_histogram(
             "radio.job.stage.duration",
             unit="s",
@@ -869,6 +910,10 @@ class _Providers:
                     self.live.pop(next(iter(self.live))), stamp, _failure("Interrupted"), 0, False
                 )
             self.begin(stamp, key, *args)
+            return
+        if action == "recorder":
+            for name, value in args[0].items():
+                self.recorder[name].set(value, {**self.labels, "radio.recorder": key})
             return
         if action == "oldest":
             self.oldest = args[0]
