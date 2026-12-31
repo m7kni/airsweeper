@@ -74,7 +74,7 @@ label = "roof"             # letters, digits and hyphens
 driver = "airspy"          # see Radios for the full list
 serial = ""
 rate_hz = 0                # 0 is the best rate of the radio
-gain = "auto"              # or a number
+gain = "auto"              # or a number on radios other than SDRplay
 low_hz = 0                 # 0 is the limit of the radio
 high_hz = 0
 
@@ -181,14 +181,14 @@ The following settings use the table names shown above. There is no default loca
 | `radio.device_args` | `{}` | Private string selection arguments. Do not include `driver`, `serial`, `label` or keys containing `bias`. For a local RSPduo use `{ mode = "ST" }` for one tuner or `{ mode = "DT" }` for both. The `remote` module requires a `remote` endpoint and can contact it during planning. |
 | `radio.stream_args` | `{}` | Only for `remote`. The keys `"remote:mtu"` and `"remote:window"` take positive integers below 2147483648. |
 | `radio.bias_t` | omitted | Aerial power must stay off. Remove `bias_t = true` before upgrading, including on Airspy. Otherwise the settings file is rejected. Omit the key on radios without this control. |
-| `radio.agc` | omitted | Hardware gain control on SoapySDR and SDRplay. `true` overrides manual gain and skips the sweep's gain tests. Omit on devices without adjustable gain mode. |
+| `radio.agc` | omitted | `true` enables hardware gain control and skips sweep gain probes. On SDRplay, it controls IF only and allows a fixed `rfgr`. SDRplay leaves IF AGC off by default. On other SoapySDR radios, `true` overrides manual gain and cannot be combined with `gains`. Omit on devices without adjustable gain mode. |
 | `radio.antenna` | omitted | SoapySDR aerial name, as listed by the module. |
 | `radio.antenna_port` | omitted | Index in that channel's list of aerials, starting at zero. If you specify both, the name and index must agree. |
 | `radio.ppm` | omitted | Frequency correction in parts per million. SoapySDR accepts fractions. RTL-SDR needs a whole number. |
 | `radio.bandwidth_hz` | omitted | Positive SoapySDR filter width. SDRplay accepts up to 8000000 Hz with one tuner. RSPduo dual mode defaults to its limit of 1536000 Hz. |
 | `radio.fm_notch` | omitted | SDRplay only. Set `true` to enable the RF notch filter or `false` to disable it. |
 | `radio.dab_notch` | omitted | SDRplay only. Set `true` to enable the DAB notch filter or `false` to disable it. |
-| `radio.gains` | `{}` | SoapySDR stage gains, for example `{ lna = 8, mixer = 2, vga = 4 }`. HackRF accepts only `lna` and `vga`. For SDRplay set both reductions, for example `{ rfgr = 2, ifgr = 31 }`. Both are non-negative integers in the module's range. Higher reductions mean less gain. Stage settings replace overall gain and cannot be combined with `agc = true`. |
+| `radio.gains` | `{}` | SoapySDR stage gains, for example `{ lna = 8, mixer = 2, vga = 4 }`. HackRF accepts only `lna` and `vga`. For SDRplay set `rfgr` and `ifgr` together, or only `rfgr` with `agc = true`. See [SDRplay gain reductions](radios.md#sdrplay-gain-reductions) for available steps. |
 | `radio.direct_sampling` | omitted | RTL-SDR only: `0` off, `1` I or `2` Q. The installed program must support the selected input. |
 | `radio.clock_source` | omitted | SoapySDR reference clock: `internal`, `external` or `gpsdo`. |
 | `radio.time_source` | omitted | SoapySDR timing reference: `internal`, `external` or `gpsdo`. Selection does not prove lock or synchronise devices. |
@@ -200,7 +200,7 @@ The following settings use the table names shown above. There is no default loca
 | `radio.pre_trigger_s` | `30.0` | Seconds of IQ history for live clips and the interactive agent. Zero disables history. Live clips include up to half their requested duration from history. |
 | `radio.history_bytes` | `512000000` | Maximum bytes of IQ history on this radio. The agent stores eight bytes per sample. Live use keeps the native sample format. |
 | `radio.rate_hz` | `0` | Sample rate; zero selects the radio's best rate. Above 2000000 samples per second use one RSPduo tuner. |
-| `radio.gain` | `"auto"` | Automatic or numeric gain. |
+| `radio.gain` | `"auto"` | Automatic or numeric gain. SDRplay accepts only `"auto"` here. Set fixed reductions in `radio.gains`. |
 | `radio.antenna_type` | empty | Generic antenna type: `dipole`, `monopole`, `biconical`, `loop`, `discone`, `yagi` or `vertical`. No identifying model text. |
 | `radio.acq_scale_factor` | absent | Positive acquisition scale factor for converting IQ to real power. Set only with known attenuation. |
 | `radio.attenuation_db` | absent | Input attenuation in dB, zero or more. Set with `acq_scale_factor`. Neither setting changes radio controls. |
@@ -210,7 +210,7 @@ The following settings use the table names shown above. There is no default loca
 | `pass.ranges_mhz` | `[]` | Frequency ranges. Overlapping ranges are swept as one. |
 | `pass.seconds` | `10.0` | Seconds per slice. |
 | `pass.visits` | `1` | Number of visits. |
-| `pass.gain` | `""` | Empty uses the radio gain; otherwise automatic or numeric gain. |
+| `pass.gain` | `""` | Empty uses the radio gain; otherwise automatic or numeric gain. Leave empty or use `"auto"` for passes that can use SDRplay. |
 | `pass.aviation` | `false` | Adjust slices and add recordings where needed to cover [DME channels](#aviation-passes). |
 
 SoapySDR controls also apply to `sdrplay` when the selected module supports them. If you see `unsupported radio settings`, remove the named controls. A control the driver cannot apply can prevent opening or recording, even if you specified `false` or zero. See [both RSPduo tuners](radios.md#both-rspduo-tuners) for the paired settings.
@@ -226,6 +226,12 @@ When the disk reaches its limit, catalogue recording pauses. This limit does not
 **Keeping raw samples.** Normally the checked archive becomes the recording. Verification reads the raw samples and the archive again, so allow time and space for both. At 10 million complex samples per second, keeping 16-bit I and Q adds 2.4 GB per minute on top of the archive. Add this to the plan estimate. A held file stays held if you later turn the option off. `remove` and `delete_oldest` act on the file named by the sidecar, not a separately held raw file. Such files still count towards the limit and can keep recording paused. Recovery reports samples found beside a removal marker and leaves them alone.
 
 **Location.** It stays in this file. It is used on your own computer to sort the licence register, and is never sent anywhere or written into a recording.
+
+## Upgrade SDRplay gain settings
+
+Local SDRplay and SDRplay through SoapyRemote reject numeric gain, including `gain = 0`. Before upgrading, remove numeric `gain` from each SDRplay `[[radio]]` and each `[[pass]]` that can use it. To start with fixed reductions, replace the numeric setting on the radio with `gains = { rfgr = 0, ifgr = 40 }`. This is a starting point, not a conversion of the old value. For automatic sweep probes, leave `gains` unset and omit `gain` or set `gain = "auto"`.
+
+Remove numeric gain overrides from command lines and agent settings or requests, including `agent --gain`. Set the stages on the radio instead. For live tune requests, use `rfgr` and `ifgr` rather than numeric `gain`. See [Use live radio](viewer/live.md) for request fields. Other radios still accept their existing gain settings.
 
 ## Aviation passes
 
@@ -260,7 +266,7 @@ pass. Leave it off to resume an ordinary sweep.
 | `AIRSWEEPER_DMR_KEYRING` | path of the private [DMR keyring](listen.md#use-your-own-access-words). `dmr.keyring_file` overrides it. |
 | `AIRSWEEPER_DATA` | the data folder. The container uses `/data` |
 | `AIRSWEEPER_LISTEN` | overrides `listen` for the web page, viewer and live service |
-| `AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE` | Only `1` enables automatic local SDRplay discovery. Set it only after accepting the vendor licence. It does not install software or start the service. |
+| `AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE` | `1` enables automatic local SDRplay discovery and lets the container start the vendor service with a supplied kit. It does not install the kit. Set it only after accepting the licence. See [Add the SDRplay API](extra-decoders.md#add-the-sdrplay-api). |
 | `AIRSWEEPER_RF_HEALTH_DIR` | optional directory for [RF health metrics](telemetry.md#monitor-rf-health). |
 
 `--data` on the command line overrides `AIRSWEEPER_DATA`.

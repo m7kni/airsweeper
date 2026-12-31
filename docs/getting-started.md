@@ -90,9 +90,11 @@ curl -O https://raw.githubusercontent.com/m7kni/airsweeper/main/compose.yml
 
 The Compose file gives the container a read-only system, a temporary folder at `/tmp` and a volume at `/data`. Keep settings and results under `/data` so they survive a restart. Commands in the same Compose project share the radio locks in `/data/locks`. If you also run [live radio](viewer/live.md), give both services the same lock folder.
 
-Before connecting a shared aerial, check that no receiver supplies power to it. Remove `bias_t = true` from your settings or airsweeper will refuse to start. For [HackRF and SDRplay](radios.md#hackrf-and-sdrplay), check the module requirements first. The image alone does not support them.
+Before connecting a shared aerial, check that no receiver supplies power to it. Remove `bias_t = true` from your settings or airsweeper will refuse to start. The image built from this checkout includes receive-only [HackRF support](radios.md#hackrf-and-sdrplay).
 
-Plug the radio in, then ask what airsweeper sees:
+For SDRplay, follow the [offline kit setup](extra-decoders.md#add-the-sdrplay-api) before probing. In Compose, add `./decoders:/decoders:ro` to the receiving service's `volumes` and keep the `/data` volume. Set `AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE: "1"` in its `environment` only after accepting the licence. Keep the service offline by default: remove its `ports` section and set `network_mode: none`. The web page is not reachable through that container. If you are upgrading, [remove numeric SDRplay gain settings](configuration.md#upgrade-sdrplay-gain-settings) before starting a sweep.
+
+Once you have permission to probe, plug the radio in and ask what airsweeper sees:
 
 ```sh
 docker compose run --rm airsweeper doctor
@@ -126,7 +128,7 @@ device_cgroup_rules:
   - 'c 189:* rw'
 ```
 
-Recreate the container with the updated Compose file. This exposes the whole USB bus to the container, not just the radio. Host USB permissions still apply, including any group access set above.
+Recreate the container with the updated Compose file. This exposes the whole USB bus to the container, not just the radio. Host USB permissions still apply, including any group access set above. Keep the SDRplay container offline if you use this mapping. Its [single-device probe example](extra-decoders.md#add-the-sdrplay-api) uses the narrower `--device` mapping, so check the path again after reconnecting. The bus mapping gives the recorder access to a new node but does not guarantee that an interrupted capture resumes. For [paired RSPduo recordings](radios.md#both-rspduo-tuners), start a fresh command.
 
 ## See what a sweep needs
 
