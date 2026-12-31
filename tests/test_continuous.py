@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import signal
+from threading import Event
 
 import pytest
 
@@ -71,6 +72,33 @@ def test_repeat_and_publish_description_last(command, tmp_path, monkeypatch, cap
     assert seen == [0, 1, 1, 2, 2, 3, 3, 4]
     assert _read(out) == sorted(PAIR * 2)
     assert "temperature_c=32.5" in capsys.readouterr().out
+
+
+def test_slow_delivery_does_not_delay_next_dwell(command, tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    second = Event()
+    link = os.link
+    open_source = continuous.sources.open_source
+    starts = 0
+
+    def receive(radio):
+        nonlocal starts
+        source = open_source(radio)
+        starts += 1
+        if starts == 2:
+            second.set()
+        return source
+
+    def slow_share(source, target):
+        if target.parent == out:
+            assert second.wait(3), "delivery blocked the next dwell"
+        link(source, target)
+
+    monkeypatch.setattr(continuous.sources, "open_source", receive)
+    monkeypatch.setattr(os, "link", slow_share)
+    assert continuous.main([*command, "--passes", "1"]) == 0
+    assert _read(out) == PAIR
 
 
 def test_missing_then_full_share_and_restart(command, tmp_path):
