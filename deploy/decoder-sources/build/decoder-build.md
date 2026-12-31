@@ -110,7 +110,13 @@ The distributed mbelib-neo source omits `src/tetra`. The commands below also han
 
 Use the `voice-parts` steps below on both architectures. All three programs use the patched FME objects. The exported Python scripts contain the symbol renaming, wrapper list and link commands. The two adapted programs use only the static archive from mbelib-neo. The runtime also needs the original mbelib shared library from the same source and install prefix.
 
+The static archive embeds pffft-neo. Keep the release input `pffft-neo.tgz` packed. Copy it under the name that `mbeneo/cmake/Pffft.cmake` checks against `mbeneo/tools/ci-dependency-pins.env`. CMake then verifies and extracts the local archive instead of downloading it.
+
 ```bash
+pffft=e8596da7ce2b28b325b3224bf95bcf88427aefbb
+echo 'db95437f1deb7022cc5c551a35743e94635c6bf9e1124c6ab710a7ba727a7c09  /inputs/pffft-neo.tgz' | sha256sum -c -
+install -Dm644 /inputs/pffft-neo.tgz \
+    "/src/mbeneo/third_party/pffft-neo-$pffft.tar.gz"
 jobs=3
 mkdir -p /src/tools /out/voice
 cp /inputs/{build_dsd_pool.py,build_voice.py,dsd-pool.cpp,fme.c,neo.c} /src/tools/
@@ -118,7 +124,8 @@ release mbelib -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 compile mbelib
 cmake --install /b/mbelib
 ldconfig
-release mbeneo -DMBELIB_BUILD_TESTS=OFF -DMBELIB_BUILD_EXAMPLES=OFF
+release mbeneo -DMBELIB_BUILD_TESTS=OFF -DMBELIB_BUILD_EXAMPLES=OFF \
+    -DFETCHCONTENT_FULLY_DISCONNECTED=ON
 compile mbeneo --target mbe-static
 install -D "$(find /b/mbeneo -name libmbe-neo.a)" /opt/dv/lib/libmbe-neo.a
 mkdir -p /opt/dv/include
