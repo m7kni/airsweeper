@@ -38,25 +38,46 @@
     "local": {
       "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
       "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
-      "mbelib-ISC": "4cbfe438a0dbf4c6c61769033e53570870aee6fb671af4c550e751af3446fea8"
+      "mbelib-ISC": "4cbfe438a0dbf4c6c61769033e53570870aee6fb671af4c550e751af3446fea8",
+      "airsweeper-MIT": "93fe4303403cdc2eb4d4aadd96be4208ef217537a454a220648afbb21fe89bc8"
     },
-    "external": {}
+    "external": {
+      "fme-COPYRIGHT": "4865d309708c8ba55c9cdcd88b6238f4e73708b0a74960c4076cd03bb89014a8",
+      "mbelib-COPYRIGHT": "59df7c481fca54d6ccab5ef36fe1ae6a8217b7f5e13ee4d18f63684a29871b8b",
+      "mbelib-README": "41a181b300e6fc6c784a03095a1be23c4eaaaf603b330ad16de48ae12187882e"
+    }
   },
   "dsd-fme-neo": {
     "local": {
       "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
       "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
-      "mbelib-ISC": "4cbfe438a0dbf4c6c61769033e53570870aee6fb671af4c550e751af3446fea8"
+      "mbelib-ISC": "4cbfe438a0dbf4c6c61769033e53570870aee6fb671af4c550e751af3446fea8",
+      "airsweeper-MIT": "93fe4303403cdc2eb4d4aadd96be4208ef217537a454a220648afbb21fe89bc8"
     },
-    "external": {}
+    "external": {
+      "fme-COPYRIGHT": "4865d309708c8ba55c9cdcd88b6238f4e73708b0a74960c4076cd03bb89014a8",
+      "neo-ISC": "632cba6a8358807859d62b042fe74e0c31b98ff94915220360f7aafe3ed841c2",
+      "pffft-LICENSE": "6c99fce38c991ff104307ecebe20ff014b5e1f5d9e3426da292da8417c7a78cd",
+      "pffft-NOTICE": "c2bc1b84e8eb267b46fc25cc62bab7db5ba6b0ad538ed50e802cfd6b139fb2b0",
+      "mbelib-COPYRIGHT": "59df7c481fca54d6ccab5ef36fe1ae6a8217b7f5e13ee4d18f63684a29871b8b",
+      "mbelib-README": "41a181b300e6fc6c784a03095a1be23c4eaaaf603b330ad16de48ae12187882e"
+    }
   },
   "dsd-pool": {
     "local": {
       "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
       "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
-      "mbelib-ISC": "4cbfe438a0dbf4c6c61769033e53570870aee6fb671af4c550e751af3446fea8"
+      "mbelib-ISC": "4cbfe438a0dbf4c6c61769033e53570870aee6fb671af4c550e751af3446fea8",
+      "airsweeper-MIT": "93fe4303403cdc2eb4d4aadd96be4208ef217537a454a220648afbb21fe89bc8"
     },
-    "external": {}
+    "external": {
+      "fme-COPYRIGHT": "4865d309708c8ba55c9cdcd88b6238f4e73708b0a74960c4076cd03bb89014a8",
+      "neo-ISC": "632cba6a8358807859d62b042fe74e0c31b98ff94915220360f7aafe3ed841c2",
+      "pffft-LICENSE": "6c99fce38c991ff104307ecebe20ff014b5e1f5d9e3426da292da8417c7a78cd",
+      "pffft-NOTICE": "c2bc1b84e8eb267b46fc25cc62bab7db5ba6b0ad538ed50e802cfd6b139fb2b0",
+      "mbelib-COPYRIGHT": "59df7c481fca54d6ccab5ef36fe1ae6a8217b7f5e13ee4d18f63684a29871b8b",
+      "mbelib-README": "41a181b300e6fc6c784a03095a1be23c4eaaaf603b330ad16de48ae12187882e"
+    }
   },
   "ffmpeg-video": {
     "local": {
@@ -94,7 +115,8 @@
       "GPL-3.0": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2"
     },
     "external": {
-      "gnuradio-copyright": "e55bf9b0e3c84a5878f5f3bb340f324c24ed1969a785d8b6aa2e25969006b487"
+      "gnuradio-copyright": "e55bf9b0e3c84a5878f5f3bb340f324c24ed1969a785d8b6aa2e25969006b487",
+      "gr-iridium-manifest": "4a57e005d83f67f612810432987aa6435effd1a2bddb410816b5f8b0c568595c"
     }
   },
   "iridium-parser.py": {
@@ -165,9 +187,13 @@
     "local": {
       "GPL-2.0": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
       "Apache-2.0": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
-      "microtar-MIT": "4e99b2a48eb92664a8460a431a14f635e70762d64cc50b36f924b9e2e4036338"
+      "microtar-MIT": "4e99b2a48eb92664a8460a431a14f635e70762d64cc50b36f924b9e2e4036338",
+      "LGPL-2.1": "57b2195cdeab970fd6432779eed1bfa8308c74bc62a2df7031ea21543b897ac2"
     },
-    "external": {}
+    "external": {
+      "mongoose-header": "42de59d879506c68d4c6bae04533b4bdfa8b52da2a7bf3d870561646ff65acfe",
+      "mongoose-source": "18122075f48a426b9d9730a43ba92f7ded3b7554ab1362626809c6394eb0c6fc"
+    }
   },
   "satdump": {
     "local": {
@@ -177,10 +203,27 @@
       "satdump-aec-LICENSE": "e6fef6a5eed489a928819894dcea3530f47a20aa86d894279ac98c6dc8ad6f92",
       "satdump-miniz-LICENSE": "6f20fa7672b00e2e975c291df737cf227addf3ad32e36fef3fe0f416e4664d3d",
       "satdump-muparser-LICENSE": "3f8478de95e7204280324fe148fd5b15e1599ba007aad1494abffc631e8b81a5",
-      "satdump-turbo-LICENSE": "4fcb2528d7c5f57cbeb8fd0237d6cec3af5bc5f5df6a2f0d2b0bad44d72dc622"
+      "satdump-turbo-LICENSE": "4fcb2528d7c5f57cbeb8fd0237d6cec3af5bc5f5df6a2f0d2b0bad44d72dc622",
+      "satdump-muparserx-BSD": "3f71aa103b53a11a68e875f671165cc25e27ff36963a44cf3ee4c6c9e1c8b945",
+      "satdump-mqttc-MIT": "3801fa6d93acab1f267ba18dcc26090024ffcb234fb1396bed94dc5ce12e24b8",
+      "satdump-libintl-tiny-BSL": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+      "satdump-fkyaml-MIT": "eb52ee6928213d7d162a389b6f31fe8ee3abbc8398a19a139f1b281f0752a88b",
+      "LGPL-2.1": "57b2195cdeab970fd6432779eed1bfa8308c74bc62a2df7031ea21543b897ac2"
     },
     "external": {
-      "satdump-bzlib-LICENSE": "4919cfb14a73cd64fcef67b107613970cf1659a09aa675dba31314f373bc7204"
+      "satdump-bzlib-LICENSE": "4919cfb14a73cd64fcef67b107613970cf1659a09aa675dba31314f373bc7204",
+      "satdump-mbelib-COPYRIGHT": "59df7c481fca54d6ccab5ef36fe1ae6a8217b7f5e13ee4d18f63684a29871b8b",
+      "mbelib-README": "41a181b300e6fc6c784a03095a1be23c4eaaaf603b330ad16de48ae12187882e",
+      "satdump-fkyaml-NOTICE": "8eecb347487353bda801c72176b9fdde3d90367ff345beae23a41f2f797a1a16",
+      "nerd-fonts-LICENSE": "245b522abb5aba0d8e84898bf6d5e95102620637626106bfd0061189a2370360",
+      "nerd-fonts-audit": "742c39b81714a4982e7a9570146dd74ba9783a00f051577f28b70d9ba929f6d0",
+      "codicons-LICENSE": "d6239afa918961b465b07bf7411cbe34ff6685854f58553db7966f4881a0211f",
+      "powerline-symbols-LICENSE": "46d5355e4734468135d8e4a30d0916292cc4df2b3ec30aa68c866f82497933be",
+      "weather-icons-LICENSE": "69cdedc8a4f57a30d68e4f045af8b9cce0ec3b1a6e7eec1ad41737c894f26790",
+      "font-awesome-LICENSE": "e779748dfe75e84f974df3c7bc07f842011a100159158b0f1f49b2f2a5a515cb",
+      "pomicons-LICENSE": "cb4797a9745683f287c28833db596e9d68ec43082d59359b3a49c504f0f610ce",
+      "font-logos-LICENSE": "88d9b4eb60579c191ec391ca04c16130572d7eedc4a86daa58bf28c6e14c9bcd",
+      "satdump-debian-copyright": "29adda592183bc8aeb5b9e73d4d61050f49af656638144f7d0c340e7144b5ce7"
     }
   },
   "satframe": {
@@ -191,10 +234,28 @@
       "satdump-aec-LICENSE": "e6fef6a5eed489a928819894dcea3530f47a20aa86d894279ac98c6dc8ad6f92",
       "satdump-miniz-LICENSE": "6f20fa7672b00e2e975c291df737cf227addf3ad32e36fef3fe0f416e4664d3d",
       "satdump-muparser-LICENSE": "3f8478de95e7204280324fe148fd5b15e1599ba007aad1494abffc631e8b81a5",
-      "satdump-turbo-LICENSE": "4fcb2528d7c5f57cbeb8fd0237d6cec3af5bc5f5df6a2f0d2b0bad44d72dc622"
+      "satdump-turbo-LICENSE": "4fcb2528d7c5f57cbeb8fd0237d6cec3af5bc5f5df6a2f0d2b0bad44d72dc622",
+      "airsweeper-MIT": "93fe4303403cdc2eb4d4aadd96be4208ef217537a454a220648afbb21fe89bc8",
+      "satdump-muparserx-BSD": "3f71aa103b53a11a68e875f671165cc25e27ff36963a44cf3ee4c6c9e1c8b945",
+      "satdump-mqttc-MIT": "3801fa6d93acab1f267ba18dcc26090024ffcb234fb1396bed94dc5ce12e24b8",
+      "satdump-libintl-tiny-BSL": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+      "satdump-fkyaml-MIT": "eb52ee6928213d7d162a389b6f31fe8ee3abbc8398a19a139f1b281f0752a88b",
+      "LGPL-2.1": "57b2195cdeab970fd6432779eed1bfa8308c74bc62a2df7031ea21543b897ac2"
     },
     "external": {
-      "satdump-bzlib-LICENSE": "4919cfb14a73cd64fcef67b107613970cf1659a09aa675dba31314f373bc7204"
+      "satdump-bzlib-LICENSE": "4919cfb14a73cd64fcef67b107613970cf1659a09aa675dba31314f373bc7204",
+      "satdump-mbelib-COPYRIGHT": "59df7c481fca54d6ccab5ef36fe1ae6a8217b7f5e13ee4d18f63684a29871b8b",
+      "mbelib-README": "41a181b300e6fc6c784a03095a1be23c4eaaaf603b330ad16de48ae12187882e",
+      "satdump-fkyaml-NOTICE": "8eecb347487353bda801c72176b9fdde3d90367ff345beae23a41f2f797a1a16",
+      "nerd-fonts-LICENSE": "245b522abb5aba0d8e84898bf6d5e95102620637626106bfd0061189a2370360",
+      "nerd-fonts-audit": "742c39b81714a4982e7a9570146dd74ba9783a00f051577f28b70d9ba929f6d0",
+      "codicons-LICENSE": "d6239afa918961b465b07bf7411cbe34ff6685854f58553db7966f4881a0211f",
+      "powerline-symbols-LICENSE": "46d5355e4734468135d8e4a30d0916292cc4df2b3ec30aa68c866f82497933be",
+      "weather-icons-LICENSE": "69cdedc8a4f57a30d68e4f045af8b9cce0ec3b1a6e7eec1ad41737c894f26790",
+      "font-awesome-LICENSE": "e779748dfe75e84f974df3c7bc07f842011a100159158b0f1f49b2f2a5a515cb",
+      "pomicons-LICENSE": "cb4797a9745683f287c28833db596e9d68ec43082d59359b3a49c504f0f610ce",
+      "font-logos-LICENSE": "88d9b4eb60579c191ec391ca04c16130572d7eedc4a86daa58bf28c6e14c9bcd",
+      "satdump-debian-copyright": "29adda592183bc8aeb5b9e73d4d61050f49af656638144f7d0c340e7144b5ce7"
     }
   },
   "tetrapol_dump": {
