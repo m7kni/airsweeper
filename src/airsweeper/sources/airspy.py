@@ -64,6 +64,8 @@ class Airspy(PushSource):
     def __init__(
         self, serial: str = "", library: Any = None, *, bias_t: bool | None = None
     ) -> None:
+        if bias_t:
+            raise SourceError("antenna power must stay off")
         self._bias_t = bias_t
         if serial and re.fullmatch(r"(?:0[xX])?[0-9a-fA-F]{1,16}", serial) is None:
             raise SourceError("an Airspy serial needs 1 to 16 hexadecimal digits")
@@ -77,10 +79,10 @@ class Airspy(PushSource):
         if result != OK:
             raise SourceError(f"cannot open the Airspy: {self._say(result)}")
         try:
+            self._check(self._library.airspy_set_rf_bias(self._device, c_uint8(0)))
             # airspyone_host v1.0.10 airspy.h: 0 disables USB sample packing.
             self._check(self._library.airspy_set_packing(self._device, c_uint8(0)))
             self._check(self._library.airspy_set_sample_type(self._device, c_int(INT16_IQ)))
-            self._check(self._library.airspy_set_rf_bias(self._device, c_uint8(0)))
         except BaseException:
             self.close()
             raise
@@ -133,21 +135,10 @@ class Airspy(PushSource):
             return 0
 
         self._callback = _Callback(receive)
-        if self._bias_t:
-            self._check(library.airspy_set_rf_bias(device, c_uint8(1)))
-        try:
-            self._check(library.airspy_start_rx(device, self._callback, None))
-        except BaseException:
-            if self._bias_t:
-                self._check(library.airspy_set_rf_bias(device, c_uint8(0)))
-            raise
+        self._check(library.airspy_start_rx(device, self._callback, None))
 
     def _end(self) -> None:
-        try:
-            self._check(self._library.airspy_stop_rx(self._device))
-        finally:
-            if self._bias_t:
-                self._check(self._library.airspy_set_rf_bias(self._device, c_uint8(0)))
+        self._check(self._library.airspy_stop_rx(self._device))
 
     def capture(
         self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
@@ -193,19 +184,12 @@ class Airspy(PushSource):
 
             callback = _Callback(receive)
             limit = time.monotonic() + 1.2 * seconds + 5
-            # A capability probe must never power the aerial socket.
-            if self._bias_t:
-                self._check(library.airspy_set_rf_bias(device, c_uint8(1)))
+            self._check(library.airspy_start_rx(device, callback, None))
             try:
-                self._check(library.airspy_start_rx(device, callback, None))
-                try:
-                    while left > 0 and not writer.problem and time.monotonic() < limit:
-                        time.sleep(0.02)
-                finally:
-                    library.airspy_stop_rx(device)
+                while left > 0 and not writer.problem and time.monotonic() < limit:
+                    time.sleep(0.02)
             finally:
-                if self._bias_t:
-                    self._check(library.airspy_set_rf_bias(device, c_uint8(0)))
+                library.airspy_stop_rx(device)
             elapsed = time.time() - first if first else 0.0
         if writer.problem:
             raise writer.problem

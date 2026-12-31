@@ -66,9 +66,36 @@ class SDRplay:
         self.child: subprocess.Popen[bytes] | None = None
         self._open()
 
+    @classmethod
+    def discover(cls) -> list[Radio]:
+        """Enumerate in a bounded child, selecting the single tuner profile once per device."""
+        probe = cls.__new__(cls)
+        probe.child = None
+        probe._launch()
+        try:
+            header, _ = probe.request("discover")
+            found = header["devices"]
+            return [
+                Radio(
+                    "sdrplay" if len(found) == 1 else f"sdrplay-{index}",
+                    "sdrplay",
+                    serial,
+                    soapy_driver="sdrplay",
+                    allowed_drivers=("sdrplay",),
+                    device_args={"mode": "ST"} if duo else {},
+                )
+                for index, (serial, duo) in enumerate(found, 1)
+            ]
+        finally:
+            probe._abort()
+
     def _open(self) -> None:
         if self.child is not None:
             return
+        self._launch()
+        self.request("open", radio=asdict(self.radio))
+
+    def _launch(self) -> None:
         self.link, peer = socket.socketpair()
         try:
             with peer:
@@ -81,7 +108,6 @@ class SDRplay:
         except OSError:
             self.link.close()
             raise SourceError("cannot start SDRplay worker") from None
-        self.request("open", radio=asdict(self.radio))
 
     def _abort(self) -> None:
         self.link.close()
@@ -131,6 +157,31 @@ class SDRplay:
             gain=gain,
             path=str(path),
         )
+        return self._capture(result)
+
+    def capture_pair(
+        self,
+        other: Radio,
+        centres: tuple[int, int],
+        rate_hz: int,
+        seconds: float,
+        paths: tuple[Path, Path],
+    ) -> tuple[Capture, Capture]:
+        self._open()
+        header, _ = self.request(
+            "pair",
+            duration=seconds,
+            other=asdict(other),
+            centres=centres,
+            rate_hz=rate_hz,
+            seconds=seconds,
+            paths=list(map(str, paths)),
+        )
+        first, second = header["captures"]
+        return self._capture(first), self._capture(second)
+
+    @staticmethod
+    def _capture(result: dict[str, Any]) -> Capture:
         result["start"] = datetime.fromisoformat(result["start"])
         result["gaps"] = tuple(tuple(gap) for gap in result["gaps"])
         return Capture(**result)
@@ -195,6 +246,17 @@ def _serve(link: socket.socket) -> None:
         _isolated = True
 
     request, _ = _receive(link)
+    if request["command"] == "discover":
+        from airsweeper.sources.soapy import _discover, _library
+
+        devices = _discover(_library("sdrplay"), {b"driver": b"sdrplay"})
+        available = [
+            (item[b"serial"].decode(), b"mode" in item)
+            for item in devices
+            if item.get(b"serial") and item.get(b"mode", b"ST") == b"ST"
+        ]
+        _send(link, {"devices": available})
+        return
     radio = Radio(**request["radio"])
     if radio.soapy_driver not in {"sdrplay", "remote"} or (
         radio.soapy_driver == "remote" and radio.device_args.get("remote:driver") != "sdrplay"
@@ -227,6 +289,12 @@ def _serve(link: socket.socket) -> None:
                     fields["path"] = Path(fields["path"])
                     capture = device.capture(**fields)
                     header = asdict(capture) | {"start": capture.start.isoformat()}
+                elif command == "pair" and stream is None:
+                    fields["other"] = Radio(**fields["other"])
+                    captures = device.capture_pair(**fields)
+                    header = {
+                        "captures": [asdict(c) | {"start": c.start.isoformat()} for c in captures]
+                    }
                 elif command == "start" and stream is None:
                     stream = device.start(SessionConfig(**fields))
                     header = {"gain": stream.config.gain}
