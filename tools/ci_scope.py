@@ -13,13 +13,12 @@ FULL = {"ordinary", "database", "browser", "image", "bench"}
 
 # Harvest's database tests and bench discover every detector. The browser loads
 # synth and taxonomy too, but only imports specific detectors via listen, harvest
-# and viewer.redecode. List the independent leaves, never the whole package.
+# and viewer.redecode, plus local packet commands via cli. List independent leaves only.
 DETECTORS = {
     f"src/airsweeper/detectors/{name}.py"
     for name in [
         "alternation",
         "dmr_short_lc",
-        "fast_pair",
         "gen2",
         "interference",
         "qam_packet",

@@ -9,3 +9,11 @@ spacing_hz = 60000
 spacing_tolerance_hz = 15000
 min_burst_s = 0.085
 carrier_s = 0.016
+# Only continuity leaves the sweep. Bit zero is the MSB of the first decoded byte.
+sequence_bits = [26, 29]
+
+[body]
+octets = 9
+coding = "manchester"
+check = "MAXIM-DOW"
+check_start = 1

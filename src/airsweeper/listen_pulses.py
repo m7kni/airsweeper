@@ -74,7 +74,9 @@ def read(iq, rate, mode):
                             "certainty": "measured",
                             "modulation": "OOK",
                             "row_bits": bits,
-                            "minimum_copies": 3,
+                            "minimum_copies": next(
+                                fmt.repeats for fmt in burst_formats._FORMATS if fmt.bits == bits
+                            ),
                             "offset_hz": offset,
                         },
                     )
@@ -119,7 +121,7 @@ def _pattern(x, rate):
     taps = signal.firwin(37, 103000, fs=clock).astype("f4")
     y = signal.oaconvolve(x, taps, mode="same")
     track = ndimage.uniform_filter1d(np.angle(y[1:] * y[:-1].conj()) * (clock / (2 * np.pi)), 4)
-    prefix = srd.PATTERN_SYNC.tobytes()
+    prefix = rule.marker.tobytes()
     hits = []
     for phase in range(5):
         v = track[phase::5]

@@ -1170,21 +1170,19 @@ def _listen_modes(argv: Sequence[str]) -> int:
 
 def _local_packet(command: str, argv: Sequence[str]) -> int:
     """Check one whole clip, without registering a detector or changing the catalogue."""
-    from airsweeper import sigmf
-    from airsweeper.model import Certainty
-    from airsweeper.packet_spec import PacketTrials, parse_packet_spec
+    from airsweeper import local_packets, sigmf
 
     parser = argparse.ArgumentParser(
         prog=f"airsweeper {command} packet",
-        description="Test a local length-prefixed 2-FSK rule and print one JSON summary.",
+        description="Test a local 2-FSK or pulse rule and print one JSON summary.",
     )
-    parser.add_argument("rule", type=Path, help="version 1 TOML packet specification")
+    parser.add_argument("rule", type=Path, help="version 1 or 2 TOML packet specification")
     parser.add_argument(
         "clip", type=Path, help="centred SigMF metadata file, up to 4000000 samples"
     )
     args = parser.parse_args(argv)
     try:
-        spec = parse_packet_spec(args.rule.read_text(encoding="utf-8"))
+        spec = local_packets.load(args.rule)
     except (OSError, ValueError) as error:
         print(f"{parser.prog}: {error}", file=sys.stderr)
         return USAGE
@@ -1196,7 +1194,7 @@ def _local_packet(command: str, argv: Sequence[str]) -> int:
         if not 0 < meta.samples <= 4_000_000 or meta.gaps or meta.dropped:
             raise sigmf.RecordingError("expected 1 to 4000000 samples without gaps")
         if not spec.supports_rate(meta.rate_hz):
-            raise sigmf.RecordingError("sample rate too low for this packet rule")
+            raise sigmf.RecordingError("sample rate outside the range for this packet rule")
         if not meta.frames and (args.clip.parent / meta.file).stat().st_size != (
             meta.samples * meta.sample_bytes
         ):
@@ -1207,18 +1205,7 @@ def _local_packet(command: str, argv: Sequence[str]) -> int:
         print(f"{parser.prog}: {error}", file=sys.stderr)
         return FAILED
 
-    trials = PacketTrials()
-    bursts = sum(1 for _ in spec.bursts(iq, meta.rate_hz, trials=trials))
-    certainty = spec.certainty if bursts else Certainty.UNKNOWN
-    if trials.confirmed_channels():
-        certainty = Certainty.DECODED
-    report = {
-        "bursts": bursts,
-        "trials": trials.total,
-        "matches": trials.matches,
-        "certainty": certainty.name,
-    }
-    print(json.dumps(report))
+    print(json.dumps(local_packets.measure(spec, iq, meta.rate_hz)))
     return OK
 
 

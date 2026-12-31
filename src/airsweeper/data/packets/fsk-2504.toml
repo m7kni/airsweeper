@@ -9,3 +9,7 @@ preamble = 32
 preamble_errors = 2
 max_offset_hz = 15000
 frame_bits = 128
+# MSB-first offsets from sync. Test the relationship, not the values.
+carry_bit = 23
+counter_bits = [26, 28]
+next_bits = [30, 32]
