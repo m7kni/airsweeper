@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from airsweeper.config import Radio
+from airsweeper.config import SDRPLAY_RATE_ERROR, Radio
 from airsweeper.reductions import GAIN_ERROR, Reductions, configured
 from airsweeper.sources.base import Capture, RadioInfo, SourceError
 from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession
@@ -30,6 +30,13 @@ TIMEOUT = 8.0
 MAX_HEADER = 65536
 MAX_CHUNK = 65536 * 8
 PAIR_ERRORS = {"pair-overflow", "pair-timeout", "pair-failed"}
+# Only fixed, public reasons may cross the worker boundary. In particular,
+# filesystem errors can contain the full path to a recording.
+RX_ERRORS = {
+    "SoapySDR could not activate reception": "could not activate reception",
+    SDRPLAY_RATE_ERROR: SDRPLAY_RATE_ERROR,
+    "above 2 MS/s use one RSPduo tuner": "above 2 MS/s use one RSPduo tuner",
+}
 
 
 def _send(link: socket.socket, header: dict[str, Any], data: bytes = b"") -> None:
@@ -147,6 +154,8 @@ class SDRplay:
             reason = header["error"]
             if command == "pair" and isinstance(reason, str) and reason in PAIR_ERRORS:
                 raise SourceError(f"SDRplay worker refused pair: {reason}")
+            if command in {"capture", "start"} and reason in RX_ERRORS.values():
+                raise SourceError(f"SDRplay worker refused {command}: {reason}")
             raise SourceError(f"SDRplay worker refused {command}")
         return header, data
 
@@ -315,10 +324,17 @@ def _serve(link: socket.socket) -> None:
                     break
                 if command == "describe":
                     header = asdict(device.describe())
-                elif command == "capture":
-                    fields["path"] = Path(fields["path"])
-                    capture = device.capture(**fields)
-                    header = asdict(capture) | {"start": capture.start.isoformat()}
+                elif command == "capture" or (command == "start" and stream is None):
+                    try:
+                        if command == "capture":
+                            fields["path"] = Path(fields["path"])
+                            capture = device.capture(**fields)
+                            header = asdict(capture) | {"start": capture.start.isoformat()}
+                        else:
+                            stream = device.start(SessionConfig(**fields))
+                            header = asdict(stream.config)
+                    except (SourceError, OSError) as error:
+                        header = {"error": RX_ERRORS.get(str(error), "failed")}
                 elif command == "pair" and stream is None:
                     fields["other"] = Radio(**fields["other"])
                     try:
@@ -335,9 +351,6 @@ def _serve(link: socket.socket) -> None:
                                 asdict(c) | {"start": c.start.isoformat()} for c in captures
                             ]
                         }
-                elif command == "start" and stream is None:
-                    stream = device.start(SessionConfig(**fields))
-                    header = asdict(stream.config)
                 elif stream is None:
                     raise SourceError("no active stream")
                 elif command == "stop":

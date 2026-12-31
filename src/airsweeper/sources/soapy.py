@@ -22,7 +22,7 @@ from typing import BinaryIO
 
 import numpy as np
 
-from airsweeper.config import Radio
+from airsweeper.config import SDRPLAY_MAX_RATE_HZ, SDRPLAY_RATE_ERROR, Radio
 from airsweeper.reductions import GAIN_ERROR, Reductions, configured, model_name, rf_steps
 from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
 from airsweeper.sources.session import IQChunk, SessionConfig
@@ -496,8 +496,12 @@ class Soapy:
                     reverse=True,
                 )
             )
-            if self._dual:
-                rates = tuple(rate for rate in rates if rate <= 2_000_000)
+            if self._play:
+                # The RSPduo advertises 10.66 MS/s but can fail to activate there.
+                ceiling = 2_000_000 if self._dual else SDRPLAY_MAX_RATE_HZ
+                rates = tuple(rate for rate in rates if rate <= ceiling)
+                if ceiling not in rates and self._supports_rate(ceiling, ranges):
+                    rates = (ceiling, *rates)
         if not rates or not 0 <= low < high < math.inf:
             raise SourceError("SoapySDR cannot determine usable RX settings")
         gains: tuple[float, ...] = ()
@@ -761,6 +765,8 @@ class Soapy:
                 self._chain[field] = value
         if self._dual and rate_hz > 2_000_000:
             raise SourceError("above 2 MS/s use one RSPduo tuner")
+        if self._play and rate_hz > SDRPLAY_MAX_RATE_HZ:
+            raise SourceError(SDRPLAY_RATE_ERROR)
         _check(lib.SoapySDRDevice_setSampleRate(*channel, rate_hz), "set the sample rate")
         actual = lib.SoapySDRDevice_getSampleRate(*channel)
         if not math.isfinite(actual) or round(actual) != rate_hz:

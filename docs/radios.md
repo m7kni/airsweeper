@@ -121,6 +121,8 @@ Omit `device_args` on other SDRplay models. For SoapyRemote, adapt the [remote e
 
 An experimental amd64 candidate image made short single-tuner RSPduo captures and paired runs of up to 20 seconds with fixed gain reductions. This does not verify device timestamps, sample alignment, live gain adjustments or firmware changes. The checks for HackRF, SoapyRemote and changes between RSPduo modes used stand-ins. Other SDRplay models and modes in the step table are based on vendor data, not hardware tests.
 
+For local and remote SDRplay, use at most 10 MS/s with one tuner or 2 MS/s per tuner with both. An RSPduo advertised 10.66 MS/s but could not activate reception at that rate. If you set a higher `rate_hz`, remove the override or choose a supported rate from `airsweeper doctor`. The 8 MHz single-tuner filter limit is separate from the sample rate.
+
 ### SDRplay gain reductions
 
 [Remove numeric gain settings before upgrading](configuration.md#upgrade-sdrplay-gain-settings). SDRplay has two controls: `rfgr` selects an RF attenuation step, and `ifgr` sets IF attenuation in whole dB from 20 to 59. More attenuation means less gain. A larger RF step number need not mean more attenuation.
@@ -179,7 +181,7 @@ Allow space for both recordings. This command writes outside the catalogue and d
 You can change mode between visits of one `record-duo` command. This does not start a recording, change the authorised frequencies or restart the container. It needs the viewer and recorder on the same machine. Keep the control folder on a local filesystem, not a network share.
 
 1. In `duo.toml`, set `visits` in the pass to at least two. Give both tuners the same sweep limits. Use at most 2000000 samples per second and a 1536000 Hz filter per tuner.
-2. Copy both radio entries to `single.toml`. Keep the labels, device selection and tuning limits. Set both to `device_args = { mode = "ST" }` and `channel = 0`. Set `antenna` on each to the distinct input name the driver reports for that tuner. Check the mapping yourself. For one tuner you can set a higher supported `rate_hz` and `bandwidth_hz` up to 8000000 Hz. Passes come only from `duo.toml`.
+2. Copy both radio entries to `single.toml`. Keep the labels, device selection and tuning limits. Set both to `device_args = { mode = "ST" }` and `channel = 0`. Set `antenna` on each to the distinct input name the driver reports for that tuner. Check the mapping yourself. For one tuner you can set a higher supported `rate_hz` and `bandwidth_hz` within the [single-tuner limits](#hackrf-and-sdrplay). Passes come only from `duo.toml`.
 3. Make an empty folder named `control` with permissions `0700`. Give only the recorder and viewer access, as the same user. For containers mount that directory read-write into both. In the viewer set `AIRSWEEPER_DUO_CONTROL` to its absolute path. Enable editing only for trusted operators. Anyone with viewer write access or write access to the folder can change the next visit.
 4. Run the command below. Add `--fixed-hz` if you want to offer a fixed frequency for tuner 2. That also selects fixed mode for the first visit. Otherwise both tuners share the first sweep.
 

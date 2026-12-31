@@ -162,6 +162,10 @@ stream_args = { "remote:mtu" = 1400, "remote:window" = 65536 }
         assert "best rate 2 MS/s" in report and "2/1.536" in report
     else:
         assert "best rate 10 MS/s" in report and "10/8, 8/6.4, 2/1.6" in report
+        (radio,) = config.load(path).radios
+        with closing(sources.open_source(radio)) as source:
+            rate = source.describe().rates[0]
+            source.start(replace(TUNING, rate_hz=rate)).stop()
 
 
 def test_sdrplay_rate_override(play, tmp_path: Path, capsys) -> None:
@@ -178,9 +182,11 @@ def test_sdrplay_rate_override(play, tmp_path: Path, capsys) -> None:
 def test_worker_rate_override(play, monkeypatch: pytest.MonkeyPatch) -> None:
     radio, _ = play
     monkeypatch.setenv("TEST_SOAPY_FAULT", "fast-rates")
-    with closing(sources.open_source(radio)) as source:
-        with pytest.raises(sources.SourceError, match="10 MS/s"):
-            source.start(replace(TUNING, rate_hz=10_660_000))
+    with (
+        closing(sources.open_source(radio)) as source,
+        pytest.raises(sources.SourceError, match="10 MS/s"),
+    ):
+        source.start(replace(TUNING, rate_hz=10_660_000))
 
 
 def test_worker_capture_error_is_private(play, tmp_path: Path) -> None:

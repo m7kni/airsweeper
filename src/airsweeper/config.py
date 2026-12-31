@@ -185,6 +185,8 @@ class Location:
 
 
 DEFAULT_SOAPY_DRIVERS = ("bladerf",)
+SDRPLAY_MAX_RATE_HZ = 10_000_000
+SDRPLAY_RATE_ERROR = "SDRplay single-tuner limit is 10 MS/s"
 
 
 @dataclass(frozen=True, slots=True)
@@ -464,6 +466,8 @@ def _check_front_end(radio: Radio) -> None:
         if radio.device_args.get("mode") == "DT":
             if radio.rate_hz > 2_000_000 or (radio.bandwidth_hz or 0) > 1_536_000:
                 raise ConfigError(f"{where}: above 2 MS/s or 1.536 MHz use one tuner (mode ST)")
+        elif radio.rate_hz > SDRPLAY_MAX_RATE_HZ:
+            raise ConfigError(f"{where}: {SDRPLAY_RATE_ERROR}")
         elif (radio.bandwidth_hz or 0) > 8_000_000:
             raise ConfigError(f"{where}: SDRplay filter limit is 8 MHz")
     elif radio.fm_notch is not None or radio.dab_notch is not None:
