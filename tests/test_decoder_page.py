@@ -86,3 +86,11 @@ def test_default_image_programs_match_bundle_inventory():
             assert rows[name][1] == "No / no", name
         else:
             assert rows[name] == (entry["version"], "Yes / yes"), name
+
+
+def test_readerless_helpers_are_not_reader_dependencies():
+    readers, programs = PAGE.read_text(encoding="utf-8").split("## Outside programs\n", 1)
+    for name in ("ffmpeg-video", "tetrapol_dump"):
+        assert f"`{name}`" not in readers
+        [row] = [line for line in programs.splitlines() if line.startswith(f"| `{name}` |")]
+        assert "No registered reader." in row, f"{name} should be marked as a readerless helper"
