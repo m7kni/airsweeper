@@ -192,15 +192,16 @@ Program names match the `radio.program` label. In the table, **SDK** means any p
 | `radio.job.child.duration` | seconds | `airsweeper`, `radio-harvest`, telemetry wrapper | Counter of time spent in child invocations. Not charted: stage times show where work is slow, and child logs give individual timings. |
 | `radio.job.child.restarts` | restarts | `airsweeper`, `radio-harvest` | Counter of reported child program restarts. |
 | `radio.job.claims.expired` | claims | Shared harvest | Claims past their expiry on this node. |
+| `radio.job.clipped.values` | values | Continuous recorder | Individual I and Q values at or above 0.985 of full scale in magnitude since startup. |
 | `radio.job.crashes` | crashes | Shared harvest | Sum of recorded crashes for this node's work in the plan. This is a queue snapshot, not a counter. |
-| `radio.job.disk.free` | bytes | Shared harvest | Free space on the node's spool filesystem. |
+| `radio.job.disk.free` | bytes | Shared harvest, continuous recorder | Free space on the node's spool filesystem. |
 | `radio.job.elapsed` | seconds | SDK | Elapsed time of the longest live job. |
 | `radio.job.errors` | errors | SDK, when a job fails | Counter of reported job errors, excluding failures already reported by a child job. |
 | `radio.job.fetch.bytes` | bytes | Shared harvest | Recorded transfer from shared storage for this node's work. Not charted: this is a plan total, not a transfer rate or a measure of stalled work. |
 | `radio.job.files.done` | files | SDK; `radio-harvest` also supplies plan counts | Completed recording jobs. |
 | `radio.job.files.errors` | files | Shared harvest | Files in error or with a load error on this node. |
 | `radio.job.files.open` | files | Local and shared harvest | Files being worked on locally. |
-| `radio.job.files.waiting` | files | `airsweeper` (bench and record), `radio-harvest` | Files still to finish. Local and shared harvest include open files. Shared harvest includes errors. |
+| `radio.job.files.waiting` | files | `airsweeper` (bench and record), `radio-harvest`, continuous recorder | Files still to finish. Local and shared harvest include open files. Shared harvest includes errors. |
 | `radio.job.finish.time` | Unix seconds | Shared harvest | Estimated plan finish timestamp; zero if no estimate is available. |
 | `radio.job.gpu.memory` | bytes | Transcription (OpenVINO) | Reported GPU memory use; zero when the model worker exits. |
 | `radio.job.heartbeat` | Unix seconds | SDK | Timestamp of the latest metrics measurement. The dashboard shows its age. |
@@ -208,8 +209,10 @@ Program names match the `radio.program` label. In the table, **SDK** means any p
 | `radio.job.input.wait` | seconds | `radio-harvest` | Age of the longest current input read in the process. |
 | `radio.job.load.delay` | seconds | Shared harvest | Age of the oldest accepted result on this node that has not been loaded. |
 | `radio.job.lost` | events | SDK | Telemetry events lost in the airsweeper dispatcher. |
+| `radio.job.lost.samples` | samples | Continuous recorder | Samples the receivers reported lost since startup. Excludes gaps of unknown length. |
 | `radio.job.memory` | bytes | SDK on Linux | Resident memory of the process. |
 | `radio.job.paused` | flag (0 or 1) | Local and shared harvest | 1 when paused, otherwise 0. |
+| `radio.job.temperature` | degrees Celsius | Continuous recorder | Last successful reading from the configured temperature sensor. |
 | `radio.job.phase` | jobs | SDK | Number of live jobs by phase. Idle is reported as one when there are no live jobs. |
 | `radio.job.publish.bytes` | bytes | Shared harvest | Recorded transfer to shared storage for this node's work. Not charted: the plan total does not show when an accepted result is stuck waiting to load. |
 | `radio.job.queue.oldest` | seconds | `airsweeper` (bench, record and queued listen work), `radio-harvest`, Search, Transcription | Age of the oldest outstanding work, zero when none is outstanding. For a finite batch the age starts when the batch becomes available. |
