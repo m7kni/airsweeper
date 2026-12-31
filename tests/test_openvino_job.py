@@ -210,7 +210,7 @@ def test_replica_rejects_bad_audio_once_and_continues(postgres, tmp_path):
     ).fetchall() == [("invalid_audio", 1)]
 
 
-def test_watcher_takes_new_audio_after_idle_and_excludes_another_reader(postgres, tmp_path):
+def test_watcher_takes_new_audio_after_idle_and_shares_queue(postgres, tmp_path):
     pg, _ = postgres
     command = _command(postgres, tmp_path, "nfm")
     pg.execute("UPDATE radio.call SET mp3=NULL")
@@ -223,7 +223,7 @@ def test_watcher_takes_new_audio_after_idle_and_excludes_another_reader(postgres
 
             assert counts()["waiting"] == 0
             second = subprocess.run(command, timeout=15, capture_output=True, check=False)
-            assert second.returncode != 0 and b"RuntimeError" in second.stderr
+            assert second.returncode == 0, "second speech worker refused"
             pg.execute("UPDATE radio.call SET mp3=%s", (str(AUDIO / "1.mp3"),))
             for _ in range(10):
                 if counts()["done"] == 1:
