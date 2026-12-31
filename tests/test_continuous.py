@@ -216,6 +216,21 @@ def test_replaced_source_survives_handoff(command, tmp_path, monkeypatch):
     assert result == 1
 
 
+def test_recheck_shared_samples_before_retiring_source(command, tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    link = os.link
+
+    def damage_at_publication(source, target):
+        link(source, target)
+        if target.parent == out and target.suffix == ".sigmf-meta":
+            target.with_suffix(".sigmf-data.zst").write_bytes(b"damaged copy")
+
+    monkeypatch.setattr(os, "link", damage_at_publication)
+    assert continuous.main([*command, "--passes", "1"]) == 1
+    assert _read(tmp_path / "continuous" / "recordings") == PAIR
+
+
 def test_export_numeric_recorder_health(command, tmp_path, monkeypatch):
     from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
     from opentelemetry.sdk.metrics.export import MetricExportResult

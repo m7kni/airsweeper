@@ -16,8 +16,8 @@ from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from tempfile import NamedTemporaryFile
-from threading import Event
+from tempfile import NamedTemporaryFile, mkdtemp
+from threading import Event, Lock
 
 import numpy as np
 
@@ -76,7 +76,21 @@ class _TimedStream(Iterator[IQChunk]):
         raise SourceError("fixed dwell")
 
 
-def _capture(folder: Path, radio: Radio, watch: Dwell, stop: Event) -> sigmf.Meta | None:
+class _Health:
+    """Whole-process readings, independent of tuning and receiver identity."""
+
+    def __init__(self) -> None:
+        self.lock = Lock()
+        self.lost = self.clipped = 0
+
+    def report(self, stream: _TimedStream) -> None:
+        with self.lock:
+            self.lost += stream.lost
+            self.clipped += stream.clipped
+            telemetry.update(lost_samples=self.lost, clipped_values=self.clipped)
+
+
+def _capture(folder: Path, radio: Radio, watch: Dwell, stop: Event, health: _Health) -> None:
     config = SessionConfig(watch.hz, radio.rate_hz, float(radio.gain))
     with closing(sources.open_source(radio)) as source:
         stream = _TimedStream(source.start(config), config, watch.samples(radio))
@@ -93,16 +107,16 @@ def _capture(folder: Path, radio: Radio, watch: Dwell, stop: Event) -> sigmf.Met
             while stream.remaining:
                 if stop.is_set():
                     # RecordingSession keeps an interrupted .part private.
-                    return None
+                    return
                 next(clip)
             stream.stop()
             meta = clip.stop_recording()
             if meta is None:
                 raise SourceError("empty dwell")
-            return meta
+            _claim(sigmf.meta_path(folder, meta.name), folder / meta.file)
         finally:
             clip.abort()
-            telemetry.update(lost_samples=stream.lost, clipped_values=stream.clipped)
+            health.report(stream)
             print(f"lost_samples={stream.lost} clipped_values={stream.clipped}", flush=True)
 
 
@@ -110,6 +124,41 @@ class _Share(Folder):
     @property
     def recordings(self) -> Path:
         return self.root
+
+
+def _identity(path: Path) -> list[int]:
+    info = path.lstat()
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("expected a regular recording file")
+    return [info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns]
+
+
+def _receipt(sidecar: Path) -> Path:
+    return sidecar.parent.parent / (sidecar.stem + ".receipt")
+
+
+def _claim(sidecar: Path, raw: Path, packed: Path | None = None) -> None:
+    # A directory marker alone cannot establish ownership of a recording.
+    # Keep receipts outside the recordings folder and switch them atomically.
+    receipt = _receipt(sidecar)
+    identities = {p.name: _identity(p) for p in (sidecar, raw)}
+    if packed is not None:
+        identities[packed.name] = _identity(packed)
+    with NamedTemporaryFile(dir=receipt.parent, mode="w", delete=False) as draft:
+        json.dump(identities, draft)
+        draft.flush()
+        os.fsync(draft.fileno())
+    Path(draft.name).replace(receipt)
+    sigmf.sync_folder(receipt.parent)
+
+
+def _check_owned(sidecar: Path, *files: Path) -> None:
+    receipt = _receipt(sidecar)
+    if not receipt.is_file() or receipt.is_symlink():
+        raise ValueError("refusing to adopt an unrelated recording")
+    owned = json.loads(receipt.read_bytes())
+    if not isinstance(owned, dict) or any(owned.get(p.name) != _identity(p) for p in files):
+        raise ValueError("recording changed in spool")
 
 
 def _publish(source: Path, target: Path, digest: str) -> None:
@@ -129,7 +178,32 @@ def _publish(source: Path, target: Path, digest: str) -> None:
     sigmf.sync_folder(target.parent)
 
 
-def _deliver(sidecar: Path, meta: sigmf.Meta, share: Folder, config: Config) -> bool:
+def _retire(sidecar: Path, data: Path, description: str, digest: str) -> None:
+    # An unlink by the original name could remove a replacement between the
+    # check and the unlink. Move into a private directory first and check the
+    # actual files we moved. Leave any mismatch for inspection, never clean it up.
+    identities = [_identity(p) for p in (sidecar, data)]
+    _check_owned(sidecar, data, sidecar)
+    retired = Path(mkdtemp(dir=sidecar.parent, prefix=".retiring-"))
+    for path in (sidecar, data):
+        path.rename(retired / path.name)
+    sigmf.sync_folder(sidecar.parent)
+    for path, before, expected in zip(
+        (sidecar, data), identities, (description, digest), strict=True
+    ):
+        moved = retired / path.name
+        # Rename changes ctime. Compare device, inode, size and exact bytes.
+        if _identity(moved)[:3] != before[:3] or sigmf.file_sha512(moved) != expected:
+            raise ValueError("changed source preserved in retirement folder")
+    (retired / sidecar.name).unlink()
+    (retired / data.name).unlink()
+    retired.rmdir()
+    _receipt(sidecar).unlink()
+
+
+def _deliver(
+    sidecar: Path, meta: sigmf.Meta, share: Folder, config: Config
+) -> tuple[str, str] | None:
     data = sidecar.parent / meta.file
     target = share.recordings / data.name
     ready = share.recordings / sidecar.name
@@ -140,19 +214,23 @@ def _deliver(sidecar: Path, meta: sigmf.Meta, share: Folder, config: Config) -> 
         raise OSError("description already present without samples")
     wanted = sum(p.stat().st_size for p in (data, sidecar) if not (share.root / p.name).exists())
     if wanted and lacks_room(share, config, wanted):
-        return False
-    digest = json.loads(sidecar.read_bytes())["global"]["core:sha512"]
+        return None
+    digest = json.loads(sidecar.read_bytes())["global"].get("core:sha512")
+    if sigmf.file_sha512(data) != digest:
+        raise ValueError("local recording failed verification")
+    description = sigmf.file_sha512(sidecar)
+    _check_owned(sidecar, data, sidecar)
     _publish(data, target, digest)
     if not os.path.samestat(opened, share.recordings.stat()):
         raise OSError("destination changed during transfer")
-    _publish(sidecar, ready, sigmf.file_sha512(sidecar))
+    _check_owned(sidecar, data, sidecar)
+    _publish(sidecar, ready, description)
     if not os.path.samestat(opened, share.recordings.stat()):
         raise OSError("destination changed during transfer")
     # Only retire our own spool copy after both durable destination links.
-    sidecar.unlink()
-    sigmf.sync_folder(sidecar.parent)
-    data.unlink()
-    return True
+    if target.is_symlink() or sigmf.file_sha512(target) != digest:
+        raise OSError("destination samples changed during publication")
+    return description, digest
 
 
 def _drain(local: Folder, share: Folder, config: Config) -> int:
@@ -168,8 +246,10 @@ def _drain(local: Folder, share: Folder, config: Config) -> int:
             or meta.file != meta.name + (".sigmf-data.zst" if meta.frames else ".sigmf-data")
         ):
             raise ValueError("unexpected recording in spool")
+        raw = folder / f"{meta.name}.sigmf-data"
         if not meta.frames:
-            raw_size = (folder / meta.file).stat().st_size
+            _check_owned(sidecar, sidecar, raw)
+            raw_size = raw.stat().st_size
             if lacks_room(local, config, raw_size * 1.1 + 65536):
                 continue
             # Archive links the packed file before switching the description.
@@ -181,15 +261,25 @@ def _drain(local: Folder, share: Folder, config: Config) -> int:
                 sigmf.sync_folder(folder)
             sigmf.archive(folder, meta, 0, lossless=True)
             meta = sigmf.read_meta(sidecar)
-        sigmf.finish_staging(folder, meta, keep_raw=False)
+        data = folder / meta.file
+        if raw.exists():
+            # After a crash between archive and receipt publication the original
+            # raw identity still binds the packed pair to this capture. The
+            # staging verifier compares every frame before releasing the raw.
+            _check_owned(sidecar, raw)
+            _claim(sidecar, raw, data)
+            sigmf.finish_staging(folder, meta, keep_raw=False)
+        _check_owned(sidecar, sidecar, data)
         if available:
             try:
-                available = _deliver(sidecar, meta, share, config)
+                verified = _deliver(sidecar, meta, share, config)
             except OSError:
-                available = False
-            if available:
+                verified = None
+            if verified:
+                _retire(sidecar, data, *verified)
                 waiting -= 1
             else:
+                available = False
                 print("handoff unavailable; keeping local recordings", file=sys.stderr)
     free = local.free()
     telemetry.update(free_bytes=free, files_waiting=waiting)
@@ -255,30 +345,27 @@ def run(
             sigmf.sync_folder(local.root)
         if destination.absolute() == local.recordings.absolute():
             raise ValueError("the destination cannot be the recording spool")
-        metrics = telemetry.RecorderMetrics()
+        health = _Health()
         waiting = _drain(local, share, config)
         turn = 0
         while not stop.is_set() and (passes is None or turn < passes * len(watches)):
             jobs = [(r, watches[(turn + i) % len(watches)]) for i, r in enumerate(radios)]
             needed = sum(w.budget(r) for r, w in jobs)
             if reason := lacks_room(local, config, needed):
-                metrics.state("paused")
+                telemetry.update(paused=1)
                 print(reason, file=sys.stderr)
                 if passes is not None:
                     return 1
                 if stop.wait(5):
                     break
             else:
-                tasks = []
-                for radio, watch in jobs:
-                    metrics.state("recording", frequency=watch.hz, sample_rate=radio.rate_hz)
-                    tasks.append(pool.submit(_capture, local.recordings, radio, watch, stop))
+                telemetry.update(paused=0)
+                tasks = [
+                    pool.submit(_capture, local.recordings, radio, watch, stop, health)
+                    for radio, watch in jobs
+                ]
                 for task in tasks:
-                    meta = task.result()
-                    if meta is not None:
-                        metrics.saved(
-                            meta.seconds, meta.samples * meta.sample_bytes, meta.dropped or 0
-                        )
+                    task.result()
                 turn += 1
             waiting = _drain(local, share, config)
             if temperature_file is not None:
@@ -289,7 +376,6 @@ def run(
                 else:
                     telemetry.update(temperature_c=temperature)
                     print(f"temperature_c={temperature:g}", flush=True)
-        metrics.state("finished")
         return int(bool(waiting) and passes is not None)
 
 

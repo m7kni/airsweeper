@@ -81,6 +81,26 @@ The `radio.recorder` label carries that alias. Under the `radio.recorder.` prefi
 
 `saved` (seconds), `bytes` (before compression) and `lost` (missing samples) accumulate for this process when a recording enters the catalogue. Loss includes shortfalls and drops the driver reports, not discarded attempts. A driver that cannot detect drops can understate loss. These readings cover every driver through the same recorder. They were checked with an invented source, not a radio.
 
+### Check continuous recording
+
+`python -m airsweeper.continuous` reports one set of readings across all its radios. It ignores `AIRSWEEPER_RECORDER_NAME`. It sends no radio label, tuning or recording name with these readings.
+
+Try two passes with an invented radio and a fresh local destination:
+
+```sh
+work=$(mktemp -d)
+mkdir "$work/out"
+printf '%s\n' '[storage]' 'reserve_gb = 0.0' '[[radio]]' 'label = "example"' 'driver = "synthetic"' 'rate_hz = 8000' 'gain = 0' > "$work/config.toml"
+python -m airsweeper.continuous --data "$work" --destination "$work/out" \
+  --watch 100000000 0.5 --watch 110000000 1 --passes 2
+```
+
+Expect four compressed pairs. Each watch gives the centre in Hz and the duration in seconds. Omit `--passes` to repeat until stopped. Set a free space reserve before recording for long periods. The storage limits apply separately to local recordings and the destination. Use a dedicated local data folder and an existing destination that supports hard links and directory sync.
+
+The recorder verifies the samples before publishing the description. It removes its own local pair only after verifying the destination. If the destination is unavailable, the recorder keeps completed pairs locally until the local limit stops capture. Run the same command with `--passes 0` to retry delivery without recording. Keep the `continuous` folder and its receipts together. If a receipt is missing or the recording changed, the recorder stops rather than taking ownership. Preserve the files for inspection.
+
+Watch `radio.job.files.waiting` for undelivered recordings and `radio.job.disk.free` for free local bytes. `radio.job.clipped.values` counts individual I and Q values at or above 0.985 of full scale in magnitude. `radio.job.lost.samples` counts gaps that the receiver can quantify. Both counts accumulate across attempts for the life of the process. A receiver that reports only a failure can understate loss. Point `--temperature-file` at a sensor that returns millidegrees Celsius to report the last successful reading as `radio.job.temperature` in degrees Celsius. These readings were checked with invented samples and a simulated sensor, not hardware.
+
 ## Relay harvest snapshots
 
 With an OTLP metrics endpoint or a snapshot directory, `cluster run` reports every 15 seconds and when it completes, drains or stops if the queue changed. The [publisher](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/job_snapshots.py) sends the public node alias from the settings and replaces the plan key with a stable digest label. Use only public aliases, following the recorder alias rules. The publisher samples the logical processor count, one minute load and physical memory where available. It does not collect host names. `OTEL_SDK_DISABLED=true` also disables the directory.
