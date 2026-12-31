@@ -1,3 +1,18 @@
+# Only the trusted publisher should override this with a reviewed image@sha256 pin.
+ARG DECODER_IMAGE=empty-decoders
+FROM scratch AS empty-decoders
+WORKDIR /opt/decoders
+
+# A local test input. BuildKit skips this stage for normal builds.
+FROM empty-decoders AS invented-decoders
+COPY --chmod=755 tools/decoder-fixture/run ./run
+COPY --chmod=755 tools/decoder-fixture/probe ./bin/probe
+COPY tools/decoder-fixture/sample ./usr/share/satdump/sample
+COPY tools/decoder-fixture/sample ./usr/lib/satdump/sample
+COPY tools/decoder-fixture/sample ./usr/lib/libpython3.15.so.1.0
+COPY tools/decoder-fixture/sample ./usr/bin/python
+COPY tools/decoder-fixture/sample ./usr/bin/ffmpeg
+
 # renovate: datasource=docker depName=python versioning=docker
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS python-tools
 COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /usr/local/bin/uv
@@ -70,6 +85,8 @@ RUN tar -xJf /ffmpeg.tar.xz --strip-components=1 && \
         --enable-filter=aresample,asetpts,atrim,concat,loudnorm,volume && \
     make -j"$(nproc)" ffmpeg
 
+FROM ${DECODER_IMAGE} AS decoder-input
+
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 LABEL org.opencontainers.image.source=https://github.com/m7kni/airsweeper \
       org.opencontainers.image.description="Sweeps radio spectrum and works out what every signal is"
@@ -87,7 +104,39 @@ COPY --from=build /opt/airsweeper /opt/airsweeper
 COPY --from=ffmpeg /ffmpeg/ffmpeg /usr/local/bin/
 COPY --from=ffmpeg /ffmpeg/COPYING.LGPLv2.1 /ffmpeg/LICENSE.md /usr/share/doc/ffmpeg/
 COPY LICENSE THIRD_PARTY.md /usr/share/doc/airsweeper/
-ENV PATH=/opt/airsweeper/bin:$PATH \
+# Mount rather than inherit the input: never import its environment, user or
+# system files. Only copy the reviewed tree, after ldconfig has finished.
+ARG DECODER_IMAGE
+RUN --network=none --mount=from=decoder-input,target=/input <<'EOF'
+set -eu
+case "$DECODER_IMAGE" in
+    empty-decoders) exit 0 ;;
+    invented-decoders) ;;
+    *@sha256:*)
+        # Set this literal only alongside the matching notices, sources and
+        # release checks. A build argument alone cannot approve a new image.
+        approved=''
+        test "$DECODER_IMAGE" = "$approved" || { echo 'unapproved decoder digest' >&2; exit 1; }
+        ;;
+    *) echo 'expected a pinned decoder image' >&2; exit 1 ;;
+esac
+cd /input/opt/decoders
+test -f run
+test -x run
+test -d bin
+for wrapper in bin/*; do
+    test -f "$wrapper"
+    test -x "$wrapper"
+done
+for path in usr/share/satdump usr/lib/satdump; do
+    test -d "$path"
+    ln -sT "/opt/decoders/$path" "/$path"
+done
+mkdir /opt/decoders
+cp -a --no-preserve=ownership . /opt/decoders/
+chmod -R go-w,a-s /opt/decoders
+EOF
+ENV PATH=/opt/airsweeper/bin:$PATH:/opt/decoders/bin \
     PYTHONUNBUFFERED=1 \
     AIRSWEEPER_DATA=/data \
     AIRSWEEPER_LISTEN=0.0.0.0

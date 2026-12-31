@@ -297,6 +297,38 @@ image-decoders tag="airsweeper:dev":
     docker run --rm --network none --pull never --mount "type=bind,src=$PWD/tools/check_decoders.py,dst=/check_decoders.py,readonly" \
         --entrypoint python {{ quote(tag) }} /check_decoders.py
 
+# Build on each native platform with only the tiny local decoder fixture.
+[group('build')]
+[script("bash")]
+image-bundle:
+    set -euo pipefail
+    normal=$(docker build --quiet .)
+    docker run --rm --network none --pull never --entrypoint sh "$normal" -ec '
+        test ! -e /opt/decoders
+        test ! -L /usr/share/satdump
+        test ! -L /usr/lib/satdump
+        airsweeper --help >/dev/null
+    '
+    image=$(docker build --quiet --build-arg DECODER_IMAGE=invented-decoders .)
+    docker run --rm --network none --pull never --entrypoint sh "$image" -ec '
+        uname -m
+        test "$(id -u)" = 10001
+        test "${PATH##*:}" = /opt/decoders/bin
+        test ! -w /opt/decoders/bin/probe
+        test "$(command -v probe)" = /opt/decoders/bin/probe
+        test "$(probe "invented sample")" = "invented sample"
+        test "${LD_LIBRARY_PATH-unset}" = unset
+        test "${PYTHONPATH-unset}" = unset
+        test "$(command -v python)" = /opt/airsweeper/bin/python
+        test "$(command -v ffmpeg)" = /usr/local/bin/ffmpeg
+        test "$(command -v rtl_433)" = /usr/bin/rtl_433
+        test "$(command -v meshcore-phy)" = /usr/local/bin/meshcore-phy
+        test "$(command -v decode_acars_apps)" = /usr/local/bin/decode_acars_apps
+        python -c "import airsweeper, sys; assert not any(p.startswith(\"/opt/decoders\") for p in sys.path)"
+        ffmpeg -version >/dev/null
+        airsweeper --help >/dev/null
+    '
+
 # Prove the demo and the installed tools in separate containers on the same image
 [group('build')]
 [parallel]
