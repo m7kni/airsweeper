@@ -327,8 +327,9 @@ applying the change. It cannot tell whether you mounted the right filesystem.
 
 Use `/healthz` for liveness. While the viewer waits for the writers or applies the change,
 `/readyz` returns `503` with `upgrading`. It waits up to five minutes for each writer lock.
-With telemetry on, `airsweeper.viewer.upgrade` counts stages (`waiting`, `current`, `applied`
-or `failed`). For `upgrade_failed`, check the log, roles, free space and migration history,
+With telemetry on, `airsweeper.viewer.upgrade` counts events with a `stage` attribute
+of `waiting`, `current`, `applied` or `failed`. The service also logs each stage as
+`database upgrade: <stage>`. For `upgrade_failed`, check the log, roles, free space and migration history,
 then restart. The change and its ledger entry commit together. Remove both settings to
 return to manual upgrades.
 

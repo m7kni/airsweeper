@@ -56,6 +56,39 @@ Select a row to see the source, its version and the evidence for and against. Se
 
 Keep the file on the owner's machine, outside the project and outside any served folder. Use only sources you may keep and display. Anyone with access to this viewer can read suggestions. Backups include the evidence and refusals. Leave sensitive data out of every field, including the reasons. Use `null` for a withheld name and omit all identifying details. The importer cannot detect private text.
 
+You can generate channel suggestions offline from the bundled Ofcom register and
+your own independent comparison evidence. Put checked observations and permitted
+comparison evidence in an owner-only TOML file. For example:
+
+```toml
+[[channels]]
+protocol = "dmr"
+hz = 50000000
+uses = 8
+frames = 24
+signals = {colour_codes = [3], talkgroups = ["EX-GROUP"], utc_hours = [10, 11]}
+
+[[profiles]]
+protocol = "dmr"
+hz = 50000000
+organisation = "EX Lantern Limited"
+source = "Permitted comparison notes"
+signals = {colour_codes = [3], talkgroups = ["EX-GROUP"], utc_hours = [10, 11]}
+```
+
+```sh
+chmod 600 evidence.toml
+python -m airsweeper.suggest_names evidence.toml suggestions.json
+```
+
+Use `--register-dir` for a local register snapshot instead of the bundled one.
+The command does not download data or connect to a database. It writes a new
+private file for the import below. `python -m airsweeper.suggest_names --help`
+describes the evidence fields and when a name can be proposed. Other matches are
+background only. Raw decoded values and optional position are not copied into
+the output, but organisations, sources and reasons are visible to viewer users.
+Review them before import. This workflow was checked with invented evidence.
+
 After [setting up edits](#set-it-up), give the command a UTF-8 JSON file. These examples are invented.
 
 ```json
