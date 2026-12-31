@@ -64,6 +64,39 @@ def test_upgrade_refuses_unsafe_start(
     assert pg.execute("SELECT to_regclass('radio.offline')").fetchone() == (None,)
 
 
+def test_upgrade_rejects_conflicting_column(earlier: World) -> None:
+    pg = earlier.pg
+    pg.execute("ALTER TABLE radio.harvest_job ADD COLUMN last_loaded text")
+    earlier.settings = resolve(load(earlier.config).viewer, earlier.folder)
+    assert _settled(earlier.browser()) == "upgrade_failed", "accepted incompatible queue column"
+    assert (
+        pg.execute("SELECT name FROM radio.migration WHERE name='0105_last-loaded'").fetchall()
+        == []
+    )
+    with pytest.raises(ValueError, match="last_loaded"):
+        listen_search.initialise(pg)
+
+
+def test_upgrade_blocks_edits_until_verified(earlier: World) -> None:
+    pg = earlier.pg
+    # A current ledger alone must not open the gate.
+    listen_search.initialise(pg)
+    earlier.settings = resolve(load(earlier.config).viewer, earlier.folder)
+    body = {"kind": "name", "subject": "sensor::EX-101", "value": "Example"}
+    with pg.transaction():
+        pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+        waiting = earlier.browser()
+        assert waiting.get("/readyz").json()["error"]["code"] == "upgrading"
+        assert waiting.post("/api/v1/changes", json=body).status_code == 503
+    assert _settled(waiting) == "ready"
+    (earlier.folder / "upgrade.dsn").write_text((earlier.folder / "local").read_text())
+    failed = earlier.browser()
+    assert _settled(failed) == "upgrade_failed"
+    assert failed.post("/api/v1/changes", json=body).status_code == 503
+    assert pg.execute("SELECT count(*) FROM viewer.change_set").fetchone() == (0,)
+    assert waiting.post("/api/v1/changes", json=body).status_code == 200
+
+
 def test_upgrade_on_start(earlier: World) -> None:
     """Two viewers on the layout just before the last-load migration."""
     world = earlier
