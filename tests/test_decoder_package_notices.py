@@ -45,11 +45,55 @@ def export(tmp_path: Path, monkeypatch):
         )
         pins[arch] = hashlib.sha256(index.read_bytes()).hexdigest()
     monkeypatch.setattr(notices, "INDEXES", pins)
-    return [str(manifest), "--root", str(tmp_path), "--output", str(tmp_path / "stage")]
+    originals = tmp_path / "originals"
+    locations = {}
+    hashes = {}
+    names = {"toy", *(f"extra-{i}" for i in range(6))}
+    for package in names:
+        name = f"{package}-copyright"
+        locations[name] = {
+            "url": "sample_{arch}.deb",
+            "member": f"usr/share/doc/{package}/copyright",
+            "sha256": {"amd64": "1" * 64, "arm64": "2" * 64},
+        }
+        data = (
+            b"Toy\r\nSee /usr/share/common-licenses/GPL"
+            if package == "toy"
+            else f"Sample {package}\r\n".encode()
+        )
+        hashes[name] = hashlib.sha256(data).hexdigest()
+        if package != "toy":
+            for arch in ("amd64", "arm64"):
+                (originals / arch).mkdir(parents=True, exist_ok=True)
+                (originals / arch / name).write_bytes(data)
+    (tmp_path / "external-notices.json").write_text(json.dumps(locations))
+    (tmp_path / "notice-inputs.json").write_text(json.dumps({"sample": {"external": hashes}}))
+    monkeypatch.setattr(notices, "METADATA", tmp_path)
+    monkeypatch.setattr(notices, "ORIGINALS", names)
+    return [
+        str(manifest),
+        "--root",
+        str(tmp_path),
+        "--originals",
+        str(originals),
+        "--output",
+        str(tmp_path / "stage"),
+    ]
 
 
 def test_stage_both_architectures(export, tmp_path):
+    external = tmp_path / "stage/external"
+    external.mkdir(parents=True)
+    (external / "other").write_bytes(b"fetched earlier")
     notices.main(export)
+    expected = {f"extra-{i}-copyright": f"Sample extra-{i}\r\n".encode() for i in range(6)}
+    expected["toy-copyright"] = b"Toy\r\nSee /usr/share/common-licenses/GPL"
+    assert {f.name: f.read_bytes() for f in external.iterdir()} == {
+        **expected,
+        "other": b"fetched earlier",
+    }
+    notices.main([*export[:-1], str(tmp_path / "repeat")])
+    assert {f.name: f.read_bytes() for f in (tmp_path / "repeat/external").iterdir()} == expected
     for arch in ("amd64", "arm64"):
         result = (tmp_path / "stage" / arch / "toy/copyright").read_bytes()
         assert result.startswith(b"Toy\r\nSee /usr/share/common-licenses/GPL\n\n")
@@ -71,6 +115,13 @@ def test_stage_both_architectures(export, tmp_path):
         "output",
         "source",
         "duplicate",
+        "missing-original",
+        "wrong-original",
+        "linked-original",
+        "existing-original",
+        "external-link",
+        "conflict",
+        "member",
     ],
 )
 def test_reject_changed_export_before_staging(export, tmp_path, change):
@@ -98,8 +149,29 @@ def test_reject_changed_export_before_staging(export, tmp_path, change):
         (tmp_path / "stage/arm64").symlink_to(tmp_path / "outside")
     elif change == "source":
         manifest.write_text(manifest.read_text().replace("toy-src", "other"))
-    else:
+    elif change == "duplicate":
         manifest.write_text('{"format":1,' + manifest.read_text()[1:])
+    elif change == "missing-original":
+        export = export[:3] + export[5:]
+    elif change == "wrong-original":
+        (tmp_path / "originals/arm64/extra-0-copyright").write_bytes(b"wrong")
+    elif change == "linked-original":
+        (tmp_path / "originals/arm64").rename(tmp_path / "outside")
+        (tmp_path / "originals/arm64").symlink_to(tmp_path / "outside")
+    elif change == "existing-original":
+        (tmp_path / "stage/external").mkdir(parents=True)
+        (tmp_path / "stage/external/toy-copyright").write_bytes(b"existing")
+    elif change == "external-link":
+        (tmp_path / "stage").mkdir()
+        (tmp_path / "stage/external").symlink_to(tmp_path)
+    elif change == "conflict":
+        path = tmp_path / "notice-inputs.json"
+        inputs = json.loads(path.read_text())
+        inputs["other"] = {"external": {"toy-copyright": "a" * 64}}
+        path.write_text(json.dumps(inputs))
+    else:
+        path = tmp_path / "external-notices.json"
+        path.write_text(path.read_text().replace("doc/toy", "doc/../toy"))
     with pytest.raises(SystemExit) as error:
         notices.main(export)
     assert error.value.code == 1

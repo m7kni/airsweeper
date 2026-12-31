@@ -12,6 +12,8 @@ INDEXES = {
     "amd64": "baccde3a9616b09d343036cf391b13e61a85ed23c7218d8c4e24e9ca2bae4a33",
     "arm64": "f42bc1560217f1623f182c4bc5d54aa8f7ee0a1df8807988f3538b2921d2d03a",
 }
+METADATA = Path(__file__).resolve().parents[1] / "deploy/decoder-sources/notices"
+ORIGINALS = {"direwolf", "ffmpeg", "fldigi", "gnuradio", "js8call", "libcodec2-1.2", "libmp3lame0"}
 SHARE = Path("opt/decoders/root/usr/share")
 COMMON = SHARE / "common-licenses"
 LINKS = {
@@ -108,6 +110,57 @@ def _packages(raw: bytes) -> dict:
     return packages
 
 
+def _pins() -> dict[str, str]:
+    locations = json.loads(_read(METADATA / "external-notices.json"), object_pairs_hook=_unique)
+    inputs = json.loads(_read(METADATA / "notice-inputs.json"), object_pairs_hook=_unique)
+    pins = {}
+    for name, row in locations.items():
+        if "{arch}" not in row["url"] or not row["url"].endswith(".deb"):
+            continue
+        package = name.removesuffix("-copyright")
+        if (
+            package not in ORIGINALS
+            or name != f"{package}-copyright"
+            or row["member"] != f"usr/share/doc/{package}/copyright"
+            or row["sha256"].keys() != INDEXES.keys()
+        ):
+            raise ValueError("invalid package notice location")
+        hashes = {item["external"][name] for item in inputs.values() if name in item["external"]}
+        if len(hashes) != 1 or not re.fullmatch("[a-f0-9]{64}", digest := hashes.pop()):
+            raise ValueError(f"missing or conflicting pin for {name}")
+        pins[package] = digest
+    if pins.keys() != ORIGINALS:
+        raise ValueError("incomplete package notice locations")
+    return pins
+
+
+def _originals(staged: dict[Path, tuple[bytes, bytes]], extra: Path | None) -> dict[str, bytes]:
+    # Moved executables can lack their own documentation directory. Only accept
+    # another package's original if its entire file matches the notice pin.
+    by_hash = {
+        (path.parts[0], hashlib.sha256(data).hexdigest()): data
+        for path, (data, _) in staged.items()
+    }
+    result = {}
+    missing = []
+    for package, digest in _pins().items():
+        name = f"{package}-copyright"
+        for arch in INDEXES:
+            data = by_hash.get((arch, digest))
+            if data is None:
+                if extra is None:
+                    missing.append(f"{arch}/{name}")
+                    continue
+                if extra.is_symlink() or (extra / arch).is_symlink():
+                    raise ValueError("invalid originals directory")
+                data = _read(extra / arch / name, digest)
+            if result.setdefault(name, data) != data:
+                raise ValueError(f"architecture mismatch for {name}")
+    if missing:
+        raise ValueError("supply --originals for " + ", ".join(missing))
+    return result
+
+
 def _project(root: Path, arch: str, packages: dict) -> dict[Path, tuple[bytes, bytes]]:
     files = _verified(root, arch)
     if _packages(files[Path("opt/decoders/manifest.json")]) != packages:
@@ -137,6 +190,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument(
+        "--originals", type=Path, help="additional extracted text files: <arch>/<package>-copyright"
+    )
+    parser.add_argument(
         "--output", type=Path, required=True, help="staging directory without architecture folders"
     )
     args = parser.parse_args(argv)
@@ -149,7 +205,15 @@ def main(argv: list[str] | None = None) -> None:
             staged.update(_project(args.root, arch, packages))
             if os.path.lexists(args.output / arch):
                 raise ValueError("architecture directory already exists")
+        originals = _originals(staged, args.originals)
+        external = args.output / "external"
+        if external.is_symlink() or any(os.path.lexists(external / name) for name in originals):
+            raise ValueError("invalid or occupied external notice destination")
         args.output.mkdir(exist_ok=True)
+        external.mkdir(exist_ok=True)
+        for name, data in sorted(originals.items()):
+            with (external / name).open("xb") as out:
+                out.write(data)
         for arch in INDEXES:
             (args.output / arch).mkdir()
         for path, content in sorted(staged.items()):
@@ -161,7 +225,7 @@ def main(argv: list[str] | None = None) -> None:
         parser.exit(1, f"package notices: {exc}\n")
     except OSError, KeyError, AttributeError, TypeError:
         parser.exit(1, "invalid or missing notice input or output\n")
-    print(f"staged {len(staged)} package notices")
+    print(f"staged {len(staged)} package notices and {len(originals)} original notices")
 
 
 if __name__ == "__main__":
