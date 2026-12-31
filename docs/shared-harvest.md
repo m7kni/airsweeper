@@ -78,7 +78,8 @@ docker compose up -d --wait viewer
 ```
 
 Check that `loaded` equals `total` and no errors remain. The one-off
-migration creates the viewer's own tables.
+migration creates the viewer's own tables. See how the [search loader handles
+text](listen.md#search-a-private-copy) when copying results to PostgreSQL.
 Open [Messages](http://127.0.0.1:8090/#/messages?type=pocsag) and choose a
 pager row to see its checks. The viewer uses a separate read-only login.
 Keep the port on this computer. Anyone who can reach it can read the results.
