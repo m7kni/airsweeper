@@ -1,4 +1,6 @@
 # Empirical pulse and gap durations in microseconds, not a protocol identification.
+bits = 24
+repeats = 3
 high = 240
 short = 278
 long = 636

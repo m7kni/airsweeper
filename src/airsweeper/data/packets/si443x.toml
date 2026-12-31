@@ -6,3 +6,8 @@ baud = 9600
 alternate_baud = 4800
 tolerance = 0.01
 widths_hz = [55000, 170000]
+
+[body]
+length_octet = 4
+extra_octets = 7
+check = "UMTS"

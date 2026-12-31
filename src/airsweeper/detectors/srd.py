@@ -42,6 +42,7 @@ from airsweeper.candidates import merge_spans
 from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.base import Context, SliceSubject
 from airsweeper.framing import (
+    PacketBody,
     burst_gate,
     crc8,
     crc16,
@@ -49,6 +50,7 @@ from airsweeper.framing import (
     fsk_discrim,
     manchester,
     ook_slice,
+    private_field,
     reflected_crc,
 )
 from airsweeper.framing import clock_fit as _packet_period
@@ -308,6 +310,13 @@ class _Mode:
     def packaged(cls, key: str) -> Self:
         path = files("airsweeper").joinpath(f"data/packets/{key}.toml")
         rule = tomllib.loads(path.read_text(encoding="utf-8"))
+        for field_name in ("sequence_bits", "counter_bits", "next_bits"):
+            if field_name in rule:
+                rule[field_name] = tuple(rule[field_name])
+        if "body" in rule:
+            rule["body"] = PacketBody(**rule["body"])
+        if "framing" in rule:
+            rule["framing"] = CCFraming.compile(rule["framing"])
         low, high = rule.pop("widths_hz")
         return cls(type=key, widths_hz=(low, high), **rule)
 
@@ -320,6 +329,8 @@ class _TelemetryMode(_Mode):
     carrier_s: float
     carrier_chips: int
     preamble_pairs: int
+    sequence_bits: tuple[int, int]
+    body: PacketBody
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,6 +351,9 @@ class _Pattern(_SyncMode):
     preamble_errors: int
     max_offset_hz: int
     frame_bits: int
+    carry_bit: int
+    counter_bits: tuple[int, int]
+    next_bits: tuple[int, int]
 
     @property
     def symbols(self) -> int:
@@ -352,13 +366,13 @@ class _Sum8(_SyncMode):
     filter_hz: int
     min_transitions: int
     min_contrast: float
-    octets: int
+    body: PacketBody
 
 
 @dataclass(frozen=True, slots=True)
 class _HopMode(_SyncMode):
     preamble_errors: int
-    octets: int
+    body: PacketBody
     tone_hz: int
     listen_pad_s: float
     margin_hz: int
@@ -376,7 +390,18 @@ class _Alternating(_SyncMode):
 
 
 @dataclass(frozen=True, slots=True)
-class _DualRate(_Alternating):
+class _ModeA(_Alternating):
+    sync_errors: int
+    single_block_preamble: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Radio(_Alternating):
+    body: PacketBody
+
+
+@dataclass(frozen=True, slots=True)
+class _DualRate(_Radio):
     alternate_baud: float
 
 
@@ -386,56 +411,65 @@ class _Paired(_Mode):
     preamble: int
     min_transitions: int
     prefix_bits: int
-    size_octet: int
+    body: PacketBody
 
     @property
     def symbols(self) -> int:
-        return self.preamble + self.prefix_bits + 8 * (1 + self.size_octet)
+        return self.preamble + self.prefix_bits + 8 * self.body.octets
 
 
 @dataclass(frozen=True, slots=True)
-class _SplitMode(_Mode):
+class CCFraming:
+    """Repeated, unknown sync and a length-prefixed body on either CC clock."""
+
     preamble: int
     min_transitions: int
     max_offset_hz: int
     sync_word_bits: int
+    body: PacketBody
+
+    @classmethod
+    def compile(cls, table: dict) -> Self:
+        return cls(body=PacketBody(**table.pop("body")), **table)
+
+
+@dataclass(frozen=True, slots=True)
+class _SplitMode(_Mode):
+    framing: CCFraming
     split_width_hz: int
     split_rate_hz: int
 
 
 CC_FAST = _SplitMode.packaged("cc-76800")
-E9CA = _Alternating.packaged("e9ca")
-MODE_N_A = _Alternating.packaged("mbus-2400")
+E9CA = _Radio.packaged("e9ca")
+MODE_N_A = _ModeA.packaged("mbus-2400")
 PAIRED = _Paired.packaged("paired-fsk")
-PAIRED_SIZE = _bits(f"{PAIRED.size_octet:08b}")
+PAIRED_SIZE = _bits(f"{PAIRED.body.octets - 1:08b}")
 SUM8 = _Sum8.packaged("paired-2400")
-SUM8_SYNC = SUM8.marker
 PATTERN = _Pattern.packaged("fsk-2504")
-PATTERN_SYNC = PATTERN.marker
-
-
-PACKETS = (
-    "ramses2",
-    "toyota-tpms",
-    "si443x",
-    "telemetry-crc8",
-    "e9ca",
-    "paired-fsk",
-    "paired-2400",
-    "cc-76800",
-    "fsk-2504",
-    "mbus-n-b",
-    "fhss-23000",
-    "mbus-2400",
-    "v23-kermit",
-    "manchester-7812",
-)
 HOPPER = _HopMode.packaged("fhss-23000")
 HOP_PREFIX = np.concatenate([_bits("10" * (HOPPER.preamble // 2)), HOPPER.marker])
 MODE_N_B = _DualRate.packaged("mbus-n-b")
 SI443X = _DualRate.packaged("si443x")
 TELEMETRY = _TelemetryMode.packaged("telemetry-crc8")
 TELEMETRY_PREFIX = _bits("0" * TELEMETRY.carrier_chips + "10" * TELEMETRY.preamble_pairs)
+
+PACKETS = (
+    "ramses2",
+    "toyota-tpms",
+    SI443X.type,
+    TELEMETRY.type,
+    E9CA.type,
+    PAIRED.type,
+    SUM8.type,
+    CC_FAST.type,
+    PATTERN.type,
+    MODE_N_B.type,
+    HOPPER.type,
+    MODE_N_A.type,
+    "v23-kermit",
+    "manchester-7812",
+)
 R2 = _Mode("R2", "zwave", 40_000, 0.01, (40_000, 170_000))
 MODES = (
     E9CA,
@@ -784,9 +818,11 @@ def _si443x(bits: Bits, baud: float) -> Iterator[_Frame]:
     # A short sync and a 16-bit check alone are too easy to find in a long recording.
     for first, _, at in SI443X.starts(bits):
         data = _pack(bits[at:])
-        if len(data) < 7:
+        layout = SI443X.body
+        assert layout.length_octet is not None
+        if len(data) < layout.extra_octets:
             continue
-        candidates = [("length", 5 + data[4])]
+        candidates = [("length", layout.extra_octets - 2 + data[layout.length_octet])]
         if baud == SI443X.alternate_baud:
             if data[0] >= 4:
                 candidates.append(("no-header", 1 + data[0]))
@@ -795,9 +831,9 @@ def _si443x(bits: Bits, baud: float) -> Iterator[_Frame]:
             if end + 2 > len(data):
                 continue
             frame = data[: end + 2]
-            if _has_transitions(data[:end]) and crc_check(frame, 0x8005, 0):
+            if _has_transitions(data[:end]) and layout.agrees(frame):
                 yield _Frame(
-                    "si443x",
+                    SI443X.type,
                     variant,
                     True,
                     size=end,
@@ -810,21 +846,17 @@ def _si443x(bits: Bits, baud: float) -> Iterator[_Frame]:
 def _telemetry(bits: Bits) -> Iterator[_Frame]:
     # A sustained low tone ends at the first Manchester pair.
     for at in _find(bits, TELEMETRY_PREFIX, 0):
-        decoded = manchester(bits[at : at + 144], chip=0)
-        if decoded.size != 72:
-            continue
-        data = _pack(decoded)
-        if data[0] not in (0xAA, 0x55):
-            continue
-        if reflected_crc(data[1:8], 0x8C) == data[8]:
+        layout = TELEMETRY.body
+        data = layout.unpack(bits[at:])
+        if data and data[0] in (0xAA, 0x55) and layout.agrees(data):
             yield _Frame(
-                "telemetry-crc8",
-                "MAXIM-DOW",
+                TELEMETRY.type,
+                layout.check,
                 True,
                 size=11,
-                wire=data[1:9],
+                wire=data[layout.check_start :],
                 onset=at - TELEMETRY_PREFIX.size,
-                sequence=data[3] >> 3 & 7,
+                sequence=private_field(data, TELEMETRY.sequence_bits),
             )
 
 
@@ -847,20 +879,6 @@ def _manchester(bits: Bits) -> Iterator[_Frame]:
             yield _Frame("manchester-7812", "CRC-8", True, size=size, wire=data, onset=start)
 
 
-def _cc_packet(bits: Bits) -> bytes | None:
-    """TI variable length frame with PN9 whitening and CRC-16/CMS."""
-    if bits.size < 32:
-        return None
-    length = int(np.packbits(bits[:8])[0]) ^ 255
-    count = 8 * (length + 3)
-    if not length or count > bits.size:
-        return None
-    # PN9 sends the low bit of the register first within each byte.
-    mask = _whitening(count).reshape(-1, 8)[:, ::-1].ravel()
-    data = _pack(bits[:count] ^ mask)
-    return data if crc16(data, 0x8005, 0xFFFF) == 0 else None
-
-
 def _training(bits: NDArray, sync: int) -> int:
     """Include the alternating training symbols ahead of a sync word."""
     while sync > 1 and bits[sync - 1] != bits[sync - 2]:
@@ -870,44 +888,49 @@ def _training(bits: NDArray, sync: int) -> int:
 
 def _e9ca(bits: Bits) -> Iterator[_Frame]:
     for _, sync, at in E9CA.starts(bits):
-        if data := _cc_packet(bits[at:]):
+        if (data := E9CA.body.unpack(bits[at:])) and E9CA.body.agrees(data):
             yield _Frame(
                 E9CA.type, "PN9", True, size=data[0], wire=data, onset=_training(bits, sync)
             )
 
 
-def _cc_fast(values: Floats, power: Floats) -> Iterator[_Frame]:
+def _cc_fast(values: Floats, power: Floats, rule: CCFraming) -> Iterator[_Frame]:
     """Find a repeated sync word without assuming or keeping its value."""
     bits = values > 0
-    word = CC_FAST.sync_word_bits
-    lead_bits = CC_FAST.preamble
+    word = rule.sync_word_bits
+    lead_bits = rule.preamble
     different = np.cumsum(np.r_[0, bits[word:] != bits[:-word]])
     edges = np.cumsum(np.r_[0, bits[1:] != bits[:-1]])
     starts = np.flatnonzero(different[word:] == different[:-word])
     starts = starts[(starts >= lead_bits) & (starts + 2 * word + 32 <= bits.size)]
     pending = []
-    for start in starts[edges[starts - 1] - edges[starts - lead_bits] >= CC_FAST.min_transitions]:
+    for start in starts[edges[starts - 1] - edges[starts - lead_bits] >= rule.min_transitions]:
         # An alternating preamble and a steady tone also repeat every 16 bits.
         if edges[start + word - 1] - edges[start] in (0, word - 1):
             continue
         lead = values[start - lead_bits : start]
         offset = float(lead.mean())
         if (
-            abs(offset) > CC_FAST.max_offset_hz
-            or np.count_nonzero(np.diff(lead > offset)) < CC_FAST.min_transitions
+            abs(offset) > rule.max_offset_hz
+            or np.count_nonzero(np.diff(lead > offset)) < rule.min_transitions
         ):
             continue
         body = start + 2 * word
-        if data := _cc_packet((values[body:] > offset).astype(np.uint8)):
+        if (data := rule.body.unpack(values[body:] > offset)) and rule.body.agrees(data):
             length = data[0]
             # A damaged length can select a shorter packet with a chance
             # checksum inside a longer transmission. Check for the falling edge.
-            end = body + 8 * (length + 3)
+            end = body + 8 * len(data)
             edge = end + 7 > power.size or (
                 power[end + 1 : end + 7].mean() <= 0.70 * power[end - 24 : end].mean()
             )
             frame = _Frame(
-                "cc-76800", "CMS", True, size=length, wire=data, onset=_training(bits, int(start))
+                CC_FAST.type,
+                rule.body.check,
+                True,
+                size=length,
+                wire=data,
+                onset=_training(bits, int(start)),
             )
             pending.append((frame, end, edge))
     # A following checked preamble can replace the falling edge on a continuous carrier.
@@ -921,8 +944,8 @@ def _cc_fast(values: Floats, power: Floats) -> Iterator[_Frame]:
 def _pattern(values: Floats) -> Iterator[_Frame]:
     """A 128-bit pattern has three redundant bits but no known checksum."""
     bits = (values > 0).astype(np.uint8)
-    for stop in _find(bits, PATTERN_SYNC, 0):
-        start = stop - PATTERN_SYNC.size
+    for stop in _find(bits, PATTERN.marker, 0):
+        start = stop - PATTERN.marker.size
         first = start - PATTERN.preamble
         frame = bits[start : start + PATTERN.frame_bits]
         if first < 0 or frame.size < PATTERN.frame_bits:
@@ -933,8 +956,12 @@ def _pattern(values: Floats) -> Iterator[_Frame]:
         if errors > PATTERN.preamble_errors:
             continue
         # Only the relationship between the three fields is retained.
-        low = 2 * int(frame[26]) + int(frame[27])
-        if frame[23] == (low == 3) and 2 * int(frame[30]) + int(frame[31]) == (low + 1) % 4:
+        data = _pack(frame)
+        low = private_field(data, PATTERN.counter_bits)
+        if (
+            frame[PATTERN.carry_bit] == (low == 3)
+            and private_field(data, PATTERN.next_bits) == (low + 1) % 4
+        ):
             yield _Frame(
                 PATTERN.type, PATTERN.sync, False, plain=True, size=PATTERN.frame_bits // 8
             )
@@ -942,33 +969,30 @@ def _pattern(values: Floats) -> Iterator[_Frame]:
 
 def _sum8(values: Floats) -> Iterator[_Frame]:
     bits = (values > 0).astype(np.uint8)
-    for at in _find(bits, SUM8_SYNC, 0):
-        first = at - SUM8_SYNC.size - SUM8.preamble
-        end = at + SUM8.octets * 8
-        if first < 0 or end > bits.size:
+    for at in _find(bits, SUM8.marker, 0):
+        first = at - SUM8.marker.size - SUM8.preamble
+        if first < 0:
             continue
         if np.count_nonzero(np.diff(bits[first : first + SUM8.preamble])) < SUM8.min_transitions:
             continue
         if np.abs(values[first:at]).mean() < SUM8.min_contrast:
             continue
-        body = _pack(bits[at:end])
-        payload = body[:-1]
-        if len(set(payload)) > 1 and sum(payload) % 256 == body[-1]:
-            yield _Frame(SUM8.type, "sum8", True, size=SUM8.octets, wire=body, onset=first)
+        body = SUM8.body.unpack(bits[at:])
+        if body and len(set(body[:-1])) > 1 and SUM8.body.agrees(body):
+            yield _Frame(SUM8.type, SUM8.body.check, True, size=len(body), wire=body, onset=first)
 
 
 def _mode_n_b(bits: Bits) -> Iterator[_Frame]:
     for first, _, at in MODE_N_B.starts(bits):
-        if at + 96 > bits.size:
-            continue
-        size = 1 + int(np.packbits(bits[at : at + 8])[0])
-        if at + size * 8 <= bits.size and _format_b_good(_pack(bits[at : at + size * 8])):
+        data = MODE_N_B.body.unpack(bits[at:])
+        if data and _format_b_good(data):
+            size = len(data)
             blocks = 1 if size <= 128 else 2
             yield _Frame(
-                "mbus-n-b",
+                MODE_N_B.type,
                 "B",
                 True,
-                wire=_pack(bits[at : at + size * 8]),
+                wire=data,
                 onset=first,
                 size=size,
                 blocks=blocks,
@@ -977,13 +1001,14 @@ def _mode_n_b(bits: Bits) -> Iterator[_Frame]:
 
 
 def _hopper_packet(bits: Bits) -> bool:
-    packet = _pack(bits)
-    # The four header bytes are outside the check. The last holds the size.
+    layout = HOPPER.body
+    packet = layout.unpack(bits)
+    # The last octet outside the check holds the size.
     return (
-        len(packet) == HOPPER.octets
-        and packet[3] == HOPPER.octets
-        and _has_transitions(packet[4:-2])
-        and reflected_crc(packet[4:-2], 0xA001) == int.from_bytes(packet[-2:], "little")
+        packet is not None
+        and packet[layout.check_start - 1] == layout.octets
+        and _has_transitions(packet[layout.check_start : -2])
+        and layout.agrees(packet)
     )
 
 
@@ -991,7 +1016,7 @@ def _hopper(burst: _Burst, rate_hz: int, mode: _Mode) -> tuple[_Frame, float] | 
     """Lock to the preamble and hold the clock across the long low tone."""
     nominal = rate_hz / mode.baud
     symbols_in_burst = burst.iq.size / nominal
-    count = HOP_PREFIX.size + 8 * HOPPER.octets
+    count = HOP_PREFIX.size + 8 * HOPPER.body.octets
     if (
         not (count - 1) / (1 + mode.tolerance)
         <= symbols_in_burst
@@ -1043,28 +1068,33 @@ def _hopper(burst: _Burst, rate_hz: int, mode: _Mode) -> tuple[_Frame, float] | 
                 continue
             body = symbols[prefix.size :]
             bits = (body > 0).astype(np.uint8)
-            if _hopper_packet(bits):
-                return _Frame(
-                    HOPPER.type, "ARC", True, size=HOPPER.octets, wire=_pack(bits)[4:]
-                ), rate_hz / period
             # Average only the sparse section. Preserve isolated, strong high
             # symbols and leave the header, early data and CRC untouched.
             quiet = slice(56, -16)
-            if width == 1.0 and bits[quiet].mean() <= 0.12:
+            if not _hopper_packet(bits):
+                if width != 1.0 or bits[quiet].mean() > 0.12:
+                    continue
                 floor = np.median(high[start + grid[prefix.size :][quiet]])
                 bits[quiet] = (ndimage.uniform_filter1d(body[quiet], 9) > 0) | (
                     body[quiet] > 12 * floor
                 )
-                if _hopper_packet(bits):
-                    return _Frame(
-                        HOPPER.type, "ARC", True, size=HOPPER.octets, wire=_pack(bits)[4:]
-                    ), rate_hz / period
+                if not _hopper_packet(bits):
+                    continue
+            layout = HOPPER.body
+            return _Frame(
+                HOPPER.type,
+                layout.check,
+                True,
+                size=layout.octets,
+                wire=_pack(bits)[layout.check_start :],
+            ), rate_hz / period
     return None
 
 
 def _mbus_2400(bits: Bits) -> Iterator[_Frame]:
-    for _, sync, at in MODE_N_A.starts(bits, errors=1):
-        long_lead = sync >= 24 and (np.diff(bits[sync - 24 : sync]) != 0).all()
+    lead = MODE_N_A.single_block_preamble
+    for _, sync, at in MODE_N_A.starts(bits, errors=MODE_N_A.sync_errors):
+        long_lead = sync >= lead and (np.diff(bits[sync - lead : sync]) != 0).all()
         data = _pack(bits[at : at + 8 * 300])
         if len(data) < 12 or data[0] < 9 or not _mbus_good(data[:12]):
             continue
@@ -1080,7 +1110,7 @@ def _mbus_2400(bits: Bits) -> Iterator[_Frame]:
         if not long_lead and good < 2:
             continue
         yield _Frame(
-            "mbus-2400",
+            MODE_N_A.type,
             "A",
             True,
             wire=data,
@@ -1131,8 +1161,8 @@ def _paired(bits: Bits) -> Iterator[_Frame]:
         changes = np.count_nonzero(np.diff(bits[start : start + PAIRED.preamble]))
         if changes < PAIRED.min_transitions:
             continue
-        packet = _pack(bits[after - 8 : end])
-        if crc_check(packet, 0x1021, 0xFFFF, order="little"):
+        packet = PAIRED.body.unpack(bits[after - 8 : end])
+        if packet and PAIRED.body.agrees(packet):
             yield _Frame(PAIRED.type, "IBM-3740", True, size=len(packet), wire=packet, onset=start)
 
 
@@ -1207,7 +1237,7 @@ def _fixed(
     power = None
     fit = None
     if mode.name == "Sum8":
-        symbols = SUM8.preamble + SUM8_SYNC.size + 8 * SUM8.octets
+        symbols = SUM8.preamble + SUM8.marker.size + 8 * SUM8.body.octets
         if rate_hz < 160_000 or burst.iq.size < (symbols - 1) * nominal / (1 + mode.tolerance):
             return
         # Reject signals between the widely spaced tones before integration.
@@ -1302,7 +1332,7 @@ def _fixed(
         at = np.arange(phase * period, track.size, period).astype(int)
         at = at[at < track.size]
         if power is not None:
-            if hits := list(_cc_fast(track[at], power[at])):
+            if hits := list(_cc_fast(track[at], power[at], CC_FAST.framing)):
                 for frame in hits:
                     yield frame, rate_hz / period
                 return
