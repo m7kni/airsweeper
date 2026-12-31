@@ -19,11 +19,51 @@ from uuid import uuid4
 import numpy as np
 
 from airsweeper import sigmf
-from airsweeper.sources.base import SourceError
+from airsweeper.sources.base import RadioInfo, SourceError
 from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession, applied_config
 
 DEFAULT_PRE_TRIGGER_S = 30
 DEFAULT_MAX_BYTES = 512_000_000
+_BLOCK_SAMPLES = 16384
+
+
+def _decode(raw: np.ndarray, format_: str, scale: float) -> np.ndarray:
+    # Match SigMF Reader's float32 multiplication, including non-standard scales.
+    values = raw.astype("<f4")
+    if format_ == "cu8":
+        values -= 127.5
+    values *= 1.0 / scale
+    return values
+
+
+def _encode(iq: np.ndarray, format_: str, scale: float) -> np.ndarray | None:
+    """Return integers only if reading them back reproduces every float bit."""
+    dtype = sigmf.DTYPES[format_]
+    bounds = np.iinfo(dtype.str)
+    with np.errstate(over="ignore", invalid="ignore"):
+        values = iq.view("<f4") * scale
+        if format_ == "cu8":
+            values += 127.5
+        np.rint(values, out=values)
+    if not (values.min() >= bounds.min and values.max() <= bounds.max):
+        return None
+    raw = values.astype(dtype)
+    decoded = _decode(raw, format_, scale)
+    return raw if np.array_equal(decoded.view("<u4"), iq.view("<u4")) else None
+
+
+def _expand(out: BinaryIO, format_: str, scale: float) -> None:
+    """Widen the exact prefix backwards in place, never holding a second clip."""
+    dtype = sigmf.DTYPES[format_]
+    remaining = out.tell() // dtype.itemsize
+    while remaining:
+        count = min(remaining, 2 * _BLOCK_SAMPLES)
+        remaining -= count
+        out.seek(remaining * dtype.itemsize)
+        raw = np.frombuffer(out.read(count * dtype.itemsize), dtype, count=count)
+        out.seek(remaining * 4)
+        out.write(memoryview(_decode(raw, format_, scale)).cast("B"))
+    out.seek(0, os.SEEK_END)
 
 
 class RecordingSession(Iterator[IQChunk]):
@@ -54,6 +94,8 @@ class RecordingSession(Iterator[IQChunk]):
         capacity = round(min(max_bytes // 8, pre_trigger_s * config.rate_hz))
         self._ring = np.empty(capacity, dtype="<c8")
         self._stream = stream
+        # Only unprocessed streams with a receiver declaration can opt in.
+        self._native: RadioInfo | None = getattr(stream, "native_info", None)
         self._config = applied_config(stream, config)
         self._epoch = epoch.astimezone(UTC)
         self._synthetic = synthetic
@@ -122,7 +164,7 @@ class RecordingSession(Iterator[IQChunk]):
                 self._first = chunk.first
             iq = np.ascontiguousarray(chunk.iq, dtype="<c8")
             if self._out is not None:
-                self._out.write(memoryview(iq).cast("B"))
+                self._write(self._out, iq)
             size = self._ring.size
             if size:
                 tail = iq[-size:]
@@ -136,6 +178,18 @@ class RecordingSession(Iterator[IQChunk]):
         except SourceError, OSError, ValueError, MemoryError:
             self.abort()
             raise
+
+    def _write(self, out: BinaryIO, iq: np.ndarray) -> None:
+        for start in range(0, iq.size, _BLOCK_SAMPLES):
+            block = iq[start : start + _BLOCK_SAMPLES]
+            if self._format != "cf32_le":
+                raw = _encode(block, self._format, self._scale)
+                if raw is not None:
+                    out.write(memoryview(raw).cast("B"))
+                    continue
+                _expand(out, self._format, self._scale)
+                self._format, self._scale = "cf32_le", 1.0
+            out.write(memoryview(block).cast("B"))
 
     def abort(self) -> None:
         """Keep the partial file but never publish it as a successful gap-free clip."""
@@ -152,17 +206,28 @@ class RecordingSession(Iterator[IQChunk]):
         self._first = self._end - self._held
         # The first sample time may not be known until the next read.
         self._part = folder / f"{uuid4().hex}.part"
-        out = self._part.open("xb")
+        self._format, self._scale = "cf32_le", 1.0
+        info = self._native
+        if info is not None and info.format in ("ci16_le", "ci8", "cu8"):
+            self._format = info.format
+            self._scale = info.full_scale or sigmf.FULL_SCALE[info.format]
+        out = self._part.open("x+b")
         try:
             if self._held:
                 index = self._first % self._ring.size
                 split = min(self._ring.size - index, self._held)
-                out.write(memoryview(self._ring[index : index + split]).cast("B"))
-                out.write(memoryview(self._ring[: self._held - split]).cast("B"))
+                self._write(out, self._ring[index : index + split])
+                self._write(out, self._ring[: self._held - split])
         except OSError, ValueError, MemoryError:
             out.close()
             raise
         self._out = out
+
+    def active_part(self) -> tuple[Path, int]:
+        """Return the staging path and borrowed descriptor until stop or abort."""
+        if self._out is None:
+            raise SourceError("not recording")
+        return self._part, self._out.fileno()
 
     def stop_recording(self) -> sigmf.Meta | None:
         """Publish the pair and keep reading. An empty clip leaves no files."""
@@ -185,7 +250,8 @@ class RecordingSession(Iterator[IQChunk]):
         reductions = self._config.reductions
         meta = sigmf.Meta(
             name=data.stem,
-            format="cf32_le",
+            format=self._format,
+            full_scale=self._scale,
             rate_hz=self._config.rate_hz,
             centre_hz=self._config.centre_hz,
             samples=samples,

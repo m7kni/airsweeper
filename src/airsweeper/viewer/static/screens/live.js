@@ -2,7 +2,7 @@ import { link } from "../core/address.js";
 import { get, send } from "../core/api.js";
 import { $, h } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
-import { mhz, seconds } from "../core/format.js";
+import { count, mhz, seconds } from "../core/format.js";
 import { anchor, button, field, note } from "../core/parts.js";
 import { active, channel, processing, refresh, watch } from "../core/recording-strip.js";
 import { full } from "../core/time.js";
@@ -290,6 +290,7 @@ function live(view, ctx) {
         recordings.length > 0 && one.processing.length === recordings.length && one.processing.every((part) => part.state === "done"));
       detail.replaceChildren(h("h2", {}, `Processing: ${one.radio} · ${one.state}`),
         h("p", {}, `${channel(one)} · ${full(one.began || one.asked)} · ${seconds(one.recorded_s)} `, one.reason),
+        saved && h("p", {}, `Dropped samples: ${Number.isInteger(one.dropped) && one.dropped >= 0 ? count(one.dropped) : "not counted"}`),
         one.save_note ? h("p", {}, one.save_note) : "",
         h("p", {}, parts.join(" · ")),
         ...recordings.map((recording, i) => anchor(`See items from recording ${i + 1}`, link("search", { filters: { recording } }))),
