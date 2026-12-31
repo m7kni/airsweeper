@@ -9,8 +9,6 @@ x-app: &app
   environment:
     OPENBLAS_NUM_THREADS: "1"
     OMP_NUM_THREADS: "1"
-  labels: &manual-update
-    com.centurylinklabs.watchtower.enable: "false"
   stop_grace_period: 30s
 
 services:
@@ -73,7 +71,8 @@ services:
     extends:
       file: ../../docs/viewer/compose.example.yml
       service: viewer
-    labels: *manual-update
+    labels: &updates
+      com.centurylinklabs.watchtower.enable: "${AIRSWEEPER_WATCHTOWER_ENABLE:-false}"
     env_file: !override []
     volumes:
       - {type: bind, source: ./config/viewer, target: /etc/airsweeper, read_only: true, bind: {create_host_path: false}}
@@ -83,6 +82,7 @@ services:
     <<: *app
     profiles: [load]
     restart: unless-stopped
+    labels: *updates
     command: [listen, sync, --dsn-file, /run/secrets/loader.dsn, --database, /results/listen.db, --loop, "60"]
     volumes:
       - {type: bind, source: ./config/loader/loader.dsn, target: /run/secrets/loader.dsn, read_only: true, bind: {create_host_path: false}}
