@@ -43,17 +43,18 @@ def condition(asked: Rule) -> Rule:
     return result
 
 
-def _edges(monthly: bool, query: str) -> str:
+def _edges(monthly: bool, query: str, *, frames: bool = True, **parts: str) -> str:
     """Seek each branch separately as in paging.times, not a sort of the event view."""
     if not monthly:
-        return query.format(source="event", scope="")
+        return query.format(source="event", scope="", **parts)
     return " UNION ALL ".join(
-        f"({query.format(source=table, scope=scope)})"
+        f"({query.format(source=table, scope=scope, **parts)})"
         for table, scope in (
             ("radio.hot_event", "AND kind<>'frame'"),
             ("radio.frame", ""),
             ("radio.archived_fact", ""),
         )
+        if frames or table != "radio.frame"
     )
 
 
@@ -114,6 +115,53 @@ def _rare_days(monthly: bool) -> str:
             SELECT protocol_id,t,lag(t,3) OVER (PARTITION BY protocol_id ORDER BY t) AS third
             FROM days WHERE isfinite(t)) occupied
             WHERE third IS NULL OR third<t-interval '30 days'),"""
+
+
+def _daily_hits(monthly: bool, where: str, compiled: match.Match) -> str:
+    """Apply the entire search before taking the first instant from each branch."""
+    edges = _edges(
+        monthly,
+        """SELECT e.id,e.t,e.kind,e.freq_hz,e.event_key AS key,r.uid AS recording
+        FROM {source} e CROSS JOIN LATERAL (
+            SELECT * FROM recording WHERE id=e.recording_id OFFSET 0) r
+        LEFT JOIN LATERAL (SELECT * FROM call WHERE event_id=e.id OFFSET 0) c ON true
+        WHERE e.protocol_id>=d.protocol_id AND e.protocol_id<=d.protocol_id
+            AND e.t>=d.t AND e.t<d.t+1 {scope} AND {where}
+        ORDER BY e.protocol_id,e.t FETCH FIRST ROW WITH TIES""",
+        # With implicit kinds an edit or word can bring a frame back.
+        frames=bool(
+            not compiled.kinds or "frame" in compiled.kinds or compiled.edits or compiled.terms
+        ),
+        where=where,
+    )
+    return f"""SELECT hit.*,p.name AS protocol FROM rare d JOIN protocol p ON p.id=d.protocol_id
+        CROSS JOIN LATERAL (SELECT * FROM ({edges}) firsts ORDER BY t,id LIMIT 1) hit"""
+
+
+# A reception choice, a replacement or an earlier import cannot make a second
+# day. Keep the representative anchored for relinking, not for regrouping.
+_DAILY = """units AS MATERIALIZED (
+        SELECT DISTINCT ON (protocol,t::date) *,id AS unit FROM hits ORDER BY protocol,t::date,t,id),
+    refs AS MATERIALIZED (SELECT unit,id,'rare:'||jsonb_build_array(protocol,t::date)::text AS ref FROM units)"""
+
+
+async def _upgrade_rare(conn: AsyncConnection, follow: UUID) -> None:
+    """Seed once from the direct item receipts kept by older viewers."""
+    marker = await conn.execute(
+        """INSERT INTO viewer.alert_key(follow,ref) VALUES (%s,'rare:daily')
+        ON CONFLICT DO NOTHING RETURNING follow""",
+        (follow,),
+    )
+    if not await marker.fetchone():
+        return
+    await conn.execute(
+        """INSERT INTO viewer.alert_key(follow,ref)
+        SELECT DISTINCT k.follow,'rare:'||jsonb_build_array(i.protocol,i.t::date)::text
+        FROM viewer.alert_key k JOIN viewer.item i
+            ON i.key=left(k.ref,-36) AND i.recording::text=right(k.ref,36)
+        WHERE k.follow=%(follow)s AND i.protocol<>'unknown' ON CONFLICT DO NOTHING""",
+        {"follow": follow},
+    )
 
 
 def _rare() -> str:
@@ -209,14 +257,14 @@ async def evaluate(
     local = recording is not None
     # A partial frame must neither fire a follow nor change its history. Party
     # probes already exclude these frames because the writer creates no party.
-    archive_rare = rule["when"] == "rare" and not local
-    by_day = archive_rare and not (compiled.terms and not compiled.edits)
+    daily = rule["when"] == "rare"
+    archive_rare = daily and not local
     history = rule["when"] in ("protocol", "pause") or archive_rare
     monthly = history and await paging.monthly(conn)
     where = [
         compiled.where or "TRUE",
         "e.fields->'partial_decode' IS NULL",
-        "TRUE" if by_day else _extra(rule, compiled, monthly),
+        "TRUE" if archive_rare else _extra(rule, compiled, monthly),
     ]
     # Never let stale index text or a place in a protected body trigger an alert.
     for term in compiled.terms:
@@ -261,21 +309,17 @@ async def evaluate(
             source = """(SELECT DISTINCT id FROM firsts) wanted
                 CROSS JOIN LATERAL (SELECT * FROM event WHERE id=wanted.id OFFSET 0)"""
             where.append(await walk.candidates(conn, compiled))
-        elif compiled.terms and not compiled.edits:
+        elif not daily and compiled.terms and not compiled.edits:
             source = await walk.follow_source(conn, compiled, live=False)
-        elif by_day:
-            # Keep the indexed half-open UTC day inside each arm of the event
-            # view. The ordinary search can hide all frames, but edits can
-            # bring individual frames back even with implicit kinds.
-            skip_frames = compiled.kinds and "frame" not in compiled.kinds and not compiled.edits
-            kinds = "AND kind<>'frame'" if skip_frames else ""
-            source = f"""rare d CROSS JOIN LATERAL (SELECT * FROM event
-                WHERE protocol_id=d.protocol_id AND t>=d.t AND t<d.t+1 {kinds} OFFSET 0)"""
-            where.append(await walk.candidates(conn, compiled))
         else:
             where.append(await walk.candidates(conn, compiled))
     remember = "SELECT ref FROM refs"
-    if local:
+    if daily:
+        if local and follow:
+            await _upgrade_rare(conn, follow)
+        elif follow:
+            remember += " UNION ALL SELECT 'rare:daily'"
+    elif local:
         # A peer can be known before its recording is checked. Either receipt
         # prevents a new alert, but only a direct match has already been counted
         # or set aside. A save sets aside the whole baseline, including its peers.
@@ -315,7 +359,7 @@ async def evaluate(
         and datetime.fromisoformat(until) > datetime.now(UTC)
     ):
         unseen = "WHERE FALSE"
-    elif local:
+    elif local and not daily:
         # A receipt can belong to a baseline, a seen item or a still unread one.
         # Only the last can gain a matching copy. Keep it for later choices or
         # splits, inheriting the original's delivery state even before the next tick.
@@ -332,12 +376,17 @@ async def evaluate(
                     a.call IS NOT NULL AND NOT EXISTS(SELECT FROM viewer.alert_key k
                         WHERE k.follow=%(follow)s AND k.ref=u.key||u.recording::text)))
             ) fresh ON CONFLICT DO NOTHING)"""
-    query = f"""WITH {prefix}hits AS MATERIALIZED (
-            SELECT e.id,e.t,e.kind,e.freq_hz,e.event_key AS key,r.uid AS recording,p.name AS protocol
+    predicate = " AND ".join(f"({part})" for part in where)
+    hits = (
+        _daily_hits(monthly, predicate, compiled)
+        if archive_rare
+        else f"""SELECT e.id,e.t,e.kind,e.freq_hz,e.event_key AS key,r.uid AS recording,p.name AS protocol
             FROM {source} e JOIN recording r ON r.id=e.recording_id
             LEFT JOIN protocol p ON p.id=e.protocol_id LEFT JOIN call c ON c.event_id=e.id
-            WHERE {" AND ".join(f"({part})" for part in where)}),
-        {await _copies(conn, archive=not local)},
+            WHERE {predicate}"""
+    )
+    query = f"""WITH {prefix}hits AS MATERIALIZED ({hits}),
+        {_DAILY if daily else await _copies(conn, archive=not local)},
         fresh AS MATERIALIZED (SELECT DISTINCT ON (unit) * FROM units u {unseen}
             ORDER BY unit,(id=unit) DESC,t,key,recording) {write}
         SELECT count(*),bit_xor(hashtextextended(key||recording::text,0)),
@@ -350,7 +399,7 @@ async def evaluate(
         "examples": EXAMPLES,
         "waiting": waiting,
     }
-    if not local:
+    if not local and not daily:
         # A broad search can be estimated at a single row. Prefer set joins
         # between the materialised links, tunings and units even then. Lateral
         # index probes remain parameterised. Only this request's transaction

@@ -170,12 +170,12 @@ To check new results automatically, choose **Create alert** in Search or **Creat
 | --- | --- |
 | Every matching transmission | A result that matches the search, including automatic tags after the worker has applied them |
 | New talkgroup, identifier or protocol | The first item in the archive with that group, identity or named protocol. The first item must match the search. With no search, this includes control frames. An older import cannot make a known identity new again. |
-| Rare signal type | A named protocol heard on at most two of the preceding 30 UTC days. Missing recordings can make a type look rare. |
+| Rare signal type | One alert per named protocol per UTC day, for the first signal that matches your search. The protocol must have been heard on at most two of the preceding 30 UTC days, counting all recordings. A later import for the same day cannot trigger another alert for that protocol. Missing recordings can make a type look rare. |
 | Word | A whole word or phrase, ignoring case, in a message or transcript. The worker checks new speech even if the recording has already loaded. Encrypted calls can match public details such as the channel or identities. Their content never counts. |
 | Activity after a pause | With one full identity such as `id:dmr-radio::EX-101`, the gap since its previous appearance on any channel. Otherwise the gap is between starts on the same frequency. The first sighting does not count. A gap can include time without a recording. |
 | Similar unknown signal | Start from a burst or choose **Alert on similar signals** in [Unknown signals](signal.md). Membership follows the viewer's group, including hand moves. |
 
-The number beside **Alerts** counts rules with unread matches. The viewer checks about once a minute. Open **Unread** for one summary per rule, even after a large load. Its total counts transmissions and it keeps up to five examples. The viewer uses [reception choices](receptions.md) and groups other tunings. A reload with the same item keys cannot repeat an alert. A new decode can change an item key.
+The number beside **Alerts** counts rules with unread matches. The viewer checks about once a minute. Open **Unread** for one summary per rule, even after a large load. Its total counts transmissions, or protocol and day pairs for rare signal types. It keeps up to five examples. The viewer uses [reception choices](receptions.md) and groups other tunings. A reload with the same item keys cannot repeat an alert. A new decode can change an item key.
 
 **Edit alert** lets you preview a new condition without losing the unread or seen summary. For a standalone alert you can also rename it or replace the search. If you still follow the search, Following sets the name and scope. Saving keeps the rule on or off as before and sets aside existing matches.
 

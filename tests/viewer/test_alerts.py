@@ -788,6 +788,26 @@ def test_rare_daily_receipts(world: World) -> None:
             assert unread["items"][0]["key"] == keys(world)["ex-lamp-1-61.mp3"]
 
 
+def test_rare_daily_word_and_reclassification(world: World) -> None:
+    client = world.browser()
+    draft = {"name": "Words", "when": "rare", "search": {"q": "lantern"}}
+    post(client, "/save", preview(client, draft, 0))
+    for version, protocol in enumerate(("dmr", "nxdn", "dmr"), start=1):
+        made = Recording("changed", "EX-Radio", calls.SIX, calls.CHANNEL)
+        for n, text in enumerate(("lamp", "green lantern", "blue lantern")):
+            made.heard(protocol, 1 + n, decoded={"text": text})
+        load(world, made, version=str(version))
+        catch_up(world)
+        [(key,)] = world.pg.execute("SELECT event_key FROM radio.event ORDER BY t OFFSET 1 LIMIT 1")
+        result = post(client, "/preview", draft)
+        assert [item["key"] for item in result["items"]] == [key]
+        unread = inbox(client)["Words"]["unread"]
+        assert unread["count"] == min(version, 2)
+        assert {item["type"] for item in unread["items"]} == (
+            {"dmr"} if version == 1 else {"dmr", "nxdn"}
+        )
+
+
 def test_rare_daily_legacy_and_snooze(world: World) -> None:
     load(world, calls.long(1))
     catch_up(world)
