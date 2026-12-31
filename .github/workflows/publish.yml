@@ -149,18 +149,22 @@ jobs:
       - name: Sign and attach the sources, notices and software inventories before promotion
         env:
           DIGEST: ${{ steps.stage.outputs.digest }}
+          # Fulcio uses job_workflow_ref (the defining workflow), not the caller.
           SIGNER_REF: ${{ fromJSON(toJSON(job)).workflow_ref }}
         shell: bash
         run: |
           test -n "$SIGNER_REF"
           cosign sign --yes "$IMAGE@$DIGEST"
+          # Bundle verification reports the in-toto predicate type, not the
+          # legacy payload type from cosign generate. Ignore other attestations.
           cosign verify --certificate-identity "https://github.com/$SIGNER_REF" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             --certificate-github-workflow-repository "$GITHUB_REPOSITORY" \
             --certificate-github-workflow-ref "$GITHUB_REF" \
             --certificate-github-workflow-sha "$GITHUB_SHA" "$IMAGE@$DIGEST" |
-            jq -e --arg digest "$DIGEST" 'any(.[];
+            jq -e --arg ref "$IMAGE@$DIGEST" --arg digest "$DIGEST" 'type == "array" and any(.[];
               .critical.type == "https://sigstore.dev/cosign/sign/v1" and
+              .critical.identity["docker-reference"] == $ref and
               .critical.image["docker-manifest-digest"] == $digest)'
           oras attach --artifact-type application/vnd.airsweeper.sources.v1 "$IMAGE@$DIGEST" \
             dist/speech-sources.tar:application/x-tar dist/speech.spdx.json:application/spdx+json \
