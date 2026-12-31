@@ -175,3 +175,10 @@ def test_queue_never_reads_the_frames(postgres):
     queue.pending(Explained(), GENERAL, 10)
     assert any("hot_event" in line for line in plans)
     assert not [line for line in plans if " on frame" in line]
+    # Comparing each reading with every other is quadratic, so finding a copy's source must hash.
+    assert not [line for line in plans if "CTE Scan on held s" in line]
+    assert any("hashed SubPlan" in line for line in plans)
+    # Each chosen job is looked up by id; the planner must not read every call again for it.
+    assert any(
+        "Index Cond: (id = w" in line or "Index Cond: (hot_event.id = w" in line for line in plans
+    )
