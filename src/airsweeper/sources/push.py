@@ -23,6 +23,8 @@ from airsweeper.sources.session import IQChunk, SessionConfig
 
 WAIT_S = 4.0
 MAX_BLOCK = 4 * 1024 * 1024
+_MAX_RECORDING_BYTES = 64 * 1024 * 1024
+_MAX_RECORDING_BLOCKS = 4096  # bound overhead even for very small callbacks
 
 
 class PushSource(ABC):
@@ -98,7 +100,13 @@ class Incoming(Iterator[IQChunk]):
         self.failed = False
         self.skip = round(config.rate_hz * SETTLE_S)
         self._accept = Lock()
-        self.blocks: queue.Queue[bytes] = queue.Queue(maxsize=32)
+        # Continuous recording writes synchronously. Allow a second of raw
+        # samples plus one callback for block alignment, without pre-filling.
+        self._queued = 0
+        self._limit = min(_MAX_RECORDING_BYTES, config.rate_hz * self.unit + MAX_BLOCK)
+        self.blocks: queue.Queue[bytes] = queue.Queue(
+            maxsize=_MAX_RECORDING_BLOCKS if config.recording_buffer else 32
+        )
         source._begin(config, self._deliver)
 
     def _deliver(self, data: bytes) -> None:
@@ -110,8 +118,13 @@ class Incoming(Iterator[IQChunk]):
             if not data or len(data) > MAX_BLOCK or len(data) % self.unit:
                 self.failed = True
                 return
+            if self.config.recording_buffer and self._queued + len(data) > self._limit:
+                self.failed = True
+                return
             try:
                 self.blocks.put_nowait(data)
+                if self.config.recording_buffer:
+                    self._queued += len(data)
             except queue.Full:
                 self.failed = True
 
@@ -126,6 +139,9 @@ class Incoming(Iterator[IQChunk]):
                 break
             if self.failed or time.monotonic() > deadline:
                 break
+            if self.config.recording_buffer:
+                with self._accept:
+                    self._queued -= len(data)
             skip = min(len(data) // self.unit, self.skip)
             self.skip -= skip
             if self.first:
@@ -154,6 +170,7 @@ class Incoming(Iterator[IQChunk]):
         fresh: queue.Queue[bytes] = queue.Queue(maxsize=self.blocks.maxsize)
         with self._accept:
             old, self.blocks = self.blocks, fresh
+            self._queued = 0
             self.config = config
         # Only the reader owns the retired queue now. Count it outside the lock
         # so callbacks for the new tuning can continue during the drain.

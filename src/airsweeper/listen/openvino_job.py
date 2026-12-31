@@ -267,6 +267,14 @@ async def _batch(
         async for job, (text, segments, failure) in results:
             if failure:
                 report["failures"] += 1
+                # Never turn an arbitrary backend diagnostic into a public field.
+                if args.check and failure in (
+                    "missing_audio",
+                    "invalid_audio",
+                    "invalid_response",
+                    "timeout",
+                ):
+                    report[failure] += 1
             if not args.check:
                 if queue.save(
                     pg, job, VERSIONS[args.backend], text, segments, failure, backend=args.backend

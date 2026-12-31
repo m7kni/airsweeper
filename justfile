@@ -413,6 +413,55 @@ image-check tag:
 [parallel]
 _image-tools tag: (image-test tag) (image-decoders tag)
 
+# Move the Intel tag inside the publisher's shared lock, never on a stale retry
+[group('release')]
+[script("bash")]
+speech-promote:
+    set -euo pipefail
+    [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
+    revision() {
+        docker buildx imagetools inspect --format '{{{{json .Image}}' "$1" | jq -er '
+            (if has("config") then [.] else [.[]] end)
+            | map(.config.Labels["org.opencontainers.image.revision"]) | unique
+            | select(length == 1) | .[0] | strings | select(test("^[0-9a-f]{40}$"))'
+    }
+    candidate=$(revision "$IMAGE@$DIGEST")
+    test "$candidate" = "$GITHUB_SHA"
+    current=$(revision "$IMAGE:main")
+    if [[ $current != "$candidate" ]]; then
+        echo "Not moving speech: main is at $current"
+        exit 0
+    fi
+    oras tag "$IMAGE@$DIGEST" speech
+
+# Collect the corresponding source and notices before publishing the Intel runtime
+[group('release')]
+[script("bash")]
+speech-sources:
+    set -euo pipefail
+    mkdir -p dist/speech
+    git archive HEAD LICENSE THIRD_PARTY.md deploy/speech src pyproject.toml uv.lock > dist/speech/build.tar
+    read -r sum url < <(sed -n 's/^ADD --checksum=sha256:\([0-9a-f]*\) \(https:[^ ]*\) .*/\1 \2/p' deploy/speech/Dockerfile)
+    curl --fail --location --retry 3 -o "dist/speech/${url##*/}" "$url"
+    echo "$sum  dist/speech/${url##*/}" | sha256sum -c
+    docker run --rm --network none --entrypoint bash speech:ci -euo pipefail -c '
+        cd /
+        find usr/share/doc opt/model opt/job -type f \( -path "usr/share/doc/*" -o \
+            -iname "licen*" -o -iname "notice*" -o -iname "copying*" -o -path "*/licenses/*" \) \
+            -print0 | tar -c --null -T -' > dist/speech/notices.tar
+    # The libraries stage extracts .debs without registering them with dpkg.
+    # Debian pool directories give source names, not binary package names.
+    awk -F/ '/^amd64 https:\/\/deb.debian.org\// {split($NF, a, "_"); print $(NF-1) "=" a[2]}' \
+        deploy/speech/libraries.lock | sort -u > dist/speech/packages
+    test -s dist/speech/packages
+    docker run --rm -i --user root --entrypoint bash speech:ci -euo pipefail -c '
+        sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
+        apt-get update -qq >&2
+        mkdir /tmp/sources && cd /tmp/sources
+        xargs apt-get source -qq --only-source --download-only >&2
+        tar -c .' < dist/speech/packages > dist/speech/debian.tar
+    tar -cf dist/speech-sources.tar -C dist/speech .
+
 # Check both local decoder images against an independently reviewed source release
 [group('release')]
 [positional-arguments]

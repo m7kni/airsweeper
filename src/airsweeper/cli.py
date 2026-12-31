@@ -407,6 +407,12 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument(
         "--fixed-hz", type=int, help="hold tuner 2 here instead of sharing the sweep"
     )
+    command.add_argument(
+        "--control-dir", type=Path, help="private RSPduo control directory shared with the viewer"
+    )
+    command.add_argument(
+        "--single-config", type=Path, help="two one-tuner profiles for viewer control"
+    )
     command = commands.add_parser(
         "decoder-programs", help="list local decoder programs and readers"
     )
@@ -1085,15 +1091,28 @@ class App:
 
     def record_duo(self) -> int:
         from airsweeper.sources import SourceError
-        from airsweeper.sources.duo import record_duo
+        from airsweeper.sources.duo import controlled, record_duo
 
+        args = self.args
+        if bool(args.control_dir) != bool(args.single_config):
+            raise ConfigError("use --control-dir and --single-config together")
         try:
-            count = record_duo(self.config.radios, self.passes(), self.args.out, self.args.fixed_hz)
+            if args.control_dir:
+                count = controlled(
+                    self.config.radios,
+                    self.passes(),
+                    args.out,
+                    args.fixed_hz,
+                    args.control_dir,
+                    args.single_config,
+                )
+            else:
+                count = record_duo(self.config.radios, self.passes(), args.out, args.fixed_hz)
         except (SourceError, OSError) as error:
             raise Failure(str(error)) from error
         if not count:
             raise Failure("no slices within the tuner range")
-        print(f"recorded {count} pairs")
+        print(f"recorded {count} folders" if args.control_dir else f"recorded {count} pairs")
         return OK
 
     def doctor(self) -> int:
