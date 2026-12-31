@@ -13,8 +13,6 @@ def bundle(tmp_path, monkeypatch):
     monkeypatch.setattr(samples, "BUNDLE", tmp_path)
     (tmp_path / "bin").mkdir()
     (tmp_path / "root/tools/bin").mkdir(parents=True)
-    for program in ("ffmpeg", "leandvb"):
-        (tmp_path / "root/tools/bin" / program).write_bytes(b"invented payload")
     app = tmp_path / "airsweeper/bin"
     app.mkdir(parents=True)
     monkeypatch.setenv("PATH", f"{app}:{tmp_path}/bin")
@@ -24,7 +22,9 @@ def bundle(tmp_path, monkeypatch):
 
     def install(name, body):
         path = tmp_path / "bin" / name
-        path.write_text(f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n" + body)
+        target = tmp_path / "root/tools/bin" / ("ffmpeg" if name == "ffmpeg-video" else name)
+        target.write_text("import sys\nfrom pathlib import Path\n" + body)
+        path.write_text(f"#!{sys.executable}\nimport runpy\nrunpy.run_path({str(target)!r})")
         path.chmod(0o700)
 
     install(
@@ -40,6 +40,26 @@ INVENTORY = {
     "leandvb": {"result": "candidate", "path": "tools/bin/leandvb"},
     "sdrplay": {"result": "left out"},
 }
+
+
+def test_image_lookup(bundle, tmp_path, monkeypatch):
+    # The app's Python comes before the decoder launchers. Never substitute a
+    # second Python just for the sample, or a missing reader import would pass.
+    app = tmp_path / "airsweeper/bin/python3"
+    for python in (app, tmp_path / "bin/python3"):
+        python.write_text("invented")
+        python.chmod(0o700)
+    (tmp_path / "root/tools/js8env").mkdir()
+    assert samples.selected("js8py", "tools/js8env")[0] == app
+    script = tmp_path / "root/usr/src/iridium-toolkit/iridium-parser.py"
+    script.parent.mkdir(parents=True)
+    script.write_text("# invented")
+    monkeypatch.setenv("IRIDIUM_PARSER", str(script))
+    assert samples.selected(script.name, "usr/src/iridium-toolkit/iridium-parser.py")[0] == script
+    with pytest.raises(ValueError, match="not a decoder"):
+        samples.selected("sdrplay", "tools/bin/leandvb")
+    with pytest.raises(ValueError, match="unregistered"):
+        samples.selected("unknown", "tools/bin/leandvb")
 
 
 def test_expected_set_and_user(bundle, monkeypatch):
@@ -100,4 +120,12 @@ def test_wrong_selected_path(bundle, tmp_path):
 @pytest.mark.skipif(sys.platform != "linux", reason="the release image uses Linux inotify")
 def test_missing_payload(bundle, tmp_path):
     (tmp_path / "root/tools/bin/leandvb").unlink()
+    assert samples.main(INVENTORY) == 1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the release image uses Linux inotify")
+def test_launcher_consuming_data_without_its_decoder_fails(bundle, tmp_path):
+    (tmp_path / "bin/leandvb").write_text(
+        f"#!{sys.executable}\nimport sys\nsys.stdin.buffer.read()"
+    )
     assert samples.main(INVENTORY) == 1

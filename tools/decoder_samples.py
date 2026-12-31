@@ -8,10 +8,11 @@ Keep decoder output inside the container.
 import ctypes
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -37,25 +38,33 @@ from airsweeper.synth import (
 )
 
 BUNDLE = Path("/opt/decoders")
+IN_ACCESS = 0x01
+IN_OPEN = 0x20
+# Some adapters report a transport failure on either stream but still exit zero.
+REJECTED = re.compile(
+    rb"(?im)^\s*usage:|error running command|does not exist!|"
+    rb"\b(?:unknown|unrecogni[sz]ed|inactive|failed|disabled|invalid) (?:option|adapter|pipeline)\b|"
+    rb"\b(?:adapter|pipeline)[: ]+(?:is )?(?:inactive|disabled|failed|unknown|unrecogni[sz]ed)\b"
+)
 
 
 @contextmanager
-def require_read(path):
-    """Watch only the fresh input file. IN_ACCESS excludes opens and stat calls."""
+def require_read(path, mask=IN_ACCESS):
+    """Require a read of the input, or an open of the selected program by its loader."""
     libc = ctypes.CDLL(None, use_errno=True)
     fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
     if fd < 0:
         raise OSError(ctypes.get_errno(), "cannot monitor sample")
     try:
-        if libc.inotify_add_watch(fd, os.fsencode(path), 1) < 0:
+        if libc.inotify_add_watch(fd, os.fsencode(path), mask) < 0:
             raise OSError(ctypes.get_errno(), "cannot watch sample")
         yield
         try:
             event = os.read(fd, 4096)
         except BlockingIOError:
             event = b""
-        if not int.from_bytes(event[4:8], sys.byteorder) & 1:
-            raise ValueError("sample not read")
+        if not int.from_bytes(event[4:8], sys.byteorder) & mask:
+            raise ValueError("selected file not used")
     finally:
         os.close(fd)
 
@@ -75,8 +84,7 @@ def run(source, args, *, stdin=False):
             stderr=subprocess.PIPE,
             fatal_output=b"thread_body_wrapper :error: ERROR thread[",
         )
-    log = result.stdout + result.stderr
-    if b"Error running command" in log or b"does not exist!" in log:
+    if REJECTED.search(result.stderr) or REJECTED.search(result.stdout):
         raise ValueError("pipeline failed")
     return result.stdout
 
@@ -129,7 +137,7 @@ def js8py(work, program):
         """
 import js8py
 from pathlib import Path
-if not Path(js8py.__file__).resolve().is_relative_to('/opt/decoders'):
+if not Path(js8py.__file__).resolve().is_relative_to('/opt/decoders/root/tools/js8env'):
     raise SystemExit(1)
 """
         + listen_amateur._JS8_PARSE
@@ -302,6 +310,35 @@ CASES = {
 }
 
 
+def selected(name, relative):
+    """Match the reader's lookup to the manifest, not merely a name on PATH."""
+    item = decoder_programs.PROGRAMS.get(name)
+    # The video helper is distinct from audio ffmpeg. TETRAPOL has no reader yet.
+    if item is None and name not in ("ffmpeg-video", "tetrapol_dump"):
+        raise ValueError("unregistered program")
+    if item and item.location == "kit":
+        raise ValueError("not a decoder")
+    root = BUNDLE / "root"
+    payload = (root / relative).resolve(strict=True)
+    if not payload.is_relative_to(root):
+        raise ValueError("invalid payload path")
+    target = "python3" if name == "js8py" else name
+    found = decoder_programs.find(target, readable_script=True)
+    if not found:
+        raise ValueError("missing program")
+    launcher = Path(found)
+    if name == "js8py":
+        # The adapter checks the imported module, not the Python executable.
+        if payload != root / "tools/js8env" or not payload.is_dir():
+            raise ValueError("invalid module directory")
+        return launcher, nullcontext()
+    if not payload.is_file() or payload.name != ("ffmpeg" if name == "ffmpeg-video" else name):
+        raise ValueError("incorrect program file")
+    if launcher != BUNDLE / "bin" / name and launcher.resolve() != payload:
+        raise ValueError("wrong launcher selected")
+    return launcher, require_read(payload, IN_OPEN)
+
+
 def main(inventory):
     if os.geteuid() != 10001:
         raise SystemExit("expected the image user")
@@ -314,12 +351,9 @@ def main(inventory):
     failed = False
     for name, check in cases.items():
         try:
-            target = "python3" if name == "js8py" else name
-            path = decoder_programs.find(target, readable_script=True)
-            if not path or (name != "js8py" and not Path(path).resolve().is_relative_to(BUNDLE)):
-                raise ValueError("missing bundled program")
-            with TemporaryDirectory() as tmp:
-                check(Path(tmp), Path(path))
+            path, watch = selected(name, inventory[name]["path"])
+            with TemporaryDirectory() as tmp, watch:
+                check(Path(tmp), path)
         except (ImportError, OSError, ValueError, subprocess.SubprocessError) as error:
             print(f"{name}: failed ({type(error).__name__})", flush=True)
             failed = True
@@ -329,5 +363,7 @@ def main(inventory):
 
 
 if __name__ == "__main__":
+    # The entry point is PID 1, so do not rely on default signal termination.
+    signal.signal(signal.SIGALRM, lambda *_: sys.exit("decoder sample deadline exceeded"))
     signal.alarm(600)
     sys.exit(main(json.loads(sys.argv[1])))
