@@ -56,10 +56,11 @@ ENV HOME=/tmp PYTHONDONTWRITEBYTECODE=1 OTEL_SDK_DISABLED=true HF_HUB_OFFLINE=1 
 
 FROM worker AS nvidia
 COPY --from=model-python /usr/local/ /opt/model/
-COPY deploy/speech/nvidia.lock ./
-RUN --mount=type=bind,from=uv,source=/uv,target=/bin/uv \
-    ldconfig && uv pip install --python /opt/model/bin/python3.12 --system --no-cache \
-    --only-binary :all: --require-hashes -r nvidia.lock
+COPY --from=uv /uv /bin/uv
+COPY deploy/speech/nvidia.lock deploy/speech/nvidia_runtime.py ./
+# The isolated model interpreter can read the verified, privately installed packages.
+# No NVIDIA libraries, wheels or weights are downloaded when building the image.
+RUN ldconfig && echo /models/current/packages > /opt/model/lib/python3.12/site-packages/runtime.pth
 USER 10001:10001
 ENTRYPOINT ["nice", "-n", "19", "ionice", "-c", "3", "/opt/job/bin/python", "service.py", "--backend", "nvidia"]
 CMD ["--watch"]

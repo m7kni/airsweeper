@@ -157,6 +157,23 @@ def test_job_writes_model_readings_and_check_is_read_only(postgres, tmp_path):
     assert pg.execute("SELECT * FROM radio.transcript ORDER BY model").fetchall() == before
 
 
+def test_nvidia_check_reports_safe_failure_counts(postgres, tmp_path):
+    command = [*_command(postgres, tmp_path, "marine-fm", "nfm"), "--backend", "nvidia"]
+    assert _run(command)["done"] == 2
+    (tmp_path / "1.mp3").write_bytes(b"invented broken audio")
+    (tmp_path / "2.mp3").unlink()
+    result = subprocess.run(
+        [*command, "--check", "2"], capture_output=True, text=True, timeout=50, check=False
+    )
+    assert result.returncode == 1
+    assert result.stderr.strip() == "Transcription stopped: RuntimeError"
+    totals, summary = map(json.loads, result.stdout.splitlines())
+    assert totals == {"done": 2, "waiting": 0, "failed": 0}
+    assert summary == {
+        "cohere-transcribe-2": {"failures": 2, "invalid_audio": 1, "missing_audio": 1}
+    }, "comparison omitted safe failure counts"
+
+
 def test_mixed_workers_claim_distinct_calls_and_keep_provenance(postgres, tmp_path):
     pg, _ = postgres
     command = _command(postgres, tmp_path, "marine-fm", "nfm", "military-am")

@@ -28,10 +28,8 @@ def smoke(backend):
     if not _pcm((bytes.fromhex("fffb9000") + bytes(413)) * 10, 16000).size:
         raise SystemExit("Missing MP3 decoder")
     imports = (
-        "import accelerate, torch, transformers; "
-        "from torchaudio.functional import forced_align, merge_tokens; assert torch.version.cuda; "
-        "labels, scores = forced_align(torch.zeros(1,1,2), torch.tensor([[1]])); "
-        "assert merge_tokens(labels[0], scores[0]); "
+        "from importlib.util import find_spec; "
+        "assert not any(find_spec(m) for m in ('torch', 'torchaudio', 'nvidia', 'cuda')); "
         if backend == "nvidia"
         else "import openvino_genai, torch, transformers; "
     )
@@ -123,14 +121,18 @@ def main():
     if not args.status:
         command.extend(mounts(ROOTS, backend=args.backend))
         try:
-            verify(MODELS, args.backend, args.model)
             if args.backend == "nvidia":
-                nvidia(MODELS / MODEL_FOLDERS[args.model] / "model.safetensors")
+                import nvidia_runtime
+
+                directory = nvidia_runtime.verify(MODELS, args.model, PYTHON)
+                nvidia(directory / MODEL_FOLDERS[args.model] / "model.safetensors")
+            else:
+                directory = MODELS
+                verify(directory, args.backend, args.model)
+                intel()
         except (ValueError, OSError) as error:
             raise SystemExit(f"Check the speech models: {error}") from None
-        if args.backend == "openvino":
-            intel()
-        command.extend(["--models", str(MODELS), "--python", PYTHON, "--timeout", "180"])
+        command.extend(["--models", str(directory), "--python", PYTHON, "--timeout", "180"])
     # Keep the job as the direct child of Docker's init for SIGTERM.
     os.execv(sys.executable, [*command, *sys.argv[1:]])
 

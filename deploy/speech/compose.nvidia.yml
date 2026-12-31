@@ -36,7 +36,7 @@ services:
         read_only: true
         bind: {create_host_path: false}
       - type: bind
-        source: ${SPEECH_NVIDIA_MODELS:?Set the prepared NVIDIA model directory}
+        source: ${SPEECH_NVIDIA_MODELS:?Set the private NVIDIA setup directory containing current}
         target: /models
         read_only: true
         bind: {create_host_path: false}

@@ -119,38 +119,154 @@ def test_nvidia_model_selection_and_pins(models, model, folder, content, capsys)
     assert "model checksum mismatch" in capsys.readouterr().err
 
 
-def test_nvidia_service(models, monkeypatch, tmp_path):
-    from airsweeper.listen.openvino_job import _options
+def test_nvidia_image_smoke_without_runtime(monkeypatch, tmp_path):
+    from types import SimpleNamespace
 
-    script, directory = models
-    flags = ["--backend", "nvidia", "--model", "cohere-transcribe-2-nano"]
-    _run(script, "prepare", directory, *flags)
+    from airsweeper import listen_transcribe
+
     monkeypatch.syspath_prepend(str(SPEECH.resolve()))
-    monkeypatch.setattr(importlib.import_module("models"), "PINS", tmp_path / "sources.sha256")
     main = runpy.run_path(str(SPEECH / "service.py"))["main"]
-    dsn = tmp_path / "dsn"
-    dsn.write_text("invented")
-    dsn.chmod(0o600)
-    # Exercise the real CUDA probe expression with a stand-in for the model interpreter.
+    # Stand in for the two image interpreters and the bundled MP3 reader. No
+    # third-party packages, model volume, card or database in the smoke run.
     python = tmp_path / "python"
-    python.write_text(f"#!{sys.executable}\nimport sys\nexec(sys.argv[3])\n")
+    python.write_text(
+        f"#!{sys.executable} -S\nimport sys\nsys.version_info = (3, 12, 16)\nexec(sys.argv[3])\n"
+    )
     python.chmod(0o700)
-    (tmp_path / "torch.py").write_text(
+    monkeypatch.setitem(main.__globals__, "PYTHON", str(python))
+    monkeypatch.setattr(sys, "argv", ["service.py", "--backend", "nvidia", "--smoke"])
+    monkeypatch.setitem(main.__globals__, "sys", SimpleNamespace(version_info=(3, 15, 3)))
+    monkeypatch.setattr(listen_transcribe, "_pcm", lambda data, rate: SimpleNamespace(size=1))
+    main()
+
+
+@pytest.fixture
+def runtime(models, monkeypatch, tmp_path):
+    _, volume = models
+    volume.mkdir(mode=0o700)
+    monkeypatch.syspath_prepend(str(SPEECH.resolve()))
+    model_tool = importlib.import_module("models")
+    monkeypatch.setattr(model_tool, "PINS", tmp_path / "sources.sha256")
+    monkeypatch.setattr(model_tool, "urlopen", urllib.request.urlopen)
+    tool = importlib.import_module("nvidia_runtime")
+    lock = tmp_path / "nvidia.lock"
+    lock.write_text("torch==1.0 --hash=sha256:" + "a" * 64 + "\n")
+    monkeypatch.setattr(tool, "LOCK", lock)
+    monkeypatch.setattr(tool, "VOLUME", volume)
+    python = tmp_path / "python"
+    python.write_text(
+        f"#!{sys.executable} -S\nimport sys\nsys.dont_write_bytecode=True\n"
+        f"sys.path.insert(0, {str(volume / 'current/packages')!r})\n"
+        "sys.version_info=(3,12,16)\nindex=sys.argv.index('-c')\ncode=sys.argv[index+1]\n"
+        "sys.argv=sys.argv[index+1:]\nexec(code)\n"
+    )
+    python.chmod(0o700)
+    monkeypatch.setattr(tool, "PYTHON", str(python))
+    # The only installer on PATH produces invented packages and metadata. The
+    # actual setup and worker still run both native alignment and card probes.
+    packages = tmp_path / "standins"
+    packages.mkdir()
+    (packages / "torch-1.0.dist-info").mkdir()
+    (packages / "torch-1.0.dist-info/METADATA").write_text("Name: torch\nVersion: 1.0\n")
+    (packages / "accelerate.py").touch()
+    (packages / "transformers.py").touch()
+    (packages / "torchaudio").mkdir()
+    (packages / "torchaudio/functional.py").write_text(
+        "def forced_align(x, y): return [1], [2]\ndef merge_tokens(x, y): return x==1 and y==2\n"
+    )
+    (packages / "torch.py").write_text(
         """import os
+class version: cuda = 'stand-in'
+def zeros(*args): return 0
+def tensor(value): return value
 class cuda:
     def device_count(): return int(os.environ['COUNT'])
     def is_bf16_supported(including_emulation): return including_emulation or os.environ['BF16']=='yes'
     def mem_get_info(): return int(os.environ['FREE']), 100
 """
     )
+    installer = tmp_path / "uv"
+    installer.write_text(
+        f"#!{sys.executable}\nimport shutil,sys\n"
+        "assert '--require-hashes' in sys.argv and '--only-binary' in sys.argv\n"
+        f"shutil.copytree({str(packages)!r}, sys.argv[sys.argv.index('--target')+1])\n"
+    )
+    installer.chmod(0o700)
+    previous = os.umask(0o077)
+    try:
+        yield tool
+    finally:
+        os.umask(previous)
+
+
+def _setup(tool, monkeypatch, *flags):
+    monkeypatch.setattr(
+        sys, "argv", ["nvidia_runtime.py", "--model", "cohere-transcribe-2-nano", *flags]
+    )
+    tool.main()
+
+
+def test_nvidia_private_setup(runtime, monkeypatch, tmp_path, capsys):
+    current = runtime.VOLUME / "current"
+    with pytest.raises(SystemExit, match="2"):
+        _setup(runtime, monkeypatch)
+    error = capsys.readouterr().err
+    assert "--accept-nvidia-licences" in error and "docs.nvidia.com" in error
+    assert not current.exists()
+    runtime.VOLUME.chmod(0o755)
+    with pytest.raises(SystemExit, match="1"):
+        _setup(runtime, monkeypatch, "--accept-nvidia-licences")
+    assert "mode 700" in capsys.readouterr().err
+    runtime.VOLUME.chmod(0o700)
+    alignment = tmp_path / "standins/torchaudio/functional.py"
+    good = alignment.read_bytes()
+    alignment.write_text("raise ImportError\n")
+    with pytest.raises(SystemExit, match="1"):
+        _setup(runtime, monkeypatch, "--accept-nvidia-licences")
+    assert "alignment" in capsys.readouterr().err and not current.exists()
+    alignment.write_bytes(good)
+    _setup(runtime, monkeypatch, "--accept-nvidia-licences")
+    assert (current / "cohere-nano/model.safetensors").read_bytes() == b"small weights"
+    assert not (current / "cohere").exists()
+    (tmp_path / "uv").unlink()
+    monkeypatch.setattr(
+        runtime.models, "urlopen", lambda *a, **kw: pytest.fail("unexpected download")
+    )
+    _setup(runtime, monkeypatch, "--accept-nvidia-licences")
+    (current / "packages/torch.py").write_text("raise RuntimeError\n")
+    with pytest.raises(SystemExit, match="1"):
+        _setup(runtime, monkeypatch, "--accept-nvidia-licences")
+    assert "runtime checksum mismatch" in capsys.readouterr().err
+
+
+def test_nvidia_service(runtime, monkeypatch, tmp_path):
+    from airsweeper.listen.openvino_job import _options
+
+    flags = ["--backend", "nvidia", "--model", "cohere-transcribe-2-nano"]
+    directory = runtime.VOLUME / "current"
+    main = runpy.run_path(str(SPEECH / "service.py"))["main"]
+    dsn = tmp_path / "dsn"
+    dsn.write_text("invented")
+    dsn.chmod(0o600)
     monkeypatch.setenv("SPEECH_PREFIX", "/saved")
-    monkeypatch.setattr(sys, "argv", ["service.py", *flags, "--word-timestamps", "--watch"])
+    argv = ["service.py", *flags, "--word-timestamps", "--watch"]
+    monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setitem(main.__globals__, "ROOTS", [("SPEECH_PREFIX", tmp_path)])
     monkeypatch.setitem(main.__globals__, "DSN", dsn)
-    monkeypatch.setitem(main.__globals__, "MODELS", directory)
-    monkeypatch.setitem(main.__globals__, "PYTHON", str(python))
+    monkeypatch.setitem(main.__globals__, "MODELS", runtime.VOLUME)
+    monkeypatch.setitem(main.__globals__, "PYTHON", runtime.PYTHON)
     commands = []
     monkeypatch.setattr(os, "execv", lambda executable, command: commands.append(command))
+    with pytest.raises(SystemExit, match="missing NVIDIA runtime"):
+        main()
+    _setup(runtime, monkeypatch, "--accept-nvidia-licences")
+    monkeypatch.setattr(sys, "argv", argv)
+    metadata = directory / "packages/torch-1.0.dist-info/METADATA"
+    original = metadata.read_bytes()
+    metadata.write_text("Name: torch\nVersion: 1.1\n")
+    with pytest.raises(SystemExit, match="versions"):
+        main()
+    metadata.write_bytes(original)
     for count, bf16, free, message in [
         (0, "yes", 100, "one accessible"),
         (2, "yes", 100, "one accessible"),
