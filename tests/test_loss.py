@@ -15,8 +15,9 @@ from airsweeper.catalogue import Catalogue
 from airsweeper.cli import main
 from airsweeper.config import load
 from airsweeper.loss import report
+from airsweeper.reclaim import remove_oldest
 from airsweeper.sigmf import Reader, meta_path, read_meta
-from airsweeper.storage import Folder, remove_oldest, survey_path
+from airsweeper.storage import Folder, survey_path
 from airsweeper.survey import make_survey
 from airsweeper.viewer.build_clips import build
 from tests.test_retention import _ready, _source_files
@@ -200,7 +201,8 @@ for module in ('psycopg', 'psycopg_pool', 'tiktoken'):
     sys.modules[module] = None
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config, Storage
-from airsweeper.storage import Folder, remove_oldest
+from airsweeper.reclaim import remove_oldest
+from airsweeper.storage import Folder
 
 folder = Folder(Path(sys.argv[1]))
 try:
