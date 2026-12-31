@@ -83,6 +83,27 @@ def _viewer_series():
 
 def _sample_series():
     yield from _viewer_series()
+    # Two observers see the same queue. Use the newest snapshot, even if its
+    # remaining count is lower. A stale active copy must not revive a paused plan.
+    for node, plan, paused, done, opened, left, progress, old in (
+        ("gold", "shared", 0, 3, 1, 20, 620, True),
+        ("green", "shared", 0, 8, 2, 15, 650, False),
+        ("gold", "separate", 0, 7, 3, 6, 700, False),
+        ("gold", "paused", 0, 10, 2, 30, 680, True),
+        ("green", "paused", 1, 10, 2, 30, 680, False),
+    ):
+        labels = _labels(radio_program="example", radio_node=node, radio_plan=plan)
+        for key, value in (
+            ("paused_ratio", paused),
+            ("passes_done", done),
+            ("passes_open", opened),
+            ("passes_left", left),
+            ("progress_seconds", progress),
+        ):
+            yield {
+                "series": "radio_harvest_" + key + labels,
+                "values": "_ " * (11 if old else 12) + str(value),
+            }
     # The short worker exits before its first periodic export. It flushes at 10m,
     # then goes stale. The long worker exports before and within the window.
     hist = "stage_duration_seconds"
@@ -211,6 +232,13 @@ def _prometheus_cases(queries):
         case("hl-delivery", [(_labels(**sdk, otel_component_type="otlp_http_span_exporter"), 5)]),
         case("hl-delivery", [(_labels(**sdk), 8)], "B"),
         case("hl-delivery", [(_labels(**sdk), 9)], "C"),
+        case("harvest-passes", [("{}", 15)]),
+        case("harvest-passes", [("{}", 5)], "B"),
+        case("harvest-passes", [("{}", 21)], "C"),
+        case(
+            "harvest-progress",
+            [(_labels(radio_plan="shared"), 70), (_labels(radio_plan="separate"), 20)],
+        ),
         case("viewer-rate", [("{}", 1)]),
         case("viewer-errors", [(_labels(error_type="internal"), 0.1)]),
         case(

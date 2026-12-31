@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 from scipy import fft
 
-from airsweeper import diagnostics
+from airsweeper import diagnostics, telemetry
 from airsweeper.analyse import running
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config, PassPlan, Radio
@@ -82,6 +82,7 @@ class Recorder:
         folder.make()
         self.catalogue = Catalogue(folder.catalogue)
         self.rf_health = RFHealth()
+        self.metrics = telemetry.RecorderMetrics()
         self.catalogue.radio(radio.label, radio.driver)
         for path in folder.recordings.glob(f"*_{radio.label}.part"):
             path.unlink()  # a capture that never finished; the plan repeats it
@@ -93,10 +94,15 @@ class Recorder:
         on_recorded: Callable[[int, int], None] | None = None,
     ) -> None:
         """Report each new recording's place and total within its pass when requested."""
-        for plan in passes:
-            self._pass(plan, on_recorded)
-        self._status("finished", "every pass is recorded")
-        self.catalogue.close()
+        finished = False
+        try:
+            for plan in passes:
+                self._pass(plan, on_recorded)
+            self._status("finished", "every pass is recorded")
+            self.catalogue.close()
+            finished = True
+        finally:
+            self.metrics.state("finished" if finished else "interrupted")
 
     def _status(self, state: str, detail: str) -> None:
         self.catalogue.status(f"record:{self.radio.label}", state, detail)
@@ -234,6 +240,7 @@ class Recorder:
             if not paused:
                 self.say(f"{self.radio.label}: paused, {why}")
             paused = True
+            self.metrics.state("paused")
             self._status("paused", why)
             time.sleep(2.0)
 
@@ -251,6 +258,7 @@ class Recorder:
         best: tuple[Capture, Path] | None = None
         base = self.folder.recordings
         for attempt in range(TRIES):
+            self.metrics.state("recording", frequency=item.centre_hz, sample_rate=item.rate_hz)
             path = base / f"try{attempt}_{self.radio.label}.part"
             try:
                 # A gain probe can overflow too. Keep a completed choice across retries and visits.
@@ -261,6 +269,7 @@ class Recorder:
                 )
             except SourceError as error:
                 path.unlink(missing_ok=True)
+                self.metrics.state("retrying")
                 self._status("retrying", str(error))
                 if attempt == TRIES - 1 and best is None:
                     raise
@@ -313,6 +322,7 @@ class Recorder:
         write_meta(base, meta)
         size = (base / meta.file).stat().st_size
         recording = self.catalogue.add_recording(meta, size, self.radio.driver, pass_id)
+        self.metrics.saved(meta.seconds, size, _missing(got, wanted))
         self.rf_health.publish(self.catalogue, recording)
         if op := diagnostics.current():
             op.seconds = meta.seconds
