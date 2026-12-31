@@ -93,6 +93,16 @@ To try it among your own real signals, without printing anything about them:
 uv run airsweeper bench --family example --profile local --background FOLDER
 ```
 
+## Measure framing without reading traffic
+
+TETRAPOL and ProVoice are examples of measuring clear framing only. TETRAPOL requires six consecutive
+sync markers at 20 ms intervals. ProVoice requires two full-length traffic-channel sync markers and
+ignores the shorter conventional marker. Neither checks a traffic frame, identifies a user or reads
+voice. A framing match does not establish whether traffic is encrypted.
+
+Both have been tested only with synthetic input: intact markers, damaged markers, the wrong cadence
+or too few markers, and noise. Do not treat a synthetic match as confirmation on the air.
+
 ## Add a packet reader too
 
 A sweep detector names signals. Reading individual packets also needs a single-channel reader.

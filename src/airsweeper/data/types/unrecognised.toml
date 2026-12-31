@@ -40,14 +40,6 @@ recognition = "none"
 description = "Digital voice for amateur radio."
 reason = "The sweep checks the RADE V2 waveform separately, not other FreeDV modes."
 
-[tetrapol]
-label = "TETRAPOL"
-kind = "signal"
-parent = "digital-voice"
-recognition = "none"
-description = "Trunked radio for public safety and military use."
-reason = "TETRAPOL uses different signalling from TETRA. The TETRA sync check does not identify it."
-
 [iden]
 label = "iDEN"
 kind = "signal"
@@ -55,14 +47,6 @@ parent = "digital-voice"
 recognition = "none"
 description = "An older trunked phone and radio system."
 reason = "The mobile network checks do not cover iDEN signalling."
-
-[provoice]
-label = "ProVoice"
-kind = "signal"
-parent = "digital-voice"
-recognition = "none"
-description = "Digital voice on EDACS networks."
-reason = "The EDACS check identifies the control channel, not the voice format on a traffic channel."
 
 [cordless-analogue]
 label = "Analogue cordless phone"
