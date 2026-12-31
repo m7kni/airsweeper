@@ -678,11 +678,15 @@ which queue the nodes use.
 
 ### Share a long recording
 
-On a newly seeded queue, the first worker reads the first pass and checks the
-source. Spare workers can then read other passes on the same node or another
-compatible node. Each needs the full memory and thread allowance of the job.
-The node's input hook must allow simultaneous reads of the same file. Keep
-both the spool and the shared result folder private to the worker account.
+On a newly seeded queue, the parent worker runs the first pass to verify the
+source, then takes the second pass. Only jobs with at least three passes can
+use helpers. A two-pass job runs entirely on the parent worker. Helpers can
+read later passes on the same node or another compatible node, but sharing
+may not make the job finish sooner. Each helper needs the full memory and
+thread allowance of the job. The node's input hook must allow simultaneous
+reads of the same file.
+
+Keep both the spool and the shared result folder private to the worker account.
 The hidden `.passes` folder can contain provisional audio and frequency
 traces that must never be served as results. Allow space for these copies
 until the accepted recording has been checked and its journal removed.
