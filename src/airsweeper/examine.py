@@ -20,6 +20,7 @@ from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.artefact import CLIPPED, Artefacts
 from airsweeper.detectors.base import Context, Detector, Inventory, SliceSubject, ToolError
 from airsweeper.detectors.burst_formats import LENGTH_FORMAT, BurstFormats
+from airsweeper.detectors.ieee802154 import MAX_FRAME_S as IEEE802154_MAX_FRAME_S
 from airsweeper.model import Candidate, Certainty, Finding, Measurements, Span, overlap_s
 from airsweeper.naming import Named, check, from_findings
 from airsweeper.packet_spec import PacketTrials
@@ -234,21 +235,34 @@ class Examiner:
                 findings.setdefault(target.id, []).append(finding)
         return found, findings
 
-    def _covered(self, found: list[Candidate], findings: dict[int, list[Finding]]) -> set[int]:
+    def _covered(
+        self, found: list[Candidate], findings: dict[int, list[Finding]], burst_row_s: float
+    ) -> set[int]:
         """Candidates that are only a piece of a wide signal."""
-        wide = [
-            c
-            for c in found
-            if any(
-                f.evidence
+        wide: list[tuple[Candidate, list[Span] | None]] = []
+        for owner in found:
+            types = {
+                f.evidence.type
+                for f in findings.get(owner.id, ())
+                if f.evidence
                 and self.taxonomy[f.evidence.type].wide
                 and f.evidence.certainty >= Certainty.MEASURED
-                for f in findings.get(c.id, ())
-            )
-        ]
+            }
+            if types:
+                # The survey times are coarser than the IEEE 802.15.4 sample clock.
+                bursts = (
+                    candidates.merge_spans(
+                        [Span(s.start - burst_row_s, s.stop + burst_row_s) for s in owner.spans],
+                        0.0,
+                    )
+                    if types == {"ieee802154"}
+                    else None
+                )
+                wide.append((owner, bursts))
+        max_missed = IEEE802154_MAX_FRAME_S + 2 * burst_row_s
         inside: set[int] = set()
         for c in found:
-            for w in wide:
+            for w, bursts in wide:
                 if c.id == w.id or c.width_hz >= 0.95 * w.width_hz:
                     continue
                 overlap = min(c.high_hz, w.high_hz) - max(c.low_hz, w.low_hz)
@@ -257,7 +271,16 @@ class Examiner:
                     and c.peak_db < w.peak_db + 10
                     and overlap_s(c.spans, w.spans)
                 ):
+                    # Search can join a gap signal and a coincident fragment in one candidate.
+                    # Keep sustained unexplained activity, but allow a missed frame: long
+                    # recordings are only sampled for synchronisation.
+                    if bursts is not None and any(
+                        s.seconds > max_missed and s.seconds - overlap_s((s,), bursts) > max_missed
+                        for s in c.spans
+                    ):
+                        continue
                     inside.add(c.id)
+                    break
         return inside
 
     def _explained(
@@ -402,7 +425,7 @@ class Examiner:
         if active := diagnostics.current():
             active.job.phase("decode")
         found, findings = self.slice_step(made, found)
-        inside = self._covered(found, findings) | self._explained(
+        inside = self._covered(found, findings, made.burst_row_s) | self._explained(
             found, findings, before_channels=True
         )
         inside |= candidates.companions([c for c in found if c.id not in inside], made.burst_row_s)
