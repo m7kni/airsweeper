@@ -647,8 +647,8 @@ and [Settings](../configuration.md). The following notes describe departures fro
     The viewer reads the current and requested modes and writes only a choice for the next visit.
     A local file lock marks a running recorder. A separate lock serialises changes, each with a fresh
     revision to reject stale requests. Neither labels nor driver arguments enter this directory or API.
-    The shared device is not two independent agent slots. Evidence is from synthetic samples and a
-    driver stand-in, not a radio or a packaged image.
+    The shared device is not two independent agent slots. See the [RSPduo check limits](../radios.md#hackrf-and-sdrplay)
+    for the difference between paired capture and mode-switch evidence.
 *   **Lost samples.** A steady clock checks every driver, and Airspy's own count is used as well. Only a delay that never
     goes away again counts as loss, so nothing is said about the last second. The metadata holds the total and each known
     place, and the page shows them. A rate that is more than 10% off is an error. A radio may be asked for a rate that it
@@ -1327,7 +1327,7 @@ It reports known gaps even when the loss is too small to cause a retry.
 | RTL-SDR | `rtl_sdr` as a subprocess; it reports no drops, so only the clock tells | librtlsdr is GPL, so it stays outside our process | two sticks on hardware |
 | bladeRF | SoapySDR 0.8 C API through ctypes | receive only, with the Debian bladeRF module | generated IQ through a stand-in, untested on a real radio |
 | HF+ and HydraSDR | native libraries | separate receiver controls and tuning ranges | stand-ins only |
-| HackRF and SDRplay | local SoapySDR modules | native integer samples and receiver-specific controls | stand-ins only |
+| HackRF and SDRplay | SoapySDR modules | native integer samples and receiver-specific controls | [limited RSPduo hardware check, HackRF stand-ins](../radios.md#hackrf-and-sdrplay) |
 | Other SoapySDR modules | explicit module selection | avoid probing arbitrary devices and networks | stand-ins only |
 | ka9q | existing radiod channel | tuning stays with the sender | generated samples only |
 | File | supported SigMF recordings | import, and re-running old data | tests in CI |
@@ -1348,8 +1348,7 @@ in the image without a second Python. [Local discovery](../radios.md#explicit-mo
 so the native drivers keep their radios. The default bladeRF path normalises its 12-bit samples to floating point. It reports an overflow on the next read without a
 count, so the recorder checks one extra sample and rejects the attempt on overflow.
 
-Gain is picked per radio and slice with short test captures at several settings: the lowest gain that is within 1 dB of
-the best signal-to-noise ratio without clipping. A fixed gain can be set in the configuration.
+Gain is picked per radio and slice with short test captures at several settings. For a scalar control, the aim is the lowest gain within 1 dB of the best signal-to-noise ratio without clipping. [SDRplay](../radios.md#sdrplay-gain-reductions) instead tries pairs of RF and IF reductions and rejects probes that are too loud even below clipping. The recorder writes applied SDRplay stages to the private SigMF receiver settings, not to the scalar gain field.
 
 ### Passes and planning
 
