@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from airsweeper.config import Config, Radio
+from airsweeper.reductions import Reductions
 from airsweeper.sources import lock
 from airsweeper.sources.base import Capture, RadioInfo, Source, SourceError
 from airsweeper.sources.session import SessionConfig, SourceSession
@@ -52,11 +53,17 @@ class Locked:
         return self._source.describe()
 
     def capture(
-        self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
+        self, centre_hz: int, rate_hz: int, seconds: float, gain: float | Reductions, path: Path
     ) -> Capture:
         if self._session is not None:
             self._session.stop()
             self._session = None
+        if isinstance(gain, Reductions):
+            from airsweeper.sources.sdrplay import SDRplay
+
+            if not isinstance(self._source, SDRplay):
+                raise SourceError("RFGR and IFGR require SDRplay")
+            return self._source.capture(centre_hz, rate_hz, seconds, gain, path)
         return self._source.capture(centre_hz, rate_hz, seconds, gain, path)
 
     def capture_pair(

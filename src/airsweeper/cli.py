@@ -16,7 +16,7 @@ from textwrap import fill
 from typing import TYPE_CHECKING
 
 from airsweeper import __version__, diagnostics, dmr_keyring, packs
-from airsweeper.config import ConfigError, PassPlan, load
+from airsweeper.config import ConfigError, PassPlan, check_sdrplay_plan, load
 from airsweeper.listen_devices import DEVICES, FAMILIES
 from airsweeper.listen_readers import NARROW_MODES, OFFLINE_PICTURE_READERS
 from airsweeper.storage import GB, Folder
@@ -480,9 +480,13 @@ class App:
         """Every radio with what it can do."""
         from airsweeper.sources import SourceError, describe, radios, shared
 
-        if found := shared():
+        found = shared()
+        configured = [radio for radio, _ in found] if found else radios(self.config)
+        # Discovery and supervisor hand-offs can supply radios absent at config load.
+        for radio in configured:
+            check_sdrplay_plan(radio, self.config.passes)
+        if found:
             return found
-        configured = radios(self.config)
         # Concurrent record commands must each publish their own radio before asking the other.
         # Restore configuration order below because it decides which radio gets each slice.
         capabilities = {}

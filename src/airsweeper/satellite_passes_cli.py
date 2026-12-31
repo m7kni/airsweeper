@@ -13,11 +13,13 @@ from datetime import UTC, datetime
 from math import ceil, floor, isfinite
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+from typing import cast
 
 from airsweeper import sigmf
 from airsweeper.config import Radio, load
 from airsweeper.harvest.satellite import RATES
 from airsweeper.harvest.stream import Tuning
+from airsweeper.reductions import GAIN_ERROR, Reductions, configured
 from airsweeper.satellite_passes import (
     DAY,
     MAX_CATALOGUE_SIZE,
@@ -214,13 +216,23 @@ def _capture(
     sample_bytes = 2 * sigmf.DTYPES[info.format].itemsize
     if wanted * sample_bytes > shutil.disk_usage(folder).free:
         raise PassError("insufficient free space for the pass")
-    gain = float(radio.gain) if radio.gain != "auto" else info.gains[len(info.gains) // 2]
-    if not isfinite(gain):
-        raise PassError("invalid radio gain")
+    if radio.driver == "sdrplay":
+        if radio.gain != "auto":
+            raise PassError(GAIN_ERROR)
+        gain = configured(radio.gains, agc=bool(radio.agc))
+    else:
+        gain = float(radio.gain) if radio.gain != "auto" else info.gains[len(info.gains) // 2]
+        if not isfinite(gain):
+            raise PassError("invalid radio gain")
     with TemporaryDirectory(dir=folder) as stage:
         base = Path(stage)
         draft = base / "samples.part"
-        got = source.capture(event.downlink.hz, rate, duration, gain, draft)
+        if isinstance(gain, Reductions):
+            got = cast(Locked, source).capture(event.downlink.hz, rate, duration, gain, draft)
+            fallback = None
+        else:
+            got = source.capture(event.downlink.hz, rate, duration, gain, draft)
+            fallback = gain
         start = datetime.fromtimestamp(event.start, UTC) if simulate else got.start
         if got.gaps or got.dropped:
             raise PassError("capture had known sample loss; no pass recording was published")
@@ -240,7 +252,8 @@ def _capture(
             f"{name}.sigmf-data",
             radio=radio.label,
             usable_hz=int(info.usable_hz(rate)),
-            gain=got.gain if got.gain is not None else gain,
+            gain=got.gain if got.gain is not None else fallback,
+            rf_chain=got.rf_chain if isinstance(gain, Reductions) else None,
             dropped=got.dropped,
             synthetic=simulate,
             driver="" if simulate else radio.driver,

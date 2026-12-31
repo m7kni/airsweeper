@@ -21,7 +21,8 @@ from typing import Any
 
 import numpy as np
 
-from airsweeper.config import Radio
+from airsweeper.config import SDRPLAY_RATE_ERROR, Radio
+from airsweeper.reductions import GAIN_ERROR, Reductions, configured
 from airsweeper.sources.base import Capture, RadioInfo, SourceError
 from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession
 
@@ -29,6 +30,13 @@ TIMEOUT = 8.0
 MAX_HEADER = 65536
 MAX_CHUNK = 65536 * 8
 PAIR_ERRORS = {"pair-overflow", "pair-timeout", "pair-failed"}
+# Only fixed, public reasons may cross the worker boundary. In particular,
+# filesystem errors can contain the full path to a recording.
+RX_ERRORS = {
+    "SoapySDR could not activate reception": "could not activate reception",
+    SDRPLAY_RATE_ERROR: SDRPLAY_RATE_ERROR,
+    "above 2 MS/s use one RSPduo tuner": "above 2 MS/s use one RSPduo tuner",
+}
 
 
 def _send(link: socket.socket, header: dict[str, Any], data: bytes = b"") -> None:
@@ -63,6 +71,12 @@ class SDRplay:
     """Only the child touches the SDR. The parent owns the lock and the deadline."""
 
     def __init__(self, radio: Radio) -> None:
+        if radio.gain != "auto":
+            raise SourceError(GAIN_ERROR)
+        try:
+            configured(radio.gains, agc=bool(radio.agc))
+        except ValueError as error:
+            raise SourceError(str(error)) from None
         self.radio = radio
         self.child: subprocess.Popen[bytes] | None = None
         self._open()
@@ -135,11 +149,13 @@ class SDRplay:
             why = "timed out" if isinstance(error, TimeoutError) else "disconnected"
             raise SourceError(f"SDRplay worker {why} during {command}") from None
         if "error" in header:
-            if command not in {"retune", "set_gain"}:
+            if command not in {"retune", "set_reductions"}:
                 self._abort()
             reason = header["error"]
             if command == "pair" and isinstance(reason, str) and reason in PAIR_ERRORS:
                 raise SourceError(f"SDRplay worker refused pair: {reason}")
+            if command in {"capture", "start"} and reason in RX_ERRORS.values():
+                raise SourceError(f"SDRplay worker refused {command}: {reason}")
             raise SourceError(f"SDRplay worker refused {command}")
         return header, data
 
@@ -149,8 +165,10 @@ class SDRplay:
         return RadioInfo.from_dict(info | {"driver": "sdrplay"})
 
     def capture(
-        self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
+        self, centre_hz: int, rate_hz: int, seconds: float, gain: float | Reductions, path: Path
     ) -> Capture:
+        if not isinstance(gain, Reductions) and gain != 0:
+            raise SourceError(GAIN_ERROR)
         self._open()
         result, _ = self.request(
             "capture",
@@ -158,7 +176,8 @@ class SDRplay:
             centre_hz=centre_hz,
             rate_hz=rate_hz,
             seconds=seconds,
-            gain=gain,
+            gain=0,
+            reductions=asdict(gain) if isinstance(gain, Reductions) else None,
             path=str(path),
         )
         return self._capture(result)
@@ -191,9 +210,11 @@ class SDRplay:
         return Capture(**result)
 
     def start(self, config: SessionConfig) -> SourceSession:
+        if config.gain != 0:
+            raise SourceError(GAIN_ERROR)
         self._open()
         reply, _ = self.request("start", **asdict(config))
-        return _Session(self, replace(config, gain=reply["gain"]))
+        return _Session(self, replace(config, reductions=Reductions(**reply["reductions"])))
 
     def close(self) -> None:
         if self.child is not None:
@@ -229,18 +250,30 @@ class _Session(Iterator[IQChunk]):
         if not self._active():
             raise SourceError("SDRplay session ended")
         reply, _ = self.source.request("retune", centre_hz=centre_hz)
-        self.config = replace(self.config, centre_hz=centre_hz, gain=reply["gain"])
+        self.config = replace(
+            self.config, centre_hz=centre_hz, reductions=Reductions(**reply["reductions"])
+        )
 
     def set_gain(self, gain: float) -> None:
+        raise SourceError(GAIN_ERROR)
+
+    def set_reductions(self, choice: Reductions) -> None:
         if not self._active():
             raise SourceError("SDRplay session ended")
-        reply, _ = self.source.request("set_gain", gain=gain)
-        self.config = replace(self.config, gain=reply["gain"])
+        reply, _ = self.source.request("set_reductions", reductions=asdict(choice))
+        self.config = replace(self.config, reductions=Reductions(**reply["reductions"]))
 
     def stop(self) -> None:
         if self._active():
             self.child = None
             self.source.request("stop")
+
+
+def set_reductions(stream: SourceSession, choice: Reductions) -> None:
+    """Change both reductions between reads, or set a fixed RF step with IF AGC."""
+    if not isinstance(stream, _Session):
+        raise SourceError("RFGR and IFGR require an SDRplay session")
+    stream.set_reductions(choice)
 
 
 def _serve(link: socket.socket) -> None:
@@ -285,14 +318,23 @@ def _serve(link: socket.socket) -> None:
                 header: dict[str, Any] = {}
                 data = b""
                 command = fields.pop("command")
+                if fields.get("reductions") is not None:
+                    fields["reductions"] = Reductions(**fields["reductions"])
                 if command == "close":
                     break
                 if command == "describe":
                     header = asdict(device.describe())
-                elif command == "capture":
-                    fields["path"] = Path(fields["path"])
-                    capture = device.capture(**fields)
-                    header = asdict(capture) | {"start": capture.start.isoformat()}
+                elif command == "capture" or (command == "start" and stream is None):
+                    try:
+                        if command == "capture":
+                            fields["path"] = Path(fields["path"])
+                            capture = device.capture(**fields)
+                            header = asdict(capture) | {"start": capture.start.isoformat()}
+                        else:
+                            stream = device.start(SessionConfig(**fields))
+                            header = asdict(stream.config)
+                    except (SourceError, OSError) as error:
+                        header = {"error": RX_ERRORS.get(str(error), "failed")}
                 elif command == "pair" and stream is None:
                     fields["other"] = Radio(**fields["other"])
                     try:
@@ -309,9 +351,6 @@ def _serve(link: socket.socket) -> None:
                                 asdict(c) | {"start": c.start.isoformat()} for c in captures
                             ]
                         }
-                elif command == "start" and stream is None:
-                    stream = device.start(SessionConfig(**fields))
-                    header = {"gain": stream.config.gain}
                 elif stream is None:
                     raise SourceError("no active stream")
                 elif command == "stop":
@@ -323,18 +362,18 @@ def _serve(link: socket.socket) -> None:
                         {"first": chunk.first, "discarded": chunk.discarded},
                         chunk.iq.tobytes(),
                     )
-                elif command in {"retune", "set_gain"}:
+                elif command in {"retune", "set_reductions"}:
                     try:
                         if command == "retune":
                             stream.retune(fields["centre_hz"])
                         else:
-                            stream.set_gain(fields["gain"])
+                            stream.set_reductions(fields["reductions"])
                     except SourceError:
                         if stream.stopped:
                             raise  # lost readback, not a rejected control
                         header = {"error": True}
                     else:
-                        header = {"gain": stream.config.gain}
+                        header = asdict(stream.config)
                 else:
                     raise SourceError("unexpected command")
                 _send(link, header, data)

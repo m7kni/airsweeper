@@ -42,6 +42,8 @@ class RadioInfo:
 
     gain_stages: tuple[str, ...] = ()
     rx_channels: int = 1
+    rsp_model: str = ""  # recognised hardware model, never a device identifier
+    rsp_hiz: bool | None = None  # unknown means use common RF steps
 
     def usable_hz(self, rate_hz: int) -> float:
         """Return the flat width at this rate, falling back to the driver's usual share."""

@@ -66,6 +66,8 @@ def test_hackrf_native_rx_only(
         info = source.describe()
         assert (info.format, info.full_scale) == ("ci8", 128)
         assert set(info.gain_stages) == {"AMP", "LNA", "VGA"}
+        monkeypatch.setenv("TEST_SOAPY_FAULT", "fast-rates")
+        assert source.describe().rates[0] == 10_660_000
         monkeypatch.setenv("TEST_SOAPY_FAULT", "timeout")
         with pytest.raises(SourceError, match="timeout"):
             source.capture(50_050_000, 2_000_000, 0.1, 70, path)
