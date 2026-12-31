@@ -145,6 +145,81 @@ recording or reader error fails that row.
 Both commands print only pass and failure counts. A failure or an empty list
 returns a non-zero exit status. Neither command runs as part of `just check`.
 
+### Compare reader counts on saved cuts
+
+Use `python -m airsweeper.corpus` to spot count changes that a signal type
+check cannot see. Use short, authorised SigMF recordings. Keep the recordings
+and the manifest outside the checkout. Recording paths are relative to the
+supplied folder. Both the SigMF metadata and its samples must stay inside it.
+
+For example, an invented packet recording could have this JSON manifest:
+
+```json
+{
+  "version": 1,
+  "items": [
+    {
+      "recording": "invented.sigmf-meta",
+      "reader": "packet-dmr",
+      "hz": 444022000,
+      "width_hz": 15000,
+      "expected": {"frames_passing": 3, "checked_messages": 3},
+      "tolerance": {"frames_passing": 1}
+    }
+  ]
+}
+```
+
+Use a [harvest reader name](#reader-selection) with its channel centre and
+width. For a standalone listen mode, set `"engine": "listen"`, use the mode as
+the reader name and omit `width_hz`. `tetra-bsch` uses listen by default.
+`mode-s` uses the wide survey by default and takes neither channel setting.
+
+Compare only the metrics listed in `expected`. `frames_passing` counts retained
+messages that passed a check, or the decoded survey frame counts for Mode S.
+`window_frames` sums the frame counts in found harvest windows.
+`checked_messages` counts retained messages with either check verdict.
+`without_check` counts other known message and observation rows, including
+messages with a failed check. `calls` counts retained call rows and
+`call_seconds` is their total length rounded to a tenth of a second. If
+bringing over counts that allowed 0.3 seconds or 5%, whichever was larger,
+write that absolute allowance in `tolerance.call_seconds`.
+
+```sh
+python -m airsweeper.corpus check "$recordings" "$manifest" --jobs 4 --reader packet-dmr
+```
+
+A missing tolerance means exact agreement. A difference beyond the allowance
+in either direction fails, as does a missing input, uncovered channel or
+reader error. A filter that selects no items also fails. Item numbers start at
+one and stay the same when filtered. The report shows actual and expected
+numbers, never reader output or private fields. Readers may create private
+data in temporary storage during the check. The command disables telemetry
+and does not load a DMR access-word file.
+
+To check in the published image, mount both inputs read-only and provide an
+offline scratch area. Use the image you want to compare:
+
+```sh
+docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+  --mount "type=bind,src=$recordings,dst=/recordings,readonly" \
+  --mount "type=bind,src=$manifest,dst=/manifest.json,readonly" \
+  --entrypoint tini ghcr.io/m7kni/airsweeper:main -- \
+  python -m airsweeper.corpus check /recordings /manifest.json --jobs 4
+```
+
+Checking never changes the manifest. After reviewing an intentional change,
+replace the selected baseline in a separate step:
+
+```sh
+python -m airsweeper.corpus update "$recordings" "$manifest" 1 --reason 'Intentional reader change'
+```
+
+This rereads that item, preserves the tolerance and writes the old and new
+counts and the reason into the private manifest. It does not change a failed
+or missing item. The manifest must be in a writable folder so it can be
+replaced atomically. Keep the reason out of shared reports too.
+
 ## Check known channels
 
 Use `airsweeper harvest` when you already know which detectors to try at which

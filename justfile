@@ -67,6 +67,11 @@ test-share share:
 test-search share="1/1":
     TEST_PARADEDB=1 OPENBLAS_NUM_THREADS=1 uv run --locked --extra search python -m tests.shares {{ quote(share) }} -n 2 --dist loadfile
 
+# Start the current viewer on the previous main database and on the layout before 0105
+[group('check')]
+test-rolling base="HEAD^1":
+    UPGRADE_BASE=$(git rev-parse --verify --end-of-options {{ quote(base) }}^{commit}) && TEST_PARADEDB=1 OPENBLAS_NUM_THREADS=1 UPGRADE_BASE="$UPGRADE_BASE" uv run --locked --extra search python -m pytest -q tests/viewer/rolling.py
+
 # Check an exported replica against an isolated pg_duckdb container
 [group('check')]
 test-archive:
@@ -177,10 +182,21 @@ quality family: image
     docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/src/airsweeper/data/quality:$data" airsweeper:dev \
         bench --family {{ family }} --profile full --update-quality
 
+# Print source mappings offline. Add --output NEW_DIRECTORY to fetch pinned archives.
+[group('build')]
+[positional-arguments]
+decoder-upstream *args:
+    @uv run --locked --offline python tools/decoder_upstream.py "$@"
+
 # Link a standalone Linux launcher from a trusted local DSD-FME build
 [group('build')]
 decoder-pool directory output:
     python3 tools/build_dsd_pool.py "{{ directory }}" "{{ output }}"
+
+# Trim pinned mbelib-neo and SatDump sources into a new directory for approval
+[group('build')]
+decoder-trim inputs output lock="deploy/decoder-sources/upstream.json":
+    uv run --locked python tools/decoder_trim.py {{ quote(inputs) }} {{ quote(output) }} --lock {{ quote(lock) }}
 
 # Link both Linux readers with an isolated copy of mbelib-neo
 [group('build')]
@@ -302,10 +318,68 @@ image-decoders tag="airsweeper:dev":
     docker run --rm --network none --pull never --mount "type=bind,src=$PWD/tools/check_decoders.py,dst=/check_decoders.py,readonly" \
         --entrypoint python {{ quote(tag) }} /check_decoders.py
 
+# Build on each native platform with only the tiny local decoder fixture.
+[group('build')]
+[script("bash")]
+image-bundle:
+    set -euo pipefail
+    normal=$(docker build --quiet .)
+    docker run --rm --network none --pull never --entrypoint sh "$normal" -ec '
+        test ! -e /opt/decoders
+        test ! -L /usr/share/satdump
+        test ! -L /usr/lib/satdump
+        test ! -L "/usr/lib/$(uname -m)-linux-gnu/satdump"
+        airsweeper --help >/dev/null
+    '
+    image=$(docker build --quiet --build-arg DECODER_IMAGE=invented-decoders .)
+    docker run --rm --network none --pull never --entrypoint sh "$image" -ec '
+        machine=$(uname -m)
+        echo "Checking decoder layout on $machine"
+        test "$(id -u)" = 10001
+        test -x /opt/decoders/run
+        test "$(readlink /usr/share/satdump)" = /opt/decoders/root/usr/share/satdump || {
+            echo "unexpected SatDump data link" >&2; exit 1
+        }
+        test "${PATH##*:}" = /opt/decoders/bin
+        test ! -w /opt/decoders/bin/probe
+        test "$(command -v probe)" = /opt/decoders/bin/probe
+        test "$(probe "invented sample")" = "invented sample"
+        test ! -L /usr/lib/satdump
+        test "$(readlink "/usr/lib/$machine-linux-gnu/satdump")" = "/opt/decoders/root/usr/lib/$machine-linux-gnu/satdump" || {
+            echo "unexpected SatDump plugin link" >&2; exit 1
+        }
+        test "${LD_LIBRARY_PATH-unset}" = unset
+        test "${PYTHONPATH-unset}" = unset
+        test "$(command -v python)" = /opt/airsweeper/bin/python
+        test "$(command -v ffmpeg)" = /usr/local/bin/ffmpeg
+        test "$(command -v rtl_433)" = /usr/bin/rtl_433
+        test "$(command -v meshcore-phy)" = /usr/local/bin/meshcore-phy
+        test "$(command -v decode_acars_apps)" = /usr/local/bin/decode_acars_apps
+        python -c "import airsweeper, sys; assert not any(p.startswith(\"/opt/decoders\") for p in sys.path)"
+        ffmpeg -version >/dev/null
+        airsweeper --help >/dev/null
+    '
+
+    # Keep the native runtime and select only the other invented layout.
+    case $(docker run --rm --network none --pull never --entrypoint uname "$normal" -m) in
+        aarch64) other=amd64; machine=x86_64 ;;
+        x86_64) other=arm64; machine=aarch64 ;;
+        *) exit 1 ;;
+    esac
+    alternate=$(docker build --quiet --build-arg TARGETARCH="$other" --build-arg DECODER_IMAGE=invented-decoders .)
+    echo "Checking $machine decoder paths with the native shell"
+    docker run --rm --network none --pull never --entrypoint probe "$alternate" "invented sample" "$machine"
+
 # Prove the demo and the installed tools in separate containers on the same image
 [group('build')]
 [parallel]
 image-check tag: (image-demo tag) (image-test tag) (image-decoders tag)
+
+# Plan decoder sources, or collect with an approval file and new output directory
+[group('release')]
+[positional-arguments]
+decoder-sources manifest *args:
+    @uv run --locked python -m tools.decoder_sources "$@"
 
 # Fetch the source of the programs in an image, for a release
 [group('release')]
@@ -326,6 +400,11 @@ image-sources tag="airsweeper:dev":
         echo "$sum  ${url##*/}" | sha256sum -c >&2
         tar -c .' > dist/debian-sources.tar
     tar -tf dist/debian-sources.tar
+
+# Print the format 1 decoder manifest for the payload verifier and source collector
+[group('release')]
+decoder-manifest inventory="deploy/decoder-sources/manifest.toml":
+    @uv run --locked --offline python -m tools.decoder_manifest {{ quote(inventory) }}
 
 # Install the leak-gate git hooks
 [group('dev')]

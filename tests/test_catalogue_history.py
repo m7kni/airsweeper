@@ -13,10 +13,11 @@ import pytest
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config, PassPlan, Radio, Storage
 from airsweeper.maintain import bring_in, select
+from airsweeper.reclaim import remove_oldest
 from airsweeper.record import Recorder
 from airsweeper.sigmf import Meta, RecordingError, meta_path, read_meta
 from airsweeper.sources.base import Capture, RadioInfo
-from airsweeper.storage import GB, Folder, adopt, remove, remove_oldest
+from airsweeper.storage import GB, Folder, adopt, remove
 from airsweeper.synth.scene import mix, write_scene
 
 WHOLE = "2026-01-01T00:00:00Z"

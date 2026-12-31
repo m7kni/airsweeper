@@ -1,6 +1,9 @@
 """Run the batch service against an invented station and a disposable search copy."""
 
 import json
+import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,14 +11,16 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from airsweeper import continuous, sigmf
 from airsweeper.harvest import cluster, ingest
 from airsweeper.synth.scene import mix, write_scene
 
 pytest_plugins = ["tests.test_listen_search"]
 
 
-def test_resume_ingest(postgres, tmp_path, monkeypatch, capsys):
-    pg, dsn = postgres
+@pytest.fixture
+def ingest_paths(postgres, tmp_path, monkeypatch):
+    _, dsn = postgres
     monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
     source = tmp_path / "source"
     state = tmp_path / "state"
@@ -39,6 +44,13 @@ def test_resume_ingest(postgres, tmp_path, monkeypatch, capsys):
     }
     settings = tmp_path / "template"
     settings.write_text(json.dumps(cfg))
+    return settings, source, state, results
+
+
+def test_resume_ingest(postgres, ingest_paths, tmp_path, monkeypatch, capsys):
+    pg, _ = postgres
+    settings, source, state, results = ingest_paths
+    cfg = json.loads(settings.read_bytes())
     args = [
         str(settings),
         str(source),
@@ -146,3 +158,114 @@ def test_resume_ingest(postgres, tmp_path, monkeypatch, capsys):
         "one",
         "two",
     ]
+
+
+def test_ingest_continuous_handoff(postgres, ingest_paths, tmp_path, monkeypatch):
+    pg, _ = postgres
+    settings, source, state, results = ingest_paths
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    monkeypatch.setenv("AIRSWEEPER_LOCKS", str(tmp_path / "locks"))
+    (capture / "config.toml").write_text("""
+[storage]
+reserve_gb = 0.0
+[[radio]]
+label = "invented"
+driver = "synthetic"
+rate_hz = 192000
+gain = 0
+""")
+    read = [
+        sys.executable,
+        "-m",
+        "airsweeper.harvest.ingest",
+        str(settings),
+        str(source),
+        str(state),
+        "--reader",
+        "observe",
+        "--channel",
+        "200000000:15000:observe",
+        "--channel",
+        "210000000:15000:observe",
+    ]
+    record = [
+        "--data",
+        str(capture),
+        "--destination",
+        str(source),
+        "--watch",
+        "200000000",
+        "0.5",
+        "--watch",
+        "210000000",
+        "1",
+        "--passes",
+        "1",
+    ]
+
+    def poll():
+        run = subprocess.run(read, capture_output=True, text=True, timeout=90, check=False)
+        assert run.returncode == 0, run.stdout + run.stderr
+
+    stages = []
+
+    def check_partial(stage):
+        poll()
+        if pg.execute("SELECT to_regclass('radio.recording') IS NOT NULL").fetchone() == (True,):
+            assert pg.execute("SELECT path FROM radio.recording").fetchall() == []
+        assert not list(results.iterdir())
+        assert not list(state.glob("complete-*.json")) and not (state / "active.json").exists()
+        stages.append(stage)
+
+    link = os.link
+
+    def probe(draft, target):
+        # Pause the writer at the filesystem boundary, not by guessing when
+        # a poll will land. Only probe the first pair, when nothing is ready.
+        if target.parent != source or "description staged" in stages:
+            return link(draft, target)
+        assert Path(draft).is_file() and not target.exists()
+        if target.suffix == ".zst":
+            check_partial("samples staged")
+            link(draft, target)
+            check_partial("samples published")
+        else:
+            assert target.suffix == ".sigmf-meta"
+            assert target.with_suffix(".sigmf-data.zst").is_file()
+            check_partial("description staged")
+            link(draft, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "link", probe)
+        assert continuous.main(record) == 0
+    assert stages == ["samples staged", "samples published", "description staged"]
+
+    expected = []
+    for sidecar in source.glob("*.sigmf-meta"):
+        meta = sigmf.read_meta(sidecar)
+        samples = sidecar.with_suffix(".sigmf-data.zst")
+        assert meta.synthetic and meta.frames and meta.file == samples.name and samples.is_file()
+        expected.append((meta.centre_hz, str(samples)))
+    assert sorted(hz for hz, _ in expected) == [200000000, 210000000]
+    files = {p.name: p.read_bytes() for p in source.iterdir()}
+
+    def published():
+        return pg.execute("""
+            SELECT r.centre_hz,r.path,r.radio,r.rate,r.seconds,r.id,j.state,j.loaded
+            FROM radio.recording r
+            JOIN radio.harvest_source s ON s.recording_id=r.id
+            JOIN radio.harvest_job j ON j.digest=s.digest ORDER BY r.centre_hz
+        """).fetchall()
+
+    poll()
+    first = published()
+    assert [row[:2] for row in first] == sorted(expected)
+    assert [row[2:5] for row in first] == [("invented", 192000, 0.5), ("invented", 192000, 1.0)]
+    assert all(row[6] == "done" and row[7] is not None for row in first)
+    [receipt] = state.glob("complete-*.json")
+    poll()
+    assert published() == first
+    assert pg.execute("SELECT count(*) FROM radio.harvest_job").fetchone() == (2,)
+    assert list(state.glob("complete-*.json")) == [receipt]
+    assert {p.name: p.read_bytes() for p in source.iterdir()} == files

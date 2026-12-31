@@ -7,11 +7,10 @@ and wiedehopf/readsb 3.16.23. No receiver, network output or raw payload storage
 import json
 import math
 import re
-import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
-from airsweeper import diagnostics
+from airsweeper import decoder_programs, diagnostics
 from airsweeper.listen_readers import ReaderError
 
 VERSION = 1
@@ -51,7 +50,7 @@ class _Missing(ReaderError):
 
 
 def _invoke(mode, args, data=None):
-    if not shutil.which(mode):
+    if not decoder_programs.find(mode):
         raise _Missing(f"{mode} missing from PATH; install it separately")
     try:
         if data is None:
