@@ -108,9 +108,9 @@ jobs:
         if: inputs.suite != 'pytest'
         run: |
           # Give the pinned image the local tag used by tests.viewer.data.servers.
-          image=paradedb/paradedb@sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
+          image=paradedb/paradedb@sha256:b02c2d1c725da4332d2973e6db2494683686e850f400c1a0cea11eeea7054b37
           docker pull "$image"
-          docker tag "$image" paradedb/paradedb:18-v0.28.0
+          docker tag "$image" paradedb/paradedb:18-v0.28.4
       - name: Install the selected browser
         if: inputs.suite == 'browser'
         run: |
