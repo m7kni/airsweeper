@@ -593,6 +593,43 @@ def test_transcript_arrival_keeps_conversation_orders(world: World, client: Test
     assert [(row["key"], row["matching"]) for row in fresh] == [(one, 2), (late, 1)]
 
 
+def test_during_conversation_contract(world: World, client: TestClient) -> None:
+    made = Recording("joined", "EX-Receiver-1", calls._at(21), calls.CHANNEL)
+    made.add("calls", "dmr", 10, seconds=4, slot=1, status="audio", file="ex-joined.mp3")
+    for n in range(100):
+        made.heard("dmr", 10 + n / 100, decoded={"text": f"example {n}"})
+    made.heard("dmr", 14, decoded={"text": "blue lantern", "slot": 1})
+    load(world, made)
+    group(world)
+    key = keys(world)
+    joined = key["ex-joined.mp3"]
+    query = {"during": "lantern", "limit": 1}
+    first = client.get(LIST, params=query).json()
+    assert first["during"] == "lantern" and first["next"] == 1
+    [hit] = first["items"]
+    assert (hit["key"], hit["kind"], hit["text"]) == (joined, "message", "blue lantern")
+    rest = client.get(LIST, params=query | {"offset": first["next"]}).json()
+    assert rest["next"] is None
+    [spoken] = rest["items"]
+    assert (spoken["key"], spoken["kind"]) == (key["ex-lamp-three.mp3"], "transcript")
+    assert "messages" not in ask(client, joined)
+    panel = ask(client, joined, messages="1", during="lantern")
+    assert [note["text"] for note in panel["messages"]] == [f"example {n}" for n in range(100)]
+    assert panel["more_messages"] and panel["message_match"]["text"] == "blue lantern"
+
+
+def test_during_rejects_card_options(world: World, client: TestClient) -> None:
+    for params in (
+        {"offset": "1"},
+        {"during": "lantern", "after": "cursor"},
+        {"during": "lantern", "sort": "longest"},
+        {"during": "lantern", "sort": "unknown"},
+    ):
+        reply = client.get(LIST, params=params)
+        assert reply.status_code == 400, "incompatible conversation options ignored"
+    ask(client, keys(world)["ex-lamp-three.mp3"], status=400, during="lantern")
+
+
 def test_conversation_sort_timeout(world: World, client: TestClient) -> None:
     with world.pg.transaction():
         world.pg.execute("LOCK radio.call IN ACCESS EXCLUSIVE MODE")
