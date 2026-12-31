@@ -101,6 +101,17 @@ def _call_query(db, source, *, historical=False):
         NULL AS historical_reason, c.* {join}"""
 
 
+def _without_nul(value):
+    """PostgreSQL holds no NUL character in text or JSON. A decoded text can."""
+    if isinstance(value, str):
+        return value.replace("\0", "\ufffd")
+    if isinstance(value, dict):
+        return {_without_nul(k): _without_nul(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_nul(v) for v in value]
+    return value
+
+
 def _rows(db, table, query=None):
     if table == "calls" and query is None:
         query = _call_query(db, "listen")
@@ -144,9 +155,15 @@ def _rows(db, table, query=None):
         ):
             doc["passed"] = None
             fields.pop("passed", None)
-        key = doc["event_key"]
         body = json.dumps(doc, sort_keys=True, allow_nan=False)
         detail = json.dumps(fields, sort_keys=True, allow_nan=False)
+        # The escape also matches a literal backslash-u0000, so clean the values, not the JSON.
+        # The digest below covers what is loaded, and is unchanged for a row without a NUL.
+        if "\\u0000" in body or "\\u0000" in detail:
+            doc, fields = _without_nul(doc), _without_nul(fields)
+            body = json.dumps(doc, sort_keys=True, allow_nan=False)
+            detail = json.dumps(fields, sort_keys=True, allow_nan=False)
+        key = doc["event_key"]
         # Refresh existing position replicas once when the unit mapping changes.
         version = "position-v2:" if doc.get("latitude") is not None else ""
         digest = hashlib.sha256((version + body + detail).encode()).hexdigest()
