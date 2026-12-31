@@ -289,11 +289,13 @@ def claim(
     gate_sensors: bool = False,
     *,
     meta: Meta | None = None,
+    staged: Path | None = None,
 ) -> Work | None:
     if from_cache:
         return cached(db, path, requests, folder, repeat)
-    meta = meta or read_meta(path, sequential=True)
-    data = path.parent / meta.file
+    source_path = staged or path
+    meta = meta or read_meta(source_path, sequential=True)
+    data = source_path.parent / meta.file
     info = data.stat()
     source = {
         "cache_types": cache_types,
@@ -303,12 +305,12 @@ def claim(
         "gated": gated,
         "size": info.st_size,
         "mtime": info.st_mtime_ns,
-        "metadata": path.stat().st_mtime_ns,
+        "metadata": source_path.stat().st_mtime_ns,
         "started": meta.start,
         "rate": meta.rate_hz,
     }
     identity_fields = [meta.start, meta.radio, meta.centre_hz, meta.rate_hz]
-    stamp = input_stamp(path, meta)
+    stamp = input_stamp(source_path, meta)
     current = db.execute("select stamp from indexed_input where path=?", (str(path),)).fetchone()
     replaced = current is not None and current[0] != stamp
     protected = (
@@ -393,6 +395,7 @@ def claim(
             protected=tuple(protected),
             cache_types=cache_types,
             cache_limit=cache_limit,
+            staged=staged,
         )
         if todo
         else None

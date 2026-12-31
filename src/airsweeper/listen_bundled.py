@@ -1,13 +1,18 @@
 """Explicit offline decoders. None is selected by the harvest or by tool discovery."""
 
 import json
-import shutil
 import subprocess
 import tempfile
 
 import numpy as np
 
-from airsweeper import diagnostics, listen_dab_cli, listen_sonde_cli, listen_space_sniffers
+from airsweeper import (
+    decoder_programs,
+    diagnostics,
+    listen_dab_cli,
+    listen_sonde_cli,
+    listen_space_sniffers,
+)
 from airsweeper.listen_readers import ReaderError
 
 VERSION = 1
@@ -39,7 +44,7 @@ def require(mode):
         status = listen_dab_cli.status()
         if status != "available":
             raise ReaderError(f"{program} {status}")
-    elif not shutil.which(program):
+    elif not decoder_programs.find(program):
         raise ReaderError(f"{mode} needs {program} on PATH")
 
 
