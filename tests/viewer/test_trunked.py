@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from datetime import timedelta
 from pathlib import Path
@@ -437,9 +438,9 @@ def test_links_caps_final_step_to_remaining_want(
 ) -> None:
     """After a high-yield step, Links should not fetch 5,000 rows for a small remainder."""
     from airsweeper.viewer.api import trunked as trunked_api
-    from airsweeper.viewer.query.walk import Clock
+    from airsweeper.viewer.query import walk
 
-    monkeypatch.setattr(trunked_api, "Clock", lambda _: Clock(30.0))
+    monkeypatch.setattr(trunked_api, "Clock", lambda _: walk.Clock(30.0))
     made = trunked.recording("ex-links-cap")
     made.heard("dmr", 0, decoded={"type": "busy", "slot": 1, **trunked.GROUP_FIELDS})
     trunked.install(world.pg, world.folder, made, replica=True)
@@ -462,12 +463,18 @@ def test_links_caps_final_step_to_remaining_want(
     ) -> Any:
         if isinstance(params, dict) and "_parties" in params and "_size" in params:
             sizes.append(params["_size"])
+            if len(sizes) == 3:
+                # Simulate a busy runner without changing the SQL or cancelling the read.
+                await asyncio.sleep(0.3)
         return await execute(cursor, query, params, *args, **kwargs)
 
+    # Feed batch sizing a fast elapsed time, but keep its arithmetic and the real deadline.
+    next_size = walk._next
+    monkeypatch.setattr(walk, "_next", lambda size, share, _took: next_size(size, share, 0.01))
     with patch.object(AsyncCursor, "execute", record):
         page = ask(client, "summary", view="frames", **GROUP, slot=1)
     assert page["events"] == 10_000
-    assert sizes[:-1] == [200, 800, 3200, 5000]
+    assert sizes[:-1] == [200, 800, 3200, 5000], f"Links did not reach the full batch: {sizes}"
     assert sizes[-1] < 1500, f"final Links step over-fetched: {sizes}"
 
 

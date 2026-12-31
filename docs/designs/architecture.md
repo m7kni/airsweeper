@@ -126,6 +126,10 @@ Once there are enough short exchanges and long pauses to distinguish them, use
 Repeat the option for more modes. The search copy keeps its own settings, so repeat with
 `--dsn-file FILE` in place of `--database PATH` there.
 
+### Shared harvest media
+
+The separate [media worker](../viewer/clip-format.md#prepare-media-after-a-shared-harvest) reads the accepted job and its committed search recording. It uses the harvest's existing input staging and checks the capture identity again before sealing. The viewer worker imports the resulting clip sets, with no change to the harvest lease, loader or viewer database layout. A restart finds pending work by comparing loaded jobs with sealed sets on disk.
+
 ### Prepared survey media
 
 For recordings already in the search copy, the viewer can also read [prepared survey media](../viewer/signal.md) from a mapped clips root. A clip set takes precedence. Without one, bounded cuts of the original archive pass the same whole-band sample policy before the viewer reads any samples. Only a timed SigMF download from an original reads the survey catalogue. It opens the catalogue read only, when present, to recover burst spans for the matching visit. Previews and whole clips do not need it.
@@ -157,7 +161,7 @@ as the event index. The check detects radio errors and leaves the MAC unverified
 ## Local speech transcription
 
 Choose a local reader with `speech.backend`. The transcription command shares
-batch admission and retry rules across SQLite and the OpenVINO replica. Each
+batch admission and retry rules across SQLite and the PostgreSQL replica. Each
 store rechecks ownership before saving a result. The local decoder reads an MP3
 once at 16 kHz per attempt. The speech gate uses a resampled copy, never the
 other way round. A separate speaker labelling job can read the recording again.
@@ -247,7 +251,7 @@ Do not compare raw scores across models.
 
 ### Transcription from the search copy
 
-The optional OpenVINO queue reads the replica after conversation grouping. Each
+The optional speech queue reads the replica after conversation grouping. Each
 group of clear receptions needs one reading of its preferred original MP3. A
 stored decision to separate the receptions takes precedence. The queue skips a
 group if any member is protected. It uses the ATC model for airband and military
@@ -259,7 +263,19 @@ the source call key and transcript digest in settings. A hash of the stored MP3
 path detects replacements for these readings. Older readings lack this hash and
 remain current. The writer rechecks the group and its audio under the loader
 lock before committing the reading and its copies together. Inference runs
-outside that transaction. Only one transcription service should own model routing.
+outside that transaction.
+
+OpenVINO and NVIDIA workers share the same routing and retry budget. The
+model register records backend versions in settings. The transcript itself
+names the backend and version that read the audio. Switching cards does not
+invalidate a reading. NVIDIA leaves ATC work for OpenVINO.
+
+Each worker reserves all the reception keys for one call with PostgreSQL
+session locks, then checks that the call is still waiting. The session stays
+idle during inference. Its idle timeout releases the locks if the worker stops
+responding. The worker must save on that same session, so it cannot write a
+late answer after expiry. No claim needs a migration or survives a restore.
+A shared lock excludes older workers which expect sole use of the queue.
 
 ### Verified profiles
 

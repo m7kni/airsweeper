@@ -1,0 +1,21 @@
+#!/bin/sh
+# Run without a network in the image builder, after checking both source trees.
+set -eu
+python /radio/receive.py
+cp /radio/receive.hpp hack/
+module="/radio-out/usr/lib/$(gcc -print-multiarch)/SoapySDR/modules0.8/libHackRFSupport.so"
+mkdir -p "$(dirname "$module")" /radio-out/opt/radio/play /radio-out/usr/share/doc/airsweeper/radio
+g++ -std=c++17 -O2 -pthread -shared -fPIC -I/usr/include/libhackrf hack/*.cpp \
+    -Wl,-z,defs -lSoapySDR -lhackrf -o "$module"
+nm -D --undefined-only "$module" > imports
+grep -q ' hackrf_start_rx$' imports
+if grep -E ' hackrf_.*tx' imports; then
+    echo 'unexpected HackRF transmit dependency' >&2
+    exit 1
+fi
+g++ -std=c++17 -rdynamic -I/usr/include/libhackrf /radio/check.cpp \
+    -Wl,--no-as-needed "$module" -lSoapySDR -o check
+./check
+cp play/*.cpp play/*.hpp /radio-out/opt/radio/play/
+cp /radio/start.py /radio-out/opt/radio/
+cp --parents hack/LICENSE play/LICENSE.txt /radio-out/usr/share/doc/airsweeper/radio/

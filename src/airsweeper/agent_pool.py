@@ -29,7 +29,7 @@ class Claimed(Iterator[IQChunk]):
             raise SourceError("receiver unavailable") from error
         self._closed = False
         try:
-            info = self._owner.describe()
+            info = self.native_info = self._owner.describe()
             self._held.publish(info)
             self._low, self._high = reach(radio, info)
             self._check(config.centre_hz)

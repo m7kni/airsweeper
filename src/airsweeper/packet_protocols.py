@@ -78,6 +78,7 @@ PROTOCOLS = (
     _device("hrpt", "space", 6000000, packet_view=False),
     _device("orbcomm", "space", 48000, packet_view=False),
     _device("inmarsat-c", "space", 12000, packet_view=False),
+    _device("inmarsat-aero-1200", "space", 50000, packet_view=False),
     _device("iridium", "space", 1000000, packet_view=False),
     _device("sat-telemetry", "space", 96000, packet_view=False),
     _device("beacon-406", "satellite", 48000, packet_view=False),

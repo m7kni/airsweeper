@@ -1,0 +1,117 @@
+# Run from a private copy of this example. See README.md before starting services.
+x-app: &app
+  image: ${VIEWER_IMAGE:?set VIEWER_IMAGE in .env}
+  user: ${VIEWER_USER:?set VIEWER_USER to the private file owner}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:mode=1777", "/data:mode=1777"]
+  environment:
+    OPENBLAS_NUM_THREADS: "1"
+    OMP_NUM_THREADS: "1"
+  stop_grace_period: 30s
+
+services:
+  db:
+    profiles: [local-db]
+    image: paradedb/paradedb:18-v0.28.4@sha256:b02c2d1c725da4332d2973e6db2494683686e850f400c1a0cea11eeea7054b37
+    user: ${VIEWER_USER:?set VIEWER_USER to the private file owner}
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 4g
+    shm_size: 512m
+    stop_grace_period: 1m
+    environment:
+      POSTGRES_DB: search
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+      POSTGRES_INITDB_ARGS: "--auth-local=trust --auth-host=scram-sha-256"
+    ports:
+      # Host-side backup only. Other services use db:5432 on the project network.
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - {type: bind, source: ./state/postgres, target: /var/lib/postgresql, bind: {create_host_path: false}}
+      - {type: bind, source: ./config/postgres/password, target: /run/secrets/postgres-password, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./init.sql, target: /docker-entrypoint-initdb.d/20_upstream.sql, read_only: true, bind: {create_host_path: false}}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=768MB
+      - -c
+      - effective_cache_size=2GB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - autovacuum_work_mem=64MB
+      - -c
+      - max_connections=40
+      - -c
+      - max_worker_processes=12
+      - -c
+      - max_parallel_workers=4
+      - -c
+      - max_parallel_workers_per_gather=2
+      - -c
+      - max_parallel_maintenance_workers=2
+      - -c
+      - min_wal_size=128MB
+      - -c
+      - max_wal_size=1GB
+      - -c
+      - checkpoint_timeout=10min
+    healthcheck:
+      test: [CMD, pg_isready, -h, "127.0.0.1", -U, postgres, -d, search]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  viewer:
+    extends:
+      file: ../../docs/viewer/compose.example.yml
+      service: viewer
+    labels: &updates
+      com.centurylinklabs.watchtower.enable: "${AIRSWEEPER_WATCHTOWER_ENABLE:-false}"
+    env_file: !override []
+    volumes:
+      - {type: bind, source: ./config/viewer, target: /etc/airsweeper, read_only: true, bind: {create_host_path: false}}
+      - &decoders {type: bind, source: ./decoders, target: /decoders, read_only: true, bind: {create_host_path: false}}
+
+  loader:
+    <<: *app
+    profiles: [load]
+    restart: unless-stopped
+    labels: *updates
+    command: [listen, sync, --dsn-file, /run/secrets/loader.dsn, --database, /results/listen.db, --loop, "60"]
+    volumes:
+      - {type: bind, source: ./config/loader/loader.dsn, target: /run/secrets/loader.dsn, read_only: true, bind: {create_host_path: false}}
+      # The loader opens the database read-only, but SQLite needs shared-memory sidecars.
+      - {type: bind, source: ./state/results, target: /results, bind: {create_host_path: false}}
+
+  maintain:
+    <<: *app
+    profiles: [tools]
+    command: [viewer, maintain, /run/secrets/maintenance.dsn]
+    volumes:
+      - {type: bind, source: ./config/maintenance/maintenance.dsn, target: /run/secrets/maintenance.dsn, read_only: true, bind: {create_host_path: false}}
+
+  invent:
+    <<: *app
+    profiles: [tools]
+    network_mode: none
+    entrypoint: [python, /example.py]
+    command: []
+    volumes:
+      - {type: bind, source: ../cluster/example.py, target: /example.py, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./recordings, target: /input/recordings, bind: {create_host_path: false}}
+
+  read-recordings:
+    <<: *app
+    profiles: [tools]
+    network_mode: none
+    command: [listen, "200.031", "201.031", --mode, pocsag, --save-data, --in, /input/recordings, --database, /results/listen.db, --out, /results]
+    volumes:
+      - {type: bind, source: ./recordings, target: /input/recordings, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./state/results, target: /results, bind: {create_host_path: false}}
+      - *decoders

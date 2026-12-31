@@ -93,6 +93,28 @@ To try it among your own real signals, without printing anything about them:
 uv run airsweeper bench --family example --profile local --background FOLDER
 ```
 
+## Measure framing without reading traffic
+
+TETRAPOL and ProVoice are examples of measuring clear framing only. TETRAPOL requires six consecutive
+sync markers at 20 ms intervals. ProVoice requires two full-length traffic-channel sync markers and
+ignores the shorter conventional marker. Neither checks a traffic frame, identifies a user or reads
+voice. A framing match does not establish whether traffic is encrypted.
+
+Both have been tested only with synthetic input: intact markers, damaged markers, the wrong cadence
+or too few markers, and noise. Do not treat a synthetic match as confirmation on the air.
+
+The 1030 MHz legacy interrogation detector measures repeated Mode A or C pulse triplets, including
+P2. It needs a recording at 5 MS/s or more with 4 MHz of usable spectrum centred on 1030 MHz. It
+reports timing and counts in a matching window, not replies or aircraft identities. Its tests use
+synthetic IQ only.
+
+Aero is an explicit channel reader, not a sweep detector. Select `inmarsat-aero-1200` in listen or
+`packet-inmarsat-aero-1200` in harvest. It needs the file-only SatDump Aero adapter, `satframe`, on
+`PATH` on Linux with libseccomp. Stock `satdump` is not a substitute. The reader blocks socket
+creation and reports only how many complete signal units pass the CRC in each window. Other Aero
+rates are not supported. The automatic tests use invented IQ and a stand-in for the adapter; the
+optional `test_real_adapter_on_invented_aero` exercises the installed adapter on the same invented IQ.
+
 ## Add a packet reader too
 
 A sweep detector names signals. Reading individual packets also needs a single-channel reader.

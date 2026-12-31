@@ -37,6 +37,14 @@ BLADE_FILTER = {b"driver": b"bladerf"}
 DEFAULT_DRIVERS = (BLADE,)
 
 
+class StreamOverflowError(SourceError):
+    """An explicit driver overflow, distinct from an abrupt end of stream."""
+
+
+class ReceptionTimeoutError(SourceError):
+    """The driver or the capture deadline timed out."""
+
+
 class _Range(c.Structure):
     _fields_ = [("minimum", c_double), ("maximum", c_double), ("step", c_double)]
 
@@ -556,9 +564,12 @@ class Soapy:
                 pool.submit(source._receive, stream, rate_hz, seconds, gain, out, cancelled)
                 for source, stream, gain, out in zip(channels, streams, gains, files, strict=True)
             ]
-            _, unfinished = wait(jobs, return_when=FIRST_EXCEPTION)
+            finished, unfinished = wait(jobs, return_when=FIRST_EXCEPTION)
             if unfinished:
                 cancelled.set()
+                # Report the original failure, not the other tuner's cancellation.
+                for job in finished:
+                    job.result()
             return [job.result() for job in jobs]
 
     def _names(self, key: str) -> list[bytes]:
@@ -707,7 +718,9 @@ class Soapy:
             raise SourceError("SoapySDR could not read the RX gain")
         return applied
 
-    def _read(self, stream: int, iq: np.ndarray, wanted: int) -> tuple[int, int | None]:
+    def _read(
+        self, stream: int, iq: np.ndarray, wanted: int, timeout_us: int = 1_000_000
+    ) -> tuple[int, int | None]:
         flags, stamp = c_int(), c_longlong()
         size = min(wanted, len(iq))
         count = self._lib.SoapySDRDevice_readStream(
@@ -717,12 +730,14 @@ class Soapy:
             size,
             byref(flags),
             byref(stamp),
-            1_000_000,
+            timeout_us,
         )
-        if count == OVERFLOW or flags.value & END_ABRUPT:
+        if flags.value & END_ABRUPT:
             raise SourceError("SoapySDR overflow: number of lost samples unknown")
+        if count == OVERFLOW:
+            raise StreamOverflowError("SoapySDR overflow: number of lost samples unknown")
         if count == TIMEOUT:
-            raise SourceError("SoapySDR reception timeout")
+            raise ReceptionTimeoutError("SoapySDR reception timeout")
         if not 0 < count <= size:
             raise SourceError("SoapySDR stream failed")
         return count, stamp.value if flags.value & HAS_TIME else None
@@ -744,16 +759,25 @@ class Soapy:
         def read(wanted: int) -> tuple[int, int | None]:
             if cancelled is not None and cancelled.is_set():
                 raise SourceError("RSPduo companion stream stopped")
-            if time.monotonic() >= deadline:
-                raise SourceError("SoapySDR reception timeout")
-            return self._read(stream, iq, wanted)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ReceptionTimeoutError("SoapySDR reception timeout")
+            timeout_us = min(1_000_000, int(remaining * 1_000_000)) if self._dual else 1_000_000
+            return self._read(stream, iq, wanted, timeout_us)
 
         pace = Pace(rate)
         wanted = round(rate * seconds)
         with closing(Writer(out)) as writer:
-            settling = round(rate * SETTLE_S)
+            settling = prefix = round(rate * SETTLE_S)
             while settling:
-                settling -= read(settling)[0]
+                try:
+                    settling -= read(settling)[0]
+                except StreamOverflowError:
+                    if not self._dual:
+                        raise
+                    # The first tuner may overrun while its peer activates. Discard
+                    # a whole new prefix, without moving either capture deadline.
+                    settling = prefix
             start = datetime.now(UTC)
             began = time.monotonic()
             kept = 0

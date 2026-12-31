@@ -416,6 +416,9 @@ def _parser() -> argparse.ArgumentParser:
     command = commands.add_parser(
         "decoder-programs", help="list local decoder programs and readers"
     )
+    command.add_argument(
+        "mode", nargs="?", choices=("list",), help="list excluded and locally added programs"
+    )
     command.add_argument("--json", action="store_true", help="write the inventory as JSON")
     command = commands.add_parser("_job", parents=[shared])
     command.add_argument("kind", choices=("prepare", "examine"))
@@ -1364,9 +1367,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "decoder-programs":
         from airsweeper.decoder_programs import inventory
 
-        report = inventory()
+        report = inventory(extras_only=args.mode == "list")
         if args.json:
             print(json.dumps(report))
+        elif args.mode == "list":
+            print(f"Architecture: {report['architecture']}")
+            for row in report["programs"]:
+                print(
+                    f"{row['program']} ({', '.join(row['readers'])}): {row['source']}, extra: {row['extra_state']}"
+                )
+                if row["reason"]:
+                    print(f"  {row['licence']}. {row['reason']}")
+                if row["expected_version"]:
+                    print(
+                        f"  Expected: {row['expected_version']}. Reported: {row['extra_version'] or 'unknown'}."
+                    )
+                print(f"  {row['action']}")
         else:
             print(f"Architecture: {report['architecture']}")
             print("Program\tAvailability\tVersion\tReaders")

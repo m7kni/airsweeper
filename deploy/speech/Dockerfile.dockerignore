@@ -1,0 +1,11 @@
+**
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src/airsweeper/**
+!deploy/speech/*.lock
+!deploy/speech/*.py
+!deploy/speech/sources.sha256
+**/__pycache__
+**/*.pyc

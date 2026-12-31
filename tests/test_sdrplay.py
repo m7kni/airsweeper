@@ -174,8 +174,8 @@ def test_unsafe_settings(play, tmp_path: Path, setting: str) -> None:
         config.load(cfg)
 
 
-def test_pair_cli_and_reopen(play, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    _, samples = play
+@pytest.fixture
+def duo_args(play, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setenv("TEST_DUO", "1")
     monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
     cfg = tmp_path / "radio.toml"
@@ -200,7 +200,69 @@ dab_notch = {str(ch == 0).lower()}
             for ch in (0, 1)
         )
     )
-    common = ["--data", str(tmp_path), "--config", str(cfg)]
+    return ["--data", str(tmp_path), "--config", str(cfg)]
+
+
+@pytest.mark.parametrize("fault", ["startup-a", "startup-b"])
+def test_duo_settle_restart(
+    play, duo_args, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    _, samples = play
+    monkeypatch.setenv("TEST_SOAPY_FAULT", fault)
+    if fault == "startup-a":
+        monkeypatch.setenv("TEST_UNTIMED", "1")
+    out = tmp_path / "pairs"
+    assert main(["record-duo", *duo_args, "--out", str(out), "--pass", "pair"]) == 0
+    (pair,) = out.iterdir()
+    metas = {m.radio: m for m in map(read_meta, pair.glob("*.sigmf-meta"))}
+    for ch in (0, 1):
+        meta = metas[f"tuner-{ch}"]
+        assert (pair / meta.file).read_bytes() == (samples * (-1 if ch else 1)).astype(
+            "<i2"
+        ).tobytes()
+        if fault == "startup-a":
+            assert meta.global_index is None and meta.dropped is None and not meta.gaps
+        else:
+            assert meta.global_index == 100000
+            assert meta.gaps == (((4093, 17),) if ch else ())
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("startup-repeat", "pair-timeout"),
+        ("startup-abrupt", "pair-failed"),
+        ("startup-timeout", "pair-timeout"),
+        ("kept-first", "pair-overflow"),
+        ("kept-later", "pair-overflow"),
+        ("kept-tail", "pair-overflow"),
+    ],
+)
+def test_duo_settle_failure(
+    duo_args, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, fault: str, reason: str
+) -> None:
+    monkeypatch.setenv("TEST_SOAPY_FAULT", fault)
+    out = tmp_path / "pairs"
+    assert main(["record-duo", *duo_args, "--out", str(out), "--pass", "pair"]) != 0
+    assert not list(out.iterdir())
+    assert capsys.readouterr().err.strip() == f"airsweeper: SDRplay worker refused pair: {reason}"
+
+
+def test_single_settle_overflow_still_fails(
+    play, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    radio, _ = play
+    monkeypatch.setenv("TEST_SOAPY_FAULT", "startup-a")
+    with closing(sources.open_source(radio)) as source, pytest.raises(sources.SourceError):
+        source.capture(50_050_000, 2_000_000, 0.1, 12, tmp_path / "capture")
+
+
+def test_pair_cli_and_reopen(
+    play, duo_args, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    _, samples = play
+    cfg = tmp_path / "radio.toml"
+    common = duo_args
     assert main(["doctor", *common]) == 0
     report = capsys.readouterr().out
     assert (

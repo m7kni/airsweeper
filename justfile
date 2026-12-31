@@ -182,10 +182,21 @@ quality family: image
     docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/src/airsweeper/data/quality:$data" airsweeper:dev \
         bench --family {{ family }} --profile full --update-quality
 
+# Print source mappings offline. Add --output NEW_DIRECTORY to fetch pinned archives.
+[group('build')]
+[positional-arguments]
+decoder-upstream *args:
+    @uv run --locked --offline python tools/decoder_upstream.py "$@"
+
 # Link a standalone Linux launcher from a trusted local DSD-FME build
 [group('build')]
 decoder-pool directory output:
     python3 tools/build_dsd_pool.py "{{ directory }}" "{{ output }}"
+
+# Trim pinned mbelib-neo and SatDump sources into a new directory for approval
+[group('build')]
+decoder-trim inputs output lock="deploy/decoder-sources/upstream.json":
+    uv run --locked python tools/decoder_trim.py {{ quote(inputs) }} {{ quote(output) }} --lock {{ quote(lock) }}
 
 # Link both Linux readers with an isolated copy of mbelib-neo
 [group('build')]
@@ -223,7 +234,10 @@ image-demo tag="airsweeper:dev":
     demo=$name-viewer
     cleanup() {
         status=$?
-        if [ "$status" != 0 ]; then docker logs --tail 30 "$demo" >&2 || true; fi
+        if [ "$status" != 0 ] && [ -n "${app:-}" ]; then
+            docker inspect --format 'Image demo state and exit code: {{{{.State.Status}} {{{{.State.ExitCode}}' "$app" >&2 || true
+            docker logs --tail 30 "$demo" >&2 || true
+        fi
         docker rm --force --volumes "$demo" "$database" >/dev/null 2>&1 || true
     }
     trap cleanup EXIT
@@ -246,19 +260,21 @@ image-demo tag="airsweeper:dev":
 
     http = build_opener(ProxyHandler({}))
 
-    def get(path):
-        with http.open("http://127.0.0.1:8080/" + path, timeout=5) as response:
+    def get(path, timeout=5):
+        with http.open("http://127.0.0.1:8080/" + path, timeout=timeout) as response:
             return json.load(response)
 
+    last = "no request made"
     deadline = time.monotonic() + 240
-    while True:
+    while (remaining := deadline - time.monotonic()) > 0:
         try:
-            get("readyz")
+            get("readyz", min(5, remaining))
             break
-        except (HTTPError, URLError, TimeoutError):
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(1)
+        except (HTTPError, URLError, TimeoutError) as error:
+            last = str(error)[:200] or type(error).__name__
+            time.sleep(max(0, min(1, deadline - time.monotonic())))
+    else:
+        raise SystemExit(f"Image demo: /readyz not ready after 240 seconds. Last error: {last}")
     sweep = get("api/v1/sweep")
     assert sweep["cells"] and sweep["snapshot"]["main"] > 0
     assert any(row["label"] == "Bare carrier" for row in get("api/v1/detectors")["types"])
@@ -315,6 +331,7 @@ image-bundle:
     normal=$(docker build --quiet .)
     docker run --rm --network none --pull never --entrypoint sh "$normal" -ec '
         test ! -e /opt/decoders
+        grep -q '^rtl-433=' /usr/share/doc/airsweeper/added-sources
         test ! -L /usr/share/satdump
         test ! -L /usr/lib/satdump
         test ! -L "/usr/lib/$(uname -m)-linux-gnu/satdump"
@@ -349,6 +366,25 @@ image-bundle:
         airsweeper --help >/dev/null
     '
 
+    # Exercise the replacement tools without any external decoder input.
+    release=$(docker build --quiet --build-arg DECODER_IMAGE=invented-release .)
+    docker run --rm --network none --pull never --read-only --tmpfs /tmp --entrypoint sh "$release" -ec '
+        test "$(id -u)" = 10001
+        test ! -e /usr/bin/rtl_433
+        grep -q '^xauth=' /usr/share/doc/airsweeper/added-sources
+        grep -q '^xorg-server=' /usr/share/doc/airsweeper/added-sources
+        test "$(command -v rtl_433)" = /opt/decoders/bin/rtl_433
+        test "$(rtl_433 invented)" = invented
+        test "$(command -v ffmpeg-video)" = /opt/decoders/bin/ffmpeg-video
+        test "$(xvfb-run -a ffmpeg-video invented)" = invented
+        test "$(command -v ffmpeg)" = /usr/local/bin/ffmpeg
+        ffmpeg -version >/dev/null
+        test "$(command -v python)" = /opt/airsweeper/bin/python
+        test "${LD_LIBRARY_PATH-unset}" = unset
+        test "${PYTHONPATH-unset}" = unset
+        airsweeper --help >/dev/null
+    '
+
     # Keep the native runtime and select only the other invented layout.
     case $(docker run --rm --network none --pull never --entrypoint uname "$normal" -m) in
         aarch64) other=amd64; machine=x86_64 ;;
@@ -361,8 +397,30 @@ image-bundle:
 
 # Prove the demo and the installed tools in separate containers on the same image
 [group('build')]
+[script("bash")]
+image-check tag:
+    set -euo pipefail
+    # The viewer cannot listen until the full synthetic sweep has been analysed.
+    # Give it the runner's CPUs, then run both other checks even if the demo failed.
+    status=0
+    just image-demo {{ quote(tag) }} || status=$?
+    just _image-tools {{ quote(tag) }}
+    exit "$status"
+
 [parallel]
-image-check tag: (image-demo tag) (image-test tag) (image-decoders tag)
+_image-tools tag: (image-test tag) (image-decoders tag)
+
+# Check both local decoder images against an independently reviewed source release
+[group('release')]
+[positional-arguments]
+decoder-gate *args:
+    @uv run --locked --offline python -m tools.decoder_gate "$@"
+
+# Check the decoder source selection before collecting an approved release
+[group('release')]
+[positional-arguments]
+decoder-stage manifest *args:
+    @uv run --locked --offline python -m tools.decoder_stage "$@"
 
 # Plan decoder sources, or collect with an approval file and new output directory
 [group('release')]
@@ -383,12 +441,24 @@ image-sources tag="airsweeper:dev":
         apt-get update -qq >&2
         apt-get install -y -qq --no-install-recommends curl dpkg-dev >&2
         mkdir /tmp/sources && cd /tmp/sources
-        dpkg-query -W -f "\${source:Package}=\${source:Version}\n" rtl-433 rtl-sdr librtlsdr0 libairspy0 libsoapysdr0.8 soapysdr0.8-module-bladerf libbladerf2 libusb-1.0-0 libmp3lame0 tini |
-            sort -u | xargs apt-get source -qq --download-only >&2
+        set -- rtl-sdr librtlsdr0 libairspy0 libsoapysdr0.8 soapysdr0.8-module-bladerf libbladerf2 libusb-1.0-0 libmp3lame0 tini
+        added=/usr/share/doc/airsweeper/added-sources
+        if [ ! -f "$added" ]; then
+            # Standalone images from before the package inventory.
+            added=/dev/null
+            set -- "$@" rtl-433
+        fi
+        dpkg-query -W -f "\${source:Package}=\${source:Version}\n" "$@" |
+            sort -u - "$added" | xargs apt-get source -qq --download-only >&2
         curl -fsSLO "$url"
         echo "$sum  ${url##*/}" | sha256sum -c >&2
         tar -c .' > dist/debian-sources.tar
     tar -tf dist/debian-sources.tar
+
+# Print the format 1 decoder manifest for the payload verifier and source collector
+[group('release')]
+decoder-manifest inventory="deploy/decoder-sources/manifest.toml":
+    @uv run --locked --offline python -m tools.decoder_manifest {{ quote(inventory) }}
 
 # Install the leak-gate git hooks
 [group('dev')]

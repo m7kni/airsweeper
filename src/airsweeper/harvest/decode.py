@@ -218,6 +218,7 @@ _SCOPED_INPUTS = frozenset(
         "harvest/signalling.py",
         "keying.py",
         "listen_acars.py",
+        "listen_aero.py",
         "listen_amateur.py",
         "listen_announcement.py",
         "listen_aprs.py",
@@ -348,6 +349,8 @@ def _scoped_inputs(name: str) -> set[str]:
         family = MODULES.get(name.removeprefix("packet-"))
         if family:
             files.append(package / f"{family}.py")
+        if name == "packet-inmarsat-aero-1200":
+            files.append(package / "listen_aero.py")
         # Follow the active mode, not every import in a multi-mode reader.
         # For example, X3D shares the home reader but uses the external sensor path.
         if name == "packet-slotted-fsk":
@@ -887,7 +890,9 @@ def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, s
 
         digital = {f"listen-{mode}" for mode in amateur.CALLS - events.ANALOGUE}
         if any(req.decoder in digital for req in work.requests):
-            voice_pool = decoder_pool(Path(launcher), forward_program=True)
+            voice_pool = decoder_pool(
+                Path(decoder_programs.find("dsd-pool") or launcher), forward_program=True
+            )
     groups = [] if work.saved else channel_passes(work.requests, work.meta.rate_hz)
     with (
         voice_pool as voice_decoder,

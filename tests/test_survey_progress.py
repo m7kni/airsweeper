@@ -35,30 +35,48 @@ def test_examine_survey_progress(
         runner._watch(child)
         assert state(folder) == [("prepared", 0, None)]
 
-        # Slow down real reads in the examine child only. The same recording
-        # either makes steady progress or blocks on its fourth read.
+        # Slow real survey reads, or block on the fourth. Separately hold the
+        # first detector phase open to reproduce a slow detector on a busy runner.
         started = tmp_path / "started"
         blocked = tmp_path / "blocked"
+        paused = tmp_path / "detector-paused"
+        resume = tmp_path / "detector-resume"
+        step = analyse.step_path(folder, meta.name, "examine")
         (tmp_path / "sitecustomize.py").write_text(f"""
 import time
 from pathlib import Path
+from airsweeper.examine import Examiner
 from airsweeper.sigmf import Reader
 
+step = Path({str(step)!r})
+paused = Path({str(paused)!r})
+resume = Path({str(resume)!r})
 read = Reader.read
+ask = Examiner.ask
 reads = 0
 
 def slow(*args, **kwargs):
     global reads
-    reads += 1
-    if reads == 1:
-        Path({str(started)!r}).touch()
-    if reads == 4 and {stall!r}:
-        Path({str(blocked)!r}).touch()
-        time.sleep(60)
-    time.sleep(0.15)
+    if step.read_text().endswith('|survey'):
+        reads += 1
+        if reads == 1:
+            Path({str(started)!r}).touch()
+        if reads == 4 and {stall!r}:
+            Path({str(blocked)!r}).touch()
+            time.sleep(60)
+        time.sleep(0.15)
     return read(*args, **kwargs)
 
+def pause(*args, **kwargs):
+    found = ask(*args, **kwargs)
+    if not kwargs.get('parallel', False) and not paused.exists():
+        paused.touch()
+        while not resume.exists():
+            time.sleep(0.02)
+    return found
+
 Reader.read = slow
+Examiner.ask = pause
 """)
         monkeypatch.setenv("PYTHONPATH", str(tmp_path))
         runner._start("examine", "prepared", "examining", 1)
@@ -68,13 +86,28 @@ Reader.read = slow
             assert time.monotonic() < deadline
             time.sleep(0.02)
         assert started.exists()
-        monkeypatch.setattr(analyse, "STALL_S", 1.0)
+        short_stall_s = 1.0
         while runner.children:
-            assert time.monotonic() < deadline
-            runner._watch(child)
+            now = time.monotonic()
+            assert now < deadline
+            waiting = paused.exists() and not resume.exists()
+            # A new marker resets the watchdog. Use the short limit only while
+            # the last observed marker is a survey, including surveys after a gap.
+            with monkeypatch.context() as watchdog:
+                if child.step.endswith("|survey"):
+                    watchdog.setattr(analyse, "STALL_S", short_stall_s)
+                runner._watch(child)
+            # Give the watchdog a full short interval with no detector progress
+            # before releasing the child. A delayed parent cannot miss the pause.
+            if waiting and now - child.changed > short_stall_s:
+                assert child.step.partition("|")[2].startswith("detector:")
+                resume.touch()
             time.sleep(0.02)
     if stall:
         assert blocked.exists()
         assert state(folder) == [("prepared", 1, "examine: survey took too long")]
     else:
-        assert state(folder) == [("done", 0, None)]
+        phase = child.step.partition("|")[2]
+        assert state(folder) == [("done", 0, None)], f"examine stopped at {phase}: {child.killed}"
+        assert child.process.returncode == 0
+        assert resume.exists()
