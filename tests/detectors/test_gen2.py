@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from starlette.testclient import TestClient
 
+from airsweeper.bench import Task, work
 from airsweeper.cli import main
 from airsweeper.config import Config
 from airsweeper.detectors.base import SliceSubject
@@ -173,14 +174,23 @@ def test_gen2_companion_suppression_keeps_measured_signal(tmp_path: Path) -> Non
         ).fetchone(), "unnamed companions should still be absent from the signal list"
 
 
-def test_gen2_companion_suppression_excludes_hidden_trial_rows() -> None:
+def test_gen2_companion_suppression_matches_visible_trial_rows() -> None:
     # With no detectors, the same capture's stronger narrow candidate is
     # still a companion. It must not beat the visible envelope in scoring.
-    near, visible = one("rfid-uhf", 15.0, seed=15_001, detectors=())
+    near, rows = one("rfid-uhf", 15.0, seed=15_001, detectors=())
     assert near is not None, "the envelope should still be visible"
     assert not near.inside, "trial selected an observation hidden from the catalogue"
-    assert near in visible
-    assert all(not row.inside for row in visible), "trial counted hidden observations"
+    assert near in rows
+    assert any(row.inside for row in rows), "trial diagnostics dropped suppressed companions"
+
+
+def test_gen2_companion_suppression_benchmark_counts_visible_rows() -> None:
+    _, rows = one("rfid-uhf", 15.0, seed=15_001)
+    result = work(Task("type", "rfid-uhf", 15.0, 15_001))
+    assert result.found and result.level == Certainty.MEASURED
+    assert result.candidates == sum(not row.inside for row in rows), (
+        "benchmark counted hidden observations"
+    )
 
 
 def _fixed_queries(*, damaged: bool = False, with_ofdm: bool = False) -> IQ:
