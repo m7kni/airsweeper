@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from subprocess import CompletedProcess
 from threading import Event
 
 import pytest
@@ -10,7 +11,7 @@ from jsonschema import Draft202012Validator
 from starlette.testclient import TestClient
 from starlette.types import ASGIApp
 
-from airsweeper import cli, decoder_extra, decoder_kit
+from airsweeper import cli, decoder_extra, decoder_kit, decoder_programs
 from airsweeper.viewer import files
 from tests.viewer.test_app import NOWHERE, extra
 
@@ -128,6 +129,42 @@ def test_extra_decoder_inventory_requires_owner(tmp_path: Path, monkeypatch: pyt
         assert client.head(path).status_code == 200
         assert client.get(path).status_code == 200
         assert client.post(path, json={}, headers=ORIGIN).status_code == 405
+
+
+def test_extra_decoder_inventory_does_not_invoke_programs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "/api/v1/operations/decoders"
+    extras = tmp_path / "extras"
+    extras.mkdir()
+    for folder in (tmp_path, extras):
+        launcher = folder / "ffmpeg"
+        launcher.write_text("#!/bin/sh\nexit 1\n")
+        launcher.chmod(0o700)
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(extras))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_PREFER_FFMPEG", raising=False)
+    invoked = []
+
+    def record(command, **_):
+        invoked.append(Path(command[0]).name)
+        return CompletedProcess(command, 0, b"ffmpeg version 12.34\n", b"")
+
+    monkeypatch.setattr(decoder_programs, "execute", record)
+    with _client(_start(tmp_path, monkeypatch, PROXY)) as client:
+        assert client.get(path).status_code == 401
+        client.headers["X-Viewer"] = "guest"
+        assert client.get(path).status_code == 403
+        client.headers["X-Viewer"] = "operator"
+        reply = client.get(path)
+        assert reply.status_code == 200
+        assert invoked == [], "Viewer inventory must not invoke a decoder"
+        [row] = [row for row in reply.json()["programs"] if row["program"] == "ffmpeg"]
+        assert row["source"] == "installed" and row["extra_state"] == "ready"
+        assert row["local_kit"] is False and "listen-dmr" in row["readers"]
+        assert set(row) == {"program", "readers", "source", "extra_state", "local_kit", "action"}
+        assert str(tmp_path) not in reply.text and "12.34" not in reply.text
+        assert "AIRSWEEPER_" not in reply.text
 
 
 def test_extra_decoder_inventory_shares_nonblocking_private_report(
