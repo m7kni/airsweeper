@@ -16,13 +16,14 @@ from airsweeper.sources.synthetic import Synthetic
 
 
 class Receiver(Synthetic):
-    def __init__(self, iq, scale):
+    def __init__(self, iq, scale, format_="ci16_le"):
         super().__init__()
         self.iq = iq
         self.scale = scale
+        self.format = format_
 
     def describe(self):
-        return replace(super().describe(), full_scale=self.scale)
+        return replace(super().describe(), format=self.format, full_scale=self.scale)
 
     def start(self, config):
         self.config = config
@@ -83,7 +84,7 @@ gain = 0
         np.testing.assert_array_equal(reader.read(0, meta.samples), iq)
 
 
-@pytest.mark.parametrize("fault", [None, "history", "late", "overflow"])
+@pytest.mark.parametrize("fault", [None, "history", "late", "overflow", "negative-zero"])
 def test_claimed_history(tmp_path: Path, monkeypatch, samples, fault):
     iq = (samples.astype(np.float32) / 4096).reshape(-1).view(np.complex64)
     if fault == "history":
@@ -92,6 +93,8 @@ def test_claimed_history(tmp_path: Path, monkeypatch, samples, fault):
         iq[-1] = 0.1
     elif fault == "overflow":
         iq[-1] = 8j
+    elif fault == "negative-zero":
+        iq[-1] = complex(-0.0, 0.5)
     monkeypatch.setattr(sources, "_driver", lambda radio: Receiver(iq, 4096))
     config = SessionConfig(100_000_000, 32768, 0)
     stream = Claimed(Radio("first", "synthetic", rate_hz=32768), config)
@@ -110,4 +113,28 @@ def test_claimed_history(tmp_path: Path, monkeypatch, samples, fault):
     meta = sigmf.read_meta(path)
     assert (meta.format, meta.full_scale) == (("cf32_le", 1) if fault else ("ci16_le", 4096))
     with sigmf.Reader(tmp_path, meta) as reader:
-        np.testing.assert_array_equal(reader.read(0, meta.samples), iq[8192 - 5000 :])
+        assert reader.read(0, meta.samples).tobytes() == iq[8192 - 5000 :].tobytes()
+
+
+def test_fallback_resets_between_clips(tmp_path, monkeypatch, samples):
+    raw = samples.astype(np.uint8).reshape(-1)
+    iq = ((raw.astype(np.float32) - 127.5) * (1 / 127.5)).view(np.complex64)
+    iq[0] = 0
+    monkeypatch.setattr(sources, "_driver", lambda radio: Receiver(iq, 0, "cu8"))
+    config = SessionConfig(100_000_000, 32768, 0)
+    stream = Claimed(Radio("first", "synthetic", rate_hz=32768), config)
+    clip = RecordingSession(stream, config, epoch=datetime.now(UTC), synthetic=True, max_bytes=0)
+    try:
+        for expected in ("cf32_le", "cu8"):
+            clip.start_recording(tmp_path)
+            chunk = next(clip)
+            meta = clip.stop_recording()
+            assert meta is not None and meta.format == expected
+            with sigmf.Reader(tmp_path, meta) as reader:
+                np.testing.assert_array_equal(reader.read(0, meta.samples), chunk.iq)
+        clip.start_recording(tmp_path)
+        next(clip)
+    finally:
+        clip.abort()
+    assert len(list(tmp_path.glob("*.sigmf-meta"))) == 2
+    assert len(list(tmp_path.glob("*.sigmf-data"))) == 2
