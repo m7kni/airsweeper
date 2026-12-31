@@ -38,19 +38,56 @@ function pages(offset, next, move) {
     next != null && button("Next 50", () => move(next)));
 }
 
+function harvestStatus(signal) {
+  const summary = h("p", { role: "status" }, "Reading harvest load status…");
+  const update = h("p", { role: "status" });
+  const say = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+  let shown, timer, loading = false, requested = false;
+  function later() {
+    timer = setTimeout(() => document.hidden ? later() : read(), 5000);
+  }
+  async function read(apply = false) {
+    if (signal.aborted) return;
+    if (apply) requested = true;
+    if (loading) return;
+    clearTimeout(timer);
+    loading = true;
+    const { status } = await get("/harvest/status", {}, signal).catch(() => ({}));
+    loading = false;
+    if (signal.aborted) return;
+    if (status) {
+      // The UTC stamps have fixed precision. A replacement can keep the same count,
+      // and queue changes by themselves need no announcement.
+      const changed = shown && !requested && (status.loaded > shown.loaded ||
+        status.last_loaded && (!shown.last_loaded || status.last_loaded > shown.last_loaded));
+      if (!changed) shown = status;
+      const when = shown.last_loaded ? `Last loaded ${full(shown.last_loaded)}` : "No results loaded yet";
+      const recordings = `${count(shown.loaded)} recording${shown.loaded === 1 ? "" : "s"}`;
+      say(summary, `${when} · ${recordings} loaded · ${count(shown.waiting)} waiting to load · ` +
+        `${shown.hours.toFixed(2)} hours recorded`);
+      say(update, changed ? "New harvest results are available." : "");
+    } else {
+      say(summary, "Harvest load status unavailable.");
+      say(update, "");
+    }
+    requested = false;
+    later();
+  }
+  signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  read();
+  return h("section", {}, h("h3", {}, "Harvest results in the search copy"),
+    note("From the shared harvest queue. Hours cover loaded recordings only."), summary, update,
+    button("Refresh load status", () => read(true), { cls: "small" }));
+}
+
 function detectors(signal) {
-  const status = h("p", { class: "quiet", role: "status" }, "Reading harvest progress…");
   const list = h("div", {}, message("loading"));
-  const box = inform("Detectors", h("div", { class: "sweep-detail" }, status,
+  const stop = new AbortController();
+  const active = AbortSignal.any([signal, stop.signal]);
+  const box = inform("Detectors", h("div", { class: "sweep-detail" }, harvestStatus(active),
     h("p", {}, "Availability is for this viewer host. Benchmark marks describe published tests, not this sweep."), list));
   box.classList.add("sweep-box");
-  const stop = new AbortController();
   box.addEventListener("close", () => stop.abort());
-  const active = AbortSignal.any([signal, stop.signal]);
-  get("/harvest", {}, active).then(({ published, waiting }) => {
-    status.textContent = published == null ? "No shared harvest counts available." :
-      `Harvest · ${count(published)} published · ${count(waiting)} waiting for import`;
-  }).catch((error) => { status.textContent = error.message; });
   get("/detectors", {}, active).then(({ types }) => {
     const rows = h("div", { class: "sweep-detectors" });
     const show = (text) => {
