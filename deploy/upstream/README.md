@@ -100,7 +100,7 @@ Use an image that supports `decoder-programs list`. Leave `decoders/` empty when
 docker compose run --rm -T read-recordings decoder-programs list
 ```
 
-Check the reported reader, source, extra state and action before trying an invented recording in the relevant mode. An installed copy takes precedence unless you set the preference variable shown by the inventory in that reader service's Compose environment. If you are using the shared harvest instead, configure its reader separately. Read-only mounts protect the files on disk, not the service from a program you choose to run. Keep those programs and any version receipts out of Git.
+Check the reported reader, source, extra state and action before trying an invented recording in the relevant mode. A ready `rtl_433` in the folder takes priority over the image's copy. For other programs, an installed copy takes precedence unless you set the preference variable shown by the inventory in that reader service's Compose environment. If you are using the shared harvest instead, configure its reader separately. Read-only mounts protect the files on disk, not the service from a program you choose to run. Keep those programs and any version receipts out of Git.
 
 ## Add meaning search
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import platform
 import re
@@ -136,6 +138,9 @@ PROGRAMS = {
             ("-version",),
             r"ffmpeg version ",
         ),
+        # Shipped helpers, not the audio ffmpeg or an active TETRAPOL reader.
+        Program("ffmpeg-video", ()),
+        Program("tetrapol_dump", ()),
         Program("fldigi-benchmark", _listen(*FLDIGI)),
         Program("gnuradio-config-info", _GNU_RADIO, ("--version",)),
         Program("gr_satellites", _packet("sat-telemetry")),
@@ -257,17 +262,111 @@ def _installed(item: Program, path: str | None, readable_script: bool) -> str | 
 _VERSION = r"(?:[nv]?[0-9][a-zA-Z0-9]*(?:[.+~_-][a-zA-Z0-9]+)+|[0-9a-f]{40})"
 _MODULE_PROBE = """
 from importlib import metadata, util
-if util.find_spec('js8py') is not None:
+from pathlib import Path
+if spec := util.find_spec('js8py'):
     print('present')
     try:
         print(metadata.version('js8py'))
     except metadata.PackageNotFoundError:
-        pass
+        print()
+    print(Path(spec.origin).resolve() if spec.origin else '')
 """
+
+
+_BUNDLE = Path("/opt/decoders")
+_MANIFEST = Path("/usr/share/doc/airsweeper/decoder-manifest.json")
+
+
+def _image_programs() -> dict:
+    try:
+        data = json.loads(_MANIFEST.read_bytes())
+    except OSError, ValueError:
+        return {}
+    if (
+        isinstance(data, dict)
+        and data.get("format") == 1
+        and data.get("layout") == str(_BUNDLE)
+        and isinstance(data.get("programs"), dict)
+    ):
+        return data["programs"]
+    return {}
+
+
+def _digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _matches_launcher(name: str, target: Path, payload: Path) -> bool:
+    if target == payload:
+        return True
+    launcher = _BUNDLE / "bin" / name
+    if name == "fldigi-benchmark" and target == Path("/usr/local/bin/fldigi-benchmark"):
+        if target.read_bytes() != (
+            b"#!/bin/sh\nexport FONTCONFIG_FILE=/etc/fldigi-fonts.conf\n"
+            b'exec /usr/bin/xvfb-run -a /opt/decoders/bin/fldigi-benchmark "$@"\n'
+        ):
+            return False
+    elif target != launcher:
+        return False
+    if launcher.resolve(strict=True) != launcher:
+        return False
+    relative = payload.relative_to(_BUNDLE / "root")
+    return launcher.read_bytes() in (
+        f'#!/bin/sh\nexec /opt/decoders/run {relative} "$@"\n'.encode(),
+        (
+            "#!/bin/sh\nexport PYTHONHOME=/opt/decoders/root/usr "
+            "PYTHONPATH=/opt/decoders/root/usr/lib/python3/dist-packages PYTHONDONTWRITEBYTECODE=1\n"
+            f'exec /opt/decoders/run usr/bin/python3 /opt/decoders/root/{relative} "$@"\n'
+        ).encode(),
+    )
+
+
+def _image_version(name: str, target: Path, record: dict, origin: str = "") -> str | None:
+    """Match the selected file and the image verifier's architecture-specific digest."""
+    arch = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine())
+    if (
+        not arch
+        or not isinstance(record, dict)
+        or record.get("result") not in ("candidate", "included")
+    ):
+        return None
+    try:
+        payload = _BUNDLE / "root" / record["path"]
+        if not payload.is_relative_to(_BUNDLE / "root") or payload.resolve(strict=True) != payload:
+            return None
+        if name == "js8py":
+            # The isolated interpreter reports the selected module, not just installed metadata.
+            package = payload / "lib/python3.14/site-packages/js8py"
+            if target != Path("/opt/airsweeper/bin/python3") or origin != str(
+                package / "__init__.py"
+            ):
+                return None
+            sources = sorted(p.relative_to(package).as_posix() for p in package.rglob("*.py"))
+            lines = "".join(f"{_digest(package / source)}  {source}\n" for source in sources)
+            digest = hashlib.sha256(lines.encode()).hexdigest()
+            if _digest(package / "jsc_map.pickle") != record["sha256_jsc_map_pickle"]:
+                return None
+        else:
+            if not _matches_launcher(name, target.resolve(strict=True), payload):
+                return None
+            digest = _digest(payload)
+        version = record["version"]
+        if digest == record[f"sha256_{arch}"] and isinstance(version, str):
+            return version
+    except OSError, ValueError, KeyError, TypeError:
+        pass
+    return None
 
 
 def _probe(executable: Path, args: tuple[str, ...]) -> bytes:
     try:
+        # An operator may also have put the mount on PATH.
+        mount = decoder_extra.directory()
+        if executable.absolute().is_relative_to(
+            mount.absolute()
+        ) or executable.resolve().is_relative_to(mount.resolve()):
+            return b""
         with TemporaryDirectory() as folder:
             result = execute(
                 [str(executable.absolute()), *args],
@@ -386,15 +485,14 @@ def inventory(*, extras_only: bool = False, probe: bool = True) -> dict:
     With probe=False, use file checks and receipts only. Omit unchecked Python modules.
     """
     rows = []
+    image = _image_programs() if probe else {}
     for name, item in sorted(PROGRAMS.items()):
         if not probe and item.location == "module":
             continue
         extra, state, receipt = _extra(item, True)
         if extras_only and not (item.reason or item.prefer_extra) and state == "missing":
             continue
-        installed = _installed(
-            PROGRAMS["python3"] if item.location == "module" else item, None, True
-        )
+        installed = _installed(item, None, True) if item.location != "module" else find("python3")
         override = _override(item)
         selected = extra if _prefer_extra(item, installed) else None
         target = selected or installed
@@ -404,10 +502,15 @@ def inventory(*, extras_only: bool = False, probe: bool = True) -> dict:
         elif target and item.location == "module":
             found, _, raw = _probe(Path(target), ("-I", "-c", _MODULE_PROBE)).partition(b"\n")
             target = target if found == b"present" else None
-            token = raw.decode("ascii", errors="replace").strip()
-            version = token if re.fullmatch(_VERSION, token) else None
+            token, _, origin = raw.decode("ascii", errors="replace").partition("\n")
+            if target:
+                version = _image_version(name, Path(target), image.get(name, {}), origin.strip())
+                if not version and re.fullmatch(_VERSION, token):
+                    version = token
         elif target:
             version = _version(item, Path(target), probe=probe)
+            if probe and not version and name != "rtl_433":
+                version = _image_version(name, Path(target), image.get(name, {}))
         action = decoder_extra.ACTIONS[state]
         source = "extra" if selected else "installed" if target else "missing"
         if item.location == "kit":

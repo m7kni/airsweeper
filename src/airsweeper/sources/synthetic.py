@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from airsweeper.sources.synthetic_session import SyntheticStream
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator, gfsk, random_bits
 from airsweeper.synth.scene import Placement, mix
+from airsweeper.synth.srd import repeat
 
 RATE = 2_400_000
 FULL = 32_767
@@ -27,6 +29,14 @@ def _mystery(rng: np.random.Generator, seconds: float) -> IQ:
         first = round(at * rate)
         out[first : first + burst.size] = burst[: out.size - first]
     return out
+
+
+def _plain_ook(rng: np.random.Generator, seconds: float) -> IQ:
+    """Repeat a staircase of three pulse widths, not the benchmark's 24-bit remote code."""
+    rate = 100_000
+    staircase = np.repeat([1, 0, 1, 0, 1, 0], [40, 60, 80, 60, 160, 60])
+    packet = np.tile(staircase, 6).astype(np.complex64)
+    return repeat(rng, seconds, rate, lambda _: packet, (0.012, 0.018))
 
 
 MYSTERY = Generator("mystery", 48_000, 14_000, (0, 0), _mystery)
@@ -60,6 +70,7 @@ WORLD: tuple[tuple[str, int, float], ...] = (
 
 def world() -> list[tuple[Generator, int, float]]:
     known = generators() | {"mystery": MYSTERY}
+    known["ook-device"] = replace(known["ook-device"], make=_plain_ook)
     return [(known[name], hz, snr) for name, hz, snr in WORLD if name in known]
 
 

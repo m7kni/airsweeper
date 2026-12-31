@@ -1,5 +1,6 @@
 """Exercise the shipped CLI with an isolated search path and invented executables."""
 
+import hashlib
 import json
 import os
 import platform
@@ -42,6 +43,76 @@ def _inventory(output):
     report = json.loads(output)
     assert report["architecture"] == platform.machine()
     return {row["program"]: row for row in report["programs"]}
+
+
+def test_inventory_includes_bundled_helpers(tmp_path):
+    helpers = {"ffmpeg-video", "tetrapol_dump"}
+    for name in helpers:
+        _tool(tmp_path, name, "exit 1")
+    rows = _inventory(_command(tmp_path, "--json"))
+    assert helpers <= rows.keys(), "missing bundled helpers"
+    for name in helpers:
+        assert rows[name]["availability"] == "present"
+        assert rows[name]["readers"] == []
+
+
+def test_inventory_attributes_only_selected_image_payload(tmp_path, monkeypatch):
+    from airsweeper import decoder_programs
+
+    bundle = tmp_path / "bundle"
+    launchers = bundle / "bin"
+    launchers.mkdir(parents=True)
+    payload = bundle / "root/tools/bin/atest"
+    payload.parent.mkdir(parents=True)
+    payload.write_bytes(b"invented")
+    launcher = _tool(launchers, "atest", 'exec /opt/decoders/run tools/bin/atest "$@"\n')
+    digest = hashlib.sha256(payload.read_bytes()).hexdigest()
+    record = {
+        "result": "candidate",
+        "path": "tools/bin/atest",
+        "version": "Example 1.0",
+        "sha256_arm64": digest,
+        "sha256_amd64": digest,
+    }
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps({"format": 1, "layout": str(bundle), "programs": {"atest": record}})
+    )
+    monkeypatch.setattr(decoder_programs, "_MANIFEST", manifest, raising=False)
+    monkeypatch.setattr(decoder_programs, "_BUNDLE", bundle, raising=False)
+    extras = tmp_path / "extras"
+    extras.mkdir()
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(extras))
+    monkeypatch.setenv("PATH", str(launchers))
+
+    def row():
+        return next(r for r in decoder_programs.inventory()["programs"] if r["program"] == "atest")
+
+    assert row()["version"] == "Example 1.0"
+    payload.write_bytes(b"other")
+    assert row()["version"] is None
+    payload.write_bytes(b"invented")
+    external = _tool(tmp_path, "atest", "exit 1")
+    monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path), str(launchers))))
+    assert row()["version"] is None
+    monkeypatch.setenv("PATH", str(launchers))
+    launcher.unlink()
+    launcher.symlink_to(external)
+    assert row()["version"] is None
+    _tool(extras, "atest", "exit 1")
+    monkeypatch.setenv("AIRSWEEPER_PREFER_ATEST", "1")
+    assert row()["source"] == "extra" and row()["version"] is None
+
+
+def test_mounted_programs_on_path_stay_passive(tmp_path):
+    extras = tmp_path / "extras"
+    extras.mkdir()
+    marker = tmp_path / "ran"
+    for name in ("python3", "ffmpeg", "rtl_433"):
+        _tool(extras, name, f"echo unexpected > '{marker}'")
+    rows = _inventory(_command(tmp_path, "--json", PATH=str(extras)))
+    assert rows["js8py"]["availability"] == "missing"
+    assert not marker.exists()
 
 
 def test_reports_missing_programs_without_failing(tmp_path):

@@ -323,13 +323,23 @@ image-decoders tag="airsweeper:dev":
     docker run --rm --network none --pull never --mount "type=bind,src=$PWD/tools/check_decoders.py,dst=/check_decoders.py,readonly" \
         --entrypoint python {{ quote(tag) }} /check_decoders.py
 
+# Exercise every candidate in the local release image, without devices, mounts or pulls.
+[group('build')]
+[script("bash")]
+image-decoder-samples tag="airsweeper:dev":
+    set -euo pipefail
+    docker run --rm -i --network none --pull never --read-only --tmpfs /tmp:size=512m \
+        --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 3g \
+        --env HOME=/tmp --env OPENBLAS_NUM_THREADS=1 --env MALLOC_ARENA_MAX=2 \
+        --entrypoint python {{ quote(tag) }} -I - < tools/decoder_samples.py
+
 # Build on each native platform with only the tiny local decoder fixture.
 [group('build')]
 [script("bash")]
 image-bundle:
     set -euo pipefail
-    normal=$(docker build --quiet .)
-    docker run --rm --network none --pull never --entrypoint sh "$normal" -ec '
+    empty=$(docker build --quiet --build-arg DECODER_IMAGE=empty-decoders .)
+    docker run --rm --network none --pull never --entrypoint sh "$empty" -ec '
         test ! -e /opt/decoders
         grep -q '^rtl-433=' /usr/share/doc/airsweeper/added-sources
         test ! -L /usr/share/satdump
@@ -389,7 +399,7 @@ image-bundle:
         "$release" -I - < tools/decoder_python_check.py
 
     # Keep the native runtime and select only the other invented layout.
-    case $(docker run --rm --network none --pull never --entrypoint uname "$normal" -m) in
+    case $(docker run --rm --network none --pull never --entrypoint uname "$empty" -m) in
         aarch64) other=amd64; machine=x86_64 ;;
         x86_64) other=arm64; machine=aarch64 ;;
         *) exit 1 ;;

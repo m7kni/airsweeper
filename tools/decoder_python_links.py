@@ -54,6 +54,22 @@ def install(image: Path) -> None:
     (image / script).symlink_to(root / script)
     (site / "js8py").symlink_to(package, target_is_directory=True)
 
+    # Iridium imports crcmod. JS8Py reads its map with pkg_resources, which
+    # needs these pure Python packages, not the bundle's Python environment.
+    dist = root / "usr/lib/python3/dist-packages"
+    for relative in (
+        "crcmod",
+        "pkg_resources",
+        "packaging",
+        "jaraco",
+        "more_itertools",
+        "platformdirs",
+    ):
+        source = dist / relative
+        if not source.is_dir() or source.resolve() != source:
+            raise ValueError(f"expected a real dependency directory: {source}")
+        (site / source.name).symlink_to(source, target_is_directory=True)
+
 
 if __name__ == "__main__":
     install(Path(sys.argv[1]))
