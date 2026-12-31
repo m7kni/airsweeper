@@ -274,6 +274,49 @@ test("the workbench requests the linked sample interval", { timeout: 2500 }, asy
   }
 });
 
+test("live processing distinguishes an unknown sample loss count from zero", async (t) => {
+  const { default: screen } = await load("screens/live.js");
+  const { default: strip } = await load("core/recording-strip.js");
+  const zone = h("select", { id: "zone" });
+  const view = h("div");
+  document.body.append(zone, view);
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const make = document.createElement;
+  t.mock.method(document, "createElement", (tag) => {
+    const node = make(tag);
+    if (tag === "canvas") node.getContext = () => ({ clearRect() {} });
+    return node;
+  });
+  let recording;
+  t.mock.method(globalThis, "fetch", async (path) => Response.json(
+    path === "/api/v1/live" ? { available: true, radios: [], recordings: [] }
+      : path.endsWith("/saved") ? { recordings: [] } : { recording }));
+  strip.start(h("div"));
+  try {
+    for (const [state, dropped, expected] of [
+      ["complete", null, "Dropped samples: not counted"],
+      ["partial", null, "Dropped samples: not counted"],
+      ["complete", undefined, "Dropped samples: not counted"],
+      ["complete", 0, "Dropped samples: 0"],
+      ["complete", 17, "Dropped samples: 17"],
+    ]) {
+      recording = { state, dropped, radio: "Test", hz: 100_000_000, mode: "nfm",
+        asked: "2026-01-01T00:00:00Z", recorded_s: 4, parts: ["clip"], processing: [{ state: "queued" }] };
+      screen.render(view, { ...parse("#/live?processing=clip"), signal: new AbortController().signal, head: () => [] });
+      await new Promise(setImmediate);
+      assert.ok(view.textContent.includes("Part 1: queued"), "live processing did not load");
+      assert.ok(view.textContent.includes(expected), "live processing did not distinguish counted from unknown sample loss");
+      screen.leave(view);
+      view.replaceChildren();
+    }
+  } finally {
+    screen.leave(view);
+    view.remove();
+    zone.remove();
+    document.getElementById("recording-status").remove();
+  }
+});
+
 test("a link keeps every filter, the sort, the tab and the open item", () => {
   const address = {
     screen: "search",

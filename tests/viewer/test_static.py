@@ -106,6 +106,10 @@ def test_workbench_sample_link() -> None:
     _scripts("--test-name-pattern=the workbench requests the linked sample interval")
 
 
+def test_live_sample_loss() -> None:
+    _scripts("--test-name-pattern=live processing distinguishes an unknown sample loss count")
+
+
 def _scripts(*options: str) -> None:
     result = subprocess.run(
         ["node", "--test", *options, Path(__file__).with_name("core.test.mjs")],
