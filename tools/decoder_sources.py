@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from email.parser import Parser
 from pathlib import Path
 
@@ -17,6 +18,23 @@ NAME = r"[a-z0-9][a-z0-9.+-]*"
 VERSION = r"[0-9][a-zA-Z0-9.:+~-]*"
 FILE = r"[a-zA-Z0-9][a-zA-Z0-9.+_~-]*"
 SHA = r"[a-f0-9]{64}"
+EXCLUDED = {"dsd-neo", "ardopcf"}
+VOICE = {"dsd-fme", "dsd-fme-neo", "dsd-pool"}
+TRIMMED = {
+    "mbeneo.tgz": "6db1ed930382d3a6c38895060f15fe6ab415af13b8d7b6d6269759750f2ea4f1",
+    "satdump.tgz": "51fe82b8bb4b8fd6abd17ef463008feb6e82943a7bfe0466b0b6ca15b14d4603",
+}
+# Reject known excluded archives even if renamed or filed as a different input.
+WITHHELD = {
+    "cf845e1095d96020b5a36959e76f34336a27b147cfddba7fd308dfcc3e52280f",  # ardop
+    "bc62b64672880555ca6e714068fa3efdf21df581e20fe000c65f1697fd6088f6",  # mbeneo
+    "a9be4fb45ea71b35a09c3c9a2ca206f89555097d950ee85ac41803cd46c03fd0",  # SatDump
+}
+# The two c7b4bc9a builds configured with ENABLE_OPENSSL=OFF.
+RTL = {
+    "amd64": "374027624da257adf29175bb260e3a630b5b9a2ba777b225f9439515db87b02e",
+    "arm64": "94927052535c9e581a486e554e1ec8198b91460da3df7d4f00a27b049b856785",
+}
 
 
 def checked(value, pattern: str) -> str:
@@ -68,12 +86,14 @@ def inventory(data: dict) -> tuple[dict, dict, list[str]]:
             and not any(k.startswith("sha256_") for k in row)
         ):
             continue
-        if name == "dsd-neo" or row["result"] != "candidate" or not row["path"]:
+        if name in EXCLUDED or row["result"] != "candidate" or not row["path"]:
             raise ValueError("unexpected program selection")
         for arch in ("amd64", "arm64"):
             if not re.fullmatch(SHA, row.get("sha256_" + arch, "")):
                 gaps.append(f"{name}: missing {arch} digest")
         programs[name] = {arch: row.get("sha256_" + arch) for arch in ("amd64", "arm64")}
+    if "rtl_433" in programs and programs["rtl_433"] != RTL:
+        raise ValueError("expected OpenSSL-free rtl_433")
     print(
         f"{len(binaries)} binary records, {len({r['source'] for r in binaries.values()})} Ubuntu sources, {len(programs)} programs"
     )
@@ -159,20 +179,46 @@ def approved(lock: dict, programs: set[str], wanted: set[str]) -> dict:
                 checked(filename, FILE)
                 if files.setdefault(filename, checked(sha, SHA)) != sha:
                     raise ValueError("conflicting input hashes")
-    # The wrapper in this bundle predates the one in the current tree (74508e88).
+    if {"ardop.tgz", "dsd-neo.tgz"}.intersection(files) or WITHHELD.intersection(files.values()):
+        raise ValueError("excluded source")
     if (
         "dsd-pool" in programs
         and components["dsd-pool"]["sources"].get("dsd-pool.cpp")
-        != "d7719aaee758841f64f835284b20639cc69e1ec99fe6998f3c1ee5657031a99f"
+        != "a13c4b14d2c8b5a215bb7a6fb5d5e8a8370f28abe739f6a3eeda79f8bca61ef5"
     ):
         raise ValueError("missing matching dsd-pool wrapper")
+    for archive, required in (
+        ("mbeneo.tgz", {"dsd-fme-neo", "dsd-pool"}),
+        ("satdump.tgz", {"satdump", "satframe"}),
+    ):
+        if (archive in files and files[archive] != TRIMMED[archive]) or any(
+            components[name]["sources"].get(archive) != TRIMMED[archive]
+            for name in programs & required
+        ):
+            raise ValueError(f"missing trimmed {archive}")
+    for name in VOICE & programs:
+        if (
+            components[name]["patches"].get("fme-dstar-header.patch")
+            != "cefd67f5fc6c6a5f2058f6182990ce1c74205c6c364ae57b90b1073b9d5dcefd"
+        ):
+            raise ValueError("missing D-STAR patch")
+    if (
+        "rtl_433" in programs
+        and components["rtl_433"]["sources"].get("rtl433.tgz")
+        != "909769e8ef5ceb33b1346cb8d36daa40ac029c74c8fd50cd234ed5d44118c6dd"
+    ):
+        raise ValueError("wrong rtl_433 source")
     return files
 
 
 def collect(
-    lockfile: Path, output: Path, manifest_sha: str, binaries: dict, programs: dict
+    lock: dict,
+    locate: Callable[[str], Path],
+    output: Path,
+    manifest_sha: str,
+    binaries: dict,
+    programs: dict,
 ) -> None:
-    lock = json.loads(lockfile.read_bytes(), object_pairs_hook=unique)
     if lock["manifest_sha256"] != manifest_sha:
         raise ValueError("approval does not match inventory")
     wanted = {row["source"] for row in binaries.values()}
@@ -185,7 +231,7 @@ def collect(
         inputs = stage / "inputs"
         inputs.mkdir(parents=True)
         for filename, sha in files.items():
-            src = lockfile.parent / filename
+            src = locate(filename)
             if src.is_symlink() or not src.is_file() or not src.stat().st_size:
                 raise ValueError(f"missing input: {filename}")
             shutil.copyfile(src, inputs / filename)
@@ -240,7 +286,15 @@ def main() -> int:
             return 1
         if not args.output:
             parser.error("provide a new output directory")
-        collect(args.approval, args.output, hashlib.sha256(raw).hexdigest(), binaries, programs)
+        lock = json.loads(args.approval.read_bytes(), object_pairs_hook=unique)
+        collect(
+            lock,
+            args.approval.parent.joinpath,
+            args.output,
+            hashlib.sha256(raw).hexdigest(),
+            binaries,
+            programs,
+        )
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 1

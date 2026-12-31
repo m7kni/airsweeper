@@ -80,7 +80,7 @@ Path(sys.argv[-2]).write_bytes((base/Path(url).name).read_bytes())""",
         )
         path.chmod(0o700)
 
-    def stage(*, stale=False):
+    def stage(*, stale=False, plan=False, approval=None):
         raw = json.dumps(manifest).encode()
         local("manifest", raw)
         local(
@@ -92,15 +92,28 @@ Path(sys.argv[-2]).write_bytes((base/Path(url).name).read_bytes())""",
                 }
             ).encode(),
         )
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
+        if plan:
+            args = [
+                "tools.decoder_stage",
+                str(tmp_path / "manifest"),
+                "--metadata",
+                str(tmp_path),
+                "--inputs",
+                str(tmp_path),
+            ]
+            if approval is not None:
+                args.extend(["--output", str(tmp_path / "out")])
+                if approval:
+                    args.extend(["--approved-sha256", approval])
+        else:
+            args = [
                 "tools.decoder_sources",
                 str(tmp_path / "manifest"),
                 str(tmp_path / "approval"),
                 str(tmp_path / "out"),
-            ],
+            ]
+        result = subprocess.run(
+            [sys.executable, "-m", *args],
             env={**os.environ, "PATH": str(tmp_path)},
             capture_output=True,
             text=True,
@@ -112,6 +125,87 @@ Path(sys.argv[-2]).write_bytes((base/Path(url).name).read_bytes())""",
         return result
 
     return manifest, components, stage
+
+
+@pytest.fixture
+def staged(tmp_path, release):
+    manifest, _, stage = release
+
+    def pin(name):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
+        return hashlib.sha256(name.encode()).hexdigest()
+
+    for arch in ("amd64", "arm64"):
+        for package in manifest["packages"][arch]:
+            pin(f"{arch}/{package}/copyright")
+    for name in ("build/decoder-build.md", "build/change.patch"):
+        sha = pin(name)
+        with (tmp_path / "build/decoder-build.sha256").open("a") as f:
+            f.write(f"{sha}  {Path(name).name}\n")
+    notices = {
+        "radio": {"local": {}, "external": {"radio-terms": pin("external/radio-terms")}},
+        "bundle": {"local": {"licence": pin("notices/licence")}, "external": {}},
+    }
+    (tmp_path / "notices/notice-inputs.json").write_text(json.dumps(notices))
+    upstream = {
+        "ubuntu": {"bundle": ["other=3"]},
+        "archives": {
+            "radio.tgz": {"components": ["radio"], "sha256": pin("upstream/radio.tgz")},
+            "ardop.tgz": {"components": ["ardopcf"], "sha256": pin("upstream/ardop.tgz")},
+        },
+    }
+    (tmp_path / "upstream.json").write_text(json.dumps(upstream))
+    return stage
+
+
+def test_stage_requires_independent_approval(tmp_path, staged):
+    result = staged(plan=True, approval="")
+    assert result.returncode == 2
+    assert not (tmp_path / "out").exists()
+
+
+def test_stage_reviewed_selection(tmp_path, staged):
+    proposal = staged(plan=True)
+    assert proposal.returncode == 0, proposal.stderr
+    assert not (tmp_path / "out").exists()
+    plan = json.loads(proposal.stdout)
+    assert plan["components"]["radio"]["sources"] == {
+        "radio.tgz": hashlib.sha256(b"upstream/radio.tgz").hexdigest()
+    }
+    assert plan["components"]["bundle"]["ubuntu"] == ["other=3"]
+    approval = hashlib.sha256(proposal.stdout.encode()).hexdigest()
+    result = staged(plan=True, approval=approval)
+    assert result.returncode == 0, result.stderr
+    out = tmp_path / "out"
+    assert json.loads((out / "index.json").read_text())["components"] == plan["components"]
+    inputs = out / "inputs"
+    assert (inputs / "amd64-libexample-copyright").read_text() == "amd64/libexample/copyright"
+    assert (inputs / "arm64-libother-copyright").read_text() == "arm64/libother/copyright"
+    assert (inputs / "radio-terms").read_text() == "external/radio-terms"
+    assert (inputs / "change.patch").read_text() == "build/change.patch"
+    assert not (inputs / "ardop.tgz").exists()
+
+
+@pytest.mark.parametrize(
+    ("path", "error"),
+    [
+        ("arm64/libother/copyright", "differs from approved plan"),
+        ("external/radio-terms", "wrong SHA256"),
+        ("build/change.patch", "wrong SHA256"),
+        ("upstream/radio.tgz", "wrong SHA256"),
+    ],
+)
+def test_stage_refuses_substitution(tmp_path, staged, path, error):
+    proposal = staged(plan=True)
+    assert proposal.returncode == 0, proposal.stderr
+    approval = hashlib.sha256(proposal.stdout.encode()).hexdigest()
+    (tmp_path / path).write_text("different")
+    result = staged(plan=True, approval=approval)
+    assert result.returncode == 1
+    assert error in result.stderr
+    assert not (tmp_path / "out").exists()
 
 
 def test_collects_exact_sources(tmp_path, release):
@@ -162,6 +256,8 @@ def test_collects_exact_sources(tmp_path, release):
         ("unapproved", "need exact program approvals"),
         ("forbidden", "unexpected program selection"),
         ("wrapper", "missing matching dsd-pool wrapper"),
+        ("dsd-fme", "missing D-STAR patch"),
+        ("renamed-full-archive", "excluded source"),
         ("ardopcf", "unexpected program selection"),
         ("satframe", "missing trimmed satdump.tgz"),
         ("dsd-fme-neo", "missing trimmed mbeneo.tgz"),
@@ -188,7 +284,11 @@ def test_refuses_incomplete_sources(tmp_path, release, fault, message):
             del components["radio"]
         case "forbidden":
             manifest["programs"]["dsd-neo"] = manifest["programs"]["radio"]
-        case "ardopcf" | "satframe" | "dsd-fme-neo" | "rtl_433":
+        case "renamed-full-archive":
+            components["radio"]["sources"]["radio.tgz"] = (
+                "bc62b64672880555ca6e714068fa3efdf21df581e20fe000c65f1697fd6088f6"
+            )
+        case "ardopcf" | "satframe" | "dsd-fme-neo" | "rtl_433" | "dsd-fme":
             manifest["programs"][fault] = manifest["programs"].pop("radio")
             components[fault] = components.pop("radio")
         case "wrapper":
