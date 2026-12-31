@@ -71,6 +71,28 @@ If you use the telemetry wrapper with `--phase record`, replace it with `--phase
 
 Keep the collector private. Recording file names can contain a frequency, a time or a radio label. They may appear in spans and logs. Use plain names for imported recordings. File names and frequencies never become metric labels. Leave endpoint credentials out of command arguments, file names and service settings. The [privacy rules](law-and-privacy.md) also apply to exported diagnostics.
 
+## Follow a recorder
+
+With OTLP metrics enabled, set `AIRSWEEPER_RECORDER_NAME=ochre` in the environment of one `airsweeper record` process. Choose a different public alias for each radio. Start with a lower-case letter and use at most 24 lower-case letters, digits, underscores or hyphens. Never use a serial number, location or host name. A missing or invalid alias switches these readings off. The recorder never substitutes the radio label from the configuration.
+
+The `radio.recorder` label carries that alias. Under the `radio.recorder.` prefix, `state` is 0 when finished, 1 while recording, 2 while paused, 3 while waiting to retry and 4 on interruption or failure. `frequency` is the centre in Hz and `sample_rate` is samples per second. These are values, not labels. Enable the readings only if you may share the tuning information.
+
+`saved` (seconds), `bytes` (before compression) and `lost` (missing samples) accumulate for this process when a recording enters the catalogue. Loss includes shortfalls and drops the driver reports, not discarded attempts. A driver that cannot detect drops can understate loss. These readings cover every driver through the same recorder. They were checked with an invented source, not a radio.
+
+## Relay harvest snapshots
+
+The [snapshot publisher](../src/airsweeper/job_snapshots.py) and relay can be used independently of the queue. The harvest commands do not yet publish these snapshots. The publisher takes one public node alias and whole-plan pass counts. Node aliases follow the recorder alias rules. It replaces the plan key with a stable digest label and samples the logical processor count, one minute load and physical memory where available. It does not collect host names.
+
+On a node without a collector, give the publisher an existing private directory via `AIRSWEEPER_HARVEST_METRICS_DIR`. This takes precedence over direct snapshot export. Leave all OTLP settings and credentials off that node. The publisher writes one small file per observation. Give the relay access to the files and permission to remove them. Use a dedicated directory, trusted writers and a quota. The publisher drops readings rather than blocking work when storage stalls or fills.
+
+On one trusted machine with the `otel` extra and the metrics endpoint configured, run this periodically. Replace the example directory and list every approved alias. Do not overlap runs.
+
+```sh
+python -m airsweeper.job_snapshots ./gauges --node gold --node green
+```
+
+The relay keeps the observation time and node. Keep clocks in sync and relay often enough for the receiver to accept old samples. It removes files after a successful export. If export or removal fails, the relay leaves that file and later snapshots from the same node for the next run. This applies across plans because they share machine readings. Other approved nodes continue. A non-zero exit means some files may need attention. Check access, approved aliases and delivery before retrying. A crash after delivery but before removal can repeat a gauge at the same timestamp. These are absolute readings, not increments. The relay was checked with invented snapshots and a local receiver.
+
 ## Follow live radio
 
 Enable OTLP in both the viewer and `airsweeper live` to follow a control request across the two processes. Only control requests carry `traceparent`. The service reads it after its usual viewer header check. Live signals use route templates and `radio.slot`, the position in the configured radio list starting at one. They omit radio labels, serials, frequencies, plan names, recording names and file paths.

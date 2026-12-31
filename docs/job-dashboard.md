@@ -31,6 +31,14 @@ Choose a program in **Overview**. If its queue stops moving:
 2. In **Jobs and queue**, compare the age of the oldest work with the number of files open. For OpenVINO transcription, check waiting and failed calls alongside GPU memory. Shared harvest measures completed plan cost per second. See [queue units](telemetry.md#metrics-and-events).
 3. In **Stages and decoders**, compare the longest running reader calls with their outcomes. A short call can finish between samples without ever showing a positive age. Check child failures and restarts in **Health and telemetry**, then use **Logs and traces** to investigate.
 
+## Machines, passes and recorders
+
+Keep `radio_node`, `radio_plan` and `radio_recorder` on the metrics. Select all programs to see both the [recorder readings](telemetry.md#follow-a-recorder) and [harvest snapshots](telemetry.md#relay-harvest-snapshots). The snapshot panels need a publisher. The ordinary job heartbeat alone does not supply these readings.
+
+Compare the one minute load with the processor count for each node. Memory is physical capacity, not free space. For open recordings the dashboard takes the latest report for each plan, excludes paused plans and adds the remaining plans together. An open pass is already included in the passes left. The progress panel shows the age of the last known advance per active plan. An unknown time leaves a gap. These queries were checked with invented plans in Prometheus, not a running harvest.
+
+For a recorder, check the state before interpreting a flat line. Saved time and bytes advance only when a capture is saved. A retry can leave them unchanged. Compare missing samples with the sample rate to judge how much time is missing.
+
 ## Import job alerts
 
 On a self-managed Grafana server, use file provisioning, not dashboard import. Start with a copy of `deploy/airsweeper-alerts.json`. The example assumes one installation per Prometheus data source.
