@@ -109,6 +109,8 @@ BENCH = {
     "config",
     "dab_fic",
     "decoder_extra",
+    "decoder_install",
+    "decoder_kit",
     "decoder_process",
     "decoder_programs",
     "diagnostics",
