@@ -1,0 +1,51 @@
+# Join only the database to speech-db alongside this service.
+services:
+  speech-intel:
+    image: ${SPEECH_IMAGE:-ghcr.io/m7kni/airsweeper:speech}
+    platform: linux/amd64
+    user: "${SPEECH_UID:-10001}:${SPEECH_GID:-10001}"
+    group_add:
+      - "${SPEECH_RENDER_GID:?Set the numeric group of the Intel render node}"
+    devices:
+      - "${SPEECH_RENDER:?Set one Intel render node}:${SPEECH_RENDER}:rw"
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=512m,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 6g
+    memswap_limit: 6g
+    cpus: 2
+    pids_limit: 128
+    shm_size: 64m
+    networks: [speech-db]
+    init: true
+    restart: unless-stopped
+    environment:
+      SPEECH_RENDER: ${SPEECH_RENDER}
+      SPEECH_PREFIX: ${SPEECH_PREFIX:?Set the stored audio prefix}
+      SPEECH_OLDER_PREFIX: ${SPEECH_OLDER_PREFIX:?Set the older stored audio prefix}
+    volumes:
+      - type: bind
+        source: ${SPEECH_DSN:?Set the private writer DSN file}
+        target: /run/speech.dsn
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPEECH_MODELS:?Set the prepared model directory}
+        target: /models
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPEECH_AUDIO:?Set the audio directory}
+        target: /audio
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPEECH_OLDER_AUDIO:?Set the older audio directory}
+        target: /older
+        read_only: true
+        bind: {create_host_path: false}
+networks:
+  speech-db:
+    internal: true
