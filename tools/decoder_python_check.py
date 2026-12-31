@@ -26,6 +26,8 @@ def test_isolated_python_links(tmp_path, monkeypatch):
     app = tmp_path / "opt/airsweeper"
     venv.EnvBuilder(with_pip=False).create(app)
     python = app / "bin/python3"
+    installer = Path(__file__).with_name("decoder_python_links.py")
+    subprocess.run([python, "-IS", installer, tmp_path], check=True, timeout=10)
 
     monkeypatch.delenv("IRIDIUM_PARSER", raising=False)
     default = decoder_programs.configured_target("iridium-parser.py")
