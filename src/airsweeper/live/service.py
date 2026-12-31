@@ -22,6 +22,7 @@ from airsweeper.config import Config, ConfigError, Radio
 from airsweeper.live import records
 from airsweeper.live.metrics import Metrics
 from airsweeper.live.records import Recording, Records
+from airsweeper.reductions import configured
 from airsweeper.sigmf import RecordingError, meta_path
 from airsweeper.sources import lock
 from airsweeper.sources.base import RadioInfo
@@ -114,6 +115,12 @@ class Station:
 
     def __init__(self, service: Service, radio: Radio) -> None:
         self.service, self.radio = service, radio
+        self.initial = None
+        if radio.driver == "sdrplay":
+            try:
+                self.initial = configured(radio.gains, agc=bool(radio.agc))
+            except ValueError as error:
+                raise ConfigError(str(error)) from error
         self.keys: list[str] = []
         self.starts: list[float] = []
         self.recording: Recording | None = None
@@ -179,6 +186,11 @@ class Station:
                 "overload",
             )
         }
+        if "rfgr" in self.facts:
+            for name in ("rfgr", "ifgr", "rf_steps"):
+                facts[name] = self.facts[name]
+        elif self.initial:
+            facts["initial_reductions"] = asdict(self.initial)
         return {
             "radio": self.radio.label,
             "driver": self.radio.driver,
@@ -241,7 +253,13 @@ class Station:
                 self._require_open()
             else:
                 await self._open()
-            await self._ask("tune", hz=hz, mode=mode, gain=gain, **options)
+            try:
+                await self._ask("tune", hz=hz, mode=mode, gain=gain, **options)
+            except Refused:
+                if self.initial and not self.facts:
+                    # An unavailable first step must not leave the browser stuck opening.
+                    await self._close("released")
+                raise
             self._used = time.monotonic()
             return self.status()
 

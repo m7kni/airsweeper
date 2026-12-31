@@ -25,6 +25,7 @@ from airsweeper.config import Radio
 from airsweeper.live import dsp, guard, vfo, waterfall
 from airsweeper.live.continuous import Continuous
 from airsweeper.plan import BYTES, reach
+from airsweeper.reductions import GAIN_ERROR, Reductions, configured, rf_steps
 from airsweeper.sources import Locked, SourceError, lock, open_source
 from airsweeper.sources.base import Capture
 from airsweeper.sources.session import SessionConfig
@@ -159,6 +160,7 @@ class Session:
         held.publish(self.info)
         self.unit = BYTES[self.info.format]
         self.tuning: dict[str, Any] = {}
+        self.reductions: Reductions | None = None
         self.stream: Stream | Continuous | None = None
         self.files: Files | None = None
         self.sound: dsp.Sound | None = None
@@ -199,7 +201,8 @@ class Session:
             raise Refusal(f"this radio covers {low / 1e6:g} to {high / 1e6:g} MHz")
         # A smaller rate than the best is kinder to the computer and the disk.
         rate = self.radio.rate_hz or min(self.info.rates)
-        gain = self._gain(order.get("gain"))
+        choice = self._reductions(order)
+        gain = None if choice else self._gain(order.get("gain"))
         now = self.tuning
         width = order.get("width_hz") or widths[mode]
         if mode == "wfm" and width != widths[mode]:
@@ -211,7 +214,8 @@ class Session:
         if room <= 0:
             raise Refusal("the rate of this radio is too low to listen")
         inside = bool(now) and abs(hz - now["centre_hz"]) <= room and gain == now["gain"]
-        if self.files and not inside:
+        changing = choice != self.reductions
+        if self.files and (not inside or changing):
             raise Refusal(
                 f"recording {self.files.id} is running on this radio, and this would spoil it"
             )
@@ -222,7 +226,7 @@ class Session:
             "squelch_dbfs": order.get("squelch_dbfs", -160),
         }
         if slot == 1:
-            if not inside or not self.bank:
+            if not inside or changing or not self.bank:
                 raise Refusal("tune VFO 1 first and choose a channel inside its band")
             try:
                 self.bank.tune(1, **channel)
@@ -231,7 +235,7 @@ class Session:
             self.second = channel
             self._bank_tuned()
             return self._facts()
-        if self.second and not inside:
+        if self.second and (not inside or changing):
             raise Refusal("remove VFO 2 before changing the radio band or gain")
         target: dict[str, Any]
         if inside:
@@ -250,6 +254,14 @@ class Session:
                 "rate_hz": rate,
                 "gain": gain,
             }
+        if choice:
+            try:
+                steps = rf_steps(self.info.rsp_model, target["centre_hz"], hiz=self.info.rsp_hiz)
+            except ValueError as error:
+                raise Refusal(str(error)) from error
+            if choice.rfgr not in steps:
+                raise Refusal("rfgr unavailable at this centre frequency. Try RF step 0.")
+            target["rf_steps"] = [{"step": step, "db": db} for step, db in steps.items()]
         if slot is not None or self.bank:
             try:
                 bank = (
@@ -262,7 +274,8 @@ class Session:
                 raise Refusal(str(error)) from error
             self.bank = bank
         self.tuning = target
-        self._listen(restart=not inside)
+        self.reductions = choice
+        self._listen(restart=not inside, adjust=inside and changing)
         return self._facts()
 
     def remove_second(self, _order: dict[str, Any]) -> dict[str, Any]:
@@ -272,6 +285,19 @@ class Session:
         self.second = None
         self._bank_tuned()
         return self._facts()
+
+    def _reductions(self, order: dict[str, Any]) -> Reductions | None:
+        if self.radio.driver != "sdrplay":
+            return None
+        if order.get("gain") is not None or self.radio.gain != "auto":
+            raise Refusal(GAIN_ERROR)
+        stages = {name: order[name] for name in ("rfgr", "ifgr") if name in order}
+        if not stages and self.reductions:
+            return self.reductions
+        try:
+            return configured(stages or self.radio.gains, agc=bool(self.radio.agc))
+        except ValueError as error:
+            raise Refusal(str(error)) from error
 
     def _gain(self, wanted: float | None) -> float:
         gains = self.info.gains
@@ -334,27 +360,43 @@ class Session:
 
     # samples
 
-    def _listen(self, *, restart: bool) -> None:
-        if restart:
+    def _applied(self, config: SessionConfig) -> None:
+        if self.reductions is None:
+            self.tuning["gain"] = config.gain
+            return
+        if config.reductions is None:
+            raise SourceError("SDRplay did not confirm gain reductions")
+        self.reductions = config.reductions
+        self.tuning.update(asdict(config.reductions))
+
+    def _listen(self, *, restart: bool, adjust: bool = False) -> None:
+        if adjust:
+            assert isinstance(self.stream, Continuous) and self.reductions is not None
+            self._applied(self.stream.adjust(self.reductions, STALL_S))
+            self.rest = b""
+        elif restart:
             self._quiet()
             if self.source.streaming:
                 config = SessionConfig(
-                    self.tuning["centre_hz"], self.tuning["rate_hz"], self.tuning["gain"]
+                    self.tuning["centre_hz"],
+                    self.tuning["rate_hz"],
+                    0 if self.reductions else self.tuning["gain"],
+                    self.reductions,
                 )
                 self.stream = Continuous(self.source, config, self.info, self.radio)
-                self.tuning["gain"] = self.stream.tuning(STALL_S).gain
+                self._applied(self.stream.tuning(STALL_S))
             else:
                 seconds = self.files.seconds if self.files else LISTEN_S
                 self.stream = Stream(self.source, self.tuning, seconds)
             self.rest = b""
-        if restart or (self.bank and self.sound):
+        if restart or adjust or (self.bank and self.sound):
             # Legacy clients still see 200 ms rows. Slot tuning opts into faster rows.
             rows_per_second = ROWS_PER_SECOND if self.bank else 5
             self.spectrum = dsp.Spectrum(round(self.tuning["rate_hz"] / rows_per_second))
             self.sound = None
         rate = self.tuning["rate_hz"]
         if self.bank:
-            if restart:
+            if restart or adjust:
                 self._reset_bank()
             self._bank_tuned()
             return

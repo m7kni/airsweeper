@@ -11,9 +11,11 @@ from collections.abc import Iterator
 import numpy as np
 
 from airsweeper.config import Radio
+from airsweeper.reductions import Reductions
 from airsweeper.sigmf import DTYPES, FULL_SCALE
 from airsweeper.sources import Locked, SourceError
 from airsweeper.sources.base import Capture, RadioInfo
+from airsweeper.sources.sdrplay import set_reductions
 from airsweeper.sources.session import SessionConfig, applied_config
 
 BLOCK = 1 << 20
@@ -48,6 +50,7 @@ class Continuous:
         self._done = threading.Event()
         self._ready = threading.Event()
         self._config: SessionConfig | None = None
+        self._adjust: queue.SimpleQueue[Reductions] = queue.SimpleQueue()
         self._queue: queue.Queue[bytes] = queue.Queue(maxsize=32)
         self._history: deque[bytes] = deque()
         self.held = 0
@@ -69,6 +72,21 @@ class Continuous:
             raise SourceError(self.problem or "receiver did not start")
         return self._config
 
+    def adjust(self, choice: Reductions, timeout: float) -> SessionConfig:
+        """Change stages between reads. The consumer waits and cannot be recording."""
+        self._ready.clear()
+        self._config = None
+        self._adjust.put(choice)
+        if self.ended():
+            raise SourceError(self.problem or "receiver stopped")
+        applied = self.tuning(timeout)
+        # No samples from before the change belong in a new clip or its clock.
+        self._history.clear()
+        self.held = self.bytes = 0
+        self.first = self._began = 0.0
+        self._seen = time.monotonic()
+        return applied
+
     def _produce(self, source: Locked, config: SessionConfig, info: RadioInfo) -> None:
         try:
             stream = source.start(config)
@@ -78,7 +96,17 @@ class Continuous:
                 self._ready.set()
                 expected = 0
                 while not self._done.is_set():
+                    changing = not self._adjust.empty()
+                    if changing:
+                        set_reductions(stream, self._adjust.get_nowait())
+                        config = applied_config(stream, config)
+                        while not self._queue.empty():
+                            self._queue.get_nowait()
+                        self._config = config
+                        self._ready.set()
                     chunk = next(stream, None)
+                    if changing and chunk is not None:
+                        expected += chunk.discarded  # deliberate settling, not a gap
                     if (
                         chunk is None
                         or chunk.first != expected
@@ -89,7 +117,7 @@ class Continuous:
                     expected += chunk.iq.size
                     data = native(chunk.iq, info)
                     for offset in range(0, len(data), BLOCK):
-                        while not self._done.is_set():
+                        while not self._done.is_set() and self._adjust.empty():
                             try:
                                 self._queue.put(data[offset : offset + BLOCK], timeout=0.05)
                             except queue.Full:
