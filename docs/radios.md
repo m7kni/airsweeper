@@ -18,7 +18,8 @@ Use this table to choose a driver. Recording with a radio and reading a saved fi
 | RTL-SDR | `rtlsdr` | 2.4 MS/s, 2 MHz used | recorded on two sticks |
 | bladeRF | `soapy` | 2 MS/s, 1.6 MHz used when available | experimental, generated samples through a stand-in, untested on a real radio |
 | Other installed SoapySDR modules and SoapyRemote | `soapy` | module dependent | experimental, local and remote stand-ins only |
-| SDRplay through SoapySDR or SoapyRemote | `sdrplay` | module dependent | experimental, child process with a stand-in only |
+| HackRF | `soapy` | module dependent, signed 8-bit IQ | experimental, receive only, tested with a stand-in |
+| SDRplay through SoapySDR or SoapyRemote | `sdrplay` | module dependent, signed 16-bit IQ | experimental, child process with a stand-in only |
 | None | `synthetic` | 2.4 MS/s | generated samples in CI |
 
 Use `rate_hz` to override the preferred rate. It need not be a listed rate. The clock check can detect a rate error over 10% after four whole seconds of measurements excluding the final second. Shorter recordings may reveal only larger errors.
@@ -60,7 +61,7 @@ For a radio such as the RX-888 MkII feeding radiod, install `ka9q-python` separa
 
 The image includes the SoapySDR 0.8 bladeRF module only. It receives on channel zero by default. Run `airsweeper doctor` to see the tuning range and rate. If the radio is missing, check USB permissions for the container user and that the radio's programmable logic (FPGA) is ready. The image does not supply or flash firmware or FPGA images. Outside the container on Debian trixie, install `soapysdr0.8-module-bladerf`.
 
-Automatic SoapySDR discovery looks only for bladeRF. With no radio list, `airsweeper doctor` reports discovery failures. Native drivers can still find their radios. For multiple bladeRFs, configure each with its full serial number.
+With no radio list, `airsweeper doctor` reports discovery failures. Native drivers can still find their radios. For multiple bladeRFs, configure each with its full serial number.
 
 The driver offers 2 MS/s and 1 MS/s where available. A rate mismatch fails the attempt before recording.
 
@@ -68,7 +69,9 @@ Without an explicit module the recorder saves floating-point samples, eight byte
 
 ## Explicit modules
 
-To record four bytes per IQ pair, select a module that reports native CS16 and its full scale. For bladeRF that halves the initial disk space. Run `airsweeper doctor` first. If the channel does not report native CS16, choose another channel or module. The recorder does not guess the scale or convert other native formats.
+Without a radio list, automatic SoapySDR discovery checks for local bladeRF and HackRF devices. It also checks for local SDRplay devices when [licence acceptance](configuration.md#environment) is set. A radio list limits discovery to the configured entries. No remote endpoint is probed automatically.
+
+Run `airsweeper doctor` first. For HackRF and SDRplay check the sample rates, usable widths and gain stages. Explicit modules other than HackRF must report native CS16 and its full scale. That saves four bytes per IQ pair, half the space of the default bladeRF format.
 
 ```toml
 [[radio]]
@@ -78,7 +81,7 @@ soapy_driver = "bladerf"
 channel = 0
 ```
 
-You supply any other modules outside the image. Check the installed module name and add it to `allowed_drivers` as well as selecting it. LimeSDR, HackRF, PlutoSDR and USRP are not proved on hardware. A module that offers only 8-bit samples or floating point does not qualify.
+You supply any other modules outside the image. Check the installed module name and add it to `allowed_drivers` as well as selecting it. LimeSDR, PlutoSDR and USRP are not proved on hardware.
 
 For SoapyRemote, set a specific endpoint on a trusted network. This example uses a placeholder. Even `doctor` and `plan` can contact the selected server. No network module is selected by default.
 
@@ -92,9 +95,58 @@ device_args = { remote = "<endpoint>", "remote:driver" = "bladerf" }
 stream_args = { "remote:mtu" = 1400, "remote:window" = 65536 }
 ```
 
-For SDRplay use `driver = "sdrplay"`. For local reception set `soapy_driver = "sdrplay"` and `allowed_drivers = ["sdrplay"]`. For remote reception use the remote example with `driver = "sdrplay"` and `"remote:driver" = "sdrplay"`. Install the module and vendor service separately on the radio host. Neither ships in the image. Only one SDRplay worker can hold the service lock at a time. If that worker stops responding, reception fails and the next attempt starts another worker. This does not restart the vendor service itself.
-
 [Radio settings](configuration.md) lists the available controls. Scheduled SoapySDR recordings keep the applied settings in `airsweeper:rf_chain` and, when available, the first retained hardware sample index in `core:global_index`. That index is not a UTC timestamp. Cuts and exports omit the receiver settings and hardware index. Gap markers in exports use only relative sample counts, labelled `airsweeper:index_reference = relative`. Keep the original metadata private.
+
+## HackRF and SDRplay
+
+These receive paths have been tested with invented samples and stand-ins only. The image does not provide the required modules or the SDRplay service. USB access alone is not enough.
+
+A powered aerial feed can damage another radio on a splitter. Do not request aerial power. On each open, airsweeper asks the module to switch it off and checks the reply. If the check fails, reception stops. Do not bypass it.
+
+For HackRF use `driver = "soapy"`, `soapy_driver = "hackrf"` and `allowed_drivers = ["hackrf"]`. The stock SoapyHackRF module can report the requested setting even after a failed write. It is refused. A compatible module must confirm a successful power-off write through `airsweeper_bias_off_verified`. The receiver keeps the amplifier off and records native CS8, two bytes per IQ pair. A new capture attempt after a driver failure reopens the selected device.
+
+SDRplay needs a compatible SoapySDR module and a running vendor service. For one local tuner use one radio entry like the first below, with `device_args = { mode = "ST" }` for an RSPduo. Omit that line on other models. For remote reception use the remote example above with `driver = "sdrplay"` and `"remote:driver" = "sdrplay"`. If the worker stops responding, reception fails. A fresh attempt starts a new worker, not the vendor service.
+
+### Both RSPduo tuners
+
+Use a local module with dual tuner support. List only the two tuners in the settings file. Give each tuner a different label, its own channel number and both gain reductions. Use the same serial selection, sample rate and filter width. Leave clock and time sources unset. Both tuners must cover the same range to share a sweep.
+
+This example uses invented ranges. Choose ranges you are authorised to record before using `duo.toml`:
+
+```toml
+[[radio]]
+label = "first"
+driver = "sdrplay"
+soapy_driver = "sdrplay"
+allowed_drivers = ["sdrplay"]
+device_args = { mode = "DT" }
+channel = 0
+gains = { rfgr = 1, ifgr = 30 }
+
+[[radio]]
+label = "second"
+driver = "sdrplay"
+soapy_driver = "sdrplay"
+allowed_drivers = ["sdrplay"]
+device_args = { mode = "DT" }
+channel = 1
+gains = { rfgr = 2, ifgr = 31 }
+
+[[pass]]
+name = "sample"
+ranges_mhz = [[50.0, 50.1], [51.0, 51.1]]
+seconds = 0.1
+```
+
+Check `airsweeper doctor --config duo.toml` for both tuners. Use `record-duo`, not `run` or `record`, so one worker owns both streams:
+
+```sh
+airsweeper record-duo --config duo.toml --pass sample --out pairs
+```
+
+The tuners take consecutive slices. Both record the last slice if the count is odd. Add `--fixed-hz` with a frequency in Hz to keep tuner 2 there while tuner 1 sweeps. To change mode, end the command and start another with the other settings.
+
+Allow space for both recordings. This command writes outside the catalogue and does not pause at the catalogue disk limit. A lost device ends the command without publishing the unfinished pair. After reconnecting, check `doctor` and start a fresh command. Earlier completed pairs remain in `pairs/pair-*`. Each folder contains separate SigMF files with the settings and known gaps for each tuner. Keep them private. [Import the completed folders](operations.md#import-recordings) to queue analysis, for example `airsweeper import pairs/pair-*`. The viewer does not control paired acquisition.
 
 ## Driver references
 

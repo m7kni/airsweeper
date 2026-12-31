@@ -90,6 +90,8 @@ curl -O https://raw.githubusercontent.com/m7kni/airsweeper/main/compose.yml
 
 The Compose file gives the container a read-only system, a temporary folder at `/tmp` and a volume at `/data`. Keep settings and results under `/data` so they survive a restart. Commands in the same Compose project share the radio locks in `/data/locks`. If you also run [live radio](viewer/live.md), give both services the same lock folder.
 
+Before connecting a shared aerial, check that no receiver supplies power to it. Remove `bias_t = true` from your settings or airsweeper will refuse to start. For [HackRF and SDRplay](radios.md#hackrf-and-sdrplay), check the module requirements first. The image alone does not support them.
+
 Plug the radio in, then ask what airsweeper sees:
 
 ```sh

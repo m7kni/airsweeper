@@ -13,8 +13,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from airsweeper import diagnostics
-from airsweeper.decoder_programs import HARVEST_POOL_VARIABLE
-from airsweeper.listen.decoder import Dsd
+from airsweeper.decoder_programs import HARVEST_POOL_VARIABLE, command_for
+from airsweeper.listen.decoder import Dsd, run
 
 
 class _Worker:
@@ -88,6 +88,10 @@ class _Pool(Dsd):
         self.lock = threading.Lock()
 
     def execute(self, command: list[str], folder: Path, seconds: float) -> None:
+        # A resident pool uses its linked decoder, not a selected external build.
+        if command_for(command) != command:
+            run(command, folder, seconds)
+            return
         if not hasattr(self.local, "worker"):
             self.local.worker = _Worker(self.path)
             with self.lock:

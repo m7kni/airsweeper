@@ -459,6 +459,18 @@ speech-sources:
         tar -c .' < dist/speech/packages > dist/speech/debian.tar
     tar -cf dist/speech-sources.tar -C dist/speech .
 
+# Check both local decoder images against an independently reviewed source release
+[group('release')]
+[positional-arguments]
+decoder-gate *args:
+    @uv run --locked --offline python -m tools.decoder_gate "$@"
+
+# Check the decoder source selection before collecting an approved release
+[group('release')]
+[positional-arguments]
+decoder-stage manifest *args:
+    @uv run --locked --offline python -m tools.decoder_stage "$@"
+
 # Plan decoder sources, or collect with an approval file and new output directory
 [group('release')]
 [positional-arguments]
