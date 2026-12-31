@@ -91,7 +91,7 @@ def test_reader_job_space(tmp_path, record, monkeypatch):
         """import os
 from pathlib import Path
 assert 'EXAMPLE_PARENT' not in os.environ
-assert os.environ['GR_SATELLITES_SUBMIT_TLM'] == 'no'
+assert 'GR_SATELLITES_SUBMIT_TLM' not in os.environ
 Path('result.kiss').touch()
 """,
     )

@@ -9,7 +9,7 @@ import tempfile
 from collections.abc import Iterator
 from compression import zstd
 from contextlib import closing, nullcontext
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from stat import S_ISREG
 
@@ -52,14 +52,13 @@ def save(root: Path, meta: Meta, channel: Channel, encoded: tuple, limit: int) -
         key = (meta.file, meta.start, first, c.centre_hz, c.width_hz, rate, scale)
         name = hashlib.sha256(repr(key).encode() + digest.digest()).hexdigest()
         file = name + ".sigmf-data.zst"
-        when = datetime.fromisoformat(meta.start) + timedelta(seconds=first / meta.rate_hz)
         target = Meta(
             name,
             "ci16_le",
             rate,
             c.centre_hz,
             channel.iq.size,
-            when.isoformat(),
+            meta.utc_at(first).isoformat(),
             file,
             radio=meta.radio,
             usable_hz=c.width_hz,

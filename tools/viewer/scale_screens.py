@@ -184,7 +184,7 @@ class Load:
 
     def wait_for_warm(self, index: int, repeat: int, deadline: float) -> None:
         """Start the two halves in different phases. Between them either phase suffices."""
-        # With just one warm request the cold GET covers import, the warm one refresh.
+        # With just one warm reading, the cold reading covers import and the warm one refresh.
         if index == repeat // 2:
             wanted = ("refresh",)
         elif index == 0:
@@ -272,7 +272,7 @@ class Load:
         return loads, updates
 
     @contextmanager
-    def during(self, dsn: str, name: str) -> Generator[list[Span]]:
+    def during(self, dsn: str, name: str, *, repeat: int) -> Generator[list[Span]]:
         """Bracket only the GETs, never cache eviction. Join and surface worker failures."""
         self.cold_requests = 1
         started, stop = Event(), Event()
@@ -307,7 +307,7 @@ class Load:
         assert (
             0 in importing
             and warm_refreshes
-            and (warm_imports or len(gets) == self.cold_requests + 1)
+            and (warm_imports or repeat == 1)
             and len(importing | refreshing) == len(gets)
         ), f"{name}: missing load overlap"
 

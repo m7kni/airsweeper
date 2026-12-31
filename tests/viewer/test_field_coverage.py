@@ -95,6 +95,7 @@ GROUPING = {
     "conversation_build": "one version limits",
     "conversation_window": "protocol_id first_t last_t recordings counts gaps",
     "model_change": "one revision",
+    "first_words": "document_id arrival",
     "dirty_day": "day revision",
 }
 # Tables and views that say nothing about one item, or that repeat what other tables hold.

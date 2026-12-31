@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from selectors import EVENT_READ, DefaultSelector
 from signal import SIGKILL
 from tempfile import TemporaryDirectory
 from typing import Literal, Protocol
@@ -105,11 +106,43 @@ def stop_group(pid: int) -> None:
         os.killpg(pid, SIGKILL)
 
 
-def _execute(command, *, timeout, input, memory_gib=4, **kwargs):
+class OutputRejected(subprocess.SubprocessError):
+    """A tool reported a known fatal error before it stopped."""
+
+
+def _watch_output(child, command, timeout, marker):
+    """Drain both pipes, stopping at a fatal marker without exposing its log line."""
+    deadline = time.monotonic() + timeout
+    stdout, stderr = bytearray(), bytearray()
+    with DefaultSelector() as selector:
+        selector.register(child.stdout, EVENT_READ, stdout)
+        selector.register(child.stderr, EVENT_READ, stderr)
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not (ready := selector.select(remaining)):
+                raise subprocess.TimeoutExpired(command, timeout)
+            for key, _ in ready:
+                part = os.read(key.fd, 65536)
+                if not part:
+                    selector.unregister(key.fd)
+                    continue
+                output = key.data
+                start = max(0, len(output) - len(marker) + 1)
+                output.extend(part)
+                if output.find(marker, start) != -1:
+                    raise OutputRejected
+    child.wait(timeout=max(0, deadline - time.monotonic()))
+    return bytes(stdout), bytes(stderr)
+
+
+def _execute(command, *, timeout, input, memory_gib=4, fatal_output=b"", **kwargs):
     launch = launcher(command, timeout, memory_gib=memory_gib)
     with subprocess.Popen(launch, start_new_session=True, **kwargs) as child:
         try:
-            stdout, stderr = child.communicate(input, timeout=timeout)
+            if fatal_output:
+                stdout, stderr = _watch_output(child, command, timeout, fatal_output)
+            else:
+                stdout, stderr = child.communicate(input, timeout=timeout)
         except subprocess.TimeoutExpired as error:
             raise subprocess.TimeoutExpired(command, timeout) from error
         finally:
@@ -142,8 +175,20 @@ def run_program(
             job.child(command[0], time.monotonic() - began, code, restarted=restarted)
 
 
-def capture(command, *, timeout, cwd=None, input=None, restarted=False, memory_gib=4, **settings):
-    """Collect a reader's output in its private workspace, creating one for pipe-only tools."""
+def capture(
+    command,
+    *,
+    timeout,
+    cwd=None,
+    input=None,
+    restarted=False,
+    memory_gib=4,
+    fatal_output=b"",
+    **settings,
+):
+    """Collect private reader output; a fatal marker is supported for tools without piped input."""
+    if fatal_output and input is not None:
+        raise ValueError("fatal output monitoring requires no piped input")
     with TemporaryDirectory() if cwd is None else nullcontext(cwd) as folder:
         return run_program(
             command,
@@ -156,6 +201,7 @@ def capture(command, *, timeout, cwd=None, input=None, restarted=False, memory_g
             stderr=subprocess.PIPE,
             restarted=restarted,
             memory_gib=memory_gib,
+            fatal_output=fatal_output,
         )
 
 

@@ -1,5 +1,7 @@
 # EN 13757-4 mode N. Preserve the existing receiver search range.
 name = "N"
+sync = "F68D"
+preamble = 16
 baud = 2400
 tolerance = 0.01
 widths_hz = [4000, 26000]
