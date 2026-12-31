@@ -1,4 +1,4 @@
-"""Check the Intel worker's mounts and run the installed replica job."""
+"""Check the speech worker's mounts and run the installed replica job."""
 
 import argparse
 import os
@@ -7,7 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from models import verify
+from models import MODELS as MODEL_FOLDERS
+from models import options, verify
 
 PYTHON = "/opt/model/bin/python3.12"
 MODELS = Path("/models")
@@ -16,7 +17,7 @@ ROOTS = (("SPEECH_PREFIX", Path("/audio")), ("SPEECH_OLDER_PREFIX", Path("/older
 JOB = [sys.executable, "-m", "airsweeper.listen.openvino_job"]
 
 
-def smoke():
+def smoke(backend):
     """Check both interpreters, installed imports and MP3 tool without mounts or GPU."""
     if not os.getuid() or sys.version_info[:3] != (3, 15, 3):
         raise SystemExit("Expected unprivileged Python 3.15.3")
@@ -26,24 +27,32 @@ def smoke():
     # Ten silent MPEG-1 layer III frames at 128 kbit/s, without padding.
     if not _pcm((bytes.fromhex("fffb9000") + bytes(413)) * 10, 16000).size:
         raise SystemExit("Missing MP3 decoder")
+    imports = (
+        "import accelerate, torch, transformers; "
+        "from torchaudio.functional import forced_align, merge_tokens; assert torch.version.cuda; "
+        "labels, scores = forced_align(torch.zeros(1,1,2), torch.tensor([[1]])); "
+        "assert merge_tokens(labels[0], scores[0]); "
+        if backend == "nvidia"
+        else "import openvino_genai, torch, transformers; "
+    )
     subprocess.run(
         [
             PYTHON,
             "-I",
             "-c",
             (
-                "import sys, openvino_genai, torch, transformers; "
-                "assert sys.version_info[:3] == (3, 12, 16); print(sys.version)"
+                imports
+                + "import sys; assert sys.version_info[:3] == (3, 12, 16); print(sys.version)"
             ),
         ],
         check=True,
     )
 
 
-def mounts(roots=ROOTS):
+def mounts(roots=ROOTS, *, backend="openvino"):
     """Check both host directories and the render node before opening the queue."""
     device = os.environ.get("SPEECH_RENDER", "")
-    if (
+    if backend == "openvino" and (
         not re.fullmatch(r"/dev/dri/renderD[0-9]+", device)
         or not Path(device).is_char_device()
         or not os.access(device, os.R_OK | os.W_OK)
@@ -60,8 +69,38 @@ def mounts(roots=ROOTS):
     return options
 
 
+def nvidia(weights):
+    # Reject cards that cannot even hold the BF16 weights. The worker also handles
+    # allocation failures during load and inference, when working space varies.
+    try:
+        probe = subprocess.run(
+            [
+                PYTHON,
+                "-I",
+                "-c",
+                (
+                    "import torch; c = torch.cuda; "
+                    "print(c.mem_get_info()[0] if c.device_count() == 1 "
+                    "and c.is_bf16_supported(including_emulation=False) else -1)"
+                ),
+            ],
+            timeout=60,
+            check=True,
+            capture_output=True,
+        )
+        free = int(probe.stdout)
+    except OSError, subprocess.SubprocessError, ValueError:
+        raise SystemExit("Cannot query NVIDIA card. Check CUDA and the driver.") from None
+    if free < 0:
+        raise SystemExit("Expected one accessible NVIDIA card with native BF16 support")
+    if free < weights.stat().st_size:
+        raise SystemExit("Not enough free NVIDIA card memory for the selected weights")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    options(parser)
+    parser.add_argument("--word-timestamps", action="store_true")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--smoke", action="store_true")
     action.add_argument("--status", action="store_true")
@@ -71,7 +110,7 @@ def main():
     if not os.getuid():
         parser.error("run as a non-root user")
     if args.smoke:
-        smoke()
+        smoke(args.backend)
         return
     from airsweeper.listen_search import private
 
@@ -82,32 +121,39 @@ def main():
         raise SystemExit("Expected a private DSN file owned by the worker (mode 600)") from None
     command = [*JOB, "--dsn-file", str(DSN)]
     if not args.status:
-        command.extend(mounts())
+        command.extend(mounts(ROOTS, backend=args.backend))
         try:
-            subprocess.run(
-                [
-                    PYTHON,
-                    "-I",
-                    "-c",
-                    (
-                        "import openvino as ov; c = ov.Core(); "
-                        "gpu, = [d for d in c.available_devices if d.startswith('GPU') "
-                        "and c.get_property(d, 'DEVICE_TYPE') == ov.properties.device.Type.DISCRETE]"
-                    ),
-                ],
-                check=True,
-                timeout=60,
-                stderr=subprocess.DEVNULL,
-            )
-        except subprocess.SubprocessError:
-            raise SystemExit("OpenVINO needs one accessible discrete Intel GPU") from None
-        try:
-            verify(MODELS)
+            verify(MODELS, args.backend, args.model)
+            if args.backend == "nvidia":
+                nvidia(MODELS / MODEL_FOLDERS[args.model] / "model.safetensors")
         except (ValueError, OSError) as error:
             raise SystemExit(f"Check the speech models: {error}") from None
+        if args.backend == "openvino":
+            intel()
         command.extend(["--models", str(MODELS), "--python", PYTHON, "--timeout", "180"])
-    # Keep the job as the direct child of Docker's init so SIGTERM releases its database lock.
+    # Keep the job as the direct child of Docker's init for SIGTERM.
     os.execv(sys.executable, [*command, *sys.argv[1:]])
+
+
+def intel():
+    try:
+        subprocess.run(
+            [
+                PYTHON,
+                "-I",
+                "-c",
+                (
+                    "import openvino as ov; c = ov.Core(); "
+                    "gpu, = [d for d in c.available_devices if d.startswith('GPU') "
+                    "and c.get_property(d, 'DEVICE_TYPE') == ov.properties.device.Type.DISCRETE]"
+                ),
+            ],
+            check=True,
+            timeout=60,
+            stderr=subprocess.DEVNULL,
+        )
+    except subprocess.SubprocessError:
+        raise SystemExit("OpenVINO needs one accessible discrete Intel GPU") from None
 
 
 if __name__ == "__main__":

@@ -1,0 +1,55 @@
+# Use alone or alongside compose.yml. Join only the database to speech-db.
+services:
+  speech-nvidia:
+    image: ${SPEECH_NVIDIA_IMAGE:-ghcr.io/m7kni/airsweeper:speech-nvidia}
+    platform: linux/amd64
+    user: "${SPEECH_UID:-10001}:${SPEECH_GID:-10001}"
+    command: ["--watch", "--model", "${SPEECH_NVIDIA_MODEL:-cohere-transcribe-2}"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${SPEECH_NVIDIA_DEVICE:-0}"]
+              capabilities: [gpu]
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=512m,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 6g
+    memswap_limit: 6g
+    cpus: 2
+    pids_limit: 128
+    shm_size: 64m
+    networks: [speech-db]
+    init: true
+    restart: unless-stopped
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      SPEECH_PREFIX: ${SPEECH_PREFIX:?Set the stored audio prefix}
+      SPEECH_OLDER_PREFIX: ${SPEECH_OLDER_PREFIX:?Set the older stored audio prefix}
+    volumes:
+      - type: bind
+        source: ${SPEECH_DSN:?Set the private writer DSN file}
+        target: /run/speech.dsn
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPEECH_NVIDIA_MODELS:?Set the prepared NVIDIA model directory}
+        target: /models
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPEECH_AUDIO:?Set the audio directory}
+        target: /audio
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPEECH_OLDER_AUDIO:?Set the older audio directory}
+        target: /older
+        read_only: true
+        bind: {create_host_path: false}
+networks:
+  speech-db:
+    internal: true
