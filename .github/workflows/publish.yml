@@ -49,8 +49,16 @@ jobs:
       image-licenses: MIT AND GPL-2.0-or-later AND GPL-3.0-or-later AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND LGPL-3.0-only AND Apache-2.0 AND MPL-2.0 AND BSD-3-Clause AND BSL-1.0
       trivy-ignore-unfixed: true
   speech:
-    name: publish Intel speech alongside main
+    name: publish ${{ matrix.tag }} alongside main
     needs: image
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: [speech, speech-nvidia]
+        # No registry writes (including staging) until redistribution of the
+        # locked CUDA and cuDNN wheels and their notices has been cleared.
+        exclude:
+          - tag: speech-nvidia
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -61,18 +69,19 @@ jobs:
       security-events: write # uploads the runtime scan
     env:
       IMAGE: ghcr.io/${{ github.repository }}
+      SPEECH_TAG: ${{ matrix.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: "${{ github.sha }}", persist-credentials: false}
       - uses: rknightion/.github/.github/actions/setup-just@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       # The fleet workflow always writes branch tags and builds both platforms.
-      # Keep its normal image untouched. Intel graphics needs only linux/amd64.
+      # Keep its normal image untouched. Each runtime gets a fresh amd64 runner.
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: deploy/speech/Dockerfile
-          target: runtime
+          target: ${{ matrix.tag == 'speech-nvidia' && 'nvidia' || 'runtime' }}
           platforms: linux/amd64
           load: true
           tags: speech:ci
@@ -92,7 +101,9 @@ jobs:
           limit-severities-for-sarif: true
       - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: ${{ !cancelled() && hashFiles('speech.sarif') != '' }}
-        with: {sarif_file: speech.sarif, category: trivy-speech-linux-amd64}
+        with:
+          sarif_file: speech.sarif
+          category: trivy-${{ matrix.tag }}-linux-amd64
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - run: |
           just speech-sources
@@ -108,7 +119,7 @@ jobs:
       - name: Stage the scanned image under a run-specific tag
         id: stage
         run: |
-          ref="$IMAGE:speech-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          ref="$IMAGE:$SPEECH_TAG-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           docker tag speech:ci "$ref"
           docker push "$ref"
           digest=$(oras resolve "$ref")

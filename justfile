@@ -370,11 +370,13 @@ image-bundle:
 [parallel]
 image-check tag: (image-demo tag) (image-test tag) (image-decoders tag)
 
-# Move the Intel tag inside the publisher's shared lock, never on a stale retry
+# Move only the selected speech tag inside the publisher's shared lock
 [group('release')]
 [script("bash")]
 speech-promote:
     set -euo pipefail
+    tag=${SPEECH_TAG-speech}
+    [[ $tag == speech || $tag == speech-nvidia ]]
     [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
     revision() {
         docker buildx imagetools inspect --format '{{{{json .Image}}' "$1" | jq -er '
@@ -386,10 +388,10 @@ speech-promote:
     test "$candidate" = "$GITHUB_SHA"
     current=$(revision "$IMAGE:main")
     if [[ $current != "$candidate" ]]; then
-        echo "Not moving speech: main is at $current"
+        echo "Not moving $tag: main is at $current"
         exit 0
     fi
-    oras tag "$IMAGE@$DIGEST" speech
+    oras tag "$IMAGE@$DIGEST" "$tag"
 
 # Collect the corresponding source and notices before publishing the Intel runtime
 [group('release')]
