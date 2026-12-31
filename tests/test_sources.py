@@ -242,19 +242,21 @@ def test_airspy_keeps_every_sample_after_settling(tmp_path: Path) -> None:
     assert ("airspy_set_rf_bias", 0) in library.calls  # power on the aerial socket stays off
 
 
-def test_airspy_powers_socket_only_during_requested_capture(tmp_path: Path) -> None:
+def test_airspy_rejects_power_and_keeps_socket_off(tmp_path: Path) -> None:
     library = Library()
-    radio = Airspy(library=library, bias_t=True)
+    with pytest.raises(SourceError, match="power"):
+        Airspy(library=library, bias_t=True)
+    assert not library.calls
+    radio = Airspy(library=library, bias_t=False)
     try:
         radio.describe()
         assert ("airspy_set_rf_bias", 1) not in library.calls
         captured = radio.capture(100_000_000, RATE, 0.5, 14.0, tmp_path / "iq")
-        assert captured.rf_chain == {"bias_t": True}
-        assert library.calls[-4:] == [
-            ("airspy_set_rf_bias", 1),
+        assert captured.rf_chain == {"bias_t": False}
+        assert ("airspy_set_rf_bias", 1) not in library.calls
+        assert library.calls[-2:] == [
             ("airspy_start_rx", 0),
             ("airspy_stop_rx", 0),
-            ("airspy_set_rf_bias", 0),
         ]
     finally:
         radio.close()

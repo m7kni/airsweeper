@@ -123,6 +123,11 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
             expect(rows.filter(has_text="ardopcf")).to_contain_text("Not executable")
             expect(rows.filter(has_text="ardopcf")).to_contain_text("listen-ardop")
             expect(rows.filter(has_text="multimon-ng")).to_contain_text("viewer-flex")
+            kit = rows.filter(has_text="sdrplay")
+            expect(kit).to_contain_text("Kit not installed")
+            expect(kit).to_contain_text("SDRplay receiver")
+            expect(kit).to_contain_text("explicit licence acceptance")
+            expect(kit).not_to_contain_text("No copy in use")
             expect(inventory.get_by_role("status")).to_contain_text("on this viewer")
             if keys:
                 expect(summary).to_be_focused()

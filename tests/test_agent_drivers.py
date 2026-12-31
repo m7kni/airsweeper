@@ -31,7 +31,7 @@ class Callback(Library):
 
 def test_airspy_continuous_callback() -> None:
     library = Callback()
-    radio = Airspy(library=library, bias_t=True)
+    radio = Airspy(library=library, bias_t=False)
     config = SessionConfig(100_000_000, 2_500_000, 10)
     carrier = SyntheticStream(100_001_000, 126_000).start(config)
     data = np.frombuffer(native(next(carrier).iq, radio.describe()), "<i2")
@@ -54,7 +54,7 @@ def test_airspy_continuous_callback() -> None:
         stream.stop()
         radio.close()
     assert library.calls.count(("airspy_start_rx", 0)) == 1
-    assert library.calls[-2] == ("airspy_set_rf_bias", 0)
+    assert [value for key, value in library.calls if key == "airspy_set_rf_bias"] == [0]
 
 
 def test_unlimited_rtl_stream(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -10,7 +10,7 @@ from jsonschema import Draft202012Validator
 from starlette.testclient import TestClient
 from starlette.types import ASGIApp
 
-from airsweeper import cli, decoder_extra
+from airsweeper import cli, decoder_extra, decoder_kit
 from airsweeper.viewer import files
 from tests.viewer.test_app import NOWHERE, extra
 
@@ -177,11 +177,45 @@ def test_extra_decoder_inventory_shares_nonblocking_private_report(
             "readers": ["packet-flex", "viewer-flex"],
             "source": "extra",
             "extra_state": "ready",
+            "local_kit": False,
             "action": "No action needed.",
         }
         spec = client.get("/api/v1/openapi.json").json()["paths"][api]["get"]
         schema = spec["responses"]["200"]["content"]["application/json"]["schema"]
         Draft202012Validator(schema).validate(report)
+
+
+@pytest.mark.parametrize("state", ["missing", "invalid", "installed"])
+def test_extra_decoder_inventory_distinguishes_kit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    api = "/api/v1/operations/decoders"
+    extras = tmp_path / "extras"
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(extras))
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    def inspect(kit: Path) -> str:
+        assert kit == extras / "sdrplay"
+        return state
+
+    monkeypatch.setattr(decoder_kit, "inspect", inspect)
+    with _client(_start(tmp_path, monkeypatch, PROXY)) as client:
+        client.headers["X-Viewer"] = "operator"
+        reply = client.get(api)
+        assert reply.status_code == 200
+        rows = reply.json()["programs"]
+        [kit] = [row for row in rows if row["program"] == "sdrplay"]
+        assert kit["local_kit"] is True and kit["extra_state"] == state
+        assert kit["readers"] == ["SDRplay receiver"]
+        assert kit["source"] == ("extra" if state == "installed" else "missing")
+        assert "explicit licence acceptance" in kit["action"]
+        assert set(kit) == {"program", "readers", "source", "extra_state", "local_kit", "action"}
+        assert str(extras) not in reply.text and "/vendor.run" not in reply.text
+        assert "AIRSWEEPER_" not in reply.text
+        spec = client.get("/api/v1/openapi.json").json()["paths"][api]["get"]
+        Draft202012Validator(
+            spec["responses"]["200"]["content"]["application/json"]["schema"]
+        ).validate(reply.json())
 
 
 def test_local_maintenance_checks_database_settings_with_auth(tmp_path: Path, capsys):
