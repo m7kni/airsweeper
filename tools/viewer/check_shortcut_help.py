@@ -8,7 +8,7 @@ from playwright.sync_api import Page, expect
 from tests.viewer.data import positions
 from tools.viewer.check_calls import load
 from tools.viewer.check_search import prepare, rows, visit
-from tools.viewer.check_shortcuts import activate, close_help, help_button, option, press
+from tools.viewer.check_shortcuts import close_help, help_button, option, press
 from tools.viewer.run import Viewer
 
 
@@ -28,25 +28,18 @@ def check(page: Page, viewer: Viewer) -> None:
     for text in ("Toggle tracks", "Toggle labels", "Fit all points", "Isolate or clear a station"):
         expect(help_dialog.get_by_text(text, exact=True)).to_be_visible()
     destinations = (
-        ("d", "Day", "day"),
-        ("a", "Alerts", "alerts"),
-        ("e", "Messages and data", "messages"),
-        ("m", "Map", "map"),
-        ("r", "Recordings and jobs", "recordings"),
-        ("j", "Jobs Centre", "jobs"),
+        ("d", "Day", "day", "Daily summary"),
+        ("a", "Alerts", "alerts", "Alerts"),
+        ("e", "Messages and data", "messages", "Messages and data"),
+        ("m", "Map", "map", "Map"),
+        ("r", "Recordings and jobs", "recordings", "Recordings"),
+        ("j", "Jobs Centre", "jobs", "Jobs Centre"),
     )
-    for key, label, _ in destinations:
+    for key, label, _, _ in destinations:
         row = help_dialog.locator("dl > div").filter(has_text=f"g then {key}")
         expect(row.get_by_text(label, exact=True)).to_be_visible()
     close_help(page)
 
-    pick = page.get_by_role("checkbox", name=re.compile("^Select:")).first
-    viewer.tab_to(page, first)
-    press(page, "x")
-    expect(pick).to_be_checked()
-    press(page, "x")
-    expect(pick).not_to_be_checked()
-    viewer.tab_to(page, page.get_by_role("button", name=re.compile("^Use the .* theme$")))
     press(page, "/", "g", "m", "x", "?")
     query = page.locator("#view input[type=search]")
     expect(query).to_have_value("gmx?")
@@ -54,13 +47,22 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(help_dialog).not_to_be_visible()
     assert urlsplit(page.url).fragment == "/search"
 
-    activate(page, viewer, help_button(page))
+    pick = page.get_by_role("checkbox", name=re.compile("^Select:")).first
+    viewer.tab_to(page, first)
+    press(page, "x")
+    expect(pick).to_be_checked()
+    press(page, "x")
+    expect(pick).not_to_be_checked()
+    expect(first).to_be_focused()
+
+    # Open help from the result so closing it puts us back on that result.
+    press(page, "?")
     toggle = option(page)
     viewer.tab_to(page, toggle)
     press(page, "Space")
     expect(toggle).not_to_be_checked()
     close_help(page)
-    viewer.tab_to(page, first)
+    expect(first).to_be_focused()
     press(page, "x", "g", "m", "?")
     expect(first).to_be_focused()
     expect(pick).not_to_be_checked()
@@ -77,15 +79,23 @@ def check(page: Page, viewer: Viewer) -> None:
         expect(palette).not_to_be_visible()
         expect(first).to_be_focused()
 
-    activate(page, viewer, help_button(page))
+    # The header is before the result list; do not tab through every remaining row.
+    header_help = help_button(page)
+    for _ in range(100):
+        press(page, "Shift+Tab")
+        if header_help.evaluate("node => node === document.activeElement"):
+            break
+    expect(header_help, "Shift+Tab did not reach keyboard help in the header").to_be_focused()
+    press(page, "Enter")
     viewer.tab_to(page, option(page))
     press(page, "Space")
     expect(option(page)).to_be_checked()
     close_help(page)
-    for key, _, path in destinations:
+    for key, _, path, heading in destinations:
         press(page, "g", key)
         expect(page).to_have_url(re.compile(rf"#/({path})(?:\?|$)"))
         expect(page.locator(f'#side a[href="#/{path}"]')).to_have_attribute("aria-current", "page")
+        expect(page.get_by_role("heading", name=heading, exact=True, level=1)).to_be_visible()
 
     visit(page, viewer, f"#/map?from={positions.START}&to={positions.END}")
     grid = page.get_by_role("region", name=re.compile("^Position grid"))
