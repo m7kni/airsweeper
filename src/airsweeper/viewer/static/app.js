@@ -106,7 +106,6 @@ async function refreshBadge() {
     if (badgeDue) refreshBadge();
   }
 }
-const drawSidebar = startSidebar(unread);
 const more = h("button", {
   id: "moreb", type: "button", "aria-controls": "side", "aria-expanded": "false",
   on: { click: (event) => menu(true, event.currentTarget) },
@@ -124,13 +123,14 @@ function drawMenu({ screen, tab }) {
 }
 
 function menu(open, trigger) {
-  if (open && !drawerOverlay.matches) return;
+  const first = $("#side a");
+  if (open && (!drawerOverlay.matches || !first)) return;
   document.body.classList.toggle("menu-open", open);
   for (const button of [$("#menub"), more]) button.setAttribute("aria-expanded", String(open));
   syncOverlays();
   if (open) {
     drawerTrigger = trigger;
-    $("#side a").focus();
+    first.focus();
   } else {
     if (drawerOverlay.matches) {
       drawerTrigger?.focus({ preventScroll: true });
@@ -249,6 +249,9 @@ setActions(actions);
 for (const [name, bar] of bars) if (BARS[name]) bar?.start?.($(BARS[name]));
 startEditSync();
 editEvents.addEventListener("edited", () => showPanel(address(), { again: true }));
+// The sidebar installs the palette. Start both in the same turn so the first
+// route cannot dismiss a palette opened while the screen modules were loading.
+const drawSidebar = startSidebar(unread);
 startRouter({
   screens,
   head: top,
