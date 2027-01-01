@@ -12,7 +12,8 @@ import httpx
 from playwright.sync_api import Locator, Page
 
 from airsweeper.catalogue import Catalogue
-from airsweeper.model import Span
+from airsweeper.model import Certainty, Span
+from airsweeper.naming import Named
 from airsweeper.storage import Folder
 from airsweeper.viewer.import_catalogue import import_catalogue
 from airsweeper.viewer.import_sweep import import_sweep
@@ -26,6 +27,8 @@ from tools.viewer.check_search import prepare, visit
 from tools.viewer.run import Viewer
 
 _TONE = CENTRE + 300_000
+_LIKELY = CENTRE - 300_000
+_UNKNOWN = CENTRE - 200_000
 _CAPTURE_WARNING = "Capture clipped. This observation may be an overload product."
 _WEAK_WARNING = "Disputed identification: 1"
 _PRIVATE = "fixture-private-text"
@@ -40,20 +43,30 @@ def _sweep(viewer: Viewer, folder: Folder) -> str:
     first = replace(
         first, candidate=replace(first.candidate, snr_db=40, duty=0.25, spans=(Span(0, 1),))
     )
-    second = replace(second, named=replace(second.named, capped=True, hint="carrier"))
-    # Two peaks in the first run describe the same airtime, not two separate visits.
-    duplicate = replace(first, candidate=replace(first.candidate, snr_db=30))
+    # Weaker peaks in the first run describe the same airtime, not separate visits.
+    weak = replace(
+        first,
+        candidate=replace(first.candidate, snr_db=30),
+        named=Named("carrier", Certainty.LIKELY, disputed=True, capped=True),
+    )
+    hinted = replace(weak, named=Named(None, Certainty.UNKNOWN, hint="carrier"), findings=())
+    likely = heard(_LIKELY, "ook-device", certainty=Certainty.LIKELY)
+    likely = replace(likely, named=replace(likely.named, capped=True))
+    unknown = replace(heard(_UNKNOWN), named=hinted.named)
     failed = replace(first.findings[0], evidence=None, error=_PRIVATE)
     first = replace(first, findings=(*first.findings, failed))
     overload = heard(CENTRE, "overload")
-    result = replace(result, observations=(first, second, duplicate, overload), clip=0.02)
+    result = replace(
+        result, observations=(first, second, weak, hinted, likely, unknown, overload), clip=0.02
+    )
     with closing(Catalogue(folder.catalogue)) as source:
         key = source.add_recording(meta, meta.samples * meta.sample_bytes)
         source.store(key, result)
         with source.db:
-            # A merged signal may be disputed even though its individual names were not.
+            # A merged decision can be disputed independently of an individual name.
+            source.db.execute("UPDATE signal SET disputed=1 WHERE centre_hz=?", (_LIKELY,))
             source.db.execute(
-                "UPDATE signal SET disputed=1,suspect=? WHERE type='carrier'",
+                "UPDATE signal SET suspect=? WHERE type='carrier'",
                 ('{"kind":"offset","hz":300000,"slices":2,"of":3}',),
             )
             source.db.execute(
@@ -133,13 +146,30 @@ def _check(page: Page, viewer: Viewer, keys: bool) -> None:
         entry, old_entry, built_in = _collection(viewer, root)
     old_signals = _get(viewer, f"sweep/{SNAPSHOT}/signals")["signals"]
     assert any(s["type"] == "EX mesh" for s in old_signals)
-    legacy = _get(viewer, f"sweep/{SNAPSHOT}/signals/{PAGER}")["visits"]
-    assert legacy[0]["radio"] == "EX-A"
     base = f"sweep/{snapshot}/signals"
     signals = _get(viewer, base)["signals"]
     tone = next(s for s in signals if abs(s["hz"] - _TONE) < 2000 and s["type"] == "Bare carrier")
     overload = next(s for s in signals if s["type"] == "Receiver artefact: overload")
     history = _get(viewer, f"{base}/{tone['key']}")
+    for signal in (tone, history["signal"]):
+        assert (signal["disputed"], signal["capped"], signal["hint"]) == (False, False, None), (
+            "superseded observations changed the merged identification warnings"
+        )
+    likely = next(s for s in signals if s["hz"] == _LIKELY)
+    unknown = next(s for s in signals if s["hz"] == _UNKNOWN)
+    assert likely["disputed"] and likely["capped"] and likely["hint"] is None
+    assert not unknown["disputed"] and not unknown["capped"] and unknown["hint"] == "Bare carrier"
+
+    legacy_url = f"sweep/{SNAPSHOT}/signals/{PAGER}"
+    legacy = _get(viewer, legacy_url)
+    assert legacy["visits"][0]["radio"] == "EX-A"
+    assert not legacy["signal"]["disputed"]  # The old measured observation lost to decoded.
+    viewer.pg.execute(
+        """UPDATE viewer_derived.sweep_observation SET detail=detail || '{"certainty":"decoded"}'
+        WHERE sweep=%s AND signal=%s""",
+        (SNAPSHOT, PAGER),
+    )
+    assert _get(viewer, legacy_url)["signal"]["disputed"]  # Same old warning at the winning rank.
     observations = _get(viewer, f"{base}/{tone['key']}/observations")["observations"]
     artefact = _get(viewer, f"{base}/{overload['key']}/observations")["observations"]
     saved = _get(viewer, f"catalogue/{entry}")
@@ -165,6 +195,10 @@ def _check(page: Page, viewer: Viewer, keys: bool) -> None:
     _activate(page, viewer, dialog.get_by_role("button", name="Show observations"), keys)
     until(page, "() => document.querySelector('.sweep-detail summary')")
     _activate(page, viewer, dialog.locator("summary").first, keys)
+    _activate(
+        page, viewer, dialog.get_by_text("Bare carrier · likely (disputed)", exact=False), keys
+    )
+    _activate(page, viewer, dialog.get_by_text("Unidentified · unknown", exact=False), keys)
     observation_text = dialog.inner_text()
     if os.getenv("IMPORT_WARNING_SHOTS"):
         dialog.locator("summary").first.evaluate("node => node.scrollIntoView({block:'center'})")
@@ -182,9 +216,14 @@ def _check(page: Page, viewer: Viewer, keys: bool) -> None:
     )
     assert "75%" in table_text and "75%" in observation_text
     for signal, text in ((tone, table_text), (history["signal"], header_text)):
-        assert signal["disputed"] and signal["suspect"] and signal["capped"]
-        assert signal["hint"] == "Bare carrier"
-        assert "Disputed identification" in text and "Possible receiver interference" in text
+        assert signal["suspect"] and "Possible receiver interference" in text
+        assert "Disputed identification" not in text
+        assert "An experimental detector limited" not in text
+        assert "Possible type only" not in text
+    assert any(o["detail"]["disputed"] and o["detail"]["capped"] for o in observations)
+    assert any(o["detail"]["hint"] == "Bare carrier" for o in observations)
+    assert "Confidence is limited to likely" in observation_text
+    assert "Possible type only: Bare carrier" in observation_text
     assert all(o["detail"]["possible_overload"] for o in observations)
     assert any(f["failed"] for o in observations for f in o["detail"]["findings"])
     assert not artefact[0]["detail"]["possible_overload"]

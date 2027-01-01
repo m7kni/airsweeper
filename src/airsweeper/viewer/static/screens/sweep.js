@@ -158,6 +158,7 @@ function observation({ at, radio, detail: d }) {
     d.doubt && note(d.doubt),
     d.possible_overload && note("Capture clipped. This observation may be an overload product."),
     d.capped && note("The detector is experimental. Confidence is limited to likely."),
+    d.hint && note(`Possible type only: ${d.hint}`),
     !d.examined && note("This observation was not examined."),
     facts([["Frequency", mhz(d.hz)], ["SNR", db(d.snr_db)], ["On air", percent(d.duty)],
       ["Bursts", count(d.bursts)], ...m ? [
