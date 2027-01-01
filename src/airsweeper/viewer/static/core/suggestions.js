@@ -12,11 +12,35 @@ import { toast } from "./toast.js";
 export const path = "/edits/suggestions";
 export const possible = (name) => `Possibly ${name || "a withheld listing"}`;
 
+// Keep in step with viewer/refresh/trunked.py SYSTEMS: one canonical protocol per system.
+const SYSTEM_PROTOCOLS = {
+  dmr: ["dmr", "dmr-lrrp", "dmr-tier3", "dmr-gps", "dmr-udt", "dmr-lip", "dmr-hytera", "dmr-locn"],
+  dpmr: ["dpmr", "dpmr-data", "dpmr-radio"],
+  nxdn: ["nxdn", "nxdn-data", "nxdn48", "nxdn96"],
+  tetra: ["tetra", "tetra-data"],
+  mpt: ["mpt", "mpt1327"],
+  p25: ["p25", "p25p1", "p25p2", "p25-data", "p25-control"],
+  edacs: ["edacs", "provoice"],
+  smartnet: ["smartnet"],
+};
+const PROTOCOL_ALIASES = new Map();
+const CANONICAL_PROTOCOL = new Map();
+for (const protocols of Object.values(SYSTEM_PROTOCOLS)) {
+  for (const protocol of protocols) {
+    PROTOCOL_ALIASES.set(protocol, protocols);
+    CANONICAL_PROTOCOL.set(protocol, protocols[0]);
+  }
+}
+export const protocolAlias = (protocol) => CANONICAL_PROTOCOL.get(protocol) || protocol;
+const protocolAliases = (protocol) => PROTOCOL_ALIASES.get(protocol) || (protocol ? [protocol] : []);
+export const channelSubjects = (protocol, hz) => protocolAliases(protocol)
+  .map((one) => `channel:${encodeURIComponent(one)}:${hz}`);
+
 export function target(subject) {
   const [scheme, network, value] = subject.split(":").map(decodeURIComponent);
   if (scheme === "channel") return {
-    label: `${mhz(value)} · ${network}`,
-    href: link("search", { filters: { type: network, freq: value, routine: "yes" } }),
+    label: `${mhz(value)} · ${protocolAlias(network)}`,
+    href: link("search", { filters: { type: protocolAliases(network), freq: value, routine: "yes" } }),
   };
   return {
     label: [value, schemeName(scheme), network].filter(Boolean).join(" · "),
@@ -25,7 +49,7 @@ export function target(subject) {
 }
 
 export const channelWho = (protocol, hz, name = null) => ({
-  id: `channel:${encodeURIComponent(protocol)}:${hz}`,
+  id: `channel:${encodeURIComponent(protocolAlias(protocol))}:${hz}`,
   scheme: "channel",
   value: String(hz),
   name,
@@ -119,7 +143,7 @@ export function beside(found, { signal } = {}) {
   const match = found.identities.map((who) => who.id);
   const protocol = found.source?.find((part) => part.name === "type")?.value;
   const hz = found.heard?.find((part) => part.name === "freq_hz")?.value;
-  if (protocol && hz) match.push(`channel:${encodeURIComponent(protocol)}:${hz}`);
+  if (protocol && hz) match.push(...channelSubjects(protocol, hz));
   if (!match.length) return null;
 
   async function draw() {

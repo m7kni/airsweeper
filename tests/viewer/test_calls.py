@@ -1305,3 +1305,65 @@ def test_saved_channel_names_and_open_suggestions(world: World, client: TestClie
     [call] = [call for call in detail["calls"] if call["key"] == three]
     assert call["channel_name"] == "Example Fire"
     assert call["suggestion"]["subject"] == "dmr-group::EX-TG-Lamp"
+
+
+def test_channel_names_follow_protocol_aliases(world: World, client: TestClient) -> None:
+    made = Recording("ex-aliases", "EX-Receiver-1", calls.SIX, 452_000_000)
+    for mode, channel, second, source, talkgroup, name in (
+        ("nxdn48", 0, 10, "EX-ND1", "EX-NG1", "ex-nd1.mp3"),
+        ("p25p2", 1, 30, "EX-PD1", "EX-PG1", "ex-pd1.mp3"),
+        ("nxdn96", 2, 50, "EX-ND2", "EX-NG2", "ex-nd2.mp3"),
+    ):
+        made.add(
+            "calls",
+            mode,
+            second,
+            channel,
+            slot=1,
+            code="CC 1",
+            talkgroup=talkgroup,
+            group=True,
+            source=source,
+            seconds=4,
+            status="audio",
+            file=name,
+        )
+    load(world, made)
+    group(world)
+    catch_up(world)
+    found = keys(world)
+    nd, pd, legacy = found["ex-nd1.mp3"], found["ex-pd1.mp3"], found["ex-nd2.mp3"]
+    change(client, "name", "Example NXDN", subject="channel:nxdn:452000000")
+    change(client, "name", "Example P25", subject="channel:p25:452012500")
+    change(client, "name", "Example Legacy NXDN", subject="channel:nxdn96:452025000")
+    expected = {nd: "Example NXDN", pd: "Example P25", legacy: "Example Legacy NXDN"}
+
+    search = {row["key"]: row for row in in_search(client)}
+    for key, label in expected.items():
+        assert search[key]["channel_name"] == label
+
+    cards = listed(client)
+    for key, label in expected.items():
+        card = next(one for one in cards if key in {member["key"] for member in one["members"]})
+        assert card["channel_name"] == label
+
+    for key, label in expected.items():
+        detail = ask(client, key)
+        assert detail["channel_name"] == label
+        [row] = [call for call in detail["calls"] if call["key"] == key]
+        assert row["channel_name"] == label
+
+    reply = client.get("/api/v1/trunked/items", params={"view": "timeline"})
+    assert reply.status_code == 200, reply.text
+    timeline = {row["key"]: row for row in reply.json()["items"]}
+    for key, label in expected.items():
+        assert timeline[key]["channel_name"] == label
+
+    reply = client.get("/api/v1/trunked/summary", params={"view": "channels"})
+    assert reply.status_code == 200, reply.text
+    summary = {(row["freq_hz"], row["system"]): row for row in reply.json()["rows"]}
+    assert summary[452_000_000, "NXDN"]["protocol"] == "nxdn"
+    assert summary[452_000_000, "NXDN"]["channel_name"] == "Example NXDN"
+    assert summary[452_012_500, "P25"]["protocol"] == "p25"
+    assert summary[452_012_500, "P25"]["channel_name"] == "Example P25"
+    assert summary[452_025_000, "NXDN"]["channel_name"] == "Example Legacy NXDN"

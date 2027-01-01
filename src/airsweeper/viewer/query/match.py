@@ -32,6 +32,7 @@ from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.filter import PLACES, Exactly, Field, Filter, Range, Who, Word
 from airsweeper.viewer.query.message import CONDITIONS as MESSAGE_GROUPS
 from airsweeper.viewer.refresh import search_items
+from airsweeper.viewer.refresh.trunked import SYSTEMS as _SYSTEMS
 
 STRONG_DB = 30  # the loader keeps an index of items from this strength on
 # The columns of a search row that come from the item itself, by the public name of the place.
@@ -56,6 +57,8 @@ _CLEAR_EDIT = f"""EXISTS(SELECT FROM recording r JOIN event e ON e.recording_id=
     AND e.event_key=v.key AND NOT {content.ENCRYPTED})"""
 # Measurements of a signal have columns of their own, and are not repeated in its fields.
 _SHAPES = ("symbol_rate", "deviation_hz", "sync", "layout", "frame_bits", "repeat_seconds")
+# One canonical channel subject per system, with every recorded spelling kept for older names.
+_PROTOCOL_ALIASES = {alias: aliases for aliases in _SYSTEMS.values() for alias in aliases}
 
 
 @dataclass(frozen=True, slots=True)
@@ -416,41 +419,88 @@ async def _written(conn: AsyncConnection, match: Match) -> None:
             term.edits[kind] = _EDITED.format(f" AND d.kind='{kind}' AND {condition}")
 
 
+def _name_aliases(subject: str) -> list[str]:
+    """Every channel subject spelling to read, canonical first; other identities stay as written."""
+    try:
+        who = ids.Identity.parse(subject)
+    except Problem:
+        return [subject]
+    if (
+        who.scheme != "channel"
+        or not who.network
+        or not who.value.isascii()
+        or not who.value.isdecimal()
+        or len(who.value) > 16
+    ):
+        return [str(who)]
+    return channel_identities([who.network], int(who.value)) or [str(who)]
+
+
 async def names(conn: AsyncConnection, only: list[str] | None = None) -> dict[str, str]:
-    """The owner's current names, optionally limited to the identities on one page."""
+    """The owner's current names, optionally limited to the identities on one page.
+
+    Channel names are keyed by the canonical protocol subject, so a row recorded as an
+    alias (for example nxdn48) and a name saved under either spelling find each other.
+    """
     if only == []:
         return {}
     if not await refresh.existing(conn, "viewer.name"):
         return {}
     if only is None:
-        rows = await conn.execute("SELECT identity,name FROM viewer.name ORDER BY at")
+        rows = await conn.execute("SELECT identity,name FROM viewer.name ORDER BY at,identity")
     else:
+        wanted = sorted({one for subject in only for one in _name_aliases(subject)})
+        if not wanted:
+            return {}
         rows = await conn.execute(
-            "SELECT identity,name FROM viewer.name WHERE identity=ANY(%s) ORDER BY at", (only,)
+            "SELECT identity,name FROM viewer.name WHERE identity=ANY(%s) ORDER BY at,identity",
+            (wanted,),
         )
     found = {}
     async for text, name in rows:
         try:
-            who = ids.Identity.parse(text)
+            ids.Identity.parse(text)
         except Problem:
             continue  # what is stored there is not checked by the database
         # Channel subjects hold the protocol in the network slot, as in channel:<protocol>:<hz>.
-        found[str(who)] = name
+        found[_name_aliases(text)[0]] = name
     return found
 
 
+def protocol_alias(protocol: str | None) -> str | None:
+    """The canonical protocol spelling for a recorded alias, or the name itself."""
+    if not protocol:
+        return protocol
+    aliases = _PROTOCOL_ALIASES.get(protocol)
+    return aliases[0] if aliases else protocol
+
+
+def protocol_aliases(protocol: str | None) -> tuple[str, ...]:
+    """Canonical spelling first, then the other recorded names for the same system."""
+    if not protocol:
+        return ()
+    return _PROTOCOL_ALIASES.get(protocol, (protocol,))
+
+
 def channel_identity(protocol: str | None, hz: int | None) -> str | None:
-    """The name subject of a channel tuning: scheme channel, protocol in the network slot."""
-    if not protocol or hz is None:
+    """The canonical name subject of a channel tuning: scheme channel, protocol in the network slot."""
+    canonical = protocol_alias(protocol)
+    if not canonical or hz is None:
         return None
-    return str(ids.Identity("channel", str(int(hz)), protocol))
+    return str(ids.Identity("channel", str(int(hz)), canonical))
 
 
-def channel_identities(protocols: Iterable[str], hz: int | None) -> list[str]:
-    """Every protocol spelling that can name this tuning on a trunked system."""
+def channel_identities(protocols: Iterable[str | None], hz: int | None) -> list[str]:
+    """Every protocol spelling that can name this tuning, canonical first."""
     if hz is None:
         return []
-    return [one for protocol in protocols if (one := channel_identity(protocol, hz))]
+    found: list[str] = []
+    for protocol in protocols:
+        for spelling in protocol_aliases(protocol):
+            one = str(ids.Identity("channel", str(int(hz)), spelling))
+            if one not in found:
+                found.append(one)
+    return found
 
 
 async def open_suggestions(conn: AsyncConnection, subjects: list[str]) -> dict[str, dict[str, Any]]:

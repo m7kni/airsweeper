@@ -31,7 +31,7 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query import conversations
-from airsweeper.viewer.query.match import channel_identity, named_or_suggested, names
+from airsweeper.viewer.query.match import channel_identities, named_or_suggested, names
 from airsweeper.viewer.refresh import identities
 
 HALF = 100  # calls on each side of the one that was asked for
@@ -308,9 +308,7 @@ async def conversation(
     named = await names(conn) if await refresh.existing(conn, "viewer.name") else {}
     uncertain = bool(group and group["uncertain"])
     calls = [_call(row, uncertain, readings.get(row["id"], []), named) for row in rows]
-    channels = [
-        [one] if (one := channel_identity(call["type"], call["freq_hz"])) else [] for call in calls
-    ]
+    channels = [channel_identities([call["type"]], call["freq_hz"]) for call in calls]
     talkgroups = [
         call["to"]["id"]
         if call["to"] and str(call["to"].get("scheme", "")).endswith("-group")

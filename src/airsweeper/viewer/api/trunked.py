@@ -25,7 +25,6 @@ from airsweeper.viewer.query.match import (
     Person,
     Term,
     channel_identities,
-    channel_identity,
     named_or_suggested,
 )
 from airsweeper.viewer.query.walk import FIRST, Clock, Place, walk
@@ -498,10 +497,7 @@ async def items(request: Request) -> JSONResponse:
                 found = {p["id"]: p for p in (_person(p) for p in roles if p["role"] in needed)}
                 row[name] = [found[key] for key in sorted(found)]
                 people.extend(row[name])
-        channels = [
-            [one] if (one := channel_identity(row["protocol"], row["freq_hz"])) else []
-            for row in rows
-        ]
+        channels = [channel_identities([row["protocol"]], row["freq_hz"]) for row in rows]
         talkgroups = [
             next(
                 (

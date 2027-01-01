@@ -315,10 +315,7 @@ async def _items(
         conn,
         [str(Identity(one["scheme"], one["value"])) for row in rows for one in row["who"] or []],
     )
-    channels = [
-        [one] if (one := matching.channel_identity(row["type"], row["freq_hz"])) else []
-        for row in rows
-    ]
+    channels = [matching.channel_identities([row["type"]], row["freq_hz"]) for row in rows]
     talkgroups = [
         next(
             (

@@ -310,10 +310,7 @@ async def _cards(
     words = [term.asked.text for term in match.terms if isinstance(term.asked, Word)]
     order = list(chosen)
     channels = [
-        [one]
-        if (one := matching.channel_identity(rows[name]["type"], rows[name]["freq_hz"]))
-        else []
-        for name in order
+        matching.channel_identities([rows[name]["type"]], rows[name]["freq_hz"]) for name in order
     ]
     talkgroups = [
         next(
