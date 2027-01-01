@@ -406,6 +406,14 @@ async def _ranked_page(conn: AsyncConnection, options: dict, found: match.Match,
 
 async def _live_summary(conn: AsyncConnection, options: dict, position: tuple | None):
     """Local endpoints use the same live eligibility as their writer, not the paid projection."""
+    # Freeze arrivals before choosing each digest's newest waiting hearing, as the
+    # paid summary does. A later copy must not displace its older eligible event.
+    if position is None:
+        latest = await (await conn.execute("SELECT coalesce(max(id),0) FROM event")).fetchone()
+        assert latest
+        marker = latest[0]
+    else:
+        marker = position[0]
     groups: dict[tuple, dict] = {}
     waiting: dict[bytes, tuple] = {}
     async for part in passages(conn, options):
@@ -428,7 +436,7 @@ async def _live_summary(conn: AsyncConnection, options: dict, position: tuple | 
         row[state] += 1
         if part["updated"] and (row["updated"] is None or part["updated"] > row["updated"]):
             row["updated"] = part["updated"]
-        if state == "waiting":
+        if state == "waiting" and part["id"] <= marker:
             candidate = (part["t"], part["id"], part["digest"])
             previous = waiting.get(part["digest"])
             if previous is None or candidate[:2] > previous[:2]:
@@ -438,13 +446,7 @@ async def _live_summary(conn: AsyncConnection, options: dict, position: tuple | 
     for row in rows:
         row["updated"] = str(row["updated"]) if row["updated"] is not None else None
 
-    if position is None:
-        latest = await (await conn.execute("SELECT coalesce(max(id),0) FROM event")).fetchone()
-        assert latest
-        marker = latest[0]
-    else:
-        marker = position[0]
-    candidates = [row for row in waiting.values() if row[1] <= marker]
+    candidates = list(waiting.values())
     if position:
         _, t, event, digest = position
         candidates = [
