@@ -17,6 +17,7 @@ FIRST, SECOND, EARLIER = (f"{n:032x}" for n in (101, 102, 103))
 
 def _fixture(viewer: Viewer) -> None:
     pg = viewer.pg
+    arrive(viewer, "control-messages", *("Example text" for _ in range(1001)))
     for uid, clock, seconds in (
         (FIRST, "10:00", 90),
         (SECOND, "09:00", 10),
@@ -28,11 +29,11 @@ def _fixture(viewer: Viewer) -> None:
             VALUES(%s,%s,'EX-Receiver-1',%s,%s,150000000,2400000)""",
             (uid, f"/invented/control-{uid}", f"2025-10-26T{clock}Z", seconds),
         )
-    arrive(viewer, "control-messages", *("Example text" for _ in range(1001)))
     prepare(viewer)
     pg.execute(leases.SCHEMA, prepare=False)
     pg.execute("""CREATE TABLE harvest_source(source text PRIMARY KEY,
-        recording_id int UNIQUE NOT NULL REFERENCES recording ON DELETE CASCADE,digest text NOT NULL)""")
+        recording_id int UNIQUE NOT NULL REFERENCES recording ON DELETE CASCADE,
+        digest text NOT NULL,loader int NOT NULL)""")
     _job(viewer, 1, "error", "trunk", error="'WorkerExit'")
     _job(viewer, 2, "done", "evening", digest="'example'", loaded="now()")
     pg.execute("UPDATE harvest_job SET attempt=12 WHERE ordinal=1")
