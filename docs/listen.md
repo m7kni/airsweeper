@@ -553,6 +553,8 @@ Use one-channel SigMF at 12 kS/s to 1 GS/s with a frequency and start time. Keep
 
 The reader prefers a narrow recording that covers the whole requested interval. It takes simultaneous channels from one transform of each block. For the largest recording, allow eight scratch bytes per channel sample plus decoder files. That is 384 kB/s at 48 kS/s, 1.92 MB/s for broadcast FM and 64 MB/s at 8 MS/s for television.
 
+A visit longer than 60 seconds is saved as several files that [fit together without a missing sample](operations.md#join-a-long-recording). `listen` reads such files as one stream, so a message or call that starts in one file and ends in the next comes out whole and once. A result names the file that holds its first sample and the offset in that file. A reader that only knows its input window names the first file and gives the length of the window. To limit memory, a stream ends at the last whole file within 28.8 million channel samples: ten minutes at 48 kS/s, two minutes for broadcast FM, and one file at a time for Iridium. Files without the link, or with a break between them, are read on their own.
+
 The default `--mode auto` checks sync before running a decoder. To restrict the check, choose `dmr`, `dpmr`, `nxdn48`, `nxdn96`, `p25-1`, `p25-2`, `ysf`, `dstar`, `m17`, `x2-tdma` or `aprs`. A short fragment may have too few sync words. For trunked systems you need recordings of the voice channels. A control channel alone cannot supply audio. Phase 2 decoding can also require system parameters unavailable in a voice cut.
 
 ## What it saves
@@ -576,7 +578,7 @@ A failed stretch gets a `failed` row without diagnostic text. The command contin
 
 The command creates a private output folder. If you supply an existing folder, only its owner may have access. The command leaves its permissions alone.
 
-Keep the private `.listen.jsonl` checkpoint with the reports. It includes sensitive data such as positions. Database exports keep checkpoints in SQLite. Repeat the command to retry failures and skip completed stretches, including silent channels. You can add recordings or frequencies. Changing inputs, time limits, mode or format can export a call twice. Start a new folder if the checkpoint is missing.
+Keep the private `.listen.jsonl` checkpoint with the reports. It includes sensitive data such as positions. Database exports keep checkpoints in SQLite. Repeat the command to retry failures and skip completed stretches, including silent channels. You can add recordings or frequencies. When a new file continues a stream, the stream is read again and takes the place of its earlier results. Changing inputs, time limits, mode or format can export a call twice. Start a new folder if the checkpoint is missing.
 
 Synthetic tests cover sync for all listed voice modes, output handling and the M17 audio path. The DMR timeout retry is tested with a synthetic channel and a simulated voice reader. The optional FreeDV test exercises the Codec2 modem separately. The explicit `freedv-rade` mode reports modem output counts, not speech.
 

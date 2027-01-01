@@ -198,6 +198,7 @@ class Batch:
     messages: list[dict] = field(default_factory=list)
     observations: list[dict] = field(default_factory=list)
     data_saved: bool = False
+    files: list[str] = field(default_factory=list)  # The window of each file that was read.
     checks: tuple[int, int] | None = None  # Passed and failed checks, not retained rows.
 
 
@@ -255,6 +256,17 @@ def _reader_revision(mode: str) -> int | str | None:
     return None
 
 
+def _window(cut: Cut, hz: int, mode: str, codec: str) -> str:
+    """Name one file's part in a run, whatever it is read with.
+
+    The header's logical dataset path survives archival behind a symlink.
+    Group an uncropped final interval with later versions of a growing file.
+    """
+    stop = None if cut.stop == cut.source_samples else cut.stop
+    scope = (str(cut.data.absolute()), cut.first, stop, hz, mode, codec)
+    return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+
+
 def _checkpoint(
     cut: Cut,
     hz: int,
@@ -288,6 +300,23 @@ def _checkpoint(
     if mode in ("auto", "dmr", "dmr-data") and (keyring := dmr_keyring.load().fingerprint()):
         # A changed access word means that this window can be read again.
         settings["dmr_keyring"] = keyring
+    others = [(file, file.data.stat()) for file in cut.files[1:]]
+    if others:
+        # A stream is read again when a file joins it. Files on their own keep their old key.
+        settings["then"] = [
+            (
+                str(file.data),
+                file.start.isoformat(),
+                file.first,
+                file.stop,
+                file.datatype,
+                file.scale,
+                file.frames,
+                info.st_size,
+                info.st_mtime_ns if out is None else 0,
+            )
+            for file, info in others
+        ]
     if out is None:
         info = cut.data.stat()
         settings.update(
@@ -304,12 +333,8 @@ def _checkpoint(
             mtime_ns=info.st_mtime_ns,
         )
     else:
-        # The header's logical dataset path survives archival behind a symlink.
-        # Group an uncropped final interval with later versions of a growing file.
         info = cut.data.stat()
-        stop = None if cut.stop == cut.source_samples else cut.stop
-        scope = (str(cut.data.absolute()), cut.first, stop, hz, mode, codec)
-        window = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+        window = _window(cut, hz, mode, codec)
         settings.update(
             recording=listen_store.identity(cut.recording()),
             output=str(out.resolve()),
@@ -330,6 +355,8 @@ def _checkpoint(
         )
         digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
         stamp = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+        for _, info in others:
+            stamp += (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
         return f"window:{window}:{digest}:" + hashlib.sha256(json.dumps(stamp).encode()).hexdigest()
     key = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
     if key in batches or not batches or "dmr_keyring" in settings:
@@ -599,9 +626,8 @@ def decode_channel(
 
             if cut.source_samples is None:
                 return batch  # Cannot charge an unknown recording extent.
-            context = Context(
-                cut.source_centre or cut.centre, cut.rate, cut.source_samples / cut.rate
-            )
+            samples = sum(file.source_samples or 0 for file in cut.files)
+            context = Context(cut.source_centre or cut.centre, cut.rate, samples / cut.rate)
             reports, batch.checks = packets_with_checks(iq, rate, mode, mains_context=context)
         else:
             reports, batch.checks = packets_with_checks(
@@ -1107,6 +1133,25 @@ def decode_channel(
     return batch
 
 
+def _assign(batch: Batch, cut: Cut, *, keep: bool) -> None:
+    """Give each result of a stream to the file that holds its first sample."""
+    if len(cut.files) == 1:
+        return
+    for name in ("calls", "positions", "messages", "observations"):
+        for row in getattr(batch, name):
+            number, begin = cut.place(row)
+            file = cut.files[number]
+            if "sample_offset" in row:
+                row["sample_offset"] += file.first - cut.first - begin
+            if "voice_runs" in row:
+                shift = (file.first - cut.first - begin) / cut.rate
+                row["voice_runs"] = [[a + shift, b + shift] for a, b in row["voice_runs"]]
+            if "recording" in row:
+                row["recording"] = _csv_text(file.data.name)
+            if keep:
+                row["_file"] = number
+
+
 STATE = ".listen.jsonl"
 REPORTS = ("calls.jsonl", "calls.csv", "positions.jsonl", "positions.geojson")
 
@@ -1119,8 +1164,8 @@ def _resume(out: Path) -> dict[str, Batch]:
     batches = {}
     with (out / STATE).open() as stream:
         for line in stream:
-            key, calls, positions, retry = json.loads(line)
-            batches[key] = Batch(calls, positions, retry)
+            key, calls, positions, retry, *files = json.loads(line)
+            batches[key] = Batch(calls, positions, retry, files=files[0] if files else [])
     return batches
 
 
@@ -1135,7 +1180,11 @@ def _publish(work: Path, out: Path, batches: dict[str, Batch]) -> None:
     with (work / STATE).open("w") as stream:
         for key, batch in batches.items():
             print(
-                json.dumps([key, batch.calls, batch.positions, batch.retry], allow_nan=False),
+                json.dumps(
+                    [key, batch.calls, batch.positions, batch.retry]
+                    + ([batch.files] if batch.files else []),
+                    allow_nan=False,
+                ),
                 file=stream,
             )
     (work / STATE).chmod(0o600)
@@ -1172,6 +1221,7 @@ def _publish(work: Path, out: Path, batches: dict[str, Batch]) -> None:
 
 
 class _CutSelection(TypedDict, total=False):
+    channel_rate: int
     minimum_width: int
     whole_band: bool
 
@@ -1252,6 +1302,13 @@ def listen(
                 and all(not v.get("file") or (out / v["file"]).is_file() for v in old.calls)
             )
 
+        streams = {name: key for key, batch in batches.items() for name in batch.files}
+
+        def outdone(files: list[str]) -> bool:
+            # Another file of an earlier stream is gone. What is left would say less.
+            key = streams.get(files[0], "")
+            return completed(key) and set(files) < set(batches[key].files)
+
         def fault(key: str, batch: Batch | None = None) -> None:
             # An unreadable folder has neither a frequency nor a time, so its
             # failure belongs in the checkpoint, never in the calls table.
@@ -1295,7 +1352,11 @@ def listen(
             )
 
         # A narrow voice slice must never hide a wider packet recording.
-        selection: _CutSelection = {}
+        selection: _CutSelection = {
+            "channel_rate": 0
+            if mode == "iridium"
+            else (LISTEN_DEVICES[mode][1] if mode in LISTEN_DEVICES else analogue.rate(mode))
+        }
         if mode == "iridium":
             selection["whole_band"] = True
         elif mode in LISTEN_DEVICES:
@@ -1317,13 +1378,17 @@ def listen(
                 pending = wanted
                 # Keep a read failure separate from a partially decoded channel.
                 # A replacement file gets a new fingerprint but clears the old fault.
-                faults = {
-                    hz: "input:"
-                    + hashlib.sha256(
-                        repr((cut.data, cut.start, hz, mode, codec)).encode()
-                    ).hexdigest()
-                    for hz in wanted
-                }
+                faults, *others = (
+                    {
+                        hz: "input:"
+                        + hashlib.sha256(
+                            repr((file.data, file.start, hz, mode, codec)).encode()
+                        ).hexdigest()
+                        for hz in wanted
+                    }
+                    for file in cut.files
+                )
+                mended = [key for other in others for key in other.values()]
                 try:
                     keys = {
                         hz: _checkpoint(
@@ -1393,16 +1458,22 @@ def listen(
                                     if previous and completed(previous[0]):
                                         keys[hz] = previous[0]
                                         break
+                    windows = {
+                        hz: [_window(file, hz, mode, codec) for file in cut.files] for hz in wanted
+                    }
                     pending = [
                         hz
                         for hz, key in keys.items()
-                        if key not in batches
-                        or batches[key].retry
-                        or (save_data and not batches[key].data_saved)
+                        if (
+                            key not in batches
+                            or batches[key].retry
+                            or (save_data and not batches[key].data_saved)
+                        )
+                        and not outdone(windows[hz])
                     ]
                     if not pending:
                         diagnostics.log("skip", "AlreadyDone")
-                        for key in faults.values():
+                        for key in (*faults.values(), *mended):
                             fault(key)
                         continue
                     with diagnostics.phase("cut"):
@@ -1483,13 +1554,18 @@ def listen(
                     # An output or scratch failure is fatal for the whole export.
                     if isinstance(error, OSError) and (
                         error.errno in (errno.ENOSPC, errno.EDQUOT)
-                        or (error.filename and Path(error.filename) != cut.data)
+                        or (
+                            error.filename
+                            and Path(error.filename) not in {file.data for file in cut.files}
+                        )
                     ):
                         raise
                     if active:
                         active.error = error
                     diagnostics.log("skip", "DamagedInput")
                     unreadable.add(cut)
+                    if len(cut.files) > 1:
+                        continue  # find gives the same files again, one at a time
                     for hz in pending:
                         fault(
                             faults[hz],
@@ -1543,6 +1619,7 @@ def listen(
                         batch.messages.extend(calling.messages(channel, cut, hz))
                         del channel
                     path.unlink()
+                    _assign(batch, cut, keep=store is not None)
                     positions += len(batch.positions)
                     saved += sum(row["status"] == "audio" for row in batch.calls)
                     skipped += sum(row["status"] == "encrypted-skip" for row in batch.calls)
@@ -1556,6 +1633,16 @@ def listen(
                             batch.positions.extend(old.positions)
                     batch.data_saved = save_data
                     batches[keys[hz]] = batch
+                    batch.files = windows[hz]
+                    streams.update(dict.fromkeys(batch.files, keys[hz]))
+                    if not store and not batch.retry:
+                        alone = [
+                            key
+                            for key, old in batches.items()
+                            if old.files and set(old.files) < set(batch.files)
+                        ]
+                        for key in alone:
+                            batches.pop(key)
                 with diagnostics.phase("write"):
                     if store:
                         for file in (*work.glob("*.mp3"), *work.glob("*.ppm"), *work.glob("*.png")):
@@ -1574,8 +1661,9 @@ def listen(
                         for hz in pending:
                             key = keys[hz]
                             b = batches[key]
-                            prefix = key.rsplit(":", 1)[0] + ":"
-                            prior = [k for k in batches if k != key and k.startswith(prefix)]
+                            # A stream takes the place of each of its files read on its own.
+                            prefixes = tuple(f"window:{name}:" for name in windows[hz])
+                            prior = [k for k in batches if k != key and k.startswith(prefixes)]
                             if b.retry and prior:
                                 # An incomplete replacement must leave the last good window intact.
                                 batches.pop(key)
@@ -1583,9 +1671,15 @@ def listen(
                             if not save_data:
                                 b.positions.clear()
                                 b.messages.clear()
-                            metadata = cut.recording()
+                            metadata = [file.recording() for file in cut.files]
                             listen_store.save_batch(
-                                store, out, metadata, keys[hz], vars(b), clear_fault=faults[hz]
+                                store,
+                                out,
+                                metadata,
+                                keys[hz],
+                                vars(b),
+                                clear_fault=faults[hz],
+                                replaces=prefixes,
                             )
                             for k in prior:
                                 batches.pop(k, None)
@@ -1594,6 +1688,8 @@ def listen(
                         for key in faults.values():
                             fault(key)
                         _publish(work, out, batches)
+                for key in mended:
+                    fault(key)
             published = True
         if not published and not store:
             _publish(work, out, batches)

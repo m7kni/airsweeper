@@ -1450,7 +1450,13 @@ It notes losses inside a long visit instead of recording that file again, becaus
 A visit in progress does not wait for the analysis to catch up. It ends early only when the disk is nearly full.
 The link is then missing from the next file. SDRplay runs in a service of its own and still restarts for each file, as does an
 RTL-SDR with antenna power on, which has to prove that the power is off again.
-`airsweeper join` writes linked recordings as one file for a reader that needs a whole message.
+`listen` reads linked files as one stream without a copy and gives each result to the file that holds its first sample.
+Readers hold a whole channel in memory, so a stream ends at the last whole file within 28.8 million channel samples.
+It does not read past that end: several outside decoders only say that a message was somewhere in their input, so an
+overlap would count such a message twice. If one file is damaged, the others are read on their own.
+Harvest still reads each recording alone. Its queue, leases, source checks, coverage and replacement of old results all
+belong to one recording, and two workers can hold two parts of one visit. Use `airsweeper join`, which writes linked
+recordings as one file, and plan the joined file in place of its parts to harvest a message that crosses a join.
 
 **Continuing a pass.** `record` looks for an unfinished pass with the same name and settings, and adds one if there is
 none. The recorder omits the default `aviation = false` from the saved settings so older passes still match.

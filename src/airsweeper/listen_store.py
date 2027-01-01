@@ -11,7 +11,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Generator, Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1086,15 +1086,20 @@ POSITION_CHECKS = {
 }
 
 
-def _begin_window(db: sqlite3.Connection, key: str) -> None:
+def _begin_window(db: sqlite3.Connection, key: str, replaces: Sequence[str] = ()) -> None:
     """Release only rows owned exclusively by a superseded listen checkpoint."""
     db.execute("""CREATE TABLE IF NOT EXISTS listen_rows(
       checkpoint TEXT,kind TEXT,event_key TEXT,PRIMARY KEY(checkpoint,kind,event_key))""")
     db.execute("CREATE INDEX IF NOT EXISTS listen_owners ON listen_rows(kind,event_key)")
-    prefix = key.rsplit(":", 1)[0] + ":"
-    for (old,) in db.execute(
-        "SELECT key FROM progress WHERE key GLOB ? AND key<>?", (prefix + "*", key)
-    ).fetchall():
+    prefixes = replaces or (key.rsplit(":", 1)[0] + ":",)
+    superseded = [
+        old
+        for prefix in prefixes
+        for (old,) in db.execute(
+            "SELECT key FROM progress WHERE key GLOB ? AND key<>?", (prefix + "*", key)
+        )
+    ]
+    for old in superseded:
         for table in ("messages", "calls", "observations"):
             keys = """SELECT r.event_key FROM listen_rows r WHERE r.checkpoint=? AND r.kind=?
               AND NOT EXISTS (SELECT 1 FROM listen_rows o WHERE o.kind=r.kind
@@ -1112,14 +1117,25 @@ def _begin_window(db: sqlite3.Connection, key: str) -> None:
 def save_batch(
     store: tuple[sqlite3.Connection, int],
     folder: Path,
-    recording: dict,
+    recording: dict | Sequence[dict],
     key: str,
     batch: dict,
     *,
     clear_fault: str | None = None,
+    replaces: Sequence[str] = (),
 ) -> None:
-    """Only called with positions from the checked radio readers."""
+    """Only called with positions from the checked radio readers.
+
+    For a stream of several files give them all. Each row's _file says which one holds it, and
+    replaces has the start of each key that the stream takes the place of.
+    """
     db, ident = store
+    recordings = [recording] if isinstance(recording, dict) else recording
+
+    def split(row: dict) -> tuple[dict, dict]:
+        row = row.copy()
+        return recordings[row.pop("_file", 0)], row
+
     rows = [("calls", v) for v in batch["calls"]]
     rows.extend(
         (
@@ -1143,16 +1159,19 @@ def save_batch(
     with db:
         if key.startswith("window:"):
             db.execute("BEGIN IMMEDIATE")
-            _begin_window(db, key)
+            _begin_window(db, key, replaces)
             for kind, row in rows:
-                event = _item(db, ident, recording, row, kind, folder)
+                source, row = split(row)
+                event = _item(db, ident, source, row, kind, folder)
                 if event:
                     table = "messages" if kind == "positions" else kind
                     db.execute(
                         "INSERT OR IGNORE INTO listen_rows VALUES (?,?,?)", (key, table, event)
                     )
         else:
-            insert(db, ident, folder, rows, recording)
+            for kind, row in rows:
+                source, row = split(row)
+                insert(db, ident, folder, [(kind, row)], source)
         if clear_fault is not None:
             db.execute("DELETE FROM progress WHERE key=?", (clear_fault,))
         db.execute(
