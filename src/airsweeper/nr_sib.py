@@ -259,7 +259,9 @@ def _rb_allocation(first, run, interleave, blocks):
         # TS 38.211 §7.3.1 VRB-to-PRB mapping: Type0 SI-RNTI uses two-RB bundles.
         bundle = rb // 2
         rb = 2 * (bundle // 2 + (blocks // 4) * (bundle % 2)) + rb % 2
-    return np.sort(rb)
+    # The transport symbols are mapped in virtual order, even when the
+    # corresponding physical frequencies are not monotone.
+    return rb
 
 
 def _time_allocation(row, position, control_start, control_end):
@@ -284,7 +286,7 @@ def _time_allocation(row, position, control_start, control_end):
 
 def pdsch(grid, slot, pci, rb, grant, position, control_start, control_end, control_rb):
     """Extract one QPSK codeword and estimate gains from Type1 DM-RS, port 1000."""
-    _, run, row, _, mcs, rv = grant
+    _, run, row, interleave, mcs, rv = grant
     start, end, dmrs, share = _time_allocation(row, position, control_start, control_end)
     if min(dmrs) < start or max(dmrs) >= end:
         return None
@@ -299,7 +301,16 @@ def pdsch(grid, slot, pci, rb, grant, position, control_start, control_end, cont
         if control_start <= t < control_end and np.any(overlap):
             return None
         h = grid[t, carriers[::2]] * _dmrs(slot, t, pci, grid.shape[1] // 2)[carriers[::2] // 2]
-        estimates.append(np.interp(carriers, carriers[::2], h))
+        if interleave:
+            # Estimate each physical RB on its own monotone pilot axis. Do
+            # not interpolate across a jump to a different physical bundle.
+            estimates.append(
+                np.array(
+                    [np.interp(np.arange(12), np.arange(0, 12, 2), rb) for rb in h.reshape(-1, 6)]
+                ).ravel()
+            )
+        else:
+            estimates.append(np.interp(carriers, carriers[::2], h))
         if share:
             used[t - start, ::2] = False
         else:
@@ -456,57 +467,49 @@ def sib1(iq, rate, centre, freq, pci, t, mib, beam, spacing=15000):
     period_slots = 2 * frame_slots
     sample_ticks = 256 * spacing
     o, m2, symbol = SPACES[space]
-    # In 1.88 to 3 GHz, Case C can use either Lmax depending on paired or
-    # unpaired spectrum. A half-frame-one DM-RS index can represent either.
-    beams = (
-        (beam, beam % 4)
-        if spacing == 30000 and 1880000000 <= freq <= 3000000000 and half and beam >= 4
-        else (beam,)
+    ssb = 14 * (beam // 2) + (8 if beam % 2 else 2)
+    ssb_ticks = ssb * 274 + 18 + 2 * ratio * (1 + ssb // (7 * ratio))
+    phase = (t - ssb_ticks - 3840 * (frame_slots // 2 * half + frame_slots * (sfn % 2))) % (
+        3840 * period_slots
     )
+    first_slot = o * ratio + (beam * m2) // 2
     reason = "no checked SIB1"
-    for i in beams:
-        ssb = 14 * (i // 2) + (8 if i % 2 else 2)
-        ssb_ticks = ssb * 274 + 18 + 2 * ratio * (1 + ssb // (7 * ratio))
-        phase = (t - ssb_ticks - 3840 * (frame_slots // 2 * half + frame_slots * (sfn % 2))) % (
-            3840 * period_slots
-        )
-        first_slot = o * ratio + (i * m2) // 2
-        for k in range(-1, 20):
-            for sl in (first_slot, first_slot + 1):
-                pos = round((phase + 3840 * (sl + k * period_slots)) * rate / sample_ticks)
-                if pos < 0 or pos + rate // (1000 * ratio) > len(iq):
-                    continue
-                slot = sl % frame_slots
-                for blocks, duration, offset in layouts:
-                    first = symbol if symbol >= 0 else duration * (i % 2)
-                    last = first + duration
-                    low = freq - centre - (120 + offset * 12) * spacing - m["k_ssb"] * 15000
-                    grid = _slot_grid(iq, rate, centre, pos, spacing, low, 12 * blocks)
-                    for grant, control_rb in control(grid[first:last], pci, slot, first):
-                        start, run, _, interleave, mcs, _ = grant
-                        if mcs >= len(QPSK_RATES):
-                            reason = "unsupported transport profile"
-                            continue
-                        rb = _rb_allocation(start, run, interleave, blocks)
-                        if (
-                            low + rb[0] * 12 * spacing < -rate / 2
-                            or low + (rb[-1] + 1) * 12 * spacing > rate / 2
-                        ):
-                            reason = "recording too narrow for allocation"
-                            continue
-                        bits = pdsch(
-                            grid,
-                            slot,
-                            pci,
-                            rb,
-                            grant,
-                            m["dmrs_type_a_position"],
-                            first,
-                            last,
-                            control_rb,
-                        )
-                        if bits is not None and (result := fields(bits)):
-                            return result
+    for k in range(-1, 20):
+        for sl in (first_slot, first_slot + 1):
+            pos = round((phase + 3840 * (sl + k * period_slots)) * rate / sample_ticks)
+            if pos < 0 or pos + rate // (1000 * ratio) > len(iq):
+                continue
+            slot = sl % frame_slots
+            for blocks, duration, offset in layouts:
+                first = symbol if symbol >= 0 else duration * (beam % 2)
+                last = first + duration
+                low = freq - centre - (120 + offset * 12) * spacing - m["k_ssb"] * 15000
+                grid = _slot_grid(iq, rate, centre, pos, spacing, low, 12 * blocks)
+                for grant, control_rb in control(grid[first:last], pci, slot, first):
+                    start, run, _, interleave, mcs, _ = grant
+                    if mcs >= len(QPSK_RATES):
+                        reason = "unsupported transport profile"
+                        continue
+                    rb = _rb_allocation(start, run, interleave, blocks)
+                    if (
+                        low + rb.min() * 12 * spacing < -rate / 2
+                        or low + (rb.max() + 1) * 12 * spacing > rate / 2
+                    ):
+                        reason = "recording too narrow for allocation"
+                        continue
+                    bits = pdsch(
+                        grid,
+                        slot,
+                        pci,
+                        rb,
+                        grant,
+                        m["dmrs_type_a_position"],
+                        first,
+                        last,
+                        control_rb,
+                    )
+                    if bits is not None and (result := fields(bits)):
+                        return result
     return {"sib1": reason}
 
 

@@ -164,13 +164,13 @@ def pbch(llr, pci):
     )
 
 
-def broadcast(y, t, pci, lmax):
+def broadcast(y, t, pci, limits):
     grid = fft.fft(y[t + 274 * np.arange(1, 4)[:, None] + np.arange(256)])[:, np.arange(-120, 120)]
     used = np.ones((3, 240), bool)
     used[1, 48:192] = False
     pilots = used & (np.arange(240) % 4 == pci % 4)
-    for beam in range(8):
-        seed = (beam + 1) * (2048 * (pci // 4 + 1) + 64) + pci % 4
+    for dmrs_index in range(8):
+        seed = (dmrs_index + 1) * (2048 * (pci // 4 + 1) + 64) + pci % 4
         q = 1 - 2 * _gold(seed, 288)
         estimates = grid[pilots] * (q[::2] - 1j * q[1::2])
         if abs(np.vdot(estimates[:-1], estimates[1:])) < 0.45 * np.vdot(estimates, estimates).real:
@@ -180,12 +180,15 @@ def broadcast(y, t, pci, lmax):
         for r in range(3):
             h[r] = np.interp(np.arange(240), np.flatnonzero(pilots[r]), h[r, pilots[r]])
         data = (grid * h.conj())[used & ~pilots]
-        llr = np.column_stack((data.real, data.imag)).ravel() * (
-            1 - 2 * _gold(pci, 3456).reshape(4, 864)[beam % 4]
-        )
-        result = pbch(llr, pci)
-        if result and (lmax == 8 or result[2] == beam // 4):
-            return result, beam if lmax == 8 else beam % 4
+        llr = np.column_stack((data.real, data.imag)).ravel()
+        # TS 38.211 PBCH: for Lmax=4 the DM-RS index includes the half-frame
+        # bit, but the scrambling index does not. Lmax=8 uses all three bits.
+        for lmax in limits:
+            beam = dmrs_index % lmax
+            start = beam * 864
+            result = pbch(llr * (1 - 2 * _gold(pci, start + 864)[start:]), pci)
+            if result and (lmax == 8 or result[2] == dmrs_index // 4):
+                return result, beam
     return None
 
 
@@ -209,8 +212,15 @@ def checked_blocks(iq, rate, centre, spacing=15000):
         for freq, pci, t, y in _window_syncs(iq[start : start + size], rate, centre, spacing):
             if (freq, pci) in seen:
                 continue
-            eight = freq > 3000000000 or (spacing == 30000 and freq >= 1880000000)
-            result = broadcast(y, t, pci, 8 if eight else 4)
+            if freq > 3000000000:
+                limits = (8,)
+            elif spacing == 30000 and freq >= 1880000000:
+                # Case C can use Lmax=4 in paired or Lmax=8 in unpaired
+                # spectrum here. The PBCH CRC resolves different phases.
+                limits = (8, 4)
+            else:
+                limits = (4,)
+            result = broadcast(y, t, pci, limits)
             if result:
                 seen.add((freq, pci))
                 mib, beam = result
