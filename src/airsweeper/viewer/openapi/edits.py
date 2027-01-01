@@ -1,5 +1,6 @@
 """Owner edits, automatic tags and background work, including the two export formats."""
 
+from airsweeper.viewer import content
 from airsweeper.viewer.openapi.schema import (
     ANY,
     KEY,
@@ -134,6 +135,8 @@ _ROW = obj(
     level_db=nullable(N),
     checked=S,
     encrypted=B,
+    protection=enum(*content.TIERS),
+    header_only=B,
     sample_start=nullable(I),
     position=nullable(
         obj(
@@ -243,6 +246,7 @@ _ROW = obj(
         spectrum=nullable(S),
         receptions=nullable(arr(obj(key=KEY, recording=REC, preferred=B, match=S))),
     ),
+    optional={"key_source": nullable(S)},
 )
 
 SCHEMAS = {

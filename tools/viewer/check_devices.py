@@ -355,7 +355,7 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(rows.get_by_role("row", name=re.compile("EX A.*Check failed"))).to_have_count(1)
     expect(rows.get_by_role("row", name=re.compile("EX A.*No check"))).to_have_count(1)
     disclosed = rows.get_by_role("row", name=re.compile("EX Frame.*EX08"))
-    expect(disclosed.get_by_text("Encrypted", exact=True)).to_be_visible()
+    expect(disclosed.get_by_text("Encrypted · headers only", exact=True)).to_be_visible()
     path_column = rows.get_by_role("columnheader", name="Path", exact=True).evaluate(
         "th => th.cellIndex"
     )

@@ -33,7 +33,7 @@ import { redraw } from "./focus.js";
 import { count, hz, mhz, seconds } from "./format.js";
 import { roleName, schemeName, statusName } from "./names.js";
 import { icon } from "./icons.js";
-import { anchor, badge, button, check, CHECKS, chip, field, note } from "./parts.js";
+import { anchor, badge, button, check, CHECKS, chip, field, note, PROTECTION_LABELS, protectionBadge } from "./parts.js";
 import { itemList, itemRow, table, tableRow } from "./rows.js";
 import { message } from "./states.js";
 import { SELECT_RESULT_KEY, singleKeysEnabled } from "./shortcuts.js";
@@ -46,7 +46,7 @@ const LOOK_AGAIN = 30_000; // for new arrivals
 const LISTS = {
   kind: "kinds", type: "types", check: "checks", receiver: "receivers", recording: "recordings",
   decoder: "decoders", frame: "frame_types", modulation: "modulations", signal_group: "signal_groups",
-  role: "roles", tag: "tags", has: "has",
+  role: "roles", tag: "tags", has: "has", protection: "protections",
 };
 const RANGES = { snr: "snr_db", level: "level_db", width: "width_hz", length: "seconds" };
 const SINGLES = ["from", "to", "message_group", "call_visibility"];
@@ -287,6 +287,7 @@ export function describe(name, value) {
   if (name === "has") return `Has: ${HAS[value] || value}`;
   if (name === "mode") return value === "fuzzy" ? "Fuzzy" : value;
   if (name === "encrypted") return FLAGS[value] ? "Encrypted" : "Not encrypted";
+  if (name === "protection") return `Protection: ${PROTECTION_LABELS[value] || value}`;
   if (name === "call_visibility") return value === "visible" ? "Without short and silent calls" : value === "hidden" ? "Hidden calls" : "All calls";
   if (name === "historical") return FLAGS[value] ? "Historical calls only" : "Any history";
   if (name === "routine") return FLAGS[value] ? "With routine frames" : "Without routine frames";
@@ -370,7 +371,9 @@ export function asRow(row, extra) {
       row.title !== title(row) && row.title, // an unknown signal has said it already
       row.freq_hz !== null && h("span", { class: "freq" }, mhz(row.freq_hz)),
       row.seconds !== null && seconds(row.seconds),
-      row.encrypted && "Encrypted",
+      protectionBadge(row.protection || (row.encrypted ? "encrypted" : "clear"), {
+        headerOnly: row.header_only, keySource: row.key_source,
+      }),
       (row.checked === "failed" || (row.checked === "none" && !row.unconfirmed && row.kind !== "call" && row.kind !== "signal")) && CHECKS[row.checked](),
       ...row.tags.map((tag) => chip(tag)),
       ...reasons(row),

@@ -1,5 +1,6 @@
 """Search pages, conversation playback, message previews and position reports."""
 
+from airsweeper.viewer import content
 from airsweeper.viewer.export import MOST_NAMED, POSITION_MEDIA
 from airsweeper.viewer.openapi.items import SEGMENT_TIMES, TRANSCRIPT_METADATA, TRANSCRIPT_SEGMENTS
 from airsweeper.viewer.openapi.schema import (
@@ -82,6 +83,8 @@ _ITEM = {
     "snr_db": nullable(N),
     "checked": enum("passed", "failed", "none"),
     "encrypted": B,
+    "protection": enum(*content.TIERS),
+    "header_only": B,
     "frame_type": nullable(S),
     "receiver": nullable(S),
     "text": nullable(S | {"maxLength": 300}),
@@ -133,6 +136,7 @@ SCHEMAS = {
         **_ITEM,
         sound=B,
         optional={
+            "key_source": nullable(S),
             "unconfirmed": B,
             "call_metadata": ref("CallMetadata"),
             "transcript": enum("done", "no_speech", "waiting", "failed", "not_allowed")
@@ -143,6 +147,7 @@ SCHEMAS = {
         **_ITEM,
         sound=nullable(B),  # Redacted on encrypted messages.
         optional={
+            "key_source": nullable(S),
             "unconfirmed": B,
             "report": S,
             "text_state": enum("available", "hidden", "absent"),
@@ -176,6 +181,7 @@ SCHEMAS = {
         calls=I,
         matching=I,
         optional={
+            "key_source": nullable(S),
             "call_metadata": ref("CallMetadata")
             | {"description": "Metadata of the call the card opens."},
             "matching_seconds": N
@@ -202,6 +208,8 @@ SCHEMAS = {
         type=S,
         title=S,
         encrypted=B,
+        protection=enum(*content.TIERS),
+        header_only=B,
         some_encrypted=B,
         sound=B,
         first_words=nullable(S),
@@ -211,6 +219,7 @@ SCHEMAS = {
     | {"description": "Opens at the first matching call. Members exclude duplicate receptions."},
     "ConversationCall": obj(
         optional={
+            "key_source": nullable(S),
             "boundary": either(enum("start"), obj(key=KEY, recording=REC)),
             "voice_matching_off": B,
             "turns": arr(
@@ -236,6 +245,8 @@ SCHEMAS = {
         colour=nullable(I),
         receiver=nullable(S),
         encrypted=B,
+        protection=enum(*content.TIERS),
+        header_only=B,
         speaker=nullable(
             either(obj(**_IDENTITY), obj(id={"type": "null"}, value=S, name=nullable(S)))
         ),

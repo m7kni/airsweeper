@@ -50,6 +50,7 @@ _LISTS = {
     "signal_group": ("signal_groups", "Group of signals"),
     "role": ("roles", "Role of the identity"),
     "transcript_state": ("transcript_states", "Transcript state"),
+    "protection": ("protections", "Protection"),
 }
 _EACH = {"tag": ("tags", "Tag"), "has": ("has", "Has"), "collection": ("collections", "Collection")}
 _NUMBERS: dict[str, tuple[str, str, dict[str, Any], str]] = {

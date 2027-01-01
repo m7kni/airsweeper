@@ -46,7 +46,10 @@ _SUMMARY = (
 _ENCRYPTED: LiteralString = (
     f"(coalesce({content.MARKED},false) OR (e.protocol_id=ANY(%(meters)s) AND {SECURED}))"
 )
+_PROTECTION: LiteralString = content.protection_sql(_ENCRYPTED)
+_HEADER_ONLY: LiteralString = content.header_only_sql(_ENCRYPTED)
 _COLUMNS: LiteralString = f"""e.checked::text AS checked,{_ENCRYPTED} AS encrypted,
+    {_PROTECTION} AS protection,{_HEADER_ONLY} AS header_only,{content.KEY_SOURCE} AS key_source,
     e.kind::text AS kind,e.fields,r.path,NULL AS mp3,r.radio AS receiver,e.freq_hz,e.snr_db,
     (SELECT name FROM protocol WHERE id=e.protocol_id) AS type"""
 _WHERE: LiteralString = """e.kind IN ('frame','message') AND e.protocol_id=ANY(%(types)s)
@@ -127,15 +130,26 @@ def _packet(row: Row) -> Row:
             elif type(found) is int or (type(found) is float and math.isfinite(found)):
                 summary[name] = found
     snr = row.get("snr_db")
-    return {
+    protection = row.get("protection")
+    if protection is None:
+        protection = content.protection(row.get("fields"), row["encrypted"])
+    header_only = row.get("header_only")
+    if header_only is None:
+        header_only = content.header_only(row.get("fields"), row["encrypted"])
+    key_source = row.get("key_source") or content.key_source(row.get("fields"))
+    result = {
         "key": row["key"], "recording": row["recording"], "t": row["t"], "checked": row["checked"],
         "type": mode, "title": title(mode), "encrypted": row["encrypted"],
+        "protection": protection, "header_only": header_only,
         "symbol_rate": rate if rate is not None and math.isfinite(rate) and rate > 0 else None,
         "variant": label("variant", "profile_hint"), "address": label("address", "destination"),
         "path": hops, "path_hidden": path_hidden, "payload_check": payload,
         "freq_hz": row.get("freq_hz"), "snr_db": snr if snr is not None and math.isfinite(snr) else None,
         "receiver": shown("radio", row.get("receiver")), "decoded_summary": summary,
     }  # fmt: skip
+    if key_source is not None:
+        result["key_source"] = key_source
+    return result
 
 
 def _payload_state(row: Row) -> str | None:
@@ -269,6 +283,9 @@ async def packets(request: Request) -> JSONResponse:
     encrypted = _text(request, "encrypted")
     if encrypted not in (None, "true", "false"):
         raise Problem("bad_filter", "Encrypted must be true or false.")
+    protection = _text(request, "protection")
+    if protection is not None and protection not in content.TIERS:
+        raise Problem("bad_filter", "Protection must be one of the six tiers.")
     span = Filter.read(
         {k: request.query_params[k] for k in ("from", "to") if k in request.query_params}
     )
@@ -276,7 +293,7 @@ async def packets(request: Request) -> JSONResponse:
     # new selections bind the cursor to the requested order and filters before paging.
     scope = None
     if sort != "newest" or any(
-        (freq, encrypted, tag, filters.get("receiver"), filters.get("payload_checked"))
+        (freq, encrypted, protection, tag, filters.get("receiver"), filters.get("payload_checked"))
     ):
         selected = (
             sort,
@@ -286,6 +303,7 @@ async def packets(request: Request) -> JSONResponse:
             check,
             freq,
             encrypted,
+            protection,
             tag,
             filters,
             tolerance,
@@ -314,6 +332,9 @@ async def packets(request: Request) -> JSONResponse:
         if encrypted is not None:
             where = f"{where} AND {_ENCRYPTED}=%(encrypted)s"
             values["encrypted"] = encrypted == "true"
+        if protection is not None:
+            where = f"{where} AND ({_PROTECTION})=%(protection)s"
+            values["protection"] = protection
         if receiver := filters.get("receiver"):
             where = f"{where} AND r.radio=%(receiver)s"
             values["receiver"] = receiver
@@ -329,7 +350,10 @@ async def packets(request: Request) -> JSONResponse:
                 where = f"{where} AND FALSE"
         if counting and not filters:
             return await _count(
-                conn, where, values, metadata_only=freq is None and encrypted is None and not tag
+                conn,
+                where,
+                values,
+                metadata_only=freq is None and encrypted is None and protection is None and not tag,
             )
 
         # The filtered count stops after a bounded read. A list cursor advances past

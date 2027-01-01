@@ -11,7 +11,7 @@ import { apply, askName, publicItem } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
 import { count, mhz, seconds } from "../core/format.js";
 import { icon } from "../core/icons.js";
-import { badge, button, check } from "../core/parts.js";
+import { badge, button, check, protectionBadge } from "../core/parts.js";
 import { heard, seekTurn, timed } from "../core/player.js";
 import { question } from "../core/results.js";
 import { address, openItem } from "../core/router.js";
@@ -480,6 +480,9 @@ export default {
       const alt = said.alternative;
       const text = call.copy_of ? [call.key === mine && spoken, badge(`Copy: the same call, ${other(call)}`)]
         : [spoken || !call.encrypted && state(SAID[said.state] || SAID.none),
+          protectionBadge(call.protection || (call.encrypted ? "encrypted" : "clear"), {
+            headerOnly: call.header_only, keySource: call.key_source,
+          }),
           alt && h("span", { class: "said" }, h("small", {}, `Alternative from ${alt.agreeing} of ${alt.tunings} tunings. `), compare(said.text, alt.text)),
           AUDIO[call.audio] && state(AUDIO[call.audio]), problem && state(["warn", problem], "bad")];
       const cls = [call.key === mine && "mine", now && "now", call.copy_of && "copy"].filter(Boolean).join(" ");

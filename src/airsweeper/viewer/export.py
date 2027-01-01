@@ -73,7 +73,7 @@ _USUAL_LIMIT = 4  # seconds, for a type without a limit of its own, as in listen
 # column starts with the name of one of the groups that differ from item to item, such as "fields.".
 COLUMNS = tuple(
     """key state moved_to time seconds kind type type_title family frame_type freq_hz bandwidth_hz
-    snr_db level_db checked encrypted sample_start
+    snr_db level_db checked encrypted protection header_only sample_start
     position.latitude position.longitude position.altitude_m position.speed_kmh position.course_deg
     position.format position.time position.sender.id position.sender.scheme position.sender.value
     position.sender.name
@@ -112,7 +112,8 @@ _HERE = """WITH listed AS MATERIALIZED (
 _READ = """SELECT h.place,h.listed,h.listed_in,h.moved,e.id IS NOT NULL AS present,e.event_key AS key,
         e.t,e.seconds,e.kind::text AS kind,p.name AS type,p.title,p.family,e.frame_type,e.freq_hz,
         e.bandwidth_hz,e.snr_db,e.level_db,e.checked::text AS checked,
-        {encrypted} AS encrypted,e.sample_start,
+        {encrypted} AS encrypted,{protection} AS protection,{header_only} AS header_only,
+        {key_source} AS key_source,e.sample_start,
         e.fields,encode(e.raw,'hex') AS raw,
         c.event_id IS NOT NULL AS called,c.status,c.slot,c.colour,c.mp3,c.audio_seconds,
         r.uid AS recording,r.path,r.radio,r.stage,r.start,r.seconds AS recording_seconds,
@@ -193,6 +194,9 @@ async def _query(conn: AsyncConnection) -> str:
         copies = await receptions.exported(conn)
     return _HERE + (
         _READ.replace("{encrypted}", content.ENCRYPTED)
+        .replace("{protection}", content.protection_sql(content.ENCRYPTED))
+        .replace("{header_only}", content.header_only_sql(content.ENCRYPTED))
+        .replace("{key_source}", content.KEY_SOURCE)
         .replace("{transcripts}", _TRANSCRIPTS if "radio.transcript" in there else "NULL")
         .replace("{conversation}", _CONVERSATION if grouped else "NULL")
         .replace("{runs}", _RUNS.replace("{sources}", " UNION ".join(sources)) if runs else "NULL")
@@ -350,6 +354,9 @@ def _row(
         "type_title": row["title"] or title(row["type"]),
         **{name: row[name] for name in ("family", "frame_type", "freq_hz", "bandwidth_hz")},
         **{name: row[name] for name in ("snr_db", "level_db", "checked", "encrypted")},
+        "protection": row["protection"],
+        "header_only": bool(row["header_only"]),
+        **({"key_source": row["key_source"]} if row["key_source"] is not None else {}),
         "sample_start": row["sample_start"],
         "position": {
             **{name: row[name] for name in ("latitude", "longitude", "altitude_m", "speed_kmh")},
@@ -440,7 +447,12 @@ def _redacted(row: dict[str, Any]) -> dict[str, Any]:
     found["corrections"] = {}
     links = dict(found.get("links") or {})
     links.update(audio=None, clips=None)
-    found = content.without(found) | {"encrypted": True, "links": links}
+    found = content.without(found) | {
+        "encrypted": True,
+        "protection": "encrypted",
+        "header_only": content.header_only(fields, True),
+        "links": links,
+    }
     return found
 
 

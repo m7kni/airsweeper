@@ -84,7 +84,9 @@ async def _previews(conn: AsyncConnection, rows: list[dict[str, Any]], group: st
     found = await _all(
         conn,
         f"""SELECT e.event_key AS key,r.uid AS recording,r.path,e.kind::text AS kind,
-            e.fields,coalesce({content.MARKED},false) AS encrypted,d.text,NULL AS mp3
+            e.fields,coalesce({content.MARKED},false) AS encrypted,
+            {content.PROTECTION} AS protection,{content.HEADER_ONLY} AS header_only,
+            {content.KEY_SOURCE} AS key_source,d.text,NULL AS mp3
         FROM unnest(%(keys)s::text[],%(recordings)s::uuid[]) w(key,recording)
         JOIN recording r ON r.uid=w.recording
         -- Keep the lookup per page key rather than scanning every frame for a hash join.
@@ -100,12 +102,31 @@ async def _previews(conn: AsyncConnection, rows: list[dict[str, Any]], group: st
             one, {"texts": [{"part": "message", "text": one["text"]}] if one["text"] else []}
         )
         payload = item.value("payload_state") if row["type"] in _DMR else None
+        protection = one.get("protection") or content.protection(
+            one.get("fields"), one["encrypted"]
+        )
+        header_only = one.get("header_only")
+        if header_only is None:
+            header_only = content.header_only(one.get("fields"), one["encrypted"])
+        key_source = one.get("key_source") or content.key_source(one.get("fields"))
+        row["protection"] = protection
+        row["header_only"] = header_only
+        if key_source is not None:
+            row["key_source"] = key_source
+        else:
+            row.pop("key_source", None)
         if one["encrypted"] or payload == "encrypted":
             # The list calls the safe time and type title "t" and "title".
             row.update(
                 content.without(row), t=row["t"], title=row["title"], encrypted=True,
+                protection="encrypted",
+                header_only=header_only or content.header_only(one.get("fields"), True),
                 text_state="hidden", payload_state="encrypted",
             )  # fmt: skip
+            if key_source is not None:
+                row["key_source"] = key_source
+            else:
+                row.pop("key_source", None)
         elif payload == "incomplete":
             row.update(text_state="absent", payload_state=payload)
         elif group == "reports":

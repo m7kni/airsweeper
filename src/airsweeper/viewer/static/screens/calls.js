@@ -20,6 +20,8 @@ import { SPEECH_PATH, hasSpeech, speechAudio, speechConflict, speechControls, sp
 
 const callFilters = (filters) => hasSpeech(filters) ? {} : { kind: "call", call_visibility: filters.call_visibility || "visible" };
 const STATUS = [["", "Any"], ...["audio", "encrypted-skip", "failed"].map((value) => [value, statusName(value)])];
+const PROTECTION = [["", "Any"], ["clear", "Clear"], ["default_key", "Default key"], ["obfuscated", "De-whitened"],
+  ["scrambled", "Scrambled"], ["access_restricted", "Access restricted"], ["encrypted", "Encrypted"]];
 const COLOURS = Array.from({ length: 16 }, (_, code) => [String(code), String(code)]);
 const ORDERS = [["newest", "Newest"], ["oldest", "Oldest"], ["longest", "Longest audio"],
   ["shortest", "Shortest audio"], ["most_calls", "Most calls"]];
@@ -434,7 +436,6 @@ function render(view, ctx) {
     event.preventDefault();
     open((now) => now);
   };
-  const secret = { true: "yes", false: "no" }[one(filters, "encrypted")];
   const narrow = matchMedia("(max-width: 900px)"); // the filter summary is visible at the same breakpoint
   const summary = h("summary", {}, "Filters");
   const side = h("details", { class: "filters call-filters", "aria-label": "Filters", open: !narrow.matches });
@@ -487,7 +488,7 @@ function render(view, ctx) {
       channel,
       band(filters, open),
       pick("Status", "field.status", STATUS, filters, open),
-      pick("Encrypted", "encrypted", [["", "Any"], ["yes", "Only encrypted"], ["no", "Not encrypted"]], secret ? { encrypted: [secret] } : filters, open),
+      pick("Protection", "protection", PROTECTION, filters, open),
       soundControls(),
       lengths(filters, open),
       dmr,

@@ -157,6 +157,8 @@ def _scope(
                 conditions.append(f"e.{name}=%({name})s")
             elif name == "activity":
                 conditions.append(f"({hours.activity(monthly)})=%(activity)s")
+            elif name == "protection" and text in content.TIERS:
+                conditions.append(f"({content.PROTECTION})=%(protection)s")
             elif monthly and (name in _CODES or name == "service"):
                 conditions.append(_control_filter(name, text, field))
             else:
@@ -361,7 +363,9 @@ async def _playback(conn: AsyncConnection, rows: list[dict[str, Any]]) -> None:
     details = await _rows(
         conn,
         f"""SELECT e.id,e.seconds,c.audio_seconds,p.name AS type,c.mp3 IS NOT NULL AS stored,
-            {content.ENCRYPTED} AS encrypted,r.path,c.mp3,e.fields,d.text AS joined_text,
+            {content.ENCRYPTED} AS encrypted,{content.protection_sql(content.ENCRYPTED)} AS protection,
+            {content.header_only_sql(content.ENCRYPTED)} AS header_only,{content.KEY_SOURCE} AS key_source,
+            r.path,c.mp3,e.fields,d.text AS joined_text,
             c.restricted,c.historical_reason
         FROM event e JOIN call c ON c.event_id=e.id JOIN recording r ON r.id=e.recording_id
         JOIN protocol p ON p.id=e.protocol_id
@@ -372,6 +376,12 @@ async def _playback(conn: AsyncConnection, rows: list[dict[str, Any]]) -> None:
     for detail in details:
         row = by_id[detail["id"]]
         row["encrypted"] = detail["encrypted"]
+        row["protection"] = detail["protection"]
+        row["header_only"] = bool(detail["header_only"])
+        if detail["key_source"] is not None:
+            row["key_source"] = detail["key_source"]
+        else:
+            row.pop("key_source", None)
         row["audio"] = calls._audio(detail)
         text = calls._said(detail, [])["text"]
         row["snippet"] = text[:160] if text else None
@@ -428,7 +438,9 @@ async def items(request: Request) -> JSONResponse:
             conn,
             f"""SELECT e.event_key AS key,r.uid AS recording,e.t,
             (SELECT name FROM protocol WHERE id=e.protocol_id) AS protocol,
-            e.kind::text AS kind,e.freq_hz,e.frame_type,e.encrypted,{hours.slot(monthly)} AS slot,
+            e.kind::text AS kind,e.freq_hz,e.frame_type,e.encrypted,
+            {content.PROTECTION} AS protection,{content.HEADER_ONLY} AS header_only,
+            {content.KEY_SOURCE} AS key_source,{hours.slot(monthly)} AS slot,
             {hours.activity(monthly)} AS activity,{_parties(monthly)} AS people,
             e.id AS event_id,CASE WHEN e.kind='call' THEN e.id END AS call_id,e.seconds,
             coalesce({_field("channel")},{_field("rf_channel")}) AS grant_channel,

@@ -61,6 +61,8 @@ Times are in UTC, in the form `2025-10-26T01:30:00.000000Z`. A field without a v
 | `snr_db`, `level_db` | Strength above the noise in dB, and level in dBFS |
 | `checked` | The check of the decoder: "passed", "failed", or "none" if there is no check |
 | `encrypted` | Whether it is encrypted |
+| `protection` | Protection tier: `clear`, `default_key`, `obfuscated`, `scrambled`, `access_restricted` or `encrypted` |
+| `header_only` | Whether an encrypted item kept its clear outer headers |
 | `sample_start` | The first sample of the item in its recording |
 | `position.latitude`, `position.longitude` | The position in degrees, WGS 84. South and west are negative |
 | `position.altitude_m`, `position.speed_kmh`, `position.course_deg` | Height in metres, speed in km/h, and course in degrees from north |

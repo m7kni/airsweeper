@@ -9,7 +9,7 @@ import { redraw } from "../core/focus.js";
 import { count } from "../core/format.js";
 import { roleName, schemeName } from "../core/names.js";
 import { askMeaning, gaps, meaning } from "../core/meaning.js";
-import { anchor, button, check, choice, field, FieldError, fieldErrors } from "../core/parts.js";
+import { anchor, button, check, choice, field, FieldError, fieldErrors, PROTECTION_LABELS } from "../core/parts.js";
 import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, STATES } from "../core/results.js";
 import { keep as saveSettings, settings } from "../core/settings.js";
 import { dateOf, day, moment, moments, time, zone, zoneLabel } from "../core/time.js";
@@ -148,6 +148,7 @@ function lists(filters, open, answered) {
       ...(hasCounts ? [h("p", { class: "quiet small" }, "Counts show recorded items before filters.")] : []),
       ticks("Kind", "kind", Object.entries(KINDS), filters, open, totals(kinds, "kind")),
       ticks("Check", "check", Object.entries(STATES), filters, open, totals(checks, "checked")),
+      ticks("Protection", "protection", Object.entries(PROTECTION_LABELS), filters, open),
       ticks("Type", "type", names(known, "type"), filters, open, totals(types, "type")),
       ticks("Receiver", "receiver", names(receivers, "receiver"), filters, open, totals(receivers, "receiver")),
       ...(problem ? [h("p", { class: "quiet small" }, "Types and receivers did not load. ", button("Load them", load, { cls: "link" }))] : [])));

@@ -6,7 +6,7 @@ import { h } from "../core/dom.js";
 import { copyText } from "../core/hex-inspector.js";
 import { mhz } from "../core/format.js";
 import { roleHeading, statusName } from "../core/names.js";
-import { anchor, button, exactIdentity, note } from "../core/parts.js";
+import { anchor, button, exactIdentity, note, protectionBadge } from "../core/parts.js";
 import { openItem } from "../core/router.js";
 import { date, full, time } from "../core/time.js";
 import { toast } from "../core/toast.js";
@@ -125,14 +125,18 @@ export default {
     const type = found.source.find((part) => part.name === "type")?.value;
     ctx.moreActions(button("Copy permalink", () => copyLink(found), { cls: "small" }),
       Number.isInteger(hz) && hz > 0 && hz <= 6e9 && button("Register lookup", () => register(hz, type, ctx.signal), { cls: "small" }));
+    const tier = protectionBadge(found.protection || (encrypted ? "encrypted" : "clear"), {
+      headerOnly: found.header_only, keySource: found.key_source, detail: true,
+    });
     ctx.head({
-      icon: encrypted ? "lock" : KINDS[kind]?.[1] || "q", dashed: kind === "signal",
+      icon: encrypted ? "lock" : found.protection === "default_key" ? "key" : KINDS[kind]?.[1] || "q", dashed: kind === "signal",
       type: found.type, title: found.unconfirmed ? "Unconfirmed sensor report" : heading(found),
     });
     const body = h("div", {},
       found.unconfirmed && note("A short check alone cannot confirm this reading. It does not count as a checked result."),
       kind === "call" && h("h3", {}, "This call"),
       found.moved && note("A newer decoder gave this item a new key. This is where it is now."),
+      tier && h("div", { class: "acts" }, tier),
       found.partial_decode && partial(found.partial_decode),
       encrypted && note(found.reason),
       lines(facts),
