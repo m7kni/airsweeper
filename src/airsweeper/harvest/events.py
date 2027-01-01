@@ -463,10 +463,13 @@ def _packets(
             else resample_poly(channel.iq, target // common, channel.rate_hz // common)
         )
         read = import_module("airsweeper." + MODULES[mode]).read
+        tuning = {"centre_hz": channel.candidate.centre_hz} if mode == "nav-ident" else {}
         if history is None:
-            raw = read(samples, target, mode)
+            raw = read(samples, target, mode, **tuning)
         else:
-            raw = read(samples, target, mode, history=history, origin=channel.times[0].start)
+            raw = read(
+                samples, target, mode, history=history, origin=channel.times[0].start, **tuning
+            )
     elif mode == "iridium":
         raw = listen_fields.packets(
             channel.iq, channel.rate_hz, mode, centre=channel.candidate.centre_hz

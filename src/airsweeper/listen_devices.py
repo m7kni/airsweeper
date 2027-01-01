@@ -144,6 +144,8 @@ def packets(iq, rate, mode, **context):
             options = {"output": context["work"]}
         if mode == "iridium" and context.get("hz"):
             options = {"centre": context["hz"]}
+    elif mode == "nav-ident":
+        options = {"centre_hz": context.get("hz")}
     elif family in _SIGNALLING:
         options = {}
     else:
