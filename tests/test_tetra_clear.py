@@ -109,6 +109,13 @@ def _clear_headers():
     ]
 
 
+def _external_subscriber_optional(number):
+    # EN 300 392-2 tables 14.13 and 14.59: O-bit, M-bit, Type 3 identifier 2,
+    # length in bits, 4-bit digits, then the closing M-bit.
+    body = "".join(format("0123456789*#+".index(char), "04b") for char in number)
+    return "1" + "1" + "0010" + format(len(body), "011b") + body + "0"
+
+
 def test_tetra_clear_sds_long_lip_and_headers_decoded(tmp_path):
     batch = _batch(tmp_path, _downlink(*_clear_frames(), *_clear_headers()))
     messages = [row["decoded"] for row in batch.messages]
@@ -307,3 +314,22 @@ def test_tetra_clear_sds_headers_and_long_lip_persist_through_harvest_retain(tmp
         assert ("d-setup", 29, None, 20, None, 0) in headers
         assert ("d-tx-granted", 29, None, None, 1, 0) in headers
         assert ("mac-resource", None, None, None, None, 1) in headers
+
+
+def test_tetra_clear_sds_with_optional_external_subscriber_number(tmp_path):
+    # EN 300 392-2 table 14.13: clear D-SDS-DATA with O=1 and a Type 3
+    # external subscriber number optional element.
+    optional = _external_subscriber_optional("+441234567")
+    frame = _resource(_sds(b"\x02\x01Hello", sender=42, optional=optional), address=100)
+    rows = [
+        row["decoded"]
+        for row in _batch(tmp_path, _downlink(frame)).messages
+        if row["decoded"].get("type") == "sds"
+    ]
+    assert rows
+    message = rows[0]
+    assert message["text"] == "Hello"
+    assert message["protocol_id"] == 2 and message["destination"] == 100
+    assert message["source"] == 42 and message["frame_hex"] and message["data_hex"]
+    assert {"scheme": "tetra-ssi", "role": "sender", "value": "42"} in message["parties"]
+    assert {"scheme": "tetra-ssi", "role": "receiver", "value": "100"} in message["parties"]
