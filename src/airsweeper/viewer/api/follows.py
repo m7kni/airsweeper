@@ -131,7 +131,7 @@ async def report(request: Request) -> JSONResponse:
             if previous.recording != revision:
                 raise Problem("stale", _STALE, 409)
             edge, now = previous.marker, previous.t
-        found = await match.compile(conn, Filter.read(filters), edge if previous else None)
+        found = await match.compile(conn, Filter.read(filters), edge if previous else None, now=now)
         _, age = await search._age(conn, found)
         links = await receptions.links(
             conn, "SELECT id,key,recording FROM fits WHERE kind IN ('call','message')", keyed=True
@@ -187,7 +187,7 @@ async def seen(request: Request) -> JSONResponse:
         )
         if not (row := await rows.fetchone()):
             raise Problem("stale", _STALE, 409)
-        found = await match.compile(conn, Filter.read(row[0]), place.marker)
+        found = await match.compile(conn, Filter.read(row[0]), place.marker, now=place.t)
         sql = f"""WITH fits AS MATERIALIZED ({await _fits(conn, found)}),
             {items.remembering("SELECT id FROM fits")},
             remember AS (INSERT INTO viewer.follow_seen(follow,recording,key)

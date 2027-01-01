@@ -54,6 +54,17 @@ _PERSON = {"id": S, "value": S, "name": nullable(S)}
 _IDENTITY = {**_PERSON, "scheme": S}
 _CALLER = obj(**_PERSON)
 _CARD_ORDER = enum("newest", "oldest", "longest", "shortest", "most_calls")
+_SEARCH_ORDERS = (
+    "newest",
+    "oldest",
+    "strongest",
+    "weakest",
+    "frequency",
+    "frequency_desc",
+    "longest",
+    "shortest",
+    "relevance",
+)
 _DURING = S | {"minLength": 1, "maxLength": 500, "description": "Literal text during calls."}
 _MESSAGE = obj(t=T, mode=nullable(S), text=S)
 _CHOICES = arr(obj(**_IDENTITY, calls=I))
@@ -115,7 +126,7 @@ SCHEMAS = {
         **_RESULT,
         items=arr(ref("SearchItem")),
         also_identities=arr(S),
-        sort=enum("newest", "oldest", "strongest", "frequency", "longest", "shortest"),
+        sort=enum(*_SEARCH_ORDERS),
     ),
     "SearchCount": obj(
         count=I, state=enum("exact", "at least", "working", "stale"), after=nullable(AFTER)
@@ -273,8 +284,7 @@ _CHOICE = S | {"maxLength": 500, "description": "Exact number or part of a name.
 OPERATIONS = {
     "GET /search": op(
         ref("SearchPage"),
-        query=_LIST
-        | {"sort": enum("newest", "oldest", "strongest", "frequency", "longest", "shortest", "-t")},
+        query=_LIST | {"sort": enum(*_SEARCH_ORDERS, "-t")},
         description="Continue until after is null, even on a short or empty page. "
         "Keep the filter and sort unchanged. Start again on 409 (other search) or 410 (expired list).",
     ),
@@ -294,7 +304,12 @@ OPERATIONS = {
     ),
     "GET /search/arrivals": op(ref("SearchArrivals"), query=_ARRIVALS),
     "GET /search/fields": op(
-        obj(names=arr(S), types={"type": "object", "additionalProperties": arr(S)}, exact=arr(S))
+        obj(
+            names=arr(S),
+            types={"type": "object", "additionalProperties": arr(S)},
+            exact=arr(S),
+            optional={"enums": {"type": "object", "additionalProperties": arr(S)}},
+        )
     ),
     "GET /search/choices": op(
         obj(
