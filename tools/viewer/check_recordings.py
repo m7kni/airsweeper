@@ -498,18 +498,21 @@ def _history(page: Page, viewer: Viewer) -> None:
     expect(form.get_by_label("Receiver")).to_be_visible()
     expect(form.get_by_label("Stage")).to_have_count(0)
     expect(table.get_by_role("columnheader", name="Stage")).to_have_count(0)
-    for field, value in (
-        ("max", "1"),
-        ("high", "200"),
-        ("to", "2025-10-24T08:00"),
+    for field, value, problem in (
+        ("max", "1", "The minimum length cannot exceed the maximum."),
+        ("high", "200", "The first centre frequency cannot exceed the last."),
+        ("to", "2025-10-24T08:00", "The start must be before the end."),
     ):
         if field == "max":
             form.get_by_label("At least, minutes").fill("2")
         last = form.locator(f"[name={field}]")
         last.fill(value)
         form.get_by_role("button", name="Search").click()
-        expect(form.get_by_role("alert")).to_be_visible()
+        alert = form.get_by_role("alert")
+        expect(alert).to_have_text(problem)
+        expect(alert).to_be_visible()
         expect(last).to_be_focused()
+        expect(last).to_have_accessible_description(problem)
         last.clear()
 
     page.goto(viewer.url + "#/recordings?from=2025-10-20T12:00Z&to=2025-11-01T12:00Z")

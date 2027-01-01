@@ -43,9 +43,12 @@ class Element extends EventTarget {
   attributes = new Map();
   dataset = {};
   parent = null;
-  hidden = false;
   open = false;
   style = { setProperty() {} };
+  classList = { add: (...tokens) => {
+    const existing = this.getAttribute("class")?.match(/\S+/g) || [];
+    this.setAttribute("class", [...new Set([...existing, ...tokens])].join(" "));
+  } };
   constructor(tag) {
     super();
     this.tag = tag;
@@ -73,7 +76,6 @@ class Element extends EventTarget {
   }
   setAttribute(name, value) {
     this.attributes.set(name, String(value));
-    if (name === "hidden") this.hidden = true;
     if (name === "value") this.value = String(value);
   }
   removeAttribute(name) {
@@ -84,6 +86,13 @@ class Element extends EventTarget {
   }
   get id() {
     return this.getAttribute("id") ?? "";
+  }
+  get hidden() {
+    return this.attributes.has("hidden");
+  }
+  set hidden(value) {
+    if (value) this.setAttribute("hidden", "");
+    else this.removeAttribute("hidden");
   }
   get isConnected() {
     return this === document.body || Boolean(this.parent?.isConnected);

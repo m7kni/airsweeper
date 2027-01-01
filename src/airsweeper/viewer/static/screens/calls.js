@@ -177,11 +177,10 @@ function render(view, ctx) {
   let asking; // stops the request for a page that was not opened yet
   let state = "here"; // "asking" for a page that was not opened yet; "gone" when it was opened
 
-  const problem = h("p", { class: "problem", id: "q-problem", role: "alert", hidden: true });
+  const problem = h("p", { class: "problem live-empty", id: "q-problem", role: "alert" });
   const box = h("input", { id: "q", name: "q", type: "search", value: typed, autocomplete: "off", spellcheck: "false", "aria-describedby": "q-problem", placeholder: "Words that were said, names, IDs" });
   const wrong = (error) => {
     problem.textContent = error.message;
-    problem.hidden = false;
     box.setAttribute("aria-invalid", "true");
   };
 
@@ -203,7 +202,7 @@ function render(view, ctx) {
     const q = one(next, "q");
     const to = (given, tab) => link("calls", { ...change(ctx.address, { item: undefined }), filters: given, tab });
     const href = to(next, nextTab);
-    problem.hidden = true;
+    problem.textContent = "";
     box.removeAttribute("aria-invalid");
     const reply = (async () => firstPage({ ...next, ...callFilters(next) }, signal, nextTab === "calls" ? undefined : conversations()))();
     try {
