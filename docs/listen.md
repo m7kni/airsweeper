@@ -704,12 +704,18 @@ For `inmarsat-c`, tune to a known 1,200 symbol/s STD-C broadcast carrier. Use a 
 private `--database` with `--save-data` when checking a recording already read by SatDump.
 The reader keeps the existing SatDump bulletin results. If SatDump is absent or gives no
 checked bulletin in the cut, the built-in reader looks for complete frames lasting 8.64 seconds.
-It reports checked bulletin fields and supported clear geographic SafetyNET service and
-priority as measured observations, not messages or a recording-level decode. It saves no
-message text, addresses or frame bytes from the built-in path. It stops at an unknown,
-unverified or restricted packet instead of searching inside it. Do not use the results for
-safety decisions. Tests recovered invented frames at 1 dB Es/N0; this is not a reception
-threshold and no real recording was used in those tests.
+It starts at a checked bulletin and steps past checksum-verified unrelated packets without
+reading their contents. It stops at padding, an invalid length or checksum, or unsupported
+or restricted EGC. It never searches inside a packet or rejoins a broken packet chain.
+
+The fallback reports bulletin fields and the service and priority of clear geographic SafetyNET
+headers, including coastal warnings. It lists each service and priority pair at most once per
+bulletin. These are measured observations, not message counts or a recording-level decode. The
+fallback saves no message text, addresses or frame bytes. Do not use the results for safety decisions.
+
+The coordinator tested the installed fallback on private recordings and confirmed bulletin
+observations only. Tests of SafetyNET headers used invented frames at 1 dB Es/N0. This is not a
+reception threshold.
 
 The sweep recognises second-generation 406 MHz beacons but reports only the self-test flag. Only the private `beacon-406-sgb` reader unpacks identity and position. First-generation beacons can recover three wrong bits in the first protected word and two in the second when sync is exact. RDS programme codes, alternative FM frequencies and RadioText are never detector facts.
 

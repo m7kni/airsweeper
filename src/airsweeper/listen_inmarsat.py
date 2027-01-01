@@ -5,8 +5,9 @@ prototype. Only checked public fields leave this module.
 
 Wire format cross-checks (no code used): SatDump 9fee0793c7d42bea2d401d330422e18c33c126fa,
 plugins/inmarsat_support/stdc/decode_utils.cpp (marker, rows and whitening table),
-module_stdc_decoder.cpp (convolutional taps), packets_structs.h (packet sizes,
-checksum and headers) and pkt_structs.cpp (EGC service and presentation codes);
+module_stdc_decoder.cpp (convolutional taps), packets_structs.h (56-107 for lengths
+and checksum, 598-696 for EGC headers), pkt_parser.cpp (47-48 for padding) and
+pkt_structs.cpp (513-514 for coastal service, get_address_length for sizes);
 cropinghigh/inmarsatc cda1242e79981d71cd8608e971c8dbc691942b10,
 inmarsatc_decoder.cpp (public whitening sequence).
 """
@@ -216,25 +217,36 @@ def _public(frame):
 
 
 def _safetynet(frame, at):
-    while at + 2 <= len(frame):
-        kind = frame[at]
-        if kind == 0x6C:  # Checked Signalling Channel descriptor, not application data.
-            end = at + 13
-        elif kind in (0xB0, 0xB1):  # EGC single header or first double header.
-            end = at + 2 + frame[at + 1]
+    seen = set()
+    while at < len(frame):
+        descriptor = frame[at]
+        if not descriptor:
+            return  # Padding ends the packet chain.
+        if descriptor < 0x80:
+            header_size = 1
+            length = (descriptor & 0x0F) + 1
         else:
-            return  # Unknown or restricted boundary: never scan inside a payload.
-        if end > len(frame) or end - at < 4:
+            header_size = 2 if descriptor < 0xC0 else 3
+            if at + header_size > len(frame):
+                return
+            length = header_size + int.from_bytes(frame[at + 1 : at + header_size], "big")
+        end = at + length
+        if length < header_size + 2 or end > len(frame) or not _checked(frame[at:end]):
             return
-        packet = frame[at:end]
-        if not _checked(packet):
-            return
-        if kind != 0x6C:
-            address_length = _SAFETYNET.get(packet[2])
-            if address_length is None or len(packet) < 10 + address_length or packet[7] != 0:
+        # B0, B1 and B2 share a public header layout. Do not use it on long EGC.
+        if header_size > 1 and 0x30 <= (descriptor & 0x3F) <= 0x32:
+            if header_size != 2 or length < 10:
+                return
+            service = frame[at + 2]
+            address_length = _SAFETYNET.get(service)
+            if address_length is None or length < 10 + address_length or frame[at + 7] != 0:
                 return  # Only public geographic EGC in clear IA5 presentation.
-            yield {"service": packet[2], "priority": (packet[3] >> 5) & 3}
-        at = end
+            priority = (frame[at + 3] >> 5) & 3
+            # Count distinct public pairs, not messages. Never use addresses or sequence IDs.
+            if (service, priority) not in seen:
+                seen.add((service, priority))
+                yield {"service": service, "priority": priority}
+        at = end  # No other packet fields are examined.
 
 
 def _frame(soft):

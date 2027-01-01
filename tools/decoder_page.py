@@ -437,9 +437,12 @@ MODE_NOTES = {
     ),
     "inmarsat-c": Detail(
         "Inmarsat-C marine satellite signalling",
-        "External PSK demodulation and deframing; built-in Fletcher-16 check and signalling filter",
-        "Public signalling fields; no messages or audio",
-        "Fixture checks; no image reception proof",
+        "SatDump first; built-in fallback when `listen` has no checked SatDump bulletin. Walks "
+        "checked packet boundaries only. See [fallback limits](listen.md#writing-results-from-a-recording)",
+        "Public signalling fields. Fallback: measured bulletin fields and clear geographic "
+        "SafetyNET service and priority only; no text, addresses or frame bytes",
+        "Coordinator tested installed fallback on private recordings: only bulletin observations "
+        "confirmed. SafetyNET headers tested on invented frames at 1 dB Es/N0",
     ),
     "inmarsat-aero-1200": Detail(
         "Inmarsat Aero at 1200 bit/s",
