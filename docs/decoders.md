@@ -117,7 +117,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | SmartNet control channel | `smartnet` | `listen-smartnet` | Built-in checked control words | None | Built in | Signalling and grants; no speech | Synthetic |
 | Four-level FSK telemetry | `telemetry-4fsk` | `telemetry-4fsk` | Built-in demodulation and HDLC frame check | None | Built in | Unstuffed checked bytes | Synthetic |
 | TETRA broadcast synchronisation | `tetra-bsch` | `listen-tetra-bsch` | Built-in sync, error correction and CRC | None | Built in | Broadcast timing and signalling; no speech | Synthetic |
-| VHF Data Link Mode 2 | `vdl2` | `packet-vdl2` | Built-in demodulation, error correction and frame check | None | Built in | Link frames, addresses and envelope lengths; not application text | Real and synthetic |
+| VHF Data Link Mode 2 | `vdl2` | `packet-vdl2` | Built-in demodulation, error correction and frame check | None | Built in | Checked clear AVLC bytes and supported applications; opaque envelopes stay link-only | Real and synthetic |
 
 ### Sigfox
 
@@ -280,7 +280,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 10 kbaud QAM packet radio | `qam-10000` (25 kS/s) | `packet-qam-10000` | Built-in training and demodulation; check on supported QPSK frames | None | Built in | Lengths and frame measurements, not payload bytes | Synthetic |
+| 10 kbaud QAM packet radio | `qam-10000` (25 kS/s) | `packet-qam-10000` | Built-in training and demodulation; check on supported QPSK frames | None | Built in | Lengths, frame measurements and checked QPSK frame bytes | Synthetic |
 
 ### Enocean
 

@@ -5,6 +5,7 @@ from functools import partial
 from importlib import import_module
 from types import SimpleNamespace
 
+from airsweeper.listen_metadata import PacketOnsets, packet_identity, packet_tolerance
 from airsweeper.listen_readers import OFFLINE_PICTURE_READERS, PACKET_READERS
 from airsweeper.packet_protocols import registration
 
@@ -124,6 +125,7 @@ PACKET_LEAD_DIVISOR = 20
 # Earlier and later frames can confirm a candidate owned by the current window.
 BEACON_CONTEXT = {"msf60": (61, 121), "dcf77": (61, 121), "dgps": (41, 61)}
 BEACON_SEAM_S = 0.035  # Much shorter than any two successive beacon frames.
+_PACKET_EDGES = frozenset({"e9ca", "knx-rf", "zigbee-subghz", "lorawan", "vdl2", "uat"})
 
 
 def packets_with_checks(iq, rate, mode, **context):
@@ -181,6 +183,8 @@ def _windows(iq, rate, mode, family, module, *, counts=None, soft=None, partials
     lead = rate // PACKET_LEAD_DIVISOR
     beacon = mode in BEACON_CONTEXT
     last = -rate
+    margin = packet_tolerance(rate, mode) if mode in _PACKET_EDGES else 0
+    prev_edge = PacketOnsets(margin) if margin else None
     if beacon:
         before, after = BEACON_CONTEXT[mode]
         step, lead, pad = 60 * rate, before * rate, after * rate
@@ -206,12 +210,25 @@ def _windows(iq, rate, mode, family, module, *, counts=None, soft=None, partials
             if partials and mode == "sensor-rtl433":
                 options["partials"] = True
             rows = module.read(part, rate, mode, **options)
+        stop = min(pos + step, len(iq))
+        edge = PacketOnsets(margin) if margin else None
         for delay, check, data in rows:
             at = start + round(delay * rate)
-            if pos <= at < min(pos + step, len(iq)):
+            if pos <= at < stop:
                 if beacon:
                     if at - last <= BEACON_SEAM_S * rate:
                         continue
                     last = at
                     data = {**data, "certainty": "measured"}
+                elif (
+                    check
+                    and edge is not None
+                    and (at - pos < margin or stop - at <= margin)
+                    and (key := packet_identity(mode, data)) is not None
+                ):
+                    if prev_edge is not None and at - pos < margin and prev_edge.near(key, at):
+                        continue
+                    if stop - at <= margin:
+                        edge.add(key, at)
                 yield at / rate, check, data, module.NAME, module.VERSION
+        prev_edge = edge

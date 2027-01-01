@@ -762,17 +762,43 @@ def test_local_burst_thresholds(tmp_path: Path) -> None:
 
 
 def test_checked_frame_in_two_cuts() -> None:
-    from airsweeper.harvest.decode import Result
+    from airsweeper.harvest.decode import PacketOverlap, Result
 
-    result = Result(frames=4)
-    result.output = [
-        ("messages", {"decoded": {"frame_hex": body}, "passed": True, "sample_offset": offset})
-        for offset, body in [(1000, "01"), (1001, "01"), (1001, "02"), (2900, "01")]
-    ]
-    result.distinct_packets(100_000)
-    assert result.frames == 3
+    overlap = PacketOverlap(100_000, "fhss-23000")
+    result = Result()
+    for first, stop, packets in (
+        (0, 1400, [(1000, "01", "fhss-23000")]),
+        (
+            900,
+            3000,
+            [
+                (1001, "01", "fhss-23000"),
+                (1001, "02", "fhss-23000"),
+                (1001, "01", "e9ca"),
+                (2900, "01", "fhss-23000"),
+            ],
+        ),
+    ):
+        rows = [
+            (
+                "messages",
+                {"decoded": {"frame_hex": body}, "passed": True, "sample_offset": at, "mode": mode},
+            )
+            for at, body, mode in packets
+        ]
+        overlap.reconcile(first, stop, result, rows)
+        result.frames += len(rows)
+        result.output.extend(rows)
+    result.drop_packet_copies()
+    assert result.frames == 4
     # The observation writer keeps the last containing window on conflict.
-    assert [row["sample_offset"] for _, row in result.output] == [1001, 1001, 2900]
+    # Equal bytes from a different protocol on the same channel stay separate.
+    assert [(row["sample_offset"], row["mode"]) for _, row in result.output] == [
+        (1001, "fhss-23000"),
+        (1001, "fhss-23000"),
+        (1001, "e9ca"),
+        (2900, "fhss-23000"),
+    ]
 
 
 def test_registered_packet_version(monkeypatch) -> None:

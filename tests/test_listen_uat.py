@@ -25,7 +25,8 @@ def test_mixed_channel():
     assert report["altitude_m"] == pytest.approx(304.8)
     assert report["altitude_source"] == "geometric"
     assert report["position_format"] == "uat"
-    assert second[2] == {
+    assert len(bytes.fromhex(second[2]["frame_hex"])) == 432
+    assert {k: v for k, v in second[2].items() if k != "frame_hex"} == {
         "type": "uat",
         "variant": "fis-b",
         "slot_id": 7,
@@ -56,7 +57,12 @@ def test_no_invented_fix(iq):
 @pytest.mark.parametrize("iq", [ground(valid=False), ground(overrun=True)])
 def test_no_products_from_invalid_application_data(iq):
     ((_, _, fields),) = listen_uat.read(iq, RATE, "uat")
-    assert fields == {"type": "uat", "variant": "ground", "slot_id": 7}
+    assert len(bytes.fromhex(fields["frame_hex"])) == 432
+    assert {k: v for k, v in fields.items() if k != "frame_hex"} == {
+        "type": "uat",
+        "variant": "ground",
+        "slot_id": 7,
+    }
 
 
 @pytest.mark.parametrize("iq", [aircraft(errors=10), ground(errors=13), ground()[:-1000]])

@@ -65,6 +65,6 @@ def test_framing_only():
     malformed = _XID[:-1]
     acars = _HEADER + bytes.fromhex("00 ff ff 01") + bytes(20)
     (_, _, link), (_, _, envelope) = listen_vdlreader.read(burst(malformed, acars), RATE)
-    assert link["type"] == "AVLC" and "groups" not in link
+    assert link["type"] == "AVLC" and not {"groups", "frame_hex"} & link.keys()
     assert envelope["type"] == "ACARS" and envelope["block_octets"] == 20
     assert not {"text", "frame_hex", "content", "position"}.intersection(envelope)

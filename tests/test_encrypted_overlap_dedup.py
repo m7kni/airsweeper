@@ -81,23 +81,34 @@ def test_harvest_distinct_packets_jittered_encrypted_and_distinct_close_frames()
         "type": "Homematic IP",
         "body_encrypted": True,
     }
-    enc_a_window2 = {**enc_a, "symbol_rate": 10000.025}
-    enc_b = {**enc_a, "length": 24, "check_hex": "c3d4"}
-
-    result = decode.Result(frames=4)
-    result.output = [
-        ("messages", {"decoded": enc_a, "passed": True, "sample_offset": 100_000}),
-        ("messages", {"decoded": enc_a_window2, "passed": True, "sample_offset": 100_025}),
-        ("messages", {"decoded": enc_b, "passed": True, "sample_offset": 100_030}),
-        ("messages", {"decoded": enc_a, "passed": True, "sample_offset": 105_000}),
-    ]
-    result.distinct_packets(2_000_000)
+    enc_a_window2 = {**enc_a, "symbol_rate": 10000.025, "check_hex": "0000"}
+    enc_b = {**enc_a, "length": 24}
+    result = decode.Result()
+    overlap = decode.PacketOverlap(2_000_000, "e9ca")
+    _collect_cut(overlap, result, 0, 102_000, [(100_000, enc_a)])
+    _collect_cut(
+        overlap,
+        result,
+        98_000,
+        110_000,
+        [(100_025, enc_a_window2), (100_030, enc_b), (105_000, enc_a)],
+    )
+    result.drop_packet_copies()
     assert result.frames == 3
-    assert [(r["sample_offset"], r["decoded"]["check_hex"]) for _, r in result.output] == [
-        (100_025, "a1b2"),
-        (100_030, "c3d4"),
-        (105_000, "a1b2"),
+    assert [(r["sample_offset"], r["decoded"]["length"]) for _, r in result.output] == [
+        (100_025, 23),
+        (100_030, 24),
+        (105_000, 23),
     ]
+
+
+def _collect_cut(overlap, result, first, stop, reports):
+    rows = [
+        ("messages", {"decoded": data, "passed": True, "sample_offset": at}) for at, data in reports
+    ]
+    overlap.reconcile(first, stop, result, rows)
+    result.frames += len(rows)
+    result.output.extend(rows)
 
 
 @pytest.mark.parametrize("mode", ["zigbee-subghz", "knx-rf", "lorawan"])
@@ -138,8 +149,8 @@ def test_harvest_wide_encrypted_frame_across_overlapping_windows(tmp_path, mode)
 
 def test_harvest_distinct_packets_covers_nxdn_knx_sun_and_vdl2_encrypted():
     """Encrypted NXDN, KNX Data Secure, SUN-FSK and protected OHMA deduplicate by clear headers."""
-    cases = [
-        (
+    cases = {
+        "nxdn-data": (
             {
                 "type": "short-data-header",
                 "opcode": 0x38,
@@ -165,7 +176,7 @@ def test_harvest_distinct_packets_covers_nxdn_knx_sun_and_vdl2_encrypted():
                 "variant": "facch1",
             },
         ),
-        (
+        "knx-rf": (
             {
                 "network": "knx-rf",
                 "apci": 0x03F1,
@@ -183,7 +194,7 @@ def test_harvest_distinct_packets_covers_nxdn_knx_sun_and_vdl2_encrypted():
                 "symbol_rate": 32768.0,
             },
         ),
-        (
+        "zigbee-subghz": (
             {
                 "type": "SUN-FSK PHY header",
                 "header_hex": "4998111234567842000d0102030403",
@@ -197,10 +208,11 @@ def test_harvest_distinct_packets_covers_nxdn_knx_sun_and_vdl2_encrypted():
                 "symbol_rate": 100000.0,
             },
         ),
-        (
+        "vdl2": (
             {
                 "type": "ACARS",
                 "control": 0,
+                "parties": [{"scheme": "avlc", "role": "sender", "value": "01020304"}],
                 "registration": "TEST1A",
                 "label": "H1",
                 "block_id": "1",
@@ -209,24 +221,28 @@ def test_harvest_distinct_packets_covers_nxdn_knx_sun_and_vdl2_encrypted():
             {
                 "type": "ACARS",
                 "control": 2,
+                "parties": [{"scheme": "avlc", "role": "sender", "value": "01020304"}],
                 "registration": "TEST1A",
                 "label": "H1",
                 "block_id": "2",
                 "message_number": "M02A",
             },
         ),
-    ]
-    for first, other in cases:
-        result = decode.Result(frames=4)
-        result.output = [
-            ("messages", {"decoded": first, "passed": True, "sample_offset": 100_000}),
-            ("messages", {"decoded": dict(first), "passed": True, "sample_offset": 100_025}),
-            ("messages", {"decoded": other, "passed": True, "sample_offset": 100_030}),
-            ("messages", {"decoded": dict(first), "passed": True, "sample_offset": 105_000}),
-        ]
-        result.distinct_packets(2_000_000)
+    }
+    for mode, (first, other) in cases.items():
+        result = decode.Result()
+        overlap = decode.PacketOverlap(2_000_000, mode)
+        _collect_cut(overlap, result, 0, 102_000, [(100_000, first)])
+        _collect_cut(
+            overlap,
+            result,
+            98_000,
+            110_000,
+            [(100_025, dict(first)), (100_030, other), (105_000, dict(first))],
+        )
+        result.drop_packet_copies()
         assert result.frames == 3
-        assert len(result.output) == 3
+        assert [row["sample_offset"] for _, row in result.output] == [100_025, 100_030, 105_000]
 
 
 def test_listen_devices_seam_deduplicates_jittered_encrypted_frame():
@@ -313,8 +329,8 @@ def test_listen_control_nxdn_seam_deduplicates_jittered_encrypted_frame(monkeypa
     assert all("frame_hex" not in m["decoded"] for m in batch.messages)
 
 
-def test_harvest_short_packets_deduplicates_without_frame_hex():
-    """events.short_packets deduplicates encrypted/withheld frames without frame_hex."""
+def test_harvest_short_packets_deduplicates_two_identical_repeats():
+    """Both occurrences of a repeated checked frame straddling the overlap survive once."""
     from airsweeper.channel import Channel
     from airsweeper.model import Candidate, Span
 
@@ -322,23 +338,23 @@ def test_harvest_short_packets_deduplicates_without_frame_hex():
     iq = np.zeros(int(2.2 * rate), np.complex64)
     spans = (Span(0.0, 2.2),)
     channel = Channel(Candidate(0, -50_000, 50_000, 0, 10, -20, 1.0, spans), rate, iq, spans, 1e-6)
-    enc = {"type": "Homematic IP", "body_encrypted": True, "check_hex": "dead", "length": 20}
-    other = {**enc, "length": 21, "check_hex": "beef"}
     calls = 0
 
     def fake_reader(part, r, mode):
         nonlocal calls
         calls += 1
         if calls == 1:
-            yield 1.05, "CRC", {**enc, "symbol_rate": 10000.1}
+            yield 1.03, "CRC-16/ARC", {"frame_hex": "4321"}
+            yield 1.09, "CRC-16/ARC", {"frame_hex": "4321"}
         elif calls == 2:
-            yield 0.0502, "CRC", {**enc, "symbol_rate": 10000.2}
-            yield 0.0503, "CRC", {**other, "symbol_rate": 10000.1}
-            yield 0.50, "CRC", {**enc, "symbol_rate": 10000.1}
+            yield 0.0302, "CRC-16/ARC", {"frame_hex": "4321"}
+            yield 0.0902, "CRC-16/ARC", {"frame_hex": "4321"}
+            yield 0.0903, "CRC-16/ARC", {"frame_hex": "1234"}
+            yield 0.50, "CRC-16/ARC", {"frame_hex": "4321"}
 
     rows = list(events.short_packets(channel, "fhss-23000", fake_reader))
-    assert len(rows) == 3
-    assert [r[2]["check_hex"] for r in rows] == ["dead", "beef", "dead"]
+    assert [r[0] for r in rows] == pytest.approx([1.03, 1.09, 1.0903, 1.50])
+    assert [r[2]["frame_hex"] for r in rows] == ["4321", "4321", "1234", "4321"]
 
 
 def test_listen_vdl2_protected_ohma_seam_dedup(monkeypatch, tmp_path):
@@ -376,8 +392,11 @@ def test_listen_vdl2_protected_ohma_seam_dedup(monkeypatch, tmp_path):
     assert "text" not in rows[0][2]
 
 
-def test_harvest_cli_e9ca_encrypted_no_bytes_or_digest_in_sqlite(tmp_path):
-    """End-to-end harvest CLI on an overlapping e9ca cut stores 1 row with no raw bytes or digest."""
+@pytest.mark.parametrize("retain", [False, True], ids=["summary", "retained"])
+def test_harvest_cli_e9ca_encrypted_no_bytes_or_digest_in_sqlite(tmp_path, monkeypatch, retain):
+    """The CLI counts two invented repeats and never stores their opaque bytes."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
     rate = 2_000_000
     rng = np.random.default_rng(7)
     iq = (
@@ -385,8 +404,9 @@ def test_harvest_cli_e9ca_encrypted_no_bytes_or_digest_in_sqlite(tmp_path):
     ).astype(np.complex64)
     iq[: int(3.0 * rate)] *= 3.0
     frame = scene.resample(srd.homematic_ip(bytes(range(6))), 240_000, rate)
-    at = int(3.75 * rate)
-    iq[at : at + len(frame)] += 0.3 * frame
+    for when in (3.70, 3.85):
+        at = int(when * rate)
+        iq[at : at + len(frame)] += 0.3 * frame
     hz = 100_000_000
     scene.write_scene(tmp_path, "invented", iq, hz, rate)
     out = tmp_path / "results"
@@ -398,7 +418,7 @@ def test_harvest_cli_e9ca_encrypted_no_bytes_or_digest_in_sqlite(tmp_path):
                 str(out),
                 "--jobs",
                 "1",
-                "--retain",
+                *(["--retain"] if retain else []),
                 "--channel",
                 f"{hz}:120000:packet-e9ca",
                 str(tmp_path / "invented.sigmf-meta"),
@@ -407,12 +427,12 @@ def test_harvest_cli_e9ca_encrypted_no_bytes_or_digest_in_sqlite(tmp_path):
         == 0
     )
     with closing(sqlite3.connect(out / "harvest.db")) as db:
+        assert db.execute("SELECT frames FROM harvest WHERE protocol='e9ca'").fetchall() == [(2,)]
         rows = db.execute("SELECT passed, raw, fields FROM messages").fetchall()
-    assert len(rows) == 1
-    passed, raw, fields_json = rows[0]
-    assert passed == 1 and raw is None
-    fields = json.loads(fields_json)
-    decoded = fields["decoded"]
-    assert decoded["type"] == "Homematic IP" and decoded["body_encrypted"] is True
-    assert not {"frame_hex", "body_hex", "check_hex"} & decoded.keys()
-    assert not any("digest" in k or "sha" in k or "hash" in k for k in decoded)
+    assert len(rows) == (2 if retain else 0)
+    for passed, raw, fields_json in rows:
+        assert passed == 1 and raw is None
+        decoded = json.loads(fields_json)["decoded"]
+        assert decoded["type"] == "Homematic IP" and decoded["body_encrypted"] is True
+        assert not {"frame_hex", "body_hex", "check_hex"} & decoded.keys()
+        assert not any("digest" in k or "sha" in k or "hash" in k for k in decoded)

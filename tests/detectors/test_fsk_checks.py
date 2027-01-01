@@ -167,6 +167,7 @@ def test_long_frame_across_listen_window():
     assert delay == pytest.approx(0.995, abs=0.002)
     assert check == "crc8-0x1d"
     assert len(bytes.fromhex(row.pop("content"))) == 14
+    assert len(bytes.fromhex(row.pop("frame_hex"))) == 16
     assert row == {
         "sync": "0xb3",
         "frame_bits": 128,

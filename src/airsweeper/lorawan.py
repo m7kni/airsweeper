@@ -1,4 +1,10 @@
-"""LoRaWAN TS001 public fields, without addresses on unchecked downlinks."""
+"""LoRaWAN TS001-1.0.4 (sections 4.2, 4.3, 6.2.4) and 1.1 (section 6.2.4) public fields.
+
+Clear PHY-checked frames (join/rejoin requests and empty or 1.0.4 FOpts-only
+data frames) keep their bytes in ``frame_hex``. Frames carrying encrypted
+FRMPayload, ambiguous FOpts, Join-Accept or unchecked downlinks emit no
+``frame_hex``.
+"""
 
 # TS001-1.0.4 core MAC commands: name and parameter length for uplink, then downlink.
 _MAC_COMMANDS = {
@@ -75,6 +81,10 @@ def public(data: bytes, *, checked: bool = True, mac_version: str | None = None)
         )
         if mac_version == "1.0.4" and port > 8 and (commands := _fopts(data[8:port], up)):
             item["fopts"] = commands
+        # FRMPayload (port < end) is always encrypted (TS001 section 4.3.3).
+        # FOpts (port > 8) are encrypted in LoRaWAN 1.1 and clear in 1.0.4.
+        if port == end and (port == 8 or mac_version == "1.0.4"):
+            item["frame_hex"] = data.hex()
     if port < end:
         item["port"] = data[port]
     return item
@@ -98,6 +108,7 @@ def _join(data, kind):
         "message_type": "join-request" if subtype is None else "rejoin-request",
         "device_eui": device,
         "header_hex": data[:-4].hex(),
+        "frame_hex": data.hex(),
         "join_eui" if eui else "network_id": network,
         "mic_checked": False,
         "parties": [

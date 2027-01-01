@@ -12,9 +12,10 @@ import numpy as np
 from airsweeper import listen_acars
 from airsweeper.detectors import aviation as air
 from airsweeper.detectors import hdlc
+from airsweeper.listen_metadata import PacketOnsets, packet_identity, packet_tolerance
 
 NAME = "vdl2"
-VERSION = 7
+VERSION = 8
 MODES = (NAME,)
 COUNTED_MODES = frozenset(MODES)
 _SPS = 8
@@ -229,13 +230,11 @@ def _fields(raw):
             _party("receiver", raw[:4], destination),
         ],
     }
-    if control & 0x0F == 0x01 and not info:
-        # Receive Ready (RR) contains only checked link addresses and control.
-        # Do not retain AVLC information fields, even after their FCS passes.
+    if not info:
         result["frame_hex"] = raw.hex()
     elif control & 0xEF == 0xAF:
         if xid := _xid(info):
-            result.update(xid, type="XID")
+            result.update(xid, type="XID", frame_hex=raw.hex())
             if source[0] in (4, 5) and (fix := xid.get("ground_station_position")):
                 result.update(fix, position_format=NAME)
     elif not control & 1:
@@ -244,8 +243,11 @@ def _fields(raw):
             result.update(type="ACARS", block_octets=len(info) - 3)
             if info.endswith(b"\x7f") and (block := listen_acars.fields(info[3:-1])):
                 result["parties"].extend(block.pop("parties"))
-                # The AVLC event carries the parsed block, not a second raw frame.
-                block.pop("frame_hex", None)
+                # A checked link is not a check of an incomplete or opaque block.
+                # Squitters deliberately have no replay bytes. Application
+                # enrichment may also withhold the outer bytes below.
+                if block.pop("frame_hex", None) and not block["more"]:
+                    result["frame_hex"] = raw.hex()
                 block.pop("layout", None)
                 result.update(block)
                 if "position_format" in result:
@@ -262,6 +264,8 @@ def _fields(raw):
                 )
                 if not result["more"] and (network := _network_header(info[3:])):
                     result["atn"] = network
+                    if info[3] != 0x81 or not info[7] & 0xC0:
+                        result["frame_hex"] = raw.hex()
     return result
 
 
@@ -281,9 +285,14 @@ def _events(iq, rate, mode, counts, *, partials=False):
     if mode not in MODES or rate < 24000 or iq.ndim != 1:
         raise ValueError("expected one vdl2 channel at 24 kS/s or more")
     # One second of lookahead covers the sweep decoder's longest burst.
+    margin = packet_tolerance(_RATE, mode)
+    prev_edge = PacketOnsets(margin)
     for start in range(0, iq.size, 2 * rate):
         left = max(0, start - rate // 100)
         part = hdlc.to_rate(iq[left : start + 3 * rate], rate, _RATE)
+        first_sample = (start - left) * _RATE / rate
+        stop_sample = first_sample + 2 * _RATE
+        edge = PacketOnsets(margin)
         for at, step in _starts(part):
             if not (start - left) * _RATE <= at * rate < (start + 2 * rate - left) * _RATE:
                 continue
@@ -298,6 +307,16 @@ def _events(iq, rate, mode, counts, *, partials=False):
                         check = listen_acars.enrich(
                             fields, check + " and " + listen_acars.CHECK, NAME
                         )
+                    if at - first_sample < margin or stop_sample - at <= margin:
+                        key = packet_identity(mode, fields)
+                        onset = round(delay * _RATE)
+                        if key is not None:
+                            if at - first_sample < margin and prev_edge.near(key, onset):
+                                if counts is not None:
+                                    counts[0] -= 1  # This AVLC check was counted by _avlc.
+                                continue
+                            if stop_sample - at <= margin:
+                                edge.add(key, onset)
                     yield delay, check, fields
                     # Keep a failed inner BCS separate from the checked outer link.
                     if (
@@ -309,3 +328,4 @@ def _events(iq, rate, mode, counts, *, partials=False):
                         and "partial_decode" in partial
                     ):
                         yield delay, None, partial
+        prev_edge = edge

@@ -1,7 +1,8 @@
-"""Private UAT reader, ICAO Annex 10 volume III ch. 12 and Doc 9861 Part I.
+"""Private UAT reader, ICAO Annex 10 volume III ch. 12, Doc 9861 Part I and RTCA DO-282B.
 
 Read ADS-B state vectors and mode status, and FIS-B uplink headers (RTCA
-DO-358). Do not interpret or retain product bodies or segmented text.
+DO-358). Keep Reed-Solomon-corrected payload bytes in ``frame_hex`` without
+interpreting reserved payload layouts, product bodies or segmented text.
 """
 
 from math import atan2, degrees, hypot
@@ -12,7 +13,7 @@ from numpy.typing import NDArray
 from airsweeper.detectors.aviation import UAT_BAUD, UAT_SPS, Uat, rs_correct
 
 NAME = "listen_uat"
-VERSION = 3
+VERSION = 4
 MODES = ("uat",)
 COUNTED_MODES = frozenset(MODES)
 CHECK = "Reed-Solomon"
@@ -88,9 +89,9 @@ def _aircraft(frame: bytes) -> dict:
         data["parties"] = [{"role": "sender", "scheme": scheme, "value": address}]
         if scheme == "icao24":
             data["icao"] = address
+    data["frame_hex"] = frame.hex()  # corrected ADS-B payload only, without FEC octets
     if kind > 10:  # no assumed state vector layout for reserved messages
         return data
-    data["frame_hex"] = frame.hex()  # corrected ADS-B payload only, without FEC octets
     # The first 47 state vector bits are a 23-bit latitude and a 24-bit longitude.
     lat, lon = divmod(int.from_bytes(frame[4:10], "big") >> 1, 1 << 24)
     nic = frame[11] & 15
@@ -111,7 +112,12 @@ def _aircraft(frame: bytes) -> dict:
 
 
 def _uplink(frame: bytes) -> dict:
-    data = {"type": "uat", "variant": "ground", "slot_id": frame[6] & 31}
+    data = {
+        "type": "uat",
+        "variant": "ground",
+        "slot_id": frame[6] & 31,
+        "frame_hex": frame.hex(),  # corrected uplink payload only, without FEC octets
+    }
     if frame[5] & 1:
         lat, lon = divmod(int.from_bytes(frame[:6]) >> 1, 1 << 24)
         latitude, longitude = _coordinates(lat, lon)

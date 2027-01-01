@@ -59,6 +59,7 @@ class Frame:
     sync: str
     size_bits: int
     body: str
+    frame_hex: str
 
 
 def certainty(mode: str) -> Certainty:
@@ -80,7 +81,7 @@ def _length(bits: NDArray, level: NDArray, end: int) -> Frame | None:
         return None
     wire = np.packbits(bits[end : end + 8 * size]).tobytes()
     if len(set(wire[1:-1])) > 1 and crc8(wire, 7, 0) == 0:
-        return Frame("crc8-0x07", "0x2dd4", size * 8, wire[1:-1].hex())
+        return Frame("crc8-0x07", "0x2dd4", size * 8, wire[1:-1].hex(), wire.hex())
     return None
 
 
@@ -102,7 +103,13 @@ def _fixed(tail: NDArray, level: NDArray) -> Frame | None:
     for bit in bits:
         value = ((value << 1) ^ (0x08F if value >> 9 ^ int(bit) else 0)) & 0x3FF
     if value == 0:
-        return Frame("crc10-0x08f", "0x54cd", 91, "".join(map(str, bits[:81])))
+        return Frame(
+            "crc10-0x08f",
+            "0x54cd",
+            91,
+            "".join(map(str, bits[:81])),
+            np.packbits(bits).tobytes().hex(),
+        )
     return None
 
 
@@ -124,7 +131,7 @@ def _terminated(chips: NDArray, level: NDArray) -> Frame | None:
             continue
         wire = np.packbits(bits).tobytes()
         if crc8(wire[1:], 0x1D, 0xFF) == 0:
-            return Frame("crc8-0x1d", f"0x{wire[0]:02x}", bits.size, wire[1:-1].hex())
+            return Frame("crc8-0x1d", f"0x{wire[0]:02x}", bits.size, wire[1:-1].hex(), wire.hex())
     return None
 
 
@@ -141,7 +148,7 @@ def _sum_crc(bits: NDArray) -> Frame | None:
                 break
             wire = np.packbits(stream[start : start + size]).tobytes()
             if sum(wire[:-3]) % 256 == wire[-3] and crc16(wire, 0x8005, 0xFFFF) == 0:
-                return Frame("sum8+crc16-cms", SYNC, size, wire[:-3].hex())
+                return Frame("sum8+crc16-cms", SYNC, size, wire[:-3].hex(), wire.hex())
             pos = data.find(_MARKER, pos + 1)
     return None
 

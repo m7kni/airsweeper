@@ -73,6 +73,8 @@ def _fields(raw: bytes) -> dict | None:
         fields["cause"] = msg[7]
     if op in (1, 9, 0x38):
         fields.update(cipher_type=msg[7] >> 6, key_id=msg[7] & 63)
+        if fields["cipher_type"]:
+            fields.pop("frame_hex", None)
     if op == 9:
         fields["tx_fragment"] = int.from_bytes(msg[9:11]) & 511
     if op in (9, 0x38):
@@ -224,6 +226,8 @@ def _scch(raw: bytes) -> dict | None:
             key_id=value >> 1 & 63,
         )
         fields["protected_voice"] = bool(fields["cipher_type"])
+        if fields["protected_voice"]:
+            fields.pop("frame_hex", None)
         return fields
     if index in (1, 2) and ident == 31:
         return None
@@ -303,12 +307,13 @@ def _slow(segments, wave):
                             ran=word[0] & 63,
                             lich=link,
                             outbound=bool(link & 1),
-                            frame_hex=b"".join(p for _, p in fragments).hex(),
                             frame_bits=128,
                             measurements=[
                                 {"name": "symbol_rate", "value": wave.baud, "unit": "Bd"}
                             ],
                         )
+                        if not fields.get("cipher_type"):
+                            fields["frame_hex"] = b"".join(p for _, p in fragments).hex()
                         yield (fragments[0][0].at + 18 * wave.sps) / wave.rate, fields
                     fragments = []
         previous = hit, link, word, idas

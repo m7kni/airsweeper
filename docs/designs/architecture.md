@@ -814,15 +814,19 @@ length rule only.
     decoded frame. Only the private `listen` reader interprets the checked octets in LSB-first
     order. It reads IEEE 802.15.4 addressing, auxiliary security and header elements. A Wi-SUN
     unicast timing element supplies its frame type and schedule index. A shared physical layer
-    alone cannot establish which network sent the frame. Payloads stay out of the result.
+    alone cannot establish which network sent the frame. Unsecured checked frames keep their
+    bytes in `frame_hex`; frames with the Security Enabled bit set keep only parsed MAC headers.
 *   `listen --mode lorawan` requires the public sync word, a valid LoRa body CRC and a complete
     public header. It reads join and rejoin requests and the clear fields of data frames.
     The frame counter is the low 16 bits only. The reader checks no network authentication
-    code and exports no protected body. Generic `lora` also reports header-only measurements.
+    code, keeps clear checked join, rejoin and empty or 1.0.4 FOpts-only data frames in
+    `frame_hex`, and withholds frames carrying encrypted payloads or ambiguous FOpts. Generic
+    `lora` also reports header-only measurements.
 *   KNX RF Ready shares the S-mode Manchester clock and block checks with wireless M-Bus.
     The private meter reader recognises the KNX control and address prefix before trying
     meter fields. It requires every block to pass, preserves serial or domain scope on
-    addresses and stops at the application control field. Use `knx-rf` to select these alone.
+    addresses, keeps clear checked frames in `frame_hex`, and withholds KNX Data Secure
+    (APCI `0x03F1`) frames. Use `knx-rf` to select these alone.
 *   The private `enocean` mode checks the inverted ERP1 envelope and the inserted inverse
     bits and end marker of every codeword. The status bit chooses CRC-8 or the legacy sum.
     Only fixed-length RPS, 1BS and 4BS subtelegrams are supported. Their data bytes do
@@ -864,7 +868,8 @@ error does not hide it. It then fits the carrier and requires the sync word on i
 of the training is a steady carrier that other keyed signals share. A QPSK frame counts as decoded
 only if every codeword passes its BCH(127,71) check with at most four repairs, fewer than the nine
 that the code allows. 16QAM and 64QAM frames have no known check. At least three bursts without a
-passing frame give a measurement. The contents are discarded.
+passing frame give a measurement. The sweep drops frame bytes by default; the private reader keeps
+BCH-verified QPSK bytes in `frame_hex` without assigning them a meaning.
 
 A narrow sensor can appear twice in the search, once as a carrier and once as a burst. A checked
 packet can account for both. The analyser keeps findings on its component tones but drops general
