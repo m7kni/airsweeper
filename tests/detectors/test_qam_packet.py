@@ -42,6 +42,7 @@ def test_named_through_the_search() -> None:
     seen = harness.assert_named(NAME, Certainty.DECODED, rate_hz=400_000, detectors=["qam-packet"])
     hit = harness.evidence(seen, NAME)
     assert hit and not hit.content
+    assert "frame_hex" not in hit.facts
     assert hit.facts["check"] == "BCH(127,71)"
     # The generator puts 40 to 109 bytes in a coded frame.
     assert 40 <= int(hit.facts["bytes"]) < 110

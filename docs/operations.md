@@ -445,7 +445,8 @@ starting the audio encoder. Include the voice reader separately for calls.
 
 After a valid checksum, `packet-e9ca` names a matching long header
 Homematic IP. Older eQ-3 systems may share it. The reader marks the body
-with `body_encrypted` and leaves it unread. It names a six-byte reply only
+with `body_encrypted`, leaves the bytes and wire checksum out of the result,
+and does not read the body. It names a six-byte reply only
 when the same address pair appeared in such a frame in the previous
 100 ms of this read. It reports neither the addresses nor the counter
 as separate fields. The hopping reader estimates the centre from the

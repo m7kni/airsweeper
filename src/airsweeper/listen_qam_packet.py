@@ -13,7 +13,9 @@ of an independent random word passing within t errors is
 P(t) = sum(comb(120,i) for i in range(t+1)) / 2^56. Including the fallback,
 P(4) + (P(9) - P(4)) / 65536 is about 2.52e-9 per attempt.
 
-Discard all contents, including the inner header.
+Keep BCH(127,71)-verified QPSK data bytes in ``frame_hex`` without assigning
+them any meaning, because no published standard describes the format. Uncoded
+bursts, filler bursts and failed checks emit no ``frame_hex``.
 
 The sweep detector imports this module, not the other way round. The harvest compares
 the bytes of this file to decide which cuts to read again, so all of the reader is here.
@@ -30,7 +32,7 @@ from numpy.typing import NDArray
 from scipy import signal
 
 NAME = "qam-packet"
-VERSION = 2
+VERSION = 3
 MODES = ("qam-10000",)
 
 type IQ = NDArray[np.complex128]
@@ -151,7 +153,7 @@ def _crc(frame: Bits) -> bool:
     return crc_hqx(frame.tobytes(), 0xFFFF) == 0x1D0F
 
 
-def _checked(frame: Bits, size: int) -> tuple[int | None, bool]:
+def _checked(frame: Bits, size: int) -> tuple[bytes | None, bool]:
     """Repair the interleaved bytes in wire order before checking the trailing CRC."""
     words = -(-size // DEPTH)
     data = size - PARITY * words
@@ -174,7 +176,7 @@ def _checked(frame: Bits, size: int) -> tuple[int | None, bool]:
         parity[:] = fixed[55::-1].reshape(-1, 8)
     frame[:size] = np.packbits(bits)
     passed = frame.size == size + 2 and _crc(frame)
-    return (data if passed or not needs_crc else None), passed
+    return (frame[:data].tobytes() if passed or not needs_crc else None), passed
 
 
 def _qam(symbols: IQ, mode: int) -> Bits:
@@ -258,6 +260,7 @@ class Burst:
     filler: bool
     crc_ok: bool | None
     data: int | None = None  # bytes in a frame that passes the check
+    frame: bytes | None = None  # verified bytes in wire order, without parity
 
 
 def _lasting(power: NDArray[np.float64], floor: float) -> int:
@@ -328,7 +331,7 @@ def _burst(iq: IQ, start: int, hz: float, *, follow: bool) -> Burst | None:
     begin = lead - _lasting(power[:lead][::-1], floor)
     # Nothing protects the header. Trust its length only if the burst lasts as long.
     fits_header = not filler and -3 <= (end - data_at) / SPS - symbols <= SPARE
-    data, crc_ok = None, None
+    data, checked_frame, crc_ok = None, None, None
     available = min(symbols, int((cut.size - 3 - at) / SPS) + 1)
     if follow and not filler and available >= HEADER and (mode or length >= SMALLEST):
         samples = _at(wave, at + SPS * np.arange(available))
@@ -349,7 +352,9 @@ def _burst(iq: IQ, start: int, hz: float, *, follow: bool) -> Burst | None:
         if mode and available == symbols:
             crc_ok = _crc(frame)
         elif not mode and count_bytes >= length:
-            data, crc_ok = _checked(frame, length)
+            checked_frame, crc_ok = _checked(frame, length)
+            if checked_frame is not None:
+                data = len(checked_frame)
     # For a weaker sync, require a plausible header or a passing code.
     if weak and not (data or fits_header or filler):
         return None
@@ -362,6 +367,7 @@ def _burst(iq: IQ, start: int, hz: float, *, follow: bool) -> Burst | None:
         filler,
         crc_ok,
         data,
+        checked_frame,
     )
 
 
@@ -403,7 +409,11 @@ def read(iq, rate, mode):
                 fields["crc_ok"] = burst.crc_ok
             if burst.length is not None:
                 fields["length"] = burst.length
-            if burst.data is None:
+            if burst.data is None or burst.frame is None:
                 yield at, None, {"certainty": "measured", **fields}
             else:
-                yield at, CHECK, {**fields, "data_bytes": burst.data}
+                yield (
+                    at,
+                    CHECK,
+                    {**fields, "data_bytes": burst.data, "frame_hex": burst.frame.hex()},
+                )

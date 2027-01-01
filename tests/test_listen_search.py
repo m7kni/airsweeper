@@ -13,16 +13,19 @@ import pytest
 
 from airsweeper import cli, listen_embed, listen_search, listen_store
 from airsweeper.synth import (
+    fsk_checks,
     fusion,
     listen_modes,
     lora,
     modes,
     narrow_voice,
+    qam_packet,
     scene,
     srd,
     uat,
     vdlreader,
 )
+from airsweeper.synth.base import bits_of
 from airsweeper.synth.scene import write_scene
 from tests.mobile_broadcast import wide_lte
 from tests.test_calling_sensor_metadata import _bidcos_ack
@@ -33,6 +36,8 @@ from tests.test_listen_service_telemetry import (
     metric_points,
 )
 from tests.test_telemetry import signals
+from tests.test_vdl_acars_apps import _embedded
+from tests.uat_frames import FIS_B_FRAME, ground_frame
 
 pytest_plugins = ("tests.test_listen_service_telemetry",)
 
@@ -404,24 +409,31 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
 
 def _clear_frame_capture(mode):
     if mode == "knx-rf":
-        # GroupValueRead has no application data. A normal data telegram and a
-        # lookalike read with an extra byte must still stop at the APCI.
+        # Clear GroupValueRead and GroupValueWrite keep frame_hex.
+        # KNX Data Secure (EN 50090-3-4, APCI 0x03F1) keeps link headers only.
         read = bytes.fromhex("94 1234 5678 e0 0000")
-        waves = [srd.knx(block=read), srd.knx(), srd.knx(block=read + b"\x5a")]
-        waves.append(srd.knx(block=read, bad=True))
+        write = bytes.fromhex("94 1234 5678 60 0080 00")
+        secure = bytes.fromhex("94 1234 5678 e0 03f1 10 010203040506")
+        waves = [
+            srd.knx(block=read),
+            srd.knx(block=write),
+            srd.knx(block=secure),
+            srd.knx(block=read + b"\x5a"),
+            srd.knx(block=read, bad=True),
+        ]
         return (
             512000,
             160000,
             [scene.resample(w, 524288, 512000) for w in waves],
             [
                 bytes.fromhex("11 44 ff03 010203040506") + read,
+                bytes.fromhex("12 44 ff03 010203040506") + write,
                 None,
                 None,
             ],
         )
     if mode == "zigbee-subghz":
         ack = bytes.fromhex("02 00 37")
-        # A data frame can contain private bytes even with the security bit off.
         unsecured = bytes.fromhex("41 aa 37 3412 0200 0600 803f") + b"INVENTED"
         secured = bytes.fromhex("49 98 11 1234 5678 4200 0d 01020304 03") + bytes(12)
         rng = np.random.default_rng(4)
@@ -429,16 +441,18 @@ def _clear_frame_capture(mode):
             srd.zigbee_burst(rng, 35000, 0x904E, checked=True, mac=mac, bad=bad)
             for mac, bad in ((ack, False), (unsecured, False), (secured, False), (ack, True))
         ]
-        return 800000, 300000, waves, [ack, None, None]
+        return 800000, 300000, waves, [ack, unsecured, None]
     if mode == "vdl2":
         address = bytes.fromhex("04007084 100040b5")
         ready = address + b"\x21"
         opaque = address + bytes.fromhex("00 10 07 00") + b"INVENTED"
+        xid = address + bytes.fromhex("bf 82 80 0004 03 02 0000")
+        ambiguous_app = _embedded("OHMAVEVTVA==")
         waves = [
-            vdlreader.burst(ready, opaque, ready + b"\x5a"),
+            vdlreader.burst(ready, opaque, xid, ambiguous_app),
             vdlreader.burst(ready, bad_fcs=True),
         ]
-        return vdlreader.RATE, 24000, waves, [ready, None, None]
+        return vdlreader.RATE, 24000, waves, [ready, None, xid, None]
     if mode == "enocean":
         waves = [srd.erp1(), srd.erp1(legacy=True), srd.erp1(bad=True), srd.erp1(rorg=0x30)]
         return (
@@ -450,26 +464,119 @@ def _clear_frame_capture(mode):
                 bytes.fromhex("a5 10203040 01020304 00 4f"),
             ],
         )
+    if mode == "lorawan":
+        join_req = b"\x00" + bytes(range(8)) + bytes(range(8, 16)) + b"\x12\x34" + bytes(4)
+        empty_data = bytes.fromhex("40 01 02 03 04 00 08 00 01 02 03 04")
+        encrypted_data = bytes.fromhex("40 01 02 03 04 00 08 00 01 de ad be ef 01 02 03 04")
+        waves = [
+            lora.packet(list(body), 7, 125000, 52)
+            for body in (join_req, empty_data, encrypted_data)
+        ]
+        return 250000, 160000, waves, [join_req, empty_data, None]
     if mode == "mode-s":
-        all_call = modes._acquisition(modes.AIRCRAFT[0])
-        # A non-zero PI overlay yields metadata only. A bad direct CRC yields no row.
+        addr = modes.AIRCRAFT[0]
+        all_call = modes._acquisition(addr)
+        # A non-zero PI overlay yields metadata only. AP replies and direct squitters keep frame_hex.
         pi_reply = modes._frame(all_call[:32], 17)
+        ap_df4 = modes._frame(bits_of((4 << 27) | 0x98, 32), addr)
+        ap_df20 = modes._frame(bits_of(((20 << 27) | 0x98) << 56, 88), addr)
+        squitter = listen_modes.squitter(0, address=addr)
         bad = listen_modes.squitter(19 << 51, damaged=True)
-        wave = listen_modes.traffic(all_call, pi_reply, bad)
-        return 4_000_000, 2_600_000, [wave], [np.packbits(all_call).tobytes(), None]
+        wave = listen_modes.traffic(all_call, pi_reply, ap_df4, ap_df20, squitter, bad)
+        return (
+            4_000_000,
+            2_600_000,
+            [wave],
+            [
+                np.packbits(all_call).tobytes(),
+                None,
+                np.packbits(ap_df4).tobytes(),
+                np.packbits(ap_df20).tobytes(),
+                np.packbits(squitter).tobytes(),
+            ],
+        )
     if mode == "uat":
-        # Store corrected state vector bytes, without parity. An uplink keeps metadata only.
-        waves = [uat.aircraft(fix=False, errors=5), uat.ground(errors=4), uat.aircraft(errors=10)]
-        return uat.RATE, 2_500_000, waves, [b"\0\x01\x02\x03" + bytes(14), None]
+        # Store corrected ADS-B and complete FIS-B payload bytes, without RS parity.
+        # A passing RS check does not admit mixed, invalid or reserved data.
+        waves = [
+            uat.aircraft(fix=False, errors=5),
+            ground_frame(FIS_B_FRAME, errors=4),
+            uat.ground(),
+            uat.ground(valid=False),
+            uat.aircraft(kind=31, qualifier=7),
+            uat.aircraft(errors=10),
+        ]
+        return (
+            uat.RATE,
+            2_500_000,
+            waves,
+            [b"\0\x01\x02\x03" + bytes(14), FIS_B_FRAME, None, None, None],
+        )
     if mode == "e9ca":
-        # Use only the classified, ordinary BidCoS ACK, not a generic E9CA frame.
-        waves = [_bidcos_ack(), _bidcos_ack(bad=True)]
-        return 240_000, 120_000, waves, [bytes.fromhex("0a 75d1af8bcd8864fbe580 d80a")]
+        pair = bytes(range(6))
+        reply_wave = srd.homematic_ip(pair, reply=True)
+        # Keep clear BidCoS ACK and clear Homematic IP reply; withhold encrypted Homematic IP body.
+        waves = [
+            _bidcos_ack(),
+            srd.homematic_ip(pair),
+            reply_wave,
+            _bidcos_ack(bad=True),
+        ]
+        return (
+            240_000,
+            120_000,
+            waves,
+            [
+                bytes.fromhex("0a 75d1af8bcd8864fbe580 d80a"),
+                None,
+                bytes.fromhex("0676532d0ae2047f8a"),
+            ],
+        )
+    # Expected wire bytes from the seed-12 transmitter bits, including checks.
+    # The 91-bit frame has five zero padding bits in the last octet.
+    fsk_examples = {
+        "fsk-24100": (24100, "38cfd99c1c083640a89615f99e0000ca"),
+        "fsk-9600-crc8": (9600, "0e70d948cab224b31c6d2b1a4facd06d"),
+        "manchester-15625-crc10": (15625, "70d948cab224b31c6d2b5540"),
+        "manchester-16000-crc8": (16000, "4c70d948cab201"),
+    }
+    if mode in fsk_examples:
+        baud, frame_hex = fsk_examples[mode]
+        good = fsk_checks.packet(np.random.default_rng(12), baud)
+        bad = fsk_checks.packet(np.random.default_rng(12), baud, bad=True)
+        return fsk_checks.RATE, 100_000, [good, bad], [bytes.fromhex(frame_hex)]
+    if mode == "qam-10000":
+        expected_wire = qam_packet.coded(np.random.default_rng(11).bytes(40))[:40]
+        waves = [
+            qam_packet.frame(np.random.default_rng(11), data=40),
+            qam_packet.frame(np.random.default_rng(11), data=40, qam=16),
+            qam_packet.frame(np.random.default_rng(11), data=40, fault="parity"),
+        ]
+        return qam_packet.RATE, 12_500, waves, [expected_wire]
     if mode == "nxdn-data":
         service = bytes.fromhex("19 000102 0380 04700b")  # outbound CAC service information
-        waves = [narrow_voice.cac([service], 2400, damage=bad) for bad in (False, True)]
-        # RAN and service info, then reserved zeros, CRC and octet padding.
-        return 48_000, 20_000, waves, [b"\x07" + service.ljust(18, b"\0") + bytes.fromhex("04ffe0")]
+        clear_pkt = narrow_voice.packet(short=True)
+        enc_pkt = narrow_voice.packet(short=True, cipher=1)
+        # FACCH wire layout includes the 12-bit block check and octet padding.
+        header = bytes.fromhex("38 00 20 00 15 00 17 00 01 18 8e30")
+        blocks = bytes.fromhex("3911 3132333435363738 b1d0 3900 390376e6e7000000 1790")
+        waves = [
+            narrow_voice.cac([service], 2400, damage=False),
+            narrow_voice.cac([service], 2400, damage=True),
+            clear_pkt,
+            enc_pkt,
+        ]
+        return (
+            48_000,
+            20_000,
+            waves,
+            [
+                b"\x07" + service.ljust(18, b"\0") + bytes.fromhex("04ffe0"),
+                header,
+                header + blocks,
+                None,
+            ],
+        )
     if mode == "fusion-data":
         # VD2 frame 1 carries the invented source name. An isolated FICH without a
         # checked DCH is not enough. The retained DCH includes whitening and CRC.
@@ -496,9 +603,15 @@ def _clear_frame_capture(mode):
         "vdl2",
         "enocean",
         "lora",
+        "lorawan",
         "mode-s",
         "uat",
         "e9ca",
+        "fsk-24100",
+        "fsk-9600-crc8",
+        "manchester-15625-crc10",
+        "manchester-16000-crc8",
+        "qam-10000",
         "nxdn-data",
         "fusion-data",
     ],
@@ -507,6 +620,9 @@ def test_clear_frame_roundtrip(mode, postgres, tmp_path, monkeypatch, capsys):
     pg, dsn = postgres
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    if mode == "vdl2":
+        monkeypatch.setenv("PATH", str(tmp_path))
+        monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(tmp_path / "missing"))
     rate, width, waves, expected = _clear_frame_capture(mode)
     aviation = mode in ("mode-s", "uat")
     pad = rate // (1000 if aviation else 20)
@@ -535,14 +651,15 @@ def test_clear_frame_roundtrip(mode, postgres, tmp_path, monkeypatch, capsys):
         assert cli.main(summary_cmd) == cli.USAGE
         assert "private channel output requires --retain" in capsys.readouterr().err
         assert not (summary / "harvest.db").exists()
-    elif mode in ("vdl2", "mode-s", "uat", "e9ca"):
+    else:
         assert cli.main(summary_cmd) == 0
         with closing(sqlite3.connect(summary / "harvest.db")) as db:
             assert not db.execute("SELECT 1 FROM messages").fetchone()
-            # The Mode S overlay yields a row but is not an independent check.
-            if mode != "e9ca":
+            assert not db.execute("SELECT 1 FROM positions").fetchone()
+            # Mode S overlays (PI and AP) yield rows but are not independent checks.
+            if mode in ("vdl2", "mode-s", "uat"):
                 checks = db.execute("SELECT sum(passed), sum(failed) FROM packet_checks").fetchone()
-                assert checks == (1 if mode == "mode-s" else len(expected), 1)
+                assert checks == (2 if mode == "mode-s" else len(expected), 1)
     assert cli.main(["harvest", "--data", str(path.parent), *args, "--retain"]) == 0
     with closing(sqlite3.connect(path)) as db:
         local = db.execute(

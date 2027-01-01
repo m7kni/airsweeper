@@ -258,7 +258,7 @@ MODE_NOTES = {
     "vdl2": Detail(
         "VHF Data Link Mode 2",
         "Built-in demodulation, error correction and frame check",
-        "Link frames, addresses and envelope lengths; not application text",
+        "Checked clear AVLC bytes and supported applications; opaque envelopes stay link-only",
         "Real and synthetic",
     ),
     "dsc-mf": Detail(
@@ -711,7 +711,7 @@ MODE_NOTES = {
     "qam-10000": Detail(
         "10 kbaud QAM packet radio",
         "Built-in training and demodulation; check on supported QPSK frames",
-        "Lengths and frame measurements, not payload bytes",
+        "Lengths, frame measurements and checked QPSK frame bytes",
         SYNTH,
     ),
     "ffsk-3b28": Detail(

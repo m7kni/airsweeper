@@ -62,11 +62,12 @@ def test_the_length_is_measured_and_not_taken_from_the_header():
     assert "length" not in row
 
 
-def test_only_the_lengths_leave_the_reader():
+def test_only_checked_bursts_keep_frame_bytes():
     iq, _ = _scene()
     rows = [row for *_, row in read(iq, RATE, MODE)]
     measured = {"modulation", "symbol_rate", "duration_s", "offset_hz", "length", "crc_ok"}
-    assert set(rows[0]) == measured | {"data_bytes"} and rows[0]["data_bytes"] == 64
+    assert set(rows[0]) == measured | {"data_bytes", "frame_hex"} and rows[0]["data_bytes"] == 64
+    assert len(bytes.fromhex(rows[0]["frame_hex"])) == 64
     assert set(rows[1]) == measured | {"certainty"} and rows[1]["certainty"] == "measured"
 
 
@@ -79,7 +80,9 @@ def test_packet_fields_keep_checked_qam():
         "listen_fields dropped checked QAM packets"
     )
     assert [row.get("data_bytes") for _, _, row in rows] == [64, None, None, 100]
-    assert all("frame_hex" not in row for _, _, row in rows)
+    assert [
+        len(bytes.fromhex(row["frame_hex"])) if "frame_hex" in row else None for _, _, row in rows
+    ] == [64, None, None, 100]
 
 
 def test_packet_fields_keep_other_measurement_readers_measurement_only(monkeypatch):
@@ -165,6 +168,10 @@ def test_listen_keeps_checked_and_measured_bursts_apart(tmp_path, rate):
     checked, measured = _stored(store)
     assert [row["decoded"]["data_bytes"] for row in checked] == [64, 100]
     assert [row["decoded"]["certainty"] for row in measured] == ["measured"] * 2
+    assert all("frame_hex" not in row["decoded"] for row in measured)
+    with closing(sqlite3.connect(store)) as db:
+        raw = db.execute("SELECT raw FROM messages WHERE passed=1 ORDER BY utc").fetchall()
+    assert [frame.hex() for (frame,) in raw] == [row["decoded"]["frame_hex"] for row in checked]
 
 
 def test_harvest_gives_every_row_the_length_of_its_burst(tmp_path):

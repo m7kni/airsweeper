@@ -1,4 +1,9 @@
-"""KNX RF Ready clear link fields, following rtl_433 m_bus.c parse_block2."""
+"""KNX RF Ready clear link fields, EN 13757-4 format A and EN 50090-5-3.
+
+Link parsing follows rtl_433 m_bus.c parse_block2. KNX Data Secure frames
+(EN 50090-3-4, data TPCI with APCI 0x03F1) keep link headers and omit
+``frame_hex``.
+"""
 
 
 def link(data):
@@ -9,6 +14,7 @@ def link(data):
     src = data[11:13].hex()
     dst = data[13:15].hex()
     group = bool(data[15] & 128)
+    apci = (data[16] & 3) << 8 | data[17]
     fields = {
         "network": "knx-rf",
         "layout": "KNX RF Ready, EN 13757 format A",
@@ -22,7 +28,7 @@ def link(data):
         "group": group,
         "l_npci": data[15],
         "tpci": data[16] >> 2,
-        "apci": (data[16] & 3) << 8 | data[17],
+        "apci": apci,
         "header_hex": data[:18].hex(),
         "parties": [
             {"scheme": "knx-individual", "value": domain + "/" + src, "role": "sender"},
@@ -34,8 +40,12 @@ def link(data):
             {"scheme": "knx-serial-or-domain", "value": domain, "role": "network"},
         ],
     }
-    # An unnumbered GroupValueRead has no value bytes. A checked link does
-    # not make any other application data safe to retain.
-    if group and len(data) == 18 and data[16:18] == b"\0\0":
-        fields["frame_hex"] = fields["header_hex"]
+    # EN 50090-3-4: never replay the S-A_Data marker, even on a malformed TPCI.
+    if apci == 0x03F1:
+        if not (data[16] & 0x80) and len(data) >= 25:
+            fields["security_control"] = data[18]
+            fields["sequence_number"] = int.from_bytes(data[19:25], "big")
+    elif not (group and apci == 0 and len(data) != 18):
+        # A GroupValueRead has no value bytes. An overlong one is ambiguous.
+        fields["frame_hex"] = data.hex()
     return fields

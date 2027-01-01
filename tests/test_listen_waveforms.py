@@ -349,6 +349,8 @@ def test_homematic_ip_needs_a_checked_header_and_a_recent_matching_pair():
     rows = [row for _, check, row in listen_fields.packets(iq, 240000, "e9ca") if check]
     assert [r.get("type") for r in rows] == [None, "Homematic IP", "Homematic IP", None, None, None]
     assert rows[1]["body_encrypted"] is True and "body_encrypted" not in rows[2]
+    assert rows[-1].keys() - rows[1].keys() == {"frame_hex", "body_hex", "check_hex"}
+    assert "frame_hex" in rows[2]
     assert rows[1].keys() - rows[-1].keys() == {"type", "body_encrypted"}
     assert rows[2].keys() - rows[0].keys() == {"type"}
 

@@ -1,12 +1,13 @@
 """IEEE 802.15.4-2015 sections 7.2 and 9, after the SUN-FSK FCS passes.
 
 Wi-SUN header IE and UTT fields follow Wireshark packet-wisun.c.
-Only addressing, auxiliary security and header elements are visible here.
+Unsecured checked MAC frames keep their bytes in ``frame_hex``; frames with
+the Security Enabled bit set keep only parsed MAC headers and omit ``frame_hex``.
 """
 
 
 def header(psdu: bytes) -> dict:
-    """Read checked MAC headers and replay bytes for a legacy immediate ACK only."""
+    """Read checked MAC headers, keeping ``frame_hex`` only when Security Enabled is clear."""
     try:
         return _read(psdu[:-2])
     except ValueError:
@@ -115,8 +116,7 @@ def _read(data):
                 }
         mac["header_ie_ids"] = elements
     result["header_hex"] = data[:pos].hex()
-    # The legacy immediate ACK consists only of control and sequence. An
-    # unsecured data frame may still carry private or opaque application bytes.
-    if immediate_ack:
-        result["frame_hex"] = result["header_hex"]
+    # Keep checked MAC frame bytes (without FCS) when Security Enabled is clear.
+    if not (control & 8):
+        result["frame_hex"] = data.hex()
     return result
