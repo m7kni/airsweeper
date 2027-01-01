@@ -1,5 +1,7 @@
 """Search sync for invented checked pages replayed from a retained word list."""
 
+from datetime import UTC, datetime, timedelta
+
 from airsweeper import cli, listen_fields, listen_paging_batch, listen_store
 from tests.test_paging_batch import MODE, PAGES, invented_iq, invented_words
 
@@ -14,8 +16,8 @@ def test_paging_batch_replay_projects_standard_documents_and_parties(postgres, t
     assert "pages" in batch, "checked batch must expose completed pages"
     pages = listen_paging_batch.assemble_words(batch["words"], sync_errors=batch["sync_errors"])
     assert pages == batch["pages"]
+    base = datetime(2025, 1, 1, tzinfo=UTC)
     common = {
-        "utc": "2025-01-01T00:00:00Z",
         "frequency_hz": 200_000_000,
         "decoder": "packet-pocsag-512-batch",
         "decoder_version": listen_paging_batch.VERSION,
@@ -33,11 +35,13 @@ def test_paging_batch_replay_projects_standard_documents_and_parties(postgres, t
                     dict(
                         common,
                         mode="pocsag",
-                        sample_offset=round(at * 48000) + (1 + page["words"][0]["index"]) * 3000,
+                        sample_offset=round(delay * 48000),
+                        utc=(base + timedelta(seconds=delay)).isoformat(),
                         decoded=page,
                     ),
                 )
                 for page in pages
+                for delay in [at + (1 + page["words"][0]["index"]) / 16]
             ],
             {"path": "invented-pages", "uid": "invented-pages"},
         )
@@ -73,6 +77,7 @@ def test_paging_batch_replay_projects_standard_documents_and_parties(postgres, t
                         common,
                         mode="pocsag",
                         decoder="packet-pocsag",
+                        utc=(base + timedelta(days=1, seconds=delay)).isoformat(),
                         check=check,
                         passed=bool(check),
                         sample_offset=round(delay * 48000),
