@@ -342,10 +342,13 @@ def signalling(data, mode):
             short = frame[at : at + 12]
             long = frame[at : at + 24] if at + 24 <= len(frame) else None
             if kind in (0x65, 0x1F):
-                if long is not None and _checked(long):
-                    packet, at = long, at + 24
-                elif _checked(short):
+                # A checked 12-byte packet ends at the frame's packet boundary. Two
+                # adjacent checked packets also satisfy the 24-byte Fletcher sum, so
+                # prefer the short packet before treating the bytes as a long one.
+                if _checked(short):
                     packet, at = short, at + 12
+                elif long is not None and _checked(long):
+                    packet, at = long, at + 24
                 else:
                     at += 24 if long is not None and kind == 0x65 else 12
                     continue

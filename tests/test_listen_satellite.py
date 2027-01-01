@@ -461,6 +461,78 @@ def test_orbcomm_ephemeris_and_gateway():
     assert not list(signalling(damaged.ljust(600, b"\x00"), "orbcomm"))
 
 
+def _orbcomm_message(text):
+    packet = bytearray(12)
+    packet[0] = 0x1A
+    packet[1] = 7
+    packet[2] = 0x80
+    packet[3:10] = text.encode().ljust(7, b" ")
+    return _orbcomm_checked(packet)
+
+
+def test_orbcomm_short_ephemeris_keeps_following_message():
+    from airsweeper.listen_space import signalling
+
+    x_km, y_km, z_km, seconds = 1000.0, 2000.0, 3000.0, 123
+
+    def q(value):
+        return round(value * 64) & 0xFFFFF
+
+    packed = q(x_km) | (q(y_km) << 20) | (q(z_km) << 40) | ((seconds & 0xFFF) << 60)
+    short = bytearray(12)
+    short[0] = 0x1F
+    short[1:10] = packed.to_bytes(9, "little")
+    ephemeris = _orbcomm_checked(short)
+    message = _orbcomm_message("EXAMPLE")
+
+    frame = (ephemeris + message).ljust(600, b"\x00")
+    rows = list(signalling(frame, "orbcomm"))
+    assert [row["variant"] for row in rows] == ["ephemeris", "message"]
+    eph, msg = rows
+    assert eph["frame_hex"] == ephemeris.hex()
+    assert (eph["x_km"], eph["y_km"], eph["z_km"], eph["seconds"]) == (
+        x_km,
+        y_km,
+        z_km,
+        seconds,
+    )
+    assert "week" not in eph and "satellite" not in eph
+    assert msg["frame_hex"] == message.hex()
+    assert msg["text"] == "EXAMPLE"
+
+
+def test_orbcomm_long_ephemeris_stays_one_packet():
+    from airsweeper.listen_space import signalling
+
+    satellite, week, time_of_week = 5, 300, 123456
+    values = [100000, 200000, 300000, 400000, 500000, 600000]
+    packed = "".join(f"{value:020b}" for value in values)
+    reversed_packet = (
+        bytes((0x1F, satellite))
+        + week.to_bytes(2, "big")
+        + time_of_week.to_bytes(3, "big")
+        + bytes(int(packed[index : index + 8], 2) for index in range(0, 120, 8))
+    )
+    packet = bytearray(24)
+    packet[0] = reversed_packet[0]
+    packet[1] = reversed_packet[1]
+    packet[2:22] = reversed_packet[2:22][::-1]
+    long_packet = _orbcomm_checked(packet)
+    message = _orbcomm_message("AFTER")
+    frame = (long_packet + message).ljust(600, b"\x00")
+
+    rows = list(signalling(frame, "orbcomm"))
+    assert [row["variant"] for row in rows] == ["ephemeris", "message"]
+    ephemeris, msg = rows
+    assert ephemeris["frame_hex"] == long_packet.hex()
+    assert ephemeris["satellite"] == satellite
+    assert ephemeris["week"] == week
+    assert ephemeris["time_of_week"] == time_of_week
+    assert "seconds" not in ephemeris
+    assert msg["frame_hex"] == message.hex()
+    assert msg["text"] == "AFTER"
+
+
 def test_iridium_clear_messaging_and_system_info(tmp_path, monkeypatch):
     import json
 
