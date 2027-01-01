@@ -20,6 +20,14 @@ Choose a timed phrase to hear it again. **Edit transcript** keeps your correctio
 
 To compare receivers, choose **Play** beside a reception. **Switch reception** keeps your place in the call. **Prefer** changes which copy the conversation uses. Under **Audio controls**, use **Loop this call**, **Download MP3** or the link to the current moment. Only share the link with someone who should have access to the viewer. Audio filters and volume apply in this browser, not to the stored sound. Long files play without the waveform or silence skipping.
 
+## Filter calls by recorded evidence
+
+In **Calls**, open **Filters**, then **Call evidence**. Enter an exact **CTCSS tone (Hz)** or **DCS code**, keeping any leading zero in the code. **Minimum audio peak (dBFS)** includes the value you enter and leaves out calls without a recorded peak. Choose **Apply call evidence**. To clear a condition, remove its filter chip.
+
+**DMR privacy evidence** appears only when the current filters can include DMR. Choosing a value leaves only DMR calls with that evidence. The label reports what was observed, not whether the call is clear, encrypted or playable. Use **Encrypted** for the encryption filter. Hiding the DMR control does not clear a condition carried by a link. Remove its chip if it no longer fits the scope you want.
+
+Badges show observations the viewer can disclose. No badge does not prove that a tone, code or other evidence was absent. On a conversation card, **Matching call evidence** describes one matching call, not the whole conversation. Open the card to see the other calls separately.
+
 ## Catch up on calls
 
 Choose **Play all** in **Calls** or **Following**. **Hold** keeps the same group or channel. **Avoid** leaves it out for the time you choose. **Clear scanner choices** removes both restrictions. These choices and the **Played** marks belong to this tab. Hearing a call does not mark it as seen for anyone else.

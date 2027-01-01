@@ -6,7 +6,7 @@ reader: operator
 
 # Decode a paging clip again
 
-Set up an [edit connection](edits-and-backup.md) and a [clip folder](files.md). Run `airsweeper viewer migrate` before starting the viewer. Wait for the worker to catalogue the clips. No decode or new listen starts automatically.
+Set up an [edit connection and viewer tables](edits-and-backup.md#set-it-up) and a [clip folder](files.md). Start the viewer and wait for the worker to catalogue the clips. No decode or new listen starts automatically.
 
 By default, reading a clip again is only available when the viewer listens on loopback. To enable it in a container that listens on all interfaces, set `AIRSWEEPER_ALLOW_REDECODE=true` in the viewer container's environment. Only do this if everyone who can reach the viewer is trusted. The viewer has no login, and anyone who can reach it can request new readings and see their results. Set `AIRSWEEPER_ALLOW_REDECODE=false` to turn it off even on loopback. An edit connection is required either way.
 

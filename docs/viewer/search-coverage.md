@@ -66,7 +66,7 @@ Meaning search is off by default. Exact and fuzzy searches work without it. Use 
     GRANT UPDATE ON radio.embedding_control TO viewer_edit;
     ```
 
-4. Set `embedding_file = "embedding.json"` under `[viewer]`, beside `read_dsn_file` and `edit_dsn_file`. The path starts at the folder of the viewer configuration. Run `airsweeper viewer migrate --config viewer.toml`, then restart the viewer and its worker. Let the worker recount the recordings. Earlier simulation settings give no permission to send.
+4. Set `embedding_file = "embedding.json"` under `[viewer]`, beside `read_dsn_file` and `edit_dsn_file`. The path starts at the folder of the viewer configuration. Check that the [viewer tables are current](edits-and-backup.md#set-it-up), then restart the viewer and its worker. Let the worker recount the recordings. Earlier simulation settings give no permission to send.
 
 ## Choose what to send
 
