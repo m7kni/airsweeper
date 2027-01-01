@@ -1,5 +1,6 @@
 """Exercise UAT from invented RF through the private packet adapter."""
 
+import csv
 import json
 import sqlite3
 from contextlib import closing
@@ -129,6 +130,7 @@ def test_fis_b_product_413_decodes_dlac_text_through_private_store(tmp_path):
     ((_, check, fields),) = listen_uat.read(ground_frame(frame), RATE, "uat")
     assert check == "Reed-Solomon"
     assert fields["frame_hex"] == frame.hex()
+    assert fields["text"] == text
     assert fields["products"] == [{"product_id": 413, "segmented": False, "text": text}]
     write_scene(tmp_path / "recordings", "invented", ground_frame(frame), 978_000_000, RATE)
     db = tmp_path / "result.db"
@@ -151,9 +153,33 @@ def test_fis_b_product_413_decodes_dlac_text_through_private_store(tmp_path):
         == 0
     )
     with closing(sqlite3.connect(db)) as connection:
-        [(stored, raw)] = connection.execute("SELECT fields,raw FROM messages").fetchall()
+        [(stored, stored_text, raw)] = connection.execute(
+            "SELECT fields,text,raw FROM messages"
+        ).fetchall()
     assert json.loads(stored)["decoded"]["products"][0]["text"] == text
+    assert json.loads(stored)["decoded"]["text"] == text
+    assert stored_text == text
     assert raw == frame
+    out = tmp_path / "text.csv"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "query",
+                "--database",
+                str(db),
+                "--text",
+                "METAR TEST",
+                "--format",
+                "csv",
+                "--output",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    with out.open() as handle:
+        assert [row["text"] for row in csv.DictReader(handle)] == [text]
 
 
 def test_fis_b_segmented_and_reserved_keep_frame_hex():

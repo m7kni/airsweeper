@@ -41,12 +41,14 @@ def _odd(text: str) -> bytes:
     return bytes(ord(char) | (0x80 if ord(char).bit_count() % 2 == 0 else 0) for char in text)
 
 
-def _acars_payload(text: str, *, label="B6", registration="TEST1A", block="1", more=False) -> bytes:
+def _acars_payload(
+    text: str, *, label="B6", registration="TEST1A", block="1", more=False, ack="\x15"
+) -> bytes:
     header = (
         b"\xff\xff\x01"
         + _odd("2")
         + _odd(registration.ljust(7))
-        + _odd("\x15")
+        + _odd(ack)
         + _odd(label)
         + _odd(block)
         + b"\x02"
@@ -304,6 +306,33 @@ def test_aero_acars_and_adsc_persist_through_listen_cli(tmp_path, monkeypatch):
     assert last["altitude_m"] == pytest.approx(121.92)
     assert last["parties"] == [{"role": "receiver", "scheme": "registration", "value": "TEST1A"}]
     assert positions == [("aero", -0.5, 0.25)]
+
+
+def test_aero_ack_control_character_is_decoded(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    text = "TEST.ADS.TEST01"
+    payload = _acars_payload(text, ack="\x06")
+    assert payload[11] == 0x86
+    units = _user_data_units(payload)
+    (tmp_path / "units.frm").write_bytes(b"".join(units))
+    adsc = {"err": False, "tags": [{"basic_report": {"lat": -0.5, "lon": 0.25, "alt": 400}}]}
+    envelope = {
+        "msg_type": "adsc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "adsc": adsc,
+    }
+    _install_helper(tmp_path, "B6", text, {"arinc622": envelope})
+    rows = list(listen_aero.parse_output(tmp_path))
+    assert len(rows) == len(units)
+    last = rows[-1]
+    assert last["ack"] == "^"
+    assert last["registration"] == "TEST1A"
+    assert last["label"] == "B6" and last["block_id"] == "1"
+    assert last["text"] == text
+    assert last["application"] == "adsc"
+    assert last["arinc622"] == envelope
 
 
 def test_aero_cpdlc_application_is_retained(tmp_path, monkeypatch):

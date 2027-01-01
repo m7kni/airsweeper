@@ -354,6 +354,7 @@ def test_clear_aviation_uat_uplink_keeps_bytes_and_decodes_product_text(has_fix)
         "variant": "fis-b",
         "slot_id": 7,
         "products": [{"product_id": 413, "segmented": False, "text": "*<"}],
+        "text": "*<",
         "frame_hex": frame.hex(),
     }
     if has_fix:
