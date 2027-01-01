@@ -11,7 +11,7 @@ import { watchChanges } from "../core/events.js";
 import { count } from "../core/format.js";
 import { roleHeading, statusName } from "../core/names.js";
 import { button, field } from "../core/parts.js";
-import { many, question } from "../core/results.js";
+import { freezeMatches, many } from "../core/results.js";
 
 const KEY = "airsweeper-export:"; // and the id. One key for each, so that tabs do not overwrite each other
 const PAUSE = 1000;
@@ -234,7 +234,7 @@ async function start(target, fixed, format) {
   if (target.items) given = { items: target.items.map(({ key, rec }) => ({ key, recording: rec })) };
   else {
     if (!fixed.list) {
-      const list = await send("POST", target.freeze || "/search/freeze", { ...question(target.address.filters), marker: target.marker });
+      const list = await freezeMatches(target);
       fixed.list = list;
       if (list.items !== target.count) {
         const now = target.count === null ? `There are ${many(list.items, ["match", "matches"])}.` : `This list now has ${items(list.items)}, and not ${count(target.count)}.`;

@@ -106,6 +106,15 @@ _OPTIONS = {
 }
 _DAY = S | {"format": "date"}
 _ROWS = arr(ref("CoverageRow"))
+_SPEECH_QUEUE = obj(
+    state=enum("current", "too_large", "unavailable"),
+    models=arr(obj(model=S, done=I, waiting=I, no_speech=I, failed=I, not_allowed=I)),
+) | {
+    "description": "Current work units per registered shared speech model, not word index "
+    "coverage. Copies form one unit unless kept separate. Waiting includes retryable failures "
+    "and missing copies. Not allowed includes audible calls not yet eligible for work. "
+    "No totals are available when the copy is too large, required tables are missing, or no shared models are registered."
+}
 _QUOTE = S | {"description": "Pass the current preview quote unchanged to meaning/index."}
 _STAMP = nullable(S) | {"description": "Database timestamp with offset, or null if unknown."}
 _DOCUMENT_MATCHES = obj(possible=I, matched=I, percent=nullable(N))
@@ -498,24 +507,14 @@ OPERATIONS = {
                 "recordings": I,
                 "counted": I,
                 "failures": I,
-                "speech_queue": obj(
-                    state=enum("current", "too_large", "unavailable"),
-                    models=arr(
-                        obj(model=S, done=I, waiting=I, no_speech=I, failed=I, not_allowed=I)
-                    ),
-                )
-                | {
-                    "description": "Current work units per registered shared speech model, not word index "
-                    "coverage. Copies form one unit unless kept separate. Waiting includes retryable failures "
-                    "and missing copies. Not allowed includes audible calls not yet eligible for work. "
-                    "No totals are available when the copy is too large or no shared models are registered."
-                },
+                "speech_queue": _SPEECH_QUEUE,
             },
         ),
         query={"after": AFTER},
         description="Follow preview.after until it is null before using the quote to index text. "
         "Document-hash checks are on the first response only. Sampled counts cover only the checked rows.",
     ),
+    "GET /coverage/speech": op(_SPEECH_QUEUE),
     "GET /coverage/gaps": op(
         either(
             obj(loading={"const": True}),

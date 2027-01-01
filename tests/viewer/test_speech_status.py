@@ -8,12 +8,12 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 from starlette.testclient import TestClient
 
-from airsweeper import listen_conversations
+from airsweeper import listen_conversations, listen_search
 from airsweeper.listen import transcript_queue
 from airsweeper.viewer import create_app
 from tests.viewer import data
 from tests.viewer.contract import _exact
-from tests.viewer.data import calls
+from tests.viewer.data import calls, servers
 from tests.viewer.test_app import settings
 from tests.viewer.test_edits import EVENT_READS, World, world
 from tests.viewer.test_refresh import catch_up, load
@@ -23,6 +23,18 @@ pytest_plugins = ["tests.test_listen_search"]
 
 AIR = "atc-whisper"
 GENERAL = "cohere-transcribe-2"
+PROGRESS = "/api/v1/coverage/speech"
+
+
+def test_speech_progress_loader_only(postgres, tmp_path: Path) -> None:
+    pg, dsn = postgres
+    listen_search.initialise(pg)
+    transcript_queue.register(pg, "invented")
+    config = settings(tmp_path, dsn=servers.reader(pg, dsn.read_text()))
+    with TestClient(create_app(config), "http://localhost") as client:
+        reply = client.get(PROGRESS)
+        assert reply.status_code == 200, "Speech progress must load without viewer tables"
+        assert reply.json() == {"state": "unavailable", "models": []}
 
 
 def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
@@ -161,7 +173,15 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
         "schema"
     ]
     validator = Draft202012Validator(document).evolve(schema=schema["properties"]["speech_queue"])
-    validator.validate(report()["speech_queue"])
+    current = report()["speech_queue"]
+    validator.validate(current)
+    progress = client.get(PROGRESS)
+    assert progress.status_code == 200
+    assert progress.json() == current
+    progress_schema = document["paths"][PROGRESS]["get"]["responses"]["200"]["content"][
+        "application/json"
+    ]["schema"]
+    Draft202012Validator(document).evolve(schema=progress_schema).validate(progress.json())
 
     from airsweeper.viewer import speech_status
 
@@ -181,6 +201,7 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
     too_large = report()["speech_queue"]
     assert too_large == {"state": "too_large", "models": []}
     validator.validate(too_large)
+    assert client.get(PROGRESS).json() == too_large
 
     async def bounded(conn):
         before = await (await conn.execute(EVENT_READS)).fetchone()

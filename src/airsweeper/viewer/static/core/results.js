@@ -24,7 +24,7 @@
 // A row opens its item through core/rows.js, as {key, rec}. The detail panel follows the address.
 import { actionButtons } from "./actions.js";
 import { change, link } from "./address.js";
-import { ApiError, get } from "./api.js";
+import { ApiError, get, send } from "./api.js";
 import { edit } from "./dialog.js";
 import { h, styles } from "./dom.js";
 import { editEvents } from "./editing.js";
@@ -226,7 +226,14 @@ const ITEMS = {
   row: (row, extra) => asRow(row, extra), title: (row) => title(row), picks: (row) => [{ key: row.key, rec: row.recording }],
 };
 
-export const firstPage = (filters, signal, { path, sort } = ITEMS) => get(path, { ...question(filters), sort, limit: PAGE }, signal);
+export const firstPage = (filters, signal, { path, sort, ask = question } = ITEMS) =>
+  get(path, { ...ask(filters), sort, limit: PAGE }, signal);
+
+/** Freeze the displayed query, not a Search approximation of a specialised worklist. */
+export const freezeMatches = (target) => target.freezeMatches ? target.freezeMatches() :
+  send("POST", target.freeze || "/search/freeze", { ...question(target.address.filters), marker: target.marker });
+
+export const callWorkRows = (path) => ({ ...ITEMS, path, freeze: `${path}/freeze`, one: ONE.call });
 
 const titles = new Map(); // the plain names of types, as the service gave them
 const typeName = (type) => titles.get(type) || type;
@@ -381,13 +388,15 @@ const COUNTS = (one, items = (n) => many(n, one)) => ({
  * of: what the list holds, such as conversations. Without it, items.
  * decorate(element, items): add an indicator to a new row. pauseArrivals(): defer polling.
  * sort: the order to pass to this list's page endpoint, if it offers a choice.
+ * scope: a worklist that owns its request, response check, freeze body and matching playback.
  *
  * Call pause() from the screen's leave() and resume() from its resume(). A list that was thrown away
  * stops on its own.
  */
 export function resultList(ctx, { fixed = {}, first, open, refused, answered, of = ITEMS, endpoint = of.path, grid, decorate, pauseArrivals,
-  sort = ctx.address.screen === "search" ? ctx.address.sort : undefined } = {}) {
+  sort = ctx.address.screen === "search" ? ctx.address.sort : undefined, scope } = {}) {
   styles("screens/search.css");
+  const ask = scope?.ask || question;
   const counts = COUNTS(of.one);
   const callList = ctx.address.screen === "calls";
   const address = change(ctx.address, { item: undefined, filters: fixed });
@@ -400,13 +409,13 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   const notes = h("div");
   const total = h("b", { class: "count", role: "status" });
   const hidden = h("span", { class: "hidden-count" });
-  const historical = callList && h("span", { class: "historical-count quiet small", role: "status" });
+  const historical = callList && !scope && h("span", { class: "historical-count quiet small", role: "status" });
   const news = h("span", { class: "news", role: "status" });
   const all = check("", { on: { change: (event) => pickAll(event.target.checked) }, "data-name": "select all" });
   const acts = h("div", { class: "with", role: "group", "aria-label": "Do something with the items", hidden: true });
   const bar = h("div", { class: "rbar" },
     h("div", { class: "rline" }, total, hidden, historical,
-      ctx.address.screen !== "search" && anchor("Open in Search", toSearch(), { cls: "btn small" })),
+      !scope && ctx.address.screen !== "search" && anchor("Open in Search", toSearch(), { cls: "btn small" })),
     h("div", { class: "rline" }, all, news), acts);
   const columns = grid && [...grid.columns, { label: "Select", cell: pickBox }];
   const list = grid ? table({ label: grid.label, columns, rows: [] }) : itemList([]);
@@ -460,7 +469,8 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
         const others = (now) => (now[name] || []).filter((one) => one !== value);
         const exact = name === "freq" && /^\d+(~\d+)?$/.test(value) && frequency(value);
         const write = (centre, tolerance) => show((now) => ({ ...now, freq: [...others(now), `${centre}~${tolerance}`] }));
-        return pill(describe(name, value), () => show((now) => ({ ...now, [name]: others(now) })), exact && (() => editFrequency(exact, write)));
+        const label = name === "speech" && scope ? scope.label(value) : describe(name, value);
+        return pill(label, () => show((now) => ({ ...now, [name]: others(now) })), exact && (() => editFrequency(exact, write)));
       }));
     const each = [...typed, ...set];
     redraw(() => chips.replaceChildren(...each, ...(each.length ? [button("Clear all", () => show(() => ({})), { cls: "link" })] : [])));
@@ -540,6 +550,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       button("Count again", () => { run[name] = { state: "pending" }; tally(); }, { cls: "link", name: `count again: ${name}`, aria });
     redraw(() => total.replaceChildren(...[counts[state](progress), again("count")].flat().filter(Boolean)));
     total.dataset.state = run.reply?.preview ? "preview" : state;
+    if (scope) { drawPicks(); return; }
     const left = callList ? run.omitted : run.routine;
     const words = left.count > 0 && left.state in counts && left.state !== "failed" && left.state !== "pending";
     const more = left.state === "at least" ? "+" : "";
@@ -573,8 +584,17 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       return { items: [...unique.values()], count: unique.size, address };
     }
     // Only a list of items knows how many items all its matches are.
-    const known = of === ITEMS && run.count.state === "exact";
-    return { items: null, count: known ? run.count.count : null, address, marker: run.reply?.marker, freeze: of.freeze };
+    const known = (of === ITEMS || scope?.view === "rows") && run.count.state === "exact";
+    const marker = run.reply?.marker;
+    const listed = run;
+    const freezeMatches = scope && marker && (async () => {
+      try { return await send("POST", of.freeze, scope.freeze(filters, marker)); }
+      catch (error) {
+        if (run === listed && !ctx.signal.aborted) abandon(error);
+        throw error;
+      }
+    });
+    return { items: null, count: known ? run.count.count : null, address, marker, freeze: of.freeze, freezeMatches };
   }
 
   function drawPicks() {
@@ -596,6 +616,12 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     if (given.items) {
       const items = given.items.filter((item) => playable.has(item));
       targets.queue = items.length ? { ...given, items, count: items.length } : null;
+      if (scope) targets.listening = items.length ? { ...targets.queue, playable: true } : null;
+    }
+    if (scope) {
+      // None of these targets can express a speech selector with its current marker.
+      Object.assign(targets, { map: null, rule: null, follow: null, alert: null });
+      if (!given.items) targets.listening = null;
     }
     // Relevance-ranked groups are not the ordinary search freeze target.
     const buttons = run.shown && (!of.page || given.items) ? actionButtons(given, { targets }) : [];
@@ -660,6 +686,8 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     const why = run.empty || (run.behind || run.loading ? "indexing" : "no_matches");
     const again = button("Check again", reload, { cls: "main" });
     const clear = button("Clear all filters", () => show(() => ({})));
+    if (scope) return message("empty", { title: "No calls matched this speech worklist",
+      text: "Try another transcript state or remove a filter.", actions: [again, clear] });
     // Use the last recording allowed by this search. Before 08:00 it belongs
     // to the previous evening, even on a day when the clocks change.
     const last = run.reply.last_recorded;
@@ -712,7 +740,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   function trouble(error) {
     const known = error.retry !== undefined; // an ApiError, whose sentence is meant for the reader
     if (error.code === "list_expired") {
-      return message("error", { title: "This list has expired", text: "The viewer was started again meanwhile.", actions: [button("Load the list again", reload, { cls: "main" })] });
+      return message("error", { title: "This list has expired", text: scope ? "The speech worklist changed." : "The viewer was started again meanwhile.", actions: [button("Load the list again", reload, { cls: "main" })] });
     }
     if (error.suggest) {
       const { from, to: end } = error.suggest;
@@ -725,6 +753,24 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   }
 
   const drawFoot = () => redraw(() => foot.replaceChildren(footer()));
+
+  /** Don't leave an old total or an actionable selection above a rejected worklist. */
+  function abandon(error) {
+    if (!scope || !["list_expired", "speech_too_large", "speech_unavailable"].includes(error.code)) return false;
+    pause();
+    picks.clear();
+    restoring = undefined;
+    lost = false;
+    run = { ...begin(), trouble: error };
+    rows.replaceChildren();
+    news.replaceChildren();
+    notes.replaceChildren();
+    bar.hidden = true;
+    total.textContent = "";
+    node.removeAttribute("aria-busy");
+    drawFoot();
+    return true;
+  }
 
   function took(reply) {
     if (!run.reply) {
@@ -741,12 +787,12 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     }
     const made = reply.items.map((row) => grid
       ? tableRow(row, columns, { key: row.key, rec: row.recording })
-      : of.row(row, { before: pickBox(row) }));
-    if (decorate) made.forEach((element, i) => decorate(element, of.picks(reply.items[i])));
+      : of.row(row, { before: pickBox(row), ...(scope && { after: scope.play(row) }) }));
+    if (decorate) made.forEach((element, i) => decorate(element, of.picks(reply.items[i]), reply.items[i]));
     rows.append(...made);
     if (run.asked && made.length) made[0].querySelector("[data-open]").focus({ preventScroll: true });
     if (made.length) run.asked = false;
-    Object.assign(run, { shown: run.shown + made.length, after: reply.after, back: reply.searched_back_to, loading: reply.loading, empty: run.empty || reply.empty });
+    Object.assign(run, { shown: run.shown + made.length, after: reply.after, back: reply.searched_back_to, loading: !scope && reply.loading, empty: run.empty || reply.empty });
     run.behind ||= reply.indexing;
     // At the end the list itself is the count.
     if (run.after === null || of.page) run.count = { state: run.after ? "at least" : run.behind ? "stale" : "exact", count: run.shown };
@@ -767,15 +813,15 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
         first = undefined;
         const { reply: known, after } = run;
         const reply = await (of.page ? of.page(early, after, signal) : early || (known
-          ? get(endpoint, { ...question(filters), sort, after, limit: run.want - run.shown }, signal)
-          : firstPage(filters, signal, { path: endpoint, sort })));
+          ? get(endpoint, { ...ask(filters), sort, after, limit: run.want - run.shown }, signal)
+          : firstPage(filters, signal, { path: endpoint, sort, ask })));
         if (signal.aborted) return;
-        took(reply);
+        took(scope ? scope.check(reply, known?.marker) : reply);
         if (!known) answered?.(reply, signal);
         if (run.shown) tally();
       }
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted || abandon(error)) return;
       if (error.retry === undefined) console.error(error);
       run.trouble = error;
       node.removeAttribute("aria-busy");
@@ -800,6 +846,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     if (of.page) return;
     drawCounts();
     reckon("count");
+    if (scope) return;
     reckon(callList ? "omitted" : "routine");
     if (callList) reckon("historical");
   }
@@ -817,9 +864,9 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     while (waits()) {
       let found;
       try {
-        found = await get(name === "count" ? `${of.path}/count` : "/search/count", { ...question(asked), ...extra, after: run[name].after, marker: run.reply.marker }, mine.signal);
+        found = await get(name === "count" ? `${of.path}/count` : "/search/count", { ...ask(asked), ...extra, after: run[name].after, marker: run.reply.marker }, mine.signal);
       } catch (error) {
-        if (mine.signal.aborted) return;
+        if (mine.signal.aborted || abandon(error)) return;
         if (error.retry === undefined) console.error(error);
         found = { state: "failed" };
         if (waits() && error.code === "list_expired") {
@@ -852,10 +899,10 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       }
       let words = run.news;
       try {
-        const { count: n, state } = await get(`${of.path}/arrivals`, { ...question(filters), marker: run.reply.marker }, mine.signal);
+        const { count: n, state } = await get(`${of.path}/arrivals`, { ...ask(filters), marker: run.reply.marker }, mine.signal);
         if (n) words = state === "exact" ? many(n, of.fresh) : `${count(n)}+ ${of.fresh[1]}`;
       } catch (error) {
-        if (mine.signal.aborted) return;
+        if (mine.signal.aborted || abandon(error)) return;
         if (error.code === "list_expired") words = "This list is from before a restart";
         // Anything else may be over the next time.
       }
@@ -914,5 +961,5 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   }, { signal: ctx.signal });
   ctx.signal.addEventListener("abort", pause);
   reload();
-  return { node, pause, resume, reload };
+  return { node, pause, resume, reload, marker: () => run.reply?.marker, abandon };
 }
