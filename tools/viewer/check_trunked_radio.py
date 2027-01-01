@@ -153,12 +153,20 @@ def exercise(page: Page, viewer: Viewer, keys_only: bool) -> None:
     until(page, "key => window.starts[0]?.[0] === key", arg=clear)
     close_player(page)
 
+    counts = page.get_by_role("group", name="Activity counts")
+    expect(counts).to_be_visible()
+    press(counts.get_by_role("link", name=re.compile(r"^Grant \(\d+\)$")))
+    expect(activity.get_by_role("row").filter(has_text="Grant").first).to_be_visible()
+    assert query(page)["activity"] == ["grant"]
+    expect(activity.get_by_role("row").filter(has_text="Call")).to_have_count(0)
+
     press(quick.get_by_role("link", name="Voice calls", exact=True))
     expect(quick.get_by_role("link", name="Voice calls", exact=True)).to_have_attribute(
         "aria-current", "page"
     )
     expect(activity).to_be_visible()
     assert query(page)["kind"] == ["call"]
+    assert "activity" not in query(page) and "frame" not in query(page)
     expect(activity.get_by_role("row").filter(has_text="Call").first).to_be_visible()
     expect(activity.get_by_role("row").filter(has_text="channel grant")).to_have_count(0)
     clear_row = activity.get_by_role("row").filter(has_text="Invented radio words")
@@ -172,12 +180,13 @@ def exercise(page: Page, viewer: Viewer, keys_only: bool) -> None:
     expect(quick.get_by_role("link", name="All activity", exact=True)).to_have_attribute(
         "aria-current", "page"
     )
-    assert "kind" not in query(page)
+    assert all(name not in query(page) for name in ("kind", "activity", "frame"))
     expect(activity.get_by_role("row").filter(has_text="Opcode 3").first).to_be_visible()
     press(quick.get_by_role("link", name="Control frames", exact=True))
     frames = page.get_by_role("table", name="Frames", exact=True)
     expect(frames).to_be_visible()
     assert query(page)["tab"] == ["frames"]
+    assert all(name not in query(page) for name in ("kind", "activity", "frame"))
     for text in (
         "Opcode 3",
         "Service test service",
@@ -189,6 +198,18 @@ def exercise(page: Page, viewer: Viewer, keys_only: bool) -> None:
         "short link control",
     ):
         expect(frames).to_contain_text(text)
+
+    frame_counts = page.get_by_role("group", name="Frame type counts")
+    expect(frame_counts).to_be_visible()
+    press(frame_counts.get_by_role("link", name=re.compile(r"^channel grant \(\d+\)$")))
+    expect(frames.get_by_role("row").filter(has_text="channel grant").first).to_be_visible()
+    assert query(page)["frame"] == ["channel grant"]
+    press(quick.get_by_role("link", name="All activity", exact=True))
+    expect(activity).to_be_visible()
+    assert query(page)["tab"] == ["timeline"]
+    assert all(name not in query(page) for name in ("kind", "activity", "frame"))
+    expect(activity.get_by_role("row").filter(has_text="Opcode 3").first).to_be_visible()
+    expect(activity.get_by_role("row").filter(has_text="Call").first).to_be_visible()
 
     visit(page, viewer, address(tab="frames", **DATE))
     frames = page.get_by_role("table", name="Frames", exact=True)

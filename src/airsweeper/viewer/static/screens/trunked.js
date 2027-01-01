@@ -456,10 +456,11 @@ function activity(view, ctx, selected, href, filters) {
       const failure = h("div", { role: "alert" });
       const kind = one(filters, "kind");
       const active = selected === "frames" ? "frames" : selected === "scanner" || kind === "call" ? "calls" : "all";
+      const quickFilters = { kind: "", activity: "", frame: "" };
       const quick = h("nav", { class: "tabs trunk-quick", "aria-label": "Activity quick switch" }, [
-        ["All activity", href("timeline", { kind: "" }), active === "all"],
-        ["Voice calls", href("timeline", { kind: "call" }), active === "calls"],
-        ["Control frames", href("frames", { kind: "" }), active === "frames"],
+        ["All activity", href("timeline", quickFilters), active === "all"],
+        ["Voice calls", href("timeline", { ...quickFilters, kind: "call" }), active === "calls"],
+        ["Control frames", href("frames", quickFilters), active === "frames"],
       ].map(([text, target, current]) => h("a", { href: target, "aria-current": current && "page" }, text)));
       const audio = h("div", { class: "trunk-audio-strip", "aria-live": "polite" });
       const scoped = one(filters, "freq") || one(filters, "system");
