@@ -39,7 +39,9 @@ def _pi_header(*, checked=True):
 def test_detector_rejects_an_unchecked_pi_header():
     clear = f.dmr_header(f.LC_HEADER, f.BS_DATA)
     iq = _downlink([clear] * 6, [_pi_header(checked=False)] * 6)
-    (found,) = SYNC_READERS["dmr"](receive(iq))
+    matches = SYNC_READERS["dmr"](receive(iq))
+    assert matches is not None
+    (found,) = matches
     assert found.evidence.facts["encrypted"] is False
 
 
@@ -49,7 +51,9 @@ def test_detector_tracks_privacy_by_tdma_slot():
     reading = read_dmr(receive(iq))
     assert reading is not None
     assert reading.private_by_slot == {1: False, 2: True}
-    (found,) = SYNC_READERS["dmr"](receive(iq))
+    matches = SYNC_READERS["dmr"](receive(iq))
+    assert matches is not None
+    (found,) = matches
     assert "encrypted" not in found.evidence.facts
 
 
@@ -195,7 +199,9 @@ def test_unnumbered_decoder_event_cannot_wipe_both_slots(tmp_path):
     calls, _ = Dsd().read(tmp_path, Transmission(0, 8 * 48000, 0, "dmr"))
     voice = [call for call in calls if call.wav is not None]
     assert [call.slot for call in voice] == [1, 2]
-    assert all(call.wav.exists() and call.encrypted is None for call in voice)
+    assert all(
+        call.wav is not None and call.wav.exists() and call.encrypted is None for call in voice
+    )
     (event,) = [call for call in calls if call.encrypted]
     assert event.slot is None and event.basis == "range"
 
