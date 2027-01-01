@@ -1,7 +1,7 @@
 """Review invented candidates through the file command and the viewer."""
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from airsweeper import cli, listen_search, listen_store
 from tests.test_suggest_names import CLEAR, FIRST, MISSING, TIED, proposals
@@ -161,7 +161,7 @@ def test_filtered_queue_and_atomic_bulk_refusal(world: World) -> None:
     ]
     found = client.get(PATH, params=filters | {"subject": CHANNEL}).json()["suggestions"][0]
     (wick,) = found["candidates"]
-    assert datetime.fromisoformat(wick["imported_at"]).utcoffset().total_seconds() == 0
+    assert datetime.fromisoformat(wick["imported_at"]).utcoffset() == timedelta(0)
     background = client.get(PATH, params={"support": "context"}).json()["suggestions"]
     assert [row["subject"] for row in background] == [RADIO]
 
@@ -208,7 +208,7 @@ def test_recent_call_preview_withholds_protected_words(world: World) -> None:
     response = client.get(PATH + "/preview", params={"subject": CHANNEL})
     assert response.status_code == 200, response.text
     recent = response.json()["calls"]
-    assert recent and len(recent) <= 5
+    assert len(recent) == 5
     assert all(row["freq_hz"] == calls.CHANNEL for row in recent)
     assert [row["t"] for row in recent] == sorted((row["t"] for row in recent), reverse=True)
     assert calls.WORDS in [row["text"] for row in recent]
