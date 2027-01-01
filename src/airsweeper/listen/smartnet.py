@@ -10,8 +10,12 @@ from airsweeper.detectors import trunking as trunk
 OSW_SYMBOLS = 84
 
 
-def _party(value: int, role: str, scheme: str = "radio") -> dict:
-    return {"scheme": f"smartnet-{scheme}", "role": role, "value": str(value)}
+def _radio_party(value: int, role: str) -> dict:
+    return {"scheme": "smartnet-radio", "role": role, "value": str(value)}
+
+
+def _group_party(value: int) -> dict:
+    return {"scheme": "smartnet-group", "role": "group", "value": str(value)}
 
 
 def _adjacent(at: float, after: float) -> bool:
@@ -20,7 +24,10 @@ def _adjacent(at: float, after: float) -> bool:
 
 def _set_system(word: dict, system: int, message: str, **fields) -> None:
     word.update(
-        message=message, system=system, parties=[_party(system, "network", "system")], **fields
+        message=message,
+        system=system,
+        parties=[{"scheme": "smartnet-system", "role": "network", "value": str(system)}],
+        **fields,
     )
 
 
@@ -76,11 +83,13 @@ def _signalling(
                     message="emergency-alarm-ack",
                     source=address,
                     emergency=True,
-                    parties=[_party(address, "sender")],
+                    parties=[_radio_party(address, "sender")],
                 )
             elif not group and not target_group and target == 0x261C:
                 word.update(
-                    message="deaffiliation", source=address, parties=[_party(address, "sender")]
+                    message="deaffiliation",
+                    source=address,
+                    parties=[_radio_party(address, "sender")],
                 )
             else:
                 continue
@@ -90,7 +99,7 @@ def _signalling(
                 message="affiliation",
                 source=address,
                 talkgroup=talkgroup,
-                parties=[_party(address, "sender"), _party(talkgroup, "group", "group")],
+                parties=[_radio_party(address, "sender"), _group_party(talkgroup)],
             )
         elif (
             op == 0x308
@@ -105,7 +114,7 @@ def _signalling(
                 talkgroup=talkgroup,
                 member_group=member,
                 call_options=address & 15,
-                parties=[_party(talkgroup, "group", "group"), _party(member, "group", "group")],
+                parties=[_group_party(talkgroup), _group_party(member)],
             )
         elif command in receive_channels and address and target:
             if target_group:
@@ -117,7 +126,7 @@ def _signalling(
                     channel=command,
                     source=address,
                     talkgroup=talkgroup,
-                    parties=[_party(address, "sender"), _party(talkgroup, "group", "group")],
+                    parties=[_radio_party(address, "sender"), _group_party(talkgroup)],
                 )
             elif target >> 8 != 0x1F:  # Not a control-channel broadcast.
                 word.update(
@@ -125,7 +134,7 @@ def _signalling(
                     channel=command,
                     source=target,
                     destination=address,
-                    parties=[_party(target, "sender"), _party(address, "receiver")],
+                    parties=[_radio_party(target, "sender"), _radio_party(address, "receiver")],
                 )
             else:
                 continue
