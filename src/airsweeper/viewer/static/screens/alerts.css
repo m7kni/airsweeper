@@ -7,6 +7,7 @@
 .alerts :is(h2, p, span), .alert-editor :is(h2, p, span) { overflow-wrap: anywhere; }
 .alert-row summary { color: var(--link); cursor: pointer; }
 .alert-row details[open] > * + * { margin-top: .45rem; }
+.alert-logic > ol { list-style: decimal; padding-inline-start: 1.25rem; }
 .alert-items li { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; padding: .55rem 0; }
 .alert-items a { margin-right: auto; }
 .alert-items li + li { border-top: 1px solid var(--grid); }

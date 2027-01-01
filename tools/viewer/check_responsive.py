@@ -173,6 +173,17 @@ def exercise(page: Page, viewer: Viewer, keys_only: bool) -> None:
             details[3] <= bars[2][1][1],
             f"Mobile at {width} px: the details extend behind the player",
         )
+        fit(
+            details[3] <= bars[0][1][1],
+            f"Mobile at {width} px: the details overlap the stacked notices or exports",
+        )
+        fit(
+            panel.get_by_role("button", name="Close details").evaluate("""button => {
+                const {left, top, width, height} = button.getBoundingClientRect();
+                return button.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+            }"""),
+            f"Mobile at {width} px: the Details close button is covered",
+        )
         shot(f"stack-{width}")
 
     if keys_only:
