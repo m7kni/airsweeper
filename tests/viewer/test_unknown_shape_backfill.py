@@ -162,6 +162,26 @@ def test_unknown_shape_backfill(world: World) -> None:
     pg.execute(
         "ALTER TABLE viewer_derived.unknown_signal DROP CONSTRAINT unknown_signal_line_hz_check"
     )
+
+    # Raise the same SQLSTATE as a statement timeout without waiting for the timer.
+    pg.execute("""CREATE FUNCTION viewer_derived.cancel_shape_batch() RETURNS trigger
+        LANGUAGE plpgsql AS $$ BEGIN
+            RAISE query_canceled USING MESSAGE='invented server detail', DETAIL=NEW.key;
+        END; $$;
+        CREATE TRIGGER cancel_shape_batch BEFORE UPDATE ON viewer_derived.unknown_signal
+        FOR EACH ROW EXECUTE FUNCTION viewer_derived.cancel_shape_batch()""")
+    cancelled = run(checkpoint)
+    assert cancelled.returncode == 1 and not cancelled.stdout
+    assert "same checkpoint" in cancelled.stderr and "smaller --batch-size" in cancelled.stderr, (
+        "cancellation did not recommend the same checkpoint and smaller batch size"
+    )
+    assert not any(
+        value in cancelled.stderr
+        for value in ("invented server detail", str(checkpoint), str(world.config), *keys)
+    )
+    assert (shapes(), checkpoint.read_bytes()) == previous
+    pg.execute("DROP TRIGGER cancel_shape_batch ON viewer_derived.unknown_signal")
+
     batch(checkpoint, "--batches", "10", scanned=4, updated=2, done=True)
     assert [row[:2] for row in shapes()] == [(None, None)] * 3 + [
         (120, 32),

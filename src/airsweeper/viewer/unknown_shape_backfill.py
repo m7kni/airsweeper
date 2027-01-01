@@ -147,6 +147,12 @@ def main(argv: list[str] | None = None) -> int:
         if not settings.edit_dsn:
             raise ValueError("the viewer needs edit_dsn_file")
         result = _run(settings.edit_dsn, args.checkpoint, args.batch_size, args.batches)
+    except psycopg.errors.QueryCanceled:
+        parser.exit(
+            1,
+            "An unknown shape backfill query timed out or was cancelled. "
+            "Retry with the same checkpoint and a smaller --batch-size.\n",
+        )
     except OSError, ValueError, psycopg.Error:
         parser.exit(
             1,
