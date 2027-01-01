@@ -206,7 +206,7 @@ def gate(**changes: str) -> bool:
         "EVENT": "push",
         "PROOF": f"success:{SHA}",
         "QUICK": "skipped",
-        "TOOLS": "success",
+        "TOOLS": "skipped",
         "RESULTS": "success success success",
         "ORDINARY": "false:skipped",
         "DATABASE": "false:skipped",
@@ -215,7 +215,8 @@ def gate(**changes: str) -> bool:
         "FULL_BROWSER": "false",
         "IMAGE": "true:success",
         "BUILD": "false:skipped",
-        "BENCH": "false:skipped",
+        "BENCH": "false:skipped:skipped",
+        "BENCH_FAMILIES": "",
         "PR_METADATA": "skipped",
         "ZIZMOR": "success",
     }
@@ -262,28 +263,72 @@ def test_queue_gate() -> None:
     assert not gate(GITHUB_REF="refs/heads/other")
     assert not gate(EVENT="merge_group")
     assert not gate(EVENT="workflow_dispatch")
-    assert not gate(TOOLS="skipped")
+    assert not gate(TOOLS="success")
     assert not gate(IMAGE="false:skipped")
-    assert not gate(BENCH="true:skipped")
+    assert not gate(BENCH="true:skipped:skipped")
+    assert not gate(BENCH="true:skipped:success", BENCH_FAMILIES="lora")
     assert not gate(QUICK="failure")
     assert not gate(QUICK="cancelled")
     assert not gate(QUICK="success")
 
 
 def test_full_gate() -> None:
-    full = dict.fromkeys(["ORDINARY", "DATABASE", "BROWSER", "BUILD", "BENCH"], "true:success")
-    full.update(PROOF="success:", QUICK="success", BROWSER="full:success:skipped")
+    full = dict.fromkeys(["ORDINARY", "DATABASE", "BUILD"], "true:success")
+    full.update(
+        PROOF="success:",
+        QUICK="success",
+        TOOLS="success",
+        BROWSER="full:success:skipped",
+        BENCH="true:success:skipped",
+        BENCH_FAMILIES="",
+    )
     assert gate(**full)
     assert gate(**(full | {"EVENT": "schedule"}))
     assert gate(**(full | {"VERSION": "true", "PROOF": f"success:{SHA}"}))
     assert not gate(VERSION="true")
     assert not gate(**(full | {"BROWSER": "smoke:skipped:success"}))
     assert not gate(**(full | {"EVENT": "schedule", "BROWSER": "none:skipped:skipped"}))
+    assert not gate(**(full | {"BENCH": "true:skipped:success", "BENCH_FAMILIES": "lora"}))
     for result in ("failure:", "cancelled:", "skipped:"):
         assert not gate(**(full | {"PROOF": result}))
     assert gate(**(full | {"EVENT": "merge_group", "PROOF": "skipped:"}))
-    for key in ("ORDINARY", "DATABASE", "BROWSER", "IMAGE", "BUILD", "BENCH"):
+    assert gate(
+        **(
+            full
+            | {
+                "EVENT": "merge_group",
+                "PROOF": "skipped:",
+                "BENCH": "true:skipped:success",
+                "BENCH_FAMILIES": "lora,widechirp",
+            }
+        )
+    )
+    assert not gate(
+        **(
+            full
+            | {
+                "EVENT": "merge_group",
+                "PROOF": "skipped:",
+                "BENCH": "true:success:skipped",
+                "BENCH_FAMILIES": "lora",
+            }
+        )
+    )
+    assert not gate(
+        **(
+            full
+            | {
+                "EVENT": "merge_group",
+                "PROOF": "skipped:",
+                "BENCH": "true:skipped:success",
+                "BENCH_FAMILIES": "bad;cmd",
+            }
+        )
+    )
+    for key in ("ORDINARY", "DATABASE", "IMAGE", "BUILD"):
         assert not gate(**(full | {key: "false:skipped"}))
+    assert not gate(**(full | {"BROWSER": "none:skipped:skipped"}))
+    assert not gate(**(full | {"BENCH": "false:skipped:skipped"}))
     for result in ("skipped", "failure", "cancelled"):
         assert not gate(**(full | {"QUICK": result}))
 
@@ -327,8 +372,9 @@ def test_scoped_gate(event: str) -> None:
     for bad_flag in ("", "invalid"):
         assert not gate(**(selected | {"FULL_BROWSER": bad_flag}))
     for result in ("cancelled", "failure", "skipped"):
-        for job in ("ORDINARY", "DATABASE", "BROWSER", "IMAGE", "BENCH", "BUILD"):
+        for job in ("ORDINARY", "DATABASE", "IMAGE", "BUILD"):
             assert not gate(**(selected | {job: "true:" + result}))
+        assert not gate(**(selected | {"BENCH": f"true:{result}:skipped"}))
 
 
 @pytest.mark.parametrize(

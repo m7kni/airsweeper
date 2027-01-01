@@ -16,13 +16,22 @@ BENCH = "src/airsweeper/bench.py"
 
 
 def for_event(event: str, paths: tuple[str, ...], expected: set[str]) -> set[str]:
-    """Apply pull-request deferrals: bench, non-tool full browser shares and package-only images."""
-    if event != "pull_request":
-        return expected
-    adjusted = expected - {"bench"}
-    # Only docs, package files and tests: nothing here changes how the image is built.
+    """Apply pull-request and merge-queue deferrals."""
+    adjusted = set(expected)
+    if event == "pull_request":
+        adjusted.discard("bench")
+    image_tests = {
+        "tests/detectors/test_sensors.py",
+        "tests/test_listen_home.py",
+        "tests/test_listen_sensors.py",
+        "tests/test_listen_devices.py",
+        "tests/image_paging.py",
+    }
     package = ("src/airsweeper/", "docs/guide.md", "tests/", "deploy/airsweeper-", "docs/telemetry")
-    if paths and all(p.startswith(package) for p in paths):
+    keep_image = not paths or any(
+        not p.startswith(package) or (event == "merge_group" and p in image_tests) for p in paths
+    )
+    if not keep_image:
         adjusted.discard("image")
     browser_tools = {
         "tools/viewer/check_calls.py",
@@ -34,7 +43,16 @@ def for_event(event: str, paths: tuple[str, ...], expected: set[str]) -> set[str
         "tools/ci_scope.py",
         "justfile",
     }
-    keep_browser = not paths or any(not p.isprintable() or p in browser_tools for p in paths)
+    if event == "pull_request":
+        keep_browser = not paths or any(not p.isprintable() or p in browser_tools for p in paths)
+    else:
+        keep_browser = not paths or any(
+            not p.isprintable()
+            or p in browser_tools
+            or p.startswith(("src/airsweeper/viewer/", "tests/viewer/"))
+            or (not p.startswith(("src/airsweeper/", "tests/")) and p not in {"docs/guide.md"})
+            for p in paths
+        )
     if "browser" in adjusted and not keep_browser:
         return (adjusted - {"browser"}) | {"smoke"}
     return adjusted
@@ -133,7 +151,8 @@ def classify(
         timeout=10,
     )
     flags = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    assert flags.keys() == FULL | {"release", "version"}
+    assert flags.keys() == FULL | {"release", "version", "bench_families"}
+    flags.pop("bench_families")
     mode = flags.pop("browser")
     assert mode in {"full", "smoke", "none"}
     if mode != "none":
@@ -364,11 +383,79 @@ def test_queue_entry_only_owns_its_delta(tmp_path: Path) -> None:
         tree.mkdir()
     assert classify(first, (SCREEN,), "merge_group", modify=True) == {
         "browser",
-        "image",
     }
     docs = ("docs/guide.md",)
     assert classify(next_entry, docs, "merge_group", previous=SCREEN, modify=True) == set()
     assert classify(rebuilt, docs, "merge_group", modify=True) == set()
+
+
+def test_batched_merge_group_scopes_all_commits_since_base(tmp_path: Path) -> None:
+    """With HEADGREEN batching, merge_group diffs BASE..HEAD across every queued commit."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
+    commit = ["-c", "user.name=test", "-c", "user.email=test.invalid", "commit", "-qm", "test"]
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True, timeout=10)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/guide.md").write_text("v0\n")
+    (tmp_path / SCREEN).parent.mkdir(parents=True)
+    (tmp_path / SCREEN).write_text("body{}\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, env=env, check=True, timeout=10)
+    subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    base = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, env=env, text=True, timeout=10
+    ).strip()
+    # Commit 1 changes a viewer screen; commit 2 changes only docs.
+    (tmp_path / SCREEN).write_text("body{color:red}\n")
+    subprocess.run(["git", "add", SCREEN], cwd=tmp_path, env=env, check=True, timeout=10)
+    subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    (tmp_path / "docs/guide.md").write_text("v1\n")
+    subprocess.run(["git", "add", "docs/guide.md"], cwd=tmp_path, env=env, check=True, timeout=10)
+    subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    shutil.copy(WORKFLOW.parents[2] / ".dockerignore", tmp_path)
+    assert _run_scope(tmp_path, "merge_group", base) == {"browser"}
+
+
+@pytest.mark.parametrize(
+    ("paths", "expected_families"),
+    [
+        (("src/airsweeper/detectors/lora.py",), "lora,widechirp"),
+        (("src/airsweeper/listen_dmr.py",), "dmr_short_lc,fourfsk"),
+        (("src/airsweeper/listen_sensors.py",), "sensors"),
+        (("src/airsweeper/data/quality/tones.toml",), "tones"),
+        (("src/airsweeper/cli.py",), ""),
+        (("src/airsweeper/detectors/lora.py", "src/airsweeper/cli.py"), ""),
+    ],
+)
+def test_merge_group_bench_family_scoping(
+    tmp_path: Path, paths: tuple[str, ...], expected_families: str
+) -> None:
+    """Single-detector merge groups scope bench to their families; core changes run all 6 shards."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
+    commit = ["-c", "user.name=test", "-c", "user.email=test.invalid", "commit", "-qm", "test"]
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True, timeout=10)
+    for rel in paths:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("old\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, env=env, check=True, timeout=10)
+    subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    base = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, env=env, text=True, timeout=10
+    ).strip()
+    for rel in paths:
+        (tmp_path / rel).write_text("new\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, env=env, check=True, timeout=10)
+    subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    shutil.copy(WORKFLOW.parents[2] / ".dockerignore", tmp_path)
+    out = subprocess.check_output(
+        ["python3", "-I", str(WORKFLOW.parents[2] / "tools/ci_scope.py")],
+        cwd=tmp_path,
+        env={**env, "EVENT": "merge_group", "BASE": base},
+        text=True,
+        timeout=10,
+    )
+    flags = dict(line.split("=", 1) for line in out.splitlines())
+    assert flags["bench"] == "true"
+    assert flags["bench_families"] == expected_families
 
 
 def test_symlink_in_package(tmp_path: Path) -> None:

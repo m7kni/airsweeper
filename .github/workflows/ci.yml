@@ -106,7 +106,7 @@ jobs:
     needs: changes
     if: >-
       !cancelled() && needs.changes.result == 'success' &&
-      (github.event_name == 'push' || needs.changes.outputs.ordinary == 'true' ||
+      (needs.changes.outputs.ordinary == 'true' ||
       needs.changes.outputs.database == 'true' || needs.changes.outputs.browser != 'none')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -115,8 +115,8 @@ jobs:
       packages: ${{ steps.keys.outputs.packages }}
       database: ${{ steps.keys.outputs.database }}
     env:
-      BROWSER: ${{ github.event_name == 'push' || needs.changes.outputs.browser != 'none' }}
-      DATABASE: ${{ github.event_name == 'push' || needs.changes.outputs.database == 'true' || needs.changes.outputs.browser != 'none' }}
+      BROWSER: ${{ needs.changes.outputs.browser != 'none' }}
+      DATABASE: ${{ needs.changes.outputs.database == 'true' || needs.changes.outputs.browser != 'none' }}
       PLAYWRIGHT: '1.66.1'
       PARADEDB: sha256:b02c2d1c725da4332d2973e6db2494683686e850f400c1a0cea11eeea7054b37
     steps:
@@ -385,6 +385,7 @@ jobs:
       browser: ${{ steps.paths.outputs.browser }}
       image: ${{ steps.paths.outputs.image }}
       bench: ${{ steps.paths.outputs.bench }}
+      bench_families: ${{ steps.paths.outputs.bench_families }}
       release: ${{ steps.paths.outputs.release }}
       version: ${{ steps.paths.outputs.version }}
     steps:
@@ -455,8 +456,8 @@ jobs:
           compression-level: 1
   bench:
     name: bench (${{ matrix.shard }} of 6)
-    needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.bench_families == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -471,6 +472,28 @@ jobs:
       - env: {SHARD: "${{ matrix.shard }}"}
         shell: bash   # turns on pipefail, so that tee cannot hide a failure
         run: docker run --rm airsweeper:ci bench --shard "$SHARD/6" --trials 4 | tee -a "$GITHUB_STEP_SUMMARY"
+  bench-family:
+    name: bench (scoped families)
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.bench_families != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: {contents: read}
+    steps:
+      - *queue-current
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: image-amd64, path: '${{ runner.temp }}'}
+      - run: docker load --input "$RUNNER_TEMP/image.tar"
+      - env: {FAMILIES: "${{ needs.changes.outputs.bench_families }}"}
+        shell: bash   # turns on pipefail, so that tee cannot hide a failure
+        run: |
+          [[ "$FAMILIES" =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]] || { echo "Invalid bench families: $FAMILIES"; exit 1; }
+          args=()
+          IFS=, read -r -a list <<< "$FAMILIES"
+          for family in "${list[@]}"; do
+            args+=(--family "$family")
+          done
+          docker run --rm airsweeper:ci bench "${args[@]}" --trials 4 | tee -a "$GITHUB_STEP_SUMMARY"
   image:
     name: image (${{ matrix.arch }})
     needs: [changes, build, test-tools]
@@ -641,7 +664,7 @@ jobs:
     uses: rknightion/.github/.github/workflows/zizmor.yml@1a6fe37f1b24cacad3349a65e7731cae6e196542 # v1.72.0
   ci-success:
     if: ${{ always() }}
-    needs: [queue-proof, test-tools, check, search-integration, viewer-browser, viewer-smoke, changes, quick, build, bench, image, history-scans, secret-scan, pr-metadata, zizmor]
+    needs: [queue-proof, test-tools, check, search-integration, viewer-browser, viewer-smoke, changes, quick, build, bench, bench-family, image, history-scans, secret-scan, pr-metadata, zizmor]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -658,7 +681,8 @@ jobs:
           BROWSER: ${{ needs.changes.outputs.browser }}:${{ needs.viewer-browser.result }}:${{ needs.viewer-smoke.result }}
           IMAGE: ${{ needs.changes.outputs.image }}:${{ needs.image.result }}
           BUILD: ${{ needs.changes.outputs.bench }}:${{ needs.build.result }}
-          BENCH: ${{ needs.changes.outputs.bench }}:${{ needs.bench.result }}
+          BENCH: ${{ needs.changes.outputs.bench }}:${{ needs.bench.result }}:${{ needs.bench-family.result }}
+          BENCH_FAMILIES: ${{ needs.changes.outputs.bench_families }}
           PR_METADATA: ${{ needs.pr-metadata.result }}
           ZIZMOR: ${{ needs.zizmor.result }}
           EVENT: ${{ github.event_name }}
@@ -670,6 +694,17 @@ jobs:
             full:success:skipped|smoke:skipped:success|none:skipped:skipped) ;;
             *) echo "Unexpected browser result: $BROWSER"; exit 1 ;;
           esac
+          # Check the selected bench mode and the unselected one separately.
+          if [ -n "$BENCH_FAMILIES" ]; then
+            [ "$EVENT" = merge_group ] || { echo "Scoped bench only allowed on merge_group: $EVENT"; exit 1; }
+            [[ "$BENCH_FAMILIES" =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]] || { echo "Invalid bench families: $BENCH_FAMILIES"; exit 1; }
+            [ "$BENCH" = true:skipped:success ] || { echo "Unexpected scoped bench result: $BENCH"; exit 1; }
+          else
+            case "$BENCH" in
+              true:success:skipped|false:skipped:skipped) ;;
+              *) echo "Unexpected bench result: $BENCH"; exit 1 ;;
+            esac
+          fi
           case "$EVENT:$PROOF" in
             push:success:*|schedule:success:*) ;;
             push:*|schedule:*) exit 1 ;;
@@ -695,6 +730,7 @@ jobs:
             if [ "$GITHUB_REF" = refs/heads/main ] && [ "$PROOF" = "success:$GITHUB_SHA" ] && [ "$VERSION" = false ]; then
               expected=false:skipped
               browser=none:skipped:skipped
+              tools=skipped
               if [ "$EVENT" = push ]; then
                 quick=skipped
                 # The paths step can still require fresh images on uncertain history.
@@ -703,16 +739,20 @@ jobs:
                 fi
               else
                 image=false:skipped
-                tools=skipped
               fi
             fi
             [ "$BROWSER" = "$browser" ] && [ "$IMAGE" = "$image" ] || exit 1
-            for result in "$ORDINARY" "$DATABASE" "$BUILD" "$BENCH"; do
+            for result in "$ORDINARY" "$DATABASE" "$BUILD"; do
               [ "$result" = "$expected" ] || exit 1
             done
+            if [ "$expected" = true:success ]; then
+              [ "$BENCH" = true:success:skipped ] || exit 1
+            else
+              [ "$BENCH" = false:skipped:skipped ] || exit 1
+            fi
           fi
           [ "$QUICK" = "$quick" ] && [ "$TOOLS" = "$tools" ] || exit 1
-          for result in "$ORDINARY" "$DATABASE" "$IMAGE" "$BUILD" "$BENCH"; do
+          for result in "$ORDINARY" "$DATABASE" "$IMAGE" "$BUILD"; do
             case "$result" in
               true:success|false:skipped) ;;
               *) echo "Unexpected gate result: $result"; exit 1 ;;
