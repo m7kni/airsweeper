@@ -193,15 +193,21 @@ def _embedded(dibits):
 
 
 def _corroborated_embedded(rows):
-    """Keep one indication per run of matching superframes on one slot and colour."""
+    """Keep one indication per run of matching superframes on one slot and colour.
+
+    Corroboration uses the owning A-sync time, which repeats every 0.36 s
+    superframe, while the returned row keeps the EMB fragment time for call
+    assignment.
+    """
     groups = defaultdict(list)
     for row in rows:
-        _, fields = row
+        at, fields = row[0], row[1]
+        owner = row[2] if len(row) > 2 else at
         if fields.get("slot") in (1, 2) and fields.get("colour") is not None:
-            groups[fields["slot"], fields["colour"]].append(row)
+            groups[fields["slot"], fields["colour"]].append((owner, at, fields))
     output = []
     for group in groups.values():
-        group.sort(key=lambda row: row[0])
+        group.sort(key=lambda item: (item[0], item[1]))
         start = None
         for i in range(1, len(group) + 1):
             linked = i < len(group) and 0.30 <= group[i][0] - group[i - 1][0] <= 0.75
@@ -210,7 +216,8 @@ def _corroborated_embedded(rows):
                     start = i - 1
             elif start is not None:
                 # A time gap ends one run. Later calls need their own local evidence.
-                output.append(group[start])
+                _, at, fields = group[start]
+                output.append((at, fields))
                 start = None
     return sorted(output, key=lambda row: row[0])
 
@@ -1415,6 +1422,7 @@ def read(
                                 "slot": key[0],
                                 "colour": key[1],
                             },
+                            t,
                         )
                     )
                 continue
