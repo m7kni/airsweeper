@@ -10,6 +10,7 @@ import { button, check, choice, field, fieldErrors } from "../core/parts.js";
 import { playAllButton, playedMarker, readingList } from "../core/player-scan.js";
 import { firstPage, question, resultList } from "../core/results.js";
 import { full } from "../core/time.js";
+import { QUALITY_NOTE } from "../panel/shared/transcript-quality.js";
 import { voiceSettings } from "../panel/shared/voices.js";
 import { band, ticks, times } from "./search.js";
 
@@ -307,6 +308,7 @@ function render(view, ctx) {
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search the calls"), box, h("button", { class: "btn main" }, "Search")),
     problem,
     duringCalls(ctx, initial),
+    !each && h("p", { class: "quiet small" }, QUALITY_NOTE),
     h("div", { class: "sbar" },
       check("Include short and silent calls", {
         id: "c-include", checked: one(filters, "call_visibility") === "all",
