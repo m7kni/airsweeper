@@ -36,13 +36,15 @@ def test_civil_buckets(world: World) -> None:
     client = world.browser()
     old = read(client, SUMMER)
     utc = read(client, SUMMER, zone="UTC")
-    assert old["from"] == "2025-07-06T23:00:00Z" and old["page"]["counts"]["call"] == 1
-    assert utc["from"] == "2025-07-07T00:00:00Z", "Day must start at midnight in the requested zone"
+    assert old["from"] == "2025-07-06T23:00:00.000000Z" and old["page"]["counts"]["call"] == 1
+    assert utc["from"] == "2025-07-07T00:00:00.000000Z", (
+        "Day must start at midnight in the requested zone"
+    )
     assert utc["state"] == "absent" and utc["calendar"] == ["2025-07-06"]
     shifted = read(client, "2025-07-06", zone="UTC")
     assert shifted["page"]["counts"]["call"] == 1 and shifted["page"]["seconds"] == 3600
     assert shifted["page"]["channels"][0]["items"] == 1
-    assert shifted["page"]["first"]["protocol"]["items"][0]["t"] == "2025-07-06T23:30:00Z"
+    assert shifted["page"]["first"]["protocol"]["items"][0]["t"] == "2025-07-06T23:30:00.000000Z"
 
     def get(route: str, **params) -> dict:
         reply = client.get(f"/api/v1/{route}", params=params)
@@ -53,7 +55,7 @@ def test_civil_buckets(world: World) -> None:
     old = get("identities/one", id=RADIO, **bounds)
     local = get("identities/one", id=RADIO, zone="Europe/London", marker=old["marker"], **bounds)
     assert old["hourly"][6][23] == local["hourly"][0][0] == 1
-    assert old["first"] == local["first"] == "2025-07-06T23:30:00Z"
+    assert old["first"] == local["first"] == "2025-07-06T23:30:00.000000Z"
     assert old["events"] == local["events"] == sum(map(sum, local["hourly"])) == 1
     repeated = get(
         "identities/one",
@@ -89,4 +91,4 @@ def test_civil_buckets(world: World) -> None:
         reply = client.get(f"/api/v1/{route}", params={**params, "zone": "Not/AZone"})
         assert reply.status_code == 400 and reply.json()["error"]["code"] == "bad_zone"
     spring = read(client, "2026-03-29", zone="Europe/London")
-    assert spring["to"] == "2026-03-29T23:00:00Z"
+    assert spring["to"] == "2026-03-29T23:00:00.000000Z"

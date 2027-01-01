@@ -35,7 +35,7 @@ def _shift(page: Page, viewer: Viewer, *, keys: bool) -> None:
 
     with page.expect_response(lambda reply: urlsplit(reply.url).path == "/api/v1/day") as response:
         change("UTC")
-    assert response.value.json()["from"] == "2025-07-07T00:00:00Z", (
+    assert response.value.json()["from"] == "2025-07-07T00:00:00.000000Z", (
         "Header change must move the Day boundary"
     )
     expect(page.get_by_text("No recording for this day.", exact=True)).to_be_visible()
