@@ -618,6 +618,12 @@ def _reads(dibits):
     return [rows for rows in (direct, radio.block_rows(air)) if rows is not None]
 
 
+def _zero_error(dibits):
+    """The 12-byte block of a zero-error BPTC block carrying the RAS mark, else None."""
+    air = np.unpackbits(dibits[:, None], axis=1)[:, -2:].ravel()
+    return radio.dmr_zero_error_restricted(air)
+
+
 def _checked(dibits, kind, word=None):
     """Keep the systematic read even if parity symbols were damaged."""
     reads = []
@@ -703,7 +709,11 @@ def _header(b):
             "packet_format": fmt,
         }
         if hidden := applications.privacy(b):
-            info.update(hidden, protected=True)
+            info.update(hidden)
+            if applications.weak_privacy(hidden):
+                info.update(protected=False, encrypted=False)
+            else:
+                info.update(protected=True, encrypted=True)
         return info
     info = {
         "type": "packet header",
@@ -848,12 +858,19 @@ def _activity(data):
 def _fields(raw, kind):
     if kind == 0:
         # PI destination group occupies bits 56 to 79.
-        return {
+        info = {
             "type": "privacy header",
             "protected": True,
             "destination": int.from_bytes(raw[7:10]) or None,
             "group": True,
         }
+        if hidden := applications.privacy(raw):
+            info.update(hidden)
+            if applications.weak_privacy(hidden):
+                info.update(protected=False, encrypted=False)
+            else:
+                info.update(protected=True, encrypted=True)
+        return info
     if kind == 11:
         return _lip(raw[:10])
     if kind == 6:
@@ -1224,7 +1241,11 @@ def _assemble(packet, again, earlier):
         header.update(extended_sap=extended[-1][0] >> 4, manufacturer=extended[-1][1])
         for raw in extended:
             if hidden := applications.privacy(raw):
-                header.update(hidden, protected=True, payload_state="encrypted")
+                header.update(hidden)
+                if applications.weak_privacy(hidden):
+                    header.update(protected=False, encrypted=False)
+                    continue
+                header.update(protected=True, encrypted=True, payload_state="encrypted")
                 _hide(header)
                 return
         header["extended_hex"] = [raw.hex() for raw in extended]
@@ -1518,6 +1539,9 @@ def read(
                                 control = _restricted_control(rows_read, access.value)
                                 keyed = access if control is not None else None
                             restricted = control is not None
+                            if control is None and (zero := _zero_error(dibits)) is not None:
+                                control = np.frombuffer(zero[:9], np.uint8)
+                                restricted = True
                     if control is None and levels is not None:
                         retry = _nominal_clear(levels, key[1] << 4 | kind, dibits)
                         if retry is not None:
@@ -1548,6 +1572,12 @@ def read(
                     retry = _nominal_clear(levels, key[1] << 4 | kind, dibits)
                     if retry is not None:
                         raw = retry[2]
+                if raw is None and kind == 3:
+                    # A non-default RAS CSBK is verified by its zero-error BPTC block.
+                    # A data preamble stays an announcement candidate, not a checked row.
+                    zero = _zero_error(dibits)
+                    if zero is not None and zero[:2] != b"\xbd\x00":
+                        raw = zero
                 if partial_announcements and kind in (3, 6) and (not after_edge or raw is not None):
                     announcement_bursts.append(
                         PublicBurst(
@@ -1565,16 +1595,23 @@ def read(
                     bad += not repaired
                     continue
                 good += 1
-                restricted = not _crc_passes(raw[:10], raw, kind)
+                standard = _crc_passes(raw[:10], raw, kind)
+                restricted = not standard
                 check = "DMR slot Golay and CRC-16"
                 if restricted:
-                    check = "DMR slot Golay and restricted access CRC-16"
-                    covered = _access_data(raw[:10], _ACCESS_WORD)
-                    if not _crc_passes(covered, raw, kind):
+                    default_ras = _crc_passes(_access_data(raw[:10], _ACCESS_WORD), raw, kind)
+                    keyed_ras = access is not None and _crc_passes(
+                        _access_data(raw[:10], access.value), raw, kind
+                    )
+                    check = (
+                        "DMR slot Golay and restricted access CRC-16"
+                        if default_ras or keyed_ras
+                        else "DMR slot Golay, BPTC and restricted access mark"
+                    )
+                    if keyed_ras:
                         keyed = access
                 fields = _fields(raw, kind)
-                # The check of the owner's word is a test for a guess at it. It is not kept.
-                kept = raw[:10] if keyed else raw
+                kept = raw
                 if kind == 0:
                     calls.pop(key, None)
                     aliases.pop(key, None)
@@ -1603,9 +1640,7 @@ def read(
                         fields["undecoded"] = "manufacturer or service format"
                     fields.update(
                         frame_hex=kept.hex(),
-                        layout="80 information bits"
-                        if keyed
-                        else "80 information bits and masked CRC-16",
+                        layout="80 information bits and masked CRC-16",
                     )
             if restricted:
                 fields["access_restricted"] = True
@@ -2244,6 +2279,21 @@ def _near(call, sample):
     )
 
 
+def _weak_protection(link):
+    """The tier-two protection of a decoded link, or None for clear or unknown-key rows."""
+    if link.get("protection") in ("obfuscated", "scrambled"):
+        return link["protection"]
+    if link.get("key_source") in ("default", "published") or link.get("default_key") is True:
+        return link.get("protection") or "obfuscated"
+    return None
+
+
+def _hidden_link(link):
+    return (link["type"] == "privacy header" or link.get("protected")) and (
+        _weak_protection(link) is None
+    )
+
+
 def _can_take_link(call, sample, link):
     if not _near(call, sample):
         return False
@@ -2287,9 +2337,15 @@ def _voice_metadata(call, links):
 
     colour = call.code.removeprefix("CC ")
     extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None}
-    protected = next(
-        (link for link in links if link["type"] == "privacy header" or link["protected"]), None
-    )
+    weak = next((link for link in links if _weak_protection(link) is not None), None)
+    protected = next((link for link in links if _hidden_link(link)), None)
+    if weak is not None and protected is None and not call.encrypted:
+        extra["protection"] = _weak_protection(weak)
+        for name in ("key_source", "default_key", "access_restricted", "algorithm", "key_id"):
+            if name in weak:
+                extra[name] = weak[name]
+        extra["privacy_evidence"] = _privacy_evidence(weak)
+        call = replace(call, encrypted=False)
     if call.encrypted or protected:
         extra["privacy_evidence"] = _privacy_evidence(protected) if protected else "decoder event"
         call = replace(call, encrypted=True, wav=None)
@@ -2318,6 +2374,10 @@ def _voice_metadata(call, links):
         return call, extra
     link = next(iter(matches.values()))
     extra.update({k: link[k] for k in ("colour", "group", "parties")})
+    if link.get("access_restricted") is True or any(
+        one.get("access_restricted") is True for one in links
+    ):
+        extra["access_restricted"] = True
     if not call.encrypted and link.get("service_options") is not None:
         extra["privacy_evidence"] = _privacy_evidence(link)
         call = replace(call, encrypted=False)
@@ -2475,7 +2535,7 @@ def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
                 seconds,
                 link["slot"],
                 code=code,
-                encrypted=True,
+                encrypted=_hidden_link(link),
                 basis="link",
                 burst=True,
             )
@@ -2530,7 +2590,7 @@ def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
             "privacy header",
         ):
             continue
-        if link["type"] == "privacy header" or link["protected"]:
+        if _hidden_link(link):
             protected.append((delay, link))
         else:
             assign(delay, link, decoded)

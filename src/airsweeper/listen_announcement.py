@@ -129,8 +129,17 @@ def _matches(
 
 
 def _ordinary_check(dibits: np.ndarray, kind: int, word: bytes | None = None) -> bytes | None:
-    """Any check the reader accepts (standard, default RAS or keyring) vetoes a partial."""
-    return listen_dmr._checked(dibits, kind, word)
+    """Any check the reader accepts (standard, default or keyring RAS) vetoes a partial."""
+    checked = listen_dmr._checked(dibits, kind, word)
+    if checked is not None:
+        return checked
+    # A zero-error BPTC RAS LC header or CSBK is unpacked by the checked reader
+    # without a non-default word. A data preamble stays an announcement candidate.
+    if kind in (1, 2, 3):
+        clean = listen_dmr._zero_error(dibits)
+        if clean is not None and not (kind == 3 and clean[:2] == b"\xbd\x00"):
+            return clean
+    return None
 
 
 def partials(

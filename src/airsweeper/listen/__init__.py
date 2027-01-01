@@ -68,6 +68,12 @@ FIELDS = (
     "headers",
     "encrypted",
     "privacy_evidence",
+    "protection",
+    "key_source",
+    "default_key",
+    "access_restricted",
+    "algorithm",
+    "key_id",
     "frequency_hz",
     "dbfs",
     "code",
@@ -1054,6 +1060,16 @@ def decode_channel(
                             "receiver": _csv_text(cut.receiver),
                             "recording": _csv_text(cut.data.name),
                             **metadata,
+                            **(
+                                {"protection": call.protection}
+                                if call.protection and "protection" not in metadata
+                                else {}
+                            ),
+                            **(
+                                {"key_source": call.key_source}
+                                if call.key_source and "key_source" not in metadata
+                                else {}
+                            ),
                             "headers": call.headers,
                             "slot": call.slot,
                             "code": call.code,

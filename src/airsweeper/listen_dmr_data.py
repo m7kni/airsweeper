@@ -539,15 +539,33 @@ def short_data(data: bytes) -> dict:
     return {}
 
 
+_WEAK = frozenset({"basic", "Hytera basic"})
+
+
+def weak_privacy(hidden: dict) -> bool:
+    """Whether a signalled cipher is weak obfuscation, not an unknown secret key."""
+    return hidden.get("protection") == "obfuscated"
+
+
 def privacy(header: bytes) -> dict | None:
     """Encryption signalled by an extended header, else None. No key material is returned."""
     maker = header[1]
     if maker == 16 and header[0] >> 4 != 1 and header[2] & 15 == 1:
         code = header[2] >> 4 & 7
         names = {0: "basic", 1: "RC4", 2: "DES", 4: "AES-128", 5: "AES-256"}
-        return {"algorithm": names.get(code, f"code {code}"), "key_id": header[3]}
+        name = names.get(code, f"code {code}")
+        return {
+            "algorithm": name,
+            "key_id": header[3],
+            "protection": "obfuscated" if name in _WEAK else "encrypted",
+        }
     if maker in (8, 104) and header[0] >> 4 != 1 and header[2]:
         names = {1: "Hytera basic", 2: "Hytera enhanced"}
-        return {"algorithm": names.get(header[2], f"Hytera {header[2]}"), "key_id": header[3]}
+        name = names.get(header[2], f"Hytera {header[2]}")
+        return {
+            "algorithm": name,
+            "key_id": header[3],
+            "protection": "obfuscated" if name in _WEAK else "encrypted",
+        }
     # A Vertex Standard maker identifier alone carries no privacy evidence.
     return None

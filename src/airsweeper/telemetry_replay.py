@@ -68,9 +68,16 @@ _SELECT = """
             SELECT FROM (VALUES (f.fields), (f.fields->'decoded'), (f.fields->'facts')) envelope(meta)
             WHERE jsonb_typeof(meta)<>'object' OR meta ? 'partial_decode'
                 OR EXISTS (
-                    SELECT FROM unnest(ARRAY['protected','encrypted','metadata_only',
+                    SELECT FROM unnest(ARRAY['metadata_only',
                         'air_interface_encryption','payload_skipped','protected_voice']) marker(key)
                     WHERE meta ? key AND meta->key <> 'false'::jsonb
+                )
+                OR EXISTS (
+                    SELECT FROM unnest(ARRAY['protected','encrypted']) marker(key)
+                    WHERE meta ? key AND meta->key <> 'false'::jsonb
+                        AND NOT coalesce(meta->>'key_source' IN ('default','published')
+                            OR meta->'default_key'='true'::jsonb
+                            OR meta->>'protection' IN ('obfuscated','scrambled'),false)
                 )
                 OR EXISTS (
                     SELECT FROM unnest(ARRAY['complete','passed','payload_checked']) marker(key)
@@ -79,7 +86,8 @@ _SELECT = """
                 OR (meta ? 'checked' AND meta->'checked' NOT IN ('true'::jsonb, '"passed"'::jsonb))
                 OR (meta ? 'security_mode' AND meta->'security_mode' <> '0'::jsonb
                     AND NOT coalesce(meta->>'key_source' IN ('default','published')
-                        OR meta->'default_key'='true'::jsonb,false))
+                        OR meta->'default_key'='true'::jsonb
+                        OR meta->>'protection' IN ('obfuscated','scrambled'),false))
                 OR (meta ? 'certainty' AND meta->'certainty' NOT IN ('"decoded"'::jsonb, '"measured"'::jsonb))
                 OR (meta ? 'payload_state' AND meta->'payload_state' <> '"complete"'::jsonb)
         )
@@ -110,6 +118,10 @@ def _default_key(data):
     return data.get("key_source") in ("default", "published") or data.get("default_key") is True
 
 
+def _weak(data):
+    return _default_key(data) or data.get("protection") in ("obfuscated", "scrambled")
+
+
 def _stored_default_data(stored, parsed, raw):
     """Return the checked decoder result for a secured frame, with its provenance."""
     if not isinstance(stored, dict):
@@ -136,7 +148,9 @@ def _facts(protocol, raw, stored=None):
             if protocol == "wize-ld1200"
             else listen_meters.parse_frame(raw, mode=protocol)
         )
-        if not parsed or parsed.get("protected") or parsed.get("encrypted"):
+        if not parsed or (
+            (parsed.get("protected") or parsed.get("encrypted")) and not _weak(parsed)
+        ):
             return None
         from_stored = False
         if parsed.get("security_mode") and not _default_key(parsed):
@@ -166,7 +180,7 @@ def _facts(protocol, raw, stored=None):
         if data.get("security_mode"):
             # Keep the key provenance beside replayed default-key readings.
             selected["security_mode"] = data["security_mode"]
-            for key in ("key_source", "default_key"):
+            for key in ("key_source", "default_key", "protection", "access_restricted"):
                 if key in data:
                     selected[key] = data[key]
     readings = data.get("measurements", [])

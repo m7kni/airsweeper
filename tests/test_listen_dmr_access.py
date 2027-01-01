@@ -115,10 +115,15 @@ def test_a_restricted_voice_header_names_its_radios_and_its_encryption(kind, blo
 
 
 @pytest.mark.parametrize("kind", OTHER_WORD)
-def test_a_check_under_another_word_fails(kind):
+def test_a_check_under_another_word_is_unpacked_only_for_lc_and_csbk(kind):
     fields, counts = _read(_burst(kind, OTHER_WORD[kind]))
-    assert not fields
-    assert counts == (0, int(kind not in (1, 2)))
+    if kind in (1, 2, 3):
+        assert fields
+        assert all(row["access_restricted"] is True and "access_label" not in row for row in fields)
+        assert counts == ((1, 0) if kind == 3 else (0, 0))
+    else:
+        assert not fields
+        assert counts == (0, int(kind not in (1, 2)))
 
 
 @pytest.mark.parametrize("reserved", [(0, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (1, 1, 1)])
@@ -142,10 +147,12 @@ def test_a_standard_block_is_read_as_before(reserved):
 
 
 @pytest.mark.parametrize("bit", [0, 17, 40, 79, 80, 95])
-def test_a_changed_bit_fails_the_restricted_check(bit):
-    changed = (int(ALOHA, 16) ^ 1 << 95 - bit).to_bytes(12).hex()
-    voice = (int("00000074cbb112d68771c6e5", 16) ^ 1 << 95 - bit).to_bytes(12).hex()
-    assert _read(_burst(3, changed), _burst(2, voice)) == ([], (0, 1))
+def test_a_changed_on_air_bit_fails_the_restricted_check(bit):
+    control = _burst(3, OTHER_WORD[3])
+    voice = _burst(2, OTHER_WORD[2])
+    control[bit % 98] ^= 1
+    voice[bit % 98] ^= 1
+    assert _read(control, voice) == ([], (0, 1))
 
 
 def test_a_multi_block_header_is_not_tried():

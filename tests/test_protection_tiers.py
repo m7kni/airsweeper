@@ -1,0 +1,77 @@
+"""Three-tier protection fields from synthetic clear, obfuscated/scrambled and encrypted signals."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from airsweeper import listen_dmr
+from airsweeper.detectors.fourfsk import SYNC_READERS
+from airsweeper.listen import dpmr, m17
+from airsweeper.listen.decoder import Call
+from airsweeper.listen.sync import Transmission, receive
+from airsweeper.synth import fourfsk as f
+from airsweeper.synth import narrow_voice
+from airsweeper.synth.dmr_data import signalling
+from airsweeper.synth.m17 import packet
+
+
+def test_dmr_basic_privacy_pi_header_is_obfuscated_and_keeps_audio(tmp_path):
+    raw = bytes([0, 104, 1, 9, 0, 0, 0, *f.TALKGROUP.to_bytes(3)])
+    iq = signalling(np.random.default_rng(9), [(0, raw)])
+    rows, _ = listen_dmr.read(iq, 48000)
+    [(_, _, link)] = rows
+    assert link["type"] == "privacy header"
+    assert link["algorithm"] == "Hytera basic" and link["key_id"] == 9
+    assert link["protection"] == "obfuscated"
+    assert link["encrypted"] is False and link["protected"] is False
+    tx = Transmission(0, len(iq), 0, "dmr")
+    audio = tmp_path / "voice.wav"
+    call = Call(audio, 0, 0.2, slot=1, talkgroup=str(f.TALKGROUP), code="CC 05")
+    [(voice, fields)] = listen_dmr.voice_calls([call], rows, tx)
+    assert voice.wav == audio and voice.encrypted is False
+    assert fields["protection"] == "obfuscated" and fields["privacy_evidence"] == "PI header"
+
+
+def test_dmr_unknown_key_privacy_header_still_withholds_audio(tmp_path):
+    raw = bytes([0, 16, 0x11, 9, 0, 0, 0, *f.TALKGROUP.to_bytes(3)])
+    iq = signalling(np.random.default_rng(9), [(0, raw)])
+    rows, _ = listen_dmr.read(iq, 48000)
+    [(_, _, link)] = rows
+    assert link["algorithm"] == "RC4" and link["protection"] == "encrypted"
+    assert link["protected"] is True and link["encrypted"] is True
+    tx = Transmission(0, len(iq), 0, "dmr")
+    audio = tmp_path / "voice.wav"
+    call = Call(audio, 0, 0.2, slot=1, talkgroup=str(f.TALKGROUP), code="CC 05")
+    [(voice, fields)] = listen_dmr.voice_calls([call], rows, tx)
+    assert voice.encrypted is True and voice.wav is None
+    assert fields["privacy_evidence"] == "PI header"
+
+
+def test_m17_lfsr_scrambler_is_scrambled_and_aes_is_encrypted():
+    weak = list(m17.frames(packet("trial", encrypted=True)))
+    assert weak
+    fields = weak[0][1]
+    assert fields["encryption_type"] == 1
+    assert fields["protection"] == "scrambled" and fields["encrypted"] is False
+    strong = list(m17.frames(packet("trial", encryption_type=2)))
+    assert strong
+    encrypted = strong[0][1]
+    assert encrypted["encryption_type"] == 2
+    assert encrypted["protection"] == "encrypted"
+    matches = SYNC_READERS["m17"](receive(packet("trial", encrypted=True)))
+    if matches:
+        facts = matches[0].evidence.facts
+        assert facts.get("protection") == "scrambled" and facts.get("encrypted") is False
+
+
+def test_dpmr_scrambler_is_scrambled_and_keeps_frame_hex():
+    weak = [fields for _, fields in dpmr.frames(receive(narrow_voice.dpmr(scrambled=True)))]
+    assert weak
+    assert all(
+        fields["protection"] == "scrambled"
+        and fields["encrypted"] is False
+        and "frame_hex" in fields
+        for fields in weak
+    )
+    clear = [fields for _, fields in dpmr.frames(receive(narrow_voice.dpmr()))]
+    assert clear and all("protection" not in fields for fields in clear)

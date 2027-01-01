@@ -1,10 +1,13 @@
 """Offline decoder selection, without a radio or external decoder."""
 
+import wave
 from pathlib import Path
 
 import pytest
 
+from airsweeper import dmr_keyring
 from airsweeper.listen.decoder import Dsd
+from airsweeper.listen.sync import Transmission
 
 
 @pytest.mark.parametrize(
@@ -162,3 +165,54 @@ def test_journal_order_resolves_equal_wav_times(tmp_path):
         journal = tmp_path / ".voice" / str(wav.stat().st_ino)
         journal.write_bytes(f"{sequence:08x}".encode() + b"\x01" + bytes(9))
     assert sorted(files, key=frames.order) == files[::-1]
+
+
+def test_dmr_command_relaxes_ras_for_a_non_default_keyring(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv(dmr_keyring.VARIABLE, "")
+    dmr_keyring.load.cache_clear()
+    try:
+        assert "-F" not in Dsd().command("dmr", Path("input.wav"))
+        key = tmp_path / "keyring.toml"
+        key.write_text(
+            'salt = "' + "5a" * 32 + '"\n[[access]]\nlabel = "lab"\nvalue = "f8a810e87cb8e6"\n'
+        )
+        key.chmod(0o600)
+        monkeypatch.setenv(dmr_keyring.VARIABLE, str(key))
+        dmr_keyring.load.cache_clear()
+        assert Dsd().command("dmr", Path("input.wav"))[-1] == "-F"
+        assert "-F" not in Dsd().command("nxdn48", Path("input.wav"))
+    finally:
+        dmr_keyring.load.cache_clear()
+
+
+def _call_folder(tmp_path, log, event):
+    folder = tmp_path / "run"
+    (folder / "calls").mkdir(parents=True)
+    (folder / "diagnostics").write_text(log)
+    (folder / "events").write_text(event)
+    wav = folder / "calls" / "1_TGT_2_SRC_1.wav"
+    with wave.open(str(wav), "wb") as stream:
+        stream.setparams((1, 2, 8000, 0, "NONE", ""))
+        stream.writeframes(bytes(320))
+    return folder, wav
+
+
+@pytest.mark.parametrize(
+    ("mode", "log", "event", "encrypted", "protection", "kept"),
+    [
+        ("dmr", "Hytera BP;", "DMR TGT: 2; SRC: 1; CC: 05; ENC; ", False, "obfuscated", True),
+        ("dmr", "", "DMR TGT: 2; SRC: 1; CC: 05; ENC; ALG: 04; ", True, None, False),
+        ("nxdn48", "", "NXDN TGT: 2; SRC: 1; RAN: 05; ENC; ALG: 1; ", False, "scrambled", True),
+        ("dpmr", "", "dPMR TGT: 2; SRC: 1; Scrambler Enc; ", False, "scrambled", True),
+    ],
+)
+def test_weak_protection_events_keep_audio_and_strong_encryption_does_not(
+    tmp_path, mode, log, event, encrypted, protection, kept
+):
+    folder, wav = _call_folder(tmp_path, log, event)
+    tx = Transmission(0, 48000, 0, mode)
+    [call], _ = Dsd().read(folder, tx)
+    assert call.encrypted is encrypted
+    assert call.protection == protection
+    assert (call.wav == wav) is kept
