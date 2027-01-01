@@ -59,12 +59,12 @@ def telemetry() -> Recording:
     for second, protocol, channel, state in (
         (30, "si443x", 1, {}),
         (40, "example-telemetry", 0, {}),
-        (50, "si443x", 0, {"passed": False}),
+        (50, "si443x", 0, {}),
         (60, "si443x", 0, {"protected": True}),
         (70, "si443x", 0, {"decoded": {"complete": False}}),
         (80, "wmbus", 0, {"decoded": {"security_mode": 3}}),
     ):
-        r.heard(protocol, second, channel=channel, measurements=[
+        r.heard(protocol, second, passed=second != 50, channel=channel, measurements=[
             {"name": "voltage", "unit": "V", "value": 99},
         ], **state)  # fmt: skip
     for second, (protocol, scheme, role) in enumerate((

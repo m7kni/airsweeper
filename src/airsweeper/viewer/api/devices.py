@@ -112,15 +112,14 @@ def _reports(indexed: bool) -> str:
     )
     return f"""WITH reports AS (
     SELECT {totals.REPORT},%(meters)s AS meters,r.start AS source_start,r.seconds AS source_seconds
-    FROM {parties} p CROSS JOIN LATERAL (SELECT party_id,event_id FROM event_party
-        WHERE role='device' AND party_id=p.id
+    FROM {parties} p CROSS JOIN LATERAL (SELECT party_id,event_id,array_agg(role) AS roles
+        FROM event_party WHERE party_id=p.id
         AND (%(start)s::timestamptz IS NULL OR t>=%(start)s)
-        AND (%(end)s::timestamptz IS NULL OR t<%(end)s) {"OFFSET 0" if indexed else ""}) x
+        AND (%(end)s::timestamptz IS NULL OR t<%(end)s) GROUP BY party_id,event_id) x
     CROSS JOIN LATERAL (SELECT * FROM event WHERE id=x.event_id OFFSET 0) e
     JOIN recording r ON r.id=e.recording_id
     LEFT JOIN protocol k ON k.id=e.protocol_id
-    WHERE e.kind IN ('frame','message')
-        AND %(meters)s={totals.METER}
+    WHERE {totals.IS_DEVICE} AND %(meters)s={totals.METER}
         AND (%(scheme)s::text IS NULL OR (p.scheme,p.value)=(%(scheme)s,%(device)s))
         AND {_TIME}
 ), {totals.HEARD}, available AS (
@@ -166,6 +165,40 @@ SELECT DISTINCT ON (series,bucket) bins.*,min(value) OVER w AS low,max(value) OV
     count(*) OVER w AS samples,max(t) OVER w + interval '1 microsecond' AS until
 FROM bins WINDOW w AS (PARTITION BY series,bucket)
 ORDER BY series,bucket,t,key,recording"""
+
+
+# A selected channel starts from the event frequency index. The directory starts from
+# the NULL part of the measurement series index and does not browse unrelated events.
+def _telemetry_readings(channel: bool) -> str:
+    source = _CHANNEL_SOURCE if channel else _DIRECTORY_SOURCE
+    restriction = _CHANNEL if channel else _DIRECTORY
+    return f"""WITH available AS (
+    SELECT k.name AS protocol,e.freq_hz,e.t,e.event_key AS key,e.checked::text AS checked,
+        r.uid AS recording,r.start AS source_start,r.seconds AS source_seconds,m.name,m.unit,m.value
+    FROM {source}
+    JOIN protocol k ON k.id=e.protocol_id JOIN recording r ON r.id=e.recording_id
+    LEFT JOIN call c ON c.event_id=e.id
+    WHERE m.party_id IS NULL AND {_TIME} AND e.checked<>'failed' AND NOT ({totals.INCOMPLETE})
+        AND NOT ({content.ENCRYPTED}) AND NOT (coalesce(k.name=ANY(%(meter_types)s),false) AND {totals.SECURED})
+        AND {restriction}
+), readings AS (SELECT * FROM available WHERE {_MATCH})"""
+
+
+_CHANNEL_SOURCE = """event e CROSS JOIN LATERAL (SELECT name,unit,value,party_id FROM measurement
+    WHERE event_id=e.id AND party_id IS NULL OFFSET 0) m"""
+_DIRECTORY_SOURCE = """measurement m CROSS JOIN LATERAL
+    (SELECT * FROM event WHERE id=m.event_id AND t=m.t OFFSET 0) e"""
+_CHANNEL = "k.name=%(protocol)s AND e.freq_hz=%(freq_hz)s"
+_DIRECTORY = """(%(after_protocol)s::text IS NULL OR (k.name,e.freq_hz)>(%(after_protocol)s,%(after_hz)s))
+    AND (%(start)s::timestamptz IS NULL OR m.t>=%(start)s)
+    AND (%(end)s::timestamptz IS NULL OR m.t<%(end)s)"""
+_TELEMETRY_PAGE = """, metrics AS (
+    SELECT protocol,freq_hz,name,unit,count(*) AS readings,min(value),max(value),max(t) AS latest
+    FROM readings GROUP BY protocol,freq_hz,name,unit
+)
+SELECT protocol,freq_hz,jsonb_agg(jsonb_build_object('name',name,'unit',unit,'readings',readings,
+    'min',min,'max',max) ORDER BY name,unit) AS metrics,max(latest) AS latest
+FROM metrics GROUP BY protocol,freq_hz ORDER BY protocol,freq_hz LIMIT 61"""
 _MATCHED = """SELECT DISTINCT ON (t,key,recording) * FROM readings
     ORDER BY t DESC,key DESC,recording DESC,name LIMIT 25"""
 _RECENT = f"""SELECT h.*,m.name,m.unit,m.value FROM
@@ -289,11 +322,65 @@ async def _batteries(conn: AsyncConnection, found: list[Row]) -> None:
         entry["battery_low"] = (report["key"], report["recording"]) in low
 
 
+def _frequency(value: str) -> int:
+    if value.isascii() and value.isdecimal() and 0 <= (hz := int(value)) < 2**63:
+        return hz
+    raise Problem("bad_frequency", "Choose a channel frequency in whole Hz.")
+
+
+async def _telemetry(request: Request) -> JSONResponse:
+    protocol, freq = _text(request, "protocol"), _text(request, "freq_hz")
+    cursor = request.query_params.get("after")
+    if bool(protocol) != bool(freq) or (protocol and cursor):
+        raise Problem(
+            "bad_channel", "Choose a protocol and frequency, or use a channel list cursor."
+        )
+    after, after_hz = None, None
+    if cursor is not None:
+        after, sep, raw = cursor.rpartition(":")
+        if not sep or not after or len(after) > 256 or "\x00" in after or len(raw) > 19:
+            raise Problem("bad_cursor", "Use the continuation from the channel list.")
+        after_hz = _frequency(raw)
+    values = _times(request) | {
+        "name": _text(request, "name"),
+        "unit": _text(request, "unit"),
+        "protocol": protocol,
+        "freq_hz": _frequency(freq) if freq else None,
+        "after_protocol": after,
+        "after_hz": after_hz,
+        "meter_types": list(_METERS),
+    }
+    sql = _telemetry_readings(bool(protocol))
+    async with request.app.state.db.read() as conn:
+        await _there(conn)
+        rows = await _all(conn, f"{sql} {_TELEMETRY_PAGE}", values)
+        points = await _all(conn, f"{sql} {_SERIES}", values) if protocol and rows else []
+    channels = rows[:60]
+    for row in channels:
+        row["latest"] = stamp(row["latest"])
+        row["title"] = title(row["protocol"])
+    following = None
+    if len(rows) > 60:
+        edge = channels[-1]
+        following = f"{edge['protocol']}:{edge['freq_hz']}"
+    return JSONResponse(
+        {
+            "channels": channels,
+            "after": following,
+            "next": following,
+            "series": _series(points),
+            "more_series": bool(points and points[-1]["series"] > 12),
+        }
+    )
+
+
 async def devices(request: Request) -> JSONResponse:
-    """List sensors or meters, or give the readings and recent receptions of one device."""
+    """List sensors, meters or telemetry, or give one device or channel's readings."""
     tab = request.query_params.get("tab", "sensors")
+    if tab == "telemetry":
+        return await _telemetry(request)
     if tab not in ("sensors", "meters"):
-        raise Problem("bad_tab", "Choose sensors or meters.")
+        raise Problem("bad_tab", "Choose sensors, meters or telemetry.")
     given, after = _text(request, "device"), _text(request, "after")
     who = ids.Identity.parse(given) if given else None
     edge = ids.Identity.parse(after) if after else None
@@ -320,11 +407,13 @@ async def devices(request: Request) -> JSONResponse:
             changed = await _all(
                 conn,
                 f"""SELECT recording FROM ({await refresh._stamps(conn)}) s
-                FULL JOIN (SELECT * FROM viewer_derived.loaded WHERE step=%(step)s) l USING(recording)
-                WHERE s.stamp IS DISTINCT FROM l.stamp
+                FULL JOIN (SELECT recording,max(stamp) FILTER (WHERE step=%(step)s) AS stamp
+                    FROM viewer_derived.loaded WHERE step IN (%(step)s,%(previous)s)
+                    GROUP BY recording) l USING(recording)
+                WHERE (s.stamp IS DISTINCT FROM l.stamp OR s.recording IS NULL)
                 AND (NOT ({totals.NO_DEVICES}) OR EXISTS (
                     SELECT FROM viewer_derived.device_total d WHERE d.recording=s.recording))""",
-                {"step": totals.STEP},
+                {"step": totals.STEP, "previous": totals.PREVIOUS},
             )
         reports = _reports(indexed and not changed)
         if indexed and not values["start"] and not values["end"]:

@@ -44,10 +44,19 @@ def test_local_snapshot(world: World) -> None:
             if i != 2
             else [{"name": "temperature", "unit": "C", "value": i + 10}],
         )
+    for second, name, role, value in (
+        (4, "EX-Mixed", "device", 14),
+        (5, "EX-Mixed", "sender", 90),
+        (6, "EX-Sender", "sender", 91),
+    ):
+        recording.heard("enocean", second, parties=[{"scheme": "enocean", "value": name, "role": role}],
+                        measurements=[{"name": "temperature", "unit": "C", "value": value}])  # fmt: skip
     load(world, recording)
     catch_up(world)
     client = world.browser()
     change(client, "name", "Workbench", subject="rtl433%2Fexample::EX-A")
+    change(client, "name", "Mixed", subject="enocean::EX-Mixed")
+    change(client, "name", "Sender", subject="enocean::EX-Sender")
     [(key,)] = world.pg.execute(
         "SELECT event_key FROM radio.event ORDER BY t LIMIT 1 OFFSET 1"
     ).fetchall()
@@ -63,7 +72,7 @@ def test_local_snapshot(world: World) -> None:
         with world.config.open("a") as file:
             file.write(f"""mqtt_host='127.0.0.1'
 mqtt_port={listener.getsockname()[1]}
-mqtt_names=['Workbench']
+mqtt_names=['Workbench', 'Mixed', 'Sender']
 mqtt_tags=['ha-export']
 """)
         received = pool.submit(_broker, listener)
@@ -72,8 +81,12 @@ mqtt_tags=['ha-export']
     assert messages["airsweeper/rf_recordings_per_hour/state"] == 1
     assert messages["airsweeper/rf_alert_count/state"] == 0
     assert round(messages["airsweeper/rf_noise_floor/state"]) == -30
-    assert sorted(v for k, v in messages.items() if k.startswith("airsweeper/device_")) == [11, 12]
-    assert len(messages) == 10 and "EX-" not in str(messages)
+    assert sorted(v for k, v in messages.items() if k.startswith("airsweeper/device_")) == [
+        11,
+        12,
+        14,
+    ]
+    assert len(messages) == 12 and "EX-" not in str(messages)
 
 
 def test_snapshot_withholds_replaced_device_receipts(world: World) -> None:

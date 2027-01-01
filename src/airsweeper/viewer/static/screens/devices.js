@@ -12,7 +12,7 @@ import { message, region } from "../core/states.js";
 import { dateOf, full, moment, moments, time, zoneLabel } from "../core/time.js";
 import { charts, GAP } from "./devices/series.js";
 
-const FILTERS = ["name", "unit", "device", "from", "to"];
+const FILTERS = ["name", "unit", "from", "to"];
 const STATES = {
   encrypted: ["Encrypted", "lock"],
   not_decoded: ["Not decoded", "q"],
@@ -32,10 +32,11 @@ const totals = ({ receptions, readings }) => `${quantity(receptions, "reception"
 const use = (ctx, filters, item) => link("devices", { tab: ctx.tab, filters, item });
 const source = (row) => ({ key: row.key, rec: row.recording });
 const filterLabel = (key, value) => {
-  const labels = { from: "From", to: "Until", unit: "Unit", name: "Reading", device: "Device" };
+  const labels = { from: "From", to: "Until", unit: "Unit", name: "Reading", device: "Device", protocol: "Protocol", freq_hz: "Channel" };
   try {
     if (key === "device") value = decodeURIComponent(value.split(":").at(-1));
     else if (key === "from" || key === "to") value = full(value);
+    else if (key === "freq_hz") value = mhz(Number(value));
   } catch {
     // If a link was typed incorrectly, the API will say which part it could not read.
   }
@@ -65,7 +66,7 @@ function controls(ctx, kind, choices) {
       const chosen = moments(text).at(key === "from" ? 0 : -1) ?? moment(text);
       next[key] = text === local(one(key)) ? one(key) : new Date(chosen).toISOString();
     }
-    ctx.go(use(ctx, { ...next, device: one("device") }));
+    ctx.go(use(ctx, { ...ctx.filters, ...next }));
   };
   return h("form", { class: "controls card", role: "search", "aria-label": `Filter ${kind}`, on: { submit } },
     field("Reading name", { name: "name", value: one("name"), list: choices.names.id }), choices.names,
@@ -164,23 +165,59 @@ function detail(ctx, kind, data) {
   ];
 }
 
+const channel = ({ title, freq_hz }) => `${title} · ${mhz(freq_hz)}`;
+const channelFilters = ({ protocol, freq_hz }) => ({ protocol, freq_hz });
+
+function metricList(ctx, row) {
+  return h("ul", {}, row.metrics.map(({ name, unit, readings, min, max }) => {
+    const label = `${plain(name, unit)} (${units(unit)})`;
+    const href = use(ctx, { ...ctx.filters, ...channelFilters(row), name, unit });
+    const range = min === max ? measured(min, unit) : `${measured(min, unit)} to ${measured(max, unit)}`;
+    return h("li", {}, anchor(label, href), `: ${range} · ${quantity(readings, "reading")}`);
+  }));
+}
+
+function telemetry(ctx, data) {
+  if (!data.channels.length) return message("empty", {
+    title: "No telemetry matched", text: "Try a different time, reading name or unit.",
+  });
+  if (ctx.filters.protocol) {
+    const [row] = data.channels;
+    const all = use(ctx, { ...ctx.filters, protocol: null, freq_hz: null });
+    return [h("p", {}, anchor("All channels", all, { cls: "link" })),
+      h("section", { class: "card device-detail", "aria-label": channel(row) },
+        h("h2", {}, channel(row)), metricList(ctx, row), charts(data.series, false, (one) => series(ctx, one)),
+        data.more_series && h("p", { class: "quiet" }, "More series are available. Filter by reading name or unit."))];
+  }
+  return [h("ul", { class: "cards device-cards" }, data.channels.map((row) =>
+    h("li", { class: "card device-summary" },
+      h("h2", {}, anchor(channel(row), use(ctx, { ...ctx.filters, ...channelFilters(row) }))),
+      h("p", { class: "quiet" }, `Latest reading: ${full(row.latest)}`),
+      h("details", {}, h("summary", {}, quantity(row.metrics.length, "metric")), metricList(ctx, row))))),
+    data.next && h("p", { class: "center" }, anchor("More channels", use(ctx, { ...ctx.filters, after: data.next })))];
+}
+
 export default {
   title: "Messages and data",
   styles: true,
   render(view, ctx) {
-    const tab = ctx.tab === "meters" ? "meters" : "sensors";
+    const tab = ["meters", "telemetry"].includes(ctx.tab) ? ctx.tab : "sensors";
+    const unattributed = tab === "telemetry";
     const kind = tab;
-    const filters = Object.fromEntries(FILTERS.filter((k) => ctx.filters[k]?.length).map((k) => [k, ctx.filters[k][0]]));
+    const keys = [...FILTERS, ...(unattributed ? ["protocol", "freq_hz"] : ["device"])];
+    const filters = Object.fromEntries(keys.filter((k) => ctx.filters[k]?.length).map((k) => [k, ctx.filters[k][0]]));
     const scoped = { ...ctx, tab, filters, address: { ...ctx.address, tab, filters: Object.fromEntries(Object.entries(filters).map(([k, v]) => [k, [v]])) } };
     const choices = { names: h("datalist", { id: "device-names" }), units: h("datalist", { id: "device-units" }) };
     const part = region(scoped, {
       label: filterLabel,
       load: (signal) => get("/devices", { ...filters, tab, after: ctx.filters.after?.[0] }, signal),
       show(data) {
+        const readings = unattributed ? data.channels.flatMap((row) => row.metrics) : data.devices;
         for (const [key, list] of Object.entries(choices)) {
-          const values = [...new Set(data.devices.flatMap((row) => row[key]))].sort();
+          const values = [...new Set(readings.flatMap((row) => unattributed ? row[key.slice(0, -1)] : row[key]).filter(Boolean))].sort();
           list.replaceChildren(...values.map((value) => h("option", { value })));
         }
+        if (unattributed) return telemetry(scoped, data);
         return data.devices.length
         ? (filters.device ? detail(scoped, kind, data) : [
           h("ul", { class: "cards device-cards" }, data.devices.map((row) => card(scoped, row))),
@@ -189,7 +226,11 @@ export default {
         : message("empty", { title: `No ${kind} matched`, text: "Try a different time, reading name or unit." });
       },
     });
-    view.append(...ctx.head(tab === "meters" ? "Meter receptions and readings" : "Sensor receptions and readings"), controls(scoped, kind, choices), part.node);
+    const heading = unattributed ? "Channel telemetry" : tab === "meters" ? "Meter receptions and readings" : "Sensor receptions and readings";
+    const about = unattributed
+      ? h("p", { class: "quiet" }, "Readings without a stored device identity, grouped by protocol and exact frequency.")
+      : h("p", {}, anchor("Telemetry", link("devices", { tab: "telemetry", filters: { from: filters.from, to: filters.to } }), { cls: "link" }), " for readings without a stored device identity.");
+    view.append(...ctx.head(heading), about, controls(scoped, kind, choices), part.node);
     part.reload();
   },
 };

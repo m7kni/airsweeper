@@ -1,6 +1,8 @@
 """Telemetry and device roles through the search-copy loader, worker and viewer API."""
 
-from tests.viewer.data import devices
+from datetime import UTC, datetime
+
+from tests.viewer.data import Recording, devices
 from tests.viewer.test_day import publish, read
 from tests.viewer.test_devices import ask
 from tests.viewer.test_edits import World, world
@@ -77,3 +79,28 @@ def test_attributed_telemetry_roles(world: World) -> None:
     assert page["first"]["device"]["total"] == 9
     assert all(row["total"] == 9 and row["reports"] == 1 for row in page["devices"])
     assert {row["scheme"] for row in page["devices"]} <= expected
+
+
+def test_telemetry_from_saved_signal_and_call(world: World) -> None:
+    recording = Recording(
+        "call-and-signal", "EX-Receiver", datetime(2026, 3, 5, tzinfo=UTC), devices.TELEMETRY_HZ
+    )
+    recording.add("observations", "nav-ident", 12,
+                  parties=[{"scheme": "nav-ident", "value": "EX-Nav", "role": "sender"}],
+                  measurements=[{"name": "tone", "unit": "Hz", "value": 44}])  # fmt: skip
+    for second, value, status in [(14, 89, "no audio"), (16, 90, "encrypted-skip")]:
+        recording.add("calls", "nfm", second, status=status, seconds=1,
+                      measurements=[{"name": "ctcss_hz", "unit": "Hz", "value": value}])  # fmt: skip
+    load(world, recording)
+    publish(world)
+    client = world.browser()
+    [nav] = ask(client, "devices", unit="Hz")["devices"]
+    assert nav["device"]["id"] == "nav-ident::EX-Nav"
+    [signal] = ask(client, "devices", device=nav["device"]["id"])["series"]
+    assert [point["value"] for point in signal["points"]] == [44]
+    [device] = read(client, "2026-03-05")["page"]["devices"]
+    assert device["id"] == nav["device"]["id"]
+    [series] = ask(
+        client, "devices", tab="telemetry", protocol="nfm", freq_hz=str(devices.TELEMETRY_HZ)
+    )["series"]
+    assert [point["value"] for point in series["points"]] == [89]
