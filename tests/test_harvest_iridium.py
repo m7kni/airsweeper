@@ -81,8 +81,8 @@ FRAMES = {
 }
 
 
-@pytest.fixture
-def fake_tools(tmp_path, monkeypatch):
+def _fake_tools(tmp_path, monkeypatch, frames=None):
+    rows = FRAMES if frames is None else frames
     home = tmp_path / "home"
     home.mkdir()
     (home / "python3").symlink_to(sys.executable)
@@ -101,7 +101,7 @@ def fake_tools(tmp_path, monkeypatch):
         "iq = np.fromfile(args[-1], dtype='<c8')\n"
         f"with open({str(log)!r}, 'a') as out:\n"
         "    out.write(f'{iq.size} {rate} {centre}\\n')\n"
-        f"for hz, row in {list(FRAMES.items())!r}:\n"
+        f"for hz, row in {list(rows.items())!r}:\n"
         "    if abs(hz - centre) >= rate / 2:\n"
         "        continue\n"
         f"    bits = {'00110000001100001111001111' + '0' * 94 + '10' * 384!r} "
@@ -115,7 +115,7 @@ def fake_tools(tmp_path, monkeypatch):
         "import json, sys\n"
         "kind = sys.argv[3]\n"
         "assert sys.argv[1:] == ['-e', '--filter', kind, '-o', 'json']\n"
-        f"rows = {FRAMES!r}\n"
+        f"rows = {rows!r}\n"
         "for line in sys.stdin:\n"
         "    hz = int(line.split()[3])\n"
         "    if hz not in rows:\n"
@@ -133,7 +133,12 @@ def fake_tools(tmp_path, monkeypatch):
     monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
     monkeypatch.delenv("AIRSWEEPER_PASSES", raising=False)
     decode.build.cache_clear()
-    yield log
+    return log
+
+
+@pytest.fixture
+def fake_tools(tmp_path, monkeypatch):
+    yield _fake_tools(tmp_path, monkeypatch)
     decode.build.cache_clear()
 
 
@@ -227,3 +232,184 @@ def test_whole_band_iridium_plan_harvest_and_listen(tmp_path, fake_tools, monkey
         assert counts[1] >= listen_counts[1]
         assert counts[2] >= listen_counts[2]
         assert db.execute("select state from work").fetchall() == [("done",)]
+
+
+def test_whole_band_iridium_keeps_same_timestamp_carriers(tmp_path, monkeypatch):
+    frames = {
+        LEFT: {"type": IBC, "timestamp": 100, "sv_id": 7, "beam_id": 11},
+        RIGHT: {"type": IBC, "timestamp": 100, "sv_id": 9, "beam_id": 13},
+    }
+    _fake_tools(tmp_path, monkeypatch, frames)
+    folder = tmp_path / "recordings"
+    meta = write_scene(folder, "same-time", np.zeros(RATE * 2, np.complex64), CENTRE, RATE)
+    usable = meta.usable_hz or RATE
+    monkeypatch.setattr(
+        "airsweeper.harvest.futures.ProcessPoolExecutor",
+        lambda workers, **kwargs: ThreadPoolExecutor(workers),
+    )
+    args = [
+        "harvest",
+        "--data",
+        str(tmp_path),
+        "--retain",
+        "--channel",
+        f"{CENTRE}:{usable}:packet-iridium",
+        str(folder / "same-time.sigmf-meta"),
+    ]
+    assert main(args) == 0
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        rows = db.execute(
+            "select event_key, fields from messages where protocol='iridium'"
+        ).fetchall()
+        assert len(rows) == 2
+        assert len({key for key, _ in rows}) == 2
+        decoded = [json.loads(fields) for _, fields in rows]
+        assert {row["decoded"]["sv_id"] for row in decoded} == {7, 9}
+        assert {row["decoded"]["burst_frequency_hz"] for row in decoded} == {LEFT, RIGHT}
+        assert {row["event_index"] for row in decoded} == {0, 1}
+    decode.build.cache_clear()
+
+
+def test_whole_band_iridium_chunks_resampling_and_annotations(tmp_path, monkeypatch):
+    from airsweeper import listen_space
+    from airsweeper.channel import Channel
+
+    rate = 1_040_000
+    seconds = 4.0
+    frames = {
+        LEFT: {"type": IBC, "timestamp": 100, "sv_id": 7, "beam_id": 11},
+        RIGHT: {
+            "type": IRA,
+            "timestamp": 200,
+            "ra_sat": 9,
+            "ra_cell": 13,
+            "ra_int": 7,
+            "ra_ts": 1,
+            "ra_bc_sb": 3,
+            "ra_lat": 2.5,
+            "ra_lon": -4.0,
+            "ra_alt": 7140.0,
+        },
+    }
+    log = _fake_tools(tmp_path, monkeypatch, frames)
+    folder = tmp_path / "recordings"
+    samples = round(rate * seconds)
+    meta = write_scene(folder, "resampled", np.zeros(samples, dtype=np.complex64), CENTRE, rate)
+    usable = meta.usable_hz or rate
+    original_resample = listen_space.resample_poly
+    sizes = []
+
+    def record_resample(iq, up, down, *args, **kwargs):
+        sizes.append(len(iq))
+        return original_resample(iq, up, down, *args, **kwargs)
+
+    monkeypatch.setattr(listen_space, "resample_poly", record_resample)
+    original_envelope = Channel.envelope
+
+    def guarded_envelope(self):
+        if self.iq.size > 3_000_000:
+            raise AssertionError("whole-recording envelope allocated")
+        return original_envelope.__get__(self, Channel)
+
+    monkeypatch.setattr(Channel, "envelope", property(guarded_envelope))
+    monkeypatch.setattr(
+        "airsweeper.harvest.futures.ProcessPoolExecutor",
+        lambda workers, **kwargs: ThreadPoolExecutor(workers),
+    )
+    args = [
+        "harvest",
+        "--data",
+        str(tmp_path),
+        "--retain",
+        "--channel",
+        f"{CENTRE}:{usable}:packet-iridium",
+        str(folder / "resampled.sigmf-meta"),
+    ]
+    assert main(args) == 0
+    target = (rate + 499_999) // 500_000 * 500_000
+    expected = (samples * target + rate - 1) // rate
+    calls = [line.split() for line in log.read_text().splitlines()]
+    assert calls == [[str(expected), str(target), str(CENTRE)]]
+    assert sizes and max(sizes) < samples // 2
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        assert db.execute("select count(*) from messages where protocol='iridium'").fetchone() == (
+            2,
+        )
+        assert db.execute("select format from positions").fetchall() == [("iridium",)]
+    decode.build.cache_clear()
+
+
+def test_whole_band_iridium_intervals_and_cache_replay(tmp_path, monkeypatch):
+    frames = {
+        LEFT: {"type": IBC, "timestamp": 100, "sv_id": 7, "beam_id": 11},
+        RIGHT: {
+            "type": IRA,
+            "timestamp": 200,
+            "ra_sat": 9,
+            "ra_cell": 13,
+            "ra_int": 7,
+            "ra_ts": 1,
+            "ra_bc_sb": 3,
+            "ra_lat": 2.5,
+            "ra_lon": -4.0,
+            "ra_alt": 7140.0,
+        },
+    }
+    log = _fake_tools(tmp_path, monkeypatch, frames)
+    folder = tmp_path / "recordings"
+    meta = write_scene(
+        folder,
+        "cache",
+        np.zeros(RATE * round(SECONDS), dtype=np.complex64),
+        CENTRE,
+        RATE,
+    )
+    usable = meta.usable_hz or RATE
+    path = folder / "cache.sigmf-meta"
+    monkeypatch.setattr(
+        "airsweeper.harvest.futures.ProcessPoolExecutor",
+        lambda workers, **kwargs: ThreadPoolExecutor(workers),
+    )
+    args = [
+        "harvest",
+        "--data",
+        str(tmp_path),
+        "--retain",
+        "--channel",
+        f"{CENTRE}:{usable}:packet-iridium",
+        str(path),
+    ]
+    assert main(args) == 0
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        records = db.execute(
+            "select sample_offset, cut from intervals where path=? and hz=? and width=? "
+            "order by sample_offset",
+            (str(path), CENTRE, usable),
+        ).fetchall()
+        assert len(records) >= 2
+        assert all(json.loads(cut).get("index_only") for _, cut in records)
+    log.write_text("")
+    assert main([*args, "--cache-type", "packet-iridium", "--cache-mb", "64", "--repeat"]) == 0
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        cuts = [
+            json.loads(cut)
+            for (cut,) in db.execute(
+                "select cut from intervals where path=? and hz=? and width=?",
+                (str(path), CENTRE, usable),
+            )
+        ]
+        assert cuts and all(cut.get("sigmf") for cut in cuts)
+    path.unlink()
+    (folder / meta.file).unlink()
+    log.write_text("")
+    assert main([*args, "--from-cache", "--repeat"]) == 0
+    assert log.read_text().strip()
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        assert db.execute("select state from work").fetchall() == [("done",)]
+        assert db.execute(
+            "select count(*) from replays where decoder='packet-iridium'"
+        ).fetchone() == (1,)
+        assert (
+            db.execute("select count(*) from messages where protocol='iridium'").fetchone()[0] >= 1
+        )
+    decode.build.cache_clear()
