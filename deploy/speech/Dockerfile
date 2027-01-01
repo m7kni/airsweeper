@@ -39,8 +39,9 @@ RUN UV_PROJECT_ENVIRONMENT=/opt/job UV_PYTHON=/usr/local/bin/python UV_PYTHON_DO
     uv sync --locked --no-dev --extra openvino --no-editable --no-cache
 
 FROM job-python AS audio
-RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev make nasm xz-utils
-ADD --checksum=sha256:1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz /ffmpeg.tar.xz
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make nasm xz-utils
+COPY deploy/speech/fetch-ffmpeg.sh /fetch-ffmpeg.sh
+RUN archive=$(sh /fetch-ffmpeg.sh /tmp) && mv "/tmp/$archive" /ffmpeg.tar.xz
 WORKDIR /audio
 RUN tar -xJf /ffmpeg.tar.xz --strip-components=1 && \
     ./configure --toolchain=hardened --disable-everything --disable-autodetect --disable-network \

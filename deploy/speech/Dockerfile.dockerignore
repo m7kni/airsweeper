@@ -6,6 +6,7 @@
 !src/airsweeper/**
 !deploy/speech/*.lock
 !deploy/speech/*.py
+!deploy/speech/fetch-ffmpeg.sh
 !deploy/speech/sources.sha256
 **/__pycache__
 **/*.pyc
