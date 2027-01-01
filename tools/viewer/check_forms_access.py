@@ -170,6 +170,90 @@ def time_dialog(page: Page, viewer: Viewer) -> None:
     applied(page, "to", "2025-10-26T06:00:00.000Z")
 
 
+def failed_search_save(page: Page, viewer: Viewer) -> None:
+    visit(page, viewer)
+    settled(page)
+    viewer.tab_to(page, page.get_by_role("button", name="Save this search"))
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name="Save this search")
+    expect(dialog.get_by_label("Name")).to_be_focused()
+    page.keyboard.insert_text("Example search")
+    save = dialog.get_by_role("button", name="Save", exact=True)
+    viewer.tab_to(page, save)
+    path = "/api/v1/edits/saved-searches"
+    viewer.expected.add(f"403 for {path}")  # The disposable viewer is read only.
+    with page.expect_response(lambda response: response.url.endswith(path)) as reply:
+        page.keyboard.press("Enter")
+    assert reply.value.status == 403
+    expect(dialog.get_by_role("alert")).to_be_visible()
+    expect(save, "A rejected search save must leave focus on Save").to_be_focused()
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+
+
+def pending_edit(page: Page, viewer: Viewer) -> None:
+    visit(page, viewer, "#/nowhere")
+    page.get_by_role("heading", name="Not found").wait_for()
+    # Use the shipped editor and hold only its save callback, so response timing is controlled.
+    page.evaluate("""async () => {
+      const { edit } = await import('/core/dialog.js');
+      const { field, FieldError } = await import('/core/parts.js');
+      window.editAttempts = 0;
+      edit({ title: 'Example edit', body: [
+        field('Name', { name: 'name', value: 'Example' }),
+        field('Label', { name: 'label' }),
+        field('Hidden', { name: 'hidden', type: 'hidden' }),
+      ], onSave: () => new Promise((_, reject) => {
+        window.editAttempts++;
+        window.rejectEdit = (validation) => reject(validation
+          ? new FieldError('Check both fields.', 'absent', 'hidden', 'name', 'label')
+          : new Error('Could not save.'));
+      }) });
+    }""")
+    dialog = page.get_by_role("dialog", name="Example edit")
+    save = dialog.get_by_role("button", name="Save", exact=True)
+    alert = dialog.get_by_role("alert")
+    viewer.tab_to(page, save)
+    page.keyboard.press("Enter")
+    # Let the browser process changes to focusability before observing pending focus.
+    page.evaluate(
+        "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
+    )
+    expect(save, "Pending save dropped keyboard focus from Save").to_be_focused()
+    expect(save).to_be_disabled()
+    page.keyboard.press("Enter")
+    bounds = save.bounding_box()
+    assert bounds is not None
+    page.mouse.click(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2)
+    assert page.evaluate("window.editAttempts") == 1, "A pending save was submitted again"
+    page.evaluate("window.rejectEdit(false)")
+    expect(alert).to_have_text("Could not save.")
+    expect(save).to_be_enabled()
+    expect(save).to_be_focused()
+
+    name = dialog.get_by_role("textbox", name="Name")
+    page.keyboard.press("Enter")
+    assert page.evaluate("window.editAttempts") == 2
+    page.evaluate("window.rejectEdit(true)")
+    expect(alert).to_have_text("Check both fields.")
+    expect(name).to_be_focused()
+    expect(name).to_have_value("Example")
+    linked(name, "Check both fields.")
+    linked(dialog.get_by_role("textbox", name="Label"), "Check both fields.")
+
+    viewer.tab_to(page, save)
+    page.keyboard.press("Enter")
+    assert page.evaluate("window.editAttempts") == 3
+    page.keyboard.press("Shift+Tab")
+    cancel = dialog.get_by_role("button", name="Cancel", exact=True)
+    expect(cancel).to_be_focused()
+    page.evaluate("window.rejectEdit(true)")
+    expect(alert).to_have_text("Check both fields.")
+    expect(cancel).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(dialog).to_be_hidden()
+
+
 def cursors(page: Page, viewer: Viewer) -> None:
     # Mount the production control with one invented plot pixel. No recording or raw clip is needed.
     visit(page, viewer, "#/nowhere")
@@ -266,6 +350,7 @@ def check(page: Page, viewer: Viewer) -> None:
         analysis_period,
         recordings_range,
         time_dialog,
+        pending_edit,
         cursors,
         sweep_filters,
     )
@@ -274,4 +359,4 @@ def check(page: Page, viewer: Viewer) -> None:
 def keyboard(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
     fill(viewer.pg)
-    scenarios(page, viewer, mobile_zone, sort_state)
+    scenarios(page, viewer, mobile_zone, sort_state, failed_search_save)
