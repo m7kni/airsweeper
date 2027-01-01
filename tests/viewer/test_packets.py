@@ -85,6 +85,11 @@ def test_packet_sorted_pages_hold_their_place(world: World, sort: str) -> None:
     filters = {"type": "ax25", "sort": sort}
     first = ask(client, **filters)
     assert len(first["items"]) == 60 and first["after"] == first["next"] and first["after"]
+    if sort != "newest":  # Legacy newest-first links predate filter-bound continuations.
+        reply = client.get("/api/v1/packets", params=filters | {
+            "after": first["after"], "freq": 433_000_000,
+        })  # fmt: skip
+        assert reply.status_code == 410, "Packet continuation accepted a different filter"
 
     later = data.Recording("packet-arrival", "EX-Other", data.EMPTY_HOUR, data.SENSOR)
     later.heard("ax25", 3, snr_db=5, decoded={"address": "EX-Arrival"})
