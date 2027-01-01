@@ -49,4 +49,9 @@ def test_rds_details(tmp_path, monkeypatch, mode):
             detail = get("items/" + item["key"], recording=item["recording"])
             names = {part["name"] for part in detail["fields"]}
             assert {"pi", "pty", "af_khz", "blocks"} <= names
-            assert not names.intersection({"text", "station", "radiotext"}) and not detail["texts"]
+            assert "text" not in names and not detail["texts"]
+            if mode == "harvest":
+                assert {"station", "radiotext"} <= names
+                assert any(party["scheme"] == "rds-pi" for party in detail["identities"])
+            else:
+                assert not names.intersection({"station", "radiotext"})
