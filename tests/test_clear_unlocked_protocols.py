@@ -617,9 +617,9 @@ def test_ramses_31da_negative_temperatures_and_faults():
 def test_ramses_31da_heater_fan_and_flow_faults():
     body = bytearray(29)
     body[19] = 0xF0
-    body[20] = 0x80
+    body[20] = 0xF0
     body[23] = 0xF0
-    body[24] = 0x84
+    body[24] = 0xF4
     body[25:27] = b"\x80\x00"
     body[27:29] = b"\xf0\x00"
     row = listen_home.parse_frame(_ram_frame("31DA", bytes(body)))
@@ -677,6 +677,26 @@ def test_ramses_31da_heater_fan_and_flow_valid_readings():
     assert readings["pre_heat_pct"] == 37.5
     assert readings["supply_flow_m3_h"] == 5.0
     assert readings["exhaust_flow_m3_h"] == 7.5
+    persisted(row, "ramses2")
+
+
+def test_ramses_31da_percentage_fields_accept_0x80():
+    body = bytearray(29)
+    for idx in (19, 20, 23, 24):
+        body[idx] = 0x80
+    row = listen_home.parse_frame(_ram_frame("31DA", bytes(body)))
+    assert row is not None
+    telemetry = row["telemetry"]
+    assert telemetry["exhaust_fan_speed"] == 0.64
+    assert telemetry["supply_fan_speed"] == 0.64
+    assert telemetry["post_heat"] == 0.64
+    assert telemetry["pre_heat"] == 0.64
+    assert not any(key.endswith("_fault") for key in telemetry)
+    readings = {item["name"]: item["value"] for item in row["measurements"]}
+    assert readings["exhaust_fan_pct"] == 64.0
+    assert readings["supply_fan_pct"] == 64.0
+    assert readings["post_heat_pct"] == 64.0
+    assert readings["pre_heat_pct"] == 64.0
     persisted(row, "ramses2")
 
 

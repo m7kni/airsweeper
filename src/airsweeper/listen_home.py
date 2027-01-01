@@ -223,6 +223,11 @@ def _parse_31da(body):
             0xFE: "stuck_actuator",
         }.get(high, f"invalid_{hex_str}")
 
+    def percent_fault(raw):
+        if 0xF0 <= raw <= 0xF5:
+            return fault_map[raw]
+        return None
+
     facts["hvac_id"] = body[0]
     fan_info = body[18]
     if fan_info in (0xEF, 0xFF):
@@ -232,7 +237,7 @@ def _parse_31da(body):
     raw = body[19]
     if raw == 0xFF:
         facts["exhaust_fan_speed"] = None
-    elif fault := unsigned_fault(f"{raw:02X}"):
+    elif fault := percent_fault(raw):
         facts["exhaust_fan_speed"] = None
         facts["exhaust_fan_speed_fault"] = fault
     else:
@@ -364,7 +369,7 @@ def _parse_31da(body):
     raw = body[20]
     if raw == 0xFF:
         facts["supply_fan_speed"] = None
-    elif fault := unsigned_fault(f"{raw:02X}"):
+    elif fault := percent_fault(raw):
         facts["supply_fan_speed"] = None
         facts["supply_fan_speed_fault"] = fault
     else:
@@ -387,7 +392,7 @@ def _parse_31da(body):
         raw = body[idx]
         if raw == 0xEF:
             facts[key] = None
-        elif fault := unsigned_fault(f"{raw:02X}"):
+        elif fault := percent_fault(raw):
             facts[key] = None
             facts[f"{key}_fault"] = fault
         else:
