@@ -1,9 +1,12 @@
 """Review invented candidates through the file command and the viewer."""
 
 import json
+from datetime import datetime
 
-from airsweeper import cli
+from airsweeper import cli, listen_search, listen_store
 from tests.test_suggest_names import CLEAR, FIRST, MISSING, TIED, proposals
+from tests.viewer import data
+from tests.viewer.data import calls
 from tests.viewer.data.suggestions import CHANNEL, GROUP, RADIO, candidate, targets
 from tests.viewer.test_edits import World, change, world
 
@@ -139,6 +142,79 @@ def test_masked_and_stale_choices_cannot_name_things(world: World) -> None:
     change(world.browser(), "name", "EX Chosen", subject=RADIO)
     assert client.post(radio, json={"action": "accept"}).status_code == 409
     assert world.edits() == [("name", RADIO, "EX Chosen", None)]
+
+
+def test_filtered_queue_and_atomic_bulk_refusal(world: World) -> None:
+    rows = targets()
+    rows[1]["candidates"][1]["source"] = "Example field notes"
+    rows[2]["candidates"] = [candidate(None) | {"source": "Example field notes"}]
+    assert import_file(world, rows) == cli.OK
+    client = world.browser()
+    overview = client.get(PATH + "/overview")
+    assert overview.status_code == 200, "Open suggestion count is not available"
+    assert overview.json() == {"open_count": 4}
+
+    filters = {"source": "FIELD", "support": "name"}
+    queue = client.get(PATH, params=filters).json()["suggestions"]
+    assert [(row["subject"], row["possible"], row["count"]) for row in queue] == [
+        (CHANNEL, "EX Wick", 1)
+    ]
+    found = client.get(PATH, params=filters | {"subject": CHANNEL}).json()["suggestions"][0]
+    (wick,) = found["candidates"]
+    assert datetime.fromisoformat(wick["imported_at"]).utcoffset().total_seconds() == 0
+    background = client.get(PATH, params={"support": "context"}).json()["suggestions"]
+    assert [row["subject"] for row in background] == [RADIO]
+
+    lamps = details(client, GROUP)[0]["id"]
+    lantern = details(client, CHANNEL)[0]["id"]
+    bulk = PATH + "/refuse"
+    assert client.post(bulk, json={"ids": [lantern, lantern]}).status_code == 400
+    assert client.post(PATH + "/" + lantern, json={"action": "refuse"}).is_success
+    assert client.post(bulk, json={"ids": [lamps, lantern]}).status_code == 409
+    assert details(client, GROUP)[0]["id"] == lamps
+    assert client.post(bulk, json={"ids": [wick["id"], lamps]}).json() == {"refused": 2}
+    assert client.get(PATH + "/overview").json() == {"open_count": 1}
+    assert not world.edits()
+    assert import_file(world, rows) == cli.OK
+    assert client.get(PATH + "/overview").json() == {"open_count": 1}
+
+
+def test_recent_call_preview_withholds_protected_words(world: World) -> None:
+    talk = calls.recordings(calls.lamp(60, "nearby", frequency_hz=calls.CHANNEL + 400))[0]
+    path = world.folder / "preview.db"
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.insert(db, run, data.AUDIO, talk.rows, talk.source)
+    listen_search.sync(world.pg, path)
+    keyed = dict(
+        world.pg.execute(
+            "SELECT c.mp3,e.event_key FROM radio.call c JOIN radio.event e ON e.id=c.event_id"
+        ).fetchall()
+    )
+    calls.transcripts(
+        world.pg, {name.rsplit("/", 1)[-1]: key for name, key in keyed.items() if name}
+    )
+    blocked_key = world.pg.execute(
+        """UPDATE radio.call c SET restricted=true FROM radio.event e
+        WHERE c.event_id=e.id AND c.mp3 LIKE '%ex-lamp-two.mp3' RETURNING e.event_key"""
+    ).fetchone()[0]
+    world.pg.execute(
+        """INSERT INTO radio.document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
+        SELECT id,'transcript',t,freq_hz,protocol_id,'Example withheld words',gen_random_uuid()
+        FROM radio.event WHERE event_key=%s""",
+        (blocked_key,),
+    )
+    assert import_file(world, targets()) == cli.OK
+    client = world.browser()
+    response = client.get(PATH + "/preview", params={"subject": CHANNEL})
+    assert response.status_code == 200, response.text
+    recent = response.json()["calls"]
+    assert recent and len(recent) <= 5
+    assert all(row["freq_hz"] == calls.CHANNEL for row in recent)
+    assert [row["t"] for row in recent] == sorted((row["t"] for row in recent), reverse=True)
+    assert calls.WORDS in [row["text"] for row in recent]
+    blocked = next(row for row in recent if row["key"] == blocked_key)
+    assert blocked["text"] is None and blocked["withheld"]
+    assert client.get(PATH + "/preview", params={"subject": GROUP}).json() == {"calls": []}
 
 
 def test_private_versioned_input_is_atomic(world: World, capsys) -> None:
