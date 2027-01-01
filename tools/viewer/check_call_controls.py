@@ -9,11 +9,13 @@ from tests.viewer import data
 from tests.viewer.data import calls
 from tools.viewer.check_calls import keys, load
 from tools.viewer.check_edits import activate
-from tools.viewer.check_search import count, prepare, settled, shown, visit
+from tools.viewer.check_search import count, prepare, rows, settled, shown, visit
 from tools.viewer.run import Viewer
 
 EDITS = True
 CHANNEL = 452_123_451
+PAGE_CHANNEL = CHANNEL + 100_000
+PAGE_CALLS = 53
 MODES = {
     "marine-fm": "Marine FM",
     "airband-am": "Airband AM",
@@ -31,7 +33,11 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
         "calls", "marine-fm", 600, frequency_hz=CHANNEL + 1,
         file="ex-next-hertz.mp3", status="audio", seconds=8,
     )  # fmt: skip
-    load(viewer, *calls.recordings(), made, calls.long(52))
+    # Isolate the pager from the demo and from grouped copies. Every call should be visible.
+    paging = data.Recording("call-control-pages", "EX-Receiver-1", calls.SIX, PAGE_CHANNEL)
+    for i in range(PAGE_CALLS):
+        paging.add("calls", "dmr", i * 20, file=f"ex-page-{i}.mp3", status="audio", seconds=8)
+    load(viewer, *calls.recordings(), made, paging)
     prepare(viewer)
     by_file = keys(viewer)
     press = activate(page, viewer, keyboard_only)
@@ -43,7 +49,12 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     def action(name: str):
         return page.get_by_role("button", name=name, exact=True)
 
-    def channel(value: str):
+    def return_to_search() -> None:
+        if keyboard_only:
+            page.keyboard.press("/")
+            expect(page.get_by_role("searchbox", name="Search the calls")).to_be_focused()
+
+    def channel(value: str) -> None:
         control = side.get_by_role("combobox", name="Single channel")
         expect(control).to_be_enabled()
         choices = control.locator("option").evaluate_all("all => all.map(one => one.value)")
@@ -68,22 +79,38 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     expect(count(page)).to_have_text("2 items")
     # An address with no type, or an explicit DMR type, offers both controls.
     press(page.get_by_role("checkbox", name="Marine FM", exact=True))
+    expect(page).to_have_url(f"{viewer.url}#/calls?tab=calls")
     expect(slot).to_be_visible()
     expect(colour).to_be_visible()
-    press(page.get_by_role("checkbox", name="DMR", exact=True))
+    return_to_search()  # DMR is above Marine FM; do not Tab around the long results list.
+    dmr = side.get_by_role("checkbox", name="DMR", exact=True)
+    press(dmr)
+    expect(page).to_have_url(f"{viewer.url}#/calls?type=dmr&tab=calls")
+    expect(dmr).to_be_checked()
     expect(slot).to_be_visible()
     expect(colour).to_be_visible()
+
+    visit(page, viewer, f"#/calls?tab=calls&type=dmr&freq={PAGE_CHANNEL}")
+    expect(count(page)).to_have_text(f"{PAGE_CALLS} items")
     settled(page)
-    assert len(shown(page)) == 50
+    wanted = [by_file[f"ex-page-{i}.mp3"] for i in reversed(range(PAGE_CALLS))]
+    expect(rows(page)).to_have_count(50)
+    assert shown(page) == wanted[:50]
     press(action("Show more"))
-    expect(page.get_by_role("button", name="Show more")).to_have_count(0)
-    assert by_file["ex-long-0.mp3"] in shown(page)
+    expect(rows(page)).to_have_count(PAGE_CALLS)
+    expect(page.get_by_text(re.compile(r"^That is everything"))).to_be_visible()
+    assert shown(page) == wanted
+    if keyboard_only:
+        expect(rows(page).nth(50)).to_be_focused()
+    return_to_search()
     expect(action("Follow")).to_be_visible()
-    press(page.get_by_role("button", name=re.compile(r"^Tag \d+ items$")))
+    press(action(f"Tag {PAGE_CALLS} items"))
     expect(page.get_by_role("dialog")).to_be_visible()
     page.keyboard.press("Escape")
     expect(page.get_by_role("dialog")).to_have_count(0)
-    press(page.get_by_role("checkbox", name=re.compile(r"Select all \d+ shown")))
+    expect(action(f"Tag {PAGE_CALLS} items")).to_be_focused()
+    return_to_search()
+    press(page.get_by_role("checkbox", name=f"Select all {PAGE_CALLS} shown"))
     expect(action("Add selected to collection")).to_be_visible()
 
     visit(page, viewer, "#/calls?tab=calls&type=marine-fm")
@@ -103,11 +130,13 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
         page.keyboard.press("End")
     else:
         order.select_option("most_calls")
+    expect(page).to_have_url(re.compile(r"[?&]sort=most_calls$"))
     expect(order).to_have_value("most_calls")
     expect(count(page)).to_have_text("1 conversation")
     expect(page.get_by_role("region", name="Results")).to_contain_text("Marine FM")
 
     def save(name: str) -> None:
+        expect(action("Save search")).to_be_enabled()
         press(action("Save search"))
         dialog = page.get_by_role("dialog", name="Save this search")
         expect(dialog.get_by_role("textbox", name="Name")).to_be_focused()
@@ -124,6 +153,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
         expect(count(page)).to_have_text(total)
 
     def alert(name: str, total: str) -> dict:
+        expect(action("Create alert")).to_be_enabled()
         press(action("Create alert"))
         title = page.get_by_role("textbox", name="Alert name")
         if keyboard_only:
@@ -139,6 +169,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
         assert reply.ok
         return next(one["filter"] for one in reply.json()["alerts"] if one["name"] == name)
 
+    expect(action("Save search")).to_be_enabled()
     press(action("Save search"))
     expect(page.get_by_role("dialog", name="Save this search")).to_be_visible()
     page.keyboard.press("Escape")
