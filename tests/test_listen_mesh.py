@@ -930,6 +930,71 @@ def test_meshtastic_same_hash_other_channel_and_damaged_stay_opaque():
     assert not _harvest(noise, 500000, "meshtastic")
 
 
+def test_meshtastic_telemetry_drops_only_out_of_range_measurements():
+    # Mains-powered node with no battery sensor: battery 101, voltage -0.001, two valid
+    # percentages and uptime. Voltage is dropped; the remaining measurements are kept.
+    dev_partial = (
+        _pb_field(1, 0, _pb_varint(101))
+        + _pb_float(2, -0.001)
+        + _pb_float(3, 14.5)
+        + _pb_float(4, 1.75)
+        + _pb_field(5, 0, _pb_varint(7200))
+    )
+    frame = _meshtastic_frame(67, _pb_field(2, 2, dev_partial), packet_id=250)
+    [(kind, row)] = _harvest(
+        np.pad(packet(list(frame), 11, 250000, 0x2B, 16), 5000), 500000, "meshtastic"
+    )
+    assert kind == "messages" and row["decoded"]["port"] == "TELEMETRY_APP"
+    assert row["decoded"]["telemetry_variant"] == "device_metrics"
+    kept = {m["name"]: (m["value"], m["unit"]) for m in row["decoded"]["measurements"]}
+    assert "voltage" not in kept
+    assert kept == {
+        "battery_level": (101, "%"),
+        "channel_utilization": (pytest.approx(14.5), "%"),
+        "air_util_tx": (pytest.approx(1.75), "%"),
+        "uptime": (7200, "s"),
+    }
+
+    # Environment metrics follow the same rule: drop only the out-of-range value.
+    env_partial = _pb_float(1, 22.5) + _pb_float(2, -5.0) + _pb_float(3, 1009.5)
+    env_frame = _meshtastic_frame(67, _pb_field(3, 2, env_partial), packet_id=251)
+    [(kind, env_row)] = _harvest(
+        np.pad(packet(list(env_frame), 11, 250000, 0x2B, 16), 5000), 500000, "meshtastic"
+    )
+    assert kind == "messages" and env_row["decoded"]["port"] == "TELEMETRY_APP"
+    env_kept = {m["name"]: (m["value"], m["unit"]) for m in env_row["decoded"]["measurements"]}
+    assert "humidity" not in env_kept
+    assert env_kept == {
+        "temperature": (pytest.approx(22.5), "C"),
+        "pressure": (pytest.approx(1009.5), "hPa"),
+    }
+
+    # Records whose values are all out of range, or that carry non-finite floats, stay unread.
+    all_bad_dev = _meshtastic_frame(
+        67,
+        _pb_field(2, 2, _pb_field(1, 0, _pb_varint(250)) + _pb_float(2, -0.001)),
+        packet_id=252,
+    )
+    all_bad_env = _meshtastic_frame(
+        67,
+        _pb_field(3, 2, _pb_float(1, 250.0) + _pb_float(2, -5.0)),
+        packet_id=253,
+    )
+    nan_with_good = _meshtastic_frame(
+        67,
+        _pb_field(2, 2, _pb_field(1, 0, _pb_varint(90)) + _pb_float(2, float("inf"))),
+        packet_id=254,
+    )
+    for bad in (all_bad_dev, all_bad_env, nan_with_good):
+        [(kind, bad_row)] = _harvest(
+            np.pad(packet(list(bad), 11, 250000, 0x2B, 16), 5000), 500000, "meshtastic"
+        )
+        assert kind == "messages"
+        assert {"port", "measurements", "telemetry_variant", "frame_hex"}.isdisjoint(
+            bad_row["decoded"]
+        )
+
+
 def test_meshcore_advert_and_public_channel_and_store(tmp_path):
     import sqlite3
     from contextlib import closing

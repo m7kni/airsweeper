@@ -598,9 +598,10 @@ def _meshtastic_telemetry(payload: bytes) -> dict | None:
         out["telemetry_variant"] = "device_metrics"
         if 1 in sub:
             batt = _pb_uint32(sub[1])
-            if batt is None or batt > 200:
+            if batt is None:
                 return None
-            measurements.append({"name": "battery_level", "value": batt, "unit": "%"})
+            if batt <= 200:
+                measurements.append({"name": "battery_level", "value": batt, "unit": "%"})
         for num, name, unit, bounds in (
             (2, "voltage", "V", (0.0, 100.0)),
             (3, "channel_utilization", "%", (0.0, 100.0)),
@@ -608,20 +609,23 @@ def _meshtastic_telemetry(payload: bytes) -> dict | None:
         ):
             if num in sub:
                 val = _pb_float32(sub[num])
-                if val is None or not (bounds[0] <= val <= bounds[1]):
+                if val is None:
                     return None
-                measurements.append({"name": name, "value": round(val, 4), "unit": unit})
+                if bounds[0] <= val <= bounds[1]:
+                    measurements.append({"name": name, "value": round(val, 4), "unit": unit})
         if 5 in sub:
             up = _pb_uint32(sub[5])
             if up is None:
                 return None
             measurements.append({"name": "uptime", "value": up, "unit": "s"})
+        if not measurements:
+            return None
     elif variant == 3:
         sub = _pb_parse(raw, _ENVIRONMENT_METRICS_SCHEMA, repeated=frozenset({23}))
         if not sub:
             return None
         out["telemetry_variant"] = "environment_metrics"
-        for num, name, unit, bounds in (
+        env_float_specs = (
             (1, "temperature", "C", (-100.0, 150.0)),
             (2, "humidity", "%", (0.0, 100.0)),
             (3, "pressure", "hPa", (0.0, 2000.0)),
@@ -630,28 +634,39 @@ def _meshtastic_telemetry(payload: bytes) -> dict | None:
             (6, "current", "mA", (-1e5, 1e5)),
             (14, "wind_speed", "m/s", (0.0, 200.0)),
             (22, "soil_temperature", "C", (-100.0, 150.0)),
-        ):
-            if num in sub:
-                val = _pb_float32(sub[num])
-                if val is None or not (bounds[0] <= val <= bounds[1]):
-                    return None
-                measurements.append({"name": name, "value": round(val, 4), "unit": unit})
-        for num, name, unit, upper in (
+        )
+        env_uint_specs = (
             (7, "iaq", "index", 500),
             (13, "wind_direction", "deg", 360),
             (21, "soil_moisture", "%", 100),
-        ):
+        )
+        for num, name, unit, bounds in env_float_specs:
+            if num in sub:
+                val = _pb_float32(sub[num])
+                if val is None:
+                    return None
+                if bounds[0] <= val <= bounds[1]:
+                    measurements.append({"name": name, "value": round(val, 4), "unit": unit})
+        for num, name, unit, upper in env_uint_specs:
             if num in sub:
                 val_i = _pb_uint32(sub[num])
-                if val_i is None or val_i > upper:
+                if val_i is None:
                     return None
-                measurements.append({"name": name, "value": val_i, "unit": unit})
-        # Validate any remaining float fields in EnvironmentMetrics are finite.
+                if val_i <= upper:
+                    measurements.append({"name": name, "value": val_i, "unit": unit})
+        # Validate any remaining fields in EnvironmentMetrics are well-formed and finite.
+        checked_nums = {num for num, *_ in env_float_specs} | {num for num, *_ in env_uint_specs}
         for num, val_raw in sub.items():
-            if _ENVIRONMENT_METRICS_SCHEMA[num] == 5 and num not in (1, 2, 3, 4, 5, 6, 14, 22):
+            if num in checked_nums:
+                continue
+            if _ENVIRONMENT_METRICS_SCHEMA[num] == 5:
                 items = val_raw if isinstance(val_raw, list) else [val_raw]
                 if any(_pb_float32(v) is None for v in items):
                     return None
+            elif _pb_uint32(val_raw) is None:
+                return None
+        if not measurements and sub.keys() <= checked_nums:
+            return None
     else:
         variant_specs = {
             4: ("air_quality_metrics", _AIR_QUALITY_SCHEMA),
