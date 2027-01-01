@@ -13,6 +13,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, available_timezones
 
 import pytest
+from psycopg import AsyncCursor
 from starlette.testclient import TestClient
 
 from airsweeper import listen_search, listen_store
@@ -511,6 +512,88 @@ def test_recording_statistics(night: Night) -> None:
     assert other["coverage"] == {"clips": None, "spectrum": None}
     assert "coverage" not in night.get("")["recordings"][0]
     assert night.client.get("/api/v1/health").json()["clips"]["clips"] == 1
+
+
+def test_decoder_health_bounded_archive(night: Night, monkeypatch: pytest.MonkeyPatch) -> None:
+    old = night.record("old-metrics", 0, minutes=250)
+    recent = night.record("recent-metrics", 300, minutes=250)
+    decoder = "example-metrics"
+    night.searched("old-metrics", decoder, {})
+    night.searched("recent-metrics", decoder, {}, channels=160)
+    pg = night.pg
+    pg.execute(
+        """INSERT INTO radio.reading_minute
+            (recording_id,freq_hz,width_hz,decoder_id,minute,state,passed,failed)
+        SELECT r.recording_id,r.freq_hz,r.width_hz,r.decoder_id,m,
+            CASE WHEN r.freq_hz=100 THEN 'found' ELSE 'skipped' END,
+            CASE WHEN p.uid=%s THEN 100 ELSE 1 END,0
+        FROM radio.reading r JOIN radio.recording p ON p.id=r.recording_id
+        CROSS JOIN generate_series(0,249) m WHERE p.uid IN (%s,%s)""",
+        (old, recent, old),
+    )
+    pg.execute("ANALYZE radio.reading_minute")
+    execute = AsyncCursor.execute
+    scans: list[tuple[str, int, bool]] = []
+
+    async def explain(cursor, query, *args, **kwargs):
+        if isinstance(query, bytes) and b"FROM radio.reading_minute" in query:
+            async with cursor.connection.cursor() as probe:
+                await execute(
+                    probe, b"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query, *args, **kwargs
+                )
+                [[report]] = await probe.fetchall()
+                nodes = [report[0]["Plan"]]
+                for node in nodes:
+                    nodes.extend(node.get("Plans", ()))
+                    if node.get("Relation Name") == "reading_minute":
+                        work = (node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node[
+                            "Actual Loops"
+                        ]
+                        scans.append((node["Node Type"], work, bool(node.get("Index Cond"))))
+        return await execute(cursor, query, *args, **kwargs)
+
+    def read_page(after: str | None = None) -> dict:
+        scans.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(AsyncCursor, "execute", explain)
+            reply = night.get("/decoders", **({"after": after} if after else {}))
+        print("decoder health scans:", scans)
+        assert 0 < sum(rows for _, rows, _ in scans) <= 5000, (
+            "Decoder health read beyond one bounded page"
+        )
+        assert all("Index" in kind for kind, _, _ in scans)
+        if after:
+            assert all(seek for _, _, seek in scans), (
+                "Continuing the archive must seek from its cursor"
+            )
+        return reply
+
+    page = read_page()
+    assert page["partial"] and page["after"]
+    [first] = page["decoders"]
+    assert (first["recordings"], first["passed"], first["skipped_minutes"], first["found"]) == (
+        1,
+        4096,
+        250,
+        [],
+    )
+    following = read_page(page["after"])
+    assert following["partial"] and following["after"] != page["after"]
+    [second] = following["decoders"]
+    assert (second["recordings"], second["passed"], second["found"]) == (1, 4096, [])
+
+    # Traverse through the middle of recordings to the last page without adding a row twice.
+    total = first["passed"] + second["passed"]
+    for _ in range(12):
+        if not following["after"]:
+            break
+        following = night.get("/decoders", after=following["after"])
+        [last] = following["decoders"]
+        assert following["partial"]
+        total += last["passed"]
+    assert following["after"] is None and total == 40_000 + 25_000
+    assert last["recording"] == recent and last["found"] == [[0, 15_000]]
+    assert night.get("/decoders", 400, after="not-a-place")["error"]["code"] == "bad_place"
 
 
 def test_recording_measurements(night: Night) -> None:
