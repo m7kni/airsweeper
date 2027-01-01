@@ -111,10 +111,11 @@ _SPEECH_QUEUE = obj(
     models=arr(obj(model=S, done=I, waiting=I, no_speech=I, failed=I, not_allowed=I)),
     optional={"generation": S | {"pattern": "^[a-f0-9]{32}$"}, "as_of": T},
 ) | {
-    "description": "Current work units per registered shared speech model, not word index "
+    "description": "Work units per registered shared speech model, not word index "
     "coverage. Copies form one unit unless kept separate. Waiting includes retryable failures "
     "and missing copies. Not allowed includes audible calls not yet eligible for work. "
-    "A published archive generation covers all calls at as_of and also supplies its paged row drill-down. "
+    "Archive totals are exact at as_of, the start of the last successful recount, not live. "
+    "The paged drill-down checks live calls again and omits rows that no longer match. "
     "If no generation is ready, totals are available only for small copies with the necessary tables and models."
 }
 _QUOTE = S | {"description": "Pass the current preview quote unchanged to meaning/index."}

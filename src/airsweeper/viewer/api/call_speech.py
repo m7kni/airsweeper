@@ -27,6 +27,7 @@ from airsweeper.viewer.query.filter import Filter
 
 _Row = dict[str, Any]
 _BUCKET = "generation=%(_generation)s AND model=%(_model)s AND state=%(_state)s"
+_ARCHIVE_FREEZE_LIMIT = 1_000
 _HITS = """SELECT e.id,coalesce(m.conversation,'call '||e.id) AS name
     FROM unnest(%(_units)s::bigint[],%(_keys)s::text[],%(_recordings)s::uuid[]) u(id,key,recording)
     CROSS JOIN LATERAL (SELECT * FROM event WHERE id=u.id AND kind='call' AND event_key=u.key OFFSET 0) e
@@ -260,14 +261,18 @@ async def _archive_page(
         before = "AND (t,uid,recording)<(%(_t)s,%(_uid)s,%(_recording)s)"
     found_rows = await (
         await conn.execute(
-            f"""SELECT event,key,t,uid,recording,playable FROM viewer_derived.speech_unit
+            f"""SELECT event,key,t,uid,recording FROM viewer_derived.speech_unit
             WHERE {_BUCKET} {before} ORDER BY t DESC,uid DESC,recording DESC LIMIT %(_take)s""",
             params,
         )
     ).fetchall()
+    batch = found_rows[:limit]
+    live = await speech_status.recheck(conn, archive.model, [row[0] for row in batch])
     units = [
-        speech_status.SpeechUnit(archive.model, archive.state, key, recording.hex, event, sound)
-        for event, key, _, _, recording, sound in found_rows[:limit]
+        unit
+        for event, key, _, _, recording in batch
+        if (unit := live.get(event))
+        and (unit.state, unit.key, unit.recording) == (archive.state, key, recording.hex)
     ]
     match = await matching.compile(conn, replace(given, kinds=("call",)), now=datetime.now(UTC))
     items = await search._items(conn, match, [u.event for u in units], previews=False)
@@ -276,9 +281,12 @@ async def _archive_page(
         row.update(speech=_reading(unit, quality.get(unit.event)), sound=unit.playable)
     following = None
     if len(found_rows) > limit:
-        _, _, t, uid, recording, _ = found_rows[limit - 1]
+        _, _, t, uid, recording = batch[-1]
         following = archive.cursor(given, paging._Place(0, t, uid, recording))
-    return items, following, match.notes
+    notes = [*match.notes]
+    if len(units) != len(batch):
+        notes.append("Calls that no longer match are omitted. The total is from the last recount.")
+    return items, following, notes
 
 
 def _reading(unit: speech_status.SpeechUnit, score: tuple[str, float] | None) -> _Row:
@@ -418,13 +426,20 @@ async def freeze(request: Request, body: _Row) -> JSONResponse:
             )
         else:
             _same(archive.marker, body.get("marker"))
-            selection, items = await bulk.freeze(
-                conn,
-                f"""e.kind='call' AND e.id IN (
-                    SELECT event FROM viewer_derived.speech_unit WHERE {_BUCKET})""",
-                archive.params(),
+            if archive.total > _ARCHIVE_FREEZE_LIMIT:
+                raise Problem(
+                    "speech_too_large",
+                    "This speech worklist is too large to select all at once.",
+                    409,
+                )
+            rows = await conn.execute(
+                f"""SELECT event FROM viewer_derived.speech_unit WHERE {_BUCKET} LIMIT %(_take)s""",
+                archive.params() | {"_take": _ARCHIVE_FREEZE_LIMIT},
             )
-            # Editing uses READ COMMITTED. A moved source rolls back the selection.
-            if await _archive(conn, asked, given, view) != archive or items != archive.total:
+            where, params = speech_status.freeze_bucket(
+                archive.model, [event async for (event,) in rows], archive.generation, archive.state
+            )
+            selection, items = await bulk.freeze(conn, where, params)
+            if items != archive.total:
                 raise _expired()
     return JSONResponse({"selection": str(selection), "items": items, "filter": given.json()})

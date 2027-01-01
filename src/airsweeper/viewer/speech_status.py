@@ -2,8 +2,8 @@
 
 import math
 from dataclasses import dataclass
-from typing import Any, Literal, NamedTuple
-from uuid import UUID
+from typing import Any, Literal, LiteralString, NamedTuple, cast
+from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
@@ -18,23 +18,16 @@ from airsweeper.viewer.paging import stamp
 # totals from a truncated set, even if its rows happen to fit the selected model.
 _CALL_LIMIT = 1000
 _AIR = ("airband-am", "military-am")
-_SOURCES = (
+SOURCES = (
     "radio.transcript_model",
     "radio.transcript",
     "radio.conversation_members",
     "viewer.reception_choice",
 )
-ARCHIVE_TABLES = (
-    "radio.speech_revision",
-    "viewer.speech_revision",
-    "viewer_derived.speech_generation",
-    "viewer_derived.speech_total",
-    "viewer_derived.speech_unit",
-)
-# This is a transactionally maintained source revision, not the highest event ID:
-# transcript attempts, copies, protected audio and model registrations can change in place.
-REVISIONS = """SELECT r.revision AS radio,v.revision AS edits
-    FROM radio.speech_revision r CROSS JOIN viewer.speech_revision v"""
+ARCHIVE_TOTAL = "viewer_derived.archive_total"
+ARCHIVE_TABLES = (ARCHIVE_TOTAL, "viewer_derived.speech_unit")
+_REGISTRATION = """SELECT model FROM radio.transcript_model WHERE model=ANY(%(routes)s)
+    AND source IN ('openvino','nvidia','speech') ORDER BY model"""
 type SpeechState = Literal["done", "waiting", "no_speech", "failed", "not_allowed"]
 STATES: tuple[SpeechState, ...] = ("done", "waiting", "no_speech", "failed", "not_allowed")
 
@@ -79,24 +72,24 @@ class Projection:
 
 
 async def archive(conn: AsyncConnection) -> Projection | None:
-    """Read only published totals for the source revision visible to this request."""
+    """Read the last complete recount, with its age even after a failed refresh."""
     if len(await refresh.existing(conn, *ARCHIVE_TABLES)) != len(ARCHIVE_TABLES):
         return None
-    rows = await conn.execute(
-        f"""SELECT g.id,g.as_of,g.models,t.model,t.state,t.total
-        FROM ({REVISIONS}) s JOIN viewer_derived.speech_generation g USING(radio,edits)
-        LEFT JOIN viewer_derived.speech_total t ON t.generation=g.id WHERE g.published"""
-    )
-    found = await rows.fetchall()
-    if not found:
+    row = await (
+        await conn.execute(
+            "SELECT as_of,payload FROM viewer_derived.archive_total WHERE name='speech'"
+        )
+    ).fetchone()
+    if row is None:
         return None
-    generation, at, models, *_ = found[0]
+    at, payload = row
+    models = tuple(payload["models"])
     return Projection(
         "current" if models else "unavailable",
-        tuple(models),
-        generation=generation,
+        models,
+        generation=UUID(payload["generation"]),
         as_of=stamp(at),
-        totals=tuple((model, state, n) for _, _, _, model, state, n in found if model is not None),
+        totals=tuple(tuple(entry) for entry in payload["totals"]),
     )
 
 
@@ -133,23 +126,37 @@ _LINKED = f"""linked AS MATERIALIZED (
             WHERE call=e.id AND c.historical_reason IS NULL OFFSET 0) m ON true
         WHERE (SELECT complete FROM bounded))"""
 
+_KEYS = """, keys AS (
+    SELECT key,bool_or(protected) OR count(DISTINCT mp3)>1 AS blocked FROM linked GROUP BY key)"""
 _LIVE = (
     """WITH source AS MATERIALIZED (
         SELECT event_id,mp3,status,restricted,historical_reason FROM radio.call LIMIT %(probe)s),
     bounded AS (SELECT count(*)<%(probe)s AS complete FROM source),
     """
     + _LINKED
-    + """, keys AS (
-        SELECT key,bool_or(protected) OR count(DISTINCT mp3)>1 AS blocked FROM linked GROUP BY key)"""
+    + _KEYS
+)
+_FULL = (
+    f"""WITH routes AS MATERIALIZED (SELECT ARRAY({_REGISTRATION}) AS models),
+    source AS (SELECT * FROM radio.call WHERE cardinality((SELECT models FROM routes))>0),
+    bounded AS (SELECT true AS complete),
+    """
+    + _LINKED
+    + _KEYS
 )
 
-# A call ID anchors its family, regardless of the recordings on which the
-# receptions were heard. A copy with a historical verdict stands alone.
-# The existing copy_of index finds receivers even if their IDs are far apart.
-# Protection follows an exact event key, including calls in another family.
-_BATCH = (
-    """WITH seed AS MATERIALIZED (
-        SELECT event_id FROM radio.call WHERE event_id>%(after)s ORDER BY event_id LIMIT %(take)s),
+# Recheck only these page representatives' current families. The copy_of and
+# UID indexes find distant copies and same-key conflicts, including ones that
+# appeared after the timer ran. Historical verdicts stand alone.
+_PAGE = (
+    f"""WITH routes AS MATERIALIZED (
+        SELECT ARRAY(SELECT model FROM ({_REGISTRATION}) registered WHERE model=%(model)s) AS models),
+    seed AS MATERIALIZED (
+        SELECT DISTINCT coalesce(m.copy_of,c.event_id) AS event_id
+        FROM unnest(%(events)s::bigint[]) AS i(id)
+        CROSS JOIN LATERAL (SELECT event_id,historical_reason FROM radio.call WHERE event_id=i.id OFFSET 0) c
+        LEFT JOIN LATERAL (SELECT copy_of FROM radio.conversation_members
+            WHERE call=c.event_id AND c.historical_reason IS NULL OFFSET 0) m ON true),
     members AS (
         SELECT event_id FROM seed
         UNION ALL SELECT m.call FROM seed s CROSS JOIN LATERAL (
@@ -172,7 +179,7 @@ _BATCH = (
 )
 
 
-def _units(linked: str) -> str:
+def _units(linked: str, models: str) -> str:
     return f""", groups AS MATERIALIZED (SELECT original,array_agg(ref ORDER BY ref) AS members,bool_or(blocked) AS blocked
         FROM {linked} JOIN keys USING(key) GROUP BY original),
     routed AS (
@@ -180,7 +187,7 @@ def _units(linked: str) -> str:
             CASE WHEN d.members IS NOT NULL AND d.preferred IS NULL THEN c.id ELSE g.original END AS unit,
             coalesce(d.preferred=c.ref,c.id=g.original) AS preferred,c.playable AND NOT g.blocked AS allowed
         FROM {linked} c JOIN groups g USING(original)
-        CROSS JOIN LATERAL (SELECT model FROM unnest(%(models)s::text[]) m(model)
+        CROSS JOIN LATERAL (SELECT model FROM unnest({models}) m(model)
             WHERE c.air=(model='atc-whisper')) m
         LEFT JOIN LATERAL (SELECT members,preferred FROM viewer.reception_choice
             WHERE members=g.members AND NOT g.blocked OFFSET 0) d ON true
@@ -194,10 +201,11 @@ def _units(linked: str) -> str:
             WHERE event_key=a.key AND model=a.model AND a.allowed AND
             (settings->>'audio' IS NULL OR settings->>'audio'=encode(sha256(convert_to(a.mp3,'UTF8')),'hex'))
             OFFSET 0) t ON true LEFT JOIN radio.transcript_model m ON m.model=a.model),
+    direct AS (SELECT DISTINCT unit,model,key,digest FROM held WHERE success AND parent IS NULL),
     readings AS MATERIALIZED (
-        SELECT h.*,h.success AND (h.parent IS NULL OR coalesce((h.unit,h.model,h.parent,h.source_digest)
-            IN (SELECT unit,model,key,digest FROM held WHERE success AND parent IS NULL),false)) AS complete
-        FROM held h),
+        SELECT h.*,h.success AND (h.parent IS NULL OR d.key IS NOT NULL) AS complete
+        FROM held h LEFT JOIN direct d
+            ON (d.unit,d.model,d.key,d.digest)=(h.unit,h.model,h.parent,h.source_digest)),
     work AS (
         SELECT model,unit,
             (array_agg(id ORDER BY allowed DESC,(complete AND parent IS NULL) DESC,preferred DESC,id))[1] AS leader,
@@ -213,12 +221,12 @@ def _units(linked: str) -> str:
         FROM work w JOIN readings h ON h.id=w.leader AND h.model=w.model)"""
 
 
-def _params(models: list[str]) -> dict[str, Any]:
+def _params() -> dict[str, Any]:
     return {
         "air": list(_AIR),
         "audible": sorted(AUDIBLE),
         "analogue": sorted(ANALOGUE),
-        "models": models,
+        "routes": ["atc-whisper", *MODELS],
         "attempts": MAX_ATTEMPTS,
         "permanent": list(PERMANENT),
         "text_rejected": "rejected_text",
@@ -227,40 +235,80 @@ def _params(models: list[str]) -> dict[str, Any]:
 
 async def registered(conn: AsyncConnection) -> list[str]:
     """Models advertised by shared workers, not by a separate local reader."""
-    routes = await conn.execute(
-        """SELECT model FROM radio.transcript_model WHERE model=ANY(%s)
-            AND source IN ('openvino','nvidia','speech') ORDER BY model""",
-        (["atc-whisper", *MODELS],),
-    )
+    routes = await conn.execute(_REGISTRATION, _params())
     return [model async for (model,) in routes]
 
 
-_ARCHIVE_UNITS = _BATCH + _units("local")
+_ROUTES = "(SELECT models FROM routes)"
+_ARCHIVE_UNITS = _FULL + _units("linked", _ROUTES)
+_TOTALS = """, totals AS (
+    SELECT coalesce(jsonb_agg(jsonb_build_array(model,state,n) ORDER BY model,state),'[]'::jsonb) AS counts
+    FROM (SELECT model,state,count(*) AS n FROM units GROUP BY model,state) buckets)"""
+RECOUNT = (
+    _ARCHIVE_UNITS + _TOTALS + " SELECT models,counts FROM routes CROSS JOIN totals"
+).encode()
 _SAVE = (
     _ARCHIVE_UNITS
+    + _TOTALS
     + """, saved AS (
-                INSERT INTO viewer_derived.speech_unit(generation,model,state,key,recording,event,playable,uid,t)
-                SELECT %(generation)s,model,state,key,recording,id,allowed,uid,t FROM units
-                RETURNING model,state), counted AS (
-                INSERT INTO viewer_derived.speech_total AS previous(generation,model,state,total)
-                SELECT %(generation)s,model,state,count(*) FROM saved GROUP BY model,state
-                ON CONFLICT(generation,model,state) DO UPDATE SET total=previous.total+excluded.total)
-            SELECT max(event_id),count(*) FROM seed"""
+        INSERT INTO viewer_derived.speech_unit(generation,model,state,key,recording,event,uid,t)
+        SELECT %(generation)s,model,state,key,recording,id,uid,t FROM units)
+    INSERT INTO viewer_derived.archive_total(name,as_of,payload)
+    SELECT 'speech',statement_timestamp(),jsonb_build_object(
+        'generation',%(generation)s::uuid,'models',models,'totals',counts)
+    FROM routes CROSS JOIN totals
+    ON CONFLICT(name) DO UPDATE SET as_of=excluded.as_of,payload=excluded.payload"""
 ).encode()
 
 
-async def build_batch(
-    conn: AsyncConnection, generation: UUID, models: list[str], after: int, take: int
-) -> tuple[int | None, int]:
-    """Materialise one bounded range and update its generation's totals together."""
-    row = await (
-        await conn.execute(
-            _SAVE,
-            _params(models) | {"generation": generation, "after": after, "take": take},
-        )
-    ).fetchone()
-    assert row is not None
-    return row
+async def publish(conn: AsyncConnection) -> None:
+    """Recount, insert worklist and update totals in one statement snapshot."""
+    generation = uuid4()
+    await conn.execute(_SAVE, _params() | {"generation": generation})
+    # Only the editor-owned cache, not any radio data. Commit the retirement
+    # with publication so current readers still see their whole generation.
+    await conn.execute("DELETE FROM viewer_derived.speech_unit WHERE generation<>%s", (generation,))
+
+
+_RECHECK = _PAGE + _units("local", _ROUTES)
+
+
+def freeze_bucket(
+    model: str, events: list[int], generation: UUID, state: str
+) -> tuple[LiteralString, dict[str, Any]]:
+    """Recheck a bounded archived bucket in the statement that writes the selection."""
+    where = cast(
+        LiteralString,
+        f"""e.kind='call' AND e.id IN ({_RECHECK}
+        SELECT u.id FROM units u JOIN viewer_derived.speech_unit old
+            ON (old.event,old.model,old.state,old.key,old.recording)=(u.id,u.model,u.state,u.key,u.recording)
+        WHERE old.generation=%(generation)s AND u.state=%(state)s AND u.id=ANY(%(events)s)
+        AND EXISTS(SELECT FROM viewer_derived.archive_total
+            WHERE name='speech' AND (payload->>'generation')::uuid=%(generation)s))""",
+    )
+    return where, _params() | {
+        "events": events,
+        "model": model,
+        "generation": generation,
+        "state": state,
+    }
+
+
+async def recheck(conn: AsyncConnection, model: str, events: list[int]) -> dict[int, SpeechUnit]:
+    """Re-evaluate page candidates with all their current copies and privacy rules."""
+    if not events:
+        return {}
+    rows = await conn.execute(
+        (
+            _RECHECK
+            + " SELECT model,state,key,recording,id,allowed FROM units WHERE id=ANY(%(events)s)"
+        ).encode(),
+        _params() | {"events": events, "model": model},
+    )
+    return {
+        event: SpeechUnit(name, state, key, recording.hex, event, allowed)
+        async for name, state, key, recording, event, allowed in rows
+    }
 
 
 _QUALITY = """SELECT e.id,r.path,c.mp3,c.audio_seconds,e.seconds,e.fields,t.version,t.score,t.text,t.segments
@@ -311,7 +359,7 @@ async def project(conn: AsyncConnection, *, derived: bool = True) -> Projection:
     if derived and (published := await archive(conn)) is not None:
         return published
     # Without stored reception choices, a loader-only copy cannot promise the same work units.
-    if len(await refresh.existing(conn, *_SOURCES)) != len(_SOURCES):
+    if len(await refresh.existing(conn, *SOURCES)) != len(SOURCES):
         return Projection("unavailable")
     models = await registered(conn)
     if not models:
@@ -319,12 +367,12 @@ async def project(conn: AsyncConnection, *, derived: bool = True) -> Projection:
     rows = await conn.execute(
         (
             _LIVE
-            + _units("linked")
+            + _units("linked", "%(models)s::text[]")
             + """
             SELECT b.complete,u.model,u.state,u.key,u.recording,u.id,u.allowed
             FROM bounded b LEFT JOIN units u ON true ORDER BY u.model,u.key,u.recording"""
         ).encode(),
-        _params(models) | {"probe": _CALL_LIMIT + 1},
+        _params() | {"probe": _CALL_LIMIT + 1, "models": models},
     )
     units = []
     async for complete, model, state, key, recording, event, playable in rows:
