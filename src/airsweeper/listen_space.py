@@ -232,6 +232,66 @@ def _aero(iq, rate):
         )
 
 
+def _satdump_inmarsat(iq, rate):
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        source = work / "input.c64"
+        iq.astype("<c8", copy=False).tofile(source)
+        _run(
+            [
+                "satdump",
+                "module",
+                "psk_demod",
+                str(source),
+                "signal",
+                f"--samplerate={rate}",
+                "--baseband_format=cf32",
+                "--symbolrate=1200",
+                "--rrc_alpha=0.6",
+                "--constellation=bpsk",
+                "--pll_bw=0.03",
+            ],
+            work,
+        )
+        _run(
+            ["satdump", "module", "inmarsat_stdc_decoder", str(_one(work, ".soft")), "frames"],
+            work,
+        )
+        with _one(work, ".frm").open("rb") as source_file:
+            for frame in iter(lambda: source_file.read(640), b""):
+                for item in signalling(frame, "inmarsat-c"):
+                    yield (
+                        0.0,
+                        "Fletcher-16",
+                        dict(item, timing="window", time_window_s=len(iq) / rate),
+                    )
+
+
+def _inmarsat(iq, rate):
+    from contextlib import closing
+
+    from airsweeper import listen_inmarsat
+
+    error = None
+    if decoder_programs.find("satdump"):
+        with closing(_satdump_inmarsat(iq, rate)) as rows:
+            try:
+                first = next(rows, None)
+            except ReaderError as exc:
+                error = exc
+            else:
+                if first is not None:
+                    yield first
+                    yield from rows
+                    return
+    rows = listen_inmarsat.read(iq, rate)
+    if (first := next(rows, None)) is not None:
+        yield first
+        yield from rows
+    elif error is not None:
+        raise error
+
+
 def read(
     iq, rate, mode, *, centre=1624500000, norad=None, output=None, use_picture_environment=True
 ):
@@ -239,6 +299,9 @@ def read(
 
     if mode == listen_aero.MODE:
         yield from _aero(iq, rate)
+        return
+    if mode == "inmarsat-c":
+        yield from _inmarsat(iq, rate)
         return
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -366,27 +429,6 @@ def read(
             return
         if mode == "orbcomm":
             _run(_satdump_pipeline_args("orbcomm_stx", source, work, params), work)
-        elif mode == "inmarsat-c":
-            _run(
-                [
-                    "satdump",
-                    "module",
-                    "psk_demod",
-                    str(source),
-                    "signal",
-                    f"--samplerate={rate}",
-                    "--baseband_format=cf32",
-                    "--symbolrate=1200",
-                    "--rrc_alpha=0.6",
-                    "--constellation=bpsk",
-                    "--pll_bw=0.03",
-                ],
-                work,
-            )
-            _run(
-                ["satdump", "module", "inmarsat_stdc_decoder", str(_one(work, ".soft")), "frames"],
-                work,
-            )
         else:
             raise ValueError("unknown satellite mode")
         for item in signalling(_one(work, ".frm").read_bytes(), mode):
