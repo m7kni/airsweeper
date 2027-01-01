@@ -202,6 +202,8 @@ def packets(iq, rate, mode, *, centre=None, owned=None, partials=False):
         options["owned"] = owned
     if partials and mode in _PARTIAL_PACKETS:
         options["partials"] = True
+    if mode == "flex":
+        options["retry_on_tool_failure"] = True
     read = module.read_with_partials if partials and mode in _PARTIAL_PAGES else module.read
     result = read(iq, rate, mode, **options)
     yield from _visible(mode, result[0] if mode in _PARTIAL_PAGES else result)

@@ -123,7 +123,8 @@ def read_checks(channel: Channel, mode: str, *, partials=False):
 
     module = import_module("airsweeper." + MODULES[mode])
     read = module.read_with_partials if partials and mode in ("pocsag", "flex") else module.read
-    return read(channel.iq, channel.rate_hz, mode)
+    options = {"retry_on_tool_failure": True} if mode == "flex" else {}
+    return read(channel.iq, channel.rate_hz, mode, **options)
 
 
 # A single strong neighbour can otherwise set the burst threshold for
@@ -223,7 +224,9 @@ class PageJoin:
             start = max(first, self.stop) if extra is not None else origin
             owned = start - origin, end - origin
             read = listen_paging.read_with_partials if partials else listen_paging.read
-            for t, check, d in read(seam, rate, mode, owned=owned)[0]:
+            for t, check, d in read(
+                seam, rate, mode, owned=owned, retry_on_tool_failure=mode == "flex"
+            )[0]:
                 at = origin + round(t * rate)
                 if not (check or "partial_decode" in d) or at >= end or d["time_basis"] == "range":
                     continue

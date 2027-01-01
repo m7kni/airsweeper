@@ -4,7 +4,6 @@ import re
 import subprocess
 import tempfile
 from collections import defaultdict
-from contextlib import suppress
 from fractions import Fraction
 from functools import lru_cache
 
@@ -737,14 +736,18 @@ def _read(pcm, mode, clock_map=None):
     return _pocsag(pcm, clock_map) if mode == "pocsag" else _flex(pcm, clock_map)
 
 
-def _variants(iq, rate, mode, executable=None):
+def _variants(iq, rate, mode, executable=None, *, retry_on_tool_failure=False):
     def checked(pcm, timing=None, stream=None):
         native = _read(pcm, mode, clock_map=timing)
         compatibility = None
         if executable is not None:
-            # An incompatible optional executable cannot stop a native read.
-            with suppress(ReaderError):
+            try:
                 compatibility = _read_external(pcm, timing, executable, stream=stream)
+            except ReaderError:
+                # A saved window must be retried: native results need not cover
+                # every long address or multipart page the selected tool can read.
+                if retry_on_tool_failure:
+                    raise
         return native, compatibility
 
     clock_map = ([0.0], [0.0])
@@ -851,9 +854,9 @@ def _flex_score(group):
     )
 
 
-def read(iq, rate, mode, *, owned=None):
-    """Locate pages for callers that still consume bare decoded fields."""
-    rows, stats = _locate(iq, rate, mode, owned)
+def read(iq, rate, mode, *, owned=None, retry_on_tool_failure=False):
+    """Locate checked pages; saved reads must surface a failed optional tool."""
+    rows, stats = _locate(iq, rate, mode, owned, retry_on_tool_failure=retry_on_tool_failure)
     return [
         (at, check, _page_fields(item))
         for at, check, item in rows
@@ -861,9 +864,9 @@ def read(iq, rate, mode, *, owned=None):
     ], stats
 
 
-def read_with_partials(iq, rate, mode, *, owned=None):
-    """Locate pages, wrapping private near misses for the partial-event writer."""
-    rows, stats = _locate(iq, rate, mode, owned)
+def read_with_partials(iq, rate, mode, *, owned=None, retry_on_tool_failure=False):
+    """Locate pages and private near misses, with the same retry policy as read."""
+    rows, stats = _locate(iq, rate, mode, owned, retry_on_tool_failure=retry_on_tool_failure)
     output = []
     for at, check, item in rows:
         fields = _page_fields(item)
@@ -897,7 +900,7 @@ def _page_fields(item):
     return {k: v for k, v in item.items() if not k.startswith("_")}
 
 
-def _locate(iq, rate, mode, owned):
+def _locate(iq, rate, mode, owned, *, retry_on_tool_failure):
     if mode not in MODES or rate <= 0:
         raise ValueError("expected paging mode and positive sample rate")
     if len(iq) < rate // 10:
@@ -910,13 +913,17 @@ def _locate(iq, rate, mode, owned):
         first, stop = owned
         cuts = [(a, b) for a, b in cuts if b >= first and a < stop]
     executable = find("multimon-ng") if mode == "flex" else None
-    rows, legacy, stats = _read_cuts(iq, rate, mode, cuts, executable)
+    rows, legacy, stats = _read_cuts(
+        iq, rate, mode, cuts, executable, retry_on_tool_failure=retry_on_tool_failure
+    )
     if mode == "flex":
         # Keep a continuous pass in case the burst finder splits one frame.
         # Track the frame time as well as its route: the route eventually repeats.
         whole = bounds(iq, rate)
         if cuts != [whole] and whole[1] - whole[0] >= rate:
-            stream, old_stream, totals = _read_cuts(iq, rate, mode, [whole], executable)
+            stream, old_stream, totals = _read_cuts(
+                iq, rate, mode, [whole], executable, retry_on_tool_failure=retry_on_tool_failure
+            )
             rows = [
                 (item.pop("at"), item.pop("_check"), item)
                 for item in _combine(
@@ -1010,7 +1017,7 @@ def _idle(iq, rate):
             )
 
 
-def _read_cuts(iq, rate, mode, cuts, executable):
+def _read_cuts(iq, rate, mode, cuts, executable, *, retry_on_tool_failure):
     rows, legacy = [], []
     good = bad = 0
     native_check = "BCH and parity" if mode == "pocsag" else "BCH and header checksums"
@@ -1019,7 +1026,9 @@ def _read_cuts(iq, rate, mode, cuts, executable):
             # One FLEX phase interleaves 88 words across 1.76 seconds.
             continue
         fitted, compatible = [], []
-        for native, prior in _variants(iq[a:b], rate, mode, executable):
+        for native, prior in _variants(
+            iq[a:b], rate, mode, executable, retry_on_tool_failure=retry_on_tool_failure
+        ):
             fitted.append(native)
             if prior is not None:
                 compatible.append(prior)
