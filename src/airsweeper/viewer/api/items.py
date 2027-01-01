@@ -17,6 +17,7 @@ A stored place, such as the path of a file, never leaves the server.
 from __future__ import annotations
 
 import json
+import math
 import re
 import struct
 from collections.abc import Iterable, Iterator
@@ -31,7 +32,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from airsweeper.listen_metadata import unconfirmed_sensor
-from airsweeper.viewer import content, ids, refresh
+from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.api.changes import tables
 from airsweeper.viewer.api.pictures import availability as picture_state
 from airsweeper.viewer.api.signal import _signals
@@ -564,7 +565,7 @@ _ROW = """SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.sample_start,e
     e.bandwidth_hz,e.snr_db,e.level_db,p.name AS protocol,p.title,d.name AS decoder,d.version,
     e.kind::text AS kind,e.checked::text AS checked,{encrypted} AS encrypted,e.frame_type,e.fields,
     encode(e.raw,'hex') AS raw,r.path,r.radio,r.stage,r.start,r.seconds AS recording_seconds,
-    r.centre_hz,r.rate,r.setup,c.status,c.slot,c.colour,c.mp3,c.audio_seconds,
+    r.centre_hz,r.rate,r.setup,c.status,c.slot,c.colour,c.mp3,c.audio_seconds,c.restricted,c.historical_reason,
     ST_Y(o.geog::geometry) AS latitude,ST_X(o.geog::geometry) AS longitude,o.altitude_m,
     o.speed_kmh,o.course_deg,o.format,g.label AS group_label,g.note AS group_note,s.modulation,
     s.symbol_rate,s.deviation_hz,s.sync,s.frame_bits,s.repeat_seconds,s.detail,
@@ -588,7 +589,7 @@ _MORE = {
 _OPTIONAL = {
     "radio.transcript": (
         "transcripts",
-        """SELECT model,version,state,text,language,failure FROM transcript
+        """SELECT model,version,state,text,language,segments,score,attempts,failure,run_started FROM transcript
         WHERE event_key=%(key)s ORDER BY priority,model""",
     ),
     "viewer.correction": (
@@ -729,24 +730,66 @@ def _texts(item: _Item) -> Iterator[dict[str, Any]]:
             yield one | {"text": None, "hidden": why} if why else one
 
 
+def transcript_barred(row: dict[str, Any], protocol: str | None) -> bool:
+    """Keep protected calls and historical digital calls without a clear verdict out of speech."""
+    if row["encrypted"] or row["restricted"]:
+        return True
+    # The import collapses unknown to false in the event column. Unlike digital
+    # readings, analogue readers leave the original verdict unset.
+    fields = row["fields"]
+    verdict = fields.get("encrypted") if isinstance(fields, dict) else None
+    return bool(
+        row["historical_reason"] is not None
+        and verdict is not False
+        and not (verdict is None and protocol in files.ANALOGUE)
+    )
+
+
+def transcript_metadata(row: dict[str, Any], reading: dict[str, Any]) -> dict[str, Any]:
+    """The stored attempt, without file names or scores that cannot be encoded as JSON."""
+    found: dict[str, Any] = {}
+    score = reading.get("score")
+    if reading["state"] == "done" and score is not None and math.isfinite(score):
+        found["score"] = score
+    if (attempts := reading.get("attempts")) is not None:
+        found["attempts"] = attempts
+    if (started := reading.get("run_started")) is not None:
+        found["run_started"] = stamp(started)
+    if (failure := reading.get("failure")) is not None:
+        # The program that failed may name any file, and not only the stored one.
+        found["failure"] = (
+            content.STORED if _placeless(failure) is None else content.words(row, failure)
+        )
+    return found
+
+
 def _transcripts(item: _Item) -> list[dict[str, Any]]:
     """What each speech model heard. An earlier release kept only one text for all of them."""
-    if item.row["encrypted"]:
+    if transcript_barred(item.row, item.row["protocol"]):
         return []
     joined = [
         {"model": None, "version": None, "state": "done", "text": one["text"]}
         for one in item.more["texts"]
         if one["part"] == "transcript"
     ]
-    found = item.more["transcripts"] or joined
-    for one in found:
-        if one["text"] and content.too_short(item.row):
-            one.update(state="too_short", text=content.SHORT_WARNING)
-        elif one["text"] and item.hidden((), one["text"]):
-            one["text"] = content.STORED
-        # The program that failed may name any file, and not only the stored one.
-        if one.get("failure") and _placeless(one["failure"]) is None:
-            one["failure"] = content.STORED
+    found = []
+    for reading in item.more["transcripts"] or joined:
+        one = {
+            name: reading[name]
+            for name in ("model", "version", "state", "text", "language", "failure")
+            if name in reading
+        } | transcript_metadata(item.row, reading)
+        if text := one["text"]:
+            segments = reading.get("segments")
+            if content.too_short(item.row):
+                one.update(state="too_short", text=content.SHORT_WARNING)
+                one.pop("score", None)
+            elif item.hidden((), f"{text} {segments}"):
+                one["text"] = content.STORED
+                one.pop("score", None)
+            elif segments is not None:
+                one["segments"] = segments
+        found.append(one)
     return found
 
 
