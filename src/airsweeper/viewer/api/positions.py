@@ -18,8 +18,10 @@ from starlette.routing import Route
 from airsweeper.harvest.copies import CARRIER
 from airsweeper.viewer import content, export
 from airsweeper.viewer.api.changes import body, tables
+from airsweeper.viewer.api.collections import current, pair
 from airsweeper.viewer.api.search import _filter, _limit, _there
 from airsweeper.viewer.api.summary import _name, _public
+from airsweeper.viewer.edits import store
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query import search
@@ -32,7 +34,7 @@ _HANDSET = frozenset(("dmr-gps", "dmr-udt", "dmr-lip", "dmr-lrrp", "dmr-hytera",
 
 # Only project named motion and uncertainty fields, never decoder objects, text or raw bytes.
 # A trail uses the loader's unambiguous source, sender or device, never a destination.
-_POINTS = """SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS kind,
+_COLUMNS = """SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS kind,
     ST_Y(o.geog::geometry) AS latitude,ST_X(o.geog::geometry) AS longitude,
     o.altitude_m,o.speed_kmh,o.course_deg,o.format,p.scheme,p.value,e.freq_hz,e.snr_db,r.radio AS receiver,
     protocol.name AS type,
@@ -41,9 +43,11 @@ _POINTS = """SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS ki
     CASE WHEN o.format='dmr-lrrp' THEN
         coalesce(e.fields#>'{decoded,vertical_speed_ms}',e.fields->'vertical_speed_ms') END AS vertical_speed_ms,
     CASE WHEN o.format='dmr-lrrp' THEN
-        coalesce(e.fields#>'{decoded,altitude_accuracy_m}',e.fields->'altitude_accuracy_m') END AS altitude_accuracy_m
+        coalesce(e.fields#>'{decoded,altitude_accuracy_m}',e.fields->'altitude_accuracy_m') END AS altitude_accuracy_m"""
+_SENDER = "LEFT JOIN party p ON p.id=o.party_id LEFT JOIN protocol ON protocol.id=e.protocol_id"
+_POINTS = f"""{_COLUMNS}
     FROM radio.position o JOIN event e ON e.id=o.event_id JOIN recording r ON r.id=e.recording_id
-    LEFT JOIN party p ON p.id=o.party_id LEFT JOIN protocol ON protocol.id=e.protocol_id"""
+    {_SENDER}"""
 _ORDER = " ORDER BY e.t DESC,e.uid DESC,r.uid DESC"
 
 
@@ -149,23 +153,56 @@ async def positions(request: Request) -> JSONResponse:
     )
 
 
+async def _named(conn: AsyncConnection, wanted: list[store.Place]) -> list[dict[str, Any]]:
+    """Read exact receptions, excluding unchecked or protected positions."""
+    if not wanted:
+        return []
+    await _there(conn)
+    async with conn.cursor(row_factory=dict_row) as cursor:
+        await cursor.execute(
+            f"""{_COLUMNS} FROM unnest(%s::text[],%s::uuid[]) w(key,recording)
+            JOIN radio.recording r ON r.uid=w.recording JOIN {store.KEYED_EVENT.format(w="w")}
+            JOIN radio.position o ON o.event_id=e.id {_SENDER}
+            LEFT JOIN radio.call c ON c.event_id=e.id
+            WHERE e.checked='passed' AND NOT {content.ENCRYPTED}{_ORDER}""",
+            ([key for key, _ in wanted], [uid for _, uid in wanted]),
+        )
+        return await cursor.fetchall()
+
+
+async def collection(request: Request) -> JSONResponse:
+    """Plot only the checked positions actually saved in one collection view."""
+    views = {"verified": True, "unverified": False, "no-verdict": None}
+    view = request.query_params.get("view")
+    if (view is not None and view not in (*views, "unlinked")) or len(
+        request.query_params.getlist("view")
+    ) > 1:
+        raise Problem("bad_filter", "Choose one collection view.")
+    async with tables(request.app.state.db.read()) as conn:
+        book = await current(conn, "collection", str(request.path_params["id"]))
+        if not book:
+            raise Problem("no_collection", "This collection is no longer here.", 404)
+        # Saved pairs are already bounded by the collection. Never substitute a moved link,
+        # expand a guide's examples, or collapse exact saved receptions into preferred copies.
+        wanted = [
+            pair(item)
+            for item in book["items"]
+            if "key" in item
+            and (view is None or (view in views and item["verified"] is views[view]))
+        ]
+        points = await _trails(conn, await _named(conn, wanted))
+    return JSONResponse(
+        {"name": book["name"], "points": points, "gap_seconds": int(_GAP.total_seconds())},
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
 async def download(request: Request) -> Response:
     """Export the selected map reports after checking each one is still visible."""
     kind = request.url.path.rsplit(".", 1)[1]
     wanted = export.named_items((await body(request)).get("items"))
     async with tables(request.app.state.db.read()) as conn:
-        await _there(conn)
-        async with conn.cursor(row_factory=dict_row) as cursor:
-            await cursor.execute(
-                _POINTS
-                + f""" JOIN unnest(%s::text[],%s::uuid[]) w(key,recording)
-                ON r.uid=w.recording AND e.uid=left(w.key,32)::uuid AND e.event_key=w.key
-                LEFT JOIN radio.call c ON c.event_id=e.id
-                WHERE e.checked='passed' AND NOT {content.ENCRYPTED}"""
-                + _ORDER,
-                ([key for key, _ in wanted], [uid for _, uid in wanted]),
-            )
-            rows = await cursor.fetchall()
+        rows = await _named(conn, wanted)
         if len(rows) != len(wanted):
             raise Problem(
                 "changed_positions", "Reload the map before exporting these reports.", 409
@@ -181,6 +218,6 @@ async def download(request: Request) -> Response:
     )
 
 
-routes = [Route("/positions", positions)] + [
+routes = [Route("/positions", positions), Route("/collections/{id:uuid}/positions", collection)] + [
     Route(f"/positions.{kind}", download, methods=["POST"]) for kind in export.POSITION_MEDIA
 ]
