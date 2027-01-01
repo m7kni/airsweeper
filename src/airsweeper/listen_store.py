@@ -11,7 +11,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Generator, Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -95,11 +95,21 @@ class MissingObservations(ValueError):
         super().__init__("missing call observations; reload results into a new listen database")
 
 
-# Never retain a second media reference. Withdrawal changes the current decision,
-# but cannot restore anything that was withheld from the published call.
-WITHHOLD = """UPDATE calls SET encrypted=1,mp3=NULL,status='encrypted-skip',
-    fields=json_set(json_remove(fields,'$.file','$.mp3'),'$.encrypted',json('true'),
-                    '$.status','encrypted-skip')"""
+# A cross-copy decision changes the current publication state, not the original
+# observation. Keep its audio reference and fields so a reload can restore them.
+WITHHOLD = """UPDATE calls SET encrypted=1,status='encrypted-skip'"""
+RESTORE = """UPDATE calls SET encrypted=o.encrypted,
+    status=coalesce(json_extract(calls.fields,'$.status'),
+        CASE WHEN o.available THEN 'audio' ELSE 'unknown' END)
+    FROM call_observations o WHERE o.call=calls.id AND NOT o.restricted
+    AND (calls.encrypted IS NOT o.encrypted OR calls.status='encrypted-skip')"""
+REPLACE_CALL = f"""CREATE TRIGGER replace_call AFTER UPDATE OF run ON calls BEGIN
+                {WITHHOLD} WHERE id=new.id AND old.encrypted AND new.mp3 IS NOT NULL
+                    AND EXISTS(SELECT 1 FROM call_observations WHERE call=new.id AND NOT encrypted);
+                UPDATE call_observations SET encrypted=new.encrypted,
+                    available=new.mp3 IS NOT NULL AND NOT new.encrypted,restricted=new.encrypted
+                    WHERE call=new.id;
+                END"""
 
 
 def require_observations(db, *, initialise=False):
@@ -118,13 +128,7 @@ def require_observations(db, *, initialise=False):
                     new.mp3 IS NOT NULL AND NOT new.encrypted,new.encrypted);
                 END""")
             # Only the source UPSERT assigns run. A regroup never fires this trigger.
-            db.execute(f"""CREATE TRIGGER replace_call AFTER UPDATE OF run ON calls BEGIN
-                {WITHHOLD} WHERE id=new.id AND old.encrypted AND new.mp3 IS NOT NULL
-                    AND EXISTS(SELECT 1 FROM call_observations WHERE call=new.id AND NOT encrypted);
-                UPDATE call_observations SET encrypted=new.encrypted,
-                    available=new.mp3 IS NOT NULL AND NOT new.encrypted,restricted=new.encrypted
-                    WHERE call=new.id;
-                END""")
+            db.execute(REPLACE_CALL)
         return
     if (
         not {"call", "encrypted", "available", "restricted"} <= columns
@@ -133,6 +137,22 @@ def require_observations(db, *, initialise=False):
             WHERE o.encrypted IS NULL OR o.available IS NULL LIMIT 1""").fetchone()
     ):
         raise MissingObservations
+    trigger = db.execute(
+        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='replace_call'"
+    ).fetchone()
+    if trigger is None or trigger[0] != REPLACE_CALL:
+        # Older stores carry the destructive WITHHOLD SQL in their persisted
+        # trigger. Upgrade it before accepting any replacement write.
+        def upgrade():
+            db.execute("DROP TRIGGER IF EXISTS replace_call")
+            db.execute(REPLACE_CALL)
+
+        if db.in_transaction:
+            upgrade()
+        else:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                upgrade()
 
 
 def _connect(
@@ -919,6 +939,22 @@ def reports(folder: Path, *, data: bool) -> Iterator[tuple[str, dict]]:
                     yield name, row
 
 
+def _call_fields(fields: str, encrypted: int, status: str | None) -> str:
+    """Overlay current publication columns without changing the stored fields."""
+    data = json.loads(fields)
+    if encrypted or status == "encrypted-skip":
+        data["encrypted"] = True
+        data["status"] = status if status is not None else "encrypted-skip"
+        data.pop("file", None)
+        data.pop("mp3", None)
+    else:
+        if data.get("encrypted") is not None:
+            data["encrypted"] = bool(encrypted)
+        if status is not None:
+            data["status"] = status
+    return json.dumps(data, ensure_ascii=False, allow_nan=False)
+
+
 def _query(db: sqlite3.Connection, args: argparse.Namespace, stream: TextIO) -> None:
     columns = "m.fields,m.text"
     conditions = []
@@ -935,7 +971,10 @@ def _query(db: sqlite3.Connection, args: argparse.Namespace, stream: TextIO) -> 
     if args.kind == "observations":
         query = "SELECT utc,frequency_hz,protocol,fields,NULL AS text,NULL AS latitude,NULL AS longitude FROM observations"
     if args.kind == "calls":
-        query = "SELECT utc,frequency_hz,protocol,fields,NULL AS text,NULL AS latitude,NULL AS longitude FROM calls"
+        db.create_function("call_fields", 3, _call_fields)
+        query = """SELECT utc,frequency_hz,protocol,
+            call_fields(fields,encrypted,status) AS fields,
+            NULL AS text,NULL AS latitude,NULL AS longitude FROM calls"""
     if args.kind == "positions" or args.format == "geojson":
         conditions.append("latitude IS NOT NULL")
     if args.protocol:
@@ -1065,6 +1104,8 @@ POSITION_CHECKS = {
     "lms6": "frame CRC",
     "meisei": "BCH",
     "beacon-406": "BCH-1 and BCH-2",
+    "iridium": "IRA BCH and parity",
+    "dgps": "RTCM word parity",
     "beacon-406-sgb": "BCH(250,202)",
     "ads-b": "CRC-24",
     "mode-s": "CRC-24",
@@ -1086,15 +1127,20 @@ POSITION_CHECKS = {
 }
 
 
-def _begin_window(db: sqlite3.Connection, key: str) -> None:
+def _begin_window(db: sqlite3.Connection, key: str, replaces: Sequence[str] = ()) -> None:
     """Release only rows owned exclusively by a superseded listen checkpoint."""
     db.execute("""CREATE TABLE IF NOT EXISTS listen_rows(
       checkpoint TEXT,kind TEXT,event_key TEXT,PRIMARY KEY(checkpoint,kind,event_key))""")
     db.execute("CREATE INDEX IF NOT EXISTS listen_owners ON listen_rows(kind,event_key)")
-    prefix = key.rsplit(":", 1)[0] + ":"
-    for (old,) in db.execute(
-        "SELECT key FROM progress WHERE key GLOB ? AND key<>?", (prefix + "*", key)
-    ).fetchall():
+    prefixes = replaces or (key.rsplit(":", 1)[0] + ":",)
+    superseded = [
+        old
+        for prefix in prefixes
+        for (old,) in db.execute(
+            "SELECT key FROM progress WHERE key GLOB ? AND key<>?", (prefix + "*", key)
+        )
+    ]
+    for old in superseded:
         for table in ("messages", "calls", "observations"):
             keys = """SELECT r.event_key FROM listen_rows r WHERE r.checkpoint=? AND r.kind=?
               AND NOT EXISTS (SELECT 1 FROM listen_rows o WHERE o.kind=r.kind
@@ -1112,14 +1158,25 @@ def _begin_window(db: sqlite3.Connection, key: str) -> None:
 def save_batch(
     store: tuple[sqlite3.Connection, int],
     folder: Path,
-    recording: dict,
+    recording: dict | Sequence[dict],
     key: str,
     batch: dict,
     *,
     clear_fault: str | None = None,
+    replaces: Sequence[str] = (),
 ) -> None:
-    """Only called with positions from the checked radio readers."""
+    """Only called with positions from the checked radio readers.
+
+    For a stream of several files give them all. Each row's _file says which one holds it, and
+    replaces has the start of each key that the stream takes the place of.
+    """
     db, ident = store
+    recordings = [recording] if isinstance(recording, dict) else recording
+
+    def split(row: dict) -> tuple[dict, dict]:
+        row = row.copy()
+        return recordings[row.pop("_file", 0)], row
+
     rows = [("calls", v) for v in batch["calls"]]
     rows.extend(
         (
@@ -1143,16 +1200,19 @@ def save_batch(
     with db:
         if key.startswith("window:"):
             db.execute("BEGIN IMMEDIATE")
-            _begin_window(db, key)
+            _begin_window(db, key, replaces)
             for kind, row in rows:
-                event = _item(db, ident, recording, row, kind, folder)
+                source, row = split(row)
+                event = _item(db, ident, source, row, kind, folder)
                 if event:
                     table = "messages" if kind == "positions" else kind
                     db.execute(
                         "INSERT OR IGNORE INTO listen_rows VALUES (?,?,?)", (key, table, event)
                     )
         else:
-            insert(db, ident, folder, rows, recording)
+            for kind, row in rows:
+                source, row = split(row)
+                insert(db, ident, folder, [(kind, row)], source)
         if clear_fault is not None:
             db.execute("DELETE FROM progress WHERE key=?", (clear_fault,))
         db.execute(

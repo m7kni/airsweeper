@@ -123,7 +123,7 @@ LISTEN_DEVICES = DEVICES | OFFLINE_PICTURE_READERS
 PACKET_LOOKAHEAD = {"mesh": 10, "sigfox": 3, "pulse_train": 6, "ffsk_sync": 1}
 PACKET_LEAD_DIVISOR = 20
 # Earlier and later frames can confirm a candidate owned by the current window.
-BEACON_CONTEXT = {"msf60": (61, 121), "dcf77": (61, 121), "dgps": (41, 61)}
+BEACON_CONTEXT = {"msf60": (61, 121), "dcf77": (61, 121), "tdf162": (61, 121), "dgps": (41, 61)}
 BEACON_SEAM_S = 0.035  # Much shorter than any two successive beacon frames.
 _PACKET_EDGES = frozenset({"e9ca", "knx-rf", "zigbee-subghz", "lorawan", "vdl2", "uat"})
 
@@ -170,6 +170,8 @@ def packets(iq, rate, mode, **context):
         # The reader owns its bounded demodulation windows but charges the
         # original recording, not the window, for a decoded result.
         options = {"context": context.get("mains_context")}
+    elif mode == "enocean" and context.get("eep_context") is not None:
+        options = {"eep_context": context["eep_context"]}
     else:
         yield from _windows(iq, rate, mode, family, module, partials=context.get("partials", False))
         return

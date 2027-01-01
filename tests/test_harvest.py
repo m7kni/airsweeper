@@ -598,7 +598,7 @@ def test_raw_backfill(tmp_path: Path) -> None:
 
 
 def test_signal_only_capture(tmp_path: Path) -> None:
-    """Detect the broadcast before the general observer. No hold, audio or IQ."""
+    """The broadcast keeps no IQ of its own; the independent observer keeps its cut."""
     meta, reader = record(
         tmp_path,
         [Placement(generators()["wfm"], CENTRE, 28)],
@@ -628,9 +628,9 @@ def test_signal_only_capture(tmp_path: Path) -> None:
         assert db.execute(
             "select protocol,json_extract(fields,'$.metadata_only') from observations"
         ).fetchall() == [("wfm", 1)]
-        assert db.execute("select count(*) from intervals").fetchone() == (0,)
+        assert db.execute("select count(*) from intervals").fetchone() == (1,)
     assert not (tmp_path / "audio").exists()
-    assert not (tmp_path / "intervals").exists()
+    assert len(list((tmp_path / "intervals").glob("*.sigmf-data.zst"))) == 0
 
 
 def test_slice_backfill(tmp_path: Path) -> None:
@@ -861,7 +861,7 @@ def test_replace_recording_invalidates_old_intervals(tmp_path: Path) -> None:
         )
 
 
-def test_metadata_only_survives_later_readers(tmp_path: Path) -> None:
+def test_metadata_only_does_not_withdraw_later_readers(tmp_path: Path) -> None:
     meta, reader = record(
         tmp_path,
         [Placement(generators()["wfm"], CENTRE, 28)],
@@ -880,13 +880,17 @@ def test_metadata_only_survives_later_readers(tmp_path: Path) -> None:
         == 0
     )
     with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
-        assert db.execute("select hz from intervals").fetchall() == [(other,)]
+        assert db.execute("select hz from intervals").fetchall() == [
+            (CENTRE,),
+            (CENTRE,),
+            (other,),
+        ]
         assert db.execute(
             "select protocol from observations where frequency_hz=?", (CENTRE,)
-        ).fetchall() == [("wfm",)]
+        ).fetchall() == [("wfm",), ("unknown",)]
         assert db.execute(
             "select state from result where decoder='observe' and hz=?", (CENTRE,)
-        ).fetchall() == [("skipped",), ("skipped",)]
+        ).fetchall() == [("empty",), ("empty",)]
 
 
 def test_real_analogue_harvest(tmp_path: Path) -> None:
@@ -969,9 +973,12 @@ def test_cross_width_broadcast(tmp_path: Path) -> None:
         with closing(sqlite3.connect(folder / "harvest.db")) as db:
             assert db.execute(
                 "select distinct frequency_hz from observations order by 1"
-            ).fetchall() == [(CENTRE,), (other,)]
-            assert db.execute("select hz from intervals").fetchall() == [(other,)]
-            assert len(list((folder / "intervals").glob("*.sigmf-data.zst"))) == 1
+            ).fetchall() == [(CENTRE - 10000,), (CENTRE,), (other,)]
+            assert db.execute("select hz from intervals").fetchall() == [
+                (CENTRE - 10000,),
+                (other,),
+            ]
+            assert len(list((folder / "intervals").glob("*.sigmf-data.zst"))) == 2
 
 
 def test_declared_service_and_neighbour(tmp_path: Path) -> None:
@@ -1000,14 +1007,18 @@ def test_declared_service_and_neighbour(tmp_path: Path) -> None:
                 assert [
                     r[0]
                     for r in db.execute("select distinct frequency_hz from observations order by 1")
-                ] == [CENTRE, neighbour]
-                assert [r[0] for r in db.execute("select hz from intervals")] == [neighbour]
+                ] == [CENTRE - 10000, CENTRE, neighbour]
+                assert [r[0] for r in db.execute("select hz from intervals")] == [
+                    CENTRE - 10000,
+                    neighbour,
+                ]
                 assert db.execute("select count(*) from calls").fetchone()[0] == 0
+            # The index survives, but an index-only cut has no bytes to replay.
             assert store.cached(db, name, parse([inside]), folder, True) is None
             assert not (folder / "audio").exists()
 
 
-def test_two_workers_resume_cannot_publish_protected_audio(tmp_path: Path) -> None:
+def test_two_workers_resume_keeps_independent_clear_audio(tmp_path: Path) -> None:
     import numpy as np
 
     from airsweeper.synth import analogue
@@ -1029,13 +1040,13 @@ def test_two_workers_resume_cannot_publish_protected_audio(tmp_path: Path) -> No
             db.execute(
                 "select count(*) from result where state='skipped' and decoder='listen-nfm'"
             ).fetchone()[0]
-            == 2
+            == 0
         )
-        assert not db.execute("select count(*) from calls").fetchone()[0]
-        assert not db.execute("select count(*) from intervals").fetchone()[0]
+        assert db.execute("select count(*) from calls").fetchone()[0] == 2
+        assert db.execute("select count(*) from intervals").fetchone()[0] == 2
         assert db.execute("select distinct protocol from observations").fetchall() == [("dab",)]
-    assert not (tmp_path / "audio").exists()
-    assert not (tmp_path / "intervals").exists()
+    assert len(list((tmp_path / "audio").glob("*.mp3"))) == 2
+    assert len(list((tmp_path / "intervals").glob("*.sigmf-data.zst"))) == 0
 
 
 def test_parallel_backfill(tmp_path: Path, capsys) -> None:
@@ -1315,7 +1326,7 @@ def test_digital_signalling_modes() -> None:
         assert parse([f"{ACTIVE}:15000:listen-{mode}"])[0].decoder == "listen-" + mode
 
 
-def test_backfill_cannot_reopen_protected_passband(tmp_path: Path) -> None:
+def test_backfill_can_reopen_metadata_only_passband(tmp_path: Path) -> None:
     meta, reader = record(tmp_path, [], seconds=0.6, centre_hz=CENTRE, rate_hz=200000)
     reader.close()
     path = (tmp_path / meta.file).with_suffix(".sigmf-meta")
@@ -1331,10 +1342,10 @@ def test_backfill_cannot_reopen_protected_passband(tmp_path: Path) -> None:
     assert main(args) == 0
     later = ["backfill", "--data", str(tmp_path), "--kind", "signal", "--apply", "--reader"]
     assert main([*later, "metadata-dab"]) == 0
-    assert main([*later, "listen-am"]) == 1
+    assert main([*later, "listen-am"]) == 0
     with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
         assert db.execute("select count(*) from metadata_only").fetchone()[0] == 1
-        assert db.execute("select count(*) from intervals").fetchone()[0] == 0
+        assert db.execute("select count(*) from intervals").fetchone()[0] == 1
         assert db.execute("select count(*) from calls").fetchone()[0] == 0
     assert not (tmp_path / "audio").exists()
 
@@ -1373,7 +1384,7 @@ def test_listen_reader_coverage() -> None:
     from airsweeper.harvest.decode import AUDIO, SIGNALLING
 
     # One harvest name per reader, even where listen accepts multiple aliases.
-    beacons = {"msf60", "dcf77", "dgps"}
+    beacons = {"msf60", "dcf77", "tdf162", "dgps"}
     modes = set(listen_readers.PACKET_READERS) | set(listen.DATA_MODES)
     assert beacons <= modes
     for mode in modes:
@@ -1726,11 +1737,9 @@ def _check_picture(tmp_path: Path, profile: str, rate: int, checked: bool) -> No
                     f"select fields from {table} where protocol=?", (profile,)
                 ).fetchall()
                 picture = dest / "audio" / filename
-                if protected:
-                    assert not rows and not picture.exists()
-                else:
-                    assert len(rows) == 1 and picture.read_bytes() == blob
-                    assert json.loads(rows[0][0])["decoded"]["sha256"] == digest
+                # A metadata-only service does not withdraw another reader's picture.
+                assert len(rows) == 1 and picture.read_bytes() == blob
+                assert json.loads(rows[0][0])["decoded"]["sha256"] == digest
 
 
 def test_frame_end_owns_crossing_packet_and_replay(tmp_path: Path) -> None:

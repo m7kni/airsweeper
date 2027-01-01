@@ -499,7 +499,7 @@ def test_copy_mark_work(postgres) -> None:
             """SELECT e.encrypted,c.status,c.mp3 FROM event e JOIN call c ON c.event_id=e.id
         WHERE e.sample_start>=40000 ORDER BY e.sample_start"""
         ).fetchall()
-        == [(True, "encrypted-skip", None)] * 3 + [(False, "ok", "invented.mp3")] * 7
+        == [(True, "encrypted-skip", "invented.mp3")] * 3 + [(False, "ok", "invented.mp3")] * 7
     )
     assert (
         pg.execute("SELECT status,mp3,encrypted FROM encrypted_copy").fetchall()

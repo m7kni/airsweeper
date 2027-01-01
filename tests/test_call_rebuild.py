@@ -85,7 +85,7 @@ def test_mixed_rebuild(replica):
         ]
         assert pg.execute("""SELECT e.encrypted,c.mp3 IS NOT NULL FROM call c
             JOIN event e ON e.id=c.event_id ORDER BY e.event_key""").fetchall() == [
-            (True, False),
+            (True, True),
             (True, False),
             (False, True),
             (True, False),
@@ -96,8 +96,9 @@ def test_mixed_rebuild(replica):
     assert cli.main(["listen", "conversations", "--dsn-file", str(dsn)]) == 0
     assert historical() == before
     assert snapshot(pg)[0][5:] == (False, True, False)
+    # Once the noisy copy is gone, the original clear observation is restored.
     assert pg.execute("""SELECT e.encrypted,c.mp3 FROM call c JOIN event e ON e.id=c.event_id
-        ORDER BY e.event_key LIMIT 1""").fetchone() == (True, None)
+        ORDER BY e.event_key LIMIT 1""").fetchone() == (False, "placeholder.mp3")
 
 
 def test_regroup_keeps_the_original_status_of_a_withheld_call(replica):
@@ -110,7 +111,7 @@ def test_regroup_keeps_the_original_status_of_a_withheld_call(replica):
         assert pg.execute("""SELECT c.status,c.mp3,e.encrypted FROM call c
             JOIN event e ON e.id=c.event_id ORDER BY e.event_key""").fetchall() == [
             ("encrypted", None, True),
-            ("encrypted-skip", None, True),
+            ("encrypted-skip", "placeholder.mp3", True),
         ]
 
 

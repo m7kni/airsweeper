@@ -14,6 +14,7 @@ inmarsatc_decoder.cpp (public whitening sequence).
 
 from functools import cache
 from math import ceil, gcd
+from typing import Any
 
 import numpy as np
 from scipy import fft, signal
@@ -30,9 +31,106 @@ _MARKER = 2 * np.unpackbits(np.frombuffer(bytes.fromhex("07eacdda4e2f28c2"), "u1
 _ROW_ORDER = (23 * np.arange(_ROWS)) % _ROWS
 _POLYNOMIALS = (0o133, 0o171)
 
-# Geographic SafetyNET service: address length in octets. No FleetNET or
-# group/system calls. The address must fit but is never read or retained.
-_SAFETYNET = {0x04: 7, 0x13: 6, 0x14: 7, 0x24: 7, 0x31: 4, 0x34: 7, 0x44: 7}
+# EGC service/address lengths and presentation helpers (RTCM/Inmarsat-C STD-C).
+_EGC_ADDRESS = {
+    0x00: 3,
+    0x02: 5,
+    0x04: 7,
+    0x11: 4,
+    0x13: 6,
+    0x14: 7,
+    0x23: 6,
+    0x24: 7,
+    0x31: 4,
+    0x33: 6,
+    0x34: 7,
+    0x44: 7,
+    0x72: 5,
+    0x73: 6,
+}
+_EGC_SERVICES = {
+    0x00: ("System, All ships (general call)", "system"),
+    0x02: ("FleetNET, Group Call", "FleetNET"),
+    0x04: (
+        "SafetyNET, Navigational, Meteorological or Piracy Warning to a Rectangular Area",
+        "SafetyNET",
+    ),
+    0x11: ("System, Inmarsat System Message", "system"),
+    0x13: ("SafetyNET, Navigational, Meteorological or Piracy Coastal Warning", "SafetyNET"),
+    0x14: ("SafetyNET, Shore-to-Ship Distress Alert to Circular Area", "SafetyNET"),
+    0x23: ("System, EGC System Message", "system"),
+    0x24: (
+        "SafetyNET, Navigational, Meteorological or Piracy Warning to a Circular Area",
+        "SafetyNET",
+    ),
+    0x31: (
+        "SafetyNET, NAVAREA/METAREA Warning, MET Forecast or Piracy Warning to NAVAREA/METAREA",
+        "SafetyNET",
+    ),
+    0x33: ("System, Download Group Identity", "system"),
+    0x34: ("SafetyNET, SAR Coordination to a Rectangular Area", "SafetyNET"),
+    0x44: ("SafetyNET, SAR Coordination to a Circular Area", "SafetyNET"),
+    0x72: ("FleetNET, Chart Correction Service", "FleetNET"),
+    0x73: ("SafetyNET, Chart Correction Service for Fixed Areas", "SafetyNET"),
+}
+_CHANNEL_TYPES = {1: "NCS", 2: "LES TDM", 3: "Joint NCS and TDM", 4: "ST-BY NCS"}
+_SHORT_SERVICES = (
+    "MaritimeDistressAlerting",
+    "SafetyNet",
+    "InmarsatC",
+    "StoreFwd",
+    "HalfDuplex",
+    "FullDuplex",
+    "ClosedNetwork",
+    "FleetNet",
+)
+_FULL_SERVICES = (
+    "MaritimeDistressAlerting",
+    "SafetyNet",
+    "InmarsatC",
+    "StoreFwd",
+    "HalfDuplex",
+    "FullDuplex",
+    "ClosedNetwork",
+    "FleetNet",
+    "PrefixSF",
+    "LandMobileAlerting",
+    "AeroC",
+    "ITA2",
+    "DATA",
+    "BasicX400",
+    "EnhancedX400",
+    "LowPowerCMES",
+)
+_NAV_COORDINATORS = {
+    1: "United Kingdom",
+    2: "France",
+    3: "Spain",
+    4: "United States of America (East)",
+    5: "Brazil",
+    6: "Argentina",
+    7: "South Africa",
+    8: "India",
+    9: "Pakistan",
+    10: "Australia",
+    11: "Japan",
+    12: "United States of America (West)",
+    13: "Russian Federation",
+    14: "New Zealand",
+    15: "Chile",
+    16: "Peru",
+    17: "Canada",
+    18: "Canada",
+    19: "Norway",
+    20: "Russian Federation",
+    21: "Russian Federation",
+}
+_COASTAL_SUBJECTS = {
+    "A": "navigational-warnings",
+    "L": "other-navigational-warnings",
+    "B": "meteorological-warnings",
+    "E": "meteorological-forecasts",
+}
 
 # Acquisition bounds, not format constants.
 _CARRIER_HZ = 1200
@@ -196,57 +294,658 @@ def _checked(packet):
     return (total | acc) & 255 == 0
 
 
-def _public(frame):
-    # Anchor a frame to a checked bulletin board before looking at later data.
-    bulletin = frame[:14]
-    if bulletin[0] != 0x7D or not _checked(bulletin):
-        return
-    number = int.from_bytes(bulletin[2:4], "big")
-    if number >= 10000:
-        return
-    return {
-        "variant": "bulletin",
-        "network_version": bulletin[1],
-        "frame": number,
-        "signalling_channels": bulletin[4] >> 2,
-        "satellite": bulletin[7] >> 6,
-        "station": bulletin[7] & 63,
-        "services": int.from_bytes(bulletin[9:11], "big"),
-        "safetynet": list(_safetynet(frame, len(bulletin))),
+def _services_short(value: int) -> list[str]:
+    return [name for bit, name in enumerate(_SHORT_SERVICES) if value & (0x80 >> bit)]
+
+
+def _services_full(value: int) -> list[str]:
+    return [name for bit, name in enumerate(_FULL_SERVICES) if value & (0x8000 >> bit)]
+
+
+def _roman(number: int) -> str:
+    if number <= 0 or number >= 40:
+        return str(number)
+    tens = ("", "X", "XX", "XXX")
+    ones = ("", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX")
+    return tens[number // 10] + ones[number % 10]
+
+
+def _signed(magnitude: int, negative: bool) -> int:
+    return -magnitude if negative else magnitude
+
+
+def _ia5(data: bytes) -> str:
+    out = []
+    for byte in data:
+        char = byte & 0x7F
+        if char == 0x03:  # ETX
+            break
+        if char in (0x09, 0x0A, 0x0D) or 0x20 <= char <= 0x7E:
+            out.append(chr(char))
+    return "".join(out)
+
+
+_ITA2_LETTERS = {
+    0x01: "E", 0x02: "\n", 0x03: "A", 0x04: " ", 0x05: "S", 0x06: "I", 0x07: "U",
+    0x08: "\r", 0x09: "D", 0x0A: "R", 0x0B: "J", 0x0C: "N", 0x0D: "F", 0x0E: "C",
+    0x0F: "K", 0x10: "T", 0x11: "Z", 0x12: "L", 0x13: "W", 0x14: "H", 0x15: "Y",
+    0x16: "P", 0x17: "Q", 0x18: "O", 0x19: "B", 0x1A: "G", 0x1C: "M", 0x1D: "X",
+    0x1E: "V",
+}  # fmt: skip
+_ITA2_FIGURES = {
+    0x01: "3", 0x02: "\n", 0x03: "-", 0x04: " ", 0x05: "'", 0x06: "8", 0x07: "7",
+    0x08: "\r", 0x09: "?", 0x0A: "4", 0x0B: "\a", 0x0C: ",", 0x0D: "!", 0x0E: ":",
+    0x0F: "(", 0x10: "5", 0x11: "+", 0x12: ")", 0x13: "2", 0x14: "$", 0x15: "6",
+    0x16: "0", 0x17: "1", 0x18: "9", 0x19: "?", 0x1A: "&", 0x1C: ".", 0x1D: "/",
+    0x1E: ";",
+}  # fmt: skip
+
+
+def _ita2(data: bytes) -> str:
+    figures = False
+    out = []
+    for byte in data:
+        code = byte & 0x1F
+        if code == 0x1B:
+            figures = True
+        elif code == 0x1F:
+            figures = False
+        elif code == 0x00:
+            continue
+        elif code in (table := (_ITA2_FIGURES if figures else _ITA2_LETTERS)):
+            out.append(table[code])
+    return "".join(out)
+
+
+def _decode_text(presentation: int, payload: bytes) -> tuple[str | None, dict]:
+    if presentation == 0:
+        return _ia5(payload), {}
+    if presentation == 6:
+        return _ita2(payload), {"text_encoding": "ita2"}
+    if presentation == 7:
+        return None, {"payload_hex": payload.hex()}
+    printable = sum(1 for byte in payload if 0x20 <= (byte & 0x7F) <= 0x7E or byte in (0x0A, 0x0D))
+    if payload and printable * 100 >= len(payload) * 85:
+        return _ia5(payload), {}
+    return None, {"payload_hex": payload.hex()}
+
+
+def _parse_stations(records: bytes, count: int) -> list[dict]:
+    stations = []
+    for index in range(min(count, len(records) // 6)):
+        record = records[index * 6 : index * 6 + 6]
+        sat_les_byte = record[0]
+        satellite = (sat_les_byte >> 6) & 3
+        les_id = sat_les_byte & 0x3F
+        services = int.from_bytes(record[2:4], "big")
+        stations.append(
+            {
+                "satellite": satellite,
+                "les_id": les_id,
+                "les": satellite * 100 + les_id,
+                "services_start": record[1],
+                "services": _services_full(services),
+                "downlink_mhz": round(
+                    (int.from_bytes(record[4:6], "big") - 8000) * 0.0025 + 1530.5, 4
+                ),
+            }
+        )
+    return stations
+
+
+def _egc_area(service: int, address: bytes) -> tuple[dict, str, dict]:
+    payload = address[1:] if len(address) > 1 else b""
+    shape = "system"
+    if service in (0x04, 0x34):
+        shape = "rectangular"
+    elif service in (0x14, 0x24, 0x44):
+        shape = "circular"
+    elif service == 0x31:
+        shape = "navarea-metarea"
+    elif service in (0x13, 0x73):
+        shape = "coastal"
+    elif service == 0x00:
+        shape = "all-ships"
+    elif service in (0x02, 0x72):
+        shape = "fleetnet-group"
+    area = {
+        "shape": shape,
+        "c2": service,
+        "address_payload_hex": payload.hex(),
     }
+    position: dict = {}
+    geometry: dict | None = None
+    if shape == "rectangular" and len(payload) >= 4:
+        lat_byte, lon_byte, north_byte, east_byte = payload[:4]
+        sw_lat = _signed(lat_byte & 0x7F, bool(lat_byte & 0x80))
+        sw_lon = _signed(lon_byte, bool(north_byte & 0x80))
+        north = north_byte & 0x7F
+        east = east_byte
+        area["c3_format"] = "D1D2La D3D4D5Lo D6D7 D8D9D10"
+        geometry = {
+            "sw_corner": {"lat_deg": sw_lat, "lon_deg": sw_lon},
+            "north_extent_deg": north,
+            "east_extent_deg": east,
+            "lat_hemisphere": "S" if lat_byte & 0x80 else "N",
+            "lon_hemisphere": "W" if north_byte & 0x80 else "E",
+        }
+        center_lon = sw_lon + east / 2
+        if center_lon > 180:
+            center_lon -= 360
+        position = {"latitude": sw_lat + north / 2, "longitude": center_lon}
+    elif shape == "circular" and len(payload) >= 4:
+        lat_byte, lon_byte, radius_high, radius_low = payload[:4]
+        lat = _signed(lat_byte & 0x7F, bool(lat_byte & 0x80))
+        lon = _signed(lon_byte, bool(radius_high & 0x80))
+        area["c3_format"] = "D1D2La D3D4D5Lo R1R2R3"
+        geometry = {
+            "center": {"lat_deg": lat, "lon_deg": lon},
+            "radius_nm": ((radius_high & 0x7F) << 8) | radius_low,
+            "lat_hemisphere": "S" if lat_byte & 0x80 else "N",
+            "lon_hemisphere": "W" if radius_high & 0x80 else "E",
+        }
+        position = {"latitude": lat, "longitude": lon}
+    elif shape in ("navarea-metarea", "coastal") and payload:
+        number = payload[0]
+        area["c3_format"] = "X1X2" if shape == "navarea-metarea" else "X1X2 B1 B2"
+        geometry = {
+            "area_number": number,
+            "area_roman": _roman(number),
+            "coordinator": _NAV_COORDINATORS.get(number),
+        }
+        if shape == "coastal":
+            if len(payload) > 1 and 0x41 <= (payload[1] & 0x7F) <= 0x5A:
+                geometry["coastal_area"] = chr(payload[1] & 0x7F)
+            if len(payload) > 2 and (indicator := chr(payload[2] & 0x7F)) in _COASTAL_SUBJECTS:
+                geometry["subject_indicator"] = indicator
+                geometry["subject"] = _COASTAL_SUBJECTS[indicator]
+    elif shape == "all-ships":
+        area["c3_format"] = "00"
+    if geometry is not None:
+        area["geometry"] = geometry
+    return area, shape, position
 
 
-def _safetynet(frame, at):
-    seen = set()
-    while at < len(frame):
-        descriptor = frame[at]
-        if not descriptor:
-            return  # Padding ends the packet chain.
-        if descriptor < 0x80:
-            header_size = 1
-            length = (descriptor & 0x0F) + 1
-        else:
-            header_size = 2 if descriptor < 0xC0 else 3
-            if at + header_size > len(frame):
-                return
-            length = header_size + int.from_bytes(frame[at + 1 : at + header_size], "big")
-        end = at + length
-        if length < header_size + 2 or end > len(frame) or not _checked(frame[at:end]):
-            return
-        # B0, B1 and B2 share a public header layout. Do not use it on long EGC.
-        if header_size > 1 and 0x30 <= (descriptor & 0x3F) <= 0x32:
-            if header_size != 2 or length < 10:
-                return
-            service = frame[at + 2]
-            address_length = _SAFETYNET.get(service)
-            if address_length is None or length < 10 + address_length or frame[at + 7] != 0:
-                return  # Only public geographic EGC in clear IA5 presentation.
-            priority = (frame[at + 3] >> 5) & 3
-            # Count distinct public pairs, not messages. Never use addresses or sequence IDs.
-            if (service, priority) not in seen:
-                seen.add((service, priority))
-                yield {"service": service, "priority": priority}
-        at = end  # No other packet fields are examined.
+class StdcParser:
+    """Parse one checked 640-byte STD-C frame at a time, retaining EGC assemblies."""
+
+    def __init__(self):
+        self.egc: dict[tuple[int, int], dict[str, Any]] = {}
+        self.satellite: int | None = None
+        self.les_id: int | None = None
+        self.anchored = False
+
+    def _base(self, packet: bytes, header_size: int, variant: str) -> dict:
+        row = {
+            "type": "inmarsat-c",
+            "variant": variant,
+            "descriptor": f"0x{packet[0]:02X}",
+            "header_size": header_size,
+            "frame_hex": packet.hex(),
+        }
+        if self.satellite is not None:
+            row["satellite"] = self.satellite
+        if self.les_id is not None:
+            row["les_id"] = self.les_id
+        return row
+
+    def _egc_row(
+        self,
+        assembly: dict[str, Any],
+        *,
+        header_size: int,
+        packet_number: int,
+        continuation: bool,
+        incomplete: bool = False,
+        incomplete_reason: str | None = None,
+    ) -> dict:
+        service = assembly["service"]
+        message_sequence = assembly["message_sequence"]
+        payload = b"".join(assembly["parts"][key_] for key_ in sorted(assembly["parts"]))
+        raw = [assembly["raw"][key_][1] for key_ in sorted(assembly["raw"])]
+        first_descriptor = assembly["raw"][min(assembly["raw"])][0]
+        service_name, variant = _EGC_SERVICES.get(service, ("Unknown", "egc"))
+        row = {
+            "type": "inmarsat-c",
+            "variant": variant,
+            "descriptor": f"0x{first_descriptor:02X}",
+            "header_size": header_size,
+            "service": service,
+            "service_name": service_name,
+            "priority": assembly["priority"],
+            "repetition": assembly["repetition"],
+            "sequence": message_sequence,
+            "message_sequence_number": message_sequence,
+            "packet_number": packet_number,
+            "packet_numbers": sorted({key_ // 2 for key_ in assembly["parts"]}),
+            "continuation": continuation,
+            "presentation": assembly["presentation"],
+            "address_hex": assembly["address"].hex(),
+            "frame_hex": b"".join(raw).hex(),
+        }
+        if incomplete:
+            row.update(
+                incomplete=True,
+                payload_state="incomplete",
+                payload_reason=incomplete_reason
+                or (
+                    "missing continuation"
+                    if assembly["last_continuation"]
+                    else "missing EGC fragment"
+                ),
+            )
+        area, shape, position = _egc_area(service, assembly["address"])
+        row["shape"] = shape
+        row["area"] = area
+        row.update(position)
+        text, extra = _decode_text(assembly["presentation"], payload)
+        if text is not None:
+            row["text"] = text
+        row.update(extra)
+        if self.satellite is not None:
+            row["satellite"] = self.satellite
+        if self.les_id is not None:
+            row["les_id"] = self.les_id
+        return row
+
+    def _egc(
+        self, packet: bytes, header_size: int, kind: int, delay: float | None = None
+    ) -> dict | None:
+        offset = header_size
+        if len(packet) < offset + 6 + 2:
+            return None
+        service = packet[offset]
+        flags = packet[offset + 1]
+        continuation = bool(flags & 0x80)
+        priority = (flags >> 5) & 3
+        repetition = flags & 0x1F
+        message_sequence = int.from_bytes(packet[offset + 2 : offset + 4], "big")
+        packet_number = packet[offset + 4]
+        presentation = packet[offset + 5]
+        address_length = _EGC_ADDRESS.get(service, 3)
+        address_start = offset + 6
+        if address_start + address_length > len(packet) - 2:
+            return None
+        address = packet[address_start : address_start + address_length]
+        payload = packet[address_start + address_length : len(packet) - 2]
+        part = 2 if kind == 0x32 else 1 if kind == 0x31 else 0
+        key = (service, message_sequence)
+        assembly: dict[str, Any] | None = self.egc.get(key)
+        if assembly is None:
+            assembly = {
+                "service": service,
+                "message_sequence": message_sequence,
+                "priority": priority,
+                "repetition": repetition,
+                "presentation": presentation,
+                "address": address,
+                "parts": {},
+                "raw": {},
+                "double": False,
+                "delay": delay,
+                "last_header_size": header_size,
+                "last_packet_number": packet_number,
+                "last_continuation": continuation,
+            }
+            self.egc[key] = assembly
+        part_key = packet_number * 2 + (1 if part == 2 else 0)
+        assembly["parts"][part_key] = payload
+        assembly["raw"][part_key] = (packet[0], packet)
+        assembly["double"] = assembly["double"] or part != 0
+        assembly["priority"] = priority
+        assembly["repetition"] = repetition
+        assembly["presentation"] = presentation
+        assembly["address"] = address
+        assembly["last_header_size"] = header_size
+        assembly["last_packet_number"] = packet_number
+        assembly["last_continuation"] = continuation
+        if assembly["delay"] is None and delay is not None:
+            assembly["delay"] = delay
+        if continuation or part == 1:
+            return None
+        reason = self._egc_coverage(assembly, packet_number)
+        del self.egc[key]
+        return self._egc_row(
+            assembly,
+            header_size=header_size,
+            packet_number=packet_number,
+            continuation=continuation,
+            incomplete=reason is not None,
+            incomplete_reason=reason,
+        )
+
+    @staticmethod
+    def _egc_coverage(assembly: dict[str, Any], packet_number: int) -> str | None:
+        """Return why an assembly lacks fragments, or None when coverage is complete."""
+        numbers = sorted({key // 2 for key in assembly["parts"]})
+        if numbers != list(range(numbers[0], numbers[-1] + 1)):
+            return "missing EGC packet"
+        if packet_number != numbers[-1]:
+            return "missing EGC packet"
+        if assembly["double"]:
+            for number in numbers:
+                if number * 2 not in assembly["parts"] or number * 2 + 1 not in assembly["parts"]:
+                    return "missing EGC fragment"
+        return None
+
+    def flush_timed(self) -> list[tuple[float, dict]]:
+        """Drain checked EGC fragments that never completed, retaining their evidence."""
+        pending: list[tuple[float, dict]] = []
+        for key in sorted(self.egc):
+            assembly = self.egc[key]
+            reason = self._egc_coverage(assembly, assembly["last_packet_number"]) or (
+                "missing continuation" if assembly["last_continuation"] else "missing EGC fragment"
+            )
+            pending.append(
+                (
+                    assembly["delay"] or 0.0,
+                    self._egc_row(
+                        assembly,
+                        header_size=assembly["last_header_size"],
+                        packet_number=assembly["last_packet_number"],
+                        continuation=assembly["last_continuation"],
+                        incomplete=True,
+                        incomplete_reason=reason,
+                    ),
+                )
+            )
+        self.egc.clear()
+        return pending
+
+    def flush(self) -> list[dict]:
+        return [row for _, row in self.flush_timed()]
+
+    def _bulletin(self, packet: bytes, header_size: int) -> dict | None:
+        body = packet[header_size:-2]
+        if len(body) < 11:
+            return None
+        network_version = body[0]
+        frame = int.from_bytes(body[1:3], "big")
+        if frame >= 10000:
+            return None
+        signalling_channels = body[3] >> 2
+        frame_2_count = (body[4] >> 4 & 0x0F) * 2
+        empty_frame = bool(body[4] >> 3 & 1)
+        channel_type = body[5] >> 5
+        local_id = body[5] >> 2 & 7
+        sat_les = body[6]
+        satellite = sat_les >> 6
+        station = sat_les & 0x3F
+        status_b = body[7]
+        services = int.from_bytes(body[8:10], "big")
+        self.satellite, self.les_id = satellite, station
+        self.anchored = True
+        row = self._base(packet, header_size, "bulletin")
+        row.update(
+            {
+                "network_version": network_version,
+                "frame": frame,
+                "frame_number": frame,
+                "signalling_channels": signalling_channels,
+                "frame_2_count": frame_2_count,
+                "empty_frame": empty_frame,
+                "channel_type": channel_type,
+                "channel_type_name": _CHANNEL_TYPES.get(channel_type, "Reserved"),
+                "local_id": local_id,
+                "satellite": satellite,
+                "station": station,
+                "les_id": station,
+                "status_b": status_b,
+                "status": {
+                    "bauds_600": bool(status_b & 0x80),
+                    "operational": bool(status_b & 0x40),
+                    "in_service": bool(status_b & 0x20),
+                    "clear": bool(status_b & 0x10),
+                    "links_open": bool(status_b & 0x08),
+                },
+                "services": services,
+                "service_names": _services_full(services),
+                "randomizing_interval": body[10],
+            }
+        )
+        return row
+
+    def _signalling(self, packet: bytes, header_size: int) -> dict | None:
+        body = packet[header_size:-2]
+        if len(body) < 10:
+            return None
+        services = body[0]
+        uplink = (int.from_bytes(body[1:3], "big") - 6000) * 0.0025 + 1626.5
+        slots = []
+        for byte in body[3:10]:
+            slots.extend(((byte >> 6) & 3, (byte >> 4) & 3, (byte >> 2) & 3, byte & 3))
+        row = self._base(packet, header_size, "signalling-channel")
+        row.update(
+            {
+                "services": services,
+                "service_names": _services_short(services),
+                "uplink_mhz": round(uplink, 4),
+                "tdm_slots": slots,
+            }
+        )
+        return row
+
+    def _announcement(self, packet: bytes, header_size: int) -> dict | None:
+        body = packet[header_size:-2]
+        if len(body) < 15:
+            return None
+        sat_les = body[3]
+        downlink = (int.from_bytes(body[4:6], "big") - 8000) * 0.0025 + 1530.5
+        service_byte = body[6]
+        row = self._base(packet, header_size, "announcement")
+        row.update(
+            {
+                "mes_id": int.from_bytes(body[0:3], "big"),
+                "mes_id_hex": body[0:3].hex().upper(),
+                "satellite": sat_les >> 6,
+                "les_id": sat_les & 0x3F,
+                "downlink_mhz": round(downlink, 4),
+                "service": service_byte >> 4,
+                "direction": (service_byte >> 2) & 3,
+                "priority": service_byte & 3,
+                "logical_channel": body[7],
+                "message_reference_number": int.from_bytes(body[8:11], "big"),
+                "sub_address": body[11],
+                "presentation": body[12],
+                "number_of_packets": body[13],
+                "last_count": body[14],
+            }
+        )
+        return row
+
+    def _login_ack(self, packet: bytes, header_size: int) -> dict | None:
+        body = packet[header_size:-2]
+        if len(body) < 7:
+            return None
+        downlink = (int.from_bytes(body[3:5], "big") - 8000) * 0.0025 + 1530.5
+        row = self._base(packet, header_size, "login-ack")
+        row.update(
+            {
+                "mes_id": int.from_bytes(body[0:3], "big"),
+                "mes_id_hex": body[0:3].hex().upper(),
+                "les": body[0:3].hex().upper(),
+                "downlink_mhz": round(downlink, 4),
+                "station_start": body[5],
+            }
+        )
+        if len(body) >= 7:
+            count = body[6]
+            row["station_count"] = count
+            row["stations"] = _parse_stations(body[7:], count)
+        return row
+
+    def _individual_poll(self, packet: bytes, header_size: int) -> dict | None:
+        body = packet[header_size:-2]
+        if len(body) < 4:
+            return None
+        sat_les = body[3]
+        row = self._base(packet, header_size, "individual-poll")
+        row.update(
+            {
+                "mes_id": int.from_bytes(body[0:3], "big"),
+                "mes_id_hex": body[0:3].hex().upper(),
+                "satellite": sat_les >> 6,
+                "les_id": sat_les & 0x3F,
+            }
+        )
+        if len(packet) >= 38:
+            row["text"] = _ia5(packet[13:-2])
+        return row
+
+    def _message(self, packet: bytes, header_size: int) -> dict | None:
+        body = packet[header_size:-2]
+        if len(body) < 3:
+            return None
+        sat_les = body[0]
+        row = self._base(packet, header_size, "message")
+        row.update(
+            {
+                "satellite": sat_les >> 6,
+                "les_id": sat_les & 0x3F,
+                "logical_channel": body[1],
+                "packet_number": body[2],
+                "packet_sequence_number": body[2],
+                "sequence": body[2],
+            }
+        )
+        payload = body[3:]
+        text, extra = _decode_text(
+            0 if sum(0x20 <= (b & 0x7F) <= 0x7E for b in payload) * 100 >= len(payload) * 85 else 7,
+            payload,
+        )
+        if text is not None:
+            row["text"] = text
+        row.update(extra)
+        return row
+
+    def _les_list(self, packet: bytes, header_size: int) -> dict | None:
+        body = packet[header_size:-2]
+        if len(body) < 2:
+            return None
+        count = body[1]
+        row = self._base(packet, header_size, "les-list")
+        row.update(
+            {
+                "station_start": body[0],
+                "station_count": count,
+                "stations": _parse_stations(body[2:], count),
+            }
+        )
+        return row
+
+    def _logical_clear(self, packet: bytes, header_size: int) -> dict | None:
+        body = packet[header_size:-2]
+        if len(body) < 5:
+            return None
+        sat_les = body[3]
+        row = self._base(packet, header_size, "logical-channel-clear")
+        row.update(
+            {
+                "mes_id": int.from_bytes(body[0:3], "big"),
+                "mes_id_hex": body[0:3].hex().upper(),
+                "satellite": sat_les >> 6,
+                "les_id": sat_les & 0x3F,
+                "logical_channel": body[4],
+            }
+        )
+        return row
+
+    def parse_frame(self, frame: bytes, delay: float | None = None) -> list[dict]:
+        rows: list[dict] = []
+        bulletin_row: dict | None = None
+        egc_rows: list[dict] = []
+        at = 0
+        while at < len(frame):
+            descriptor = frame[at]
+            if descriptor == 0:
+                break
+            if descriptor & 0x80 == 0:
+                header_size, length, kind = 1, (descriptor & 0x0F) + 1, (descriptor >> 4) & 7
+            elif descriptor & 0x40 == 0:
+                if at + 1 >= len(frame):
+                    break
+                header_size, length, kind = 2, frame[at + 1] + 2, descriptor & 0x3F
+            else:
+                if at + 2 >= len(frame):
+                    break
+                header_size = 3
+                length = int.from_bytes(frame[at + 1 : at + 3], "big") + 3
+                kind = descriptor & 0x3F
+            if length < header_size + 2 or at + length > len(frame):
+                break
+            packet = frame[at : at + length]
+            at += length
+            if not _checked(packet):
+                continue
+            row: dict | None = None
+            if kind in (0x30, 0x31, 0x32) and header_size in (2, 3):
+                row = self._egc(packet, header_size, kind, delay)
+                if row is not None:
+                    egc_rows.append(row)
+            elif kind == 0x07 and header_size == 1:
+                row = self._bulletin(packet, header_size)
+                if row is not None:
+                    bulletin_row = row
+            elif kind == 0x06 and header_size == 1:
+                row = self._signalling(packet, header_size)
+            elif kind == 0x01 and header_size >= 2:
+                row = self._announcement(packet, header_size)
+            elif kind == 0x12 and header_size >= 2:
+                # 0x92 is normally Login Acknowledgment; some references label the
+                # fixed 19-byte Announcement layout with this descriptor.
+                if len(packet) == 19 and packet[1] == 17:
+                    row = self._announcement(packet, header_size)
+                else:
+                    row = self._login_ack(packet, header_size)
+            elif kind == 0x23 and header_size >= 2:
+                row = self._individual_poll(packet, header_size)
+            elif kind == 0x2A and header_size >= 2:
+                row = self._message(packet, header_size)
+            elif kind == 0x2B and header_size >= 2:
+                row = self._les_list(packet, header_size)
+            elif kind == 0x02 and header_size == 1:
+                row = self._logical_clear(packet, header_size)
+            if row is not None:
+                rows.append(row)
+        if bulletin_row is not None:
+            bulletin_row["safetynet"] = [dict(row) for row in egc_rows]
+        return rows
+
+
+def _safetynet(frame: bytes, at: int = 0):
+    """Yield checked EGC packets in a frame, walking past unrelated packets."""
+    parser = StdcParser()
+    source = frame
+    if at and not (frame[:1] == b"\x7d" and len(frame) >= 14 and _checked(frame[:14])):
+        source = frame[at:]
+    rows = [*parser.parse_frame(source), *parser.flush()]
+    for row in rows:
+        if row.get("service") is not None and row.get("variant") in (
+            "SafetyNET",
+            "FleetNET",
+            "system",
+            "egc",
+        ):
+            yield row
+
+
+def _public(
+    frame: bytes, parser: StdcParser | None = None, delay: float | None = None
+) -> list[dict] | None:
+    # Anchor a frame to a checked bulletin board before looking at later data. Once
+    # anchored, a later frame may carry only the continuation of an EGC message.
+    if len(frame) < 14:
+        return None
+    parser = parser or StdcParser()
+    if frame[0] == 0x7D and _checked(frame[:14]):
+        if int.from_bytes(frame[2:4], "big") >= 10000:
+            return None
+        rows = parser.parse_frame(frame, delay)
+        return rows or None
+    if parser.anchored:
+        rows = parser.parse_frame(frame, delay)
+        return rows or None
+    return None
 
 
 def _frame(soft):
@@ -262,12 +961,13 @@ def _frame(soft):
 
 
 def read(iq, rate):
-    """Yield timed, measured public fields from complete, checksum-verified frames."""
+    """Yield timed, checksum-verified STD-C packets from complete frames."""
     if not 4800 <= rate <= 96000 or iq.ndim != 1:
         return
     step = _STEP_S * rate
     margin = _MARGIN_S * rate
     frame_samples = ceil(_FRAME_S * rate)
+    parser = StdcParser()
     for begin in range(0, len(iq) - frame_samples + 1, step):
         start = max(0, begin - margin)
         end = min(len(iq), begin + step + frame_samples + margin)
@@ -276,19 +976,32 @@ def read(iq, rate):
             continue
         stamps, soft = acquired
         limit = 2 * ceil((end - start) / rate / _FRAME_S)
-        for index in _starts(soft, limit):
+        for index in sorted(_starts(soft, limit)):
             delay = start / rate + stamps[index]
             if not begin / rate <= delay < (begin + step) / rate:
                 continue
-            if row := _public(_frame(soft[index : index + _SYMBOLS])):
+            rows = _public(_frame(soft[index : index + _SYMBOLS]), parser, delay)
+            if not rows:
+                continue
+            for row in rows:
                 yield (
                     delay,
-                    None,
+                    "Fletcher-16",
                     dict(
                         row,
-                        type="inmarsat-c",
-                        certainty="measured",
-                        wire_check="Fletcher-16",
+                        timing="window",
+                        time_window_s=_FRAME_S,
                         duration_s=_FRAME_S,
                     ),
                 )
+    for delay, row in parser.flush_timed():
+        yield (
+            delay,
+            "Fletcher-16",
+            dict(
+                row,
+                timing="window",
+                time_window_s=_FRAME_S,
+                duration_s=_FRAME_S,
+            ),
+        )

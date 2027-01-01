@@ -52,10 +52,9 @@ This writes that piece of spectrum from every recording that covers it, as SigMF
 
 ```sh
 airsweeper join /data/recordings --out /out
-airsweeper listen 1539.4055 --mode inmarsat-c --in /out
 ```
 
-A pass with `seconds` above 60 is saved as 60-second files. Most radios keep running between them, so the files fit together without a missing sample, but a message that starts in one file and ends in the next is cut in two. `join` writes each unbroken series as one SigMF pair and leaves the originals alone. Give it a folder, or the `.sigmf-meta` files you want. For `record-duo`, give all its pair folders. It needs as much free space as the samples take uncompressed: about 2.4 GB for a minute at 10 MS/s.
+A pass with `seconds` above 60 is saved as 60-second files. Most radios keep running between them, so the files fit together without a missing sample, and `listen` [reads on from one file to the next](listen.md#what-it-reads). Other programs read one file at a time and cut a message at the join in two. For them, `join` writes each unbroken series as one SigMF pair and leaves the originals alone. Give it a folder, or the `.sigmf-meta` files you want. For `record-duo`, give all its pair folders. It needs as much free space as the samples take uncompressed: about 2.4 GB for a minute at 10 MS/s.
 
 `join` only accepts files that the recorder linked. Recordings from before this version, or from an SDRplay or RTL-SDR with antenna power on, have a short gap between files and stay separate.
 
@@ -230,6 +229,61 @@ This rereads that item, preserves the tolerance and writes the old and new
 counts and the reason into the private manifest. It does not change a failed
 or missing item. The manifest must be in a writable folder so it can be
 replaced atomically. Keep the reason out of shared reports too.
+
+### Keep a private golden IQ corpus
+
+Use `just reference-iq MANIFEST` to run registered detectors, `listen` readers and
+`harvest` packet or voice readers against short private channel slices. Keep the
+TOML manifest, slices and cache outside the checkout. The command rejects a
+manifest or slice path inside the checkout and prints only reader names, counts
+and a final checked, passed and failed summary. Decoded text, identities,
+positions, coordinates and raw payload hex are never printed.
+
+Existing `merbanan/rtl_433_tests` rows keep their `url`, `sha256`, `licence`,
+`reader`, `rate` and `expected` keys. A local row uses `path` relative to the
+manifest folder or an absolute path outside the checkout, and the sample file's `sha256`:
+
+```toml
+[[sample]]
+path = "slices/invented.sigmf-meta"
+sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+licence = "Invented example"
+reader = "telemetry-crc8"
+engine = "listen"
+expected_types = ["telemetry-crc8"]
+min_checked = 1
+min_measured = 1
+certainty = "decoded"
+fields = ["frame_hex", "sequence"]
+calls = true
+audio = true
+```
+
+`reader` names a registered detector, a `listen --mode` reader or a harvest
+reader. Set `engine` to `detector`, `listen` or `harvest` when a name is shared.
+`width_hz` is required for harvest rows; `hz` defaults to the slice centre.
+`expected_types`, `min_checked`, `min_measured`, `certainty`, `fields`, `calls`
+and `audio` are optional aggregate invariants, and at least one is required.
+`path` may name `.sigmf-meta`, `.sigmf-data`, `.sigmf-data.zst` or a `.cu8`
+file with the legacy `expected` count and a `listen_sensors` reader.
+
+Extract compact channelised slices with `just reference-iq-extract`:
+
+```sh
+just reference-iq-extract recording.sigmf-meta private-slices \
+  --frequency 433916000 --offset 0 --duration 0.3 --bandwidth 150000 \
+  --reader telemetry-crc8 --name invented-slice \
+  --strip-metadata --manifest private.toml
+```
+
+The extractor writes `NAME.sigmf-meta` and `NAME.sigmf-data.zst` (one-second
+zstd frames) and adds a manifest row with the sample SHA-256 and baseline
+aggregate counts. `--strip-metadata` clears the receiver label, capture start,
+calibration and source annotations. It also accepts a JSON export with an
+`items` list, each item holding `recording` relative to the export, `frequency_hz`,
+`sample_offset`, `duration_s`, `bandwidth_hz` and optional `reader`, `engine`,
+`name` and `width_hz`. Without `--manifest`, the extractor prints the matching
+TOML row instead. Never commit private slices or manifests.
 
 ## Check known channels
 

@@ -107,7 +107,7 @@ def test_shared_harvest_media_recovers_and_serves(shelf: Shelf, monkeypatch) -> 
     assert [ordinal for _, _, ordinal in rows] == [1, 2, 3]
     first, second, third = rows
     # One recording has a metadata-only band for the whole length. Its spectrum
-    # is useful, but no full-band raw clip may carry the protected span.
+    # and an independent clear reader's clips both remain available.
     pg.execute(
         "INSERT INTO radio.metadata_range VALUES (%s,%s,15000,0,%s)", (second[1], CENTRE, 4 * RATE)
     )
@@ -146,7 +146,7 @@ def test_shared_harvest_media_recovers_and_serves(shelf: Shelf, monkeypatch) -> 
     try:
         retry = run(PER_SET, TOTAL)
         assert (retry["existing"], retry["sets"], retry["unreadable"]) == (1, 1, 1)
-        assert retry["metadata_only"] > 0 and retry["clips"] == 0
+        assert retry.get("metadata_only", 0) == 0 and retry["clips"] > 0
         assert not unfinished.exists()
         assert seal.stat().st_ino == inode
 

@@ -67,7 +67,8 @@ _LOADER_LOCK = 119323301
 # files on start: some older migrations need a reload or an offline index build.
 _ONLINE = {
     "radio": {
-        "0105_last-loaded": "39d7c8bbaa288d0fc49e2dc7ea7f5b84eea86e104ed36911dea4179e95a143c4"
+        "0105_last-loaded": "39d7c8bbaa288d0fc49e2dc7ea7f5b84eea86e104ed36911dea4179e95a143c4",
+        "0106_copy-mark-audio": "9cdee570eecb34a454388e999b2d8eb024f8de0111de743737361b620ab03e7f",
     },
     "derived": {
         "0108_unknown-shape": "2027b15e52219383da7b8f87d34dde295ca29f81dfdeb3a768fc96b12ef5d531",
