@@ -164,21 +164,13 @@ def test_enocean_clear_rorgs_and_eeps():
     )
     vld = bytes([0xD2, *bits_value.to_bytes(9, "big"), 1, 2, 3, 4, 0x80])
     other = bytes([0xD1, 16, 32, 48, 64, 1, 2, 3, 4, 0x80])
+    # Teach-in carries its EEP explicitly. Ordinary frames keep raw payload only
+    # until the sender's EEP is known from teach-in or configuration.
     for packet, expected in (
         (teach, {"rorg": 0xA5, "learn": True, "rorg_func": 2, "rorg_type": 1, "manufacturer": 8}),
-        (contact, {"rorg": 0xD5, "contact": "closed", "contact_closed": True}),
-        (rocker, {"rorg": 0xF6, "r1": 1, "r2": 2, "pressed": True}),
-        (
-            vld,
-            {
-                "rorg": 0xD2,
-                "temperature_C": 20.0,
-                "humidity_pct": 50.0,
-                "illumination_lx": 1000,
-                "acceleration_x_g": 1.0,
-                "contact": "closed",
-            },
-        ),
+        (contact, {"rorg": 0xD5}),
+        (rocker, {"rorg": 0xF6}),
+        (vld, {"rorg": 0xD2}),
         (other, {"rorg": 0xD1}),
     ):
         wave = np.pad(erp1_wave(packet), 4000)
@@ -189,9 +181,75 @@ def test_enocean_clear_rorgs_and_eeps():
         out = persisted(row, "enocean")
         if row.get("measurements"):
             assert len(out["measurements"]) == len(row["measurements"])
+    for packet, eep, expected in (
+        (contact, "D5-00-01", {"contact": "closed", "contact_closed": True}),
+        (rocker, "F6-02-01", {"r1": 1, "r2": 2, "pressed": True}),
+        (
+            vld,
+            "D2-14-41",
+            {
+                "temperature_C": 20.0,
+                "humidity_pct": 50.0,
+                "illumination_lx": 1000,
+                "acceleration_x_g": 1.0,
+                "contact": "closed",
+            },
+        ),
+    ):
+        wave = np.pad(erp1_wave(packet), 4000)
+        [(_, check, row)] = list(
+            listen_fields.packets(wave, 500000, "enocean", eep_context={"01020304": eep})
+        )
+        assert check == "ERP1 CRC-8" and row["eep"] == eep
+        for key, value in expected.items():
+            assert row[key] == value
+        persisted(row, "enocean")
     for rorg in range(0x30, 0x36):
         bad = np.pad(erp1_wave(bytes([rorg, 16, 32, 48, 64, 1, 2, 3, 4, 0x80])), 4000)
         assert not list(listen_enocean.read(bad, 500000, "enocean"))
+
+
+def test_enocean_vld_requires_sender_eep_context():
+    bits_value = (
+        (600 << 62)
+        | (100 << 54)
+        | (1000 << 37)
+        | (1 << 35)
+        | (700 << 25)
+        | (500 << 15)
+        | (500 << 5)
+        | (1 << 4)
+    )
+    vld = bytes([0xD2, *bits_value.to_bytes(9, "big"), 1, 2, 3, 4, 0x80])
+    for payload in (
+        vld,
+        bytes([0xD2, 0x04, 0x01, 0x32, 1, 2, 3, 4, 0x80]),
+        bytes([0xD2, 0x32, 0x32, 0x00, 0x01, 1, 2, 3, 4, 0x80]),
+    ):
+        wave = np.pad(erp1_wave(payload), 4000)
+        [(_, check, row)] = list(listen_fields.packets(wave, 500000, "enocean"))
+        assert check == "ERP1 CRC-8" and row["rorg"] == 0xD2
+        assert row["data_hex"] == payload[1:-5].hex() and row["frame_hex"]
+        assert "measurements" not in row
+        assert (
+            not {
+                "eep",
+                "temperature_C",
+                "humidity_pct",
+                "illumination_lx",
+                "acceleration_x_g",
+                "contact",
+                "level_pct",
+                "position_pct",
+                "angle_pct",
+            }
+            & row.keys()
+        )
+    wave = np.pad(erp1_wave(vld), 4000)
+    [(_, _, row)] = list(
+        listen_fields.packets(wave, 500000, "enocean", eep_context={"01020304": "D2-14-41"})
+    )
+    assert row["eep"] == "D2-14-41" and row["temperature_C"] == 20.0
 
 
 def test_sigfox_clear_payload_excludes_cmac():
@@ -397,14 +455,14 @@ def _knx_link(payload, apci=0x80):
 
 def test_knx_group_value_dpts_and_x3d_fields():
     for apci in (0x0080, 0x0040):
-        row = listen_knx.link(_knx_link(bytes.fromhex("0C1A"), apci))
+        row = listen_knx.link(_knx_link(bytes.fromhex("0C1A"), apci), dpt="9.001")
         assert row["apci"] == apci and row["frame_hex"]
-        assert row["dpt"] == "9.xxx" and row["temperature_C"] == 21.0
+        assert row["dpt"] == "9.001" and row["temperature_C"] == 21.0
         assert row["measurements"] == [{"name": "temperature_C", "unit": "°C", "value": 21.0}]
         persisted(row, "knx-rf")
-    assert listen_knx.link(_knx_link(b"\x80"))["percent"] == 50.2
-    assert listen_knx.link(_knx_link(b"\x01"))["value"] is True
-    assert listen_knx.link(_knx_link(bytes.fromhex("41480000")))["value"] == 12.5
+    assert listen_knx.link(_knx_link(b"\x80"), dpt="5.001")["percent"] == 50.2
+    assert listen_knx.link(_knx_link(b"\x01"), dpt="1.001")["value"] is True
+    assert listen_knx.link(_knx_link(bytes.fromhex("41480000")), dpt="14.xxx")["value"] == 12.5
 
     header = [0xC3, 0x17, 0x5A, 0x00, 0x00, 0x00, 0x00, 0x34, 0x12, 0x00, 0x00]
     body = [0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16, 0x31, 0x00, 0x00]
@@ -421,3 +479,110 @@ def test_knx_group_value_dpts_and_x3d_fields():
     assert row["register_high"] == 0x16 and row["register_low"] == 0x31
     assert row["measurements"] == [{"name": "setpoint_C", "unit": "°C", "value": 21.0}]
     persisted(row, "x3d")
+
+
+def test_knx_group_value_requires_explicit_dpt():
+    row = listen_knx.link(_knx_link(bytes.fromhex("0C1A")))
+    assert row["payload_hex"] == "0c1a" and row["frame_hex"]
+    assert row["raw_int"] == 3098
+    assert not {"dpt", "value", "temperature_C", "measurements"} & row.keys()
+    row = listen_knx.link(_knx_link(bytes.fromhex("0C1A")), dpt="7.001")
+    assert row["dpt"] == "7.001" and row["raw_int"] == 3098 and row["value"] == 3098
+    assert "temperature_C" not in row and "measurements" not in row
+    for apci in (0x0080, 0x0040):
+        row = listen_knx.link(_knx_link(bytes.fromhex("0C1A"), apci), dpt="9.001")
+        assert row["dpt"] == "9.001" and row["temperature_C"] == 21.0
+        assert row["measurements"] == [{"name": "temperature_C", "unit": "°C", "value": 21.0}]
+        persisted(row, "knx-rf")
+    row = listen_knx.link(_knx_link(b"\x80"), dpt="5.001")
+    assert row["percent"] == 50.2
+    assert row["measurements"] == [{"name": "percent", "unit": "%", "value": 50.2}]
+    row = listen_knx.link(_knx_link(b"\x01"), dpt="1.001")
+    assert row["value"] is True
+    row = listen_knx.link(_knx_link(bytes.fromhex("41480000")), dpt="14.xxx")
+    assert row["value"] == 12.5
+
+
+def test_zwave_luminance_scale_selects_measurement_and_unit():
+    for scale, head, name, unit in (
+        (0, 0x01, "luminance_pct", "%"),
+        (1, 0x09, "illuminance_lux", "lx"),
+    ):
+        body = [0x31, 0x05, 0x03, head, 0x32]
+        frame = srd.zwave_frame([1, 2, 3, 4], 1, body, "R2")
+        wave = np.pad(zwave_wave(frame), 4000)
+        [(_, check, row)] = list(listen_home.read(wave, 400000, "zwave"))
+        assert check == "XOR-8" and row["sensor_type"] == 3 and row["scale"] == scale
+        assert row["measurements"] == [{"name": name, "unit": unit, "value": 50}]
+        assert row[name] == 50
+        persisted(row, "zwave")
+
+
+def test_clear_protocol_semantics_persisted_to_store(tmp_path):
+    from airsweeper import listen_store
+
+    def save(mode, wave, rate, hz):
+        rows = [
+            {
+                "utc": "2026-01-01T00:00:00.000000Z",
+                "frequency_hz": hz,
+                "mode": mode,
+                "sample_offset": round(delay * rate),
+                "decoder": "listen_test",
+                "decoder_version": "1",
+                "passed": bool(check),
+                "check": check,
+                "decoded": row,
+            }
+            for delay, check, row in listen_fields.packets(wave, rate, mode)
+        ]
+        with listen_store.run(tmp_path / f"{mode}.db", {}) as (db, run):
+            listen_store.write(
+                db,
+                run,
+                tmp_path,
+                [("messages", row) for row in rows],
+                {"path": str(tmp_path / "synthetic")},
+            )
+            saved = [json.loads(item) for (item,) in db.execute("SELECT fields FROM messages")]
+        assert saved
+        return saved[0]
+
+    knx = save(
+        "knx-rf",
+        np.pad(srd.knx(block=bytes.fromhex("94 1234 5678 60 0080 0c1a")), 6000),
+        524288,
+        868_300_000,
+    )
+    assert knx["decoded"]["raw_int"] == 3098 and knx["decoded"]["frame_hex"]
+    assert "measurements" not in knx
+
+    bits_value = (
+        (600 << 62)
+        | (100 << 54)
+        | (1000 << 37)
+        | (1 << 35)
+        | (700 << 25)
+        | (500 << 15)
+        | (500 << 5)
+        | (1 << 4)
+    )
+    vld = bytes([0xD2, *bits_value.to_bytes(9, "big"), 1, 2, 3, 4, 0x80])
+    enocean = save(
+        "enocean",
+        np.pad(erp1_wave(vld), 4000),
+        500000,
+        868_300_000,
+    )
+    assert enocean["decoded"]["data_hex"] and enocean["decoded"]["frame_hex"]
+    assert "measurements" not in enocean
+
+    zwave = save(
+        "zwave",
+        np.pad(
+            zwave_wave(srd.zwave_frame([1, 2, 3, 4], 1, [0x31, 0x05, 0x03, 0x01, 0x32], "R2")), 4000
+        ),
+        400000,
+        868_400_000,
+    )
+    assert zwave["measurements"] == [{"name": "luminance_pct", "unit": "%", "value": 50}]
