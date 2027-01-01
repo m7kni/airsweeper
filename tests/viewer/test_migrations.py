@@ -122,15 +122,25 @@ def test_upgrade_blocks_edits_until_verified(earlier: World) -> None:
     assert waiting.post("/api/v1/changes", json=body).status_code == 200
 
 
+def _remove_shapes(world: World) -> None:
+    world.pg.execute("""ALTER TABLE viewer_derived.unknown_signal DROP COLUMN occupied_hz, DROP COLUMN line_hz;
+        DELETE FROM viewer_derived.migration WHERE name='0108_unknown-shape'""")
+
+
 def test_upgrade_starts_worker(earlier: World) -> None:
     """The real viewer command must still launch its limited worker after upgrading."""
     pg = earlier.pg
+    _remove_shapes(earlier)
     pg.execute("INSERT INTO viewer.job(kind,spec,cancel) VALUES('edit','{}',true)")
     # Pass the existing editor file in the configuration. The helper's edit
     # argument would run a manual migration before starting the command.
     more = "edit_dsn_file='edit.dsn'\nupgrade_dsn_file='upgrade.dsn'\nupgrade_volume='.'\n"
     with servers.viewer(earlier.folder, earlier.settings.read_dsn, more):
         assert pg.execute("SELECT last_loaded FROM radio.harvest_job").fetchall() == []
+        assert (
+            pg.execute("SELECT occupied_hz,line_hz FROM viewer_derived.unknown_signal").fetchall()
+            == []
+        )
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             if pg.execute("SELECT state FROM viewer.job WHERE kind='edit'").fetchone() == (
@@ -142,9 +152,10 @@ def test_upgrade_starts_worker(earlier: World) -> None:
 
 
 def test_upgrade_on_start(earlier: World, caplog: pytest.LogCaptureFixture) -> None:
-    """Two viewers on the layout just before the last-load migration."""
+    """Two viewers starting together with work pending for both owners."""
     world = earlier
     pg = world.pg
+    _remove_shapes(world)
     assert world.browser().get("/readyz").status_code == 503
     world.settings = resolve(load(world.config).viewer, world.folder)
     # Interrupt between DDL and its ledger entry. Neither may survive.
@@ -174,6 +185,46 @@ def test_upgrade_on_start(earlier: World, caplog: pytest.LogCaptureFixture) -> N
     assert pg.execute(
         "SELECT name FROM radio.migration WHERE name='0105_last-loaded'"
     ).fetchall() == [("0105_last-loaded",)]
+    assert (
+        pg.execute("SELECT occupied_hz,line_hz FROM viewer_derived.unknown_signal").fetchall() == []
+    )
+    assert pg.execute(
+        "SELECT name FROM viewer_derived.migration WHERE name='0108_unknown-shape'"
+    ).fetchall() == [("0108_unknown-shape",)]
+
+
+def test_upgrade_splits_writer_transactions(
+    earlier: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pg = earlier.pg
+    folder = shutil.copytree(migrate._FOLDER, earlier.folder / "sql")
+    monkeypatch.setattr(migrate, "_FOLDER", folder)
+    name = "9999_fixture"
+    body = b"ALTER TABLE viewer_derived.unknown_signal ADD COLUMN fixture_shape real"
+    checksum = hashlib.sha256(body).hexdigest()
+    (folder / "derived" / f"{name}.sql").write_bytes(body)
+    monkeypatch.setitem(migrate._ONLINE, "derived", {name: checksum})
+    earlier.settings = resolve(load(earlier.config).viewer, earlier.folder)
+    pg.execute("""CREATE FUNCTION viewer_derived.interrupt() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'invented interruption'; END $$;
+        CREATE TRIGGER interrupt AFTER INSERT ON viewer_derived.migration
+        FOR EACH ROW EXECUTE FUNCTION viewer_derived.interrupt()""")
+    blocked = earlier.browser()
+    assert _settled(blocked) == "upgrade_failed"
+    assert blocked.get("/api/v1/changes").status_code == 503
+    assert pg.execute(
+        "SELECT name FROM radio.migration WHERE name='0105_last-loaded'"
+    ).fetchone() == ("0105_last-loaded",), "radio phase did not commit before editor phase"
+    ledger = "SELECT checksum FROM viewer_derived.migration WHERE name=%s"
+    assert pg.execute(ledger, (name,)).fetchone() is None
+    assert pg.execute("""SELECT count(*) FROM information_schema.columns
+        WHERE table_schema='viewer_derived' AND table_name='unknown_signal'
+        AND column_name='fixture_shape'""").fetchone() == (0,)
+    pg.execute("DROP TRIGGER interrupt ON viewer_derived.migration")
+    client = earlier.browser()
+    assert _settled(client) == "ready"
+    assert client.get("/api/v1/changes").status_code == 200
+    assert pg.execute(ledger, (name,)).fetchone() == (checksum,)
 
 
 def _settled(client) -> str:

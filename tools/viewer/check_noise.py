@@ -30,6 +30,9 @@ def viewer_settings(folder: Path, pg: psycopg.Connection) -> str:
             (SELECT min(id) FROM radio.decoder),false
         FROM (SELECT * FROM radio.recording ORDER BY start DESC,id LIMIT 1) r,
             generate_series(1,42) i""")
+    pg.execute("""UPDATE radio.burst SET occupied_hz=8200,line_hz=450,levels=4,
+        detail='{"periodicity":{"transition_hz":4800,"interval_ms":32}}'
+        WHERE sample_start=42""")
     return ""
 
 
@@ -82,6 +85,22 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
             "t => [t.clientWidth, t.scrollWidth]"
         )
         assert needed <= available, (width, needed, available)
+
+    press(page.locator(".unknown-filters > summary"))
+    page.get_by_label("Min occupied width (Hz)").fill("8000")
+    page.get_by_label("Max occupied width (Hz)").fill("9000")
+    page.get_by_label("Max spectral line spacing (Hz)").fill("450")
+    page.get_by_label("Amplitude levels").fill("4")
+    page.get_by_label("Measured periodicity").select_option("1")
+    press(page.get_by_role("button", name="Filter", exact=True))
+    expect(rows).to_have_count(1)
+    expect(rows.first).to_contain_text("Occupied width: 8.20 kHz")
+    expect(rows.first).to_contain_text("Spectral line spacing: 450 Hz")
+    expect(rows.first).to_contain_text("Amplitude levels: 4")
+    expect(rows.first).to_contain_text("Periodicity: transition 4800 Hz, interval 32 ms")
+    page.get_by_label("Max spectral line spacing (Hz)").fill("449")
+    press(page.get_by_role("button", name="Filter", exact=True))
+    expect(page.get_by_text("No matches on this page")).to_be_visible()
 
 
 def check(page: Page, viewer: Viewer) -> None:
