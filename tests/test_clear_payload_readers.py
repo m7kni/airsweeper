@@ -51,6 +51,64 @@ def _ad_element(kind, body):
     return bytes([len(body) + 1, kind]) + body
 
 
+def _ruuvi_format5_ad(mac):
+    payload = (
+        b"\x99\x04\x05"
+        + (2350).to_bytes(2, "big")
+        + (5680).to_bytes(2, "big")
+        + (101325 - 50000).to_bytes(2, "big")
+        + bytes(6)
+        + (((2000 >> 5) << 5) | 5).to_bytes(2, "big")
+        + b"\x07\x00\x09"
+        + mac
+    )
+    return _ad_element(0xFF, payload)
+
+
+def _ble_store_rows(tmp_path, ad, name):
+    from airsweeper import listen_store
+    from airsweeper.listen import decode_channel
+    from airsweeper.listen.recordings import Cut
+
+    iq, frame = _ble_frame(38, ad)
+    iq = iq.astype(np.complex64)
+    cut = Cut(
+        tmp_path / f"{name}.sigmf-data",
+        datetime(2026, 1, 1, tzinfo=UTC),
+        4_000_000,
+        2_426_000_000,
+        1_000_000,
+        "ci16_le",
+        1.0,
+        0,
+        iq.size,
+        (),
+        "synthetic",
+    )
+    batch = decode_channel(cut, 2_426_000_000, iq, "ble-adv", work=tmp_path)
+    with listen_store.run(tmp_path / f"{name}.db", {}) as store:
+        listen_store.save_batch(store, tmp_path, cut.recording(), "ble", vars(batch))
+        db, _ = store
+        return db.execute("SELECT encrypted, raw, text, fields FROM messages").fetchall(), frame
+
+
+def _ble_harvest_messages(tmp_path, ad, name):
+    from airsweeper.harvest import decode, parse
+    from airsweeper.synth.scene import write_scene
+
+    iq, _ = _ble_frame(38, ad)
+    rate, hz = 4_000_000, 2_426_000_000
+    iq = np.pad(iq, (rate // 25, rate // 10)).astype(np.complex64)
+    folder = tmp_path / "recordings"
+    meta = write_scene(folder, name, iq, hz, rate)
+    requests = parse([f"{hz}:1000000:packet-ble-adv"])
+    work = decode.Work(folder / f"{name}.sigmf-meta", meta, requests, 0, False, tmp_path, True)
+    rows, errors, _, _ = decode.scan(work, None)
+    assert not errors
+    [result] = rows.values()
+    return [event for kind, event in result.output if kind == "messages"]
+
+
 @pytest.mark.parametrize(
     ("channel", "centre"), [(37, 2_402_000_000), (38, 2_426_000_000), (39, 2_480_000_000)]
 )
@@ -154,17 +212,7 @@ def _ble_extra_rows():
         _ad_element(0x16, b"\x3d\xfd" + bytes([ord("T"), 0, 87, 4, 0x80 | 23, 56]))
     )
     rows["eddystone"] = read(_ad_element(0x16, b"\xaa\xfe\x10\xeb\x01test\x00"))
-    ruuvi = (
-        b"\x99\x04\x05"
-        + (2350).to_bytes(2, "big")
-        + (5680).to_bytes(2, "big")
-        + (101325 - 50000).to_bytes(2, "big")
-        + bytes(6)
-        + (((2000 >> 5) << 5) | 5).to_bytes(2, "big")
-        + b"\x07\x00\x09"
-        + bytes([6, 5, 4, 3, 2, 1])
-    )
-    rows["ruuvi"] = read(_ad_element(0xFF, ruuvi))
+    rows["ruuvi"] = read(_ruuvi_format5_ad(bytes([1, 2, 3, 4, 5, 6])))
     rows["govee"] = read(_ad_element(0xFF, b"\x88\xec\x00\x03\xde\xa1\x57\x00"))
     rows["inkbird"] = read(
         _ad_element(0x09, b"sps")
@@ -312,6 +360,72 @@ def test_ble_withheld_payload_keeps_clear_outer_fields_in_harvest(tmp_path):
     assert decoded["encrypted"] is True
     assert decoded["local_name"] == "ENC" and decoded["service_uuids"] == ["1234"]
     assert "frame_hex" not in decoded
+
+
+def test_ble_ead_and_clear_bthome_text_reaches_listen_store(tmp_path):
+    ad = b"\x03\x31\x00\x01" + _ad_element(0x16, b"\xd2\xfc\x40\x53\x02OK")
+    read = import_module("airsweeper.listen_ble").read
+    iq, _ = _ble_frame(38, ad)
+    [(_, check, row)] = read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
+    assert check == "BLE CRC-24"
+    assert row["text"] == "OK" and "frame_hex" not in row
+    stored, _ = _ble_store_rows(tmp_path, ad, "ead_text")
+    [(encrypted, raw, text, fields_json)] = stored
+    decoded = json.loads(fields_json)["decoded"]
+    assert (encrypted, raw, text) == (0, None, "OK")
+    assert decoded["text"] == "OK" and "frame_hex" not in decoded
+    assert "encrypted" not in decoded
+    assert row.get("encrypted") is not True
+
+
+def test_ble_ead_and_clear_bthome_text_survives_harvest(tmp_path):
+    ad = b"\x03\x31\x00\x01" + _ad_element(0x16, b"\xd2\xfc\x40\x53\x02OK")
+    [event] = _ble_harvest_messages(tmp_path, ad, "ead_text")
+    decoded = event["decoded"]
+    assert decoded.get("text") == "OK"
+    assert "frame_hex" not in decoded
+    assert decoded.get("encrypted") is not True
+
+
+def test_ble_ruuvi_format5_mac_is_msb_first(tmp_path):
+    read = import_module("airsweeper.listen_ble").read
+    ad = _ruuvi_format5_ad(bytes(range(0x12, 0x18)))
+    iq, frame = _ble_frame(38, ad)
+    [(_, check, row)] = read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
+    assert check == "BLE CRC-24"
+    assert row["mac"] == "12:13:14:15:16:17"
+    assert row["adva"] == "17:16:15:14:13:12"
+    assert {"scheme": "ble-addr", "role": "sender", "value": "17:16:15:14:13:12"} in row["parties"]
+    assert {"scheme": "ble-addr", "role": "device", "value": "12:13:14:15:16:17"} in row["parties"]
+    stored, _ = _ble_store_rows(tmp_path, ad, "ruuvi")
+    [(encrypted, raw, text, fields_json)] = stored
+    decoded = json.loads(fields_json)["decoded"]
+    assert (encrypted, raw, text) == (0, frame, None)
+    assert decoded["mac"] == "12:13:14:15:16:17"
+    assert {
+        "scheme": "ble-addr",
+        "role": "device",
+        "value": "12:13:14:15:16:17",
+    } in decoded["parties"]
+
+
+def test_ble_eddystone_eid_identifier_offset(tmp_path):
+    read = import_module("airsweeper.listen_ble").read
+    frame_data = bytes.fromhex("30ee1020304050607080")
+    ad = _ad_element(0x16, b"\xaa\xfe" + frame_data)
+    iq, frame = _ble_frame(38, ad)
+    [(_, check, row)] = read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
+    assert check == "BLE CRC-24"
+    assert row["eddystone_type"] == "eid"
+    assert row["eid"] == "1020304050607080"
+    short_iq, _ = _ble_frame(38, _ad_element(0x16, b"\xaa\xfe" + frame_data[:9]))
+    [(_, _, short_row)] = read(short_iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
+    assert "eddystone_type" not in short_row and "eid" not in short_row
+    stored, _ = _ble_store_rows(tmp_path, ad, "eid")
+    [(encrypted, raw, text, fields_json)] = stored
+    decoded = json.loads(fields_json)["decoded"]
+    assert (encrypted, raw, text) == (0, frame, None)
+    assert decoded["eid"] == "1020304050607080"
 
 
 def test_ble_extended_advertisement_keeps_clear_fields():
