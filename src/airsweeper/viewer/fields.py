@@ -18,6 +18,20 @@ _DSC = _names("variant category distress_nature channel position_utc")
 _SONDE = _names("serial telemetry.id telemetry.frame telemetry.subtype")
 _WEATHER = _names("satellite predicted_norad variant frames_in_run width height")
 _P25 = _names("nac wacn system rfss site site_id channel talkgroup source destination duid opcode")
+_AVIATION_MOTION = _names("speed_kmh course_deg heading_deg vertical_rate_fpm")
+# The Mode S reader also emits these extended squitter fields. CPR fractions are wire values,
+# not positions; advertise the interpreted surface motion, not the encoded fix or frame bytes.
+_ADSB = (
+    *_names(
+        """icao callsign squawk df type_code altitude_ft altitude_m emitter_category
+            surface_movement surface_angle_deg ifr_capable nac_v geo_minus_baro_ft emergency_status
+            tcas_ara tcas_rac tcas_ra_terminated tcas_multiple_threat tcas_threat_type
+            mcp_altitude_ft fms_altitude_ft qnh_hpa autopilot vnav_mode altitude_hold_mode
+            approach_mode tcas_mode lnav_mode nac_p nic_baro sil adsb_version nic_a nic_c
+            aircraft_length_m aircraft_width_m sil_supplement"""
+    ),
+    *_AVIATION_MOTION,
+)
 _PACKETS = registration().named_fields
 _LORA_PHY = _PACKETS["lora"]
 _DVBT = _names("mode guard code_rate cell blocks facts.mode facts.guard facts.code_rate facts.cell")
@@ -41,11 +55,25 @@ _EXTRA: dict[str, tuple[str, ...]] = {
     "dmr-lrrp": _names("colour destination group kind response slot source"),
     "dcs": _names("dcs_code"),
     # Aircraft, maritime and navigation reports.
-    "ads-b": _names("icao callsign squawk df type_code altitude_ft altitude_m"),
-    "mode-s": _names("icao callsign squawk df type_code altitude_ft altitude_m"),
+    "ads-b": _ADSB,
+    "mode-s": (
+        *_ADSB,
+        *_names(
+            """fs dr um bds target_altitude_source wind_speed_kt wind_direction_deg temperature_c
+                roll_deg ground_speed_kt track_rate_deg_s tas_kt ias_kt mach
+                baro_vertical_rate_fpm inertial_vertical_rate_fpm"""
+        ),
+    ),
     "acars": _names("registration flight flight_id label direction block_id message_number"),
     "vdl2": _names("control information_octets packet_type channel send_sequence receive_sequence"),
-    "uat": _names("icao variant payload_type address_qualifier nic slot_id"),
+    "uat": (
+        *_names(
+            """icao variant payload_type address_qualifier nic slot_id callsign squawk emitter_category
+                emergency_status nac_p nac_v sil north_velocity_kt east_velocity_kt
+                magnetic_heading_deg vertical_rate_source ground_station_latitude ground_station_longitude"""
+        ),
+        *_AVIATION_MOTION,
+    ),
     "dme": _names("facts.spacing facts.pairs facts.mode facts.variant carries"),
     "nav-ident": _names("variant facts.variant modulation"),
     "ais": _names("mmsi vessel_name callsign frames carries"),
