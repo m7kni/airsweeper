@@ -5,7 +5,16 @@ import { h } from "./dom.js";
 import { icon } from "./icons.js";
 import { address, isOpen, openItem } from "./router.js";
 
-const opener = (item) => ({ type: "button", "data-open": true, on: { click: () => openItem(item) } });
+/** Store the exact destination separately from what activation does to the control. */
+export const detailTarget = ({ key, rec }) => ({ "data-open": key, "data-open-recording": rec });
+
+/** Follow a result's detail address without activating its button or disclosure. */
+export function openResult(control) {
+  const { open: key, openRecording: rec } = control.dataset;
+  openItem({ key, rec });
+}
+
+const opener = (item) => ({ type: "button", ...detailTarget(item), on: { click: ({ currentTarget }) => openResult(currentTarget) } });
 const row = ({ key }, cls = "", keys = [key]) => ({ class: `${cls.trim()} ${keys.some(isOpen) ? "open" : ""}`.trim() || undefined, "data-key": key });
 
 const bar = (strength) => {

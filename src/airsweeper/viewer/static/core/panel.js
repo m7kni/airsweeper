@@ -14,6 +14,7 @@ import { mark, redraw, restore } from "./focus.js";
 import { icon } from "./icons.js";
 import { button } from "./parts.js";
 import { address, openItem } from "./router.js";
+import { openResult } from "./rows.js";
 import { keep, settings } from "./settings.js";
 
 const unfolded = new Set();
@@ -104,9 +105,9 @@ function syncList() {
 }
 
 function step(i) {
-  const opener = neighbours()[i];
-  if (!opener) return;
-  $("[data-open]", opener).click();
+  const row = neighbours()[i];
+  if (!row) return;
+  openResult($("[data-open]", row));
   $(i ? "#panel-next" : "#panel-prev").focus({ preventScroll: true });
 }
 
