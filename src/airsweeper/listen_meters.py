@@ -169,9 +169,15 @@ def _apply_vifes(unit, extensions):
         if code in _TIME_PER:
             period = _TIME_PER[code]
             if name == "volume" and period == "h":
-                name, label = "volume_flow", "m³/h"
+                name = "volume_flow"
+                # Only m³/h shares the base m³ numeric scale; ft³ and US gal
+                # per hour keep their own unit instead of being mislabelled.
+                label = "m³/h" if label == "m³" else f"{label}/h"
             elif name == "energy" and period == "h":
-                name, label = "power", "W"
+                name = "power"
+                # Wh/h is exactly W; J, MWh and GJ per hour need their own
+                # source-derived unit unless the numeric value is converted.
+                label = "W" if label == "Wh" else f"{label}/h"
             else:
                 label = f"{label}/{period}"
             continue

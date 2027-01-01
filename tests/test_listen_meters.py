@@ -132,6 +132,46 @@ def test_wmbus_standard_vifes_decode_and_manufacturer_stays_raw(monkeypatch, ext
     ]
 
 
+def test_wmbus_per_hour_vifes_preserve_source_units(monkeypatch):
+    # EN 13757-3 per-hour VIFEs: J/h and extended units keep their source
+    # scale instead of being relabelled as W or m³/h without conversion.
+    body = [
+        0x78,
+        0x04,
+        0x88,
+        0x22,
+        *((3600).to_bytes(4, "little")),
+        0x02,
+        0xFB,
+        0xA1,
+        0x22,
+        *((10).to_bytes(2, "little")),
+        0x02,
+        0xFB,
+        0xA2,
+        0x22,
+        *((10).to_bytes(2, "little")),
+        0x02,
+        0xFB,
+        0x81,
+        0x22,
+        *((5).to_bytes(2, "little")),
+        0x02,
+        0xFB,
+        0x88,
+        0x22,
+        *((20).to_bytes(2, "little")),
+    ]
+    [(_, _, item, *_)] = listen_fields.packets(_wmbus_iq(monkeypatch, body), 500000, "wmbus")
+    assert item["measurements"] == [
+        {"name": "power_1", "unit": "J/h", "value": pytest.approx(3600.0)},
+        {"name": "volume_flow_2", "unit": "ft³/h", "value": pytest.approx(1.0)},
+        {"name": "volume_flow_3", "unit": "US gal/h", "value": pytest.approx(1.0)},
+        {"name": "power_4", "unit": "MWh/h", "value": pytest.approx(5.0)},
+        {"name": "power_5", "unit": "GJ/h", "value": pytest.approx(2.0)},
+    ]
+
+
 def _ell_body(ci: int, inner: bytes) -> bytes:
     if ci == 0x8C:
         return bytes([ci, 7, 3]) + inner
