@@ -20,18 +20,17 @@ const KEYS = {
   Escape: ["close", "Close details"],
   "?": ["help", "Show these shortcuts"],
 };
-const PLACES = {
-  h: ["home", "Home"], s: ["search", "Search"], c: ["calls", "Calls"], w: ["workbench", "Workbench"],
-  l: ["live", "Live radio"], d: ["day", "Day"], a: ["alerts", "Alerts"], e: ["messages", "Messages and data"],
-  m: ["map", "Map"], r: ["recordings", "Recordings and jobs"], j: ["jobs", "Jobs Centre"],
-};
+const PLACES = { h: "home", s: "search", c: "calls", w: "workbench", l: "live" };
+const commands = new Map();
+let chordAt = 0;
+Object.assign(PLACES, { d: "day", a: "alerts", e: "messages", m: "map", r: "recordings", j: "jobs" });
 const PREFIX = "g";
+const placeLabels = { live: "Live radio", messages: "Messages and data", recordings: "Recordings and jobs", jobs: "Jobs Centre" };
+
 export const PALETTE_KEY = "k";
 export const SELECT_RESULT_KEY = "x";
 export const MAP_KEYS = { tracks: "t", labels: "l", fit: "h", isolate: "i" };
 export const PLOT_TOOLS = [["m", "Move"], ["z", "Zoom box"], ["r", "Reference"]];
-const commands = new Map();
-let chordAt = 0;
 
 export const command = (name, run) => commands.set(name, run);
 
@@ -71,9 +70,14 @@ export function help() {
       h("div", {}, h("dt", {}, h("kbd", {}, key)), h("dd", {}, text))))];
   inform("Keyboard shortcuts", toggle,
     h("p", { class: "quiet" }, "This also controls sequential jumps. The command palette and keys on focused controls, such as Enter and Escape, still work when single-key shortcuts are off."),
-    group("Across the viewer", [[`Ctrl/Cmd + ${PALETTE_KEY.toUpperCase()}`, "Open the command palette to find screens, saved views, tags, collections, recordings or a frequency (kHz, MHz or GHz)"], ...rows],
+    group("Across the viewer", [
+      [`Ctrl/Cmd + ${PALETTE_KEY.toUpperCase()}`, "Open the command palette to find screens, saved views, tags, collections, recordings or a frequency (kHz, MHz or GHz)"],
+      ...rows,
+    ],
       "Some actions need an open item or an available player. The same key can have a different action inside a screen."),
-    group("Jump to a screen", Object.entries(PLACES).map(([key, [, label]]) => [`${PREFIX} then ${key}`, label])),
+    group("Jump to a screen", Object.entries(PLACES).map(([key, screen]) =>
+      [`${PREFIX} then ${key}`, placeLabels[screen] || screen[0].toUpperCase() + screen.slice(1)])),
+    group("In the command palette", [["Up / Down, Enter, Escape", "Move between matches, open a match or close the palette"]]),
     group("Results and details", [
       [SELECT_RESULT_KEY, "Select or clear the focused result"],
       ["Left / Right, Home / End", "Resize Details when its divider has focus"],
@@ -84,7 +88,7 @@ export function help() {
       [MAP_KEYS.tracks, "Toggle tracks"], [MAP_KEYS.labels, "Toggle labels"],
       [MAP_KEYS.fit, "Fit all points"], [MAP_KEYS.isolate, "Isolate or clear a station"],
       ["Arrow keys, + / = / -", "Pan or zoom the focused map"],
-      ["Arrow keys, Enter, Escape", "While drawing an area: move, place a point or cancel"],
+      ["Arrow keys, Enter, Escape", "While drawing an area: move, place a point or cancel. Hold Shift for larger steps. Tab also cancels."],
     ], "Track, label, fit and station keys work on the map when Details is closed and you are not drawing an area."),
     group("Workbench plot", [
       ...PLOT_TOOLS, ["a", "Auto-range"], ["Arrow keys, + / = / -", "Pan or zoom"],
@@ -93,7 +97,7 @@ export function help() {
     group("Listening tests", [
       ["Space, r, s, n", "Play or pause, replay, skip or mark no speech when offered"],
       ["a / b / c", "Play a version in sound or comfort tests"],
-      ["0–9, Shift + number", "Choose an offered answer; Shift marks exact words in transcript tests"],
+      ["0 to 9, Shift + number", "Choose an offered answer; Shift marks exact words in transcript tests"],
       ["Ctrl/Cmd + Enter", "Save while typing heard words"], ["Alt + Left / R / S", "In a words test: rewind, replay or skip while editing"],
     ]),
     group("Name suggestions", [
@@ -121,7 +125,7 @@ export function startShortcuts(go) {
     else if (started && Date.now() - started < 1200 && Object.hasOwn(PLACES, key)) {
       event.preventDefault();
       event.stopPropagation();
-      go(PLACES[key][0]);
+      go(PLACES[key]);
     }
   }, true);
   document.addEventListener("keydown", (event) => {
