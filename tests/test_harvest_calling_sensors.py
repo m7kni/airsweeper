@@ -183,6 +183,38 @@ def test_double_mdc_roles_and_extended_fleetsync_cli_retained(tmp_path):
     assert not list(summary.glob("audio/*"))
 
 
+def test_mixed_nfm_keeps_long_fleetsync_across_minute(tmp_path):
+    text = b"TEST MSG 1 ABCD " * 8
+    iq = np.zeros(64 * RATE, np.complex64)
+    for at, damage in ((59.9, None), (61.5, 23)):
+        wave = calling.burst(fleet_extended(1020, flags1=0x43, text=text, damage_index=damage))
+        first = round(at * RATE)
+        iq[first : first + len(wave)] = wave
+    write_scene(tmp_path, "mixed", iq, CALL_HZ, RATE)
+    source = tmp_path / "mixed.sigmf-meta"
+    channel = f"{CALL_HZ}:15000:listen-nfm"
+
+    kept = tmp_path / "kept"
+    _harvest(kept, source, channel)
+    rows = _messages(kept)
+    assert [row[0] for row in rows] == ["fleetsync"], (
+        "mixed NFM must retain the complete crossing frame exactly once"
+    )
+    [(_, passed, check, fields, raw)] = rows
+    assert (passed, check, raw) == (1, "CRC15 and even parity", None)
+    assert fields["decoded"]["text"] == text.decode()
+    assert "frame_hex" not in fields["decoded"]
+    at = fields["sample_offset"]
+    assert at / RATE == pytest.approx(59.9 + 64 / 1200, abs=0.003)
+    assert fields["window_first"] <= at < fields["window_first"] + fields["window_samples"]
+    assert fields["window_first"] + fields["window_samples"] == 60 * RATE
+
+    summary = tmp_path / "summary"
+    _harvest(summary, source, channel, retain=False)
+    assert not _messages(summary)
+    assert not list(summary.glob("audio/*"))
+
+
 @pytest.mark.parametrize(
     ("opcode", "first_block"), [(0x35, "3580001fc03900"), (0x55, "5580001f24a000")]
 )
