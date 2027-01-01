@@ -393,10 +393,7 @@ def _certainty(document: dict, passed: object = None) -> int:
         if isinstance(source, dict):
             value = source.get("certainty")
             if isinstance(value, str) and value.lower() in CERTAINTY:
-                rank = CERTAINTY[value.lower()]
-                if passed == 1:
-                    rank = max(rank, CERTAINTY["decoded"])
-                return rank
+                return CERTAINTY[value.lower()]
     if passed == 1:
         return CERTAINTY["decoded"]
     if passed == 0:
@@ -841,6 +838,7 @@ def _extract_slice(
         raise ValueError
     if outdir.resolve(strict=False).is_relative_to(ROOT):
         raise ValueError
+    outdir = outdir.resolve(strict=False)
     if not 0 < duration <= 3600:
         raise ValueError
     if type(frequency) is not int or frequency < 0:
@@ -974,26 +972,25 @@ def _extract_slice(
     }
     if resolved_engine == "harvest":
         entry["width_hz"] = bandwidth if width_hz is None else width_hz
-    if manifest is not None:
-        spec = {
-            "engine": resolved_engine,
-            "reader": reader,
-            "meta": str(target_meta),
-            "data": str(target_data),
-            "hz": None,
-            "width_hz": entry.get("width_hz"),
-        }
-        baseline = _run_worker(spec)
-        if baseline is None:
-            raise ValueError
-        if baseline["types"]:
-            entry["expected_types"] = baseline["types"]
-        entry["min_checked"] = baseline["checked"]
-        entry["min_measured"] = baseline["measured"]
-        if baseline["calls"]:
-            entry["calls"] = True
-        if baseline["audio"]:
-            entry["audio"] = True
+    spec = {
+        "engine": resolved_engine,
+        "reader": reader,
+        "meta": str(target_meta),
+        "data": str(target_data),
+        "hz": None,
+        "width_hz": entry.get("width_hz"),
+    }
+    baseline = _run_worker(spec)
+    if baseline is None:
+        raise ValueError
+    if baseline["types"]:
+        entry["expected_types"] = baseline["types"]
+    entry["min_checked"] = baseline["checked"]
+    entry["min_measured"] = baseline["measured"]
+    if baseline["calls"]:
+        entry["calls"] = True
+    if baseline["audio"]:
+        entry["audio"] = True
     return entry, target_meta
 
 
@@ -1110,7 +1107,8 @@ def extract(argv: list[str]) -> int:
     try:
         if not args.licence.strip():
             raise ValueError
-        if args.manifest is not None and args.manifest.resolve(strict=False).is_relative_to(ROOT):
+        manifest = args.manifest.resolve(strict=False) if args.manifest is not None else None
+        if manifest is not None and manifest.is_relative_to(ROOT):
             raise ValueError
         outdir = args.outdir
         if outdir.resolve(strict=False).is_relative_to(ROOT):
@@ -1169,12 +1167,12 @@ def extract(argv: list[str]) -> int:
                 engine=engine,
                 width_hz=item.get("width_hz", args.width_hz),
                 licence=item.get("licence") or args.licence,
-                manifest=args.manifest,
+                manifest=manifest,
             )
             entries_out.append(entry)
-        if args.manifest is not None:
+        if manifest is not None:
             for entry in entries_out:
-                _write_manifest(args.manifest, entry)
+                _write_manifest(manifest, entry)
             print(f"{len(entries_out)} slices extracted, {len(entries_out)} manifest entries added")
         else:
             for entry in entries_out:

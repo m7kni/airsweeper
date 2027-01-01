@@ -6,7 +6,7 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -388,6 +388,88 @@ class GoldenIq(unittest.TestCase):
         self.assertEqual(result, 0)
         result, output = self.run_check(exported_manifest)
         self.assertEqual(result, 0, output)
+
+    def test_extract_with_relative_outdir_and_manifest(self):
+        self.telemetry(self.root, "invented-wide", seconds=0.4, offset_hz=50_000)
+        with chdir(self.root):
+            result = reference_iq.extract(
+                [
+                    "invented-wide.sigmf-meta",
+                    "invented-slices",
+                    "--frequency",
+                    "433966000",
+                    "--offset",
+                    "0",
+                    "--duration",
+                    "0.3",
+                    "--bandwidth",
+                    "150000",
+                    "--reader",
+                    "telemetry-crc8",
+                    "--name",
+                    "invented-relative",
+                    "--manifest",
+                    "invented-relative.toml",
+                ]
+            )
+        self.assertEqual(result, 0)
+        manifest = self.root / "invented-relative.toml"
+        self.assertTrue(manifest.is_file())
+        result, output = self.run_check(manifest)
+        self.assertEqual(result, 0, output)
+
+    def test_extract_stdout_entry_roundtrips(self):
+        self.telemetry(self.root, "invented-wide", seconds=0.4, offset_hz=50_000)
+        logs = io.StringIO()
+        with chdir(self.root), redirect_stdout(logs):
+            result = reference_iq.extract(
+                [
+                    "invented-wide.sigmf-meta",
+                    "invented-slices",
+                    "--frequency",
+                    "433966000",
+                    "--offset",
+                    "0",
+                    "--duration",
+                    "0.3",
+                    "--bandwidth",
+                    "150000",
+                    "--reader",
+                    "telemetry-crc8",
+                    "--name",
+                    "invented-printed",
+                ]
+            )
+        self.assertEqual(result, 0)
+        text = logs.getvalue()
+        self.assertIn('expected_types = ["telemetry-crc8"]', text)
+        self.assertIn("min_checked = 1", text)
+        self.assertIn("min_measured = 1", text)
+        self.manifest.write_text(text)
+        result, output = self.run_check()
+        self.assertEqual(result, 0, output)
+
+    def test_checked_clear_broadcast_stays_measured(self):
+        from tests.test_clear_payload_readers import clear_broadcast_iq
+
+        signal_iq, rate, hz, width, _ = clear_broadcast_iq("ble-adv")
+        iq = np.pad(signal_iq, (rate // 25, rate // 10)).astype("c8")
+        write_scene(self.root, "invented-clear", iq, hz, rate)
+        digest = self.digest(self.root / "invented-clear.sigmf-data")
+        row = (
+            '[[sample]]\npath = "invented-clear.sigmf-meta"\n'
+            f'sha256 = "{digest}"\nreader = "packet-ble-adv"\nengine = "harvest"\n'
+            f'width_hz = {width}\nexpected_types = ["ble-adv"]\n'
+        )
+        self.manifest.write_text(row + "min_checked = 1\nmin_measured = 1\n")
+        result, output = self.run_check()
+        self.assertEqual(result, 1)
+        self.assertIn("Sample 1: packet-ble-adv failed checked=0 measured=1", output)
+        self.manifest.write_text(row + 'certainty = "measured"\nmin_measured = 1\n')
+        result, output = self.run_check()
+        self.assertEqual(result, 0, output)
+        self.assertIn("Sample 1: packet-ble-adv ok checked=0 measured=1", output)
+        self.assertNotIn("QA", output)
 
     def test_extract_rejects_checkout_output_and_manifest(self):
         checkout = self.root / "invented-checkout"
