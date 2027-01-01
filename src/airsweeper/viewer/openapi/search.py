@@ -1,6 +1,7 @@
 """Search pages, conversation playback, message previews and position reports."""
 
 from airsweeper.viewer.export import MOST_NAMED, POSITION_MEDIA
+from airsweeper.viewer.openapi.items import SEGMENT_TIMES, TRANSCRIPT_METADATA, TRANSCRIPT_SEGMENTS
 from airsweeper.viewer.openapi.schema import (
     AFTER,
     BINARY,
@@ -82,9 +83,10 @@ _PLACE = {
     "from": nullable(T),
     "to": nullable(T),
 }
-_SEGMENTS = arr(obj(start=N, end=N, text=S, confidence=nullable(N))) | {
-    "description": "Start and end in seconds from the start of this call's audio."
-}
+_TRANSCRIPT_STATE = enum(
+    "done", "waiting", "no_speech", "failed", "none", "not_possible", "too_short"
+)
+_READING = TRANSCRIPT_METADATA | {"version": S, "failure": S}
 
 SCHEMAS = {
     # A role is a separate term from the identity it qualifies.
@@ -143,6 +145,12 @@ SCHEMAS = {
                 "shortest. Counts one reception per matching call. Uses the call duration if the "
                 "audio length is missing, zero if both are missing, and floors negative lengths at zero.",
             },
+            "transcript": obj(
+                state=_TRANSCRIPT_STATE,
+                model=nullable(S),
+                optional=_READING | {"segments": arr(obj(**SEGMENT_TIMES))},
+            )
+            | {"description": "Reading of the call the card opens, not of the preview text."},
         },
         transcribed=I | {"description": "Calls with words, counting duplicate receptions once."},
         matched=arr(ref("SearchMatch")),
@@ -195,13 +203,12 @@ SCHEMAS = {
         joined=nullable(obj(gap=nullable(N), uncertain=B)),
         audio=enum("encrypted", "left_out", "not_stored", "stored"),
         transcript=obj(
-            state=enum(
-                "done", "waiting", "no_speech", "failed", "none", "not_possible", "too_short"
-            ),
+            state=_TRANSCRIPT_STATE,
             text=nullable(S),
             model=nullable(S),
-            optional={
-                "segments": _SEGMENTS,
+            optional=_READING
+            | {
+                "segments": TRANSCRIPT_SEGMENTS,
                 "alternative": obj(text=S, agreeing=I, tunings=I),
             },
         ),
