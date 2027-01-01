@@ -174,25 +174,25 @@ MODE_NOTES = {
     "ble-adv": Detail(
         "Bluetooth LE primary advertisements",
         "Built-in LE 1M sync, dewhitening and CRC-24 on channels 37 to 39",
-        "Advertisement type and service fields; no advertiser address, name or frame bytes",
+        "PDU type, advertiser address party, manufacturer ID, service UUIDs, local name, TX power and checked frame bytes; encrypted AD rejected",
         SYNTH,
     ),
     "ieee802154": Detail(
-        "IEEE 802.15.4 2.4 GHz beacons",
-        "Built-in O-QPSK symbol recovery and FCS on clear legacy beacons",
-        "Frame type, sequence and PAN; no device addresses or frame bytes",
+        "IEEE 802.15.4 2.4 GHz frames",
+        "Built-in O-QPSK 32-chip DSSS symbol recovery and CRC-16 FCS",
+        "MAC frame type, sequence, PAN ID, short and EUI-64 address parties and clear frame bytes; secured payloads stay unread and out of frame bytes",
         SYNTH,
     ),
     "dect": Detail(
         "DECT fixed part broadcast",
         "Built-in short-slot sync and A-field R-CRC; no B-field",
-        "Class, manufacturer, capabilities and multiframe timing; no fixed part identity or voice",
+        "RFPI party, PARI, class, EMC/EIC/POC, FPN, capabilities, multiframe timing and checked A-field bytes; never reads B-field or voice",
         SYNTH,
     ),
     "ermes": Detail(
-        "ERMES system information",
-        "Built-in four-level FSK and BCH checks on public system words",
-        "Network and batch data; no pager addresses or messages",
+        "ERMES paging batches",
+        "Built-in four-level FSK and BCH(30,18) checks on system, address and interleaved message partitions",
+        "System information, checked initial addresses, MD-framed message headers and checked frame bytes",
         SYNTH,
     ),
     "pocsag": Detail(

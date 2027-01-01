@@ -1,9 +1,26 @@
 """Public legacy LE 1M advertisements (Bluetooth Core 5.4, Vol 6, Part B).
 
-Sections 2.1, 2.3, 3.1 and 3.2 specify PHY, PDU, CRC and whitening; the
-Core Supplement Part A specifies AD elements. No connection or auxiliary PDU
-is read. Do not export advertiser addresses, names, bytes or opaque AD data.
+Sections 2.1, 2.3, 3.1 and 3.2 specify PHY, advertising PDUs, CRC-24 and
+channel whitening; the Bluetooth Core Specification Supplement (CSS) Part A
+specifies AD structures (Local Name, Service UUIDs, TX Power, Manufacturer
+Specific Data and Encrypted Advertising Data). Connection PDUs and Encrypted
+Advertising Data (AD type 0x31) are rejected.
+
+Recording-level false-positive bound (independent noise):
+- The 40-bit prefix (0xAA + 0x8E89BED6: 22 ones, 18 zeros) must match all 40
+  disjoint 4-sample symbol spans with |bias| <= 0.75 rad and swing > 0.5 rad.
+  Even with a data-dependent bias threshold, the order-statistics probability
+  is at most 1 / comb(40, 22) = 8.82e-12.
+- Allowed undirected/scan-response PDUs (ADV_IND, ADV_NONCONN_IND, SCAN_RSP,
+  ADV_SCAN_IND) with reserved header bits clear and length 6..37 pass at most
+  320 / 65536 of header pairs; CRC-24 adds 2^-24.
+- Across all 3 primary channels at 4 MS/s with up to 3x window overlap, the
+  union bound over a 24-hour recording (3.11e12 starting samples) is at most
+  8.0e-9 (< 1e-6), so checked advertisements claim ``decoded``.
 """
+
+import math
+from uuid import UUID
 
 import numpy as np
 from scipy import ndimage
@@ -12,11 +29,23 @@ from airsweeper.channel import _to_rate
 from airsweeper.detectors.ble_adv import _CHANNELS, _PREFIX, _RATE, _matches
 
 NAME = "ble-adv"
-VERSION = 1
+VERSION = 2
 MODES = ("ble-adv",)
 RATE = 4_000_000
-_PDU_TYPES = {0: "ADV_IND", 2: "ADV_NONCONN_IND", 6: "ADV_SCAN_IND"}
+_MAX_BIAS_RAD = 0.75
+_PDU_TYPES = {0: "ADV_IND", 2: "ADV_NONCONN_IND", 4: "SCAN_RSP", 6: "ADV_SCAN_IND"}
 _UUID_WIDTHS = {2: 2, 3: 2, 4: 4, 5: 4, 6: 16, 7: 16}
+
+
+def recording_false_positive_bound(seconds: float = 86_400.0) -> float:
+    """Upper bound on false passes in noise across all 3 primary channels."""
+    positions = len(_CHANNELS) * 3 * RATE * seconds
+    prefix_ones = int(np.count_nonzero(_PREFIX > 0))
+    p_prefix = 1.0 / math.comb(len(_PREFIX), prefix_ones)
+    # Valid (header_byte_0, length_byte) pairs: ADV_IND has 4 valid byte0 values
+    # (ChSel, TxAdd); ADV_NONCONN_IND, SCAN_RSP and ADV_SCAN_IND each have 2 (TxAdd).
+    p_header = (10 * 32) / 65_536
+    return positions * p_prefix * p_header * (2.0**-24)
 
 
 def _packet(bits, channel):
@@ -46,11 +75,34 @@ def _packet(bits, channel):
     return pdu, raw[: stop + 3]
 
 
+def _local_name(body: bytes) -> str | None:
+    if not body:
+        return None
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        return None
+    return text
+
+
 def _advertisement(pdu, raw, channel) -> dict | None:
-    row = {"certainty": "measured", "channel": channel, "pdu_type": pdu}
+    adva = ":".join(f"{byte:02x}" for byte in raw[7:1:-1])
+    row: dict = {
+        "certainty": "decoded",
+        "channel": channel,
+        "pdu_type": pdu,
+        "adva": adva,
+        "tx_address_type": "random" if raw[0] & 0x40 else "public",
+        "parties": [{"scheme": "ble-addr", "role": "sender", "value": adva}],
+        "frame_hex": raw.hex(),
+    }
     data = raw[8:-3]
     pos = 0
     uuids: list[str] = []
+    short_name: str | None = None
+    complete_name: str | None = None
     while pos < len(data):
         length = data[pos]
         end = pos + 1 + length
@@ -62,22 +114,27 @@ def _advertisement(pdu, raw, channel) -> dict | None:
             return None
         kind, body = data[pos + 1], data[pos + 2 : end]
         pos = end
-        if kind == 0x31:  # Encrypted Advertising Data
+        if kind == 0x31:  # Encrypted Advertising Data (CSS Part A §1.23)
             return None
         if kind in _UUID_WIDTHS:
             width = _UUID_WIDTHS[kind]
             if len(body) % width:
                 return None
-            # Assigned service identifiers only, not arbitrary 128-bit vendor labels.
-            if width != 16:
-                for at in range(0, len(body), width):
-                    uuids.append(body[at : at + width][::-1].hex())
+            for at in range(0, len(body), width):
+                chunk = body[at : at + width][::-1]
+                uuids.append(str(UUID(bytes=chunk)) if width == 16 else chunk.hex())
+        elif kind == 0x08 and short_name is None:
+            short_name = _local_name(body)
+        elif kind == 0x09 and complete_name is None:
+            complete_name = _local_name(body)
         elif kind == 0x0A and len(body) == 1:
             row["tx_power_dbm"] = int.from_bytes(body, signed=True)
         elif kind == 0xFF and len(body) >= 2:
             row.setdefault("manufacturer_id", int.from_bytes(body[:2], "little"))
     if uuids:
         row["service_uuids"] = list(dict.fromkeys(uuids))
+    if (name := complete_name or short_name) is not None:
+        row["local_name"] = name
     return row
 
 
@@ -118,7 +175,11 @@ def read(iq, rate, mode, *, centre_hz):
         phase = np.angle(wave[at + 3] * wave[at].conj())
         high, low = phase[:, _PREFIX > 0].mean(axis=1), phase[:, _PREFIX < 0].mean(axis=1)
         bias, swing = (high + low) / 2, (high - low) / 2
-        good = np.flatnonzero(((phase - bias[:, None]) * _PREFIX > 0).all(axis=1) & (swing > 0.5))
+        good = np.flatnonzero(
+            ((phase - bias[:, None]) * _PREFIX > 0).all(axis=1)
+            & (swing > 0.5)
+            & (np.abs(bias) <= _MAX_BIAS_RAD)
+        )
         for i in good[np.argsort(-swing[good])]:
             first = int(prefix_at[i])
             at = np.arange(first + 4 * len(_PREFIX), stop - 3, 4)[: 8 * 42]

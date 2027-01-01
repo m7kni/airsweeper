@@ -167,25 +167,25 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Bluetooth LE primary advertisements | `ble-adv` (4000 kS/s) | `packet-ble-adv` | Built-in LE 1M sync, dewhitening and CRC-24 on channels 37 to 39 | None | Built in | Advertisement type and service fields; no advertiser address, name or frame bytes | Synthetic |
+| Bluetooth LE primary advertisements | `ble-adv` (4000 kS/s) | `packet-ble-adv` | Built-in LE 1M sync, dewhitening and CRC-24 on channels 37 to 39 | None | Built in | PDU type, advertiser address party, manufacturer ID, service UUIDs, local name, TX power and checked frame bytes; encrypted AD rejected | Synthetic |
 
 ### IEEE 802.15.4
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| IEEE 802.15.4 2.4 GHz beacons | `ieee802154` (4000 kS/s) | `packet-ieee802154` | Built-in O-QPSK symbol recovery and FCS on clear legacy beacons | None | Built in | Frame type, sequence and PAN; no device addresses or frame bytes | Synthetic |
+| IEEE 802.15.4 2.4 GHz frames | `ieee802154` (4000 kS/s) | `packet-ieee802154` | Built-in O-QPSK 32-chip DSSS symbol recovery and CRC-16 FCS | None | Built in | MAC frame type, sequence, PAN ID, short and EUI-64 address parties and clear frame bytes; secured payloads stay unread and out of frame bytes | Synthetic |
 
 ### DECT
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| DECT fixed part broadcast | `dect` (4608 kS/s) | `packet-dect` | Built-in short-slot sync and A-field R-CRC; no B-field | None | Built in | Class, manufacturer, capabilities and multiframe timing; no fixed part identity or voice | Synthetic |
+| DECT fixed part broadcast | `dect` (4608 kS/s) | `packet-dect` | Built-in short-slot sync and A-field R-CRC; no B-field | None | Built in | RFPI party, PARI, class, EMC/EIC/POC, FPN, capabilities, multiframe timing and checked A-field bytes; never reads B-field or voice | Synthetic |
 
 ### ERMES
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| ERMES system information | `ermes` (50 kS/s) | `packet-ermes` | Built-in four-level FSK and BCH checks on public system words | None | Built in | Network and batch data; no pager addresses or messages | Synthetic |
+| ERMES paging batches | `ermes` (50 kS/s) | `packet-ermes` | Built-in four-level FSK and BCH(30,18) checks on system, address and interleaved message partitions | None | Built in | System information, checked initial addresses, MD-framed message headers and checked frame bytes | Synthetic |
 
 ### Sondes
 

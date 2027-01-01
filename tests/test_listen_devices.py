@@ -149,13 +149,22 @@ def test_clear_broadcast_private_store_and_harvest(tmp_path, mode):
         ).fetchall()
     assert len(stored) == count
     assert all(
-        p == mode and ok == 1 and check and raw is None and text is None
+        p == mode and ok == 1 and check and raw is not None and text is None
         for p, ok, check, raw, text, _ in stored
     )
     fields = [json.loads(row[-1])["decoded"] for row in stored]
-    forbidden = {"parties", "frame_hex", "adva", "local_name", "rfpi", "pari", "address", "text"}
-    assert all(row["certainty"] == "measured" and forbidden.isdisjoint(row) for row in fields)
-    assert all("source" not in row.get("mac", {}) for row in fields)
+    assert all(row["certainty"] == "decoded" and "frame_hex" in row for row in fields)
+    if mode == "ble-adv":
+        assert fields[0]["local_name"] == "QA"
+        assert fields[0]["parties"][0]["scheme"] == "ble-addr"
+    elif mode == "ieee802154":
+        assert fields[0]["mac"]["source"] == "1312"
+        assert fields[0]["parties"][0]["scheme"] == "802.15.4-short"
+    elif mode == "dect":
+        assert fields[0]["parties"][0]["scheme"] == "dect-rfpi"
+        assert "rfpi" in fields[0] and "pari" in fields[0] and "fpn" in fields[0]
+    elif mode == "ermes":
+        assert fields[0]["addresses"] == [0x12345] and len(fields[0]["messages"]) == 1
 
     requests = parse([f"{hz}:{width}:packet-{mode}"])
     for retain in (False, True):
@@ -165,7 +174,7 @@ def test_clear_broadcast_private_store_and_harvest(tmp_path, mode):
         [result] = rows.values()
         assert (result.state, result.certainty, result.frames) == (
             "found",
-            Certainty.MEASURED,
+            Certainty.DECODED,
             count,
         )
         if not retain:
@@ -173,11 +182,65 @@ def test_clear_broadcast_private_store_and_harvest(tmp_path, mode):
             continue
         events = [item for kind, item in result.output if kind == "messages"]
         assert len(events) == count
-        assert all(item["passed"] and item["certainty"] == "measured" for item in events)
+        assert all(item["passed"] and item["certainty"] == "decoded" for item in events)
         actual = [item["decoded"] for item in events]
         assert sorted(json.dumps(row, sort_keys=True) for row in actual) == sorted(
             json.dumps(row, sort_keys=True) for row in fields
         )
+
+
+def test_802154_secured_frame_keeps_clear_header_without_raw_payload(tmp_path):
+    from airsweeper.harvest import decode, parse
+    from airsweeper.model import Certainty
+    from tests.test_clear_payload_readers import _wp_frame
+
+    sec_control = 0x9849
+    sec_header = b"\x11\xcd\xab\x78\x56\x34\x12\x0d\x01\x02\x03\x04\x03"
+    secret = b"SECRET!!"
+    iq, _ = _wp_frame(sec_control, sec_header + secret + b"\xaa\xbb\xcc\xdd")
+    rate, hz = 4_000_000, 2_405_000_000
+    iq = np.pad(iq, (rate // 25, rate // 10)).astype("c8")
+    folder = tmp_path / "recordings"
+    meta = write_scene(folder, "sec", iq, hz, rate)
+    db = tmp_path / "store.db"
+    assert (
+        cli.main(
+            [
+                "listen",
+                str(hz / 1_000_000),
+                "--mode",
+                "ieee802154",
+                "--data",
+                str(tmp_path),
+                "--out",
+                str(tmp_path / "out"),
+                "--database",
+                str(db),
+                "--save-data",
+            ]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(db)) as conn:
+        [(protocol, passed, check, raw, text, fields_json)] = conn.execute(
+            "SELECT protocol,passed,check_kind,raw,text,fields FROM messages"
+        ).fetchall()
+    assert protocol == "ieee802154" and passed == 1 and check == "IEEE 802.15.4 FCS"
+    assert raw is None and text is None
+    decoded = json.loads(fields_json)["decoded"]
+    assert "frame_hex" not in decoded
+    assert decoded["mac"]["security_level"] == 5
+    assert secret.hex() not in fields_json and "SECRET" not in fields_json
+    assert len(decoded["parties"]) == 2
+
+    requests = parse([f"{hz}:2000000:packet-ieee802154"])
+    work = decode.Work(folder / "sec.sigmf-meta", meta, requests, 0, False, tmp_path, True)
+    rows, errors, _, _ = decode.scan(work, None)
+    assert not errors
+    [result] = rows.values()
+    assert (result.state, result.certainty, result.frames) == ("found", Certainty.DECODED, 1)
+    [(_, event)] = result.output
+    assert "frame_hex" not in event["decoded"] and secret.hex() not in repr(event)
 
 
 def test_voice_slice_cannot_mask_wide_packet(tmp_path):
