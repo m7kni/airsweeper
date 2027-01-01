@@ -68,7 +68,7 @@ def records(lines, mode):
         fields["type"] = mode
         if "position_format" in fields:
             fields["position_format"] = mode
-        if mode == "imet4" or (mode == "meisei" and raw["id"] in ("IMS100-xxxxxx", "RS11G-xxxxxx")):
+        if mode == "meisei" and raw["id"] in ("IMS100-xxxxxx", "RS11G-xxxxxx"):
             fields["parties"] = []
         yield fields
 

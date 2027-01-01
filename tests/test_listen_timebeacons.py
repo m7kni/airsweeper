@@ -45,10 +45,11 @@ def test_timebeacon_clock_frames(mode):
 
 
 @pytest.mark.parametrize("mode,data_bit,check_bit", [("msf60", 50, 57), ("dcf77", 22, 28)])
-def test_timebeacon_clock_rejects_single_bit_damage(mode, data_bit, check_bit):
+def test_timebeacon_clock_single_minute_parity(mode, data_bit, check_bit):
     read = _reader(mode)
     iq = clock_iq(mode, _CLOCK_RATE, _MINUTES, flips=[(0, check_bit, int(mode == "msf60"))])
-    assert not list(read(iq, _CLOCK_RATE, mode))
+    rows = list(read(iq, _CLOCK_RATE, mode))
+    assert [row[2]["minute"] for row in rows] == [0]
     # 04/05 become the plausible and still consecutive 06/07, but both checks now fail.
     minutes = ((73, 12, 1, 5, 13, 4), (73, 12, 1, 5, 13, 5))
     iq = clock_iq(mode, _CLOCK_RATE, minutes, flips=[(0, data_bit, 0), (1, data_bit, 0)])
@@ -56,13 +57,15 @@ def test_timebeacon_clock_rejects_single_bit_damage(mode, data_bit, check_bit):
 
 
 @pytest.mark.parametrize("mode", ["msf60", "dcf77"])
-def test_timebeacon_clock_needs_consecutive_complete_minutes(mode):
+def test_timebeacon_clock_decodes_complete_minutes_independently(mode):
     read = _reader(mode)
     rate = _CLOCK_RATE
     two = clock_iq(mode, rate, _MINUTES)
-    assert not list(read(two[: -2 * rate], rate, mode))
+    assert [row[2]["minute"] for row in read(two[: -2 * rate], rate, mode)] == [59]
     repeated = clock_iq(mode, rate, (_MINUTES[0], _MINUTES[0]))
-    assert not list(read(repeated, rate, mode))
+    assert [row[2]["minute"] for row in read(repeated, rate, mode)] == [59, 59]
+    one = clock_iq(mode, rate, _MINUTES[:1])
+    assert [row[2]["minute"] for row in read(one, rate, mode)] == [59]
     # Plausible parity-checked minutes (even consecutive if misread as binary), but invalid BCD.
     invalid = clock_iq(
         mode,
@@ -76,6 +79,64 @@ def test_timebeacon_clock_needs_consecutive_complete_minutes(mode):
         ],
     )
     assert not list(read(invalid, rate, mode))
+
+
+def test_timebeacon_dcf77_weather_dst_and_leap_bits():
+    read = _reader("dcf77")
+    iq = clock_iq(
+        "dcf77",
+        _CLOCK_RATE,
+        _MINUTES[:1],
+        flips=[(0, 1, 0), (0, 15, 0), (0, 16, 0), (0, 17, 0), (0, 18, 0), (0, 19, 0)],
+    )
+    [(_, check, data)] = read(iq, _CLOCK_RATE, "dcf77")
+    assert check == "even parity"
+    assert data["weather_bits"] == [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert (data["r"], data["a1"], data["a2"]) == (True, True, True)
+    assert (data["z1"], data["z2"], data["utc_offset_minutes"]) == (True, False, 120)
+
+
+def test_timebeacon_msf_dut1_and_summer_time_bits():
+    read = _reader("msf60")
+    iq = clock_iq(
+        "msf60",
+        _CLOCK_RATE,
+        _MINUTES[:1],
+        flips=[
+            (0, 1, 1),
+            (0, 2, 1),
+            (0, 9, 1),
+            (0, 10, 1),
+            (0, 11, 1),
+            (0, 53, 1),
+            (0, 58, 1),
+        ],
+    )
+    [(_, check, data)] = read(iq, _CLOCK_RATE, "msf60")
+    assert check == "odd parity"
+    assert data["dut1"] == -0.3
+    assert data["dut1_bits"] == [0] * 8 + [1, 1, 1, 0, 0, 0, 0, 0]
+    assert data["summer_time_warning"] is True
+    assert data["summer_time"] is True and data["utc_offset_minutes"] == 60
+
+
+def test_timebeacon_tdf162_minutes_and_bits():
+    read = _reader("tdf162")
+    iq = clock_iq("tdf162", _CLOCK_RATE, _MINUTES)
+    rows = list(read(iq, _CLOCK_RATE, "tdf162"))
+    assert [row[0] for row in rows] == pytest.approx([0.437, 60.437], abs=0.01)
+    assert [row[1] for row in rows] == ["even parity and Hamming weight"] * 2
+    assert [
+        tuple(data[key] for key in ("year_of_century", "month", "day", "weekday", "hour", "minute"))
+        for _, _, data in rows
+    ] == list(_MINUTES)
+    assert all(data["utc_offset_minutes"] == 60 for _, _, data in rows)
+    one = clock_iq("tdf162", _CLOCK_RATE, _MINUTES[:1], flips=[(0, 17, 0), (0, 18, 0)])
+    [(_, _, data)] = read(one, _CLOCK_RATE, "tdf162")
+    assert (data["z1"], data["z2"], data["utc_offset_minutes"]) == (True, False, 120)
+    damaged = clock_iq("tdf162", _CLOCK_RATE, _MINUTES[:1], flips=[(0, 28, 0)])
+    assert not list(read(damaged, _CLOCK_RATE, "tdf162"))
+    assert not list(read(_noise(len(iq), 44), _CLOCK_RATE, "tdf162"))
 
 
 @pytest.mark.parametrize("baud", [50, 100, 200])
@@ -97,6 +158,9 @@ def test_timebeacon_dgps_frames(baud):
             "z_count": 1234,
             "sequence": seq,
             "station_health": 6,
+            "station_id": 0,
+            "parties": [{"scheme": "dgps", "role": "sender", "value": "0"}],
+            "frame_hex": f"661800{((1234 << 11) | (seq << 8) | (1 << 3) | 6):06x}aaaaaa",
             "symbol_rate": baud,
         }
         for seq in (7, 0, 1)
@@ -134,7 +198,8 @@ def test_timebeacon_rejects_noise_and_unchecked_modulation(mode):
             fields = clock_iq(mode, rate, _MINUTES)
             # Keep the second cadence and framing but destroy the check bits.
             flips = [
-                (0, second, int(mode == "msf60"))
+                (minute, second, int(mode == "msf60"))
+                for minute in (0, 1)
                 for second in ((54, 56) if mode == "msf60" else (28, 35))
             ]
             iq = clock_iq(mode, rate, _MINUTES, flips=flips) * rng.uniform(0.8, 1.2, len(fields))
@@ -177,3 +242,117 @@ def test_invented_beacon_cut(tmp_path, mode):
         assert [fields["sequence"] for _, _, fields in rows] == [7, 0, 1]
     else:
         assert [fields["minute"] for _, _, fields in rows] == [59, 0]
+
+
+def _dgps_bits_value(value, bits):
+    if value < 0:
+        value += 1 << bits
+    return [(value >> (bits - 1 - index)) & 1 for index in range(bits)]
+
+
+def _dgps_words(bits):
+    bits = list(bits)
+    while len(bits) % 24:
+        bits.append(0)
+    return [
+        int("".join(map(str, bits[index : index + 24])), 2) for index in range(0, len(bits), 24)
+    ]
+
+
+def test_timebeacon_dgps_type3_almanac_and_text(tmp_path):
+    import math
+    from datetime import UTC, datetime
+
+    from airsweeper import listen_store
+    from airsweeper.listen import decode_channel
+    from airsweeper.listen.recordings import Cut
+
+    lat, lon, height = -33.86, 151.2, 40.0
+    a = 6378137.0
+    f = 1 / 298.257223563
+    e2 = f * (2 - f)
+    phi, lam = math.radians(lat), math.radians(lon)
+    radius = a / math.sqrt(1 - e2 * math.sin(phi) ** 2)
+    x = (radius + height) * math.cos(phi) * math.cos(lam)
+    y = (radius + height) * math.cos(phi) * math.sin(lam)
+    z = (radius * (1 - e2) + height) * math.sin(phi)
+    type3 = _dgps_words(
+        _dgps_bits_value(round(x / 0.01), 32)
+        + _dgps_bits_value(round(y / 0.01), 32)
+        + _dgps_bits_value(round(z / 0.01), 32)
+    )
+    almanac_bits = (
+        _dgps_bits_value(round(-33.8 / 0.002747), 16)
+        + _dgps_bits_value(round(151.2 / 0.005493), 16)
+        + _dgps_bits_value(300, 10)
+        + _dgps_bits_value(round((304.5 - 190.0) / 0.1), 12)
+        + _dgps_bits_value(0, 2)
+        + _dgps_bits_value(321, 10)
+        + _dgps_bits_value(5, 3)
+        + _dgps_bits_value(0, 1)
+        + _dgps_bits_value(0, 2)
+    )
+    type7 = _dgps_words(almanac_bits)
+    text = b"TEST BEACON"
+    type16 = [
+        int.from_bytes(text[index : index + 3].ljust(3, b"\0"), "big")
+        for index in range(0, len(text), 3)
+    ]
+    bits = dgps_bits(
+        messages=[
+            {"kind": 3, "station": 655, "sequence": 7, "data": type3},
+            {"kind": 7, "station": 655, "sequence": 0, "data": type7},
+            {"kind": 16, "station": 655, "sequence": 1, "data": type16},
+        ]
+    )
+    iq = msk_iq(bits, _BEACON_RATE, 100)
+    rows = list(_reader("dgps")(iq, _BEACON_RATE, "dgps"))
+    assert [check for _, check, _ in rows] == ["RTCM word parity"] * 3
+    base, almanac, safety = [fields for _, _, fields in rows]
+    assert base["station_id"] == 655 and base["parties"][0]["scheme"] == "dgps"
+    assert base["message_type"] == 3
+    assert base["latitude"] == pytest.approx(lat, abs=1e-5)
+    assert base["longitude"] == pytest.approx(lon, abs=1e-5)
+    assert base["altitude_m"] == pytest.approx(height, abs=0.05)
+    assert bytes.fromhex(base["frame_hex"]).startswith(bytes.fromhex("660e8f"))
+    assert almanac["message_type"] == 7
+    assert almanac["almanac"] == [
+        {
+            "latitude": pytest.approx(-33.8, abs=0.004),
+            "longitude": pytest.approx(151.2, abs=0.006),
+            "range_km": 300,
+            "frequency_khz": 304.5,
+            "health": 0,
+            "station_id": 321,
+            "bitrate": 200,
+            "fsk": False,
+        }
+    ]
+    assert safety["message_type"] == 16 and safety["text"] == "TEST BEACON"
+    assert bytes.fromhex(safety["frame_hex"]).endswith(b"TEST BEACON\x00")
+
+    cut = Cut(
+        tmp_path / "absent.sigmf-data",
+        datetime(2026, 1, 1, tzinfo=UTC),
+        _BEACON_RATE,
+        304000,
+        0,
+        "ci8",
+        128,
+        len(iq),
+        None,
+        (),
+    )
+    batch = decode_channel(
+        cut, 304000, iq.astype("c8"), "dgps", work=tmp_path, channel_rate=_BEACON_RATE
+    )
+    assert len(batch.positions) == 1 and batch.positions[0]["format"] == "dgps"
+    assert batch.positions[0]["check"] == "RTCM word parity"
+    assert [row["decoded"]["message_type"] for row in batch.messages] == [7, 16]
+    with listen_store.run(tmp_path / "listen.db", {}) as store:
+        listen_store.save_batch(store, tmp_path, {"path": str(cut.data)}, "key", vars(batch))
+        db, _ = store
+        assert db.execute("select count(*) from positions").fetchone()[0] == 1
+        assert db.execute("select raw from messages where fields like '%TEST BEACON%'").fetchone()[
+            0
+        ] == bytes.fromhex(safety["frame_hex"])

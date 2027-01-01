@@ -133,21 +133,47 @@ def test_space_sniffer_public_headers_only(channel, tmp_path):
             "service=service, priority=1, text='omitted', station='omitted', **extra)))\n"
         )
         rows = decode()
+        common = {
+            "type": "inmarsat-c",
+            "descriptor": "0xB1",
+            "priority": 1,
+            "timing": "window",
+            "time_window_s": 0.09,
+            "certainty": "measured",
+            "text": "omitted",
+        }
         assert rows == [
             (
                 0.0,
                 None,
                 {
-                    "type": "inmarsat-c",
-                    "variant": "SafetyNET",
-                    "descriptor": "0xB1",
-                    "service": 4,
-                    "priority": 1,
-                    "timing": "window",
-                    "time_window_s": 0.09,
-                    "certainty": "measured",
+                    **common,
+                    "variant": "FleetNET",
+                    "service": 2,
+                    "service_name": "FleetNET, Group Call",
                 },
-            )
+            ),
+            (
+                0.0,
+                None,
+                {
+                    **common,
+                    "variant": "SafetyNET",
+                    "service": 4,
+                    "service_name": "SafetyNET, Navigational, Meteorological or Piracy Warning to a Rectangular Area",
+                    "mes_id": 123,
+                },
+            ),
+            (
+                0.0,
+                None,
+                {
+                    **common,
+                    "variant": "SafetyNET",
+                    "service": 4,
+                    "service_name": "SafetyNET, Navigational, Meteorological or Piracy Warning to a Rectangular Area",
+                },
+            ),
         ]
 
     batch = listen()

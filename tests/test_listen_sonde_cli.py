@@ -68,10 +68,13 @@ print({json.dumps(dict(report, frame=10, encrypted=True))!r})
     assert fields["telemetry"] == report
     assert (fields["latitude"], fields["longitude"], fields["altitude_m"]) == (lat, lon, 240)
     assert {"name": "alt", "value": 240, "unit": "m"} in fields["measurements"]
-    # imet4iq supplies a constant product label, not a transmitter identity.
-    assert fields["parties"] == (
-        [] if mode == "imet4" else [{"scheme": "sonde", "role": "sender", "value": "TEST"}]
-    )
+    assert fields["parties"] == [
+        {
+            "scheme": "sonde",
+            "role": "sender",
+            "value": "iMet" if mode == "imet4" else "TEST",
+        }
+    ]
     assert second[0] == 1 and "latitude" not in second[2]
 
     from tests.test_listen_amateur import _decode

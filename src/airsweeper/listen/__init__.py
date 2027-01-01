@@ -658,6 +658,8 @@ def decode_channel(
                     in (
                         "beacon-406",
                         "beacon-406-sgb",
+                        "iridium",
+                        "dgps",
                         "rs41",
                         "dfm",
                         "m10",

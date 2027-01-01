@@ -1373,7 +1373,7 @@ def test_listen_reader_coverage() -> None:
     from airsweeper.harvest.decode import AUDIO, SIGNALLING
 
     # One harvest name per reader, even where listen accepts multiple aliases.
-    beacons = {"msf60", "dcf77", "dgps"}
+    beacons = {"msf60", "dcf77", "tdf162", "dgps"}
     modes = set(listen_readers.PACKET_READERS) | set(listen.DATA_MODES)
     assert beacons <= modes
     for mode in modes:

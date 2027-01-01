@@ -658,7 +658,7 @@ def test_packet_windows(mode):
         "x3d",
     } and not shutil.which("rtl_433"):
         pytest.skip("requires rtl_433")
-    beacon = mode in {"msf60", "dcf77", "dgps"}
+    beacon = mode in {"msf60", "dcf77", "tdf162", "dgps"}
     starts, values = (), []
     if beacon:
         samples, rate, starts, values = beacon_window_probe(mode)
@@ -679,6 +679,7 @@ def test_packet_windows(mode):
             expected_check = {
                 "msf60": "odd parity",
                 "dcf77": "even parity",
+                "tdf162": "even parity and Hamming weight",
                 "dgps": "RTCM word parity",
             }[mode]
             field = "sequence" if mode == "dgps" else "minute"

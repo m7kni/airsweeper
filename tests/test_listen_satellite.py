@@ -194,8 +194,14 @@ def test_broadcast_filter_and_errors(tmp_path, monkeypatch):
             assert "--offline" in args
             return b"test"
         kind = args[args.index("--filter") + 1]
-        assert data == b"test" and kind in ("IridiumBCMessage", "IridiumRAMessage")
-        if kind == "IridiumRAMessage":
+        assert data == b"test" and kind in (
+            "IridiumBCMessage",
+            "IridiumRAMessage",
+            "IridiumMSMessage",
+            "IridiumMSGMessage",
+            "IridiumSYMessage",
+        )
+        if kind != "IridiumBCMessage":
             return b""
         return json.dumps(
             {
@@ -250,7 +256,9 @@ def test_satdump_requires_frames_for_images(tmp_path, monkeypatch):
         frames = sample
         (observation,) = listen_space.read(np.zeros(100), 1000000, "lrpt")
         assert not observation[1] and observation[2]["certainty"] == "measured"
-        assert not list(folder.iterdir())
+        assert (folder / observation[2]["image"]).read_bytes() == image
+        for path in folder.iterdir():
+            path.unlink()
     frames = valid
     for damaged in (image[:24], image[:-12], image[:41] + bytes([image[41] ^ 1]) + image[42:]):
         png = damaged
@@ -311,7 +319,8 @@ def test_iridium_ira_broadcast_fields(tmp_path, monkeypatch):
             return json.dumps(
                 {"type": "IridiumBCMessage", "sv_id": 7, "beam_id": 12, "slot": 1, "timestamp": 120}
             ).encode()
-        assert kind == "IridiumRAMessage"
+        if kind != "IridiumRAMessage":
+            return b""
         return b"\n".join(
             [
                 json.dumps(
@@ -361,8 +370,8 @@ def test_iridium_ira_broadcast_fields(tmp_path, monkeypatch):
     batch = receive(tmp_path, np.zeros(200000), "iridium", 1000000, 1624500000)
     rows = batch.messages
     assert len(rows) == 1 and rows[0]["decoded"]["variant"] == "IBC"
-    [ira] = batch.observations
-    assert ira["check"] is None
+    [ira] = batch.positions
+    assert ira["check"] == "IRA BCH and parity"
     assert ira["decoded"] == {
         "type": "iridium",
         "variant": "IRA",
@@ -374,16 +383,15 @@ def test_iridium_ira_broadcast_fields(tmp_path, monkeypatch):
         "latitude": 51.5,
         "longitude": -0.25,
         "geocentric_radius_km": 7158.137,
-        "certainty": "measured",
-        "wire_check": "IRA BCH and parity",
     }
 
 
-def test_ccsds_profile_alone_does_not_verify_payload():
+def test_ccsds_profile_keeps_measured_frame_bytes():
     from airsweeper.listen_space import telemetry
 
     raw = bytes.fromhex("000102030405060708090a0b")
-    # A SatYAML profile is not an independent check on a KISS payload.
+    # A SatYAML profile is not an independent check on a KISS payload, but
+    # clear CubeSat CCSDS frames keep their bytes as a measured observation.
     for payload, profile in (
         (raw, [["CCSDS Reed-Solomon", 9600]]),
         (raw, [["CCSDS Concatenated", 9600]]),
@@ -392,4 +400,137 @@ def test_ccsds_profile_alone_does_not_verify_payload():
         (b"\x00\x01\x02", [["CCSDS Reed-Solomon", 9600]]),
     ):
         check, packet = telemetry(payload, profile)
-        assert check is None and "frame_hex" not in packet
+        assert check is None and packet["frame_hex"] == payload.hex()
+        assert packet["certainty"] == "measured" and packet["octets"] == len(payload)
+    check, packet = telemetry(raw, [["USP", 1200], ["AX.25", 9600]])
+    assert check is None and "frame_hex" not in packet
+
+
+def _orbcomm_checked(packet):
+    packet = bytearray(packet)
+    packet[-2] = (
+        -sum((len(packet) - index - 1) * value for index, value in enumerate(packet))
+    ) % 256
+    packet[-1] = (-sum(packet)) % 256
+    return bytes(packet)
+
+
+def test_orbcomm_ephemeris_and_gateway():
+    from airsweeper.listen_space import signalling
+
+    # Satellite ephemeris: 24-byte frame with the 20-bit values in OrbcommPlotter order.
+    satellite, week, time_of_week = 5, 300, 123456
+    values = [100000, 200000, 300000, 400000, 500000, 600000]
+    packed = "".join(f"{value:020b}" for value in values)
+    reversed_packet = (
+        bytes((0x1F, satellite))
+        + week.to_bytes(2, "big")
+        + time_of_week.to_bytes(3, "big")
+        + bytes(int(packed[index : index + 8], 2) for index in range(0, 120, 8))
+    )
+    packet = bytearray(24)
+    packet[0] = reversed_packet[0]
+    packet[1] = reversed_packet[1]
+    packet[2:22] = reversed_packet[2:22][::-1]
+    frame = _orbcomm_checked(packet).ljust(600, b"\x00")
+    (ephemeris,) = signalling(frame, "orbcomm")
+    assert ephemeris["variant"] == "ephemeris"
+    assert ephemeris["frame_hex"] == _orbcomm_checked(packet).hex()
+    assert ephemeris["satellite"] == satellite
+    assert ephemeris["week"] == ephemeris["week_number"] == week
+    assert ephemeris["time_of_week"] == time_of_week
+    assert ephemeris["x_km"] != 0 and ephemeris["y_km"] != 0 and ephemeris["z_km"] != 0
+    assert -90 <= ephemeris["latitude"] <= 90
+    assert -180 <= ephemeris["longitude"] <= 180
+    assert "height_km" in ephemeris
+
+    # Network announcement / gateway packet.
+    gateway = _orbcomm_checked(bytearray([0x65, 0xA8, 0xF9, 5, 0, 100, 0x30] + [0] * 17))
+    (sync,) = signalling(gateway.ljust(600, b"\x00"), "orbcomm")
+    assert sync["variant"] == "sync"
+    assert sync["satellite"] == sync["gateway"] == 5
+    assert sync["channel_hz"] == 137250000
+    assert sync["frame_counter"] == 3
+
+    # Network control gateway bytes and a corrupt frame.
+    network = _orbcomm_checked(bytearray([0x1D, 7, 0x42] + [0] * 9))
+    (row,) = signalling(network.ljust(600, b"\x00"), "orbcomm")
+    assert row["variant"] == "network" and row["gateway"] == 7 and row["status_hex"] == "42"
+    damaged = bytearray(gateway)
+    damaged[3] ^= 1
+    assert not list(signalling(damaged.ljust(600, b"\x00"), "orbcomm"))
+
+
+def test_iridium_clear_messaging_and_system_info(tmp_path, monkeypatch):
+    import json
+
+    from airsweeper import listen_space
+
+    def external(args, work, data=None):
+        if args[0] == "iridium-extractor":
+            assert "--offline" in args
+            return b"test"
+        kind = args[args.index("--filter") + 1]
+        assert "-p" not in args and data == b"test"
+        if kind == "IridiumMSMessage":
+            return b"\n".join(
+                json.dumps(row).encode()
+                for row in (
+                    {
+                        "type": "IridiumMSMessage",
+                        "timestamp": 100,
+                        "pkt_csum_ok": True,
+                        "block": 1,
+                        "frame": 2,
+                        "bch_blocks": 4,
+                        "msg_trailer": 1,
+                        "fill": 0,
+                        "msg_ric": 123,
+                        "msg_format": 5,
+                        "msg_seq": 7,
+                        "msg_ctr": 1,
+                        "msg_ctr_max": 1,
+                        "msg_checksum": 34,
+                        "pkt_csum": 99,
+                        "group": "A",
+                        "msg_ascii": "INVENTED[3]",
+                        "fixederrs": 1,
+                        "payload": "omitted",
+                    },
+                    {
+                        "type": "IridiumMSMessage",
+                        "timestamp": 110,
+                        "pkt_csum_ok": False,
+                        "msg_ascii": "BAD",
+                    },
+                )
+            )
+        if kind == "IridiumSYMessage":
+            return json.dumps(
+                {
+                    "type": "IridiumSYMessage",
+                    "timestamp": 200,
+                    "ft": 7,
+                    "lcw_ft": 0,
+                    "lcw_code": 0,
+                    "sync": [1, 2, 3],
+                    "lcw2": "0101",
+                    "lcw3": "1" * 21,
+                    "fixederrs": 2,
+                }
+            ).encode()
+        return b""
+
+    monkeypatch.setattr(listen_space, "_run", external)
+    batch = receive(tmp_path, np.zeros(400000), "iridium", 1000000, 1624500000)
+    by_variant = {row["decoded"]["variant"]: row for row in batch.messages}
+    assert set(by_variant) == {"IMS", "ISY"}
+    ims = by_variant["IMS"]
+    assert ims["check"] == "IMS BCH and parity"
+    assert ims["decoded"]["text"] == "INVENTED"
+    assert ims["decoded"]["ric"] == 123 and ims["decoded"]["group"] == "A"
+    assert ims["decoded"]["pkt_csum"] == 99
+    isy = by_variant["ISY"]
+    assert isy["check"] == "ISY BCH and parity"
+    assert isy["decoded"]["lcw3"] == "1" * 21 and isy["decoded"]["sync"] == [1, 2, 3]
+    assert "payload" not in ims["decoded"] and "fixederrs" not in isy["decoded"]

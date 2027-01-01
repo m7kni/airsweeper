@@ -54,7 +54,7 @@ def fields(item):
         or type(symbols) is not int
         or symbols < 444
         or type(item.get("fixederrs")) is not int
-        or item["fixederrs"] != 0
+        or item["fixederrs"] < 0
         or type(item.get("uplink")) is not int
         or item["uplink"] != 0
         or not isinstance(seq, list)

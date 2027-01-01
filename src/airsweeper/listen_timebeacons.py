@@ -1,32 +1,38 @@
-"""Read ordinary MSF and DCF77 AM minutes from centred, isolated complex IQ.
+"""Read MSF, DCF77 and TDF 162 kHz minutes from centred, isolated complex IQ.
 
 Sources: NPL, MSF 60 kHz Time and Date Code (March 2019); PTB, DCF77 time
-code (including the coding diagram). The phase-modulated DCF77 code and
-leap minutes are not read. No century, clock discipline or source identity
-is inferred. A parity check is not authentication.
+code (including the coding diagram); ANFR/CNES TDF 162 kHz time code.
+The phase-modulated DCF77 code and leap minutes are not read. No century,
+clock discipline or source identity is inferred. A parity check is not
+authentication.
 """
 
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from itertools import pairwise
+from math import gcd
 from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.signal import resample_poly
 
 NAME = "listen_timebeacons"
 VERSION = 1
-MODES = ("msf60", "dcf77")
+MODES = ("msf60", "dcf77", "tdf162")
 
 # Tolerances for the receiver, not properties of either transmitted code.
 _ENVELOPE_RATE = 100
 _TOLERANCE = 0.035
+_TDF_RATE = 4000
+_TDF_STEP = 100  # 25 ms subframes at 4 kHz.
 
 
 class _Clock(NamedTuple):
     time: datetime  # A surrogate century for calendar arithmetic only.
     weekday: int  # ISO numbering, not dependent on the surrogate century.
     offset: int
+    details: tuple[tuple[str, object], ...] = ()
 
     def follows(self, earlier: _Clock) -> bool:
         following = earlier.time + timedelta(minutes=1)
@@ -49,6 +55,7 @@ class _Clock(NamedTuple):
             "hour": self.time.hour,
             "minute": self.time.minute,
             "utc_offset_minutes": self.offset,
+            **dict(self.details),
         }
 
 
@@ -73,12 +80,32 @@ def _msf(a: list[int], b: list[int]) -> _Clock | None:
     weekday = _bcd(a[36:39], msb=True)
     if weekday > 6:
         return None
+    positive = [int(bit) for bit in b[1:9]]
+    negative = [int(bit) for bit in b[9:17]]
+    dut1 = None
+    if not (any(positive) and any(negative)):
+        count = sum(positive)
+        if positive == [1] * count + [0] * (8 - count):
+            dut1 = round(count * 0.1, 1)
+        count = sum(negative)
+        if count and negative == [1] * count + [0] * (8 - count):
+            dut1 = round(-count * 0.1, 1)
     try:
         year, month, day, hour, minute = (
             _bcd(a[lo:hi], msb=True)
             for lo, hi in ((17, 25), (25, 30), (30, 36), (39, 45), (45, 52))
         )
-        return _Clock(datetime(2000 + year, month, day, hour, minute), weekday or 7, 60 * b[58])
+        return _Clock(
+            datetime(2000 + year, month, day, hour, minute),
+            weekday or 7,
+            60 * b[58],
+            (
+                ("dut1", dut1),
+                ("dut1_bits", positive + negative),
+                ("summer_time_warning", bool(b[53])),
+                ("summer_time", bool(b[58])),
+            ),
+        )
     except ValueError:
         return None
 
@@ -96,7 +123,54 @@ def _dcf(a: list[int]) -> _Clock | None:
             _bcd(a[lo:hi], msb=False)
             for lo, hi in ((21, 28), (29, 35), (36, 42), (45, 50), (50, 58))
         )
-        return _Clock(datetime(2000 + year, month, day, hour, minute), weekday, 60 + 60 * a[17])
+        return _Clock(
+            datetime(2000 + year, month, day, hour, minute),
+            weekday,
+            60 + 60 * a[17],
+            (
+                ("weather_bits", [int(bit) for bit in a[1:15]]),
+                ("r", bool(a[15])),
+                ("a1", bool(a[16])),
+                ("z1", bool(a[17])),
+                ("z2", bool(a[18])),
+                ("a2", bool(a[19])),
+            ),
+        )
+    except ValueError:
+        return None
+
+
+def _tdf(bits: list[int]) -> _Clock | None:
+    if bits[0] or not bits[20] or bits[17] == bits[18] or bits[19] or any(bits[7:13]):
+        return None
+    if any(sum(bits[lo:hi]) % 2 for lo, hi in ((21, 29), (29, 36), (36, 59))):
+        return None
+    weight = bits[3] * 2 + bits[4] * 4 + bits[5] * 8 + bits[6] * 16
+    if sum(bits[21:59]) != weight:
+        return None
+    weekday = _bcd(bits[42:45], msb=False)
+    if not 1 <= weekday <= 7:
+        return None
+    try:
+        minute, hour, day, month, year = (
+            _bcd(bits[lo:hi], msb=False)
+            for lo, hi in ((21, 28), (29, 35), (36, 42), (45, 50), (50, 58))
+        )
+        return _Clock(
+            datetime(2000 + year, month, day, hour, minute),
+            weekday,
+            60 + 60 * bits[17],
+            (
+                ("a1", bool(bits[16])),
+                ("z1", bool(bits[17])),
+                ("z2", bool(bits[18])),
+                ("positive_leap_warning", bool(bits[1])),
+                ("negative_leap_warning", bool(bits[2])),
+                ("holiday_tomorrow", bool(bits[13])),
+                ("holiday_today", bool(bits[14])),
+                ("hamming_weight", weight),
+            ),
+        )
     except ValueError:
         return None
 
@@ -153,16 +227,79 @@ def _msf_minutes(starts, stops) -> Iterator[tuple[float, _Clock | None]]:
         yield float(first), _msf(a, b) if len(a) == 60 else None
 
 
-def read(iq: NDArray[np.complex64], rate: int, mode: str) -> Iterator[tuple[float, str, dict]]:
-    """Yield the onset and time fields of each minute in a coherent checked pair.
+_TDF_PATTERNS = {
+    0: np.array([1, -1, -1, 1] + [0] * 36),
+    1: np.array([1, -1, -1, 1, 1, -1, -1, 1] + [0] * 32),
+}
 
-    Use at least two complete minutes plus the closing marker. Values are the
-    following minute's civil time, not the time when sample zero was recorded.
-    A pair crossing a civil-time offset change is not used for confirmation.
+
+def _tdf_minutes(iq: NDArray[np.complex64], rate: int) -> list[tuple[float, _Clock]]:
+    if len(iq) < 60 * rate or not np.isfinite(iq).all():
+        return []
+    common = gcd(rate, _TDF_RATE)
+    x = iq if rate == _TDF_RATE else resample_poly(iq, _TDF_RATE // common, rate // common)
+    found: dict[tuple[datetime, int], tuple[float, float, _Clock]] = {}
+    for offset in range(_TDF_STEP):
+        count = (len(x) - offset) // _TDF_STEP
+        if count < 60 * 40:
+            continue
+        blocks = x[offset : offset + count * _TDF_STEP].reshape(count, _TDF_STEP).mean(axis=1)
+        if not np.isfinite(blocks).all():
+            continue
+        alignment = float(np.mean(np.abs(blocks)))
+        phase = np.unwrap(np.angle(blocks))
+        increments = np.diff(phase)
+        if not len(increments):
+            continue
+        increments -= np.median(increments)
+        q = np.zeros(count, dtype=np.int8)
+        q[1:] = np.where(increments > 0.5, 1, np.where(increments < -0.5, -1, 0))
+        if q[1:].any():
+            # A capture that starts inside the first ramp has no prior phase sample.
+            q[0] = 1
+        zero = (q == 0).astype(np.int8)
+        edges = np.flatnonzero(np.diff(np.r_[0, zero, 0]))
+        for run_start, run_end in zip(edges[::2], edges[1::2], strict=True):
+            if run_end - run_start < 40:
+                continue
+            marker = int(run_end) - 40
+            start = marker - 59 * 40
+            if start < 0:
+                continue
+            bits: list[int] = []
+            for second in range(59):
+                pattern = q[start + second * 40 : start + (second + 1) * 40]
+                if np.array_equal(pattern, _TDF_PATTERNS[1]):
+                    bits.append(1)
+                elif np.array_equal(pattern, _TDF_PATTERNS[0]):
+                    bits.append(0)
+                else:
+                    break
+            if len(bits) != 59:
+                continue
+            value = _tdf(bits)
+            if value is None:
+                continue
+            delay = (offset + start * _TDF_STEP) / _TDF_RATE
+            key = (value.time, value.offset)
+            if key not in found or alignment > found[key][1]:
+                found[key] = (delay, alignment, value)
+    return sorted(((delay, value) for delay, _, value in found.values()), key=lambda row: row[0])
+
+
+def read(iq: NDArray[np.complex64], rate: int, mode: str) -> Iterator[tuple[float, str, dict]]:
+    """Yield the onset and time fields of every complete, parity-checked minute.
+
+    Use one complete minute plus its closing marker. Values are the following
+    minute's civil time, not the time when sample zero was recorded.
     """
     if mode not in MODES or rate < 1000 or iq.ndim != 1:
-        raise ValueError("expected msf60 or dcf77 IQ at 1 kHz or more")
-    if len(iq) < 120 * rate:
+        raise ValueError("expected msf60, dcf77 or tdf162 IQ at 1 kHz or more")
+    if mode == "tdf162":
+        for first, value in _tdf_minutes(iq, rate):
+            yield first, "even parity and Hamming weight", value.fields(mode)
+        return
+    if len(iq) < 60 * rate:
         return
     block = round(rate / _ENVELOPE_RATE)
     envelope = abs(iq[: len(iq) // block * block]).reshape(-1, block).mean(axis=1)
@@ -176,15 +313,6 @@ def read(iq: NDArray[np.complex64], rate: int, mode: str) -> Iterator[tuple[floa
     starts, stops = edges[::2], edges[1::2]
     minutes = _msf_minutes(starts, stops) if mode == "msf60" else _dcf_minutes(starts, stops)
     check = "odd parity" if mode == "msf60" else "even parity"
-    previous = None
-    sent = False
     for first, value in minutes:
-        if previous is not None and value is not None:
-            earlier, old = previous
-            if abs(first - earlier - 60) <= _TOLERANCE and value.follows(old):
-                if not sent:
-                    yield earlier, check, old.fields(mode)
-                yield first, check, value.fields(mode)
-                previous, sent = (first, value), True
-                continue
-        previous, sent = (first, value) if value is not None else None, False
+        if value is not None:
+            yield first, check, value.fields(mode)
