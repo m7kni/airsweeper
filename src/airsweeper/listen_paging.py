@@ -4,6 +4,7 @@ import re
 import subprocess
 import tempfile
 from collections import defaultdict
+from contextlib import suppress
 from fractions import Fraction
 from functools import lru_cache
 
@@ -12,6 +13,7 @@ from scipy import ndimage, signal
 
 from airsweeper import listen_pages
 from airsweeper.channel import Channel
+from airsweeper.decoder_programs import find
 from airsweeper.detectors.paging import Flex, Pocsag, _Frequency, _repair, pocsag_idle_slots
 from airsweeper.diagnostics import decoder_env, run_program
 from airsweeper.listen_bursts import bounds, spans
@@ -645,10 +647,16 @@ def _place(items, anchors, clock_map):
                 item["at"] = float(np.interp(times[0], *clock_map)) if clock_map else times[0]
 
 
-def _read_clip(pcm, clock_map, executable):
-    """The viewer's separately configured FLEX_NEXT replay path."""
+def _read_external(pcm, clock_map, executable, *, stream=None, clip=False):
+    """Read checked pages from the configured FLEX_NEXT program, when available."""
     pages = defaultdict(list)
-    pad = np.zeros(AUDIO_RATE // 2, "<i2")
+    totals = defaultdict(lambda: [0, 0])
+    if stream is None:
+        pad = np.zeros(AUDIO_RATE // 2, "<i2")
+        source = {"input": np.r_[pad, pcm, pad].astype("<i2").tobytes()}
+    else:
+        stream.seek(0)
+        source = {"stdin": stream}
     try:
         result = run_program(
             [
@@ -663,12 +671,12 @@ def _read_clip(pcm, clock_map, executable):
                 "FLEX_NEXT",
                 "-",
             ],
-            input=np.r_[pad, pcm, pad].astype("<i2").tobytes(),
+            **source,
             executable=executable,
             env=decoder_env(),
             capture_output=True,
             check=True,
-            timeout=3,
+            timeout=3 if clip else 45 + len(pcm) // AUDIO_RATE,
         )
     except OSError, subprocess.SubprocessError:
         raise ReaderError("multimon-ng failed to read the channel") from None
@@ -678,6 +686,8 @@ def _read_clip(pcm, clock_map, executable):
     for line in result.stdout.decode("latin1").splitlines():
         if m := _STATS.match(line):
             baud, exact, one, two, bad = map(int, m.groups())
+            totals[baud][0] += exact + one + two
+            totals[baud][1] += bad
             group = pending.pop((line.split("|")[1], line.split("|")[2]), [])
             if not bad and exact + one + two == 88:
                 for item in group:
@@ -685,34 +695,69 @@ def _read_clip(pcm, clock_map, executable):
                     pages[baud].append(item)
         elif _FLEX.match(line) and line.startswith("FLEX_NEXT|"):
             item = page(line)
-            if "address" in item:
+            # Do not return opaque or protected payload types, even from a clean phase.
+            if "address" in item and item["type"] in (
+                "ALN",
+                "NUM",
+                "TON",
+                "SPN",
+                "INS",
+                "SIN",
+                "NNM",
+            ):
                 pending[line.split("|")[2], item["routing"]].append(item)
     if not pages:
-        return []
+        return pages, totals
     found = defaultdict(list)
-    for key, t, positive in _flex_times(pcm, len(pcm) / AUDIO_RATE):
-        found[key].append((t, positive))
-    # The tool reads either polarity. Mixed or ambiguous routes supply no text.
-    anchors = {key: [hits[0][0]] for key, hits in found.items() if len(hits) == 1 and hits[0][1]}
-    items = [item for group in pages.values() for item in group]
-    _place(items, anchors, clock_map)
-    return [item for item in items if "at" in item]
+    step = CHUNK_SECONDS * AUDIO_RATE
+    for start in range(0, len(pcm), step):
+        left = max(0, start - AUDIO_RATE // 10)
+        for key, t, positive in _flex_times(
+            pcm[left : start + step + AUDIO_RATE], (start + step - left) / AUDIO_RATE
+        ):
+            if t * AUDIO_RATE >= start - left:
+                found[key].append((t + left / AUDIO_RATE, positive))
+    # Viewer clips expose only text in the selected polarity. Batch reads
+    # can keep checked messages with ambiguous anchors, dated as a range.
+    anchors = {
+        key: [t for t, _ in hits]
+        for key, hits in found.items()
+        if not clip or (len(hits) == 1 and hits[0][1])
+    }
+    for items in pages.values():
+        _place(items, anchors, clock_map)
+        if clip:
+            items[:] = [item for item in items if "at" in item]
+    return pages, totals
 
 
 def _read(pcm, mode, clock_map=None):
     return _pocsag(pcm, clock_map) if mode == "pocsag" else _flex(pcm, clock_map)
 
 
-def _variants(iq, rate, mode):
+def _variants(iq, rate, mode, executable=None):
+    def checked(pcm, timing=None, stream=None):
+        native = _read(pcm, mode, clock_map=timing)
+        compatibility = None
+        if executable is not None:
+            # An incompatible optional executable cannot stop a native read.
+            with suppress(ReaderError):
+                compatibility = _read_external(pcm, timing, executable, stream=stream)
+        return native, compatibility
+
     clock_map = ([0.0], [0.0])
     if len(iq) <= rate * CHUNK_SECONDS:
         for fitted, fixed in _segments(iq, rate, clock_map):
-            yield _read(fitted, mode, clock_map=clock_map)
+            yield checked(fitted, clock_map)
             if fitted is not fixed and not np.array_equal(fitted, fixed):
-                yield _read(fixed, mode)
+                yield checked(fixed)
         return
     # Keep both clocks continuous across processing joins without holding all PCM in RAM.
+    # Share the same PCM with the optional program, without the acquisition padding in native.
     with tempfile.TemporaryFile() as fitted_file, tempfile.TemporaryFile() as fixed_file:
+        pad = bytes(AUDIO_RATE) if executable is not None else b""
+        for stream in (fitted_file, fixed_file):
+            stream.write(pad)
         distinct = False
         for fitted, fixed in _segments(iq, rate, clock_map):
             if not distinct and fitted is not fixed:
@@ -720,11 +765,12 @@ def _variants(iq, rate, mode):
             fitted_file.write(fitted)
             fixed_file.write(fixed)
         for stream in (fitted_file, fixed_file) if distinct else (fitted_file,):
-            count = stream.tell() // 2
+            count = (stream.tell() - len(pad)) // 2
             if count:
+                stream.write(pad)
                 stream.flush()
-                pcm = np.memmap(stream, dtype="<i2", mode="r", shape=(count,))
-                yield _read(pcm, mode, clock_map=clock_map if stream is fitted_file else None)
+                pcm = np.memmap(stream, dtype="<i2", mode="r", offset=len(pad), shape=(count,))
+                yield checked(pcm, clock_map if stream is fitted_file else None, stream)
 
 
 def _combine(choices, mode):
@@ -734,13 +780,17 @@ def _combine(choices, mode):
         for items in choices:
             groups = defaultdict(list)
             for item in items:
-                groups[item["routing"], item["at"]].append(item)
+                groups[item["routing"], item.get("at", -float("inf"))].append(item)
             for (route, _), group in groups.items():
                 phases[route].append(group)
         for groups in phases.values():
             times = []
-            for group in sorted(groups, key=lambda g: g[0]["at"]):
-                if not times or group[0]["at"] - times[-1][0][0]["at"] > 0.005:
+
+            def start(group):
+                return group[0].get("at", -float("inf"))
+
+            for group in sorted(groups, key=start):
+                if not times or start(group) > start(times[-1][0]) + 0.005:
                     times.append([])
                 times[-1].append(group)
             for copies in times:
@@ -775,9 +825,11 @@ def flex_clip_text(iq: np.ndarray, rate: int, executable: str) -> tuple[str, ...
     clock_map = ([0.0], [0.0])
     variants = []
     for fitted, fixed in _segments(iq, rate, clock_map):
-        variants.append(_read_clip(fitted, clock_map, executable))
-        if fitted is not fixed and not np.array_equal(fitted, fixed):
-            variants.append(_read_clip(fixed, None, executable))
+        for pcm, timing in ((fitted, clock_map), (fixed, None)):
+            if timing is None and (fitted is fixed or np.array_equal(fitted, fixed)):
+                continue
+            pages, _ = _read_external(pcm, timing, executable, clip=True)
+            variants.append([item for items in pages.values() for item in items])
     pages = sorted(_combine(variants, "flex"), key=lambda item: item["at"])
     return tuple(
         item["text"].replace("\0", "\ufffd")
@@ -855,13 +907,14 @@ def _locate(iq, rate, mode, owned):
         # FLEX also needs the other routes to reconcile its continuous pass.
         first, stop = owned
         cuts = [(a, b) for a, b in cuts if b >= first and a < stop]
-    rows, stats = _read_cuts(iq, rate, mode, cuts)
+    executable = find("multimon-ng") if mode == "flex" else None
+    rows, legacy, stats = _read_cuts(iq, rate, mode, cuts, executable)
     if mode == "flex":
         # Keep a continuous pass in case the burst finder splits one frame.
         # Track the frame time as well as its route: the route eventually repeats.
         whole = bounds(iq, rate)
         if cuts != [whole] and whole[1] - whole[0] >= rate:
-            stream, totals = _read_cuts(iq, rate, mode, [whole])
+            stream, old_stream, totals = _read_cuts(iq, rate, mode, [whole], executable)
             rows = [
                 (item.pop("at"), item.pop("_check"), item)
                 for item in _combine(
@@ -872,7 +925,12 @@ def _locate(iq, rate, mode, owned):
                     "flex",
                 )
             ]
+            # Preserve the compatibility reader's continuity across phases and its
+            # existing route/window semantics, independent of the native merge.
+            routes = {item["routing"] for _, _, item in legacy}
+            legacy.extend(row for row in old_stream if row[2]["routing"] not in routes)
             stats = max(stats, totals, key=lambda pair: pair[0])
+        rows = _prefer_legacy(rows, legacy)
         named = defaultdict(list)
         for t, _, item in rows:
             named[item["routing"][:6]].append(t)
@@ -883,6 +941,34 @@ def _locate(iq, rate, mode, owned):
         )
         rows.sort(key=lambda row: row[0])
     return rows, stats
+
+
+def _prefer_legacy(native, legacy):
+    """Keep installed-reader results and fill gaps with independent native pages."""
+    if not legacy:
+        return native
+    by_route = defaultdict(list)
+    for at, _, fields in legacy:
+        by_route[fields["routing"]].append((at, fields))
+    kept = list(legacy)
+    for row in native:
+        at, check, fields = row
+        same_frame = [
+            old
+            for t, old in by_route.get(fields["routing"], ())
+            if old["time_basis"] == "frame" and abs(at - t) <= 0.005
+        ]
+        # A checked legacy phase had no erasure, so a competing native
+        # sampling choice cannot add damaged pages at that same frame.
+        if not check and same_frame:
+            continue
+        if any(
+            (old["address"], old["type"]) == (fields.get("address"), fields.get("type"))
+            for old in same_frame
+        ):
+            continue
+        kept.append(row)
+    return kept
 
 
 def _idle(iq, rate):
@@ -922,43 +1008,42 @@ def _idle(iq, rate):
             )
 
 
-def _read_cuts(iq, rate, mode, cuts):
-    rows = []
+def _read_cuts(iq, rate, mode, cuts, executable):
+    rows, legacy = [], []
     good = bad = 0
+    native_check = "BCH and parity" if mode == "pocsag" else "BCH and header checksums"
     for a, b in cuts:
         if mode == "flex" and b - a < rate:
             # One FLEX phase interleaves 88 words across 1.76 seconds.
             continue
-        variants = list(_variants(iq[a:b], rate, mode))
-        for speed in sorted(set().union(*(set(x) | set(y) for x, y in variants))):
-            valid, invalid = max((stats[speed] for _, stats in variants), key=lambda x: x[0])
+        fitted, compatible = [], []
+        for native, prior in _variants(iq[a:b], rate, mode, executable):
+            fitted.append(native)
+            if prior is not None:
+                compatible.append(prior)
+        both = fitted + compatible
+        for speed in sorted(set().union(*(set(x) | set(y) for x, y in both))):
+            # The same words from two clocks or programs are not independent evidence.
+            valid, invalid = max((stats[speed] for _, stats in both), key=lambda x: x[0])
             good += valid
             bad += invalid
-            choices = [pages[speed] for pages, _ in variants]
-
-            for item in _combine(choices, mode):
-                item = item.copy()
-                at = item.pop("at", None)
-                check = "BCH and parity" if mode == "pocsag" else "BCH and header checksums"
-                if "_reason" in item:
-                    check = None
-                if at is None or not 0 <= at < (b - a) / rate:
-                    rows.append(
-                        (
-                            a / rate,
-                            check,
-                            dict(item, time_window_s=(b - a) / rate, time_basis="range"),
+            for output, variants, kind in (
+                (rows, fitted, native_check),
+                (legacy, compatible, "multimon-ng BCH"),
+            ):
+                for item in _combine([pages[speed] for pages, _ in variants], mode):
+                    fields = item.copy()
+                    at = fields.pop("at", None)
+                    check = None if "_reason" in fields else kind
+                    duration = (b - a) / rate
+                    if at is None or not 0 <= at < duration:
+                        at, window, basis = 0, duration, "range"
+                    else:
+                        window, basis = (
+                            min(1.0, duration - at),
+                            "address" if mode == "pocsag" else "frame",
                         )
+                    output.append(
+                        (a / rate + at, check, dict(fields, time_window_s=window, time_basis=basis))
                     )
-                else:
-                    basis = "address" if mode == "pocsag" else "frame"
-                    rows.append(
-                        (
-                            a / rate + at,
-                            check,
-                            dict(
-                                item, time_window_s=min(1.0, (b - a) / rate - at), time_basis=basis
-                            ),
-                        )
-                    )
-    return rows, (good, bad)
+    return rows, legacy, (good, bad)

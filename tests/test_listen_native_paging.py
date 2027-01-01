@@ -15,6 +15,7 @@ from airsweeper.model import Candidate, Span
 from airsweeper.sigmf import Meta
 from airsweeper.synth import paging
 from airsweeper.synth.base import fm
+from airsweeper.synth.scene import mix
 
 RATE = paging.RATE
 MODES = {
@@ -132,15 +133,23 @@ def legacy_flex_signal():
     return np.pad(fm(np.concatenate(frames), RATE), RATE // 4)
 
 
-def test_flex_preserves_legacy_checked_pages(monkeypatch):
-    """Prove legacy compatibility when the pinned FLEX_NEXT launcher is supplied."""
+@pytest.fixture
+def installed_flex(monkeypatch):
     if not (executable := os.environ.get("AIRSWEEPER_TEST_FLEX")):
         pytest.skip("set AIRSWEEPER_TEST_FLEX to the FLEX_NEXT launcher for this proof")
     path = Path(executable)
     assert path.is_absolute() and path.name == "multimon-ng" and path.is_file()
     monkeypatch.setenv("PATH", str(path.parent))
     monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(path.parent))
-    rows, counts = listen_paging.read(legacy_flex_signal(), RATE, "flex")
+
+
+@pytest.mark.parametrize("lead", [0, 28])
+def test_flex_preserves_legacy_checked_pages(installed_flex, lead):
+    """A multipart crossing the DSP chunk must reach one uninterrupted decoder."""
+    wave = legacy_flex_signal()
+    if lead:
+        wave = np.r_[mix([], 0, RATE, lead, np.random.default_rng(4), noise_rms=0.01), wave]
+    rows, counts = listen_paging.read(wave, RATE, "flex")
     actual = [(data.get("address"), data.get("text")) for _, check, data in rows if check]
     assert ("0002101258", "LONG SAMPLE") in actual, "checked long FLEX page was lost"
     assert actual == [
@@ -148,13 +157,31 @@ def test_flex_preserves_legacy_checked_pages(monkeypatch):
         ("0000000041", "PART ONE "),
         ("0000000041", "PART ONE PART TWO"),
     ], "checked multipart FLEX page was lost"
-    assert [t for t, _, _ in rows] == pytest.approx([0.28, 2.155, 4.03], abs=0.001)
+    assert [t - lead for t, _, _ in rows] == pytest.approx([0.28, 2.155, 4.03], abs=0.001)
     assert all(
         check == "multimon-ng BCH" and data["time_basis"] == "frame" for _, check, data in rows
     )
+    assert rows[0][2]["service"] == "L" and rows[2][2]["flags"].endswith(".SIG+")
     assert counts == (264, 0)
-    extended, _ = listen_paging.read_with_partials(legacy_flex_signal(), RATE, "flex")
+    extended, _ = listen_paging.read_with_partials(wave, RATE, "flex")
     assert extended == rows
+
+
+def test_flex_legacy_corrections_and_native_tone_without_duplicate_pages(installed_flex):
+    rows, counts = listen_paging.read(_flex(0x78F3, damage=9, errors=2), RATE, "flex")
+    assert [(check, item["type"], item["text"]) for _, check, item in rows] == [
+        ("multimon-ng BCH", "ALN", "PHASE0 TAIL"),
+        ("multimon-ng BCH", "NUM", "1234"),
+        ("BCH and header checksums", "TON", ""),
+    ]
+    assert {(d["phase_corrected_words"], d["phase_corrected_bits"]) for _, _, d in rows} == {(1, 2)}
+    assert counts == (88, 0)
+
+
+def test_flex_legacy_tool_does_not_publish_opaque_payload(installed_flex):
+    rows, _ = listen_paging.read_with_partials(_flex(0x78F3, protected=True), RATE, "flex")
+    assert [(item["type"], item["text"]) for _, _, item in rows] == [("NUM", "1234"), ("TON", "")]
+    assert all(check is not None for _, check, _ in rows)
 
 
 def _capture(iq):

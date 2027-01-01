@@ -52,23 +52,35 @@ def test_paging_export(tmp_path, monkeypatch, mode, capsys):
     ]
     assert cli.main(args) != 0
     assert not db.exists()
+    exports = []
     for _ in range(2):
         assert cli.main([*args, "--save-data"]) == 0
-    with closing(sqlite3.connect(db)) as conn:
-        rows = conn.execute("select fields from messages where passed=1").fetchall()
-    items = [json.loads(fields) for (fields,) in rows]
-    marked = [item for item in items if (item["decoded"].get("text") or "").startswith(paging.TEXT)]
-    assert marked
-    for item in marked:
+        with closing(sqlite3.connect(db)) as conn:
+            exports.append(
+                conn.execute(
+                    "select event_key,fields from messages where passed=1 order by event_key"
+                ).fetchall()
+            )
+    assert [key for key, _ in exports[0]] == [key for key, _ in exports[1]]
+    items = [json.loads(fields) for _, fields in exports[0]]
+    assert any((item["decoded"].get("text") or "").startswith(paging.TEXT) for item in items)
+    output = capsys.readouterr()
+    for item in items:
         assert item["decoder"] == "listen_paging" and item["decoder_version"] == 6
-        assert item["decoded"]["time_basis"] == ("frame" if mode == "flex" else "address")
-        assert item["sample_offset"] > 0
-    assert paging.TEXT not in str(capsys.readouterr())
+        fields = item["decoded"]
+        assert fields["time_basis"] == ("frame" if mode == "flex" else "address")
+        assert 0 < item["sample_offset"] < iq.size and 0 < fields["time_window_s"] <= 1
+        text = (fields.get("text") or "").split("<NUL>")[0].strip()
+        if len(text) > 6:
+            assert text not in output.out and text not in output.err
+        if len(address := str(fields.get("address", ""))) > 6:
+            assert address not in output.out and address not in output.err
 
 
 @pytest.mark.parametrize("mode", ["pocsag", "flex"])
 def test_pager_noise_never_yields_a_page(tmp_path, monkeypatch, mode):
     monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
     x = mix([], 0, 48000, 2, np.random.default_rng(9))
     assert listen_paging.read_with_partials(x, 48000, mode) == ([], (0, 0))
 
@@ -519,27 +531,28 @@ def test_only_real_gap_splits_two_carriers(paging_gate, seconds):
     assert seconds + 0.95 < last[0] / rate <= seconds + 1
 
 
-def test_flex_restart_keeps_whole_and_burst_phases(monkeypatch):
+def test_flex_continuous_pass_recovers_split_phase_without_duplicating_the_next(
+    tmp_path, monkeypatch
+):
+    from airsweeper.listen_bursts import spans
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
     rate = paging.RATE
-    iq = np.full(10 * rate, 0.02, np.complex64)
-    iq[rate : 3 * rate] = 1
-
-    def read_cuts(iq, rate, mode, cuts):
-        # A cut can lose phase B. Only the local gain recovers C.
-        full = cuts == [(0, len(iq))]
-        phases = "AB" if full else "AC"
-        return [
-            (1.02, "BCH", {"routing": f"01.001.{phase}", "phase_corrected_bits": 0})
-            for phase in phases
-        ], (176, 0)
-
-    monkeypatch.setattr(listen_paging, "_read_cuts", read_cuts)
+    wave = fm(paging._flex_frame(np.random.default_rng(11), 0x78F3, 1, 2), rate)
+    iq = mix([], 0, rate, 5.1, np.random.default_rng(44), noise_rms=0.02)
+    # A dropout in the first frame's filler splits the carrier without
+    # erasing the message words or tail. The next frame repeats the route.
+    clipped = wave.copy()
+    clipped[round(0.65 * rate) : round(0.8 * rate)] = 0
+    for at, burst in [(rate // 4, clipped), (3 * rate, wave)]:
+        iq[at : at + len(burst)] += burst
+    cuts = list(spans(iq, rate, paging=True))
+    assert len(cuts) == 3 and all(0 <= a < b <= iq.size for a, b in cuts)
     rows, _ = listen_paging.read(iq, rate, "flex")
-    assert sorted(item["routing"] for _, check, item in rows if check) == [
-        "01.001.A",
-        "01.001.B",
-        "01.001.C",
-    ]
+    assert [item["text"] for _, _, item in rows] == [paging.TEXT] * 2
+    assert [t for t, _, _ in rows] == pytest.approx([0.28, 3.03], abs=0.001)
+    assert all(check and item["time_basis"] == "frame" for _, check, item in rows)
 
 
 def _page_rows(*blocks):
