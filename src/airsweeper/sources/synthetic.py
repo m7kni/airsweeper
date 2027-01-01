@@ -10,6 +10,7 @@ import numpy as np
 
 from airsweeper.sources.base import Capture, RadioInfo
 from airsweeper.sources.session import SessionConfig, SourceSession
+from airsweeper.sources.stay import Stay
 from airsweeper.sources.synthetic_session import SyntheticStream
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator, gfsk, random_bits
@@ -99,6 +100,8 @@ def _around(group: list[tuple[float, float]]) -> tuple[float, float]:
 
 
 class Synthetic:
+    stays = True
+
     def __init__(self, stream: SyntheticStream | None = None) -> None:
         self._stream = stream or SyntheticStream(113_600_000)
         self._session: SourceSession | None = None
@@ -113,7 +116,14 @@ class Synthetic:
         return RadioInfo("synthetic", 24_000_000, 1_766_000_000, (RATE,), 0.83, (0.0,), "ci16_le")
 
     def capture(
-        self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
+        self,
+        centre_hz: int,
+        rate_hz: int,
+        seconds: float,
+        gain: float,
+        path: Path,
+        *,
+        stay: Stay | None = None,
     ) -> Capture:
         start = datetime.now(UTC)
         half = 0.42 * rate_hz
@@ -124,7 +134,7 @@ class Synthetic:
         ]
         rng = np.random.default_rng(centre_hz % 2**32)
         done = 0
-        with path.open("wb") as out:
+        with stay or path.open("wb") as out:
             while done < round(seconds * rate_hz):  # in pieces, to keep memory small
                 length = min(12.0, seconds - done / rate_hz)
                 iq = mix(placed, centre_hz, rate_hz, length, rng)
