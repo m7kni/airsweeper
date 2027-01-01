@@ -279,7 +279,7 @@ def test_dvb_t2_low_rate_multiplex_reads_through_planned_channel(tmp_path, width
     width = round(width_mhz * 1_000_000)
     ratio = Fraction(rate / dvbt2_l1._RATES[width_mhz]).limit_denominator(4096)
     iq = resample_poly(t2_signal(post=1), ratio.numerator, ratio.denominator).astype(np.complex64)
-    meta = write_scene(tmp_path, "t2", iq, hz, rate)
+    meta = write_scene(tmp_path, "t2", iq, hz, rate, usable_hz=rate)
     channels = planner._channels(
         meta,
         [("dvb-t2", hz, width, False, set(), False)],
