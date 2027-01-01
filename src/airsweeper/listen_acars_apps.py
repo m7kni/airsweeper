@@ -160,12 +160,22 @@ def adsc_fix(envelope):
 
 def application(item, *, optional=False):
     """Read only the accepted application node, never the helper's echoed input."""
+    decoded, _ = _application(item, optional=optional)
+    return decoded
+
+
+def packet_application(item):
+    """Return accepted fields and whether the helper identified an opaque OHMA envelope."""
+    return _application(item, optional=True)
+
+
+def _application(item, *, optional):
     hint = application_hint(item)
     text = item.get("text", "")
     if not hint or item.get("more") or not text.isascii() or not text.isprintable():
-        return None
+        return None, False
     if optional and not decoder_programs.find("decode_acars_apps"):
-        return None
+        return None, False
     direction = "d" if item["direction"] == "downlink" else "u"
     try:
         raw = run(
@@ -175,7 +185,7 @@ def application(item, *, optional=False):
         if echo != text.encode() or not separator:
             raise ReaderError("invalid libacars output")
         if not payload.strip():
-            return None
+            return None, False
         try:
             tree = json.loads(payload, parse_float=_finite, parse_constant=_finite)
         except ValueError, RecursionError:
@@ -184,25 +194,25 @@ def application(item, *, optional=False):
             raise ReaderError("invalid libacars JSON")
     except ReaderError:
         if optional:
-            return None  # An unavailable application helper cannot invalidate a checked link.
+            return None, False  # An unavailable helper cannot invalidate a checked link.
         raise
     app = _fields(tree, hint)
     if hint == "arinc622" and app.get("crc_ok") is True:
         for key in ("adsc", "cpdlc"):
             if _fields(app, key).get("err") is False:
-                return {"application": key, hint: app}
+                return {"application": key, hint: app}, False
     elif hint == "miam" and app and (miam := _miam(app)):
-        return {"application": "miam", hint: miam}
-    elif (
-        hint == "ohma"
-        and type(app.get("err")) is int
-        and app["err"] == 0
-        and not app.keys()
-        & {"sym_key", "iv", "signature", "encrypted", "protected", "octet_string"}
-        and not app.get("msg_seq")
-        and not app.get("msg_total")
-        and isinstance(app.get("version"), str)
-        and isinstance(app.get("text"), str)
-    ):
-        return {"application": "ohma", hint: app}
-    return None
+        return {"application": "miam", hint: miam}, False
+    elif hint == "ohma":
+        if app.keys() & {"sym_key", "iv", "signature", "encrypted", "protected", "octet_string"}:
+            return None, True
+        if (
+            type(app.get("err")) is int
+            and app["err"] == 0
+            and not app.get("msg_seq")
+            and not app.get("msg_total")
+            and isinstance(app.get("version"), str)
+            and isinstance(app.get("text"), str)
+        ):
+            return {"application": "ohma", hint: app}, False
+    return None, False

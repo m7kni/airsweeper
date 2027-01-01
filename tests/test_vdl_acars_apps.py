@@ -285,10 +285,17 @@ def test_miam_nested_helper_body(tmp_path, monkeypatch, mode, variant, app_metad
     ((kind, row),), _ = _harvest(iq, mode)
     fields = row["decoded"]
     assert kind == "messages" and row["passed"]
-    assert not {"text", "frame_hex"} & fields.keys()
     if damaged:
         assert "miam" not in fields and "application" not in fields, "failed MIAM report retained"
+        # A failed application leaves only the original checked link report.
+        assert fields["text"] == text
+        assert all(value not in json.dumps(fields) for value in body.values())
+        if mode == "acars":
+            assert fields["frame_hex"] == _embedded(text, label="MA")[12:-1].hex()
+        else:
+            assert "frame_hex" not in fields
     else:
+        assert not {"text", "frame_hex"} & fields.keys()
         core = fields["miam"]["single_transfer"]["miam_core"]
         assert "message" not in core["data"][variant], "MIAM body retained"
         assert core == {**pdu, "data": metadata}

@@ -12,7 +12,7 @@ from scipy import ndimage, signal
 from airsweeper.detectors import aviation as air
 
 NAME = "listen_acars"
-VERSION = 5
+VERSION = 6
 MODES = ("acars",)
 COUNTED_MODES = frozenset(MODES)
 CHECK = "ARINC 618 odd parity and CRC-16/KERMIT"
@@ -118,10 +118,11 @@ def enrich(item, check, mode):
     """Attach checked application fields without relying on the optional helper."""
     from airsweeper import listen_acars_apps
 
-    app = listen_acars_apps.application(item, optional=True)
-    # OHMA and MIAM can carry opaque data. Keep the accepted application
-    # fields, not the encoded envelope or its complete replay bytes.
-    if listen_acars_apps.application_hint(item) in ("ohma", "miam"):
+    app, opaque = listen_acars_apps.packet_application(item)
+    # A hint alone does not replace a checked link report. Accepted OHMA and
+    # MIAM results replace the envelope; positively identified opaque OHMA
+    # still withholds its source bytes without adding any application fields.
+    if opaque or (app and app["application"] in ("ohma", "miam")):
         for key in ("text", "frame_hex", "layout"):
             item.pop(key, None)
     if app is None:
