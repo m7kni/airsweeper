@@ -35,7 +35,7 @@ def _wire(frame):
         if pn & 1:
             for j in range(at, at + 4):
                 octets[j] ^= 255
-        pn = (pn >> 1) | (((pn & 0x8D).bit_count() % 2) << 7)
+        pn = (pn >> 1) | (((pn & 0x1D).bit_count() % 2) << 7)
     bits = np.unpackbits(np.frombuffer(octets, dtype="u1"), bitorder="little")
     coded = []
     shift = 0
@@ -84,13 +84,10 @@ def test_weak_inmarsat_without_satdump_lock(tmp_path, monkeypatch, seed):
     _satdump(tmp_path, monkeypatch)
     rows = list(listen_space.read(_iq(seed, _bulletin() + _egc()), RATE, MODE))
     assert rows, "weak STD-C public broadcast was not recovered"
-    assert [(check, row["variant"]) for _, check, row in rows] == [
-        (None, "bulletin"),
-        (None, "SafetyNET"),
-    ]
-    bulletin, egc = [row for _, _, row in rows]
-    assert bulletin["frame"] == 42 and bulletin["services"] == 258
-    assert egc["service"] == 0x31 and egc["priority"] == 1
-    for _, _, row in rows:
-        assert row["certainty"] == "measured" and row["wire_check"] == "Fletcher-16"
-        assert not {"frame_hex", "address_hex", "text", "content", "payload"} & row.keys()
+    ((delay, check, row),) = rows
+    assert delay == pytest.approx(419 / 1200 + 7 / RATE, abs=0.002)
+    assert check is None and row["variant"] == "bulletin"
+    assert row["frame"] == 42 and row["services"] == 258
+    assert row["safetynet"] == [{"service": 0x31, "priority": 1}]
+    assert row["certainty"] == "measured" and row["wire_check"] == "Fletcher-16"
+    assert not {"frame_hex", "address_hex", "text", "content", "payload"} & row.keys()
