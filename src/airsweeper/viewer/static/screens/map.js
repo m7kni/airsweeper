@@ -10,7 +10,7 @@ import { schemeName } from "../core/names.js";
 import { anchor, button, field, tabs } from "../core/parts.js";
 import { describe, question } from "../core/results.js";
 import { openItem, rememberFilters } from "../core/router.js";
-import { singleKeysEnabled } from "../core/shortcuts.js";
+import { MAP_KEYS, singleKeysEnabled } from "../core/shortcuts.js";
 import { message } from "../core/states.js";
 import { full } from "../core/time.js";
 import { mapColours } from "./map/colours.js";
@@ -253,12 +253,12 @@ function grid(points, groups, selected, ctx, isolate, applyArea, signal) {
     onSeek?.(active);
     redraw();
   });
-  const tracks = button("Tracks (T)", () => {
+  const tracks = button(`Tracks (${MAP_KEYS.tracks.toUpperCase()})`, () => {
     trails = !trails;
     tracks.setAttribute("aria-pressed", trails);
     redraw();
   }, { cls: "small", pressed: true });
-  const labels = button("Labels (L)", () => {
+  const labels = button(`Labels (${MAP_KEYS.labels.toUpperCase()})`, () => {
     labels.setAttribute("aria-pressed", !layer.classList.toggle("hide-labels"));
   }, { cls: "small", pressed: true });
   function shortcut(e) {
@@ -266,10 +266,10 @@ function grid(points, groups, selected, ctx, isolate, applyArea, signal) {
         e.ctrlKey || e.metaKey || e.altKey || e.repeat ||
         e.target.closest("input,select,textarea,[contenteditable],dialog,aside[aria-label='Details']")) return;
     const key = e.key.toLowerCase();
-    if (key === "t") tracks.click();
-    else if (key === "l") labels.click();
-    else if (key === "h") reset();
-    else if (key === "i") {
+    if (key === MAP_KEYS.tracks) tracks.click();
+    else if (key === MAP_KEYS.labels) labels.click();
+    else if (key === MAP_KEYS.fit) reset();
+    else if (key === MAP_KEYS.isolate) {
       const target = visible.find((m) => m.node === e.target || m.node.matches(":hover")) || visible.find((m) => m.p.station);
       if (selected || target?.p.station) isolate(selected ? "" : target.p.station.id);
     } else return;
@@ -277,7 +277,7 @@ function grid(points, groups, selected, ctx, isolate, applyArea, signal) {
   }
   // T normally tags the open item. Reserve it only on a map without Details.
   document.addEventListener("keydown", (e) => {
-    if (e.key.toLowerCase() === "t") shortcut(e);
+    if (e.key.toLowerCase() === MAP_KEYS.tracks) shortcut(e);
   }, { capture: true, signal });
   document.addEventListener("keydown", shortcut, { signal });
   const zoomers = h("div", { class: "map-zoom", role: "group", "aria-label": "Map view" },

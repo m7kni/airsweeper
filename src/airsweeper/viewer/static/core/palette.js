@@ -4,6 +4,7 @@ import { get } from "./api.js";
 import { inform } from "./dialog.js";
 import { $, h } from "./dom.js";
 import { anchor, button } from "./parts.js";
+import { PALETTE_KEY } from "./shortcuts.js";
 import { full, ZONES, zone } from "./time.js";
 
 function frequencies(text) {
@@ -107,7 +108,7 @@ export function startPalette(menu) {
   const screens = menu.flatMap(([, items]) => items.map(([screen, label, , tab]) => [label, link(screen, { tab })]));
   screens.push(...["devices", "packets", "measure", "compare", "unusual", "rules"].map((name) => [name[0].toUpperCase() + name.slice(1), link(name)]));
   document.addEventListener("keydown", (event) => {
-    if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k" ||
+    if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== PALETTE_KEY ||
       event.defaultPrevented || event.isComposing || $("dialog[open]")) return;
     event.preventDefault();
     show(screens);
