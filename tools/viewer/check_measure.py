@@ -86,6 +86,23 @@ def _direct_picker(page: Page, viewer: Viewer, rec: str, keyboard: bool) -> None
         ).to_have_value(str(start))
 
 
+def _tab(page: Page, viewer: Viewer, current: str, destination: str, keyboard: bool) -> None:
+    tabs = page.get_by_role("navigation", name="Workbench views")
+    expect(tabs, "Workbench navigation is missing").to_be_visible()
+    active = tabs.get_by_role("link").and_(tabs.locator('[aria-current="page"]'))
+    expect(active).to_have_text(current)
+    target = tabs.get_by_role("link", name=destination, exact=True)
+    if keyboard:
+        viewer.tab_to(page, target)
+        page.keyboard.press("Enter")
+    else:
+        target.click()
+    expect(active).to_have_text(destination)
+    expect(page.locator("#side").get_by_role("link", name="Workbench")).to_have_attribute(
+        "aria-current", "page"
+    )
+
+
 def _keys(page: Page, viewer: Viewer, rec: str, key: str) -> None:
     page.goto(f"{viewer.url}#/workbench?key={key}&recording={rec}&first={FIRST}&samples=1920")
     target = page.get_by_role("link", name="Measure this range")
@@ -384,6 +401,19 @@ def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
 
             def first(other: Page, env: Viewer) -> None:
                 _direct_picker(other, env, rec, keyboard)
+                tool = "Measure" if keyboard else "Compare"
+                # A clip address is local to its tool. The Spectrum tab must open the
+                # recording chooser, not reuse that tool's clip, cursors or comparison side.
+                _tab(other, env, tool, "Spectrum", keyboard)
+                expect(other).to_have_url(f"{env.url}#/workbench")
+                expect(other.get_by_role("heading", name="Signal workbench")).to_be_visible()
+                _tab(other, env, "Spectrum", "Bookmarks", keyboard)
+                expect(other).to_have_url(f"{env.url}#/bookmarks")
+                expect(
+                    other.get_by_role("status").filter(has_text="No saved bookmarks")
+                ).to_be_visible()
+                _tab(other, env, "Bookmarks", tool, keyboard)
+                expect(other.get_by_role("heading", name="Choose retained clips")).to_be_visible()
                 if keyboard:
                     key = bench.keys[f"{CENTRE} 30"]
                     other.goto(f"{env.url}#/measure?key={key}&recording={rec}")
@@ -403,6 +433,19 @@ def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
                 a = other.get_by_role("region", name="Signal A")
                 expect(a.get_by_label("Symbols")).to_have_value("16" if keyboard else "13")
                 other.reload()
+                expect(a.get_by_label("Symbols")).to_have_value("16" if keyboard else "13")
+                tool = "Measure" if keyboard else "Compare"
+                _tab(other, env, tool, "Bookmarks", keyboard)
+                expect(other).to_have_url(f"{env.url}#/bookmarks")
+                saved = other.get_by_role("list", name="Saved bookmarks").get_by_role(
+                    "link", name="Alternating levels" if keyboard else "Two carriers"
+                )
+                if keyboard:
+                    env.tab_to(other, saved)
+                    other.keyboard.press("Enter")
+                else:
+                    saved.click()
+                expect(other).to_have_url(links[0])
                 expect(a.get_by_label("Symbols")).to_have_value("16" if keyboard else "13")
                 for i, side in enumerate(
                     [a] if keyboard else [a, other.get_by_role("region", name="Signal B")]

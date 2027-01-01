@@ -178,6 +178,10 @@ def test_bookmark_after_reprocessing(bench: Bench) -> None:
         "at": previous["at"],
     }
     assert previous["at"] <= latest["at"] and rest["after"] is None
+    first_page = client.get(path, params={"limit": 1})
+    head = client.head(path, params={"limit": 1})
+    assert head.status_code == 200 and not head.content
+    assert head.headers["content-length"] == first_page.headers["content-length"]
     assert client.get(path, params={"after": "not-a-cursor"}).status_code == 400
     bench.load(message(20.05), version="2")
     bench.world.run(items.relink)
