@@ -423,6 +423,25 @@ def rds_with_checks(
     return rows, (passed, failed)
 
 
+def _packet_position(row: dict, format_: str, coordinates: dict) -> dict:
+    fields = row["decoded"]
+    return dict(
+        row,
+        format=format_,
+        latitude=coordinates["latitude"],
+        longitude=coordinates["longitude"],
+        **{
+            name: fields[key]
+            for name, key in (
+                ("altitude", "altitude_m"),
+                ("speed", "speed_kmh"),
+                ("course", "course_deg"),
+            )
+            if key in fields
+        },
+    )
+
+
 def decode_channel(
     cut: Cut,
     hz: int,
@@ -525,7 +544,7 @@ def decode_channel(
                 "decoder": name,
                 "decoder_version": str(version),
             }
-            if mode == "ramses2" and "partial_decode" in fields:
+            if "partial_decode" in fields:
                 # Keep the channel's provenance and separate same-sample reports.
                 sample = row["sample_offset"]
                 row["event_index"] = partials.get(sample, 0)
@@ -564,17 +583,7 @@ def decode_channel(
                     )
                     and "latitude" in fields
                 ):
-                    batch.positions.append(
-                        dict(
-                            row,
-                            format=mode,
-                            latitude=fields["latitude"],
-                            longitude=fields["longitude"],
-                            **(
-                                {"altitude": fields["altitude_m"]} if "altitude_m" in fields else {}
-                            ),
-                        )
-                    )
+                    positions.append(_packet_position(row, mode, fields))
                 else:
                     batch.messages.append(row)
             else:
@@ -728,14 +737,7 @@ def decode_channel(
                 and packet_mode in ("ax25", "il2p", "fx25")
                 and "latitude" in (report := fields.get("report", {}))
             ):
-                positions.append(
-                    dict(
-                        row,
-                        format="aprs",
-                        latitude=report["latitude"],
-                        longitude=report["longitude"],
-                    )
-                )
+                positions.append(_packet_position(row, "aprs", report))
                 continue
             if (
                 mode in ("acars", "dsc-vhf", "dsc-mf")
@@ -743,11 +745,7 @@ def decode_channel(
                 and fields.get("position_format") == mode
             ):
                 # A position also writes its parent message. Keep the full block once.
-                positions.append(
-                    dict(
-                        row, format=mode, latitude=fields["latitude"], longitude=fields["longitude"]
-                    )
-                )
+                positions.append(_packet_position(row, mode, fields))
             else:
                 batch.messages.append(row)
         return batch
