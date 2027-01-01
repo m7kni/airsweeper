@@ -66,7 +66,8 @@ def test_weak_inmarsat_scan_plans_measured_channel(tmp_path, capsys, raised):
     if raised:
         placements = [Placement(STD_C, CHANNEL, 4.5), RAISED]
     else:
-        placements = [Placement(STD_C, CHANNEL, -3.5)]
+        # Centred between coarse survey bins, with no observation from the normal search.
+        placements = [Placement(STD_C, CHANNEL, -4.0)]
     folder, rows = _scan(tmp_path, placements, seed=71)
     assert rows, "normal scan did not name the weak Inmarsat-C channel"
     [(centre, width, certainty, inside)] = rows
