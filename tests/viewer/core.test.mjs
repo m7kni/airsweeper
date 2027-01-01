@@ -67,6 +67,11 @@ class Element extends EventTarget {
     node.parent = this.parent;
     this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, node);
   }
+  before(node) {
+    if (!this.parent) return;
+    node.parent = this.parent;
+    this.parent.children.splice(this.parent.children.indexOf(this), 0, node);
+  }
   contains(node) {
     return this === node || this.all().includes(node);
   }
@@ -83,6 +88,9 @@ class Element extends EventTarget {
   }
   getAttribute(name) {
     return this.attributes.get(name) ?? null;
+  }
+  getBoundingClientRect() {
+    return { top: 0, bottom: 10, left: 0, right: 10 };
   }
   get id() {
     return this.getAttribute("id") ?? "";
@@ -177,6 +185,7 @@ globalThis.ResizeObserver = class {
   disconnect() {}
 };
 Object.defineProperty(globalThis, "localStorage", { value: { getItem: () => null, setItem() {} } });
+globalThis.window = { innerHeight: 800 };
 
 const load = (path) => import(new URL(path, STATIC));
 const { change, link, parse } = await load("core/address.js");
@@ -189,6 +198,50 @@ const { button, field } = await load("core/parts.js");
 const { region } = await load("core/states.js");
 
 const settle = () => new Promise((done) => setTimeout(done));
+
+test("search autocomplete splits transcript_state comma lists and keeps quoted values whole", async (t) => {
+  const { completeQuery } = await load("core/search-complete.js");
+  const states = ["done", "no_speech", "failed", "waiting", "not_allowed"];
+  t.mock.method(globalThis, "fetch", async (path) => {
+    assert.equal(path, "/api/v1/search/fields");
+    return Response.json({ names: [], types: {}, exact: [], enums: { transcript_state: states } });
+  });
+  const view = h("div");
+  const box = h("input", { type: "search" });
+  view.append(box);
+  document.body.append(view);
+  const stop = new AbortController();
+  completeQuery(box, stop.signal);
+  const list = view.querySelectorAll("span").find((el) => el.getAttribute("role") === "listbox");
+  const ask = async (text, caret = text.length) => {
+    box.value = text;
+    box.selectionStart = box.selectionEnd = caret;
+    box.focus();
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    return { hidden: list.hidden, options: list.children.map((row) => row.textContent) };
+  };
+  try {
+    assert.deepEqual(await ask("transcript_state:done,f"), {
+      hidden: false, options: ["transcript_state:done,failed"],
+    });
+    assert.deepEqual(await ask("-transcript_state:done,f"), {
+      hidden: false, options: ["-transcript_state:done,failed"],
+    });
+    assert.deepEqual(await ask('transcript_state:"done,f"'), { hidden: true, options: [] });
+    assert.deepEqual(await ask("transcript_state:fa"), {
+      hidden: false, options: ["transcript_state:failed"],
+    });
+    assert.deepEqual(await ask("has:audio,au"), { hidden: true, options: [] });
+    assert.deepEqual(await ask("has:au"), { hidden: false, options: ["has:audio"] });
+    assert.deepEqual(await ask("transcript_state:done,"), {
+      hidden: false, options: states.map((state) => `transcript_state:done,${state}`),
+    });
+  } finally {
+    stop.abort();
+    view.remove();
+  }
+});
 
 test("a small complete waterfall level needs one paint per adjustment, including ragged edges", async (t) => {
   const { tileReader } = await load("core/waterfall.js");
