@@ -1030,23 +1030,25 @@ def voice(
     *,
     pcm: bool = False,
     decoder: Decoder | None = None,
+    calling_context: Channel | None = None,
 ) -> Iterator[Event]:
+    """Capture a voice batch, with a longer cut for checked calling frames if given."""
+
     def run():
-        return list(_voice(meta, channel, mode, folder, path, pcm=pcm, decoder=decoder)), None
+        rows = _voice(
+            meta,
+            channel,
+            mode,
+            folder,
+            path,
+            pcm=pcm,
+            decoder=decoder,
+            calling_context=calling_context,
+        )
+        return list(rows), None
 
-    rows, _ = checkpoint.capture(channel, ("voice", mode, pcm), run)
+    rows, _ = checkpoint.capture(channel, ("voice", mode, pcm), run, extra=calling_context)
     yield from rows
-
-
-def _fm_signalling(iq, cut, hz: int) -> Iterator[Event]:
-    """Keep clear checked fields and marked tone sequences, never raw frames."""
-    from airsweeper.listen import calling, tones
-
-    for row in calling.messages(iq, cut, hz):
-        row["decoded"].pop("frame_hex", None)
-        yield "messages", row
-    for row in tones.messages(iq, cut, hz, dtmf=False):
-        yield "messages", partial_event(row)
 
 
 def _listen_cut(meta: Meta, channel: Channel, path: Path):
@@ -1079,6 +1081,7 @@ def _voice(
     *,
     pcm: bool,
     decoder: Decoder | None,
+    calling_context: Channel | None,
 ) -> Iterator[Event]:
     """Share the standalone reader. Only publish clear calls after a complete batch."""
     from scipy.signal import resample_poly
@@ -1102,7 +1105,17 @@ def _voice(
     else:
         iq = resample_poly(channel.iq, up, down).astype(np.complex64, copy=False)
     if mode in {"nfm", FM_SIGNALLING}:
-        yield from _fm_signalling(iq, cut, hz)
+        from airsweeper.listen import calling, tones
+
+        call_iq, call_cut = iq, cut
+        if calling_context is not None:
+            call_iq = resample_poly(calling_context.iq, up, down).astype(np.complex64, copy=False)
+            call_cut = _listen_cut(meta, calling_context, path)
+        for row in calling.messages(call_iq, call_cut, hz):
+            row["decoded"].pop("frame_hex", None)
+            yield "messages", row
+        for row in tones.messages(iq, cut, hz, dtmf=False):
+            yield "messages", partial_event(row)
     if mode == FM_SIGNALLING:
         return
     root = folder / "audio"
@@ -1260,15 +1273,29 @@ def call_window(
             core.noise_power,
         )
 
-    # The signalling-only route has no audio to extend. Give its longest
-    # checked frame enough right context without changing NFM voice windows.
-    guard = 1.0
-    if mode == FM_SIGNALLING:
+    narrow = part(1)
+    calling_context = None
+    if mode in {"nfm", FM_SIGNALLING}:
         from airsweeper.calling import LOOKAHEAD
 
-        guard = LOOKAHEAD
-    narrow = part(guard)
-    batch = list(voice(meta, narrow, mode, folder, path, pcm=True, decoder=decoder))
+        longer = part(LOOKAHEAD)
+        if mode == FM_SIGNALLING:
+            narrow = longer
+        elif longer.iq.size > narrow.iq.size:
+            # Only checked calling frames get the extra samples on mixed NFM.
+            calling_context = longer
+    batch = list(
+        voice(
+            meta,
+            narrow,
+            mode,
+            folder,
+            path,
+            pcm=True,
+            decoder=decoder,
+            calling_context=calling_context,
+        )
+    )
     until = round(min(end, merged.times[-1].stop) * meta.rate_hz)
     if mode in {"nfm", FM_SIGNALLING}:
         from scipy.signal import resample_poly
