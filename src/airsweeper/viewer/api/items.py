@@ -32,7 +32,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from airsweeper.listen_metadata import unconfirmed_sensor
-from airsweeper.viewer import content, files, ids, refresh
+from airsweeper.viewer import content, ids, refresh
 from airsweeper.viewer.api.changes import tables
 from airsweeper.viewer.api.pictures import availability as picture_state
 from airsweeper.viewer.api.signal import _signals
@@ -732,18 +732,10 @@ def _texts(item: _Item) -> Iterator[dict[str, Any]]:
 
 
 def transcript_barred(row: dict[str, Any], protocol: str | None) -> bool:
-    """Keep protected calls and historical digital calls without a clear verdict out of speech."""
-    if row["encrypted"] or row["restricted"]:
-        return True
-    # The import collapses unknown to false in the event column. Unlike digital
-    # readings, analogue readers leave the original verdict unset.
+    """Keep protected calls out of speech; missing encryption metadata is not protection."""
     fields = row["fields"]
-    verdict = fields.get("encrypted") if isinstance(fields, dict) else None
-    return bool(
-        row["historical_reason"] is not None
-        and verdict is not False
-        and not (verdict is None and protocol in files.ANALOGUE)
-    )
+    marked = isinstance(fields, dict) and fields.get("encrypted") is True
+    return bool(row["encrypted"] or row["restricted"] or marked)
 
 
 def transcript_metadata(row: dict[str, Any], reading: dict[str, Any]) -> dict[str, Any]:

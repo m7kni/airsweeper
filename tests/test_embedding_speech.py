@@ -81,11 +81,8 @@ def test_refuse_whole_reading(text):
     assert not eligible(text)
 
 
-@pytest.mark.parametrize(
-    "fields",
-    [{"encrypted": None}, {"privacy": "unknown"}, {"decoded": {"encrypted": None}}],
-)
-def test_unknown_privacy_needs_legible_sentences(fields):
+def test_unknown_privacy_needs_legible_sentences():
+    fields = {"privacy": "unknown"}
     assert eligible("Please move the vehicle", **fields)
     assert eligible("Turn left now. Stop at the gate.", **fields)
     for text in (

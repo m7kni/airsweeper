@@ -11,7 +11,7 @@ from airsweeper.viewer.db import Database
 STEP = "text-coverage"  # after search in the refresh order
 # Bump the projection name when passage eligibility changes. The worker then
 # revisits unchanged recordings without rebuilding the word or field indexes.
-PASSAGES = "meaning-passages-v2"
+PASSAGES = "meaning-passages-v3"
 MODELS = "coverage-models"
 # Join the load stamps as a set. Looking up a stamp in the materialised list
 # separately for each edit multiplies the edit count by the recording count.

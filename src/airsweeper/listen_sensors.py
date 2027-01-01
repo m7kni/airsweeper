@@ -4,6 +4,7 @@ The pulse layouts follow rtl_433 src/devices/nexus.c, infactory.c and
 eurochron.c. Timing tolerances and receiver bandwidths are local choices.
 """
 
+import inspect
 import json
 import subprocess
 from bisect import bisect_right
@@ -21,7 +22,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.listen_srd import frames
 
 NAME = "listen_sensors"
-VERSION = 14
+VERSION = 15
 MODES = ("toyota-tpms", "sensor-rtl433", "tyre-rtl433", "telemetry-crc8", "eurochron")
 UNITS = {
     "C": "°C",
@@ -47,6 +48,28 @@ UNITS = {
     "A": "A",
     "mA": "mA",
     "s": "s",
+    "kW": "kW",
+    "m3": "m³",
+    "L": "L",
+    "mm_h": "mm/h",
+    "in_h": "in/h",
+    "mi_h": "mi/h",
+    "m3_h": "m³/h",
+    "cm": "cm",
+    "ppm": "ppm",
+    "ppb": "ppb",
+    "pct": "%",
+    "km": "km",
+    "mi": "mi",
+    "psi": "psi",
+    "mbar": "mbar",
+    "inHg": "inHg",
+    "mmHg": "mmHg",
+    "dB": "dB",
+    "dBm": "dBm",
+    "kHz": "kHz",
+    "MHz": "MHz",
+    "ug_m3": "µg/m³",
 }
 _FIELD_UNITS = {
     "humidity": "%",
@@ -56,22 +79,48 @@ _FIELD_UNITS = {
     "battery_pct": "%",
     "co2_ppm": "ppm",
     "pm2_5_ug_m3": "µg/m³",
+    "pm1_ug_m3": "µg/m³",
+    "pm4_ug_m3": "µg/m³",
+    "pm10_ug_m3": "µg/m³",
     "depth_cm": "cm",
     "distance_cm": "cm",
     "lux": UNITS["lux"],
     "consumption": "count",  # A meter register, not necessarily energy or volume.
     "flow_l_min": "L/min",
     "strike_count": "count",
+    "strike_distance": "km",
+    "storm_dist_km": "km",
+    "uSv_h": "µSv/h",
 }
+_ID_KEYS = (
+    "id",
+    "device",
+    "device_id",
+    "sensor_id",
+    "unit",
+    "address",
+    "serial",
+    "uv_sensor_id",
+    "meter_id",
+    "transmitter_id",
+    "radio_id",
+    "remote_id",
+    "sid",
+    "house_code",
+)
+_CHECK_MICS = frozenset({"CRC", "CHECKSUM", "CRC/Checksum", "CHECKSUM/CRC", "DIGEST", "HASH"})
 
 
 def typed(event):
     result = dict(event)
     model = event["model"]
-    if "id" in event:
-        result["parties"] = [
-            {"scheme": "rtl433/" + model, "value": str(event["id"]), "role": "device"}
-        ]
+    parties = []
+    for key in _ID_KEYS:
+        value = event.get(key)
+        if type(value) in (str, int) and str(value).strip():
+            parties.append({"scheme": "rtl433/" + model, "value": str(value), "role": "device"})
+    if parties:
+        result["parties"] = parties
     measures = []
     for key, value in event.items():
         if type(value) not in (int, float):
@@ -85,12 +134,41 @@ def typed(event):
     return result
 
 
-def external(iq, rate, model=None):
+def _partial_fields(event):
+    """Keep clear readings for a marked partial without promoting metadata."""
+    fields = {}
+    for key, value in event.items():
+        if key in sensors.RECEPTION or key in {
+            "parties",
+            "party",
+            "passed",
+            "check",
+            "checked",
+            "raw",
+            "file",
+            "image",
+            "mp3",
+        }:
+            continue
+        if key != "frame_hex" and key.endswith("_hex"):
+            continue
+        if isinstance(value, dict):
+            continue
+        if isinstance(value, (list, tuple)):
+            if any(isinstance(item, (dict, list, tuple)) for item in value):
+                continue
+            fields[key] = list(value)
+            continue
+        fields[key] = value
+    return fields
+
+
+def external(iq, rate, model=None, *, partials=False):
     if model in ("Toyota", "DeltaDore-X3D"):
         found = []
         empty = []
         for a, b in spans(iq, rate):
-            rows = list(_external(iq[a:b], rate, model))
+            rows = list(_external(iq[a:b], rate, model, partials=partials))
             if rows:
                 found.extend((a / rate + at, check, data) for at, check, data in rows)
             else:
@@ -102,14 +180,14 @@ def external(iq, rate, model=None):
         yield from sorted(found, key=lambda item: item[0])
         return
     if model is not None or rate >= 1_000_000 or len(iq) * 10 >= rate:
-        yield from _external(iq, rate, model)
+        yield from _external(iq, rate, model, partials=partials)
         return
     # A short capture can start inside the preamble. Padding and resampling
     # change the initial level and symbol clock. Check each pass separately
     # so two views of one packet can never supply a repetition.
-    primary = list(_external(iq, rate, model))
+    primary = list(_external(iq, rate, model, partials=partials))
     yield from primary
-    for at, check, data in _external(iq, rate, model, native=True):
+    for at, check, data in _external(iq, rate, model, native=True, partials=partials):
         if at >= len(iq) / rate:
             continue
         # The two block sizes can move rtl_433's reported time by a
@@ -147,9 +225,19 @@ def _disputed_tyres(events):
     return {n for group in readings.values() if len(set(group.values())) > 1 for n in group}
 
 
-def _corroborated(events, iq, rate, pad, disputed):
+def _needs_corroboration(event, *, repeated=False):
+    model = event["model"]
+    if repeated and model == "Eurochron-TH":
+        return False
+    row = sensors.table().get(model)
+    return model in _NEED_BURSTS or (row is not None and row[1] == 0)
+
+
+def _corroborated(events, iq, rate, pad, disputed, *, repeated=False):
     candidates = [
-        (n, e) for n, e in enumerate(events) if n not in disputed and e["model"] in _NEED_BURSTS
+        (n, e)
+        for n, e in enumerate(events)
+        if n not in disputed and _needs_corroboration(e, repeated=repeated)
     ]
     if not candidates:
         return set()
@@ -157,25 +245,38 @@ def _corroborated(events, iq, rate, pad, disputed):
     starts = [a for a, _ in cuts]
     reports = {}
     for n, event in candidates:
-        if event.get("id") in (None, "") or "time" not in event:
+        if "time" not in event:
             continue
+        ids = tuple(str(event[k]) for k in _ID_KEYS if event.get(k) not in (None, ""))
+        device = (event["model"], ids, event.get("mic"))
+        values = tuple(sorted((v["name"], v["value"]) for v in typed(event)["measurements"]))
+        if not values:
+            values = tuple(
+                sorted(
+                    (k, repr(v))
+                    for k, v in event.items()
+                    if k not in sensors.RECEPTION
+                    and k not in ("model", "mic")
+                    and k not in _ID_KEYS
+                )
+            )
+        key = (device, values)
         at = round(sensors._start(event) * rate) - pad
         i = bisect_right(starts, at) - 1
         if i < 0 or at >= cuts[i][1]:
             continue
-        device = (event["model"], str(event["id"]), event["mic"])
-        values = tuple(sorted((v["name"], v["value"]) for v in typed(event)["measurements"]))
-        reports.setdefault((device, values), {}).setdefault(i, []).append(n)
-    return {
+        reports.setdefault(key, {}).setdefault(i, []).append(n)
+    supported = {
         key
         for bursts in reports.values()
         if len(bursts) > 1
         for group in bursts.values()
         for key in group
     }
+    return supported
 
 
-def _external(iq, rate, model, *, native=False):
+def _external(iq, rate, model, *, native=False, partials=False):
     if len(iq) == 0 or not (peak := float(np.max(np.abs(iq)))):
         return
     repeated = model == "Eurochron-TH"
@@ -245,13 +346,19 @@ def _external(iq, rate, model, *, native=False):
         name = event.get("model")
         if not name or (model and name != model):
             continue
-        bits = sensors.table().get(name, ("", 0))[1]
+        row = sensors.table().get(name)
+        bits = row[1] if row is not None else 0
         mic = event.get("mic")
-        if not repeated and (
-            bits < 8
-            or mic not in ("CRC", "CHECKSUM", "CRC/Checksum", "CHECKSUM/CRC", "DIGEST", "HASH")
-        ):
-            continue
+        if not repeated:
+            if row is None:
+                if mic != "CRC":
+                    continue
+            elif bits == 0:
+                pass  # Corroboration or a marked partial decides what is kept.
+            elif bits == 4:
+                pass  # Some 4-bit decoders report CHECKSUM, PARITY or no mic.
+            elif bits < 8 or mic not in _CHECK_MICS:
+                continue
         if any(event.get(k) for k in ("encrypted", "protected")):
             continue
         tones = sensors._tones(event)
@@ -264,22 +371,32 @@ def _external(iq, rate, model, *, native=False):
         accepted.append(event)
     confirmed = sensors.confirmed(accepted)
     disputed = _disputed_tyres(confirmed)
-    supported = _corroborated(confirmed, iq, rate, pad, disputed)
+    supported = _corroborated(confirmed, iq, rate, pad, disputed, repeated=repeated)
     for n, event in enumerate(confirmed):
-        bits = sensors.table().get(event["model"], ("", 0))[1]
+        row = sensors.table().get(event["model"])
+        bits = row[1] if row is not None else 0
         mic = event.get("mic")
         delay = max(0.0, sensors._start(event) - pad / rate)
         # Receiver frequency is a synthetic reference, never a device field.
         fields = {k: v for k, v in event.items() if k not in sensors.RECEPTION}
+        if (
+            row is not None
+            and bits == 0
+            and _needs_corroboration(event, repeated=repeated)
+            and n not in supported
+        ):
+            if partials:
+                yield delay, None, partial_packet(_partial_fields(event), "no_check")
+            continue
         if n in disputed:
             fields["certainty"] = "disputed"
-        elif event["model"] in _NEED_BURSTS and n not in supported:
+        elif _needs_corroboration(event, repeated=repeated) and n not in supported:
             fields["certainty"] = "unconfirmed"
         else:
             fields = typed(fields)
         yield (
             delay,
-            "repetition only" if repeated else f"rtl_433 {mic} ({bits} bits)",
+            "repetition only" if repeated else f"rtl_433 {mic or 'repetition'} ({bits} bits)",
             fields,
         )
 
@@ -310,7 +427,19 @@ def read(iq, rate, mode, *, partials=False):
     elif mode == "tyre-rtl433":
         yield from tyres(iq, rate)
     else:
-        yield from external(iq, rate, "Toyota" if mode == "toyota-tpms" else None)
+        options = {}
+        if mode == "sensor-rtl433" and partials:
+            parameters = inspect.signature(external).parameters
+            if "partials" in parameters or any(
+                one.kind is inspect.Parameter.VAR_KEYWORD for one in parameters.values()
+            ):
+                options["partials"] = True
+        yield from external(
+            iq,
+            rate,
+            "Toyota" if mode == "toyota-tpms" else None,
+            **options,
+        )
         if mode == "sensor-rtl433" and partials:
             for start, _, word, count in _weather_trains(iq, rate):
                 if count != 36:
@@ -318,8 +447,13 @@ def read(iq, rate, mode, *, partials=False):
                 fields = _thermometer(word)
                 if fields and fields["model"] == "Eurochron-TH":
                     # Three matching wire rows are repeat evidence, not a CRC.
-                    # Do not retain the payload, sender or readings of this near miss.
-                    yield start, None, partial_packet({"model": fields["model"]}, "repeat_only")
+                    # Keep the readings in the marked partial, never as a party.
+                    kept = {
+                        key: value
+                        for key, value in fields.items()
+                        if key not in ("parties", "measurements", "id")
+                    }
+                    yield start, None, partial_packet(kept, "repeat_only")
 
 
 def tyres(iq, rate):

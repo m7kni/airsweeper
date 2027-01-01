@@ -727,6 +727,11 @@ def packet_events(meta, channel, decoder, retain, raw, *, identities=None) -> li
                 if not check:
                     continue
                 decoded = {key: decoded[key] for key in _DMR_CLEAR_FIELDS if key in decoded}
+            elif mode in CLEAR_BROADCAST_RATES:
+                if not check:
+                    continue
+                # The reader already withheld the ciphertext and kept clear outer fields.
+                decoded = {k: v for k, v in decoded.items() if k not in ("frame_hex", "text")}
             else:
                 # Who sent it, to whom and how it was protected, never its payload.
                 decoded = clear_headers(decoded)

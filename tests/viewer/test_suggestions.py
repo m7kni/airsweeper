@@ -231,12 +231,12 @@ def test_recent_call_preview_withholds_protected_words(world: World) -> None:
 
 def test_recent_call_preview_respects_transcript_verdicts(world: World) -> None:
     # A stored document is not a verdict. Give every fixture a transcript, including the
-    # historical calls with no explicit clear verdict and the two newly restricted calls.
+    # historical calls with no encryption metadata and the two newly restricted calls.
     historical = "accepted_without_observations"
     cases = {
         "dmr": [
-            ("digital-missing", historical, {}, None, False, False),
-            ("digital-null", historical, {"encrypted": None}, None, False, False),
+            ("digital-missing", historical, {}, None, False, True),
+            ("digital-null", historical, {"encrypted": None}, None, False, True),
             ("digital-clear", historical, {"encrypted": False}, None, False, True),
             ("observed-encrypted", None, {}, True, False, False),
             ("restricted", None, {}, False, True, False),

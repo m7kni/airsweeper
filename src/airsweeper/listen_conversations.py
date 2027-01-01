@@ -657,7 +657,7 @@ def _vote(db, key, output):
         JOIN conversation_members m ON m.copy_of=parent.id OR m.call=parent.id
         JOIN calls c ON c.id=m.call JOIN recordings r ON r.id=c.recording
         WHERE parent.event_key=? AND c.protocol=parent.protocol AND c.slot IS parent.slot
-        AND c.encrypted=0 AND json_extract(c.fields,'$.encrypted')=0 AND c.mp3 IS NOT NULL
+        AND c.encrypted=0 AND coalesce(json_extract(c.fields,'$.encrypted'),0)=0 AND c.mp3 IS NOT NULL
         AND r.radio IS NOT NULL AND r.radio!='' AND (m.copy_of IS NULL OR m.copy_of=parent.id)
         ORDER BY m.copy_of IS NOT NULL,m.ordinal""",
         (key,),
@@ -698,7 +698,8 @@ def _render(db, key, output, root):
                    row_number() OVER (PARTITION BY p.root ORDER BY p.copy_of IS NOT NULL,p.ordinal) AS choice
             FROM parts p JOIN calls c ON c.id=p.call
             WHERE p.clear AND p.has_primary AND c.encrypted=0 AND c.mp3 IS NOT NULL
-              AND (p.copy_of IS NULL OR (c.status='audio' AND json_extract(c.fields,'$.encrypted')=0))
+              AND (p.copy_of IS NULL OR (c.status='audio'
+                AND coalesce(json_extract(c.fields,'$.encrypted'),0)=0))
         ) SELECT mp3,utc,seconds FROM playable WHERE choice=1 ORDER BY ordinal""",
         (key,),
     )

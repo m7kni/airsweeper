@@ -361,14 +361,14 @@ def _recording(db: sqlite3.Connection, r: dict) -> int:
 
 
 def _with_peak(row: dict, folder: Path) -> dict:
-    """Measure only the final, explicitly clear sound in a completed pass.
+    """Measure the final sound in a completed pass unless encryption was stated.
 
     Earlier fragments can be joined or withdrawn when the other readings arrive.
     Do not follow audio references in imported reports or older database rows.
     """
     name = row.get("file")
     if (
-        row.get("encrypted") is not False
+        row.get("encrypted") not in (False, None)
         or row.get("status") != "audio"
         or row.get("metadata_only")
         or row.get("protected")
@@ -622,7 +622,14 @@ def _item(
     utc = _stamp(row.get("utc") or row.get("start_utc") or r["start"])
     hz = int(row.get("frequency_hz") or row.get("control_hz") or round(float(row["mhz"]) * 1e6))
     protocol = row.get("mode") or row.get("format") or row.get("system") or "control"
-    encrypted = int(str(row.get("encrypted", "")).lower() not in ("", "none", "0", "false"))
+    decoded = row.get("decoded")
+    flag = row.get("encrypted")
+    if flag is None and isinstance(decoded, dict):
+        flag = decoded.get("encrypted")
+        # A decoded flag is boolean (or 1); arbitrary text is a field value.
+        if not (flag is True or (type(flag) is int and flag)):
+            flag = None
+    encrypted = int(str(flag if flag is not None else "").lower() not in ("", "none", "0", "false"))
     if kind == "calls" and encrypted and "event_index" not in row:
         row = {**row, "event_index": call_index(row.get("source"), row.get("destination"))}
     typed = normalise(row, protocol, kind)
@@ -728,8 +735,10 @@ def _item(
         data = {}
     check = row.get("check")
     ok = row.get("passed")
-    if encrypted or (kind == "positions" and (ok is not True or not check)):
+    if kind == "positions" and (ok is not True or not check):
         raise ValueError("expected clear data and checked positions")
+    if encrypted and (kind != "messages" or raw or data.get("text") or row.get("text")):
+        raise ValueError("encrypted messages must withhold raw and text")
     if raw and not marked and (ok is not True or not check):
         raise ValueError("unchecked frame")
     body = bytes.fromhex(raw) if raw else None

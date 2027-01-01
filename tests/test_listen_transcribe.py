@@ -124,7 +124,7 @@ verifier_version = "b"
 @pytest.mark.parametrize(
     "change",
     [
-        {"text": "Thank you!"},
+        {"text": "Thanks for watching!"},
         {"avg_logprob": -2},
         {"no_speech_prob": 0.9},
         {"end": 50},
