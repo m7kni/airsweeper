@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -79,6 +80,23 @@ def test_packet_fields_keep_checked_qam():
     )
     assert [row.get("data_bytes") for _, _, row in rows] == [64, None, None, 100]
     assert all("frame_hex" not in row for _, _, row in rows)
+
+
+def test_packet_fields_keep_other_measurement_readers_measurement_only(monkeypatch):
+    from airsweeper import listen_fields
+
+    mode = "example-measurement"
+    measurement = (0.0, None, {"certainty": "measured"})
+    incidental_check = (0.1, "example check", {})
+    monkeypatch.setitem(listen_fields.MEASUREMENT_READERS, mode, "example_reader")
+    monkeypatch.setattr(
+        listen_fields,
+        "reader",
+        lambda _: SimpleNamespace(read=lambda *_: [measurement, incidental_check]),
+    )
+    assert list(listen_fields.packets(np.zeros(1, dtype="c8"), RATE, mode)) == [measurement], (
+        "A different measurement reader acquired checked packet admission"
+    )
 
 
 def test_a_burst_across_a_window_edge_is_read_once():
