@@ -83,11 +83,15 @@ def test_direct_only_and_measured(world: World) -> None:
     catch_up(world)
     client = world.browser()
     hidden = client.get(URL).json()
-    assert hidden["explained"] == [{"protocol": "dmr", "title": "DMR", "count": 1}]
+    assert hidden["explained"] == [
+        {"protocol": "dmr", "category": "protocol:dmr", "title": "DMR", "count": 1}
+    ]
     all_rows = client.get(URL, params={"explained": 1}).json()["items"]
     (linked,) = [item for item in all_rows if "overlap" in item]
     assert linked["freq_hz"] == HZ + 2000
     assert (linked["overlap"]["reason"], linked["overlap"]["offset_hz"]) == ("overlap", 2000)
+    category = client.get(URL, params={"category": hidden["explained"][0]["category"]})
+    assert category.raise_for_status().json()["items"] == [linked]
     assert hidden["items"] == [item for item in all_rows if item != linked]
     assert len(all_rows) == 14
     assert world.pg.execute("SELECT count(*) FROM radio.event WHERE kind='signal'").fetchone() == (
