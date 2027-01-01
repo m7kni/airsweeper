@@ -9,12 +9,36 @@ from airsweeper.viewer import content, refresh
 from airsweeper.viewer.media.hidden import CARRIER
 from airsweeper.viewer.refresh.summaries import PARTIES
 
-STEP = "devices-v2"
+STEP = "devices-v3"
+PREVIOUS = "devices-v2"
+# These are stored protocol, scheme and role names, not labels inferred from payloads.
+# Some schemes (such as eui64) are shared with traffic that is not device telemetry.
+_DEVICE_ROLES = """(VALUES
+    ('ramses2','ramses2','address-0'),('ramses2','ramses2','address-1'),
+    ('zwave','zwave','sender'),('zwave','zwave','receiver'),
+    ('knx-rf','knx-individual','sender'),('knx-rf','knx-individual','receiver'),
+    ('enocean','enocean','sender'),('sigfox','sigfox','sender'),
+    ('zigbee-subghz','eui64','sender'),('zigbee-subghz','802.15.4-short','sender'),
+    ('lorawan','lorawan','sender'),('lorawan','lorawan','receiver'),('lorawan','eui64','sender'),
+    ('meshtastic','meshtastic','sender'),('lora','meshtastic','sender'),
+    ('lora','lorawan','sender'),('lora','lorawan','receiver'),('lora','eui64','sender'),
+    ('nav-ident','nav-ident','sender'),('dme','nav-ident','sender')
+) AS roles(protocol,scheme,role)"""
+PROTOCOLS = f"SELECT protocol FROM {_DEVICE_ROLES}"
+EXTRA_DEVICE = f"""EXISTS (SELECT FROM {_DEVICE_ROLES}
+    WHERE (protocol,scheme)=(k.name,p.scheme) AND role=ANY(x.roles))"""
+FRAME = "e.kind IN ('frame','message')"
+# Navigation measurements are stored as signal observations, not decoded frames.
+_NAVIGATION = "('nav-ident','dme')"
+OBSERVATION = f"(e.kind='signal' AND k.name IN {_NAVIGATION})"
+LEGACY_DEVICE = f"({FRAME} AND 'device'=ANY(x.roles))"
+IS_DEVICE = f"({LEGACY_DEVICE} OR (({FRAME} OR {OBSERVATION}) AND {EXTRA_DEVICE}))"
 METERS = ("mbus-2400", "mbus-n-b", "wmbus", "wmbus-c", "wmbus-t", "wize-ld1200")
 METER = "(p.scheme='wmbus' OR coalesce(k.name=ANY(%(meter_types)s),false))"
 # The M-Bus transport header marks protected readings independently of the link check.
 SECURED = """coalesce(e.fields#>>'{decoded,security_mode}',
     e.fields->>'security_mode','0') ~ '^[1-9][0-9]*$'"""
+INCOMPLETE = "coalesce(e.fields#>>'{decoded,complete}',e.fields->>'complete','true')='false'"
 # Neighbouring tunings of the same frame differ in receiver metadata. Keep the lowest
 # tuning, but never combine distinct payloads, checks, instants, devices or recordings.
 REPORT: LiteralString = f"""x.party_id,p.scheme,p.value AS device,e.id AS event_id,e.t,e.event_key AS key,
@@ -24,7 +48,7 @@ REPORT: LiteralString = f"""x.party_id,p.scheme,p.value AS device,e.id AS event_
         ORDER BY e.freq_hz,e.event_key) AS previous_hz,
     r.uid AS recording,e.checked::text AS checked,
     coalesce({content.MARKED},false) OR ({METER} AND {SECURED}) AS encrypted,
-    coalesce(e.fields#>>'{{decoded,complete}}',e.fields->>'complete','true')='false' AS incomplete"""
+    {INCOMPLETE} AS incomplete"""
 READABLE = "NOT h.encrypted AND h.checked<>'failed' AND NOT h.incomplete"
 ONE_READING: LiteralString = f"""SELECT m.name,m.unit,m.value FROM measurement m
     WHERE m.event_id=h.event_id AND m.party_id=ANY(h.parties) AND {READABLE} ORDER BY m.name LIMIT 1"""
@@ -43,22 +67,31 @@ HEADS = """SELECT DISTINCT ON (meters,party_id,recording) *,
 # trust a negative result for the very same load, in the same statement snapshot.
 NO_DEVICES = f"""EXISTS (SELECT FROM viewer_derived.loaded p
     WHERE p.recording=s.recording AND p.step='{PARTIES}' AND p.stamp=s.stamp AND p.failed IS NULL)
-    AND NOT EXISTS (SELECT FROM viewer_derived.party_hour h
-        WHERE h.recording=s.recording AND h.role='device' AND h.kind IN ('frame','message'))"""
+    AND NOT EXISTS (SELECT FROM viewer_derived.identity_hour h
+        JOIN viewer_derived.identity i ON i.id=h.identity WHERE h.recording=s.recording
+        AND (h.kind IN ('frame','message') AND 'device'=ANY(h.roles)
+            OR h.kind IN ('frame','message','signal') AND EXISTS (SELECT FROM {_DEVICE_ROLES}
+                WHERE scheme=i.scheme AND role=ANY(h.roles))))"""
 
 
 # Start from this recording's events. OFFSET 0 keeps PostgreSQL from joining the whole
 # history of parties or measurements once per recording. A device can appear in both tabs.
-def for_recording(uid: LiteralString) -> LiteralString:
+def for_recording(uid: LiteralString, *, legacy: bool = False) -> LiteralString:
     """The worker and the list must count an unrefreshed recording identically."""
+    device = LEGACY_DEVICE if legacy else IS_DEVICE
+    kinds = "kind IN ('frame','message')"
+    if not legacy:
+        kinds = f"""({kinds} OR (kind='signal' AND protocol_id IN
+            (SELECT id FROM protocol WHERE name IN {_NAVIGATION})))"""
     return f"""WITH reports AS (
     SELECT {REPORT},{METER} AS meters
     FROM recording r CROSS JOIN LATERAL (SELECT * FROM event
-        WHERE recording_id=r.id AND kind IN ('frame','message') OFFSET 0) e
-    CROSS JOIN LATERAL (SELECT party_id FROM event_party
-        WHERE event_id=e.id AND role='device' OFFSET 0) x
-    JOIN party p ON p.id=x.party_id LEFT JOIN protocol k ON k.id=e.protocol_id
-    WHERE r.uid={uid}
+        WHERE recording_id=r.id AND {kinds} OFFSET 0) e
+    LEFT JOIN protocol k ON k.id=e.protocol_id
+    CROSS JOIN LATERAL (SELECT party_id,array_agg(role) AS roles FROM event_party
+        WHERE event_id=e.id AND ({FRAME} OR {OBSERVATION}) GROUP BY party_id) x
+    JOIN party p ON p.id=x.party_id
+    WHERE r.uid={uid} AND {device}
 ), {HEARD}, heads AS ({HEADS}), latest AS (
     SELECT DISTINCT ON (meters,h.party_id,m.name,m.unit) h.*,m.name,m.unit,m.value,
         count(*) OVER (PARTITION BY meters,h.party_id,m.name,m.unit) AS reports
@@ -76,6 +109,9 @@ def for_recording(uid: LiteralString) -> LiteralString:
 @refresh.step(STEP, depends=(PARTIES,))
 async def _devices(conn: AsyncConnection, recording: UUID) -> None:
     await conn.execute("DELETE FROM viewer_derived.device_total WHERE recording=%s", (recording,))
+    await conn.execute(
+        "DELETE FROM viewer_derived.loaded WHERE step=%s AND recording=%s", (PREVIOUS, recording)
+    )
     if await (
         await conn.execute(
             f"""SELECT 1 FROM ({await refresh._stamps(conn)}) s
@@ -87,4 +123,17 @@ async def _devices(conn: AsyncConnection, recording: UUID) -> None:
     await conn.execute(
         f"INSERT INTO viewer_derived.device_total {for_recording('%(recording)s')}",
         {"recording": recording, "meter_types": list(METERS)},
+    )
+
+
+@refresh.whole("retired-devices")
+async def _retired(conn: AsyncConnection) -> None:
+    """Drop totals of recordings removed just before upgrading the worker."""
+    await conn.execute(
+        """WITH retired AS (
+        DELETE FROM viewer_derived.loaded l WHERE step=%s
+        AND NOT EXISTS (SELECT FROM radio.recording r WHERE r.uid=l.recording)
+        RETURNING recording)
+        DELETE FROM viewer_derived.device_total d USING retired WHERE d.recording=retired.recording""",
+        (PREVIOUS,),
     )

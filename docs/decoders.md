@@ -38,6 +38,11 @@ then in the configured `AUTORX_DIR`. If the DATV preview step fails, the checked
 can still be saved. Satellite telemetry retries an empty 1200 baud USP result with a narrower
 setting in the same tool. It does not switch to another decoder.
 
+`packet-meshcore` runs without `meshcore-phy`. If the worker can use the helper, record its verified
+version under `packet-meshcore` in the [release inventory](operations.md#check-the-two-releases).
+If you cannot verify the version of an available helper, omit the reader entry rather than reporting
+that it uses no tools.
+
 Choose [authorised recordings](law-and-privacy.md) only. Keep the private exports with their
 recording provenance. An open-source licence is not a conclusion about patents, local listening
 rules or permission to distribute a particular build.
@@ -229,7 +234,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | LoRa physical frames | `lora` (500 kS/s) | `packet-lora` | Built-in chirp and header checks; payload CRC where present | None | Built in | Private packet fields | Synthetic |
 | LoRaWAN frames | `lorawan` (500 kS/s) | `packet-lorawan` | Built-in LoRa and frame layout; no network authentication claim | None | Built in | Private packet fields | Synthetic |
-| MeshCore LoRa frames | `meshcore` (250 kS/s) | `packet-meshcore` | Built-in chirp, symbol and payload checks | None | Built in | Frame metadata; no protected text | Synthetic |
+| MeshCore LoRa frames | `meshcore` (250 kS/s) | `packet-meshcore` | Built-in chirp, symbol and payload checks; optional soft-decision retry | `meshcore-phy` | Yes | Frame metadata; no protected text | Synthetic |
 | Meshtastic LoRa frames | `meshtastic` (500 kS/s) | `packet-meshtastic` | Built-in chirp, frame and payload checks | None | Built in | Frame metadata; no protected text | Synthetic |
 
 ### QAM packets

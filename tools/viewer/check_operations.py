@@ -9,22 +9,24 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import cast
 
 import psycopg
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Request, expect
 from psycopg.types.json import Jsonb
 
-from airsweeper import listen_search
+from airsweeper import duo_control, listen_search
 from airsweeper.control_agent import SyntheticAgent
 from airsweeper.harvest import leases
 from airsweeper.synth.paging import TEXT
+from tests.viewer.data import servers
 from tests.viewer.test_edits import World
 from tests.viewer.test_media_catalogue import CENTRE, digest
 from tests.viewer.test_redecode import Bench, generated, page_item, paging_spec
 from tools.viewer.check_player import show, until, watch
-from tools.viewer.run import Viewer
+from tools.viewer.run import Viewer, _run
 
 EDITS = True
 
@@ -82,8 +84,12 @@ def _retry(page: Page, viewer: Viewer) -> None:
     expect(retry).to_be_visible()
     if shots := os.getenv("OPERATIONS_SHOTS"):
         page.screenshot(path=Path(shots) / f"retry-{viewer.theme}.png", full_page=True)
-    retry.click()
+    viewer.tab_to(page, retry)
+    page.keyboard.press("Enter")
     expect(retry).to_be_hidden()
+    paused_here = page.get_by_role("button", name=f"Pause clip reading {job.hex[:8]}")
+    neighbour = page.get_by_role("button", name="Pause job")
+    expect(page.locator(":focus").and_(paused_here.or_(neighbour))).to_be_visible()
     until(
         page, "async path => (await (await fetch(path)).json()).runs[0].state === 'done'", 20, path
     )
@@ -225,16 +231,111 @@ def check(page: Page, viewer: Viewer) -> None:
         _retry(page, viewer)
 
 
+def _keyboard_duo(page: Page, viewer: Viewer, folder: Path) -> None:
+    page.goto(viewer.url + "#/recordings?tab=operations")
+    first = page.get_by_role("button", name="Sweep on tuner 1 only")
+    second = page.get_by_role("button", name="Sweep on tuner 2 only")
+    expect(first).to_be_visible()
+    viewer.tab_to(page, first)
+    page.keyboard.press("Enter")
+    expect(first).to_be_hidden()
+    expect(second).to_be_focused()
+
+    # Hold the fleet GET until the recorder starts its final visit. The real
+    # tuner POST uses the assignment file and can complete despite the DB lock.
+    with viewer.pg.transaction():
+        viewer.pg.execute("LOCK TABLE control.agent IN ACCESS EXCLUSIVE MODE")
+        with page.expect_response(viewer.url + "api/v1/operations/duo") as changed:
+            page.keyboard.press("Enter")
+        assert changed.value.ok
+        assert duo_control.start_visit(folder, last=True) == "second"
+    expect(page.get_by_text("Final visit. No more changes.")).to_be_visible()
+    expect(page.get_by_role("button", name="Refresh radios")).to_be_focused()
+
+
+def _duo_keyboard_check(page: Page, viewer: Viewer) -> None:
+    browser = page.context.browser
+    assert browser is not None
+    dsn = viewer.pg.info.dsn
+    with TemporaryDirectory() as scratch:
+        folder = Path(scratch)
+        with (
+            duo_control.session(folder, fixed=False, last=False),
+            servers.viewer(
+                folder,
+                servers.as_reader(dsn),
+                edit=dsn,
+                env={"AIRSWEEPER_DUO_CONTROL": str(folder)},
+            ) as url,
+        ):
+            _run(
+                lambda tab, own: _keyboard_duo(tab, own, folder),
+                "keyboard",
+                browser,
+                Viewer(url, viewer.theme, viewer.pg),
+                None,
+            )
+
+
 def keyboard(page: Page, viewer: Viewer) -> None:
-    agent = SyntheticAgent(viewer.pg, 2)
+    pg = viewer.pg
+    offline = SyntheticAgent(pg, 1)
+    offline.session.stop()
+    pg.execute("UPDATE control.agent SET received=clock_timestamp()-interval '1 hour' WHERE slot=1")
+    agent = SyntheticAgent(pg, 2)
     try:
-        agent.step(viewer.pg)
+        [(job,)] = pg.execute(
+            "INSERT INTO viewer.job(kind,spec) VALUES ('example','{}') RETURNING id"
+        ).fetchall()
+        agent.step(pg)
         page.goto(viewer.url + "#/recordings?tab=operations")
-        pin = page.get_by_role("button", name="Pin channel")
+        offline_pin = page.get_by_role("button", name="Pin channel").first
+        pin = page.get_by_role("button", name="Pin channel").last
+        resume = page.get_by_role("button", name="Resume sweep")
         expect(pin).to_be_visible()
-        viewer.tab_to(page, pin)
+        expect(offline_pin).to_have_attribute("disabled", "")
+        refresh = page.get_by_role("button", name="Refresh radios")
+        viewer.tab_to(page, refresh)
+        page.keyboard.press("Tab")
+        expect(pin).to_be_focused()
         page.keyboard.press("Enter")
-        expect(page.get_by_role("button", name="Resume sweep")).to_be_visible()
-        assert agent.step(viewer.pg).config.centre_hz == 100_000_000
+        expect(resume).to_be_visible()
+        expect(resume, "Operations lost focus after pinning the radio").to_be_focused()
+        assert agent.step(pg).config.centre_hz == 100_000_000
+        page.keyboard.press("Enter")
+        expect(resume).to_be_hidden()
+        expect(pin).to_be_focused()
+
+        job_url = f"{viewer.url}api/v1/operations/jobs/{job}"
+        pause_job = page.get_by_role("button", name="Pause job")
+        resume_job = page.get_by_role("button", name="Resume job")
+        viewer.tab_to(page, pause_job)
+        page.keyboard.press("Enter")
+        expect(resume_job).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(pause_job).to_be_focused()
+
+        posts: list[Request] = []
+
+        def count_post(request: Request) -> None:
+            if request.url == job_url and request.method == "POST":
+                posts.append(request)
+
+        page.on("request", count_post)
+        # Keep the real POST pending while the operator presses Enter again and
+        # moves on. The API cannot update the job until this transaction ends.
+        with pg.transaction():
+            pg.execute("SELECT id FROM viewer.job WHERE id=%s FOR UPDATE", (job,))
+            with page.expect_request(job_url):
+                page.keyboard.press("Enter")
+            expect(pause_job).to_be_focused()
+            page.keyboard.press("Enter")
+            page.keyboard.press("Shift+Tab")
+            queues = page.get_by_role("button", name="Refresh queues")
+            expect(queues).to_be_focused()
+        expect(resume_job).to_be_visible()
+        expect(queues).to_be_focused()
+        assert len(posts) == 1
     finally:
         agent.session.stop()
+    _duo_keyboard_check(page, viewer)

@@ -122,16 +122,12 @@ def staging(work, *, groups=()):
 
 
 def _files(row, root):
-    from .events import picture_mode
+    from .events import picture_file
 
     for kind, item in row.output:
         if kind == "calls" and item.get("file"):
             yield root / "audio" / item["file"]
-        if (
-            kind in {"messages", "observations"}
-            and picture_mode(item.get("mode", ""))
-            and (name := item.get("decoded", {}).get("file"))
-        ):
+        elif name := picture_file(kind, item):
             yield root / "audio" / name
     for cut in row.cuts:
         if cut.get("sigmf"):

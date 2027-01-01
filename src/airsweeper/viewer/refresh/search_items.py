@@ -1,6 +1,7 @@
 """One row for each item that is worth finding by words, with the owner's tags, names and notes.
 
-Control frames and unidentified signals have a row only while they carry an edit.
+Checked frames with a decoded label can be found by it. Routine frames and unidentified signals
+have a row only while they carry an edit.
 """
 
 from __future__ import annotations
@@ -33,6 +34,42 @@ _EDITED: LiteralString = f"""SELECT {_EVENT} FROM viewer.item v JOIN radio.recor
 _WORTH: LiteralString = f"""SELECT {_EVENT} FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
     LEFT JOIN radio.protocol p ON p.id=e.protocol_id
     WHERE (e.kind IN ('message','call') OR e.kind='signal' AND p.name<>'unknown')"""
+# A label must describe the transmission's subject, not a routine control word or counter.
+_LABEL_KEYS: tuple[tuple[tuple[LiteralString, ...], LiteralString], ...] = (
+    (("ads-b", "mode-s", "uat"), "callsign"),
+    (("acars", "vdl2"), "callsign flight flight_id registration"),
+    (("ais",), "callsign vessel_name"),
+    (("lrpt", "hrpt", "orbcomm", "inmarsat-c", "iridium", "sat-telemetry"), "satellite station"),
+    (("rds", "nav-ident", "navtex"), "station"),
+    (("dab",), "station ensemble_label"),
+)
+
+
+def _quoted(names: Collection[LiteralString]) -> LiteralString:
+    return ",".join(f"'{name}'" for name in names)
+
+
+_LABEL_PROTOCOLS = _quoted(tuple(name for names, _ in _LABEL_KEYS for name in names))
+_LABEL_CASE = " ".join(
+    f"WHEN p.name IN ({_quoted(names)}) THEN '{keys}'" for names, keys in _LABEL_KEYS
+)
+_FIELD_VALUES: LiteralString = """CROSS JOIN LATERAL (
+    SELECT coalesce(e.fields,'{}')||CASE jsonb_typeof(e.fields->'decoded')
+        WHEN 'object' THEN e.fields->'decoded' ELSE '{}' END AS v) f"""
+FRAME_PLACE_HIDDEN: LiteralString = f"""(e.fields->'partial_decode' IS NOT NULL
+    OR coalesce({content.MARKED},false) OR coalesce(e.fields @> '{{"decoded":{{"encrypted":true}}}}',false))"""
+_FRAME_LABELS: LiteralString = f"""LEFT JOIN LATERAL (
+    SELECT string_agg(label,' ' ORDER BY key) AS words
+    FROM unnest(string_to_array(CASE {_LABEL_CASE} END,' ')) AS k(key)
+    CROSS JOIN LATERAL (SELECT btrim(f.v->>k.key) AS label) s
+    WHERE e.kind='frame' AND e.checked='passed' AND NOT {FRAME_PLACE_HIDDEN}
+        AND jsonb_typeof(f.v->k.key)='string' AND length(label) BETWEEN 1 AND 128) labels ON true"""
+_LABELLED: LiteralString = f"""SELECT {_EVENT} FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
+    JOIN radio.protocol p ON p.id=e.protocol_id {_FIELD_VALUES} {_FRAME_LABELS}
+    WHERE e.kind='frame' AND p.name IN ({_LABEL_PROTOCOLS}) AND labels.words IS NOT NULL"""
+# The search predicate checks the live frame too, in case an edit or a new load replaced its row.
+LABELLED_FRAME: LiteralString = f"""EXISTS(SELECT FROM radio.protocol p {_FIELD_VALUES} {_FRAME_LABELS}
+    WHERE p.id=e.protocol_id AND p.name IN ({_LABEL_PROTOCOLS}) AND labels.words IS NOT NULL)"""
 # A scalar id lets PostgreSQL restrict each branch of the view before the joins.
 _HERE: LiteralString = "e.recording_id=(SELECT id FROM radio.recording WHERE uid=%(recording)s)"
 _HEARD: LiteralString = """(SELECT string_agg(concat(d.part,d.text_hash),',' ORDER BY d.part)
@@ -48,13 +85,14 @@ _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,e
             WHERE g.key=e.event_key AND g.recording=r.uid ORDER BY 1),
         (SELECT n.text FROM viewer.note n WHERE n.key=e.event_key AND n.recording=r.uid),
         concat_ws(' ',p.title,p.name,nullif(p.family,p.name)),
-        CASE WHEN e.fields->'partial_decode' IS NULL THEN
-            nullif(concat_ws(' ',f.v->>'place',f.v->>'area',f.v->>'station',f.v->>'locator'),'') END,
+        CASE WHEN e.fields->'partial_decode' IS NULL AND (e.kind<>'frame' OR NOT {frame_hidden}) THEN
+            nullif(concat_ws(' ',f.v->>'place',f.v->>'area',
+                CASE WHEN f.v->>'station' IS DISTINCT FROM labels.words THEN f.v->>'station' END,
+                f.v->>'locator',labels.words),'') END,
         {heard}
     FROM wanted e JOIN radio.recording r ON r.id=e.recording_id
     LEFT JOIN radio.protocol p ON p.id=e.protocol_id LEFT JOIN radio.call c ON c.event_id=e.id
-    CROSS JOIN LATERAL (SELECT coalesce(e.fields,'{}')||CASE jsonb_typeof(e.fields->'decoded')
-        WHEN 'object' THEN e.fields->'decoded' ELSE '{}' END AS v) f
+    {fields} {labels}
     LEFT JOIN LATERAL (SELECT array_agg(i.id ORDER BY i.id) AS ids,
             array_agg(i.value ORDER BY i.id) AS found,
             array_agg(i.name ORDER BY i.id) FILTER (WHERE i.name IS NOT NULL) AS names
@@ -76,7 +114,13 @@ async def _insert(conn: AsyncConnection) -> LiteralString:
     by_model = await refresh.existing(conn, "radio.transcript")
     said = _SAID if by_model else _JOINED
     rows = _ROWS.replace("{encrypted}", content.ENCRYPTED).replace("{short}", content.SHORT_CALL)
-    return rows.replace("{heard}", _HEARD).replace("{said}", said)
+    return (
+        rows.replace("{heard}", _HEARD)
+        .replace("{said}", said)
+        .replace("{fields}", _FIELD_VALUES)
+        .replace("{labels}", _FRAME_LABELS)
+        .replace("{frame_hidden}", FRAME_PLACE_HIDDEN)
+    )
 
 
 @refresh.step(STEP)
@@ -87,6 +131,7 @@ async def _recording(conn: AsyncConnection, recording: UUID) -> None:
     await conn.execute("DELETE FROM viewer_derived.search_item WHERE recording=%s", (recording,))
     await conn.execute(
         f"""WITH wanted AS MATERIALIZED ({_WORTH} AND {_HERE}
+            UNION {_LABELLED} AND {_HERE}
             UNION {_EDITED} AND {_HERE} AND v.recording=%(recording)s) {await _insert(conn)}""",
         {"recording": recording} | content.SHORT_PARAMS,
     )
@@ -118,7 +163,8 @@ async def _items(conn: AsyncConnection, places: Collection[Place]) -> None:
         keys = values
     await conn.execute(
         f"""WITH wanted AS MATERIALIZED (
-            {_WORTH} AND {where} UNION {_EDITED} AND {where}) {await _insert(conn)}""",
+            {_WORTH} AND {where} UNION {_LABELLED} AND {where}
+            UNION {_EDITED} AND {where}) {await _insert(conn)}""",
         keys | content.SHORT_PARAMS,
     )
     # A recording that no refresh has read must be known too, or its rows would outlive it.

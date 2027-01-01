@@ -154,20 +154,28 @@ def _filters(request: Request, values: dict) -> str:
 
 
 async def _uncertainty(conn: AsyncConnection, snapshot: str, signals: list[dict[str, Any]]) -> None:
-    """Read warnings only for the selected signals, not the entire sweep."""
+    """Read warnings for the selected signals' merged identifications."""
     if not signals:
         return
     by_key = {row["key"]: row for row in signals}
+    # Only snapshots without the merged dispute flag fall back to individual readings.
     for reading in await _rows(
         conn,
-        """SELECT signal::text AS key,
-            coalesce(bool_or((detail->>'signal_disputed')::boolean),false)
-                OR coalesce(bool_or((detail->>'disputed')::boolean),false) AS disputed,
-            coalesce(bool_or((detail->>'capped')::boolean),false) AS capped,
-            min(detail->>'doubt') AS suspect,min(detail->>'hint') AS hint
-        FROM viewer_derived.sweep_observation
-        WHERE sweep=%(id)s AND signal=ANY(%(keys)s::uuid[]) AND NOT inside AND detail IS NOT NULL
-        GROUP BY signal""",
+        """SELECT o.signal::text AS key,
+            coalesce(bool_or((o.detail->>'signal_disputed')::boolean),
+                bool_or((o.detail->>'disputed')::boolean) FILTER (
+                    WHERE o.detail->>'type'=s.type AND o.detail->>'certainty'=s.confidence),
+                false) AS disputed,
+            coalesce(bool_or((o.detail->>'capped')::boolean) FILTER (
+                WHERE s.confidence='likely' AND o.detail->>'type'=s.type
+                    AND o.detail->>'certainty'=s.confidence),false) AS capped,
+            min(o.detail->>'doubt') AS suspect,
+            min(o.detail->>'hint') FILTER (WHERE s.confidence='unknown') AS hint
+        FROM viewer_derived.sweep_observation o JOIN viewer_derived.sweep_signal s
+            ON (s.sweep,s.key)=(o.sweep,o.signal)
+        WHERE o.sweep=%(id)s AND o.signal=ANY(%(keys)s::uuid[]) AND NOT o.inside
+            AND o.detail IS NOT NULL
+        GROUP BY o.signal""",
         {"id": snapshot, "keys": list(by_key)},
     ):
         by_key[reading.pop("key")].update(reading)

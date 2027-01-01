@@ -280,6 +280,31 @@ def attach(subject: SliceSubject, new: Candidate) -> Candidate:
     return new
 
 
+def _covered_extent(survey: Survey, core: Candidate, measured: Candidate) -> tuple[int, int] | None:
+    """Use the measured edges, but stop before a separate peak in either extension."""
+    if core.low_hz <= measured.low_hz and measured.high_hz <= core.high_hz:
+        return None  # no extension beyond the existing bounds
+    left, right = survey.index(core.low_hz), survey.index(core.high_hz)
+    level = survey.mean_db
+    typical = float(np.median(level[left : right + 1]))
+
+    def edge(start: int, bound: int, step: int) -> int:
+        # The smoothing and gap closing in extent() can bridge to a narrow neighbour.
+        # At native resolution, stop at a sharp rise above the wide band or out of a gap.
+        bins = np.arange(start, survey.index(bound) + step, step)
+        power = level[bins]
+        valley = np.minimum.accumulate(power)
+        separate = np.flatnonzero(
+            (power > typical + 8) | ((valley < typical - 8) & (power > valley + 6))
+        )
+        if not separate.size:
+            return bound
+        limit = round(float(survey.freqs[bins[separate[0]]]) - step * survey.bin_hz / 2)
+        return max(bound, limit) if step < 0 else min(bound, limit)
+
+    return edge(left, measured.low_hz, -1), edge(right, measured.high_hz, 1)
+
+
 FACTS: Mapping[str, Fact] = {
     "spacing_hz": Fact("Hz", 100, 100_000),
     "prefix_ratio": Fact("", 0.005, 0.3),
@@ -515,7 +540,7 @@ class Ofdm:
     """Finds cyclic prefixes in every part of the slice and names the system."""
 
     name = "ofdm"
-    version = 4
+    version = 5
     scope = "slice"
     types = ("dab", "dvb-t", "dvb-t2", "ofdm")
     needs = ()
@@ -677,7 +702,9 @@ class Ofdm:
         }
         score = score_db(20 * float(np.log10(prefix.contrast / CONTRAST)))
         where = attach(look.subject, place)
-        return Evidence(type_id, Certainty.MEASURED, score, facts, where)
+        # Keep the search candidate as the owner, without losing the measured edge strips.
+        covers = _covered_extent(look.survey, where, place) if type_id in {"dab", "ofdm"} else None
+        return Evidence(type_id, Certainty.MEASURED, score, facts, where, covers=covers)
 
 
 DETECTORS = (Ofdm(),)

@@ -23,6 +23,7 @@ from airsweeper.listen.decoder import Decoder
 from airsweeper.listen_devices import DEVICES, PACKET_LEAD_DIVISOR, PACKET_LOOKAHEAD
 from airsweeper.listen_metadata import partial_event
 from airsweeper.model import Certainty, Evidence
+from airsweeper.picture_rules import AMATEUR_MEASURED, PNG, PPM, SATELLITE_VARIANTS
 from airsweeper.sigmf import Meta
 
 from . import checkpoint
@@ -896,7 +897,29 @@ def pack(root: Path, meta: Meta, channel: Channel, encoded: tuple | None, limit:
 
 
 def picture_mode(mode: str) -> bool:
-    return mode in {"sstv", "feldhell"} or mode.startswith(("atv-", "datv-"))
+    return (
+        mode in SATELLITE_VARIANTS or mode in AMATEUR_MEASURED or mode.startswith(("atv-", "datv-"))
+    )
+
+
+def picture_file(kind: str, item: dict) -> str | None:
+    """Return only a digest filename for staged picture media on an eligible reader row."""
+    mode = item.get("mode", "")
+    if kind not in {"messages", "observations"} or not picture_mode(mode):
+        return None
+    picture = item.get("decoded", {})
+    satellite = mode in SATELLITE_VARIANTS
+    name = picture.get("image" if satellite else "file")
+    if name is None:
+        return None
+    pattern = PNG if satellite else PPM
+    if (
+        not isinstance(name, str)
+        or not pattern.fullmatch(name)
+        or (not satellite and name[:-4] != picture.get("sha256"))
+    ):
+        raise ValueError("invalid picture name")
+    return name
 
 
 def voice(
