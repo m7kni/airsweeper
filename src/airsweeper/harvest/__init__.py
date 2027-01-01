@@ -14,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from airsweeper import diagnostics, telemetry
-from airsweeper.listen_devices import PACKET_LOOKAHEAD
+from airsweeper.listen_devices import BEACON_CONTEXT, PACKET_LOOKAHEAD
 from airsweeper.sigmf import RecordingError
 
 from . import amateur, amateur_policy, events, progress, store
@@ -64,6 +64,8 @@ def parse(channels: Sequence[str]) -> tuple[Request, ...]:
             and tune.width > 25000
         ):
             raise ValueError("word counts require a narrow channel up to 25000 Hz")
+        if name.startswith("packet-") and name[7:] in BEACON_CONTEXT and tune.width > 2000:
+            raise ValueError("beacon readers require one tuned channel up to 2000 Hz wide")
         if name.startswith("listen-") and name[7:] in amateur.FUTURE and tune.width > 25000:
             raise ValueError("long slots require a narrow channel up to 25000 Hz")
         is_amateur = name.startswith("listen-") and name[7:] in amateur.AMATEUR

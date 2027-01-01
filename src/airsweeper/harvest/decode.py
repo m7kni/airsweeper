@@ -33,6 +33,7 @@ from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import ChannelDetector, Context
 from airsweeper.detectors.broadcast import BroadcastFm, RdsChecks, Service
 from airsweeper.detectors.mains import MainsBurst
+from airsweeper.listen_devices import BEACON_CONTEXT, DEVICES
 from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Certainty, Evidence
 from airsweeper.naming import check
@@ -56,6 +57,7 @@ from . import (
 from . import calls as assembly
 from .bursts import BurstPass
 from .stream import IQ, PowerBuffer, Tuning, passes, windows
+from .timebeacons import ClockJoin, DgpsJoin
 
 
 def packet_modules() -> dict[str, str]:
@@ -141,6 +143,10 @@ def reader_context(name: str) -> ReaderContext:
     if name == "packet-si443x":
         seconds = events.MultiPartPacketJoin.HISTORY_SECONDS
         return ReaderContext(seconds, seconds, events.MultiPartPacketJoin)
+    mode = name.removeprefix("packet-")
+    if name in PACKETS and mode in BEACON_CONTEXT:
+        before, ahead = BEACON_CONTEXT[mode]
+        return ReaderContext(before, ahead, DgpsJoin if mode == "dgps" else ClockJoin)
     if ahead := events.LONG_PACKET_LOOKAHEAD.get(name):
         # The planner loads whole cuts; the join keeps only its short lead.
         return ReaderContext(1, ahead, events.LongPacketJoin)
@@ -217,6 +223,7 @@ _SCOPED_INPUTS = frozenset(
         "nr_sib.py",
         "station_search.py",
         "harvest/signalling.py",
+        "harvest/timebeacons.py",
         "keying.py",
         "listen_acars.py",
         "listen_acars_apps.py",
@@ -224,6 +231,7 @@ _SCOPED_INPUTS = frozenset(
         "listen_amateur.py",
         "listen_announcement.py",
         "listen_aprs.py",
+        "listen_dgps.py",
         "listen_dme.py",
         "listen_dsc.py",
         "listen_enocean.py",
@@ -244,6 +252,7 @@ _SCOPED_INPUTS = frozenset(
         "listen_sigfox.py",
         "listen_squelch.py",
         "listen_srd.py",
+        "listen_timebeacons.py",
         "listen_uat.py",
         "listen_vdlreader.py",
         "listen_waveforms.py",
@@ -279,6 +288,7 @@ _NON_READER_INPUTS = frozenset(
         "listen_transcripts.sql",
         "listen_fill.sql",
         "listen_harvest.sql",
+        "synth/timebeacons.py",
     }
 )
 
@@ -463,6 +473,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-dcs": ("detectors/analogue.py",),
         "packet-dme": ("detectors/aviation.py", "detectors/amateur.py"),
         "packet-nav-ident": ("detectors/aviation.py", "detectors/amateur.py"),
+        **{f"packet-{mode}": ("harvest/timebeacons.py",) for mode in BEACON_CONTEXT},
         "beacon-406-sgb": ("listen_sgb.py",),
         "packet-lrpt": ("detectors/reed_solomon.py",),
         "packet-hrpt": ("detectors/reed_solomon.py",),
@@ -694,6 +705,8 @@ def reader_minimum_rate(name: str, original_rate: int) -> int:
         return min(250_000, original_rate)
     if name == "dvbt-tps":
         return original_rate
+    if name.startswith("packet-") and name[7:] in BEACON_CONTEXT:
+        return DEVICES[name[7:]][1]
     return satellite.RATES.get(name[7:], 0)
 
 
@@ -1661,6 +1674,7 @@ def _scan(
                         row.certainty = (
                             Certainty.MEASURED
                             if row.protocol in events.ANALOGUE
+                            or isinstance(packet_history, ClockJoin)
                             or all(
                                 k == "observations" or "partial_decode" in item for k, item in out
                             )

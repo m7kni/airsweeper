@@ -582,6 +582,24 @@ MODE_NOTES = {
         "Checked frame fields",
         "Real and synthetic",
     ),
+    "msf60": Detail(
+        "MSF 60 kHz time signal",
+        "Built-in AM; odd parity in two consecutive ordinary minutes",
+        "Measured civil time fields, separate from the recording clock",
+        SYNTH,
+    ),
+    "dcf77": Detail(
+        "DCF77 time signal",
+        "Built-in AM; even parity in two consecutive ordinary minutes",
+        "Measured civil time fields, separate from the recording clock",
+        SYNTH,
+    ),
+    "dgps": Detail(
+        "Marine DGPS beacon",
+        "Built-in MSK at 50, 100 or 200 bit/s; three linked RTCM messages with parity and sequence checks",
+        "Measured header fields only; no station identity, payload or position",
+        SYNTH,
+    ),
     "slowlink": Detail(
         "Slow FSK packet link",
         "Built-in demodulation and frame checks",
@@ -972,6 +990,8 @@ def mode_tables(bundle: dict[str, str]) -> list[str]:
             "ffsk_sync": "FFSK sync",
             "dme": "DME",
             "nav_ident": "Navigation ident",
+            "timebeacons": "Time beacons",
+            "dgps": "DGPS",
         }.get(family, family.replace("_", " ").capitalize())
         lines += [f"### {title}", "", *show_rows(rows, bundle)]
     rows = {}
