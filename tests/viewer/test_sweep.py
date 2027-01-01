@@ -79,8 +79,12 @@ def test_scans_checks_visits_and_gaps(world: World) -> None:
 def test_sorted_sweep_pages(world: World) -> None:
     fill(world.pg)
     world.pg.execute(
-        """INSERT INTO viewer_derived.sweep_plan(sweep,position,centre_hz,radio,seconds,usable_hz)
-        SELECT %s,i,150000000+i,'EX-A',i,100000 FROM generate_series(3,53) AS i""",
+        """INSERT INTO viewer_derived.sweep_plan(sweep,position,centre_hz,radio,start_t,seconds,usable_hz)
+        SELECT %s,i,150000000+i,'EX-A','2025-02-01T09:00Z',i,100000 FROM generate_series(3,53) AS i""",
+        (SNAPSHOT,),
+    )
+    world.pg.execute(
+        "UPDATE viewer_derived.sweep_plan SET seconds=1,usable_hz=100000 WHERE sweep=%s AND position=2",
         (SNAPSHOT,),
     )
     world.pg.execute(
@@ -110,7 +114,7 @@ def test_sorted_sweep_pages(world: World) -> None:
     assert [row["seconds"] for row in first["plan"]] == list(range(53, 3, -1))
     assert [
         row["seconds"] for row in results("plan", "-seconds", after=str(first["after"]))["plan"]
-    ] == [3, None, None]
+    ] == [3, 1, None]
     grouped = results("slices", "-seconds", receiver="EX-A")
     assert grouped["total"] == grouped["visits"] == 52
     assert [row["seconds"] for row in grouped["slices"]] == list(range(53, 3, -1))
