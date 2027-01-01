@@ -34,7 +34,12 @@ try {
 }
 
 globalThis.addEventListener?.("storage", ({ storageArea, key }) => {
-  if (storageArea !== localStorage || (key !== PLAYED && key !== null)) return;
+  if (key !== PLAYED && key !== null) return;
+  try {
+    if (storageArea !== localStorage) return;
+  } catch {
+    return; // The browser refused access; keep the in-memory history.
+  }
   if (!dirty) played = readPlayed() || played;
   announce();
 });

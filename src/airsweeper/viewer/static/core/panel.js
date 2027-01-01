@@ -196,8 +196,10 @@ function draw(item) {
   const placeholder = h("span", { class: "p-type" });
   const previous = button("", () => step(0), { cls: "icon", icon: "prev", aria: "Previous item", id: "panel-prev", tip: "Previous item" });
   const next = button("", () => step(1), { cls: "icon", icon: "next", aria: "Next item", id: "panel-next", tip: "Next item" });
-  const top = h("div", { class: "p-top" }, placeholder, h("div", { class: "panel-nav", role: "group", "aria-label": "Item navigation" }, previous, next), close);
+  const top = h("div", { class: "p-top" }, placeholder, close);
   const heading = h("h2", { tabindex: "-1" }, "Details");
+  const titleRow = h("div", { class: "panel-title" }, heading,
+    h("div", { class: "panel-nav", role: "group", "aria-label": "Item navigation" }, previous, next));
   const head = ({ icon: picture, dashed, type, title, buttons = [] }) => {
     const mine = h("span", { class: dashed ? "fi dashed" : "fi" }, icon(picture));
     // Leave Close connected: it may already have keyboard focus when the reply arrives.
@@ -220,7 +222,7 @@ function draw(item) {
   const canMeasure = (available) => { target.clipAvailable = available; update(); };
   const moreActions = (...buttons) => { links = buttons; update(); };
   update();
-  $("#panel").replaceChildren(resizer(signal), top, heading, actions);
+  $("#panel").replaceChildren(resizer(signal), top, titleRow, actions);
   if (sections.length) $("#panel").append(...sections.map((section) => place(section, item, { signal, load, head, canQueue, canMeasure, moreActions, announceError })));
   else $("#panel").append(h("p", { class: "quiet" }, "Not built yet."));
 }

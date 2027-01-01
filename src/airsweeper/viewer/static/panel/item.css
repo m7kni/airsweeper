@@ -9,6 +9,8 @@
   #panel .panel-resize:is(:hover, :focus-visible) { border-inline-start: 3px solid var(--s1); }
 }
 @media (width <= 640px) { #panel .panel-resize { display: none; } }
+.panel-title { display: flex; align-items: center; gap: 8px; }
+.panel-title h2 { flex: 1; min-width: 0; }
 .panel-nav { display: flex; gap: 4px; }
 #panel .panel-actions { align-items: start; }
 #panel .panel-more { border: 0; }
