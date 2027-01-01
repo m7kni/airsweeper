@@ -21,7 +21,6 @@ from airsweeper.detectors.artefact import CLIPPED, Artefacts
 from airsweeper.detectors.base import Context, Detector, Inventory, SliceSubject, ToolError
 from airsweeper.detectors.burst_formats import LENGTH_FORMAT, BurstFormats
 from airsweeper.detectors.ieee802154 import MAX_FRAME_S as IEEE802154_MAX_FRAME_S
-from airsweeper.detectors.satellite import InmarsatC
 from airsweeper.detectors.srd import CheckedFsk
 from airsweeper.model import Candidate, Certainty, Finding, Measurements, Span, overlap_s
 from airsweeper.naming import Named, check, from_findings
@@ -639,7 +638,7 @@ class Examiner:
         """Add independently measured carriers without changing the other readers' inputs."""
         if time.monotonic() > self.deadline:
             return
-        detector = next((d for d in self.detectors if isinstance(d, InmarsatC)), None)
+        detector = next((d for d in self.detectors if d.name == "inmarsat-c"), None)
         if detector is None:
             return
         known = tuple(
