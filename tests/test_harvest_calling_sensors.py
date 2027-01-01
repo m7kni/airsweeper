@@ -127,6 +127,45 @@ def test_tones_stay_measured(tmp_path, mode):
     assert fields["sample_offset"] / rate == pytest.approx(start, abs=0.025)
 
 
+@pytest.mark.parametrize("reader", ["listen-nfm", "listen-fm-signalling"])
+def test_dtmf_sequence_across_minute(tmp_path, reader):
+    digits = "71529460285319604728"
+    start = 59.5
+    rng = np.random.default_rng(19)
+    long = tones._dial(rng, digits)
+    short = tones._dial(rng, "35")
+    final = tones._dial(rng, "1953")
+    audio = np.r_[np.zeros(round(start * RATE)), long, np.zeros(RATE), short, np.zeros(RATE), final]
+    end_start = (len(audio) - len(final)) / RATE
+    write_scene(tmp_path, "seam", fm(audio * 2000, RATE), CALL_HZ, RATE)
+    source = tmp_path / "seam.sigmf-meta"
+    kept = tmp_path / "kept"
+    _harvest(kept, source, f"{CALL_HZ}:15000:{reader}")
+    rows = [row for row in _messages(kept) if row[0] == "dtmf"]
+    assert [fields["decoded"]["digits"] for _, _, _, fields, _ in rows] == [digits, "1953"], (
+        "DTMF seam split or lost a sequence"
+    )
+    epoch = datetime.fromisoformat(json.loads(source.read_text())["captures"][0]["core:datetime"])
+    for (_, ok, check, fields, raw), at in zip(rows, (start, end_start), strict=True):
+        assert ok is check is raw is None
+        assert (
+            fields["certainty"] == "measured" and fields["partial_decode"]["reason"] == "no_check"
+        )
+        timestamp = datetime.fromisoformat(fields["utc"])
+        assert fields["sample_offset"] / RATE == pytest.approx(at, abs=0.025)
+        assert (timestamp - epoch).total_seconds() == pytest.approx(
+            fields["sample_offset"] / RATE, abs=1e-6
+        )
+
+    if reader == "listen-fm-signalling":
+        with closing(sqlite3.connect(kept / "harvest.db")) as db:
+            assert not db.execute("SELECT 1 FROM calls").fetchone()
+        assert not list(kept.glob("audio/*"))
+        default = tmp_path / "default"
+        _harvest(default, source, f"{CALL_HZ}:15000:dtmf", retain=False)
+        assert not _messages(default)
+
+
 def test_calling_plan_does_not_add_audio(tmp_path, capsys):
     capture = tmp_path / "captures"
     capture.mkdir()
