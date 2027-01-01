@@ -146,6 +146,13 @@ def _centre(node: Locator) -> tuple[float, float]:
     return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
 
 
+def _on_grid(node: Locator, grid: Locator) -> tuple[float, float]:
+    """Camera position should not depend on the page scroll from reaching a control."""
+    x, y = _centre(node)
+    left, top = _centre(grid)
+    return x - left, y - top
+
+
 def _theme(page: Page, grid: Locator, coast: Locator, viewer: Viewer) -> None:
     # The land itself changes colour, not a filter over the finished canvas.
     before = _centre(coast)
@@ -172,7 +179,7 @@ def _move(page: Page, grid: Locator, unknown: Locator) -> None:
     grid.scroll_into_view_if_needed()
     anchor, coast = unknown.first, unknown.last
     before = _centre(coast)
-    grid_before = _centre(grid)
+    original = _on_grid(coast, grid)
     fixed = _centre(anchor)
 
     def aligned() -> None:
@@ -222,9 +229,7 @@ def _move(page: Page, grid: Locator, unknown: Locator) -> None:
         "([node, x]) => node.getBoundingClientRect().left < x",
         arg=[coast.element_handle(), before[0]],
     )
-    # Focus on Fit points can scroll the page. The fit is relative to the grid.
-    fitted = [p - origin for p, origin in zip(_centre(coast), _centre(grid), strict=True)]
-    original = [p - origin for p, origin in zip(before, grid_before, strict=True)]
+    fitted = _on_grid(coast, grid)
     assert math.dist(fitted, original) < 1, (fitted, original)
     aligned()
 
@@ -532,10 +537,10 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(heard).to_contain_text("Point 1 of 2")
     earlier = heard.inner_text()
     # The selected station starts on the oldest point. Zoom should keep that point fixed.
-    oldest = _centre(dots.last)
+    oldest = _on_grid(dots.last, grid)
     page.get_by_role("button", name="Zoom in").click()
     expect(dots).to_have_count(1)
-    assert math.dist(oldest, _centre(dots.first)) < 1
+    assert math.dist(oldest, _on_grid(dots.first, grid)) < 1
     step.click()
     expect(heard).to_contain_text("Point 2 of 2")
     expect(dots.first).to_be_in_viewport()
