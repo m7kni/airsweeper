@@ -176,6 +176,40 @@ def test_upgrade_on_start(earlier: World, caplog: pytest.LogCaptureFixture) -> N
     ).fetchall() == [("0105_last-loaded",)]
 
 
+def test_upgrade_splits_writer_transactions(
+    earlier: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pg = earlier.pg
+    folder = shutil.copytree(migrate._FOLDER, earlier.folder / "sql")
+    monkeypatch.setattr(migrate, "_FOLDER", folder)
+    name = "9999_fixture"
+    body = b"ALTER TABLE viewer_derived.unknown_signal ADD COLUMN fixture_shape real"
+    checksum = hashlib.sha256(body).hexdigest()
+    (folder / "derived" / f"{name}.sql").write_bytes(body)
+    monkeypatch.setitem(migrate._ONLINE, "derived", {name: checksum})
+    earlier.settings = resolve(load(earlier.config).viewer, earlier.folder)
+    pg.execute("""CREATE FUNCTION viewer_derived.interrupt() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'invented interruption'; END $$;
+        CREATE TRIGGER interrupt AFTER INSERT ON viewer_derived.migration
+        FOR EACH ROW EXECUTE FUNCTION viewer_derived.interrupt()""")
+    blocked = earlier.browser()
+    assert _settled(blocked) == "upgrade_failed"
+    assert blocked.get("/api/v1/changes").status_code == 503
+    assert pg.execute(
+        "SELECT name FROM radio.migration WHERE name='0105_last-loaded'"
+    ).fetchone() == ("0105_last-loaded",), "radio phase did not commit before editor phase"
+    ledger = "SELECT checksum FROM viewer_derived.migration WHERE name=%s"
+    assert pg.execute(ledger, (name,)).fetchone() is None
+    assert pg.execute("""SELECT count(*) FROM information_schema.columns
+        WHERE table_schema='viewer_derived' AND table_name='unknown_signal'
+        AND column_name='fixture_shape'""").fetchone() == (0,)
+    pg.execute("DROP TRIGGER interrupt ON viewer_derived.migration")
+    client = earlier.browser()
+    assert _settled(client) == "ready"
+    assert client.get("/api/v1/changes").status_code == 200
+    assert pg.execute(ledger, (name,)).fetchone() == (checksum,)
+
+
 def _settled(client) -> str:
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
