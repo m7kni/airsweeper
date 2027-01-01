@@ -11,22 +11,31 @@ from .decode import EXTRA, PACKETS, registry
 BY_TYPE = {
     **{kind: ("packet-" + kind,) for kind in load() if "packet-" + kind in PACKETS},
     **{mode: ("metadata-" + mode,) for mode in ("dab", "gsm", "lte", "nr", "rds", "umts", "wfm")},
+    "gsm-r": ("metadata-gsm",),
     **dict.fromkeys(
-        ("sensor-alarm", "sensor-meter", "sensor-other", "sensor-remote", "sensor-weather"),
+        ("sensor-alarm", "sensor-meter", "sensor-other"),
         ("packet-sensor-rtl433",),
     ),
+    "sensor-remote": ("packet-sensor-rtl433", "packet-enocean"),
+    "sensor-weather": ("packet-sensor-rtl433", "packet-eurochron"),
     "sensor-tyre": ("packet-tyre-rtl433",),
     "homematic": ("packet-e9ca",),
     "ppm-24": ("packet-repeated-ppm",),
-    "ppm-36": ("packet-repeated-ppm",),
+    # The measured pulse layout can outrank Eurochron's unchecked model hint.
+    "ppm-36": ("packet-repeated-ppm", "packet-eurochron"),
     "fsk-2504": ("packet-fsk-2504", "packet-countdown-fsk"),
     "fsk-length-30k": ("packet-fsk-30000",),
     "polled-fsk-20k": ("packet-polled-20000",),
     "qam-packet-10k": ("packet-qam-10000",),
     "ax25-1200": ("packet-ax25",),
+    "ax25-9600": ("packet-ax25",),
     "aprs": ("packet-ax25", "listen-aprs"),
     "am-voice": ("listen-am",),
     "nfm-voice": ("listen-nfm", "packet-dcs"),
+    **dict.fromkeys(
+        ("mdc1200", "fleetsync", "dtmf", "zvei", "ccir", "eea"),
+        (f"listen-{events.FM_SIGNALLING}",),
+    ),
     "dmr": ("listen-dmr", "packet-dmr"),
     "dmr-short-lc": ("packet-dmr",),
     "dmr-tier3": ("packet-dmr",),
@@ -69,11 +78,10 @@ MANUAL = {
         "Choose a service profile for this voice channel.",
     ),
     **dict.fromkeys(("listen-usb", "listen-lsb"), "Choose the sideband and dial frequency."),
+    "listen-wefax": "Choose the weather fax USB dial and tune 1900 Hz above it.",
     **dict.fromkeys(
         (
             "packet-beacon-homing",
-            "packet-enocean",
-            "packet-eurochron",
             "packet-slotted-fsk",
             "packet-short-sync-fsk",
             "packet-paired-mark-ook",
@@ -84,6 +92,10 @@ MANUAL = {
     ),
     "listen-auto": "Choose automatic voice search explicitly on ambiguous channels.",
     "packet-inmarsat-aero-1200": "Choose a known 1200 bit/s Aero channel; the sweep cannot identify it.",
+    **dict.fromkeys(
+        ("packet-msf60", "packet-dcf77", "packet-dgps"),
+        "Choose a single beacon channel. These readers do not identify signals in a sweep.",
+    ),
     "packet-sat-telemetry": "Provide the satellite transmitter and pass.",
     "packet-pocsag-512-batch": "Choose a known 512 baud batch.",
     "metadata-wcdma": "The scan names UMTS instead.",
@@ -102,6 +114,15 @@ def selection(detectors_only):
         for kind, names in BY_TYPE.items():
             mapping.setdefault(kind, []).extend(name for name in names if name in EXTRA)
     return mapping
+
+
+def matches_model(name: str, protocols: set[str]) -> bool:
+    """A sensor group is not enough to select a model-specific reader."""
+    if name == "packet-enocean":
+        return "EnOcean-ERP1" in protocols
+    if name == "packet-eurochron":
+        return "Eurochron-TH" in protocols
+    return True
 
 
 def programs(name):

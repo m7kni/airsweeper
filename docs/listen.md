@@ -699,7 +699,12 @@ The sweep recognises second-generation 406 MHz beacons but reports only the self
 
 For RDS service data, use `airsweeper listen 100 --mode rds --save-data --database calls/listen.db` with the wanted frequency in MHz. The recording must cover a 200 kHz channel. This mode checks the block sequence before saving the programme identification code (`pi`), programme type (`pty`) and any alternative FM frequencies (`af_khz`). It saves no audio, station name or raw blocks. RadioText stays off unless you list `rds` or its parent `wfm` in `content.store_for`. The same choice applies to `listen.decode_channel` with `mode="rds"` and `content=config.content`. Supply centred FM samples at 240 kHz unless you specify `channel_rate`.
 
-With retention on, the `broadcast-fm` harvest reader saves checked service fields as an observation, never RadioText. A declared RDS channel alone does not count as a check. In the viewer, include routine items in Search and open a checked RDS item to see its fields. These paths were tested on invented groups without programme audio.
+With harvest retention on, `metadata-wfm` and `metadata-rds` save checked service fields,
+including the station name (PS) and RadioText by default. The older detector-only
+`broadcast-fm` reader records checked programme codes and frequencies without RadioText.
+A declared channel alone does not count as a check. In the viewer, include routine
+items in Search and open a checked RDS item to see the fields. These paths were tested
+on invented groups without programme audio.
 
 Use `aprs` to select APRS alone. With private database output it uses the same packet reader as `ax25`, including direct FM at 9600 baud. It saves senders, recipients, relay paths, messages, weather and telemetry alongside checked positions. The same reports are available inside `il2p` and `fx25`. Loose APRS reports remain positions only, at 1200 baud.
 

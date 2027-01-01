@@ -53,6 +53,15 @@ def fields(raw: bytes, speed: int) -> dict | None:
         if receiver := parsed.get("receiver"):
             parties.append(("receiver", receiver))
         parties.extend(("relay", p) for p in path)
+    elif speed == 9600 and not packet.aprs:
+        parties = [("sender", source)]
+        # A UI destination may be a broadcast label rather than a callsign.
+        if kind != "UI":
+            parties.append(("receiver", destination))
+        parties.extend(("relay", p) for p in path)
+    else:
+        parties = []
+    if parties:
         result["parties"] = [
             {"scheme": "callsign", "role": role, "value": value} for role, value in parties
         ]

@@ -420,7 +420,9 @@ def check(page: Page, viewer: Viewer) -> None:
     idle = gaps.get_by_role("row").filter(has_text="Receiver idle")
     expect(idle).to_contain_text("02:00:00 to 02:30:00")
 
-    table.locator("tbody tr").first.get_by_role("link").click()
+    detail = table.locator("tbody tr").first.locator('a[href^="#/recordings?recording="]')
+    expect(detail).to_have_attribute("href", f"#/recordings?recording={'0' * 31}1")
+    detail.click()
     searched = page.get_by_role("table", name="Decoders").get_by_role("row").nth(1)
     expect(searched).to_contain_text("Example quiet")
     expect(searched).to_contain_text("0:00 to 10:00")
@@ -469,9 +471,9 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(
         page.get_by_role("table", name="Recordings", exact=True).locator("tbody tr")
     ).to_have_count(1)
-    for query, label in (
-        ("limit=2", "Recordings"),
-        ("tab=jobs&state=done&limit=2", "Processing jobs"),
+    for query, label, name in (
+        ("limit=2", "Recordings", "clock-change"),
+        ("tab=jobs&state=done&limit=2", "Processing jobs", "overlap"),
     ):
         page.goto(viewer.url + "#/recordings?" + query)
         rows = page.get_by_role("table", name=label, exact=True).locator("tbody tr")
@@ -479,7 +481,9 @@ def keyboard(page: Page, viewer: Viewer) -> None:
         viewer.tab_to(page, page.get_by_role("button", name="Show more"))
         page.keyboard.press("Enter")
         expect(rows).to_have_count(4)
-        expect(rows.nth(2).get_by_role("link")).to_be_focused()
+        detail = rows.nth(2).locator('a[href^="#/recordings?recording="]')
+        expect(detail).to_have_attribute("href", f"#/recordings?recording={_uid(name)}")
+        expect(detail).to_be_focused()
         if label == "Processing jobs":
             labels = rows.locator("td:first-child").all_inner_texts()
             assert len(set(labels)) == 4, labels
@@ -491,9 +495,8 @@ def _history(page: Page, viewer: Viewer) -> None:
     table = page.get_by_role("table", name="Recordings", exact=True)
     timeline = page.get_by_role("group", name="Timeline of recordings")
     for scope in (table, timeline):
-        expect(scope.get_by_role("link")).to_have_attribute(
-            "href", f"#/recordings?recording={_uid('trunk')}"
-        )
+        detail = scope.locator('a[href^="#/recordings?recording="]')
+        expect(detail).to_have_attribute("href", f"#/recordings?recording={_uid('trunk')}")
     form = page.get_by_role("search", name="Recordings")
     expect(form.get_by_label("Receiver")).to_be_visible()
     expect(form.get_by_label("Stage")).to_have_count(0)

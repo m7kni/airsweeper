@@ -9,6 +9,7 @@ dialog.saved-drawer { margin-right: 0; height: 100dvh; max-height: 100dvh; }
 .rail-links { overflow: auto; padding: 4px 10px 90px; scroll-padding-block: 4px; }
 #side .rail-toggle { width: 100%; justify-content: start; }
 .rail-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--good); }
+.rail-count { font-size: 13px; white-space: nowrap; color: var(--ink-2); }
 @media (forced-colors: active) {
   /* The Canvas border separates the dot from the current link's outline in the rail. */
   .rail-dot { forced-color-adjust: none; background: CanvasText; border: 1px solid Canvas; }
@@ -25,5 +26,5 @@ body.rail { --side-width: 56px; }
 .rail #side .ng { margin-bottom: 5px; }
 .rail #side .ng + .ng { border-top: 1px solid var(--grid); padding-top: 5px; }
 .rail #side .rail-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.rail #side .rail-dot, .rail #side .badge { position: absolute; top: 1px; right: 1px; }
-.rail #side .badge { font-size: 11px; line-height: 1.2; border-radius: 6px; padding: 0 3px; background: var(--link); color: var(--surface); }
+.rail #side :is(.rail-dot, .badge, .rail-count) { position: absolute; top: 1px; right: 1px; }
+.rail #side :is(.badge, .rail-count) { font-size: 11px; line-height: 1.2; border-radius: 6px; padding: 0 3px; background: var(--link); color: var(--surface); }

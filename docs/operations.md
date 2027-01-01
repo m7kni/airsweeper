@@ -562,15 +562,18 @@ the same request. Reports without decoded fields cannot be matched this way.
 
 The analogue modes use the listen reader at 48 kS/s. A recording of
 analogue audio is a measurement. It does not prove a digital protocol.
-Use the `broadcast-fm` detector for broadcast metadata. When the selected
-detectors identify broadcast FM, DAB or a public mobile signal, the harvest
-keeps metadata alone and skips audio and IQ retention for that passband
-and window. Other tunings in the same recording remain eligible. Unknown
-bursts still need an explicit tuning or an `observe` request.
+When the selected readers identify broadcast FM, DAB or a public mobile signal,
+the harvest keeps metadata alone and skips audio and IQ retention on that
+passband. Other tunings in the same recording remain eligible. Unknown bursts
+still need an explicit tuning or an `observe` request.
 
 A prior scan can mark a passband with `metadata-wfm`, `metadata-rds`,
 `metadata-dab`, `metadata-gsm`, `metadata-umts`, `metadata-lte` or
-`metadata-nr`. These are declarations, not proof of a broadcast.
+`metadata-nr`. A declaration is not proof of a broadcast. With retention on,
+`metadata-wfm` and `metadata-rds` keep checked [RDS service fields](listen.md#writing-results-from-a-recording).
+For `metadata-dab`, centre the tuning on one whole Mode I ensemble. For
+`metadata-gsm`, centre it on one GSM or GSM-R downlink carrier. Both keep only
+checked public broadcast fields.
 
 On original recordings with retention enabled, `metadata-lte` and `metadata-nr`
 also look for [checked public broadcasts](listen.md#find-lte-cells-in-a-recording).

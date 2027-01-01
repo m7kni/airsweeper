@@ -16,7 +16,7 @@ from airsweeper.sigmf import Reader, RecordingError, meta_path, read_meta
 from airsweeper.storage import Folder
 from airsweeper.taxonomy import load
 
-from . import parse, plan_rules, readers
+from . import amateur, parse, plan_rules, readers
 from .decode import EXTRA, channel_passes, registry
 from .leases import PlanError
 from .stream import Tuning, busy_bank, window_seconds
@@ -34,7 +34,10 @@ def _inputs(source):
     with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
         rows = db.execute("""
             SELECT r.name,r.state,r.centre_hz,r.rate_hz,r.start,r.seconds,
-                   a.errors,o.type,o.centre_hz,o.high_hz-o.low_hz,o.inside
+                   a.errors,o.type,o.centre_hz,o.high_hz-o.low_hz,o.inside,
+                   (SELECT json_group_array(DISTINCT json_extract(e.facts,'$.protocol'))
+                    FROM evidence e WHERE e.observation=o.id AND e.detector='sensors'
+                        AND json_type(e.facts,'$.protocol')='text')
             FROM recording r LEFT JOIN analysis a ON a.recording=r.id
             LEFT JOIN observation o ON o.recording=r.id
             ORDER BY r.name,o.id
@@ -44,7 +47,16 @@ def _inputs(source):
             if not name or Path(name).name != name:
                 raise ValueError("invalid recording name")
             findings = [row[7:] for row in group if row[8] is not None]
-            yield meta_path(folder, name), (identity, findings)
+            yield (
+                meta_path(folder, name),
+                (
+                    identity,
+                    [
+                        (kind, hz, width, inside, set(json.loads(models)))
+                        for kind, hz, width, inside, models in findings
+                    ],
+                ),
+            )
 
 
 def _observations(reader, saved, *, step=lambda _: None):
@@ -69,15 +81,27 @@ def _observations(reader, saved, *, step=lambda _: None):
     if result.errors:
         raise PlanError(_FAILED)
     return [
-        (o.named.type, o.candidate.centre_hz, o.candidate.width_hz, o.inside)
+        (
+            o.named.type,
+            o.candidate.centre_hz,
+            o.candidate.width_hz,
+            o.inside,
+            {
+                model
+                for f in o.findings
+                if f.detector == "sensors"
+                and f.evidence
+                and isinstance(model := f.evidence.facts.get("protocol"), str)
+            },
+        )
         for o in result.observations
     ]
 
 
-def _channels(meta, findings, mapping, selected, extra, note, rules=()):
+def _channels(meta, findings, mapping, selected, extra, note, rules=(), *, detectors_only=False):
     known = load()
     choices = {}
-    for number, (kind, hz, width, inside) in enumerate(findings, 1):
+    for number, (kind, hz, width, inside, protocols) in enumerate(findings, 1):
         label = f"observation {number}"
         if inside:
             note(f"{label} inside a wider signal")
@@ -95,22 +119,52 @@ def _channels(meta, findings, mapping, selected, extra, note, rules=()):
             note(f"{label} outside usable recording")
             continue
         for name in mapping[kind]:
+            if not readers.matches_model(name, protocols):
+                continue
             if selected and name not in selected:
                 note(f"{label} filtered out {name}")
                 continue
-            # The ordinary harvest accepts one width per centre and reader.
-            key = hz, name
-            chosen_width = width
-            if name in {"packet-pocsag", "packet-flex", "packet-dmr", "packet-dcs"}:
-                chosen_width = min(width, 25000)
-            if name in {"gen2-query", "packet-dme"} and meta.rate_hz < 2_000_000:
-                note(f"{label} {name} needs at least 2 MS/s")
+            minimum = plan_rules.native_minimum(name)
+            if meta.rate_hz < minimum:
+                note(f"{label} {name} needs at least {minimum / 1e6:g} MS/s")
                 continue
-            if key in choices:
-                note(f"{label} duplicate {name}, keeping the wider channel")
-                chosen_width = max(chosen_width, choices[key][0])
-            choices[key] = chosen_width, None
+            if name == "packet-enocean" and meta.rate_hz < 250_000:
+                note(f"{label} {name} needs at least 250 kS/s")
+                continue
+            chosen_width = (
+                min(width, 25000)
+                if name in {"packet-pocsag", "packet-flex", "packet-dmr", "packet-dcs"}
+                else width
+            )
+            # A scan can show only the carrier. Widen only within the usable capture.
+            minimum_width = {
+                "packet-enocean": 200_000,
+                "packet-eurochron": 24_000,
+                "listen-fm-signalling": 12_500,
+            }.get(name, 0)
+            tunings = [
+                tune
+                for tune in plan_rules.finding_tunings(
+                    kind, name, hz, max(chosen_width, minimum_width)
+                )
+                if tune.covered(meta)
+            ]
+            if not tunings:
+                if name != "dvbt-tps":
+                    note(f"{label} {name} needs a wider usable passband")
+                    continue
+                # TPS can still read a checked fragment from a wide enough input.
+                tunings = [Tuning(hz, width)]
+            for tune in tunings:
+                # The ordinary harvest accepts one width per centre and reader.
+                key = tune.centre, name
+                previous = choices.get(key)
+                if previous is not None:
+                    note(f"{label} duplicate {name}, keeping the wider channel")
+                choices[key] = max(tune.width, previous[0] if previous else 0), None
 
+    if not detectors_only:
+        plan_rules.add_native(meta, selected, choices, note)
     plan_rules.add(rules, meta, choices, note)
     for request in extra:
         tune = request.tuning
@@ -130,16 +184,33 @@ def _channels(meta, findings, mapping, selected, extra, note, rules=()):
 
 def _entry(path, meta, channels):
     try:
-        groups = channel_passes(parse(channels), meta.rate_hz)
+        requests = parse(channels)
+        groups = channel_passes(requests, meta.rate_hz)
     except RecordingError as error:
         raise PlanError(str(error)) from error
+    faxes = {req.tuning for req in requests if req.decoder == "listen-wefax"}
 
     # Charge the largest resident pass, including its half-second guard.
     def samples_in(group):
         busy = busy_bank(group)
-        return sum(
+        bank = sum(
             rate * min(meta.seconds, window_seconds(rate, busy) + 0.5) for rate in group.values()
         )
+        # The phase probe and real reader keep short histories per fax tuning.
+        # Only one chart at a time needs a contiguous context and resampled copy.
+        rates = [group[tune] for tune in faxes & group.keys()]
+        if not rates:
+            return bank
+        history = 2 * min(meta.seconds, amateur.FAX_HISTORY) * sum(rates)
+        context = max(
+            rate
+            * min(
+                meta.seconds,
+                amateur.FAX_HISTORY + amateur.FAX_AHEAD + window_seconds(rate, busy),
+            )
+            for rate in rates
+        )
+        return bank + (history + 3 * context) / 2
 
     samples = max(map(samples_in, groups))
     return {
@@ -185,6 +256,7 @@ def discover(row, *, step=lambda _: None):
         policy["readers"],
         parse(policy["channels"]),
         lambda reason: None,
+        detectors_only=policy["detectors_only"],
     )
     return _entry(path, meta, channels) if channels else {}
 
@@ -218,7 +290,16 @@ def _plan(source, selected, extra, detectors_only, policy=None, *, rules=None):
                 continue
             with Reader(path.parent, meta) as reader:
                 findings = _observations(reader, saved)
-            channels = _channels(meta, findings, mapping, selected, extra, note, rules or ())
+            channels = _channels(
+                meta,
+                findings,
+                mapping,
+                selected,
+                extra,
+                note,
+                rules or (),
+                detectors_only=detectors_only,
+            )
             if not channels:
                 note("no eligible channels")
                 continue
@@ -247,7 +328,10 @@ def main(argv) -> int:
     )
     parser.add_argument("--rules", type=Path, help="TOML channel rules to apply to the scan")
     parser.add_argument(
-        "--reader", action="append", default=[], help="keep this reader or detector (repeatable)"
+        "--reader",
+        action="append",
+        default=[],
+        help="keep this reader or detector, trying covered native allocations (repeatable)",
     )
     parser.add_argument(
         "--detectors-only",
@@ -293,7 +377,7 @@ def main(argv) -> int:
     print(
         "Estimates: 1 processing second per channel-second plus real time for each extra pass. "
         "Memory: 512 MiB per worker plus one second of input and two channel windows per tuning "
-        "in the largest pass, all complex64.",
+        "in the largest pass, all complex64. Weather fax also reserves its chart context.",
         file=sys.stderr,
     )
     try:

@@ -233,6 +233,8 @@ def _reader_revision(mode: str) -> int | str | None:
         from airsweeper.listen.dstar import VERSION
 
         return VERSION
+    if mode == "m17":
+        return 1  # Replay voice windows to retain checked GNSS motion.
     if mode in ("aprs", "ax25", "il2p", "fx25"):
         return reader("ax25" if mode == "aprs" else mode).VERSION
     if mode in _STANDALONE_PACKET_ADAPTERS:
@@ -810,7 +812,7 @@ def decode_channel(
                 positions.append(_packet_position(row, "aprs", report))
                 continue
             if (
-                mode in ("acars", "dsc-vhf", "dsc-mf")
+                mode in ("acars", "ais", "dsc-vhf", "dsc-mf")
                 and check
                 and fields.get("position_format") == mode
             ):
@@ -834,6 +836,15 @@ def decode_channel(
                 ),
                 "latitude": fix.latitude,
                 "longitude": fix.longitude,
+                **{
+                    key: value
+                    for key, value in (
+                        ("altitude", fix.altitude_m),
+                        ("speed", fix.speed_kmh),
+                        ("course", fix.course_deg),
+                    )
+                    if value is not None
+                },
             }
         )
 

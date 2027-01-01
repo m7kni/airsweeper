@@ -5,7 +5,7 @@ from dataclasses import asdict
 from airsweeper import dvbt
 
 NAME = "dvbt-tps"
-VERSION = 1
+VERSION = 2
 MODES = (NAME,)
 
 

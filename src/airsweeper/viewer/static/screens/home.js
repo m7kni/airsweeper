@@ -265,15 +265,25 @@ function actions(ctx, when) {
         throw error;
       }
     },
-    show: (data) => data.unavailable ? h("p", { class: "quiet small" }, `${label}: not set up`)
-      : h("div", {}, h("a", { class: "home-action", href, "aria-label": `${label}: ${count(data.unread)}` },
-        h("span", {}, label), h("b", { class: "num" }, count(data.unread))), extra?.(data)),
+    show: (data) => {
+      if (data.unavailable) return h("p", { class: "quiet small" }, `${label}: not set up`);
+      const total = count(data.unread);
+      const spoken = data.more ? `more than ${total}` : total;
+      return h("div", {}, h("a", { class: "home-action", href, "aria-label": `${label}: ${spoken}` },
+        h("span", {}, label), h("b", { class: "num" }, data.more ? `${total}+` : total)), extra?.(data));
+    },
   });
   const alerts = action("Unread alerts", link("alerts"), (signal) => get("/alerts/count", {}, signal));
   const follows = action("Unread following items", link("following"), following, ({ empty }) => empty && quickFollows(ctx, when));
   const names = action("Open name suggestions", link("tags", { tab: "names" }), async (signal) => {
-    const { suggestions: rows } = await get(suggestions, {}, signal);
-    return { unread: rows.length };
+    try {
+      const { open_count, more } = await get(`${suggestions}/overview`, {}, signal);
+      return { unread: open_count, more };
+    } catch (error) {
+      // An older viewer has no overview. Do not download the full subject list to count it.
+      if (error instanceof ApiError && error.status === 404) return { unavailable: true };
+      throw error;
+    }
   });
   // These tables are optional on read-only search copies. A follow count also runs searches.
   const more = h("details", { on: { toggle: ({ target }) => {

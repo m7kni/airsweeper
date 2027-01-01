@@ -6,7 +6,7 @@ Only addressing, auxiliary security and header elements are visible here.
 
 
 def header(psdu: bytes) -> dict:
-    """Omit unsupported and incomplete headers. Never return the payload."""
+    """Read checked MAC headers and replay bytes for a legacy immediate ACK only."""
     try:
         return _read(psdu[:-2])
     except ValueError:
@@ -36,7 +36,8 @@ def _read(data):
         return {}
     if version < 2 and (control & 0x300 or (compressed and not (dst and src))):
         return {}
-    if kind == 2 and version < 2 and (control & ~0x3012 or end != 3):
+    immediate_ack = kind == 2 and version < 2
+    if immediate_ack and (control & ~0x3012 or end != 3):
         return {}
     mac = {
         "frame_control": control,
@@ -114,4 +115,8 @@ def _read(data):
                 }
         mac["header_ie_ids"] = elements
     result["header_hex"] = data[:pos].hex()
+    # The legacy immediate ACK consists only of control and sequence. An
+    # unsecured data frame may still carry private or opaque application bytes.
+    if immediate_ack:
+        result["frame_hex"] = result["header_hex"]
     return result

@@ -150,7 +150,7 @@ def _cli_database(tmp_path, iq, mode):
         pytest.param("dmr-data", "14", None, id="dmr-data-14"),
         pytest.param("il2p", "4", None, id="il2p-4"),
         pytest.param("fx25", "4", None, id="fx25-4"),
-        pytest.param("dstar-data", "3", None, id="dstar-data-3"),
+        pytest.param("dstar-data", "4", None, id="dstar-data-4"),
     ],
 )
 def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version, prior):
