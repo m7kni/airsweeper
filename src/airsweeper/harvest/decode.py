@@ -89,7 +89,7 @@ EXTRA = (
     set(signalling.MODULES)
     | PACKETS
     | DECLARED
-    | {"observe"}
+    | {"observe", f"listen-{events.FM_SIGNALLING}"}
     | {f"listen-{mode}" for mode in AUDIO | SIGNALLING | amateur.AMATEUR}
 )
 
@@ -127,6 +127,10 @@ class ReaderContext:
 
 
 def reader_context(name: str) -> ReaderContext:
+    if name in {"listen-nfm", f"listen-{events.FM_SIGNALLING}"}:
+        from airsweeper.listen.tones import DTMF_LOOKAHEAD
+
+        return ReaderContext(amateur.HISTORY["nfm"], DTMF_LOOKAHEAD, adjacent=True)
     if name.startswith("listen-"):
         mode = name[7:]
         return ReaderContext(
@@ -409,6 +413,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "listen-sstv": ("detectors/amateur.py",),  # VIS codes
         "listen-wefax": ("listen_wefax.py",),
         "listen-nfm": ("detectors/tones.py", "detectors/aviation.py"),
+        f"listen-{events.FM_SIGNALLING}": ("detectors/tones.py", "detectors/aviation.py"),
         "listen-aprs": aprs,
         "listen-auto": aprs,
         "listen-dstar": aprs,
@@ -1310,7 +1315,7 @@ def _scan(
         joins = {
             r: assembly.Calls(meta, staging)
             for r in work.requests
-            if r.decoder.startswith("listen-") and r.decoder[7:] in amateur.CALLS
+            if reader_context(r.decoder).adjacent
         }
         targets = {int(c["start"] // 60) for c in work.saved if not c.get("warm_up")}
         needed = future | {
@@ -1522,16 +1527,14 @@ def _scan(
                                     continue
                                 if row.state == "rejected":
                                     row.state = "empty"
-                            elif mode in amateur.CALLS:
-                                if saved and request in joins:
+                            elif request in joins:
+                                if saved:
                                     joins[request].owned = not saved.get("warm_up")
                                 if (
                                     saved
                                     and saved.get("warm_up")
-                                    and (
-                                        request not in joins
-                                        or (not joins[request].open and minute not in targets)
-                                    )
+                                    and not joins[request].open
+                                    and minute not in targets
                                 ):
                                     continue
                                 starts, aligned = widened[request]
