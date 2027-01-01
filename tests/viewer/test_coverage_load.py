@@ -15,7 +15,7 @@ from airsweeper.viewer.refresh import coverage, search_items
 from tests.viewer import data
 from tests.viewer.data.embeddings import MODEL
 from tests.viewer.test_edits import EVENT_READS, change
-from tests.viewer.test_meaning import BASE, MESSAGE, OPTIONS, browser, world
+from tests.viewer.test_meaning import BASE, MESSAGE, OPTIONS, SPEECH, browser, world
 from tests.viewer.test_refresh import catch_up, frames_for_many, load, on, remove
 from tests.viewer.test_search import NOON, transcribe
 
@@ -33,6 +33,25 @@ def test_no_types_no_history():
     connection: Any = Unread()
     preview, parts = asyncio.run(meaning.plan(connection, options, scans={}))
     assert not parts and not preview["rows"] and preview["words"] == preview["count"] == 0
+
+
+def test_embedding_health_matches_the_sender_transcript_passage(world, browser):
+    client, received = browser
+    assert client.post(
+        BASE + "meaning/settings", json=OPTIONS | {"speech": True, "allowed": ["dmr"]}
+    ).is_success
+    preview = client.get(BASE + "coverage").json()["preview"]
+    indexed = client.post(BASE + "meaning/index", json={"quote": preview["quote"]})
+    assert indexed.json() == {"indexed": 1} and received == [SPEECH]
+    pg = world.pg
+    text, document_hash = pg.execute(
+        "SELECT text,text_hash FROM radio.document WHERE part='transcript'"
+    ).fetchone()
+    assert SPEECH in text and text != SPEECH  # The joined document includes a heading.
+    assert pg.execute("SELECT text_hash FROM radio.embedding").fetchone()[0] != document_hash
+    health = client.get(BASE + "coverage").json()["replica"]
+    assert health["matched"] == 1, "coverage counts a vector written by the sender as orphaned"
+    assert health["orphaned"] == 0
 
 
 def test_embedding_health_after_transcript_replacement(world, browser):
