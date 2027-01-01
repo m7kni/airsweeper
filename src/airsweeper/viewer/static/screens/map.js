@@ -26,12 +26,14 @@ const senderLink = (who, { from, to }) =>
   anchor(stationName(who), link("identity", { filters: { id: who.id, from, to } }), { cls: "" });
 const hue = (i) => (i * 137.508 + 220) % 360;
 const ink = (groups, who) => who ? { "--station-hue": hue(groups.get(who.id).colour) } : {};
-const number = (n, unit) => n === null ? "unknown" : `${n} ${unit}`;
+const number = (n, unit) => n == null ? "unknown" : `${n} ${unit}`;
+const LRRP_MOTION = [["vertical_speed_ms", "Vertical speed", "m/s"], ["altitude_accuracy_m", "Height accuracy", "m"]];
 
 const motion = (p) => [
   `Height ${number(p.altitude_m, "m")}`, `Speed ${number(p.speed_kmh, "km/h")}`,
   `Course ${number(p.course_deg, "°")}`, `SNR ${number(p.snr_db, "dB")}`,
   p.accuracy_m && `Accuracy ${p.accuracy_m} m`, p.cell_minutes && `Grid ${p.cell_minutes}′`,
+  ...LRRP_MOTION.map(([key, label, unit]) => Number.isFinite(p[key]) && `${label} ${number(p[key], unit)}`),
 ].filter(Boolean).join(" · ");
 
 const COLUMNS = [
@@ -48,14 +50,17 @@ const COLUMNS = [
 function list(points, { sort = "-t", filters }) {
   const field = sort.replace(/^-/, "");
   const desc = sort.startsWith("-") ? -1 : 1;
-  const value = (p) => field === "station" ? p.station && stationName(p.station) : p[field];
-  const rows = COLUMNS.some(([name]) => name === field) ? points.toSorted((a, b) => {
+  const extra = LRRP_MOTION.filter(([key]) => points.some((p) => Number.isFinite(p[key])))
+    .map(([key, label, unit]) => [key, label, (p) => number(p[key], unit), true]);
+  const columns = [...COLUMNS, ...extra];
+  const value = (p) => field === "station" ? p.station && stationName(p.station) : p[field] ?? null;
+  const rows = columns.some(([name]) => name === field) ? points.toSorted((a, b) => {
     const left = value(a), right = value(b);
     if (left === right) return 0;
     if (left === null || right === null) return left === null ? 1 : -1;
     return desc * (typeof left === "string" ? left.localeCompare(right) : left - right);
   }) : points;
-  return table({ label: "Position reports", columns: COLUMNS.map(([name, label, cell, num]) => ({
+  return table({ label: "Position reports", columns: columns.map(([name, label, cell, num]) => ({
     name, label, cell: (p) => cell ? cell(p, filters) : p[name], num,
   })), rows, item });
 }
