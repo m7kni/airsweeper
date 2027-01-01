@@ -223,8 +223,9 @@ def test_upgrade_rebuilds_devices_for_default_key_meter(world: World) -> None:
     before = ask(client, "devices", tab="meters", device=reports.DEFAULT)
     assert before["devices"][0]["readings"] == 1
     assert before["devices"][0]["last_measured"]["value"] == 7
-    # Simulate a search copy whose loaded stamp and cached totals came from the previous
-    # step, when a default-key meter reading was still classified as encrypted.
+    # Simulate a search copy whose loaded stamp and cached totals came from devices-v4,
+    # when a default-key meter reading was still classified as encrypted. The step bump
+    # must make the worker rebuild the totals and remove the stale previous-step row.
     stamp = world.pg.execute(
         "SELECT stamp FROM viewer_derived.loaded WHERE step=%s AND recording=%s",
         (totals.STEP, uid),
@@ -243,18 +244,27 @@ def test_upgrade_rebuilds_devices_for_default_key_meter(world: World) -> None:
     )
     world.pg.execute(
         "INSERT INTO viewer_derived.loaded(step,recording,stamp) VALUES(%s,%s,%s)",
-        ("devices-v3", uid, stamp),
+        ("devices-v4", uid, stamp),
+    )
+    catch_up(world)
+    assert world.pg.execute(
+        "SELECT step FROM viewer_derived.loaded WHERE recording=%s AND step IN ('devices-v4',%s) ORDER BY step",
+        (uid, totals.STEP),
+    ).fetchall() == [(totals.STEP,)]
+    [meter] = [
+        one
+        for one in ask(client, "devices", tab="meters")["devices"]
+        if one["device"]["id"] == reports.DEFAULT
+    ]
+    assert meter["readings"] == 1
+    assert (meter["last_measured"]["value"], meter["last_measured"]["reading_state"]) == (
+        7,
+        "measured",
     )
     after = ask(client, "devices", tab="meters", device=reports.DEFAULT)
     assert after["devices"][0]["readings"] == 1
     assert after["devices"][0]["last_measured"]["value"] == 7
     assert [r["reading_state"] for r in after["recent"]] == ["measured"]
-    catch_up(world)
-    assert world.pg.execute(
-        "SELECT step FROM viewer_derived.loaded WHERE recording=%s AND step IN ('devices-v3',%s) ORDER BY step",
-        (uid, totals.STEP),
-    ).fetchall() == [(totals.STEP,)]
-    assert ask(client, "devices", tab="meters", device=reports.DEFAULT) == after
     assert world.pg.execute(
         "SELECT count(*) FROM viewer_derived.device_total WHERE recording=%s AND device=%s AND measured",
         (uid, "EX-Default"),

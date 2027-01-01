@@ -361,3 +361,38 @@ def test_ac3_trunked_items_and_conversations_project_protection(world: World) ->
     for one in detail["calls"]:
         assert one.get("protection") in TIERS
         assert (one["protection"] == "encrypted") == one["encrypted"]
+
+
+def test_ac3_call_status_only_encryption_is_protected_everywhere(world: World) -> None:
+    made = data.Recording("protection-call-status", "EX-Receiver", START, data.TRUNKED)
+    made.add(
+        "calls", "dmr", 10, seconds=4, status="ok", source="EX-A", talkgroup="EX-G", group=True
+    )
+    load(world, made)
+    catch_up(world)
+    place = places(world, made)[10]
+    world.pg.execute("SET search_path=radio,public")
+    world.pg.execute(
+        "UPDATE call SET status='encrypted-skip' WHERE event_id="
+        "(SELECT id FROM event WHERE event_key=%s)",
+        (place["key"],),
+    )
+    assert world.pg.execute(
+        "SELECT encrypted FROM event WHERE event_key=%s", (place["key"],)
+    ).fetchone() == (False,)
+    catch_up(world)
+    client = world.browser()
+    q = "kind:call type:dmr"
+    [row] = [
+        one for one in ask(client, "search", q=q, limit="50")["items"] if one["key"] == place["key"]
+    ]
+    assert (row["encrypted"], row["protection"]) == (True, "encrypted")
+    assert {
+        one["key"]
+        for one in ask(client, "search", q=f"{q} protection:encrypted", limit="50")["items"]
+    } == {place["key"]}
+    assert ask(client, "search", q=f"{q} protection:clear", limit="50")["items"] == []
+    assert ask(client, "search", q=f"{q} -protection:encrypted", limit="50")["items"] == []
+    item = ask(client, f"items/{place['key']}", recording=place["recording"])
+    assert (item["encrypted"], item["protection"]) == (True, "encrypted")
+    assert row["header_only"] is item["header_only"]

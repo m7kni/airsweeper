@@ -67,7 +67,10 @@ def protection_sql(encrypted: str | None = None) -> LiteralString:
     )
 
 
-PROTECTION: LiteralString = protection_sql()
+# A call can be encrypted by its status even when its event row has no encrypted flag.
+_CALL_ENCRYPTED = f"""coalesce((SELECT {ENCRYPTED} FROM (VALUES (1)) AS one
+    LEFT JOIN call c ON c.event_id=e.id),false)"""
+PROTECTION: LiteralString = protection_sql(_CALL_ENCRYPTED)
 KEY_SOURCE: LiteralString = """coalesce(nullif(coalesce(e.fields->>'key_source',e.fields#>>'{decoded,key_source}',e.fields#>>'{facts,key_source}',''),''),
     CASE WHEN coalesce(e.fields->>'default_key',e.fields#>>'{decoded,default_key}',e.fields#>>'{facts,default_key}','')='true'
     OR coalesce(e.fields->>'protection',e.fields#>>'{decoded,protection}',e.fields#>>'{facts,protection}','')='default_key'
@@ -98,7 +101,7 @@ def header_only_sql(encrypted: str | None = None) -> LiteralString:
     )
 
 
-HEADER_ONLY: LiteralString = header_only_sql()
+HEADER_ONLY: LiteralString = header_only_sql(_CALL_ENCRYPTED)
 
 
 def _levels(fields: Any) -> tuple[dict[str, Any], ...]:
