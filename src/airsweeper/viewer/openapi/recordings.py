@@ -58,6 +58,32 @@ _INTERVALS = nullable(arr(arr(N) | {"minItems": 2, "maxItems": 2})) | {
     "description": "Pairs of start and end offsets in seconds. Null means coverage is unknown."
 }
 
+_DECODER_TOTALS = {
+    **dict.fromkeys(("passed", "failed", "checked_words", "frames"), nullable(I)),
+    "peak_db": nullable(N),
+    "skipped_minutes": nullable(I)
+    | {"description": "Recording minutes with at least one skipped channel for this decoder."},
+}
+_STORED = {"state": nullable(enum("available", "missing", "changed")), "published": B, "bytes": I}
+_COVERAGE = nullable(
+    obj(
+        clips=nullable(
+            obj(
+                **_STORED,
+                count=I,
+                available=I,
+                skipped={"type": "object", "additionalProperties": I},
+            )
+        ),
+        spectrum=nullable(obj(**_STORED)),
+    )
+)
+_WINDOW = dict.fromkeys(("first", "stop", "low", "high"), N | {"minimum": 0})
+_WINDOW_TEXT = (
+    "Omit bounds for the whole recording, or give first and stop in seconds and low and high in Hz."
+)
+_CHANNEL = {"freq_hz": I, "width_hz": I}
+
 _SETTINGS = {
     "enabled": B,
     "speech": B,
@@ -108,7 +134,9 @@ _LIVE = {
 _PROCESSING = obj(recording=obj(**_LIVE, processing=arr(obj(name=S, state=S))))
 
 SCHEMAS = {
-    "Recording": obj(**_RECORDING, optional={"media": ref("RecordingMedia")}),
+    "Recording": obj(
+        **_RECORDING, optional={"media": ref("RecordingMedia"), "coverage": _COVERAGE}
+    ),
     "RecordingMedia": obj(state=S, expected=I, missing=I),
     "RecordingJob": obj(
         job=S,
@@ -233,11 +261,18 @@ OPERATIONS = {
     "POST /operations/radios": op(obj(revision=I), body=obj(**_ASSIGNMENT)),
     "GET /recordings": op(
         obj(**_AGE, recordings=arr(ref("Recording")), after=nullable(AFTER), unchecked=I),
-        query={**_PERIOD, **_FILTERS, "state": _STATE, "after": AFTER, "limit": _LIMIT},
+        query={
+            **_PERIOD,
+            **_FILTERS,
+            "state": _STATE,
+            "after": AFTER,
+            "limit": _LIMIT,
+            "coverage": enum("1"),
+        },
         description=(
             "Recordings overlapping [from, to). Duration and centre frequency bounds are inclusive. "
             "Use Hz for low, high and rate. With media_missing, unchecked counts storage failures. "
-            "An empty page can still have a next page."
+            "An empty page can still have a next page. Give coverage=1 for catalogued media."
         ),
     ),
     "GET /recordings/latest-night": op(
@@ -291,16 +326,64 @@ OPERATIONS = {
         query={**_SPAN, "limit": _LIMIT},
     ),
     "GET /recordings/live": op(obj(live=obj(state=enum("not_set", "available", "off"), checked=T))),
+    "GET /recordings/decoders": op(
+        obj(
+            decoders=arr(
+                obj(
+                    **_DECODER_TOTALS,
+                    name=S,
+                    version=S,
+                    title=S,
+                    recordings=I,
+                    error_rate=nullable(N),
+                    recording=nullable(REC),
+                    found=_INTERVALS,
+                )
+            )
+        ),
+        description="Archive totals by decoder build; error rate is failed divided by passed plus failed. "
+        "Found spans are offsets in the example recording, not a timeline of the whole archive.",
+    ),
+    "GET /recordings/{uid}/metadata-ranges": op(
+        obj(ranges=arr(obj(**_CHANNEL, first=I, stop=I)), more=B),
+        query=_WINDOW,
+        description=f"{_WINDOW_TEXT} Returns sample offsets for up to 1,000 intersecting ranges.",
+    ),
+    "GET /recordings/{uid}/channel-levels": op(
+        obj(
+            channels=arr(
+                obj(
+                    **_CHANNEL,
+                    total=I,
+                    points=arr(
+                        obj(
+                            first_s=N,
+                            last_s=N,
+                            noise=nullable(N),
+                            mean=nullable(N),
+                            peak=nullable(N),
+                        )
+                    ),
+                )
+            ),
+            more=B,
+        ),
+        query=_WINDOW,
+        description=f"{_WINDOW_TEXT} Returns up to 32 intersecting channels and up to 256 points per channel. "
+        "Noise is linear power; mean and peak are dB above noise. Total counts matching points before sampling.",
+    ),
     "GET /recordings/{uid}": op(
         obj(
             **_AGE,
             **_RECORDING,
+            coverage=_COVERAGE,
             settings=obj(
                 **dict.fromkeys(_CAPTURE, nullable(either(S, N, B))),
                 optional={"breaks": I, "lost_seconds": N},
             ),
             decoders=arr(
                 obj(
+                    **_DECODER_TOTALS,
                     name=S,
                     title=S,
                     version=S,

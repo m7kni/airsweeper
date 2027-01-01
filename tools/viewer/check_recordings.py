@@ -245,6 +245,84 @@ def dropped_samples(page: Page, viewer: Viewer) -> None:
         expect(row).to_have_text(words)
 
 
+def _telemetry(page: Page, viewer: Viewer, keyboard_only: bool) -> None:
+    uid = "0" * 31 + "1"
+    pg = viewer.pg
+    with pg.transaction():
+        pg.execute("SET LOCAL search_path=viewer_derived")
+        schema = files("airsweeper.viewer").joinpath("sql", "derived", "0026_media.sql")
+        pg.execute(schema.read_bytes(), prepare=False)
+        pg.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA viewer_derived TO {servers.READER}")
+    pg.execute("""UPDATE reading_minute SET state='found',passed=7,failed=1,checked_words=32,
+        frames=8,peak_db=-40 WHERE minute=0""")
+    pg.execute("UPDATE reading_minute SET state='skipped' WHERE minute=1")
+    pg.execute(
+        """INSERT INTO metadata_range SELECT id,centre_hz,12500,rate::bigint*2,rate::bigint*4
+        FROM recording WHERE uid=%s""",
+        (uid,),
+    )
+    pg.execute(
+        """INSERT INTO channel_level SELECT id,centre_hz,12500,ARRAY[2,8],ARRAY[4,10],
+        ARRAY[0.01,0.001],ARRAY[3,5],ARRAY[6,10] FROM recording WHERE uid=%s""",
+        (uid,),
+    )
+    pg.execute(
+        """WITH s AS (INSERT INTO viewer_derived.clip_set
+        (recording,plan,ordinal,published,attempt,clips,state) VALUES (%s,'invented',1,true,1,0,'available')
+        RETURNING id) INSERT INTO viewer_derived.clip_skip (set_id,kind,protocol,freq_hz,detail,short,items)
+        SELECT id,'call','example',150000000,'invented','weak',9 FROM s""",
+        (uid,),
+    )
+
+    def follow(link: Locator) -> None:
+        if keyboard_only:
+            viewer.tab_to(page, link)
+            page.keyboard.press("Enter")
+        else:
+            link.click()
+
+    page.goto(viewer.url + "#/recordings")
+    table = page.get_by_role("table", name="Recordings", exact=True)
+    row = table.get_by_role("row").filter(
+        has=page.locator(f'a[href="#/recordings?recording={uid}"]')
+    )
+    expect(row).to_contain_text("Weak 9")
+    expect(row).to_contain_text("Published")
+    expect(_card(page, "Archive media health")).to_contain_text("Missing clips")
+    follow(page.get_by_role("link", name="Decoder health"))
+    health = page.get_by_role("table", name="Decoder health")
+    expect(health).to_contain_text("12.50%")
+    follow(health.get_by_role("link", name="0:00 to 1:00"))
+    expect(page.get_by_role("table", name="Decoders")).to_contain_text("0:00 to 1:00")
+    expect(_card(page, "Media coverage")).to_contain_text("Weak 9")
+    follow(page.get_by_role("link", name="See its spectrum"))
+    band = page.get_by_role("group", name="Waterfall", exact=True).locator("svg rect")
+    expect(band).to_have_count(1)
+    assert band.evaluate("el => el.getBBox().width > 0 && el.getBBox().height > 0")
+    expect(page.get_by_text("1 metadata-only range shaded", exact=False)).to_be_visible()
+    expect(page.get_by_role("img", name="Channel noise, mean and peak over time")).to_be_visible()
+    window = page.get_by_role("slider", name="Measured window")
+    expect(window).to_have_attribute(
+        "aria-valuetext", "2 s to 4 s · Noise -20.0 dBFS · Mean -17.0 dBFS · Peak -14.0 dBFS"
+    )
+    if keyboard_only:
+        viewer.tab_to(page, window)
+        page.keyboard.press("End")
+    else:
+        window.fill("1")
+    expect(window).to_have_attribute(
+        "aria-valuetext", "8 s to 10 s · Noise -30.0 dBFS · Mean -25.0 dBFS · Peak -20.0 dBFS"
+    )
+    with (
+        page.expect_response(lambda r: f"/{uid}/metadata-ranges?" in r.url) as ranges,
+        page.expect_response(lambda r: f"/{uid}/channel-levels?" in r.url) as levels,
+    ):
+        follow(page.get_by_role("button", name="Zoom in", exact=True))
+    assert ranges.value.json()["ranges"] == [] and levels.value.json()["channels"] == []
+    expect(band).to_have_count(0)
+    expect(window).to_be_hidden()
+
+
 def check(page: Page, viewer: Viewer) -> None:
     _prepare(viewer)
     page.goto(viewer.url + HOME)
@@ -329,6 +407,7 @@ def check(page: Page, viewer: Viewer) -> None:
     _no_schedule(page, viewer)
     _newest_night(page, viewer)
     dropped_samples(page, viewer)
+    _telemetry(page, viewer, keyboard_only=False)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
@@ -379,6 +458,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
         if label == "Processing jobs":
             labels = rows.locator("td:first-child").all_inner_texts()
             assert len(set(labels)) == 4, labels
+    _telemetry(page, viewer, keyboard_only=True)
 
 
 def _history(page: Page, viewer: Viewer) -> None:

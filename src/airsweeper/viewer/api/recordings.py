@@ -7,6 +7,7 @@ on what is known about the schedule. No reply holds a stored path or the name of
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import re
 import stat
@@ -32,6 +33,7 @@ from airsweeper.harvest.replica import SOURCE
 from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.api.summary import _open
 from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.media import catalogue
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 
@@ -394,7 +396,61 @@ def _where(values: Row) -> str:
     )
 
 
-async def _page(request: Request, values: Row, limit: int) -> tuple[list[Row], list[Row], Row]:
+async def _coverage(conn: AsyncConnection, rows: list[Row]) -> dict[UUID, Row] | None:
+    """Describe the selected catalogued copies, not which files this request can open."""
+    tables = (
+        "viewer_derived.clip_set",
+        "viewer_derived.clip",
+        "viewer_derived.clip_skip",
+        "viewer_derived.spectrum",
+    )
+    if not rows or await refresh.existing(conn, *tables) != set(tables):
+        return None
+    found = await _rows(
+        conn,
+        f"""SELECT r.uid,s.id,s.state,s.published,s.clips,c.bytes,c.available,k.skipped,
+                p.spectrum FROM unnest(%(uids)s::uuid[]) r(uid)
+            LEFT JOIN LATERAL (SELECT id,state,published,clips FROM viewer_derived.clip_set s
+                WHERE s.recording=r.uid AND attempt IS NOT NULL ORDER BY {catalogue._ORDER} LIMIT 1) s ON true
+            LEFT JOIN LATERAL (SELECT coalesce(sum(bytes),0)::bigint AS bytes,
+                count(*) FILTER (WHERE state='available' AND s.state='available') AS available
+                FROM viewer_derived.clip WHERE set_id=s.id) c ON true
+            LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_array(detail,short,items)) AS skipped
+                FROM (SELECT detail,short,sum(items)::bigint AS items FROM viewer_derived.clip_skip
+                    WHERE set_id=s.id GROUP BY detail,short) reasons) k ON true
+            LEFT JOIN LATERAL (SELECT jsonb_build_object('published',s.published,
+                    'state',CASE s.state WHEN 'available' THEN p.state ELSE s.state END,
+                    'bytes',p.bytes+p.index_bytes) AS spectrum
+                FROM viewer_derived.clip_set s JOIN viewer_derived.spectrum p ON p.set_id=s.id
+                WHERE s.recording=r.uid ORDER BY {catalogue._ORDER} LIMIT 1) p ON true""",
+        {"uids": [row["uid"] for row in rows]},
+    )
+    out = {}
+    for row in found:
+        clips = None
+        if row["id"] is not None:
+            skipped: Counter[str] = Counter()
+            for detail, short, count in row["skipped"] or ():
+                code, _ = catalogue.meaning(detail, short)
+                reason = {"too_weak": "weak", "sampled": "busy"}.get(code, code)
+                if code == "excluded":
+                    reason = short if short in ("band", "format") else "excluded"
+                skipped[reason] += count
+            clips = {
+                "state": row["state"],
+                "published": row["published"],
+                "count": row["clips"] or 0,
+                "bytes": row["bytes"],
+                "available": row["available"],
+                "skipped": dict(skipped),
+            }
+        out[row["uid"]] = {"clips": clips, "spectrum": row["spectrum"]}
+    return out
+
+
+async def _page(
+    request: Request, values: Row, limit: int, coverage: bool
+) -> tuple[list[Row], list[Row], Row, dict[UUID, Row] | None]:
     """The next recordings, their plans and the age of the data, from one snapshot."""
     async with _open(request) as conn:
         rows = await _rows(
@@ -403,7 +459,8 @@ async def _page(request: Request, values: Row, limit: int) -> tuple[list[Row], l
             ORDER BY start DESC,uid DESC LIMIT %(limit)s""",
             {**values, "limit": limit},
         )
-        return rows, await _plans_of(conn, rows), await refresh.status(conn)
+        covers = await _coverage(conn, rows[: limit - 1]) if coverage else None
+        return rows, await _plans_of(conn, rows), await refresh.status(conn), covers
 
 
 async def show_list(request: Request) -> JSONResponse:
@@ -412,8 +469,12 @@ async def show_list(request: Request) -> JSONResponse:
     Filters are from, to, min_seconds, max_seconds, low and high (of the centre, in hertz), rate,
     receiver, stage and state. For the state "media_missing" the files are looked for, so a reply
     can hold fewer than were asked for. "unchecked" counts recordings whose storage did not answer.
+    coverage=1 adds the selected catalogued media to each returned recording.
     """
-    _only(request, *_FILTERS)
+    _only(request, *_FILTERS, "coverage")
+    coverage = request.query_params.get("coverage")
+    if coverage not in (None, "1"):
+        raise Problem("bad_filter", "Use coverage=1 to include media coverage.")
     limit = _limit(request)
     values = _filters(request) | _place(request.query_params.get("after"))
     looking = values["state"] == "media_missing"
@@ -422,7 +483,7 @@ async def show_list(request: Request) -> JSONResponse:
     # The limit counts missing recordings. Check one normal page of candidates in
     # one go, even for Home's short list. Continue after the last one considered.
     size = _MOST if looking else limit
-    rows, plans, status = await _page(request, values, size + 1)
+    rows, plans, status, covers = await _page(request, values, size + 1, coverage == "1")
     more, rows = len(rows) > size, rows[:size]
     media = await _media(request, [row["uid"] for row in rows]) if looking and rows else {}
     found: list[Row] = []
@@ -433,6 +494,8 @@ async def show_list(request: Request) -> JSONResponse:
             break
         last = row
         shown = _public(row, plans)
+        if coverage:
+            shown["coverage"] = covers[row["uid"]] if covers is not None else None
         if looking:
             shown["media"] = media[shown["recording"]]
             if shown["media"]["state"] != "media_missing":
@@ -751,21 +814,33 @@ def _decoder(name: str) -> str:
     return title(name)
 
 
+_COUNTS = ("passed", "failed", "checked_words", "frames")
+_METRICS = (*_COUNTS, "skipped_minutes", "peak_db")
+_TOTALS = (
+    ",".join(f"sum({name}) AS {name}" for name in _COUNTS)
+    + """,
+    max(peak_db) FILTER (WHERE abs(peak_db)<'Infinity'::real) AS peak_db"""
+)
+
+
 async def _decoders(conn: AsyncConnection, row: Row) -> list[Row]:
-    readings: LiteralString = """(SELECT NULL::smallint AS decoder_id,0 AS channels,
-        NULL::int[] AS searched,NULL::int[] AS found WHERE false)"""
+    unknown = ",".join(f"NULL::bigint AS {name}" for name in _METRICS)
+    readings = f"""(SELECT NULL::smallint AS decoder_id,0 AS channels,
+        NULL::int[] AS searched,NULL::int[] AS found,{unknown} WHERE false)"""
     if await refresh.existing(conn, "radio.reading_minute"):
-        readings = """(SELECT c.decoder_id,c.channels,m.searched,m.found
+        readings = f"""(SELECT c.decoder_id,c.channels,m.searched,m.found,
+                {",".join(f"m.{name}" for name in _METRICS)}
             FROM (SELECT decoder_id,count(*) AS channels FROM radio.reading
                 WHERE recording_id=%(id)s GROUP BY 1) c
-            LEFT JOIN (SELECT decoder_id,
+            LEFT JOIN (SELECT decoder_id,{_TOTALS},
                 array_agg(DISTINCT minute) FILTER (WHERE state IN ('empty','found')) AS searched,
-                array_agg(DISTINCT minute) FILTER (WHERE state='found') AS found
-                FROM radio.reading_minute WHERE recording_id=%(id)s AND state IN ('empty','found')
-                GROUP BY 1) m USING(decoder_id))"""
+                array_agg(DISTINCT minute) FILTER (WHERE state='found') AS found,
+                count(DISTINCT minute) FILTER (WHERE state='skipped') AS skipped_minutes
+                FROM radio.reading_minute WHERE recording_id=%(id)s GROUP BY 1) m USING(decoder_id))"""
     rows = await _rows(
         conn,
-        f"""SELECT d.name,d.version,coalesce(b.rows,0) AS rows,q.channels,q.searched,q.found
+        f"""SELECT d.name,d.version,coalesce(b.rows,0) AS rows,q.channels,q.searched,q.found,
+            {",".join(f"q.{name}" for name in _METRICS)}
         FROM (SELECT * FROM radio.batch WHERE recording_id=%(id)s) b
         FULL JOIN {readings} q USING(decoder_id) JOIN radio.decoder d ON d.id=decoder_id
         ORDER BY rows DESC,d.name,d.version""",
@@ -778,7 +853,7 @@ async def _decoders(conn: AsyncConnection, row: Row) -> list[Row]:
         spans = _minutes(one["searched"] or (), row["seconds"])
         out.append(
             {
-                **{name: one[name] for name in ("name", "version", "rows", "channels")},
+                **{name: one[name] for name in ("name", "version", "rows", "channels", *_METRICS)},
                 "title": _decoder(one["name"]),
                 "searched": spans if known else None,
                 "searched_seconds": sum(b - a for a, b in spans) if known else None,
@@ -786,6 +861,46 @@ async def _decoders(conn: AsyncConnection, row: Row) -> list[Row]:
             }
         )
     return out
+
+
+async def show_decoders(request: Request) -> JSONResponse:
+    """Archive totals per decoder build, plus found spans from one example recording."""
+    _only(request)
+    async with _open(request) as conn:
+        if not await refresh.existing(conn, "radio.reading_minute"):
+            return JSONResponse({"decoders": []})
+        rows = await _rows(
+            conn,
+            f"""WITH own AS (
+                SELECT recording_id,decoder_id,{_TOTALS},
+                    count(DISTINCT minute) FILTER (WHERE state='skipped') AS skipped_minutes,
+                    bool_or(state='found') AS has_found
+                FROM radio.reading_minute GROUP BY 1,2
+            ), totals AS (
+                SELECT decoder_id,count(*) AS recordings,max(peak_db) AS peak_db,
+                    {",".join(f"sum({n})::bigint AS {n}" for n in (*_COUNTS, "skipped_minutes"))},
+                    max(recording_id) FILTER (WHERE has_found) AS example FROM own GROUP BY 1)
+            SELECT t.*,d.name,d.version,r.uid,r.seconds,m.found
+            FROM totals t JOIN radio.decoder d ON d.id=t.decoder_id
+            LEFT JOIN radio.recording r ON r.id=t.example
+            LEFT JOIN LATERAL (SELECT array_agg(DISTINCT minute) AS found FROM radio.reading_minute
+                WHERE recording_id=r.id AND decoder_id=t.decoder_id AND state='found') m ON true
+            ORDER BY d.name,d.version""",
+        )
+    decoders = []
+    for row in rows:
+        passed, failed = row["passed"], row["failed"]
+        checks = 0 if passed is None or failed is None else passed + failed
+        decoders.append(
+            {
+                **{name: row[name] for name in ("name", "version", "recordings", *_METRICS)},
+                "title": _decoder(row["name"]),
+                "error_rate": failed / checks if checks else None,
+                "recording": row["uid"].hex if row["uid"] else None,
+                "found": _minutes(row["found"] or (), row["seconds"]),
+            }
+        )
+    return JSONResponse({"decoders": decoders})
 
 
 def _settings(row: Row) -> Row:
@@ -821,16 +936,99 @@ async def show_one(request: Request) -> JSONResponse:
                 WHERE h.recording_id=%(id)s ORDER BY i.run_id DESC LIMIT 20""",
                 {"id": row["id"]},
             )
+        covers = await _coverage(conn, rows)
         return JSONResponse(
             {
                 **await refresh.status(conn),
                 **_public(row, await _plans_of(conn, rows)),
+                "coverage": covers[uid] if covers is not None else None,
                 "settings": _settings(row),
                 "decoders": await _decoders(conn, row),
                 "job": _public_job(jobs[0]) if jobs else None,
                 "runs": runs,
             }
         )
+
+
+_WINDOW = ("first", "stop", "low", "high")
+_BANDS = "freq_hz + width_hz/2.0 > %(low)s AND freq_hz - width_hz/2.0 < %(high)s"
+_RANGE_LIMIT = 1000
+_CHANNEL_LIMIT = 32
+_POINT_LIMIT = 256
+
+
+def _window(request: Request) -> Row:
+    _only(request, *_WINDOW)
+    if not request.query_params:
+        return {"first": 0.0, "stop": math.inf, "low": 0.0, "high": math.inf}
+    try:
+        first, stop, low, high = (float(request.query_params.get(n, "")) for n in _WINDOW)
+        if (
+            all(map(math.isfinite, (first, stop, low, high)))
+            and 0 <= first < stop
+            and 0 <= low < high
+        ):
+            return dict(zip(_WINDOW, (first, stop, low, high), strict=True))
+    except ValueError:
+        pass
+    raise Problem("bad_window", "Give first and stop in recording seconds and low and high in Hz.")
+
+
+async def _measurement_target(conn: AsyncConnection, request: Request) -> Row:
+    uid = ids.recording(request.path_params["uid"])
+    rows = await _rows(conn, "SELECT id,rate FROM radio.recording WHERE uid=%(uid)s", {"uid": uid})
+    if not rows:
+        raise Problem("no_recording", "This recording is not in the search copy.", 404)
+    return rows[0]
+
+
+async def show_metadata_ranges(request: Request) -> JSONResponse:
+    """Time and frequency geometry only, without reasons, decoded fields or samples."""
+    values = _window(request)
+    async with _open(request) as conn:
+        target = await _measurement_target(conn, request)
+        rows = []
+        if target["rate"] and await refresh.existing(conn, "radio.metadata_range"):
+            rows = await _rows(
+                conn,
+                f"""SELECT freq_hz,width_hz,first,stop FROM radio.metadata_range
+                WHERE recording_id=%(id)s AND {_BANDS} AND stop>first AND width_hz>0
+                AND stop > %(first)s*%(rate)s AND first < %(stop)s*%(rate)s
+                ORDER BY freq_hz,width_hz,first,stop LIMIT %(limit)s""",
+                values | target | {"limit": _RANGE_LIMIT + 1},
+            )
+    return JSONResponse({"ranges": rows[:_RANGE_LIMIT], "more": len(rows) > _RANGE_LIMIT})
+
+
+async def show_channel_levels(request: Request) -> JSONResponse:
+    """Sample at most 256 measured windows per channel, never interpolate between windows."""
+    values = _window(request)
+    async with _open(request) as conn:
+        target = await _measurement_target(conn, request)
+        rows = []
+        if await refresh.existing(conn, "radio.channel_level"):
+            rows = await _rows(
+                conn,
+                f"""SELECT c.freq_hz,c.width_hz,m.total,m.points FROM radio.channel_level c
+                CROSS JOIN LATERAL (
+                    SELECT max(total) AS total,jsonb_agg(jsonb_build_object(
+                        'first_s',first_s,'last_s',last_s,
+                        'noise',CASE WHEN noise>0 AND noise<'Infinity'::real THEN noise END,
+                        'mean',CASE WHEN abs(mean)<'Infinity'::real THEN mean END,
+                        'peak',CASE WHEN abs(peak)<'Infinity'::real THEN peak END) ORDER BY n) AS points
+                    FROM (SELECT w.*,row_number() OVER (ORDER BY first_s,last_s,position) AS n,
+                        count(*) OVER () AS total
+                        FROM unnest(c.first_s,c.last_s,c.noise,c.mean,c.peak) WITH ORDINALITY
+                            w(first_s,last_s,noise,mean,peak,position)
+                        WHERE first_s>=0 AND last_s>first_s AND last_s<'Infinity'::real
+                            AND last_s>%(first)s AND first_s<%(stop)s) numbered
+                    WHERE total<=%(points)s OR n=total
+                        OR mod(n-1,(total-2)/(%(points)s-1)+1)=0
+                ) m WHERE c.recording_id=%(id)s AND {_BANDS} AND c.width_hz>0 AND m.total IS NOT NULL
+                ORDER BY c.freq_hz,c.width_hz LIMIT %(limit)s""",
+                values | target | {"limit": _CHANNEL_LIMIT + 1, "points": _POINT_LIMIT},
+            )
+    return JSONResponse({"channels": rows[:_CHANNEL_LIMIT], "more": len(rows) > _CHANNEL_LIMIT})
 
 
 async def show_media(request: Request) -> JSONResponse:
@@ -907,5 +1105,8 @@ routes = [
     Route("/recordings/media", show_media),
     Route("/recordings/first-heard", show_first),
     Route("/recordings/live", show_live),
+    Route("/recordings/decoders", show_decoders),
+    Route("/recordings/{uid}/metadata-ranges", show_metadata_ranges),
+    Route("/recordings/{uid}/channel-levels", show_channel_levels),
     Route("/recordings/{uid}", show_one),
 ]

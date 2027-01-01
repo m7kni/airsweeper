@@ -549,6 +549,21 @@ def test_recording_measurements(night: Night) -> None:
         assert night.get(f"/{uid}/{endpoint}")[key]
         assert night.get(f"/{'0' * 32}/{endpoint}", 404)["error"]["code"] == "no_recording"
 
+    # Dense recordings remain bounded, but the first and last measurements still appear.
+    pg.execute(
+        """UPDATE radio.channel_level SET
+        first_s=ARRAY(SELECT i FROM generate_series(0,299) i),
+        last_s=ARRAY(SELECT i+1 FROM generate_series(0,299) i),
+        noise=array_fill(0.01::real,ARRAY[300]),mean=array_fill(3::real,ARRAY[300]),
+        peak=array_fill(6::real,ARRAY[300]) WHERE freq_hz=%s""",
+        (a,),
+    )
+    [dense] = night.get(f"/{uid}/channel-levels", first=0, stop=300, low=a - 1, high=a + 1)[
+        "channels"
+    ]
+    assert dense["total"] == 300 and 1 < len(dense["points"]) <= 256
+    assert (dense["points"][0]["first_s"], dense["points"][-1]["last_s"]) == (0, 300)
+
 
 def test_jobs(night: Night) -> None:
     seen, past = EVENING + 5 * MINUTE, datetime.now(UTC) - MINUTE
