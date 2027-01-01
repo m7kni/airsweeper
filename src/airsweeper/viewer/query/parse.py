@@ -17,6 +17,7 @@ from difflib import get_close_matches
 from typing import Any, NoReturn
 from zoneinfo import ZoneInfo
 
+from airsweeper import packs
 from airsweeper.viewer import fields as decoder
 from airsweeper.viewer import ids
 from airsweeper.viewer.errors import Problem
@@ -25,6 +26,8 @@ from airsweeper.viewer.query import filter as parts
 from airsweeper.viewer.query.filter import Filter
 
 _LONGEST = 2000
+# Parentheses in older queries are part of words. Only treat them as grouping in an OR query.
+_LOGIC = re.compile(r'"[^"]*"|(?<!\S)OR(?=\s|$)')
 _HERTZ = {"hz": 1, "khz": 1_000, "mhz": 1_000_000, "ghz": 1_000_000_000}
 _SECONDS = {"ms": Decimal("0.001"), "s": 1, "min": 60}
 _DECIBELS = {"db": 1, "dbfs": 1}
@@ -44,8 +47,9 @@ _LISTS = {
     "modulation": ("modulations", "Modulation"),
     "signal_group": ("signal_groups", "Group of signals"),
     "role": ("roles", "Role of the identity"),
+    "transcript_state": ("transcript_states", "Transcript state"),
 }
-_EACH = {"tag": ("tags", "Tag"), "has": ("has", "Has")}
+_EACH = {"tag": ("tags", "Tag"), "has": ("has", "Has"), "collection": ("collections", "Collection")}
 _NUMBERS: dict[str, tuple[str, str, dict[str, Any], str]] = {
     "snr": ("snr_db", "Strength", _DECIBELS, "dB"),
     "level": ("level_db", "Level", _DECIBELS, "dB"),
@@ -61,8 +65,20 @@ _WORDS = {
     "place": "place",
     "correction": "corrections",
 }
-_TIMES = ("from", "to", "on")
-NAMES = ("freq", "id", "bbox", "near", *_LISTS, *_EACH, *_NUMBERS, *_FLAGS, *_WORDS, *_TIMES)
+_TIMES = ("from", "to", "on", "last")
+NAMES = (
+    "freq",
+    "band",
+    "id",
+    "bbox",
+    "near",
+    *_LISTS,
+    *_EACH,
+    *_NUMBERS,
+    *_FLAGS,
+    *_WORDS,
+    *_TIMES,
+)
 
 
 class Syntax(Problem):
@@ -83,6 +99,7 @@ class _Part:
     value: str = ""
     quoted: bool = False
     exclude: bool = False
+    operator: str = ""
 
     def wrong(self, message: str) -> NoReturn:
         raise Syntax(message, self.start, self.end)
@@ -92,6 +109,8 @@ class _Part:
 class _Reader:
     text: str
     zone: ZoneInfo
+    reference_plan: packs.BandPlan | None = None
+    logic: bool = False
     found: dict[str, Any] = field(default_factory=dict)
     band: dict[str, int] = field(
         default_factory=dict
@@ -105,6 +124,10 @@ class _Reader:
                 at += 1
                 continue
             start = at
+            if self.logic and self.text[at] in "()":
+                found.append(_Part(at, at + 1, operator=self.text[at]))
+                at += 1
+                continue
             exclude = self.text[at] == "-"
             if exclude:
                 at += 1
@@ -119,7 +142,9 @@ class _Reader:
                 if stop < 0:
                     raise Syntax("This quote is not closed.", begin, len(self.text))
                 value, at = self.text[begin + 1 : stop], stop + 1
-                if at < len(self.text) and not self.text[at].isspace():
+                if at < len(self.text) and not (
+                    self.text[at].isspace() or (self.logic and self.text[at] == ")")
+                ):
                     raise Syntax("Put a space after the closing quote.", at, at + 1)
             else:
                 at = self._stop(begin)
@@ -137,8 +162,10 @@ class _Reader:
                 quoted,
                 exclude,
             )
-            if exclude and (not value or part.name not in ("", "type", "tag", *_WORDS)):
-                part.wrong("A minus sign can exclude a word, tag or type.")
+            if self.logic and not (exclude or quoted or named) and value == "OR":
+                part.operator = "OR"
+            if exclude and not value:
+                part.wrong("Say what the minus sign should exclude.")
             if named and not value.strip():
                 part.wrong(f"Say what {name} should be.")
             found.append(part)
@@ -147,6 +174,8 @@ class _Reader:
 
     def _stop(self, at: int) -> int:
         while at < len(self.text) and not self.text[at].isspace():
+            if self.logic and self.text[at] in "()":
+                break
             at += 1
         return at
 
@@ -163,7 +192,8 @@ class _Reader:
         if part.quoted or part.name not in ("", "freq", *_NUMBERS):
             return part.end
         units = _NUMBERS[part.name][2] if part.name in _NUMBERS else _HERTZ
-        after = re.compile(rf"\s+({'|'.join(units)})(?!\S)", re.IGNORECASE).match(
+        end = r"(?=\s|\)|$)" if self.logic else r"(?!\S)"
+        after = re.compile(rf"\s+({'|'.join(units)}){end}", re.IGNORECASE).match(
             self.text, part.end
         )
         if after and re.search(r"\d$", part.value):
@@ -176,6 +206,8 @@ class _Reader:
         if name == "words" and not part.quoted and any(c in part.value for c in "*?"):
             value[0]["wildcard"] = True
         if part.exclude:
+            if name not in parts.NEGATED:
+                part.wrong(f"A minus sign cannot exclude {part.name}.")
             name = f"exclude_{name}"
             says = f"Not {says}"
         try:
@@ -185,7 +217,7 @@ class _Reader:
             part.wrong(str(error))
         if isinstance(value, list):
             self.found.setdefault(name, []).extend(value)
-        elif isinstance(value, dict):
+        elif isinstance(value, dict) and name != "relative":
             now = self.found.setdefault(name, {})
             for side in ({"low", "above"}, {"high", "upto"}):
                 if side & now.keys() and side & value.keys():
@@ -206,10 +238,14 @@ class _Reader:
             self.frequency(part)
         elif part.name in _NUMBERS:
             self.number(part)
+        elif part.name.startswith("field."):
+            self.field(part)
         elif part.sign not in (":", "="):
             part.wrong(
                 f"Only {part.name}: works here. Numbers are {', '.join(('freq', *_NUMBERS))}."
             )
+        elif part.name == "band":
+            self.named_band(part)
         elif part.name in ("bbox", "near"):
             try:
                 area = [float(number) for number in part.value.split(",")]
@@ -283,12 +319,27 @@ class _Reader:
             near = get_close_matches(name.lower(), [*NAMES, *decoder.KNOWN], 1)
             hint = f" Did you mean {near[0]}?" if near else " Use quotes to search for this text."
             part.wrong(f"There is no filter called {name}.{hint}")
-        self.put(
-            part,
-            "fields",
-            [{"name": name, "value": part.value}],
-            f"The field {name} is {part.value}",
-        )
+        predicate: dict[str, Any] = {"name": name, "value": part.value}
+        says = f"The field {name} is {part.value}"
+        if part.sign not in (":", "="):
+            if part.quoted or not re.fullmatch(_NUMBER, part.value):
+                part.wrong("Compare a field with a number, such as field.temperature>=20.")
+            value = float(part.value) if "." in part.value else int(part.value)
+            predicate.update(value=value, op=part.sign)
+            says = f"{name} {part.sign} {part.value}"
+        self.put(part, "fields", [predicate], says)
+
+    def named_band(self, part: _Part) -> None:
+        plan = self.reference_plan if self.reference_plan is not None else packs.bandplan("generic")
+        name = part.value.strip().casefold()
+        ranges = [
+            {"low": band.low_hz, "high": band.high_hz}
+            for band in plan.bands
+            if band.name.casefold() == name
+        ]
+        if not ranges:
+            part.wrong(f"There is no band called {part.value} in this reference plan.")
+        self.put(part, "band_ranges", ranges, f"Band: {part.value}")
 
     def hertz(self, part: _Part, text: str, unit: str = "") -> int:
         found = re.fullmatch(rf"({_NUMBER})({'|'.join(_HERTZ)})?", text, re.IGNORECASE)
@@ -308,6 +359,8 @@ class _Reader:
         return int(hertz)
 
     def frequency(self, part: _Part) -> None:
+        if part.exclude:
+            part.wrong("A minus sign cannot exclude freq.")
         text, sign = part.value, part.sign
         if sign in (">", "<", ">=", "<="):
             key = {">=": "low", ">": "above", "<": "high", "<=": "upto"}[sign]
@@ -372,6 +425,19 @@ class _Reader:
         self.put(part, name, edges, f"{says} {text}")
 
     def time(self, part: _Part) -> None:
+        value = part.value.lower()
+        if (
+            part.name == "last"
+            or (part.name == "on" and value in ("today", "yesterday"))
+            or (part.name == "from" and value.startswith("-"))
+        ):
+            relative = {
+                "key": part.name,
+                "value": value[1:] if part.name == "from" else value,
+                "zone": self.zone.key,
+            }
+            self.put(part, "relative", relative, f"Time: {part.name}:{part.value}")
+            return
         day = re.fullmatch(r"\d{4}-\d\d-\d\d", part.value)
         try:
             when = (
@@ -412,24 +478,67 @@ def _kilohertz(hertz: int) -> str:
     return f"{_plain(Decimal(hertz) / 1_000)} kHz"
 
 
-def parse(
-    text: str, zone: str = "Europe/London", mode: str = "exact"
-) -> tuple[Filter, list[dict[str, Any]]]:
-    """The filter, and for each part of the text its place, its meaning and what it added."""
-    if len(text) > _LONGEST:
-        raise Syntax(f"A search has up to {_LONGEST} characters.", _LONGEST, len(text))
-    try:
-        reader = _Reader(text, ZoneInfo(zone))
-    except (ValueError, OSError, KeyError) as error:
-        raise Problem("bad_zone", "zone must be a time zone, such as Europe/London.") from error
-    pieces = reader.split()
+def _logic_filter(reader: _Reader, pieces: list[_Part]) -> dict[str, Any]:
+    """Read bounded boolean groups without distributing them or merging their filter keys."""
+    at, total = 0, 0
+
+    def group(depth: int) -> dict[str, Any]:
+        nonlocal at, total
+        choices: list[dict[str, Any]] = []
+        current: list[_Part] = []
+        groups: list[dict[str, Any]] = []
+        start = pieces[at - 1] if depth else pieces[0]
+        total += 1
+        if depth > parts.MAX_LOGIC_DEPTH or total > 16:
+            start.wrong(f"Use up to 16 groups, nested up to {parts.MAX_LOGIC_DEPTH} deep.")
+
+        def branch() -> dict[str, Any]:
+            clause = _Reader(reader.text, reader.zone, reader.reference_plan, read=reader.read)
+            own = _conjunction(clause, current).json()
+            if len(groups) == 1 and (not own or groups[0].keys() == {"any_of"}):
+                return own | groups[0]
+            if groups:
+                own["all_of"] = groups.copy()
+            return own
+
+        while at < len(pieces):
+            part = pieces[at]
+            if part.operator == ")":
+                if not depth:
+                    part.wrong("There is no opening parenthesis for this group.")
+                break
+            at += 1
+            if part.operator == "OR":
+                if not current and not groups:
+                    part.wrong("Give a search on both sides of OR.")
+                choices.append(branch())
+                current.clear()
+                groups.clear()
+                if len(choices) >= parts.MAX_ALTERNATIVES:
+                    part.wrong(f"A search takes up to {parts.MAX_ALTERNATIVES} alternatives.")
+            elif part.operator == "(":
+                groups.append(group(depth + 1))
+                at += 1  # closing parenthesis
+            else:
+                current.append(part)
+        if depth and at == len(pieces):
+            start.wrong("This parenthesis is not closed.")
+        if not current and not groups:
+            pieces[max(0, at - 1)].wrong("Give a search inside the group and on both sides of OR.")
+        last = branch()
+        return {"any_of": [*choices, last]} if choices else last
+
+    return group(0)
+
+
+def _conjunction(reader: _Reader, pieces: list[_Part], mode: str = "exact") -> Filter:
     for piece in pieces:
         reader.part(piece)
     found = reader.found | {"mode": mode}
     if reader.band:
         found["frequencies"] = [*found.get("frequencies", []), dict(reader.band)]
     try:
-        return Filter.read(found), reader.read
+        return Filter.read(found)
     except Problem as error:
         if not pieces:
             raise
@@ -437,10 +546,37 @@ def parse(
         names = (
             {"role"}
             if reader.found.get("roles") and not reader.found.get("identities")
-            else {"from", "to", "on", "freq", *_NUMBERS}
+            else {"from", "to", "on", "last", "freq", *_NUMBERS}
         )
         about = [piece for piece in pieces if piece.name in names] or pieces
         raise Syntax(str(error), about[0].start, about[-1].end) from error
+
+
+def parse(
+    text: str,
+    zone: str = "Europe/London",
+    mode: str = "exact",
+    *,
+    reference_plan: packs.BandPlan | None = None,
+) -> tuple[Filter, list[dict[str, Any]]]:
+    """The filter, and for each part of the text its place, its meaning and what it added."""
+    if len(text) > _LONGEST:
+        raise Syntax(f"A search has up to {_LONGEST} characters.", _LONGEST, len(text))
+    try:
+        local = ZoneInfo(zone)
+    except (ValueError, OSError, KeyError) as error:
+        raise Problem("bad_zone", "zone must be a time zone, such as Europe/London.") from error
+    logic = any(found[0] == "OR" for found in _LOGIC.finditer(text))
+    reader = _Reader(text, local, reference_plan, logic)
+    pieces = reader.split()
+    if not logic:
+        return _conjunction(reader, pieces, mode), reader.read
+    found = _logic_filter(reader, pieces)
+    try:
+        given = Filter.read(found | {"mode": mode})
+    except Problem as error:
+        raise Syntax(str(error), pieces[0].start, pieces[-1].end) from error
+    return given, sorted(reader.read, key=lambda one: one["at"])
 
 
 assert set(_WORDS) <= set(parts.PLACES)
