@@ -119,6 +119,59 @@ def test_families(world: World, start: Callable) -> None:
     assert get(group=group)["items"] == members
 
 
+def test_shape_measurements(world: World) -> None:
+    made = family(size=0)
+    made.add("observations", "unknown", 1, snr_db=20, duration_s=0.5, occupied_hz=3600, line_hz=450)
+    made.add("observations", "unknown", 2, snr_db=21, duration_s=0.5, occupied_hz=7200, line_hz=900)
+    made.add("observations", "unknown", 3, snr_db=22, duration_s=0.5)
+    periodicity = {"transition_hz": 4800, "interval_ms": 32}
+    made.add(
+        "observations",
+        "unknown",
+        4,
+        timing="energy",
+        snr_db=3,
+        duration_s=0.5,
+        occupied_hz=8000,
+        line_hz=1000,
+        group_id="1000000:12500:4",
+        facts={
+            "periodicity": periodicity,
+            "fragment": {"symbols": 24, "text": "omit"},
+            "text": "omit",
+        },
+    )
+    made.add("observations", "unknown", 5, timing="energy", snr_db=2, duration_s=0.5)
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+
+    def get(**params):
+        reply = client.get(URL, params=params)
+        assert reply.status_code == 200, reply.text
+        return reply.json()["items"]
+
+    assert [(i.get("occupied_hz"), i.get("line_hz")) for i in get()] == [
+        (None, None),
+        (7200, 900),
+        (3600, 450),
+    ], "clear shapes did not reach the viewer"
+    assert [
+        (i["occupied_hz"], i["line_hz"])
+        for i in get(view="groups", occupied_hz="3600..7200", line_hz="..450")
+    ] == [(3600, 450)]
+    energy = get(
+        view="faint", occupied_hz="8000..", line_hz=1000, levels="4..6", has_periodicity="1"
+    )
+    assert [(i["occupied_hz"], i["line_hz"], i["levels"], i["detail"]) for i in energy] == [
+        (8000, 1000, 4, {"periodicity": periodicity, "fragment": {"symbols": 24}})
+    ]
+    assert [i["snr_db"] for i in get(view="faint", has_periodicity="0")] == [2]
+    assert get(view="faint", levels=0) == []
+    assert client.get(URL, params={"view": "faint", "has_periodicity": "yes"}).status_code == 400
+    assert client.get(URL, params={"line_hz": "900..450"}).status_code == 400
+
+
 def test_reload(world: World) -> None:
     load(world, family())
     catch_up(world)

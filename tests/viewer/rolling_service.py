@@ -43,7 +43,8 @@ def exercise(folder: Path, phase: str) -> None:
                 GRANT USAGE ON SCHEMA control TO example_read;
                 GRANT SELECT ON ALL TABLES IN SCHEMA control TO example_read""")
             migrate.migrate(settings)
-        compatible = phase != "incompatible"
+        loader_compatible = phase != "incompatible"
+        compatible = loader_compatible and phase != "incompatible-viewer"
         headers = {"origin": "http://localhost"}
         with TestClient(create_app(settings), "http://localhost", headers=headers) as client:
             # A fresh editor must not need a readiness poll before its first write.
@@ -55,10 +56,11 @@ def exercise(folder: Path, phase: str) -> None:
             if not compatible:
                 assert reply.json()["error"]["code"] == "wrong_schema"
             assert client.get("/readyz").status_code == (200 if compatible else 503)
+            assert client.get("/api/v1/unknown").status_code == (200 if compatible else 503)
         assert asyncio.run(worker_ready(settings)) == compatible
         # The speech queue is independent of the harvest queue's last-load mark.
         assert transcript_queue.count(pg) == (0, 0, 0)
-        if compatible:
+        if loader_compatible:
             replica.initialise(pg)
             transcript_queue.register(pg, phase)
             assert pg.execute(

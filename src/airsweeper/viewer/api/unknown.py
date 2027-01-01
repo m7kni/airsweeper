@@ -39,7 +39,11 @@ _FAINT = """SELECT b.uid,b.recording_id,b.freq_hz channel,b.bandwidth_hz width,b
     CASE WHEN abs(b.snr_db)<'Infinity' THEN b.snr_db END snr_db,
     CASE WHEN lower(trim(m.name)) NOT IN ('','unknown') THEN trim(m.name) END modulation,
     NULL::real symbol_rate,NULL::real repeat_seconds,
-    CASE WHEN b.deviation_hz>0 AND b.deviation_hz<'Infinity' THEN b.deviation_hz END deviation_hz
+    CASE WHEN b.deviation_hz>0 AND b.deviation_hz<'Infinity' THEN b.deviation_hz END deviation_hz,
+    CASE WHEN b.occupied_hz>0 AND b.occupied_hz<'Infinity' THEN b.occupied_hz END occupied_hz,
+    CASE WHEN b.line_hz>0 AND b.line_hz<'Infinity' THEN b.line_hz END line_hz,
+    CASE WHEN b.levels>0 THEN b.levels END levels,
+    b.detail->'periodicity' periodicity,b.detail->'fragment' fragment
 FROM radio.burst b JOIN radio.recording r ON r.id=b.recording_id
 LEFT JOIN radio.modulation m ON m.id=b.modulation_id WHERE NOT b.empty"""
 
@@ -56,6 +60,51 @@ _NOISE = """SELECT f.*,CASE WHEN round(f.seconds*1000)<=100 AND f.snr_db<4
     AND date_part('epoch',f.t-f.start) BETWEEN w.first-0.01 AND w.last+0.01) END above_window_db
 FROM ({}) f ORDER BY f.t DESC,f.uid DESC,f.recording DESC"""
 _NOISE_DB = 1.5
+_PERIODS = ("transition_hz", "power_hz", "interval_ms")
+# Match the measured values the response can actually show, not merely an object key.
+_PERIODIC = " OR ".join(
+    f"(jsonb_typeof(periodicity->'{name}')='number' AND periodicity->'{name}'>'0'::jsonb"
+    f" AND periodicity->'{name}'<='1e308'::jsonb)"
+    for name in _PERIODS
+)
+
+
+def _faint_filters(params: Mapping[str, str], args: dict) -> str:
+    clauses = []
+    if levels := params.get("levels"):
+        args["levels"], args["levels_max"] = unknown.bounds(levels)
+        clauses.append(" AND levels BETWEEN %(levels)s AND %(levels_max)s")
+    if periodicity := params.get("has_periodicity"):
+        if periodicity not in ("1", "0"):
+            raise Problem("bad_periodicity", "Choose with or without measured periodicity.")
+        clauses.append(f" AND ({_PERIODIC}) IS {'TRUE' if periodicity == '1' else 'NOT TRUE'}")
+    return "".join(clauses)
+
+
+def _faint_detail(row: dict) -> dict:
+    # Loader facts may contain other content. Only show declared measurement fields.
+    detail = {}
+    if isinstance(periodicity := row["periodicity"], dict):
+        measured = {
+            name: value
+            for name in _PERIODS
+            if type(value := periodicity.get(name)) in (int, float) and 0 < value <= 1e308
+        }
+        if measured:
+            detail["periodicity"] = measured
+    if isinstance(fragment := row["fragment"], dict):
+        measured = {
+            name: value
+            for name in ("symbols", "symbol_rate", "offset_hz", "slot_type", "levels")
+            if type(value := fragment.get(name)) in (int, float) and -1e308 <= value <= 1e308
+        }
+        if fragment.get("protocol") in ("dmr", "flex"):
+            measured["protocol"] = fragment["protocol"]
+        if fragment.get("certainty") == "likely":
+            measured["certainty"] = "likely"
+        if measured:
+            detail["fragment"] = measured
+    return detail
 
 
 def _place(row: dict) -> dict:
@@ -168,6 +217,8 @@ async def index(request: Request) -> JSONResponse:
     group opens every member with the newest as reference. moves shows the last replacement
     per recording. faint returns only non-empty energy bursts, without item keys or families.
     It leaves out likely noise and counts what this page passed over. noise=1 includes it, marked.
+    occupied_hz and line_hz accept exact values or inclusive ranges. Faint also accepts levels
+    and has_periodicity (1 for measured periodicity, 0 for no measurement).
     explained=1 includes clear readings that a known signal, a clock or other lines explain. Its overlap field
     gives the reason and names the signal, if there is one. Counts cover all clear readings.
     """
@@ -184,6 +235,8 @@ async def index(request: Request) -> JSONResponse:
     )
     order = _ORDER + (",joined DESC" if mode == "moves" else "")
     filters = unknown.filters(params, args)
+    if mode == "faint":
+        filters += _faint_filters(params, args)
     reference = None
     hidden = None
     include = params.get("explained") == "1"
@@ -251,6 +304,8 @@ async def index(request: Request) -> JSONResponse:
                 item.update(snr_quartiles=row["snr_quartiles"], repeat_counts=row["repeat_counts"])
             else:
                 item.update(unknown.measurements(row, reference))
+                if mode == "faint":
+                    item.update(levels=row["levels"], detail=_faint_detail(row))
                 if _likely_noise(row):
                     item["noise"] = {"above_window_db": row["above_window_db"]}
             items.append(item)

@@ -26,6 +26,8 @@ _CLEAR = f"""WITH measured AS (
         CASE WHEN lower(trim(s.modulation)) NOT IN ('','unknown') THEN trim(s.modulation) END modulation,
         CASE WHEN s.symbol_rate>0 AND s.symbol_rate<'Infinity' THEN s.symbol_rate END symbol_rate,
         CASE WHEN s.deviation_hz>0 AND s.deviation_hz<'Infinity' THEN s.deviation_hz END deviation_hz,
+        CASE WHEN s.occupied_hz>0 AND s.occupied_hz<'Infinity' THEN s.occupied_hz END occupied_hz,
+        CASE WHEN s.line_hz>0 AND s.line_hz<'Infinity' THEN s.line_hz END line_hz,
         CASE WHEN s.repeat_seconds>0 AND s.repeat_seconds<'Infinity' THEN s.repeat_seconds END repeat_seconds
     FROM radio.recording r CROSS JOIN LATERAL (SELECT * FROM radio.event
         WHERE recording_id=r.id OFFSET 0) e
@@ -41,6 +43,7 @@ SELECT recording,key,t,md5(CASE
         'width'||round(bandwidth_hz/1000)))
     ELSE concat_ws(':','single',recording,key) END)::uuid family,
     freq_hz,bandwidth_hz,seconds,snr_db,modulation,symbol_rate,deviation_hz,repeat_seconds,pattern,
+    occupied_hz,line_hz,
     CASE WHEN label IS NULL THEN ''
         WHEN label ~ '^[0-9]+:[0-9]+:[0-9]+$' AND split_part(label,':',1)=freq_hz::text
         THEN split_part(label,':',3) END levels,onset,centre_hz
