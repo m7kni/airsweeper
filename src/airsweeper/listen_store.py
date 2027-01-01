@@ -1072,6 +1072,8 @@ POSITION_CHECKS = {
     "dmr-hytera": "DMR CRC32",
     "dmr-locn": "DMR CRC32",
     "tetra-lip": "BSCH and SCH CRC16",
+    "meshtastic": "LoRa PHY CRC-16",
+    "meshcore": "LoRa PHY CRC-16 and Ed25519",
 }
 
 

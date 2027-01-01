@@ -432,3 +432,711 @@ def test_long_packet_clock_error(ppm):
     shifted = sampled * np.exp(2j * np.pi * ppm * 870 * n / 500000)
     ((_, _, row),) = listen_mesh.read(np.pad(shifted.astype("c8"), 5000), 500000, "lora")
     assert row["payload_checked"] and row["payload_bytes"] == 48
+
+
+# Independent test-only crypto and framing builders from NIST FIPS 197, RFC 8032,
+# Meshtastic firmware/protobufs, and MeshCore docs/payloads.md.
+def _gf_mul(a: int, b: int) -> int:
+    out = 0
+    for _ in range(8):
+        if b & 1:
+            out ^= a
+        hi = a & 0x80
+        a = (a << 1) & 0xFF
+        if hi:
+            a ^= 0x1B
+        b >>= 1
+    return out
+
+
+def _aes_sbox() -> tuple[int, ...]:
+    table = [0] * 256
+    table[0] = 0x63
+    for x in range(1, 256):
+        inv = 1
+        base = x
+        exp = 254
+        while exp:
+            if exp & 1:
+                inv = _gf_mul(inv, base)
+            base = _gf_mul(base, base)
+            exp >>= 1
+        s = inv
+        for shift in (1, 2, 3, 4):
+            s ^= ((inv << shift) | (inv >> (8 - shift))) & 0xFF
+        table[x] = s ^ 0x63
+    return tuple(table)
+
+
+_TEST_SBOX = _aes_sbox()
+
+
+def _test_aes128_encrypt_block(key: bytes, block: bytes) -> bytes:
+    words = [list(key[i : i + 4]) for i in range(0, 16, 4)]
+    rcon = 1
+    for i in range(4, 44):
+        temp = words[i - 1][:]
+        if i % 4 == 0:
+            temp = [_TEST_SBOX[b] for b in temp[1:] + temp[:1]]
+            temp[0] ^= rcon
+            rcon = _gf_mul(rcon, 2)
+        words.append([a ^ b for a, b in zip(words[i - 4], temp, strict=True)])
+    state = [b ^ k for b, k in zip(block, key, strict=True)]
+    for rnd in range(1, 11):
+        state = [_TEST_SBOX[b] for b in state]
+        # ShiftRows on column-major 4x4 state
+        state = [state[(r + 4 * ((c + r) % 4))] for c in range(4) for r in range(4)]
+        if rnd < 10:
+            mixed = []
+            for c in range(4):
+                s0, s1, s2, s3 = state[4 * c : 4 * c + 4]
+                mixed.extend(
+                    [
+                        _gf_mul(s0, 2) ^ _gf_mul(s1, 3) ^ s2 ^ s3,
+                        s0 ^ _gf_mul(s1, 2) ^ _gf_mul(s2, 3) ^ s3,
+                        s0 ^ s1 ^ _gf_mul(s2, 2) ^ _gf_mul(s3, 3),
+                        _gf_mul(s0, 3) ^ s1 ^ s2 ^ _gf_mul(s3, 2),
+                    ]
+                )
+            state = mixed
+        rk = [b for w in words[4 * rnd : 4 * rnd + 4] for b in w]
+        state = [a ^ b for a, b in zip(state, rk, strict=True)]
+    return bytes(state)
+
+
+def _test_aes128_ctr(key: bytes, nonce12: bytes, data: bytes) -> bytes:
+    out = bytearray()
+    for block_idx, pos in enumerate(range(0, len(data), 16)):
+        stream = _test_aes128_encrypt_block(key, nonce12 + block_idx.to_bytes(4, "big"))
+        chunk = data[pos : pos + 16]
+        out.extend(a ^ b for a, b in zip(chunk, stream, strict=False))
+    return bytes(out)
+
+
+def _test_aes128_ecb_encrypt(key: bytes, data: bytes) -> bytes:
+    pad = (-len(data)) % 16
+    padded = data + bytes(pad)
+    return b"".join(
+        _test_aes128_encrypt_block(key, padded[i : i + 16]) for i in range(0, len(padded), 16)
+    )
+
+
+def _pb_varint(value: int) -> bytes:
+    if value < 0:
+        value &= (1 << 64) - 1
+    out = bytearray()
+    while True:
+        chunk = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(chunk | 0x80)
+        else:
+            out.append(chunk)
+            return bytes(out)
+
+
+def _pb_field(num: int, wire: int, payload: bytes) -> bytes:
+    tag = _pb_varint((num << 3) | wire)
+    if wire == 2:
+        return tag + _pb_varint(len(payload)) + payload
+    return tag + payload
+
+
+def _pb_float(num: int, value: float) -> bytes:
+    import struct
+
+    return _pb_field(num, 5, struct.pack("<f", value))
+
+
+def _pb_sfixed32(num: int, value: int) -> bytes:
+    return _pb_field(num, 5, value.to_bytes(4, "little", signed=True))
+
+
+def _pb_fixed32(num: int, value: int) -> bytes:
+    return _pb_field(num, 5, value.to_bytes(4, "little"))
+
+
+def _meshtastic_frame(
+    portnum: int,
+    payload: bytes,
+    *,
+    source: int = 0x11223344,
+    dest: int = 0xFFFFFFFF,
+    packet_id: int = 0x55667788,
+    channel_hash: int = 0x08,
+    key: bytes = bytes.fromhex("d4f1bb3a20290759f0bcffabcf4e6901"),
+    raw_data_pb: bytes | None = None,
+) -> bytes:
+    data_pb = (
+        raw_data_pb
+        if raw_data_pb is not None
+        else _pb_field(1, 0, _pb_varint(portnum)) + _pb_field(2, 2, payload)
+    )
+    nonce12 = packet_id.to_bytes(4, "little") + bytes(4) + source.to_bytes(4, "little")
+    enc = _test_aes128_ctr(key, nonce12, data_pb)
+    header = (
+        dest.to_bytes(4, "little")
+        + source.to_bytes(4, "little")
+        + packet_id.to_bytes(4, "little")
+        + bytes([0x63, channel_hash, 0, 0])
+    )
+    return header + enc
+
+
+def _ed25519_sign(seed: bytes, message: bytes) -> tuple[bytes, bytes]:
+    """Minimal RFC 8032 Ed25519 signer for synthetic MeshCore ADVERT test vectors."""
+    import hashlib
+
+    p = (1 << 255) - 19
+    L = (1 << 252) + 27742317777372353535851937790883648493
+    d = (-121665 * pow(121666, p - 2, p)) % p
+
+    def add(P, Q):
+        x1, y1, z1, t1 = P
+        x2, y2, z2, t2 = Q
+        a = ((y1 - x1) * (y2 - x2)) % p
+        b = ((y1 + x1) * (y2 + x2)) % p
+        c = (2 * t1 * t2 * d) % p
+        dd = (2 * z1 * z2) % p
+        e, f, g, h = (b - a) % p, (dd - c) % p, (dd + c) % p, (b + a) % p
+        return ((e * f) % p, (g * h) % p, (f * g) % p, (e * h) % p)
+
+    def scalarmult(P, n):
+        R = (0, 1, 1, 0)
+        Q = P
+        while n > 0:
+            if n & 1:
+                R = add(R, Q)
+            Q = add(Q, Q)
+            n >>= 1
+        return R
+
+    def encode(P):
+        x, y, z, _ = P
+        zi = pow(z, p - 2, p)
+        x = (x * zi) % p
+        y = (y * zi) % p
+        return (y | ((x & 1) << 255)).to_bytes(32, "little")
+
+    by = (4 * pow(5, p - 2, p)) % p
+    x2 = ((by * by - 1) * pow(d * by * by + 1, p - 2, p)) % p
+    bx = pow(x2, (p + 3) // 8, p)
+    if (bx * bx - x2) % p != 0:
+        bx = (bx * pow(2, (p - 1) // 4, p)) % p
+    if bx % 2 != 0:
+        bx = p - bx
+    B = (bx, by, 1, (bx * by) % p)
+
+    h = hashlib.sha512(seed).digest()
+    a = int.from_bytes(h[:32], "little")
+    a &= (1 << 254) - 8
+    a |= 1 << 254
+    pub = encode(scalarmult(B, a))
+    r = int.from_bytes(hashlib.sha512(h[32:] + message).digest(), "little") % L
+    R = encode(scalarmult(B, r))
+    k = int.from_bytes(hashlib.sha512(R + pub + message).digest(), "little") % L
+    s = (r + k * a) % L
+    return pub, R + s.to_bytes(32, "little")
+
+
+def _meshcore_advert(
+    seed: bytes,
+    *,
+    timestamp: int = 1_700_000_000,
+    node_type: int = 2,
+    lat: float | None = 12.3456,
+    lon: float | None = -23.4567,
+    name: bytes | None = b"EX-Repeater",
+    route_type: int = 1,
+    path: bytes = b"\xaa\xbb",
+    corrupt_sig: bool = False,
+) -> tuple[bytes, bytes]:
+    appdata = bytearray()
+    flags = node_type & 0x0F
+    if lat is not None and lon is not None:
+        flags |= 0x10
+    if name is not None:
+        flags |= 0x80
+    appdata.append(flags)
+    if lat is not None and lon is not None:
+        appdata.extend(round(lat * 1_000_000).to_bytes(4, "little", signed=True))
+        appdata.extend(round(lon * 1_000_000).to_bytes(4, "little", signed=True))
+    if name is not None:
+        appdata.extend(name)
+    ts_bytes = timestamp.to_bytes(4, "little")
+    # Compute pubkey first via empty sign so we can sign pub || ts || appdata
+    pub, _ = _ed25519_sign(seed, b"")
+    _, sig = _ed25519_sign(seed, pub + ts_bytes + bytes(appdata))
+    if corrupt_sig:
+        sig = bytes([sig[0] ^ 1]) + sig[1:]
+    header = (route_type & 3) | (0x04 << 2)
+    frame = bytes([header, len(path)]) + path + pub + ts_bytes + sig + bytes(appdata)
+    return frame, pub
+
+
+def _meshcore_grp_txt(
+    message: bytes,
+    *,
+    timestamp: int = 1_700_000_123,
+    txt_flags: int = 0x00,
+    key: bytes = bytes.fromhex("8b3387e9c5cdea6ac9e5edbaa115cd72"),
+    channel_hash: int | None = None,
+    route_type: int = 1,
+    path: bytes = b"\x12",
+    corrupt_mac: bool = False,
+) -> bytes:
+    import hashlib
+    import hmac
+
+    ch_hash = hashlib.sha256(key).digest()[0] if channel_hash is None else channel_hash
+    plain = timestamp.to_bytes(4, "little") + bytes([txt_flags]) + message
+    ct = _test_aes128_ecb_encrypt(key, plain)
+    mac = hmac.new(key, ct, hashlib.sha256).digest()[:2]
+    if corrupt_mac:
+        mac = bytes([mac[0] ^ 1, mac[1]])
+    header = (route_type & 3) | (0x05 << 2)
+    return bytes([header, len(path)]) + path + bytes([ch_hash]) + mac + ct
+
+
+def test_crypto_test_vectors():
+    """Pin primitives and test builders against NIST FIPS 197, SP 800-38A F.5.1 and RFC 8032."""
+    from airsweeper import lora_body
+
+    fips_key = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+    fips_pt = bytes.fromhex("00112233445566778899aabbccddeeff")
+    fips_ct = bytes.fromhex("69c4e0d86a7b0430d8cdb78070b4c55a")
+    assert _test_aes128_encrypt_block(fips_key, fips_pt) == fips_ct
+    assert lora_body._aes128_encrypt_block(fips_key, fips_pt) == fips_ct
+    assert lora_body._aes128_decrypt_block(fips_key, fips_ct) == fips_pt
+
+    ctr_key = bytes.fromhex("2b7e151628aed2a6abf7158809cf4f3c")
+    ctr_block = bytes.fromhex("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
+    ctr_stream = bytes.fromhex("ec8cdf7398607cb0f2d21675ea9ea1e4")
+    assert _test_aes128_encrypt_block(ctr_key, ctr_block) == ctr_stream
+    assert lora_body._aes128_encrypt_block(ctr_key, ctr_block) == ctr_stream
+
+    pub, sig = _ed25519_sign(
+        bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"), b""
+    )
+    assert pub.hex() == "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    assert sig.hex() == (
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+        "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    )
+    assert lora_body._ed25519_verify(pub, b"", sig)
+    assert not lora_body._ed25519_verify(pub, b"x", sig)
+    assert not lora_body._ed25519_verify(pub, b"", bytes([sig[0] ^ 1]) + sig[1:])
+
+
+def test_meshtastic_default_channel_records_and_store(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper import listen_store
+
+    pos_pb = (
+        _pb_sfixed32(1, 123_456_700)
+        + _pb_sfixed32(2, -234_567_800)
+        + _pb_field(3, 0, _pb_varint(42))
+        + _pb_field(15, 0, _pb_varint(18))
+        + _pb_field(16, 0, _pb_varint(12345))
+        + _pb_field(19, 0, _pb_varint(7))
+        + _pb_field(23, 0, _pb_varint(32))
+    )
+    pos_frame = _meshtastic_frame(3, pos_pb, packet_id=101)
+    pos_iq = np.pad(packet(list(pos_frame), 11, 250000, 0x2B, 16), 5000)
+    [(kind, pos_row)] = _harvest(pos_iq, 500000, "meshtastic")
+    assert kind == "positions"
+    assert pos_row["format"] == "meshtastic"
+    assert pos_row["latitude"] == pytest.approx(12.34567)
+    assert pos_row["longitude"] == pytest.approx(-23.45678)
+    assert pos_row["decoded"]["altitude_m"] == 42
+    assert pos_row["decoded"]["speed_kmh"] == 18
+    assert pos_row["decoded"]["course_deg"] == pytest.approx(123.45)
+    assert pos_row["decoded"]["precision_bits"] == 32
+    assert pos_row["decoded"]["port"] == "POSITION_APP"
+    assert pos_row["decoded"]["channel"] == "LongFast"
+    assert pos_row["decoded"]["frame_hex"] == pos_frame.hex()
+    assert pos_row["decoded"]["parties"][0] == {
+        "scheme": "meshtastic",
+        "value": str(0x11223344),
+        "role": "sender",
+    }
+    # Summary mode drops application content and positions.
+    [(skind, srow)] = _harvest(pos_iq, 500000, "meshtastic", retain=False)
+    assert skind == "messages" and srow["decoded"] == {}
+    assert "latitude" not in srow and "longitude" not in srow
+
+    text_frame = _meshtastic_frame(1, "Invented hello 🌍".encode(), packet_id=102)
+    text_iq = np.pad(packet(list(text_frame), 11, 250000, 0x2B, 16), 5000)
+    [(kind, text_row)] = _harvest(text_iq, 500000, "meshtastic")
+    assert kind == "messages"
+    assert text_row["decoded"]["port"] == "TEXT_MESSAGE_APP"
+    assert text_row["decoded"]["text"] == "Invented hello 🌍"
+    assert text_row["decoded"]["channel"] == "LongFast"
+
+    dev_metrics = (
+        _pb_field(1, 0, _pb_varint(87))
+        + _pb_float(2, 4.125)
+        + _pb_float(3, 12.5)
+        + _pb_float(4, 2.25)
+        + _pb_field(5, 0, _pb_varint(3600))
+    )
+    tel_dev_pb = _pb_fixed32(1, 1_700_000_000) + _pb_field(2, 2, dev_metrics)
+    tel_dev_frame = _meshtastic_frame(67, tel_dev_pb, packet_id=103)
+    [(kind, tel_dev_row)] = _harvest(
+        np.pad(packet(list(tel_dev_frame), 11, 250000, 0x2B, 16), 5000), 500000, "meshtastic"
+    )
+    assert kind == "messages" and tel_dev_row["decoded"]["port"] == "TELEMETRY_APP"
+    assert tel_dev_row["decoded"]["telemetry_variant"] == "device_metrics"
+    dev_map = {m["name"]: (m["value"], m["unit"]) for m in tel_dev_row["decoded"]["measurements"]}
+    assert dev_map["battery_level"] == (87, "%")
+    assert dev_map["voltage"] == (pytest.approx(4.125), "V")
+    assert dev_map["channel_utilization"] == (pytest.approx(12.5), "%")
+    assert dev_map["air_util_tx"] == (pytest.approx(2.25), "%")
+    assert dev_map["uptime"] == (3600, "s")
+
+    env_metrics = _pb_float(1, 21.5) + _pb_float(2, 55.25) + _pb_float(3, 1013.25)
+    tel_env_pb = _pb_field(3, 2, env_metrics)
+    tel_env_frame = _meshtastic_frame(67, tel_env_pb, packet_id=104, channel_hash=0x1F)
+    [(kind, tel_env_row)] = _harvest(
+        np.pad(packet(list(tel_env_frame), 9, 250000, 0x2B, 16), 5000), 500000, "meshtastic"
+    )
+    assert kind == "messages" and tel_env_row["decoded"]["channel"] == "MediumFast"
+    assert tel_env_row["decoded"]["telemetry_variant"] == "environment_metrics"
+    env_map = {m["name"]: (m["value"], m["unit"]) for m in tel_env_row["decoded"]["measurements"]}
+    assert env_map["temperature"] == (pytest.approx(21.5), "C")
+    assert env_map["humidity"] == (pytest.approx(55.25), "%")
+    assert env_map["pressure"] == (pytest.approx(1013.25), "hPa")
+
+    user_pb = (
+        _pb_field(1, 2, b"!11223344")
+        + _pb_field(2, 2, b"Invented Node")
+        + _pb_field(3, 2, b"INV")
+        + _pb_field(5, 0, _pb_varint(9))
+        + _pb_field(7, 0, _pb_varint(2))
+    )
+    node_frame = _meshtastic_frame(4, user_pb, packet_id=105)
+    [(kind, node_row)] = _harvest(
+        np.pad(packet(list(node_frame), 11, 250000, 0x2B, 16), 5000), 500000, "meshtastic"
+    )
+    assert kind == "messages" and node_row["decoded"]["port"] == "NODEINFO_APP"
+    assert node_row["decoded"]["node_id"] == "!11223344"
+    assert node_row["decoded"]["long_name"] == "Invented Node"
+    assert node_row["decoded"]["short_name"] == "INV"
+    assert node_row["decoded"]["hw_model"] == 9 and node_row["decoded"]["role"] == 2
+
+    sf_pb = (
+        _pb_field(1, 0, _pb_varint(9))
+        + _pb_field(5, 2, b"Cached mesh alert")
+        + _pb_field(6, 0, _pb_varint(777))
+    )
+    sf_frame = _meshtastic_frame(65, sf_pb, packet_id=106)
+    [(kind, sf_row)] = _harvest(
+        np.pad(packet(list(sf_frame), 11, 250000, 0x2B, 16), 5000), 500000, "meshtastic"
+    )
+    assert kind == "messages" and sf_row["decoded"]["port"] == "STORE_FORWARD_APP"
+    assert sf_row["decoded"]["store_forward_type"] == "ROUTER_TEXT_BROADCAST"
+    assert sf_row["decoded"]["text"] == "Cached mesh alert"
+    assert sf_row["decoded"]["original_id"] == 777
+
+    # All decoded Meshtastic rows persist cleanly into listen_store.
+    assert "meshtastic" in listen_store.POSITION_CHECKS
+    db_path = tmp_path / "mesh.db"
+    with listen_store.run(db_path, {}) as (db, run_id):
+        listen_store.write(
+            db,
+            run_id,
+            tmp_path,
+            [
+                ("positions", pos_row),
+                ("messages", text_row),
+                ("messages", tel_dev_row),
+                ("messages", tel_env_row),
+                ("messages", node_row),
+                ("messages", sf_row),
+            ],
+            {"path": str(tmp_path / "invented.sigmf-meta")},
+        )
+    with closing(sqlite3.connect(db_path)) as db:
+        [(lat, lon, fmt)] = db.execute(
+            "SELECT latitude, longitude, format FROM positions"
+        ).fetchall()
+        assert (lat, lon, fmt) == (pytest.approx(12.34567), pytest.approx(-23.45678), "meshtastic")
+        texts = {r[0] for r in db.execute("SELECT text FROM messages WHERE text IS NOT NULL")}
+        assert texts == {"Invented hello 🌍", "Cached mesh alert"}
+
+
+def test_meshtastic_same_hash_other_channel_and_damaged_stay_opaque():
+    # Custom 16-byte key with XOR fold 0x02 (identical to AQ== default PSK), so channel_hash
+    # for "LongFast" collides on 0x08. D14(b) requires keeping it opaque.
+    other_key = bytes.fromhex("0102030405060708090a0b0c0d0e0f02")
+    same_hash_text = _meshtastic_frame(1, b"Secret text", channel_hash=0x08, key=other_key)
+    same_hash_pos = _meshtastic_frame(
+        3,
+        _pb_sfixed32(1, 123_456_700) + _pb_sfixed32(2, -234_567_800),
+        channel_hash=0x08,
+        key=other_key,
+        packet_id=202,
+    )
+    # Non-default channel hash with default key: hash mismatch must not decrypt.
+    wrong_hash = _meshtastic_frame(1, b"Not default hash", channel_hash=0x42)
+    # Default key + default hash but invalid UTF-8 text.
+    bad_utf8 = _meshtastic_frame(1, b"\xff\xfe\x80", packet_id=203)
+    # Default key + default hash but out-of-range latitude (95 deg).
+    bad_pos = _meshtastic_frame(3, _pb_sfixed32(1, 950_000_000) + _pb_sfixed32(2, 0), packet_id=204)
+    # Default key + default hash but unsupported private port (256).
+    private_port = _meshtastic_frame(256, b"opaque private", packet_id=205)
+    # Default key + default hash with trailing garbage after valid Data protobuf.
+    trailing = _meshtastic_frame(
+        1,
+        b"",
+        packet_id=206,
+        raw_data_pb=_pb_field(1, 0, _pb_varint(1)) + _pb_field(2, 2, b"ok") + b"\xff\xff",
+    )
+    # Default key + default hash with NaN telemetry float.
+    nan_tel = _meshtastic_frame(67, _pb_field(2, 2, _pb_float(2, float("nan"))), packet_id=207)
+
+    for frame in (
+        same_hash_text,
+        same_hash_pos,
+        wrong_hash,
+        bad_utf8,
+        bad_pos,
+        private_port,
+        trailing,
+        nan_tel,
+    ):
+        iq = np.pad(packet(list(frame), 11, 250000, 0x2B, 16), 5000)
+        [(kind, row)] = _harvest(iq, 500000, "meshtastic")
+        assert kind == "messages"
+        decoded = row["decoded"]
+        assert decoded["network"] == "meshtastic"
+        assert decoded["source"] == 0x11223344
+        assert {
+            "port",
+            "portnum",
+            "text",
+            "channel",
+            "frame_hex",
+            "position_format",
+            "measurements",
+            "long_name",
+        }.isdisjoint(decoded)
+
+    # Pure noise produces no Meshtastic frames.
+    rng = np.random.default_rng(1475)
+    noise = (rng.normal(size=120_000) + 1j * rng.normal(size=120_000)).astype("c8") * 0.01
+    assert not _harvest(noise, 500000, "meshtastic")
+
+
+def test_meshcore_advert_and_public_channel_and_store(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper import listen_store
+
+    seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    advert_frame, pub = _meshcore_advert(seed, lat=12.3456, lon=-23.4567, name=b"EX-Repeater")
+    advert_iq = np.pad(packet(list(advert_frame), 8, 62500, 0x12, 16), 5000)
+    [(kind, adv_row)] = _harvest(advert_iq, 125000, "meshcore")
+    assert kind == "positions"
+    assert adv_row["format"] == "meshcore"
+    assert adv_row["latitude"] == pytest.approx(12.3456)
+    assert adv_row["longitude"] == pytest.approx(-23.4567)
+    decoded = adv_row["decoded"]
+    assert decoded["network"] == "meshcore"
+    assert decoded["route_type"] == "flood"
+    assert decoded["payload_type"] == "advert"
+    assert decoded["path_hops"] == 2
+    assert decoded["node_type"] == "repeater"
+    assert decoded["node_name"] == "EX-Repeater"
+    assert decoded["public_key"] == pub.hex()
+    assert decoded["frame_hex"] == advert_frame.hex()
+    assert decoded["parties"] == [{"scheme": "meshcore", "value": pub.hex(), "role": "sender"}]
+
+    # Summary mode drops ADVERT content and position.
+    [(skind, srow)] = _harvest(advert_iq, 125000, "meshcore", retain=False)
+    assert skind == "messages" and srow["decoded"] == {} and "latitude" not in srow
+
+    # ADVERT without location emits a message with node_name, pubkey and frame_hex.
+    name_only, _ = _meshcore_advert(seed, lat=None, lon=None, name=b"EX-Chat", node_type=1)
+    [(kind, name_row)] = _harvest(
+        np.pad(packet(list(name_only), 8, 62500, 0x12, 16), 5000), 125000, "meshcore"
+    )
+    assert kind == "messages"
+    assert name_row["decoded"]["node_name"] == "EX-Chat"
+    assert name_row["decoded"]["public_key"] == pub.hex()
+    assert name_row["decoded"]["frame_hex"] == name_only.hex()
+    assert "position_format" not in name_row["decoded"]
+
+    # #Public group text decodes with published key, MAC check and valid UTF-8.
+    pub_txt = _meshcore_grp_txt(b"EX-Node: hello public mesh")
+    pub_iq = np.pad(packet(list(pub_txt), 8, 62500, 0x12, 16), 5000)
+    [(kind, txt_row)] = _harvest(pub_iq, 125000, "meshcore")
+    assert kind == "messages"
+    assert txt_row["decoded"]["network"] == "meshcore"
+    assert txt_row["decoded"]["payload_type"] == "grp_txt"
+    assert txt_row["decoded"]["channel_hash"] == 0x11
+    assert txt_row["decoded"]["channel"] == "Public"
+    assert txt_row["decoded"]["text"] == "EX-Node: hello public mesh"
+    assert txt_row["decoded"]["frame_hex"] == pub_txt.hex()
+    assert "parties" not in txt_row["decoded"]
+
+    assert "meshcore" in listen_store.POSITION_CHECKS
+    db_path = tmp_path / "meshcore.db"
+    with listen_store.run(db_path, {}) as (db, run_id):
+        listen_store.write(
+            db,
+            run_id,
+            tmp_path,
+            [("positions", adv_row), ("messages", name_row), ("messages", txt_row)],
+            {"path": str(tmp_path / "invented.sigmf-meta")},
+        )
+    with closing(sqlite3.connect(db_path)) as db:
+        [(lat, lon, fmt)] = db.execute(
+            "SELECT latitude, longitude, format FROM positions"
+        ).fetchall()
+        assert (lat, lon, fmt) == (pytest.approx(12.3456), pytest.approx(-23.4567), "meshcore")
+        [(stored_text,)] = db.execute("SELECT text FROM messages WHERE text IS NOT NULL").fetchall()
+        assert stored_text == "EX-Node: hello public mesh"
+
+
+def test_meshcore_same_hash_private_damaged_and_noise():
+    import hashlib
+
+    seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    # Damaged Ed25519 signature on ADVERT must not promote position, name or party.
+    bad_sig, _ = _meshcore_advert(seed, corrupt_sig=True)
+    [(kind, row)] = _harvest(
+        np.pad(packet(list(bad_sig), 8, 62500, 0x12, 16), 5000), 125000, "meshcore"
+    )
+    assert kind == "messages"
+    assert {"node_name", "public_key", "parties", "position_format"}.isdisjoint(row["decoded"])
+
+    # Invalid coordinates on signed ADVERT must not emit a position.
+    bad_loc, _ = _meshcore_advert(seed, lat=95.0, lon=0.0, name=b"EX-BadLoc")
+    [(kind, row)] = _harvest(
+        np.pad(packet(list(bad_loc), 8, 62500, 0x12, 16), 5000), 125000, "meshcore"
+    )
+    assert kind == "messages" and "position_format" not in row["decoded"]
+
+    # Find another 16-byte key with the same SHA-256 first byte 0x11 as #Public.
+    other_key = next(
+        k for i in range(10000) if hashlib.sha256(k := i.to_bytes(16, "big")).digest()[0] == 0x11
+    )
+    same_hash_private = _meshcore_grp_txt(b"EX-Private: secret", key=other_key, channel_hash=0x11)
+    bad_mac = _meshcore_grp_txt(b"EX-Node: damaged", corrupt_mac=True)
+    bad_utf8 = _meshcore_grp_txt(b"\xff\xfe\x80")
+    bad_type = _meshcore_grp_txt(b"EX-Node: wrong type", txt_flags=0x04)
+    for frame in (same_hash_private, bad_mac, bad_utf8, bad_type):
+        [(kind, row)] = _harvest(
+            np.pad(packet(list(frame), 8, 62500, 0x12, 16), 5000), 125000, "meshcore"
+        )
+        assert kind == "messages"
+        assert row["decoded"]["payload_type"] == "grp_txt"
+        assert {"text", "channel", "frame_hex"}.isdisjoint(row["decoded"])
+
+    # Noise produces no MeshCore frames.
+    rng = np.random.default_rng(1476)
+    noise = (rng.normal(size=80_000) + 1j * rng.normal(size=80_000)).astype("c8") * 0.01
+    assert not _harvest(noise, 125000, "meshcore")
+
+
+def test_generic_lora_sf5_retains_frame_hex_without_inventing_meaning(monkeypatch):
+    from airsweeper.synth import lora
+
+    sf5_body = bytes.fromhex("e0 01 11 22 33 44") + b"invented"
+    sf5_iq = np.pad(packet(list(sf5_body), 5, 125000, 0x12), 5000)
+    [(kind, row)] = _harvest(sf5_iq, 250000, "lora")
+    assert kind == "messages" and row["check"] == "LoRa PHY CRC-16"
+    decoded = row["decoded"]
+    assert decoded["frame_hex"] == sf5_body.hex()
+    assert decoded["factor"] == 5 and decoded["sync"] is None
+    assert decoded["bandwidth_hz"] == 125000 and decoded["coding_rate"] == "4/5"
+    assert decoded["payload_bytes"] == len(sf5_body) and decoded["payload_checked"]
+    assert decoded["profile_hint"] == "lora"
+    assert {"parties", "address", "device_address", "source", "text"}.isdisjoint(decoded)
+
+    # Summary mode drops frame_hex.
+    [(skind, srow)] = _harvest(sf5_iq, 250000, "lora", retain=False)
+    assert skind == "messages" and srow["decoded"] == {}
+
+    # Generic SF7 non-APRS frame also retains frame_hex when CRC passes.
+    sf7_body = b"GENERIC-SF7-CLEAR"
+    [(kind, sf7_row)] = _harvest(
+        np.pad(packet(list(sf7_body), 7, 125000, 0x12), 5000), 250000, "lora"
+    )
+    assert kind == "messages" and sf7_row["decoded"]["frame_hex"] == sf7_body.hex()
+
+    # Damaged PHY CRC on SF5 does not retain frame_hex.
+    checksum = lora._checksum
+    monkeypatch.setattr(lora, "_checksum", lambda data: [v ^ 1 for v in checksum(data)])
+    bad_iq = np.pad(packet(list(sf5_body), 5, 125000, 0x12), 5000)
+    [(kind, bad_row)] = _harvest(bad_iq, 250000, "lora")
+    assert kind == "messages" and not bad_row["decoded"]["payload_checked"]
+    assert "frame_hex" not in bad_row["decoded"]
+
+    # Noise produces no generic LoRa frames.
+    rng = np.random.default_rng(1477)
+    noise = (rng.normal(size=80_000) + 1j * rng.normal(size=80_000)).astype("c8") * 0.01
+    assert not _harvest(noise, 250000, "lora")
+
+
+def test_mesh_viewer_fields_advertised():
+    from airsweeper.viewer import fields
+
+    assert {"port", "channel", "long_name", "short_name", "telemetry_variant"} <= set(
+        fields.NAMED["meshtastic"]
+    )
+    assert {"route_type", "payload_type", "path_hops", "node_name", "public_key", "channel"} <= set(
+        fields.NAMED["meshcore"]
+    )
+    assert {"frame_hex", "body_hex", "text"}.isdisjoint(fields.KNOWN)
+
+
+def test_listen_cli_saves_mesh_positions(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from scipy.signal import resample_poly
+
+    from airsweeper import cli
+    from airsweeper.synth.scene import write_scene
+
+    seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    pos_pb = _pb_sfixed32(1, 123_456_700) + _pb_sfixed32(2, -234_567_800)
+    mesh_frame = _meshtastic_frame(3, pos_pb, packet_id=301)
+    mesh_iq = np.pad(packet(list(mesh_frame), 11, 250000, 0x2B, 16), 5000).astype("c8")
+    adv_frame, _ = _meshcore_advert(seed, lat=11.25, lon=-22.5, name=b"EX-CLI")
+    adv_burst = resample_poly(packet(list(adv_frame), 8, 62500, 0x12, 16), 2, 1)
+    adv_iq = np.pad(adv_burst, 10000).astype("c8")
+
+    for mode, iq, rate, expected_fmt, expected_lat in (
+        ("meshtastic", mesh_iq, 500000, "meshtastic", 12.34567),
+        ("meshcore", adv_iq, 250000, "meshcore", 11.25),
+    ):
+        work = tmp_path / mode
+        write_scene(work / "recordings", "scene", iq, 869_525_000, rate)
+        db_path = work / "db" / "listen.db"
+        assert (
+            cli.main(
+                [
+                    "listen",
+                    "869.525",
+                    "--mode",
+                    mode,
+                    "--data",
+                    str(work),
+                    "--out",
+                    str(work / "out"),
+                    "--database",
+                    str(db_path),
+                    "--save-data",
+                ]
+            )
+            == 0
+        )
+        with closing(sqlite3.connect(db_path)) as db:
+            [(lat, fmt)] = db.execute("SELECT latitude, format FROM positions").fetchall()
+            assert fmt == expected_fmt and lat == pytest.approx(expected_lat)

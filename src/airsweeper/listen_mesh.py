@@ -10,7 +10,7 @@ from airsweeper.channel import percentile
 from airsweeper.detectors import lora
 
 NAME = "listen_mesh"
-VERSION = 7
+VERSION = 8
 MODES = ("lora", "lorawan", "meshtastic", "meshcore")
 MIN_SYMBOLS = 20
 MIN_CHIPS = MIN_SYMBOLS << min(lora.FACTORS)
@@ -216,7 +216,11 @@ def _frame(samples, rate, mode, best, inverted, a, *, start=None, soft=None, fal
     checked = flag and body is not None
     info = {}
     if body is not None:
-        info = lora_body.public(body, best.sync) if flag else lorawan.public(body, checked=False)
+        info = (
+            lora_body.public(body, best.sync, profile=profile)
+            if flag
+            else lorawan.public(body, checked=False)
+        )
     if recovered:
         info["decisions"] = "MeshCoreSniffer soft"
     if mode == "lorawan" and info.get("network") != "lorawan":

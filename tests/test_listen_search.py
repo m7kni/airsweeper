@@ -479,12 +479,13 @@ def _clear_frame_capture(mode):
         return 48_000, 20_000, waves, [bytes.fromhex("600f0200ec7e c7920275bc0f4cf0cf2fa9cd")]
     assert mode == "lora"
     aprs = b"<\xff\x01TEST>APRS:!0015.00S/00030.00E>invented"
-    # SF5 does not identify a sync word; its PHY CRC still passes.
+    # SF5 does not identify a sync word; its PHY CRC still passes and D14(a) keeps frame_hex.
+    sf5 = b"INVENTED"
     waves = [
         lora.packet(list(aprs), 7, 125000, 0x12),
-        lora.packet(list(b"INVENTED"), 5, 125000, 0x12),
+        lora.packet(list(sf5), 5, 125000, 0x12),
     ]
-    return 250000, 160000, waves, [aprs, None]
+    return 250000, 160000, waves, [aprs, sf5]
 
 
 @pytest.mark.parametrize(
