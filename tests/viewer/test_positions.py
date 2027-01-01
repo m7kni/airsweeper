@@ -9,11 +9,17 @@ from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import numpy as np
 from psycopg import AsyncConnection
 from starlette.testclient import TestClient
 
+from airsweeper.listen import decode_channel
+from airsweeper.listen.bank import RATE
+from airsweeper.listen.recordings import Cut
+from airsweeper.synth.dmr_data import packet
 from airsweeper.viewer import content, position_backfill
 from airsweeper.viewer.query import Filter, match, walk
+from tests.viewer import data
 from tests.viewer.data import position_attribution as owners
 from tests.viewer.data import positions as made
 from tests.viewer.test_edits import World, world
@@ -206,6 +212,41 @@ def test_position_attribution_and_lrrp_telemetry(world: World) -> None:
     assert earlier["station"] and earlier["station"]["value"] == owners.FUSION
     assert earlier["station"]["scheme"] == "callsign"
     assert later["station"] == earlier["station"] and later["previous"] == _pair(earlier)
+
+
+def test_lrrp_standalone_position_telemetry(world: World) -> None:
+    rec = data.Recording("example-lrrp-fields", owners.RECEIVER, owners.START, data.TRUNKED)
+    # Invented report: position, altitude, altitude accuracy, then vertical speed.
+    body = bytes.fromhex("6a 00010000 00010000 10 40 03 00 70 41 40")
+    report = bytes([19, len(body)]) + body
+    air = packet(np.random.default_rng(8), 8, confirmed=True, service=(4001, report, False))
+    cut = Cut(world.folder / "invented.iq", rec.start, RATE, rec.centre, RATE, "cf32_le", 1, 0,
+              None, ())  # fmt: skip
+    batch = decode_channel(cut, rec.centre, air, "dmr-data", work=world.folder)
+    [fix] = batch.positions
+    rec.rows.append(("positions", {**fix, "passed": True, "check": "CRC-32"}))
+    # A nested value keeps precedence if another writer put both forms on a row.
+    rec.add("positions", "dmr-lrrp", 10, latitude=0, longitude=0, passed=True, check="example",
+            vertical_speed_ms=99, altitude_accuracy_m=99,
+            decoded={"vertical_speed_ms": 0, "altitude_accuracy_m": 5})  # fmt: skip
+    rec.add("positions", "dmr-lrrp", 20, latitude=0, longitude=0, passed=True, check="example",
+            vertical_speed_ms=True, altitude_accuracy_m=-2)  # fmt: skip
+    rec.add("positions", "dmr-gps", 30, latitude=0, longitude=0, passed=True, check="example",
+            vertical_speed_ms=1, altitude_accuracy_m=2)  # fmt: skip
+    load(world, rec)
+    ((stored,),) = world.pg.execute("""SELECT e.fields FROM radio.position p
+        JOIN radio.event e ON e.id=p.event_id WHERE e.fields->>'position_format'='dmr-lrrp'""").fetchall()
+    assert "decoded" not in stored
+    assert (stored["vertical_speed_ms"], stored["altitude_accuracy_m"]) == (-1.5, 3)
+
+    other, invalid, nested, standalone = _get(world.browser(), "positions")["points"]
+    assert (standalone.get("vertical_speed_ms"), standalone.get("altitude_accuracy_m")) == (
+        -1.5,
+        3,
+    ), "standalone LRRP telemetry was not projected"
+    assert (nested["vertical_speed_ms"], nested["altitude_accuracy_m"]) == (0, 5)
+    for point in (other, invalid):
+        assert "vertical_speed_ms" not in point and "altitude_accuracy_m" not in point
 
 
 def test_lrrp_backfill_dry_run_range_and_idempotence(world: World, capsys) -> None:
