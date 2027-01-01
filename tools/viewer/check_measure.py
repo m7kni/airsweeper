@@ -54,6 +54,8 @@ def _input(page: Page, viewer: Viewer, name: str, value: int | str) -> None:
 def _direct_picker(page: Page, viewer: Viewer, rec: str, keyboard: bool) -> None:
     screen = "Measure" if keyboard else "Compare"
     page.goto(f"{viewer.url}#/home")
+    # The shell installs the command palette as it builds the sidebar.
+    expect(page.locator("#side").get_by_role("link", name="Workbench")).to_be_visible()
     page.keyboard.press("ControlOrMeta+k")
     expect(page.get_by_role("searchbox", name="Find a command")).to_be_focused()
     page.keyboard.type(screen)
