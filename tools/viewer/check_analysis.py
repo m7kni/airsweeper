@@ -170,7 +170,7 @@ def correct_invalid_query(page: Page, viewer: Viewer) -> None:
     query = page.get_by_label("Search both periods", exact=True)
     expect(query, "invalid analysis query must stay editable").to_be_editable()
     expect(query).to_have_value("kind:cal")
-    expect(page.get_by_role("alert")).to_be_visible()
+    expect(page.locator("form").filter(has=query).get_by_role("alert")).to_be_visible()
     expect(page.get_by_label("From", exact=True).last).to_have_value("2026-06-06T18:00")
     query.fill("kind:call")
     page.get_by_role("button", name="Compare", exact=True).click()
