@@ -215,12 +215,14 @@ _SCOPED_INPUTS = frozenset(
         "listen_nr_broadcast.py",
         "lte_search.py",
         "lte_sib.py",
+        "nr_coding_tables.py",
         "nr_search.py",
         "nr_sib.py",
         "station_search.py",
         "harvest/signalling.py",
         "keying.py",
         "listen_acars.py",
+        "listen_acars_apps.py",
         "listen_aero.py",
         "listen_amateur.py",
         "listen_announcement.py",
@@ -413,6 +415,9 @@ def _scoped_inputs(name: str) -> set[str]:
         "listen-auto": aprs,
         "listen-dstar": aprs,
         "listen-dstar-data": aprs,
+        # Both accept the LoRa APRS marker on the private sync word.
+        "packet-lora": ("listen_aprs.py",),
+        "packet-meshcore": ("listen_aprs.py",),
         "metadata-lte": ("harvest/mobile.py", "station_search.py"),
         "metadata-nr": ("harvest/mobile.py", "nr_sib.py"),
         "metadata-rds": ("detectors/broadcast.py",),
@@ -488,7 +493,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "listen_srd.py": ("detectors/srd.py",),
         "detectors/sensors.py": ("data/rtl_433.toml",),
         "listen_sigfox.py": ("detectors/srd.py",),
-        "listen_acars.py": ("detectors/aviation.py",),
+        "listen_acars.py": ("detectors/aviation.py", "listen_acars_apps.py"),
         "listen_dsc.py": ("detectors/dsc.py",),
         "listen_modes.py": ("detectors/modes.py",),
         "listen_uat.py": ("detectors/aviation.py", "detectors/reed_solomon.py"),
@@ -496,6 +501,7 @@ def _scoped_inputs(name: str) -> set[str]:
             "detectors/aviation.py",
             "detectors/hdlc.py",
             "detectors/reed_solomon.py",
+            "listen_acars.py",
         ),
         "listen_packet.py": aprs,
         "detectors/calling.py": ("detectors/aviation.py",),
@@ -511,7 +517,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "station_search.py": ("lte_sib.py",),
         "lte_sib.py": ("lte_search.py",),
         "lte_search.py": ("listen_lte_broadcast.py",),
-        "nr_sib.py": ("nr_search.py", "lte_sib.py"),
+        "nr_sib.py": ("nr_search.py", "nr_coding_tables.py", "lte_sib.py"),
         "nr_search.py": ("listen_nr_broadcast.py",),
         "detectors/telemetry.py": ("detectors/srd.py", "detectors/hdlc.py"),
         "detectors/packet.py": ("detectors/hdlc.py", "detectors/reed_solomon.py"),
@@ -1267,7 +1273,7 @@ def _scan(
             if work.retain
             and not work.saved
             and req.decoder in mobile.MIN_WIDTH
-            and req.tuning.width >= mobile.MIN_WIDTH[req.decoder]
+            and mobile.bandwidth(meta) >= mobile.MIN_WIDTH[req.decoder]
         ]
         if searching:
             from airsweeper.sigmf import sequential_blocks
@@ -1283,11 +1289,14 @@ def _scan(
             if not searching:
                 return
             for start, iq in probes.feed(block):
+                found = {}
                 for req in searching.copy():
-                    before = time.monotonic()
-                    with job.reader(req.decoder):
-                        cells = mobile.search(iq, meta, req.tuning, req.decoder)
-                    timings[req.decoder] += time.monotonic() - before
+                    if req.decoder not in found:
+                        before = time.monotonic()
+                        with job.reader(req.decoder):
+                            found[req.decoder] = mobile.search(iq, meta, None, req.decoder)
+                        timings[req.decoder] += time.monotonic() - before
+                    cells = mobile.in_tuning(found[req.decoder], req.tuning)
                     if cells:
                         broadcasts[req] = {
                             "transmitters": cells,

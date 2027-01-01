@@ -5,9 +5,9 @@ from __future__ import annotations
 import os
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from copy import copy
 from dataclasses import replace
 from pathlib import Path
@@ -21,6 +21,7 @@ from airsweeper.detectors.artefact import CLIPPED, Artefacts
 from airsweeper.detectors.base import Context, Detector, Inventory, SliceSubject, ToolError
 from airsweeper.detectors.burst_formats import LENGTH_FORMAT, BurstFormats
 from airsweeper.detectors.ieee802154 import MAX_FRAME_S as IEEE802154_MAX_FRAME_S
+from airsweeper.detectors.srd import CheckedFsk
 from airsweeper.model import Candidate, Certainty, Finding, Measurements, Span, overlap_s
 from airsweeper.naming import Named, check, from_findings
 from airsweeper.packet_spec import PacketTrials
@@ -30,6 +31,11 @@ from airsweeper.survey import Survey, make_survey
 from airsweeper.taxonomy import Taxonomy, load
 
 type Step = Callable[[str], None]
+type _PairedChecks = dict[int, tuple[float, tuple[str, ...]]]
+
+_paired_checks: ContextVar[tuple[Examiner, _PairedChecks] | None] = ContextVar(
+    "sweep_paired_checks", default=None
+)
 
 # A second set of temporary arrays costs too much on small batches and wide channels.
 PARALLEL_BATCH_BYTES = 128 * 2**20
@@ -40,7 +46,8 @@ HELPER_DETECTORS = frozenset(
 
 # Checked signals whose two tones can straddle a separate narrow one. The channels in
 # between establish their own evidence before the tone lobes are hidden.
-WIDE_TONES = frozenset({"fsk-24100", "fsk-9600-crc8"})
+PAIRED_FSK = "fsk-9600-crc8"
+WIDE_TONES = frozenset({"fsk-24100", PAIRED_FSK})
 
 
 def prepare(
@@ -145,10 +152,29 @@ class Examiner:
         found: list[Finding] = []
         active = diagnostics.current()
         began = time.monotonic() if active else 0.0
+        scope = _paired_checks.get()
+        paired_checks = scope[1] if scope and scope[0] is self else None
         try:
-            for item in detector.examine(subject, self.context):  # ty: ignore[invalid-argument-type]
+            if (
+                paired_checks is not None
+                and isinstance(detector, CheckedFsk)
+                and isinstance(subject, Channel)
+            ):
+                items = detector.timed_checks(subject)
+            else:
+                items = ((None, item) for item in detector.examine(subject, self.context))  # ty: ignore[invalid-argument-type]
+            for onset, item in items:
                 verifying = time.monotonic() if active else 0.0
                 kept = check(item, detector.types, detector.facts, self.store_for, self.taxonomy)
+                if (
+                    onset is not None
+                    and paired_checks is not None
+                    and isinstance(subject, Channel)
+                    and kept.type == PAIRED_FSK
+                    and kept.certainty == Certainty.DECODED
+                    and item.content
+                ):
+                    paired_checks[subject.candidate.id] = onset, item.content
                 found.append(Finding(detector.name, detector.version, kept))
                 if active and kept.certainty == Certainty.DECODED:
                     with self._lock:
@@ -310,6 +336,58 @@ class Examiner:
             and not self._own(findings.get(c.id, ()))
         }
 
+    def _paired_duplicates(
+        self,
+        found: list[Candidate],
+        findings: dict[int, list[Finding]],
+        checks: Mapping[int, tuple[float, tuple[str, ...]]],
+        inside: set[int],
+    ) -> set[int]:
+        """Keep the recovered pair rather than another view of its checked packet."""
+        owners = [
+            c
+            for c in found
+            if c.id in checks
+            and c.id not in inside
+            and c.origin == "detector"
+            and any(
+                f.detector == "srd-split"
+                and f.evidence
+                and f.evidence.type == PAIRED_FSK
+                and f.evidence.certainty == Certainty.DECODED
+                for f in findings.get(c.id, ())
+            )
+        ]
+        if not owners:
+            return set()
+        duplicates = set()
+        for c in found:
+            if c.id not in checks or c.id in inside or c.origin not in {"steady", "burst"}:
+                continue
+            if self._own(
+                f
+                for f in findings.get(c.id, ())
+                if not (
+                    f.detector == CheckedFsk.name and f.evidence and f.evidence.type == PAIRED_FSK
+                )
+            ):
+                continue
+            onset, body = checks[c.id]
+            for owner in owners:
+                other_onset, other_body = checks[owner.id]
+                # The packet detector locates onsets on a one millisecond grid.
+                if body != other_body or abs(onset - other_onset) > 0.001:
+                    continue
+                overlap = min(c.high_hz, owner.high_hz) - max(c.low_hz, owner.low_hz)
+                if (
+                    overlap > 0.85 * max(c.width_hz, owner.width_hz)
+                    and any(s.start <= other_onset < s.stop for s in owner.spans)
+                    and overlap_s(c.spans, owner.spans) == c.on_air_s
+                ):
+                    duplicates.add(c.id)
+                    break
+        return duplicates
+
     def _own(self, findings: Iterable[Finding]) -> bool:
         """Whether something proved that this is a signal in its own right."""
         return any(
@@ -444,8 +522,10 @@ class Examiner:
             measured[c.id] = self._measure_wide(made, c)
             examined.add(c.id)
         bank = Channeliser(self.reader, made)
+        # Keep private checked words in this run without changing the detector dispatch contract.
+        paired_checks: _PairedChecks = {}
         self.step("channels")
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        with _paired_checks.set((self, paired_checks)), ThreadPoolExecutor(max_workers=1) as pool:
             for channel in bank.run(narrow):
                 c = channel.candidate
                 for row in self._channel(channel, bank.batch_bytes, pool):
@@ -501,6 +581,7 @@ class Examiner:
                     time.monotonic() - verifying
                 )
         inside |= self._explained(found, findings)
+        inside |= self._paired_duplicates(found, findings, paired_checks, inside)
         sidebands = {
             index: level
             for rows in findings.values()

@@ -1,18 +1,14 @@
-"""Explicit offline decoders. None is selected by the harvest or by tool discovery."""
-
-import json
-import subprocess
-import tempfile
+"""Explicit offline decoder modes."""
 
 import numpy as np
 
 from airsweeper import (
     decoder_programs,
-    diagnostics,
     listen_dab_cli,
     listen_sonde_cli,
     listen_space_sniffers,
 )
+from airsweeper.listen_acars_apps import application, application_hint, run
 from airsweeper.listen_readers import ReaderError
 
 VERSION = 1
@@ -68,11 +64,10 @@ def read(iq, rate, mode, start, hz):
     elif mode == "acars-apps":
         from airsweeper import listen_acars
 
-        for delay, check, fields in listen_acars.read(iq, rate, "acars"):
-            # Only report which application passed its own check. In particular,
-            # do not keep the input block, the echoed text or the decoded message.
-            if kind := application(fields):
-                yield delay, check + " and ARINC 622 CRC", {"application": kind}
+        for delay, check, fields in listen_acars.read(iq, rate, "acars", applications=False):
+            # This explicit mode remains a presence-only check.
+            if application_hint(fields) == "arinc622" and (app := application(fields)):
+                yield delay, check + " and ARINC 622 CRC", {"application": app["application"]}
     elif mode == "meshcore-soft":
         from airsweeper import listen_devices, listen_mesh
 
@@ -91,26 +86,6 @@ def read(iq, rate, mode, start, hz):
             yield from listen_amateur._wsjt(iq, rate, mode, start, hz)
 
 
-def run(args, data, **settings):
-    """Pass private bytes through pipes, not arguments, logs or persistent files."""
-    with tempfile.TemporaryDirectory() as folder:
-        try:
-            return diagnostics.run_program(
-                args,
-                input=data,
-                cwd=folder,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                env=diagnostics.decoder_env(HOME=folder, **settings),
-                check=True,
-                timeout=30,
-            ).stdout
-        except FileNotFoundError:
-            raise ReaderError(f"{args[0]} is not on PATH") from None
-        except OSError, subprocess.SubprocessError:
-            raise ReaderError(f"{args[0]} failed") from None
-
-
 def soft_words(tones, cr):
     """Return eight SF8 nibbles per code block. The caller still checks the payload CRC."""
     powers = (np.abs(tones) ** 2).astype(np.float32)
@@ -118,34 +93,3 @@ def soft_words(tones, cr):
     if len(result) * (4 + cr) != len(tones) * 8 or any(x > 15 for x in result):
         raise ReaderError("invalid meshcore-phy output")
     return result
-
-
-def application(item):
-    """Extend complete checked ACARS blocks with CRC-valid ARINC 622 applications only."""
-    text = item.get("text", "")
-    label = item.get("label")
-    if (
-        item.get("more")
-        or label not in ("B6", "BA", "A6", "AA", "H1")
-        or not text.isascii()
-        or not text.isprintable()
-        or not any(prefix in text for prefix in (".ADS", ".AT1"))
-    ):
-        return
-    direction = "d" if item["direction"] == "downlink" else "u"
-    raw = run(["decode_acars_apps"], f"{direction} {label} {text}\n".encode(), LA_JSON="1")
-    echo, separator, payload = raw.partition(b"\n")
-    if echo != text.encode() or not separator:
-        raise ReaderError("invalid libacars output")
-    if not payload.strip():
-        return
-    try:
-        app = json.loads(payload).get("arinc622")
-    except ValueError, AttributeError:
-        raise ReaderError("invalid libacars JSON") from None
-    if not isinstance(app, dict) or app.get("crc_ok") is not True:
-        return
-    for key in ("adsc", "cpdlc"):
-        message = app.get(key)
-        if isinstance(message, dict) and message.get("err") is False:
-            return key

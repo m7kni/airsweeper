@@ -70,7 +70,8 @@ def test_packet_cli(tmp_path, capsys, mode):
                 db.execute("select fields,raw from messages where passed=1 order by id").fetchall()
             )
     assert outputs[0] and outputs[0] == outputs[1]
-    versions = {"ax25": 4, "il2p": 3, "fx25": 3, "pocsag-512-batch": 2}
+    # AX.25 combines checked APRS fields with 9600-baud link callsigns.
+    versions = {"ax25": 5, "il2p": 4, "fx25": 4, "pocsag-512-batch": 2}
     for fields, raw in outputs[0]:
         row = json.loads(fields)
         assert row["decoder_version"] == versions[mode]
@@ -81,6 +82,52 @@ def test_packet_cli(tmp_path, capsys, mode):
         if mode == "fx25":
             assert row["parties"] == [{"scheme": "callsign", "role": "sender", "value": "TEST2-1"}]
     assert "TEST1" not in str(capsys.readouterr())
+
+
+@pytest.mark.parametrize("mode", ["ax25", "il2p", "fx25"])
+def test_packet_cli_keeps_identical_receptions_once(tmp_path, mode):
+    from tests.test_listen_channel import _aprs_burst
+    from tests.test_listen_signalfix import _cli_database
+
+    burst = _aprs_burst(mode)
+    gap = np.zeros(4800, dtype=burst.dtype)
+    iq = np.concatenate((burst, gap, burst))
+    saved = None
+    for samples in (iq, None):
+        path = _cli_database(tmp_path, samples, mode)
+        with closing(sqlite3.connect(path)) as db:
+            rows = db.execute(
+                """SELECT m.event_key,m.raw,json_extract(m.fields,'$.sample_offset'),
+                          p.latitude,p.longitude FROM messages m
+                   JOIN positions p ON p.message=m.id WHERE m.passed=1 ORDER BY m.utc"""
+            ).fetchall()
+        first, second = rows
+        assert first[0] != second[0] and first[1] and first[1] == second[1]
+        assert second[2] - first[2] == pytest.approx(len(burst) + len(gap), abs=192)
+        assert first[3:] == second[3:] == (0, 0)
+        if saved is not None:
+            assert rows == saved
+        saved = rows
+
+
+def test_g3ruh_keeps_both_link_parties_and_aprs_fields():
+    connected = hdlc.ax25("TEST2", "TEST1", 0, 0xF0, b"Invented link message")
+    position = hdlc.ax25("APZTST", "TEST1", 3, 0xF0, b"!0000.00N/00000.00E>090/010/A=001000")
+    iq = hdlc.transmissions(
+        np.random.default_rng(19), 1, lambda _: [connected, position], hdlc.g3ruh, 40
+    )
+    checked = {
+        bytes.fromhex(row["frame_hex"]): row
+        for _, check, row in listen_fields.packets(iq, hdlc.RATE, "ax25")
+        if check == "AX.25 FCS and addresses" and row["speed"] == 9600
+    }
+    sender = {"scheme": "callsign", "role": "sender", "value": "TEST1-1"}
+    receiver = {"scheme": "callsign", "role": "receiver", "value": "TEST2"}
+    assert checked[connected]["parties"] == [sender, receiver]
+    fix = checked[position]
+    assert fix["parties"] == [sender]  # The APRS destination is not the recipient.
+    assert (fix["report"]["latitude"], fix["report"]["longitude"]) == (0, 0)
+    assert (fix["speed_kmh"], fix["course_deg"], fix["altitude_m"]) == (18.52, 90, 304.8)
 
 
 def test_weak_batches():

@@ -2,6 +2,7 @@
 
 import math
 import struct
+from datetime import date, datetime
 
 import numpy as np
 from scipy import signal
@@ -11,7 +12,7 @@ from airsweeper.detectors import srd, telemetry
 from airsweeper.listen_srd import bursts, frames
 
 NAME = "listen_meters"
-VERSION = 5
+VERSION = 6
 MODES = ("mbus-2400", "mbus-n-b", "wmbus", "knx-rf", "wize-ld1200", "zigbee-subghz")
 
 
@@ -29,6 +30,92 @@ _UNITS = (
     ("volume_flow", "m³/s", -9),
     ("mass_flow", "kg/h", -3),
 )
+
+
+_MEDIUM = {
+    0x00: "other",
+    0x01: "oil",
+    0x02: "electricity",
+    0x03: "gas",
+    0x04: "heat",
+    0x05: "steam",
+    0x06: "hot water",
+    0x07: "water",
+    0x08: "heat cost allocator",
+    0x09: "compressed air",
+    0x0A: "cooling (outlet)",
+    0x0B: "cooling (inlet)",
+    0x0C: "heat (inlet)",
+    0x0D: "combined heat and cooling",
+    0x0E: "bus system",
+    0x0F: "unknown",
+    0x15: "warm water",
+    0x16: "cold water",
+    0x17: "dual water",
+    0x18: "pressure",
+    0x19: "A/D converter",
+    0x1A: "smoke",
+    0x1B: "room sensor",
+}
+
+
+def _labels(result, manufacturer, medium, prefix=""):
+    letters = [(manufacturer >> shift) & 31 for shift in (10, 5, 0)]
+    if manufacturer < 0x8000 and all(1 <= n <= 26 for n in letters):
+        result[prefix + "manufacturer_code"] = "".join(chr(64 + n) for n in letters)
+    if medium in _MEDIUM:
+        result[prefix + "medium_name"] = _MEDIUM[medium]
+
+
+_TIME_UNITS = ("s", "min", "h", "d")
+_VIF_FB = {
+    0x00: ("energy", "MWh", -1),
+    0x01: ("energy", "MWh", 0),
+    0x08: ("energy", "GJ", -1),
+    0x09: ("energy", "GJ", 0),
+    0x10: ("volume", "m³", 2),
+    0x11: ("volume", "m³", 3),
+    0x18: ("mass", "t", 2),
+    0x19: ("mass", "t", 3),
+    0x21: ("volume", "ft³", -1),
+    0x22: ("volume", "US gal", -1),
+    0x23: ("volume", "US gal", 0),
+    0x24: ("volume_flow", "US gal/min", -3),
+    0x25: ("volume_flow", "US gal/min", 0),
+    0x26: ("volume_flow", "US gal/h", 0),
+    0x28: ("power", "MW", -1),
+    0x29: ("power", "MW", 0),
+    0x30: ("power", "GJ/h", -1),
+    0x31: ("power", "GJ/h", 0),
+}
+_VIF_FD_TEXT = {
+    0x0C: "model",
+    0x0D: "hardware_version",
+    0x0E: "firmware_version",
+    0x0F: "software_version",
+}
+
+
+def _extended_unit(vif, ext):
+    if vif == 0xFB:
+        if 0x58 <= ext <= 0x67:
+            names = (
+                "flow_temperature",
+                "return_temperature",
+                "temperature_difference",
+                "external_temperature",
+            )
+            return names[(ext - 0x58) // 4], "°F", ext % 4 - 3
+        return _VIF_FB.get(ext)
+    if 0x40 <= ext < 0x50:
+        return "voltage", "V", ext % 16 - 9
+    if 0x50 <= ext < 0x60:
+        return "current", "A", ext % 16 - 12
+    if 0x6C <= ext <= 0x6F:
+        return "battery_operating_time", ("h", "d", "month", "year")[ext % 4], 0
+    if 0x24 <= ext <= 0x27:
+        return "storage_interval", _TIME_UNITS[ext % 4], 0
+    return None
 
 
 def _unit(vif):
@@ -50,7 +137,59 @@ def _unit(vif):
             ("bar" if vif >= 104 else "K" if 96 <= vif < 100 else "°C"),
             vif % 4 - 3,
         )
+    if vif == 0x6E:
+        return "heat_cost_allocation", "HCA", 0
+    if 0x70 <= vif <= 0x77:
+        return (
+            "averaging_duration" if vif < 0x74 else "actuality_duration",
+            _TIME_UNITS[vif % 4],
+            0,
+        )
     return None
+
+
+def _record_time(data):
+    point = data[-2:]
+    year = (point[0] >> 5) | ((point[1] & 0xF0) >> 1)
+    day, month = point[0] & 31, point[1] & 15
+    if year > 99 or (len(data) == 4 and data[0] & 128):
+        return None
+    try:
+        if len(data) == 2:
+            return "date", date(2000 + year, month, day).isoformat()
+        return "date_time", datetime(2000 + year, month, day, data[1] & 31, data[0] & 63).isoformat(
+            timespec="minutes"
+        )
+    except ValueError:
+        return None
+
+
+def _ascii(data):
+    # Mode 1 sends the least significant (last) character first.
+    if data and all(32 <= c <= 126 for c in data):
+        return data[::-1].decode("ascii").strip() or None
+    return None
+
+
+def _number(code, lvar, data):
+    if not data:
+        return None
+    if code == 5 or (lvar is not None and 0xF0 <= lvar <= 0xFA):
+        fmt = {4: "<f", 8: "<d"}.get(len(data))
+        if fmt is None:
+            return None
+        value = struct.unpack(fmt, data)[0]
+        return value if math.isfinite(value) else None
+    if code in (9, 10, 11, 12, 14) or (lvar is not None and 0xC0 <= lvar < 0xE0):
+        # EN 13757-3 fixed BCD may carry a minus in its highest nibble;
+        # variable BCD carries the sign in LVAR instead.
+        digits = data[::-1].hex()
+        minus = digits.startswith("f") if lvar is None else lvar >= 0xD0
+        digits = digits.removeprefix("f") if lvar is None else digits
+        return int(digits) * (-1 if minus else 1) if digits.isdecimal() else None
+    if code == 13 and (lvar is None or lvar < 0xE0):
+        return None
+    return int.from_bytes(data, "little", signed=True)
 
 
 def records(body):
@@ -71,55 +210,84 @@ def records(body):
         if pos == len(body):
             break
         marker = pos
-        # Bit 7 announces a VIFE, not part of the primary unit code.
-        vif = body[pos] & 0x7F
+        header = body[pos]
+        vif = header & 0x7F
         pos += 1
-        while body[pos - 1] & 128 and pos < len(body):
-            pos += 1
-        if body[pos - 1] & 128 or vif == 124:
-            break
-        extensions = body[marker + 1 : pos]
-        n = (0, 1, 2, 3, 4, 4, 6, 8, 0, 1, 2, 3, 4, 0, 6)[code]
-        if code == 13:
-            if pos == len(body) or body[pos] >= 192:
+        custom_unit = None
+        if header == 0x7C:
+            if pos == len(body) or (end := pos + 1 + body[pos]) > len(body):
                 break
-            n = body[pos]
+            custom_unit = _ascii(body[pos + 1 : end])
+            pos = end
+            extensions = b""
+        else:
+            while body[pos - 1] & 128 and pos < len(body):
+                pos += 1
+            if body[pos - 1] & 128 or vif == 0x7C:
+                break
+            extensions = body[marker + 1 : pos]
+        vif_end = pos
+        n = (0, 1, 2, 3, 4, 4, 6, 8, 0, 1, 2, 3, 4, 0, 6)[code]
+        lvar = None
+        if code == 13:
+            if pos == len(body) or body[pos] > 0xFA:
+                break
+            lvar = body[pos]
+            n = lvar if lvar < 0xC0 else lvar & 15
             pos += 1
         if pos + n > len(body):
             break
         data = body[pos : pos + n]
         entry = {
             "dif": body[first:marker].hex(),
-            "vif": body[marker:pos].hex(),
+            "vif": body[marker:vif_end].hex(),
             "data_hex": data.hex(),
             "function": dif >> 4 & 3,
         }
+        if lvar is not None:
+            entry["lvar"] = lvar
+        storage, tariff, subunit = (dif >> 6) & 1, 0, 0
+        for i, dife in enumerate(body[first + 1 : marker]):
+            storage |= (dife & 15) << (1 + 4 * i)
+            tariff |= (dife >> 4 & 3) << (2 * i)
+            subunit |= (dife >> 6 & 1) << i
+        if storage:
+            entry["storage"] = storage
+        if tariff:
+            entry["tariff"] = tariff
+        if subunit:
+            entry["subunit"] = subunit
+        if custom_unit is not None:
+            entry["custom_unit"] = custom_unit
         values.append(entry)
         pos += n
-        # M-Bus appendix 8.4.5: positive and negative accumulation leave the
-        # scale and unit intact. Keep other modifiers raw, even in a chain.
+        primary = None
+        if header in (0xFB, 0xFD) and extensions:
+            primary = extensions[0] & 0x7F
+            extensions = extensions[1:]
+        # Positive and negative accumulation leave the unit intact. Do not
+        # infer values through other modifiers or vendor-specific extensions.
         if any(ext & 0x7F not in (0x3B, 0x3C) for ext in extensions):
             continue
-        unit = _unit(vif)
-        if not unit or not data or code == 13:
+        if (
+            (vif == 0x6C and code == 2)
+            or (vif == 0x6D and code == 4)
+            or (header == 0xFD and primary in (0x30, 0x70) and code in (2, 4))
+        ):
+            if decoded := _record_time(data):
+                entry[decoded[0]] = decoded[1]
             continue
-        if code == 5:
-            value = struct.unpack("<f", data)[0]
-            if not math.isfinite(value):
-                continue
-        elif code > 8:
-            # EN 13757-3 signed packed BCD: only the highest nibble may be F.
-            digits = data[::-1].hex()
-            magnitude = digits.removeprefix("f")
-            if not magnitude.isdecimal():
-                continue
-            value = -int(magnitude) if digits.startswith("f") else int(magnitude)
-        else:
-            value = int.from_bytes(data, "little", signed=True)
+        if header == 0xFD and lvar is not None and lvar < 0xC0 and primary in _VIF_FD_TEXT:
+            if text := _ascii(data):
+                entry[_VIF_FD_TEXT[primary]] = text
+            continue
+        unit = _unit(vif) if primary is None else _extended_unit(header, primary)
+        if unit is None or (value := _number(code, lvar, data)) is None:
+            continue
         name, label, exponent = unit
-        readings.append(
-            {"name": f"{name}_{len(values)}", "unit": label, "value": value * 10**exponent}
-        )
+        value *= 10**exponent
+        if math.isfinite(value):
+            readings.append({"name": f"{name}_{len(values)}", "unit": label, "value": value})
     return {"records": values, "measurements": readings}
 
 
@@ -165,14 +333,19 @@ def meter(b, layout, *, mode="wmbus"):
         ],
         "complete": len(data) > 10 or length == 9,
     }
+    _labels(result, maker, b[9])
     body = data[10:]
     if body:
-        result["ci"] = body[0]
-        if mode == "wmbus" and body[0] in srd.MBUS_PROTECTED_CI:
+        ci = result["ci"] = body[0]
+        if ci in srd.MBUS_PROTECTED_CI or ci == 0x86 or (mode == "mbus-n-b" and ci == 0x20):
             result.update(protected=True, type="link header only")
+            # Only the documented outer ELL control/access bytes. Do not
+            # follow the payload or try to decide whether it can be opened.
+            if len(body) >= {0x8C: 3, 0x8D: 9, 0x8E: 11}.get(ci, 256):
+                result["extended_link"] = {"control": body[1], "access": body[2]}
             return result
-        if body[0] in (0x72, 0x7A):
-            at = 9 if body[0] == 0x72 else 1
+        if ci in (0x72, 0x73, 0x7A, 0x7B):
+            at = 9 if ci in (0x72, 0x73) else 1
             if len(body) < at + 4:
                 return None
             result.update(
@@ -188,6 +361,7 @@ def meter(b, layout, *, mode="wmbus"):
                     device_version=body[7],
                     device_medium=body[8],
                 )
+                _labels(result, result["device_manufacturer"], body[8], "device_")
             if result["security_mode"]:
                 result["type"] = "link and transport header only"
                 return result
@@ -195,10 +369,35 @@ def meter(b, layout, *, mode="wmbus"):
         else:
             body = body[1:]
         result["body_hex"] = body.hex()
-        if result["ci"] in (0x72, 0x7A, 0x78):
+        if ci in (0x72, 0x7A, 0x78):
             result.update(records(body))
+        elif ci in (0x73, 0x7B) and len(body) >= 4:
+            # A compact telegram carries values, not DIF/VIF descriptors.
+            # Without the matching format record it cannot establish readings.
+            result["compact"] = {
+                "format_signature": int.from_bytes(body[:2], "little"),
+                "data_crc": int.from_bytes(body[2:4], "little"),
+            }
     result["frame_hex"] = b.hex()
     return result
+
+
+def parse_frame(raw: bytes, *, mode="wmbus") -> dict | None:
+    """Read one complete CRC-checked EN 13757-4 wire frame, without padding."""
+    if mode not in ("wmbus", "mbus-2400", "mbus-n-b") or not 12 <= len(raw) <= 290:
+        return None
+    if len(raw) == raw[0] + 1:
+        layout = "B"
+    elif raw[0] >= 9 and len(raw) == raw[0] + 3 + 2 * ((raw[0] - 9 + 15) // 16):
+        layout = "A"
+    else:
+        return None
+    if layout == "A" and raw[2:4] == b"\xff\x03":
+        return None  # KNX uses this link envelope but is not a meter telegram.
+    item = meter(raw, layout, mode=mode)
+    if item and item.get("complete"):
+        return item
+    return None
 
 
 _WIZE_WIDTH = 2050
@@ -256,6 +455,7 @@ def read(iq, rate, mode):
                 address = b[4:8][::-1].hex()
                 value = f"{maker}/{address}/{b[8]}/{b[9]}"
                 fields["parties"] = [{"scheme": "wize", "role": "device", "value": value}]
+                _labels(fields, maker, b[9])
             yield delay, "LDPC and CRC-8", fields
         return
     if mode == "zigbee-subghz":

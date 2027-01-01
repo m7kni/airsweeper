@@ -7,14 +7,24 @@ from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
 from airsweeper.harvest.copies import CARRIER
-from airsweeper.viewer import refresh
+from airsweeper.viewer import paging, refresh
 from airsweeper.viewer.refresh.identities import WHAT
 
 STEP = "trunked"
 TOTALS = "trunked-totals"
 # The voice and packet readers can give the same system different protocol names.
 SYSTEMS = {
-    "DMR": ("dmr", "dmr-lrrp", "dmr-tier3"),
+    "DMR": (
+        "dmr",
+        "dmr-lrrp",
+        "dmr-tier3",
+        "dmr-gps",
+        "dmr-udt",
+        "dmr-lip",
+        "dmr-hytera",
+        "dmr-locn",
+    ),
+    "dPMR": ("dpmr", "dpmr-data", "dpmr-radio"),
     "NXDN": ("nxdn", "nxdn-data", "nxdn48", "nxdn96"),
     "TETRA": ("tetra", "tetra-data"),
     "MPT 1327": ("mpt", "mpt1327"),
@@ -27,23 +37,48 @@ PROTOCOLS = {protocol: system for system, protocols in SYSTEMS.items() for proto
 GROUP: LiteralString = """p.scheme IN ('dmr-group','nxdn-group','nxdn48-group','nxdn96-group',
     'p25-group','tetra-group','mpt-group','idas-group','edacs-group','smartnet-group')"""
 RADIO: LiteralString = """p.scheme IN ('dmr-radio','nxdn-radio','nxdn48-radio','nxdn96-radio',
-    'p25-radio','tetra-ssi','tetra-tsi','mpt-radio','idas-radio','edacs-radio','smartnet-radio')"""
+    'p25-radio','tetra-ssi','tetra-tsi','mpt-radio','idas-radio','edacs-radio','smartnet-radio',
+    'dpmr-radio')"""
 WHO: LiteralString = f"({GROUP} OR {RADIO})"
 SEND: LiteralString = f"x.role IN ('sender','source') AND {RADIO}"
-RECEIVE: LiteralString = "x.role IN ('receiver','destination','group')"
+_DESTINATION: LiteralString = "x.role IN ('receiver','destination','group')"
+SMARTNET: LiteralString = "e.protocol_id=(SELECT id FROM protocol WHERE name='smartnet')"
 
 
 def field(name: LiteralString) -> LiteralString:
     return f"coalesce(e.fields#>>'{{decoded,{name}}}',e.fields->>'{name}')"
 
 
-SLOT: LiteralString = f"coalesce((SELECT slot::text FROM call WHERE event_id=e.id),{field('slot')})"
-# Registration, status and position follow the identity reader. A grant is its own sort of frame.
-ACTIVITY: LiteralString = f"""CASE WHEN e.kind='frame' AND (e.frame_type='GTC' OR
-    {field("grant")} IS NOT NULL OR {field("grants")} IS NOT NULL OR
-    (e.frame_type='tsbk' AND {field("manufacturer")}='0' AND {field("opcode")} IN ('0','2','3','4')) OR
-    concat_ws(' ',e.frame_type,{field("service")},{field("message")}) ~* '\\mgrant\\M')
-    THEN 'grant' ELSE {WHAT} END"""
+def control(name: LiteralString, monthly: bool) -> LiteralString:
+    """Read a typed control value with the partition key and row id, not a JSON scan."""
+    if not monthly:
+        return "NULL"
+    return f'''(SELECT f."{name}" FROM radio.frame f
+        WHERE e.kind='frame' AND f.t=e.t AND f.id=e.id)'''
+
+
+def slot(monthly: bool) -> LiteralString:
+    physical = control("slot", monthly)
+    return f"coalesce((SELECT slot::text FROM call WHERE event_id=e.id),{physical}::text,{field('slot')})"
+
+
+def grant(monthly: bool) -> LiteralString:
+    legacy = f"""(e.frame_type='GTC' OR {field("grant")} IS NOT NULL OR {field("grants")} IS NOT NULL OR
+        (e.frame_type='tsbk' AND {field("manufacturer")}='0' AND {field("opcode")} IN ('0','2','3','4')) OR
+        concat_ws(' ',e.frame_type,{field("service")},{field("message")}) ~* '\\mgrant\\M')"""
+    return f"(e.kind='frame' AND coalesce({control('grant', monthly)}::boolean,{legacy},false))"
+
+
+def activity(monthly: bool) -> LiteralString:
+    # Registration, status and position follow the identity reader.
+    return f"CASE WHEN {grant(monthly)} THEN 'grant' ELSE {WHAT} END"
+
+
+def receive(monthly: bool) -> LiteralString:
+    # The checked second word names the grantee. A lone OSW address has no direction,
+    # and the reader does not attach the first word's address as a sender.
+    return f"""({_DESTINATION} OR (x.role='address' AND p.scheme IN ('smartnet-group','smartnet-radio')
+        AND {SMARTNET} AND {grant(monthly)}))"""
 
 
 # A partial frame is neither a grant nor a competing tuning of one.
@@ -77,27 +112,32 @@ def _winner(where: LiteralString) -> LiteralString:
 
 # A representative party keeps the compact hourly format. Resolve direction only
 # after combining all of a public identity's roles on this particular item.
-PEOPLE: LiteralString = f"""SELECT array_agg(person ORDER BY person) AS who,
-    CASE WHEN count(*) FILTER (WHERE sends)=1 THEN min(person) FILTER (WHERE sends) END AS sender,
-    CASE WHEN count(*) FILTER (WHERE receives)=1 THEN min(person) FILTER (WHERE receives) END AS recipient
-    FROM (SELECT min(x.party_id) AS person,bool_or({SEND}) AS sends,bool_or({RECEIVE}) AS receives
-        FROM event_party x JOIN party p ON p.id=x.party_id
-        WHERE x.event_id=e.id AND {WHO} GROUP BY p.scheme,p.value) named"""
+def people(monthly: bool) -> LiteralString:
+    return f"""SELECT array_agg(person ORDER BY person) AS who,
+        CASE WHEN count(*) FILTER (WHERE sends)=1 THEN min(person) FILTER (WHERE sends) END AS sender,
+        CASE WHEN count(*) FILTER (WHERE receives)=1 THEN min(person) FILTER (WHERE receives) END AS recipient
+        FROM (SELECT min(x.party_id) AS person,bool_or({SEND}) AS sends,bool_or({receive(monthly)}) AS receives
+            FROM event_party x JOIN party p ON p.id=x.party_id
+            WHERE x.event_id=e.id AND {WHO} GROUP BY p.scheme,p.value) named"""
 
-# Stored summaries must use the stable public id rather than a network's local party number.
-_STABLE: LiteralString = f"""SELECT array_agg(DISTINCT i.id ORDER BY i.id) AS who,
-    CASE WHEN count(DISTINCT i.id) FILTER (WHERE {SEND})=1
-        THEN min(i.id) FILTER (WHERE {SEND}) END AS sender,
-    CASE WHEN count(DISTINCT i.id) FILTER (WHERE {RECEIVE})=1
-        THEN min(i.id) FILTER (WHERE {RECEIVE}) END AS recipient
-    FROM event_party x JOIN party p ON p.id=x.party_id JOIN viewer_derived.identity i USING(scheme,value)
-    WHERE x.event_id=e.id AND {WHO}"""
+
+def _stable(monthly: bool) -> LiteralString:
+    # Stored summaries use the stable public id rather than a network's local party number.
+    target = receive(monthly)
+    return f"""SELECT array_agg(DISTINCT i.id ORDER BY i.id) AS who,
+        CASE WHEN count(DISTINCT i.id) FILTER (WHERE {SEND})=1
+            THEN min(i.id) FILTER (WHERE {SEND}) END AS sender,
+        CASE WHEN count(DISTINCT i.id) FILTER (WHERE {target})=1
+            THEN min(i.id) FILTER (WHERE {target}) END AS recipient
+        FROM event_party x JOIN party p ON p.id=x.party_id JOIN viewer_derived.identity i USING(scheme,value)
+        WHERE x.event_id=e.id AND {WHO}"""
 
 
 @refresh.step(STEP)
 async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
     """Replace the counts with the same load that supplied the identity links."""
     await conn.execute("DELETE FROM viewer_derived.trunked_hour WHERE recording=%s", (recording,))
+    monthly = await paging.monthly(conn)
     # Mark the whole protocol in this recording when any tuning was left out.
     # Even a time cut can favour another copy just across the hour boundary.
     await conn.execute(
@@ -111,9 +151,9 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
             SELECT *,bool_or(NOT kept) OVER (PARTITION BY protocol_id) AS has_copies FROM candidates
         )
         SELECT %(recording)s::uuid,date_trunc('hour',e.t),e.protocol_id,e.freq_hz,e.kind::text,
-            e.encrypted,e.frame_type,{ACTIVITY},{SLOT},p.who,p.sender,p.recipient,
+            e.encrypted,e.frame_type,{activity(monthly)},{slot(monthly)},p.who,p.sender,p.recipient,
             count(*),min(e.t),max(e.t),array_agg(e.t),e.has_copies
-        FROM ranked e CROSS JOIN LATERAL ({_STABLE}) p WHERE e.kept
+        FROM ranked e CROSS JOIN LATERAL ({_stable(monthly)}) p WHERE e.kept
         GROUP BY 1,2,3,4,5,6,7,8,9,10,11,12,e.has_copies""".encode(),
         {"recording": recording, "protocols": list(PROTOCOLS)},
     )

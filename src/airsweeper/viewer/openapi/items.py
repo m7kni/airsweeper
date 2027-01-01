@@ -24,6 +24,22 @@ from airsweeper.viewer.openapi.schema import (
     response,
 )
 
+TRANSCRIPT_METADATA = {
+    "score": N
+    | {"description": "Quality on this model's scale, not a probability of correct text."},
+    "attempts": I,
+    "run_started": T,
+}
+SEGMENT_TIMES = {
+    "start": N,
+    "end": N,
+    "confidence": nullable(N)
+    | {"description": "Model-specific segment quality. Do not compare across models."},
+}
+TRANSCRIPT_SEGMENTS = arr(obj(**SEGMENT_TIMES, text=S)) | {
+    "description": "Start and end in seconds from the start of this call's audio."
+}
+
 _WITHIN = {"recording": REC | {"description": "Choose a recording if the key occurs in several."}}
 _PLACE = {"key": KEY, "recording": REC, "t": T, "receiver": nullable(S)}
 _AGE = {"loading": B, "refreshed": nullable(T)}
@@ -123,7 +139,12 @@ SCHEMAS = {
                 version=nullable(S),
                 state=enum("done", "no speech", "failed", "too_short"),
                 text=nullable(S),
-                optional={"language": nullable(S), "failure": nullable(S)},
+                optional={
+                    **TRANSCRIPT_METADATA,
+                    "segments": TRANSCRIPT_SEGMENTS,
+                    "language": nullable(S),
+                    "failure": nullable(S),
+                },
             )
         ),
         corrections=arr(obj(field=S, label=S, original=ANY, corrected=ANY, at=T)),
