@@ -5,9 +5,11 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Page, expect
 
+from tests.viewer.data import calls
+from tools.viewer.check_calls import keys as call_keys
+from tools.viewer.check_calls import load
 from tools.viewer.check_edits import activate
 from tools.viewer.check_player import (
-    begin,
     open_queue,
     play,
     player,
@@ -15,9 +17,10 @@ from tools.viewer.check_player import (
     reaches,
     shut,
     times,
+    tone,
     where,
 )
-from tools.viewer.check_search import rows, settled, shown, visit
+from tools.viewer.check_search import prepare, rows, settled, shown, visit
 from tools.viewer.run import Viewer
 
 EDITS = True
@@ -25,7 +28,12 @@ SOUND = True
 
 
 def triage(page: Page, viewer: Viewer, keys: bool) -> None:
-    key = begin(page, viewer)
+    load(viewer, *calls.recordings())
+    prepare(viewer)
+    key = call_keys(viewer)
+    assert viewer.audio
+    for name in ("ex-night-early.mp3", "ex-night-late.mp3"):
+        tone(viewer.audio / name, 30)
     page.set_viewport_size({"width": 1280, "height": 900})
     press = activate(page, viewer, keys, most=350)
     visit(page, viewer, "#/search?kind=message&type=pocsag")
@@ -92,7 +100,7 @@ def triage(page: Page, viewer: Viewer, keys: bool) -> None:
     expect(panel.locator(".corrected")).to_contain_text("Invented line two")
 
     # Only the first call actually plays. Sorting must not interrupt it or mark the others played.
-    early, late = (where(viewer, key[f"ex-night-{name}"]) for name in ("early", "late"))
+    early, late = (where(viewer, key[f"ex-night-{name}.mp3"]) for name in ("early", "late"))
     play(page, late, early, start=1)
     reaches(page, 0.3)
     press(player(page).get_by_role("button", name="Pause", exact=True))
@@ -123,7 +131,7 @@ def triage(page: Page, viewer: Viewer, keys: bool) -> None:
     try:
         visit(other, viewer, "#/calls?tab=calls&call_visibility=all")
         settled(other)
-        row = other.locator(f"#view [data-key='{key['ex-night-early']}']")
+        row = other.locator(f"#view [data-key='{key['ex-night-early.mp3']}']")
         expect(row.get_by_text("Played", exact=True)).to_be_visible()
     finally:
         other.close()
