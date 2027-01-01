@@ -48,7 +48,9 @@ def test_itl_access_header_and_sequence_gate(monkeypatch):
         )
 
     monkeypatch.setattr(listen_space, "_run", run)
-    (packet,) = listen_space.read(np.zeros(1603, "c8"), 160000, "iridium", centre=listen_itl.CENTRE)
+    (packet,) = listen_space.read(
+        np.zeros(96000, "c8"), 160000, "iridium", centre=listen_itl.CENTRE
+    )
     delay, check, fields = packet
     assert delay == 0.5 and check == "ITL access, header and PRS" and fields["variant"] == "ITL"
     assert "other" not in fields
@@ -81,7 +83,18 @@ def toolkit_check(parser, work):
         previous = symbol
 
     def count(data):
-        return len(list(listen_itl.frames(burst(data), str(parser), work, listen_space._run)))
+        return len(
+            list(
+                listen_space._iridium_reports(
+                    burst(data),
+                    str(parser),
+                    work,
+                    (("ITL", "IridiumSTLMessage"),),
+                    1,
+                    None,
+                )
+            )
+        )
 
     assert count(bits) == 1
     for j in (2, 32, 181, 821):

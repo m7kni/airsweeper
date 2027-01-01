@@ -126,8 +126,7 @@ def _saved_signal(tmp_path, rate, centre, frequencies):
         noise_rms=0.05,
         tilt_db=0,
     )
-    scene.write_scene(tmp_path / "recordings", "invented", iq, centre, rate, usable_hz=rate)
-    return iq
+    return scene.write_scene(tmp_path / "recordings", "invented", iq, centre, rate, usable_hz=rate)
 
 
 def _listen(tmp_path, anchors):
@@ -199,7 +198,9 @@ def test_iridium_saved_band(tmp_path, tools, case):
 
 @pytest.mark.parametrize("case", ["wide", "simplex", "noise", "malformed"])
 def test_iridium_band_reader(tmp_path, tools, case):
-    from airsweeper import listen_space
+    from airsweeper.listen import decode_channel
+    from airsweeper.listen.bank import extract_band
+    from airsweeper.listen.recordings import Cut
     from airsweeper.listen_readers import ReaderError
 
     if case == "simplex":
@@ -209,17 +210,49 @@ def test_iridium_band_reader(tmp_path, tools, case):
         rate, centre = 10000000, 1622000000
         frequencies = [] if case == "noise" else list(FRAMES)
     tools("not JSON: discard" if case == "malformed" else None)
-    iq = _saved_signal(tmp_path, rate, centre, frequencies)
-    rows = listen_space.read(iq, rate, "iridium", centre=centre, band_width=rate)
+    info = _saved_signal(tmp_path, rate, centre, frequencies)
+    cut = Cut(
+        tmp_path / "recordings" / info.file,
+        datetime.fromisoformat(info.start),
+        rate,
+        centre,
+        rate,
+        info.format,
+        info.full_scale or 1,
+        0,
+        info.samples,
+        (),
+    )
+    path = extract_band(cut, tmp_path)
+    iq = np.memmap(path, dtype="c8", mode="r")
     if case == "malformed":
         with pytest.raises(ReaderError, match="invalid iridium parser output"):
-            list(rows)
+            decode_channel(cut, centre, iq, "iridium", work=tmp_path, iridium_band=True)
         return
+    batch = decode_channel(cut, centre, iq, "iridium", work=tmp_path, iridium_band=True)
     expected = (
         []
         if not frequencies
-        else [(0.10, None, 1626270833), (0.12, "ITL access, header and PRS", 1626104167)]
+        else [
+            (rate // 10, 0, None, 1626270833),
+            (rate * 12 // 100, 0, "ITL access, header and PRS", 1626104167),
+        ]
     )
     if case == "wide":
-        expected[:0] = [(0.07, "IBC BCH and parity", hz) for hz in (1618450000, 1624500000)]
-    assert [(delay, check, data["burst_frequency_hz"]) for delay, check, data in rows] == expected
+        expected[:0] = [
+            (rate * 7 // 100, i, "IBC BCH and parity", hz)
+            for i, hz in enumerate((1618450000, 1624500000))
+        ]
+    assert not batch.calls and not batch.positions
+    assert (
+        sorted(
+            (
+                row["sample_offset"],
+                row["event_index"],
+                row["check"],
+                row["decoded"]["burst_frequency_hz"],
+            )
+            for row in [*batch.messages, *batch.observations]
+        )
+        == expected
+    )

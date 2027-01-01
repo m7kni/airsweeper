@@ -1,6 +1,6 @@
 """Iridium time and location signalling. No messaging or voice frames."""
 
-import json
+import re
 
 import numpy as np
 from scipy.signal import resample_poly
@@ -10,15 +10,16 @@ ACCESS = "001100000011000011110011"
 HEADER = "11" + "0" * 94
 
 
-def baseband(iq, rate):
-    """Keep the narrow channel away from the extractor's DC bin."""
+def baseband(iq, rate, target=1000000):
+    """Move the narrow channel 100 kHz away from the extractor's DC bin."""
     from math import gcd
 
-    factor = gcd(rate, 1000000)
-    x = resample_poly(iq, 1000000 // factor, rate // factor)
-    phase = np.exp(2j * np.pi * np.arange(10) / 10).astype("c8")
-    n = len(x) // 10 * 10
-    x[:n].reshape(-1, 10)[:] *= phase
+    factor = gcd(rate, target)
+    x = resample_poly(iq, target // factor, rate // factor)
+    period = target // 100000
+    phase = np.exp(2j * np.pi * np.arange(period) / period).astype("c8")
+    n = len(x) // period * period
+    x[:n].reshape(-1, period)[:] *= phase
     x[n:] *= phase[: len(x) - n]
     return x
 
@@ -39,32 +40,30 @@ def candidates(bursts):
             yield line + b"\n"
 
 
-def frames(bursts, parser, work, run):
-    # The toolkit verifies the access word and fixed header again, then
-    # checks the version, plane and four PRS sequences. Reject version zero
-    # and special messages for which the toolkit leaves sequences undecoded.
-    data = b"".join(candidates(bursts))
-    if not data:
-        return
-    rows = run([parser, "-e", "-p", "--filter", "IridiumSTLMessage", "-o", "json"], work, data)
-    for line in rows.splitlines():
-        item = json.loads(line)
-        seq = item.get("msg", [])
-        if (
-            item.get("type") != "IridiumSTLMessage"
-            or item.get("itl_version") not in (1, 2)
-            or item.get("fixederrs") != 0
-            or item.get("uplink") != 0
-            or item.get("symbols", 0) < 444
-            or item.get("error")
-            or not all(k in item for k in ("plane", "sat", "mt", "timestamp"))
-            or len(seq) != 3
-            or not all(type(v) is int and 0 <= v < 128 for v in seq)
-        ):
-            continue
-        fields = {k: item[k] for k in ("itl_version", "plane", "sat", "mt", "msg")}
-        yield (
-            float(item["timestamp"]) / 1000,
-            "ITL access, header and PRS",
-            dict(fields, type="iridium", variant="ITL"),
-        )
+def fields(item):
+    """Keep the public time-frame fields that the toolkit's PRS parser checked."""
+    # The toolkit verifies the access word and header again, then checks the
+    # version, plane and PRS sequences. Labels come from its itl.map_sat.
+    version, plane, symbols = (item.get(k) for k in ("itl_version", "plane", "symbols"))
+    sat, mt, seq = (item.get(k) for k in ("sat", "mt", "msg"))
+    if (
+        type(version) is not int
+        or version not in (1, 2)
+        or type(plane) is not int
+        or not 1 <= plane <= 6
+        or type(symbols) is not int
+        or symbols < 444
+        or type(item.get("fixederrs")) is not int
+        or item["fixederrs"] != 0
+        or type(item.get("uplink")) is not int
+        or item["uplink"] != 0
+        or not isinstance(seq, list)
+        or len(seq) != 3
+        or not all(type(v) is int and 0 <= v < 128 for v in seq)
+        or not isinstance(sat, str)
+        or not re.fullmatch(r"S(?:0[1-9]|1[01])|R0[1-3]|---", sat)
+        or not isinstance(mt, str)
+        or not re.fullmatch(r"[MN]0[1-8]|SSS|[01][0-9]{2}", mt)
+    ):
+        return None
+    return {k: item[k] for k in ("itl_version", "plane", "sat", "mt", "msg")}
