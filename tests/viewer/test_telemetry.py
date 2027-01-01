@@ -109,6 +109,28 @@ def test_telemetry_from_saved_signal_and_call(world: World) -> None:
     assert [point["value"] for point in series["points"]] == [89]
 
 
+def test_telemetry_bucket_includes_the_final_reading(world: World) -> None:
+    recording = Recording(
+        "bucket", "EX-Receiver", datetime(2026, 3, 5, tzinfo=UTC), devices.TELEMETRY_HZ
+    )
+    for value in range(241):
+        recording.heard(
+            "si443x", value, measurements=[{"name": "voltage", "unit": "V", "value": value}]
+        )
+    load(world, recording)
+    client = world.browser()
+    channel = {"tab": "telemetry", "protocol": "si443x", "freq_hz": str(devices.TELEMETRY_HZ)}
+    [series] = ask(client, "devices", **channel)["series"]
+    assert not series["points"]
+    buckets = series["buckets"]
+    assert sum(bucket["samples"] for bucket in buckets) == 241
+    assert (buckets[0]["min"], buckets[-1]["max"]) == (0, 240)
+    [zoomed] = ask(
+        client, "devices", **channel, **{"from": buckets[-1]["t"], "to": buckets[-1]["until"]}
+    )["series"]
+    assert zoomed["points"][-1]["value"] == 240
+
+
 def test_telemetry_deadline_suggests_a_shorter_range(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

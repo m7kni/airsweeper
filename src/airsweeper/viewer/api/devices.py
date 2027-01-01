@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 from datetime import datetime
 from typing import Any, LiteralString
 
 from psycopg import AsyncConnection
+from psycopg.errors import QueryCanceled
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -167,31 +169,26 @@ FROM bins WINDOW w AS (PARTITION BY series,bucket)
 ORDER BY series,bucket,t,key,recording"""
 
 
-# A selected channel starts from the event frequency index. The directory starts from
-# the NULL part of the measurement series index and does not browse unrelated events.
+# Let the planner choose indexed lookups for a narrow range and a set join for a
+# broad one. Do not join source recordings or build public keys for the summary.
 def _telemetry_readings(channel: bool) -> str:
-    source = _CHANNEL_SOURCE if channel else _DIRECTORY_SOURCE
     restriction = _CHANNEL if channel else _DIRECTORY
     return f"""WITH available AS (
-    SELECT k.name AS protocol,e.freq_hz,e.t,e.event_key AS key,e.checked::text AS checked,
-        r.uid AS recording,r.start AS source_start,r.seconds AS source_seconds,m.name,m.unit,m.value
-    FROM {source}
-    JOIN protocol k ON k.id=e.protocol_id JOIN recording r ON r.id=e.recording_id
-    LEFT JOIN call c ON c.event_id=e.id
+    SELECT k.name AS protocol,e.freq_hz,e.t,e.id AS event_id,m.name,m.unit,m.value
+    FROM measurement m JOIN event e ON e.id=m.event_id AND e.t=m.t
+    JOIN protocol k ON k.id=e.protocol_id LEFT JOIN call c ON c.event_id=e.id AND e.kind='call'
     WHERE m.party_id IS NULL AND {_TIME} AND e.checked<>'failed' AND NOT ({totals.INCOMPLETE})
         AND NOT ({content.ENCRYPTED}) AND NOT (coalesce(k.name=ANY(%(meter_types)s),false) AND {totals.SECURED})
+        AND (%(start)s::timestamptz IS NULL OR m.t>=%(start)s)
+        AND (%(end)s::timestamptz IS NULL OR m.t<%(end)s)
         AND {restriction}
 ), readings AS (SELECT * FROM available WHERE {_MATCH})"""
 
 
-_CHANNEL_SOURCE = """event e CROSS JOIN LATERAL (SELECT name,unit,value,party_id FROM measurement
-    WHERE event_id=e.id AND party_id IS NULL OFFSET 0) m"""
-_DIRECTORY_SOURCE = """measurement m CROSS JOIN LATERAL
-    (SELECT * FROM event WHERE id=m.event_id AND t=m.t OFFSET 0) e"""
 _CHANNEL = "k.name=%(protocol)s AND e.freq_hz=%(freq_hz)s"
-_DIRECTORY = """(%(after_protocol)s::text IS NULL OR (k.name,e.freq_hz)>(%(after_protocol)s,%(after_hz)s))
-    AND (%(start)s::timestamptz IS NULL OR m.t>=%(start)s)
-    AND (%(end)s::timestamptz IS NULL OR m.t<%(end)s)"""
+_DIRECTORY = (
+    """(%(after_protocol)s::text IS NULL OR (k.name,e.freq_hz)>(%(after_protocol)s,%(after_hz)s))"""
+)
 _TELEMETRY_PAGE = """, metrics AS (
     SELECT protocol,freq_hz,name,unit,count(*) AS readings,min(value),max(value),max(t) AS latest
     FROM readings GROUP BY protocol,freq_hz,name,unit
@@ -199,6 +196,36 @@ _TELEMETRY_PAGE = """, metrics AS (
 SELECT protocol,freq_hz,jsonb_agg(jsonb_build_object('name',name,'unit',unit,'readings',readings,
     'min',min,'max',max) ORDER BY name,unit) AS metrics,max(latest) AS latest
 FROM metrics GROUP BY protocol,freq_hz ORDER BY protocol,freq_hz LIMIT 61"""
+# Aggregate large series into buckets before sorting. Only individual points
+# need an item key, check state and source bounds for their links and breaks.
+_TELEMETRY_DETAIL = """, metrics AS MATERIALIZED (
+    SELECT name,unit,count(*) AS total,min(t) AS start_t,max(t) AS end_t,
+        min(value) AS low,max(value) AS high
+    FROM readings GROUP BY name,unit
+), charted AS (
+    SELECT *,row_number() OVER (ORDER BY name,unit) AS series
+    FROM metrics ORDER BY name,unit LIMIT 13
+), buckets AS (
+    SELECT m.series,m.total,m.name,m.unit,min(r.t) AS t,max(r.t)+interval '1 microsecond' AS until,
+        min(r.value) AS low,max(r.value) AS high,count(*) AS samples
+    FROM readings r JOIN charted m ON r.name=m.name AND r.unit IS NOT DISTINCT FROM m.unit
+    WHERE m.total>240
+    GROUP BY m.series,m.total,m.name,m.unit,
+        floor(120*extract(epoch FROM r.t-m.start_t)/(extract(epoch FROM m.end_t-m.start_t)+0.000001))
+), points AS (
+    SELECT m.series,m.total,m.name,m.unit,r.t,NULL AS until,NULL AS low,NULL AS high,NULL AS samples,
+        e.event_key AS key,e.checked::text AS checked,r.value,s.uid AS recording,
+        s.start AS source_start,s.seconds AS source_seconds
+    FROM readings r JOIN charted m ON r.name=m.name AND r.unit IS NOT DISTINCT FROM m.unit
+    JOIN event e ON e.id=r.event_id AND e.t=r.t JOIN recording s ON s.id=e.recording_id
+    WHERE m.total<=240
+    UNION ALL SELECT *,NULL,NULL,NULL,NULL,NULL,NULL FROM buckets
+)
+SELECT jsonb_agg(jsonb_build_object('name',name,'unit',unit,'readings',total,
+    'min',low,'max',high) ORDER BY name,unit) AS metrics,max(end_t) AS latest,
+    (SELECT jsonb_agg(p ORDER BY series,t,key,recording) FROM points p) AS points
+FROM metrics"""
+_TELEMETRY_SECONDS = 7.0
 _MATCHED = """SELECT DISTINCT ON (t,key,recording) * FROM readings
     ORDER BY t DESC,key DESC,recording DESC,name LIMIT 25"""
 _RECENT = f"""SELECT h.*,m.name,m.unit,m.value FROM
@@ -227,13 +254,17 @@ def _times(request: Request) -> Row:
     return {"start": span.start, "end": span.end}
 
 
+def _datetime(when: str | datetime) -> datetime:
+    return datetime.fromisoformat(when) if isinstance(when, str) else when
+
+
 def _item(row: Row) -> Row:
     """The source item of a heard frame or a reading, with no database row numbers."""
     when, recording = row["t"], row["recording"]
     return {
         "key": row["key"],
         "recording": str(recording).replace("-", ""),
-        "t": stamp(datetime.fromisoformat(when) if isinstance(when, str) else when),
+        "t": stamp(_datetime(when)),
         "checked": row["checked"],
     }
 
@@ -267,13 +298,13 @@ def _series(rows: list[Row]) -> list[Row]:
         )
         if total > 240:
             one.setdefault("buckets", []).append({
-                "t": stamp(row["t"]), "until": stamp(row["until"]),
+                "t": stamp(_datetime(row["t"])), "until": stamp(_datetime(row["until"])),
                 "min": row["low"], "max": row["high"], "samples": row["samples"],
             })  # fmt: skip
             continue
         # Only claim continuity where the source recordings meet. Do not bridge a known gap,
         # even if it is shorter than the chart's six-hour break between readings.
-        start, seconds = row["source_start"].timestamp(), row["source_seconds"]
+        start, seconds = _datetime(row["source_start"]).timestamp(), row["source_seconds"]
         point = _item(row) | {"value": row["value"], "break_before": False}
         if one["points"]:
             prior = one["points"][-1]
@@ -351,10 +382,30 @@ async def _telemetry(request: Request) -> JSONResponse:
         "meter_types": list(_METERS),
     }
     sql = _telemetry_readings(bool(protocol))
-    async with request.app.state.db.read() as conn:
-        await _there(conn)
-        rows = await _all(conn, f"{sql} {_TELEMETRY_PAGE}", values)
-        points = await _all(conn, f"{sql} {_SERIES}", values) if protocol and rows else []
+    # Share one deadline between checkout and the query. PostgreSQL also has
+    # its own limit, even if the caller disappears.
+    rows: list[Row]
+    try:
+        async with (
+            asyncio.timeout(_TELEMETRY_SECONDS),
+            request.app.state.db.read(_TELEMETRY_SECONDS) as conn,
+        ):
+            await _there(conn)
+            points = []
+            if protocol:
+                [detail] = await _all(conn, f"{sql} {_TELEMETRY_DETAIL}", values)
+                points = detail.pop("points") or []
+                rows = (
+                    [detail | {"protocol": protocol, "freq_hz": values["freq_hz"]}]
+                    if detail["metrics"]
+                    else []
+                )
+            else:
+                rows = await _all(conn, f"{sql} {_TELEMETRY_PAGE}", values)
+    except (TimeoutError, QueryCanceled) as error:
+        raise Problem(
+            "too_slow", "Telemetry took too long. Choose a shorter date range.", 504
+        ) from error
     channels = rows[:60]
     for row in channels:
         row["latest"] = stamp(row["latest"])
