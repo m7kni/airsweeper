@@ -2,6 +2,8 @@
 
 from datetime import UTC, datetime
 
+import pytest
+
 from airsweeper.viewer import migrate
 from airsweeper.viewer.refresh import steady
 from tests.viewer import data
@@ -361,22 +363,39 @@ def test_only_a_checked_packet_and_the_nearest_one_explains(world: World) -> Non
     ]
 
 
-def test_a_pulse_train_explains_its_upper_sideband(world: World) -> None:
+@pytest.mark.parametrize("partial", [False, True])
+def test_a_pulse_train_explains_its_upper_sideband(world: World, partial: bool) -> None:
     made = recording()
 
     def train(second, **fields):
-        made.add(
-            "observations",
-            "pulse-12",
-            second,
-            **{
-                "frequency_hz": HZ,
-                "width_hz": 15000,
-                "duration_s": 4.3,
-                "timing": "measurement",
-            }
-            | fields,
-        )
+        values = {
+            "frequency_hz": HZ,
+            "width_hz": 15000,
+            "duration_s": 4.3,
+            "timing": "measurement",
+        } | fields
+        if partial:
+            made.add(
+                "messages",
+                "pulse-12",
+                second,
+                passed=None,
+                partial_decode={
+                    "reason": "repeat_only",
+                    "corrected": 0,
+                    "fields": ["symbol_rate"],
+                },
+                decoded={
+                    "frame_hex": "00aa",
+                    "frame_bits": 12,
+                    "symbol_rate": 472.2,
+                    "repeats": 5,
+                    "complete": True,
+                },
+                **values,
+            )
+            return
+        made.add("observations", "pulse-12", second, **values)
 
     train(10)
     for second, offset in (

@@ -85,8 +85,8 @@ PROTOCOLS = (
     PacketProtocol(
         "flex", "paging", True, named_fields=("address", "service", "speed"), packet_view=False
     ),
-    PacketProtocol("lj1200", "lj1200", True, packet_view=False),
-    PacketProtocol("slowlink", "slowlink", True, packet_view=False),
+    PacketProtocol("lj1200", "lj1200", True),
+    PacketProtocol("slowlink", "slowlink", True),
     PacketProtocol(
         "pocsag-512-batch", "paging_batch", True, named_fields=("speed",), packet_view=False
     ),
@@ -139,8 +139,8 @@ PROTOCOLS = (
     _device("dgps", "dgps", 6400, packet_view=False),
     _device("fhss-23000", "srd", 100000, "symbol_rate variant"),
     _device("e9ca", "srd", 100000, "symbol_rate variant"),
-    _device("cc-76800", "srd", 250000, "symbol_rate variant"),
-    _device("cc-50000", "srd", 250000),
+    _device("cc-76800", "srd", 250000, "symbol_rate variant sync_word"),
+    _device("cc-50000", "srd", 250000, "variant symbol_rate body_length sync_word"),
     _device("fsk-24100", "srd", 100000, "symbol_rate frame_bits sync"),
     _device("fsk-9600-crc8", "srd", 100000, "symbol_rate frame_bits sync"),
     _device("manchester-15625-crc10", "srd", 100000, "symbol_rate frame_bits sync"),
@@ -155,7 +155,7 @@ PROTOCOLS = (
     _device("fsk-2504", "pulses", 500000, measured=True, packet_view=False),
     _device("polled-20000", "pulses", 100000, measured=True, packet_view=False),
     _device("pulse-12", "pulse_train", 25000, measured=True, packet_view=False),
-    _device("ffsk-3b28", "ffsk_sync", 24000, measured=True, packet_view=False),
+    _device("ffsk-3b28", "ffsk_sync", 24000, measured=True),
     _device(
         "lora",
         "mesh",

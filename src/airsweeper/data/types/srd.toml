@@ -111,7 +111,7 @@ label = "433.92 MHz packet at 7812.5 bit/s"
 kind = "signal"
 told_by = "marker"
 parent = "short-range-device"
-description = "Two tones carry Manchester pairs behind a mark that breaks the pair rule. A CRC-8 checks 6, 14 or 17 octets. The product and the meaning of the octets are unknown."
+description = "Two tones carry Manchester pairs behind a mark that breaks the pair rule. A CRC-8 checks 6, 14 or 17 octets. The private reader keeps the checked frame and payload bytes; the product and meaning are unknown."
 
 [e9ca]
 label = "E9CA packet at 10000 baud"
@@ -153,7 +153,7 @@ label = "CC1101-style packet at 76800 baud"
 kind = "signal"
 told_by = "marker"
 parent = "short-range-device"
-description = "A repeated sync word, PN9 whitening and CRC-16/CMS. The sync value and body are discarded."
+description = "A repeated sync word, PN9 whitening and CRC-16/CMS. The sweep keeps the sync word and count; the private reader keeps the checked frame bytes and sync_word."
 
 [mbus-n-b]
 label = "EN 13757 mode N format B"
@@ -167,4 +167,4 @@ label = "FSK telemetry with 2504 prefix"
 kind = "signal"
 told_by = "marker"
 parent = "short-range-device"
-description = "A 128-bit frame at 100000 baud with alternating training symbols and a relationship between three fields. The countdown reader tests the high byte of a CRC-16 and keeps the frame measured."
+description = "A 128-bit frame at 100000 baud with alternating training symbols and a relationship between three fields. The private reader keeps repeated frames as partial codewords; the sweep keeps the frame measured."

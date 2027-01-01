@@ -11,7 +11,7 @@ from airsweeper.listen_bursts import spans as transmissions
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_srd"
-VERSION = 9
+VERSION = 10
 MODES = {
     "cc-50000": ("CRC-16/CMS", "unwhitened length, body, big-endian CRC", 1),
     "fhss-23000": ("CRC-16/ARC", "58 octets, little-endian CRC", 0),
@@ -223,7 +223,6 @@ def read(iq, rate, mode):
     for delay, frame, baud in frames(iq, rate, mode):
         b = frame.wire
         if mode == "manchester-7812":
-            # Every new message looks random, like the changing code of a key. Keep none of it.
             yield (
                 delay,
                 check,
@@ -232,6 +231,8 @@ def read(iq, rate, mode):
                     "variant": frame.mode,
                     "symbol_rate": baud,
                     "payload_bytes": frame.size,
+                    "frame_hex": b.hex(),
+                    "payload_hex": b[: frame.size].hex(),
                 },
             )
             continue
@@ -248,6 +249,8 @@ def read(iq, rate, mode):
             "body_length": len(b[start:end]),
             "check_hex": b[end:].hex(),
         }
+        if frame.sync_word is not None:
+            data["sync_word"] = frame.sync_word
         if start:
             data["length"] = b[start - 1]
         if mode == "paired-2400":

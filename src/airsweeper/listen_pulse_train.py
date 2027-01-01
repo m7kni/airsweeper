@@ -5,16 +5,20 @@ whole transmission, not of the words alone, as far as the samples go. A row that
 false` gives a least length. One word is a short pulse, twelve pulse widths and a gap, 24 cells in
 all, sent again and again on one grid. The widths are empirical and the same as in detectors.telemetry, which only names the
 type. This module keeps its own copy, because an edit there would leave finished cuts unmarked.
-There is no checksum. The widths themselves are never returned.
+There is no checksum. The widths are not interpreted; corroborated repeated words are kept
+as private partial codewords with `frame_hex`.
 """
 
 import math
+from typing import Any
 
 import numpy as np
 from scipy import ndimage, signal
 
+from airsweeper.listen_tones import partial
+
 NAME = "listen_pulse_train"
-VERSION = 1
+VERSION = 2
 MODES = ("pulse-12",)
 _FS = 25_000
 _CELL = _FS / 472.2
@@ -62,7 +66,13 @@ def _chains(track):
                     continue
             if len(chain) >= _REPEATS:
                 cell = float(np.median([w[1] for w in chain]))
-                yield round(chain[0][0] - cell), round(chain[-1][0] + 12 * cell), len(chain), cell
+                yield (
+                    round(chain[0][0] - cell),
+                    round(chain[-1][0] + 12 * cell),
+                    len(chain),
+                    cell,
+                    chain[-1][2].copy(),
+                )
             chain = [word] if word else []
 
 
@@ -97,32 +107,44 @@ def read(iq, rate, mode):
     size = x.size // _STEP
     power = np.mean(np.abs(x[: size * _STEP].reshape(size, _STEP)) ** 2, axis=1)
     level = ndimage.uniform_filter1d(power, 5)
-    trains = []
-    for first, stop, words, cell in chains:
+    trains: list[list[Any]] = []
+    for first, stop, words, cell, code in chains:
         begin, end = _on_air(level, first, stop)
         if trains and begin < trains[-1][1]:
             # A fade or a click can split the words of one train. The carrier did not stop.
             last = trains[-1]
             last[1], last[2] = max(last[1], end), last[2] + words
+            for entry in last[4]:
+                if np.array_equal(entry[0], code):
+                    entry[1] += words
+                    break
+            else:
+                last[4].append([code, words])
         else:
-            trains.append([begin, end, words, cell])
-    for begin, end, words, cell in trains:
+            trains.append([begin, end, words, cell, [[code, words]]])
+    for begin, end, _words, cell, codes in trains:
         # The pulses are not even about the carrier, so a mean would sit beside it.
         offset = float(np.median(track[begin * _STEP : end * _STEP]))
         if abs(offset) > _OFFSET_HZ:
             continue
-        yield (
-            begin * _STEP / _FS,
-            None,
-            {
-                "certainty": "measured",
-                "modulation": "2-FSK",
-                "symbol_rate": round(_FS / cell, 1),
-                "repeats": words,
-                "offset_hz": round(offset),
-                "duration_s": (end - begin) * _STEP / _FS,
-                "level_db": 10 * math.log10(max(float(np.mean(power[begin:end])), 1e-20)),
-                # False where the samples begin or end during the train.
-                "complete": begin > 0 and end < size,
-            },
-        )
+        level_db = 10 * math.log10(max(float(np.mean(power[begin:end])), 1e-20))
+        duration = (end - begin) * _STEP / _FS
+        complete = begin > 0 and end < size
+        for code, repeats in codes:
+            row = partial(
+                code.astype(np.uint8),
+                {
+                    "modulation": "2-FSK",
+                    "symbol_rate": round(_FS / cell, 1),
+                    "repeats": repeats,
+                    "offset_hz": round(offset),
+                    "duration_s": duration,
+                    "complete": complete,
+                },
+                "repeat_only",
+            )
+            row["certainty"] = "measured"
+            row["timing"] = "measurement"
+            row["level_db"] = level_db
+            row["duration_s"] = duration
+            yield begin * _STEP / _FS, None, row

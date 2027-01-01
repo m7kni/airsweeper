@@ -6,11 +6,11 @@ decoding. The pair permutation and eight-state rate 3/4 trellis table
 are from independent waveform analysis, checked on real recordings.
 The status checks and field meanings are inferred from received replies.
 
-Under independent uniform random decoded bytes, two header bytes, two
-fixed bytes, a terminator and nine padding bytes cost 112 bits. The sum
-adds eight independent bits. Even trying every sample at 50 kHz for a
-day with one retry gives at most 2 * 4.32e9 / 2**120 < 6.6e-27 false
-passes by a union bound.
+Under independent uniform random decoded bytes, two fixed bytes, a
+terminator and nine padding bytes cost 96 bits. The sum adds eight
+independent bits. Even trying every sample at 50 kHz for a day with one
+retry gives at most 2 * 4.32e9 / 2**104 < 4.3e-22 false passes by a union
+bound.
 This credits neither sync nor the path distance and does not model
 structured interference or undetected errors in genuine traffic.
 """
@@ -82,17 +82,20 @@ def _status(symbols):
         return None
     data = np.packbits((states[..., None] >> [2, 1, 0]) & 1)
     if (
-        data[0] != 0x21
-        or data[1] != 12
-        or not data[4] & 128
-        or data[11] != 255
+        data[11] != 255
         or data[12] != 255
         or data[14] != 0xF5
         or data[15:].any()
         or int(data[2:11].sum()) % 256 != data[13]
     ):
         return None
-    facts = {"type": "portable traffic light"}
+    facts = {
+        "type": "portable traffic light",
+        "frame_hex": data.tobytes().hex(),
+        "site_id": data[2:4].tobytes().hex(),
+        "flags": int(data[4]),
+        "data_9_11": data[9:11].tobytes().hex(),
+    }
     if 1 <= data[5] <= 8:
         facts["position_number"] = int(data[5])
     if data[6] == 0:

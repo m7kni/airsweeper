@@ -63,11 +63,21 @@ def test_repairs_errors_in_weak_frames(seed: int) -> None:
     assert hit.certainty == Certainty.DECODED and hit.facts["bytes"] == 64
 
 
-@pytest.mark.parametrize("burst", [{"qam": True}, {"fault": "parity"}, {"fault": "scrambler"}])
+@pytest.mark.parametrize(
+    "burst", [{"qam": True, "fault": "crc"}, {"fault": "parity"}, {"fault": "scrambler"}]
+)
 def test_training_without_a_passing_code_is_only_measured(burst: dict) -> None:
     (hit,) = _examine(data=64, **burst)
     assert hit.certainty == Certainty.MEASURED
     assert set(hit.facts) == {"bursts"} and int(hit.facts["bursts"]) >= 3
+
+
+@pytest.mark.parametrize("qam", [16, True])
+def test_uncoded_crc_passes_as_decoded(qam: bool | int) -> None:
+    (hit,) = _examine(data=64, qam=qam, snr_db=30)
+    assert hit.certainty == Certainty.DECODED
+    assert hit.facts["check"] == "CRC-16/X-25"
+    assert hit.facts["bytes"] == 64
 
 
 @pytest.mark.parametrize("fault", ["mirror", "carrier"])

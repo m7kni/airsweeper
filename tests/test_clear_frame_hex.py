@@ -91,7 +91,9 @@ def test_qam_10000_frame_hex_positive_damaged_near_miss_and_noise():
     clean_wave = qam_synth.frame(np.random.default_rng(11), data=40)
     repaired_wave = qam_synth.frame(np.random.default_rng(11), data=40, errors=4, fault="crc")
     damaged_wave = qam_synth.frame(np.random.default_rng(11), data=40, errors=5, fault="crc")
-    near_miss_qam = qam_synth.frame(np.random.default_rng(11), data=40, qam=16)
+    qam16_wave = qam_synth.frame(np.random.default_rng(11), data=40, qam=16)
+    qam64_wave = qam_synth.frame(np.random.default_rng(11), data=40, qam=True)
+    damaged_qam = qam_synth.frame(np.random.default_rng(11), data=40, qam=16, fault="crc")
     filler_wave = qam_synth.frame(np.random.default_rng(11), filler=True)
 
     pad = np.zeros(qam_synth.RATE // 10, np.complex64)
@@ -104,7 +106,11 @@ def test_qam_10000_frame_hex_positive_damaged_near_miss_and_noise():
             pad,
             damaged_wave,
             pad,
-            near_miss_qam,
+            qam16_wave,
+            pad,
+            qam64_wave,
+            pad,
+            damaged_qam,
             pad,
             filler_wave,
             pad,
@@ -112,13 +118,24 @@ def test_qam_10000_frame_hex_positive_damaged_near_miss_and_noise():
     ).astype(np.complex64)
 
     rows = list(listen_fields.packets(iq, qam_synth.RATE, "qam-10000"))
-    assert [check for _, check, _ in rows] == ["BCH(127,71)", "BCH(127,71)", None, None, None]
+    assert [check for _, check, _ in rows] == [
+        "BCH(127,71)",
+        "BCH(127,71)",
+        None,
+        "CRC-16/X-25",
+        "CRC-16/X-25",
+        None,
+        None,
+    ]
     for _, _, row in rows[:2]:
         assert row.get("frame_hex") == expected_wire.hex(), (
             "checked QAM frame bytes are missing or changed"
         )
         assert row["data_bytes"] == 40
-    for _, _, row in rows[2:]:
+    for row in (rows[3][2], rows[4][2]):
+        assert row.get("frame_hex") == expected_body.hex(), "uncoded CRC frame bytes changed"
+        assert row["data_bytes"] == 40
+    for _, _, row in (rows[2], rows[5], rows[6]):
         assert "frame_hex" not in row
 
     assert not list(listen_fields.packets(_noise(qam_synth.RATE, 0.5), qam_synth.RATE, "qam-10000"))

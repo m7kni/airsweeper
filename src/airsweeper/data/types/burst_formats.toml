@@ -2,7 +2,7 @@
 label = "Repeated 24-bit pulse positions"
 kind = "signal"
 told_by = "marker"
-description = "Three matching rows with short pulses and a longer separator. Format measured, no checksum."
+description = "Three matching rows with short pulses and a longer separator. Format measured, no checksum. The private reader keeps the repeated word in partial_decode with frame_hex."
 widths_hz = [500, 50000]
 waveform = ["on_off"]
 
@@ -10,7 +10,7 @@ waveform = ["on_off"]
 label = "Repeated 36-bit pulse positions"
 kind = "signal"
 told_by = "marker"
-description = "Three matching rows with half-millisecond pulses. Format measured, no checksum."
+description = "Three matching rows with half-millisecond pulses. Format measured, no checksum. The private reader keeps the repeated word in partial_decode with frame_hex."
 widths_hz = [500, 50000]
 waveform = ["on_off"]
 
@@ -26,6 +26,6 @@ waveform = ["constant_envelope"]
 label = "Length-prefixed 30 kbaud bursts"
 kind = "signal"
 told_by = "marker"
-description = "Framing measures the size. Distinct CRC-8/MAXIM-DOW agreements across the entire recording can confirm the format. The first two bytes are unprotected."
+description = "Framing measures the size. Distinct CRC-8/MAXIM-DOW agreements across the entire recording can confirm the format. The first two bytes are unprotected. The private reader keeps CRC-8-verified frame_hex and protected payload_hex."
 widths_hz = [50000, 140000]
 waveform = ["constant_envelope"]

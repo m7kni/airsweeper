@@ -60,13 +60,22 @@ def test_ppm_sweep_and_listen_agree(size: int) -> None:
     [(start, check, row)] = listen_pulses.read(iq, rate, "repeated-ppm")
     assert start == pytest.approx(0.04, abs=0.0001)
     assert check is None
-    assert row == {
-        "certainty": "measured",
+    assert row["certainty"] == "measured" and row["timing"] == "measurement"
+    assert row["passed"] is None
+    assert row["partial_decode"] == {
+        "reason": "repeat_only",
+        "corrected": 0,
+        "fields": ["modulation", "row_bits", "minimum_copies", "offset_hz"],
+    }
+    assert row["decoded"] == {
+        "frame_hex": row["decoded"]["frame_hex"],
+        "frame_bits": size,
         "modulation": "OOK",
         "row_bits": size,
         "minimum_copies": 3,
         "offset_hz": 0,
     }
+    assert len(bytes.fromhex(row["decoded"]["frame_hex"])) == (size + 7) // 8
     shuffled = ppm(rng, 0.5, size=size, copies=4, shuffle=True)
     assert not measure(shuffled, rate, 10_000)
     assert not list(listen_pulses.read(shuffled, rate, "repeated-ppm"))

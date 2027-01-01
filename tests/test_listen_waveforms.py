@@ -93,8 +93,7 @@ def test_schedule_and_local_forms(tmp_path, period, offsets):
         assert v["nearest_form"] == f"{period}/{v['slot']}{state}"
 
 
-def test_measured_slots_store_only_measurements(tmp_path):
-    # The owner's privacy rule covers sign decisions that can reveal a unit number.
+def test_measured_slots_store_bits_and_measurements(tmp_path):
     iq, _ = _slots(380, [0, 40, 119, 198])
     rows = _harvest(tmp_path, iq, 50000, 22000, "slotted-fsk")
     assert len(rows) == 30
@@ -106,10 +105,14 @@ def test_measured_slots_store_only_measurements(tmp_path):
         ).fetchall()
     assert [at for at, _, _ in saved] == [row["sample_offset"] for row in rows]
     for _, raw, fields in saved:
-        assert raw is None
-        assert set(json.loads(fields)["decoded"]) == {
+        decoded = json.loads(fields)["decoded"]
+        assert raw.hex() == decoded["frame_hex"]
+        assert decoded["frame_bits"] == 156
+        assert set(decoded) == {
             "type",
             "confidence",
+            "frame_hex",
+            "frame_bits",
             "schedule_ms",
             "slot",
             "nearest_form",
@@ -318,18 +321,97 @@ def test_burst_controls(mode, rate, wave, shift):
 @pytest.mark.parametrize("last", [235, 236, 240, 76, 3])
 def test_weekly_programme_requires_every_day_in_order(last):
     day = [0, 5, 5, 34, 71, 235]
+    bits, wave = _block(programme=day * 6 + day[:-1] + [last])
     iq = _noise(100000, 1)
-    _add(iq, 100000, 0.2, _block(programme=day * 6 + day[:-1] + [last])[1])
+    _add(iq, 100000, 0.2, wave)
     [(_, check, row)] = listen_fields.packets(iq, 100000, "repeated-block-fsk")
     assert check is None and row["certainty"] == "measured"
-    assert row["decoded"]["type"] == (
-        "Weekly heating programmer" if last == 235 else "Repeated block FSK"
-    )
-    assert set(row["partial_decode"]["fields"]) <= {
+    decoded = row["decoded"]
+    assert decoded["type"] == ("Weekly heating programmer" if last == 235 else "Repeated block FSK")
+    assert decoded["sync"] == "2DD4"
+    assert decoded["length"] == 55
+    assert decoded["preamble_errors"] == 0
+    assert decoded["header"] == np.packbits(bits[80:192]).tolist()
+    assert len(decoded["header"]) == 14 and decoded["header"][0] == 55
+    assert decoded["frame_hex"] == np.packbits(bits).tobytes().hex()
+    if last == 235:
+        schedule = decoded["schedule"]
+        assert [day["day"] for day in schedule] == [
+            "sunday",
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+        ]
+        assert schedule[0]["periods"] == [
+            {"on": "00:00", "off": "00:50"},
+            {"on": "00:50", "off": "03:40"},
+            {"on": "07:10", "off": "23:50"},
+        ]
+        assert schedule[-1]["periods"] == schedule[0]["periods"]
+    else:
+        assert "schedule" not in decoded
+    assert {
         "candidate_length",
         "repeat_agreement",
-        "period_s",
-    }
+        "sync",
+        "length",
+        "header",
+        "preamble_errors",
+    } <= set(row["partial_decode"]["fields"])
+
+
+def test_weekly_programme_labels_sunday_first_weekend():
+    weekend = [73, 100, 120, 120, 170, 230]
+    weekday = [63, 83, 120, 120, 163, 223]
+    _, wave = _block(programme=weekend + weekday * 5 + weekend)
+    iq = _noise(100000, 1)
+    _add(iq, 100000, 0.2, wave)
+    [(_, check, row)] = listen_fields.packets(iq, 100000, "repeated-block-fsk")
+    assert check is None and row["decoded"]["type"] == "Weekly heating programmer"
+    schedule = row["decoded"]["schedule"]
+    assert [day["day"] for day in schedule] == [
+        "sunday",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+    ]
+    weekend_periods = [
+        {"on": "07:30", "off": "10:00"},
+        {"on": "12:00", "off": "12:00"},
+        {"on": "17:00", "off": "23:00"},
+    ]
+    weekday_periods = [
+        {"on": "06:30", "off": "08:30"},
+        {"on": "12:00", "off": "12:00"},
+        {"on": "16:30", "off": "22:30"},
+    ]
+    assert schedule[0]["periods"] == weekend_periods
+    assert schedule[-1]["periods"] == weekend_periods
+    assert all(day["periods"] == weekday_periods for day in schedule[1:6])
+
+
+def test_weekly_programme_fields_persist_through_store(tmp_path):
+    day = [0, 5, 5, 34, 71, 235]
+    _, wave = _block(programme=day * 6 + day[:-1] + [235])
+    iq = _noise(100000, 1)
+    _add(iq, 100000, 0.2, wave)
+    [row] = _harvest(tmp_path, iq, 100000, 49000, "repeated-block-fsk")
+    with listen_store.run(tmp_path / "private.db", {}) as (db, run):
+        listen_store.write(db, run, tmp_path, [("messages", row)])
+        [(raw, fields)] = db.execute("SELECT raw, fields FROM messages").fetchall()
+    decoded = json.loads(fields)["decoded"]
+    assert raw.hex() == decoded["frame_hex"] == row["decoded"]["frame_hex"]
+    assert decoded["schedule"] == row["decoded"]["schedule"]
+    assert decoded["header"] == row["decoded"]["header"]
+    assert decoded["sync"] == "2DD4" and decoded["length"] == 55
+    assert len(decoded["schedule"]) == 7
+    assert all(len(item["periods"]) == 3 for item in decoded["schedule"])
 
 
 def test_homematic_ip_needs_a_checked_header_and_a_recent_matching_pair():
