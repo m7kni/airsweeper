@@ -120,7 +120,8 @@ def test_listen_mode_parity(capsys):
     sonde_packets = {f"packet-{name}" for name in harvest_sondes}
     assert {f"packet-{name}" for name in adapters} & decode.EXTRA == sonde_packets
     assert sonde_packets <= decode.PACKETS
-    assert {"listen-broadcast-fm", "listen-wefax", "packet-wefax"}.isdisjoint(decode.EXTRA)
+    assert "listen-wefax" in decode.EXTRA
+    assert {"listen-broadcast-fm", "packet-wefax"}.isdisjoint(decode.EXTRA)
 
     assert cli.main(["listen", "modes"]) == 0
     listing = capsys.readouterr().out

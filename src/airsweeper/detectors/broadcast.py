@@ -11,7 +11,8 @@ has a chance of 2^-50 at each place it is tried, and it is tried at fewer than 1
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Literal, TypedDict
 
 import numpy as np
@@ -122,16 +123,103 @@ class Service(TypedDict, total=False):
     pty: int
     af_khz: list[int]
     radiotext: str
+    station: str
+    ct_utc: str
+    tp: bool
+    ta: bool
+    ms: bool
+    di: int
+    ecc: int
+    pin: dict[str, int]
+    ptyn: str
+    eon: list[dict[str, str | int | bool]]
 
 
-def metadata(found: list[tuple[int, int]], *, include_text: bool = False) -> Service:
-    """IEC 62106 groups 0A and 2A/B. Do not assemble RadioText for metadata-only readers."""
+def _letters(raw: bytes) -> str:
+    return "".join(chr(c) if 32 <= c <= 126 else "?" for c in raw).rstrip()
+
+
+def _clock(b: int, c: int, d: int) -> str | None:
+    mjd = (b & 3) << 15 | c >> 1
+    hour = (c & 1) << 4 | d >> 12
+    minute = d >> 6 & 63
+    if hour >= 24 or minute >= 60:
+        return None
+    date = datetime(1858, 11, 17, tzinfo=UTC)
+    return (date + timedelta(days=mjd, hours=hour, minutes=minute)).isoformat()
+
+
+@dataclass
+class _Public:
+    """Assemble checked segments from one PI, with no raw block retention."""
+
+    station: dict[int, bytes] = field(default_factory=dict)
+    di: dict[int, int] = field(default_factory=dict)
+    ptyn: dict[int, bytes] = field(default_factory=dict)
+    ptyn_cycle: int | None = None
+    eon: dict[int, dict[str, str | int | bool]] = field(default_factory=dict)
+    eon_names: dict[int, dict[int, bytes]] = field(default_factory=dict)
+
+    def add(self, result: Service, b: int, c: int | None, d: int | None) -> None:
+        result["tp"] = bool(b & 0x400)
+        kind = b >> 11
+        if kind in (0, 1):  # 0A and 0B
+            result.update(ta=bool(b & 16), ms=bool(b & 8))
+            segment = b & 3
+            self.di[segment] = b >> 2 & 1
+            if d is not None:
+                self.station[segment] = d.to_bytes(2)
+        elif kind == 2:  # 1A slow labelling (variant 0) and PIN
+            if c is not None and (c >> 12 & 7) == 0:
+                result["ecc"] = c & 255
+            if d is not None:
+                day, hour, minute = d >> 11, d >> 6 & 31, d & 63
+                if day and hour < 24 and minute < 60:
+                    result["pin"] = {"day": day, "hour": hour, "minute": minute}
+        elif kind == 8 and c is not None and d is not None:  # 4A
+            if stamp := _clock(b, c, d):
+                result["ct_utc"] = stamp
+        elif kind == 20 and c is not None and d is not None:  # 10A
+            cycle, segment = b & 16, b & 1
+            part = c.to_bytes(2) + d.to_bytes(2)
+            if cycle != self.ptyn_cycle or self.ptyn.get(segment, part) != part:
+                self.ptyn.clear()
+            self.ptyn_cycle = cycle
+            self.ptyn[segment] = part
+        elif kind == 28 and c is not None and d is not None:  # 14A
+            other = self.eon.setdefault(d, {"pi": f"{d:04X}"})
+            other["tp"] = bool(b & 16)
+            variant = b & 15
+            if variant < 4:
+                self.eon_names.setdefault(d, {})[variant] = c.to_bytes(2)
+            elif variant == 13:
+                other.update(pty=c >> 11, ta=bool(c & 1))
+
+    def finish(self, result: Service) -> None:
+        if len(self.station) == 4:
+            result["station"] = _letters(b"".join(self.station[i] for i in range(4)))
+        if len(self.di) == 4:
+            result["di"] = sum(self.di[i] << (3 - i) for i in range(4))
+        if len(self.ptyn) == 2:
+            result["ptyn"] = _letters(self.ptyn[0] + self.ptyn[1])
+        if self.eon:
+            for pi, parts in self.eon_names.items():
+                if len(parts) == 4:
+                    self.eon[pi]["station"] = _letters(b"".join(parts[i] for i in range(4)))
+            result["eon"] = [self.eon[pi] for pi in sorted(self.eon)]
+
+
+def metadata(
+    found: list[tuple[int, int]], *, include_text: bool = False, public_fields: bool = False
+) -> Service:
+    """Read checked IEC 62106 groups. Full public service fields are for harvest only."""
     blocks = dict(found)
     result: Service = {}
     af: set[int] = set()
     text: dict[int, bytes] = {}
     cycle = None
     skip_pair = False
+    public = _Public() if public_fields else None
     for index, pi in found:
         if index % 4 or index + 1 not in blocks:
             continue
@@ -141,8 +229,12 @@ def metadata(found: list[tuple[int, int]], *, include_text: bool = False) -> Ser
             text.clear()
             af.clear()
             skip_pair = False
+            if public is not None:
+                public = _Public()
         result["pty"] = (b >> 5) & 31
         c, d = blocks.get(index + 2), blocks.get(index + 3)
+        if public is not None:
+            public.add(result, b, c, d)
         if b >> 11 == 0 and c is not None:
             for code in c.to_bytes(2):
                 if skip_pair:
@@ -151,7 +243,7 @@ def metadata(found: list[tuple[int, int]], *, include_text: bool = False) -> Ser
                     skip_pair = True
                 elif 1 <= code <= 204:
                     af.add(87500 + 100 * code)
-        if not include_text or b >> 12 != 2:
+        if not (include_text or public_fields) or b >> 12 != 2:
             continue
         short = bool(b & 0x800)
         current = (short, b & 16)
@@ -176,7 +268,9 @@ def metadata(found: list[tuple[int, int]], *, include_text: bool = False) -> Ser
         joined += text[i]
     if joined:
         letters = joined.partition(b"\r")[0]
-        result["radiotext"] = "".join(chr(c) if 32 <= c <= 126 else "?" for c in letters).rstrip()
+        result["radiotext"] = _letters(letters)
+    if public is not None:
+        public.finish(result)
     return result
 
 
@@ -269,8 +363,9 @@ class BroadcastFm:
         *,
         service: Service | None = None,
         checks: RdsChecks | None = None,
+        public_fields: bool = False,
     ) -> Iterable[Evidence]:
-        """Supply an empty service for metadata-only reads, without assembling any text."""
+        """Supply a service dict for harvest, opting in to full public fields separately."""
         rate = subject.rate_hz
         if checks is not None:
             checks.counts = (0, 0) if rate >= MIN_RDS_RATE else None
@@ -295,12 +390,12 @@ class BroadcastFm:
         if iq.size < 0.2 * rate:
             # A short pilot alone can leak in from a neighbouring programme.
             if stereo:
-                yield from self._rds(subject, stereo, service, checks)
+                yield from self._rds(subject, stereo, service, checks, public_fields)
             return
         if stereo and deviation > 100:
             # Wide digital signals can mimic the pilot. Above the mono deviation
             # ceiling, require independent evidence from checked RDS blocks.
-            yield from self._rds(subject, stereo, service, checks)
+            yield from self._rds(subject, stereo, service, checks, public_fields)
             return
         if stereo:
             yield Evidence(
@@ -318,7 +413,7 @@ class BroadcastFm:
                 0.0,
                 {"stereo": False, "deviation": round(deviation, 1)},
             )
-        yield from self._rds(subject, stereo, service, checks)
+        yield from self._rds(subject, stereo, service, checks, public_fields)
 
     def _programme(
         self,
@@ -339,7 +434,12 @@ class BroadcastFm:
         return wobble < 0.06 and 15 <= deviation_khz <= 100 and low > high > 0 and low > 30 * above
 
     def _rds(
-        self, channel: Channel, stereo: bool, service: Service | None, checks: RdsChecks | None
+        self,
+        channel: Channel,
+        stereo: bool,
+        service: Service | None,
+        checks: RdsChecks | None,
+        public_fields: bool,
     ) -> Iterable[Evidence]:
         found, counts = blocks_with_checks(_start(channel, RDS_S), channel.rate_hz, stereo=stereo)
         if checks is not None:
@@ -348,7 +448,7 @@ class BroadcastFm:
             return
         good = len(found)
         content = []
-        info = metadata(found, include_text=service is None)
+        info = metadata(found, include_text=service is None, public_fields=public_fields)
         if service is not None:
             service.update(info)
         else:

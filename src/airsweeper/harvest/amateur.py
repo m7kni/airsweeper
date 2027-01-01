@@ -7,20 +7,25 @@ from collections import deque
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from datetime import datetime
+from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryFile
 
 import numpy as np
 
-from airsweeper import listen_amateur
+from airsweeper import listen_amateur, listen_wefax
 from airsweeper.channel import Channel
 from airsweeper.listen_devices import DEVICES
 from airsweeper.model import Span
+from airsweeper.sigmf import Meta
 
 from .events import ANALOGUE
 from .stream import Tuning
 
 AMATEUR = {name for name, (family, _) in DEVICES.items() if family == "amateur"}
+WEFAX = "wefax"
+FAX_HISTORY = 35  # retain the 30 seconds of phasing at a bank seam
+FAX_AHEAD = listen_wefax.MAX_ROWS // 2 + 3  # half-second lines plus APT stop
 PERIOD = {
     "js8": 15,
     "js8-fast": 10,
@@ -68,13 +73,14 @@ RIGHT = {**FUTURE, **dict.fromkeys(HISTORY, 1)}
 
 
 class FrameHistory:
-    def __init__(self, seconds: int, *, adjacent: bool = False):
+    def __init__(self, seconds: int, *, adjacent: bool = False, ahead: float = 1):
         self.adjacent = adjacent
         self.seconds = seconds
+        self.ahead = ahead
         self.previous: Channel | None = None
 
     def feed(self, core: Channel, extra: Channel) -> tuple[float, Channel]:
-        """Prepend only contiguous history. Each frame end belongs to one core."""
+        """Prepend only contiguous history and return the start of the owned samples."""
         rate = core.rate_hz
         start = core.times[0].start
         stop = core.times[-1].stop
@@ -86,7 +92,7 @@ class FrameHistory:
             if 0 <= overlap < len(core.iq):
                 owner = start + overlap / rate
                 prefix = past.iq[: len(past.iq) - overlap]
-        ahead = extra.iq if self.adjacent else extra.iq[: len(core.iq) + rate]
+        ahead = extra.iq if self.adjacent else extra.iq[: len(core.iq) + round(self.ahead * rate)]
         samples = np.concatenate((prefix, ahead))
         end = len(prefix) + len(core.iq)
         tail = core.iq if self.adjacent else samples[max(0, end - self.seconds * rate) : end].copy()
@@ -156,30 +162,83 @@ def limit_context(core: Channel, extra: Channel, seconds: float) -> Channel:
 RESIDENT_LIMIT = 128 * 1024**2
 
 
+def fax_starts(channel: Channel, own: float, stop: float) -> bool:
+    """Test the core and its phasing prefix, not the full chart lookahead."""
+    start = channel.times[0].start
+    rate = channel.rate_hz
+    return listen_wefax.has_start(
+        channel.iq, rate, round((own - start) * rate), round((stop - start) * rate)
+    )
+
+
+def fax_parts(channel: Channel, meta: Meta, own: float, stop: float) -> Iterator[Channel]:
+    """Submit only owned phasing. Never join raster lines over known sample loss."""
+    start = channel.times[0].start
+    rate = channel.rate_hz
+    length = len(channel.iq)
+    edges = {
+        round((sample / meta.rate_hz - start) * rate)
+        for sample, missing in meta.gaps
+        if missing > 0
+    }
+    for a, b in pairwise([0, *sorted(edge for edge in edges if 0 < edge < length), length]):
+        left, right = start + a / rate, start + b / rate
+        first, end = max(left, own), min(right, stop)
+        if first >= end:
+            continue
+        part = channel
+        if a or b != length:
+            span = (Span(left, right),)
+            part = Channel(
+                replace(channel.candidate, spans=span),
+                rate,
+                channel.iq[a:b],
+                span,
+                channel.noise_power,
+            )
+        if fax_starts(part, first, end):
+            yield part
+
+
 def extended(
     stream: Iterable[Window],
     needed: dict[Tuning, float],
     calls: set[Tuning] | None = None,
     scratch: Path | None = None,
+    *,
+    fax: Iterable[Tuning] = (),
 ) -> Iterator[tuple[Window, Channel]]:
     """Let acquisition and squelch see the same minute on busy and quiet banks."""
     pending: dict[Tuning, deque[Window]] = {}
+    past = {tune: FrameHistory(FAX_HISTORY) for tune in fax}
+    fax_due: dict[Tuning, bool] = {}
     resident = 0
 
-    def ahead_for(tune: Tuning, core: Channel) -> float:
-        return lookahead(core, needed[tune], calls is not None and tune in calls)
+    def base_ahead(tune: Tuning, core: Channel) -> float:
+        return lookahead(core, needed.get(tune, 0), calls is not None and tune in calls)
 
-    def ready(tune: Tuning, parts: deque[Window]) -> tuple[Window, Channel]:
+    def ahead_for(tune: Tuning, parts: deque[Window]) -> float:
+        core = parts[0][2]
+        seconds = base_ahead(tune, core)
+        if tune not in past:
+            return seconds
+        if tune not in fax_due:
+            own, phase = past[tune].feed(core, context(parts, 1))
+            fax_due[tune] = fax_starts(phase, own, core.times[-1].stop)
+        return max(seconds, FAX_AHEAD if fax_due[tune] else 1)
+
+    def ready(tune: Tuning, parts: deque[Window], ahead: float) -> tuple[Window, Channel]:
         nonlocal resident
         first = parts[0][2]
         if not isinstance(first.iq, np.memmap) and not isinstance(first.iq.base, mmap.mmap):
             resident -= first.iq.nbytes
-        extra = context(parts, ahead_for(tune, first))
+        extra = context(parts, ahead)
+        fax_due.pop(tune, None)
         return parts.popleft(), extra
 
     for frame in stream:
         minute, tune, channel, stop = frame
-        if tune not in needed:
+        if tune not in needed and tune not in past:
             yield frame, channel
             continue
         parts = pending.setdefault(tune, deque())
@@ -205,13 +264,18 @@ def extended(
         elif not isinstance(channel.iq, np.memmap) and not isinstance(channel.iq.base, mmap.mmap):
             resident += channel.iq.nbytes
         parts.append(frame)
-        while parts and channel.times[-1].stop >= parts[0][2].times[-1].stop + ahead_for(
-            tune, parts[0][2]
-        ):
-            yield ready(tune, parts)
+        while parts:
+            stop = parts[0][2].times[-1].stop
+            end = channel.times[-1].stop
+            if tune in past and end < stop + 1:
+                break  # see one more pulse interval before deciding that phasing has ended
+            ahead = ahead_for(tune, parts)
+            if end < stop + ahead:
+                break
+            yield ready(tune, parts, ahead)
     for tune, parts in pending.items():
         while parts:
-            yield ready(tune, parts)
+            yield ready(tune, parts, ahead_for(tune, parts))
 
 
 def slots(channel: Channel, origin: str, mode: str, stop: float) -> Channel | None:

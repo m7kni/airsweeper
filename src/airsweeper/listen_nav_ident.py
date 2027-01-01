@@ -1,4 +1,4 @@
-"""Private Morse groups from VOR and localisers. ICAO Annex 10 volume I, 3.1 and 3.3."""
+"""Private VOR, localiser and NDB Morse idents. ICAO Annex 10 volume I, chapter 3."""
 
 from collections.abc import Iterator
 
@@ -8,7 +8,7 @@ from scipy import signal
 from airsweeper.detectors.aviation import Vor, identification, localiser_identification
 
 NAME = "nav-ident"
-VERSION = 2
+VERSION = 3
 MODES = (NAME,)
 HISTORY_SECONDS = 60
 
@@ -38,30 +38,42 @@ class History:
 
 
 def read(
-    iq: np.ndarray, rate: int, mode: str, *, history: History | None = None, origin: float = 0
+    iq: np.ndarray,
+    rate: int,
+    mode: str,
+    *,
+    history: History | None = None,
+    origin: float = 0,
+    centre_hz: int | None = None,
 ) -> Iterator[tuple[float, None, dict]]:
-    """Measure repeated identifications in one pre-tuned moment. Never use for navigation."""
+    """Measure repeated idents. Supply the tuned frequency to enable LF/MF NDB checks."""
     if mode not in MODES or rate < 24000 or rate % 100:
         raise ValueError("expected nav-ident at a multiple of 100 Hz, at least 24 kHz")
     if history is not None:
         history.append(iq, rate, origin)
         iq = history.iq
     vor = Vor()
+    ndb = centre_hz is not None and 190_000 <= centre_hz <= 1_750_000
     for start in range(0, len(iq), 60 * rate):
         x = iq[start : start + 60 * rate]
         if len(x) < 12 * rate:
             break
-        head = signal.resample_poly(x[: 2 * rate], vor.RATE, rate)
-        measured = vor._measure(head)
         metrics = []
-        if measured:
-            variant = "VOR"
-            result = identification(abs(x), rate)
-            for field, unit in (("depth_30", "%"), ("depth_9960", "%"), ("swing", "Hz")):
-                metrics.append({"name": field, "unit": unit, "value": measured[1][field]})
+        if ndb:
+            variant = "NDB"
+            envelope = abs(x)
+            result = identification(envelope, rate, tone_hz=400) or identification(envelope, rate)
         else:
-            variant = "ILS localiser"
-            result = localiser_identification(x, rate)
+            head = signal.resample_poly(x[: 2 * rate], vor.RATE, rate)
+            measured = vor._measure(head)
+            if measured:
+                variant = "VOR"
+                result = identification(abs(x), rate)
+                for field, unit in (("depth_30", "%"), ("depth_9960", "%"), ("swing", "Hz")):
+                    metrics.append({"name": field, "unit": unit, "value": measured[1][field]})
+            else:
+                variant = "ILS localiser"
+                result = localiser_identification(x, rate)
         if result is None:
             continue
         if result.localiser_depths:

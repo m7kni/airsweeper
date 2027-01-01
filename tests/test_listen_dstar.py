@@ -3,13 +3,17 @@
 import json
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime
 
 import numpy as np
 import pytest
 
 from airsweeper import cli
+from airsweeper.listen import decode_channel
 from airsweeper.listen.dstar import frames
+from airsweeper.listen.recordings import Cut
 from airsweeper.synth.dstar import channel
+from airsweeper.synth.hdlc import fcs
 from airsweeper.synth.scene import write_scene
 
 
@@ -42,6 +46,44 @@ def test_dstar(tmp_path):
             assert db.execute("select latitude,longitude from positions").fetchall() == [
                 pytest.approx((1 + 2.5 / 60, 2 + 3.25 / 60))
             ]
+
+
+@pytest.mark.parametrize(
+    "extension,damaged,expected",
+    [
+        (b">090/010/A=001000", False, {"altitude": 304.8, "speed": 18.52, "course": 90}),
+        (b">360/000/A=000000", False, {"altitude": 0, "speed": 0, "course": 0}),
+        (b">", False, {}),
+        (b"_090/010", False, {}),  # Weather reports carry wind, not station motion.
+        (b">999/010/A=0010000", False, {}),
+        (b">090/010/A=001000", True, None),
+    ],
+    ids=["motion", "zero-and-north", "absent", "weather", "malformed", "bad-crc"],
+)
+def test_dprs_motion_reaches_positions(tmp_path, extension, damaged, expected):
+    # D-PRS GPS-A wraps an APRS report in a CRC16. APRS 1.01 data extensions
+    # use ccc/sss in degrees and knots, and /A= in feet.
+    body = b"TEST1>TEST2:!0102.50N/00203.25E" + extension + b"\r"
+    checksum = int.from_bytes(fcs(body), "little") ^ int(damaged)
+    iq = channel(sentence=f"$$CRC{checksum:04X},".encode() + body)
+    cut = Cut(
+        tmp_path / "invented.iq", datetime(2025, 1, 1, tzinfo=UTC), 48000, 440000000,
+        48000, "cf32_le", 1, 0, None, (),
+    )  # fmt: skip
+    batch = decode_channel(cut, cut.centre, iq, "dstar-data", work=tmp_path)
+    reports = [row for row in batch.messages if row["decoded"]["type"] == "dprs"]
+    if expected is None:
+        assert not batch.positions and not reports
+        return
+    (position,) = batch.positions
+    (report,) = reports
+    assert report["passed"] and report["check"] == "D-PRS CRC16"
+    assert position["format"] == "dstar-dprs"
+    assert (position["latitude"], position["longitude"]) == pytest.approx(
+        (1 + 2.5 / 60, 2 + 3.25 / 60)
+    )
+    motion = {key: position[key] for key in ("altitude", "speed", "course") if key in position}
+    assert motion == pytest.approx(expected), "missing checked D-PRS altitude or motion"
 
 
 def test_dstar_controls():

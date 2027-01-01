@@ -45,6 +45,7 @@ from . import (
     amateur,
     amateur_policy,
     association,
+    broadcast,
     checkpoint,
     copies,
     events,
@@ -92,7 +93,7 @@ EXTRA = (
     | PACKETS
     | DECLARED
     | {"observe", f"listen-{events.FM_SIGNALLING}"}
-    | {f"listen-{mode}" for mode in AUDIO | SIGNALLING | amateur.AMATEUR}
+    | {f"listen-{mode}" for mode in AUDIO | SIGNALLING | amateur.AMATEUR | {amateur.WEFAX}}
 )
 
 
@@ -104,7 +105,7 @@ def registry() -> dict[str, ChannelDetector]:
 def reader_version(name: str) -> int:
     if name not in EXTRA:
         return registry()[name].version
-    if name.startswith("listen-") and name[7:] in amateur.AMATEUR:
+    if name.startswith("listen-") and name[7:] in amateur.AMATEUR | {amateur.WEFAX}:
         from airsweeper.listen_amateur import VERSION
 
         return VERSION
@@ -135,6 +136,8 @@ def reader_context(name: str) -> ReaderContext:
         return ReaderContext(amateur.HISTORY["nfm"], DTMF_LOOKAHEAD, adjacent=True)
     if name.startswith("listen-"):
         mode = name[7:]
+        if mode == amateur.WEFAX:
+            return ReaderContext(amateur.FAX_HISTORY, amateur.FAX_AHEAD)
         return ReaderContext(
             amateur.HISTORY.get(mode, 0),
             amateur.RIGHT.get(mode, 0),
@@ -176,6 +179,7 @@ def keyring_input(name: str) -> bytes:
 # not silently narrow the set of readers affected by an unclassified change.
 _SCOPED_INPUTS = frozenset(
     {
+        "dab_fic.py",
         "data/packets/cc-50000.toml",
         "data/packets/cc-76800.toml",
         "data/packets/e9ca.toml",
@@ -218,7 +222,10 @@ _SCOPED_INPUTS = frozenset(
         "gen2.py",
         "growatt_link.py",
         "harvest/amateur_policy.py",
+        "harvest/broadcast.py",
         "harvest/mobile.py",
+        "listen_dab_metadata.py",
+        "listen_gsm_broadcast.py",
         "listen_lte_broadcast.py",
         "listen_nr_broadcast.py",
         "lte_search.py",
@@ -426,7 +433,7 @@ def _scoped_inputs(name: str) -> set[str]:
     aprs = ("listen_aprs.py", "detectors/hdlc.py")
     by_reader = {
         "listen-sstv": ("detectors/amateur.py",),  # VIS codes
-        "listen-wefax": ("listen_wefax.py",),
+        "listen-wefax": ("listen_wefax.py", "listen_amateur.py"),
         "listen-nfm": ("detectors/tones.py", "detectors/aviation.py"),
         f"listen-{events.FM_SIGNALLING}": ("detectors/tones.py", "detectors/aviation.py"),
         "listen-aprs": aprs,
@@ -436,10 +443,13 @@ def _scoped_inputs(name: str) -> set[str]:
         # Both accept the LoRa APRS marker on the private sync word.
         "packet-lora": ("listen_aprs.py",),
         "packet-meshcore": ("listen_aprs.py",),
+        "broadcast-fm": ("harvest/broadcast.py",),
+        "metadata-dab": ("harvest/broadcast.py", "listen_dab_metadata.py"),
+        "metadata-gsm": ("harvest/broadcast.py", "listen_gsm_broadcast.py"),
         "metadata-lte": ("harvest/mobile.py", "station_search.py"),
         "metadata-nr": ("harvest/mobile.py", "nr_sib.py"),
-        "metadata-rds": ("detectors/broadcast.py",),
-        "metadata-wfm": ("detectors/broadcast.py",),
+        "metadata-rds": ("harvest/broadcast.py", "detectors/broadcast.py"),
+        "metadata-wfm": ("harvest/broadcast.py", "detectors/broadcast.py"),
         "observe": ("detectors/broadcast.py",),
         "packet-repeated-ppm": ("detectors/burst_formats.py", *ppm),
         "packet-fsk-30000": ("detectors/burst_formats.py", *length_fsk),
@@ -523,6 +533,7 @@ def _scoped_inputs(name: str) -> set[str]:
             "detectors/reed_solomon.py",
             "listen_acars.py",
         ),
+        "listen_dab_metadata.py": ("dab_fic.py",),
         "listen_packet.py": aprs,
         "detectors/calling.py": ("detectors/aviation.py",),
         "detectors/fast_pair.py": (
@@ -544,7 +555,8 @@ def _scoped_inputs(name: str) -> set[str]:
         "detectors/trunking.py": ("detectors/fourfsk.py",),
         "detectors/sondes.py": ("detectors/hdlc.py",),
         "detectors/weak_modes.py": ("detectors/amateur.py", "detectors/ofdm.py"),
-        "detectors/ofdm.py": ("dvbt.py",),
+        # Importing the OFDM prefix helpers also loads these modules.
+        "detectors/ofdm.py": ("dab_fic.py", "dvbt.py"),
         "detectors/widechirp.py": ("detectors/lora.py",),
         "detectors/dsc.py": ("detectors/hdlc.py",),
     }
@@ -1199,6 +1211,11 @@ def _scan(
                 errors[request] = "MissingTool"
                 continue
             by_tune.setdefault(request.tuning, []).append(request)
+        fm_owner = {
+            tune: next((name for name in broadcast.FM_READERS if name in names), None)
+            for tune, requests in by_tune.items()
+            if (names := {r.decoder for r in requests}).intersection(broadcast.FM_READERS)
+        }
         # Even if every tool is missing, the first pass owns the observer
         # and both recording digests. Drain it without running any filters.
         job.phase("load")
@@ -1227,10 +1244,15 @@ def _scan(
         future = {}
         long_future = {}
         calls = set()
+        faxes = set()
         for req in work.requests:
             ctx = reader_context(req.decoder)
             if ctx.packet_history is not None:
                 histories[req] = ctx.packet_history()
+            elif req.decoder == "listen-wefax":
+                faxes.add(req.tuning)
+                frames_before[req] = amateur.FrameHistory(ctx.before, ahead=ctx.ahead)
+                continue
             elif ctx.before:
                 frames_before[req] = amateur.FrameHistory(ctx.before, adjacent=ctx.adjacent)
             if ctx.adjacent:
@@ -1356,17 +1378,28 @@ def _scan(
         needed = future | {
             tune: max(seconds, future.get(tune, 0.0)) for tune, seconds in long_future.items()
         }
-        stream = amateur.extended(frames, needed, calls, staging)
+        stream = amateur.extended(frames, needed, calls, staging, fax=faxes)
         for (minute, tune, channel, stop), extra, raw, task in _sensor_windows(
             stream, work, by_tune, protected, pool, width, errors, job
         ):
-            long_extra = extra
-            if tune in long_future:
+            fax_extra = long_extra = extra
+            if tune in faxes:
+                long_extra = amateur.limit_context(
+                    channel,
+                    extra,
+                    max(
+                        long_future.get(tune, 0.0),
+                        amateur.lookahead(channel, future.get(tune, 0.0), tune in calls),
+                    ),
+                )
+            if tune in long_future or tune in faxes:
                 extra = amateur.limit_context(
                     channel, extra, amateur.lookahead(channel, future.get(tune, 0.0), tune in calls)
                 )
             widened = {
-                req: frames_before[req].feed(channel, extra)
+                req: frames_before[req].feed(
+                    channel, fax_extra if req.decoder == "listen-wefax" else extra
+                )
                 for req in by_tune[tune]
                 if req in frames_before
             }
@@ -1413,8 +1446,11 @@ def _scan(
             metadata_only = False
             if work.retain and not restricted and active:
                 neighbours.hear(tune, channel, first)
+            fm = fm_owner.get(tune)
+            fm_reading = None
             for request in sorted(
-                by_tune[tune], key=lambda r: (not recogniser(r.decoder), r.decoder == "observe")
+                by_tune[tune],
+                key=lambda r: (not recogniser(r.decoder), r.decoder != fm, r.decoder == "observe"),
             ):
                 if request in errors:
                     continue
@@ -1434,6 +1470,42 @@ def _scan(
                     row.add(evidence)
                     row.restrictions.append((0, 2**63 - 1))
                     row.visits += 1
+                    name = request.decoder
+                    if name in broadcast.READERS and saved and saved.get("warm_up"):
+                        continue  # No broadcast reader needs context from an earlier window.
+                    if name in broadcast.READERS and (
+                        name not in broadcast.FM_READERS or name == fm
+                    ):
+                        before = time.monotonic()
+                        try:
+                            with job.reader(name):
+                                reading = broadcast.read(meta, channel, name, context)
+                            if name == fm:
+                                fm_reading = reading
+                            for item in reading.found:
+                                row.add(item)
+                            if reading.counts is not None:
+                                passed, failed = reading.counts
+                                row.checked_words += passed
+                                row.failures = (row.failures or 0) + failed
+                            row.frames += len(reading.observations)
+                            job.outcome(name, len(reading.observations))
+                            if work.retain:
+                                events.annotate(
+                                    reading.observations,
+                                    channel,
+                                    name,
+                                    build(name),
+                                    first,
+                                    stop,
+                                    meta.rate_hz,
+                                )
+                                row.output.extend(reading.observations)
+                        except Exception as exc:  # noqa: BLE001 - same isolation as other readers
+                            errors[request] = type(exc).__name__
+                            continue
+                        finally:
+                            timings[name] += time.monotonic() - before
                     if work.retain:
                         if request not in declarations:
                             item = events.metadata(meta, channel, request.decoder, evidence)
@@ -1562,6 +1634,19 @@ def _scan(
                                     continue
                                 if row.state == "rejected":
                                     row.state = "empty"
+                            elif mode == amateur.WEFAX:
+                                if saved and saved.get("warm_up"):
+                                    continue
+                                starts, selected = widened[request]
+                                own = round(starts * meta.rate_hz)
+                                out = [
+                                    event
+                                    for part in amateur.fax_parts(
+                                        selected, meta, starts, stop / meta.rate_hz
+                                    )
+                                    for event in events.voice(meta, part, mode, staging, work.path)
+                                    if own <= event[1]["sample_offset"] < stop
+                                ]
                             elif request in joins:
                                 if saved:
                                     joins[request].owned = not saved.get("warm_up")
@@ -1597,10 +1682,18 @@ def _scan(
                             service: Service = {}
                             rds_checks = None
                             if isinstance(detector, BroadcastFm):
-                                rds_checks = RdsChecks()
-                                evidence_rows = detector.examine(
-                                    channel, context, service=service, checks=rds_checks
-                                )
+                                if fm is not None:
+                                    # The same examination already ran for the declared owner.
+                                    evidence_rows = (
+                                        item
+                                        for item in (fm_reading.found if fm_reading else ())
+                                        if item.type == "wfm"
+                                    )
+                                else:
+                                    rds_checks = RdsChecks()
+                                    evidence_rows = detector.examine(
+                                        channel, context, service=service, checks=rds_checks
+                                    )
                             else:
                                 evidence_rows = detector.examine(channel, context)
                             for item in evidence_rows:
@@ -1626,7 +1719,7 @@ def _scan(
                                             service,
                                             event_index=1,
                                             passed=True,
-                                            check="RDS block checks and offset sequence",
+                                            check=broadcast.RDS_CHECK,
                                             blocks=evidence.facts["rds_blocks"],
                                         )
                                     out.append(observation)

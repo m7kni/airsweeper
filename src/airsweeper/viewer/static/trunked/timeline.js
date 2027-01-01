@@ -1,6 +1,7 @@
 import { h, styles } from "../core/dom.js";
 import { mhz, seconds } from "../core/format.js";
 import { table } from "../core/rows.js";
+import { tableExport } from "../core/table_export.js";
 
 const title = "Channel and timeslot timeline";
 const ticks = [0, 25, 50, 75, 100];
@@ -53,17 +54,22 @@ function mark(event, start, span) {
 }
 
 function list(events) {
-  return h("details", {}, h("summary", {}, "Timeline as a table"), table({
-    label: "Timeline events", rows: events, columns: [
-      { label: "Start (UTC)", cell: (event) => clock(event.start) },
-      { label: "Channel and slot", cell: laneName },
-      { label: "Activity", cell: caption },
-      { label: "Length", cell: duration },
-      { label: "Call", cell: (event) => event.href ? h("a", {
-        href: event.href, "aria-label": `${action(event)}: ${caption(event)} · ${stamp(event.start)}`,
-      }, action(event)) : event.activity === "grant" ? "Not linked" : "Unavailable" },
-    ],
-  }));
+  const rows = events.map((event) => ({ start: utc(event.start), freq_hz: event.freq_hz,
+    slot: event.slot, activity: type(event), seconds: event.seconds }));
+  return h("details", {}, h("summary", {}, "Timeline as a table"),
+    tableExport("trunked-timeline-events", rows, {
+      label: "Export timeline events", scope: "Only plotted events, in table order and without identities",
+    }), table({
+      label: "Timeline events", rows: events, columns: [
+        { label: "Start (UTC)", cell: (event) => clock(event.start) },
+        { label: "Channel and slot", cell: laneName },
+        { label: "Activity", cell: caption },
+        { label: "Length", cell: duration },
+        { label: "Call", cell: (event) => event.href ? h("a", {
+          href: event.href, "aria-label": `${action(event)}: ${caption(event)} · ${stamp(event.start)}`,
+        }, action(event)) : event.activity === "grant" ? "Not linked" : "Unavailable" },
+      ],
+    }));
 }
 
 /** Render supplied call intervals and grant instants. The caller supplies t (ISO with zone),
