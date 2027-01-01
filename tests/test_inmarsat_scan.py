@@ -6,7 +6,7 @@ from contextlib import closing
 
 import numpy as np
 import pytest
-from scipy import signal
+from scipy import fft, signal
 
 from airsweeper import cli
 from airsweeper.model import Certainty
@@ -42,10 +42,10 @@ BPSK = Generator("random-bpsk", 12_000, 1_600, (0, 0), _plain_bpsk)
 TONE = Generator("tone", 12_000, 200, (0, 0), _carrier)
 
 
-def _scan(tmp_path, placements, seed):
+def _scan(tmp_path, placements, seed, seconds=SECONDS):
     capture = tmp_path / "capture"
     folder = Folder(tmp_path / "scan")
-    iq = mix(placements, CENTRE, RATE, SECONDS, np.random.default_rng(seed))
+    iq = mix(placements, CENTRE, RATE, seconds, np.random.default_rng(seed))
     write_scene(capture, "invented", iq, CENTRE, RATE)
     args = ["--data", str(folder.root)]
     assert cli.main(["import", *args, str(capture / "invented.sigmf-meta")]) == 0
@@ -89,3 +89,53 @@ def test_weak_inmarsat_scan_rejects_other_signals(tmp_path, busy):
     )
     _, rows = _scan(tmp_path, placements, seed=73)
     assert not rows
+
+
+GRID_CHANNELS = (CENTRE + 106_810, CENTRE + 140_210)
+LATE_CHANNEL = CENTRE + 192_850
+
+
+def _crowd(rng, seconds):
+    """Many distinct, stronger narrow lines, leaving room around the invented TDM carriers."""
+    rate = 400_000
+    count = round(rate * seconds)
+    offsets = np.arange(-105_000, 106_000, 5_700)
+    for hz in GRID_CHANNELS:
+        offsets = offsets[np.abs(CHANNEL + offsets - hz) > 4_000]
+    bins = np.rint(offsets * count / rate).astype(int)
+    spectrum = np.zeros(count, np.complex64)
+    spectrum[bins] = np.exp(2j * np.pi * rng.random(len(bins)))
+    return unit(fft.ifft(spectrum, overwrite_x=True))
+
+
+CROWD = Placement(Generator("crowd", 400_000, 220_000, (0, 0), _crowd), CHANNEL, 20)
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["crowded-offsets", "early-fade"])
+def test_inmarsat_raster_scan_plans_all_usable_channels(tmp_path, capsys, late):
+    if late:
+        centres = (LATE_CHANNEL,)
+        # The first fourteen seconds contain no usable framing, and the other carrier
+        # is in the captured samples but beyond the declared usable passband.
+        placements = [
+            RAISED,
+            Placement(STD_C, LATE_CHANNEL, 4.5, start_s=16),
+            Placement(STD_C, CENTRE + 360_000, 20),
+        ]
+        seconds = 30
+    else:
+        centres = GRID_CHANNELS
+        placements = [RAISED, CROWD, *(Placement(STD_C, hz, 5.0) for hz in centres)]
+        seconds = SECONDS
+    folder, rows = _scan(tmp_path, placements, seed=85, seconds=seconds)
+    assert len(rows) == len(centres), "scan missed a usable Inmarsat-C raster carrier"
+    for (centre, width, certainty, inside), expected in zip(sorted(rows), centres, strict=True):
+        assert abs(centre - expected) <= 100 and 1_000 <= width <= 8_000
+        assert certainty == Certainty.MEASURED and not inside
+
+    capsys.readouterr()
+    assert cli.main(["cluster-plan", str(folder.catalogue)]) == 0
+    channels = json.loads(capsys.readouterr().out)["channels"]
+    assert sorted(line for line in channels if line.endswith(":packet-inmarsat-c")) == sorted(
+        f"{centre}:{width}:packet-inmarsat-c" for centre, width, _, _ in rows
+    )
