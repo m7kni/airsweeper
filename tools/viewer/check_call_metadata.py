@@ -18,6 +18,7 @@ def compare(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         seconds=3,
         status="audio",
         ctcss_hz=88.5,
+        measurements=[{"name": "ctcss_hz", "value": 88.5, "unit": "Hz"}],
         dcs_code="023",
         audio_peak_dbfs=-24,
     )
@@ -34,7 +35,7 @@ def compare(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
     summary = page.locator(
         "#panel section", has=page.get_by_role("heading", name="This call", exact=True)
     )
-    # The technical fields can repeat a value. Check which summary label it describes.
+    # Check which summary label each value describes, not just whether the text appears.
     for label, value in (
         ("CTCSS tone", "88.5 Hz"),
         ("DCS code", "023"),
@@ -45,6 +46,9 @@ def compare(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         definition = summary.locator("dl > div", has=term).locator("dd")
         expect(definition, label).to_be_visible()
         expect(definition, label).to_have_text(value)
+    expect(
+        summary.get_by_role("button", name="Find items with DCS code 023", exact=True)
+    ).to_be_visible()
 
 
 def check(page: Page, viewer: Viewer) -> None:

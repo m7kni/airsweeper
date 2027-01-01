@@ -15,7 +15,7 @@ from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
-from playwright.sync_api import Browser, Locator, Page, expect
+from playwright.sync_api import Browser, Locator, Page, Route, expect
 
 from airsweeper.viewer import migrate
 from airsweeper.viewer.db import Database
@@ -160,7 +160,7 @@ def _unfold(panel: Locator) -> str:
 def _complete(page: Page, panel: Locator, item: tuple[str, str]) -> None:
     """Every part of the reply is on the page, as often as the reply has it."""
     text = _unfold(panel)
-    parts = page.evaluate(
+    inventory = page.evaluate(
         """async ([key, recording]) => {
           const { words } = await import('/panel/shared/item.js');
           const reply = await fetch(`/api/v1/items/${key}?recording=${recording}`).then((r) => r.json());
@@ -174,11 +174,16 @@ def _complete(page: Page, panel: Locator, item: tuple[str, str]) -> None:
             }
           };
           walk(reply);
-          return found.concat(reply.identities.map((one) => [null, one.name || one.value]),
-            reply.texts.map((one) => [null, one.text]));
+          return {
+            parts: found.concat(reply.identities.map((one) => [null, one.name || one.value]),
+              reply.texts.map((one) => [null, one.text])),
+            people: reply.identities.length,
+            observation: reply.call_observation,
+          };
         }""",
         list(item),
     )
+    parts = inventory["parts"]
     assert len(parts) > 12
     for label, value in parts:
         assert value in text, f"{label}: {value} is not shown"
@@ -187,11 +192,53 @@ def _complete(page: Page, panel: Locator, item: tuple[str, str]) -> None:
     # The key, and each identity, has a line too. So have the five states, and each empty check.
     empty = panel.get_by_text("not given by the decoder").count()
     shown = len([one for one in parts if one[0]])
-    people = page.evaluate(
-        "([key, r]) => fetch(`/api/v1/items/${key}?recording=${r}`).then((x) => x.json()).then((x) => x.identities.length)",
-        list(item),
+    observed = _observed(page, panel, inventory.get("observation") or {})
+    assert lines == shown + inventory["people"] + 1 + 5 + empty + observed, (
+        "something is shown twice or not at all"
     )
-    assert lines == shown + people + 1 + 5 + empty, "something is shown twice or not at all"
+
+
+def _observed(page: Page, panel: Locator, observation: dict[str, Any]) -> int:
+    """Count only facts the API supplied, and require exactly one visible value for each."""
+    available = observation.get("observed_available")
+    encrypted = observation.get("observed_encrypted")
+    expected = {
+        "Audio observation": {
+            True: "Audio available when observed",
+            False: "Audio unavailable when observed",
+        }.get(available),
+        "Encryption observed": {True: "Yes", False: "No"}.get(encrypted),
+        "Restriction": "Restricted" if observation.get("restricted") else None,
+        "Observation history": "Imported without call observations"
+        if observation.get("historical_reason") == "accepted_without_observations"
+        else None,
+    }
+    for label, value in expected.items():
+        term = page.locator("dt").and_(page.get_by_text(label, exact=True))
+        expect(panel.locator(term), label).to_have_count(int(value is not None))
+        if value is not None:
+            cell = panel.locator("dl > div", has=term).locator("dd")
+            expect(cell, label).to_be_visible()
+            expect(cell, label).to_have_text(value)
+    return sum(value is not None for value in expected.values())
+
+
+def _legacy_call(page: Page, viewer: Viewer, item: tuple[str, str]) -> None:
+    """An older API still shows the decoder fields without inventing observation status."""
+    match = re.compile(rf"/api/v1/items/{item[0]}\?")
+
+    def legacy(route: Route) -> None:
+        response = route.fetch()
+        item_reply = response.json()
+        item_reply.pop("call_metadata")
+        item_reply.pop("call_observation")
+        route.fulfill(response=response, json=item_reply)
+
+    page.route(match, legacy)
+    try:
+        _complete(page, _open(page, viewer.url, item), item)
+    finally:
+        page.unroute(match, legacy)
 
 
 def _states(page: Page) -> None:
@@ -412,6 +459,11 @@ def _stored(page: Page, url: str, bench: Bench, recording: str) -> None:
 def check(page: Page, viewer: Viewer) -> None:
     message = _message(viewer)
     direct = _direct(viewer)
+    call = direct[1]
+    viewer.pg.execute(
+        "UPDATE event SET fields=fields || %s::jsonb WHERE event_key=%s",
+        (json.dumps({"audio_peak_dbfs": -24.5, "privacy_evidence": "embedded LC"}), call[0]),
+    )
     prepare(viewer)
     _addressed(page, viewer, direct)
     panel = _open(page, viewer.url, message)
@@ -482,6 +534,8 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(panel.get_by_role("link", name="audio")).to_have_count(0)
     expect(_state(panel, "Audio")).to_contain_text("Left out by policy")
 
+    _complete(page, _open(page, viewer.url, call), call)
+    _legacy_call(page, viewer, call)
     for where in ("e.kind='call' AND NOT e.encrypted AND e.seconds>1", "e.kind='signal'",
                   "e.kind='frame' AND e.raw IS NOT NULL", "e.frame_type='reading'",
                   "EXISTS(SELECT FROM position o WHERE o.event_id=e.id)"):  # fmt: skip
