@@ -23,6 +23,7 @@ from airsweeper.listen import frames as speech
 from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.positions import Fix, checked
 from airsweeper.listen.sync import Transmission
+from airsweeper.listen_dmr_data import DMR_WEAK_ALGORITHMS
 
 # The speech worker uses these helpers here; reader tests instrument the execution boundary.
 launcher = decoder_process.launcher
@@ -434,7 +435,7 @@ class Dsd:
                     alg = int(algorithm[1], 16) if algorithm else None
                     protection = None
                     if tx.mode == "dmr" and (
-                        alg in (0x00, 0x68)
+                        alg in DMR_WEAK_ALGORITHMS
                         or (alg is None and event_slot and event_slot in bp_slots)
                     ):
                         protection = "obfuscated"

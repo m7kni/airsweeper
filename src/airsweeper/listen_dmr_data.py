@@ -540,6 +540,8 @@ def short_data(data: bytes) -> dict:
 
 
 _WEAK = frozenset({"basic", "Caltta BP", "Hytera basic"})
+# DSD-FME normalised DMR voice algorithm IDs for Basic Privacy and weak scrambling.
+DMR_WEAK_ALGORITHMS = frozenset({0x00, 0x01, 0x20, 0x26, 0x68})
 
 
 def weak_privacy(hidden: dict) -> bool:
