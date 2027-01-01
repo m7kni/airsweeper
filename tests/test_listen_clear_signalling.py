@@ -167,6 +167,58 @@ def test_nxdn_advertised_direct_frequency():
     assert not read(np.random.default_rng(31).permutation(iq))
 
 
+def _nxdn_window_iq():
+    site = bytes.fromhex("180001020000000000000084000000000000")
+    logical = bytes.fromhex("180001020000000000000000000000000000")
+    voice = bytes.fromhex("0400200015001742012301fe")
+    iq = np.zeros(9 * 48_000, np.complex64)
+    for second, message, damage in (
+        (2.23, site, False),
+        (4.20, voice, False),  # Just inside the two-second validity period.
+        (4.34, logical, True),  # A bad update must not reset the addressing mode.
+        (4.48, voice, False),  # Expired, in the next owning window.
+        (8.10, voice, False),  # Expired even when the site is outside the FFT window.
+        (8.24, logical, False),
+        (8.38, voice, False),
+    ):
+        first = round(second * 48_000)
+        burst = narrow_voice.cac([message], 2400, damage=damage)
+        iq[first : first + burst.size] = burst
+    return iq
+
+
+def test_nxdn_replay_preserves_addressing_across_windows(tmp_path):
+    iq = _nxdn_window_iq()
+
+    def read(samples):
+        return decode_channel(
+            _cut(tmp_path), 440_000_000, samples, "nxdn-data", work=tmp_path
+        ).messages
+
+    rows = read(iq)
+    directs = [row for row in rows if row["decoded"].get("outbound_frequency_number") == 291]
+    assert len(directs) == 1, "replay lost the checked NXDN site context at the window boundary"
+    (direct,) = directs
+    assert direct["passed"] and direct["check"] == "LICH parity and CAC CRC16"
+    assert direct["decoded"]["inbound_frequency_number"] == 510
+    assert "channel" not in direct["decoded"]
+    # The burst has 800 leading samples and a 360-sample sync/LICH prefix.
+    assert abs(direct["sample_offset"] - (201_600 + 800 + 360)) <= 20
+    assert (
+        round((utc(direct["utc"]) - _cut(tmp_path).start).total_seconds() * 48_000)
+        == direct["sample_offset"]
+    )
+    assert [row["decoded"]["type"] for row in rows] == [
+        "SITE_INFO",
+        "VCALL_ASSGN",
+        "SITE_INFO",
+        "VCALL_ASSGN",
+    ]
+    assert rows[-1]["decoded"]["channel"] == 0x201
+    assert "outbound_frequency_number" not in rows[-1]["decoded"]
+    assert not read(np.random.default_rng(42).permutation(iq))
+
+
 def test_nxdn_only_checked_clear_short_text():
     def read(prefix, *, damage=False, protected=False):
         payload = prefix + b"DEMO TEXT"

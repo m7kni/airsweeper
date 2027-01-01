@@ -2,7 +2,13 @@
 
 from airsweeper import listen_store
 from airsweeper.listen import decode_channel
-from tests.test_listen_clear_signalling import _cut, _dpmr_boundaries_iq, _m17_iq, _p25_phase_one_iq
+from tests.test_listen_clear_signalling import (
+    _cut,
+    _dpmr_boundaries_iq,
+    _m17_iq,
+    _nxdn_window_iq,
+    _p25_phase_one_iq,
+)
 
 
 def test_save_checked_clear_signalling(tmp_path):
@@ -39,3 +45,23 @@ def test_save_checked_clear_signalling(tmp_path):
             FROM positions JOIN messages ON messages.id=positions.message WHERE format='m17'"""
         ).fetchall()
         assert tuple(position) == ("m17", "LSF CRC16", 1, 250.5, 36.5, 299)
+
+
+def test_save_checked_nxdn_across_windows(tmp_path):
+    cut = _cut(tmp_path, "nxdn-data")
+    batch = decode_channel(cut, 440_000_000, _nxdn_window_iq(), "nxdn-data", work=tmp_path)
+    with listen_store.run(tmp_path / "listen.db", {}) as store:
+        listen_store.save_batch(store, tmp_path, cut.recording(), "nxdn-data", vars(batch))
+        db, _ = store
+        rows = db.execute(
+            """SELECT json_extract(fields,'$.decoded.channel'),
+            json_extract(fields,'$.decoded.outbound_frequency_number'),
+            json_extract(fields,'$.decoded.inbound_frequency_number'),
+            check_kind, passed, json_extract(fields,'$.sample_offset')
+            FROM messages WHERE protocol='nxdn-data' AND frame_type='VCALL_ASSGN' ORDER BY utc"""
+        ).fetchall()
+        assert [tuple(row)[:-1] for row in rows] == [
+            (None, 291, 510, "LICH parity and CAC CRC16", 1),
+            (0x201, None, None, "LICH parity and CAC CRC16", 1),
+        ], "saved NXDN assignment lost checked site context at the replay window boundary"
+        assert abs(rows[0][-1] - 202_760) <= 20
