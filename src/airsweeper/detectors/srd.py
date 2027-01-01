@@ -1982,25 +1982,33 @@ class CheckedFsk:
         return 10000 <= candidate.width_hz <= 150000 and candidate.on_air_s >= 0.008
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
+        for _, evidence in self.timed_checks(subject):
+            yield evidence
+
+    def timed_checks(self, subject: Channel) -> Iterator[tuple[float, Evidence]]:
+        """Yield checked evidence with its onset on the recording clock."""
         for mode, baud in fsk_checks.RATES.items():
-            for piece in subject.pieces:
+            for piece, span in zip(subject.pieces, subject.times, strict=True):
                 hit = next(fsk_checks.frames(subject.iq[piece], subject.rate_hz, mode), None)
                 if hit:
-                    _, frame = hit
-                    yield Evidence(
-                        mode,
-                        fsk_checks.certainty(mode),
-                        0.95,
-                        {
-                            "symbol_rate": baud,
-                            "frame_bits": frame.size_bits,
-                            "sync": frame.sync,
-                            "check": frame.check,
-                        },
-                        content=(frame.body,),
-                        covers=(subject.candidate.low_hz, subject.candidate.high_hz)
-                        if mode == "fsk-9600-crc8"
-                        else None,
+                    delay, frame = hit
+                    yield (
+                        span.start + delay,
+                        Evidence(
+                            mode,
+                            fsk_checks.certainty(mode),
+                            0.95,
+                            {
+                                "symbol_rate": baud,
+                                "frame_bits": frame.size_bits,
+                                "sync": frame.sync,
+                                "check": frame.check,
+                            },
+                            content=(frame.body,),
+                            covers=(subject.candidate.low_hz, subject.candidate.high_hz)
+                            if mode == "fsk-9600-crc8"
+                            else None,
+                        ),
                     )
                     break
 
@@ -2164,22 +2172,36 @@ class SplitShortRange:
                     break
 
     @staticmethod
+    def _shared_spans(first: Sequence[Span], second: Sequence[Span]) -> Iterator[Span]:
+        """Intervals in which both lobes are on air."""
+        i = j = 0
+        while i < len(first) and j < len(second):
+            a, b = first[i], second[j]
+            start, stop = max(a.start, b.start), min(a.stop, b.stop)
+            if start < stop:
+                yield Span(start, stop)
+            if a.stop < b.stop:
+                i += 1
+            else:
+                j += 1
+
+    @staticmethod
     def _joined(candidates: Sequence[Candidate]) -> Iterator[tuple[Candidate, bool, int]]:
         """Neighbours that are on air at the same times, as one candidate."""
         for first, second in itertools.combinations(sorted(candidates, key=lambda c: c.low_hz), 2):
             low, high = first.low_hz, max(first.high_hz, second.high_hz)
             if not 22_000 <= high - low <= 260_000 or second.low_hz - first.high_hz > GAP_HZ:
                 continue
+            paired = tuple(SplitShortRange._shared_spans(first.spans[:50], second.spans[:50]))
+            shared = sum(s.seconds for s in paired)
+            if not paired or shared < 0.5 * min(first.on_air_s, second.on_air_s):
+                continue
             if any(
                 min(c.high_hz, high) - max(c.low_hz, low) > 0.85 * (high - low)
-                and overlap_s(c.spans, first.spans)
-                and overlap_s(c.spans, second.spans)
+                and overlap_s(c.spans, paired)
                 for c in candidates
             ):
-                continue  # the search found it whole, not just in other bursts
-            shared = overlap_s(first.spans[:50], second.spans[:50])
-            if shared < 0.5 * min(first.on_air_s, second.on_air_s):
-                continue
+                continue  # the search found it whole during a shared burst
             strong = max(first, second, key=lambda c: c.snr_db)
             # A generic FSK measurement can bridge a narrow dip between
             # two similar lobes. A thin side lobe needs a known frame.

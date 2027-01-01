@@ -1,15 +1,19 @@
 """Synthetic checked packets through sweep, listen and packet discovery."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from scipy import signal
 
 from airsweeper import listen_devices, listen_fields
 from airsweeper.detectors.srd import SplitShortRange
-from airsweeper.model import Candidate, Certainty, Span, overlap_s
+from airsweeper.examine import Examiner
+from airsweeper.model import Candidate, Certainty, Evidence, Finding, Span, overlap_s
+from airsweeper.sigmf import Reader
 from airsweeper.synth import generators
 from airsweeper.synth.fsk_checks import RATE, packet
-from airsweeper.synth.scene import Placement
+from airsweeper.synth.scene import Placement, write_scene
 from tests.harness import analyse, assert_named, evidence, one
 
 CASES = [
@@ -93,6 +97,30 @@ def test_same_checked_fsk_packet_is_not_listed_twice(focused):
     assert [r for r in rows if r.named.type == mode and not r.inside] == [hit], (
         "same checked FSK packet listed twice"
     )
+    assert not any(f.evidence and f.evidence.content for r in rows for f in r.findings)
+
+
+@pytest.mark.parametrize(
+    ("onset", "word", "independent", "hidden"),
+    [
+        (0.12, "01", False, {1}),
+        (0.16, "01", False, set()),  # a repeat with the same word
+        (0.12, "02", False, set()),  # a different frame
+        (0.12, "01", True, set()),  # independent checked evidence on the same patch
+    ],
+)
+def test_paired_fsk_neighbours_keep_distinct_proof(tmp_path, onset, word, independent, hidden):
+    recovered = Candidate(0, -40_000, 40_000, 0, 17, -30, 0.2, (Span(0.1, 0.2),), "detector")
+    survey = replace(recovered, id=1, spans=(Span(0.11, 0.19),), origin="burst")
+    paired = Evidence("fsk-9600-crc8", Certainty.DECODED)
+    findings = {0: [Finding("srd-split", 1, paired)], 1: [Finding("fsk-checks", 1, paired)]}
+    if independent:
+        findings[1].append(Finding("dmr-short-lc", 1, Evidence("dmr-short-lc", Certainty.DECODED)))
+    meta = write_scene(tmp_path, "scene", np.zeros(1000, np.complex64), 0, RATE)
+    with Reader(tmp_path, meta) as reader:
+        examiner = Examiner(reader, only=[])
+        checks = {0: (0.12, ("01",)), 1: (onset, (word,))}
+        assert examiner._paired_duplicates([recovered, survey], findings, checks, set()) == hidden
 
 
 @pytest.mark.parametrize("coincident", [False, True], ids=["separate", "shared"])
