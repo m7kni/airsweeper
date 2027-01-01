@@ -1,16 +1,90 @@
-"""Checked words from a weak POCSAG batch, without inferring a page."""
+"""Checked POCSAG-512 batch words and pages with an intact ending."""
+
+import re
 
 import numpy as np
 from scipy import ndimage, signal
 
 NAME = "pocsag-512-batch"
-VERSION = 2
+VERSION = 3
 MODES = (NAME,)
 COUNTED_MODES = frozenset(MODES)
 
 
+def assemble_words(words: list[dict], *, sync_errors: int) -> list[dict]:
+    """Replay one admitted batch's indexed raw words without IQ or guessing missing words.
+
+    A page needs a contiguous exact address, optional data and a checked ending.
+    Its provenance includes the ending word, even if it also starts another page.
+    """
+    from airsweeper.detectors.paging import _repair, pocsag_idle_slots
+    from airsweeper.listen_paging import _body
+
+    if type(sync_errors) is not int or sync_errors not in (0, 1) or not 1 <= len(words) <= 16:
+        return []
+    by_slot: dict[int, int] = {}
+    for item in words:
+        if not isinstance(item, dict):
+            return []
+        slot, value = item.get("index"), item.get("word_hex")
+        if (
+            type(slot) is not int
+            or not 0 <= slot < 16
+            or slot in by_slot
+            or not isinstance(value, str)
+            or not re.fullmatch(r"[0-9a-fA-F]{8}", value)
+        ):
+            return []
+        by_slot[slot] = int(value, 16)
+    raw = np.array(list(by_slot.values()), dtype=">u4")
+    bits = np.unpackbits(raw.view("u1")).reshape(-1, 32)
+    fixed, valid = _repair(bits)
+    valid &= (bits == fixed).all(axis=1)
+    checked = {
+        slot: value for (slot, value), exact in zip(by_slot.items(), valid, strict=True) if exact
+    }
+    if len(checked) < 4 + sync_errors or len(set(checked.values())) < 2:
+        return []
+    slots = [checked.get(i) for i in range(16)]
+    idle = pocsag_idle_slots(slots)
+    pages = []
+    start = None
+    body: list[int] = []
+    for slot, word in enumerate(slots):
+        if word is None:
+            start = None
+        elif word >> 31:
+            if start is not None:
+                body.append((word >> 11) & 0xFFFFF)
+        else:
+            if start is not None:
+                address = checked[start]
+                function = (address >> 11) & 3
+                hex_words = [f"{checked[i]:08x}" for i in range(start, slot + 1)]
+                pages.append(
+                    {
+                        "speed": 512,
+                        "address": (address >> 13) * 8 + start // 2,
+                        "function": function,
+                        "type": ("Alpha" if function else "Numeric") if body else None,
+                        "text": _body(body, function),
+                        "address_corrected": False,
+                        "corrected_words": 0,
+                        "corrected_bits": 0,
+                        "words": [
+                            {"index": i, "word_hex": value}
+                            for i, value in enumerate(hex_words, start)
+                        ],
+                        "frame_hex": "".join(hex_words),
+                    }
+                )
+            start = None if slot in idle else slot
+            body = []
+    return pages
+
+
 def read(iq, rate, mode):
-    """ITU-R M.584. Preserve only uncorrected words and their places in one batch."""
+    """ITU-R M.584. Retain indexed exact batch words and any complete pages."""
     yield from _batches(iq, rate, mode)
 
 
@@ -84,22 +158,19 @@ def _batches(iq, rate, mode, counts=None):
             if min(power[abs(freq - f) <= 1500].sum() for f in (-3800, 3800)) < 0.02 * power.sum():
                 continue
             claimed.append(at)
-            events.append(
-                (
-                    first / rate + at / fs,
-                    "BCH and even parity",
-                    {
-                        "type": "batch",
-                        "speed": 512,
-                        "sync_errors": errors,
-                        "valid_words": n,
-                        "words": [
-                            {"index": int(k), "word_hex": f"{int(words[k]):08x}"}
-                            for k in np.flatnonzero(valid)
-                        ],
-                    },
-                )
-            )
+            indexed_words = [
+                {"index": int(k), "word_hex": f"{int(words[k]):08x}"} for k in np.flatnonzero(valid)
+            ]
+            batch = {
+                "type": "batch",
+                "speed": 512,
+                "sync_errors": errors,
+                "valid_words": n,
+                "words": indexed_words,
+            }
+            if pages := assemble_words(indexed_words, sync_errors=errors):
+                batch["pages"] = pages
+            events.append((first / rate + at / fs, "BCH and even parity", batch))
         for event in sorted(events):
             if event[0] - previous >= 1 / 512:
                 previous = event[0]
