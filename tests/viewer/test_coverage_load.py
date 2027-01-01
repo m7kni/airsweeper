@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from time import perf_counter
 from typing import Any
 from uuid import UUID
 
@@ -411,12 +412,15 @@ def test_ranking_thousands_of_vectors(world, browser, monkeypatch):
             model,
         )
         # On a real copy nearly every event is a frame, so the planner expects few passages.
-        pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
+        started = perf_counter()
+        frames = pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
                 decoder_id,kind,checked,frame_type)
             SELECT t,freq_hz,left(k,32)::uuid,decode(k,'hex'),recording_id,protocol_id,decoder_id,'frame',checked,'busy'
             FROM (SELECT e.* FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
                     WHERE r.radio='EX-Receiver-2' LIMIT 1) original,
                 (SELECT encode(sha256(int8send(n)),'hex') k FROM generate_series(1,600000) n) keys""")
+        print(f"Ranking fixture: {frames.rowcount} frames in {perf_counter() - started:.2f}s")
+        assert frames.rowcount == 600_000
         pg.execute(
             "ANALYZE radio.hot_event,radio.frame,radio.archived_fact,radio.embedding,viewer_derived.coverage_passage"
         )
