@@ -228,10 +228,12 @@ function detail(ctx, book) {
   const play = button("Play all calls", () => document.dispatchEvent(new CustomEvent("viewer:play", {
     cancelable: true, detail: { calls },
   })), { ...small, icon: "play", disabled: !calls.length });
+  const map = anchor("View on Map", link("map", { filters: { collection: book.id, view: current[1] } }),
+    { cls: "btn small", icon: "map" });
   return h("section", { class: "collection" },
     h("div", { class: "head" }, h("h2", {}, book.name),
       h("div", { class: "acts" }, book.writable && button("Rename", rename, small), button("Share link", () => share(book), small),
-        book.writable && book.items.length > 1 && button("Sort collection", () => sortBook(book), small), play,
+        book.writable && book.items.length > 1 && button("Sort collection", () => sortBook(book), small), play, map,
         [["JSON", "json"], ["Markdown", "md"], ["ZIP", "zip"]].map(([label, format]) =>
           anchor(`Export ${label}`, `/api/v1/collections/${book.id}/export?format=${format}`, { cls: "btn small", icon: "down" })))),
     tabs("Show receptions", views.map((view) =>

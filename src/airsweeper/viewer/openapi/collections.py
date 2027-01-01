@@ -160,4 +160,11 @@ OPERATIONS = {
     "POST /collections/{id}": op(_REPLY, body=obj(**_BOOK, revision=UUID), responses=_OLD),
     "DELETE /collections/{id}": op(_REPLY, body=obj(revision=UUID), responses=_OLD),
     "GET /collections/{id}/export": _EXPORT,
+    "GET /collections/{id}/positions": op(
+        obj(name=S, points=arr(ref("PositionPoint")), gap_seconds=I),
+        query={"view": enum("verified", "unverified", "no-verdict", "unlinked")},
+        description="Checked, clear positions for exact saved receptions in the collection. "
+        "Omit view for all saved items. Catalogue entries, unavailable receptions and "
+        "protected positions are not included.",
+    ),
 }
