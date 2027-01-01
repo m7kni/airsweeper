@@ -419,7 +419,7 @@ async def _written(conn: AsyncConnection, match: Match) -> None:
             term.edits[kind] = _EDITED.format(f" AND d.kind='{kind}' AND {condition}")
 
 
-def _name_aliases(subject: str) -> list[str]:
+def name_aliases(subject: str) -> list[str]:
     """Every channel subject spelling to read, canonical first; other identities stay as written."""
     try:
         who = ids.Identity.parse(subject)
@@ -449,7 +449,7 @@ async def names(conn: AsyncConnection, only: list[str] | None = None) -> dict[st
     if only is None:
         rows = await conn.execute("SELECT identity,name FROM viewer.name ORDER BY at,identity")
     else:
-        wanted = sorted({one for subject in only for one in _name_aliases(subject)})
+        wanted = sorted({one for subject in only for one in name_aliases(subject)})
         if not wanted:
             return {}
         rows = await conn.execute(
@@ -463,7 +463,7 @@ async def names(conn: AsyncConnection, only: list[str] | None = None) -> dict[st
         except Problem:
             continue  # what is stored there is not checked by the database
         # Channel subjects hold the protocol in the network slot, as in channel:<protocol>:<hz>.
-        found[_name_aliases(text)[0]] = name
+        found[name_aliases(text)[0]] = name
     return found
 
 

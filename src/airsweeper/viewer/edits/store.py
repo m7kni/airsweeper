@@ -299,6 +299,68 @@ class Left:
     current: Any
 
 
+def _channel_name_aliases(subject: str) -> list[str]:
+    """Every stored spelling of a channel name subject, canonical first."""
+    # Imported here because match reads refresh, which reads this store.
+    from airsweeper.viewer.query.match import name_aliases
+
+    return name_aliases(subject)
+
+
+async def _write_channel_name(
+    conn: AsyncConnection,
+    seq: int,
+    edit: Edit,
+    expect: Mapping[int | None, Any],
+    aliases: list[str],
+) -> dict[int | None, Left]:
+    """Write one logical channel name, removing every other protocol spelling of the tuning."""
+    if any(item is not None for item in expect):
+        raise Problem("bad_items", "This kind of change does not fit what it is made on.")
+    if not expect:
+        return {}
+    was = expect[None]
+    row = await (
+        await conn.execute(
+            """SELECT e.value,
+                (SELECT n.name FROM viewer.name n WHERE n.identity=ANY(%s)
+                    ORDER BY n.at DESC,n.identity DESC LIMIT 1)
+            FROM (VALUES (1)) one
+            LEFT JOIN viewer.edit e ON e.kind='name' AND e.subject=%s
+                AND e.source=%s AND e.item IS NULL""",
+            (aliases, edit.subject, edit.source),
+        )
+    ).fetchone()
+    exact, current = row if row else (None, None)
+    if exact != edit.value and exact != was:
+        return {None: Left(LATER, exact)}
+    before = None if current is None else Jsonb(current)
+    after = None if edit.value is None else Jsonb(edit.value)
+    result = "unchanged" if current == edit.value else "done"
+    await conn.execute(
+        """INSERT INTO viewer.change(change_set,kind,subject,source,item,before,after,result)
+        VALUES (%(set)s,'name',%(subject)s,%(source)s,NULL,%(before)s::jsonb,
+            %(after)s::jsonb,%(result)s)
+        ON CONFLICT DO NOTHING""",
+        {
+            "set": seq,
+            "subject": edit.subject,
+            "source": edit.source,
+            "before": before,
+            "after": after,
+            "result": result,
+        },
+    )
+    await conn.execute("DELETE FROM viewer.edit WHERE kind='name' AND subject=ANY(%s)", (aliases,))
+    if edit.value is not None:
+        await conn.execute(
+            """INSERT INTO viewer.edit(kind,subject,source,item,value)
+            VALUES ('name',%s,%s,NULL,%s)""",
+            (edit.subject, edit.source, after),
+        )
+    return {}
+
+
 async def write(
     conn: AsyncConnection,
     seq: int,
@@ -321,6 +383,10 @@ async def write(
         exists = await conn.execute("SELECT 1 FROM viewer.tag WHERE id::text=%s", (edit.subject,))
         if not await exists.fetchone():
             return {item: Left("The tag was merged or deleted.", None) for item in expect}
+    if edit.kind == "name":
+        aliases = _channel_name_aliases(edit.subject)
+        if len(aliases) > 1:
+            return await _write_channel_name(conn, seq, edit, expect, aliases)
     values = {
         "set": seq,
         "kind": edit.kind,

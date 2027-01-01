@@ -1369,6 +1369,96 @@ def test_channel_names_follow_protocol_aliases(world: World, client: TestClient)
     assert summary[452_025_000, "NXDN"]["channel_name"] == "Example Legacy NXDN"
 
 
+def test_channel_name_edits_reconcile_protocol_aliases(world: World, client: TestClient) -> None:
+    made = Recording("ex-alias-names", "EX-Receiver-1", calls.SIX, 452_000_000)
+    for mode, channel, second, source, talkgroup, name in (
+        ("nxdn96", 2, 10, "EX-ND1", "EX-NG1", "ex-nd1.mp3"),
+        ("nxdn96", 3, 30, "EX-ND2", "EX-NG2", "ex-nd2.mp3"),
+    ):
+        made.add(
+            "calls",
+            mode,
+            second,
+            channel,
+            slot=1,
+            code="CC 1",
+            talkgroup=talkgroup,
+            group=True,
+            source=source,
+            seconds=4,
+            status="audio",
+            file=name,
+        )
+    load(world, made)
+    group(world)
+    catch_up(world)
+    found = keys(world)
+    main, other = found["ex-nd1.mp3"], found["ex-nd2.mp3"]
+    alias = "channel:nxdn96:452025000"
+    canonical = "channel:nxdn:452025000"
+    untouched = "channel:nxdn96:452037500"
+
+    def names() -> list[tuple[str, str]]:
+        return world.pg.execute(
+            "SELECT identity,name FROM viewer.name WHERE identity LIKE 'channel:%' ORDER BY identity"
+        ).fetchall()
+
+    def shown(key: str) -> tuple[str | None, str | None, str | None]:
+        search = {row["key"]: row for row in in_search(client)}[key]["channel_name"]
+        detail = ask(client, key)
+        timeline = {
+            row["key"]: row
+            for row in client.get("/api/v1/trunked/items", params={"view": "timeline"}).json()[
+                "items"
+            ]
+        }
+        return search, detail["channel_name"], timeline[key]["channel_name"]
+
+    change(client, "name", "Example Legacy NXDN", subject=alias)
+    change(client, "name", "Example Other", subject=untouched)
+    adopted = change(client, "name", "Example Canonical NXDN", subject=canonical)
+    assert names() == [
+        (canonical, "Example Canonical NXDN"),
+        (untouched, "Example Other"),
+    ]
+    assert shown(main) == ("Example Canonical NXDN",) * 3
+    assert shown(other) == ("Example Other",) * 3
+
+    def undo(made: dict[str, Any]) -> None:
+        reply = client.post(f"/api/v1/changes/{made['id']}/undo", json={})
+        assert reply.status_code == 200, reply.text
+
+    def redo(made: dict[str, Any]) -> None:
+        reply = client.post(f"/api/v1/changes/{made['id']}/redo", json={})
+        assert reply.status_code == 200, reply.text
+
+    undo(adopted)
+    assert names() == [
+        (canonical, "Example Legacy NXDN"),
+        (untouched, "Example Other"),
+    ]
+    assert shown(main) == ("Example Legacy NXDN",) * 3
+    redo(adopted)
+    assert names() == [
+        (canonical, "Example Canonical NXDN"),
+        (untouched, "Example Other"),
+    ]
+
+    cleared = change(client, "name", None, subject=canonical, was="Example Canonical NXDN")
+    assert names() == [(untouched, "Example Other")]
+    assert shown(main) == (None, None, None)
+    assert shown(other) == ("Example Other",) * 3
+    undo(cleared)
+    assert names() == [
+        (canonical, "Example Canonical NXDN"),
+        (untouched, "Example Other"),
+    ]
+    assert shown(main) == ("Example Canonical NXDN",) * 3
+    redo(cleared)
+    assert names() == [(untouched, "Example Other")]
+    assert shown(main) == (None, None, None)
+
+
 def test_channel_directory_returns_observed_tunings(world: World, client: TestClient) -> None:
     made = Recording("ex-tunings", "EX-Receiver-1", calls.SIX, 452_000_000)
     made.add("calls", "dmr", 1, frequency_hz=452_000_000, seconds=1, status="ok")
