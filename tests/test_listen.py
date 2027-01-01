@@ -550,6 +550,86 @@ def test_checked_positions_only():
         assert not list(checked(mode, "GPS: (0, 0);"))
 
 
+@pytest.mark.parametrize("mode", ["dstar", "m17"])
+def test_checked_voice_motion_saved(tmp_path, monkeypatch, mode):
+    from contextlib import closing
+
+    from airsweeper.synth.dstar import channel as dstar_channel
+    from airsweeper.synth.hdlc import fcs
+
+    if mode == "dstar":
+        # D-PRS GPS-A: APRS course/knots and altitude in feet.
+        def dprs(info):
+            body = b"TEST1>APRS:" + info + b"\r"
+            return f"$$CRC{int.from_bytes(fcs(body), 'little'):04X},".encode() + body
+
+        report = dprs(b"!0000.00N/00000.00E>090/010/A=001000")
+        absent = dprs(b"!0000.60N/00000.00E>")
+        damaged = absent.replace(b"00.60N", b"01.20N")
+        good, missing, bad = ("DATA: " + s.decode().strip() for s in (report, absent, damaged))
+        iq = dstar_channel(sentence=report)
+        expected = (304.8, 18.52, 90)
+        format_ = "dstar-dprs"
+    else:
+        # M17 2.2 GNSS META: valid altitude and velocity; 979 half metres
+        # above -500 m and zero speed/course. The second fix has position only.
+        def link(meta):
+            bits = np.r_[f.m17_setup()[:96], f.bits_of(0x25, 16), f.hex_bits(meta)]
+            return np.r_[bits, f.bits_of(f.crc(bits, 0x5935, 16, 0xFFFF), 16)]
+
+        setup = link("00e00000000000000003d3000000")
+        absent = link("0080000100000000000000000000")
+        damaged = absent.copy()
+        damaged[140] ^= 1
+        good, missing, bad = (
+            "LSF: " + "".join(f"[{n:02X}]" for n in np.packbits(bits))
+            for bits in (setup, absent, damaged)
+        )
+        with monkeypatch.context() as synth:
+            synth.setattr(f, "m17_setup", lambda: setup)
+            iq = f.make_m17(np.random.default_rng(5), 1.3)
+        expected = (-10.5, 0, 0)
+        format_ = "m17"
+
+    # Stand in only for the optional external binary. Real sync, checked log
+    # parsing, native timing and the CLI's position writer still run.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    log = f"{good}\n{good}\n{missing}\n{missing}\n{bad}"
+    _tool(tmp_path, "dsd-fme", f"from pathlib import Path\nPath('events').touch()\nprint({log!r})")
+    _tool(tmp_path, "ffmpeg", "raise SystemExit(3)")  # This fixture produces no audio.
+    write_scene(tmp_path / "recordings", "invented", iq, HZ, RATE)
+    path = tmp_path / "out" / "listen.db"
+    args = ["listen", "440", "--mode", mode, "--data", str(tmp_path), "--database", str(path)]
+    previous = None
+    if mode == "m17":
+        from airsweeper import listen
+
+        # Old explicit M17 runs had no reader revision. A later save must
+        # replace the old checkpoint, not keep a position lacking motion.
+        with monkeypatch.context() as legacy:
+            legacy.setattr(listen, "_reader_revision", lambda _: None)
+            assert cli.main([*args, "--save-data"]) == 0
+        with closing(sqlite3.connect(path)) as db:
+            (previous,) = db.execute("SELECT key FROM progress").fetchone()
+
+    for extra in (["--save-data"], [], ["--save-data"]):
+        assert cli.main([*args, *extra]) == 0
+        with closing(sqlite3.connect(path)) as db:
+            matched, estimated = db.execute(
+                """SELECT p.altitude,p.speed,p.course,m.fields,m.passed,p.format
+                FROM positions p JOIN messages m ON p.message=m.id ORDER BY p.latitude"""
+            ).fetchall()
+            ((current,),) = db.execute("SELECT key FROM progress").fetchall()
+        assert matched[:3] == pytest.approx(expected), "missing checked voice position motion"
+        assert current != previous
+        assert matched[4:] == estimated[4:] == (1, format_)
+        assert "time_window_s" not in json.loads(matched[3])
+        assert estimated[:3] == (None, None, None)
+        fields = json.loads(estimated[3])
+        assert fields["time_basis"] == "range" and fields["time_window_s"] > 0
+
+
 def test_aprs_cli(tmp_path):
     iq = mix([Placement(generators()["aprs"], HZ, 30)], HZ, RATE, 12, np.random.default_rng(1))
     write_scene(tmp_path / "recordings", "a", iq, HZ, RATE)
