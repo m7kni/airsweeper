@@ -10,7 +10,7 @@ from importlib.resources import files
 import numpy as np
 import pytest
 
-from airsweeper import cli, listen_store
+from airsweeper import cli, listen_conversations, listen_store
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
 
@@ -155,6 +155,66 @@ def test_import_and_query(tmp_path):
     with out.open() as f:
         assert [r["text"] for r in csv.DictReader(f)] == ["synthetic"]
     assert cli.main(args) == 1
+
+
+def test_query_calls_overlays_publication_without_mutating_fields(tmp_path):
+    path = tmp_path / "listen.db"
+    clear = {
+        "mode": "dmr",
+        "frequency_hz": 440000000,
+        "seconds": 2,
+        "source": "left",
+        "recording": "take0",
+        "receiver": "receiver0",
+        "utc": "2026-01-01T00:00:00.000Z",
+        "slot": 1,
+        "event_index": 0,
+        "encrypted": False,
+        "status": "audio",
+        "file": "placeholder.mp3",
+    }
+    encrypted = {
+        **clear,
+        "recording": "take1",
+        "receiver": "receiver1",
+        "utc": "2026-01-01T00:00:00.010Z",
+        "encrypted": True,
+        "status": "encrypted-skip",
+        "file": "",
+    }
+    alone = {
+        **clear,
+        "frequency_hz": 440020000,
+        "recording": "take2",
+        "receiver": "receiver2",
+        "file": "alone.mp3",
+    }
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.write(db, run, tmp_path, [("calls", row) for row in (clear, encrypted, alone)])
+        listen_conversations.rebuild(db)
+    out = tmp_path / "calls.jsonl"
+    assert (
+        cli.main(
+            ["listen", "query", "--kind", "calls", "--database", str(path), "--output", str(out)]
+        )
+        == 0
+    )
+    rows = {row["receiver"]: row for row in map(json.loads, out.read_text().splitlines())}
+    assert rows["receiver0"]["encrypted"] is True
+    assert rows["receiver0"]["status"] == "encrypted-skip"
+    assert "file" not in rows["receiver0"] and "mp3" not in rows["receiver0"]
+    assert rows["receiver2"]["encrypted"] is False
+    assert rows["receiver2"]["status"] == "audio"
+    assert rows["receiver2"]["file"] == "alone.mp3"
+    with closing(sqlite3.connect(path)) as db:
+        (stored,) = db.execute(
+            """SELECT c.fields FROM calls c JOIN recordings r ON r.id=c.recording
+            WHERE r.radio='receiver0'"""
+        ).fetchone()
+    assert json.loads(stored) == {
+        **clear,
+        "parties": [{"scheme": "dmr-radio", "role": "sender", "value": "left"}],
+    }
 
 
 @pytest.mark.parametrize(

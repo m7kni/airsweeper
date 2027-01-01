@@ -68,7 +68,7 @@ def test_receiver_catalogue(tmp_path):
         assert listen_conversations.rebuild(db)["copies"] == 1
         assert [
             tuple(r) for r in db.execute("SELECT encrypted,mp3 IS NULL FROM calls ORDER BY utc")
-        ] == [(1, 1), (1, 1), (0, 0)]
+        ] == [(1, 0), (1, 1), (0, 0)]
         put(db, run, tmp_path, [dict(rows[0], seconds=1)])
         listen_conversations.rebuild(db)
         assert membership(db) == fresh(tmp_path / "short", [*rows, dict(rows[0], seconds=1)])
@@ -81,7 +81,9 @@ def test_receiver_catalogue(tmp_path):
         put(db, run, tmp_path, [replacement])
         listen_conversations.rebuild(db)
         assert membership(db) == fresh(tmp_path / "again", [*rows[::2], replacement])
-        assert db.execute("SELECT mp3 FROM calls WHERE id=1").fetchone()[0] is None
+        assert db.execute("SELECT mp3 FROM calls WHERE id=1").fetchone()[0] == str(
+            tmp_path / "placeholder.mp3"
+        )
 
 
 def test_random_catalogues(tmp_path):
@@ -152,10 +154,11 @@ def test_receiver_cli(tmp_path, marked):
         assert records[0][0] == records[1][0] == records[2][0] != records[3][0]
         for i, (_, encrypted, name, fields) in enumerate(records):
             expected = marked and i != 3
+            stored = json.loads(fields)
             assert bool(encrypted) == expected
-            assert (name is None) == expected
-            assert json.loads(fields)["encrypted"] is expected
-            assert bool(json.loads(fields).get("file")) != expected
+            assert (name is None) == (marked and i == 1)
+            assert stored["encrypted"] is (marked and i == 1)
+            assert bool(stored.get("file")) == (i != 1 or not marked)
         assert original.exists()
 
 
@@ -171,7 +174,7 @@ def test_tuning_time(tmp_path, ms, linked):
         assert listen_conversations.rebuild(db)["copies"] == 1 + linked
         assert tuple(
             db.execute("SELECT encrypted,mp3 IS NULL FROM calls WHERE id=1").fetchone()
-        ) == (linked, linked)
+        ) == (linked, False)
 
 
 @pytest.mark.parametrize(
@@ -230,11 +233,14 @@ def test_receiver_observations(tmp_path, reuse):
         db.execute("DELETE FROM calls WHERE id=1")
         listen_conversations.rebuild(db)
         assert observed() == [(2, 0, 1, 0)]
-        # Replaying the original clear observation cannot undo prior withholding.
+        # The clear observation is restored once the encrypted copy is gone.
         put(db, run, tmp_path, [reading(1, 10, 1)])
         listen_conversations.rebuild(db)
         assert observed() == [(2, 0, 1, 0)]
-        assert tuple(db.execute("SELECT encrypted,mp3 FROM calls").fetchone()) == (1, None)
+        assert tuple(db.execute("SELECT encrypted,mp3 FROM calls").fetchone()) == (
+            0,
+            str(tmp_path / "placeholder.mp3"),
+        )
         if reuse:
             db.execute("DELETE FROM calls")
             assert observed() == []
@@ -318,7 +324,7 @@ def test_receiver_playback(tmp_path, played):
         before = membership(db), decisions(db)
         assert db.execute("""SELECT m.copy_of,c.mp3 FROM conversation_members m
             JOIN calls c ON c.id=m.call ORDER BY m.ordinal""").fetchall() == [
-            (None, None),
+            (None, str(tmp_path / "first.mp3")),
             (1, str(tmp_path / "second.mp3")),
         ]
     output = tmp_path / "joined.mp3"
@@ -337,10 +343,12 @@ def test_receiver_playback(tmp_path, played):
         )
         == 0
     )
-    assert played == [str(tmp_path / "second.mp3")]
+    assert played == [str(tmp_path / "first.mp3")]
     with closing(sqlite3.connect(path)) as db:
         assert (membership(db), decisions(db)) == before
-        assert db.execute("SELECT mp3 FROM calls WHERE id=1").fetchone() == (None,)
+        assert db.execute("SELECT mp3 FROM calls WHERE id=1").fetchone() == (
+            str(tmp_path / "first.mp3"),
+        )
 
 
 @pytest.mark.parametrize(
@@ -421,7 +429,7 @@ def test_random_playback(tmp_path, played):
             assert played == []
         else:
             assert cli.main(args) == 0
-            assert played == [str(tmp_path / rows[early if state else 0]["file"])]
+            assert played == [str(tmp_path / rows[0]["file"])]
 
 
 @pytest.mark.parametrize("reverse", [False, True])
