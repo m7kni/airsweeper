@@ -1,9 +1,13 @@
-"""Invented aviation bursts through the harvest packet boundary; no radio or database."""
+"""Invented aviation bursts through the harvest packet and CLI boundaries."""
 
 import json
+import sqlite3
+from contextlib import closing
 
+import numpy as np
 import pytest
 
+from airsweeper import cli
 from airsweeper.channel import Channel
 from airsweeper.harvest import events
 from airsweeper.model import Candidate, Span
@@ -11,6 +15,7 @@ from airsweeper.sigmf import Meta
 from airsweeper.synth import acars, vdlreader
 from airsweeper.synth.aviation import _odd_parity, _reflected_crc
 from airsweeper.synth.offline_decoders import arinc622
+from airsweeper.synth.scene import write_scene
 from tests.test_listen import _tool
 
 # Ground station address (type 4) and invented aircraft address 00012D (type 1).
@@ -190,3 +195,58 @@ def test_application_rejection_keeps_link_check(tmp_path, monkeypatch, damage):
     assert "application" not in row["decoded"] and "DISCARD" not in json.dumps(row)
     if damage == "protected-ohma":
         assert "text" not in row["decoded"] and "frame_hex" not in row["decoded"]
+
+
+def test_miam_keeps_structure_not_file_body(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(tmp_path / "missing"))
+    text = "#T2BT-3!!!!!|TEST"
+    core = {"version": 2, "pdu_type": 0, "data": {"msg_num": 3, "message": {"text": "TEST"}}}
+    _helper(tmp_path, "H1", text, {"miam": {"single_transfer": {"miam_core": core}}})
+    ((_, row),), _ = _harvest(vdlreader.burst(_embedded(text)), "vdl2")
+    fields = row["decoded"]
+    assert fields["miam"]["single_transfer"]["miam_core"] == {
+        "version": 2,
+        "pdu_type": 0,
+        "data": {"msg_num": 3},
+    }
+    assert "text" not in fields and "frame_hex" not in fields
+
+
+def test_cli_stores_vdl_application(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(extra))
+    text = arinc622()
+    adsc = {"err": False, "tags": [{"basic_report": {"lat": -0.5, "lon": 0.25, "alt": 400}}]}
+    _helper(extra, "B6", text, {"arinc622": {"crc_ok": True, "adsc": adsc}})
+    iq = vdlreader.burst(_embedded(text, label="B6"))
+    iq = np.pad(iq / (2 * np.abs(iq).max()), vdlreader.RATE // 5).astype("c8")
+    hz = 136_000_000
+    write_scene(tmp_path, "invented", iq, hz, vdlreader.RATE)
+    assert (
+        cli.main(
+            [
+                "harvest",
+                "--data",
+                str(tmp_path),
+                "--retain",
+                "--channel",
+                f"{hz}:24000:packet-vdl2",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        [(protocol, latitude, longitude, altitude, fields)] = db.execute(
+            "SELECT m.protocol,p.latitude,p.longitude,p.altitude,m.fields "
+            "FROM messages m JOIN positions p ON m.id=p.message"
+        )
+    assert protocol == "vdl2" and (latitude, longitude) == (-0.5, 0.25)
+    assert altitude == pytest.approx(121.92)
+    row = json.loads(fields)
+    assert {"role": "sender", "scheme": "icao24", "value": "00012D"} in row["parties"]
+    assert row["decoded"]["arinc622"]["adsc"] == adsc

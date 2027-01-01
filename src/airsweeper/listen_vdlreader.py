@@ -4,13 +4,17 @@ The sweep reports counts, not bytes. Reuse its differential demodulator,
 header code and Reed-Solomon decoder, retaining each checked AVLC frame.
 """
 
+import re
+from itertools import accumulate
+
 import numpy as np
 
+from airsweeper import listen_acars
 from airsweeper.detectors import aviation as air
 from airsweeper.detectors import hdlc
 
 NAME = "vdl2"
-VERSION = 3
+VERSION = 4
 MODES = (NAME,)
 COUNTED_MODES = frozenset(MODES)
 _SPS = 8
@@ -100,11 +104,39 @@ def _frames(samples, step, counts):
     yield from _avlc(stream[:length], counts)
 
 
+def _frequency_hz(value):
+    # ICAO Doc 9776: 10 kHz units above 100 MHz, rounded up to the 25 kHz grid.
+    hz = (int.from_bytes(value, "big") & 0xFFF) * 10000 + 100000000
+    return (hz + 24999) // 25000 * 25000
+
+
+def _station_parameter(fields, code, value):
+    if code in (0x83, 0xC1, 0xC3) and re.fullmatch(rb"(?:[A-Z]{4})+", value):
+        airports = [value[i : i + 4].decode("ascii") for i in range(0, len(value), 4)]
+        if code == 0x83 and len(airports) == 1:
+            fields["destination_airport"] = airports[0]
+        elif code in (0xC1, 0xC3):
+            key = "airport_coverage" if code == 0xC1 else "nearest_airports"
+            fields.setdefault(key, []).extend(airports)
+    elif code == 0x40 and len(value) == 2:
+        fields["autotune_frequency_hz"] = _frequency_hz(value)
+    elif code == 0xC0 and value and len(value) % 6 == 0:
+        fields.setdefault("alternate_frequencies_hz", []).extend(
+            _frequency_hz(value[i : i + 2]) for i in range(0, len(value), 6)
+        )
+    elif code == 0xC8 and len(value) == 3:
+        packed = int.from_bytes(value, "big")
+        lat, lon = (((n ^ 2048) - 2048) / 10 for n in (packed >> 12, packed & 0xFFF))
+        if abs(lat) <= 90 and abs(lon) <= 180:
+            fields["ground_station_position"] = {"latitude": lat, "longitude": lon}
+
+
 def _xid(info):
-    """Report parameter identifiers but not the values inside XID groups."""
+    """Keep the parameter inventory and defined clear VDL-specific values only."""
     if not info.startswith(b"\x82"):
         return None
     groups = []
+    fields = {}
     pos = 1
     while pos + 3 <= len(info):
         group = info[pos]
@@ -114,38 +146,106 @@ def _xid(info):
         pos += 3
         parameters = []
         while pos + 2 <= end:
-            parameters.append(info[pos])
-            pos += 2 + info[pos + 1]
+            code = info[pos]
+            after = pos + 2 + info[pos + 1]
+            if after > end:
+                return None
+            parameters.append(code)
+            if group == 0xF0:  # The separate public (HDLC) group has different IDs.
+                _station_parameter(fields, code, info[pos + 2 : after])
+            pos = after
         if pos != end:
             return None
         groups.append({"group": group, "parameters": parameters})
-    return groups if pos == len(info) else None
+    return {"groups": groups, **fields} if groups and pos == len(info) else None
+
+
+def _address(wire):
+    # Four 7-bit groups in transmission order. Each octet's low bit is
+    # excluded; the leading status bit and three type bits are not ICAO24.
+    bits = "".join(f"{octet >> 1:07b}"[::-1] for octet in wire)
+    return int(bits[1:4], 2), int(bits[4:], 2)
+
+
+def _party(role, wire, address):
+    kind, number = address
+    if kind == 1:
+        return {"role": role, "scheme": "icao24", "value": f"{number:06X}"}
+    return {"role": role, "scheme": "avlc", "value": wire.hex()}
+
+
+def _network_header(pdu):
+    """Decode complete uncompressed ATN network headers, never their opaque payloads."""
+    if len(pdu) < 9 or pdu[2] != 1 or not 9 <= pdu[1] <= len(pdu):
+        return None
+    pid, header_size = pdu[:2]
+    if pid not in (0x81, 0x82):
+        return None
+    header = pdu[:header_size]
+    # ISO 8473/9542 Fletcher checksum. Both zero octets mean not supplied.
+    if any(header[7:9]) and (sum(header) % 255 or sum(accumulate(header)) % 255):
+        return None
+    pdu_type = header[4] & 31
+    pos = 9
+    for _ in range(2 if pid == 0x81 else 1):
+        if pos == header_size or not 1 <= header[pos] <= 20:
+            return None
+        pos += 1 + header[pos]
+        if pos > header_size:
+            return None
+    if pid == 0x81:
+        size = int.from_bytes(header[5:7], "big")
+        if size != len(pdu) or (header[4] & 0x80 and pos + 6 > header_size):
+            return None
+        return {
+            "protocol": "CLNP",
+            "pdu_type": pdu_type,
+            "segment_octets": size,
+            "lifetime_s": header[3] / 2,
+        }
+    if header_size == len(pdu) and pdu_type in (2, 4):
+        return {
+            "protocol": "ES-IS",
+            "pdu_type": pdu_type,
+            "holding_time_s": int.from_bytes(header[5:7], "big"),
+        }
+    return None
 
 
 def _fields(raw):
     # ICAO Doc 9776: destination and source share one HDLC address field.
-    # Only the last source octet ends it. Keep both as wire addresses, not ICAO IDs.
-    if bytes(b & 1 for b in raw[:8]) != b"\0" * 7 + b"\1":
+    # Only the last source octet ends it.
+    if len(raw) < 9 or bytes(b & 1 for b in raw[:8]) != b"\0" * 7 + b"\1":
         return None
     control = raw[8]
     info = raw[9:]
+    source, destination = _address(raw[4:8]), _address(raw[:4])
     result = {
         "type": "AVLC",
         "control": control,
         "information_octets": len(info),
         "parties": [
-            {"role": "sender", "scheme": "avlc", "value": raw[4:8].hex()},
-            {"role": "receiver", "scheme": "avlc", "value": raw[:4].hex()},
+            _party("sender", raw[4:8], source),
+            _party("receiver", raw[:4], destination),
         ],
     }
     if control & 0xEF == 0xAF:
-        groups = _xid(info)
-        if groups:
-            result.update(type="XID", groups=groups)
+        if xid := _xid(info):
+            result.update(xid, type="XID")
+            if source[0] in (4, 5) and (fix := xid.get("ground_station_position")):
+                result.update(fix, position_format=NAME)
     elif not control & 1:
         result.update(send_sequence=control >> 1 & 7, receive_sequence=control >> 5)
         if info.startswith(b"\xff\xff\x01"):
             result.update(type="ACARS", block_octets=len(info) - 3)
+            if info.endswith(b"\x7f") and (block := listen_acars.fields(info[3:-1])):
+                result["parties"].extend(block.pop("parties"))
+                # The AVLC event carries the parsed block, not a second raw frame.
+                block.pop("frame_hex", None)
+                block.pop("layout", None)
+                result.update(block)
+                if "position_format" in result:
+                    result["position_format"] = NAME
         elif len(info) >= 3 and info[0] & 0x30 == 0x10:
             # ISO 8208 modulo 8. Do not infer an application from opaque data.
             packet = info[2]
@@ -156,6 +256,8 @@ def _fields(raw):
                 result.update(
                     packet_type="data", more=bool(packet & 16), ps=packet >> 1 & 7, pr=packet >> 5
                 )
+                if not result["more"] and (network := _network_header(info[3:])):
+                    result["atn"] = network
     return result
 
 
@@ -187,4 +289,9 @@ def _events(iq, rate, mode, counts):
                     # Logical time in the deinterleaved burst, relative to the
                     # last reference symbol, followed by the 25-bit header.
                     delay = left / rate + at / _RATE + (45 + 25 + first) / (3 * air.VDL_BAUD)
-                    yield delay, "VDL2 header, RS and AVLC FCS", fields
+                    check = "VDL2 header, RS and AVLC FCS"
+                    if fields["type"] == "ACARS" and "label" in fields:
+                        check = listen_acars.enrich(
+                            fields, check + " and " + listen_acars.CHECK, NAME
+                        )
+                    yield delay, check, fields
