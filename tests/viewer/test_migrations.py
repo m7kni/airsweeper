@@ -6,6 +6,8 @@ import asyncio
 import hashlib
 import shutil
 import time
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 import pytest
 
@@ -14,8 +16,12 @@ from airsweeper.config import load
 from airsweeper.viewer import jobs, migrate, worker
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.settings import resolve
+from tests.viewer import data
 from tests.viewer.data import servers
-from tests.viewer.test_edits import World, world
+from tests.viewer.test_edits import World, change, world
+from tests.viewer.test_refresh import catch_up, get, remove
+from tests.viewer.test_refresh import load as load_recording
+from tests.viewer.test_trunked import ask as ask_trunked
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
@@ -225,6 +231,138 @@ def test_upgrade_splits_writer_transactions(
     assert _settled(client) == "ready"
     assert client.get("/api/v1/changes").status_code == 200
     assert pg.execute(ledger, (name,)).fetchone() == (checksum,)
+
+
+def test_upgrade_refreshes_stored_directions(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Start on the 0108 schema with projections still marked current by an earlier worker."""
+    migration = "0109_refresh-directories"
+    prior = shutil.copytree(
+        migrate._FOLDER, tmp_path / "prior", ignore=shutil.ignore_patterns(migration + ".sql")
+    )
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    span = {"from": start.isoformat(), "to": (start + timedelta(hours=1)).isoformat()}
+    kept = data.Recording("upgrade-directories", "EX-Equipment", start, data.TRUNKED)
+    kept.heard("ysf", 1, decoded={"type": "example"}, parties=[
+        {"scheme": "ysf-radio", "value": "EX-A", "role": "source_id"},
+        {"scheme": "ysf-radio", "value": "EX-B", "role": "destination_id"},
+    ])  # fmt: skip
+    kept.heard("dpmr-data", 2, decoded={"type": "example"})
+    kept.heard("dab", 3, decoded={"ensemble_label": "Example Beacon"})
+    kept.add("observations", "unknown", 4, snr_db=25.0, duration_s=0.5)
+    gone = data.Recording("upgrade-gone", "EX-Equipment", start, data.TRUNKED)
+    gone.heard("example", 10, decoded={"type": "example"}, parties=[
+        {"scheme": "example", "value": "EX-Old-A", "role": "sender"},
+        {"scheme": "example", "value": "EX-Old-B", "role": "receiver"},
+    ])  # fmt: skip
+    recording, deleted = (UUID(made.source["uid"][:32]) for made in (kept, gone))
+    direct = {"parties", "trunked", "trunked-totals", "search"}
+
+    with monkeypatch.context() as old:
+        old.setattr(migrate, "_FOLDER", prior)
+        world: World = request.getfixturevalue("world")
+        pg = world.pg
+        load_recording(world, kept)
+        load_recording(world, gone)
+        old_client = world.browser()
+        change(old_client, "name", "Example sender", subject="ysf-radio::EX-A")
+        catch_up(world)
+        assert get(old_client, "pairs", **span, identity="ysf-radio::EX-A")["pairs"]
+        # Recreate the old projection results without changing the loader's real stamps or items.
+        assert (
+            pg.execute(
+                """UPDATE viewer_derived.met_hour
+            SET directed=0,sent_first=NULL,sent_last=NULL WHERE recording=%s AND directed>0""",
+                (recording,),
+            ).rowcount
+            == 1
+        )
+        for table in ("trunked_hour", "trunked_total", "search_item"):
+            assert (
+                pg.execute(
+                    f"DELETE FROM viewer_derived.{table} WHERE recording=%s", (recording,)
+                ).rowcount
+                > 0
+            )
+        pg.execute(
+            """UPDATE viewer_derived.loaded SET failed=stamp,retry=now()+interval '1 day'
+            WHERE recording=%s AND step='trunked'""",
+            (recording,),
+        )
+        old_pairs = get(old_client, "pairs", **span, identity="ysf-radio::EX-A")
+        assert not old_pairs["pairs"] and not old_pairs["loading"]
+        assert _settled(old_client) == "ready"
+        remove(world, gone.name)
+
+    def stamps() -> dict:
+        rows = pg.execute(
+            "SELECT recording,step,stamp,failed,retry,at,clips FROM viewer_derived.loaded"
+        )
+        return {(rec, step): state for rec, step, *state in rows}
+
+    before = stamps()
+    assert all(before[recording, step][0] is not None for step in direct)
+    assert (deleted, "parties") in before
+    assert pg.execute(
+        "SELECT 1 FROM viewer_derived.migration WHERE name='0108_unknown-shape'"
+    ).fetchone()
+    assert (
+        pg.execute("SELECT 1 FROM viewer_derived.migration WHERE name=%s", (migration,)).fetchone()
+        is None
+    )
+    edits = world.edits()
+
+    owner = world.folder / "upgrade.dsn"
+    owner.write_text(servers.reader(pg, (world.folder / "local").read_text()))
+    owner.chmod(0o600)
+    assert pg.execute(
+        "SELECT has_table_privilege(%s,'viewer_derived.loaded','UPDATE')", (servers.READER,)
+    ).fetchone() == (False,)
+    world.config.write_text(
+        world.config.read_text() + "upgrade_dsn_file='upgrade.dsn'\nupgrade_volume='.'\n"
+    )
+    world.settings = resolve(load(world.config).viewer, world.folder)
+    client = world.browser()
+    assert _settled(client) == "ready"
+
+    after = stamps()
+    assert after[recording, "parties"][0] is None, (
+        "Startup left a current stamp on stale directed pairs"
+    )
+    assert after.keys() == before.keys(), "Startup must retain removed recording bookkeeping"
+    for key, state in before.items():
+        assert after[key] == ([None, None, None, *state[3:]] if key[1] in direct else state)
+    waiting = get(client, "pairs", **span, identity="ysf-radio::EX-A")
+    assert not waiting["pairs"] and waiting["loading"], "Startup must not rebuild projected rows"
+    assert pg.execute(
+        "SELECT 1 FROM viewer_derived.migration WHERE name=%s", (migration,)
+    ).fetchone() == (1,)
+
+    catch_up(world)
+    [pair] = get(client, "pairs", **span, identity="ysf-radio::EX-A")["pairs"]
+    assert (pair["from"]["name"], pair["to"]["id"], pair["events"]) == (
+        "Example sender",
+        "ysf-radio::EX-B",
+        1,
+    )
+    [channel] = ask_trunked(client, "summary", **span, view="channels", system="dPMR")["rows"]
+    assert channel["freq_hz"] == data.TRUNKED and channel["frames"] == 1
+    search = client.get("/api/v1/search", params={"q": 'kind:frame place:"Example Beacon"'})
+    assert search.status_code == 200, search.text
+    assert [item["type"] for item in search.json()["items"]] == ["dab"]
+    settled = stamps()
+    for step in ("receptions", "text-coverage", "devices-v3", "viewer-days", "trunked-totals"):
+        assert settled[recording, step][3] > before[recording, step][3], step
+    assert settled[recording, "unknown"] == before[recording, "unknown"]
+    assert not any(rec == deleted for rec, _ in settled)
+    assert (
+        pg.execute(
+            "SELECT 1 FROM viewer_derived.met_hour WHERE recording=%s", (deleted,)
+        ).fetchone()
+        is None
+    )
+    assert world.edits() == edits
 
 
 def _settled(client) -> str:
