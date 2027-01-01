@@ -352,7 +352,23 @@ OPERATIONS = {
                     },
                 )
             ),
-            optional={"recordings": I, "counted": I, "failures": I},
+            optional={
+                "recordings": I,
+                "counted": I,
+                "failures": I,
+                "speech_queue": obj(
+                    state=enum("current", "too_large", "unavailable"),
+                    models=arr(
+                        obj(model=S, done=I, waiting=I, no_speech=I, failed=I, not_allowed=I)
+                    ),
+                )
+                | {
+                    "description": "Current work units per registered shared speech model, not word index "
+                    "coverage. Copies form one unit unless kept separate. Waiting includes retryable failures "
+                    "and missing copies. Not allowed includes audible calls not yet eligible for work. "
+                    "No totals are available when the copy is too large or no shared models are registered."
+                },
+            },
         ),
         query={"after": AFTER},
         description="Follow preview.after until it is null before using the quote to index text. "
