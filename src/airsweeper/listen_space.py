@@ -579,35 +579,92 @@ _IRIDIUM_TYPES = {
 _IRIDIUM_TIME = (("ITL", "IridiumSTLMessage"),)
 
 
+_RESAMPLE_OUT = 1 << 20
+
+
+def _write_resampled(iq, up, down, source, *, shift_period=None):
+    """Write a rational resample in bounded chunks, optionally shifting by 1/period cycles."""
+    import numpy as np
+
+    common = math.gcd(up, down)
+    up //= common
+    down //= common
+    if up == down == 1 and shift_period is None:
+        iq.astype("<c8", copy=False).tofile(source)
+        return
+    pattern = None
+    if shift_period is not None:
+        pattern = np.exp(2j * np.pi * np.arange(shift_period) / shift_period).astype("c8")
+
+    def shifted(segment, offset):
+        if pattern is None:
+            return segment
+        first = offset % shift_period
+        count = first + segment.size
+        phase = np.resize(pattern, (count + shift_period - 1) // shift_period * shift_period)
+        return segment * phase[first : first + segment.size]
+
+    n = len(iq)
+    if n == 0:
+        source.write_bytes(b"")
+        return
+    if up == down == 1:
+        with source.open("wb") as out:
+            for start in range(0, n, _RESAMPLE_OUT):
+                segment = iq[start : start + _RESAMPLE_OUT]
+                shifted(segment, start).astype("<c8", copy=False).tofile(out)
+        return
+    half_len = 10 * max(up, down)
+    radius = (half_len + down + up - 1) // up + 1
+    overlap_in = (radius + down - 1) // down * down
+    block_down = max(1, _RESAMPLE_OUT // max(up, down))
+    block_in = block_down * down
+    total = (n * up + down - 1) // down
+    with source.open("wb") as out:
+        start = 0
+        while start < n:
+            first = max(0, start - overlap_in)
+            last = min(n, start + block_in + overlap_in)
+            segment = resample_poly(iq[first:last], up, down)
+            origin = first * up // down
+            wanted = start * up // down
+            local = wanted - origin
+            stop = min(total, (start + block_in) * up // down)
+            take = stop - wanted
+            if take <= 0:
+                break
+            part = segment[local : local + take]
+            if part.size < take:
+                part = np.pad(part, (0, take - part.size))
+            shifted(part, wanted).astype("<c8", copy=False).tofile(out)
+            start += block_in
+
+
 def _iridium(iq, rate, centre, width):
-    from math import gcd
-
-    from airsweeper import listen_itl
-
     duration = len(iq) / rate
     if not duration:
         return
     simplex = centre >= 1626000000 and (width is None or rate <= 1000000)
     tune = centre
+    shift_period = None
     if simplex:
         # Retain the sensitive, shifted simplex profile on narrow recordings.
         # A full 1 MS/s input needs more room for the 100 kHz move.
         target = 1500000 if width is not None and rate > 800000 else 1000000
-        iq = listen_itl.baseband(iq, rate, target)
-        rate = target
+        shift_period = target // 100000
         tune -= 100000
     else:
         # gr-iridium a09b254 needs both a 100 kHz and a 250 kHz multiple.
         # Round up for a band read so that the original edges are not cropped.
         target = (rate + 499999) // 500000 * 500000 if width is not None else 1000000
-        if rate % 500000:
-            factor = gcd(rate, target)
-            iq = resample_poly(iq, target // factor, rate // factor)
-            rate = target
+        if rate % 500000 == 0:
+            target = rate
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         source = work / "input.c64"
-        iq.astype("<c8", copy=False).tofile(source)
+        common = math.gcd(rate, target)
+        _write_resampled(iq, target // common, rate // common, source, shift_period=shift_period)
+        rate = target
         bursts = _run(
             [
                 "iridium-extractor",
