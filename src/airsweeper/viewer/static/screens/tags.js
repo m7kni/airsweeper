@@ -8,7 +8,7 @@ import { askName, edited, editEvents, historyLink, itemLink, notice, publicItem,
 import { redraw } from "../core/focus.js";
 import { count, mhz } from "../core/format.js";
 import { schemeName } from "../core/names.js";
-import { anchor, button, chip, exactIdentity, field } from "../core/parts.js";
+import { anchor, button, chip, exactIdentity, field, fieldErrors } from "../core/parts.js";
 import { message } from "../core/states.js";
 import { full } from "../core/time.js";
 import { toast } from "../core/toast.js";
@@ -141,13 +141,14 @@ async function searches(ctx, signal) {
   }
   const { searches } = await get("/edits/saved-searches", {}, signal);
   return searches.length ? h("ul", { class: "plain card edit-list" }, searches.map((one) => {
-    const problem = h("p", { class: "problem live-empty", role: "alert" });
+    const problem = h("p", { class: "problem", role: "alert", hidden: true });
+    const errors = fieldErrors(problem);
     const remove = async () => {
       try {
         notice(await send("DELETE", `/edits/saved-searches/${one.id}`, one));
         edited();
       } catch (error) {
-        problem.textContent = error.message;
+        errors.show(error.message);
       }
     };
     return h("li", {}, anchor(one.name, savedLink(one.id), { cls: "" }),
