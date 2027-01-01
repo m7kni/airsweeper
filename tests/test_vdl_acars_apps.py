@@ -47,7 +47,7 @@ def test_embedded_acars(monkeypatch, tmp_path):
     iq = vdlreader.burst(
         _embedded(text), _embedded(text, damage="bcs"), _embedded(text, damage="del")
     )
-    (report, broken, unterminated), counts = _harvest(iq, "vdl2")
+    (report, broken, partial, unterminated), counts = _harvest(iq, "vdl2")
     fields = report[1]["decoded"]
     assert fields["label"] == "H1"
     assert (fields["registration"], fields["flight_id"], fields["text"]) == (
@@ -66,7 +66,14 @@ def test_embedded_acars(monkeypatch, tmp_path):
     for kind, row in (broken, unterminated):
         assert kind == "messages" and row["decoded"]["type"] == "ACARS"
         assert "text" not in row["decoded"]
+    kind, marked = partial
+    assert kind == "messages" and marked["passed"] is False and marked.get("check") is None
+    assert marked["partial_decode"]["reason"] == "check_failed"
+    assert marked["decoded"] == {"label": "H1", "direction": "downlink"}
+    assert marked["sample_offset"] == broken[1]["sample_offset"]
     assert counts == (3, 0)  # Only the link FCS is counted, not the inner ACARS checks.
+    summary, other_counts = _harvest(iq, "vdl2", retain=False)
+    assert other_counts == counts and not any("partial_decode" in row for _, row in summary)
 
 
 def test_xid_station_fields():

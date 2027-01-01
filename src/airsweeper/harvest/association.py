@@ -51,8 +51,10 @@ def _check(row, rate):
         row["decoder"] == "packet-flex"
         and row.get("time_basis") == "frame"
         and "phase_corrected_words" in data
+        and not data.get("phase_failed_words")
     ):
-        # Unique sync A, checked frame information and all 88 words.
+        # Only a wholly checked phase can corroborate a neighbouring trace.
+        # Independent checked pages can survive erasures elsewhere in the phase.
         # Stay inside the phase even at the pager reader's clock tolerance.
         return _Check(
             at,

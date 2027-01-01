@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -238,6 +239,10 @@ def _reader_revision(mode: str) -> int | str | None:
         return reader("ax25" if mode == "aprs" else mode).VERSION
     if mode in _STANDALONE_PACKET_ADAPTERS:
         return reader("ax25").VERSION
+    if mode == "flex":
+        return f"{reader(mode).VERSION}+{decoder_programs.optional_fingerprint('multimon-ng')}"
+    if mode in ("acars", "vdl2", "pocsag", "sensor-rtl433"):
+        return reader(mode).VERSION
     if mode in ("toyota-tpms", "x3d", "eurochron", "imet4", "imet54", "lms6", "meisei"):
         return 1  # The device decoders did not change, only the standalone writer.
     return None
@@ -585,7 +590,13 @@ def decode_channel(
             reports, batch.checks = packets_with_checks(iq, rate, mode, mains_context=context)
         else:
             reports, batch.checks = packets_with_checks(
-                iq, rate, mode, start=start_utc, hz=hz, work=work
+                iq,
+                rate,
+                mode,
+                start=start_utc,
+                hz=hz,
+                work=work,
+                **({"partials": True} if mode == "sensor-rtl433" else {}),
             )
         partials: dict[int, int] = {}
         for index, (delay, check, fields, name, version) in enumerate(reports):
@@ -730,6 +741,8 @@ def decode_channel(
     if mode in DATA_MODES or (mode == "aprs" and database and aprs_reports):
         from airsweeper.listen_fields import PACKET_MODES, narrow, packets
 
+        if database and mode != "aprs":
+            packets = partial(packets, partials=True)
         levels = {}
         packet_mode = "ax25" if mode == "aprs" else mode
         module = reader(packet_mode) if packet_mode in PACKET_MODES else None
@@ -760,6 +773,17 @@ def decode_channel(
                     decoder_version=module.VERSION,
                     sample_offset=cut.first + round(delay * cut.rate),
                 )
+                if "partial_decode" in fields:
+                    row = {
+                        **metadata,
+                        "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
+                        "frequency_hz": hz,
+                        "mode": mode,
+                    }
+                    if check is not None or fields.keys() & row.keys():
+                        raise ValueError("invalid partial packet")
+                    batch.messages.append(partial_event({**row, **fields}))
+                    continue
             elif mode == "mpt":
                 from airsweeper import listen_mpt
 
@@ -1284,12 +1308,27 @@ def listen(
                     }
                     if store:
                         stamps = keys.copy()
-                        # Without --save-data, prefer a completed pre-revision result to a
-                        # refresh that would discard its retained data. Never alias a new
-                        # revision to the old result, so a later --save-data can refresh it.
+                        # Without --save-data, keep an older completed read of this input.
+                        # APRS revision six also supersedes retained revision-four and -five windows.
+                        # Do not alias a new revision: a later --save-data must reread it.
+                        previous_revisions = (
+                            (5, 4, None) if mode == "aprs" and reader_revision == 6 else (None,)
+                        )
                         legacy = (
                             {
-                                hz: _checkpoint(cut, hz, mode, codec, batches, out, content)
+                                hz: tuple(
+                                    _checkpoint(
+                                        cut,
+                                        hz,
+                                        mode,
+                                        codec,
+                                        batches,
+                                        out,
+                                        content,
+                                        reader_revision=revision,
+                                    )
+                                    for revision in previous_revisions
+                                )
                                 for hz in wanted
                             }
                             if reader_revision is not None and not save_data
@@ -1309,17 +1348,19 @@ def listen(
                                 v.get("file") and not (out / v["file"]).is_file() for v in old.calls
                             ):
                                 batches.pop(key)
-                            if hz in legacy and not completed(key):
-                                previous = (
-                                    store[0]
-                                    .execute(
-                                        "SELECT checkpoint FROM listen_inputs WHERE stamp=?",
-                                        (legacy[hz],),
+                            if not completed(key):
+                                for prior_stamp in legacy.get(hz, ()):
+                                    previous = (
+                                        store[0]
+                                        .execute(
+                                            "SELECT checkpoint FROM listen_inputs WHERE stamp=?",
+                                            (prior_stamp,),
+                                        )
+                                        .fetchone()
                                     )
-                                    .fetchone()
-                                )
-                                if previous and completed(previous[0]):
-                                    keys[hz] = previous[0]
+                                    if previous and completed(previous[0]):
+                                        keys[hz] = previous[0]
+                                        break
                     pending = [
                         hz
                         for hz, key in keys.items()
@@ -1373,17 +1414,19 @@ def listen(
                                 + ":"
                                 + hashlib.sha256((settings + digest).encode()).hexdigest()
                             )
-                            if hz in legacy and not completed(key):
-                                old_prefix, old_settings, _ = legacy[hz].rsplit(":", 2)
-                                old_key = (
-                                    old_prefix
+                            if not completed(key) and any(
+                                completed(
+                                    prefix
                                     + ":"
                                     + hashlib.sha256((old_settings + digest).encode()).hexdigest()
                                 )
-                                if completed(old_key):
-                                    path.unlink()
-                                    fault(faults[hz])
-                                    continue
+                                for _, old_settings, _ in (
+                                    prior.rsplit(":", 2) for prior in legacy.get(hz, ())
+                                )
+                            ):
+                                path.unlink()
+                                fault(faults[hz])
+                                continue
                             with store[0] as db:
                                 db.execute(
                                     "INSERT OR REPLACE INTO listen_inputs VALUES (?,?)",
