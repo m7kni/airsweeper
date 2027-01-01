@@ -80,6 +80,35 @@ def test_protocol_fields_discovery(tmp_path: Path) -> None:
     assert {"frame_hex", "meta_hex", "payload_hex", "radiotext"}.isdisjoint(exact)
 
 
+def test_aviation_fields_discovery(tmp_path: Path) -> None:
+    with TestClient(create_app(settings(tmp_path)), "http://localhost") as client:
+        response = client.get("/api/v1/search/fields")
+    assert response.status_code == 200
+    reply = response.json()
+    exact = set(reply["exact"])
+    expected = {
+        "mode-s": {"bds", "fs", "wind_speed_kt", "temperature_c", "mach", "qnh_hpa"},
+        "ads-b": {"emitter_category", "surface_angle_deg", "tcas_ara", "autopilot", "adsb_version"},
+        "uat": {
+            "callsign",
+            "squawk",
+            "emergency_status",
+            "north_velocity_kt",
+            "course_deg",
+            "nac_p",
+            "ground_station_latitude",
+            "ground_station_longitude",
+        },
+    }
+    missing = {
+        mode: sorted(names - (set(reply["types"][mode]) & exact))
+        for mode, names in expected.items()
+        if not names <= set(reply["types"][mode]) & exact
+    }
+    assert not missing, "Aviation metadata is missing from search discovery"
+    assert {"frame_hex", "payload_hex", "cpr_lat", "cpr_lon", "products"}.isdisjoint(exact)
+
+
 def _search(client: TestClient, query: str) -> list[tuple[str, str]]:
     response = client.get("/api/v1/search", params={"q": query})
     assert response.status_code == 200, response.text
@@ -105,6 +134,48 @@ def test_protocol_fields_exact_search(world: World) -> None:
     assert _search(client, "kind:frame serial:EX-Sonde") == [("rs41", "frame")]
     assert _search(client, 'pi:DEMO ps:"EX Service" pty:1') == [("rds", "signal")]
     assert _search(client, "kind:frame plmn:EX-PLMN cell_id:18") == []
+
+
+def test_aviation_fields_exact_search(world: World) -> None:
+    made = Recording("aviation-filters", "EX-Radio", CLOCK_CHANGE, TRUNKED)
+    intention = {"bds": "4,0", "mcp_altitude_ft": 7360, "qnh_hpa": 1009.7}
+    made.heard("mode-s", 1, decoded=intention)
+    made.heard("mode-s", 2, decoded={**intention, "protected": True})
+    made.heard("ads-b", 3, decoded={"type_code": 29, "autopilot": True, "qnh_hpa": 1009.6})
+    made.heard("ads-b", 4, decoded={"type_code": 29, "autopilot": False, "qnh_hpa": 1009.6})
+    made.add(
+        "positions",
+        "uat",
+        5,
+        passed=True,
+        check="example",
+        latitude=0.0625,
+        longitude=-0.0625,
+        decoded={"speed_kmh": 92.6, "course_deg": 90, "nac_p": 9},
+    )
+    made.heard(
+        "uat",
+        6,
+        decoded={
+            "variant": "ground",
+            "slot_id": 7,
+            "ground_station_latitude": -0.125,
+            "ground_station_longitude": 0.125,
+        },
+    )
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+
+    assert _search(client, 'kind:frame bds:"4,0" qnh_hpa:1009.7') == [("mode-s", "frame")]
+    assert _search(client, "kind:frame autopilot:true qnh_hpa:1009.6") == [("ads-b", "frame")]
+    assert _search(client, "kind:frame autopilot:true qnh_hpa:1009.7") == []
+    assert _search(client, "kind:frame has:position speed_kmh:92.6 course_deg:90") == [
+        ("uat", "frame")
+    ]
+    assert _search(client, "kind:frame ground_station_latitude:-0.125 slot_id:7") == [
+        ("uat", "frame")
+    ]
 
 
 def test_protocol_fields_dotted_keys(world: World) -> None:
