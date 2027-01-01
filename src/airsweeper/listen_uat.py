@@ -1,8 +1,10 @@
 """Private UAT reader, ICAO Annex 10 volume III ch. 12 and Doc 9861 Part I.
 
-Read ADS-B state vectors and the product headers of FIS-B uplinks (RTCA
-DO-358). Do not interpret or retain the product bodies or segmented text.
+Read ADS-B state vectors and mode status, and FIS-B uplink headers (RTCA
+DO-358). Do not interpret or retain product bodies or segmented text.
 """
+
+from math import atan2, degrees, hypot
 
 import numpy as np
 from numpy.typing import NDArray
@@ -10,10 +12,70 @@ from numpy.typing import NDArray
 from airsweeper.detectors.aviation import UAT_BAUD, UAT_SPS, Uat, rs_correct
 
 NAME = "listen_uat"
-VERSION = 2
+VERSION = 3
 MODES = ("uat",)
 COUNTED_MODES = frozenset(MODES)
 CHECK = "Reed-Solomon"
+_BASE40 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ *"
+
+
+def _coordinates(lat, lon):
+    scale = 360 / (1 << 24)
+    return (
+        lat * scale - (180 if lat > 1 << 22 else 0),
+        lon * scale - (360 if lon > 1 << 23 else 0),
+    )
+
+
+def _velocity(frame, data):
+    # The same bits carry two signed components in flight or speed and angle on the ground.
+    state = frame[12] >> 6
+    ns_or_speed = (frame[12] & 15) << 6 | frame[13] >> 2
+    if state == 2:
+        if ns_or_speed:
+            data["speed_kmh"] = (ns_or_speed - 1) * 1.852
+        angle_type = frame[13] & 3
+        if angle_type:
+            label = ("course_deg", "magnetic_heading_deg", "heading_deg")[angle_type - 1]
+            data[label] = ((frame[14] << 1) | (frame[15] >> 7)) * 360 / 512
+    elif state in (0, 1):
+        factor = 4 if state == 1 else 1
+        east = (frame[13] & 1) << 9 | frame[14] << 1 | frame[15] >> 7
+        if ns_or_speed:
+            data["north_velocity_kt"] = (ns_or_speed - 1) * factor * (-1 if frame[12] & 16 else 1)
+        if east:
+            data["east_velocity_kt"] = (east - 1) * factor * (-1 if frame[13] & 2 else 1)
+        if ns_or_speed and east:
+            n, e = data["north_velocity_kt"], data["east_velocity_kt"]
+            data["speed_kmh"] = hypot(n, e) * 1.852
+            if n or e:
+                data["course_deg"] = degrees(atan2(e, n)) % 360
+        if vertical := (frame[15] & 31) << 4 | frame[16] >> 4:
+            data["vertical_rate_fpm"] = (vertical - 1) * (-64 if frame[15] & 32 else 64)
+            data["vertical_rate_source"] = "barometric" if frame[15] & 64 else "geometric"
+
+
+def _mode_status(frame, data):
+    # DO-282B: three 16-bit words of base-40 digits, category first, then eight ID characters.
+    words = [int.from_bytes(frame[start : start + 2]) for start in (17, 19, 21)]
+    if all(word < 40**3 for word in words):
+        digits = [word // divisor % 40 for word in words for divisor in (1600, 40, 1)]
+        data["emitter_category"] = digits[0]
+        chars = digits[1:]
+        while chars and chars[-1] in (36, 37):  # padding
+            chars.pop()
+        if chars and all(c <= 36 for c in chars):
+            name = "".join(_BASE40[c] for c in chars)
+            if frame[26] & 2:  # CSID: callsign rather than flight plan ID
+                data["callsign"] = name
+            elif len(chars) == 4 and all(c < 8 for c in chars):
+                data["squawk"] = name
+    data.update(
+        emergency_status=frame[23] >> 5,
+        sil=frame[23] & 3,
+        nac_p=frame[25] >> 4,
+        nac_v=frame[25] >> 1 & 7,
+    )
 
 
 def _aircraft(frame: bytes) -> dict:
@@ -28,28 +90,32 @@ def _aircraft(frame: bytes) -> dict:
             data["icao"] = address
     if kind > 10:  # no assumed state vector layout for reserved messages
         return data
-    # The first 47 bits are a 23-bit latitude and a 24-bit longitude.
+    data["frame_hex"] = frame.hex()  # corrected ADS-B payload only, without FEC octets
+    # The first 47 state vector bits are a 23-bit latitude and a 24-bit longitude.
     lat, lon = divmod(int.from_bytes(frame[4:10], "big") >> 1, 1 << 24)
     nic = frame[11] & 15
     data["nic"] = nic
     if lat or lon or nic:
-        scale = 360 / (1 << 24)
-        data.update(
-            position_format="uat",
-            latitude=lat * scale - (180 if lat > 1 << 22 else 0),
-            longitude=lon * scale - (360 if lon > 1 << 23 else 0),
-        )
+        latitude, longitude = _coordinates(lat, lon)
+        data.update(position_format="uat", latitude=latitude, longitude=longitude)
     altitude = int.from_bytes(frame[10:12], "big") >> 4
     if altitude:
         data.update(
             altitude_m=((altitude - 1) * 25 - 1000) * 0.3048,
             altitude_source="geometric" if frame[9] & 1 else "barometric",
         )
+    _velocity(frame, data)
+    if kind in (1, 3):
+        _mode_status(frame, data)
     return data
 
 
 def _uplink(frame: bytes) -> dict:
     data = {"type": "uat", "variant": "ground", "slot_id": frame[6] & 31}
+    if frame[5] & 1:
+        lat, lon = divmod(int.from_bytes(frame[:6]) >> 1, 1 << 24)
+        latitude, longitude = _coordinates(lat, lon)
+        data.update(ground_station_latitude=latitude, ground_station_longitude=longitude)
     if not frame[6] & 0x20:  # application data invalid
         return data
     products = []

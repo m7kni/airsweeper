@@ -14,7 +14,10 @@ from airsweeper.synth.scene import write_scene
 
 def _recording(mode):
     if mode == "uat":
-        return np.concatenate([uat.aircraft(), uat.ground()]), uat.RATE
+        # Basic ADS-B: -40 knots north and 30 east, on top of the ordinary invented fix.
+        frame = bytes.fromhex("00 01 02 03 E0 00 01 80 00 01 05 19 10 A4 0F 80 00 00")
+        word = frame + uat.rs_parity(frame, 12)
+        return np.concatenate([uat._burst(uat.UAT_AIR, word), uat.ground()]), uat.RATE
     if mode == "mode-s":
         return np.concatenate(
             [listen_modes.replies(repeat=True), listen_modes.flight(18)]
@@ -42,6 +45,7 @@ def test_private_aviation_command(tmp_path, capsys, mode, mhz, count):
             "SELECT protocol,passed,check_kind,fields FROM messages ORDER BY sample_offset"
         ).fetchall()
         fixes = conn.execute("SELECT format,latitude,longitude,altitude FROM positions").fetchall()
+        movement = conn.execute("SELECT speed,course FROM positions").fetchone()
     assert len(rows) == count
     assert all(protocol == mode and passed and check for protocol, passed, check, _ in rows)
     fields = [json.loads(row[-1]) for row in rows]
@@ -49,6 +53,7 @@ def test_private_aviation_command(tmp_path, capsys, mode, mhz, count):
     data = [row["decoded"] for row in fields]
     if mode == "uat":
         assert fixes == [(mode, -180 / 8, -360 / 4, pytest.approx(304.8))]
+        assert movement == pytest.approx((92.6, 143.1301))
         assert data[1] == {
             "type": "uat",
             "variant": "fis-b",
