@@ -230,6 +230,71 @@ def test_trunked_scope_and_frozen_pages(world: World) -> None:
     assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_filter"
 
 
+def test_trunked_rank_sort_before_top_cut(world: World) -> None:
+    trunked.fill(world.pg, world.folder, replica=True)
+    client = world.browser()
+    scope = {"view": "channels", **DATES}
+    default = ask(client, "summary", **scope)
+    full = ask(client, "summary", **scope, all="yes")["rows"]
+    expected = sorted(full, key=lambda row: (-row["freq_hz"], row["system"]))[:40]
+    for refreshed in (False, True):
+        if refreshed:
+            catch_up(world)
+        reply = client.get("/api/v1/trunked/summary", params={**scope, "sort": "-freq"})
+        assert reply.status_code == 200, "frequency sort is not available on trunked ranks"
+        ranked = reply.json()
+        assert ranked["rows"] == expected != default["rows"]
+        assert ranked["marker"] == default["marker"]
+        assert ranked["after"] is None and ranked["total"] == 71
+        assert (
+            ask(client, "summary", **scope, sort="-freq", marker=ranked["marker"])["rows"]
+            == expected
+        )
+
+
+def test_trunked_rank_voice_counts_and_primary_channel(world: World) -> None:
+    made = trunked.recording("ex-rank-voice")
+    for i in range(4):
+        made.heard("dmr", i + 1, decoded={"type": "control", **trunked.GROUP_FIELDS})
+    for i, (name, encrypted, hz) in enumerate((
+        ("EX-Clear", False, data.TRUNKED + 1), ("EX-Clear", False, data.TRUNKED + 1),
+        ("EX-Clear", False, data.TRUNKED), ("EX-Private", True, data.TRUNKED),
+        ("EX-Private", True, data.TRUNKED), ("EX-Private", True, data.TRUNKED),
+        ("EX-Private", True, data.TRUNKED),
+    )):  # fmt: skip
+        made.add("calls", "dmr", i + 10, frequency_hz=hz, seconds=1,
+                 encrypted="yes" if encrypted else None, status="encrypted" if encrypted else "ok",
+                 talkgroup=name, source=trunked.GROUP_FIELDS["source"], group=True)  # fmt: skip
+    trunked.install(world.pg, world.folder, made, replica=True)
+    client = world.browser()
+    for refreshed in (False, True):
+        if refreshed:
+            catch_up(world)
+        for span in ({}, DATES):
+            groups = ask(client, "summary", view="groups", sort="-clear_calls", **span)["rows"]
+            assert [row["who"]["value"] for row in groups] == ["EX-Clear", "EX-Group", "EX-Private"]
+            assert (groups[0]["freq_hz"], groups[0]["system"], groups[0]["clear_calls"]) == (
+                data.TRUNKED + 1,
+                "DMR",
+                3,
+            )
+            assert (
+                ask(client, "summary", view="groups", sort="-calls", **span)["rows"][0]["who"][
+                    "value"
+                ]
+                == "EX-Private"
+            )
+            channel = ask(client, "summary", view="channels", sort="-clear_calls", **span)["rows"][
+                0
+            ]
+            assert (channel["freq_hz"], channel["clear_calls"]) == (data.TRUNKED + 1, 2)
+            pairs = ask(client, "summary", view="pairs", kind="call", sort="last", **span)["rows"]
+            assert [(row["to"]["value"], row["kind"], row["events"]) for row in pairs] == [
+                ("EX-Clear", "call", 3),
+                ("EX-Private", "call", 4),
+            ]
+
+
 def test_overview_scans_each_projection_once(world: World) -> None:
     """Count actual table reads in the plans for one complete HTTP response."""
     trunked.fill(world.pg, world.folder, replica=True)
@@ -512,6 +577,10 @@ def test_trunked_busy_history(world: World, monkeypatch: pytest.MonkeyPatch) -> 
     # There are three keys at almost every timestamp. Carry both exact boundaries of the
     # second section into a filtered list, including the last key of the section.
     middle = ask(client, "summary", view="groups", after=first["after"])
+    sorted_middle = ask(client, "summary", view="groups", sort="-calls", after=first["after"])
+    assert sorted_middle["marker"] == middle["marker"] == first["marker"]
+    assert sorted_middle["after"] == middle["after"]
+    assert sorted_middle["rows"][0]["events"] == middle["rows"][0]["events"] == 10_000
     span = {"marker": first["marker"], "before": first["after"], "through": middle["after"]}
     assert ask(client, "summary", view="frames", **GROUP, **span)["events"] == 10_000
     first_keys = world.pg.execute(
