@@ -337,13 +337,13 @@ def test_weekly_programme_requires_every_day_in_order(last):
     if last == 235:
         schedule = decoded["schedule"]
         assert [day["day"] for day in schedule] == [
+            "sunday",
             "monday",
             "tuesday",
             "wednesday",
             "thursday",
             "friday",
             "saturday",
-            "sunday",
         ]
         assert schedule[0]["periods"] == [
             {"on": "00:00", "off": "00:50"},
@@ -361,6 +361,39 @@ def test_weekly_programme_requires_every_day_in_order(last):
         "header",
         "preamble_errors",
     } <= set(row["partial_decode"]["fields"])
+
+
+def test_weekly_programme_labels_sunday_first_weekend():
+    weekend = [73, 100, 120, 120, 170, 230]
+    weekday = [63, 83, 120, 120, 163, 223]
+    _, wave = _block(programme=weekend + weekday * 5 + weekend)
+    iq = _noise(100000, 1)
+    _add(iq, 100000, 0.2, wave)
+    [(_, check, row)] = listen_fields.packets(iq, 100000, "repeated-block-fsk")
+    assert check is None and row["decoded"]["type"] == "Weekly heating programmer"
+    schedule = row["decoded"]["schedule"]
+    assert [day["day"] for day in schedule] == [
+        "sunday",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+    ]
+    weekend_periods = [
+        {"on": "07:30", "off": "10:00"},
+        {"on": "12:00", "off": "12:00"},
+        {"on": "17:00", "off": "23:00"},
+    ]
+    weekday_periods = [
+        {"on": "06:30", "off": "08:30"},
+        {"on": "12:00", "off": "12:00"},
+        {"on": "16:30", "off": "22:30"},
+    ]
+    assert schedule[0]["periods"] == weekend_periods
+    assert schedule[-1]["periods"] == weekend_periods
+    assert all(day["periods"] == weekday_periods for day in schedule[1:6])
 
 
 def test_weekly_programme_fields_persist_through_store(tmp_path):

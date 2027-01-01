@@ -38,7 +38,8 @@ _SLOTS = {
     (339, 441): (1220, 3),
 }
 _STATE = [34, 38, 39, 52, 56, 68, 72, 92, 110]
-_DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+# The wire order starts with Sunday: weekend, five weekdays, then Saturday.
+_DAYS = ("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
 
 
 def _partial(start, wave, bits, name, confidence, **fields):
