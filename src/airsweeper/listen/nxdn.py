@@ -502,16 +502,22 @@ def frames(
                         parts: list[str] = state.setdefault("parts", [])
                         started = bool(state.get("started", False))
                         part = fields.get("station_part")
-                        if flags & 2:
-                            parts = []
-                            started = bool(part)
-                        if part and started:
-                            parts.append(part)
-                        if flags & 1:
-                            if started and parts:
-                                fields["station_id"] = "".join(parts)
+                        if part is None:
+                            # Keep the non-printable bytes in station_hex, but never
+                            # join a printable prefix and suffix across the gap.
                             parts = []
                             started = False
+                        else:
+                            if flags & 2:
+                                parts = []
+                                started = True
+                            if started:
+                                parts.append(part)
+                            if flags & 1:
+                                if started and parts:
+                                    fields["station_id"] = "".join(parts)
+                                parts = []
+                                started = False
                         state["parts"] = parts
                         state["started"] = started
                         access[key] = last, carrier, ca, state

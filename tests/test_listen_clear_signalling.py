@@ -212,6 +212,36 @@ def test_nxdn_station_id_carries_across_replay_windows(tmp_path):
     assert "station_id" not in stations[-1]
 
 
+def test_nxdn_station_id_rejects_non_printable_segment():
+    def read(messages):
+        return [
+            row
+            for _, row in nxdn.frames(receive(narrow_voice.cac(messages, 2400)))
+            if row.get("type") == "DST_ID_INFO"
+        ]
+
+    bad = read(
+        [
+            bytes([0x17, 0x80 | len(b"DEMO-")]) + b"DEMO-",
+            bytes([0x17, len(b"\xff\xfe")]) + b"\xff\xfe",
+            bytes([0x17, 0x40 | len(b"X")]) + b"X",
+        ]
+    )
+    assert len(bad) == 3
+    assert all("station_id" not in row for row in bad)
+    assert bad[1]["station_hex"] == "fffe" and "station_part" not in bad[1]
+    assert bad[-1]["station_part"] == "X"
+
+    good = read(
+        [
+            bytes([0x17, 0x80 | len(b"DEMO-")]) + b"DEMO-",
+            bytes([0x17, len(b"X-")]) + b"X-",
+            bytes([0x17, 0x40 | len(b"1")]) + b"1",
+        ]
+    )
+    assert [row["station_id"] for row in good if "station_id" in row] == ["DEMO-X-1"]
+
+
 def test_nxdn_replay_preserves_addressing_across_windows(tmp_path):
     iq = _nxdn_window_iq()
 
@@ -930,6 +960,94 @@ def test_dpmr_attached_text_carries_across_replay_window(tmp_path):
         message["decoded"]["text"] for message in batch.messages if message["decoded"].get("text")
     ]
     assert replay == [payload.decode()]
+
+
+def test_dpmr_flushed_text_keeps_previous_owner_across_windows(monkeypatch):
+    from types import SimpleNamespace
+
+    descriptor = (3 << 11) | (2 << 7) | (1 << 6) | 4
+    bank: Any = SimpleNamespace(rate=48_000, symbols=lambda wave: None)
+    slow = dpmr.new_state()
+
+    def run(events, *, base_sample, owned, final):
+        monkeypatch.setattr(dpmr, "_payload", lambda bank, symbols: iter(events))
+        monkeypatch.setattr(dpmr, "_boundaries", lambda bank, symbols: iter(()))
+        return list(
+            dpmr.frames(
+                bank,
+                slow_state=slow,
+                base_sample=base_sample,
+                owned=owned,
+                final=final,
+            )
+        )
+
+    first = run(
+        [
+            (
+                3.8,
+                {
+                    "type": "cch",
+                    "communications_mode": 2,
+                    "slow_data": descriptor,
+                    "destination": 11,
+                },
+            ),
+            (
+                3.9,
+                {
+                    "type": "cch",
+                    "communications_mode": 1,
+                    "slow_data": (ord("A") << 9) | ord("B"),
+                    "destination": 11,
+                },
+            ),
+        ],
+        base_sample=0,
+        owned=range(4 * 48_000),
+        final=False,
+    )
+    assert [row["destination"] for _, row in first] == [11, 11]
+    assert "text" not in first[1][1]
+
+    second = run(
+        [
+            (
+                0.6,
+                {
+                    "type": "cch",
+                    "communications_mode": 2,
+                    "slow_data": descriptor,
+                    "destination": 22,
+                },
+            ),
+            (
+                0.7,
+                {
+                    "type": "cch",
+                    "communications_mode": 1,
+                    "slow_data": (ord("C") << 9) | ord("D"),
+                    "destination": 22,
+                },
+            ),
+            (
+                0.8,
+                {
+                    "type": "cch",
+                    "communications_mode": 1,
+                    "slow_data": (ord("E") << 9) | ord("F"),
+                    "destination": 22,
+                },
+            ),
+        ],
+        base_sample=round(3.5 * 48_000),
+        owned=range(4 * 48_000, 8 * 48_000),
+        final=True,
+    )
+    assert first[1][1]["text"] == "AB"
+    assert all(row["destination"] == 22 for _, row in second)
+    assert [row.get("text") for _, row in second] == [None, None, "CDEF"]
+    assert all(row.get("text") != "AB" for _, row in second)
 
 
 def test_dpmr_slow_data_text_status_and_gps(tmp_path):

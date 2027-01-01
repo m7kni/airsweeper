@@ -157,6 +157,8 @@ class _SlowData:
         self.ids: dict[str, int] = {}
         self.last_time: float | None = None
         self.ready: dict = {}
+        self.owner: dict | None = None
+        self.previous_owner: dict | None = None
         self.previous_returned = False
 
     def _decode(self) -> dict:
@@ -195,6 +197,7 @@ class _SlowData:
         flushed = self.flush()
         self.ids.clear()
         self.last_time = None
+        self.owner = None
         return flushed
 
     def _scope(self, fields: dict, when: float | None = None) -> dict:
@@ -220,6 +223,10 @@ class _SlowData:
         ready, self.ready = self.ready, {}
         return ready
 
+    def take_previous_owner(self) -> dict | None:
+        owner, self.previous_owner = self.previous_owner, None
+        return owner
+
     def _feed_current(self, fields: dict) -> dict:
         mode, value = fields["communications_mode"], fields["slow_data"]
         if mode in (2, 3, 5) and value >> 11 == 3:
@@ -241,9 +248,12 @@ class _SlowData:
         return {}
 
     def feed(self, fields: dict, when: float | None = None) -> dict:
+        old_owner = self.owner
         previous = self._scope(fields, when)
         result = self._feed_current(fields)
         self.previous_returned = bool(previous)
+        self.previous_owner = old_owner if previous else None
+        self.owner = fields
         if previous:
             if result:
                 self.ready.update(result)
@@ -303,20 +313,25 @@ def frames(
             rows.append((when, fields))
             continue
         if fields["type"] in ("header", "end"):
+            owner = slow.owner
             flushed = slow.reset_scope()
             if flushed:
-                if last_payload is not None:
-                    last_payload.update(flushed)
+                target = owner if owner is not None else last_payload
+                if target is not None:
+                    target.update(flushed)
                 else:
                     fields.update(flushed)
             rows.append((when, fields))
+            last_payload = None
             continue
         result = slow.feed(fields, sample / bank.rate)
         if slow.previous_returned:
             slow.previous_returned = False
+            owner = slow.take_previous_owner()
             if result:
-                if last_payload is not None:
-                    last_payload.update(result)
+                target = owner if owner is not None else last_payload
+                if target is not None:
+                    target.update(result)
                 else:
                     fields.update(result)
             current = slow.take_ready()
@@ -328,6 +343,8 @@ def frames(
         last_payload = fields
     if flush_end:
         flushed = slow.flush()
-        if flushed and last_payload is not None:
-            last_payload.update(flushed)
+        if flushed:
+            target = slow.owner if slow.owner is not None else last_payload
+            if target is not None:
+                target.update(flushed)
     yield from rows
