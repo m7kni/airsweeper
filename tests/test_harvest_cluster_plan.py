@@ -135,7 +135,10 @@ def test_default_plan_seals_pager_messages(tmp_path):
 @pytest.mark.parametrize(
     ("options", "expected"),
     [
-        ([], ["homematic", "packet-e9ca"]),
+        (
+            [],
+            ["gen2-query", "homematic", "packet-e9ca", "packet-wmbus"],
+        ),
         (["--reader", "packet-e9ca"], ["packet-e9ca"]),
         (["--detectors-only"], ["homematic"]),
     ],

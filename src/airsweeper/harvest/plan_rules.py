@@ -3,6 +3,7 @@
 import tomllib
 from pathlib import Path
 
+from airsweeper import dvbt2_l1
 from airsweeper.slicing import DME_MARGIN_HZ, MODE_S, dme_channels
 
 from . import parse
@@ -23,17 +24,27 @@ _NATIVE_WIDTHS = {
     "packet-dsc-vhf": 16_000,
     "packet-ax25": 16_000,
     "listen-aprs": 16_000,
+    "listen-wefax": 4_000,
+    "packet-slotted-fsk": 22_000,
+    "packet-repeated-block-fsk": 49_000,
     "gen2-query": 500_000,
     "dvbt-tps": _TV_WIDTH,
+    "dvbt2-l1": _TV_WIDTH,
 }
 _NAV_WIDTHS = {"vor": 23_000, "ils": 5_000, "ndb": 4_000}
+_NDB_CENTRES = range(190_000, 1_750_001, 10_000)
 _NATIVE_RATES = {
     "packet-ads-b": 2_000_000,
     "packet-mode-s": 2_000_000,
     "packet-dme": 2_000_000,
     "gen2-query": 2_000_000,
     "dvbt-tps": _TV_WIDTH,
+    "dvbt2-l1": _TV_WIDTH,
+    "listen-wefax": 12_000,
+    "packet-slotted-fsk": 25_000,
+    "packet-repeated-block-fsk": 50_000,
 }
+_FINDING_RATES = {"dvbt2-l1": dvbt2_l1.MIN_RATE}
 # Known allocations only. Select the reader explicitly to try an allocation with
 # no matching scan result. Other regional channels can be given in the rules file.
 _FIXED = {
@@ -47,12 +58,32 @@ _FIXED = {
     "packet-wmbus": (868_300_000, 868_950_000),  # S1 and T1/C1
     "gen2-query": (865_700_000, 866_300_000, 866_900_000, 867_500_000),
     "dvbt-tps": _TV_CENTRES,
+    "dvbt2-l1": _TV_CENTRES,
 }
+# An ordinary plan tries these fixed allocations even when the scan is quiet.
+# Parked AIS, ACARS, VDL2 and ADS-B/Mode S stay explicit-only.
+AUTO_NATIVE = frozenset(
+    {
+        "packet-dsc-vhf",
+        "packet-ax25",
+        "listen-aprs",
+        "packet-wmbus",
+        "gen2-query",
+        "packet-nav-ident",
+        "dvbt-tps",
+        "dvbt2-l1",
+    }
+)
 
 
 def native_minimum(name):
-    """Minimum sample rate for a native automatic channel."""
+    """Minimum sample rate for a fixed native automatic allocation."""
     return _NATIVE_RATES.get(name, 0)
+
+
+def finding_minimum(name):
+    """Minimum sample rate for a reader channel created from a scan finding."""
+    return _FINDING_RATES.get(name, native_minimum(name))
 
 
 def _native_width(name, hz):
@@ -68,13 +99,23 @@ def finding_tunings(kind, name, hz, width):
     """Give native readers enough passband even when the scan saw only part of a signal."""
     if name == "dvbt-tps":
         # A wide finding may cover several multiplexes. Never read them as one
-        # tuning: the TPS search reports only its first checked result.
+        # tuning: the signalling search reports only its first checked result.
         tiles = [
             Tuning(centre, _TV_WIDTH)
             for centre in _TV_CENTRES
             if 2 * abs(centre - hz) < max(width, _TV_WIDTH)
         ]
         return tiles or [Tuning(hz, _TV_WIDTH)]
+    if name == "dvbt2-l1":
+        # Keep the detected multiplex passband. The reader searches the
+        # supported widths and rates for itself.
+        return [Tuning(hz, width)]
+    if kind == "ssb-voice" and name in {"listen-usb", "listen-lsb"}:
+        # The analogue reader expects a suppressed-carrier dial and selects one
+        # sideband around it. Keep the whole occupied passband on that side.
+        offset = max(1650, width // 2 + 150)
+        dial = hz - offset if name == "listen-usb" else hz + offset
+        return [Tuning(dial, width + 2 * offset)]
     if name == "packet-nav-ident":
         width = max(width, _NAV_WIDTHS.get(kind, 0))
     elif name == "packet-ax25" and kind == "ax25-9600":
@@ -87,9 +128,9 @@ def finding_tunings(kind, name, hz, width):
 
 
 def add_native(meta, selected, choices, note):
-    """Try allocated channels for explicitly requested native readers, even on a quiet scan."""
+    """Try fixed allocations for selected readers, or the default set on a quiet scan."""
     usable = min(meta.usable_hz or meta.rate_hz, meta.rate_hz)
-    for name in sorted(set(selected)):
+    for name in sorted(set(selected or AUTO_NATIVE)):
         if meta.rate_hz < native_minimum(name):
             continue
         if name == "packet-dme":
@@ -106,6 +147,12 @@ def add_native(meta, selected, choices, note):
                 )
                 for hz in range(108_000_000, 118_000_000, 50_000)
             ]
+            # LF/MF NDB channels are 10 kHz apart; also try the recording centre
+            # when it sits in the band, since stations need not share one raster.
+            centres = set(_NDB_CENTRES)
+            if 190_000 <= meta.centre_hz <= 1_750_000:
+                centres.add(meta.centre_hz)
+            tunings.extend(Tuning(hz, _NAV_WIDTHS["ndb"]) for hz in sorted(centres))
         else:
             tunings = [Tuning(hz, _native_width(name, hz)) for hz in _FIXED.get(name, ())]
         for tune in tunings:
