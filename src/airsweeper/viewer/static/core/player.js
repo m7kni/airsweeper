@@ -28,7 +28,6 @@ import { command } from "./shortcuts.js";
 import { date, time } from "./time.js";
 import { toast } from "./toast.js";
 
-export { silentParts } from "./player-wave.js";
 export { timed };
 
 const LIST = "airsweeper-viewer-queue"; // both are for this tab only, so two tabs do not mix

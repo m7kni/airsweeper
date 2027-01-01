@@ -33,9 +33,6 @@ export function measure(samples, rate) {
   return result;
 }
 
-/** The silent parts as [start, end] in seconds. */
-export const silentParts = (samples, rate) => measure(samples, rate).gaps;
-
 /** Paint once per change, not once per playback tick. The slider shows progress. */
 export function waveform(canvas) {
   let data;

@@ -65,7 +65,6 @@ const show = (words, state) => {
 export const recordingState = (state) => show(RECORDING, state);
 export const gapState = (state) => show(GAP, state);
 export const jobState = (state) => show(JOB, state);
-export const isProblem = (state) => ["failed", "import_failed", "waiting"].includes(state);
 
 export const recordingLink = (uid) => link("recordings", { filters: { recording: uid } });
 export const recordings = (n) => `${count(n)} ${n === 1 ? "recording" : "recordings"}`;
