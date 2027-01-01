@@ -645,7 +645,7 @@ def _describe(data):
 _ZWAVE_SENSOR_TYPES = {
     1: ("temperature", "°C"),
     2: ("general_purpose", "1"),
-    3: ("luminance", "lx"),
+    3: ("luminance", "1"),
     4: ("power", "W"),
     5: ("humidity", "%"),
     6: ("velocity", "m/s"),
@@ -687,6 +687,10 @@ _ZWAVE_SENSOR_TYPES = {
     42: ("soil_salinity", "1"),
     43: ("heart_rate", "bpm"),
     44: ("blood_pressure", "mmHg"),
+}
+_ZWAVE_SENSOR_SCALES = {
+    1: {0: ("temperature_C", "°C"), 1: ("temperature_F", "°F")},
+    3: {0: ("luminance_pct", "%"), 1: ("illuminance_lux", "lx")},
 }
 _ZWAVE_METER_TYPES = {
     0: "electric",
@@ -767,16 +771,9 @@ def _zwave_command_class(cc, command, params):
         if parsed is not None:
             value, precision, scale = parsed
             base_name, unit = _ZWAVE_SENSOR_TYPES.get(sensor_type, ("sensor", "1"))
-            name = (
-                f"{base_name}_{'F' if sensor_type == 1 and scale else 'C'}"
-                if sensor_type == 1
-                else base_name
-            )
-            if sensor_type == 1:
-                name = "temperature_F" if scale else "temperature_C"
-                unit = "°F" if scale else "°C"
-            elif sensor_type == 3:
-                name = "illuminance_lux"
+            name = base_name
+            if sensor_type in _ZWAVE_SENSOR_SCALES:
+                name, unit = _ZWAVE_SENSOR_SCALES[sensor_type].get(scale, (base_name, "1"))
             elif sensor_type == 4:
                 name = "power_W"
             elif sensor_type == 5:

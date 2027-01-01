@@ -312,7 +312,7 @@ def records(body):
     return {"records": values, "measurements": readings}
 
 
-def meter(b, layout, *, mode="wmbus"):
+def meter(b, layout, *, mode="wmbus", dpt=None):
     """A damaged A continuation must not invalidate, or extend, the checked link."""
     if len(b) < 12 or b[0] < 9:
         return None
@@ -338,7 +338,7 @@ def meter(b, layout, *, mode="wmbus"):
         else:
             b = b[: length + 1 + 2 * (1 + (length - 9 + 15) // 16)]
     if layout == "A" and data[2:4] == b"\xff\x03":
-        return listen_knx.link(data)
+        return listen_knx.link(data, dpt=dpt)
     maker = int.from_bytes(data[2:4], "little")
     address = data[4:8][::-1].hex()
     result = {

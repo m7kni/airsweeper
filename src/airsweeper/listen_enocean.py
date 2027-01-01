@@ -32,10 +32,37 @@ def _measurements(values):
     ]
 
 
-def _decode_eep(rorg, payload):
-    """Decode the standard clear EEP layouts named by issue #1639."""
+def _context_eep(eep_context, sender):
+    if not eep_context or not sender:
+        return None
+    key = sender.lower() if isinstance(sender, str) else bytes(sender).hex()
+    for candidate, value in eep_context.items():
+        if isinstance(candidate, bytes):
+            candidate = candidate.hex()
+        elif isinstance(candidate, str):
+            candidate = candidate.lower()
+        else:
+            continue
+        if candidate == key and isinstance(value, str):
+            return value.strip().upper()
+    return None
+
+
+def _eep_for_rorg(eep, rorg):
+    if not eep:
+        return None
+    parts = eep.split("-")
+    if len(parts) != 3 or parts[0] != f"{rorg:02X}":
+        return None
+    return eep
+
+
+def _decode_eep(rorg, payload, *, sender=None, eep_context=None, eep=None):
+    """Decode an EEP layout only when the sender's EEP is explicitly known."""
     fields = {}
     measurements = []
+    eep = eep if eep is not None else _context_eep(eep_context, sender)
+    eep = _eep_for_rorg(str(eep).strip().upper() if eep is not None else None, rorg)
     if rorg == 0xA5 and len(payload) >= 4:
         d = payload[:4]
         learn = not bool(d[3] & 0x08)
@@ -58,7 +85,7 @@ def _decode_eep(rorg, payload):
                     eep=f"A5-{func:02X}-{typ:02X}",
                     eep_type="4BS",
                 )
-    elif rorg == 0xD5 and len(payload) >= 1:
+    elif rorg == 0xD5 and eep == "D5-00-01" and len(payload) >= 1:
         d = payload[0]
         closed = bool(d & 0x01)
         fields.update(
@@ -72,7 +99,7 @@ def _decode_eep(rorg, payload):
             eep="D5-00-01",
             eep_type="1BS",
         )
-    elif rorg == 0xF6 and len(payload) >= 1:
+    elif rorg == 0xF6 and eep == "F6-02-01" and len(payload) >= 1:
         b = payload[0]
         r1 = (b >> 5) & 0x07
         eb = bool(b & 0x10)
@@ -93,7 +120,7 @@ def _decode_eep(rorg, payload):
             eep="F6-02-01",
             eep_name="RPS",
         )
-    elif rorg == 0xD2 and len(payload) == 3:
+    elif rorg == 0xD2 and eep == "D2-01-01" and len(payload) == 3:
         # D2-01-01 switch/dimmer actuator status and set-output commands.
         command = payload[0] & 0x0F
         fields.update(eep="D2-01-01", eep_type="VLD", command=command)
@@ -112,7 +139,7 @@ def _decode_eep(rorg, payload):
             if output <= 100:
                 fields["output_pct"] = output
                 measurements = _measurements([("level_pct", "%", output)])
-    elif rorg == 0xD2 and len(payload) == 4:
+    elif rorg == 0xD2 and eep == "D2-05-00" and len(payload) == 4:
         # D2-05-00 blinds position and angle.
         command = payload[3] & 0x0F
         position = payload[0] & 0x7F
@@ -135,7 +162,7 @@ def _decode_eep(rorg, payload):
             fields["angle_pct"] = angle
             vals.append(("angle_pct", "%", angle))
         measurements = _measurements(vals)
-    elif rorg == 0xD2 and len(payload) >= 9:
+    elif rorg == 0xD2 and eep == "D2-14-41" and len(payload) >= 9:
         # D2-14-41 indoor multi-function sensor.
         payload = payload[:9]
         temp_raw = _bit_value(payload, 0, 10)
@@ -175,7 +202,7 @@ def _decode_eep(rorg, payload):
     return fields, measurements
 
 
-def _parse(bits):
+def _parse(bits, *, eep_context=None):
     data = bytearray()
     ended = False
     for i in range(0, len(bits) - 11, 12):
@@ -208,7 +235,7 @@ def _parse(bits):
         return None
     payload = data[1:-6]
     sender = data[-6:-2].hex()
-    fields, measurements = _decode_eep(rorg, payload)
+    fields, measurements = _decode_eep(rorg, payload, sender=sender, eep_context=eep_context)
     fields.update(
         rorg=rorg,
         data_hex=payload.hex(),
@@ -224,7 +251,7 @@ def _parse(bits):
     return ("ERP1 CRC-8" if use_crc else "ERP1 sum8", fields)
 
 
-def read(iq, rate, mode):
+def read(iq, rate, mode, *, eep_context=None):
     if mode not in MODES:
         raise ValueError("unknown ERP1 mode")
     if rate < 250000 or len(iq) < rate * 0.0008:
@@ -247,7 +274,7 @@ def read(iq, rate, mode):
         start = 0
         while (pos := stream.find(sync, start)) >= 0:
             start = pos + 1
-            if item := _parse(bits[pos + 12 : pos + 12 + 12 * 40]):
+            if item := _parse(bits[pos + 12 : pos + 12 + 12 * 40], eep_context=eep_context):
                 at = 4 * pos + phase
                 if not any(k in found for k in range(at - 4, at + 5)):
                     found[at] = item

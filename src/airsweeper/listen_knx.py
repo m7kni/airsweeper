@@ -1,9 +1,11 @@
 """KNX RF Ready clear link fields, EN 13757-4 format A and EN 50090-5-3.
 
-Link parsing follows rtl_433 m_bus.c parse_block2. DPT decoding follows
-EN 50090 / KNX 03_07_01 DPT 1, 5, 9, 10, 11, 14 and 16. KNX Data Secure
-frames (EN 50090-3-4, data TPCI with APCI 0x03F1) keep link headers and omit
-``frame_hex``.
+Link parsing follows rtl_433 m_bus.c parse_block2. Typed DPT decoding
+follows EN 50090 / KNX 03_07_01 DPT 1, 5, 7, 9, 10, 11, 14 and 16, but only
+when the caller supplies an explicitly known DPT for the group address.
+Otherwise clear payload bytes and their raw integer are retained without
+typed measurements. KNX Data Secure frames (EN 50090-3-4, data TPCI with
+APCI 0x03F1) keep link headers and omit ``frame_hex``.
 """
 
 import math
@@ -15,6 +17,39 @@ _APCI_NAMES = {
     0x0080: "GroupValueWrite",
     0x03F1: "SecureData",
 }
+_DPT9_MEASUREMENTS = {
+    "001": ("temperature_C", "°C"),
+    "002": ("temperature_difference_K", "K"),
+    "004": ("illuminance_lx", "lx"),
+    "005": ("wind_speed_m_s", "m/s"),
+    "006": ("air_pressure_Pa", "Pa"),
+    "007": ("humidity_pct", "%"),
+    "008": ("air_quality_ppm", "ppm"),
+    "010": ("time_1_s", "s"),
+    "020": ("voltage_mV", "mV"),
+    "021": ("current_mA", "mA"),
+    "022": ("power_density_W_m2", "W/m²"),
+    "023": ("kelvin_per_percent_K_pct", "K/%"),
+    "024": ("power_kW", "kW"),
+    "025": ("volume_flow_l_h", "l/h"),
+    "026": ("rain_amount_l_m2", "l/m²"),
+    "027": ("temperature_F", "°F"),
+    "028": ("wind_speed_km_h", "km/h"),
+}
+
+
+def _dpt_id(dpt):
+    if not isinstance(dpt, str):
+        return None, None
+    value = dpt.strip().lower().removeprefix("dpt-")
+    if not value:
+        return None, None
+    family, dot, sub = value.partition(".")
+    if not family.isdigit():
+        return None, None
+    if dot and (not sub or any(ch not in "0123456789xyz" for ch in sub)):
+        return None, None
+    return int(family), sub if dot else None
 
 
 def _dpt9(raw):
@@ -28,87 +63,73 @@ def _dpt9(raw):
     return mantissa * 0.01 * (2**exponent)
 
 
-def _decode_apdu(payload):
+def _decode_apdu(payload, dpt=None):
     facts = {}
     measurements = []
-    if len(payload) == 1:
+    if not payload:
+        return facts, measurements
+    raw = int.from_bytes(payload, "big")
+    facts["raw_int"] = raw
+    family, sub = _dpt_id(dpt)
+    if family is None:
+        return facts, measurements
+    if family == 1 and len(payload) == 1:
         value = payload[0]
         if value in (0, 1):
-            facts.update(
-                dpt="1.xxx",
-                value=bool(value),
-                switch=bool(value),
-                state="on" if value else "off",
-                raw_int=value,
-            )
-        else:
-            percent = round(value * 100 / 255, 1)
-            facts.update(
-                dpt="5.001",
-                value=percent,
-                percent=percent,
-                dpt5_percent=percent,
-                raw_int=value,
-                dimming_direction="down" if value & 0x80 else "up",
-                dimming_step=value & 0x07,
-            )
-            measurements.append({"name": "percent", "unit": "%", "value": percent})
-    elif len(payload) == 2:
-        raw = int.from_bytes(payload, "big")
+            facts.update(dpt=dpt, value=bool(value))
+            if sub == "001":
+                facts.update(switch=bool(value), state="on" if value else "off")
+    elif family == 5 and len(payload) == 1 and sub == "001":
+        percent = round(payload[0] * 100 / 255, 1)
+        facts.update(
+            dpt=dpt,
+            value=percent,
+            percent=percent,
+            dpt5_percent=percent,
+        )
+        measurements.append({"name": "percent", "unit": "%", "value": percent})
+    elif family == 7 and len(payload) == 2:
+        facts.update(dpt=dpt, value=raw)
+    elif family == 9 and len(payload) == 2:
         value = _dpt9(raw)
-        facts.update(raw_int=raw, dpt7_value=raw)
         if value is None:
-            facts.update(dpt="9.xxx", invalid=True)
+            facts.update(dpt=dpt, invalid=True)
         else:
-            facts.update(
-                dpt="9.xxx",
-                value=value,
-                dpt9_value=value,
-                temperature_C=value,
-            )
-            measurements.append({"name": "temperature_C", "unit": "°C", "value": value})
-    elif len(payload) == 3:
-        day = payload[0] & 0x1F
-        month = payload[1] & 0x0F
-        year = payload[2] & 0x7F
-        if 1 <= month <= 12 and 1 <= day <= 31:
-            facts.update(
-                dpt="11.001",
-                date=f"{2000 + year:04d}-{month:02d}-{day:02d}",
-                raw_int=int.from_bytes(payload, "big"),
-            )
+            facts.update(dpt=dpt, dpt9_value=value)
+            name_unit = _DPT9_MEASUREMENTS.get(sub)
+            if name_unit is not None:
+                name, unit = name_unit
+                facts.update(value=value, **{name: value})
+                measurements.append({"name": name, "unit": unit, "value": value})
+    elif family == 10 and len(payload) == 3 and sub == "001":
         hour = payload[0] & 0x1F
         minute = payload[1] & 0x3F
         second = payload[2] & 0x3F
         if hour <= 23 and minute <= 59 and second <= 59:
             facts.update(
-                dpt="10.001",
+                dpt=dpt,
                 time=f"{hour:02d}:{minute:02d}:{second:02d}",
                 weekday=(payload[0] >> 5) & 0x07,
             )
-        if "date" not in facts and "time" not in facts:
-            facts.update(dpt="unknown", raw_int=int.from_bytes(payload, "big"))
-    elif len(payload) == 4:
+    elif family == 11 and len(payload) == 3 and sub == "001":
+        day = payload[0] & 0x1F
+        month = payload[1] & 0x0F
+        year = payload[2] & 0x7F
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            facts.update(dpt=dpt, date=f"{2000 + year:04d}-{month:02d}-{day:02d}")
+    elif family == 14 and len(payload) == 4:
         value = struct.unpack(">f", payload)[0]
         if math.isfinite(value):
-            facts.update(
-                dpt="14.xxx",
-                value=value,
-                float_value=value,
-                dpt14_value=value,
-                raw_int=int.from_bytes(payload, "big"),
-            )
+            facts.update(dpt=dpt, value=value, float_value=value, dpt14_value=value)
             measurements.append({"name": "value", "unit": "1", "value": value})
         else:
-            facts.update(dpt="14.xxx", raw_int=int.from_bytes(payload, "big"))
-    elif len(payload) > 4:
-        facts["raw_int"] = int.from_bytes(payload, "big")
-        if all(32 <= byte <= 126 for byte in payload):
-            facts.update(dpt="16.xxx", text=payload.decode("ascii"))
+            facts.update(dpt=dpt, invalid=True)
+    elif family == 16 and len(payload) > 4 and all(32 <= byte <= 126 for byte in payload):
+        facts.update(dpt=dpt, text=payload.decode("ascii"))
     return facts, measurements
 
 
-def link(data):
+def link(data, dpt=None):
     """Take only complete, block-checked format A data, with CRC octets removed."""
     if len(data) < 18 or len(data) != data[0] + 1 or data[1:4] != b"\x44\xff\x03":
         return None
@@ -157,7 +178,7 @@ def link(data):
             fields["service"] = _APCI_NAMES[apci]
             fields["payload_hex"] = payload.hex()
             if payload:
-                facts, measurements = _decode_apdu(payload)
+                facts, measurements = _decode_apdu(payload, dpt)
                 fields.update(facts)
                 if measurements:
                     fields["measurements"] = measurements

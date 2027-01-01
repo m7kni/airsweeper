@@ -192,7 +192,7 @@ _PARTIAL_PAGES = {"pocsag", "flex"}
 _PARTIAL_PACKETS = {"acars", "ax25", "vdl2", "sensor-rtl433"}
 
 
-def packets(iq, rate, mode, *, centre=None, owned=None, partials=False):
+def packets(iq, rate, mode, *, centre=None, owned=None, partials=False, eep_context=None):
     """Yield a checked event or an explicitly unverified measurement for harvest."""
     module = reader(mode)
     if rate <= 0 or iq.ndim != 1:
@@ -202,6 +202,8 @@ def packets(iq, rate, mode, *, centre=None, owned=None, partials=False):
         options["owned"] = owned
     if partials and mode in _PARTIAL_PACKETS:
         options["partials"] = True
+    if mode == "enocean" and eep_context is not None:
+        options["eep_context"] = eep_context
     if mode == "flex":
         options["retry_on_tool_failure"] = True
     read = module.read_with_partials if partials and mode in _PARTIAL_PAGES else module.read
@@ -209,16 +211,18 @@ def packets(iq, rate, mode, *, centre=None, owned=None, partials=False):
     yield from _visible(mode, result[0] if mode in _PARTIAL_PAGES else result)
 
 
-def packets_with_checks(iq, rate, mode, *, owned=None, partials=False):
+def packets_with_checks(iq, rate, mode, *, owned=None, partials=False, eep_context=None):
     """Return visible rows and independent check totals, or None when unavailable."""
     module = reader(mode)
     if mode not in getattr(module, "COUNTED_MODES", ()):
-        return packets(iq, rate, mode, partials=partials), None
+        return packets(iq, rate, mode, partials=partials, eep_context=eep_context), None
     if rate <= 0 or iq.ndim != 1:
         raise ValueError("expected one channel at a positive sample rate")
     options = {"owned": owned} if mode in ("dsc-vhf", "dsc-mf", "ffsk-3b28") else {}
     if partials and mode in _PARTIAL_PACKETS:
         options["partials"] = True
+    if mode == "enocean" and eep_context is not None:
+        options["eep_context"] = eep_context
     rows, counts = module.read_counted(iq, rate, mode, **options)
     return _visible(mode, rows), counts
 
