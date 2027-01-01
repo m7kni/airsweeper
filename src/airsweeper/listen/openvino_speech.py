@@ -47,12 +47,16 @@ def _gpu_mib(directory):
     return total / 2**20 if total is not None else None
 
 
+class RejectedText(Exception):
+    """A finished inference gave text the model's output rules cannot use."""
+
+
 def _checked(text, seconds):
     # Allow fast speech and repeated instructions. Reject runaway decoder loops.
     words = re.findall(r"\w+", text.casefold())
     triples = Counter(zip(words, words[1:], words[2:], strict=False))
     if len(words) > 8 + 12 * seconds or max(triples.values(), default=0) >= max(8, len(words) / 5):
-        raise ValueError
+        raise RejectedText
     return text.strip()
 
 
@@ -160,7 +164,7 @@ class Cohere:
                 return text, score, words
             tokens.append(token)
             score = min(score, 1 / float(np.exp(logits - logits[token]).sum()))
-        raise ValueError  # Reached the budget without an end token.
+        raise RejectedText  # Reached the budget without an end token.
 
     def __call__(self, audio):
         # The parent plans windows before sending PCM. A direct wire user
@@ -297,7 +301,9 @@ class Nvidia:
         text = _checked(result["text"], len(audio) / RATE)
         if not text:
             return "", []
-        if not result["complete"]:
+        if result["complete"] is False:
+            raise RejectedText
+        if result["complete"] is not True:
             raise ValueError
         spans = result["words"] if self.words else [result]
         return text, [
@@ -328,6 +334,8 @@ def run(model, source, replies, fdinfo=Path("/proc/self/fdinfo")):
             )
             row = {"text": text, "segments": segments, "gpu_mib": memory}
             reply = json.dumps(row, allow_nan=False)
+        except RejectedText:
+            reply = '{"failure":"rejected_text"}'
         except INVALID:
             reply = '{"failure":"invalid_response"}'
         print(reply, file=replies, flush=True)

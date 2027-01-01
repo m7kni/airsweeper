@@ -1,4 +1,11 @@
-"""Private EN 13757-4 link data, Wize LD1200 and SUN-FSK physical headers."""
+"""Private EN 13757-4 link data, Wize LD1200/Rev 1.x clear L6/L7 and SUN-FSK headers.
+
+Wize Rev 1.0/1.1/1.2 exchange framing (CI=0x20, L6Ctrl/L6NetwId/L6Cpt/L6App,
+L6 footer, and clear INSTPING/INSTPONG L7 payloads) follows the MIT-licensed
+GRDF/OpenWize reference stack (`proto_private.h`, `proto.c`, `app_layer.h`,
+revision db1f90b1). The LD CRC-8 follows WizeAlliance/Wize-Long-Distance-Modulations
+(`LDlib.c`, revision 0c48da01). Neither CRC authenticates the sender.
+"""
 
 import math
 import struct
@@ -9,11 +16,19 @@ from scipy import signal
 
 from airsweeper import listen_knx, listen_sun
 from airsweeper.detectors import srd, telemetry
+from airsweeper.framing import crc8
 from airsweeper.listen_srd import bursts, frames
 
 NAME = "listen_meters"
-VERSION = 6
+VERSION = 7
 MODES = ("mbus-2400", "mbus-n-b", "wmbus", "knx-rf", "wize-ld1200", "zigbee-subghz")
+
+_WIZE_CONTROL = {
+    0x06: "inst-pong",
+    0x44: "data",
+    0x46: "inst-ping",
+    0x54: "data-prio",
+}
 
 
 # M-Bus variable data structure, https://m-bus.com/documentation-wired/08-appendix
@@ -59,10 +74,16 @@ _MEDIUM = {
 }
 
 
-def _labels(result, manufacturer, medium, prefix=""):
+def _manufacturer_code(manufacturer):
     letters = [(manufacturer >> shift) & 31 for shift in (10, 5, 0)]
     if manufacturer < 0x8000 and all(1 <= n <= 26 for n in letters):
-        result[prefix + "manufacturer_code"] = "".join(chr(64 + n) for n in letters)
+        return "".join(chr(64 + n) for n in letters)
+    return None
+
+
+def _labels(result, manufacturer, medium, prefix=""):
+    if code := _manufacturer_code(manufacturer):
+        result[prefix + "manufacturer_code"] = code
     if medium in _MEDIUM:
         result[prefix + "medium_name"] = _MEDIUM[medium]
 
@@ -337,7 +358,19 @@ def meter(b, layout, *, mode="wmbus"):
     body = data[10:]
     if body:
         ci = result["ci"] = body[0]
-        if ci in srd.MBUS_PROTECTED_CI or ci == 0x86 or (mode == "mbus-n-b" and ci == 0x20):
+        if mode == "mbus-n-b" and ci in (0x20, 0xB4):
+            # Only the checked format B installation exchanges are identifiable
+            # here. In particular, C=0x44/CI=0x20 is ambiguous with PRIOS.
+            if layout == "B" and "manufacturer_code" in result:
+                wize = _wize_l6_l7(b[1], body, allow_data=False)
+                if wize:
+                    result.update(wize)
+                    if not result.get("protected"):
+                        result.update(body_hex=body[1:].hex(), frame_hex=b.hex())
+                    return result
+            result.update(protected=True, type="link header only")
+            return result
+        if ci in srd.MBUS_PROTECTED_CI or ci == 0x86:
             result.update(protected=True, type="link header only")
             # Only the documented outer ELL control/access bytes. Do not
             # follow the payload or try to decide whether it can be opened.
@@ -403,6 +436,89 @@ def parse_frame(raw: bytes, *, mode="wmbus") -> dict | None:
 _WIZE_WIDTH = 2050
 
 
+def _wize_l6_l7(control: int, body: bytes, *, allow_data: bool) -> dict | None:
+    """Read the checked Wize exchange envelope, never a protected L7 payload."""
+    # CI (1), L6 header (5), L7, L6 footer (8). LDlib pads its code
+    # blocks outside the length/CRC boundary, not inside an L7 payload.
+    if control in (0x46, 0x06):
+        if len(body) != (18 if control == 0x46 else 23):
+            return None
+    elif not allow_data or control not in (0x44, 0x54) or len(body) <= 14:
+        return None
+    if body[0] != 0x20 or body[1] >> 4 != 3:
+        return None
+    app = body[5]
+    if control in (0x46, 0x06) and app != 0x02:
+        return None
+    key_id = body[1] & 0x0F
+    common = {
+        "frame_type": _WIZE_CONTROL[control],
+        "wize_version": 1,
+        "key_id": key_id,
+        "network_id": body[2],
+        "counter": int.from_bytes(body[3:5], "big"),
+        "l6_app": app,
+        "certainty": "measured",
+    }
+    if key_id != 0:
+        return {
+            **common,
+            "protected": True,
+            "encrypted": True,
+            "type": "link and presentation header only",
+        }
+    l7 = body[6:-8]
+    footer = body[-8:]
+    if control == 0x46:
+        return {
+            **common,
+            "downlink_channel": l7[0],
+            "downlink_modulation": l7[1],
+            "ping_rx_delay": l7[2],
+            "ping_rx_length": l7[3],
+            "timestamp": int.from_bytes(footer[4:6], "big"),
+        }
+    if control == 0x06:
+        return {
+            **common,
+            "concentrator_id": l7[:6].hex(),
+            "modem_id": l7[6],
+            "rssi_upstream": l7[7],
+            "rssi_downstream": l7[8],
+            "epoch": int.from_bytes(footer[:4], "big"),
+            "tx_freq_offset": int.from_bytes(footer[4:6], "big", signed=True),
+        }
+    # There is no common vendor-specific meter reading layout.
+    return {**common, "timestamp": int.from_bytes(footer[4:6], "big"), "l7_hex": l7.hex()}
+
+
+def parse_wize_frame(raw: bytes) -> dict | None:
+    """Parse one CRC-8-checked Wize LD1200 frame (`[len, payload..., crc8]`)."""
+    if len(raw) < 12 or raw[0] not in telemetry.BLOCKS or len(raw) != raw[0] + 2:
+        return None
+    if crc8(raw[:-1], 0x87, 0) ^ 0xFF != raw[-1]:
+        return None
+    fields: dict = {"length": raw[0], "layout": "length, joined LDPC data, CRC-8"}
+    control, ci = raw[1], raw[10]
+    maker = int.from_bytes(raw[2:4], "little")
+    valid_maker = _manufacturer_code(maker) is not None
+    if ci in (0x20, 0xB4, 0x86) or ci in srd.MBUS_PROTECTED_CI:
+        wize = _wize_l6_l7(control, raw[10:-1], allow_data=True) if valid_maker else None
+        if not wize:
+            # A plausible privacy marker must not fall through to raw retention,
+            # even when the rest of the link or presentation header is unknown.
+            return {**fields, "protected": True, "type": "link header only"}
+        fields.update(wize)
+        if wize.get("protected"):
+            return fields
+    if valid_maker and (control == 0x44 or "frame_type" in fields):
+        address = raw[4:8][::-1].hex()
+        value = f"{maker}/{address}/{raw[8]}/{raw[9]}"
+        fields["parties"] = [{"scheme": "wize", "role": "device", "value": value}]
+        _labels(fields, maker, raw[9])
+    return {**fields, "frame_hex": raw.hex(), "body_hex": raw[1:-1].hex()}
+
+
 def _wize_frames(iq, rate):
     for burst in bursts(iq, rate, "wize-ld1200"):
         if not 0.405 <= burst.seconds <= 0.53:
@@ -438,25 +554,9 @@ def read(iq, rate, mode):
         raise ValueError("unknown meter")
     if mode == "wize-ld1200":
         for delay, b in _wize(iq, rate):
-            fields = {
-                "length": b[0],
-                "layout": "length, joined LDPC data, CRC-8",
-                "frame_hex": b.hex(),
-                "body_hex": b[1:-1].hex(),
-            }
-            # EN 13757-4 SND-NR link header: C, M and A. Do not infer a
-            # device from arbitrary checked physical data or read beyond A.
-            maker = int.from_bytes(b[2:4], "little")
-            if (
-                b[1] == 0x44
-                and maker < 0x8000
-                and all(1 <= (maker >> shift & 31) <= 26 for shift in (0, 5, 10))
-            ):
-                address = b[4:8][::-1].hex()
-                value = f"{maker}/{address}/{b[8]}/{b[9]}"
-                fields["parties"] = [{"scheme": "wize", "role": "device", "value": value}]
-                _labels(fields, maker, b[9])
-            yield delay, "LDPC and CRC-8", fields
+            fields = parse_wize_frame(b)
+            if fields is not None:
+                yield delay, "LDPC and CRC-8", fields
         return
     if mode == "zigbee-subghz":
         for burst in bursts(iq, rate, mode):

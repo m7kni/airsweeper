@@ -970,11 +970,17 @@ its text to the other copies. Airband and military AM use ATC, the other
 eligible calls use Cohere. A call has 180 seconds by default and up to three attempts.
 The watcher uses the same delays as the SQLite watcher. A single run retries
 without waiting. Invalid audio stops retries until the stored MP3 path changes.
-Restarting resumes unfinished work. Automatic words can be wrong.
+If Intel or NVIDIA rejects unusable text, it keeps the model loaded for the next
+call. The same model version does not retry that transmission unless the stored
+MP3 path changes. Another registered version can try. A broken reply or timeout
+replaces the child and uses the ordinary retry budget. Restarting resumes
+unfinished work. Keep the viewer and both workers on a release that understands
+text rejections. Older workers still use their ordinary retry budget for them.
+Automatic words can be wrong.
 
 An incomplete `--check` exits with an error. Its per-model summary counts
 `failures` and shows the reasons that occurred: `missing_audio`, `invalid_audio`,
-`invalid_response` or `timeout`. It does not list individual calls.
+`rejected_text`, `invalid_response` or `timeout`. It does not list individual calls.
 
 Queue totals are shared across workers. With telemetry
 enabled, use the `queue` role from one status command for totals. The

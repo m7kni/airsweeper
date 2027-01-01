@@ -1,5 +1,6 @@
 """Hide likely noise in the faint list, show it again, and read why a row is marked."""
 
+import re
 from pathlib import Path
 
 import psycopg
@@ -98,6 +99,19 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     expect(rows.first).to_contain_text("Spectral line spacing: 450 Hz")
     expect(rows.first).to_contain_text("Amplitude levels: 4")
     expect(rows.first).to_contain_text("Periodicity: transition 4800 Hz, interval 32 ms")
+    expect(rows.first.get_by_role("cell", name="2.0", exact=True)).to_be_visible()
+    hearing = rows.first.get_by_role("button", name="Open details for", exact=False)
+    press(hearing)
+    panel = page.locator("#panel")
+    expect(panel.get_by_role("heading")).to_contain_text("Faint energy")
+    expect(panel.get_by_text("2.0 dB", exact=True)).to_be_visible()
+    expect(panel.get_by_role("link", name="See the signal")).to_have_attribute(
+        "href", re.compile(r"^#/workbench\?recording=[0-9a-f]{32}&first=42&samples=\d+")
+    )
+    page.reload()
+    expect(panel.get_by_text("2.0 dB", exact=True)).to_be_visible()
+    press(panel.get_by_role("button", name="Close details"))
+    expect(hearing).to_be_focused()
     page.get_by_label("Max spectral line spacing (Hz)").fill("449")
     press(page.get_by_role("button", name="Filter", exact=True))
     expect(page.get_by_text("No matches on this page")).to_be_visible()

@@ -6,12 +6,14 @@ import { h } from "../core/dom.js";
 import { apply, editEvents, publicItem, put } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
 import { count, hz, mhz } from "../core/format.js";
-import { anchor, button, check, facts, field, tabs } from "../core/parts.js";
+import { anchor, button, check, facts, field, fieldErrors, tabs } from "../core/parts.js";
+import { detailTarget, openResult, resultRow } from "../core/rows.js";
 import { message } from "../core/states.js";
 import { tableExport } from "../core/table_export.js";
-import { full } from "../core/time.js";
+import { dateOf, full, moment, moments, time, zoneLabel } from "../core/time.js";
 import { toast } from "../core/toast.js";
 import { HEIGHT, WIDTH, painter, tileReader } from "../core/waterfall.js";
+import { faintKey } from "../panel/faint.js";
 import { sourceLink } from "./sweep/sources.js";
 
 const labels = {
@@ -20,10 +22,14 @@ const labels = {
 };
 const rf = { occupied_hz: "Occupied width", line_hz: "Spectral line spacing" };
 const faintOnly = ["levels", "has_periodicity"];
-const links = (ctx) => (filters) => link("unknown", { filters: { explained: ctx.filters.explained, noise: ctx.filters.noise, ...filters } });
-const including = (ctx) => ctx.filters.explained?.[0] === "1";
+const scopeFields = ["from", "to", "receiver"];
+const lineHint = "Spectral line spacing (Hz): use a range such as 450..550 around the value you expect. A single number only matches exactly.";
+const links = (ctx) => (filters, sort) => link("unknown", { sort, filters: { explained: ctx.filters.explained, noise: ctx.filters.noise, ...filters } });
+const including = (ctx) => ctx.filters.explained?.[0] === "1" || !!ctx.filters.category?.[0];
 const title = (id, names) => names[id] || `Group ${id.slice(0, 8)}`;
 const shown = (n) => typeof n === "number" ? String(Number(n.toPrecision(8))) : n ?? "";
+const db = (n) => n?.toFixed(1) ?? "";
+const shownMeasure = (name, value) => name === "snr_db" ? db(value) : shown(value);
 const work = ({ key, recording }) => link("workbench", { filters: { recording, key } });
 const identity = (row) => row.recording + row.key;
 
@@ -57,7 +63,7 @@ function noiseLine(ctx, hidden) {
   const showing = ctx.filters.noise?.[0] === "1";
   return h("div", { class: "unknown-hidden" }, h("div", { class: "acts" },
     h("b", {}, showing ? "Likely noise is shown and marked" : `${count(hidden)} ${hidden === 1 ? "row" : "rows"} hidden on this page as likely noise`),
-    anchor(showing ? "Hide likely noise" : "Show likely noise", links(ctx)({ ...ctx.filters, after: null, noise: showing ? null : "1" }))),
+    anchor(showing ? "Hide likely noise" : "Show likely noise", links(ctx)({ ...ctx.filters, after: null, noise: showing ? null : "1" }, ctx.sort))),
   h("p", { class: "small quiet" }, "They are short, weak and barely stronger than the time around them. Some may be weak real signals. Hourly totals in the API still count them."));
 }
 
@@ -66,35 +72,78 @@ function frequency(value, scale) {
   return value?.split("..").map((part) => part.trim() ? Number((Number(part) * scale).toPrecision(15)) : "").join("..");
 }
 
+const local = (t) => t && Number.isFinite(Date.parse(t)) ? `${dateOf(t)}T${time(t).slice(0, 5)}` : "";
+
+function instant(text, previous, last) {
+  if (!text) return "";
+  if (text === local(previous)) return previous; // Keep the exact instant of an unchanged bound.
+  return new Date(moments(text).at(last ? -1 : 0) ?? moment(text)).toISOString();
+}
+
+function sortOptions(view) {
+  const groups = view === "clear";
+  return [["", groups ? "Ranked" : "Newest"],
+    ...(groups ? [["members", "Most readings"], ["newest", "Newest"]] : []),
+    ["peak", groups ? "Peak strength" : "Strength"],
+    ["frequency", groups ? "Lowest frequency" : "Frequency"],
+    ["bandwidth", groups ? "Narrowest bandwidth" : "Bandwidth"]];
+}
+
+function sorting(ctx, view) {
+  const options = sortOptions(view);
+  const name = view === "clear" ? "Sort groups" : "Sort this page";
+  return h("div", { class: "acts unknown-sort" }, field(name, { name: "sort", options, value: ctx.sort,
+    on: { change: ({ target }) => ctx.go(links(ctx)({ ...ctx.filters, after: null }, target.value)) } }));
+}
+
 function filters(ctx, view) {
   const here = links(ctx);
-  const { merge, membership } = ctx.filters;
-  const form = h("form", { class: "unknown-form", on: { submit: (event) => {
+  const { merge, membership, category } = ctx.filters;
+  const from = ctx.filters.from?.[0], to = ctx.filters.to?.[0];
+  const problem = h("p", { role: "alert", class: "problem" });
+  const errors = fieldErrors(problem);
+  const form = h("form", { class: "unknown-form", on: { input: errors.edited, submit: (event) => {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(form));
     values.freq_hz = frequency(values.freq_hz, 1e6);
+    values.from = instant(values.from, from, false);
+    values.to = instant(values.to, to, true);
+    if (values.from && values.to && Date.parse(values.from) >= Date.parse(values.to)) {
+      errors.show("The start must be before the end.", form.elements.from, form.elements.to);
+      form.elements.from.focus();
+      return;
+    }
+    values.receiver = values.receiver.trim();
     for (const name of Object.keys(rf)) {
       const min = values[`${name}_min`].trim(), max = values[`${name}_max`].trim();
       delete values[`${name}_min`];
       delete values[`${name}_max`];
       values[name] = min || max ? `${min}..${max}` : "";
     }
-    ctx.go(here({ view, merge, membership, ...values }));
-  } } }, h("div", { class: "unknown-fields" }, Object.entries(labels).map(([name, label]) => {
+    ctx.go(here({ view, merge, membership, category, ...values }, ctx.sort));
+  } } }, h("div", { class: "unknown-fields" },
+  field(`From (${zoneLabel()} time)`, { name: "from", type: "datetime-local", value: local(from) }),
+  field(`Before (${zoneLabel()} time)`, { name: "to", type: "datetime-local", value: local(to) }),
+  field("Receiver", { name: "receiver", value: ctx.filters.receiver?.[0], list: "unknown-receiver" }),
+  Object.entries(labels).map(([name, label]) => {
     const value = ctx.filters[name]?.[0];
     const list = ["freq_hz", "modulation"].includes(name) ? `unknown-${name}` : null;
     return name === "freq_hz" ? field("Frequency (MHz)", { name, list, value: frequency(value, 1e-6) }) : field(label, { name, list, value });
   }), Object.entries(rf).flatMap(([name, label]) => {
     const [min, max = min] = (ctx.filters[name]?.[0] || "").split("..");
-    return [field(`Min ${label.toLowerCase()} (Hz)`, { name: `${name}_min`, value: min, inputmode: "decimal" }),
-      field(`Max ${label.toLowerCase()} (Hz)`, { name: `${name}_max`, value: max, inputmode: "decimal" })];
+    return [field(`Min ${label.toLowerCase()} (Hz)`, { name: `${name}_min`, value: min, inputmode: "decimal",
+      "aria-describedby": name === "line_hz" ? "unknown-line-hint" : undefined }),
+      field(`Max ${label.toLowerCase()} (Hz)`, { name: `${name}_max`, value: max, inputmode: "decimal",
+        "aria-describedby": name === "line_hz" ? "unknown-line-hint" : undefined })];
   }), view === "faint" && [field("Amplitude levels", { name: "levels", value: ctx.filters.levels?.[0] }),
     field("Measured periodicity", { name: "has_periodicity", value: ctx.filters.has_periodicity?.[0],
       options: [["", "Any"], ["1", "Has periodicity"], ["0", "No periodicity measured"]] })]),
+  view !== "faint" && check("Repeating only", { name: "repeating", value: "1", checked: ctx.filters.repeating?.[0] === "1" }),
+  problem, h("p", { id: "unknown-line-hint", class: "small quiet" }, lineHint, " Enter its ends in Min and Max."),
   h("div", { class: "acts" }, h("button", { type: "submit", class: "btn main" }, "Filter"),
-    anchor("Reset", here({ view, merge, membership })),
+    anchor("Reset", here({ view, merge, membership, category }, ctx.sort)),
     h("span", { class: "small quiet" }, "Use a number or range such as 10..30, or an exact modulation. Blank measurements never match.")));
-  const active = [...Object.keys(labels), ...Object.keys(rf), ...(view === "faint" ? faintOnly : [])]
+  const active = [...Object.keys(labels), ...Object.keys(rf), ...scopeFields, ...(view === "faint" ? faintOnly : ["repeating"])]
     .filter((name) => ctx.filters[name]).length;
   return h("details", { class: "card unknown-filters", open: active > 0 },
     h("summary", {}, active ? `Filters (${count(active)} in use)` : "Filter by frequency, strength or shape"), form);
@@ -145,7 +194,7 @@ function statistics({ snr_quartiles: range, repeat_counts: bins, members }) {
   const measured = bins.reduce((sum, n) => sum + n, 0);
   const labels = ["<1 s", "1 to <10 s", "10 to <60 s", "≥60 s"];
   return h("div", { class: "small" },
-    members > 1 && range && h("div", {}, `Middle 50%: ${range.map(shown).join(" to ")} dB`),
+    members > 1 && range && h("div", {}, `Middle 50%: ${range.map(db).join(" to ")} dB`),
     measured > 0 && h("div", {}, "Repeat interval · readings", labels.map((label, i) =>
       h("div", { class: "unknown-title" }, h("span", { class: "grow" }, label),
         h("meter", { min: 0, max: measured, value: bins[i], "aria-label": label }), count(bins[i])))));
@@ -264,7 +313,7 @@ function groups(ctx, data, merge, previewBurst, compare) {
     const { group, modulation } = one;
     const shape = modulation?.split(",").map((part) => shapes[part.trim().toLowerCase()]).filter(Boolean).join(" · ");
     const filter = modulation && anchor(terms(modulation),
-      here({ ...ctx.filters, after: null, modulation }), { cls: "", aria: modulation });
+      here({ ...ctx.filters, after: null, modulation }, ctx.sort), { cls: "", aria: modulation });
     const frequency = one.freq_hz && mhz(one.freq_hz);
     const name = data.names[group];
     return h("li", { class: "card" },
@@ -273,21 +322,21 @@ function groups(ctx, data, merge, previewBurst, compare) {
       name && frequency && h("b", {}, frequency), previewBurst(one, 256), h("p", {}, shape || "Shape unclear"),
       h("div", { class: "acts small" }, one.repeating && h("span", { class: "tag" }, "Repeats"),
         one.structured && h("span", { class: "tag" }, "Clear pattern"),
-        one.best_snr_db != null && `Peak ${shown(one.best_snr_db)} dB`),
+        one.best_snr_db != null && h("span", {}, `Peak ${db(one.best_snr_db)} dB`)),
       shapeBadges(one), statistics(one), h("p", { class: "small quiet" }, full(one.t)), overlap(one), compare.choose(one),
       similar(ctx, data, one),
       h("details", {}, h("summary", {}, "Latest measurements"),
         facts([["Group", group.slice(0, 8)], ...Object.entries(labels).map(([key, label]) =>
           [key === "modulation" && filter ? "Filter by modulation" : label,
-          (key === "modulation" ? filter : one[key]) ?? "Not measured"])])),
+          (key === "modulation" ? filter : one[key] != null ? shownMeasure(key, one[key]) : null) ?? "Not measured"])])),
       data.writable && merge && merge !== group &&
       button("Merge here", () => preview(ctx, merge, "merge", [], group, data.names, ctx.filters.membership?.[0])));
   }));
 }
 
-function difference(value) {
+function difference(name, value) {
   if (value === undefined) return null;
-  const text = typeof value === "boolean" ? (value ? "same" : "different") : `${value > 0 ? "+" : ""}${shown(value)}`;
+  const text = typeof value === "boolean" ? (value ? "same" : "different") : `${value > 0 ? "+" : ""}${shownMeasure(name, value)}`;
   return h("small", { class: value === 0 || value === true ? "quiet" : "unknown-delta" }, text);
 }
 
@@ -297,14 +346,18 @@ function table(data, ctx, select, openGroup) {
   const compare = data.items.some((one) => one.key) && comparison();
   function row(one, extra = false) {
     const base = reference && identity(one) === identity(reference);
-    return h("tr", { class: base && "unknown-base" }, select && h("td", {}, !extra && select(one)),
+    const key = one.key ?? faintKey(one);
+    const target = detailTarget({ key, rec: one.recording });
+    const at = full(one.t);
+    return resultRow(h("tr", { class: base && "unknown-base", "data-key": key }, select && h("td", {}, !extra && select(one)),
       h("th", { scope: "row" }, base && h("b", {}, "Reference burst"),
-        one.key ? anchor(full(one.t), work(one), { cls: "" }) : full(one.t), overlap(one), one.noise && likelyNoise(one),
+        h("button", { class: "btn link", type: "button", ...target, "aria-label": `Open details for ${at}`,
+          on: { click: ({ currentTarget }) => openResult(currentTarget) } }, at), overlap(one), one.noise && likelyNoise(one),
         shapeBadges(one), previewBurst(one, 96), compare && compare.choose(one), similar(ctx, data, one)),
       openGroup && h("td", {}, anchor(title(one.group, data.names), openGroup(one.group), { cls: "" })),
       Object.keys(labels).map((name) => h("td", {},
-        name === "modulation" && one.modulation ? terms(one.modulation) : shown(one[name]),
-        !base && difference(one.difference?.[name]))));
+        name === "modulation" && one.modulation ? terms(one.modulation) : shownMeasure(name, one[name]),
+        !base && difference(name, one.difference?.[name])))));
   }
   const measurements = (one) => Object.fromEntries(Object.keys(labels).map((name) => [name, one[name] ?? null]));
   const rows = data.items.map((one) => ({ heard_at: one.t, ...measurements(one),
@@ -426,17 +479,25 @@ function render(view, ctx) {
   ctx.active = () => view.isConnected;
   const { group: [group] = [], merge: [merge] = [], view: [mode = "clear"] = [], from: [from] = [] } = ctx.filters;
   const ranked = mode === "clear" && !group;
-  const origin = !group ? here(ctx.filters) : from?.startsWith("#/unknown?") ? from : here();
-  const prior = parse(origin).filters;
-  const criteria = Object.fromEntries([...Object.keys(labels), ...Object.keys(rf)].map((name) => [name, prior[name]]));
-  ctx.list = (view) => group && (prior.view?.[0] || "clear") === view ? origin : here({ view, ...criteria,
-    ...(view === "faint" && Object.fromEntries(faintOnly.map((name) => [name, prior[name]]))) });
-  ctx.openGroup = (group) => here({ group, from: origin === here() ? null : origin });
+  const origin = !group ? here(ctx.filters, ctx.sort) : from?.startsWith("#/unknown?") ? from : here();
+  const prior = parse(origin);
+  const criteria = Object.fromEntries([...Object.keys(labels), ...Object.keys(rf), ...scopeFields]
+    .map((name) => [name, prior.filters[name]]));
+  ctx.list = (view) => {
+    if (group && (prior.filters.view?.[0] || "clear") === view) return origin;
+    const sort = sortOptions(view).some(([id]) => id === prior.sort) ? prior.sort : undefined;
+    return here({ view, ...criteria,
+      ...(view === "faint" && Object.fromEntries(faintOnly.map((name) => [name, prior.filters[name]]))),
+      ...(["clear", "signals"].includes(view) && { category: prior.filters.category, repeating: prior.filters.repeating }) },
+    ["clear", "signals", "faint"].includes(view) && sort);
+  };
+  ctx.openGroup = (group) => here({ group, explained: including(ctx) ? "1" : null, from: origin === here() ? null : origin });
   const out = h("div");
+  const filterable = !group && mode !== "moves" && mode !== "survey";
   const choices = [["clear", "Groups"], ["survey", "Survey groups"], ["signals", "Clear signals"], ["faint", "Faint energy"], ["moves", "Membership changes"]];
   view.append(...ctx.head("Review signals by likeness. Faint energy is listed separately."),
     tabs("Unknown signals", choices.map(([id, name]) => [name, ctx.list(id), mode === id])),
-    h("section", { class: "unknown-body" }, !group && mode !== "moves" && mode !== "survey" && filters(ctx, mode), out));
+    h("section", { class: "unknown-body" }, filterable && [sorting(ctx, mode), filters(ctx, mode)], out));
   ctx.version = 0;
   ctx.changed = (source) => {
     ++ctx.version;
@@ -460,7 +521,7 @@ function render(view, ctx) {
       const reviewGroup = group && mode === "clear";
       const saved = reviewGroup && history.state?.unknown?.group === group ? history.state.unknown : null;
       const query = reviewGroup ? { group, after: saved?.after, explained: ctx.filters.explained } :
-        { ...ctx.filters, view: ranked ? "groups" : mode === "signals" ? "clear" : mode };
+        { ...ctx.filters, sort: ctx.sort, view: ranked ? "groups" : mode === "signals" ? "clear" : mode };
       const data = await get("/unknown", query, ctx.signal);
       if (mine !== ctx.version || !ctx.active()) return;
       if (saved && data.membership !== saved.membership) return ctx.changed(group);
@@ -471,15 +532,25 @@ function render(view, ctx) {
       });
       if (mode !== "faint" && mode !== "moves") {
         const total = data.explained.reduce((n, part) => n + part.count, 0);
-        out.append(h("div", { class: "acts" },
+        const selected = ctx.filters.category?.[0];
+        const showing = including(ctx) || selected;
+        const categoryLink = (part) => {
+          const words = `${part.title} ${count(part.count)}`;
+          if (group || !part.category) return h("span", {}, words);
+          const active = selected === part.category;
+          const chip = anchor(words, here({ ...ctx.filters, after: null, explained: "1", category: active ? null : part.category }, ctx.sort), { cls: "btn pill" });
+          if (active) chip.setAttribute("aria-current", "true");
+          return chip;
+        };
+        out.append(h("div", { class: "acts unknown-explained" },
           h("b", {}, `${count(total)} explained across all clear signals`),
-          data.explained.map((part) => `${part.title} ${count(part.count)}`).join(" · "),
-          anchor(including(ctx) ? "Hide explained" : "Show explained",
-            here({ ...ctx.filters, after: null, explained: including(ctx) ? null : "1" }))),
+          data.explained.map(categoryLink),
+          anchor(showing ? "Hide explained" : "Show explained",
+            here({ ...ctx.filters, after: null, category: null, explained: showing ? null : "1" }, ctx.sort))),
           h("p", { class: "small quiet" }, "A known signal at the same time explains these, or they are lines without data that fit a clock or break off together. Each one says why. Their protocol remains unknown. Hidden readings stay out of group edits."));
       }
-      if (!group && mode !== "moves") for (const name of ["freq_hz", "modulation"]) {
-        const values = new Set(data.items.map((one) => one[name]).filter(Boolean));
+      if (filterable) for (const name of ["freq_hz", "modulation", "receiver"]) {
+        const values = new Set(name === "receiver" ? data.receivers : data.items.map((one) => one[name]).filter(Boolean));
         out.append(h("datalist", { id: `unknown-${name}` }, [...values].map((v) =>
           h("option", { value: name === "freq_hz" ? v / 1e6 : v }))));
       }
@@ -488,17 +559,17 @@ function render(view, ctx) {
       if (group && data.reference) return review(ctx, data, group, out, saved);
       if (merge) out.append(h("p", {}, "Choose the destination group. Preview before saving. ", anchor("Cancel", here({ group: merge }))));
       if (mode === "moves") out.append(h("p", {}, "Last replacement of each recording. ", group && anchor("Back to group", ctx.openGroup(group))));
-      if (!data.items.length) out.append(message("empty", { title: "No matches on this page", text: data.after ? "Continue to older signals." : "Try another group or filter." }));
+      if (!data.items.length) out.append(message("empty", { title: "No matches on this page", text: data.after ? "Continue to more results." : "Try another group or filter." }));
       else if (mode === "moves") out.append(h("ul", { class: "plain card" }, data.items.map((one) => h("li", {},
         anchor(title(one.group, data.names), ctx.openGroup(one.group), { cls: "" }), one.joined ? " · Joined · " : " · Left · ",
         full(one.t), h("small", {}, ` · ${one.recording} · ${one.key}`)))));
       else if (ranked) {
         const compare = comparison();
-        out.append(h("p", { class: "small quiet" },
+        out.append(h("p", { class: "small quiet" }, ctx.sort ? "Group order uses matching readings only." :
           "Recording groups: repeating signals come first, then clear patterns, higher peak strength and more matching bursts."),
           compare.status, groups(ctx, data, merge, previews(data, ctx), compare));
       } else out.append(table(data, ctx, null, mode === "signals" && ctx.openGroup));
-      if (data.after) out.append(anchor(ranked ? "Next groups" : `Continue before ${full(data.through)}`, here({ ...ctx.filters, after: data.after })));
+      if (data.after) out.append(anchor(ranked ? "Next groups" : `Continue before ${full(data.through)}`, here({ ...ctx.filters, after: data.after }, ctx.sort)));
     } catch (error) {
       if (!ctx.signal.aborted && mine === ctx.version) out.replaceChildren(message("error", { text: error.message, actions: [button("Try again", load)] }));
     }

@@ -527,7 +527,7 @@ def _scoped_inputs(name: str) -> set[str]:
     files.extend(package / path for path in by_reader.get(name, ()))
     # Shared DSP used by both packet readers and channel detectors.
     helpers = {
-        "listen_802154.py": ("framing.py",),
+        "listen_802154.py": ("framing.py", "listen_sun.py"),
         "listen_dect.py": ("framing.py",),
         "listen_meters.py": ("listen_srd.py",),
         "listen_mesh.py": ("lora_body.py", "detectors/lora.py"),

@@ -2,7 +2,7 @@
 //
 // The address also holds the dates and the other filters of the list. The numbers at the top follow the
 // dates only, and count up to the same marker as the list. A bare number, id=EX-101, leads to
-// a choice between the systems that use it, and no id at all to the identities that have a name.
+// a choice between the systems that use it, and no id at all to the directory.
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { heat } from "../core/chart.js";
@@ -12,7 +12,7 @@ import { apply, askName, editEvents } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
 import { count } from "../core/format.js";
 import { roleName, schemeName } from "../core/names.js";
-import { anchor, button, exactIdentity, facts, field, note } from "../core/parts.js";
+import { anchor, button, exactIdentity, facts, field, note, tabs } from "../core/parts.js";
 import { identityParts, kindCount, KINDS, many, resultList } from "../core/results.js";
 import { message, region } from "../core/states.js";
 import { beside } from "../core/suggestions.js";
@@ -47,7 +47,7 @@ function activity(found, open) {
   const line = (title, one) => cells(title, count(one.events), ...roles.map((role) => (one.roles[role] ? count(one.roles[role]) : "–")), when(one.first), when(one.last));
   const rows = found.kinds.flatMap((one) => {
     const label = KINDS[one.kind] || one.kind;
-    const pick = button(label, () => open((now) => ({ ...now, kind: [one.kind] })), { cls: "link", aria: `List only: ${label}` });
+    const pick = open ? button(label, () => open((now) => ({ ...now, kind: [one.kind] })), { cls: "link", aria: `List only: ${label}` }) : label;
     const known = one.parts.filter((part) => PARTS[part.what]);
     return [line(pick, one), ...known.map((part) => line(h("span", { class: "part" }, PARTS[part.what]), part))];
   });
@@ -60,24 +60,28 @@ function activity(found, open) {
   ];
 }
 
-function station({ identity, entity, members, writable }, filters) {
-  const change = () => edit({
+function askEntity(identity, entity = null) {
+  edit({
     title: "Group identities",
     body: field("Entity name", { name: "entity", value: entity || "", maxlength: 120,
       hint: "Use the same name on each radio or device at this station. Leave blank to unlink this one." }),
     onSave: ({ entity: value }) => apply({ kind: "entity", subject: identity.id, value, was: entity }),
   });
+}
+
+function station({ identity, entity, members, writable }, filters) {
   return h("div", { class: "acts" }, entity && h("strong", {}, `Entity: ${entity}`),
     members.filter((one) => one.id !== identity.id).map((one) =>
       anchor(`${schemeName(one.scheme)}: ${one.value}`, page(one, filters), { cls: "" })),
-    writable && button(entity ? "Change entity" : "Group identities", change, { cls: "small" }));
+    writable && button(entity ? "Change entity" : "Group identities", () => askEntity(identity, entity), { cls: "small" }));
 }
 
 function company(found, filters, showAll) {
   if (!found.met_count) return h("p", { class: "quiet" }, "No item names it together with another.");
   const rows = found.met.map((one) => cells(
     anchor(called(one), page(one, filters), { cls: "" }), schemeName(one.scheme),
-    anchor(items(one.events), link("search", { filters: { id: [found.identity.id, one.id], routine: "yes", from: filters.from, to: filters.to } }), { cls: "", aria: `${items(one.events)} with ${called(one)} on ${schemeName(one.scheme)}` }),
+    found.identity.network || one.network ? items(one.events) :
+      anchor(items(one.events), link("search", { filters: { id: [found.identity.id, one.id], routine: "yes", from: filters.from, to: filters.to } }), { cls: "", aria: `${items(one.events)} with ${called(one)} on ${schemeName(one.scheme)}` }),
     Object.entries(one.kinds)
       .sort(([a, left], [b, right]) => right - left || a.localeCompare(b))
       .map(([kind, n]) => kindCount(n, kind)).join(", "), when(one.first), when(one.last)));
@@ -119,7 +123,7 @@ function overview(ctx, open) {
         found.writable && button(identity.name ? "Rename" : "Name this identity", () => askName(identity), { cls: "link", name: "Set identity name" }))],
       ["First heard", when(found.first)], ["Last heard", when(found.last)]]),
       station(found, filters),
-      beside({ identities: [identity] }, ctx),
+      !identity.network && beside({ identities: [identity] }, ctx),
       found.same_number.length > 0 && h("p", { class: "same" }, "The same number on another system is counted apart: ",
         found.same_number.flatMap((one, i) => [i > 0 && ", ", anchor(`${called(one)} on ${schemeName(one.scheme)}`, page(one, filters), { cls: "" })]), "."),
       found.events > 0 && [
@@ -172,24 +176,23 @@ function overview(ctx, open) {
 function one(view, ctx, id, who) {
   const { filters } = ctx.address;
   const open = (update) => ctx.go(link("identity", { ...ctx.address, item: undefined, filters: { ...update(filters), id } }), { replace: true });
-  const numbers = overview(ctx, open);
-  const list = resultList(ctx, { fixed: { id }, open, answered: numbers.follow });
+  const numbers = overview(ctx, who.network ? null : open);
+  const list = who.network ? null : resultList(ctx, { fixed: { id }, open, answered: numbers.follow });
   const dates = h("div", { class: "dates" }, times(filters, open),
     (filters.from || filters.to) && button("All times", () => open((now) => ({ ...now, from: [], to: [] })), { cls: "small" }));
   view.append(...ctx.head(),
     h("div", { class: "card" }, h("h2", { id: "who" }, who.value),
       facts([["System", schemeName(who.scheme)], ["Network", who.network || "Not known. Different networks can share this number."]]),
-      h("div", { class: "acts" }, anchor("View on Map", link("map", { filters: { id, from: filters.from, to: filters.to } }), { cls: "btn small", icon: "map" }),
+      h("div", { class: "acts" }, !who.network && anchor("View on Map", link("map", { filters: { id, from: filters.from, to: filters.to } }), { cls: "btn small", icon: "map" }),
         h("details", {}, h("summary", {}, "Technical detail"), exactIdentity(id, who.scheme)))),
-    dates, numbers.box, h("h2", {}, "Matching items"), list.node);
+    dates, numbers.box, h("h2", {}, "Matching items"), list?.node || note("Search does not yet list items for a specific network."));
   if (who.scheme.endsWith("-group")) view.querySelector("h1").textContent = schemeName(who.scheme);
-  views.set(view, list);
-  editEvents.addEventListener("edited", numbers.ask, { signal: ctx.signal });
+  if (list) views.set(view, list);
   numbers.ask();
 }
 
 /** The identities that have a name, or those with one number. */
-function several(view, ctx, value) {
+function several(ctx, value) {
   const part = region({ ...ctx, address: { ...ctx.address, filters: {} } }, {
     load: async (signal) => {
       const found = await get("/identities", { value }, signal);
@@ -205,8 +208,88 @@ function several(view, ctx, value) {
       found.more && h("p", { class: "quiet small" }, "There are more."),
     ],
   });
-  view.append(...ctx.head(value ? `${value} is a number on these systems. Each one is another radio or device.` : "Those that have a name. Find any other with the search."), part.node);
+  editEvents.addEventListener("edited", part.reload, { signal: ctx.signal });
   part.reload();
+  return part.node;
+}
+
+const DIRECTORY_TABS = [["all", "All identities"], ["named", "Named"], ["entities", "Entities"], ["pairs", "Who talks to whom"]];
+const PAGE_SIZE = 50;
+const sortOptions = [["events", "Most activity"], ["first", "First seen"], ["last", "Last seen"]];
+const filterNames = ["scheme", "role", "named", "q"];
+const atMidnight = (day) => day && `${day}T00:00Z`;
+
+function observed(ctx, tab, here) {
+  const pairs = tab === "pairs";
+  const filters = Object.fromEntries(Object.entries(ctx.filters).map(([key, values]) => [key, values[0]]));
+  const { start, end } = filters;
+  const from = atMidnight(start), to = atMidnight(end);
+  const order = ctx.address.sort || "events";
+  const offset = Number(filters.offset) || 0;
+  const query = pairs ? {} : Object.fromEntries(filterNames.map((key) => [key, filters[key]]));
+  const controls = h("form", { class: "card acts", "aria-label": "Directory filters", on: { submit(event) {
+    event.preventDefault();
+    const { order: sort, ...asked } = Object.fromEntries(new FormData(event.currentTarget));
+    ctx.go(here(tab, asked, sort));
+  } } },
+  !pairs && [field("Scheme", { name: "scheme", value: filters.scheme, maxlength: 120, placeholder: "e.g. dmr-radio" }),
+    field("Role", { name: "role", value: filters.role, maxlength: 120, placeholder: "e.g. sender" }),
+    field("Name status", { name: "named", value: filters.named, options: [["", "All names"], ["yes", "Named"], ["no", "Unnamed"]] }),
+    field("Search identities", { name: "q", value: filters.q, maxlength: 120, type: "search" })],
+  field("From (UTC)", { name: "start", value: start, type: "date" }),
+  field("Before (UTC)", { name: "end", value: end, type: "date" }),
+  field("Sort by", { name: "order", value: order, options: pairs ? [...sortOptions, ["calls", "Most calls"]] : sortOptions }),
+  h("button", { class: "btn main" }, "Apply"), anchor("Clear", here(tab), { cls: "btn link" }));
+  const dates = { from, to };
+  const whoLink = (who) => anchor(called(who), page(who, dates), { cls: "" });
+  const part = region({ ...ctx, address: { ...ctx.address, filters: {} } }, {
+    load: (signal) => get(pairs ? "/summary/pairs" : "/summary/identities", {
+      ...query, from: from || "0001-01-01T00:00Z", to: to || "9999-12-31T00:00Z", order, offset, limit: PAGE_SIZE,
+    }, signal),
+    show(data) {
+      const rows = pairs ? data.pairs : data.identities;
+      return [data.loading && note("Recordings are still being read. The directory may be incomplete."),
+        rows.length ? (pairs
+          ? sheet("Directed pairs", ["Sender", "Recipient", "Items", "Calls", "First", "Last"], rows.map((row) => cells(
+            [whoLink(row.from), h("small", {}, ` (${row.from.scheme})`)], [whoLink(row.to), h("small", {}, ` (${row.to.scheme})`)],
+            count(row.events), count(row.calls), when(row.first), when(row.last))))
+          : sheet("Observed identities", ["Identity", "Scheme", "Roles", "Items", "First", "Last", "Actions"], rows.map((row) => {
+            const who = row.identity;
+            return cells(whoLink(who), who.scheme, [...new Set(row.uses.map((use) => use.role))].join(", "),
+              count(row.events), when(row.first), when(row.last), data.writable && button(who.name ? "Rename" : "Name", () => askName(who), { cls: "small", aria: `Name ${who.value} (${who.scheme})` }));
+          }))) : message("empty", { title: pairs ? "No directed pairs in this time" : "No observed identities match" }),
+        (offset > 0 || data.more) && h("div", { class: "acts" },
+          offset > 0 && anchor("Previous page", here(tab, { ...filters, offset: Math.max(0, offset - PAGE_SIZE) }, order)),
+          data.more && anchor("Next page", here(tab, { ...filters, offset: offset + PAGE_SIZE }, order)))];
+    },
+  });
+  editEvents.addEventListener("edited", part.reload, { signal: ctx.signal });
+  part.reload();
+  return [controls, part.node];
+}
+
+function entities(ctx) {
+  const part = region({ ...ctx, address: { ...ctx.address, filters: {} } }, {
+    load: (signal) => get("/identities/entities", {}, signal),
+    show: ({ entities: groups, writable }) => groups.length ? sheet("Entities", ["Entity", "Members"], groups.map(({ name, members }) => cells(name,
+      h("ul", { class: "plain" }, members.map((who) => h("li", { class: "acts" },
+        anchor(`${called(who)} (${who.scheme})`, page(who), { cls: "" }), writable && button("Change group", () => askEntity(who, name),
+          { cls: "small", aria: `Change group for ${who.value} (${who.scheme})` }))))))) :
+      message("empty", { title: "No entities yet", text: "Open an identity and choose Group identities to add it to an entity." }),
+  });
+  editEvents.addEventListener("edited", part.reload, { signal: ctx.signal });
+  part.reload();
+  return part.node;
+}
+
+function directory(view, ctx) {
+  const tab = DIRECTORY_TABS.some(([key]) => key === ctx.tab) ? ctx.tab : "all";
+  const here = (pick, filters, sort) => link("identity", { tab: pick === "all" ? undefined : pick, filters, sort });
+  view.append(...ctx.head(), tabs("Identity directory", DIRECTORY_TABS.map(([key, label]) => [label, here(key), tab === key])));
+  view.querySelector("h1").textContent = "Identities";
+  if (tab === "named") view.append(several(ctx));
+  else if (tab === "entities") view.append(entities(ctx));
+  else view.append(...observed(ctx, tab, here));
 }
 
 function render(view, ctx) {
@@ -215,7 +298,8 @@ function render(view, ctx) {
   const who = ids.length === 1 && identityParts(ids[0]);
   if (who) one(view, ctx, ids[0], who);
   else if (ids.length > 1 || ids[0]?.includes(":")) view.append(...ctx.head(), message("empty", { title: "This address names no single identity", text: "Choose one in the search." }));
-  else several(view, ctx, ids[0]);
+  else if (ids[0]) view.append(...ctx.head(`${ids[0]} is a number on these systems. Each one is another radio or device.`), several(ctx, ids[0]));
+  else directory(view, ctx);
 }
 
 export default {
@@ -223,9 +307,8 @@ export default {
   styles: true,
   render,
   leave(view) {
-    if (!views.has(view)) return;
     document.querySelector("dialog[open]")?.close(); // it would act on this page from another one
-    views.get(view).pause();
+    views.get(view)?.pause();
   },
   resume: (view) => views.get(view)?.resume(),
 };

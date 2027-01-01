@@ -56,6 +56,10 @@ offline modes start from the channel you choose. Rates shown are the requested c
 rates, which include room for filtering. See the [listening guide](listen.md) for storage options
 and [Outside programs](#outside-programs) for versions and upstream links.
 
+BLE advertisements, 2.4 GHz IEEE 802.15.4 frames, DECT system information and ERMES batches
+stay `measured` in listen and harvest, even when a frame check passes. A frame check alone
+does not prove that noise passes less than once in a million recordings.
+
 The [legacy Mode A/C interrogation detector](detectors.md#interrogation) measures pulse timing
 during a sweep only. It has no listen mode or harvest channel reader.
 
@@ -167,25 +171,25 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Bluetooth LE primary advertisements | `ble-adv` (4000 kS/s) | `packet-ble-adv` | Built-in LE 1M sync, dewhitening and CRC-24 on channels 37 to 39 | None | Built in | Advertisement type and service fields; no advertiser address, name or frame bytes | Synthetic |
+| Bluetooth LE primary advertisements | `ble-adv` (4000 kS/s) | `packet-ble-adv` | Built-in LE 1M sync, dewhitening and CRC-24 on channels 37 to 39 | None | Built in | PDU type, advertiser address party, manufacturer ID, service UUIDs, local name, TX power and checked frame bytes; encrypted AD rejected | Synthetic |
 
 ### IEEE 802.15.4
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| IEEE 802.15.4 2.4 GHz beacons | `ieee802154` (4000 kS/s) | `packet-ieee802154` | Built-in O-QPSK symbol recovery and FCS on clear legacy beacons | None | Built in | Frame type, sequence and PAN; no device addresses or frame bytes | Synthetic |
+| IEEE 802.15.4 2.4 GHz frames | `ieee802154` (4000 kS/s) | `packet-ieee802154` | Built-in O-QPSK 32-chip DSSS symbol recovery and CRC-16 FCS | None | Built in | MAC frame type, sequence, PAN ID, short and EUI-64 address parties and clear frame bytes; secured payloads are not interpreted or kept | Synthetic |
 
 ### DECT
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| DECT fixed part broadcast | `dect` (4608 kS/s) | `packet-dect` | Built-in short-slot sync and A-field R-CRC; no B-field | None | Built in | Class, manufacturer, capabilities and multiframe timing; no fixed part identity or voice | Synthetic |
+| DECT fixed part broadcast | `dect` (4608 kS/s) | `packet-dect` | Built-in short-slot sync and A-field R-CRC; no B-field | None | Built in | RFPI party, PARI, class, EMC/EIC/POC, FPN, capabilities, multiframe timing and checked A-field bytes; never reads B-field or voice | Synthetic |
 
 ### ERMES
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| ERMES system information | `ermes` (50 kS/s) | `packet-ermes` | Built-in four-level FSK and BCH checks on public system words | None | Built in | Network and batch data; no pager addresses or messages | Synthetic |
+| ERMES paging batches | `ermes` (50 kS/s) | `packet-ermes` | Built-in four-level FSK and BCH(30,18) checks on system, address and interleaved message partitions | None | Built in | System information, checked initial addresses, MD-framed message headers and checked frame bytes | Synthetic |
 
 ### Sondes
 
@@ -432,7 +436,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | Inmarsat-C | None | `inmarsat-c` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Iridium | None | `iridium` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | JS8Call | None | `js8` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
-| Narrow FM calling signals | None | `listen-fm-signalling` | Built-in MDC1200 and single-block FleetSync frame checks; DTMF and five-tone measurement | None | Built in | Checked calling fields and known parties; measured tone sequences without a check; no audio | Synthetic |
+| Narrow FM calling signals | None | `listen-fm-signalling` | Checks double-packet MDC1200 calls and multi-block FleetSync fleet, status and text. Measures DTMF and five-tone sequences. | None | Built in | Checked calling fields, known parties and text in private reads. No FleetSync GPS positions or audio. Tone sequences have no check. | Synthetic |
 | LJ1200 tracking tower | None | `lj1200` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | LoRa | None | `lora` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Weather satellite picture (LRPT) | None | `lrpt` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |

@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -21,6 +22,7 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.query.walk import Clock
 from airsweeper.viewer.refresh import identities as activity
 from airsweeper.viewer.refresh import summaries
 
@@ -85,7 +87,43 @@ def _zone(request: Request) -> str | None:
 
 def _who(request: Request) -> Identity | None:
     text = request.query_params.get("identity")
-    return Identity.parse(text) if text is not None else None
+    if text is None:
+        return None
+    who = Identity.parse(text)
+    if len(text) > 500 or any("\x00" in part for part in (who.scheme, who.value, who.network)):
+        raise Problem("bad_identity", "Give an identity of up to 500 characters.")
+    return who
+
+
+def _choice(request: Request, name: str, choices: tuple[str, ...]) -> str:
+    answer = request.query_params.get(name, choices[0])
+    if answer not in choices:
+        raise Problem("bad_filter", f"{name} must be one of: {', '.join(choices)}.")
+    return answer
+
+
+def _offset(request: Request) -> int:
+    offset = _hertz(request, "offset") or 0
+    if offset > 2_147_483_647:
+        raise Problem("bad_number", "offset is too large.")
+    return offset
+
+
+def _text(request: Request, name: str) -> str:
+    value = request.query_params.get(name, "").strip()
+    if len(value) > 120 or "\x00" in value:
+        raise Problem("bad_filter", f"{name} must be text of up to 120 characters.")
+    return value
+
+
+_ORDER: dict[str, LiteralString] = {
+    "events": "events DESC",
+    "first": "first ASC",
+    "last": "last DESC",
+    "calls": "calls DESC",
+    "frequency": "freq_hz ASC",
+    "airtime": "seconds DESC NULLS LAST",
+}
 
 
 async def _rows(conn: AsyncConnection, query: str, values: dict[str, Any]) -> list[dict[str, Any]]:
@@ -153,19 +191,71 @@ async def counts(conn: AsyncConnection, span: Span) -> dict[str, Any]:
     }
 
 
-async def channels(
-    conn: AsyncConnection, low: int | None = None, high: int | None = None, limit: int = _MOST
-) -> list[dict[str, Any]]:
+async def channels(conn: AsyncConnection, values: dict[str, Any]) -> list[dict[str, Any]]:
     """Every frequency with its types. A band has its lower edge and not its upper one."""
+    order = _ORDER[values["sort"]]
+    # Loaded channel times come from exact-frequency recording totals, not from the MHz buckets.
+    with_airtime = values["directory"] or values["sort"] == "airtime"
+    clock = await refresh.existing(conn, "radio.recording_activity") if with_airtime else set()
+    seconds = "NULL::double precision"
+    airtime = ""
+    if clock:
+        seconds = "s.seconds"
+        airtime = """LEFT JOIN (SELECT sum(seconds::double precision) AS seconds, freq_hz FROM (
+            SELECT CASE WHEN %(raster)s=0 THEN freq_hz
+                ELSE ((freq_hz+%(raster)s/2)/nullif(%(raster)s,0))*%(raster)s END AS freq_hz, seconds
+            FROM radio.recording_activity WHERE freq_hz>=coalesce(%(low)s::bigint,0)
+                AND (%(high)s::bigint IS NULL OR freq_hz<%(high)s)) x GROUP BY 2) s USING(freq_hz)"""
     return await _rows(
         conn,
-        """SELECT freq_hz,sum(events)::bigint AS events,min(first_t) AS first,max(last_t) AS last,
+        f"""WITH types AS (SELECT CASE WHEN %(raster)s=0 THEN freq_hz
+                ELSE ((freq_hz+%(raster)s/2)/nullif(%(raster)s,0))*%(raster)s END AS freq_hz,
+            protocol,kind,sum(events)::bigint AS events,min(first_t) AS first,max(last_t) AS last,
+            min(freq_hz) AS low_hz,max(freq_hz) AS high_hz
+            FROM viewer_derived.channel WHERE freq_hz>=coalesce(%(low)s::bigint,0)
+                AND (%(high)s::bigint IS NULL OR freq_hz<%(high)s) GROUP BY 1,2,3),
+        grouped AS (SELECT freq_hz,sum(events)::bigint AS events,min(first) AS first,max(last) AS last,
+            min(low_hz) AS low_hz,max(high_hz) AS high_hz,
             jsonb_agg(jsonb_build_object('type',protocol,'kind',kind,'events',events)
-                ORDER BY events DESC,protocol,kind) AS types
-        FROM viewer_derived.channel WHERE freq_hz>=coalesce(%(low)s::bigint,0)
-            AND (%(high)s::bigint IS NULL OR freq_hz<%(high)s)
-        GROUP BY 1 ORDER BY 1 LIMIT %(limit)s""",
-        {"low": low, "high": high, "limit": limit},
+                ORDER BY events DESC,protocol,kind) AS types FROM types GROUP BY 1)
+        SELECT g.*,{seconds} AS seconds FROM grouped g {airtime}
+        ORDER BY {order},freq_hz LIMIT %(limit)s OFFSET %(offset)s""",
+        values,
+    )
+
+
+async def _channel_details(
+    conn: AsyncConnection, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Link to a recorded example and return each whole-MHz airtime bucket only once."""
+    for row in rows:
+        row["recording"] = row["key"] = None
+    if not rows:
+        return []
+    examples = await conn.execute(
+        """SELECT q.n,replace(r.uid::text,'-',''),e.event_key FROM unnest(
+        %s::bigint[]) WITH ORDINALITY q(hz,n) CROSS JOIN LATERAL (SELECT recording_id,event_key
+            FROM radio.event e WHERE e.freq_hz=q.hz ORDER BY e.t DESC,e.id DESC LIMIT 1) e
+        JOIN radio.recording r ON r.id=e.recording_id""",
+        ([row["low_hz"] for row in rows],),
+    )
+    async for n, recording, key in examples:
+        rows[n - 1].update(recording=recording, key=key)
+    return await _rows(
+        conn,
+        """SELECT a.freq_mhz,coalesce(p.name,'') AS type,
+        sum(a.seconds::double precision) AS seconds FROM radio.activity_hour a
+        LEFT JOIN radio.protocol p ON p.id=a.protocol_id WHERE a.freq_mhz=ANY(%(mhz)s)
+        GROUP BY 1,2 ORDER BY 1,3 DESC,2""",
+        {
+            "mhz": sorted(
+                {
+                    hz
+                    for row in rows
+                    for hz in range(row["low_hz"] // 1_000_000, row["high_hz"] // 1_000_000 + 1)
+                }
+            ),
+        },
     )
 
 
@@ -176,9 +266,6 @@ _DAY: LiteralString = """(CASE WHEN %(zone)s::text IS NOT NULL
 
 
 def _values(span: Span, zone: str | None, who: Identity | None, limit: int) -> dict[str, Any]:
-    if who and who.network:
-        # The search copy does not know networks yet.
-        raise Problem("no_network", "Identities have no network yet. Leave it empty.")
     return {
         "start": span[0],
         "end": span[1],
@@ -186,12 +273,19 @@ def _values(span: Span, zone: str | None, who: Identity | None, limit: int) -> d
         "limit": limit,
         "scheme": who.scheme if who else None,
         "value": who.value if who else None,
+        "network": who.network if who else None,
     }
 
 
-def _public(row: dict[str, Any], prefix: str = "") -> dict[str, Any]:
+def _public(row: dict[str, Any], prefix: str = "", *, scoped: bool = False) -> dict[str, Any]:
     scheme, value = row.pop(prefix + "scheme"), row.pop(prefix + "value")
-    return {"id": str(Identity(scheme, value)), "scheme": scheme, "value": value, "name": None}
+    network = row.pop(prefix + "network", "") if scoped else ""
+    return {
+        "id": str(Identity(scheme, value, network)),
+        "scheme": scheme,
+        "value": value,
+        "name": None,
+    } | ({"network": network} if network else {})
 
 
 async def _name(conn: AsyncConnection, shown: list[dict[str, Any]]) -> None:
@@ -205,62 +299,115 @@ async def _name(conn: AsyncConnection, shown: list[dict[str, Any]]) -> None:
         one["name"] = names.get(one["id"])
 
 
-async def identities(
-    conn: AsyncConnection,
-    span: Span,
-    zone: str | None = None,
-    who: Identity | None = None,
-    limit: int = 100,
-) -> list[dict[str, Any]]:
+# Network-specific queries start at one indexed radio.party instead of changing the meaning
+# of an existing unscoped identity or extrapolating a network from the hourly projection.
+_SCOPED: LiteralString = """SELECT a.event_id,p.id, a.t
+    FROM radio.party p JOIN radio.event_party a ON a.party_id=p.id
+    WHERE p.scheme=%(scheme)s AND p.value=%(value)s AND p.network=%(network)s
+        AND a.t>=%(start)s AND a.t<%(end)s GROUP BY 1,2,3"""
+
+
+async def _names(conn: AsyncConnection, scoped: bool) -> Jsonb:
+    rows = await conn.execute("SELECT identity,name FROM viewer.name ORDER BY at")
+    names: dict[Identity, str] = {}
+    async for key, name in rows:
+        try:
+            one = Identity.parse(key)
+        except Problem:
+            continue
+        if bool(one.network) == scoped and str(one) == key:
+            names[one] = name
+    return Jsonb(
+        [
+            {"scheme": one.scheme, "value": one.value, "network": one.network, "name": name}
+            for one, name in names.items()
+        ]
+    )
+
+
+async def identities(conn: AsyncConnection, values: dict[str, Any]) -> list[dict[str, Any]]:
     """The busiest identities in this time, or in each day of it, with items by role and kind."""
-    only: LiteralString = f"AND identity={_IDENTITY}" if who else ""
+    scope = bool(values["network"])
+    table = "radio.party" if scope else "viewer_derived.identity"
+    network = "i.network" if scope else "''::text"
+    order = _ORDER[values["sort"]]
+    only = f"AND identity={_IDENTITY}" if values["scheme"] is not None else ""
+    source = f"""SELECT hour,identity,roles,kind,events,first_t,last_t FROM viewer_derived.identity_hour
+        WHERE hour>=%(start)s AND hour<%(end)s {only}"""
+    if scope:
+        source = f"""SELECT date_trunc('hour',s.t,'UTC') AS hour,s.id AS identity,
+            array_agg(DISTINCT a.role ORDER BY a.role) AS roles,e.kind::text AS kind,
+            1 AS events,s.t AS first_t,s.t AS last_t FROM ({_SCOPED}) s
+            JOIN radio.event e ON e.id=s.event_id JOIN radio.event_party a ON a.event_id=s.event_id AND a.party_id=s.id
+            GROUP BY s.event_id,s.id,s.t,e.kind"""
+    names = await _names(conn, scope) if values["named"] or values["q"] else Jsonb([])
     rows = await _rows(
         conn,
-        f"""WITH counts AS MATERIALIZED (
-            SELECT {_DAY} AS day,identity,roles,kind,sum(events) AS events,min(first_t) AS first,max(last_t) AS last
-            FROM viewer_derived.identity_hour WHERE hour>=%(start)s AND hour<%(end)s {only} GROUP BY 1,2,3,4),
-        ranked AS (SELECT day,identity,sum(events) AS total,min(first) AS first,max(last) AS last
-            FROM counts GROUP BY 1,2 ORDER BY day DESC,total DESC,identity LIMIT %(limit)s),
-        uses AS (SELECT c.day,c.identity,role,c.kind,sum(c.events)::bigint AS events FROM counts c
-            JOIN ranked r ON r.identity=c.identity AND r.day IS NOT DISTINCT FROM c.day
-            CROSS JOIN LATERAL unnest(c.roles) x(role) GROUP BY 1,2,3,4)
-        SELECT r.day,i.scheme,i.value,r.first,r.last,
-            jsonb_agg(jsonb_build_object('role',role,'kind',kind,'events',events)
-                ORDER BY events DESC,role,kind) AS uses
-        FROM ranked r JOIN uses u ON u.identity=r.identity AND u.day IS NOT DISTINCT FROM r.day
-        JOIN viewer_derived.identity i ON i.id=r.identity GROUP BY r.day,i.id,r.first,r.last,r.total
-        ORDER BY r.day DESC,r.total DESC,i.id""",
-        _values(span, zone, who, limit),
+        f"""WITH source AS ({source}), counts AS MATERIALIZED (
+        SELECT {_DAY} AS day,s.identity,s.roles,s.kind,sum(s.events) AS events,
+            min(s.first_t) AS first,max(s.last_t) AS last
+        FROM source s JOIN {table} i ON i.id=s.identity
+        LEFT JOIN jsonb_to_recordset(%(names)s::jsonb) n(scheme text,value text,network text,name text)
+            ON (n.scheme,n.value,n.network)=(i.scheme,i.value,{network})
+        WHERE (%(kind_scheme)s='' OR i.scheme=%(kind_scheme)s)
+          AND (%(role)s='' OR s.roles @> ARRAY[%(role)s::text])
+          AND (%(named)s='' OR (n.name IS NOT NULL)=(%(named)s='yes'))
+          AND (%(q)s='' OR strpos(lower(i.value),lower(%(q)s))>0 OR strpos(lower(n.name),lower(%(q)s))>0)
+        GROUP BY 1,2,3,4),
+    ranked AS (SELECT day,identity,sum(events)::bigint AS events,min(first) AS first,max(last) AS last
+        FROM counts GROUP BY 1,2 ORDER BY day DESC,{order},identity LIMIT %(limit)s OFFSET %(offset)s),
+    uses AS (SELECT c.day,c.identity,role,c.kind,sum(c.events)::bigint AS events FROM counts c
+        JOIN ranked r ON r.identity=c.identity AND r.day IS NOT DISTINCT FROM c.day
+        CROSS JOIN LATERAL unnest(c.roles) x(role) GROUP BY 1,2,3,4)
+    SELECT r.day,i.scheme,i.value,{network} AS network,r.first,r.last,r.events,
+        jsonb_agg(jsonb_build_object('role',role,'kind',kind,'events',u.events)
+            ORDER BY u.events DESC,role,kind) AS uses
+    FROM ranked r JOIN uses u ON u.identity=r.identity AND u.day IS NOT DISTINCT FROM r.day
+    JOIN {table} i ON i.id=r.identity GROUP BY r.day,i.id,r.first,r.last,r.events
+    ORDER BY r.day DESC,r.{order},i.id""",
+        values | {"names": names},
     )
-    found = [{"identity": _public(row), **row} for row in rows]
+    found = [{"identity": _public(row, scoped=True), **row} for row in rows]
     await _name(conn, [row["identity"] for row in found])
     return found
 
 
-async def pairs(
-    conn: AsyncConnection,
-    span: Span,
-    zone: str | None = None,
-    who: Identity | None = None,
-    limit: int = 100,
-) -> list[dict[str, Any]]:
-    """Who talks to whom, the busiest pairs first. An item that names several of either is left out."""
-    only: LiteralString = f"AND {_IDENTITY} IN (sender,receiver)" if who else ""
+async def pairs(conn: AsyncConnection, values: dict[str, Any]) -> list[dict[str, Any]]:
+    """Who talks to whom. An item that names several of either is left out."""
+    order = _ORDER[values["sort"]]
+    table = "viewer_derived.identity"
+    networks = ""
+    only = f"AND {_IDENTITY} IN (sender,receiver)" if values["scheme"] is not None else ""
+    source = f"""SELECT hour,sender,receiver,events,kind,first_t,last_t FROM viewer_derived.pair_hour
+        WHERE hour>=%(start)s AND hour<%(end)s {only}"""
+    if values["network"]:
+        table = "radio.party"
+        networks = "a.network AS a_network,b.network AS b_network,"
+        source = f"""WITH matching AS MATERIALIZED ({_SCOPED}),
+            people AS (SELECT m.event_id AS id,p.id AS identity,p.scheme,
+                array_agg(DISTINCT x.role ORDER BY x.role) AS roles FROM matching m
+                JOIN radio.event_party x ON x.event_id=m.event_id JOIN radio.party p ON p.id=x.party_id
+                WHERE (p.scheme='ip')=(%(scheme)s='ip') GROUP BY 1,2,3),
+            {activity.directed_pairs()}
+            SELECT date_trunc('hour',e.t,'UTC') AS hour,sender,receiver,1 AS events,e.kind,
+                e.t AS first_t,e.t AS last_t FROM directed g JOIN radio.event e ON e.id=g.id
+                JOIN matching m ON m.event_id=g.id AND m.id IN (sender,receiver)"""
     rows = await _rows(
         conn,
         f"""SELECT f.day,a.scheme AS a_scheme,a.value AS a_value,
-            b.scheme AS b_scheme,b.value AS b_value,f.events,f.calls,f.first,f.last
+        b.scheme AS b_scheme,b.value AS b_value,{networks} f.events,f.calls,f.first,f.last
         FROM (SELECT {_DAY} AS day,sender,receiver,sum(events)::bigint AS events,
                 coalesce(sum(events) FILTER (WHERE kind='call'),0)::bigint AS calls,
-                min(first_t) AS first,max(last_t) AS last
-            FROM viewer_derived.pair_hour WHERE hour>=%(start)s AND hour<%(end)s {only}
-            GROUP BY 1,2,3 ORDER BY day DESC,events DESC,sender,receiver LIMIT %(limit)s) f
-        JOIN viewer_derived.identity a ON a.id=f.sender
-        JOIN viewer_derived.identity b ON b.id=f.receiver
-        ORDER BY f.day DESC,f.events DESC,a.id,b.id""",
-        _values(span, zone, who, limit),
+                min(first_t) AS first,max(last_t) AS last FROM ({source}) x
+            GROUP BY 1,2,3 ORDER BY day DESC,{order},sender,receiver LIMIT %(limit)s OFFSET %(offset)s) f
+        JOIN {table} a ON a.id=f.sender JOIN {table} b ON b.id=f.receiver
+        ORDER BY f.day DESC,f.{order},a.id,b.id""",
+        values,
     )
-    found = [{"from": _public(row, "a_"), "to": _public(row, "b_"), **row} for row in rows]
+    found = [
+        {"from": _public(row, "a_", scoped=True), "to": _public(row, "b_", scoped=True), **row}
+        for row in rows
+    ]
     await _name(conn, [row[side] for row in found for side in ("from", "to")])
     return found
 
@@ -282,26 +429,55 @@ async def show_counts(request: Request) -> JSONResponse:
 async def show_channels(request: Request) -> JSONResponse:
     """List the frequencies in use with their types. Give "low" and "high" in hertz for a band."""
     low, high, limit = _hertz(request, "low"), _hertz(request, "high"), _limit(request)
+    directory = _choice(request, "directory", ("no", "yes")) == "yes"
+    values = {
+        "low": low,
+        "high": high,
+        "limit": limit + 1,
+        "directory": directory,
+        "raster": int(_choice(request, "raster", ("0", "6250", "12500"))),
+        "sort": _choice(request, "order", ("frequency", "events", "airtime", "first", "last")),
+        "offset": _offset(request),
+    }
     async with _open(request) as conn:
-        rows = await channels(conn, low, high, limit + 1)
-        return _reply(await refresh.status(conn, summaries.CHANNELS), "channels", rows, limit)
+        rows = await channels(conn, values)
+        state = await refresh.status(conn, summaries.CHANNELS)
+        if directory:
+            state["activity_mhz"] = await _channel_details(conn, rows[:limit])
+        else:
+            for row in rows:
+                for key in ("seconds", "low_hz", "high_hz"):
+                    row.pop(key)
+        return _reply(state, "channels", rows, limit)
 
 
 async def show_identities(request: Request) -> JSONResponse:
     """List the busiest identities, or one of them. "days" names a time zone to split by day."""
-    asked = _span(request), _zone(request), _who(request)
     limit = _limit(request)
-    async with _open(request) as conn:
-        rows = await identities(conn, *asked, limit + 1)
-        return _reply(await refresh.status(conn, activity.STEP), "identities", rows, limit)
+    values = _values(_span(request), _zone(request), _who(request), limit + 1) | {
+        "kind_scheme": _text(request, "scheme"),
+        "role": _text(request, "role"),
+        "named": _choice(request, "named", ("", "yes", "no")),
+        "q": _text(request, "q"),
+        "sort": _choice(request, "order", ("events", "first", "last")),
+        "offset": _offset(request),
+    }
+    async with _open(request) as conn, Clock(8.0).limit(conn):
+        rows = await identities(conn, values)
+        state = await refresh.status(conn, activity.STEP)
+        state["writable"] = bool(request.app.state.settings.edit_dsn)
+        return _reply(state, "identities", rows, limit)
 
 
 async def show_pairs(request: Request) -> JSONResponse:
     """List who talks to whom. Takes the same choices as the list of identities."""
-    asked = _span(request), _zone(request), _who(request)
     limit = _limit(request)
-    async with _open(request) as conn:
-        rows = await pairs(conn, *asked, limit + 1)
+    values = _values(_span(request), _zone(request), _who(request), limit + 1) | {
+        "sort": _choice(request, "order", ("events", "calls", "first", "last")),
+        "offset": _offset(request),
+    }
+    async with _open(request) as conn, Clock(8.0).limit(conn):
+        rows = await pairs(conn, values)
         return _reply(await refresh.status(conn, summaries.PARTIES), "pairs", rows, limit)
 
 

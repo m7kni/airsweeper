@@ -820,8 +820,24 @@ length rule only.
     public header. It reads join and rejoin requests and the clear fields of data frames.
     The frame counter is the low 16 bits only. The reader checks no network authentication
     code, keeps clear checked join, rejoin and empty or 1.0.4 FOpts-only data frames in
-    `frame_hex`, and withholds frames carrying encrypted payloads or ambiguous FOpts. Generic
-    `lora` also reports header-only measurements.
+    `frame_hex`, and withholds frames carrying encrypted payloads or ambiguous FOpts.
+*   Generic `lora` retains `frame_hex` and LoRa PHY header fields for frames whose LoRa PHY
+    CRC-16 passes, including SF5 where no sync word is identified, when nothing marks the frame
+    as encrypted. It parses clear LoRa APRS reports (`<\xff\x01`) and leaves undocumented
+    payloads unread rather than guessing fields. It also reports header-only measurements when
+    the body CRC fails.
+*   `meshtastic` reads the 16-byte plaintext header and decodes published application records
+    (`POSITION_APP`, `TEXT_MESSAGE_APP`, `TELEMETRY_APP`, `NODEINFO_APP`, `STORE_FORWARD_APP`)
+    with the published default channel key (`AQ==`, `d4f1bb3a20290759f0bcffabcf4e6901`) only
+    when the channel hash matches a default preset channel, the decrypted payload parses
+    completely as the published protobuf message for a supported port, and any text is valid
+    UTF-8. Custom channels, other ports and any frame that fails parsing stay opaque.
+*   `meshcore` reads the MeshCore v1 packet header, verifies Ed25519 signatures on clear
+    `ADVERT` broadcasts (node name, public key and position) and decodes `#Public` group text
+    (`GRP_TXT`) with the published public channel key (`izOH6cXN6mrJ5e26oRXNcg==`) only when
+    the channel hash and two-byte HMAC-SHA256 match and the decrypted body is valid UTF-8.
+    Clear broadcasts and decoded `#Public` frames keep `frame_hex`; private channels and
+    encrypted packet types stay opaque. The sweep detector still drops content by default.
 *   KNX RF Ready shares the S-mode Manchester clock and block checks with wireless M-Bus.
     The private meter reader recognises the KNX control and address prefix before trying
     meter fields. It requires every block to pass, preserves serial or domain scope on

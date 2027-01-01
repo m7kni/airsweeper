@@ -543,10 +543,157 @@ def test_the_identities_of_an_item(full: World) -> None:
     ask(client, "/item/" + "0" * 64, status=404)
 
 
+def test_directory_directions_and_networks(world: World) -> None:
+    made = data.Recording(
+        "directory", "EX-Receiver", datetime(2025, 1, 1, tzinfo=UTC), data.TRUNKED
+    )
+    for second, (mode, scheme, sender, recipient) in enumerate(
+        (
+            ("ysf", "ysf-radio", "source_id", "destination_id"),
+            ("ysf", "callsign", "uplink", "downlink"),
+            ("ramses2", "ramses2", "address-0", "address-1"),
+        ),
+        1,
+    ):
+        made.heard(
+            mode,
+            second,
+            decoded={"type": "example"},
+            parties=[
+                {"scheme": scheme, "value": "EX-TX", "role": sender},
+                {"scheme": scheme, "value": "EX-RX", "role": recipient},
+            ],
+        )
+    for second, network in enumerate(("example-one", "example-two"), 4):
+        made.heard(
+            "meshtastic",
+            second,
+            decoded={"type": "example"},
+            parties=[
+                {"scheme": "meshtastic", "network": network, "value": "EX-TX", "role": "sender"},
+                {"scheme": "meshtastic", "network": network, "value": "EX-RX", "role": "receiver"},
+            ],
+        )
+    load(world, made)
+    client = world.browser()
+    span = {"from": "2025-01-01T00:00:00Z", "to": "2025-01-01T01:00:00Z"}
+
+    def heard() -> None:
+        for scheme in ("ysf-radio", "callsign", "ramses2"):
+            [peer] = ask(client, id=f"{scheme}::EX-TX")["met"]
+            assert peer["sent"] == 1, "The identity directory lost the sender role"
+
+    heard()  # before the worker reads the recording
+    catch_up(world)
+    heard()
+    assert {(p["from"]["id"], p["to"]["id"]) for p in get(client, "pairs", **span)["pairs"]} == {
+        (f"{scheme}::EX-TX", f"{scheme}::EX-RX")
+        for scheme in ("ysf-radio", "callsign", "ramses2", "meshtastic")
+    }
+    who = "meshtastic:example-one:EX-TX"
+    change(client, "name", "Invented sender", subject=who)
+    assert ask(client, id=who)["events"] == 1
+    assert ask(client, id="meshtastic::EX-TX")["events"] == 2
+    assert ask(client, id="meshtastic:not-present:EX-TX")["events"] == 0
+    [listed] = get(client, "identities", identity=who, **span)["identities"]
+    assert listed["identity"]["id"] == who and listed["events"] == 1
+    assert listed["identity"]["name"] == "Invented sender"
+    [pair] = get(client, "pairs", identity=who, **span)["pairs"]
+    assert (pair["from"]["id"], pair["to"]["id"], pair["events"]) == (
+        who,
+        "meshtastic:example-one:EX-RX",
+        1,
+    )
+
+
+def test_directory_keeps_ysf_endpoints_ahead_of_relays(world: World) -> None:
+    made = data.Recording("relays", "EX-Receiver", datetime(2025, 1, 1, tzinfo=UTC), data.TRUNKED)
+    made.heard(
+        "ysf",
+        1,
+        decoded={"type": "example"},
+        parties=[
+            {"scheme": "callsign", "value": value, "role": role}
+            for value, role in (
+                ("EX-End-A", "source"),
+                ("EX-End-B", "destination"),
+                ("EX-Hop-A", "uplink"),
+                ("EX-Hop-B", "downlink"),
+            )
+        ],
+    )
+    load(world, made)
+    catch_up(world)
+    [pair] = get(
+        world.browser(), "pairs", **{"from": "2025-01-01T00:00Z", "to": "2025-01-01T01:00Z"}
+    )["pairs"]
+    assert (pair["from"]["value"], pair["to"]["value"], pair["events"]) == (
+        "EX-End-A",
+        "EX-End-B",
+        1,
+    )
+
+
+def test_directory_filters_and_airtime(world: World) -> None:
+    made = data.Recording(
+        "directory-filters", "EX-Receiver", datetime(2025, 1, 1, tzinfo=UTC), 150_000_000
+    )
+    for second, value, freq, length in (
+        (10, "EX-One", 150_002_000, 2),
+        (20, "EX-Two", 150_003_000, 3),
+        (30, "EX-Two", 150_003_000, 4),
+        (3600, "EX-Too-late", 150_020_000, 5),
+    ):
+        made.add(
+            "calls",
+            "dmr",
+            second,
+            frequency_hz=freq,
+            source=value,
+            talkgroup="EX-Group",
+            seconds=length,
+            status="ok",
+        )
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    change(client, "name", "Invented desk", subject="dmr-radio::EX-One")
+    change(client, "entity", "Invented group", subject="dmr-radio::EX-One")
+    assert ask(client, "/entities")["entities"][0]["members"][0]["name"] == "Invented desk"
+    span = {"from": "2025-01-01T00:00:00Z", "to": "2025-01-01T01:00:00Z"}
+    options = {"scheme": "dmr-radio", "role": "sender", "order": "first", "limit": 1}
+    first = get(client, "identities", **span, **options)
+    assert first["more"] and first["identities"][0]["identity"]["value"] == "EX-One"
+    again = get(client, "identities", **span, **options, offset=1)
+    assert not again["more"] and again["identities"][0]["identity"]["value"] == "EX-Two"
+    for named, query, values in [
+        ("yes", "desk", ["EX-One"]),
+        ("no", "two", ["EX-Two"]),
+        ("no", "desk", []),
+    ]:
+        reply = get(client, "identities", **span, **options, named=named, q=query)
+        assert [row["identity"]["value"] for row in reply["identities"]] == values
+    assert get(client, "identities", **span, scheme="dmr-radio", role="group")["identities"] == []
+    pair = get(client, "pairs", **span, order="first", limit=1)["pairs"][0]
+    assert (pair["from"]["value"], pair["to"]["value"], pair["calls"]) == ("EX-One", "EX-Group", 1)
+
+    params = {"low": 150_000_000, "high": 150_003_000, "directory": "yes"}
+    shown = get(client, "channels", **params)
+    [channel] = shown["channels"]
+    assert (channel["freq_hz"], channel["events"], channel["seconds"]) == (150_002_000, 1, 2)
+    assert channel["recording"] and channel["key"]
+    assert shown["activity_mhz"] == [{"freq_mhz": 150, "type": "dmr", "seconds": 14}]
+    params["high"] = 150_004_000
+    exact = get(client, "channels", **params, order="airtime")["channels"]
+    assert [row["freq_hz"] for row in exact] == [150_003_000, 150_002_000]
+    [combined] = get(client, "channels", **params, raster=6250)["channels"]
+    assert (combined["freq_hz"], combined["seconds"], combined["events"]) == (150_000_000, 9, 3)
+
+
 def test_wrong_requests(full: World) -> None:
     client = full.browser()
     for params in (
-        {}, {"id": "EX-101"}, {"id": "dmr-radio:net:EX-101"}, {"id": RADIO, "from": "yesterday"},
+        {}, {"id": "EX-101"}, {"id": "dmr-radio:net%00:EX-101"}, {"id": RADIO, "from": "yesterday"},
         {"id": RADIO, "from": SPAN["to"], "to": SPAN["from"]}, {"id": RADIO, "most": "x"},
         {"id": "a::b%00"},
     ):  # fmt: skip

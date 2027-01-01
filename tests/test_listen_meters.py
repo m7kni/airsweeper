@@ -1,3 +1,7 @@
+import json
+import sqlite3
+from contextlib import closing
+
 import numpy as np
 import pytest
 
@@ -238,6 +242,248 @@ def test_wize_device_party(length):
         == [{"scheme": "wize", "role": "device", "value": "21108/04030201/1/7"}]
     )
     assert "parties" not in unknown
+
+
+def _wize_ld_frame(
+    payload: bytes, *, length: int = 51, fault: str = ""
+) -> tuple[bytes, np.ndarray]:
+    padded = payload.ljust(length, b"\x00")
+    assert len(padded) == length
+    raw_no_crc = bytes([length]) + padded
+    crc = 0
+    for byte in raw_no_crc:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc << 1 ^ (0x87 if crc & 0x80 else 0)) & 255
+    crc ^= 0xFF ^ int(fault == "crc")
+    full = raw_no_crc + bytes([crc])
+
+    class Fixed(np.random.Generator):
+        def bytes(self, length):
+            assert length == len(padded)
+            return padded
+
+    iq = np.pad(
+        telemetry.wize(Fixed(np.random.PCG64(61)), length=length, fault=fault), (6000, 6000)
+    )
+    return full, iq
+
+
+def test_wize_clear_l6_l7_application_data():
+    # GRDF/OpenWize Wize Rev 1.2 (CI=0x20, L6Ctrl=0x30 -> VERS=1, WTS=1, KEYSEL=0 clear).
+    # 1. Clear INSTPING on mbus-n-b (C=0x46, M=TST, A=04030201/1/7, CI=0x20, L6 hdr 5B, L7 4B, L6 ftr 8B).
+    addr = bytes.fromhex("74 52 01 02 03 04 01 07")
+    l6_hdr_ping = bytes([0x30, 0x05, 0x00, 0x2A, 0x02])  # net=5, cpt=42, app=INST(2)
+    l7_ping = bytes([0x10, 0x01, 0x04, 0x08])  # ch=16, mod=1, delay=4, len=8
+    l6_ftr_ping = bytes.fromhex("11223344 012c aabb")  # hash_kenc, tstamp=300, hmac
+    ping_wire = bytes(
+        srd.mbus_format_b(
+            list(bytes([0x46]) + addr + bytes([0x20]) + l6_hdr_ping + l7_ping + l6_ftr_ping)
+        )
+    )
+    parsed_ping = listen_meters.parse_frame(ping_wire, mode="mbus-n-b")
+    assert parsed_ping is not None and not parsed_ping.get("protected")
+    assert parsed_ping["frame_type"] == "inst-ping"
+    assert (parsed_ping["wize_version"], parsed_ping["key_id"], parsed_ping["network_id"]) == (
+        1,
+        0,
+        5,
+    )
+    assert (parsed_ping["counter"], parsed_ping["l6_app"], parsed_ping["timestamp"]) == (42, 2, 300)
+    assert (
+        parsed_ping["downlink_channel"],
+        parsed_ping["downlink_modulation"],
+        parsed_ping["ping_rx_delay"],
+        parsed_ping["ping_rx_length"],
+    ) == (0x10, 1, 4, 8)
+
+    # 2. Clear INSTPONG on mbus-n-b (C=0x06, L7 9B + L6 ftr 8B with epoch & signed tx_freq_offset).
+    l7_pong = bytes.fromhex("a1b2c3d4e5f6 03 64 5a")
+    l6_ftr_pong = (
+        (1_700_000_000).to_bytes(4, "big") + (-125).to_bytes(2, "big", signed=True) + b"\xcc\xdd"
+    )
+    pong_wire = bytes(
+        srd.mbus_format_b(
+            list(bytes([0x06]) + addr + bytes([0x20]) + l6_hdr_ping + l7_pong + l6_ftr_pong)
+        )
+    )
+    parsed_pong = listen_meters.parse_frame(pong_wire, mode="mbus-n-b")
+    assert parsed_pong is not None and not parsed_pong.get("protected")
+    assert parsed_pong["frame_type"] == "inst-pong"
+    assert (
+        parsed_pong["concentrator_id"],
+        parsed_pong["modem_id"],
+        parsed_pong["rssi_upstream"],
+        parsed_pong["rssi_downstream"],
+    ) == ("a1b2c3d4e5f6", 3, 100, 90)
+    assert (parsed_pong["epoch"], parsed_pong["tx_freq_offset"]) == (1_700_000_000, -125)
+
+    # 3. Clear DATA on wize-ld1200 (C=0x44, CI=0x20, L6Ctrl=0x30, L6App=0x05) over IQ and parse_wize_frame.
+    l6_hdr_data = bytes([0x30, 0x07, 0x01, 0x02, 0x05])
+    l7_data = bytes(range(1, 29))  # 51 - 10(L2) - 5(L6h) - 8(L6f) = 28 bytes
+    ld_payload = bytes([0x44]) + addr + bytes([0x20]) + l6_hdr_data + l7_data + l6_ftr_ping
+    full, iq = _wize_ld_frame(ld_payload, length=51)
+    direct = listen_meters.parse_wize_frame(full)
+    assert (
+        direct is not None and direct["frame_type"] == "data" and direct["l7_hex"] == l7_data.hex()
+    )
+    assert (direct["network_id"], direct["counter"], direct["l6_app"]) == (7, 258, 5)
+    [(_, check, row)] = list(listen_meters.read(iq, 48000, "wize-ld1200"))
+    assert check == "LDPC and CRC-8" and row["l7_hex"] == l7_data.hex()
+    assert row["parties"] == [{"scheme": "wize", "role": "device", "value": "21108/04030201/1/7"}]
+
+    # 4. Damaged CRC, encrypted Wize (KEYSEL=1), Diehl PRIOS / mbus-n-b C=0x44 CI=0x20,
+    #    truncated ping near-miss, and noise.
+    bad_full, bad_iq = _wize_ld_frame(ld_payload, length=51, fault="crc")
+    assert listen_meters.parse_wize_frame(bad_full) is None
+    assert not list(listen_meters.read(bad_iq, 48000, "wize-ld1200"))
+
+    enc_payload = (
+        bytes([0x44]) + addr + bytes([0x20, 0x31, 0x07, 0x01, 0x02, 0x05]) + l7_data + l6_ftr_ping
+    )
+    enc_full, _ = _wize_ld_frame(enc_payload, length=51)
+    enc = listen_meters.parse_wize_frame(enc_full)
+    assert enc is not None and enc["protected"] is True and enc["encrypted"] is True
+    assert "l7_hex" not in enc and "frame_hex" not in enc
+
+    # Diehl PRIOS / ambiguous mbus-n-b C=0x44 CI=0x20 stays opaque even if byte 1 is 0x30 (D14(d)).
+    prios_like = bytes(
+        srd.mbus_format_b(
+            list(bytes([0x44]) + addr + bytes([0x20]) + l6_hdr_ping + l7_ping + l6_ftr_ping)
+        )
+    )
+    prios = listen_meters.parse_frame(prios_like, mode="mbus-n-b")
+    assert prios is not None and prios["protected"] is True and "l7_hex" not in prios
+
+    # Near-miss: truncated INSTPING (3 bytes instead of 4) on mbus-n-b stays opaque.
+    short_ping = bytes(
+        srd.mbus_format_b(
+            list(bytes([0x46]) + addr + bytes([0x20]) + l6_hdr_ping + l7_ping[:3] + l6_ftr_ping)
+        )
+    )
+    short_res = listen_meters.parse_frame(short_ping, mode="mbus-n-b")
+    assert (
+        short_res is not None
+        and short_res["protected"] is True
+        and "downlink_channel" not in short_res
+    )
+
+    noise = (
+        np.random.default_rng(62).standard_normal(48000)
+        + 1j * np.random.default_rng(63).standard_normal(48000)
+    ).astype(np.complex64)
+    assert not list(listen_meters.read(noise, 48000, "wize-ld1200"))
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "44 0000 01020304 0107 20 31",  # Non-clear, even if the manufacturer is malformed.
+        "44 7452 01020304 0107 20 21",  # Missing reserved marker.
+        "44 7452 01020304 0107 20 50",  # Unsupported L6 version.
+        "44 7452 01020304 0107 b4 00",  # Legacy presentation header.
+        "08 7452 01020304 0107 20 30",  # Unsupported application exchange.
+        "43 7452 01020304 0107 20 30",  # Could carry administrative content.
+        "47 7452 01020304 0107 20 30",  # Unknown C field with a Wize CI.
+        "46 7452 01020304 0107 20 30",  # Zero bytes are not documented LD install padding.
+    ],
+)
+def test_wize_ld_unrecognised_envelopes_stay_opaque(header):
+    fields = bytes.fromhex(header + " 05 002a 02 10010408").ljust(43, b"\0")
+    raw, _ = _wize_ld_frame(fields + bytes(8))
+    result = listen_meters.parse_wize_frame(raw)
+    assert result is not None and result["protected"] is True
+    assert (
+        not {"frame_hex", "body_hex", "l7_hex", "downlink_channel", "measurements"} & result.keys()
+    )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "46 7452 01020304 0107 20 31 05 002a 02 10010408",  # Non-clear.
+        "46 0000 01020304 0107 20 30 05 002a 02 10010408",  # Invalid manufacturer.
+        "46 7452 01020304 0107 20 30 05 002a 04 10010408",  # Wrong application marker.
+        "46 7452 01020304 0107 20 30 05 002a 02 1001040800",  # Extra byte.
+        "44 7452 01020304 0107 20 30 05 002a 02 10010408",  # Ambiguous Mode N data.
+    ],
+)
+def test_wize_mode_n_near_misses_stay_opaque(payload):
+    raw = bytes(srd.mbus_format_b(list(bytes.fromhex(payload) + bytes(8))))
+    result = listen_meters.parse_frame(raw, mode="mbus-n-b")
+    assert result is not None and result["protected"] is True
+    assert (
+        not {"frame_hex", "body_hex", "l7_hex", "downlink_channel", "measurements"} & result.keys()
+    )
+    for bad in (raw[:-1], raw + b"\0", raw[:-1] + bytes([raw[-1] ^ 1])):
+        assert listen_meters.parse_frame(bad, mode="mbus-n-b") is None
+
+
+@pytest.mark.parametrize("mode", ["mbus-n-b", "wize-ld1200"])
+def test_wize_private_listen_retains_clear_recoverable_frame(tmp_path, mode):
+    from airsweeper import cli
+
+    footer = bytes.fromhex("11223344 012c aabb")
+    if mode == "mbus-n-b":
+        header = bytes.fromhex("46 7452 01020304 0107 20 30 05 002a 02 10010408")
+        clear = bytes(srd.mbus_format_b(list(header + footer)))
+        private = bytes(srd.mbus_format_b(list(header[:10] + b"\x31" + header[11:] + footer)))
+
+        def wave(frame):
+            bits = np.unpackbits(np.frombuffer(b"\x55" * 5 + b"\xf6\x72" + frame, dtype="u1"))
+            return np.pad(srd.gfsk(bits, 20, 48000, 2400, 0), 6000)
+
+        a, b = wave(clear), wave(private)
+        replay = listen_meters.parse_frame
+        kwargs = {"mode": mode}
+        check = "EN 13757 CRC-16"
+        field, expected = "downlink_channel", 16
+    else:
+        header = bytes.fromhex("54 7452 01020304 0107 20 30 07 0102 05")
+        l7 = bytes(range(1, 29))
+        clear, a = _wize_ld_frame(header + l7 + footer)
+        _, b = _wize_ld_frame(header[:10] + b"\x31" + header[11:] + l7 + footer)
+        replay = listen_meters.parse_wize_frame
+        kwargs = {}
+        check = "LDPC and CRC-8"
+        field, expected = "l7_hex", l7.hex()
+    iq = np.concatenate((a, b)).astype("c8")
+    scene.write_scene(tmp_path / "recordings", "wize", iq, 169400000, 48000)
+    db = tmp_path / "store.db"
+    args = [
+        "listen",
+        "169.4",
+        "--mode",
+        mode,
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(tmp_path / "out"),
+        "--database",
+        str(db),
+    ]
+    assert cli.main(args) == 1 and not db.exists()
+    assert cli.main([*args, "--save-data"]) == 0
+    with closing(sqlite3.connect(db)) as conn:
+        rows = conn.execute(
+            "SELECT protocol,passed,check_kind,raw,text,fields FROM messages ORDER BY utc"
+        ).fetchall()
+    assert [row[:5] for row in rows] == [
+        (mode, 1, check, clear, None),
+        (mode, 1, check, None, None),
+    ]
+    row, opaque = (json.loads(item[5])["decoded"] for item in rows)
+    assert opaque["protected"] is True and opaque["encrypted"] is True
+    assert not {"frame_hex", "body_hex", "l7_hex", field, "measurements"} & opaque.keys()
+    assert row["frame_hex"] == clear.hex() and row[field] == expected
+    assert row["certainty"] == "measured" and "measurements" not in row
+    assert row["parties"][0]["role"] == "device"
+    saved = rows[0][3]
+    parsed = replay(saved, **kwargs)
+    assert parsed is not None and parsed[field] == expected
+    assert parsed == replay(saved, **kwargs)
+    for bad in (saved[:-1], saved + b"\0", saved[:-1] + bytes([saved[-1] ^ 1])):
+        assert replay(bad, **kwargs) is None
 
 
 def test_enocean_local_peak():
