@@ -15,6 +15,7 @@ from tools.viewer.run import Viewer
 
 EDITS = True
 BASE = 150_000_000
+MIXED = 152_000_000
 
 
 def viewer_settings(folder: Path, pg: Connection) -> str:
@@ -44,6 +45,40 @@ def fixture(viewer: Viewer) -> None:
             status="ok",
         )
     load(viewer, made)
+    mixed = data.Recording("directory-mixed", "EX-Receiver", datetime(2025, 1, 1, tzinfo=UTC), BASE)
+    for i in range(2):
+        mixed.add(
+            "calls",
+            "dmr",
+            10 + i,
+            source=f"EX-Mix-DMR-{i}",
+            talkgroup="EX-Mix-Group",
+            frequency_hz=MIXED + 5000,
+            seconds=1,
+            status="ok",
+        )
+    for i in range(4):
+        mixed.add(
+            "calls",
+            "nxdn",
+            20 + i,
+            source=f"EX-Mix-NXDN-{i}",
+            talkgroup="EX-Mix-Group",
+            frequency_hz=MIXED + 6000,
+            seconds=1,
+            status="ok",
+        )
+    mixed.add(
+        "calls",
+        "dmr",
+        30,
+        source="EX-Single",
+        talkgroup="EX-Mix-Group",
+        frequency_hz=MIXED + 8000,
+        seconds=1,
+        status="ok",
+    )
+    load(viewer, mixed)
     prepare(viewer)
 
 
@@ -157,6 +192,39 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     press(row.get_by_role("link", name="Search"))
     settled(page)
     expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
+
+    # A grouped bucket adopts its busiest observed pair, never the protocol at another frequency.
+    visit(
+        page,
+        viewer,
+        f"#/channels?low={MIXED + 4500}&high={MIXED + 6500}&raster=6250",
+    )
+    directory = page.get_by_role("table", name="Frequency directory")
+    mixed_row = directory.locator("tbody tr")
+    expect(mixed_row).to_have_count(1)
+    expect(mixed_row).to_contain_text("nxdn: 4, dmr: 2")
+    register = mixed_row.get_by_role("link", name="Register")
+    expect(register).to_have_attribute(
+        "href", f"#/channels?hz={MIXED + 6000}&type=nxdn&tab=register"
+    )
+    press(register)
+    expect(page.get_by_role("heading", name="Register for 152.006 MHz")).to_be_visible()
+    page.go_back()
+
+    # A single observed pair keeps the direct register link and heading.
+    visit(
+        page,
+        viewer,
+        f"#/channels?low={MIXED + 7500}&high={MIXED + 8500}&raster=6250",
+    )
+    single_row = page.get_by_role("table", name="Frequency directory").locator("tbody tr")
+    expect(single_row).to_have_count(1)
+    single_register = single_row.get_by_role("link", name="Register")
+    expect(single_register).to_have_attribute(
+        "href", f"#/channels?hz={MIXED + 8000}&type=dmr&tab=register"
+    )
+    press(single_register)
+    expect(page.get_by_role("heading", name="Register for 152.008 MHz")).to_be_visible()
 
 
 def check(page: Page, viewer: Viewer) -> None:

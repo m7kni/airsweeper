@@ -1367,3 +1367,31 @@ def test_channel_names_follow_protocol_aliases(world: World, client: TestClient)
     assert summary[452_012_500, "P25"]["protocol"] == "p25"
     assert summary[452_012_500, "P25"]["channel_name"] == "Example P25"
     assert summary[452_025_000, "NXDN"]["channel_name"] == "Example Legacy NXDN"
+
+
+def test_channel_directory_returns_observed_tunings(world: World, client: TestClient) -> None:
+    made = Recording("ex-tunings", "EX-Receiver-1", calls.SIX, 452_000_000)
+    made.add("calls", "dmr", 1, frequency_hz=452_000_000, seconds=1, status="ok")
+    for second in (2, 3, 4):
+        made.add("calls", "nxdn", second, frequency_hz=452_001_000, seconds=1, status="ok")
+    made.add("calls", "dmr", 5, frequency_hz=452_010_000, seconds=1, status="ok")
+    load(world, made)
+    catch_up(world)
+    mixed = client.get(
+        "/api/v1/summary/channels",
+        params={"low": 452_000_000, "high": 452_002_000, "raster": 12500},
+    )
+    assert mixed.status_code == 200, mixed.text
+    [row] = mixed.json()["channels"]
+    assert row["freq_hz"] == 452_000_000
+    assert row["tunings"] == [
+        {"freq_hz": 452_001_000, "type": "nxdn", "events": 3},
+        {"freq_hz": 452_000_000, "type": "dmr", "events": 1},
+    ]
+    single = client.get(
+        "/api/v1/summary/channels",
+        params={"low": 452_010_000, "high": 452_010_001, "raster": 0},
+    )
+    assert single.status_code == 200, single.text
+    [one] = single.json()["channels"]
+    assert one["tunings"] == [{"freq_hz": 452_010_000, "type": "dmr", "events": 1}]

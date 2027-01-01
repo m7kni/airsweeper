@@ -208,18 +208,25 @@ async def channels(conn: AsyncConnection, values: dict[str, Any]) -> list[dict[s
                 AND (%(high)s::bigint IS NULL OR freq_hz<%(high)s)) x GROUP BY 2) s USING(freq_hz)"""
     return await _rows(
         conn,
-        f"""WITH types AS (SELECT CASE WHEN %(raster)s=0 THEN freq_hz
-                ELSE ((freq_hz+%(raster)s/2)/nullif(%(raster)s,0))*%(raster)s END AS freq_hz,
-            protocol,kind,sum(events)::bigint AS events,min(first_t) AS first,max(last_t) AS last,
-            min(freq_hz) AS low_hz,max(freq_hz) AS high_hz
+        f"""WITH observed AS (SELECT CASE WHEN %(raster)s=0 THEN freq_hz
+                ELSE ((freq_hz+%(raster)s/2)/nullif(%(raster)s,0))*%(raster)s END AS bucket_hz,
+            freq_hz,protocol,kind,events,first_t,last_t
             FROM viewer_derived.channel WHERE freq_hz>=coalesce(%(low)s::bigint,0)
-                AND (%(high)s::bigint IS NULL OR freq_hz<%(high)s) GROUP BY 1,2,3),
+                AND (%(high)s::bigint IS NULL OR freq_hz<%(high)s)),
+        types AS (SELECT bucket_hz AS freq_hz,protocol,kind,sum(events)::bigint AS events,
+            min(first_t) AS first,max(last_t) AS last,min(freq_hz) AS low_hz,max(freq_hz) AS high_hz
+            FROM observed GROUP BY 1,2,3),
         grouped AS (SELECT freq_hz,sum(events)::bigint AS events,min(first) AS first,max(last) AS last,
             min(low_hz) AS low_hz,max(high_hz) AS high_hz,
             jsonb_agg(jsonb_build_object('type',protocol,'kind',kind,'events',events)
-                ORDER BY events DESC,protocol,kind) AS types FROM types GROUP BY 1)
-        SELECT g.*,{seconds} AS seconds FROM grouped g {airtime}
-        ORDER BY {order},freq_hz LIMIT %(limit)s OFFSET %(offset)s""",
+                ORDER BY events DESC,protocol,kind) AS types FROM types GROUP BY 1),
+        tuned AS (SELECT bucket_hz AS freq_hz,freq_hz AS exact_hz,protocol AS type,
+            sum(events)::bigint AS events FROM observed GROUP BY 1,2,3),
+        tunings AS (SELECT freq_hz,jsonb_agg(jsonb_build_object('freq_hz',exact_hz,'type',type,'events',events)
+                ORDER BY events DESC,exact_hz,type) AS tunings FROM tuned GROUP BY 1)
+        SELECT g.*,coalesce(t.tunings,'[]'::jsonb) AS tunings,{seconds} AS seconds
+        FROM grouped g LEFT JOIN tunings t USING(freq_hz) {airtime}
+        ORDER BY {order},g.freq_hz LIMIT %(limit)s OFFSET %(offset)s""",
         values,
     )
 

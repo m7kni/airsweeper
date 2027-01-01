@@ -22,15 +22,22 @@ function table(label, headers, rows) {
       rest.map((value) => h("td", {}, value)))))));
 }
 
+function observed(row) {
+  if (row.tunings?.length) return row.tunings;
+  const protocol = row.types?.find((one) => one.type && one.kind !== "frame")?.type || row.types?.find((one) => one.type)?.type;
+  return row.low_hz != null ? [{ freq_hz: row.low_hz, type: protocol || "", events: row.events }] : [];
+}
+
 function actions(row) {
   const { low_hz: low, high_hz: high, recording, key } = row;
   const freq = low === high ? low : `${low}..${high + 1}`;
-  const protocol = row.types?.find((one) => one.type && one.kind !== "frame")?.type || row.types?.find((one) => one.type)?.type;
+  const [chosen] = observed(row);
+  const canRegister = chosen && chosen.freq_hz > 0 && chosen.freq_hz <= 6_000_000_000;
   return h("div", { class: "acts" },
     anchor("Search", link("search", { filters: { freq, routine: "yes" } }), { cls: "btn small" }),
     anchor("Calls", link("calls", { filters: { freq } }), { cls: "btn small" }),
     anchor("Sweep", link("sweep", { filters: { hz: low, hidden: "show" } }), { cls: "btn small" }),
-    low > 0 && low <= 6_000_000_000 && anchor("Register", link("channels", { tab: "register", filters: { hz: low, ...(protocol && { type: protocol }) } }), { cls: "btn small" }),
+    canRegister && anchor("Register", link("channels", { tab: "register", filters: { hz: chosen.freq_hz, ...(chosen.type && { type: chosen.type }) } }), { cls: "btn small" }),
     recording && key && anchor("Workbench", link("workbench", { filters: { recording, key } }), { cls: "btn small" }));
 }
 

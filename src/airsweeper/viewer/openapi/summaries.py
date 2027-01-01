@@ -68,6 +68,7 @@ _CHANNEL = obj(
     first=T,
     last=T,
     types=arr(obj(type=S, kind=S, events=I)),
+    tunings=arr(obj(freq_hz=I, type=S, events=I)),
     optional={
         "low_hz": I,
         "high_hz": I,
@@ -631,7 +632,8 @@ OPERATIONS = {
             "directory": enum("no", "yes"),
             "raster": enum("0", "6250", "12500"),
         },
-        description="Include low and exclude high, before rounding to a raster. Directory mode adds "
+        description="Include low and exclude high, before rounding to a raster. Each row lists "
+        "its observed exact frequency and protocol tunings, busiest first. Directory mode adds "
         "recorded examples, exact-frequency airtime where available and separate whole-MHz totals. "
         "If more is true, the limit cut the list short.",
     ),
