@@ -85,7 +85,8 @@ def _batch(
             False,
         ):
             raise ValueError("use a non-superuser viewer edit role")
-        rows = pg.execute(_READ.format(continuation=_NEXT if after else ""), args).fetchall()
+        # Replace only the continuation marker; the event-key regex also contains braces.
+        rows = pg.execute(_READ.replace("{continuation}", _NEXT if after else ""), args).fetchall()
         updates = [(o, l, r, k) for r, k, o, l in rows if o is not None or l is not None]
         updated = 0
         if updates:
