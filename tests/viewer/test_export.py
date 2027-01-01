@@ -184,6 +184,23 @@ def test_voice_profiles_are_never_exported(exports: Exports) -> None:
         )
 
 
+def test_export_rows_include_protection_tier(exports: Exports) -> None:
+    items = exports.items("e.kind='call'")[:8]
+    whole = json.loads(exports.write("json", items))
+    assert whole["items"]
+    for row in whole["items"]:
+        assert row.get("protection") in (
+            "clear",
+            "default_key",
+            "obfuscated",
+            "scrambled",
+            "access_restricted",
+            "encrypted",
+        )
+        assert (row["protection"] == "encrypted") == row["encrypted"]
+        assert isinstance(row.get("header_only"), bool)
+
+
 def test_csv_and_json_hold_the_same_rows(exports: Exports) -> None:
     items = exports.items()
     assert len(items) == 688
