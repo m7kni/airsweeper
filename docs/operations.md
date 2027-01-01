@@ -52,10 +52,9 @@ This writes that piece of spectrum from every recording that covers it, as SigMF
 
 ```sh
 airsweeper join /data/recordings --out /out
-airsweeper listen 1539.4055 --mode inmarsat-c --in /out
 ```
 
-A pass with `seconds` above 60 is saved as 60-second files. Most radios keep running between them, so the files fit together without a missing sample, but a message that starts in one file and ends in the next is cut in two. `join` writes each unbroken series as one SigMF pair and leaves the originals alone. Give it a folder, or the `.sigmf-meta` files you want. It needs as much free space as the samples take uncompressed: about 2.4 GB for a minute at 10 MS/s.
+A pass with `seconds` above 60 is saved as 60-second files. Most radios keep running between them, so the files fit together without a missing sample, and `listen` [reads on from one file to the next](listen.md#what-it-reads). Other programs read one file at a time and cut a message at the join in two. For them, `join` writes each unbroken series as one SigMF pair and leaves the originals alone. Give it a folder, or the `.sigmf-meta` files you want. It needs as much free space as the samples take uncompressed: about 2.4 GB for a minute at 10 MS/s.
 
 `join` only accepts files that the recorder linked. Recordings from before this version, from an SDRplay, or from an RTL-SDR with antenna power on have a short gap between files and stay separate.
 
