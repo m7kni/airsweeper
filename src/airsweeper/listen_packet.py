@@ -7,7 +7,7 @@ from airsweeper.detectors import hdlc
 from airsweeper.listen_aprs import report
 
 NAME = "ax25"
-VERSION = 3
+VERSION = 4
 MODES = ("ax25",)
 COUNTED_MODES = frozenset(MODES)
 

@@ -15,6 +15,8 @@ from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.recordings import Cut
 from airsweeper.listen_dmr_data import lip_motion
 
+VERSION = 9
+
 
 def _sync(bits: np.ndarray) -> dict:
     fields = {}
@@ -870,7 +872,7 @@ def read(iq: IQ, cut: Cut, hz: int) -> Batch:
             "frequency_hz": hz,
             "sample_offset": cut.first + round(sample * cut.rate / RATE),
             "decoder": "tetra-bsch",
-            "decoder_version": "8",
+            "decoder_version": str(VERSION),
             "mode": "tetra",
             "check": "BSCH RCPC and CRC16"
             if fields["type"] == "sync"
