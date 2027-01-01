@@ -292,6 +292,7 @@ def _telemetry(page: Page, viewer: Viewer, keyboard_only: bool) -> None:
     follow(page.get_by_role("link", name="Decoder health"))
     health = page.get_by_role("table", name="Decoder health")
     expect(health).to_contain_text("12.50%")
+    expect(page.get_by_role("link", name="Next measurement page")).to_have_count(0)
     follow(health.get_by_role("link", name="0:00 to 1:00"))
     expect(page.get_by_role("table", name="Decoders")).to_contain_text("0:00 to 1:00")
     expect(_card(page, "Media coverage")).to_contain_text("Weak 9")
@@ -321,6 +322,30 @@ def _telemetry(page: Page, viewer: Viewer, keyboard_only: bool) -> None:
     assert ranges.value.json()["ranges"] == [] and levels.value.json()["channels"] == []
     expect(band).to_have_count(0)
     expect(window).to_be_hidden()
+
+    # The same recording crosses the page boundary, so even its final page is partial.
+    pg.execute(
+        """WITH channels AS (
+            INSERT INTO reading(recording_id,freq_hz,width_hz,decoder_id,generation,refused)
+            SELECT w.recording_id,w.freq_hz+n,w.width_hz,w.decoder_id,w.generation,0
+            FROM reading w JOIN recording r ON r.id=w.recording_id
+            CROSS JOIN generate_series(1,410) n WHERE r.uid=%s
+            RETURNING recording_id,freq_hz,width_hz,decoder_id
+        ) INSERT INTO reading_minute
+            (recording_id,freq_hz,width_hz,decoder_id,minute,state,passed,failed)
+        SELECT channels.*,m,'empty',1,1 FROM channels CROSS JOIN generate_series(0,9) m""",
+        (uid,),
+    )
+    page.goto(viewer.url + "#/recordings?tab=decoders")
+    partial = page.get_by_text("not the whole archive", exact=False)
+    expect(partial).to_be_visible()
+    expect(health).to_contain_text("50.00%")
+    follow(page.get_by_role("link", name="Next measurement page"))
+    expect(health).to_contain_text("31.25%")
+    expect(partial).to_be_visible()
+    expect(page.get_by_role("link", name="Next measurement page")).to_have_count(0)
+    follow(page.get_by_role("link", name="First measurement page"))
+    expect(health).to_contain_text("50.00%")
 
 
 def check(page: Page, viewer: Viewer) -> None:

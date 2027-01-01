@@ -556,7 +556,7 @@ def test_decoder_health_bounded_archive(night: Night, monkeypatch: pytest.Monkey
         scans.clear()
         with monkeypatch.context() as patch:
             patch.setattr(AsyncCursor, "execute", explain)
-            reply = night.get("/decoders", **({"after": after} if after else {}))
+            reply = night.get("/decoders", after=after) if after else night.get("/decoders")
         print("decoder health scans:", scans)
         assert 0 < sum(rows for _, rows, _ in scans) <= 5000, (
             "Decoder health read beyond one bounded page"

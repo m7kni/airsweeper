@@ -339,10 +339,18 @@ OPERATIONS = {
                     recording=nullable(REC),
                     found=_INTERVALS,
                 )
-            )
+            ),
+            partial=B
+            | {
+                "description": "True for page totals rather than whole-archive totals, including the last page of a larger archive."
+            },
+            after=nullable(AFTER),
         ),
-        description="Archive totals by decoder build; error rate is failed divided by passed plus failed. "
-        "Found spans are offsets in the example recording, not a timeline of the whole archive.",
+        query={"after": AFTER},
+        description="Totals by decoder build for up to 4,096 measurements in search-copy order. "
+        "A recording may span multiple pages, so do not add recording or skipped-minute counts across pages. "
+        "The search copy can change between pages. Error rate is failed divided by passed plus failed. "
+        "Found spans are offsets within the measurements on this page for one example recording.",
     ),
     "GET /recordings/{uid}/metadata-ranges": op(
         obj(ranges=arr(obj(**_CHANNEL, first=I, stop=I)), more=B),

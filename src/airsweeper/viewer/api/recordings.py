@@ -863,29 +863,63 @@ async def _decoders(conn: AsyncConnection, row: Row) -> list[Row]:
     return out
 
 
+_DECODER_PAGE = 4096
+# The reading_minute primary key. Include every field so that a single recording or channel
+# can occupy several pages without either revisiting or skipping the boundary row.
+_DECODER_KEY = ("recording_id", "freq_hz", "width_hz", "decoder_id", "minute")
+
+
+def _decoder_place(text: str) -> Row:
+    parts = text.split(":")
+    if len(parts) == len(_DECODER_KEY) and all(
+        re.fullmatch(r"-?[0-9]{1,19}", part) for part in parts
+    ):
+        values = tuple(map(int, parts))
+        if all(-(2**63) <= n < 2**63 for n in values):
+            return dict(zip(_DECODER_KEY, values, strict=True))
+    raise Problem("bad_place", "This place in the decoder measurements cannot be read.")
+
+
 async def show_decoders(request: Request) -> JSONResponse:
-    """Archive totals per decoder build, plus found spans from one example recording."""
-    _only(request)
+    """Summarise a bounded page of decoder measurements from the search copy."""
+    _only(request, "after")
+    after = request.query_params.get("after")
+    values = _decoder_place(after) if after is not None else {}
+    keys = ",".join(_DECODER_KEY)
+    order = ",".join(f"{name} DESC" for name in _DECODER_KEY)
+    placeholders = ",".join(f"%({name})s" for name in _DECODER_KEY)
+    edge = f"WHERE ({keys})<({placeholders})" if values else ""
     async with _open(request) as conn:
         if not await refresh.existing(conn, "radio.reading_minute"):
-            return JSONResponse({"decoders": []})
+            return JSONResponse({"decoders": [], "partial": bool(after), "after": None})
+        # Materialise the index slice before grouping. Examples must come from this same slice,
+        # not from a second read of a recording that can itself hold millions of measurements.
         rows = await _rows(
             conn,
-            f"""WITH own AS (
-                SELECT recording_id,decoder_id,{_TOTALS},
-                    count(DISTINCT minute) FILTER (WHERE state='skipped') AS skipped_minutes,
-                    bool_or(state='found') AS has_found
-                FROM radio.reading_minute GROUP BY 1,2
+            f"""WITH picked AS MATERIALIZED (
+                SELECT {keys},state,peak_db,{",".join(_COUNTS)} FROM radio.reading_minute
+                {edge} ORDER BY {order} LIMIT %(lookahead)s
+            ), page AS MATERIALIZED (
+                SELECT * FROM picked ORDER BY {order} LIMIT %(size)s
             ), totals AS (
-                SELECT decoder_id,count(*) AS recordings,max(peak_db) AS peak_db,
-                    {",".join(f"sum({n})::bigint AS {n}" for n in (*_COUNTS, "skipped_minutes"))},
-                    max(recording_id) FILTER (WHERE has_found) AS example FROM own GROUP BY 1)
-            SELECT t.*,d.name,d.version,r.uid,r.seconds,m.found
-            FROM totals t JOIN radio.decoder d ON d.id=t.decoder_id
-            LEFT JOIN radio.recording r ON r.id=t.example
-            LEFT JOIN LATERAL (SELECT array_agg(DISTINCT minute) AS found FROM radio.reading_minute
-                WHERE recording_id=r.id AND decoder_id=t.decoder_id AND state='found') m ON true
+                SELECT decoder_id,{_TOTALS},count(DISTINCT recording_id) AS recordings,
+                    count(DISTINCT (recording_id,minute)) FILTER (WHERE state='skipped') AS skipped_minutes,
+                    max(recording_id) FILTER (WHERE state='found') AS example FROM page GROUP BY 1
+            ), examples AS (
+                SELECT p.decoder_id,array_agg(DISTINCT p.minute) AS found
+                FROM page p JOIN totals t ON t.decoder_id=p.decoder_id AND t.example=p.recording_id
+                WHERE p.state='found' GROUP BY 1
+            )
+            SELECT t.*,d.name,d.version,r.uid,r.seconds,m.found,
+                CASE WHEN (SELECT count(*) FROM picked)>%(size)s THEN
+                    (SELECT concat_ws(':',{keys}) FROM page ORDER BY {keys} LIMIT 1) END AS after
+            FROM totals t JOIN LATERAL (SELECT name,version FROM radio.decoder
+                WHERE id=t.decoder_id LIMIT 1) d ON true
+            LEFT JOIN LATERAL (SELECT uid,seconds FROM radio.recording
+                WHERE id=t.example LIMIT 1) r ON true
+            LEFT JOIN examples m ON m.decoder_id=t.decoder_id
             ORDER BY d.name,d.version""",
+            values | {"size": _DECODER_PAGE, "lookahead": _DECODER_PAGE + 1},
         )
     decoders = []
     for row in rows:
@@ -900,7 +934,10 @@ async def show_decoders(request: Request) -> JSONResponse:
                 "found": _minutes(row["found"] or (), row["seconds"]),
             }
         )
-    return JSONResponse({"decoders": decoders})
+    next_page = rows[0]["after"] if rows else None
+    return JSONResponse(
+        {"decoders": decoders, "partial": bool(after or next_page), "after": next_page}
+    )
 
 
 def _settings(row: Row) -> Row:

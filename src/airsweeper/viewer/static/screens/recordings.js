@@ -446,17 +446,25 @@ function clipHealth(ctx) {
 }
 
 function decoderHealth(view, ctx) {
-  const part = region(ctx, {
-    load: (signal) => get("/recordings/decoders", {}, signal),
-    show: ({ decoders }) => decoders.length ? [
-      note("Totals are per decoder build. A minute counts as skipped if at least one channel was skipped. The packet check error rate is failed out of all reported passes and failures."),
-      table({ label: "Decoder health", rows: decoders, columns: [decoder,
-        { label: "Recordings", num: true, cell: (d) => count(d.recordings) }, ...totals,
-        { label: "Error rate", num: true, cell: (d) => d.error_rate == null ? "Not known" : `${(d.error_rate * 100).toFixed(2)}%` },
-        { label: "Example found spans", cls: "txt", cell: (d) => d.recording
-          ? anchor(foundAt(d), recordingLink(d.recording), { cls: "link" }) : "None" },
-      ] }),
-    ] : note("No decoder minute measurements are known."),
+  const cursor = ctx.filters.after;
+  const pageLink = (after) => link("recordings", { tab: "decoders", filters: { after } });
+  const part = region({ ...ctx, address: { ...ctx.address, filters: {} } }, {
+    load: (signal) => get("/recordings/decoders", { after: cursor }, signal),
+    show: ({ decoders, partial, after }) => [
+      partial && note("These figures are for this page, not the whole archive. Recordings and skipped minutes can appear on more than one page."),
+      decoders.length ? [
+        note("Totals are per decoder build. A minute counts as skipped if at least one channel was skipped. The packet check error rate is failed out of all reported passes and failures."),
+        table({ label: "Decoder health", rows: decoders, columns: [decoder,
+          { label: "Recordings", num: true, cell: (d) => count(d.recordings) }, ...totals,
+          { label: "Error rate", num: true, cell: (d) => d.error_rate == null ? "Not known" : `${(d.error_rate * 100).toFixed(2)}%` },
+          { label: "Example found spans", cls: "txt", cell: (d) => d.recording
+            ? anchor(foundAt(d), recordingLink(d.recording), { cls: "link" }) : "None" },
+        ] }),
+      ] : note(cursor ? "No decoder measurements remain on this page." : "No decoder minute measurements are known."),
+      (cursor || after) && h("div", { class: "acts" },
+        cursor && anchor("First measurement page", pageLink()),
+        after && anchor("Next measurement page", pageLink(after))),
+    ],
   });
   view.append(h("section", {}, h("h2", {}, "Decoder health"), part.node));
   part.reload();
