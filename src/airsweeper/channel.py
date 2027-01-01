@@ -422,10 +422,14 @@ def _sideband_hz(
         and BroadcastFm().wants(candidate)
     ):
         quiet = 3 * PILOT_HZ + 2400 + 3000
-        # Programme modulation spreads the RDS sidebands in RF. A 102 kHz
-        # reach recovered more checked blocks without admitting a station
-        # 200 kHz away. The flat part is 90% of the rate-limited half-width.
-        programme = min(102_000, 0.9**2 * rate / 2)
+        # Programme modulation spreads RDS in RF, but a wider cut adds noise.
+        # With weak stereo FM, that noise causes large phase steps that look
+        # like excess deviation. Budget for at least 10 dB measured signal
+        # power over noise in the wider cut, assuming a flat noise floor.
+        noise_budget_hz = candidate.width_hz * 10 ** ((candidate.snr_db - 10) / 10)
+        # The flat part is 90% of the available half-width. Stop at 102 kHz
+        # to leave room before the next station, 200 kHz away.
+        programme = min(102_000, 0.9 * min(noise_budget_hz, 0.9 * rate) / 2)
         # Keep the quiet cut where the wider ramp would cross the recording edge.
         return max(quiet, programme) if programme <= sideband_limit else quiet
     return 0.0
