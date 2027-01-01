@@ -436,7 +436,7 @@ _DIR = re.compile(r"result(?:/(?:marks|checks|audio|\.unfinished(?:/[a-f0-9]{64}
 
 
 _STORE_LOCKS = {"harvest.lock", ".harvest.db.open"}
-_PUBLISHED = re.compile(r"[a-f0-9]{64}\.(?:mp3|ppm)")
+_PUBLISHED = re.compile(r"[a-f0-9]{64}\.(?:mp3|ppm|png)")
 _STAGE = re.compile(r"result/\.unfinished/(?:[a-f0-9]{64}/){1,2}audio")
 _PCM = re.compile(r"[a-f0-9]{64}\.wav")
 
@@ -592,8 +592,11 @@ def _readback(cfg, plan, ordinal, attempt, row, fd, inventory, sealed):
             or "manifest.json" in expected
         ):
             raise ValueError
+        # Unlike call audio, pictures are named for their bytes, not for the event.
         if any(
-            key.startswith("audio/") and key.endswith(".ppm") and key != f"audio/{value}.ppm"
+            key.startswith("audio/")
+            and key.endswith((".ppm", ".png"))
+            and key != f"audio/{value}{key[-4:]}"
             for key, value in expected.items()
         ):
             raise ValueError
