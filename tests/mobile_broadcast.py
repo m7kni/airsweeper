@@ -114,12 +114,17 @@ def wide_lte(*, tdd: bool = False) -> IQ:
 
 
 # Independently encoded TS 38.212 SI-RNTI DCI and RV rate-matched BG2 codewords.
-# Both grants use 12 RBs from RB 4, with the same invented SIB1 payload.
+# All grants carry the same invented SIB1 payload in 12 VRBs. The localised
+# grants start at VRB 4; the interleaved grant starts at VRB 2 (RIV 266).
 # 15 kHz: TDRA row 8, MCS 2, TBS 272, Z=36, RV 2.
 # 30 kHz: TDRA row 2, MCS 3, TBS 504, Z=72, RV 0.
 _DCI15 = (
     "ce5725b394fd8019197f6402029b7019e97f3ea858318019197f6402029b7019e97f3ea858314cd5"
     "a8cebcd54cd5f264a8cebcd5f264"
+)
+_DCI15_INTERLEAVED = (
+    "7361547a2907977aa4b615f8d9cbcd1cfed04f9e83ad5bb6687ad934150701d0321c83524f61f11c"
+    "739eab7a3dd029f8bf5267b6e534"
 )
 _DCI30 = (
     "0321ed65038b12cf8ba9568bcfedb8cf21a95621cf4712cf8ba9568bcfedb8cf21a95621cf47de03"
@@ -152,12 +157,13 @@ _DATA30_BAD_CRC = (
 )
 
 
-def _ssb(pci, beam, wide):
+def _ssb(pci, wide, *, half, dmrs_index, scramble_skip):
     """MIB with common SCS equal to the SSB SCS and SearchSpaceZero 2."""
     word = np.zeros(32, dtype=np.uint8)
     if wide:
-        # Interleaved SFN=0, half=0, 30 kHz, k_SSB=4, controlResourceSetZero=2.
+        # Interleaved SFN=0, 30 kHz, k_SSB=4, controlResourceSetZero=2.
         word[[4, 11, 20]] = 1
+    word[0] = half
     word[26] = 1  # searchSpaceZero=2
     idx = np.delete(np.arange(32), [6, 24, 0])
     word[idx] ^= _gold(pci, 29).astype(np.uint8)
@@ -167,14 +173,14 @@ def _ssb(pci, beam, wide):
         [(columns & i) == columns for i in _ROWS[block[_ORDER] == 1]], axis=0
     )
     ordered = encoded.reshape(32, 16)[_SUBBLOCK].ravel()
-    coded = np.resize(ordered, 864) ^ _gold(pci, 3456).reshape(4, 864)[beam % 4]
+    coded = np.resize(ordered, 864) ^ _gold(pci, scramble_skip + 864)[scramble_skip:]
     sync = np.zeros((4, 240), np.complex64)
     sync[0, 56:183] = _nr_primary(pci % 3)
     sync[2, 56:183] = _nr_secondary(pci // 3, pci % 3)
     used = np.ones((3, 240), bool)
     used[1, 48:192] = False
     pilot = used & (np.arange(240) % 4 == pci % 4)
-    seed = (beam + 1) * (2048 * (pci // 4 + 1) + 64) + pci % 4
+    seed = (dmrs_index + 1) * (2048 * (pci // 4 + 1) + 64) + pci % 4
     sync[1:][pilot] = _qpsk(_gold(seed, 288))
     sync[1:][used & ~pilot] = _qpsk(coded)
     return sync
@@ -185,26 +191,37 @@ def _symbols(hexword, seed):
     return _qpsk(bits ^ _gold(seed, len(bits)))
 
 
-def nr_recording(wide: bool, *, bad_crc: bool = False) -> tuple[IQ, int, int]:
+def nr_recording(
+    wide: bool, *, bad_crc: bool = False, interleaved: bool = False
+) -> tuple[IQ, int, int]:
     """Invent a complete 40 ms Case A or Case C tuning with a Type0 grant."""
     pci = 613
     scs, centre = (30000, 3456480000) if wide else (15000, 1800150000)
     fft_size = 512
     rate = fft_size * scs
-    frame_slots, first_sync, beam = (20, 36, 5) if wide else (10, 2, 0)
+    frame_slots = 20 if wide else 10
+    # TS 38.211 PBCH scrambling and DM-RS: Case C candidate 5 uses the
+    # sixth 864-bit segment at offset 4320. Case A candidate 0 in half-frame
+    # one still uses the first segment, with a different DM-RS index (4).
+    first_sync, half, dmrs_index, skip = (
+        (36, 0, 5, 4320) if wide else (72, 1, 4, 0) if interleaved else (2, 0, 0, 0)
+    )
     search_slot = 9 if wide else 2
     # TS 38.213 table 13-4 index 2, or table 13-1 index 0. CORESET is 24 RBs
     # x two symbols in both cases. k_SSB is signalled in units of 15 kHz.
     low = -120 - (2 * 12 + 2 if wide else 0)
     grid = np.zeros((2 * 14 * frame_slots, fft_size), np.complex64)
-    grid[first_sync : first_sync + 4, np.arange(-120, 120)] = _ssb(pci, beam, wide)
+    grid[first_sync : first_sync + 4, np.arange(-120, 120)] = _ssb(
+        pci, wide, half=half, dmrs_index=dmrs_index, scramble_skip=skip
+    )
     # CCEs 4 to 7 map to REG bundles 7, 3, 0 and 4. Each covers 3 RBs
     # in both symbols. Data fill frequency first, then time.
     bundles = [7, 3, 0, 4]
     rb = sorted(bundle * 3 + i for bundle in bundles for i in range(3))
     pilot = np.array(rb)[:, None] * 12 + np.array([1, 5, 9])
     data = np.array(rb)[:, None] * 12 + np.array([0, 2, 3, 4, 6, 7, 8, 10, 11])
-    dci = _symbols(_DCI30 if wide else _DCI15, pci).reshape(2, -1)
+    grant = _DCI30 if wide else _DCI15_INTERLEAVED if interleaved else _DCI15
+    dci = _symbols(grant, pci).reshape(2, -1)
     for t in (0, 1):
         seed = ((1 << 17) * (search_slot * 14 + t + 1) * (2 * pci + 1) + 2 * pci) % (1 << 31)
         grid[search_slot * 14 + t, low + pilot.ravel()] = _qpsk(_gold(seed, 144))[
@@ -214,13 +231,20 @@ def nr_recording(wide: bool, *, bad_crc: bool = False) -> tuple[IQ, int, int]:
     start, end, dmrs = (2, 12, (2, 6, 9)) if wide else (5, 12, (5, 9))
     code = _DATA30_BAD_CRC if bad_crc else _DATA30 if wide else _DATA15
     values = iter(_symbols(code, (65535 << 15) + pci).reshape(-1, 144))
+    # TS 38.211's 24-RB interleaver, listed from VRB 2 through 13. The first
+    # pair maps to PRBs 12 and 13, not the lowest occupied frequency. Map the
+    # transport symbols in virtual order and generate DM-RS in physical order.
+    prbs = (12, 13, 2, 3, 14, 15, 4, 5, 16, 17, 6, 7) if interleaved else tuple(range(4, 16))
+    indices = np.array(prbs)[:, None] * 12 + np.arange(12)
+    k = indices.ravel()
+    gain = np.repeat((-1j) ** (np.array(prbs) // 2), 12) if interleaved else np.ones(k.size)
     for t in range(start, end):
         row = grid[search_slot * 14 + t]
         if t in dmrs:
             seed = ((1 << 17) * (search_slot * 14 + t + 1) * (2 * pci + 1) + 2 * pci) % (1 << 31)
-            row[low + np.arange(48, 192, 2)] = _qpsk(_gold(seed, 192))[24:96]
+            row[low + k[::2]] = _qpsk(_gold(seed, 288))[k[::2] // 2] * gain[::2]
         else:
-            row[low + np.arange(48, 192)] = next(values)
+            row[low + k] = next(values) * gain
     waveform = []
     elapsed = 0
     for l, carriers in enumerate(grid):

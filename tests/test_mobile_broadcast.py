@@ -39,9 +39,18 @@ def test_mobile_broadcast_lte(tdd):
     assert search(iq, meta, Tuning(hint.centre, 200000), "metadata-lte") == cells
 
 
-@pytest.mark.parametrize(("wide", "bad_crc"), [(False, False), (True, False), (True, True)])
-def test_mobile_broadcast_nr(tmp_path, capsys, wide, bad_crc):
-    iq, rate, centre = nr_recording(wide, bad_crc=bad_crc)
+@pytest.mark.parametrize("entry", ["station", "harvest"])
+@pytest.mark.parametrize(
+    ("wide", "bad_crc", "interleaved"),
+    [
+        pytest.param(False, False, False, id="case_a"),
+        pytest.param(True, False, False, id="upper_ssb"),
+        pytest.param(True, True, False, id="upper_ssb_bad_crc"),
+        pytest.param(False, False, True, id="interleaved_vrb"),
+    ],
+)
+def test_mobile_broadcast_nr(tmp_path, capsys, entry, wide, bad_crc, interleaved):
+    iq, rate, centre = nr_recording(wide, bad_crc=bad_crc, interleaved=interleaved)
     path = tmp_path / "invented.cf32"
     args = [
         "listen",
@@ -55,9 +64,18 @@ def test_mobile_broadcast_nr(tmp_path, capsys, wide, bad_crc):
         "cf32_le",
         str(path),
     ]
-    iq.astype("<c8").tofile(path)
-    assert main(args) == 0, "expected checked NR PBCH"
-    (cell,) = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    meta = Meta("example", "cf32_le", rate, centre, len(iq), "", path.name)
+
+    def read(samples, *, found):
+        if entry == "harvest":
+            return search(samples, meta, Tuning(centre, 200000), "metadata-nr")
+        samples.astype("<c8").tofile(path)
+        assert main(args) == (0 if found else 1), "expected checked NR PBCH only on the fixture"
+        return [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+
+    cells = read(iq, found=True)
+    assert cells, "expected checked NR PBCH only on the fixture"
+    (cell,) = cells
     assert cell["frequency_hz"] == centre
     assert cell["common_scs_hz"] == (30000 if wide else 15000)
     if bad_crc:
@@ -67,6 +85,4 @@ def test_mobile_broadcast_nr(tmp_path, capsys, wide, bad_crc):
         assert (cell["tac"], cell["cell_id"]) == (9, 31)
     rng = np.random.default_rng(49)
     noise = (rng.standard_normal(iq.size) + 1j * rng.standard_normal(iq.size)).astype("<c8")
-    noise.tofile(path)
-    assert main(args) == 1
-    assert not capsys.readouterr().out
+    assert not read(noise, found=False)
