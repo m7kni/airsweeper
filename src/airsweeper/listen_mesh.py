@@ -194,7 +194,11 @@ def _frame(samples, rate, mode, best, inverted, a, *, start=None, soft=None, fal
     profile = "lora"
     if best.sync == lora.MESHTASTIC_SYNC and (bw, sf) in lora.MESHTASTIC_PRESETS:
         profile = "meshtastic"
-    elif (bw, sf, best.sync) == lora.MESHCORE[1:]:
+    elif (
+        best.sync == lora.MESHCORE[3]
+        and (bw, sf) in lora.MESHCORE_PRESET_SET
+        and (mode == "meshcore" or (bw, sf) != (250_000, 11))
+    ):
         profile = "meshcore"
     elif best.sync == lora.LORAWAN_SYNC:
         profile = "lorawan"
@@ -217,7 +221,7 @@ def _frame(samples, rate, mode, best, inverted, a, *, start=None, soft=None, fal
     info = {}
     if body is not None:
         info = (
-            lora_body.public(body, best.sync, profile=profile)
+            lora_body.public(body, best.sync, profile=profile, factor=sf)
             if flag
             else lorawan.public(body, checked=False)
         )

@@ -502,6 +502,34 @@ def _wp_frame(control, fields, *, corrupt=False):
     return iq * np.exp(2j * np.pi * 55_000 / 4_000_000 * np.arange(iq.size)), frame
 
 
+def _aps_ccm_encrypt(key, nonce, aad, plain, mic_len=4):
+    from airsweeper.lora_body import _aes128_encrypt_block as aes_block
+
+    padded = plain + bytes(-len(plain) % 16)
+    ct = bytearray()
+    for index, offset in enumerate(range(0, len(padded), 16), 1):
+        stream = aes_block(key, bytes([1]) + nonce + index.to_bytes(2, "big"))
+        ct.extend(a ^ b for a, b in zip(padded[offset : offset + 16], stream, strict=True))
+    ct = bytes(ct[: len(plain)])
+    if not mic_len:
+        return ct
+    s0 = aes_block(key, bytes([1]) + nonce + bytes(2))
+    flags = 0x40 | (((mic_len - 2) // 2) << 3) | 1
+    x = aes_block(key, bytes([flags]) + nonce + len(plain).to_bytes(2, "big"))
+
+    def mac(block):
+        nonlocal x
+        x = aes_block(key, bytes(a ^ b for a, b in zip(x, block, strict=True)))
+
+    auth = len(aad).to_bytes(2, "big") + aad
+    auth += bytes(-len(auth) % 16)
+    for offset in range(0, len(auth), 16):
+        mac(auth[offset : offset + 16])
+    for offset in range(0, len(padded), 16):
+        mac(padded[offset : offset + 16])
+    return ct + bytes(a ^ b for a, b in zip(x[:mic_len], s0[:mic_len], strict=True))
+
+
 @pytest.mark.parametrize("mode", [2, 3])
 def test_802154_public_beacon(mode):
     read = import_module("airsweeper.listen_802154").read
@@ -1001,3 +1029,540 @@ def test_noise_yields_no_records(family, mode, rate, context):
         rng = np.random.default_rng(seed)
         iq = (rng.normal(size=(2, rate // 10)) * [1 if seed % 2 else 0.5]).astype(np.float32)
         assert not list(mod.read(iq[0] + 1j * iq[1], rate, mode, **context))
+
+
+def test_802154_mic_only_frame_hex_beacon_wisun_and_zigbee_aps(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper import listen_802154, listen_store, listen_sun
+
+    # MIC-only MAC security (level 1) keeps clear payload and frame_hex; level 5 does not.
+    fields = (
+        b"\x37\x34\x12\x78\x56\xcd\xab\x34\x12"
+        + bytes([0x01])
+        + (0x11223344).to_bytes(4, "little")
+        + b"hello"
+        + b"\xaa\xbb\xcc\xdd"
+    )
+    iq, frame = _wp_frame(0x9809, fields)
+    [(_, _, mic_row)] = listen_802154.read(iq, 4_000_000, "ieee802154")
+    assert mic_row["mac"]["security_level"] == 1
+    assert mic_row["frame_hex"] == frame.hex()
+
+    enc_fields = (
+        b"\x37\x34\x12\x78\x56\xcd\xab\x34\x12"
+        + bytes([0x05])
+        + (0x11223344).to_bytes(4, "little")
+        + b"cipher"
+        + b"\xaa\xbb\xcc\xdd"
+    )
+    iq_enc, _ = _wp_frame(0x9809, enc_fields)
+    [(_, _, enc_row)] = listen_802154.read(iq_enc, 4_000_000, "ieee802154")
+    assert enc_row["mac"]["security_level"] == 5 and "frame_hex" not in enc_row
+
+    # Zigbee and Thread beacons share the superframe fields but expose distinct identities.
+    addr = b"\x34\x12"
+    spec = (0xC000 | 0x000F | 0x0020).to_bytes(2, "little")
+    zflags = 2 | (2 << 4) | 0x0400 | (3 << 11) | 0x8000
+    zigbee_payload = (
+        bytes([0])
+        + zflags.to_bytes(2, "little")
+        + bytes(range(1, 9))
+        + b"\x11\x22\x33"
+        + bytes([9])
+    )
+    zigbee_frame = listen_sun.header(
+        (0x9000).to_bytes(2, "little")
+        + b"\x2a\xcd\xab"
+        + addr
+        + spec
+        + b"\x00\x00"
+        + zigbee_payload
+        + b"\x00\x00"
+    )
+    beacon = zigbee_frame["beacon"]
+    assert beacon["protocol"] == "zigbee" and beacon["epid"] == "0807060504030201"
+    assert beacon["permit_join"] and beacon["router_capacity"] and beacon["network_depth"] == 3
+    thread_payload = (
+        bytes([3, 0x29])
+        + b"INVENTED".ljust(16, b"\x00")
+        + bytes(range(1, 9))
+        + bytes([8, 2, 0xAA, 0xBB])
+    )
+    thread = listen_sun.header(
+        (0x9000).to_bytes(2, "little")
+        + b"\x2a\xcd\xab"
+        + addr
+        + spec
+        + b"\x00\x00"
+        + thread_payload
+        + b"\x00\x00"
+    )["beacon"]
+    assert thread["protocol"] == "thread" and thread["network_name"] == "INVENTED"
+    assert thread["joining"] and thread["native"] and thread["epid"] == "0102030405060708"
+    assert thread["steering_data"] == "aabb"
+
+    # Wi-SUN payload IEs: NETNAME, PAN, US and BS nested IEs.
+    def short(element, body):
+        return ((element << 8) | len(body)).to_bytes(2, "little") + body
+
+    def long(element, body):
+        return (0x8000 | (element << 11) | len(body)).to_bytes(2, "little") + body
+
+    content = (
+        short(5, b"TESTNET")
+        + short(4, (100).to_bytes(2, "little") + (5).to_bytes(2, "little") + bytes([3]))
+        + long(1, bytes([50, 10, 20, 0]) + bytes([3, 5]) + (10).to_bytes(2, "little"))
+        + long(
+            2,
+            (1000).to_bytes(4, "little")
+            + (7).to_bytes(2, "little")
+            + bytes([60, 11, 21, 0])
+            + bytes([3, 5])
+            + (11).to_bytes(2, "little"),
+        )
+    )
+    outer = ((4 << 11) | len(content)).to_bytes(2, "little") + content
+    wisun_header = (
+        (0xAA01).to_bytes(2, "little")
+        + b"\x37\x34\x12\x78\x56\xcd\xab\x34\x12"
+        + bytes([0x00, 0x3F])
+        + outer
+    )
+    wisun = listen_sun.header(wisun_header + b"payload" + b"\x00\x00")["wisun"]
+    assert wisun["netname"] == "TESTNET" and wisun["pan"]["pan_size"] == 100
+    assert wisun["pan"]["routing_cost"] == 5 and wisun["pan"]["use_parent_bsie"]
+    assert wisun["us"]["dwell_interval"] == 50 and wisun["us"]["fixed_channel"] == 10
+    assert wisun["bs"]["broadcast_interval"] == 1000
+    assert wisun["bs"]["broadcast_schedule_id"] == 7
+
+    # Zigbee NWK header and default-key APS Transport-Key decryption.
+    default_key = bytes.fromhex("5a6967426565416c6c69616e63653039")
+
+    plain = (
+        bytes([5, 1]) + bytes(range(16)) + bytes([9]) + bytes(range(16, 24)) + bytes(range(24, 32))
+    )
+    src64 = bytes.fromhex("0102030405060708")
+    counter = 0x11223344
+    sec_ctrl = 0x25
+    aps_counter = 7
+    aad = bytes([0x21, aps_counter, sec_ctrl]) + counter.to_bytes(4, "little") + src64
+    nonce = src64 + counter.to_bytes(4, "little") + bytes([sec_ctrl])
+    encrypted = _aps_ccm_encrypt(default_key, nonce, aad, plain)
+    aps = bytes([0x21, aps_counter]) + aad[2:] + encrypted
+    nwk = (
+        (0x0008).to_bytes(2, "little")
+        + (0x0000).to_bytes(2, "little")
+        + (0x1234).to_bytes(2, "little")
+        + bytes([1, 2])
+        + aps
+    )
+    fields = b"\x37\x34\x12\x78\x56\xcd\xab\x34\x12" + nwk
+    iq_zb, zb_frame = _wp_frame(0xA801, fields)
+    [(_, _, zb_row)] = listen_802154.read(iq_zb, 4_000_000, "ieee802154")
+    assert zb_row["nwk"]["source"] == "1234" and zb_row["nwk"]["sequence"] == 2
+    aps_row = zb_row["aps"]
+    assert aps_row["key_source"] == "default" and aps_row["aps_command"] == "transport_key"
+    assert aps_row["key_hex"] == bytes(range(16)).hex()
+    assert aps_row["key_type_name"] == "standard_network"
+    assert aps_row["key_sequence"] == 9
+    assert aps_row["destination"] == bytes(range(16, 24))[::-1].hex()
+    assert zb_row["key_source"] == "default"
+    assert zb_row["frame_hex"] == zb_frame.hex()
+    assert "encrypted" not in zb_row
+
+    # Unknown APS key: header kept, ciphertext and frame_hex withheld.
+    wrong_key = bytes.fromhex("00112233445566778899aabbccddeeff")
+    bad_enc = _aps_ccm_encrypt(wrong_key, nonce, aad, plain)
+    bad_aps = bytes([0x21, aps_counter]) + aad[2:] + bad_enc
+    bad_nwk = nwk[:8] + bad_aps
+    bad_frame = (0xA801).to_bytes(2, "little") + b"\x37\x34\x12\x78\x56\xcd\xab\x34\x12" + bad_nwk
+    bad_row = listen_sun.header(bad_frame + b"\x00\x00")
+    assert bad_row["nwk"]["source"] == "1234" and "key_hex" not in bad_row
+    assert "frame_hex" not in bad_row and "encrypted" not in bad_row
+
+    db_path = tmp_path / "zigbee-new.db"
+    recording = {
+        "path": str(tmp_path / "invented.sigmf-meta"),
+        "start": "2000-01-01T00:00:00Z",
+    }
+    stored_rows = [
+        (
+            "messages",
+            {
+                **row,
+                "utc": "2000-01-01T00:00:00.001+00:00",
+                "frequency_hz": 100_000_000,
+                "mode": "ieee802154",
+                "check": "IEEE 802.15.4 FCS",
+                "passed": True,
+            },
+        )
+        for row in (mic_row, zb_row, bad_row)
+    ]
+    with listen_store.run(db_path, {}) as (db, run_id):
+        listen_store.write(db, run_id, tmp_path, stored_rows, recording)
+    with closing(sqlite3.connect(db_path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 3
+
+
+def test_802154_zigbee_aps_level4_requires_validated_plaintext(tmp_path):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper import listen_802154, listen_store
+
+    default_key = bytes.fromhex("5a6967426565416c6c69616e63653039")
+    wrong_key = bytes.fromhex("00112233445566778899aabbccddeeff")
+    src64 = bytes.fromhex("0102030405060708")
+    counter = 0x11223344
+    aps_counter = 7
+    plain = (
+        bytes([5, 1]) + bytes(range(16)) + bytes([9]) + bytes(range(16, 24)) + bytes(range(24, 32))
+    )
+    sec_ctrl = 0x24  # APS security level 4 encrypts without a MIC.
+
+    def frame_for(aps: bytes):
+        nwk = (
+            (0x0008).to_bytes(2, "little")
+            + (0x0000).to_bytes(2, "little")
+            + (0x1234).to_bytes(2, "little")
+            + bytes([1, 2])
+            + aps
+        )
+        return _wp_frame(0xA801, b"\x37\x34\x12\x78\x56\xcd\xab\x34\x12" + nwk)
+
+    def aps_for(prefix: bytes, key: bytes, payload: bytes) -> bytes:
+        aad = prefix + bytes([sec_ctrl]) + counter.to_bytes(4, "little") + src64
+        nonce = src64 + counter.to_bytes(4, "little") + bytes([sec_ctrl])
+        encrypted = _aps_ccm_encrypt(key, nonce, aad, payload, mic_len=0)
+        return prefix + bytes([sec_ctrl]) + counter.to_bytes(4, "little") + src64 + encrypted
+
+    # A level 4 command frame encrypted with a different key decrypts under the
+    # default key to bytes that do not validate as a transport-key command.
+    command_prefix = bytes([0x21, aps_counter])
+    iq_bad, _ = frame_for(aps_for(command_prefix, wrong_key, plain))
+    [(_, _, bad_row)] = listen_802154.read(iq_bad, 4_000_000, "ieee802154")
+    assert bad_row["aps"]["security_level"] == 4
+    assert "key_source" not in bad_row["aps"] and "key_source" not in bad_row
+    assert {"key_hex", "transport_key", "frame_hex"}.isdisjoint(bad_row)
+    assert "encrypted" not in bad_row
+
+    # A level 4 data frame with the default key has no independent plaintext
+    # check, so its payload stays protected even though decryption returns bytes.
+    data_prefix = bytes([0x20, 1]) + b"\x00\x00" + b"\x00\x00" + bytes([1, aps_counter])
+    iq_data, _ = frame_for(aps_for(data_prefix, default_key, b"application payload"))
+    [(_, _, data_row)] = listen_802154.read(iq_data, 4_000_000, "ieee802154")
+    assert data_row["aps"]["security_level"] == 4
+    assert "key_source" not in data_row["aps"] and "key_source" not in data_row
+    assert "frame_hex" not in data_row
+
+    # A complete transport-key command decrypted with the default key is
+    # independent plaintext validation, so this MIC-less frame still decodes.
+    iq_good, good_frame = frame_for(aps_for(command_prefix, default_key, plain))
+    [(_, _, good_row)] = listen_802154.read(iq_good, 4_000_000, "ieee802154")
+    assert good_row["aps"]["key_source"] == "default"
+    assert good_row["aps"]["aps_command"] == "transport_key"
+    assert good_row["aps"]["key_hex"] == bytes(range(16)).hex()
+    assert good_row["key_source"] == "default"
+    assert good_row["frame_hex"] == good_frame.hex()
+
+    # Neither protected frame retains raw ciphertext in the private store.
+    db_path = tmp_path / "zigbee-level4.db"
+    recording = {"path": str(tmp_path / "invented.sigmf-meta"), "start": "2000-01-01T00:00:00Z"}
+    stored_rows = [
+        (
+            "messages",
+            {
+                **row,
+                "utc": "2000-01-01T00:00:00.001+00:00",
+                "frequency_hz": 100_000_000,
+                "mode": "ieee802154",
+                "check": "IEEE 802.15.4 FCS",
+                "passed": True,
+            },
+        )
+        for row in (bad_row, data_row)
+    ]
+    with listen_store.run(db_path, {}) as (db, run_id):
+        listen_store.write(db, run_id, tmp_path, stored_rows, recording)
+    with closing(sqlite3.connect(db_path)) as db:
+        stored = db.execute("SELECT raw, fields FROM messages").fetchall()
+    assert len(stored) == 2
+    assert all(raw is None for raw, _ in stored)
+    for _, fields in stored:
+        decoded = json.loads(fields)
+        assert "key_source" not in decoded and "key_hex" not in decoded
+        assert "frame_hex" not in decoded
+
+
+def test_802154_zigbee_implicit_security_level_zero(tmp_path):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper import listen_802154, listen_store, listen_sun
+
+    default_key = bytes.fromhex("5a6967426565416c6c69616e63653039")
+    wrong_key = bytes.fromhex("00112233445566778899aabbccddeeff")
+    src64 = bytes.fromhex("0102030405060708")
+    counter = 0x11223344
+    aps_counter = 7
+    mac_prefix = b"\x37\x34\x12\x78\x56\xcd\xab\x34\x12"
+
+    # NWK security level 0 is implicit ENC-MIC32, not clear APS bytes.
+    raw_sec_ctrl = 0x20
+    fake_aps = bytes([0x00, 0x01, 0x34, 0x12, 0x04, 0x00, 0x05, 0x06]) + b"ENCRYPTED-APS"
+    nwk = (
+        (0x0208).to_bytes(2, "little")
+        + (0x0000).to_bytes(2, "little")
+        + (0x1234).to_bytes(2, "little")
+        + bytes([1, 2, raw_sec_ctrl])
+        + counter.to_bytes(4, "little")
+        + src64
+        + fake_aps
+    )
+    iq_nwk, nwk_frame = _wp_frame(0xA801, mac_prefix + nwk)
+    direct = listen_sun.header(nwk_frame)
+    assert direct["nwk"]["security_level"] == 5
+    assert "aps" not in direct and "frame_hex" not in direct
+    assert fake_aps.hex() not in repr(direct)
+    [(_, _, nwk_row)] = listen_802154.read(iq_nwk, 4_000_000, "ieee802154")
+    assert nwk_row["nwk"]["security_level"] == 5
+    assert "aps" not in nwk_row and "frame_hex" not in nwk_row
+    assert fake_aps.hex() not in repr(nwk_row)
+
+    # APS security level 0 is implicit ENC-MIC32 too. A default-key
+    # transport-key command must decrypt and verify its MIC.
+    plain = (
+        bytes([5, 1]) + bytes(range(16)) + bytes([9]) + bytes(range(16, 24)) + bytes(range(24, 32))
+    )
+    effective_sec_ctrl = 0x25
+    aad = bytes([0x21, aps_counter, effective_sec_ctrl]) + counter.to_bytes(4, "little") + src64
+    nonce = src64 + counter.to_bytes(4, "little") + bytes([effective_sec_ctrl])
+    encrypted = _aps_ccm_encrypt(default_key, nonce, aad, plain)
+    good_aps = (
+        bytes([0x21, aps_counter, raw_sec_ctrl]) + counter.to_bytes(4, "little") + src64 + encrypted
+    )
+    nwk_prefix = (
+        (0x0008).to_bytes(2, "little")
+        + (0x0000).to_bytes(2, "little")
+        + (0x1234).to_bytes(2, "little")
+        + bytes([1, 2])
+    )
+    iq_good, good_frame = _wp_frame(0xA801, mac_prefix + nwk_prefix + good_aps)
+    [(_, _, good_row)] = listen_802154.read(iq_good, 4_000_000, "ieee802154")
+    assert good_row["aps"]["security_level"] == 5
+    assert good_row["aps"]["key_source"] == "default"
+    assert good_row["aps"]["aps_command"] == "transport_key"
+    assert good_row["aps"]["key_hex"] == bytes(range(16)).hex()
+    assert good_row["key_source"] == "default"
+    assert good_row["frame_hex"] == good_frame.hex()
+
+    bad_encrypted = _aps_ccm_encrypt(wrong_key, nonce, aad, plain)
+    bad_aps = (
+        bytes([0x21, aps_counter, raw_sec_ctrl])
+        + counter.to_bytes(4, "little")
+        + src64
+        + bad_encrypted
+    )
+    iq_bad, _ = _wp_frame(0xA801, mac_prefix + nwk_prefix + bad_aps)
+    [(_, _, bad_row)] = listen_802154.read(iq_bad, 4_000_000, "ieee802154")
+    assert bad_row["aps"]["security_level"] == 5
+    assert "key_source" not in bad_row["aps"] and "key_source" not in bad_row
+    assert {"key_hex", "transport_key", "frame_hex"}.isdisjoint(bad_row)
+
+    db_path = tmp_path / "zigbee-implicit.db"
+    recording = {
+        "path": str(tmp_path / "invented.sigmf-meta"),
+        "start": "2000-01-01T00:00:00Z",
+    }
+    stored_rows = [
+        (
+            "messages",
+            {
+                **row,
+                "utc": "2000-01-01T00:00:00.001+00:00",
+                "frequency_hz": 100_000_000,
+                "mode": "ieee802154",
+                "check": "IEEE 802.15.4 FCS",
+                "passed": True,
+            },
+        )
+        for row in (nwk_row, bad_row, good_row)
+    ]
+    with listen_store.run(db_path, {}) as (db, run_id):
+        listen_store.write(db, run_id, tmp_path, stored_rows, recording)
+    with closing(sqlite3.connect(db_path)) as db:
+        stored = db.execute("SELECT raw, fields FROM messages ORDER BY id").fetchall()
+    assert len(stored) == 3
+    assert stored[0][0] is None and stored[1][0] is None
+    assert stored[2][0] == good_frame
+    nwk_stored = json.loads(stored[0][1])
+    assert "aps" not in nwk_stored and "frame_hex" not in nwk_stored
+    bad_stored = json.loads(stored[1][1])
+    assert "frame_hex" not in bad_stored and "key_source" not in bad_stored
+    good_stored = json.loads(stored[2][1])
+    assert good_stored["key_source"] == "default" and "frame_hex" in good_stored
+
+
+def test_802154_zigbee_nwk_command_does_not_reach_aps_parser():
+    from airsweeper import listen_802154, listen_sun
+
+    # A clear NWK Route Record command (frame type 1) carries eighteen relay
+    # addresses whose first address is 0x0105. Its command body must stay a
+    # NWK command and never be decoded as an APS transport-key frame.
+    relays = bytes([0x05, 0x01]) + bytes(range(2, 36))
+    payload = bytes([0x05, 18]) + relays
+    nwk = (
+        (0x0009).to_bytes(2, "little")
+        + (0x0000).to_bytes(2, "little")
+        + (0x1234).to_bytes(2, "little")
+        + bytes([1, 2])
+        + payload
+    )
+    iq, frame = _wp_frame(0xA801, b"\x37\x34\x12\x78\x56\xcd\xab\x34\x12" + nwk)
+
+    direct = listen_sun.header(frame)
+    assert direct["nwk"]["frame_type"] == "command"
+    assert direct["nwk"]["source"] == "1234"
+    assert {"aps", "transport_key", "key_source", "key_hex"}.isdisjoint(direct)
+    assert direct["frame_hex"] == frame[:-2].hex()
+
+    [(_, check, row)] = listen_802154.read(iq, 4_000_000, "ieee802154")
+    assert check == "IEEE 802.15.4 FCS"
+    assert row["nwk"]["frame_type"] == "command" and row["nwk"]["source"] == "1234"
+    assert {"aps", "transport_key", "key_source", "key_hex"}.isdisjoint(row)
+    assert row["frame_hex"] == frame.hex()
+
+
+def test_802154_6lowpan_first_fragment_retains_frame_hex():
+    from airsweeper import listen_802154, listen_sun
+
+    # RFC 4944 section 5.3 first fragment of a 306-byte IPv6 datagram:
+    # FRAG1 dispatch 0xC1 with datagram_size 306 (0x132) starts c1 32.
+    mac_head = (0xA801).to_bytes(2, "little") + b"\x37\x34\x12\x78\x56\xcd\xab\x34\x12"
+    payload = bytes.fromhex("c1 32 34 12") + bytes(79)
+    iq, frame = _wp_frame(0xA801, mac_head[2:] + payload)
+    assert len(frame) == 96
+
+    direct = listen_sun.header(frame)
+    assert {"nwk", "aps", "transport_key", "key_source"}.isdisjoint(direct)
+    assert direct["frame_hex"] == frame[:-2].hex()
+
+    [(_, check, row)] = listen_802154.read(iq, 4_000_000, "ieee802154")
+    assert check == "IEEE 802.15.4 FCS"
+    assert {"nwk", "aps", "transport_key", "key_source"}.isdisjoint(row)
+    assert row["frame_hex"] == frame.hex()
+
+
+def test_802154_beacon_gts_descriptors_before_pending_addresses(tmp_path):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper import listen_802154, listen_store, listen_sun
+
+    addr = b"\x12\x13"
+    spec = (0xC000 | 0x000F | 0x0020).to_bytes(2, "little")
+    zflags = 2 | (2 << 4) | 0x0400 | (3 << 11) | 0x8000
+    zigbee_payload = (
+        bytes([0])
+        + zflags.to_bytes(2, "little")
+        + bytes(range(1, 9))
+        + b"\x11\x22\x33"
+        + bytes([9])
+    )
+    beacon_body = (
+        spec
+        + bytes([0x01])
+        + bytes([0x01])
+        + bytes([0x34, 0x12, 0x21])
+        + bytes([0x02])
+        + bytes([0x78, 0x56, 0xBC, 0x9A])
+        + zigbee_payload
+    )
+    fields = b"\x2a\xcd\xab" + addr + beacon_body
+    iq, frame = _wp_frame(0x9000, fields)
+
+    direct = listen_sun.header(frame)["beacon"]
+    assert direct["gts_count"] == 1
+    assert direct["gts_directions"] == 0x01
+    assert direct["gts_descriptors"] == [{"address": "1234", "slot": 1, "length": 2}]
+    assert direct["pending_short"] == 2 and direct["pending_long"] == 0
+    assert direct["pending_short_addresses"] == ["5678", "9abc"]
+    assert direct["protocol"] == "zigbee" and direct["epid"] == "0807060504030201"
+
+    [(_, check, row)] = listen_802154.read(iq, 4_000_000, "ieee802154")
+    assert check == "IEEE 802.15.4 FCS"
+    beacon = row["beacon"]
+    assert beacon["gts_descriptors"] == [{"address": "1234", "slot": 1, "length": 2}]
+    assert beacon["pending_short_addresses"] == ["5678", "9abc"]
+    assert beacon["protocol"] == "zigbee" and beacon["update_id"] == 9
+    assert row["frame_hex"] == frame.hex()
+
+    db_path = tmp_path / "gts-beacon.db"
+    recording = {
+        "path": str(tmp_path / "invented.sigmf-meta"),
+        "start": "2000-01-01T00:00:00Z",
+    }
+    stored_rows = [
+        (
+            "messages",
+            {
+                **row,
+                "utc": "2000-01-01T00:00:00.001+00:00",
+                "frequency_hz": 100_000_000,
+                "mode": "ieee802154",
+                "check": "IEEE 802.15.4 FCS",
+                "passed": True,
+            },
+        )
+    ]
+    with listen_store.run(db_path, {}) as (db, run_id):
+        listen_store.write(db, run_id, tmp_path, stored_rows, recording)
+    with closing(sqlite3.connect(db_path)) as db:
+        [(raw, fields_json)] = db.execute("SELECT raw, fields FROM messages").fetchall()
+    assert raw == frame
+    stored = json.loads(fields_json)
+    assert stored["beacon"]["gts_descriptors"] == [{"address": "1234", "slot": 1, "length": 2}]
+    assert stored["beacon"]["pending_short_addresses"] == ["5678", "9abc"]
+
+
+def test_802154_mac_command_and_meshcore_opaque_types_keep_frame_hex():
+    from airsweeper import listen_sun
+    from airsweeper.lora_body import _meshcore
+
+    # IEEE 802.15.4-2006 command frame carrying a Data Request command id.
+    mac_command = (
+        (0x9803).to_bytes(2, "little") + b"\x01\x34\x12\x78\x56\xcd\xab\x34\x12" + bytes([0x04])
+    )
+    parsed = listen_sun.header(mac_command + b"\x00\x00")
+    assert parsed["command"]["id"] == 4
+    assert parsed["command"]["name"] == "data_request"
+    assert parsed["mac"]["command"] == "data_request"
+    assert parsed["frame_hex"] == mac_command.hex()
+
+    # MeshCore path keeps the clear hashes and MAC but withholds the encrypted
+    # returned path from frame_hex. Multipart ACK and raw custom keep bytes.
+    path_body = bytes([0x22, 0x00, 0x01, 0x02, 0xAA, 0xBB]) + b"returned-path-secret"
+    path = _meshcore(path_body)
+    assert path["payload_type"] == "path" and "frame_hex" not in path
+    assert path["destination_hash"] == "01" and path["source_hash"] == "02"
+    assert path["cipher_mac"] == "aabb"
+    assert b"returned-path-secret".hex() not in repr(path)
+
+    multipart_body = bytes([0x2A, 0x00, 0x13, 0x11, 0x22, 0x33, 0x44])
+    multipart = _meshcore(multipart_body)
+    assert multipart["payload_type"] == "multipart"
+    assert multipart["frame_hex"] == multipart_body.hex()
+    assert multipart["multipart_type"] == "ack"
+    assert multipart["ack_checksum"] == 0x44332211
+
+    raw_body = bytes([0x3E, 0x00]) + b"invented"
+    raw = _meshcore(raw_body)
+    assert raw["payload_type"] == "raw_custom"
+    assert raw["frame_hex"] == raw_body.hex()
+    assert raw["custom_hex"] == b"invented".hex()
