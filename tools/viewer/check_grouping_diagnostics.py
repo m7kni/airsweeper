@@ -4,13 +4,15 @@ from datetime import UTC, datetime
 
 from playwright.sync_api import Page, expect
 
-from tests.viewer.data import Recording
+from airsweeper.viewer import migrate
+from tests.viewer.data import Recording, servers
 from tools.viewer.check_calls import load
 from tools.viewer.run import Viewer
 
 PATH = "api/v1/calls/grouping-diagnostics"
 OPS = "#/recordings?tab=operations"
 PANEL = "Conversation pause diagnostics"
+JOBS_UNAVAILABLE = "Background jobs are not installed in this search copy."
 
 
 def _reply(page: Page, viewer: Viewer) -> dict:
@@ -32,8 +34,38 @@ def _load(viewer: Viewer) -> None:
     load(viewer, made)
 
 
+def _job_report(page: Page, viewer: Viewer) -> dict:
+    reply = page.request.get(viewer.url + "api/v1/jobs?controls=1")
+    assert reply.ok, f"Background jobs GET returned {reply.status}"
+    return reply.json()
+
+
+def _install_job(viewer: Viewer) -> None:
+    # Use the real migrations and reader grants, without enabling writes or a viewer worker.
+    with viewer.pg.transaction():
+        migrate.lock(viewer.pg)
+        migrate.finish(viewer.pg, servers.READER)
+        viewer.pg.execute(
+            "INSERT INTO viewer.job(kind,spec,progress,total) VALUES('example','{}',2,7)"
+        )
+
+
+def _expect_job(page: Page) -> None:
+    table = page.get_by_role("table", name="Background jobs")
+    expect(table.get_by_role("progressbar")).to_have_attribute("value", "2")
+    expect(table.get_by_role("progressbar")).to_have_attribute("max", "7")
+    expect(table.get_by_role("button")).to_have_count(0)
+
+
 def check(page: Page, viewer: Viewer) -> None:
     pg = viewer.pg
+    # The starting copy has only the loader schema. No worker or edit database is installed.
+    assert _job_report(page, viewer) == {
+        "jobs": [],
+        "available": False,
+        "writable": False,
+        "actions": [],
+    }
     pg.execute(
         "TRUNCATE radio.conversation_gaps,radio.conversation_build,radio.conversation_window"
     )
@@ -52,8 +84,15 @@ def check(page: Page, viewer: Viewer) -> None:
         page.get_by_role("status").filter(has_text="Pause diagnostics are unavailable")
     ).to_be_visible()
     expect(page.get_by_role("button", name="Refresh queues")).to_be_visible()
+    job_status = page.get_by_role("status").filter(has_text=JOBS_UNAVAILABLE)
+    expect(job_status).to_be_visible()
+    page.get_by_role("link", name="Open Jobs Centre").click()
+    expect(page.get_by_role("heading", name="Jobs Centre")).to_be_visible()
+    expect(job_status).to_be_visible()
     pg.execute("ALTER TABLE radio.example_old_gaps RENAME TO conversation_gaps")
-    page.reload()
+    _install_job(viewer)
+    page.goto(viewer.url + OPS)
+    _expect_job(page)
     page.locator("summary").filter(has_text=PANEL).click()
     expect(
         page.get_by_role("status").filter(has_text="No conversations have been grouped")
@@ -101,9 +140,11 @@ def check(page: Page, viewer: Viewer) -> None:
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
+    _install_job(viewer)
     _load(viewer)
     assert _reply(page, viewer)["histograms"]
     page.goto(viewer.url + OPS)
+    _expect_job(page)
     disclosure = page.locator("summary").filter(has_text=PANEL)
     viewer.tab_to(page, disclosure)
     page.keyboard.press("Enter")
