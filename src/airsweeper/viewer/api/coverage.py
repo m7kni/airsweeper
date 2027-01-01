@@ -16,6 +16,7 @@ from airsweeper.viewer.api.search import _filter
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.query import Filter
 from airsweeper.viewer.refresh import coverage as counts
+from airsweeper.viewer.refresh import embedding_health
 
 # Start at the active edits, not the history. The pair of short keys is indexed;
 # confirm the full key before counting anything, including after a reload.
@@ -62,7 +63,15 @@ async def _fields(conn: AsyncConnection, summary: bool) -> list[dict[str, Any]]:
         return rows
 
 
-_HEALTH_LIMIT = 10_000
+_HEALTH_LIMIT = embedding_health.LIVE_LIMIT
+
+
+def _document_coverage(possible: int, matched: int) -> dict[str, int | float | None]:
+    return {
+        "possible": possible,
+        "matched": matched,
+        "percent": round(100 * matched / possible, 1) if possible else None,
+    }
 
 
 async def _embedding_health(conn: AsyncConnection) -> dict[str, Any]:
@@ -103,12 +112,49 @@ async def _embedding_health(conn: AsyncConnection) -> dict[str, Any]:
         "vectors_sampled": vectors_sampled,
         "documents_sampled": by_kind[0][3],
         "documents": {
-            kind: {
-                "possible": possible,
-                "matched": ready,
-                "percent": round(100 * ready / possible, 1) if possible else None,
+            kind: _document_coverage(possible, ready) for kind, possible, ready, _ in by_kind
+        },
+    }
+
+
+def _exact_health(report: dict, *, health: bool) -> dict[str, Any]:
+    totals = ("matched", "orphaned", "incompatible")
+    models: list[dict[str, Any]] = [
+        {
+            "name": (_placeless(row["name"]) or "Unnamed model")
+            if row["registered"]
+            else "Unregistered model",
+            "dimensions": row["dimensions"],
+            **{key: row[key] for key in totals},
+        }
+        for row in report["models"]
+    ]
+    replica = {
+        "as_of": report["as_of"],
+        "models": [
+            {
+                "name": model["name"],
+                "dimensions": model["dimensions"],
+                "texts": sum(model[key] for key in totals),
             }
-            for kind, possible, ready, _ in by_kind
+            for model, row in zip(models, report["models"], strict=True)
+            if row["registered"]
+        ],
+    }
+    if not health:
+        return replica
+    return {
+        **replica,
+        **{key: sum(model[key] for model in models) for key in totals},
+        "health_as_of": report["as_of"],
+        "model_health": models,
+        "vectors_sampled": False,
+        "documents_sampled": False,
+        "documents": {
+            kind: _document_coverage(*row[:2]) for kind, row in report["documents"].items()
+        },
+        "document_hashes": {
+            kind: _document_coverage(*row[2:]) for kind, row in report["documents"].items()
         },
     }
 
@@ -121,6 +167,16 @@ async def _replica(conn: AsyncConnection, *, health: bool) -> dict[str, Any] | N
         != 3
     ):
         return None
+    reserved = await (
+        await conn.execute("SELECT tokens FROM budget WHERE day=current_date")
+    ).fetchone()
+    tokens = reserved[0] if reserved else 0
+    report, pending = await embedding_health.published(conn)
+    # Keep cheap live counts on small copies. For an archive, keep showing
+    # the last complete count until the timer publishes another one.
+    if report is not None and embedding_health.archive(report):
+        return {"tokens": tokens, **_exact_health(report, health=health)}
+
     as_of = None
     if await (await conn.execute("SELECT 1 FROM embedding OFFSET 1000 LIMIT 1")).fetchone():
         stamp = await (
@@ -134,9 +190,9 @@ async def _replica(conn: AsyncConnection, *, health: bool) -> dict[str, Any] | N
         f"""SELECT m.name,m.dimensions,coalesce(i.texts,0) FROM embedding_model m
         LEFT JOIN {totals} i ON i.model=m.id ORDER BY m.name,m.dimensions""".encode()
     )
-    reserved = await (
-        await conn.execute("SELECT tokens FROM budget WHERE day=current_date")
-    ).fetchone()
+    checks = await _embedding_health(conn) if health else {}
+    if pending and (checks.get("vectors_sampled") or checks.get("documents_sampled")):
+        checks["health_pending"] = True
     return {
         "as_of": as_of,
         "models": [
@@ -147,8 +203,8 @@ async def _replica(conn: AsyncConnection, *, health: bool) -> dict[str, Any] | N
             }
             async for name, dimensions, count in models
         ],
-        "tokens": reserved[0] if reserved else 0,
-        **(await _embedding_health(conn) if health else {}),
+        "tokens": tokens,
+        **checks,
     }
 
 

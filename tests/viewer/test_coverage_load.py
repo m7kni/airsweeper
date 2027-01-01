@@ -8,8 +8,9 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from psycopg.errors import QueryCanceled
 
-from airsweeper.viewer import embedding, meaning
+from airsweeper.viewer import embedding, jobs, meaning
 from airsweeper.viewer.api import coverage as coverage_api
 from airsweeper.viewer.refresh import coverage, search_items
 from tests.viewer import data
@@ -82,7 +83,7 @@ def test_embedding_health_after_transcript_replacement(world, browser):
         catch_up(world)
 
 
-def test_archive_embedding_health_after_transcript_replacement(world, browser):
+def test_archive_embedding_health_after_transcript_replacement(world, browser, monkeypatch):
     client, received = browser
     pg = world.pg
     original = data.Recording("archive-repeated-message", "EX-Receiver-2", NOON, data.PAGER)
@@ -105,9 +106,13 @@ def test_archive_embedding_health_after_transcript_replacement(world, browser):
         return reply.json()["replica"]
 
     async def count_archive(db):
-        for _ in range(8):
-            if await coverage._embeddings(db):
+        for interval, tick in jobs.TICKS:
+            if tick.__module__ == "airsweeper.viewer.refresh.embedding_health":
+                assert interval == 300
+                await tick(db)
                 break
+        else:
+            await coverage._embeddings(db)  # the old viewer updates only stored vector totals
 
     try:
         pg.execute(
@@ -119,35 +124,46 @@ def test_archive_embedding_health_after_transcript_replacement(world, browser):
             WHERE part='transcript'""",
             (primary, primary, MESSAGE, secondary),
         )
+        fallback = replica()
+        assert fallback["vectors_sampled"] and "health_as_of" not in fallback
         on(world, count_archive)
         before = replica()
         assert not before["vectors_sampled"], "archive vector totals still use a sample"
+        assert fallback["health_pending"]
         assert (before["matched"], before["orphaned"], before["incompatible"]) == (2, 11050, 1)
         assert before["document_hashes"]["message"]["matched"] == 1
         assert before["document_hashes"]["transcript"]["matched"] == 1
         assert (
             before["documents"]["message"]["matched"] == 2
         )  # the all-document count also survives
-        assert not before["health_pending"]
+        assert not before.get("health_pending")
         pg.execute(
             "UPDATE radio.transcript SET text=%s WHERE event_key=%s AND model='sample'",
             ("The invented archive reading has changed", key),
         )
-        pending = replica()
-        assert pending["health_pending"] and pending["health_as_of"] == before["health_as_of"]
-        assert (pending["matched"], pending["orphaned"]) == (2, 11050)
+        assert replica() == before  # writes and requests do not recount
+        with monkeypatch.context() as short, pg.transaction():
+            short.setattr("airsweeper.viewer.refresh.embedding_health._COUNT_SECONDS", 0.1)
+            pg.execute("LOCK radio.document IN ACCESS EXCLUSIVE MODE")
+            with pytest.raises(QueryCanceled):
+                on(world, count_archive)
+        assert replica() == before  # a timeout does not publish or move the timestamp
         on(world, count_archive)
         after = replica()
-        assert not after["health_pending"] and after["health_as_of"] > before["health_as_of"]
+        assert after["health_as_of"] > before["health_as_of"]
         assert (after["matched"], after["orphaned"], after["incompatible"]) == (1, 11052, 0)
         assert after["document_hashes"]["transcript"] == {"possible": 1, "matched": 0, "percent": 0}
         assert [(m["name"], m["matched"], m["orphaned"]) for m in after["model_health"]] == [
             ("invented", 1, 11051),
             ("other invented", 0, 1),
         ]
-        pg.execute("DELETE FROM radio.embedding WHERE model=%s", (primary,))
+        pg.execute(
+            """DELETE FROM radio.embedding WHERE model=%s
+            AND text_hash IN (SELECT text_hash FROM radio.document WHERE text=%s)""",
+            (primary, MESSAGE),
+        )
         on(world, count_archive)
-        assert (replica()["matched"], replica()["orphaned"]) == (0, 1)
+        assert (replica()["matched"], replica()["orphaned"]) == (0, 11052)
         assert not received
     finally:
         pg.execute(
@@ -155,6 +171,10 @@ def test_archive_embedding_health_after_transcript_replacement(world, browser):
         )
         pg.execute("DELETE FROM radio.embedding WHERE model=ANY(%s)", ([primary, secondary],))
         pg.execute("DELETE FROM radio.embedding_model WHERE id=ANY(%s)", ([primary, secondary],))
+        if pg.execute("SELECT to_regclass('viewer_derived.archive_total') IS NOT NULL").fetchone()[
+            0
+        ]:
+            pg.execute("DELETE FROM viewer_derived.archive_total WHERE name='embedding'")
         remove(world, original.name)
         catch_up(world)
 

@@ -91,23 +91,39 @@ function summary(data, run, filters) {
       anchor("Back to search", link("search", { filters }))));
 }
 
+function coverageTable(title, headings, rows) {
+  return h("table", { "aria-label": title },
+    h("thead", {}, h("tr", {}, headings.map((label) => h("th", { scope: "col" }, label)))),
+    h("tbody", {}, rows.map(([name, ...values]) => h("tr", {},
+      h("th", { scope: "row" }, name), values.map((value) => h("td", {}, value))))));
+}
+
 function vectorIndex(replica) {
-  const { matched, orphaned, documents } = replica;
+  const { matched, orphaned, incompatible = 0, health_as_of: asOf, model_health: models } = replica;
+  const documents = replica.document_hashes ?? replica.documents;
+  const measured = instant(asOf);
+  const minutes = measured === null ? 0 : Math.floor((Date.now() - measured) / 60_000);
   return h("section", { class: "card scroll" }, h("h2", {}, "Shared vector index"),
     h("p", {}, "Indexing and typed queries share one budget with the listener."),
+    asOf && h("p", { class: "quiet" }, "Whole index as of ", h("time", { datetime: asOf }, stamp(asOf)),
+      minutes > 0 ? ` · ${count(minutes)} min ago` : ""),
+    minutes >= 6 && note("The last whole-index count may be out of date. Refresh coverage to check again."),
+    replica.health_pending && note("Waiting for the viewer worker’s first whole-index count."),
     documents && h("div", {},
       h("p", {}, `${count(matched)} matched vectors · ${count(orphaned)} orphaned (no current document hash)`),
+      incompatible > 0 && note(`${count(incompatible)} vectors match a document hash but have no matching model and dimensions.`),
       replica.vectors_sampled && note(`Vector counts cover the first ${count(matched + orphaned)} vectors by hash, not the whole index.`),
-      orphaned > (matched + orphaned) / 10 && note("More than 10% of the checked vectors have no matching document and may be stale."),
+      orphaned > (matched + orphaned + incompatible) / 10 && note("More than 10% of the checked vectors have no matching document and may be stale."),
       h("p", { class: "quiet" }, "An unmatched vector can also be a cached query or an indexed passage whose text differs from the full document."),
-      h("table", { "aria-label": "Document hash coverage" },
-        h("thead", {}, h("tr", {}, ["Document kind", "With a matching vector", "Checked", "Coverage"].map((title) => h("th", { scope: "col" }, title)))),
-        h("tbody", {}, Object.entries(documents).map(([kind, row]) => h("tr", {},
-          h("th", { scope: "row" }, kind === "message" ? "Message" : "Transcript"),
-          h("td", {}, count(row.matched)), h("td", {}, count(row.possible)), h("td", {}, row.percent == null ? "Not applicable" : `${count(row.percent)}%`))))),
-      h("p", { class: "quiet" }, `${replica.documents_sampled ? "Only the first documents by hash were checked. " : ""}A match is to any stored model, not necessarily the one used for meaning search.`)),
-    replica.as_of && h("small", { class: "quiet" }, replica.as_of === "pending" ? "Waiting for the viewer worker." : `Stored totals counted ${stamp(replica.as_of)}.`),
-    replica.models.map((model) => h("p", {}, `${model.name} (${count(model.dimensions)} dimensions): ${model.texts == null ? "Pending" : count(model.texts)} stored vectors`)));
+      coverageTable("Document hash coverage", ["Document kind", "With a matching vector", asOf ? "Distinct hashes" : "Checked", "Coverage"],
+        Object.entries(documents).map(([kind, row]) => [kind === "message" ? "Message" : "Transcript",
+          count(row.matched), count(row.possible), row.percent == null ? "Not applicable" : `${count(row.percent)}%`])),
+      h("p", { class: "quiet" }, `${replica.documents_sampled ? "Only the first documents by hash were checked. " : ""}A match is to ${asOf ? "any compatible" : "any stored"} model, not necessarily the one used for meaning search.`)),
+    models?.length ? coverageTable("Vector coverage by model", ["Model", "Matched", "Orphaned", "Incompatible"],
+      models.map((model) => [model.dimensions == null ? model.name : `${model.name} (${count(model.dimensions)} dimensions)`,
+        count(model.matched), count(model.orphaned), count(model.incompatible)])) : !asOf && h("div", {},
+      replica.as_of && h("small", { class: "quiet" }, replica.as_of === "pending" ? "Waiting for the viewer worker." : `Stored totals counted ${stamp(replica.as_of)}.`),
+      replica.models.map((model) => h("p", {}, `${model.name} (${count(model.dimensions)} dimensions): ${model.texts == null ? "Pending" : count(model.texts)} stored vectors`))));
 }
 
 function hourly(day, select, signal) {

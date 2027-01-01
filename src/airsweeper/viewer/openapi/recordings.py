@@ -493,13 +493,36 @@ OPERATIONS = {
                     models=arr(obj(name=S, dimensions=I, texts=nullable(I))),
                     tokens=I,
                     optional={
-                        "matched": I
-                        | {"description": "Checked vectors with a live document hash."},
-                        "orphaned": I
-                        | {"description": "Checked vectors without a live document hash."},
+                        "matched": I | {"description": "Vectors with a live document hash."},
+                        "orphaned": I | {"description": "Vectors without a live document hash."},
+                        "incompatible": I
+                        | {
+                            "description": "Vectors with a live hash but unknown model or wrong dimensions. Exact totals exclude these from matched."
+                        },
+                        "health_as_of": T
+                        | {"description": "Snapshot of the complete archive count."},
+                        "health_pending": B
+                        | {
+                            "description": "The worker has not yet published the first scheduled archive count."
+                        },
+                        "model_health": arr(
+                            obj(
+                                name=S,
+                                dimensions=nullable(I),
+                                matched=I,
+                                orphaned=I,
+                                incompatible=I,
+                            )
+                        ),
                         "vectors_sampled": B,
                         "documents_sampled": B,
                         "documents": obj(message=_DOCUMENT_MATCHES, transcript=_DOCUMENT_MATCHES),
+                        "document_hashes": obj(
+                            message=_DOCUMENT_MATCHES, transcript=_DOCUMENT_MATCHES
+                        )
+                        | {
+                            "description": "Exact coverage of distinct hashes per kind by any compatible model."
+                        },
                     },
                 )
             ),
@@ -512,7 +535,8 @@ OPERATIONS = {
         ),
         query={"after": AFTER},
         description="Follow preview.after until it is null before using the quote to index text. "
-        "Document-hash checks are on the first response only. Sampled counts cover only the checked rows.",
+        "Document-hash checks are on the first response only. Sampled counts cover only the checked rows. "
+        "When health_as_of is set, counts share one complete snapshot and matches require a compatible vector.",
     ),
     "GET /coverage/speech": op(_SPEECH_QUEUE),
     "GET /coverage/gaps": op(
