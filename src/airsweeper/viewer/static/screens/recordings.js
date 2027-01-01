@@ -291,7 +291,7 @@ function paged(ctx, first, { label, columns, added }) {
     problem.textContent = "";
     more.disabled = true;
     try {
-      const page = await get(jobs ? "/recordings/jobs" : "/recordings", { ...ctx.filters, after }, ctx.signal);
+      const page = await get(jobs ? "/recordings/jobs" : "/recordings", { ...ctx.filters, after, coverage: jobs ? null : 1 }, ctx.signal);
       more.disabled = false;
       const row = add(page);
       if (!row && !after) problem.textContent = "There are no more matches.";
@@ -354,6 +354,7 @@ function listed(ctx, first) {
     { label: "Rate", num: true, cell: (r) => (r.rate === null ? "Unknown" : hz(r.rate)) },
     { label: "State", cell: state },
     { label: "Rows copied", num: true, cell: (r) => count(r.rows) },
+    { label: "Media coverage", cls: "txt", cell: (r) => mediaCoverage(r.coverage) },
   ];
   let staged = false, total = 0;
   function added(page, rows, grid) {
@@ -383,7 +384,7 @@ function list(view, ctx) {
   const search = region(plain, { load: (signal) => get("/recordings/choices", {}, signal), show: (choices) => form(ctx, choices) });
   const results = region(ctx, {
     label,
-    load: (signal) => get("/recordings", ctx.filters, signal),
+    load: (signal) => get("/recordings", { ...ctx.filters, coverage: 1 }, signal),
     show: (page) => {
       const newest = page.recordings[0];
       const [from, to] = [ctx.filters.from?.[0], ctx.filters.to?.[0]];
@@ -396,7 +397,7 @@ function list(view, ctx) {
           : message("empty", { title: "No recording matched", text: page.unchecked ? "The storage of some recordings cannot be used now, so their files could not be checked." : "Remove a filter, or choose another time." }));
     },
   });
-  view.append(search.node, results.node);
+  view.append(search.node, results.node, clipHealth(ctx));
   search.reload();
   results.reload();
 }
@@ -406,6 +407,68 @@ function list(view, ctx) {
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const spans = (list) => list.map(([a, b]) => `${clock(a)} to ${clock(b)}`).join(", ");
 const problemOf = (code) => ERRORS[code] || "It stopped with an error.";
+const measured = (value) => value == null ? "Not known" : count(value);
+const totals = [
+  ...[["Passed", "passed"], ["Failed", "failed"], ["Checked words", "checked_words"],
+    ["Frames", "frames"], ["Skipped minutes", "skipped_minutes"]].map(([label, key]) => ({
+    label, num: true, cell: (d) => measured(d[key]),
+  })),
+  { label: "Peak", num: true, cell: (d) => d.peak_db == null ? "Not known" : `${d.peak_db.toFixed(1)} dB` },
+];
+const decoder = { label: "Decoder", cell: (d) => `${d.title} (${d.version})` };
+const foundAt = (d) => d.found == null ? "Not known" : d.found.length ? spans(d.found) : "None";
+const SKIPS = { __proto__: null, weak: "Weak", busy: "Busy", band: "Excluded band", format: "Excluded format",
+  excluded: "Excluded", encrypted: "Encrypted", other: "Other" };
+
+function mediaCoverage(coverage) {
+  if (!coverage) return "Media catalogue not known";
+  const { clips, spectrum } = coverage;
+  const storage = (one) => `${count(one.bytes)} B catalogued · ${one.published ? "Published" : "Not published"}`;
+  const skipped = clips && Object.entries(clips.skipped).sort(([a], [b]) => a.localeCompare(b));
+  return h("ul", { class: "plain" },
+    h("li", {}, spectrum ? `Spectrum: ${spectrum.state || "unknown"} · ${storage(spectrum)}` : "Spectrum: not catalogued"),
+    h("li", {}, clips ? `Clips: ${count(clips.available)} of ${count(clips.count)} available · ${storage(clips)}` : "Clips: not catalogued"),
+    skipped?.length > 0 && h("li", {}, `Skipped: ${skipped.map(([why, n]) => `${SKIPS[why] || "Other"} ${count(n)}`).join(", ")}`));
+}
+
+function clipHealth(ctx) {
+  const part = region({ ...ctx, address: { ...ctx.address, filters: {} } }, {
+    load: (signal) => get("/health", {}, signal),
+    show: ({ clips }) => clips?.state === "available" ? facts([
+      ["Finished media sets", measured(clips.spectrums)], ["Clips", measured(clips.clips)],
+      ["Missing sets", measured(clips.sets_missing)], ["Changed sets", measured(clips.sets_changed)],
+      ["Refused sets", measured(clips.sets_refused)], ["Missing clips", measured(clips.clips_missing)],
+      ["Changed clips", measured(clips.clips_changed)], ["Damaged spectra", measured(clips.spectrums_damaged)],
+    ]) : note(clips?.state === "not_set_up" ? "The media catalogue is not set up." : "Media health is not available."),
+  });
+  part.reload();
+  return h("section", { class: "card" }, h("h2", {}, "Archive media health"), part.node);
+}
+
+function decoderHealth(view, ctx) {
+  const cursor = ctx.filters.after;
+  const pageLink = (after) => link("recordings", { tab: "decoders", filters: { after } });
+  const part = region({ ...ctx, address: { ...ctx.address, filters: {} } }, {
+    load: (signal) => get("/recordings/decoders", { after: cursor }, signal),
+    show: ({ decoders, partial, after }) => [
+      partial && note("These figures are for this page, not the whole archive. Recordings and skipped minutes can appear on more than one page."),
+      decoders.length ? [
+        note("Totals are per decoder build. A minute counts as skipped if at least one channel was skipped. The packet check error rate is failed out of all reported passes and failures."),
+        table({ label: "Decoder health", rows: decoders, columns: [decoder,
+          { label: "Recordings", num: true, cell: (d) => count(d.recordings) }, ...totals,
+          { label: "Error rate", num: true, cell: (d) => d.error_rate == null ? "Not known" : `${(d.error_rate * 100).toFixed(2)}%` },
+          { label: "Example found spans", cls: "txt", cell: (d) => d.recording
+            ? anchor(foundAt(d), recordingLink(d.recording), { cls: "link" }) : "None" },
+        ] }),
+      ] : note(cursor ? "No decoder measurements remain on this page." : "No decoder minute measurements are known."),
+      (cursor || after) && h("div", { class: "acts" },
+        cursor && anchor("First measurement page", pageLink()),
+        after && anchor("Next measurement page", pageLink(after))),
+    ],
+  });
+  view.append(h("section", {}, h("h2", {}, "Decoder health"), part.node));
+  part.reload();
+}
 
 function errors({ job, runs }) {
   const list = [
@@ -473,13 +536,16 @@ function drawOne(ctx, one) {
       h("section", { class: "card" }, h("h2", {}, "Errors"), errors(one), h("h3", {}, "Stored audio"), audio(ctx, one.recording),
         one.job && [h("h3", {}, "Processing"), facts([["State", jobState(one.job.state)], ["Attempt", count(one.job.attempt)],
           ["Last sign of life", one.job.seen ? full(one.job.seen) : "Not known"], ["Imported", one.job.loaded ? full(one.job.loaded) : "Not yet"]])])),
+    h("section", { class: "card" }, h("h2", {}, "Media coverage"), mediaCoverage(one.coverage)),
+    clipHealth(ctx),
     h("section", {}, h("h2", {}, "What was searched"),
       one.decoders.length ? table({ label: "Decoders", rows: one.decoders, columns: [
-        { label: "Decoder", cell: (d) => d.title },
-        { label: "Channels", num: true, cell: (d) => (d.channels === null ? "Not known" : count(d.channels)) },
+        decoder,
+        { label: "Channels", num: true, cell: (d) => measured(d.channels) },
         { label: "Time covered", num: true, cell: time_of },
-        { label: "From the start", cls: "txt", cell: (d) => (d.searched?.length ? spans(d.searched) : "") },
-        { label: "Rows copied", num: true, cell: (d) => count(d.rows) },
+        { label: "Searched from the start", cls: "txt", cell: (d) => (d.searched?.length ? spans(d.searched) : "") },
+        { label: "Found from the start", cls: "txt", cell: foundAt },
+        { label: "Rows copied", num: true, cell: (d) => count(d.rows) }, ...totals,
       ] }) : h("p", { class: "quiet" }, "It is not known what was searched.")),
     h("details", { class: "card" }, h("summary", {}, "Technical detail"), facts([
       ["Identifier", h("code", {}, one.recording)],
@@ -543,9 +609,12 @@ export default {
     }
     const work = ctx.tab === "jobs";
     const control = ctx.tab === "operations";
+    const decoders = ctx.tab === "decoders";
     view.append(...ctx.head("What was recorded, what was read from it and what is missing"),
-      tabs("Recordings", [["Recordings", link("recordings"), !work && !control], ["Processing", link("recordings", { tab: "jobs" }), work],
+      tabs("Recordings", [["Recordings", link("recordings"), !work && !control && !decoders],
+        ["Decoder health", link("recordings", { tab: "decoders" }), decoders],
+        ["Processing", link("recordings", { tab: "jobs" }), work],
         ["Operations", link("recordings", { tab: "operations" }), control]]));
-    (control ? operations : work ? jobs : list)(view, ctx);
+    (control ? operations : work ? jobs : decoders ? decoderHealth : list)(view, ctx);
   },
 };

@@ -23,6 +23,7 @@ from starlette.routing import Route
 from airsweeper import listen_conversations
 from airsweeper.viewer import content, files, ids, receptions, refresh
 from airsweeper.viewer.api import during, voices
+from airsweeper.viewer.api.items import transcript_barred, transcript_metadata
 from airsweeper.viewer.api.search import _filter, _limit, frozen
 from airsweeper.viewer.api.summary import _open, _public
 from airsweeper.viewer.errors import Problem
@@ -53,7 +54,7 @@ _CALLS = """WITH line AS ({line})
         l.before IS NOT NULL AND l.before<>coalesce(l.copy_of,l.call) AS joined,
         o.event_key AS copy_of,e.event_key AS key,r.uid AS recording,e.t,e.seconds,e.freq_hz,
         p.name AS type,p.title,c.status,c.slot,c.colour,c.mp3 IS NOT NULL AS stored,
-        {encrypted} AS encrypted,r.radio AS receiver,r.path,c.mp3,e.fields,
+        {encrypted} AS encrypted,r.radio AS receiver,r.path,c.mp3,e.fields,c.restricted,c.historical_reason,
         (SELECT d.text FROM document d WHERE d.event_id=e.id AND d.part='transcript') AS joined_text,
         (SELECT jsonb_agg(jsonb_build_object('role',x.role,'scheme',q.scheme,'value',q.value)
             ORDER BY x.role,q.scheme,q.value) FROM event_party x JOIN party q ON q.id=x.party_id
@@ -65,9 +66,19 @@ _CALLS = """WITH line AS ({line})
         AND (SELECT n FROM line WHERE call=%(id)s)+%(high)s ORDER BY l.n""".replace(
     "{encrypted}", content.ENCRYPTED
 )
-_HEARD = """SELECT v.event_id,v.model,v.version,v.state,v.text,v.segments FROM call_transcript v
+_HEARD = """SELECT v.event_id,v.model,v.version,v.state,v.text,v.segments,v.score,v.attempts,
+        t.failure,v.run_started FROM call_transcript v
     LEFT JOIN transcript t ON t.event_key=v.event_key AND t.model=v.model
     WHERE v.event_id=ANY(%(ids)s) ORDER BY t.priority,v.model"""
+_CARD_CALLS = f"""SELECT e.id,k.key,k.recording,c.audio_seconds,e.seconds,p.name AS type,
+        c.mp3 IS NOT NULL AS stored, {content.ENCRYPTED} AS encrypted,
+        c.restricted,c.historical_reason,r.path,c.mp3,e.fields,
+        (SELECT d.text FROM document d WHERE d.event_id=e.id AND d.part='transcript') AS joined_text
+    FROM unnest(%(keys)s::text[],%(recordings)s::uuid[]) k(key,recording)
+    JOIN recording r ON r.uid=k.recording
+    CROSS JOIN LATERAL (SELECT * FROM event WHERE kind='call' AND uid=left(k.key,32)::uuid
+        AND event_key=k.key AND recording_id=r.id OFFSET 0) e
+    JOIN call c ON c.event_id=e.id LEFT JOIN protocol p ON p.id=e.protocol_id"""
 
 
 async def _rows(conn: AsyncConnection, query: str, values: Row) -> list[Row]:
@@ -109,26 +120,68 @@ def _audio(row: Row) -> str:
 
 def _said(row: Row, readings: list[Row]) -> Row:
     """The transcript, or why there is none. One reading is enough, whatever the other models did."""
-    if row["encrypted"]:
-        return {"state": "not_possible", "text": None, "model": None}
-    names_ = ("text", "model", "segments")
-    done = [{name: one[name] for name in names_} for one in readings if one["state"] == "done"]
-    if row["joined_text"]:  # from a load that kept no models
-        done.append({"text": row["joined_text"], "model": None})
-    if done:
+    empty = {"text": None, "model": None}
+    if transcript_barred(row, row["type"]):
+        return {"state": "not_possible", **empty}
+    done = next((one for one in readings if one["state"] == "done"), None)
+    if done or row["joined_text"]:
         if content.too_short(row):
             return {"state": "too_short", "text": content.SHORT_WARNING, "model": None}
-        found = done[0]
+        names_ = ("text", "model", "version", "segments")
+        found = (
+            {name: done[name] for name in names_} | transcript_metadata(row, done)
+            if done
+            else {"text": row["joined_text"], "model": None}
+        )
         # The timed parts hold the same words, so they go together.
         if content.words(row, f"{found['text']} {found.get('segments')}") == content.STORED:
             found = {"text": content.STORED, "model": found["model"]}
         return {"state": "done", **found}
-    states = {one["state"] for one in readings}
     for state in ("waiting", "no speech", "failed"):
-        if state in states:
-            return {"state": state.replace(" ", "_"), "text": None, "model": None}
-    state = "none" if row["stored"] and not states else "not_possible"
-    return {"state": state, "text": None, "model": None}
+        if one := next((one for one in readings if one["state"] == state), None):
+            if state == "waiting":
+                return {"state": state, **empty}
+            return {
+                "state": state.replace(" ", "_"), **empty,
+                "model": one["model"], "version": one["version"], **transcript_metadata(row, one),
+            }  # fmt: skip
+    return {"state": "none" if row["stored"] and not readings else "not_possible", **empty}
+
+
+async def _readings(conn: AsyncConnection, rows: list[Row]) -> dict[int, list[Row]]:
+    found: dict[int, list[Row]] = {}
+    if rows and await refresh.existing(conn, "radio.call_transcript"):
+        for one in await _rows(conn, _HEARD, {"ids": [row["id"] for row in rows]}):
+            found.setdefault(one["event_id"], []).append(one)
+    return found
+
+
+async def _card_transcripts(conn: AsyncConnection, cards: list[Row]) -> None:
+    """Read quality for the call the card opens, not for the conversation or its preview."""
+    if not cards:
+        return
+    rows = await _rows(
+        conn,
+        _CARD_CALLS,
+        {
+            "keys": [card["key"] for card in cards],
+            "recordings": [ids.recording(card["recording"]) for card in cards],
+        },
+    )
+    readings = await _readings(conn, rows)
+    found = {}
+    for row in rows:
+        reading = _said(row, readings.get(row["id"], []))
+        reading.pop("text")  # the card keeps its existing indexed preview
+        if reading.get("segments") is not None:
+            reading["segments"] = [
+                {name: part.get(name) for name in ("start", "end", "confidence")}
+                for part in reading["segments"]
+            ]
+        found[row["key"], row["recording"].hex] = reading
+    for card in cards:
+        if reading := found.get((card["key"], card["recording"])):
+            card["transcript"] = reading
 
 
 def _call(row: Row, uncertain: bool, readings: list[Row], named: dict[str, str]) -> Row:
@@ -250,10 +303,7 @@ async def conversation(
         else _ALONE
     )
     rows = await _rows(conn, _CALLS.replace("{line}", line), values)
-    readings: dict[int, list[Row]] = {}
-    if await refresh.existing(conn, "radio.call_transcript"):
-        for one in await _rows(conn, _HEARD, {"ids": [row["id"] for row in rows]}):
-            readings.setdefault(one["event_id"], []).append(one)
+    readings = await _readings(conn, rows)
     named = await names(conn) if await refresh.existing(conn, "viewer.name") else {}
     uncertain = bool(group and group["uncertain"])
     calls = [_call(row, uncertain, readings.get(row["id"], []), named) for row in rows]
@@ -404,6 +454,7 @@ async def show_page(request: Request) -> JSONResponse:
             _limit(request),
             sort=params.get("sort", "newest"),
         )
+        await _card_transcripts(conn, found["items"])
     for one in found["items"]:
         one["title"] = one["title"] or title(one["type"])
     titles = {name: title(name) for name in given.types}

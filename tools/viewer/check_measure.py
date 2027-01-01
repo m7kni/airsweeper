@@ -122,7 +122,9 @@ def _keys(page: Page, viewer: Viewer, rec: str, key: str) -> None:
 def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
     for side, key in zip("AB", keys, strict=True):
         page.goto(f"{viewer.url}#/home?item={key}&rec={rec}")
-        page.get_by_role("button", name="Pin for comparison").click()
+        panel = page.get_by_role("complementary", name="Details")
+        panel.locator("summary", has_text="More actions").click()
+        panel.get_by_role("button", name="Pin for comparison").click()
         if side == "B":
             expect(page.get_by_role("dialog")).to_contain_text("150.000 MHz")
         page.get_by_role("button", name=f"Pin {side}", exact=True).click()
@@ -254,10 +256,9 @@ def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
         expect(other_b.get_by_label("Span (ms)")).to_have_value("18")
         other_a.get_by_label("Offset (ms)").fill("13")
         other_a.get_by_role("button", name="Apply").click()
-        expect(other.get_by_role("alert").filter(has_text="Signal B")).to_have_count(1)
-        problem = other.get_by_role("main").get_by_role("alert")
-        expect(problem).to_contain_text("Signal B")
-        expect(problem).to_be_visible()
+        problem = other.get_by_role("alert").filter(has_text="Signal B:")
+        expect(problem).to_have_count(1)
+        expect(other.get_by_role("main").get_by_role("alert").and_(problem)).to_be_visible()
         expect(other_b.get_by_label("Offset (ms)")).to_have_value("1")
         other.reload()
         expect(other.get_by_role("checkbox", checked=True)).to_have_count(4)

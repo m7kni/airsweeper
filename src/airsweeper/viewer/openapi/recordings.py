@@ -58,6 +58,32 @@ _INTERVALS = nullable(arr(arr(N) | {"minItems": 2, "maxItems": 2})) | {
     "description": "Pairs of start and end offsets in seconds. Null means coverage is unknown."
 }
 
+_DECODER_TOTALS = {
+    **dict.fromkeys(("passed", "failed", "checked_words", "frames"), nullable(I)),
+    "peak_db": nullable(N),
+    "skipped_minutes": nullable(I)
+    | {"description": "Recording minutes with at least one skipped channel for this decoder."},
+}
+_STORED = {"state": nullable(enum("available", "missing", "changed")), "published": B, "bytes": I}
+_COVERAGE = nullable(
+    obj(
+        clips=nullable(
+            obj(
+                **_STORED,
+                count=I,
+                available=I,
+                skipped={"type": "object", "additionalProperties": I},
+            )
+        ),
+        spectrum=nullable(obj(**_STORED)),
+    )
+)
+_WINDOW = dict.fromkeys(("first", "stop", "low", "high"), N | {"minimum": 0})
+_WINDOW_TEXT = (
+    "Omit bounds for the whole recording, or give first and stop in seconds and low and high in Hz."
+)
+_CHANNEL = {"freq_hz": I, "width_hz": I}
+
 _SETTINGS = {
     "enabled": B,
     "speech": B,
@@ -82,6 +108,7 @@ _DAY = S | {"format": "date"}
 _ROWS = arr(ref("CoverageRow"))
 _QUOTE = S | {"description": "Pass the current preview quote unchanged to meaning/index."}
 _STAMP = nullable(S) | {"description": "Database timestamp with offset, or null if unknown."}
+_DOCUMENT_MATCHES = obj(possible=I, matched=I, percent=nullable(N))
 
 _MODE = enum("am", "nfm", "usb", "lsb", "cw", "wfm")
 _WHEN = either(T, enum(""))
@@ -108,7 +135,9 @@ _LIVE = {
 _PROCESSING = obj(recording=obj(**_LIVE, processing=arr(obj(name=S, state=S))))
 
 SCHEMAS = {
-    "Recording": obj(**_RECORDING, optional={"media": ref("RecordingMedia")}),
+    "Recording": obj(
+        **_RECORDING, optional={"media": ref("RecordingMedia"), "coverage": _COVERAGE}
+    ),
     "RecordingMedia": obj(state=S, expected=I, missing=I),
     "RecordingJob": obj(
         job=S,
@@ -233,11 +262,40 @@ OPERATIONS = {
     "POST /operations/radios": op(obj(revision=I), body=obj(**_ASSIGNMENT)),
     "GET /recordings": op(
         obj(**_AGE, recordings=arr(ref("Recording")), after=nullable(AFTER), unchecked=I),
-        query={**_PERIOD, **_FILTERS, "state": _STATE, "after": AFTER, "limit": _LIMIT},
+        query={
+            **_PERIOD,
+            **_FILTERS,
+            "state": _STATE,
+            "after": AFTER,
+            "limit": _LIMIT,
+            "coverage": enum("1"),
+            "q": S
+            | {
+                "maxLength": 100,
+                "description": "Part of a receiver or stage name, a recording UUID, a UTC date "
+                "(YYYY-MM-DD), or an exact centre frequency in MHz (default) or Hz.",
+            },
+            "sort": enum("newest", "oldest", "frequency", "longest")
+            | {
+                "default": "newest",
+                "description": "Frequency sorts low to high and longest sorts by descending duration. "
+                "Recordings without that field come last.",
+            },
+            "has_spectrum": enum("0", "1")
+            | {
+                "description": "Match recordings with (1) or without (0) a selected available catalogue spectrum.",
+            },
+            "has_clips": enum("0", "1")
+            | {
+                "description": "Match recordings with (1) or without (0) available clips in the selected catalogue set.",
+            },
+        },
         description=(
             "Recordings overlapping [from, to). Duration and centre frequency bounds are inclusive. "
-            "Use Hz for low, high and rate. With media_missing, unchecked counts storage failures. "
-            "An empty page can still have a next page."
+            "Use Hz for low, high and rate. Search, sort and catalogue media filters apply before paging. "
+            "Keep them unchanged when passing after. Media filters do not open stored files. "
+            "With media_missing, unchecked counts storage failures. An empty page can still have a "
+            "next page. Give coverage=1 for catalogued media."
         ),
     ),
     "GET /recordings/latest-night": op(
@@ -291,16 +349,72 @@ OPERATIONS = {
         query={**_SPAN, "limit": _LIMIT},
     ),
     "GET /recordings/live": op(obj(live=obj(state=enum("not_set", "available", "off"), checked=T))),
+    "GET /recordings/decoders": op(
+        obj(
+            decoders=arr(
+                obj(
+                    **_DECODER_TOTALS,
+                    name=S,
+                    version=S,
+                    title=S,
+                    recordings=I,
+                    error_rate=nullable(N),
+                    recording=nullable(REC),
+                    found=_INTERVALS,
+                )
+            ),
+            partial=B
+            | {
+                "description": "True for page totals rather than whole-archive totals, including the last page of a larger archive."
+            },
+            after=nullable(AFTER),
+        ),
+        query={"after": AFTER},
+        description="Totals by decoder build for up to 4,096 measurements in search-copy order. "
+        "A recording may span multiple pages, so do not add recording or skipped-minute counts across pages. "
+        "The search copy can change between pages. Error rate is failed divided by passed plus failed. "
+        "Found spans are offsets within the measurements on this page for one example recording.",
+    ),
+    "GET /recordings/{uid}/metadata-ranges": op(
+        obj(ranges=arr(obj(**_CHANNEL, first=I, stop=I)), more=B),
+        query=_WINDOW,
+        description=f"{_WINDOW_TEXT} Returns sample offsets for up to 1,000 intersecting ranges.",
+    ),
+    "GET /recordings/{uid}/channel-levels": op(
+        obj(
+            channels=arr(
+                obj(
+                    **_CHANNEL,
+                    total=I,
+                    points=arr(
+                        obj(
+                            first_s=N,
+                            last_s=N,
+                            noise=nullable(N),
+                            mean=nullable(N),
+                            peak=nullable(N),
+                        )
+                    ),
+                )
+            ),
+            more=B,
+        ),
+        query=_WINDOW,
+        description=f"{_WINDOW_TEXT} Returns up to 32 intersecting channels and up to 256 points per channel. "
+        "Noise is linear power; mean and peak are dB above noise. Total counts matching points before sampling.",
+    ),
     "GET /recordings/{uid}": op(
         obj(
             **_AGE,
             **_RECORDING,
+            coverage=_COVERAGE,
             settings=obj(
                 **dict.fromkeys(_CAPTURE, nullable(either(S, N, B))),
                 optional={"breaks": I, "lost_seconds": N},
             ),
             decoders=arr(
                 obj(
+                    **_DECODER_TOTALS,
                     name=S,
                     title=S,
                     version=S,
@@ -340,17 +454,48 @@ OPERATIONS = {
                     | {"description": "Timestamp, pending, or null for a live count."},
                     models=arr(obj(name=S, dimensions=I, texts=nullable(I))),
                     tokens=I,
+                    optional={
+                        "matched": I
+                        | {"description": "Checked vectors with a live document hash."},
+                        "orphaned": I
+                        | {"description": "Checked vectors without a live document hash."},
+                        "vectors_sampled": B,
+                        "documents_sampled": B,
+                        "documents": obj(message=_DOCUMENT_MATCHES, transcript=_DOCUMENT_MATCHES),
+                    },
                 )
             ),
-            optional={"recordings": I, "counted": I, "failures": I},
+            optional={
+                "recordings": I,
+                "counted": I,
+                "failures": I,
+                "speech_queue": obj(
+                    state=enum("current", "too_large", "unavailable"),
+                    models=arr(
+                        obj(model=S, done=I, waiting=I, no_speech=I, failed=I, not_allowed=I)
+                    ),
+                )
+                | {
+                    "description": "Current work units per registered shared speech model, not word index "
+                    "coverage. Copies form one unit unless kept separate. Waiting includes retryable failures "
+                    "and missing copies. Not allowed includes audible calls not yet eligible for work. "
+                    "No totals are available when the copy is too large or no shared models are registered."
+                },
+            },
         ),
         query={"after": AFTER},
-        description="Follow preview.after until it is null before using the quote to index text.",
+        description="Follow preview.after until it is null before using the quote to index text. "
+        "Document-hash checks are on the first response only. Sampled counts cover only the checked rows.",
     ),
     "GET /coverage/gaps": op(
-        either(obj(loading={"const": True}), obj(possible=I, ready=I)),
-        query=_PERIOD,
-        description="Counts cover [from, to). Try again if the summary is loading.",
+        either(
+            obj(loading={"const": True}),
+            obj(possible=I, ready=I),
+            obj(rows=arr(obj(start=T, end=T, ready=I, unready=I))),
+        ),
+        query={**_PERIOD, "day": _DAY},
+        description="Counts cover [from, to). Supply a UTC day instead for a breakdown by hour. "
+        "Try again if the summary is loading.",
     ),
     "POST /meaning/settings": op(
         obj(),

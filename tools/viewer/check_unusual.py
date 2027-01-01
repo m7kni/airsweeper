@@ -10,10 +10,23 @@ from tools.viewer.check_search import prepare, settled, visit
 from tools.viewer.run import Viewer
 
 
-def begin(page: Page, viewer: Viewer) -> None:
-    load(viewer, *weeks())
+def begin(page: Page, viewer: Viewer, *, keys: bool = False) -> None:
+    recordings = weeks()
+    for rec in recordings[1:]:
+        rec.heard("dmr", 6, channel=4, decoded={"text": "invented baseline", "source": "EX-QUIET"})
+    load(viewer, *recordings)
     prepare(viewer)
-    visit(page, viewer, "#/unusual?date=2026-04-11")
+    viewer.pg.execute(
+        "INSERT INTO viewer.edit(kind,subject,source,value) VALUES('name',%s,'owner',to_jsonb(%s::text))",
+        ("dmr-radio::EX-QUIET", "Example quiet radio"),
+    )
+    visit(page, viewer, "#/analysis")
+    tab = page.get_by_role("link", name="Unusual evenings", exact=True)
+    if keys:
+        viewer.tab_to(page, tab)
+        page.keyboard.press("Enter")
+    else:
+        tab.click()
     expect(page.get_by_role("table", name="New identities")).to_contain_text("EX-3")
 
 
@@ -51,12 +64,29 @@ def check(page: Page, viewer: Viewer) -> None:
             assert {r["recording"] for r in data["items"]} == {weeks()[i].source["uid"][:32]}
             page.go_back()
             expect(anchor).to_be_visible()
+    page.get_by_label("From", exact=True).fill("17:30")
+    page.get_by_label("Before", exact=True).fill("00:30")
+    page.get_by_role("button", name="Compare", exact=True).click()
+    quiet = page.get_by_role("table", name="Quieter identities")
+    expect(
+        quiet.get_by_role("rowheader", name="Example quiet radio").get_by_role("link")
+    ).to_be_visible()
+    expect(quiet.get_by_role("cell", name="-1", exact=True)).to_be_visible()
+    with page.expect_response(lambda r: urlsplit(r.url).path == "/api/v1/search") as response:
+        quiet.get_by_role("link", name="2026-04-11").click()
+    settled(page)
+    data = response.value.json()
+    assert data["items"] == []
+    assert data["filter"]["from"].startswith("2026-04-11T16:30:")
+    assert data["filter"]["to"].startswith("2026-04-11T23:30:")
+    page.go_back()
+    expect(page.get_by_label("From", exact=True)).to_have_value("17:30")
     page.keyboard.press("Home")
     expect(page.get_by_role("heading", level=1)).to_be_in_viewport(ratio=1)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
-    begin(page, viewer)
+    begin(page, viewer, keys=True)
     anchor = page.get_by_role("table", name="New identities").get_by_role("link", name="2026-04-11")
     viewer.tab_to(page, anchor)
     page.keyboard.press("Enter")

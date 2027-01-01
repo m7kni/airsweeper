@@ -130,6 +130,43 @@ def _without_nul(value):
     return value
 
 
+def _broadcast_check(protocol, fields):
+    """Recognise native checked broadcast output, not a declaration or measurement."""
+    if fields.get("metadata_only") is not True or "partial_decode" in fields:
+        return None
+    reader = fields.get("decoder")
+    if (
+        protocol == "rds"
+        and reader == "broadcast-fm"
+        and fields.get("passed") is True
+        and fields.get("check") == "RDS block checks and offset sequence"
+    ):
+        return fields["check"]
+    facts = fields.get("facts")
+    if not isinstance(facts, dict):
+        return None
+    if protocol == "dvb-t" and reader == "dvbt-tps" and fields.get("classification") == "checked":
+        blocks = facts.get("blocks")
+        if type(blocks) is int and blocks > 0:
+            return "DVB-T TPS BCH"
+    if (
+        protocol in ("lte", "nr")
+        and reader == "metadata-" + protocol
+        and fields.get("classification") == "broadcast"
+    ):
+        cells = facts.get("transmitters")
+        if (
+            isinstance(cells, list)
+            and cells
+            and all(isinstance(cell, dict) and type(cell.get("pci")) is int for cell in cells)
+        ):
+            check = protocol.upper() + " PBCH CRC"
+            if all(type(cell.get("cell_id")) is int and cell.get("plmns") for cell in cells):
+                check += " and SIB1 transport CRC"
+            return check
+    return None
+
+
 def _rows(db, table, query=None):
     if table == "calls" and query is None:
         query = _call_query(db, "listen")
@@ -155,16 +192,9 @@ def _rows(db, table, query=None):
             doc["text"] = None
         # Metadata observations have no SQLite passed column. Only the native
         # checked service, not a declared broadcast channel, supplies a verdict.
-        if (
-            table == "observations"
-            and doc["protocol"] == "rds"
-            and fields.get("decoder") == "broadcast-fm"
-            and fields.get("metadata_only") is True
-            and fields.get("passed") is True
-            and fields.get("check") == "RDS block checks and offset sequence"
-            and "partial_decode" not in fields
-        ):
+        if table == "observations" and (check := _broadcast_check(doc["protocol"], fields)):
             doc["passed"] = 1
+            fields["check"] = check
         # Preserve the short check in the source. It does not certify the report.
         if (
             table == "messages"

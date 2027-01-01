@@ -126,11 +126,11 @@ def test_ap_values_need_a_second_matching_reply():
     assert [data["df"] for _, _, data in rows] == [4, 0, 16, 20, 5, 21, 5]
     assert all(check == "CRC-24/AP" for _, check, _ in rows)
     for index in (0, 1, 4, 5):
-        assert set(rows[index][2]) == {"type", "df"}
+        assert not {"altitude_m", "altitude_ft", "squawk"}.intersection(rows[index][2])
     assert rows[2][2]["altitude_ft"] == rows[3][2]["altitude_ft"] == 25
     assert rows[3][2]["altitude_m"] == pytest.approx(7.62)
     assert rows[-1][2]["squawk"] == "0400"
-    assert all(not {"parties", "icao", "frame_hex"}.intersection(data) for _, _, data in rows)
+    assert all(data["icao"] == f"{modes.AIRCRAFT[0]:06X}" for _, _, data in rows)
 
 
 def test_ap_values_do_not_cross_aircraft_or_accept_df18_as_proof():
@@ -167,7 +167,8 @@ def test_address_parity_needs_prior_proof():
     call, reply = list(listen_modes.read(iq, RATE, "mode-s"))
     assert call[2]["df"] == 11
     assert reply[1] == "CRC-24/AP"
-    assert reply[2] == {"type": "mode-s", "df": 5}
-    assert call[2]["icao"] == f"{modes.AIRCRAFT[0]:06X}"
+    assert reply[2]["type"] == "mode-s" and reply[2]["df"] == 5
+    assert "squawk" not in reply[2]
+    assert reply[2]["icao"] == call[2]["icao"] == f"{modes.AIRCRAFT[0]:06X}"
     repeated = list(listen_modes.read(tx.replies(repeat=True), RATE, "mode-s"))
-    assert repeated[-1][2] == {"type": "mode-s", "df": 5, "squawk": "1234"}
+    assert repeated[-1][2]["squawk"] == "1234"

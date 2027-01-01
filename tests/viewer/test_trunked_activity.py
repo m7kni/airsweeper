@@ -108,6 +108,18 @@ def test_call_snippets_follow_content_rules(world: World) -> None:
     assert missing["snippet"] is encrypted["snippet"] is None
     assert clear["seconds"] == 4 and "Invented words" in clear["snippet"]
     assert len(clear["snippet"]) == 160
+    # A previously joined document can remain when the call's eligibility changes.
+    world.pg.execute("""UPDATE radio.call SET restricted=true FROM radio.event e
+        WHERE call.event_id=e.id AND e.seconds=4""")
+    assert timeline()[-1]["snippet"] is None
+    world.pg.execute("""UPDATE radio.call SET restricted=false,
+        historical_reason='accepted_without_observations',observed_encrypted=NULL,
+        observed_available=NULL FROM radio.event e WHERE call.event_id=e.id AND e.seconds=4""")
+    world.pg.execute("UPDATE radio.event SET fields=fields-'encrypted' WHERE seconds=4")
+    assert timeline()[-1]["snippet"] is None
+    world.pg.execute("""UPDATE radio.event SET fields=fields||'{"encrypted":false}'::jsonb
+        WHERE seconds=4""")
+    assert timeline()[-1]["snippet"] == clear["snippet"]
     world.pg.execute("UPDATE radio.transcript SET text='ex-clear.mp3'")
     assert "ex-clear.mp3" not in str(timeline())
     world.pg.execute(
