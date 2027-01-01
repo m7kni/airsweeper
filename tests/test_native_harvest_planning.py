@@ -8,13 +8,14 @@ import numpy as np
 import pytest
 from scipy.signal import resample_poly
 
-from airsweeper import cli, gen2, listen_dvbt, listen_nav_ident, listen_packet
+from airsweeper import cli, dvbt2_l1, gen2, listen_dvbt, listen_nav_ident, listen_packet
 from airsweeper.harvest import decode, parse, planner, readers
 from airsweeper.sigmf import Meta
-from airsweeper.synth import aviation, hdlc, modes, ofdm
+from airsweeper.synth import analogue, aviation, hdlc, modes, ofdm
 from airsweeper.synth.base import bits_of, crc
 from airsweeper.synth.gen2 import query
 from airsweeper.synth.scene import mix, write_scene
+from tests.detectors.test_dvbt2_l1 import _signal as t2_signal
 
 
 def test_native_covered_plan(tmp_path, capsys):
@@ -192,3 +193,174 @@ def test_native_gen2_checked_query_fields():
     assert (row.dr, row.m, row.q) == ("64/3", 4, 11)
     assert gen2.queries(waveform, 2_000_000) == [(row.sample, row.tari_us)]
     assert not gen2.query_details(query(12.5, "DSB", data=bits, damaged=True), 2_000_000)
+
+
+def test_default_plan_adds_native_allocations_without_reader(tmp_path, capsys):
+    centre, rate = 144_800_000, 100_000
+    noise = mix([], centre, rate, 1, np.random.default_rng(31))
+    write_scene(tmp_path, "quiet", noise, centre, rate)
+    assert cli.main(["cluster-plan", str(tmp_path)]) == 0
+    entry = json.loads(capsys.readouterr().out)
+    assert "144800000:16000:packet-ax25" in entry["channels"]
+    assert "144800000:16000:listen-aprs" in entry["channels"]
+
+
+def test_default_plan_keeps_parked_allocations_explicit(tmp_path, capsys):
+    centre, rate = 131_525_000, 100_000
+    noise = mix([], centre, rate, 1, np.random.default_rng(32))
+    write_scene(tmp_path, "acars", noise, centre, rate)
+    assert cli.main(["cluster-plan", str(tmp_path)]) == 1
+    assert not capsys.readouterr().out
+    assert cli.main(["cluster-plan", str(tmp_path), "--reader", "packet-acars"]) == 0
+    channels = json.loads(capsys.readouterr().out)["channels"]
+    assert "131525000:12500:packet-acars" in channels
+
+
+def test_default_plan_excludes_parked_readers():
+    meta = Meta("test", "cf32_le", 2_400_000, 1_090_000_000, 0, "", "test")
+    result = planner._channels(meta, [], readers.selection(False), (), (), lambda _: None)
+    names = {channel.rsplit(":", 1)[-1] for channel in result}
+    assert not names & {
+        "packet-ads-b",
+        "packet-mode-s",
+        "packet-acars",
+        "packet-vdl2",
+        "packet-ais",
+    }
+
+
+def test_native_plan_includes_ndb_and_dvb_t2():
+    ndb = Meta("test", "cf32_le", 48_000, 278_000, 0, "", "test")
+    assert "278000:4000:packet-nav-ident" in planner._channels(
+        ndb, [], readers.selection(False), (), (), lambda _: None
+    )
+    tv = Meta("test", "cf32_le", 10_000_000, 602_000_000, 0, "", "test")
+    assert "602000000:8000000:dvbt2-l1" in planner._channels(
+        tv, [], readers.selection(False), (), (), lambda _: None
+    )
+
+
+def test_dvb_t2_finding_keeps_multiplex_width():
+    meta = Meta("test", "cf32_le", 12_000_000, 602_450_000, 0, "", "test", usable_hz=4_000_000)
+    result = planner._channels(
+        meta,
+        [("dvb-t2", 602_450_000, 4_000_000, False, set(), False)],
+        readers.selection(False),
+        (),
+        (),
+        lambda _: None,
+    )
+    assert result == ["602450000:4000000:dvbt2-l1"]
+
+
+_T2_LOW_RATE = {1.7: 2_000_000, 5: 5_000_000, 6: 6_000_000, 7: 7_000_000}
+
+
+@pytest.mark.parametrize(("width_mhz", "rate"), _T2_LOW_RATE.items())
+@pytest.mark.parametrize("selected", [(), ("dvbt2-l1",)])
+def test_dvb_t2_detected_multiplex_keeps_width_and_low_rate(width_mhz, rate, selected):
+    hz = 602_000_000
+    width = round(width_mhz * 1_000_000)
+    meta = Meta("test", "cf32_le", rate, hz, 0, "", "test")
+    result = planner._channels(
+        meta,
+        [("dvb-t2", hz, width, False, set(), False)],
+        readers.selection(False),
+        selected,
+        (),
+        lambda _: None,
+    )
+    assert f"{hz}:{width}:dvbt2-l1" in result
+
+
+@pytest.mark.parametrize(("width_mhz", "rate"), _T2_LOW_RATE.items())
+def test_dvb_t2_low_rate_multiplex_reads_through_planned_channel(tmp_path, width_mhz, rate):
+    hz = 602_000_000
+    width = round(width_mhz * 1_000_000)
+    ratio = Fraction(rate / dvbt2_l1._RATES[width_mhz]).limit_denominator(4096)
+    iq = resample_poly(t2_signal(post=1), ratio.numerator, ratio.denominator).astype(np.complex64)
+    meta = write_scene(tmp_path, "t2", iq, hz, rate, usable_hz=rate)
+    channels = planner._channels(
+        meta,
+        [("dvb-t2", hz, width, False, set(), False)],
+        readers.selection(False),
+        (),
+        (),
+        lambda _: None,
+    )
+    spec = [channel for channel in channels if channel.endswith(":dvbt2-l1")]
+    assert spec == [f"{hz}:{width}:dvbt2-l1"]
+    work = decode.Work(
+        tmp_path / "t2.sigmf-meta",
+        meta,
+        parse(spec),
+        0,
+        False,
+        tmp_path,
+        True,
+        raise_scan_errors=True,
+    )
+    results, errors, *_ = decode.scan(work, None)
+    assert not errors
+    [(kind, item)] = [event for row in results.values() for event in row.output]
+    assert kind == "observations" and item["mode"] == "dvb-t2"
+    assert item["classification"] == "checked" and item["facts"]["bandwidth_mhz"] == width_mhz
+
+
+def test_ssb_finding_plans_and_reads_both_sideband_dials(tmp_path):
+    target, rate = 144_200_000, 48_000
+    rng = np.random.default_rng(2)
+    voice = analogue.ssb(rng, 3)
+    if np.angle(np.vdot(voice[:-1], voice[1:])) < 0:
+        voice = voice.conj()
+    turn = np.arange(voice.size)
+    noise = (rng.normal(size=voice.size) + 1j * rng.normal(size=voice.size)) * 0.1
+    iq = (voice * np.exp(-2j * np.pi * 1540 * turn / rate) + noise).astype(np.complex64)
+    meta = write_scene(tmp_path, "ssb", iq, target, rate)
+    channels = planner._channels(
+        meta,
+        [("ssb-voice", target, 2700, False, set(), False)],
+        readers.selection(False),
+        (),
+        (),
+        lambda _: None,
+    )
+    tunes = {
+        request.decoder: request.tuning
+        for request in parse(channels)
+        if request.decoder in {"listen-usb", "listen-lsb"}
+    }
+    assert set(tunes) == {"listen-usb", "listen-lsb"}
+    assert tunes["listen-usb"].centre < target < tunes["listen-lsb"].centre
+    for tune in tunes.values():
+        assert tune.centre - tune.width / 2 <= target - 1350
+        assert tune.centre + tune.width / 2 >= target + 1350
+    spec = [f"{tune.centre}:{tune.width}:{name}" for name, tune in tunes.items()]
+    work = decode.Work(tmp_path / "ssb.sigmf-meta", meta, parse(spec), 0, False, tmp_path, True)
+    results, errors, *_ = decode.scan(work, None)
+    assert not errors
+    calls = {
+        request.decoder: [row for kind, row in result.output if kind == "calls"]
+        for (request, _), result in results.items()
+    }
+    assert calls["listen-usb"] and calls["listen-lsb"]
+    assert all(row["seconds"] >= 2.5 for row in calls["listen-usb"] + calls["listen-lsb"])
+
+
+def test_automatic_reader_routes_for_voice_and_waveforms():
+    selection = readers.selection(False)
+    assert {"listen-usb", "listen-lsb", "listen-wefax"} <= set(selection["ssb-voice"])
+    assert {"listen-am", "listen-airband-am", "listen-military-am"} <= set(selection["am-voice"])
+    assert {"packet-slotted-fsk", "packet-repeated-block-fsk"} <= set(selection["fsk-device"])
+    assert (
+        not {
+            "listen-airband-am",
+            "listen-military-am",
+            "listen-usb",
+            "listen-lsb",
+            "listen-wefax",
+            "packet-slotted-fsk",
+            "packet-repeated-block-fsk",
+        }
+        & readers.MANUAL.keys()
+    )

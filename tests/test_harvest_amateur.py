@@ -115,30 +115,123 @@ def test_reason_is_mode_and_channel_specific():
             parse([name])
     assert not amateur_policy.refusal("ft8", 28074000, "band-plan")
     assert amateur_policy.refusal("ft8", 28180000, "band-plan")
-    assert amateur_policy.refusal("psk63", 144144000, "manual")
+    assert not amateur_policy.refusal("psk63", 144144000, "manual")
     assert amateur_policy.refusal("psk63", 200000000, "rsid")
     assert not amateur_policy.refusal("psk63", 144144000, "rsid")
     assert amateur_policy.refusal("rtty", 144600000, "checked-frame")
 
 
-def test_shifted_text_is_rejected(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "hz",
+    [
+        1_850_000,
+        3_600_000,
+        5_358_000,
+        7_074_000,
+        10_120_000,
+        14_074_000,
+        18_100_000,
+        21_074_000,
+        24_915_000,
+    ],
+)
+def test_hf_amateur_bands_allow_manual_cuts(hz):
+    assert amateur_policy.refusal("js8", hz, "manual") is None
+    assert amateur_policy.refusal("feldhell", hz, "manual") is None
+
+
+@pytest.mark.parametrize(
+    ("mode", "hz"),
+    [
+        ("js8", 7_078_000),
+        ("js8", 14_078_000),
+        ("feldhell", 7_040_000),
+        ("feldhell", 14_063_000),
+        ("atv-625-am", 2_400_000_000),
+        ("atv-625-fm", 5_665_000_000),
+        ("datv-dvbs-1000", 10_368_000_000),
+    ],
+)
+def test_expanded_modes_and_television_dials(mode, hz):
+    assert amateur_policy.refusal(mode, hz, "band-plan") is None
+
+
+@pytest.mark.parametrize("hz", [2_400_000_000, 5_665_000_000, 10_368_000_000])
+def test_microwave_atv_datv_bands(hz):
+    assert amateur_policy.refusal("datv-dvbs-1000", hz, "detector") is None
+
+
+def test_shifted_text_and_manual_fldigi_are_retained(tmp_path, monkeypatch):
     from airsweeper.harvest import decode, events, store
     from airsweeper.synth.scene import write_scene
 
     def always(meta, channel, mode, folder, path):
-        yield "observations", {"sample_offset": 0, "decoded": {"text": "GENERATED"}}
+        yield (
+            "observations",
+            {
+                "sample_offset": 0,
+                "frequency_hz": meta.centre_hz,
+                "mode": mode,
+                "decoded": {"text": "GENERATED"},
+            },
+        )
 
     monkeypatch.setattr(events, "voice", always)
-    write_scene(tmp_path, "noise", amateur.filtered_noise(2400, 3), 144144000, 48000)
-    path = tmp_path / "noise.sigmf-meta"
-    with store.connect(tmp_path, {}) as (db, run):
-        for reason, expected in (("band-plan", "no-modulation"), ("rsid", "shifted-control")):
-            [req] = parse([f"144144000:15000:listen-psk63:{reason}"])
-            work = store.claim(db, path, (req,), 0, False, False, tmp_path, True, False)
+    for reason, hz in (("rsid", 144144000), ("manual", 7_078_000), ("manual", 14_078_000)):
+        folder = tmp_path / f"{reason}-{hz}"
+        folder.mkdir(mode=0o700)
+        write_scene(folder, "noise", amateur.filtered_noise(2400, 3), hz, 48000)
+        path = folder / "noise.sigmf-meta"
+        with store.connect(folder, {}) as (db, run):
+            [req] = parse([f"{hz}:15000:listen-psk63:{reason}"])
+            work = store.claim(db, path, (req,), 0, False, False, folder, True, False)
             assert work
             result = decode.scan(work, None)
             assert not result[1]
             store.finish(db, run, work, *result)
-            [row] = db.execute("select reason,refusal,attempts from amateur_rejections")
-            assert tuple(row) == (reason, expected, 1)
-            assert not db.execute("select 1 from observations").fetchall()
+            assert not db.execute("select 1 from amateur_rejections").fetchall()
+            assert [
+                tuple(row)
+                for row in db.execute(
+                    """select protocol, json_extract(fields,'$.decoded.text'),
+                    json_extract(fields,'$.admission_reason') from observations"""
+                )
+            ] == [("psk63", "GENERATED", reason)]
+
+
+@pytest.mark.parametrize("hz", [7_040_000, 14_063_000])
+def test_hf_amateur_cuts_are_retained(tmp_path, monkeypatch, hz):
+    from airsweeper.harvest import decode, events, store
+    from airsweeper.synth.scene import write_scene
+
+    def always(meta, channel, mode, folder, path):
+        yield (
+            "observations",
+            {
+                "sample_offset": 0,
+                "frequency_hz": meta.centre_hz,
+                "mode": mode,
+                "decoded": {"text": "GENERATED"},
+            },
+        )
+
+    monkeypatch.setattr(events, "voice", always)
+    folder = tmp_path / str(hz)
+    folder.mkdir(mode=0o700)
+    write_scene(folder, "noise", amateur.filtered_noise(2400, 3), hz, 48000)
+    path = folder / "noise.sigmf-meta"
+    with store.connect(folder, {}) as (db, run):
+        [req] = parse([f"{hz}:15000:listen-feldhell"])
+        work = store.claim(db, path, (req,), 0, False, False, folder, True, False)
+        assert work
+        result = decode.scan(work, None)
+        assert not result[1]
+        store.finish(db, run, work, *result)
+        assert not db.execute("select 1 from amateur_rejections").fetchall()
+        assert [
+            tuple(row)
+            for row in db.execute(
+                """select protocol, json_extract(fields,'$.decoded.text'),
+                json_extract(fields,'$.admission_reason') from observations"""
+            )
+        ] == [("feldhell", "GENERATED", "band-plan")]

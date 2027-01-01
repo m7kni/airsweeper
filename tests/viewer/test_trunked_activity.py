@@ -116,7 +116,10 @@ def test_call_snippets_follow_content_rules(world: World) -> None:
         historical_reason='accepted_without_observations',observed_encrypted=NULL,
         observed_available=NULL FROM radio.event e WHERE call.event_id=e.id AND e.seconds=4""")
     world.pg.execute("UPDATE radio.event SET fields=fields-'encrypted' WHERE seconds=4")
-    assert timeline()[-1]["snippet"] is None
+    assert timeline()[-1]["snippet"] == clear["snippet"]
+    world.pg.execute("""UPDATE radio.event SET fields=fields||'{"encrypted":null}'::jsonb
+        WHERE seconds=4""")
+    assert timeline()[-1]["snippet"] == clear["snippet"]
     world.pg.execute("""UPDATE radio.event SET fields=fields||'{"encrypted":false}'::jsonb
         WHERE seconds=4""")
     assert timeline()[-1]["snippet"] == clear["snippet"]

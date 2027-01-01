@@ -82,7 +82,7 @@ async def plan(
         return _quote(options, {}, 0, [])
     if status is None:
         status = await coverage.status(conn)
-    if status["loading"]:
+    if status["loading"] and options["price"]:
         return _quote(options, {}, 0, [])
     groups: dict[tuple, dict] = {}
     rows = []

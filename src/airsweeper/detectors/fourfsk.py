@@ -482,6 +482,7 @@ class DmrReading:
     data_ends: int
     slots: int
     private: bool | None
+    private_by_slot: dict[int, bool]
     controls: Counter[tuple[int, int]]  # opcode and maker of blocks that pass their checksum
 
 
@@ -624,13 +625,13 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
     colours: Counter[int] = Counter()
     kinds: Counter[int] = Counter()
     controls: Counter[tuple[int, int]] = Counter()
-    private: list[bool | None] = []
+    private: dict[int, list[bool | None]] = {}
     busy: set[int] = set()
     tries = voice = data_ends = checked = 0
     for hit in hits:
         speech = (hit.inner > 0) == (sign > 0)
         level = hit.as_level(sign)
-        slot = round((hit.at - hits[0].at) / (144 * symbols.sps)) % 2
+        slot = round((hit.at - hits[0].at) / (144 * symbols.sps)) % 2 + 1
         if speech:
             voice += 1
             busy.add(slot)
@@ -657,7 +658,7 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
                     (fragments[0] & ~3) | part for part in (1, 3, 3, 2)
                 ]:
                     checked += 1
-                private.append(_is_private(control))
+                private.setdefault(slot, []).append(_is_private(control))
             continue
         burst = symbols.read(level, -54, 132)
         if burst is None:
@@ -672,19 +673,29 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
         kinds[kind] += 1
         if kind != 9:
             busy.add(slot)
-        if kind not in (1, 2, 3) or (kind != 2 and sum(controls.values()) > 60):
+        if kind not in (0, 1, 2, 3) or (kind != 2 and sum(controls.values()) > 60):
             continue
         rows = block_rows(np.append(bits[:98], bits[166:]))
         if rows is None:
             continue
         info = rows[3:]
-        if kind == 1:
+        if kind == 0:
+            # A Golay slot-type match alone is not evidence of a cipher.
+            raw = np.packbits(info).tobytes()
+            checked_pi = dmr_crc_passes(raw[:10], raw, 0x6969) or (
+                tuple(rows[:3].tolist()) == DMR_RESTRICTED
+                and dmr_crc_passes(dmr_access_data(raw[:10]), raw, 0x6969)
+            )
+            if checked_pi:
+                checked += 1
+                private.setdefault(slot, []).append(True)
+        elif kind == 1:
             header = _header_control(info)
             if header is None and tuple(rows[:3].tolist()) == DMR_RESTRICTED:
                 header = dmr_restricted_control(rows)
             if header is not None:
                 checked += 1
-                private.append(_is_private(header))
+                private.setdefault(slot, []).append(_is_private(header))
         elif kind == 2:
             # TS 102 361-1 clauses 7.1.1 and 9.3. Only use standard, checked LC.
             if rows[:3].any():
@@ -699,9 +710,12 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
         elif _dmr_csbk_passes(rows):
             checked += 1
             controls[int(number(info[2:8])), int(number(info[8:16]))] += 1
-    known = [value for value in private if value is not None]
-    if kinds[0]:  # a header that exists only to carry the settings of a cipher
-        known.append(True)
+    known = [value for values in private.values() for value in values if value is not None]
+    private_by_slot = {
+        slot: any(value for value in values if value is not None)
+        for slot, values in private.items()
+        if any(value is not None for value in values)
+    }
     return DmrReading(
         role=role,
         hits=hits,
@@ -713,6 +727,7 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
         data_ends=data_ends,
         slots=len(busy),
         private=any(known) if known else None,
+        private_by_slot=private_by_slot,
         controls=controls,
     )
 
@@ -809,8 +824,15 @@ def _dmr(bank: Bank) -> tuple[Reading, ...] | None:
         if carries is not None:
             facts["carries"] = carries
         facts["slots"] = max(1, reading.slots)
-        if reading.private is not None:
-            facts["encrypted"] = reading.private
+        if reading.private is False:
+            facts["encrypted"] = False
+        elif (
+            reading.private is True
+            and len(reading.private_by_slot) == reading.slots
+            and all(reading.private_by_slot.values())
+        ):
+            # A channel-level fact cannot describe one protected slot and one clear slot.
+            facts["encrypted"] = True
     count, needed = (reading.votes, 5) if decoded else (len(reading.hits), 3)
     return (_reading(DMR, reading.hits, "dmr", decoded, count, needed, facts),)
 
@@ -1487,7 +1509,7 @@ class DigitalVoice:
     """One detector for all these modes, because "none of them" is a finding too."""
 
     name = "fourfsk"
-    version = 7
+    version = 8
     scope = "channel"
     types = ("dmr", "dpmr", "nxdn", "p25-1", "p25-2", "ysf", "dstar", "m17", "digital-voice")
     needs = ()

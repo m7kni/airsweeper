@@ -263,7 +263,7 @@ def test_reload(tmp_path, missing, capsys):
     [
         ([1, 2], 1, [False, True]),
         ([1, 2], 2, [True, False]),
-        ([1, 2], None, [False, False]),
+        ([1, 2], None, [True, True]),
         ([1, 2, 2], 2, [True, True, True]),
     ],
 )

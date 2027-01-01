@@ -279,20 +279,20 @@ def test_lrrp_backfill_dry_run_range_and_idempotence(world: World, capsys) -> No
         return [p["station"] for p in _get(client, "positions", q="type:dmr-lrrp")["points"]]
 
     assert position_backfill.main(args) == 0
-    assert capsys.readouterr().out.endswith("Would update 1 LRRP positions.\n")
+    assert capsys.readouterr().out.endswith("Would update 1 DMR position/measurement rows.\n")
     assert station_links() == [None, None, None]
     assert position_backfill.main([*args, "--apply"]) == 0
-    assert capsys.readouterr().out.endswith("Updated 1 LRRP positions.\n")
+    assert capsys.readouterr().out.endswith("Updated 1 DMR position/measurement rows.\n")
     ambiguous_station, station, earlier_station = station_links()
     assert station["value"] == owners.HANDSET and ambiguous_station is earlier_station is None
     assert pg.execute(
         "SELECT party_id FROM radio.position WHERE event_id=%s", (protected,)
     ).fetchone() == (None,)
     assert position_backfill.main([*args, "--apply"]) == 0
-    assert capsys.readouterr().out.endswith("Updated 0 LRRP positions.\n")
+    assert capsys.readouterr().out.endswith("Updated 0 DMR position/measurement rows.\n")
     all_ids = (first, second, ambiguous, protected)
     assert position_backfill.main(bounds(min(all_ids), max(all_ids) + 1)) == 0
-    assert capsys.readouterr().out.endswith("Would update 1 LRRP positions.\n")
+    assert capsys.readouterr().out.endswith("Would update 1 DMR position/measurement rows.\n")
 
 
 def test_lrrp_backfill_plan_starts_from_the_position_range(world: World) -> None:

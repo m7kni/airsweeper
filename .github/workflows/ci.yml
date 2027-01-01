@@ -106,7 +106,7 @@ jobs:
     needs: changes
     if: >-
       !cancelled() && needs.changes.result == 'success' &&
-      (github.event_name == 'push' || needs.changes.outputs.ordinary == 'true' ||
+      (needs.changes.outputs.ordinary == 'true' ||
       needs.changes.outputs.database == 'true' || needs.changes.outputs.browser != 'none')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -115,8 +115,8 @@ jobs:
       packages: ${{ steps.keys.outputs.packages }}
       database: ${{ steps.keys.outputs.database }}
     env:
-      BROWSER: ${{ github.event_name == 'push' || needs.changes.outputs.browser != 'none' }}
-      DATABASE: ${{ github.event_name == 'push' || needs.changes.outputs.database == 'true' || needs.changes.outputs.browser != 'none' }}
+      BROWSER: ${{ needs.changes.outputs.browser != 'none' }}
+      DATABASE: ${{ needs.changes.outputs.database == 'true' || needs.changes.outputs.browser != 'none' }}
       PLAYWRIGHT: '1.66.1'
       PARADEDB: sha256:b02c2d1c725da4332d2973e6db2494683686e850f400c1a0cea11eeea7054b37
     steps:
@@ -385,6 +385,7 @@ jobs:
       browser: ${{ steps.paths.outputs.browser }}
       image: ${{ steps.paths.outputs.image }}
       bench: ${{ steps.paths.outputs.bench }}
+      bench_families: ${{ steps.paths.outputs.bench_families }}
       release: ${{ steps.paths.outputs.release }}
       version: ${{ steps.paths.outputs.version }}
     steps:
@@ -401,8 +402,8 @@ jobs:
         run: |
           python3 -I tools/ci_scope.py >> "$GITHUB_OUTPUT"
 
-  # Run formatting, lint, typing and public leak checks in parallel with the
-  # heavy suites so they do not hold up test-tools or the test shards.
+  # Run formatting, lint, typing and hook checks in parallel with the heavy
+  # suites. history-scans owns the full-history and working-tree leak scans.
   quick:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && (github.event_name != 'push' || needs.changes.outputs.ordinary != 'false') }}
@@ -412,63 +413,15 @@ jobs:
     steps:
       - *queue-current
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, fetch-depth: 0}
-      # Both jobs scan all refs. Checkout can land between Release Please
-      # truncating the warning sign and release-please.yml replacing the tip.
-      # Read only the public notes ref, without the scanner's private terms.
-      - &release-notes
-        name: Wait for the UTF-8 replacement of truncated release notes
-        run: |
-          python3 -I - <<'PY'
-          import re
-          import subprocess
-          import time
-
-          def git(*args):
-              return subprocess.check_output(['git', *args], timeout=20)
-
-          branch = 'release-please--branches--main--release-notes'
-          ref = f'refs/remotes/origin/{branch}'
-          # Long notes are optional. Absence at checkout needs no refresh.
-          if subprocess.call(['git', 'show-ref', '--verify', '--quiet', ref], timeout=20) == 1:
-              raise SystemExit(0)
-          old = git('rev-parse', '--verify', ref).decode().strip()
-          if not git('ls-tree', old, '--', 'release-notes.md'):
-              raise SystemExit(0)
-          notes = git('cat-file', 'blob', old + ':release-notes.md')
-          try:
-              notes.decode('utf-8')
-          except UnicodeDecodeError:
-              heading = r'(?m)^### \xa0 BREAKING CHANGES$'
-              # Only the known heading may contain invalid UTF-8. Match the
-              # writer's Latin-1 conversion for the rest of the file.
-              re.sub(heading.encode(), b'', notes).decode('utf-8')
-              expected = re.sub(heading, '### ⚠ BREAKING CHANGES', notes.decode('latin1')).encode()
-              for delay in (0, 2, 4, 8, 16):
-                  time.sleep(delay)
-                  git('fetch', '--no-tags', '--no-recurse-submodules', '--refmap=',
-                      'origin', f'+refs/heads/{branch}:{ref}')
-                  if git('rev-parse', '--verify', ref).decode().strip() != old:
-                      break
-              else:
-                  raise SystemExit('Release notes remained invalid')
-              # The writer keeps the parents, message and all other paths.
-              metadata = ('show', '-s', '--format=%P%x00%B')
-              if git(*metadata, old) != git(*metadata, ref):
-                  raise SystemExit('Unexpected release notes history')
-              git('diff', '--quiet', old, ref, '--', ':(exclude)release-notes.md')
-              if git('cat-file', 'blob', ref + ':release-notes.md') != expected:
-                  raise SystemExit('Unexpected release notes replacement')
-          PY
+        with: {persist-credentials: false}
       - uses: rknightion/.github/.github/actions/setup-just@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
       - uses: rknightion/.github/.github/actions/setup-uv@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
       - env:
-          LEAK_SCAN_PUBLIC_ONLY: '1'
           ORDINARY: ${{ needs.changes.outputs.ordinary }}
         run: |
-          just hooks fmt-check lint typecheck test-leak leak
+          just hooks fmt-check lint typecheck test-leak
           # Keep the import check even when its ordinary shard is out of scope.
           if [ "$ORDINARY" = false ]; then
             uv run --locked python -m pytest -q tests/test_ci_dependencies.py
@@ -503,8 +456,8 @@ jobs:
           compression-level: 1
   bench:
     name: bench (${{ matrix.shard }} of 6)
-    needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.bench_families == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -519,6 +472,28 @@ jobs:
       - env: {SHARD: "${{ matrix.shard }}"}
         shell: bash   # turns on pipefail, so that tee cannot hide a failure
         run: docker run --rm airsweeper:ci bench --shard "$SHARD/6" --trials 4 | tee -a "$GITHUB_STEP_SUMMARY"
+  bench-family:
+    name: bench (scoped families)
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.bench_families != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: {contents: read}
+    steps:
+      - *queue-current
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: image-amd64, path: '${{ runner.temp }}'}
+      - run: docker load --input "$RUNNER_TEMP/image.tar"
+      - env: {FAMILIES: "${{ needs.changes.outputs.bench_families }}"}
+        shell: bash   # turns on pipefail, so that tee cannot hide a failure
+        run: |
+          [[ "$FAMILIES" =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]] || { echo "Invalid bench families: $FAMILIES"; exit 1; }
+          args=()
+          IFS=, read -r -a list <<< "$FAMILIES"
+          for family in "${list[@]}"; do
+            args+=(--family "$family")
+          done
+          docker run --rm airsweeper:ci bench "${args[@]}" --trials 4 | tee -a "$GITHUB_STEP_SUMMARY"
   image:
     name: image (${{ matrix.arch }})
     needs: [changes, build, test-tools]
@@ -597,7 +572,52 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, fetch-depth: 0}
-      - *release-notes
+      # This job scans all refs. Checkout can land between Release Please
+      # truncating the warning sign and release-please.yml replacing the tip.
+      # Read only the public notes ref, without the scanner's private terms.
+      - name: Wait for the UTF-8 replacement of truncated release notes
+        run: |
+          python3 -I - <<'PY'
+          import re
+          import subprocess
+          import time
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], timeout=20)
+
+          branch = 'release-please--branches--main--release-notes'
+          ref = f'refs/remotes/origin/{branch}'
+          # Long notes are optional. Absence at checkout needs no refresh.
+          if subprocess.call(['git', 'show-ref', '--verify', '--quiet', ref], timeout=20) == 1:
+              raise SystemExit(0)
+          old = git('rev-parse', '--verify', ref).decode().strip()
+          if not git('ls-tree', old, '--', 'release-notes.md'):
+              raise SystemExit(0)
+          notes = git('cat-file', 'blob', old + ':release-notes.md')
+          try:
+              notes.decode('utf-8')
+          except UnicodeDecodeError:
+              heading = r'(?m)^### \xa0 BREAKING CHANGES$'
+              # Only the known heading may contain invalid UTF-8. Match the
+              # writer's Latin-1 conversion for the rest of the file.
+              re.sub(heading.encode(), b'', notes).decode('utf-8')
+              expected = re.sub(heading, '### ⚠ BREAKING CHANGES', notes.decode('latin1')).encode()
+              for delay in (0, 2, 4, 8, 16):
+                  time.sleep(delay)
+                  git('fetch', '--no-tags', '--no-recurse-submodules', '--refmap=',
+                      'origin', f'+refs/heads/{branch}:{ref}')
+                  if git('rev-parse', '--verify', ref).decode().strip() != old:
+                      break
+              else:
+                  raise SystemExit('Release notes remained invalid')
+              # The writer keeps the parents, message and all other paths.
+              metadata = ('show', '-s', '--format=%P%x00%B')
+              if git(*metadata, old) != git(*metadata, ref):
+                  raise SystemExit('Unexpected release notes history')
+              git('diff', '--quiet', old, ref, '--', ':(exclude)release-notes.md')
+              if git('cat-file', 'blob', ref + ':release-notes.md') != expected:
+                  raise SystemExit('Unexpected release notes replacement')
+          PY
       - if: ${{ !github.event.pull_request.head.repo.fork }}
         env:
           LEAK_TERMS: ${{ secrets.LEAK_TERMS }}
@@ -644,7 +664,7 @@ jobs:
     uses: rknightion/.github/.github/workflows/zizmor.yml@1a6fe37f1b24cacad3349a65e7731cae6e196542 # v1.72.0
   ci-success:
     if: ${{ always() }}
-    needs: [queue-proof, test-tools, check, search-integration, viewer-browser, viewer-smoke, changes, quick, build, bench, image, history-scans, secret-scan, pr-metadata, zizmor]
+    needs: [queue-proof, test-tools, check, search-integration, viewer-browser, viewer-smoke, changes, quick, build, bench, bench-family, image, history-scans, secret-scan, pr-metadata, zizmor]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -661,7 +681,8 @@ jobs:
           BROWSER: ${{ needs.changes.outputs.browser }}:${{ needs.viewer-browser.result }}:${{ needs.viewer-smoke.result }}
           IMAGE: ${{ needs.changes.outputs.image }}:${{ needs.image.result }}
           BUILD: ${{ needs.changes.outputs.bench }}:${{ needs.build.result }}
-          BENCH: ${{ needs.changes.outputs.bench }}:${{ needs.bench.result }}
+          BENCH: ${{ needs.changes.outputs.bench }}:${{ needs.bench.result }}:${{ needs.bench-family.result }}
+          BENCH_FAMILIES: ${{ needs.changes.outputs.bench_families }}
           PR_METADATA: ${{ needs.pr-metadata.result }}
           ZIZMOR: ${{ needs.zizmor.result }}
           EVENT: ${{ github.event_name }}
@@ -673,6 +694,17 @@ jobs:
             full:success:skipped|smoke:skipped:success|none:skipped:skipped) ;;
             *) echo "Unexpected browser result: $BROWSER"; exit 1 ;;
           esac
+          # Check the selected bench mode and the unselected one separately.
+          if [ -n "$BENCH_FAMILIES" ]; then
+            [ "$EVENT" = merge_group ] || { echo "Scoped bench only allowed on merge_group: $EVENT"; exit 1; }
+            [[ "$BENCH_FAMILIES" =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]] || { echo "Invalid bench families: $BENCH_FAMILIES"; exit 1; }
+            [ "$BENCH" = true:skipped:success ] || { echo "Unexpected scoped bench result: $BENCH"; exit 1; }
+          else
+            case "$BENCH" in
+              true:success:skipped|false:skipped:skipped) ;;
+              *) echo "Unexpected bench result: $BENCH"; exit 1 ;;
+            esac
+          fi
           case "$EVENT:$PROOF" in
             push:success:*|schedule:success:*) ;;
             push:*|schedule:*) exit 1 ;;
@@ -698,6 +730,7 @@ jobs:
             if [ "$GITHUB_REF" = refs/heads/main ] && [ "$PROOF" = "success:$GITHUB_SHA" ] && [ "$VERSION" = false ]; then
               expected=false:skipped
               browser=none:skipped:skipped
+              tools=skipped
               if [ "$EVENT" = push ]; then
                 quick=skipped
                 # The paths step can still require fresh images on uncertain history.
@@ -706,16 +739,20 @@ jobs:
                 fi
               else
                 image=false:skipped
-                tools=skipped
               fi
             fi
             [ "$BROWSER" = "$browser" ] && [ "$IMAGE" = "$image" ] || exit 1
-            for result in "$ORDINARY" "$DATABASE" "$BUILD" "$BENCH"; do
+            for result in "$ORDINARY" "$DATABASE" "$BUILD"; do
               [ "$result" = "$expected" ] || exit 1
             done
+            if [ "$expected" = true:success ]; then
+              [ "$BENCH" = true:success:skipped ] || exit 1
+            else
+              [ "$BENCH" = false:skipped:skipped ] || exit 1
+            fi
           fi
           [ "$QUICK" = "$quick" ] && [ "$TOOLS" = "$tools" ] || exit 1
-          for result in "$ORDINARY" "$DATABASE" "$IMAGE" "$BUILD" "$BENCH"; do
+          for result in "$ORDINARY" "$DATABASE" "$IMAGE" "$BUILD"; do
             case "$result" in
               true:success|false:skipped) ;;
               *) echo "Unexpected gate result: $result"; exit 1 ;;

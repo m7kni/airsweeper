@@ -791,6 +791,9 @@ def packet_events(meta, channel, decoder, retain, raw, *, identities=None) -> li
                     )
                     if k in decoded
                 }
+            elif mode in CLEAR_BROADCAST_RATES and check:
+                # The reader already withheld the ciphertext and kept clear outer fields.
+                decoded = {k: v for k, v in decoded.items() if k not in ("frame_hex", "text")}
             else:
                 continue
         if decoded.get("certainty") == "measured" and not check:

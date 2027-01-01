@@ -298,6 +298,8 @@ SCHEMAS = {
         optional={
             "vertical_speed_ms": N,
             "altitude_accuracy_m": N | {"minimum": 0},
+            "mnis_application": I | {"minimum": 0, "maximum": 255},
+            "action": S,
             "freq_hz": I,
             "type": nullable(S),
             "format": S,

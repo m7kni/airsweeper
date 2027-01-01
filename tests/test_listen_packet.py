@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy import signal
 
-from airsweeper import cli, listen_fields
+from airsweeper import cli, listen_fields, listen_packet
 from airsweeper.synth import hdlc
 from airsweeper.synth.scene import write_scene
 
@@ -182,3 +182,53 @@ def test_packet_bandwidth(baud, rate):
     assert delay == pytest.approx(1 + 96 / baud, abs=1 / baud + 1 / rate)
     assert row["speed"] == baud and bytes.fromhex(row["frame_hex"]) == raw
     assert not list(listen_fields.packets(rng.permutation(iq), rate, "ax25"))
+
+
+def _ax25_burst(rng, raw, baud, rate=48000):
+    bits = np.concatenate([np.tile(hdlc.FLAG, 12), hdlc.frame(raw), np.tile(hdlc.FLAG, 3)])
+    if baud == 300:
+        levels = np.repeat(hdlc.nrzi(bits).astype(float) * 2 - 1, rate // baud)
+        burst = hdlc.fm(levels * 100, rate)
+    elif baud == 1200:
+        burst = hdlc.bell202(rng, bits)
+    else:
+        burst = signal.resample_poly(hdlc.g3ruh(rng, bits), 9600, baud)
+    burst = signal.resample_poly(burst, rate, 48000)
+    iq = rng.standard_normal(8 * rate, dtype="f4").view("c8") * 0.04
+    iq[rate : rate + burst.size] += burst
+    return iq
+
+
+@pytest.mark.parametrize("baud", [300, 1200, 4800, 9600])
+def test_non_aprs_ax25_parties_at_every_decoded_baud(baud):
+    rng = np.random.default_rng(19)
+    raw = hdlc.plain_frames(rng)[0]
+    iq = _ax25_burst(rng, raw, baud)
+    rows = list(listen_fields.packets(iq, 48000, "ax25"))
+    assert rows
+    _, check, row = next(hit for hit in rows if hit[2].get("speed") == baud)
+    assert check == "AX.25 FCS and addresses" and not row["aprs"]
+    assert row["parties"] == [
+        {"scheme": "callsign", "role": "sender", "value": "TEST1-1"},
+        {"scheme": "callsign", "role": "receiver", "value": "TEST2"},
+    ]
+
+
+@pytest.mark.parametrize("baud", [300, 1200, 2400, 4800, 9600])
+def test_ax25_fields_emit_callsign_parties_at_every_baud(baud):
+    raw = hdlc.plain_frames(np.random.default_rng(20))[0]
+    row = listen_packet.fields(raw, baud)
+    assert row is not None
+    assert row["parties"] == [
+        {"scheme": "callsign", "role": "sender", "value": "TEST1-1"},
+        {"scheme": "callsign", "role": "receiver", "value": "TEST2"},
+    ]
+
+
+def test_ax25_ui_parties_omit_broadcast_destination():
+    raw = hdlc.ax25("BEACON", "TEST1", 0x03, 0xF0, b"Mailbox TEST1")
+    row = listen_packet.fields(raw, 1200)
+    assert row is not None and row["type"] == "UI"
+    assert row["parties"] == [
+        {"scheme": "callsign", "role": "sender", "value": "TEST1-1"},
+    ]

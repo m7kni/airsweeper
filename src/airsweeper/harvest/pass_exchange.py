@@ -1,9 +1,11 @@
 """Private pass transport. Never open a database or unpickle objects from a share."""
 
+import errno
 import hashlib
 import json
 import os
 import shutil
+import stat
 import tempfile
 import time
 import zipfile
@@ -12,6 +14,9 @@ from pathlib import Path
 import numpy as np
 
 from . import bundles, checkpoint, decode, progress
+
+IDENTITY_LIMIT = 4096
+ROW_LIMIT = 4 << 20
 
 
 def location(target, attempt, part, generation):
@@ -115,14 +120,22 @@ def receive(root, staging, work, index, total, source, neighbours, saved):
         return saved
     spec = progress.read(root / "attempt.json")
     path = location(Path(spec["target"]), answer["artifact"], index, answer["generation"])
+    floor = spec["settings"].get("floor_bytes", 0)
     with tempfile.TemporaryFile(dir=staging) as copy:
         if path.is_symlink() or path.parent.is_symlink():
             raise ValueError("invalid pass link")
-        with path.open("rb") as src:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        try:
+            fd = os.open(path, flags)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ValueError("invalid pass link") from None
+            raise
+        with os.fdopen(fd, "rb") as src:
+            if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+                raise ValueError("invalid pass link")
             while chunk := src.read(1 << 20):
-                if shutil.disk_usage(staging).free < spec["settings"].get("floor_bytes", 0) + len(
-                    chunk
-                ):
+                if shutil.disk_usage(staging).free < floor + len(chunk):
                     raise OSError("pass disk floor")
                 copy.write(chunk)
                 decode.completed(window=False)
@@ -130,23 +143,45 @@ def receive(root, staging, work, index, total, source, neighbours, saved):
         if _digest(copy) != answer["digest"]:
             raise ValueError("pass digest mismatch")
         with zipfile.ZipFile(copy) as archive:
-            key, actual, part, seconds = json.loads(archive.read("identity"))
+            infos = archive.infolist()
+            names = set()
+            for member in infos:
+                if (
+                    member.compress_type != zipfile.ZIP_STORED
+                    or member.flag_bits & 1
+                    or member.compress_size != member.file_size
+                    or member.filename in names
+                ):
+                    raise ValueError("invalid pass member")
+                names.add(member.filename)
+            if "identity" not in names:
+                raise ValueError("invalid pass member")
+            identity = archive.getinfo("identity")
+            if identity.file_size > IDENTITY_LIMIT:
+                raise ValueError("invalid pass member")
+            key, actual, part, seconds = json.loads(archive.read(identity))
             if (key, actual, part) != (settings, source, index):
                 raise ValueError("pass identity mismatch")
             rows = {}
-            for item in archive.infolist():
+            for item in infos:
                 if item.filename == "identity":
                     continue
                 if item.filename.startswith("audio/"):
-                    name = item.filename.removeprefix("audio/")
-                    if not name or Path(name).name != name:
-                        raise ValueError("invalid pass media")
+                    name = checkpoint.plain_name(item.filename.removeprefix("audio/"))
                     folder = staging / "audio"
                     folder.mkdir(mode=0o700, exist_ok=True)
+                    if folder.is_symlink():
+                        raise ValueError("invalid pass media")
+                    total_bytes = 0
                     with tempfile.NamedTemporaryFile(dir=folder) as tmp, archive.open(item) as src:
                         while chunk := src.read(1 << 20):
+                            if shutil.disk_usage(folder).free < floor + len(chunk):
+                                raise OSError("pass disk floor")
                             tmp.write(chunk)
+                            total_bytes += len(chunk)
                             decode.completed(window=False)
+                        if total_bytes != item.file_size:
+                            raise ValueError("invalid pass member")
                         tmp.flush()
                         try:
                             os.link(tmp.name, folder / name)
@@ -154,16 +189,36 @@ def receive(root, staging, work, index, total, source, neighbours, saved):
                             if not checkpoint.valid(folder / name, bundles.sha(Path(tmp.name))):
                                 raise ValueError("pass media collision") from None
                     continue
-                kind, request, offset = item.filename.split("/")
-                req = work.requests[int(request)]
+                parts = item.filename.split("/")
+                if len(parts) != 3:
+                    raise ValueError("invalid pass member")
+                kind, request, offset = parts
+                if kind not in {"row", "trace"}:
+                    raise ValueError("invalid pass member")
+                try:
+                    req = work.requests[int(request)]
+                    position = int(offset)
+                except ValueError, IndexError:
+                    raise ValueError("invalid pass member") from None
                 if kind == "row":
-                    rows[req, int(offset)] = checkpoint.restore(archive.read(item))
+                    if item.file_size > ROW_LIMIT:
+                        raise ValueError("invalid pass member")
+                    restored = checkpoint.restore(archive.read(item))
+                    for _ in checkpoint._files(restored, staging):
+                        pass
+                    if any(cut.get("sigmf") for cut in restored.cuts):
+                        raise ValueError("invalid pass member")
+                    if (req, position) in rows:
+                        raise ValueError("invalid pass member")
+                    rows[req, position] = restored
                 elif (
                     kind == "trace"
                     and item.file_size <= neighbours.remaining
                     and req.tuning in neighbours.needed
                 ):
-                    neighbours.traces[req.tuning, int(offset)] = np.frombuffer(
+                    if (req.tuning, position) in neighbours.traces:
+                        raise ValueError("invalid pass member")
+                    neighbours.traces[req.tuning, position] = np.frombuffer(
                         archive.read(item), dtype=np.int8
                     )
                     neighbours.remaining -= item.file_size

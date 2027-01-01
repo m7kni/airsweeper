@@ -151,7 +151,7 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
         "DELETE FROM conversation_members WHERE call=ANY(%s)", ([*historical, audio["ungrouped"]],)
     )
     save("air", AIR, "Mind the step")
-    before = expect(waiting=3, done=0, not_allowed=5)
+    before = expect(waiting=4, done=0, not_allowed=4)
     assert any(
         row["field"] == "Speech" and row["model"] == AIR and row["waiting"]
         for row in before["rows"]
@@ -159,13 +159,13 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
 
     [job] = [j for j in transcript_queue.pending(pg, GENERAL, 30) if j.reuse]
     assert transcript_queue.save(pg, job, "", None, [], None)
-    expect(waiting=2, done=1, not_allowed=5)
+    expect(waiting=3, done=1, not_allowed=4)
     # An old digest is not a valid copy, even with transcript text on both receptions.
     pg.execute(
         "UPDATE transcript SET digest='replaced' WHERE event_key=%s AND model=%s",
         (job.key, GENERAL),
     )
-    expect(waiting=3, done=0, not_allowed=5)
+    expect(waiting=4, done=0, not_allowed=4)
     assert transcript_queue.save(pg, job, "", None, [], None)
     pg.execute(
         """INSERT INTO viewer.reception_choice
@@ -173,7 +173,7 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
            FROM call c JOIN event e ON e.id=c.event_id JOIN recording r ON r.id=e.recording_id
            WHERE c.mp3 LIKE '%%ex-lamp-source.mp3' OR c.mp3 LIKE '%%ex-lamp-copy.mp3'"""
     )
-    expect(waiting=3, done=1, not_allowed=5)
+    expect(waiting=4, done=1, not_allowed=4)
 
     document = client.get("/api/v1/openapi.json").json()
     schema = document["paths"][path]["get"]["responses"]["200"]["content"]["application/json"][
@@ -205,9 +205,9 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
         )
     )
     save("retry", GENERAL, failure=TEXT_REJECTED)
-    expect(waiting=2, done=1, not_allowed=5, failed=3)
+    expect(waiting=3, done=1, not_allowed=4, failed=3)
     transcript_queue.register(pg, "invented-second", backend="nvidia")
-    expect(waiting=3, done=1, not_allowed=5)
+    expect(waiting=4, done=1, not_allowed=4)
     second = next(
         job
         for job in transcript_queue.pending(pg, GENERAL, 30, version="invented-second")
@@ -216,7 +216,7 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
     assert transcript_queue.save(
         pg, second, "invented-second", None, [], TEXT_REJECTED, backend="nvidia"
     )
-    expect(waiting=2, done=1, not_allowed=5, failed=3)
+    expect(waiting=3, done=1, not_allowed=4, failed=3)
 
     monkeypatch.setattr(speech_status, "_CALL_LIMIT", 2)
     too_large = report()["speech_queue"]

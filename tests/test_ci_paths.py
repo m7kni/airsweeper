@@ -16,15 +16,22 @@ BENCH = "src/airsweeper/bench.py"
 
 
 def for_event(event: str, paths: tuple[str, ...], expected: set[str]) -> set[str]:
-    """Apply pull-request deferrals: bench, non-tool full browser shares and package-only images."""
-    if event != "pull_request":
-        return expected
-    adjusted = expected - {"bench"}
-    # Only docs and package files: nothing here changes how the image is built.
+    """Apply pull-request and merge-queue deferrals."""
+    adjusted = set(expected)
+    if event == "pull_request":
+        adjusted.discard("bench")
+    image_tests = {
+        "tests/detectors/test_sensors.py",
+        "tests/test_listen_home.py",
+        "tests/test_listen_sensors.py",
+        "tests/test_listen_devices.py",
+        "tests/image_paging.py",
+    }
     package = ("src/airsweeper/", "docs/guide.md", "tests/", "deploy/airsweeper-", "docs/telemetry")
-    image_tests = {"tests/test_listen_sensors.py", "tests/conftest.py", "tests/shares.py"}
-    direct = {"tests/viewer/test_signal.py", "tests/viewer/data/servers.py"} | image_tests
-    if paths and all(p.startswith(package) and p not in direct for p in paths):
+    keep_image = not paths or any(
+        not p.startswith(package) or (event == "merge_group" and p in image_tests) for p in paths
+    )
+    if not keep_image:
         adjusted.discard("image")
     browser_tools = {
         "tools/viewer/check_calls.py",
@@ -36,7 +43,16 @@ def for_event(event: str, paths: tuple[str, ...], expected: set[str]) -> set[str
         "tools/ci_scope.py",
         "justfile",
     }
-    keep_browser = not paths or any(not p.isprintable() or p in browser_tools for p in paths)
+    if event == "pull_request":
+        keep_browser = not paths or any(not p.isprintable() or p in browser_tools for p in paths)
+    else:
+        keep_browser = not paths or any(
+            not p.isprintable()
+            or p in browser_tools
+            or p.startswith(("src/airsweeper/viewer/", "tests/viewer/"))
+            or (not p.startswith(("src/airsweeper/", "tests/")) and p not in {"docs/guide.md"})
+            for p in paths
+        )
     if "browser" in adjusted and not keep_browser:
         return (adjusted - {"browser"}) | {"smoke"}
     return adjusted
@@ -135,7 +151,8 @@ def classify(
         timeout=10,
     )
     flags = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    assert flags.keys() == FULL | {"release", "version"}
+    assert flags.keys() == FULL | {"release", "version", "bench_families"}
+    flags.pop("bench_families")
     mode = flags.pop("browser")
     assert mode in {"full", "smoke", "none"}
     if mode != "none":
@@ -154,8 +171,10 @@ def classify(
         (("tests/test_bench.py",), {"ordinary"}),
         (("tests/viewer/test_export.py",), {"database"}),
         (("tests/viewer/test_static.py",), {"database"}),
-        (("tests/viewer/test_signal.py",), FULL),
+        (("tests/viewer/test_identity_schemes.py",), {"ordinary"}),
+        (("tests/viewer/test_signal.py",), {"database"}),
         (("tools/viewer/check_calls.py",), {"browser"}),
+        (("tools/check_recording_calls.py",), set()),
         (("docs/viewer/export.md",), {"database"}),
         (("docs/viewer/deploy.md",), {"image"}),
         (("docs/guide.md",), set()),
@@ -183,11 +202,16 @@ def classify(
         ((".github/workflows/release-please.yml",), {"ordinary"}),
         (("tests/viewer/rolling.py",), {"database"}),
         (("tests/viewer/legacy_harvest.sql",), {"database"}),
-        (("tools/viewer/smoke.py",), FULL),
+        (("tools/viewer/smoke.py",), {"browser"}),
         (("src/airsweeper/listen/speech_windows.py",), SMOKE - {"bench"}),
         (("src/airsweeper/listen_meters.py", "docs/guide.md"), SMOKE),
         (("src/airsweeper/viewer/new/file.py",), FULL),
-        (("tests/viewer/data/servers.py",), FULL),
+        (
+            ("src/airsweeper/viewer/static/core/names.js",),
+            {"ordinary", "database", "browser", "image"},
+        ),
+        (("tests/viewer/data/servers.py",), FULL - {"bench"}),
+        (("tests/viewer/data/workbench.py",), {"database", "browser"}),
         (("tests/conftest.py",), FULL),
         (("tests/test_listen_sensors.py",), {"ordinary", "image"}),
         (("src/airsweeper/detectors/modes.py",), SMOKE),
@@ -296,6 +320,10 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
             ),
             SMOKE,
         ),
+        pytest.param(
+            ("src/airsweeper/listen_802154.py",), {"ordinary", "image"}, id="reader-802154"
+        ),
+        pytest.param(("src/airsweeper/listen_ble.py",), {"ordinary", "image"}, id="reader-ble"),
         pytest.param(("src/airsweeper/detectors/cellular.py",), SMOKE, id="station-cellular"),
         pytest.param(
             ("src/airsweeper/detectors/ofdm.py", "tests/detectors/test_ofdm.py"),
@@ -316,8 +344,9 @@ def test_scope_of_changes(
         ((SCREEN,), {"smoke"}),
         ((SCREEN, "Dockerfile"), {"ordinary", "smoke", "image"}),
         ((SCREEN, "tools/viewer/check_calls.py"), {"browser"}),
-        (("tools/viewer/run.py",), FULL - {"bench"}),
-        (("tools/viewer/share.py",), FULL - {"bench"}),
+        (("tools/viewer/run.py",), {"database", "browser"}),
+        (("tools/viewer/share.py",), {"database", "browser"}),
+        (("tools/viewer/smoke.py",), {"browser"}),
         (("tests/viewer/test_pointer.py",), {"database", "browser"}),
         (("tools/ci_scope.py",), FULL - {"bench"}),
         (("justfile",), FULL - {"bench"}),
@@ -354,11 +383,79 @@ def test_queue_entry_only_owns_its_delta(tmp_path: Path) -> None:
         tree.mkdir()
     assert classify(first, (SCREEN,), "merge_group", modify=True) == {
         "browser",
-        "image",
     }
     docs = ("docs/guide.md",)
     assert classify(next_entry, docs, "merge_group", previous=SCREEN, modify=True) == set()
     assert classify(rebuilt, docs, "merge_group", modify=True) == set()
+
+
+def test_batched_merge_group_scopes_all_commits_since_base(tmp_path: Path) -> None:
+    """With HEADGREEN batching, merge_group diffs BASE..HEAD across every queued commit."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
+    commit = ["-c", "user.name=test", "-c", "user.email=test.invalid", "commit", "-qm", "test"]
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True, timeout=10)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/guide.md").write_text("v0\n")
+    (tmp_path / SCREEN).parent.mkdir(parents=True)
+    (tmp_path / SCREEN).write_text("body{}\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, env=env, check=True, timeout=10)
+    subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    base = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, env=env, text=True, timeout=10
+    ).strip()
+    # Commit 1 changes a viewer screen; commit 2 changes only docs.
+    (tmp_path / SCREEN).write_text("body{color:red}\n")
+    subprocess.run(["git", "add", SCREEN], cwd=tmp_path, env=env, check=True, timeout=10)
+    subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    (tmp_path / "docs/guide.md").write_text("v1\n")
+    subprocess.run(["git", "add", "docs/guide.md"], cwd=tmp_path, env=env, check=True, timeout=10)
+    subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    shutil.copy(WORKFLOW.parents[2] / ".dockerignore", tmp_path)
+    assert _run_scope(tmp_path, "merge_group", base) == {"browser"}
+
+
+@pytest.mark.parametrize(
+    ("paths", "expected_families"),
+    [
+        (("src/airsweeper/detectors/lora.py",), "lora,widechirp"),
+        (("src/airsweeper/listen_dmr.py",), "dmr_short_lc,fourfsk"),
+        (("src/airsweeper/listen_sensors.py",), "sensors"),
+        (("src/airsweeper/data/quality/tones.toml",), "tones"),
+        (("src/airsweeper/cli.py",), ""),
+        (("src/airsweeper/detectors/lora.py", "src/airsweeper/cli.py"), ""),
+    ],
+)
+def test_merge_group_bench_family_scoping(
+    tmp_path: Path, paths: tuple[str, ...], expected_families: str
+) -> None:
+    """Single-detector merge groups scope bench to their families; core changes run all 6 shards."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
+    commit = ["-c", "user.name=test", "-c", "user.email=test.invalid", "commit", "-qm", "test"]
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True, timeout=10)
+    for rel in paths:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("old\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, env=env, check=True, timeout=10)
+    subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    base = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, env=env, text=True, timeout=10
+    ).strip()
+    for rel in paths:
+        (tmp_path / rel).write_text("new\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, env=env, check=True, timeout=10)
+    subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    shutil.copy(WORKFLOW.parents[2] / ".dockerignore", tmp_path)
+    out = subprocess.check_output(
+        ["python3", "-I", str(WORKFLOW.parents[2] / "tools/ci_scope.py")],
+        cwd=tmp_path,
+        env={**env, "EVENT": "merge_group", "BASE": base},
+        text=True,
+        timeout=10,
+    )
+    flags = dict(line.split("=", 1) for line in out.splitlines())
+    assert flags["bench"] == "true"
+    assert flags["bench_families"] == expected_families
 
 
 def test_symlink_in_package(tmp_path: Path) -> None:
@@ -465,3 +562,125 @@ def test_shared_test_follows_its_importers(tmp_path: Path) -> None:
     (tmp_path / "tests/viewer/test_user.py").write_text("from tests.test_helper import x\n")
     paths = ("tests/test_helper.py",)
     assert classify(tmp_path, paths, "merge_group", modify=True) == {"ordinary", "database"}
+
+
+def test_importers_follow_pytest_plugins_and_skip_stem_collisions(tmp_path: Path) -> None:
+    """AST import tracing follows pytest_plugins and avoids unrelated same-stem matches."""
+    (tmp_path / "tests/viewer").mkdir(parents=True)
+    (tmp_path / "tools/viewer").mkdir(parents=True)
+    (tmp_path / "tests/viewer/test_plugin_user.py").write_text(
+        'pytest_plugins = ["tests.test_plugin_fixture"]\n'
+    )
+    (tmp_path / "tools/viewer/check_calls.py").write_text(
+        "from tests.viewer.test_signal import helper\n"
+    )
+    # Same stem in another package must not trigger a false-positive match.
+    (tmp_path / "tools/check_other.py").write_text("from other.test_plugin_fixture import x\n")
+    assert classify(tmp_path, ("tests/test_plugin_fixture.py",), "merge_group", modify=True) == {
+        "ordinary",
+        "database",
+    }
+    assert classify(tmp_path, ("tests/viewer/test_signal.py",), "merge_group", modify=True) == {
+        "database",
+        "browser",
+    }
+    assert classify(tmp_path, ("tests/viewer/test_signal.py",), "pull_request", modify=True) == {
+        "database",
+        "smoke",
+    }
+
+
+def _version_bump_repo(tmp_path: Path, overrides: dict[str, str] | None = None) -> str:
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
+    commit = ["-c", "user.name=test", "-c", "user.email=test.invalid", "commit", "-qm", "test"]
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True, timeout=10)
+    before = {
+        ".release-please-manifest.json": '{".":"0.8.0"}\n',
+        "CHANGELOG.md": "# Changelog\n",
+        "pyproject.toml": '[project]\nname = "airsweeper"\nversion = "0.8.0"\n',
+        "src/airsweeper/__init__.py": 'try:\n    __version__ = "0.8.0"\nexcept Exception:\n    __version__ = "0.8.0"\n',
+        "uv.lock": '[[package]]\nname = "airsweeper"\nversion = "0.8.0"\n',
+    }
+    before["src/airsweeper/__init__.py"] = (
+        'try:\n    __version__ = version("airsweeper")\n'
+        'except PackageNotFoundError:\n    __version__ = "0.8.0"\n'
+    )
+    after = {
+        ".release-please-manifest.json": '{".":"0.9.0"}\n',
+        "CHANGELOG.md": "# Changelog\n\n## 0.9.0\n",
+        "pyproject.toml": '[project]\nname = "airsweeper"\nversion = "0.9.0"\n',
+        "src/airsweeper/__init__.py": (
+            'try:\n    __version__ = version("airsweeper")\n'
+            'except PackageNotFoundError:\n    __version__ = "0.9.0"\n'
+        ),
+        "uv.lock": '[[package]]\nname = "airsweeper"\nversion = "0.9.0"\n',
+    }
+    if overrides:
+        after.update(overrides)
+    for files in (before, after):
+        for rel, content in files.items():
+            target = tmp_path / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+        subprocess.run(["git", "add", "."], cwd=tmp_path, env=env, check=True, timeout=10)
+        subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    shutil.copy(WORKFLOW.parents[2] / ".dockerignore", tmp_path)
+    return subprocess.check_output(
+        ["git", "rev-parse", "HEAD^1"], cwd=tmp_path, env=env, text=True, timeout=10
+    ).strip()
+
+
+def _run_scope(tmp_path: Path, event: str, base: str, *, full_browser: bool = False) -> set[str]:
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "EVENT": event,
+        "BASE": base,
+        "BEFORE": "HEAD^1",
+        "PROOF": "skipped:",
+        "IMAGE_PROOF": "",
+        "FULL_BROWSER": str(full_browser).lower(),
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_SHA": "a" * 40,
+    }
+    flags = subprocess.check_output(
+        ["python3", "-I", str(WORKFLOW.parents[2] / "tools/ci_scope.py")],
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        timeout=10,
+    )
+    result = dict(line.split("=", 1) for line in flags.splitlines())
+    selected = {name for name, value in result.items() if value == "true"}
+    if result["browser"] != "none":
+        selected.add("browser" if result["browser"] == "full" else "smoke")
+    return selected
+
+
+def test_release_please_version_bump_only_skips_heavy_pr_jobs(tmp_path: Path) -> None:
+    """Version-only Release Please bumps skip heavy PR jobs, but still run full queue and push gates."""
+    base = _version_bump_repo(tmp_path)
+    assert _run_scope(tmp_path, "pull_request", base) == set()
+    assert _run_scope(tmp_path, "pull_request", base, full_browser=True) == FULL - {"bench"}
+    assert _run_scope(tmp_path, "merge_group", base) == FULL
+    assert _run_scope(tmp_path, "push", base) == FULL | {"version", "release"}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {
+            "pyproject.toml": '[project]\nname = "airsweeper"\nversion = "0.9.0"\nrequires-python = ">=3.15"\n'
+        },
+        {"uv.lock": '[[package]]\nname = "other"\nversion = "0.9.0"\n'},
+        {"src/airsweeper/__init__.py": "x = 1\n"},
+        {"src/airsweeper/extra.py": "x = 1\n"},
+    ],
+)
+def test_non_version_change_beside_manifest_takes_full_pr_gate(
+    tmp_path: Path, overrides: dict[str, str]
+) -> None:
+    """Any edit beyond the version strings falls back to normal full selection."""
+    base = _version_bump_repo(tmp_path, overrides)
+    assert _run_scope(tmp_path, "pull_request", base) == FULL - {"bench"} - {"browser"} | {"smoke"}
