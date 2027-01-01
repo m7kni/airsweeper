@@ -170,6 +170,8 @@ def packets(iq, rate, mode, **context):
         # The reader owns its bounded demodulation windows but charges the
         # original recording, not the window, for a decoded result.
         options = {"context": context.get("mains_context")}
+    elif mode == "enocean" and context.get("eep_context") is not None:
+        options = {"eep_context": context["eep_context"]}
     else:
         yield from _windows(iq, rate, mode, family, module, partials=context.get("partials", False))
         return
