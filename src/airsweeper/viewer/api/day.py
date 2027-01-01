@@ -2,21 +2,63 @@
 
 from datetime import date as Day
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
+from psycopg import AsyncConnection
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import refresh
+from airsweeper.viewer import civil, refresh
 from airsweeper.viewer.api.summary import _open
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.refresh import day
 
 
+async def _local(
+    conn: AsyncConnection, chosen: Day | None, words: str, zone: ZoneInfo
+) -> JSONResponse:
+    # The worker writes London pages only. Never serve a London report with
+    # different from/to instants; rebuild the requested window read-only.
+    await conn.execute("SET LOCAL jit=off")
+    if chosen is None:
+        [(latest,)] = await (
+            await conn.execute(
+                """SELECT (max(greatest(start,
+                start+seconds*interval '1 second'-interval '1 microsecond')) AT TIME ZONE %s)::date
+                FROM recording""",
+                (zone.key,),
+            )
+        ).fetchall()
+        chosen = latest or datetime.now(zone).date()
+    start, end = day.bounds(chosen, zone)
+    calendar = await day.calendar(conn, chosen, zone)
+    age = await refresh.status(conn, day.STEP)
+    found = (
+        await day._make(conn, chosen, zone=zone, words=words)
+        if chosen.isoformat() in calendar
+        else None
+    )
+    return JSONResponse(
+        {
+            **age,
+            "date": chosen.isoformat(),
+            "from": stamp(start),
+            "to": stamp(end),
+            "calendar": calendar,
+            "state": "ready" if found else "absent",
+            "page": found[0] if found else None,
+            "built": stamp(datetime.now(zone)) if found else None,
+            "history": day.HISTORY,
+        }
+    )
+
+
 async def show(request: Request) -> JSONResponse:
-    """Read a London date (YYYY-MM-DD, latest by default) and optionally find words in its calls."""
+    """Read a civil date (London by default) and optionally find words in its calls."""
     given = request.query_params.get("date")
+    zone = civil.read_zone(request.query_params.get("zone", day.ZONE.key))
     words = request.query_params.get("words", "").strip()
     if len(words) > 80 or "\x00" in words:
         raise Problem("bad_words", "Choose up to 80 characters to find in calls.")
@@ -31,6 +73,8 @@ async def show(request: Request) -> JSONResponse:
     async with _open(request) as conn:
         if not await day.available(conn):
             raise Problem("not_migrated", "Set up the viewer tables for daily summaries.", 503)
+        if zone != day.ZONE:
+            return await _local(conn, chosen, words, zone)
         if chosen is None:
             [(latest,)] = await (
                 await conn.execute("""SELECT coalesce((SELECT max(day) FROM viewer_derived.day_page),

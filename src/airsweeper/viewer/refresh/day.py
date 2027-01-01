@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, timedelta
 from typing import Any, LiteralString
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -11,7 +11,7 @@ from psycopg import AsyncConnection, Error
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from airsweeper.viewer import content, files, jobs, refresh, unknown
+from airsweeper.viewer import civil, content, files, jobs, refresh, unknown
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.ids import Identity
 from airsweeper.viewer.paging import stamp
@@ -24,10 +24,8 @@ HISTORY = 28
 Row = dict[str, Any]
 
 
-def bounds(day: date) -> tuple[datetime, datetime]:
-    """A fixed civil day for every reader of the link, including both clock changes."""
-    start = datetime.combine(day, time(), ZONE)
-    return start.astimezone(UTC), (start + timedelta(days=1)).astimezone(UTC)
+def bounds(day: date, zone: ZoneInfo = ZONE) -> civil.Span:
+    return civil.bounds(day, zone)
 
 
 # Count even a recording that straddles midnight without an item on one side.
@@ -49,14 +47,15 @@ _SPANS = """WITH source AS (
             (day+1)::timestamp AT TIME ZONE 'Europe/London') END
     FROM days CROSS JOIN source"""
 
-_COUNTS = f"""INSERT INTO viewer_derived.day_count
-    SELECT %(rec)s,(e.t AT TIME ZONE 'Europe/London')::date,e.freq_hz,p.name,min(e.t),max(e.t),
+_ITEM_COUNTS = f"""e.freq_hz,p.name,min(e.t),max(e.t),
         count(*) FILTER (WHERE e.kind='call'),count(*) FILTER (WHERE e.kind='message'),
         count(*) FILTER (WHERE e.kind='signal'),count(*) FILTER (WHERE e.kind='frame'),
         count(*) FILTER (WHERE e.checked='passed' AND EXISTS (
             SELECT FROM radio.position o LEFT JOIN radio.call c ON c.event_id=o.event_id
             WHERE o.event_id=e.id AND NOT {content.ENCRYPTED}))
-    FROM radio.event e LEFT JOIN radio.protocol p ON p.id=e.protocol_id
+    FROM radio.event e LEFT JOIN radio.protocol p ON p.id=e.protocol_id"""
+_COUNTS = f"""INSERT INTO viewer_derived.day_count
+    SELECT %(rec)s,(e.t AT TIME ZONE 'Europe/London')::date,{_ITEM_COUNTS}
     WHERE e.recording_id=(SELECT id FROM radio.recording WHERE uid=%(rec)s)
     GROUP BY 2,3,4"""
 
@@ -193,9 +192,9 @@ _CHANNELS = """WITH activity AS (
 
 _FIRST = """WITH firsts AS (
         SELECT DISTINCT ON (kind,scheme,value) kind,scheme,value,hz,key,recording,t
-        FROM viewer_derived.day_seen a WHERE day=%(day)s AND NOT EXISTS (
+        FROM viewer_derived.day_seen a WHERE {today} AND NOT EXISTS (
             SELECT FROM viewer_derived.day_seen b WHERE b.kind=a.kind AND b.scheme=a.scheme
-                AND b.value=a.value AND b.day<a.day)
+                AND b.value=a.value AND {earlier})
         ORDER BY kind,scheme,value,t,recording),
     numbered AS (
         SELECT *,row_number() OVER (PARTITION BY kind ORDER BY t,scheme,value) AS n,
@@ -203,11 +202,19 @@ _FIRST = """WITH firsts AS (
     SELECT * FROM numbered WHERE n<=6 ORDER BY kind,n"""
 
 
-async def _first(conn: AsyncConnection, args: Row) -> dict[str, Row]:
+async def _first(conn: AsyncConnection, args: Row, *, local: bool) -> dict[str, Row]:
     first: dict[str, Row] = {
         k: {"total": 0, "items": []} for k in ("talkgroup", "device", "protocol", "unknown")
     }
-    for row in await _rows(conn, _FIRST, args):
+    # day_seen keeps each recording's first instant for each subject. The
+    # archive's earliest instant is independent of the worker's zone.
+    query = _FIRST.format(
+        today="a.t>=%(start)s AND a.t<%(end)s AND a.day BETWEEN %(first_day)s AND %(last_day)s"
+        if local
+        else "a.day=%(day)s",
+        earlier="b.day<=a.day AND b.t<a.t" if local else "b.day<a.day",
+    )
+    for row in await _rows(conn, query, args):
         part = first[row["kind"]]
         part["total"] = row["total"]
         item = {"t": stamp(row["t"]), "hz": row["hz"]}
@@ -267,10 +274,10 @@ async def regroup(db: Database) -> None:
 
 
 async def conversations(
-    conn: AsyncConnection, day: date, words: str = ""
+    conn: AsyncConnection, day: date, words: str = "", *, zone: ZoneInfo = ZONE
 ) -> tuple[list[Row], str | None]:
     """Rank by speakers and time with sound. A word search links to the matching call."""
-    start, end = bounds(day)
+    start, end = bounds(day, zone)
     index = ""
     hit = "true"
     if words:
@@ -321,25 +328,92 @@ async def conversations(
     return found, member_stamp
 
 
-async def _make(conn: AsyncConnection, day: date) -> tuple[Row, str | None] | None:
-    start, end = bounds(day)
-    args = {"day": day, "since": day - timedelta(days=HISTORY), "start": start, "end": end}
-    [page] = await _rows(conn, _TOTAL, args)
+# For a different zone the stored London aggregates cannot be relabelled. Use
+# the same report formulas with contributions cut at the requested midnights.
+_EDGES = """(SELECT * FROM unnest(%(dates)s::date[], %(starts)s::timestamptz[],
+    %(ends)s::timestamptz[]) d(day,lo,hi))"""
+_LOCAL_SPAN = f"""SELECT r.uid AS recording,d.day,
+    CASE WHEN r.rate>0 AND r.centre_hz IS NOT NULL THEN
+        int8range(r.centre_hz-r.rate/2,r.centre_hz+(r.rate+1::bigint)/2) END AS band,
+    CASE WHEN r.seconds>0 THEN tstzrange(greatest(lo,r.start),
+        least(hi,r.start+r.seconds*interval '1 second')) END AS span
+    FROM {_EDGES} d JOIN recording r ON lo<hi AND r.start<hi
+        AND (r.start>=lo OR r.start+r.seconds*interval '1 second'>lo)"""
+_LOCAL_COUNT_COLUMNS = (
+    "(recording,day,hz,protocol,first_t,last_t,calls,messages,signals,frames,positions)"
+)
+_LOCAL_COUNT = f"""SELECT r.uid,(e.t AT TIME ZONE %(zone)s)::date,{_ITEM_COUNTS}
+    JOIN radio.recording r ON r.id=e.recording_id WHERE e.t>=%(count_start)s AND e.t<%(end)s"""
+_LOCAL_COUNT_GROUP = " GROUP BY 1,2,3,4"
+
+
+def _edges(first: date, after: date, zone: ZoneInfo) -> Row:
+    dates = [first + timedelta(days=i) for i in range((after - first).days)]
+    edges = [bounds(date, zone) for date in dates]
+    return {"dates": dates, "starts": [lo for lo, _ in edges], "ends": [hi for _, hi in edges]}
+
+
+async def calendar(conn: AsyncConnection, chosen: date, zone: ZoneInfo) -> list[str]:
+    month = chosen.replace(day=1)
+    after = (month + timedelta(days=32)).replace(day=1)
+    found = await _rows(
+        conn,
+        f"""SELECT day FROM {_EDGES} d WHERE lo<hi AND EXISTS (
+            SELECT FROM recording r WHERE r.start<hi AND
+                (r.start>=lo OR r.start+r.seconds*interval '1 second'>lo)) ORDER BY day""",
+        _edges(month, after, zone),
+    )
+    return [row["day"].isoformat() for row in found]
+
+
+async def _make(
+    conn: AsyncConnection, day: date, *, zone: ZoneInfo = ZONE, words: str = ""
+) -> tuple[Row, str | None] | None:
+    start, end = bounds(day, zone)
+    since = day - timedelta(days=HISTORY)
+    args: Row = {"day": day, "since": since, "start": start, "end": end}
+    local = zone != ZONE
+    if local:
+        args |= _edges(since, day + timedelta(days=1), zone) | {
+            "zone": zone.key,
+            "first_day": start.astimezone(ZONE).date(),
+            "last_day": end.astimezone(ZONE).date(),
+        }
+
+    async def rows(sql: str, *, channel_history: bool = False) -> list[Row]:
+        params = args
+        if local:
+            count_scope = " AND e.kind IN ('call','message','signal')" if channel_history else ""
+            item_counts = _LOCAL_COUNT + count_scope + _LOCAL_COUNT_GROUP
+            params = args | {"count_start": bounds(since, zone)[0] if channel_history else start}
+            tables = []
+            for name, source in (("day_span", _LOCAL_SPAN), ("day_count", item_counts)):
+                if f"viewer_derived.{name}" in sql:
+                    sql = sql.replace(f"viewer_derived.{name}", name)
+                    columns = _LOCAL_COUNT_COLUMNS if name == "day_count" else ""
+                    tables.append(f"{name}{columns} AS ({source})")
+            if tables:
+                sql = f"WITH {', '.join(tables)}" + (
+                    ", " + sql[5:] if sql.startswith("WITH ") else " " + sql
+                )
+        return await _rows(conn, sql, params)
+
+    [page] = await rows(_TOTAL)
     if not page["recordings"]:
         return None
-    [page["counts"]] = await _rows(
-        conn,
+    [page["counts"]] = await rows(
         """SELECT coalesce(sum(calls),0)::bigint AS call,
         coalesce(sum(messages),0)::bigint AS message,coalesce(sum(signals),0)::bigint AS signal,
         coalesce(sum(frames),0)::bigint AS frame,coalesce(sum(positions),0)::bigint AS positions
         FROM viewer_derived.day_count WHERE day=%(day)s""",
-        args,
     )
-    page["bands"] = await _rows(conn, _BANDS, args)
-    page["absent"] = await _rows(conn, _ABSENT, args)
-    page["channels"] = await _rows(conn, _CHANNELS, args)
-    page["first"] = await _first(conn, args)
-    page["conversations"], member_stamp = await conversations(conn, day)
+    page["bands"] = await rows(_BANDS)
+    page["absent"] = await rows(_ABSENT)
+    page["channels"] = await rows(_CHANNELS, channel_history=True)
+    page["first"] = await _first(conn, args, local=local)
+    page["conversations"], member_stamp = await conversations(conn, day, zone=zone)
+    if words:
+        page["matches"], _ = await conversations(conn, day, words, zone=zone)
     page["pictures"] = await _rows(
         conn,
         """SELECT key,replace(recording::text,'-','') AS rec,
@@ -348,12 +422,17 @@ async def _make(conn: AsyncConnection, day: date) -> tuple[Row, str | None] | No
         args,
     )
     extra = _extra_devices("e.t>=%(start)s AND e.t<%(end)s")
+    reports = """SELECT i.scheme,i.value,h.events FROM viewer_derived.party_hour h
+        JOIN viewer_derived.identity i ON i.id=h.identity
+        WHERE role='device' AND hour>=%(start)s AND hour<%(end)s"""
+    if local:
+        # At a part-hour midnight even a single UTC aggregate can straddle the date.
+        reports = """SELECT p.scheme,p.value,1 AS events FROM event e JOIN event_party a ON a.event_id=e.id
+            JOIN party p ON p.id=a.party_id WHERE a.role='device' AND e.t>=%(start)s AND e.t<%(end)s"""
     page["devices"] = await _rows(
         conn,
         f"""WITH reports AS (
-            SELECT i.scheme,i.value,h.events FROM viewer_derived.party_hour h
-            JOIN viewer_derived.identity i ON i.id=h.identity
-            WHERE role='device' AND hour>=%(start)s AND hour<%(end)s
+            {reports}
             UNION ALL SELECT scheme,value,1 FROM ({extra}) extra
         ) SELECT scheme,value,sum(events)::bigint AS reports,count(*) OVER () AS total
         FROM reports GROUP BY scheme,value ORDER BY reports DESC,scheme,value LIMIT 5""",

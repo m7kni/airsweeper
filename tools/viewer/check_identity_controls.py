@@ -2,6 +2,7 @@
 
 from collections import Counter
 from urllib.parse import parse_qs, urlencode, urlsplit
+from zoneinfo import ZoneInfo
 
 from playwright.sync_api import Locator, Page, expect
 
@@ -18,11 +19,11 @@ def activity_controls(page: Page, viewer: Viewer, *, keys: bool) -> None:
     prepare(viewer)
     arrive_radio(viewer, "hourly-example")
     times = viewer.pg.execute(
-        f"SELECT e.t AT TIME ZONE 'UTC' FROM event e WHERE {of('EX-101', 'dmr-radio')} "
-        "AND e.t >= %s AND e.t < %s",
+        f"SELECT e.t FROM event e WHERE {of('EX-101', 'dmr-radio')} AND e.t >= %s AND e.t < %s",
         (START, END),
-    )
-    wanted = Counter((t.weekday(), t.hour) for (t,) in times)
+    ).fetchall()
+    utc = [t.astimezone(ZoneInfo("UTC")) for (t,) in times]
+    wanted = Counter((t.weekday(), t.hour) for t in utc)
     assert len(wanted) > 1, "the invented range must cross several occupied hours"
 
     def press(target: Locator) -> None:
@@ -43,7 +44,10 @@ def activity_controls(page: Page, viewer: Viewer, *, keys: bool) -> None:
     assert sum(wanted.values()) == summary["events"]
 
     page.goto(f"{viewer.url}#/identity?{query}")
-    chart = page.get_by_role("figure", name="Items by weekday and hour (UTC)")
+    local = [t.astimezone(ZoneInfo("Europe/London")) for (t,) in times]
+    wanted = Counter((t.weekday(), t.hour) for t in local)
+    expected = [[wanted[day, hour] for hour in range(24)] for day in range(7)]
+    chart = page.get_by_role("figure", name="Items by weekday and hour (London)")
     expect(chart).to_be_visible()
     press(chart.get_by_text("Show as a table", exact=True))
     assert (

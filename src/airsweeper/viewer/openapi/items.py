@@ -284,6 +284,7 @@ OPERATIONS = {
             "to": T | {"description": "Exclusive end."},
             "marker": MARKER,
             "most": I | {"minimum": 0, "default": 20, "description": "Limit met to at most 1000."},
+            "zone": S | {"default": "UTC", "description": "IANA time zone of the hourly heatmap."},
         },
         description="Use a search marker to count the same list. The full count of met is met_count.",
         responses={"410": response(ref("Error"), description="The list expired. Start again.")},

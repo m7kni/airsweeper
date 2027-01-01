@@ -1,12 +1,14 @@
 import { h, styles } from "../core/dom.js";
 import { mhz, seconds } from "../core/format.js";
 import { table } from "../core/rows.js";
+import { full, zone, zoneLabel } from "../core/time.js";
 
 const title = "Channel and timeslot timeline";
 const ticks = [0, 25, 50, 75, 100];
 const elapsed = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 5 });
 const utc = (ms) => new Date(ms).toISOString();
-const stamp = (ms) => utc(ms).replace("T", " ").replace(/(?:\.000)?Z$/, " UTC");
+const stamp = (ms) => zone() === "UTC"
+  ? utc(ms).replace("T", " ").replace(/(?:\.000)?Z$/, " UTC") : full(ms, undefined, true);
 const clock = (ms) => h("time", { datetime: utc(ms) }, stamp(ms));
 const laneName = ({ freq_hz, slot }) => `${mhz(freq_hz)} · ${slot ? `Slot ${slot}` : "Slot not reported"}`;
 const type = ({ activity }) => activity === "call" ? "Call" : "Grant";
@@ -55,7 +57,7 @@ function mark(event, start, span) {
 function list(events) {
   return h("details", {}, h("summary", {}, "Timeline as a table"), table({
     label: "Timeline events", rows: events, columns: [
-      { label: "Start (UTC)", cell: (event) => clock(event.start) },
+      { label: `Start (${zoneLabel()})`, cell: (event) => clock(event.start) },
       { label: "Channel and slot", cell: laneName },
       { label: "Activity", cell: caption },
       { label: "Length", cell: duration },

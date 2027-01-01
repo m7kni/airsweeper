@@ -9,7 +9,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import embedding, meaning, refresh, speech_status
+from airsweeper.viewer import civil, embedding, meaning, refresh, speech_status
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.api.items import _placeless
 from airsweeper.viewer.api.search import _filter
@@ -180,36 +180,44 @@ async def coverage(request: Request) -> JSONResponse:
 
 
 async def _hourly(request: Request, day: str) -> JSONResponse:
+    zone = civil.read_zone(request.query_params.get("zone", "UTC"))
     try:
         chosen = date.fromisoformat(day)
         if chosen.isoformat() != day:
             raise ValueError
-    except ValueError as error:
-        raise Problem("bad_day", "Choose a UTC date as YYYY-MM-DD.") from error
+        edges = civil.hours(chosen, zone)
+    except (ValueError, OverflowError) as error:
+        raise Problem("bad_day", "Choose a date as YYYY-MM-DD.") from error
     async with tables(request.app.state.db.read()) as conn:
         status = await counts.status(conn)
         if status["loading"]:
             return JSONResponse({"loading": True})
         if status["summary"]:
-            # The summary is keyed by recording and hour. Read only the selected
-            # day's buckets for each current recording, not the per-item arrays.
-            slices = """SELECT s.hour,s.ready,s.items FROM valid v CROSS JOIN LATERAL (
-                SELECT hour,ready,items FROM viewer_derived.coverage_gap
-                WHERE recording=v.recording AND hour>=%(day)s::timestamptz
-                    AND hour<(%(day)s::date+1)::timestamptz OFFSET 0) s"""
+            # Use the prepared UTC summary for whole hours. Only open its
+            # timestamp arrays when a local edge cuts the UTC bucket in two.
+            slices = """SELECT b.lo,b.hi,s.ready,CASE WHEN s.hour>=b.lo
+                AND s.hour+interval '1 hour'<=b.hi THEN s.items ELSE (
+                    SELECT count(*) FROM unnest(s.times) t WHERE t>=b.lo AND t<b.hi) END AS items
+                FROM valid v CROSS JOIN LATERAL (
+                    SELECT hour,ready,items,times FROM viewer_derived.coverage_gap
+                    WHERE recording=v.recording AND hour>=date_trunc('hour',%(start)s,'UTC')
+                        AND hour<%(end)s OFFSET 0) s
+                JOIN bins b ON s.hour<b.hi AND s.hour+interval '1 hour'>b.lo"""
         else:
-            slices = f"""SELECT date_trunc('hour',e.t) AS hour,{counts.TEXT} AS ready,count(*) AS items
-                {counts.JOIN} WHERE e.kind IN ('message','call') AND e.t>=%(day)s::timestamptz
-                    AND e.t<(%(day)s::date+1)::timestamptz GROUP BY 1,2"""
+            slices = f"""SELECT b.lo,b.hi,{counts.TEXT} AS ready,count(*) AS items
+                {counts.JOIN} JOIN bins b ON e.t>=b.lo AND e.t<b.hi
+                WHERE e.kind IN ('message','call') AND e.t>=%(start)s AND e.t<%(end)s GROUP BY 1,2,3"""
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                f"""{await counts.current(conn)}, slices AS ({slices})
-                SELECT to_char(hour,'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS start,
-                    to_char(hour+interval '1 hour','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS end,
+                f"""{await counts.current(conn)}, bins AS (
+                    SELECT * FROM unnest(%(lo)s::timestamptz[],%(hi)s::timestamptz[]) b(lo,hi)
+                ), slices AS ({slices})
+                SELECT to_char(lo AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS start,
+                    to_char(hi AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS end,
                     coalesce(sum(items) FILTER(WHERE ready),0)::bigint ready,
                     coalesce(sum(items) FILTER(WHERE NOT ready),0)::bigint unready
-                FROM slices GROUP BY hour ORDER BY hour""".encode(),
-                {"day": chosen},
+                FROM slices WHERE items>0 GROUP BY lo,hi ORDER BY lo""".encode(),
+                {"lo": edges[:-1], "hi": edges[1:], "start": edges[0], "end": edges[-1]},
             )
             return JSONResponse({"rows": await cur.fetchall()})
 

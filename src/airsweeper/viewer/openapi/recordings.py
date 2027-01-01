@@ -493,9 +493,9 @@ OPERATIONS = {
             obj(possible=I, ready=I),
             obj(rows=arr(obj(start=T, end=T, ready=I, unready=I))),
         ),
-        query={**_PERIOD, "day": _DAY},
-        description="Counts cover [from, to). Supply a UTC day instead for a breakdown by hour. "
-        "Try again if the summary is loading.",
+        query={**_PERIOD, "day": _DAY, "zone": S | {"default": "UTC"}},
+        description="Counts cover [from, to). Supply a day and optional IANA zone instead for a "
+        "breakdown by local hour, with UTC edges. Try again if the summary is loading.",
     ),
     "POST /meaning/settings": op(
         obj(),
