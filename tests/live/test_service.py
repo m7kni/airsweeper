@@ -145,6 +145,22 @@ def test_live_gain_choices(bench: Bench) -> None:
     assert bench.radio("a")["gain"] == 10
 
 
+def test_live_airspy_bias_is_specific_to_each_radio(bench: Bench) -> None:
+    path = bench.folder.config
+    settings = path.read_text().replace('driver = "synthetic"', 'driver = "airspy"')
+    path.write_text(settings.replace('label = "a"', 'label = "a"\nbias_t = false'))
+    bench.start()
+    chains = {}
+    for label in ("a", "b"):
+        bench.tune(label, VOICE_HZ)
+        name = bench.begin(label, 1)
+        assert bench.ended(name)["state"] == "complete"
+        meta = read_meta(bench.folder.recordings / f"{name}.sigmf-meta")
+        assert meta.gain == 0.0
+        chains[label] = meta.rf_chain
+    assert chains == {"a": {"bias_t": False}, "b": None}, "missing or misplaced Airspy bias setting"
+
+
 def test_tuning_that_would_spoil_a_recording_is_refused(bench: Bench) -> None:
     bench.start()
     before = bench.tune("a", VOICE_HZ)

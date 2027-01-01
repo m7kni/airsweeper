@@ -311,13 +311,17 @@ class Session:
 
     def _facts(self) -> dict[str, Any]:
         usable = round(self.info.usable_hz(self.tuning["rate_hz"]))
-        return self.tuning | {
+        facts = self.tuning | {
             "usable_hz": usable,
             "format": self.info.format,
             "full_scale": self.info.full_scale,
             "second": self.second,
             "vfo": bool(self.bank),
         }
+        # Like a scheduled Airspy capture, report the explicit setting, not a readback.
+        if self.radio.driver == "airspy" and self.radio.bias_t is False:
+            facts["bias_t"] = False
+        return facts
 
     def record(self, order: dict[str, Any]) -> dict[str, Any]:
         if self.files:
