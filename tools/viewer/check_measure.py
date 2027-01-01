@@ -51,6 +51,41 @@ def _input(page: Page, viewer: Viewer, name: str, value: int | str) -> None:
     expect(target).to_have_value(str(value))
 
 
+def _direct_picker(page: Page, viewer: Viewer, rec: str, keyboard: bool) -> None:
+    screen = "Measure" if keyboard else "Compare"
+    page.goto(f"{viewer.url}#/home")
+    page.keyboard.press("ControlOrMeta+k")
+    expect(page.get_by_role("searchbox", name="Find a command")).to_be_focused()
+    page.keyboard.type(screen)
+    expect(page.get_by_role("link", name=screen, exact=True)).to_be_visible()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("heading", name="Choose retained clips")).to_be_visible()
+    for side, clip_number in (("A", 1),) if keyboard else (("A", 1), ("B", 2)):
+        group = page.get_by_role("group", name=f"Choose signal {side}")
+        recording = group.get_by_role("combobox", name="Recording")
+        expect(recording.locator(f'option[value="{rec}"]')).to_have_count(1)
+        position = recording.locator("option").evaluate_all(
+            "(options, rec) => options.findIndex(option => option.value === rec)", rec
+        )
+        viewer.tab_to(page, recording)
+        page.keyboard.press("Home")
+        for _ in range(position):
+            page.keyboard.press("ArrowDown")
+        page.keyboard.press("Enter")
+        clips = group.get_by_role("combobox", name="Retained clip")
+        expect(clips.locator("option")).to_have_count(4)
+        viewer.tab_to(page, clips)
+        for _ in range(clip_number):
+            page.keyboard.press("ArrowDown")
+        page.keyboard.press("Enter")
+    viewer.tab_to(page, page.get_by_role("button", name=f"{screen} selected clips"))
+    page.keyboard.press("Enter")
+    for side, start in (("A", FIRST),) if keyboard else (("A", FIRST), ("B", 25 * RATE)):
+        expect(
+            page.get_by_role("region", name=f"Signal {side}").get_by_label("Start sample")
+        ).to_have_value(str(start))
+
+
 def _keys(page: Page, viewer: Viewer, rec: str, key: str) -> None:
     page.goto(f"{viewer.url}#/workbench?key={key}&recording={rec}&first={FIRST}&samples=1920")
     target = page.get_by_role("link", name="Measure this range")
@@ -301,6 +336,7 @@ def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
             links = []
 
             def first(other: Page, env: Viewer) -> None:
+                _direct_picker(other, env, rec, keyboard)
                 if keyboard:
                     key = bench.keys[f"{CENTRE} 30"]
                     other.goto(f"{env.url}#/measure?key={key}&recording={rec}")

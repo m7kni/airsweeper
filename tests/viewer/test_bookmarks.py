@@ -137,6 +137,9 @@ def test_bookmark_after_reprocessing(bench: Bench) -> None:
         "locks": {"time": True, "span": True, "width": False, "contrast": True},
     }
     path = "/api/v1/bookmarks"
+    empty = client.get(path)
+    assert empty.status_code == 200, f"listing bookmarks returned {empty.status_code}"
+    assert empty.json() == {"bookmarks": [], "after": None}
     assert (
         client.post(path, json={**value, "locks": {**value["locks"], "span": 1}}).status_code == 400
     )
@@ -158,6 +161,24 @@ def test_bookmark_after_reprocessing(bench: Bench) -> None:
     public = saved.json()["id"]
     url = f"{path}/{public}"
     assert client.get(url).json() == value
+    single = client.post(path, json={**value, "views": [span], "note": "Another window"})
+    assert single.status_code == 200, single.text
+    listing = client.get(path, params={"limit": 1}).json()
+    [latest] = listing["bookmarks"]
+    assert latest["id"] == single.json()["id"]
+    assert latest["note"] == "Another window"
+    assert latest["frequencies_hz"] == [CENTRE]
+    assert listing["after"]
+    rest = client.get(path, params={"limit": 1, "after": listing["after"]}).json()
+    [previous] = rest["bookmarks"]
+    assert previous == {
+        "id": public,
+        "note": value["note"],
+        "frequencies_hz": [CENTRE, CENTRE],
+        "at": previous["at"],
+    }
+    assert previous["at"] <= latest["at"] and rest["after"] is None
+    assert client.get(path, params={"after": "not-a-cursor"}).status_code == 400
     bench.load(message(20.05), version="2")
     bench.world.run(items.relink)
     moved = bench.keys[f"{CENTRE} 20"]
