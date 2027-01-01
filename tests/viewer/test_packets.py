@@ -170,3 +170,30 @@ def test_packet_summary_and_extra_filters(world: World) -> None:
     assert ask(client, True, snr_min="19")["count"] == 1
     assert client.get("/api/v1/packets", params={"snr_min": "nan"}).status_code == 400
     assert client.get("/api/v1/packets", params={"field.bad name": "1"}).status_code == 400
+
+
+def test_zero_minimum_snr_filters_count_and_binds_cursor(world: World) -> None:
+    rec = data.Recording("packet-snr-zero", "EX-Snr", data.EMPTY_HOUR, data.SENSOR)
+    rec.heard("ax25", 1, snr_db=-3, decoded={"address": "EX-Below"})
+    rec.heard("ax25", 2, decoded={"address": "EX-Missing"})
+    rec.heard("ax25", 3, snr_db=0, decoded={"address": "EX-Zero"})
+    for index in range(60):
+        rec.heard("ax25", 4, snr_db=5, event_index=index, decoded={"address": f"EX-Pos-{index}"})
+    load(world, rec)
+    client = world.browser()
+
+    assert ask(client, True, type="ax25", snr_min="0") == {"count": 61, "complete": True}
+    first = ask(client, type="ax25", snr_min="0")
+    assert len(first["items"]) == 60 and first["after"]
+    second = ask(client, type="ax25", snr_min="0", after=first["after"])
+    rows = first["items"] + second["items"]
+    assert len(rows) == 61 and second["after"] is None
+    assert {row["address"] for row in rows} == {"EX-Zero", *(f"EX-Pos-{i}" for i in range(60))}
+    assert all(row["snr_db"] >= 0 for row in rows)
+
+    for changed in ({}, {"snr_min": "1"}):
+        reply = client.get(
+            "/api/v1/packets",
+            params={"type": "ax25", "after": first["after"], **changed},
+        )
+        assert reply.status_code == 410, "Newest-first cursor ignored a changed zero SNR filter"
