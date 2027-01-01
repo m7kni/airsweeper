@@ -132,6 +132,12 @@ _EXTRA: dict[str, tuple[str, ...]] = {
     "umts": _names("psc"),
     "dab": _names("eid ensemble_label"),
     **dict.fromkeys(("dvb-t", "dvbt-tps"), _DVBT),
+    **dict.fromkeys(
+        ("dvb-t2", "dvbt2-l1"),
+        _names(
+            "facts.cell_id facts.network_id facts.t2_system_id facts.fft facts.guard facts.bandwidth_mhz facts.extended_carriers"
+        ),
+    ),
     "rds": _names("pi ps pty station af_khz"),
     # Some harvest readers put their observations under a scan type, not their listen mode.
     "gen2": _names("facts.queries"),

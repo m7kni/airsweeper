@@ -4,12 +4,13 @@ from dataclasses import asdict
 
 import numpy as np
 
-from airsweeper import dvbt, gen2, keying
+from airsweeper import dvbt, dvbt2_l1, gen2, keying
 from airsweeper.channel import Channel
 
 from . import events
 
-MODULES = {"dvbt-tps": dvbt, "gen2-query": gen2, "carrier-keying": keying}
+MODULES = {"dvbt-tps": dvbt, "dvbt2-l1": dvbt2_l1, "gen2-query": gen2, "carrier-keying": keying}
+BROADCAST = {"dvbt-tps": "dvb-t", "dvbt2-l1": "dvb-t2"}
 
 
 class KeyHistory:
@@ -48,6 +49,11 @@ def measure(name: str, channel: Channel, history: KeyHistory | None) -> tuple[di
         levels = history.append(channel)
         slow = keying.read(levels, 1000, slow=True)
         return {"fast": asdict(fast), "slow": asdict(slow), "slow_window_ms": len(levels)}, 0
+    if name == "dvbt2-l1":
+        if rate < dvbt2_l1.MIN_RATE:
+            return {"insufficient_rate": True}, 0
+        result = dvbt2_l1.search(channel.iq, rate)
+        return ({**asdict(result), "blocks": 1}, 1) if result else ({"blocks": 0}, 0)
     if name != "dvbt-tps":
         raise ValueError("unknown signalling reader")
     if rate < 8_000_000:
@@ -62,7 +68,7 @@ def observation(
     meta, channel: Channel, name: str, history: KeyHistory | None
 ) -> tuple[events.Event, int]:
     facts, count = measure(name, channel, history)
-    kind = {"gen2-query": "gen2", "dvbt-tps": "dvb-t"}[name] if count else "unknown"
+    kind = ({"gen2-query": "gen2"} | BROADCAST)[name] if count else "unknown"
     item = events.stamp(meta, channel, kind, name)
     item.update(
         timing="window",
@@ -77,6 +83,6 @@ def observation(
         peak_db=channel.candidate.peak_db,
         rate_hz=channel.rate_hz,
     )
-    if name == "dvbt-tps":
+    if name in BROADCAST:
         item["metadata_only"] = True
     return ("observations", item), count

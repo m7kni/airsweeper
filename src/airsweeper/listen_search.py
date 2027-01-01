@@ -150,6 +150,18 @@ def _broadcast_check(protocol, fields):
         if type(blocks) is int and blocks > 0:
             return "DVB-T TPS BCH"
     if (
+        protocol == "dvb-t2"
+        and reader == "dvbt2-l1"
+        and fields.get("classification") == "checked"
+        and type(facts.get("blocks")) is int
+        and facts["blocks"] == 1
+        and all(
+            type(facts.get(key)) is int and 0 <= facts[key] <= 65535
+            for key in ("cell_id", "network_id", "t2_system_id")
+        )
+    ):
+        return "DVB-T2 L1-pre CRC, BCH and LDPC"
+    if (
         protocol in ("lte", "nr")
         and reader == "metadata-" + protocol
         and fields.get("classification") == "broadcast"

@@ -70,6 +70,36 @@ def test_ais_harvest_inputs_are_scoped_to_the_reader():
     assert decode.reader_context("packet-ais").owns_overlap
 
 
+@pytest.mark.parametrize(
+    ("mode", "module", "field"),
+    [("navtex", "listen_navtex", "b1_station"), ("mains-energy", "listen_mains", "frequency_hz")],
+)
+def test_seaenergy_packet_registration(capsys, mode, module, field):
+    assert cli.main(["listen", "modes"]) == 0
+    assert capsys.readouterr().out.split().count(mode) == 1
+    assert readers.BY_TYPE[mode] == ("packet-" + mode,)
+    assert listen_readers.PACKET_READERS[mode] == module
+    assert decode.reader_version("packet-" + mode) == listen_readers.reader(mode).VERSION
+    assert decode.reader_context("packet-" + mode).owns_overlap
+    assert mode in devices._PACKET_TYPES and field in fields.NAMED[mode]
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    ("reader", "paths"),
+    [
+        ("packet-navtex", {"listen_navtex.py", "detectors/navtex.py", "detectors/hdlc.py"}),
+        ("packet-mains-energy", {"listen_mains.py", "detectors/mains.py"}),
+        ("dvbt2-l1", {"harvest/signalling.py", "dvbt2_l1.py", "dvbt2_p1.py", "dvbt2_fec.py"}),
+    ],
+)
+def test_seaenergy_reader_fingerprints_include_helpers(reader, paths):
+    assert paths <= decode.reader_inputs(reader, paths)
+    assert not paths & decode.reader_inputs("observe", paths)
+    assert reader in decode.EXTRA
+    assert "dvbt2-l1" in readers.selection(False)["dvb-t2"]
+
+
 def test_discovery_advertises_only_available_declarations():
     # Discovery runs at import. Start clean so the invented modes cannot leak to other tests.
     program = """

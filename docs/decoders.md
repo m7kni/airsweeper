@@ -106,6 +106,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | LJ1200 beacon and reply signalling | `lj1200` | `packet-lj1200` | Built-in FSK and BCH checks | None | Built in | Checked frame fields | Real and synthetic |
 | M17 data | `m17-data` | `listen-m17-data` | Built-in setup and packet checks | None | Built in | Checked setup, messages and positions; no speech | Synthetic |
 | MPT 1327 control channel | `mpt` | `mpt` | Built-in sync and word check | None | Built in | System, access and assignment fields; no speech | Synthetic |
+| NAVTEX maritime bulletins | `navtex` | `packet-navtex` | Built-in SITOR-B time diversity and complete bulletin envelope checks | None | Built in | Station, subject, serial and bulletin text only with data retention enabled | Synthetic |
 | NXDN control and link data | `nxdn-data` | `listen-nxdn-data` | Built-in checked control and link fields | None | Built in | Signalling; no speech | Synthetic |
 | Project 25 signalling | `p25-data` | `listen-p25-data` | Built-in checked signalling blocks | None | Built in | Control, link and grant fields; no speech | Synthetic |
 | POCSAG paging | `pocsag` | `packet-pocsag` | Built-in discriminator, BCH and parity | None | Built in | Checked pages and timing | Real and synthetic |
@@ -302,6 +303,12 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Universal Access Transceiver flight broadcasts | `uat` (2500 kS/s) | `packet-uat` | Built-in Reed-Solomon and frame checks | None | Built in | Checked frame fields and positions | Synthetic |
 
+### Mains
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| myenergi mains energy link | `mains-energy` (500 kS/s) | `packet-mains-energy` | Built-in FSK framing and CRC-16 | None | Built in | Checked RF frames and documented voltage, frequency and short Eddi identity; no CT layout inferred | Synthetic |
+
 ### Home
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
@@ -383,6 +390,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | DSC on medium and short wave | None | `dsc-mf` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | DSC on VHF | None | `dsc-vhf` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | DTMF tones | None | `dtmf` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
+| DVB-T2 L1 signalling | None | `dvbt2-l1` | Built-in P1 and L1 checks (CRC, BCH and LDPC) | None | Built in | Transmission and checked physical layer pipe parameters; no programmes or retained IQ | Synthetic |
 | ERMES pager | None | `ermes` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Repeated 76.8 kbaud FSK header | None | `fast-pair` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | FLEX pager | None | `flex` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |

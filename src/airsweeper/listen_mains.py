@@ -19,6 +19,9 @@ NAME = "listen_mains"
 VERSION = 1
 MODES = ("mains-energy",)
 CHECK = "myenergi CRC-16"
+MIN_RATE = 200_000
+LOOKAHEAD_S = 0.01
+SEAM_S = 0.001
 
 
 def _fields(frame: bytes) -> dict:
@@ -53,9 +56,10 @@ def read(
     mode: str,
     *,
     context: Context | None = None,
+    retain: bool = True,
 ) -> Iterator[tuple[float, str, dict]]:
     """Read one tuned cut. Pass the original recording context when processing windows."""
-    if mode not in MODES or rate < 200_000:
+    if mode not in MODES or rate < MIN_RATE:
         return
     certainty, attempts = mains._budget(context or Context(0, rate, iq.size / rate))
     if certainty != Certainty.DECODED:
@@ -63,7 +67,9 @@ def read(
     # Avoid allocating a resampled copy of the whole recording. A frame is
     # under 8 ms; own each start in one second and look ahead by 10 ms.
     for start in range(0, iq.size, rate):
-        cut = iq[start : start + rate + rate // 100]
+        cut = iq[start : start + rate + round(rate * LOOKAHEAD_S)]
         for delay, frame in mains._frames(cut, rate, set(), attempts):
             if delay < 1 and frame[0] in mains._TYPES:
-                yield start / rate + delay, CHECK, _fields(frame)
+                item = _fields(frame) if retain else {}
+                item["duration_s"] = (len(mains._PREFIX) + 8 * (len(frame) + 2)) / mains.BAUD
+                yield start / rate + delay, CHECK, item

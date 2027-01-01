@@ -17,6 +17,7 @@ from airsweeper import dvbt2_fec, dvbt2_p1
 
 # Table 65, elementary rate in Hz. The RF input may have a different rate.
 _RATES = {1.7: 131e6 / 71, 5: 40e6 / 7, 6: 48e6 / 7, 7: 8e6, 8: 64e6 / 7, 10: 80e6 / 7}
+MIN_RATE = int(np.ceil(0.85 * _RATES[1.7]))
 # Table 22, in encoded order.
 _GUARDS = ((1, 32), (1, 16), (1, 8), (1, 4), (1, 128), (19, 128), (19, 256))
 # Table 66, normal positive outer carrier and extra carriers per side.

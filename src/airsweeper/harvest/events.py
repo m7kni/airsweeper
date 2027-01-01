@@ -17,7 +17,9 @@ from pathlib import Path
 
 import numpy as np
 
+from airsweeper import listen_mains, listen_navtex
 from airsweeper.channel import Channel, percentile
+from airsweeper.detectors.base import Context
 from airsweeper.listen import fragments, periodicity
 from airsweeper.listen.decoder import Decoder
 from airsweeper.listen_devices import DEVICES, PACKET_LEAD_DIVISOR, PACKET_LOOKAHEAD
@@ -274,13 +276,30 @@ class DmrJoin:
         return checkpoint.capture(channel, key, run, extra=extra)
 
 
-LONG_PACKET_LOOKAHEAD = {
+LONG_PACKET_LOOKAHEAD: dict[str, float] = {
     "packet-" + mode: PACKET_LOOKAHEAD[DEVICES[mode][0]] for mode in ("lora", "sigfox")
 }
 # M.493 phasing and up to 40 symbol pairs at 1,200 or 100 baud.
 LONG_PACKET_LOOKAHEAD.update({"packet-dsc-vhf": 1, "packet-dsc-mf": 10, "packet-si443x": 6})
 # A maximally stuffed AIS packet finishes within 150 ms of its opening flag.
 LONG_PACKET_LOOKAHEAD["packet-ais"] = 1
+LONG_PACKET_LOOKAHEAD.update(
+    {
+        "packet-navtex": listen_navtex.MAX_SECONDS,
+        "packet-mains-energy": listen_mains.LOOKAHEAD_S,
+    }
+)
+_PACKET_SEAMS = {
+    "packet-navtex": listen_navtex.SEAM_S,
+    "packet-mains-energy": listen_mains.SEAM_S,
+}
+
+
+def _seam_packets(meta, iq, rate, decoder, retain, owned=None):
+    if decoder == "packet-navtex":
+        return listen_navtex.read(iq, rate, "navtex", retain=retain, owned=owned)
+    context = Context(meta.centre_hz, meta.rate_hz, meta.seconds)
+    return listen_mains.read(iq, rate, "mains-energy", context=context, retain=retain)
 
 
 class LongPacketJoin:
@@ -294,6 +313,8 @@ class LongPacketJoin:
         self.tail = self.prefix = np.empty(0, np.complex64)
         self.recent: list[tuple[int, int, tuple[str, int, str]]] = []
         self.recent_si443x: list[tuple[int, tuple[object, ...]]] = []
+        self.contiguous = False
+        self.seam_onsets: list[int] = []
 
     def feed(self, channel: Channel) -> None:
         rate = channel.rate_hz
@@ -303,12 +324,14 @@ class LongPacketJoin:
         overlap = self.stop - first
         self.owned = 0
         self.prefix = self.tail[:0]
-        if rate == self.rate and self.first < first and 0 <= overlap < size:
+        self.contiguous = rate == self.rate and self.first < first and 0 <= overlap < size
+        if self.contiguous:
             self.owned = overlap
             self.prefix = self.tail[: max(0, self.tail.size - overlap)]
         else:
             self.recent.clear()
             self.recent_si443x.clear()
+            self.seam_onsets.clear()
         self.rate, self.first, self.stop = rate, first, first + size
         self.owned_since = start + self.owned / rate
         # Normally the bank supplies enough lead. At a minute boundary it
@@ -326,8 +349,15 @@ class LongPacketJoin:
         si443x = decoder == "packet-si443x"
         rate = channel.rate_hz
         size = channel.iq.size
-        end = size + rate * LONG_PACKET_LOOKAHEAD[decoder]
+        end = size + round(rate * LONG_PACKET_LOOKAHEAD[decoder])
         right = channel.iq[:0] if extra is None else extra.iq[size:end]
+        seam = _PACKET_SEAMS.get(decoder, 0.0)
+        earliest = self.owned
+        if seam and self.contiguous:
+            # Resampling and symbol timing may place one checked onset on
+            # opposite sides of the cut. Allow a short second chance only
+            # with contiguous input; reconcile using timing, not content.
+            earliest = max(-self.prefix.size, earliest - round(rate * seam))
 
         def run():
             iq = channel.iq
@@ -339,7 +369,10 @@ class LongPacketJoin:
             # LoRa can reject other cuts' onsets before searching every chirp rate.
             owned = (self.prefix.size + self.owned, self.prefix.size + size)
             counts = None
-            if decoder in ("packet-dsc-vhf", "packet-dsc-mf", "packet-ffsk-3b28"):
+            if seam:
+                first = self.prefix.size + earliest
+                rows = _seam_packets(meta, iq, rate, decoder, retain, (first, owned[1]))
+            elif decoder in ("packet-dsc-vhf", "packet-dsc-mf", "packet-ffsk-3b28"):
                 # Assign failed calls by onset too, before discarding their rows.
                 rows, counts = listen_fields.packets_with_checks(iq, rate, decoder[7:], owned=owned)
             else:
@@ -348,7 +381,7 @@ class LongPacketJoin:
                 )
             for delay, check, fields in rows:
                 at = round(delay * rate) - self.prefix.size
-                if self.owned <= at < size:
+                if earliest <= at < size:
                     raw.append((at / rate, check, fields))
             return packet_events(meta, channel, decoder, retain or sigfox or si443x, raw), counts
 
@@ -358,6 +391,8 @@ class LongPacketJoin:
             else None
         )
         key = ("packet", decoder, retain, self.owned, guard)
+        if seam:
+            key = (*key, earliest, meta.rate_hz, meta.samples)
         if (sigfox or si443x) and not retain:
             # Rebuild seam state without writing private frame fields to the journal.
             out, counts = run()
@@ -369,6 +404,19 @@ class LongPacketJoin:
         elif si443x:
             stop = round(channel.times[-1].stop * meta.rate_hz)
             out = self.si443x_seam(out, stop, meta.rate_hz, retain)
+        elif seam:
+            stop = round(channel.times[-1].stop * meta.rate_hz)
+            margin = max(1, round(seam * meta.rate_hz))
+            out = [
+                event
+                for event in out
+                if not any(
+                    abs(event[1]["sample_offset"] - old) <= margin for old in self.seam_onsets
+                )
+            ]
+            self.seam_onsets = [
+                item["sample_offset"] for _, item in out if item["sample_offset"] >= stop - margin
+            ]
         return out, counts
 
     def si443x_seam(self, out: list[Event], stop: int, rate: int, retain: bool) -> list[Event]:
@@ -471,6 +519,8 @@ def _packets(
             raw = read(samples, target, mode)
         else:
             raw = read(samples, target, mode, history=history, origin=channel.times[0].start)
+    elif decoder in _PACKET_SEAMS:
+        raw = _seam_packets(meta, channel.iq, channel.rate_hz, decoder, retain)
     elif mode == "iridium":
         raw = listen_fields.packets(
             channel.iq, channel.rate_hz, mode, centre=channel.candidate.centre_hz
