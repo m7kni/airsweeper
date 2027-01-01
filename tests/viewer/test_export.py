@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import gc
 import io
 import json
 import os
 import re
 import time
+import tracemalloc
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -545,6 +547,95 @@ def test_an_item_that_goes_does_not_hide_one_that_turns_out_encrypted(exports: E
     assert reply.status_code == 200
     assert exports.client.head(f"{address}/file").status_code == 200
     assert exports.client.get(f"{address}/check").status_code == 200
+
+
+def test_csv_redaction_survives_large_padding_on_a_later_download(exports: Exports) -> None:
+    pg = exports.world.pg
+    items = exports.items(
+        "e.kind='message' AND EXISTS(SELECT FROM radio.document d "
+        "WHERE d.event_id=e.id AND d.part='message')"
+    )[:6]
+    assert len(items) == 6
+    # Each cell stays below the default csv field limit; together they remove more than it.
+    chunk = "invented " * 5000
+    pg.execute(
+        "UPDATE radio.document d SET text=%s FROM radio.event e "
+        "WHERE d.event_id=e.id AND d.part='message' AND e.event_key = ANY(%s)",
+        (chunk, [one["key"] for one in items[:4]]),
+    )
+    made = exports.ask(format="csv", items=items)
+    assert exports.claim() == UUID(made["id"])
+    before = table(exports.finish(made))
+    found = exports.show(made)
+    address = found["file"]
+    pg.execute(
+        "UPDATE radio.event SET encrypted=true WHERE event_key = ANY(%s)",
+        ([one["key"] for one in items[:4]],),
+    )
+    first = exports.client.get(address)
+    assert first.status_code == 200, first.text
+    assert len(first.content) == found["bytes"]
+    pg.execute(
+        "UPDATE radio.event SET encrypted=true WHERE event_key = ANY(%s)",
+        ([items[4]["key"]],),
+    )
+    second = exports.client.get(address)
+    assert second.status_code == 200, second.text
+    assert len(second.content) == found["bytes"]
+    after = table(second.text)
+    assert [row["key"] for row in after] == [row["key"] for row in before]
+    original = {row["key"]: row for row in before}
+    changed = {one["key"] for one in items[:5]}
+    for row in after:
+        if row["key"] in changed:
+            assert row["encrypted"] == "true"
+            assert not row["texts.message"]
+            assert not row["raw_hex"]
+    assert chunk not in first.text and chunk not in second.text
+    last = after[-1]
+    assert last["key"] not in changed
+    assert {k: v for k, v in last.items() if k != "tags"} == {
+        k: v for k, v in original[last["key"]].items() if k != "tags"
+    }
+    assert json.loads(last["tags"]) == json.loads(original[last["key"]]["tags"])
+
+
+@pytest.mark.parametrize("format_", ["json", "csv"])
+def test_redaction_padding_stays_bounded(exports: Exports, format_: str) -> None:
+    pg = exports.world.pg
+    items = exports.items(
+        "e.kind='message' AND EXISTS(SELECT FROM radio.document d "
+        "WHERE d.event_id=e.id AND d.part='message')"
+    )[:64]
+    assert len(items) == 64
+    text = "invented " * 6000
+    pg.execute(
+        "UPDATE radio.document d SET text=%s FROM radio.event e "
+        "WHERE d.event_id=e.id AND d.part='message' AND e.event_key = ANY(%s)",
+        (text, [one["key"] for one in items]),
+    )
+    made = exports.ask(format=format_, items=items)
+    assert exports.claim() == UUID(made["id"])
+    exports.finish(made)
+    pg.execute(
+        "UPDATE radio.event SET encrypted=true WHERE event_key = ANY(%s)",
+        ([one["key"] for one in items],),
+    )
+    gc.collect()
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    try:
+        reply = exports.client.get(f"/api/v1/exports/{made['id']}/check")
+    finally:
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+    assert reply.status_code == 200, reply.text
+    removed = len(text) * len(items)
+    assert peak < removed // 2, f"redaction allocated {peak} bytes for {removed} removed"
+    found = exports.show(made)
+    reply = exports.client.get(found["file"])
+    assert reply.status_code == 200 and len(reply.content) == found["bytes"]
+    assert text not in reply.text
 
 
 def test_a_row_without_content_is_no_reason_to_refuse(exports: Exports) -> None:
