@@ -91,8 +91,16 @@ def _shift(page: Page, viewer: Viewer, *, keys: bool) -> None:
     expect(page.get_by_text("00:30:00 BST", exact=False).first).to_be_visible()
 
     visit(page, viewer, "#/home")
-    expect(page.get_by_role("link", name="Daily summary")).to_be_visible()
-    change("UTC")
+    home_ready = page.get_by_role("link", name="Daily summary", exact=True)
+    expect(home_ready).to_be_visible()
+
+    def change_on_home(to: str) -> None:
+        # Reset clears Home while it fetches the latest night in the new zone.
+        # Wait for its replacement view before mounting over it.
+        change(to)
+        expect(home_ready).to_be_visible()
+
+    change_on_home("UTC")
     rows = [{"activity": "call", "t": "2025-07-06T23:30:00.500Z", "freq_hz": 450_000_000}]
     timeline = mount(page, rows)
     instant = timeline.locator("time").first
@@ -100,7 +108,7 @@ def _shift(page: Page, viewer: Viewer, *, keys: bool) -> None:
     pointer = _slice(page)
     expect(pointer).to_contain_text("2025-07-06T23:30:00.000Z")
     expect(pointer).not_to_contain_text("BST")
-    change("Europe/London")
+    change_on_home("Europe/London")
     timeline = mount(page, rows)
     instant = timeline.locator("time").first
     expect(instant).to_contain_text("00:30:00.500 BST")
