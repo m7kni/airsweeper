@@ -81,7 +81,7 @@ def test_seaenergy_packet_registration(capsys, mode, module, field):
     assert listen_readers.PACKET_READERS[mode] == module
     assert decode.reader_version("packet-" + mode) == listen_readers.reader(mode).VERSION
     assert decode.reader_context("packet-" + mode).owns_overlap
-    assert mode in devices._PACKET_TYPES and field in fields.NAMED[mode]
+    assert mode in registration().packet_types and field in fields.NAMED[mode]
     assert capsys.readouterr().out == ""
 
 

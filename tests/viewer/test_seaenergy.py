@@ -77,6 +77,13 @@ def test_seaenergy_harvest_projects_only_checked_fields(world: World):
     """).fetchall() == [("passed", "signal", None, "4660")]
     catch_up(world)
     client = world.browser()
+    response = client.get("/api/v1/packets", params={"check": "passed"})
+    assert response.status_code == 200, response.text
+    packets = response.json()
+    assert {"navtex", "mains-energy"} <= {item["type"] for item in packets["types"]}
+    assert {("navtex", "message"), ("mains-energy", "frame")} <= {
+        (item["type"], item["kind"]) for item in packets["items"]
+    }
     assert _search(client, "type:navtex b1_station:X text:TEST") == [("navtex", "message")]
     # Unlike bulletins and named signals, routine frames need explicit scope.
     mains_query = "type:mains-energy device_type:eddi frequency_hz:49.97"
