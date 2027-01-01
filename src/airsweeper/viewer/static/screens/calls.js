@@ -396,9 +396,10 @@ function render(view, ctx) {
     side.replaceChildren(
       summary,
       times(filters, open),
+      // Keep the identity controls within reach when the docked detail narrows the page.
+      ...people.map((one_) => one_.node),
       channel,
       band(filters, open),
-      ...people.map((one_) => one_.node),
       pick("Status", "field.status", STATUS, filters, open),
       pick("Encrypted", "encrypted", [["", "Any"], ["yes", "Only encrypted"], ["no", "Not encrypted"]], secret ? { encrypted: [secret] } : filters, open),
       ticks("Sound", "has", [["audio", "Has sound"], ["transcript", "Has transcript"]], filters, open),
