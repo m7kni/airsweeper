@@ -15,18 +15,26 @@ export function openResult(control) {
   openItem(resultAddress(control));
 }
 
-const membersOf = new WeakMap();
-const matches = (one, item) => one.key === item.key && (!one.rec || !item.rec || one.rec === item.rec);
+const matches = ({ key, rec }, item) => key === item.key && (!rec || !item.rec || rec === item.rec);
 
 /** A row represents its own destination and may also cover other hearings. */
 export function holdsResult(row, item, control = $("[data-open]", row)) {
-  return Boolean(item && control && (matches(resultAddress(control), item) || membersOf.get(row)?.some((one) => matches(one, item))));
+  if (!item || !control) return false;
+  if (matches(resultAddress(control), item)) return true;
+  const recordings = row.dataset.memberRecordings?.split(" ") || [];
+  return Boolean(row.dataset.keys?.split(" ").some((key, i) => matches({ key, rec: recordings[i] }, item)));
 }
 
 /** Mark a row built after its item has already opened, as on a reload of a direct link. */
 export function resultRow(row, members) {
-  if (members?.length) membersOf.set(row, members);
-  row.classList.toggle("open", holdsResult(row, address().item));
+  const control = $("[data-open]", row);
+  if (members?.length) {
+    // Keep the key tokens available for identifying the group, and pair each with its recording.
+    const all = [resultAddress(control), ...members];
+    row.dataset.keys = all.map(({ key }) => key).join(" ");
+    row.dataset.memberRecordings = all.map(({ rec }) => rec || "").join(" ");
+  }
+  row.classList.toggle("open", holdsResult(row, address().item, control));
   return row;
 }
 
