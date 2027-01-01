@@ -45,10 +45,18 @@ class Element extends EventTarget {
   parent = null;
   open = false;
   style = { setProperty() {} };
-  classList = { add: (...tokens) => {
-    const existing = this.getAttribute("class")?.match(/\S+/g) || [];
-    this.setAttribute("class", [...new Set([...existing, ...tokens])].join(" "));
-  } };
+  classList = {
+    add: (...tokens) => {
+      const existing = this.getAttribute("class")?.match(/\S+/g) || [];
+      this.setAttribute("class", [...new Set([...existing, ...tokens])].join(" "));
+    },
+    toggle: (token, force) => {
+      const existing = this.getAttribute("class")?.match(/\S+/g) || [];
+      const tokens = (force ?? !existing.includes(token))
+        ? [...existing, token] : existing.filter((one) => one !== token);
+      this.setAttribute("class", [...new Set(tokens)].join(" "));
+    },
+  };
   constructor(tag) {
     super();
     this.tag = tag;
@@ -185,7 +193,6 @@ globalThis.ResizeObserver = class {
   disconnect() {}
 };
 Object.defineProperty(globalThis, "localStorage", { value: { getItem: () => null, setItem() {} } });
-globalThis.window = { innerHeight: 800 };
 
 const load = (path) => import(new URL(path, STATIC));
 const { change, link, parse } = await load("core/address.js");
@@ -211,6 +218,8 @@ test("search autocomplete splits transcript_state comma lists and keeps quoted v
   view.append(box);
   document.body.append(view);
   const stop = new AbortController();
+  const previousWindow = globalThis.window;
+  globalThis.window = { innerHeight: 800 };
   completeQuery(box, stop.signal);
   const list = view.querySelectorAll("span").find((el) => el.getAttribute("role") === "listbox");
   const ask = async (text, caret = text.length) => {
@@ -240,6 +249,8 @@ test("search autocomplete splits transcript_state comma lists and keeps quoted v
   } finally {
     stop.abort();
     view.remove();
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
   }
 });
 
