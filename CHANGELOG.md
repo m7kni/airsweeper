@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.8.0](https://github.com/m7kni/airsweeper/compare/v0.7.0...v0.8.0) (2027-01-01)
+
+
+### Features
+
+* **listen:** read checked calling roles and extended FleetSync frames ([#1600](https://github.com/m7kni/airsweeper/issues/1600)) ([d631d2a](https://github.com/m7kni/airsweeper/commit/d631d2a9e67819d874d13903607316e774065970))
+* **listen:** read clear Wize exchange fields from checked meter frames ([#1598](https://github.com/m7kni/airsweeper/issues/1598)) ([362e43d](https://github.com/m7kni/airsweeper/commit/362e43da968c135279b537d4e44d6c121b60b3f9))
+* **listen:** read default-channel Meshtastic and MeshCore records ([#1595](https://github.com/m7kni/airsweeper/issues/1595)) ([c8cf383](https://github.com/m7kni/airsweeper/commit/c8cf383223a40110e5b562a1b7ed5b5076bc933c))
+* **listen:** recover weak public Inmarsat-C signalling ([#1620](https://github.com/m7kni/airsweeper/issues/1620)) ([e364d56](https://github.com/m7kni/airsweeper/commit/e364d56a5c2e24e5bf634a2526d89b6a42af64c6))
+* **listen:** report clear call signalling and checked YSF motion ([#1601](https://github.com/m7kni/airsweeper/issues/1601)) ([9bac433](https://github.com/m7kni/airsweeper/commit/9bac43362155457f8ca69c5289a22c787d3ac5c6))
+* **listen:** report DAB, RDS and Iridium broadcast fields ([#1607](https://github.com/m7kni/airsweeper/issues/1607)) ([6cc4a6d](https://github.com/m7kni/airsweeper/commit/6cc4a6dfe01d04ae9eb475c43f571711db2ec67c))
+* **listen:** retain checked broadcast fields without promoting certainty ([#1596](https://github.com/m7kni/airsweeper/issues/1596)) ([e64d1ad](https://github.com/m7kni/airsweeper/commit/e64d1ad4028e0541ed324e33d82eb60b15ac6f6e))
+* **radio:** require a named receiver for optional antenna power ([#1624](https://github.com/m7kni/airsweeper/issues/1624)) ([f68058a](https://github.com/m7kni/airsweeper/commit/f68058af36941e62d64af3410b1cc963a8a3ba9f))
+* **viewer:** browse identity and channel summaries ([#1529](https://github.com/m7kni/airsweeper/issues/1529)) ([b98f917](https://github.com/m7kni/airsweeper/commit/b98f9177efefc8de17f18dc521ba989bc80dfbc2))
+* **viewer:** fill missing Unknown measurements in bounded batches ([#1597](https://github.com/m7kni/airsweeper/issues/1597)) ([02f0751](https://github.com/m7kni/airsweeper/commit/02f0751a7d806ab77e3f6b2def065073984dba7e))
+* **viewer:** filter Unknown readings and open their details in place ([#1602](https://github.com/m7kni/airsweeper/issues/1602)) ([3d6c595](https://github.com/m7kni/airsweeper/commit/3d6c59560f8f2d531cfbbb078b9bd5d93549fb52))
+* **viewer:** recount speech progress and page through the archive ([#1610](https://github.com/m7kni/airsweeper/issues/1610)) ([b47651e](https://github.com/m7kni/airsweeper/commit/b47651e797505881119647cf710a0ffcb57da2a5))
+* **viewer:** show RF shape measurements and apply reviewed updates as their owners ([#1536](https://github.com/m7kni/airsweeper/issues/1536)) ([c771b8c](https://github.com/m7kni/airsweeper/commit/c771b8ce22eea6d79a4ebf21d929242b44252fbc))
+
+
+### Bug Fixes
+
+* **listen:** follow checked STD-C packets to public warning headers ([#1622](https://github.com/m7kni/airsweeper/issues/1622)) ([4129193](https://github.com/m7kni/airsweeper/commit/41291936356ab30cdda802fcb5b58cf99ab777e5))
+* **listen:** keep checked clear frames and count overlapping cuts once ([#1604](https://github.com/m7kni/airsweeper/issues/1604)) ([45d0e6e](https://github.com/m7kni/airsweeper/commit/45d0e6e7908fb6daf0967b47e4265c35ef13853f))
+* **listen:** read Iridium broadcasts across the recorded band ([#1619](https://github.com/m7kni/airsweeper/issues/1619)) ([fde611d](https://github.com/m7kni/airsweeper/commit/fde611d60051d5040a358eba5d678ce0c8444b43))
+* **speech:** keep the model warm after rejecting unusable text ([#1606](https://github.com/m7kni/airsweeper/issues/1606)) ([243a3e7](https://github.com/m7kni/airsweeper/commit/243a3e75830c3984e98f8af150701725f8723655))
+* **viewer:** count indexed passages using the sender’s digest ([#1616](https://github.com/m7kni/airsweeper/issues/1616)) ([1f238c3](https://github.com/m7kni/airsweeper/commit/1f238c3126353bf80003e34b79ec0448b6209808))
+* **viewer:** narrow daily device lookups and defer retries after a failed rebuild ([#1594](https://github.com/m7kni/airsweeper/issues/1594)) ([33bd5bc](https://github.com/m7kni/airsweeper/commit/33bd5bc6c53cb7103accd130c2b8867f5894415c))
+* **viewer:** suggest smaller batches after a cancelled backfill ([#1605](https://github.com/m7kni/airsweeper/issues/1605)) ([77dafc1](https://github.com/m7kni/airsweeper/commit/77dafc1acf9e7ccb3e8d7b8b624acf161d1124e9))
+
+
+### Documentation
+
+* **listen:** explain which myenergi fields the reader keeps ([#1609](https://github.com/m7kni/airsweeper/issues/1609)) ([e9aa375](https://github.com/m7kni/airsweeper/commit/e9aa375131850a29f6ed2fc1c64dbe6fc5e59780))
+* set decoding retention rules and forbid silent degradation ([#1647](https://github.com/m7kni/airsweeper/issues/1647)) ([b6592d9](https://github.com/m7kni/airsweeper/commit/b6592d9b2d0cd9bbfbce72ded5ca8c0884c12bfa))
+
 ## [0.7.0](https://github.com/m7kni/airsweeper/compare/v0.6.0...v0.7.0) (2027-01-01)
 
 
