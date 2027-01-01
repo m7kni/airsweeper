@@ -782,6 +782,16 @@ test("a click above quiet speech does not turn the speech into silence", async (
   assert.deepEqual(measure(new Float32Array(16000), 8000).gaps, []);
 });
 
+test("short pauses and empty buffers leave no gaps to skip", async () => {
+  const { measure } = await import(new URL("core/player-wave.js", STATIC));
+  const made = new Float32Array(80000).fill(0.5);
+  made.fill(0, 16000, 40000);
+  made.fill(0, 60000, 62000);
+  assert.deepEqual(measure(made, 8000).gaps, [[2.15, 4.85]], "only the long pause is skipped");
+  assert.deepEqual(measure(new Float32Array(80000), 8000).gaps, []);
+  assert.deepEqual(measure(new Float32Array(0), 8000).gaps, []);
+});
+
 test("every screen, section and action loads", async () => {
   for (const folder of ["screens", "panel", "actions"]) {
     const files = readdirSync(new URL(folder, STATIC)).filter((name) => name.endsWith(".js"));
