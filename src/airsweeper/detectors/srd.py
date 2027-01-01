@@ -2012,7 +2012,7 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 16
+    version = 17
     scope: Literal["slice"] = "slice"
     types = (
         *PACKETS,
@@ -2171,9 +2171,12 @@ class SplitShortRange:
             if not 22_000 <= high - low <= 260_000 or second.low_hz - first.high_hz > GAP_HZ:
                 continue
             if any(
-                min(c.high_hz, high) - max(c.low_hz, low) > 0.85 * (high - low) for c in candidates
+                min(c.high_hz, high) - max(c.low_hz, low) > 0.85 * (high - low)
+                and overlap_s(c.spans, first.spans)
+                and overlap_s(c.spans, second.spans)
+                for c in candidates
             ):
-                continue  # the search found it whole as well
+                continue  # the search found it whole, not just in other bursts
             shared = overlap_s(first.spans[:50], second.spans[:50])
             if shared < 0.5 * min(first.on_air_s, second.on_air_s):
                 continue
