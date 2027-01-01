@@ -181,6 +181,24 @@ def test_only_files_without_a_break_are_joined(tmp_path: Path, change: str) -> N
     assert all(len(cut.files) == 1 for cut in cuts)
 
 
+def test_a_link_leads_to_another_folder_unless_there_are_copies(tmp_path: Path) -> None:
+    folder = Folder(tmp_path / "data")
+    (tmp_path / "data").mkdir()
+    made = [tmp_path / name for name in ("one", "two", "copy")]
+    for path in made:
+        _files(path, _reception(2, {}), 1)
+    for path, part in ((made[0], "part1"), (made[1], "part0")):
+        for file in path.glob(f"{part}*"):
+            file.rename(tmp_path / f"{path.name}-{file.name}")
+
+    def read(*paths: Path) -> list[list[str]]:
+        cuts = [cut for cut, _ in find(folder, paths, [HZ], None, None, channel_rate=RATE)]
+        return sorted([file.data.parent.name for file in cut.files] for cut in cuts)
+
+    assert read(*made[:2]) == [["one", "two"]]
+    assert read(*made) == [["copy", "copy"], ["one"], ["two"]]
+
+
 def test_linked_samples_equal_one_recording(tmp_path: Path) -> None:
     iq = _reception(4, {2: b"cross"})
     parts, whole = Folder(tmp_path / "parts"), Folder(tmp_path / "whole")

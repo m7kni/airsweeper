@@ -293,17 +293,20 @@ def _streams(
     channel_rate is what the reader holds in memory: 0 for the whole band, None to keep files apart.
     """
     ordered = list(cuts)
-    following = {
-        (cut.data.parent, cut.follows): cut
-        for cut in ordered
-        if cut.follows and channel_rate is not None
-    }
+    following: dict[str, list[Cut]] = {}
+    for cut in ordered:
+        if cut.follows and channel_rate is not None:
+            following.setdefault(cut.follows, []).append(cut)
 
     def after(cut: Cut) -> Cut | None:
-        new = following.get((cut.data.parent, cut.name)) if cut.name else None
+        found = following.get(cut.name, []) if cut.name else []
+        # Each RSPduo pair has a folder of its own. With copies about, stay in the same folder.
+        found = [new for new in found if new.data.parent == cut.data.parent] or found
+        if len(found) != 1:
+            return None
+        (new,) = found
         if (
-            new is None
-            or cut.stop is None
+            cut.stop is None
             or new.stop is None
             or (new.rate, new.centre, new.width, new.receiver)
             != (cut.rate, cut.centre, cut.width, cut.receiver)
