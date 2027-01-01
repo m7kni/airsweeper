@@ -346,11 +346,20 @@ async def _run(pg, store, args, progress):
             # Alternate models while choosing the sample. Run them serially on the card.
             chosen = [job for pair in zip_longest(*batches) for job in pair if job][: args.check]
             batches = [[j for j in chosen if j.model == m] for m in models]
+        scheduled = list(zip(backends, batches, strict=True))
+        if not args.check and len(backends) > 1:
+            # On Intel both models share a card. Read fresh calls for both before
+            # using the rest of this batch on the historical backlog.
+            scheduled = [
+                (backend, [job for job in jobs if job.historical == historical])
+                for historical in (False, True)
+                for backend, jobs in scheduled
+            ]
         reports = {}
-        for backend, jobs in zip(backends, batches, strict=True):
+        for backend, jobs in scheduled:
             if jobs:
-                reports[backend.model] = Counter()
-                await _batch(pg, backend, jobs, reports[backend.model], args, progress)
+                report = reports.setdefault(backend.model, Counter())
+                await _batch(pg, backend, jobs, report, args, progress)
         if args.check:
             print(json.dumps(reports), flush=True)
             if sum(r["compared"] for r in reports.values()) != args.check:

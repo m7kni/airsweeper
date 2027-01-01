@@ -11,12 +11,13 @@ from airsweeper.listen.speech_backend import MAX_ATTEMPTS, PERMANENT
 from airsweeper.listen_automatic import Automatic
 from airsweeper.listen_cohere import MODELS
 from airsweeper.viewer import content
-from airsweeper.viewer.files import AUDIBLE
+from airsweeper.viewer.files import ANALOGUE, AUDIBLE
 
 _AIR = ("airband-am", "military-am")
 _PARAMS = {
     "air": list(_AIR),
     "audible": sorted(AUDIBLE),
+    "analogue": sorted(ANALOGUE),
     "general": Automatic.model,
     "attempts": MAX_ATTEMPTS,
     "permanent": list(PERMANENT),
@@ -38,6 +39,7 @@ class Job:
     attempts: int = 0
     missing: list[int] = field(default_factory=list, compare=False, repr=False)
     locks: tuple[int, ...] = field(default=(), repr=False)
+    historical: bool = False
 
 
 def register(pg, version: str, general: str = Automatic.model, backend: str = "openvino"):
@@ -76,8 +78,8 @@ def register(pg, version: str, general: str = Automatic.model, backend: str = "o
 
 def _queue(pg, *, single=False):
     # Say that a call's event is a call. PostgreSQL otherwise reads every frame of the event view to join it by id.
-    # A harvest can load a new reception before it regroups the calls. Wait for
-    # membership rather than enqueueing each of its tunings independently.
+    # Fresh calls must wait for grouping, rather than queue each tuning. Accepted
+    # historical calls never get members, so let them queue as standalone jobs.
     grouped, choices = pg.execute("""SELECT to_regclass('radio.conversation_members') IS NOT NULL,
         EXISTS(SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='viewer' AND c.relname='reception_choice'
@@ -87,12 +89,17 @@ def _queue(pg, *, single=False):
         if grouped
         else "(SELECT NULL::bigint call,NULL::bigint copy_of WHERE false)"
     )
-    # There is no index on copy_of. Bound the save to one conversation using its ordinal index.
+    historical = "c.historical_reason='accepted_without_observations'"
+    join = "LEFT JOIN" if grouped else "JOIN"
+    standalone = f"OR {historical}" if grouped else ""
+    # There is no index on copy_of. Use the ordinal index for the copy set and
+    # the event id itself for a standalone call, including on claim and save.
     scope = ""
     if single and grouped:
-        scope = """WHERE c.event_id IN (SELECT x.call FROM conversation_members m
-            JOIN conversation_members x ON x.conversation=m.conversation
-            AND coalesce(x.copy_of,x.call)=coalesce(m.copy_of,m.call) WHERE m.call=%(event)s)"""
+        scope = """AND c.event_id IN (SELECT %(event)s::bigint UNION ALL
+            SELECT x.call FROM conversation_members m JOIN conversation_members x
+            ON x.conversation=m.conversation AND coalesce(x.copy_of,x.call)=coalesce(m.copy_of,m.call)
+            WHERE m.call=%(event)s)"""
     # As in viewer.receptions, a choice applies only to the exact set, before dropping bad audio.
     choice = ""
     unit, preferred = "original", "id=original"
@@ -100,29 +107,38 @@ def _queue(pg, *, single=False):
         choice = "LEFT JOIN viewer.reception_choice d USING(members)"
         unit = "CASE WHEN d.members IS NOT NULL AND d.preferred IS NULL THEN id ELSE original END"
         preferred = "coalesce(d.preferred=ref,id=original)"
+    # The event flag collapses unknown to false on import. Historical digital
+    # voice needs an explicit clear verdict. Analogue readers leave it unset.
+    uncertain = """c.historical_reason IS NOT NULL AND (e.encrypted IS NOT FALSE OR NOT coalesce(
+        e.fields->'encrypted'='false'::jsonb OR (p.name=ANY(%(analogue)s)
+            AND coalesce(e.fields->'encrypted','null'::jsonb)='null'::jsonb),false))"""
     return f"""WITH linked AS (
         SELECT e.id,e.event_key AS key,coalesce(m.copy_of,e.id) AS original,
-            e.event_key||r.uid::text AS ref,c.mp3,
+            e.event_key||r.uid::text AS ref,c.mp3,m.call IS NULL AS historical,
             CASE WHEN p.name=ANY(%(air)s) THEN 'atc-whisper'
                 ELSE %(general)s END AS model,
             e.kind='call' AND p.name=ANY(%(audible)s) AND c.status='audio'
                 AND right(c.mp3,4)='.mp3' AS allowed
         FROM call c JOIN event e ON e.id=c.event_id AND e.kind='call'
         JOIN recording r ON r.id=e.recording_id
-        LEFT JOIN protocol p ON p.id=e.protocol_id JOIN {members} m ON m.call=e.id {scope}),
+        LEFT JOIN protocol p ON p.id=e.protocol_id
+        {join} {members} m ON m.call=e.id AND c.historical_reason IS NULL
+        WHERE (m.call IS NOT NULL {standalone}) {scope}),
     clear AS (
         SELECT original,array_agg(ref ORDER BY ref) AS members FROM linked l
         LEFT JOIN (SELECT e.event_key FROM event e JOIN call c ON c.event_id=e.id
+            LEFT JOIN protocol p ON p.id=e.protocol_id
             WHERE e.kind='call' AND e.event_key IN (SELECT key FROM linked)
-            GROUP BY e.event_key HAVING bool_or({content.ENCRYPTED}) OR count(DISTINCT c.mp3)>1
+            GROUP BY e.event_key HAVING bool_or({content.ENCRYPTED} OR c.restricted OR ({uncertain}))
+                OR count(DISTINCT c.mp3)>1
         ) blocked ON blocked.event_key=l.key
         GROUP BY original HAVING count(blocked.event_key)=0),
     eligible AS (
-        SELECT id,key,model,mp3,{unit} AS unit,{preferred} AS preferred
+        SELECT id,key,model,mp3,historical,{unit} AS unit,{preferred} AS preferred
         FROM linked JOIN clear USING(original) {choice}
         WHERE allowed AND (%(model)s::text IS NULL OR model=%(model)s)),
     held AS (
-        SELECT a.id,a.key,a.model,a.unit,a.preferred,t.digest,t.settings->>'copy_of' AS parent,
+        SELECT a.id,a.key,a.model,a.unit,a.preferred,a.historical,t.digest,t.settings->>'copy_of' AS parent,
             t.settings->>'source_digest' AS source_digest,coalesce(t.state<>'failed',false) AS success,
             CASE WHEN t.state='failed' THEN t.attempts ELSE 0 END AS attempts,
             coalesce(t.state='failed' AND t.failure=ANY(%(permanent)s),false) AS rejected
@@ -135,7 +151,7 @@ def _queue(pg, *, single=False):
             IN (SELECT unit,model,key,digest FROM held WHERE success AND parent IS NULL),false)) AS done
         FROM held h),
     work AS (
-        SELECT model,unit,
+        SELECT model,unit,bool_and(historical) AS historical,
             (array_agg(id ORDER BY (done AND parent IS NULL) DESC,preferred DESC,id))[1] AS leader,
             bool_or(done) AS reuse,max(attempts) AS attempts,
             (array_agg(rejected ORDER BY preferred DESC,id))[1]
@@ -164,13 +180,14 @@ def _jobs(pg, model, limit, check, event=None):
         _queue(pg, single=event is not None)
         + f"""
         SELECT e.event_key,w.model,c.mp3,p.name,CASE WHEN %(check)s THEN coalesce(t.text,'') END,
-            w.reuse AND NOT %(check)s,r.uid,w.leader,w.attempts,w.missing,w.locks
-        FROM (SELECT * FROM work WHERE {where} ORDER BY leader LIMIT %(limit)s) w
+            w.reuse AND NOT %(check)s,r.uid,w.leader,w.attempts,w.missing,w.locks,w.historical
+        FROM (SELECT * FROM work WHERE {where} ORDER BY historical,leader LIMIT %(limit)s) w
         -- OFFSET 0 keeps one lookup by id for each job, not a read of every call.
         CROSS JOIN LATERAL (SELECT id,event_key,recording_id,protocol_id FROM event
             WHERE id=w.leader AND kind='call' OFFSET 0) e JOIN recording r ON r.id=e.recording_id
         JOIN call c ON c.event_id=e.id JOIN protocol p ON p.id=e.protocol_id
-        LEFT JOIN transcript t ON t.event_key=e.event_key AND t.model=w.model ORDER BY w.leader"""
+        LEFT JOIN transcript t ON t.event_key=e.event_key AND t.model=w.model
+        ORDER BY w.historical,w.leader"""
     )
     params = {**_PARAMS, "model": model, "limit": limit, "check": check, "event": event}
     if model in MODELS:
@@ -188,8 +205,9 @@ def _jobs(pg, model, limit, check, event=None):
             tries,
             missing or [],
             tuple(locks),
+            historical,
         )
-        for key, model, mp3, protocol, ref, reuse, recording, leader, tries, missing, locks in pg.execute(
+        for key, model, mp3, protocol, ref, reuse, recording, leader, tries, missing, locks, historical in pg.execute(
             sql, params
         )
     ]
