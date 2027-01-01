@@ -7,7 +7,7 @@ import { itemLink, put } from "../core/editing.js";
 import { count, mhz } from "../core/format.js";
 import { roleName, schemeName, statusName } from "../core/names.js";
 import { anchor, button, chip, field, note, tabs } from "../core/parts.js";
-import { describe, identityLabel, question } from "../core/results.js";
+import { addressFilters, describe, identityLabel, question } from "../core/results.js";
 import { rememberFilters } from "../core/router.js";
 import { completeQuery } from "../core/search-complete.js";
 import { message, region } from "../core/states.js";
@@ -33,10 +33,10 @@ const hints = {
 const amount = (n) => `${count(n)} ${n === 1 ? "transmission" : "transmissions"}`;
 const changed = () => document.dispatchEvent(new Event("alerts-changed"));
 const SNOOZE = [[15, "15 minutes"], [360, "6 hours"], [1440, "24 hours"], [10080, "7 days"]];
-// Keep the stored API scope intact instead of trying to write equivalent query-box text.
-function searchScope({ mode, ...filter }) {
-  const packed = Object.keys(filter).length ? JSON.stringify(filter) : undefined;
-  return packed || mode ? link("search", { filters: { filter: packed, mode } }) : null;
+// The Search controls can edit ordinary address filters. Leave grouped conditions intact.
+function searchScope(filter) {
+  const filters = addressFilters(filter);
+  return Object.keys(filters).length ? link("search", { filters }) : null;
 }
 
 function examples({ items, count: total }, when) {

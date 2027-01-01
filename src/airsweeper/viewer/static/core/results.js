@@ -16,7 +16,7 @@
 //   field.NAME  a decoder's own field, such as field.opcode=4
 //   bbox near   comma-separated geographic bounds and radius, as in the search box
 //   exclude_NAME    exclude an address filter, such as exclude_type or exclude_id
-//   filter      one complete structured filter from the API, for example from a saved alert
+//   filter      structured API conditions, including what the ordinary controls cannot edit
 //   message_group    messages, pages (address only), batches or reports
 //   checked_clear    require a passed check and a clear item
 // A name that is not here is an error on the page, because leaving it out would show too much.
@@ -49,6 +49,8 @@ const LISTS = {
   role: "roles", tag: "tags", has: "has",
 };
 const RANGES = { snr: "snr_db", level: "level_db", width: "width_hz", length: "seconds" };
+const SINGLES = ["from", "to", "message_group", "call_visibility"];
+const SWITCHES = ["encrypted", "routine", "historical", "checked_clear"];
 const FLAGS = { yes: true, true: true, no: false, false: false };
 const PLACES = ["text", "said", "note", "name", "place", "correction"];
 
@@ -83,6 +85,77 @@ function range(name, text) {
 function frequency(text) {
   const exact = /^(\d+)(?:~(\d+))?$/.exec(text);
   return exact ? { hz: Number(exact[1]), tolerance: Number(exact[2] || 0) } : range("freq", text);
+}
+
+const text = (value) => typeof value === "string" && value !== "";
+const fullId = (value) => value.split(":").length === 3;
+const decimal = (n) => typeof n === "number" && /^-?\d+(\.\d+)?$/.test(String(n));
+
+function rangeAddress(part, exact) {
+  if (!part || typeof part !== "object") return;
+  const { low, high, upto } = part;
+  const keys = Object.keys(part);
+  if (exact && keys.length === 2 && low === upto && decimal(low)) return String(low);
+  if (keys.length && keys.every((key) => ["low", "high"].includes(key) && decimal(part[key]))) return `${low ?? ""}..${high ?? ""}`;
+}
+
+function frequencyAddress(part) {
+  const { hz: centre, tolerance = 0 } = part;
+  if (centre === undefined) return rangeAddress(part, false);
+  if ([centre, tolerance].every((n) => Number.isSafeInteger(n) && n >= 0) && Object.keys(part).every((key) => ["hz", "tolerance"].includes(key))) {
+    return `${centre}~${tolerance}`;
+  }
+}
+
+// URL parameters are grouped by name when read. Leave the whole list packed if that would
+// reorder it, or if even one part cannot be represented without changing its meaning.
+function namedParts(parts, read) {
+  if (!Array.isArray(parts) || !parts.length) return;
+  const made = Object.create(null);
+  let previous;
+  for (const part of parts) {
+    const pair = part && typeof part === "object" && read(part);
+    if (!pair) return;
+    const [name, value] = pair;
+    if (name !== previous && Object.hasOwn(made, name)) return;
+    (made[name] ??= []).push(value);
+    previous = name;
+  }
+  return made;
+}
+
+/** Expose editable top-level parts of a stored scope and keep the rest as structured JSON. */
+export function addressFilters(filter) {
+  const packed = { ...filter };
+  const filters = Object.create(null);
+  const take = (key, read) => {
+    if (!Object.hasOwn(packed, key)) return;
+    const named = read(packed[key]);
+    if (!named) return;
+    Object.assign(filters, named);
+    delete packed[key];
+  };
+  for (const [name, key] of Object.entries(LISTS)) take(key, (list) => Array.isArray(list) && list.length && list.every(text) && { [name]: list });
+  for (const name of [...SINGLES, "mode"]) take(name, (value) => text(value) && { [name]: value });
+  for (const name of SWITCHES) take(name, (value) => typeof value === "boolean" && { [name]: value ? "yes" : "no" });
+  for (const [name, key] of Object.entries(RANGES)) take(key, (part) => {
+    const value = rangeAddress(part, true);
+    return value && { [name]: value };
+  });
+  take("frequencies", (list) => namedParts(list, (part) => {
+    const value = frequencyAddress(part);
+    return value && ["freq", value];
+  }));
+  take("identities", (list) => namedParts(list, (part) => {
+    const value = part.id || part.value;
+    return text(value) && Object.keys(part).length === 1 && Object.hasOwn(part, fullId(value) ? "id" : "value") && ["id", value];
+  }));
+  take("words", (list) => namedParts(list, (part) =>
+    Object.keys(part).length === 2 && PLACES.includes(part.place) && text(part.text) && [part.place, part.text]));
+  take("fields", (list) => namedParts(list, (part) =>
+    Object.keys(part).length === 2 && text(part.name) && text(part.value) && [`field.${part.name}`, part.value]));
+  if (Object.keys(packed).length) filters.filter = JSON.stringify(packed);
+  return filters;
 }
 
 function area(name, value) {
@@ -122,13 +195,13 @@ export function question(filters, { structured = false } = {}) {
     for (const value of ["q", "mode", "hybrid", "filter"].includes(name) ? [] : values(given)) {
       if (Object.hasOwn(LISTS, key) && !(prefix && key === "role")) add(prefix + LISTS[key], value);
       else if (PLACES.includes(key)) add(`${prefix}words`, { text: value, place: key });
-      else if (key === "id") add(`${prefix}identities`, value.split(":").length === 3 ? { id: value } : { value });
+      else if (key === "id") add(`${prefix}identities`, fullId(value) ? { id: value } : { value });
       else if (key.startsWith("field.")) add(`${prefix}fields`, { name: key.slice(6), value });
       else if (Object.hasOwn(RANGES, name)) once(name, RANGES[name], range(name, value));
       else if (name === "freq") add("frequencies", frequency(value));
-      else if (["from", "to", "message_group", "call_visibility"].includes(name)) once(name, name, value);
+      else if (SINGLES.includes(name)) once(name, name, value);
       else if (["bbox", "near"].includes(name)) once(name, name, area(name, value));
-      else if (key === "encrypted" || ["routine", "historical", "checked_clear"].includes(name)) {
+      else if (SWITCHES.includes(name) || name === "exclude_encrypted") {
         once(name, name, Object.hasOwn(FLAGS, value) ? FLAGS[value] : refuse(`The filter ${name} is yes or no.`));
       } else refuse(`Search has no filter called ${name}.`);
     }
