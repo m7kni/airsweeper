@@ -34,7 +34,12 @@ def _inputs(source):
     with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
         rows = db.execute("""
             SELECT r.name,r.state,r.centre_hz,r.rate_hz,r.start,r.seconds,
-                   a.errors,o.type,o.centre_hz,o.high_hz-o.low_hz,o.inside
+                   a.errors,o.type,o.centre_hz,o.high_hz-o.low_hz,o.inside,
+                   o.type='pocsag' AND EXISTS (
+                     SELECT 1 FROM evidence e WHERE e.observation=o.id
+                       AND e.detector='pocsag' AND e.type='pocsag'
+                       AND CASE WHEN json_valid(e.facts) THEN json_extract(e.facts,'$.rate') END=512
+                   )
             FROM recording r LEFT JOIN analysis a ON a.recording=r.id
             LEFT JOIN observation o ON o.recording=r.id
             ORDER BY r.name,o.id
@@ -69,7 +74,20 @@ def _observations(reader, saved, *, step=lambda _: None):
     if result.errors:
         raise PlanError(_FAILED)
     return [
-        (o.named.type, o.candidate.centre_hz, o.candidate.width_hz, o.inside)
+        (
+            o.named.type,
+            o.candidate.centre_hz,
+            o.candidate.width_hz,
+            o.inside,
+            o.named.type == "pocsag"
+            and any(
+                f.detector == "pocsag"
+                and (e := f.evidence) is not None
+                and e.type == "pocsag"
+                and e.facts.get("rate") == 512
+                for f in o.findings
+            ),
+        )
         for o in result.observations
     ]
 
@@ -77,7 +95,7 @@ def _observations(reader, saved, *, step=lambda _: None):
 def _channels(meta, findings, mapping, selected, extra, note, rules=()):
     known = load()
     choices = {}
-    for number, (kind, hz, width, inside) in enumerate(findings, 1):
+    for number, (kind, hz, width, inside, batch512) in enumerate(findings, 1):
         label = f"observation {number}"
         if inside:
             note(f"{label} inside a wider signal")
@@ -95,13 +113,22 @@ def _channels(meta, findings, mapping, selected, extra, note, rules=()):
             note(f"{label} outside usable recording")
             continue
         for name in mapping[kind]:
+            if name == "packet-pocsag-512-batch" and not batch512:
+                note(f"{label} lacks a detected 512 baud batch")
+                continue
             if selected and name not in selected:
                 note(f"{label} filtered out {name}")
                 continue
             # The ordinary harvest accepts one width per centre and reader.
             key = hz, name
             chosen_width = width
-            if name in {"packet-pocsag", "packet-flex", "packet-dmr", "packet-dcs"}:
+            if name in {
+                "packet-pocsag",
+                "packet-pocsag-512-batch",
+                "packet-flex",
+                "packet-dmr",
+                "packet-dcs",
+            }:
                 chosen_width = min(width, 25000)
             if name in {"gen2-query", "packet-dme"} and meta.rate_hz < 2_000_000:
                 note(f"{label} {name} needs at least 2 MS/s")

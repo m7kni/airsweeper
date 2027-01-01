@@ -93,6 +93,15 @@ def test_paging_batch_does_not_bridge_damage_or_eof():
     assert not listen_paging_batch.assemble_words(checked, sync_errors=0)
 
 
+def test_paging_batch_keeps_damaged_sync_as_words_only():
+    ((_, check, batch),) = list(
+        listen_fields.packets(invented_iq(invented_words(), sync_errors=1), paging.RATE, MODE)
+    )
+    assert check and batch["valid_words"] == 16 and batch["sync_errors"] == 1
+    assert "pages" not in batch
+    assert not listen_paging_batch.assemble_words(batch["words"], sync_errors=1)
+
+
 @pytest.mark.parametrize("sync_errors", [0, 1, 2])
 def test_paging_batch_keeps_admission_gates(sync_errors):
     rng = np.random.default_rng(1477)

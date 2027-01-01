@@ -107,6 +107,13 @@ def test_batch_discovery_uses_detected_baud(tmp_path, capsys, baud):
         assert (f"packet-{MODE}" in names) is (baud == 512), (
             "batch discovery must follow detected baud"
         )
+    if baud == 512:
+        with closing(Catalogue(folder.catalogue)) as db, db.db:
+            db.db.execute("UPDATE evidence SET facts='{}' WHERE detector='pocsag'")
+        assert cli.main(["cluster-plan", str(folder.catalogue)]) == 0
+        channels = json.loads(capsys.readouterr().out)["channels"]
+        assert any(row.endswith(":packet-pocsag") for row in channels)
+        assert not any(row.endswith(f":packet-{MODE}") for row in channels)
 
 
 def test_default_plan_seals_pager_messages(tmp_path):

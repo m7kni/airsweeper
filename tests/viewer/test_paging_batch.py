@@ -35,7 +35,7 @@ def test_paging_batch_cli_sync_deduplicates_pages(postgres, tmp_path, capsys, fi
     assert not path.exists()
 
     second = "pocsag" if first == MODE else MODE
-    for mode in (first, second, MODE):
+    for number, mode in enumerate((first, second, MODE)):
         assert cli.main([*args, "--save-data", "--mode", mode]) == 0
         if mode == MODE:
             with closing(sqlite3.connect(path)) as db:
@@ -51,9 +51,11 @@ def test_paging_batch_cli_sync_deduplicates_pages(postgres, tmp_path, capsys, fi
             assert len(batch["words"]) == 16 and "pages" not in batch
             for (sample, _, fields, raw), (slot, _, _, _, _) in zip(pages, PAGES, strict=True):
                 assert abs(sample - sync - (slot + 1) * 3000) < 192
-                assert raw is None and "frame_hex" not in json.loads(fields)["decoded"]
-                if first == MODE:
-                    assert json.loads(fields)["decoder_version"] >= 3
+                row = json.loads(fields)
+                assert raw is None and "frame_hex" not in row["decoded"]
+                if number == 0:
+                    assert row["decoder"] == MODE and row["decoder_version"] == 3
+                    assert row["decoded"]["batch_first_word"] == slot
     assert "BATCH WORD CHECK ROW" not in capsys.readouterr().out
     assert cli.main(["listen", "sync", "--dsn-file", str(dsn), "--database", str(path)]) == 0
     assert pg.execute("""
