@@ -980,7 +980,7 @@ def test_802154_zigbee_implicit_security_level_zero(tmp_path):
         stored = db.execute("SELECT raw, fields FROM messages ORDER BY id").fetchall()
     assert len(stored) == 3
     assert stored[0][0] is None and stored[1][0] is None
-    assert stored[2][0] == good_frame.hex()
+    assert stored[2][0] == good_frame
     nwk_stored = json.loads(stored[0][1])
     assert "aps" not in nwk_stored and "frame_hex" not in nwk_stored
     bad_stored = json.loads(stored[1][1])
@@ -1056,7 +1056,7 @@ def test_802154_beacon_gts_descriptors_before_pending_addresses(tmp_path):
         listen_store.write(db, run_id, tmp_path, stored_rows, recording)
     with closing(sqlite3.connect(db_path)) as db:
         [(raw, fields_json)] = db.execute("SELECT raw, fields FROM messages").fetchall()
-    assert raw == frame.hex()
+    assert raw == frame
     stored = json.loads(fields_json)
     assert stored["beacon"]["gts_descriptors"] == [{"address": "1234", "slot": 1, "length": 2}]
     assert stored["beacon"]["pending_short_addresses"] == ["5678", "9abc"]

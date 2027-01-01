@@ -299,8 +299,7 @@ def _parse_beacon(data: bytes, pos: int, end: int, result: dict) -> None:
     beacon: dict = {}
     spec = int.from_bytes(data[pos : pos + 2], "little")
     gts_spec = data[pos + 2]
-    pending_spec = data[pos + 3]
-    pos += 4
+    pos += 3
     beacon.update(
         beacon_order=spec & 0x0F,
         superframe_order=(spec >> 4) & 0x0F,
@@ -311,8 +310,6 @@ def _parse_beacon(data: bytes, pos: int, end: int, result: dict) -> None:
         permit_join=bool(spec & 0x8000),
         gts_count=gts_spec & 0x07,
         gts_permit=bool(gts_spec & 0x80),
-        pending_short=pending_spec & 0x07,
-        pending_long=(pending_spec >> 4) & 0x07,
     )
     gts_count = gts_spec & 0x07
     if gts_count:
@@ -333,6 +330,15 @@ def _parse_beacon(data: bytes, pos: int, end: int, result: dict) -> None:
             )
             pos += 3
         beacon["gts_descriptors"] = descriptors
+    if pos + 1 > end:
+        result["beacon"] = beacon
+        return
+    pending_spec = data[pos]
+    pos += 1
+    beacon.update(
+        pending_short=pending_spec & 0x07,
+        pending_long=(pending_spec >> 4) & 0x07,
+    )
     short_count, long_count = pending_spec & 0x07, (pending_spec >> 4) & 0x07
     need = short_count * 2 + long_count * 8
     if pos + need > end:
@@ -561,18 +567,23 @@ def _parse_zigbee_aps(
     if not security:
         return aps, data[pos:], False
     try:
-        sec_ctrl = take(1)[0]
-        level = sec_ctrl & 7
-        key_id = (sec_ctrl >> 3) & 3
-        ext_nonce = bool(sec_ctrl & 0x20)
+        sec_pos = pos
+        raw_sec_ctrl = take(1)[0]
+        level = raw_sec_ctrl & 7
+        if level == 0:
+            # Zigbee omits the security-level bits on the wire and uses ENC-MIC32.
+            level = 5
+        sec_ctrl = (raw_sec_ctrl & ~7) | level
+        key_id = (raw_sec_ctrl >> 3) & 3
+        ext_nonce = bool(raw_sec_ctrl & 0x20)
         counter = int.from_bytes(take(4), "little")
         src64 = take(8) if ext_nonce else None
         key_seqno = take(1)[0] if key_id == 1 else None
     except ValueError:
-        return aps, None, False
+        return aps, None, True
     aps.update(
         security_level=level,
-        security_control=sec_ctrl,
+        security_control=raw_sec_ctrl,
         key_id=key_id,
         frame_counter=counter,
     )
@@ -582,7 +593,7 @@ def _parse_zigbee_aps(
         aps["key_sequence"] = key_seqno
     mic_len = (0, 4, 8, 16)[level & 3]
     if pos + mic_len > len(data):
-        return aps, None, False
+        return aps, None, bool(level & 4)
     ciphertext = data[pos : len(data) - mic_len] if mic_len else data[pos:]
     mic = data[len(data) - mic_len :] if mic_len else b""
     if not (level & 4):
@@ -590,25 +601,29 @@ def _parse_zigbee_aps(
     nonce_src = src64 if src64 is not None else fallback_src64
     if nonce_src is None:
         return aps, None, True
-    nonce = nonce_src + counter.to_bytes(4, "little") + bytes([sec_ctrl])
-    aad = data[:pos]
+    controls = [sec_ctrl]
+    if sec_ctrl != raw_sec_ctrl:
+        controls.append(raw_sec_ctrl)
     if key_id == 2:
         keys = [_zigbee_key_hash(_ZIGBEE_DEFAULT_KEY, 0), _ZIGBEE_DEFAULT_KEY]
     elif key_id == 3:
         keys = [_zigbee_key_hash(_ZIGBEE_DEFAULT_KEY, 2), _ZIGBEE_DEFAULT_KEY]
     else:
         keys = [_ZIGBEE_DEFAULT_KEY]
-    for key in keys:
-        plain = _ccm_decrypt(key, nonce, aad, ciphertext, mic_len, mic)
-        if plain is not None:
-            # Level 4 has no MIC, so every key returns bytes. Require independent
-            # plaintext validation before calling it a default-key decode.
-            if mic_len == 0 and not (
-                frame_type == 1 and _validated_zigbee_transport_key(plain) is not None
-            ):
-                continue
-            aps["key_source"] = "default"
-            return aps, plain, False
+    for control in controls:
+        nonce = nonce_src + counter.to_bytes(4, "little") + bytes([control])
+        aad = data[:sec_pos] + bytes([control]) + data[sec_pos + 1 : pos]
+        for key in keys:
+            plain = _ccm_decrypt(key, nonce, aad, ciphertext, mic_len, mic)
+            if plain is not None:
+                # Level 4 has no MIC, so every key returns bytes. Require independent
+                # plaintext validation before calling it a default-key decode.
+                if mic_len == 0 and not (
+                    frame_type == 1 and _validated_zigbee_transport_key(plain) is not None
+                ):
+                    continue
+                aps["key_source"] = "default"
+                return aps, plain, False
     return aps, None, True
 
 
@@ -682,29 +697,32 @@ def _parse_zigbee_nwk(
     if not (fcf & 0x0200):
         return nwk, data[pos:], False
     if pos + 5 > len(data):
-        return nwk, None, False
-    sec_ctrl = data[pos]
-    level = sec_ctrl & 7
-    key_id = (sec_ctrl >> 3) & 3
-    ext_nonce = bool(sec_ctrl & 0x20)
+        return nwk, None, True
+    raw_sec_ctrl = data[pos]
+    level = raw_sec_ctrl & 7
+    if level == 0:
+        # Zigbee omits the security-level bits on the wire and uses ENC-MIC32.
+        level = 5
+    key_id = (raw_sec_ctrl >> 3) & 3
+    ext_nonce = bool(raw_sec_ctrl & 0x20)
     pos += 1
     counter = int.from_bytes(data[pos : pos + 4], "little")
     pos += 4
     src64 = None
     if ext_nonce:
         if pos + 8 > len(data):
-            return nwk, None, False
+            return nwk, None, True
         src64 = data[pos : pos + 8]
         pos += 8
     key_seqno = None
     if key_id == 1:
         if pos + 1 > len(data):
-            return nwk, None, False
+            return nwk, None, True
         key_seqno = data[pos]
         pos += 1
     nwk.update(
         security_level=level,
-        security_control=sec_ctrl,
+        security_control=raw_sec_ctrl,
         key_id=key_id,
         frame_counter=counter,
     )

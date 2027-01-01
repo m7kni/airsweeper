@@ -2636,7 +2636,6 @@ def _meshcore(data: bytes) -> dict:
             item["checksum"] = checksum
             item["ack_crc"] = checksum
     elif payload_type == "path":
-        item["frame_hex"] = data.hex()
         if len(payload) >= 4:
             item["destination_hash"] = f"{payload[0]:02x}"
             item["source_hash"] = f"{payload[1]:02x}"
