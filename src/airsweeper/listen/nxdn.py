@@ -1,8 +1,8 @@
 """NXDN TS 1-A version 2.0, clauses 4.5 and 6.4. FACCH, SACCH and Type D SCCH.
 
-Type C: NXDN TS 1-E, clause 6.4, outbound CAC with logical channels.
-Wire fields checked against DVMProject/dvmhost (common/nxdn) and lwvmobile/dsd-fme
-(nxdn_element). No direct frequency assignments or inbound access bursts.
+Type C: NXDN TS 1-E, clause 6.4, outbound CAC. Direct frequency numbers require
+checked channel access information. Wire fields checked against DVMProject/dvmhost
+(common/nxdn) and lwvmobile/dsd-fme (nxdn_element). No inbound access bursts.
 """
 
 from collections.abc import Iterator
@@ -84,7 +84,7 @@ def _fields(raw: bytes) -> dict | None:
     return fields
 
 
-def _cac(raw: bytes) -> dict | None:
+def _cac(raw: bytes, *, channel_access: int = 0) -> dict | None:
     # The first octet carries the structure and RAN. Only single messages
     # have an unambiguous 144-bit body in this reader.
     if raw[0] >> 6 not in (0, 2):
@@ -98,25 +98,58 @@ def _cac(raw: bytes) -> dict | None:
         "frame_bits": 171,
         "frame_hex": raw.hex(),
     }
-    if op in (4, 5):
+    if op in (4, 5, 0x0D, 0x0E):
         kind = msg[2] >> 5
         if kind not in (0, 1, 4):
             return None
+        name = {
+            4: "VCALL_ASSGN",
+            5: "VCALL_ASSGN_DUP",
+            0x0D: "DCALL_ASSGN_DUP",
+            0x0E: "DCALL_ASSGN",
+        }
+        private = kind == 4
         row.update(
-            type="VCALL_ASSGN" if op == 4 else "VCALL_ASSGN_DUP",
-            grant="voice-private" if kind == 4 else "voice-group",
-            group=kind != 4,
+            type=name[op],
+            grant=("voice-private" if private else "voice-group") if op in (4, 5) else "data",
+            group=not private,
             call_type=kind,
             source=int.from_bytes(msg[3:5]),
             destination=int.from_bytes(msg[5:7]),
-            channel=int.from_bytes(msg[7:9]) & 1023,
         )
+        if channel_access >> 23:
+            row.update(
+                addressing="direct-frequency",
+                bandwidth_code=msg[7] & 3,
+                outbound_frequency_number=int.from_bytes(msg[8:10]),
+                inbound_frequency_number=int.from_bytes(msg[10:12]),
+                frequency_step_code=channel_access >> 21 & 3,
+                frequency_base_code=channel_access >> 18 & 7,
+            )
+        else:
+            row["channel"] = int.from_bytes(msg[7:9]) & 1023
+    elif op == 0x17:
+        flags, count = msg[1] >> 6, msg[1] & 63
+        if flags != 3 or not 0 < count <= len(msg) - 2:
+            return None  # Do not guess the extent of segmented station identifiers.
+        ident = msg[2 : 2 + count]
+        if not all(32 <= byte < 127 for byte in ident):
+            return None
+        row.update(type="DST_ID_INFO", station_id=ident.decode("ascii"))
     elif op == 0x18:
-        pair = int.from_bytes(msg[15:18])
+        ca = int.from_bytes(msg[11:14])
+        row.update(type="SITE_INFO", location_id=int.from_bytes(msg[1:4]), channel_access=ca)
+        if ca >> 23:
+            row["addressing"] = "direct-frequency"
+        else:
+            pair = int.from_bytes(msg[15:18])
+            row["channels"] = [pair >> 10 & 1023, pair & 1023]
+    elif op == 0x19:
         row.update(
-            type="SITE_INFO",
+            type="SRV_INFO",
             location_id=int.from_bytes(msg[1:4]),
-            channels=[pair >> 10 & 1023, pair & 1023],
+            service_information=int.from_bytes(msg[4:6]),
+            restriction_information=int.from_bytes(msg[6:9]),
         )
     elif op == 0x1A:
         row.update(
@@ -314,16 +347,26 @@ def _packets(blocks, wave):
                 for _ in range(8):
                     crc = ((crc << 1) & 0xFFFFFFFF) ^ (0x04C11DB7 if crc >> 31 else 0)
             if crc == 0:
-                yield (
-                    first / wave.rate,
-                    dict(
-                        header,
-                        type="data-packet",
-                        data_hex=body[: length - 4].hex(),
-                        frame_hex=header["frame_hex"] + b"".join(chunks).hex(),
-                        frame_bits=header["frame_bits"] * (len(chunks) + 1),
-                    ),
+                payload = body[: length - 4]
+                packet = dict(
+                    header,
+                    type="data-packet",
+                    data_hex=payload.hex(),
+                    frame_hex=header["frame_hex"] + b"".join(chunks).hex(),
+                    frame_bits=header["frame_bits"] * (len(chunks) + 1),
                 )
+                # DSD-FME nxdn_dcall_data identifies the 83 00 application as
+                # text. Limit this interpretation to complete printable ASCII
+                # in clear short-data calls, not arbitrary printable payloads.
+                text = payload[2:]
+                if (
+                    header["opcode"] == 0x38
+                    and payload.startswith(b"\x83\0")
+                    and text
+                    and all(32 <= octet < 127 for octet in text)
+                ):
+                    packet.update(content=text.decode("ascii"), encoding="ascii")
+                yield first / wave.rate, packet
         header = None
 
 
@@ -367,8 +410,25 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
         control = [row for row in candidates if row[1] in (1, 5)]
         if control:
             words = radio.nxdn_data(np.stack([row[3][:300] for row in control]))
+            # Bind the addressing mode to a recent SITE_INFO on this RAN,
+            # polarity and carrier. A logical SITE_INFO explicitly resets it.
+            access: dict[tuple[int, bool], tuple[radio.Hit, int]] = {}
             for (hit, link, _, _), word in zip(control, words, strict=True):
-                if word is not None and (fields := _cac(word)):
+                if word is None:
+                    continue
+                key = word[0] & 63, hit.inner > 0
+                last, ca = access.get(key, (hit, 0))
+                stale = hit.at - last.at > 2 * wave.rate or abs(last.centre - hit.centre) > 600
+                if fields := _cac(word, channel_access=ca):
+                    if fields["type"] == "SITE_INFO":
+                        access[key] = hit, fields["channel_access"]
+                    # A stale advertisement does not authorise interpreting a
+                    # new assignment. CCH and adjacent-site DFA layouts also differ.
+                    if ca >> 23 and (
+                        (stale and "grant" in fields)
+                        or fields["type"] in ("CCH_INFO", "ADJ_SITE_INFO")
+                    ):
+                        continue
                     fields.update(
                         lich=link,
                         outbound=True,

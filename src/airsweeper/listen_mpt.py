@@ -9,7 +9,7 @@ from scipy import signal
 from airsweeper.detectors.trunking import _mpt_passes
 
 NAME = "mpt"
-VERSION = 4
+VERSION = 5
 MODES = ("mpt",)
 ALLI = 8191
 IPFIXI = 8189
@@ -351,6 +351,57 @@ def mpt_word(word: int, traffic: bool) -> dict | None:
     return row
 
 
+def _appended(samples: np.ndarray, count: int, traffic: bool) -> list[int]:
+    """Read the exact number of contiguous checked data words. Do not cross a sync."""
+    if len(samples) != count * 64:
+        return []
+    payload = []
+    for octets in np.packbits(samples).reshape(-1, 8):
+        row = mpt_word(int.from_bytes(octets), traffic)
+        if not row or row["type"] != "data" or "message" in row:
+            return []
+        payload.append(row["data"])
+    return payload
+
+
+def _short_text(words: list[int]) -> str | None:
+    """Single-part MPT 1343 ASCII, with the bit order checked against sdrtrunk."""
+    # First word: STF (1), GFI (3: ASCII), initial (1), then one unused bit.
+    # Subsequent words exclude the leading slot-access or segment-control bits.
+    first = words[0]
+    if len(words) > 2 or first >> 41 != 0b101110:
+        return None
+    value = first & ((1 << 41) - 1)
+    size = 41
+    if len(words) == 2:
+        value = value << 46 | (words[1] & ((1 << 46) - 1))
+        size += 46
+    text = bytes(value >> shift & 127 for shift in range(size - 7, -1, -7)).rstrip(b"\0")
+    if text and all(32 <= char < 127 for char in text):
+        return text.decode("ascii")
+    return None
+
+
+def _assemble(row: dict, samples: np.ndarray, traffic: bool) -> None:
+    message = row.get("message")
+    if message == "HEAD" and not traffic:
+        if words := _appended(samples[: row["data_words"] * 64], row["data_words"], traffic):
+            row["assembled_words"] = len(words)
+            if text := _short_text(words):
+                row["content"] = text
+                row["encoding"] = "mpt1343-ascii"
+    elif (
+        message == "SITH"
+        and 0 < (count := row["fragment_words"]) <= 62
+        and (words := _appended(samples[: count * 64], count, traffic))
+    ):
+        # MPT 1327 section 17, "The ARQ scheme" and "Setting the fields in SITH".
+        # Report a wholly checked fragment, not a transaction or guessed encoding.
+        last_bit = row["last_bit"]
+        if 2 <= last_bit <= 47 and words[-1] & ((1 << (48 - last_bit)) - 1) == 1 << (47 - last_bit):
+            row["assembled_words"] = len(words)
+
+
 def mpt(iq: np.ndarray, fs: int) -> Iterator[tuple[float, dict]]:
     if len(iq) < fs / 16:
         return
@@ -405,15 +456,19 @@ def mpt(iq: np.ndarray, fs: int) -> Iterator[tuple[float, dict]]:
             continue
         last = i
         at, _, result = max((v for v in hits[j : j + 10] if v[0] < i + 10), key=lambda v: v[1])
+        if result.get("system_word") and result.get("message") in ("HEAD", "SITH"):
+            _assemble(
+                result, hard[at + 800 : at + 800 + 62 * 640 : 10], result["variant"] == "traffic"
+            )
         yield at / 12000, result
 
 
 def read(iq, rate, mode="mpt"):
-    """One owning window per sync, with room for both words either side."""
+    """One owning window per sync, with room for the longest standard-data fragment."""
     if mode not in MODES or rate <= 0:
         raise ValueError("expected mpt and positive sample rate")
     for start in range(0, len(iq), 4 * rate):
         before = min(start, rate // 2)
-        for when, item in mpt(iq[start - before : start + 6 * rate], rate):
+        for when, item in mpt(iq[start - before : start + 8 * rate], rate):
             if before / rate <= when < 4 + before / rate:
                 yield when + (start - before) / rate, "MPT BCH and parity", item
