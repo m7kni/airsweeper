@@ -92,6 +92,9 @@ def _fields(raw: bytes) -> dict | None:
             start_fragment=bool(msg[9] & 4),
             circulate=bool(msg[9] & 2),
         )
+    if fields.get("encrypted"):
+        fields["header_hex"] = fields.pop("frame_hex")
+        fields["header_only"] = True
     return fields
 
 
@@ -248,6 +251,9 @@ def _scch(raw: bytes) -> dict | None:
             fields.update(protection="encrypted", encrypted=True, protected_voice=True)
         else:
             fields["protected_voice"] = False
+        if fields.get("encrypted"):
+            fields["header_hex"] = fields.pop("frame_hex")
+            fields["header_only"] = True
         return fields
     if index in (1, 2) and ident == 31:
         return None
@@ -332,7 +338,8 @@ def _slow(segments, wave):
                                 {"name": "symbol_rate", "value": wave.baud, "unit": "Bd"}
                             ],
                         )
-                        fields["frame_hex"] = b"".join(p for _, p in fragments).hex()
+                        if not fields.get("encrypted"):
+                            fields["frame_hex"] = b"".join(p for _, p in fragments).hex()
                         yield (fragments[0][0].at + 18 * wave.sps) / wave.rate, fields
                     fragments = []
         previous = hit, link, word, idas

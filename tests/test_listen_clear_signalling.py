@@ -271,8 +271,8 @@ def test_nxdn_only_checked_clear_short_text():
     assert weak_packet.get("text") == "DEMO TEXT"
     (private,) = read(b"\x83\0", cipher=2)
     assert private["encrypted"] and private["protection"] == "encrypted"
-    assert "frame_hex" in private
-    assert not {"content", "text", "data_hex"} & private.keys()
+    assert private["header_only"] is True and private["header_hex"]
+    assert not {"content", "text", "data_hex", "frame_hex"} & private.keys()
     _, unknown = read(b"\x82\0")
     assert unknown["type"] == "data-packet" and not {"content", "text"} & unknown.keys()
 

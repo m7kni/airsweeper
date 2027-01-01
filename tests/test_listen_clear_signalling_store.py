@@ -1,7 +1,7 @@
 """Replay invented IQ through the local listen writer and read the saved checks back."""
 
 from airsweeper import listen_store
-from airsweeper.listen import decode_channel
+from airsweeper.listen import decode_channel, nxdn
 from tests.test_listen_clear_signalling import (
     _cut,
     _dpmr_boundaries_iq,
@@ -46,6 +46,60 @@ def test_save_checked_clear_signalling(tmp_path):
             FROM positions JOIN messages ON messages.id=positions.message WHERE format='m17'"""
         ).fetchall()
         assert tuple(position) == ("m17", "LSF CRC16", 1, 250.5, 36.5, 299)
+
+
+def test_save_nxdn_encrypted_headers_with_clear_reports(tmp_path):
+    clear_voice = nxdn._fields(bytes([1, 0, 32, 0, 21, 0, 23, 0, 0, 0]))
+    clear_status = nxdn._fields(bytes([0x32, 0, 0, 0, 21, 0, 23, 0, 42, 0]))
+    enc2 = nxdn._fields(bytes([1, 0, 32, 0, 21, 0, 23, 0x80, 0, 0]))
+    enc3 = nxdn._fields(bytes([1, 0, 32, 0, 21, 0, 23, 0xC0, 0, 0]))
+    assert clear_voice and clear_status and enc2 and enc3
+    rows = [
+        {
+            "utc": f"2026-01-01T00:00:0{index}.000000Z",
+            "frequency_hz": 440_000_000,
+            "mode": "nxdn-data",
+            "sample_offset": index * 1000,
+            "decoder": "nxdn-data",
+            "decoder_version": "7",
+            "passed": True,
+            "check": "LICH parity and FACCH CRC",
+            "decoded": fields,
+        }
+        for index, fields in enumerate((clear_voice, enc2, clear_status, enc3))
+    ]
+    batch = {"messages": rows, "positions": [], "calls": []}
+    with listen_store.run(tmp_path / "listen.db", {}) as store:
+        listen_store.save_batch(store, tmp_path, {"path": "synthetic"}, "nxdn-data", batch)
+        db, _ = store
+        saved = [
+            tuple(row)
+            for row in db.execute(
+                """SELECT encrypted, raw IS NULL, text IS NULL,
+            json_extract(fields,'$.decoded.header_only'),
+            json_extract(fields,'$.decoded.header_hex'),
+            json_extract(fields,'$.decoded.frame_hex'),
+            json_extract(fields,'$.decoded.data_hex'),
+            json_extract(fields,'$.decoded.source'),
+            json_extract(fields,'$.decoded.destination'),
+            json_extract(fields,'$.decoded.cipher_type')
+                FROM messages WHERE protocol='nxdn-data' ORDER BY sample_offset"""
+            ).fetchall()
+        ]
+    assert len(saved) == 4
+    assert saved[0] == (0, 0, 1, None, None, clear_voice["frame_hex"], None, 21, 23, 0)
+    assert saved[2] == (0, 0, 1, None, None, clear_status["frame_hex"], None, 21, 23, None)
+    for row, fields in zip((saved[1], saved[3]), (enc2, enc3), strict=True):
+        assert row[:7] == (
+            1,
+            1,
+            1,
+            1,
+            fields["header_hex"],
+            None,
+            None,
+        )
+        assert row[7:] == (21, 23, fields["cipher_type"])
 
 
 def test_save_checked_nxdn_across_windows(tmp_path):
