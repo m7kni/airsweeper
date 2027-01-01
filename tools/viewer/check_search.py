@@ -792,8 +792,12 @@ def links_from_other_screens(page: Page, viewer: Viewer) -> None:
     follow(hours, f"{ORDINARY} AND {hour}")
 
     visit(page, viewer, home)
-    new = page.locator("section.card").filter(has_text="Heard for the first time")
-    expect(new.get_by_role("link")).to_have_count(5)
+    new = page.locator("section.card").filter(
+        has=page.get_by_role("heading", name="Heard for the first time", exact=True)
+    )
+    identities = new.get_by_role("listitem").get_by_role("link")
+    expect(identities).to_have_count(5)
+    expect(new.get_by_role("link", name="View all first heard", exact=True)).to_be_visible()
     view = page.locator("#view")
     frames_link = view.get_by_role("link", name="control frames")
     expect(frames_link).to_be_visible()
@@ -819,7 +823,7 @@ def links_from_other_screens(page: Page, viewer: Viewer) -> None:
     only_frames = 0
     for i in range(5):
         visit(page, viewer, home)
-        link = new.get_by_role("link").nth(i)
+        link = identities.nth(i)
         url = link.get_attribute("href")
         assert url and url.startswith("#/identity?")
         params = parse_qs(url.split("?")[1])
@@ -928,6 +932,7 @@ def mistakes(page: Page, viewer: Viewer) -> None:
     assert "q=kettle" in page.url
     # One character that is two for the browser must not move the place of a mistake or of a part.
     search(page, '\U0001d11ex lamp "wool')
+    expect(page.locator("#q-problem")).to_have_text("This quote is not closed.")
     expect(page.locator("#q-problem")).to_be_visible()
     assert box(page).evaluate(selected) == '"wool'
     search(page, "\U0001d11ex blue kettle")
@@ -1153,12 +1158,14 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
     start(())
     ready()
     search(page, 'EX-TG7 "wool')
+    expect(page.locator("#q-problem")).to_have_text("This quote is not closed.")
     expect(page.locator("#q-problem")).to_be_visible()
     page.evaluate(QUIET)
     never_held = page.evaluate(STATE)
     start(("identities",))
     settled(page)
     search(page, 'EX-TG7 "wool')
+    expect(page.locator("#q-problem")).to_have_text("This quote is not closed.")
     expect(page.locator("#q-problem")).to_be_visible()
     page.evaluate("window.letGo('go')")
     same("a mistake while the identities are asked for", never_held)

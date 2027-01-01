@@ -148,6 +148,12 @@ def exercise(page: Page, viewer: Viewer, keys_only: bool, peer: check_live.Radio
         behind |= page.locator("#main").evaluate("el => el.contains(document.activeElement)")
     require(not behind, "Shift+Tab from Close details reaches the covered list")
 
+    # Forward Tab still reaches both navigation controls inside the full-width Details.
+    reach(close)
+    for name in ("Previous item", "Next item"):
+        page.keyboard.press("Tab")
+        expect(panel.get_by_role("button", name=name)).to_be_focused()
+
     # A native action dialog closes first; the Details remain open and keep their focus.
     tag = panel.get_by_role("button", name="Tag", exact=True)
     press(tag)
@@ -173,6 +179,8 @@ def exercise(page: Page, viewer: Viewer, keys_only: bool, peer: check_live.Radio
         size(width)
         expect(close).to_be_visible()
         below_header(f"Details at {width}px", panel)
+        if width == 1024:
+            expect(page.locator("#view .filters")).not_to_have_attribute("open", "")
         reach(second)
     size(640)
     require(focused(heading), "Narrowing Details leaves focus outside the full-width panel")

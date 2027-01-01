@@ -413,7 +413,9 @@ def test_position_filter_and_trails(world: World) -> None:
     reply = _get(client, "positions", **query)
     points = reply["points"]
     assert reply["complete"] and reply["after"] is None
-    items = _get(client, "search", **query)["items"]
+    searched = _get(client, "search", **query)
+    assert reply["read"] == searched["read"]
+    items = searched["items"]
     eligible = excluded.isdisjoint(p["key"] for p in [*points, *items])
     assert eligible, "position results include ineligible reports"
     assert [_pair(p) for p in points] == [_pair(i) for i in items]
@@ -433,6 +435,7 @@ def test_position_filter_and_trails(world: World) -> None:
     assert reply["gap_seconds"] == 6 * 3600
     assert [a1[k] for k in ("altitude_m", "speed_kmh", "course_deg")] == [0, 0, 0]
     assert [a2[k] for k in ("altitude_m", "speed_kmh", "course_deg")] == [None, None, None]
+    assert (a3["type"], a3["format"], a3["freq_hz"]) == (made.MODE, made.MODE, data.TRUNKED)
     assert set(a3) == {
         "key",
         "recording",
@@ -443,6 +446,9 @@ def test_position_filter_and_trails(world: World) -> None:
         "speed_kmh",
         "course_deg",
         "receiver",
+        "type",
+        "format",
+        "freq_hz",
         "snr_db",
         "accuracy_m",
         "cell_minutes",

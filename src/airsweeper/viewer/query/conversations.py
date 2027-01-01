@@ -97,12 +97,14 @@ def _calls(given: Filter) -> Filter:
 
 async def _begin(
     conn: AsyncConnection, given: Filter, after: str | None, listed: str | None, purpose: str
-) -> tuple[Match, _Token | None, int]:
+) -> tuple[Match, _Token | None, paging._Place]:
     await conn.execute("SET LOCAL jit=off")
     token = _Token.open(after, purpose, given) if after else None
     edge = await search._edge(conn, given, token, listed)
-    match = await matching.compile(conn, given, edge.marker, document=edge.document)
-    return match, token, edge.marker
+    match = await matching.compile(
+        conn, given, edge.marker, document=edge.document, now=edge.anchor
+    )
+    return match, token, edge
 
 
 async def _new(
@@ -157,7 +159,7 @@ async def page(
     cursor, _, signature = (after or "").rpartition(".")
     if after and not cursor:
         raise conversation_order.expired()
-    match, token, marker = await _begin(conn, given, cursor, None, purpose)
+    match, token, edge = await _begin(conn, given, cursor, None, purpose)
     effective = await membership(conn)
     members = effective.relation
     groups = await conversation_order.partition(conn, match, effective, clock) if token else None
@@ -198,7 +200,9 @@ async def page(
     if not chosen and not after and not place:
         empty, last = await _empty(conn, match, behind)
     following = (
-        _Token(marker, place, stretch, document=match.document).seal(purpose, given)
+        _Token(edge.marker, place, stretch, document=edge.document, anchor=edge.anchor).seal(
+            purpose, given
+        )
         if place
         else None
     )
@@ -209,7 +213,7 @@ async def page(
         "sort": sort,
         "items": await _cards(conn, match, members, chosen),
         "after": following,
-        "marker": paging._seal(paging._Place(marker, document=match.document)),
+        "marker": paging._seal(edge),
         "complete": place is None,
         "searched_back_to": stamp(place.t) if place and sort == "newest" else None,
         "empty": empty,
@@ -362,7 +366,7 @@ async def count(
     """How many conversations have a call that fits. "state" is as for search.count()."""
     given = _calls(given)
     clock = Clock(seconds)
-    match, token, marker = await _begin(conn, given, after, listed, "count conversations")
+    match, token, edge = await _begin(conn, given, after, listed, "count conversations")
     members = await _members(conn)
     if token is None and given == Filter(kinds=("call",)):
         # The loader writes one call per call event in the same transaction.
@@ -376,7 +380,7 @@ async def count(
                         + count(*) FILTER (WHERE m.conversation IS NULL)
                     FROM radio.call c LEFT JOIN {members} m ON m.call=c.event_id
                     WHERE c.event_id<=%s""",
-                    (marker,),
+                    (edge.marker,),
                 )
         except errors.QueryCanceled:
             pass  # Continue in smaller steps with the time left.
@@ -399,23 +403,28 @@ async def count(
             behind, _ = await _age(conn, match)
             return {"count": counted, "state": "stale" if behind else "exact", "after": None}
         if clock.left <= 0.05:
-            following = _Token(marker, place, stretch, counted, match.document).seal(
-                "count conversations", given
-            )
+            following = _Token(
+                edge.marker, place, stretch, counted, edge.document, edge.anchor
+            ).seal("count conversations", given)
             return {"count": counted, "state": "working", "after": following}
 
 
 async def arrivals(conn: AsyncConnection, given: Filter, marker: str) -> dict[str, Any]:
     """How many conversations got a call that fits since a page."""
     await conn.execute("SET LOCAL jit=off")
-    match = await matching.compile(conn, _calls(given))
-    later, number = paging._open(marker).later(transcripts="transcript" in given.has)
-    values = {"_marker": number, "_most": COUNTED + 1}
+    edge = paging._open(marker)
+    given = _calls(given)
+    match = await matching.compile(conn, given, now=edge.anchor)
+    transcripts = search._transcripts(given)
+    mixed = transcripts and "transcript" not in given.has
+    later, number = edge.later(transcripts=transcripts, events=mixed)
+    where = await search._after_match(conn, given, edge, match, mixed=mixed)
+    values = {"_marker": number, "_event_marker": edge.marker, "_most": COUNTED + 1}
     [row] = await _dicts(
         conn,
         f"""SELECT count(*) AS calls,count(DISTINCT coalesce(m.conversation,'call '||f.id)) AS n FROM (
             SELECT e.id FROM event e JOIN recording r ON r.id=e.recording_id
-            WHERE e.{later} AND {match.where} LIMIT %(_most)s) f
+            WHERE e.{later} AND {where} LIMIT %(_most)s) f
         LEFT JOIN {await _members(conn)} m ON m.call=f.id""",
         match.params | values,
     )
@@ -430,7 +439,11 @@ async def freeze(
     listed = paging._open(marker) if marker else None
     edge = listed.marker if listed else None
     match = await matching.compile(
-        conn, _calls(given), edge, document=listed.document if listed else None
+        conn,
+        _calls(given),
+        edge,
+        document=listed.document if listed else None,
+        now=listed.anchor if listed else None,
     )
     members = await _members(conn)
     before = f"AND n.call<={match.value(edge)}" if edge is not None else ""

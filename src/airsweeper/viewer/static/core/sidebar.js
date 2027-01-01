@@ -38,6 +38,7 @@ export const MENU = [
   ]],
   ["System", [
     ["recordings", "Recordings and jobs", "recording"],
+    ["jobs", "Jobs Centre", "clock"],
     ["tags", "Tags and rules", "tag"],
     ["listening", "Listening tests", "play"],
     ["coverage", "Coverage", "meter"],

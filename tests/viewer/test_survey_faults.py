@@ -88,3 +88,34 @@ def test_slice_outcomes(world: World, data: Folder) -> None:
         for private in ("private-marker", "TimeoutError"):
             assert private not in str(saved) and private not in response.text
     assert answers[0] == answers[1]
+
+    summary = viewer.get(f"{url}/summary", params={"fault": "timeout"}).raise_for_status().json()
+    assert summary["total"] == 2
+    by_detector = {row["detector"]: row for row in summary["detectors"]}
+    assert by_detector["pocsag"] == {
+        "detector": "pocsag",
+        "stage": "channel",
+        "recorded": 2,
+        "ran": 0,
+        "found": 0,
+        "failed": 1,
+        "disabled": 0,
+        "not_examined": 1,
+        "total_count": 1,
+        "faults": ["timeout"],
+    }
+    assert "ofdm" not in by_detector
+    hits = viewer.get(f"{url}/summary", params={"state": "found"}).raise_for_status().json()
+    assert "carrier" in {row["detector"] for row in hits["detectors"]}
+    assert "am-voice" not in {row["detector"] for row in hits["detectors"]}
+
+    affected = (
+        viewer.get(f"{url}/slices", params={"detector": "pocsag", "state": "not examined"})
+        .raise_for_status()
+        .json()
+    )
+    assert [(row["position"], row["state"], row["fault"]) for row in affected["slices"]] == [
+        (2, "not examined", None),
+    ]
+    assert affected["after"] is None
+    assert viewer.get(f"{url}/slices", params={"state": "failed"}).status_code == 400

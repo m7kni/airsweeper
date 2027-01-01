@@ -51,6 +51,64 @@ def _input(page: Page, viewer: Viewer, name: str, value: int | str) -> None:
     expect(target).to_have_value(str(value))
 
 
+def _direct_picker(page: Page, viewer: Viewer, rec: str, keyboard: bool) -> None:
+    screen = "Measure" if keyboard else "Compare"
+    page.goto(f"{viewer.url}#/home", wait_until="commit")
+    # Open the palette as soon as the sidebar shows up. The first page may still be loading.
+    expect(page.locator("#side").get_by_role("link", name="Workbench")).to_be_visible()
+    page.keyboard.press("ControlOrMeta+k")
+    command = page.get_by_role("searchbox", name="Find a command")
+    # Wait for the actual Home render, not just its sidebar link. The first arrival must
+    # not dismiss a palette that already took the focus.
+    expect(page.locator("#view h1")).to_have_text("Home")
+    expect(command, "Command palette lost focus on the first arrival").to_be_focused()
+    page.keyboard.type(screen)
+    expect(page.get_by_role("link", name=screen, exact=True)).to_be_visible()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("heading", name="Choose retained clips")).to_be_visible()
+    for side, clip_number in (("A", 1),) if keyboard else (("A", 1), ("B", 2)):
+        group = page.get_by_role("group", name=f"Choose signal {side}")
+        recording = group.get_by_role("combobox", name="Recording")
+        expect(recording.locator(f'option[value="{rec}"]')).to_have_count(1)
+        position = recording.locator("option").evaluate_all(
+            "(options, rec) => options.findIndex(option => option.value === rec)", rec
+        )
+        viewer.tab_to(page, recording)
+        page.keyboard.press("Home")
+        for _ in range(position):
+            page.keyboard.press("ArrowDown")
+        page.keyboard.press("Enter")
+        clips = group.get_by_role("combobox", name="Retained clip")
+        expect(clips.locator("option")).to_have_count(4)
+        viewer.tab_to(page, clips)
+        for _ in range(clip_number):
+            page.keyboard.press("ArrowDown")
+        page.keyboard.press("Enter")
+    viewer.tab_to(page, page.get_by_role("button", name=f"{screen} selected clips"))
+    page.keyboard.press("Enter")
+    for side, start in (("A", FIRST),) if keyboard else (("A", FIRST), ("B", 25 * RATE)):
+        expect(
+            page.get_by_role("region", name=f"Signal {side}").get_by_label("Start sample")
+        ).to_have_value(str(start))
+
+
+def _tab(page: Page, viewer: Viewer, current: str, destination: str, keyboard: bool) -> None:
+    tabs = page.get_by_role("navigation", name="Workbench views")
+    expect(tabs, "Workbench navigation is missing").to_be_visible()
+    active = tabs.get_by_role("link").and_(tabs.locator('[aria-current="page"]'))
+    expect(active).to_have_text(current)
+    target = tabs.get_by_role("link", name=destination, exact=True)
+    if keyboard:
+        viewer.tab_to(page, target)
+        page.keyboard.press("Enter")
+    else:
+        target.click()
+    expect(active).to_have_text(destination)
+    expect(page.locator("#side").get_by_role("link", name="Workbench")).to_have_attribute(
+        "aria-current", "page"
+    )
+
+
 def _keys(page: Page, viewer: Viewer, rec: str, key: str) -> None:
     page.goto(f"{viewer.url}#/workbench?key={key}&recording={rec}&first={FIRST}&samples=1920")
     target = page.get_by_role("link", name="Measure this range")
@@ -122,12 +180,20 @@ def _keys(page: Page, viewer: Viewer, rec: str, key: str) -> None:
 def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
     for side, key in zip("AB", keys, strict=True):
         page.goto(f"{viewer.url}#/home?item={key}&rec={rec}")
-        page.get_by_role("button", name="Pin for comparison").click()
+        panel = page.get_by_role("complementary", name="Details")
+        panel.locator("summary", has_text="More actions").click()
+        panel.get_by_role("button", name="Pin for comparison").click()
         if side == "B":
             expect(page.get_by_role("dialog")).to_contain_text("150.000 MHz")
         page.get_by_role("button", name=f"Pin {side}", exact=True).click()
+        if side == "A":
+            page.reload()
     a, b = [page.get_by_role("region", name=f"Signal {side}") for side in "AB"]
     expect(a.get_by_label("Start sample")).to_have_value(str(FIRST))
+    expect(b.get_by_label("Start sample")).to_have_value(str(25 * RATE))
+    expect(page.get_by_role("status").get_by_text("2 pins", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Clear pins").click()
+    expect(page.get_by_role("status").get_by_text("0 pins", exact=True)).to_be_visible()
     expect(b.get_by_label("Start sample")).to_have_value(str(25 * RATE))
     for width, height in ((1500, 950), (1920, 1080)):
         page.set_viewport_size({"width": width, "height": height})
@@ -141,14 +207,55 @@ def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
     expect(a).to_contain_text("1200 baud")
     bits = a.get_by_label("Sliced bits")
     assert bits.input_value().startswith("01010101")
+    original = "01010101"
+    bits.fill(original)
+    working = a.get_by_label("Working bits")
     a.get_by_role("button", name="Keep for comparison").click()
     a.get_by_label("Transform", exact=True).select_option("Invert")
     a.get_by_role("button", name="Transform bits").click()
     expect(a.get_by_label("Aligned XOR")).to_contain_text("11111111")
+    expect(bits).to_have_value(original)
+    inverted = original.translate(str.maketrans("01", "10"))
+    expect(working).to_have_value(inverted)
+    a.get_by_label("Transform", exact=True).select_option("Manchester")
+    a.get_by_role("button", name="Transform bits").click()
+    expect(working).to_have_value(inverted[::2])
+    undo = a.get_by_role("button", name="Undo transform")
+    redo = a.get_by_role("button", name="Redo transform")
+    undo.click()
+    expect(working).to_have_value(inverted)
+    redo.click()
+    expect(working).to_have_value(inverted[::2])
+    undo.click()
+    a.get_by_label("Transform", exact=True).select_option("Differential")
+    a.get_by_role("button", name="Transform bits").click()
+    expect(working).to_have_value("1" * (len(original) - 1))
+    expect(redo).to_be_disabled()
     bits.fill("010000010100001010000011")
+    expect(undo).to_be_disabled()
     a.get_by_label("Field format").fill("ID:16h SUM:8u")
     expect(a.get_by_text("ID = 0x4142 · SUM = 131")).to_be_visible()
     expect(a.get_by_text("Possible checks: Sum-8")).to_be_visible()
+    bits.fill("10101")
+    a.get_by_label("Field format").fill("")
+    a.get_by_label("Bits per row").fill("2")
+    a.get_by_label("Preamble or sync word").fill("101")
+    expect(a.get_by_label("Preamble matches")).to_have_text("2 matches at bit 0, 2")
+    pixels = a.get_by_role("img", name="Bit raster").evaluate("""canvas => {
+        const ctx = canvas.getContext('2d');
+        const row = y => [...ctx.getImageData(0, y, canvas.width, 1).data];
+        return [canvas.width, canvas.height, row(0), row(1), row(2)];
+    }""")
+    assert pixels[:2] == [2, 3] and pixels[2] == pixels[3]
+    assert pixels[2][:3] != pixels[2][4:7] and pixels[4][-1] == 0
+    # CRC-8/SMBUS of ASCII 123456789 is F4. Add framing outside the octets.
+    message = "".join(f"{byte:08b}" for byte in b"123456789" + bytes([0xF4]))
+    bits.fill(f"001{message}11")
+    a.get_by_label("Check start bit").fill("3")
+    a.get_by_label("Check end bit (exclusive)").fill("83")
+    expect(a.get_by_label("Slice checks")).to_contain_text("CRC-8/SMBUS")
+    a.get_by_label("Check start bit").fill("2")
+    expect(a.get_by_label("Slice checks")).not_to_contain_text("CRC-8/SMBUS")
     if path := os.getenv("MEASURE_SHOTS"):
         page.screenshot(path=Path(path) / f"bits-{viewer.theme}.png", full_page=True)
     a.get_by_label("Eye rate (baud)").fill("1200")
@@ -254,10 +361,9 @@ def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
         expect(other_b.get_by_label("Span (ms)")).to_have_value("18")
         other_a.get_by_label("Offset (ms)").fill("13")
         other_a.get_by_role("button", name="Apply").click()
-        expect(other.get_by_role("alert").filter(has_text="Signal B")).to_have_count(1)
-        problem = other.get_by_role("main").get_by_role("alert")
-        expect(problem).to_contain_text("Signal B")
-        expect(problem).to_be_visible()
+        problem = other.get_by_role("alert").filter(has_text="Signal B:")
+        expect(problem).to_have_count(1)
+        expect(other.get_by_role("main").get_by_role("alert").and_(problem)).to_be_visible()
         expect(other_b.get_by_label("Offset (ms)")).to_have_value("1")
         other.reload()
         expect(other.get_by_role("checkbox", checked=True)).to_have_count(4)
@@ -301,6 +407,20 @@ def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
             links = []
 
             def first(other: Page, env: Viewer) -> None:
+                _direct_picker(other, env, rec, keyboard)
+                tool = "Measure" if keyboard else "Compare"
+                # A clip address is local to its tool. The Spectrum tab must open the
+                # recording chooser, not reuse that tool's clip, cursors or comparison side.
+                _tab(other, env, tool, "Spectrum", keyboard)
+                expect(other).to_have_url(f"{env.url}#/workbench")
+                expect(other.get_by_role("heading", name="Signal workbench")).to_be_visible()
+                _tab(other, env, "Spectrum", "Bookmarks", keyboard)
+                expect(other).to_have_url(f"{env.url}#/bookmarks")
+                expect(
+                    other.get_by_role("status").filter(has_text="No saved bookmarks")
+                ).to_be_visible()
+                _tab(other, env, "Bookmarks", tool, keyboard)
+                expect(other.get_by_role("heading", name="Choose retained clips")).to_be_visible()
                 if keyboard:
                     key = bench.keys[f"{CENTRE} 30"]
                     other.goto(f"{env.url}#/measure?key={key}&recording={rec}")
@@ -320,6 +440,19 @@ def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
                 a = other.get_by_role("region", name="Signal A")
                 expect(a.get_by_label("Symbols")).to_have_value("16" if keyboard else "13")
                 other.reload()
+                expect(a.get_by_label("Symbols")).to_have_value("16" if keyboard else "13")
+                tool = "Measure" if keyboard else "Compare"
+                _tab(other, env, tool, "Bookmarks", keyboard)
+                expect(other).to_have_url(f"{env.url}#/bookmarks")
+                saved = other.get_by_role("list", name="Saved bookmarks").get_by_role(
+                    "link", name="Alternating levels" if keyboard else "Two carriers"
+                )
+                if keyboard:
+                    env.tab_to(other, saved)
+                    other.keyboard.press("Enter")
+                else:
+                    saved.click()
+                expect(other).to_have_url(links[0])
                 expect(a.get_by_label("Symbols")).to_have_value("16" if keyboard else "13")
                 for i, side in enumerate(
                     [a] if keyboard else [a, other.get_by_role("region", name="Signal B")]

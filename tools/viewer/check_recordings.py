@@ -368,7 +368,7 @@ def check(page: Page, viewer: Viewer) -> None:
     frames = page.get_by_role("link", name="control frames")
     expect(frames).to_have_text(f"{_number(viewer, 'frame')} control frames")
     expect(_card(page, "Heard for the first time").get_by_role("listitem")).to_have_count(5)
-    reach = _card(page, "What can be reached").get_by_role("listitem")
+    reach = _card(page, "System status").get_by_role("listitem")
     expect(reach).to_have_count(2)  # this viewer has no folder of files
     expect(reach.filter(has_text="Saved data")).to_contain_text("Available")
     expect(reach.filter(has_text="Live radio")).to_contain_text("Not set up")
@@ -420,7 +420,9 @@ def check(page: Page, viewer: Viewer) -> None:
     idle = gaps.get_by_role("row").filter(has_text="Receiver idle")
     expect(idle).to_contain_text("02:00:00 to 02:30:00")
 
-    table.locator("tbody tr").first.get_by_role("link").click()
+    detail = table.locator("tbody tr").first.locator('a[href^="#/recordings?recording="]')
+    expect(detail).to_have_attribute("href", f"#/recordings?recording={'0' * 31}1")
+    detail.click()
     searched = page.get_by_role("table", name="Decoders").get_by_role("row").nth(1)
     expect(searched).to_contain_text("Example quiet")
     expect(searched).to_contain_text("0:00 to 10:00")
@@ -469,9 +471,9 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(
         page.get_by_role("table", name="Recordings", exact=True).locator("tbody tr")
     ).to_have_count(1)
-    for query, label in (
-        ("limit=2", "Recordings"),
-        ("tab=jobs&state=done&limit=2", "Processing jobs"),
+    for query, label, name in (
+        ("limit=2", "Recordings", "clock-change"),
+        ("tab=jobs&state=done&limit=2", "Processing jobs", "overlap"),
     ):
         page.goto(viewer.url + "#/recordings?" + query)
         rows = page.get_by_role("table", name=label, exact=True).locator("tbody tr")
@@ -479,7 +481,9 @@ def keyboard(page: Page, viewer: Viewer) -> None:
         viewer.tab_to(page, page.get_by_role("button", name="Show more"))
         page.keyboard.press("Enter")
         expect(rows).to_have_count(4)
-        expect(rows.nth(2).get_by_role("link")).to_be_focused()
+        detail = rows.nth(2).locator('a[href^="#/recordings?recording="]')
+        expect(detail).to_have_attribute("href", f"#/recordings?recording={_uid(name)}")
+        expect(detail).to_be_focused()
         if label == "Processing jobs":
             labels = rows.locator("td:first-child").all_inner_texts()
             assert len(set(labels)) == 4, labels
@@ -491,25 +495,27 @@ def _history(page: Page, viewer: Viewer) -> None:
     table = page.get_by_role("table", name="Recordings", exact=True)
     timeline = page.get_by_role("group", name="Timeline of recordings")
     for scope in (table, timeline):
-        expect(scope.get_by_role("link")).to_have_attribute(
-            "href", f"#/recordings?recording={_uid('trunk')}"
-        )
+        detail = scope.locator('a[href^="#/recordings?recording="]')
+        expect(detail).to_have_attribute("href", f"#/recordings?recording={_uid('trunk')}")
     form = page.get_by_role("search", name="Recordings")
     expect(form.get_by_label("Receiver")).to_be_visible()
     expect(form.get_by_label("Stage")).to_have_count(0)
     expect(table.get_by_role("columnheader", name="Stage")).to_have_count(0)
-    for field, value in (
-        ("max", "1"),
-        ("high", "200"),
-        ("to", "2025-10-24T08:00"),
+    for field, value, problem in (
+        ("max", "1", "The minimum length cannot exceed the maximum."),
+        ("high", "200", "The first centre frequency cannot exceed the last."),
+        ("to", "2025-10-24T08:00", "The start must be before the end."),
     ):
         if field == "max":
             form.get_by_label("At least, minutes").fill("2")
         last = form.locator(f"[name={field}]")
         last.fill(value)
         form.get_by_role("button", name="Search").click()
-        expect(form.get_by_role("alert")).to_be_visible()
+        alert = form.get_by_role("alert")
+        expect(alert).to_have_text(problem)
+        expect(alert).to_be_visible()
         expect(last).to_be_focused()
+        expect(last).to_have_accessible_description(problem)
         last.clear()
 
     page.goto(viewer.url + "#/recordings?from=2025-10-20T12:00Z&to=2025-11-01T12:00Z")
