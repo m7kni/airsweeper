@@ -873,7 +873,7 @@ def _read(data):
             if nwk is not None:
                 src64_hint = nwk.pop("_src64_bytes", None)
                 result["nwk"] = nwk
-                if payload is not None:
+                if nwk["frame_type"] == "data" and payload is not None:
                     aps, aps_payload, aps_protected = _parse_zigbee_aps(
                         payload, nwk["version"], src64_hint or mac_src64
                     )

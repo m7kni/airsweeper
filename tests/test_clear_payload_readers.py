@@ -989,6 +989,36 @@ def test_802154_zigbee_implicit_security_level_zero(tmp_path):
     assert good_stored["key_source"] == "default" and "frame_hex" in good_stored
 
 
+def test_802154_zigbee_nwk_command_does_not_reach_aps_parser():
+    from airsweeper import listen_802154, listen_sun
+
+    # A clear NWK Route Record command (frame type 1) carries eighteen relay
+    # addresses whose first address is 0x0105. Its command body must stay a
+    # NWK command and never be decoded as an APS transport-key frame.
+    relays = bytes([0x05, 0x01]) + bytes(range(2, 36))
+    payload = bytes([0x05, 18]) + relays
+    nwk = (
+        (0x0009).to_bytes(2, "little")
+        + (0x0000).to_bytes(2, "little")
+        + (0x1234).to_bytes(2, "little")
+        + bytes([1, 2])
+        + payload
+    )
+    iq, frame = _wp_frame(0xA801, b"\x37\x34\x12\x78\x56\xcd\xab\x34\x12" + nwk)
+
+    direct = listen_sun.header(frame)
+    assert direct["nwk"]["frame_type"] == "command"
+    assert direct["nwk"]["source"] == "1234"
+    assert {"aps", "transport_key", "key_source", "key_hex"}.isdisjoint(direct)
+    assert direct["frame_hex"] == frame[:-2].hex()
+
+    [(_, check, row)] = listen_802154.read(iq, 4_000_000, "ieee802154")
+    assert check == "IEEE 802.15.4 FCS"
+    assert row["nwk"]["frame_type"] == "command" and row["nwk"]["source"] == "1234"
+    assert {"aps", "transport_key", "key_source", "key_hex"}.isdisjoint(row)
+    assert row["frame_hex"] == frame.hex()
+
+
 def test_802154_beacon_gts_descriptors_before_pending_addresses(tmp_path):
     import json
     import sqlite3

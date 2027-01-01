@@ -880,7 +880,7 @@ def _unishox2_decompress(data: bytes, *, limit: int = 8192) -> bytes | None:
                             if nibble_count is None or nibble_count <= 0:
                                 break
                         raw = 0
-                        for _ in range(nibble_count):
+                        for remaining in range(nibble_count, 0, -1):
                             raw, bit_no = num(bit_no, 4)
                             if raw < 0:
                                 break
@@ -888,7 +888,7 @@ def _unishox2_decompress(data: bytes, *, limit: int = 8192) -> bytes | None:
                                 return None
                             if (
                                 idx in (2, 4)
-                                and nibble_count in (25, 21, 17, 13)
+                                and remaining in (25, 21, 17, 13)
                                 and not put(ord("-"))
                             ):
                                 return None

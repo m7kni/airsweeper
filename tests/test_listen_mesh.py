@@ -1325,6 +1325,18 @@ def test_lorawan_unknown_version_withholds_fopts_and_aprs_motion_persists(tmp_pa
         assert (speed, course, fmt) == (pytest.approx(83.34), 123, "aprs")
 
 
+def test_meshtastic_unishox2_uuid_text_keeps_hyphens():
+    # Unishox2 UUID template encoding must restore separators after 8, 12, 16
+    # and 20 hex digits as the upstream decoder does.
+    payload = bytes.fromhex("918048d159e26af37bc048d159e26af37bc0")
+    frame = _meshtastic_frame(7, payload, packet_id=401)
+    iq = np.pad(packet(list(frame), 7, 250000, 0x2B, 16), 5000)
+    [(kind, row)] = _harvest(iq, 500000, "meshtastic")
+    assert kind == "messages"
+    assert row["decoded"]["text"] == "01234567-89ab-cdef-0123-456789abcdef"
+    assert row["decoded"]["frame_hex"] == frame.hex()
+
+
 def test_meshtastic_public_ports_psk_aliases_and_telemetry(tmp_path):
     import sqlite3
     from contextlib import closing
