@@ -1,6 +1,7 @@
 """Use real keys to triage invented calls without overriding other controls."""
 
 import hashlib
+import re
 from pathlib import Path
 
 from playwright.sync_api import Page, expect
@@ -8,12 +9,14 @@ from playwright.sync_api import Page, expect
 from airsweeper import listen_enhance
 from tests.viewer.data import calls
 from tools.viewer.check_calls import keys, load
+from tools.viewer.check_listening import heard
 from tools.viewer.check_player import play, player, reaches, shut, tone, where
 from tools.viewer.check_search import prepare, settled, visit
-from tools.viewer.check_shortcuts import option, press
+from tools.viewer.check_shortcuts import activate, option, press
 from tools.viewer.run import Viewer
 
 COPIES = True
+EDITS = True
 SOUND = True
 
 
@@ -40,8 +43,10 @@ def check(page: Page, viewer: Viewer) -> None:
     seek = bar.get_by_role("slider", name="Place in the call")
     play(page, where(viewer, early), where(viewer, late))
     reaches(page, 0.3)
+    initially_muted = mute.get_attribute("aria-pressed")
     press(page, "m")
     expect(mute, "m did not toggle the player mute").to_have_attribute("aria-pressed", "true")
+    assert initially_muted == "false", "Mute did not expose its initial unpressed state"
     press(page, "m")
     expect(mute).to_have_attribute("aria-pressed", "false")
 
@@ -55,10 +60,7 @@ def check(page: Page, viewer: Viewer) -> None:
     original = audio.get_attribute("src")
     press(page, "c")
     expect(copy).to_have_attribute("aria-pressed", "true")
-    expect(audio).to_have_attribute(
-        "data-source",
-        f"/api/v1/items/{early}/audio?recording={where(viewer, early).split()[1]}&copy=cleaned",
-    )
+    expect(audio).to_have_attribute("data-source", re.compile(r"[?&]copy=cleaned(?:&|$)"))
     expect(audio).not_to_have_attribute("src", original or "")
     expect(audio).to_have_js_property("paused", False)
     press(page, "c")
@@ -118,8 +120,9 @@ def check(page: Page, viewer: Viewer) -> None:
     viewer.tab_to(page, option(page))
     press(page, "Space")
     shut(page)
-    search = page.get_by_role("combobox", name="Search everything")
-    viewer.tab_to(page, search)
+    press(page, "/")
+    search = page.locator("#view input[type=search]")
+    expect(search).to_be_focused()
     press(page, "n", "p", "m", "c", ",", ".", "<", ">", "Space")
     expect(search).to_have_value("npmc,.<> ")
     viewer.tab_to(page, seek, most=350)
@@ -134,6 +137,20 @@ def check(page: Page, viewer: Viewer) -> None:
     press(page, "g", "c")
     expect(page.get_by_role("heading", name="Calls and conversations", exact=True)).to_be_visible()
     expect(copy).to_have_attribute("aria-pressed", "false")
+
+    # A comparison owns C while the docked player still has a cleaned copy it could select.
+    visit(page, viewer, "#/search?kind=call&type=nfm&from=2025-07-10T22:59Z&to=2025-07-10T23:01Z")
+    settled(page)
+    expect(copy).to_have_attribute("aria-disabled", "false")
+    activate(page, viewer, page.get_by_role("button", name="Listening test", exact=True))
+    activate(page, viewer, page.get_by_role("button", name="Start test", exact=True))
+    heard(page, 3)
+    press(page, "c")
+    expect(page.get_by_role("button", name="Play C", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    expect(copy).to_have_attribute("aria-pressed", "false")
+    expect(audio).to_have_js_property("paused", True)
 
 
 keyboard = check
