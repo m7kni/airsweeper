@@ -141,10 +141,19 @@ async function searches(ctx, signal) {
   }
   const { searches } = await get("/edits/saved-searches", {}, signal);
   return searches.length ? h("ul", { class: "plain card edit-list" }, searches.map((one) => {
+    const path = `/edits/saved-searches/${encodeURIComponent(one.id)}`;
+    const rename = () => edit({
+      title: "Rename saved search",
+      body: field("Name", { name: "name", value: one.name, required: true, maxlength: 120 }),
+      onSave: async ({ name }) => {
+        notice(await put(`${path}/rename`, { name, previous: one }));
+        edited();
+      },
+    });
     const problem = h("p", { class: "problem", role: "alert", hidden: true });
     const remove = async () => {
       try {
-        notice(await send("DELETE", `/edits/saved-searches/${one.id}`, one));
+        notice(await send("DELETE", path, one));
         edited();
       } catch (error) {
         problem.textContent = error.message;
@@ -154,6 +163,7 @@ async function searches(ctx, signal) {
     return h("li", {}, anchor(one.name, savedLink(one.id), { cls: "" }),
       anchor("Create alert", link("alerts", { tab: "new", filters: one.filters }), { cls: "btn small", aria: `Create alert for ${one.name}` }),
       button("Follow", () => follow(one), { ...small, aria: `Follow saved search ${one.name}` }),
+      button("Rename", rename, { ...small, aria: `Rename saved search ${one.name}`, name: `rename saved search ${one.id}` }),
       button("Remove", remove, { ...small, aria: `Remove saved search ${one.name}` }), problem);
   })) : empty("No saved searches yet", "Use Save this search in Search to keep a set of filters.");
 }
