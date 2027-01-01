@@ -54,6 +54,17 @@ def test_lrrp_fields(kind, payload, expected):
     assert "undecoded" in listen_dmr_data.udp(4001, bytes([kind, len(cut)]) + cut)
 
 
+def test_lrrp_new_tags():
+    def document(kind, fields):
+        return bytes([kind, len(fields)]) + fields
+
+    assert listen_dmr_data.lrrp(document(9, b"\x01\x81\x00"))["global_uintvar"] == 128
+    assert listen_dmr_data.lrrp(document(9, b"\x65\x07"))["level_confidence"] == 7
+    assert listen_dmr_data.lrrp(document(13, b"\x65\x07"))["level_confidence"] == 7
+    assert listen_dmr_data.lrrp(document(13, b"\x6b\x09"))["unknown_uint8"] == 9
+    assert listen_dmr_data.lrrp(document(13, b"\x73\x05"))["require_level_confidence"] == 5
+
+
 def test_impres_battery():
     assert listen_dmr_data.udp(4012, b"\x04\x34\x12\x01\x01\x02") == {
         "application": "Motorola battery",
@@ -73,6 +84,39 @@ def test_impres_battery():
         assert values["battery_voltage"][0] == pytest.approx(4.935)
         assert values["battery_temperature"] == (22.5, "C")
         assert "undecoded" in listen_dmr_data.udp(4012, bytes(reply[:90]))
+
+    reply = bytearray(112)
+    reply[:4] = b"\x05\x34\x12\x00"
+    reply[4:10] = bytes([1, 2, 3, 4, 5, 6])
+    reply[10] = 3  # Li-ion
+    reply[11:18] = b"KIT-123"
+    reply[23] = 4  # 100 mAh rated
+    reply[24] = 0x12  # software 1.2
+    reply[25:27] = (25292).to_bytes(2, "little")  # 2024-05-06 after one rotation
+    reply[27:29] = (678).to_bytes(2, "little")  # 123 after one rotation and 0xD8
+    dynamic = reply[31:]
+    dynamic[0:2] = (1000).to_bytes(2, "little")
+    dynamic[2] = 20
+    dynamic[3] = 197  # 10 after one rotation and 0xD8
+    dynamic[28:30] = b"\xe0\x01"
+    dynamic[30] = 0x40
+    dynamic[31] = 22
+    dynamic[32:34] = (100).to_bytes(2, "little")
+    dynamic[34:36] = (20).to_bytes(2, "little")
+    dynamic[80] = 55
+    reply[31:] = dynamic
+    decoded = listen_dmr_data.udp(49152, bytes(reply), source=4012)
+    assert decoded["battery_serial"] == "060504030201"
+    assert decoded["chemistry"] == "Li-ion" and decoded["kit_number"] == "KIT-123"
+    assert decoded["software_version"] == 1.2
+    assert decoded["manufacture_date"] == "2024-05-06"
+    assert decoded["day_of_initial_use"] == 123
+    values = {row["name"]: (row["value"], row["unit"]) for row in decoded["measurements"]}
+    assert values["rated_capacity"] == (100, "mAh")
+    assert values["battery_remaining_capacity"] == (976, "mAh")
+    assert values["battery_potential_capacity"] == (488, "mAh")
+    assert values["battery_cycle_count"] == (100, "cycles")
+    assert values["battery_charge"] == (55, "%")
 
 
 def _aprs(info):
@@ -145,14 +189,15 @@ def _cli_database(tmp_path, iq, mode):
     [
         pytest.param("tetra-bsch", "12", None, id="tetra-bsch-12-from-unversioned"),
         pytest.param("tetra-bsch", "12", 10, id="tetra-bsch-12-from-v10"),
-        pytest.param("fusion-data", "3", None, id="fusion-data-3-from-unversioned"),
-        pytest.param("aprs", "6", None, id="aprs-6-from-unversioned"),
-        pytest.param("aprs", "6", 4, id="aprs-6-from-v4"),
-        pytest.param("aprs", "6", 5, id="aprs-6-from-v5"),
+        pytest.param("fusion-data", "4", None, id="fusion-data-4-from-unversioned"),
+        pytest.param("aprs", "7", None, id="aprs-7-from-unversioned"),
+        pytest.param("aprs", "7", 4, id="aprs-7-from-v4"),
+        pytest.param("aprs", "7", 5, id="aprs-7-from-v5"),
+        pytest.param("aprs", "7", 6, id="aprs-7-from-v6"),
         pytest.param("dmr-data", "15", None, id="dmr-data-15"),
         pytest.param("il2p", "4", None, id="il2p-4"),
         pytest.param("fx25", "4", None, id="fx25-4"),
-        pytest.param("dstar-data", "4", None, id="dstar-data-4"),
+        pytest.param("dstar-data", "5", None, id="dstar-data-5"),
     ],
 )
 def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version, prior):

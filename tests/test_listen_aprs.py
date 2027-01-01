@@ -100,3 +100,53 @@ def test_direct_aprs():
     candidate = Candidate(0, -7500, 7500, 0, 20, 20, 1, spans)
     channel = Channel(candidate, 48000, iq, spans, 0.001)
     assert [hit.type for hit in Packet9600().examine(channel, Context(0, 48000, 2))] == ["aprs"]
+
+
+def test_aprs_mice_altitude_and_partial_packet_on_aprs_mode(tmp_path):
+    from airsweeper import listen_fields
+
+    mic_info = b"`" + bytes([118, 28, 28, 28, 28, 28]) + b">/" + b'"6[}'
+    good = hdlc.ax25("000PP0", "TEST1", 3, 240, mic_info)
+    bad = hdlc.ax25("APZTST", "TEST1", 3, 240, b"!0100.00N/00200.00W-090/010/A=001000")
+    good_bits = hdlc.frame(good)
+    bad_bits = hdlc.frame(bad)
+    bad_bits[-1] ^= 1
+
+    def wave(bits):
+        stream = np.concatenate((np.tile(hdlc.FLAG, 24), bits, np.tile(hdlc.FLAG, 6)))
+        return np.pad(hdlc.bell202(np.random.default_rng(6), stream), 6000).astype("c8")
+
+    rows = list(listen_fields.packets(wave(good_bits), 48000, "ax25"))
+    assert len(rows) == 1
+    report = rows[0][2]["report"]
+    assert report["kind"] == "mic-e" and report["altitude_m"] == pytest.approx(76.2)
+
+    partials = list(listen_fields.packets(wave(bad_bits), 48000, "ax25", partials=True))
+    assert partials and partials[0][1] is None
+    assert partials[0][2]["partial_decode"]["reason"] == "check_failed"
+    assert not list(listen_fields.packets(wave(bad_bits), 48000, "ax25"))
+
+    write_scene(tmp_path / "recordings", "demo", wave(bad_bits), 440000000, 48000)
+    path = tmp_path / "private" / "listen.db"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "440",
+                "--data",
+                str(tmp_path),
+                "--out",
+                str(path.parent),
+                "--database",
+                str(path),
+                "--mode",
+                "aprs",
+                "--save-data",
+            ]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(path)) as db:
+        saved = db.execute("select passed,fields from messages").fetchall()
+    assert saved and saved[0][0] == 0
+    assert json.loads(saved[0][1])["partial_decode"]["reason"] == "check_failed"

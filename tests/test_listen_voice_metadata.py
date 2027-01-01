@@ -209,21 +209,20 @@ def test_overlapping_p25_probe_with_only_one_ldu2():
     from airsweeper.synth.fourfsk import make_p25_1
 
     iq = make_p25_1(np.random.default_rng(42), 4, 0x84)
-    # The carrier continues after voice. The probe starting at two seconds
-    # sees two valid NIDs but only one LDU2, too little to state privacy.
+    # The carrier continues after voice. One checked LDU2 still states the algorithm.
     iq[5 * RATE // 2 :] = 1
     (tail,) = recognise(iq[2 * RATE :], "p25-1")
-    assert tail.checked and tail.encrypted is None
+    assert tail.checked and tail.encrypted is True
     assert [call.encrypted for call in transmissions(iq, "p25-1")] == [True]
 
 
-def test_p25_partial_call_in_mixed_probe_keeps_unknown():
+def test_p25_partial_call_in_mixed_probe_uses_single_ldu2():
     from airsweeper.listen.sync import recognise
     from airsweeper.synth.fourfsk import make_p25_1
 
     rng = np.random.default_rng(42)
     iq = np.concatenate((make_p25_1(rng, 2, 0x84), make_p25_1(rng, 0.5)))
-    assert [grid.encrypted for grid in recognise(iq, "p25-1")] == [True, None]
+    assert [grid.encrypted for grid in recognise(iq, "p25-1")] == [True, False]
 
 
 def test_m17_unknown_without_valid_link_setup(monkeypatch):

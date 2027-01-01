@@ -115,7 +115,12 @@ def test_packet_partials_need_retention(mode, tmp_path, monkeypatch):
         assert all("partial_decode" not in item for item in loose.messages)
     if mode == "ax25":
         aprs = decode_channel(cut, CENTRE, iq, "aprs", work=tmp_path, aprs_reports=True)
-        assert not aprs.positions and all("partial_decode" not in item for item in aprs.messages)
+        assert not aprs.positions
+        assert any("partial_decode" in item for item in aprs.messages)
+        loose_aprs = decode_channel(
+            cut, CENTRE, iq, "aprs", work=tmp_path, aprs_reports=True, database=False
+        )
+        assert all("partial_decode" not in item for item in loose_aprs.messages)
 
 
 def test_flex_seam_retains_the_partial_once(tmp_path, monkeypatch):

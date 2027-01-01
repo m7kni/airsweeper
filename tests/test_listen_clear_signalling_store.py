@@ -29,6 +29,7 @@ def test_save_checked_clear_signalling(tmp_path):
         ).fetchall()
         assert [tuple(row) for row in saved] == [
             ("hdu", "NID BCH, Golay and Reed-Solomon", 1, 1),
+            ("hdu", "NID BCH, Golay and Reed-Solomon", 1, 1),
             ("ldu2", "NID BCH, Hamming and Reed-Solomon", 1, 1),
             ("tdulc", "NID BCH, Golay and Reed-Solomon", 1, 0),
         ], "P25 voice link check must include inner and outer parity"
@@ -61,6 +62,8 @@ def test_save_checked_nxdn_across_windows(tmp_path):
             FROM messages WHERE protocol='nxdn-data' AND frame_type='VCALL_ASSGN' ORDER BY utc"""
         ).fetchall()
         assert [tuple(row)[:-1] for row in rows] == [
+            (None, 291, 510, "LICH parity and CAC CRC16", 1),
+            (None, 291, 510, "LICH parity and CAC CRC16", 1),
             (None, 291, 510, "LICH parity and CAC CRC16", 1),
             (0x201, None, None, "LICH parity and CAC CRC16", 1),
         ], "saved NXDN assignment lost checked site context at the replay window boundary"

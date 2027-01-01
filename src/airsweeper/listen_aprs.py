@@ -26,6 +26,13 @@ def _base91(chars):
     return value
 
 
+def _mic_e_altitude(text: str) -> float | None:
+    """APRS 1.2 Mic-E altitude: three base-91 bytes and `}` in the comment."""
+    if match := re.match(r"([!-{]{3})\}", text):
+        return (_base91(match[1]) - 10000) * 0.3048
+    return None
+
+
 def _weather(text):
     names = {
         "c": "wind_degrees",
@@ -136,7 +143,8 @@ def _mic_e(data, destination):
     heading = (shared % 10 * 100 + course) % 400
     if digits[2] >= "6" or lat > 90 or lon > 180 or heading > 360:
         return None
-    return _extensions(
+    extra = data[9:].decode("ascii", "replace")
+    result = _extensions(
         {
             "kind": "mic-e",
             "latitude": lat if address[3] >= "P" else -lat,
@@ -144,9 +152,12 @@ def _mic_e(data, destination):
             "speed_knots": (tens * 10 + shared // 10) % 800,
             "course": heading,
         },
-        data[9:].decode("ascii", "replace"),
+        extra,
         dao=True,
     )
+    if (altitude := _mic_e_altitude(extra)) is not None:
+        result["altitude_m"] = altitude
+    return result
 
 
 def report(data: bytes, destination: str) -> dict | None:

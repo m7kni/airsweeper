@@ -135,7 +135,68 @@ def _slow(fields: dict) -> None:
             }
 
 
-def _payload(bank: radio.Bank, symbols: radio.Symbols) -> Iterator[tuple[float, dict]]:
+class _SlowData:
+    """Join attached data bytes carried by later CCH slow-data frames."""
+
+    FORMATS = (
+        "status-text",
+        "precoded",
+        "free-text",
+        "short-file",
+        "user-1",
+        "user-2",
+        "user-3",
+        "user-4",
+    )
+
+    def __init__(self):
+        self.format: str | None = None
+        self.expected = 0
+        self.parts = bytearray()
+
+    def _decode(self) -> dict:
+        data = bytes(self.parts)
+        out: dict = {}
+        text = data.rstrip(b"\0 ")
+        if (
+            self.format in ("status-text", "free-text")
+            and text
+            and all(byte in (9, 10, 13) or 32 <= byte < 127 or byte >= 160 for byte in text)
+        ):
+            out["text"] = text.decode("latin-1")
+            out["encoding"] = "latin-1" if any(b >= 128 for b in text) else "ascii"
+        if self.format == "precoded" and data:
+            out["status"] = data[0]
+        from airsweeper import listen_dmr_data
+
+        for offset in range(max(0, len(data) - 39)):
+            if fix := listen_dmr_data.gps_text(data[offset : offset + 40]):
+                fix.pop("position_format", None)
+                out.update(fix)
+                break
+        return out
+
+    def feed(self, fields: dict) -> dict:
+        mode, value = fields["communications_mode"], fields["slow_data"]
+        if mode in (2, 3, 5) and value >> 11 == 3:
+            code = value >> 7 & 15
+            if code < len(self.FORMATS):
+                self.format = self.FORMATS[code]
+                self.expected = value & 63
+                self.parts.clear()
+                return self._decode() if self.expected == 0 else {}
+            return {}
+        if mode == 1 and self.expected and len(self.parts) < self.expected:
+            for shift in (9, 0):
+                self.parts.append(value >> shift & 255)
+                if len(self.parts) >= self.expected:
+                    return self._decode()
+        return {}
+
+
+def _payload(
+    bank: radio.Bank, symbols: radio.Symbols, slow: _SlowData
+) -> Iterator[tuple[float, dict]]:
     wave = radio.NARROW
     for hit in symbols.hits(radio.levels_of(radio.DPMR_SYNC), 0.9):
         if not bank.on_channel(hit, 1500):
@@ -151,15 +212,18 @@ def _payload(bank: radio.Bank, symbols: radio.Symbols) -> Iterator[tuple[float, 
             continue
         role = "source" if first["fn"] else "destination"
         value = (first["id_part"] << 12) | second["id_part"]
-        for offset, fields in ((12, first), (204, second)):
+        for fields in (first, second):
             fields[role] = value
             fields["parties"] = [{"scheme": "dpmr-radio", "role": role, "value": str(value)}]
             _slow(fields)
+        for offset, fields in ((12, first), (204, second)):
+            fields.update(slow.feed(fields))
             yield (hit.at + offset * wave.sps) / wave.rate, fields
 
 
 def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
     symbols = bank.symbols(radio.NARROW)
+    slow = _SlowData()
     yield from sorted(
-        (*_payload(bank, symbols), *_boundaries(bank, symbols)), key=lambda row: row[0]
+        (*_payload(bank, symbols, slow), *_boundaries(bank, symbols)), key=lambda row: row[0]
     )

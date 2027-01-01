@@ -360,7 +360,7 @@ def test_e9ca_encrypted_homematic_ip_omits_frame_hex():
     assert not list(listen_fields.packets(_noise(240000, 0.2), 240000, "e9ca"))
 
 
-def test_nxdn_encrypted_frames_omit_frame_hex():
+def test_nxdn_encrypted_frames_keep_clear_header_frame_hex():
     # Positive clear data packet keeps frame_hex and data_hex.
     clear_rows = [row for _, row in nxdn_reader.frames(receive(nxdn_synth.packet(short=True)))]
     assert len(clear_rows) == 2
@@ -377,14 +377,15 @@ def test_nxdn_encrypted_frames_omit_frame_hex():
         assert "frame_hex" in weak_rows[0]
         assert weak_rows[1]["type"] == "data-packet" and "data_hex" in weak_rows[1]
 
-    # Strong NXDN encryption (cipher_type 2/3) still omits frame_hex and payload.
+    # Strong NXDN encryption (cipher_type 2/3) keeps the clear header bytes, not the payload.
     for short in (True, False):
         enc_rows = [
             row for _, row in nxdn_reader.frames(receive(nxdn_synth.packet(short=short, cipher=2)))
         ]
         assert len(enc_rows) == 1
         assert enc_rows[0]["encrypted"] is True and enc_rows[0]["protection"] == "encrypted"
-        assert "frame_hex" not in enc_rows[0] and "data_hex" not in enc_rows[0]
+        assert _is_lower_hex(enc_rows[0].get("frame_hex"))
+        assert "data_hex" not in enc_rows[0]
 
     # Weak scrambled voice-call keeps its clear header bytes; strong encryption omits them.
     weak_voice = nxdn_reader._fields(bytes([1, 0, 32, 0, 21, 0, 23, 0x40, 0, 0]))
@@ -393,7 +394,7 @@ def test_nxdn_encrypted_frames_omit_frame_hex():
     assert "frame_hex" in weak_voice
     enc_voice = nxdn_reader._fields(bytes([1, 0, 32, 0, 21, 0, 23, 0x80, 0, 0]))
     assert enc_voice and enc_voice["cipher_type"] == 2
-    assert enc_voice["protection"] == "encrypted" and "frame_hex" not in enc_voice
+    assert enc_voice["protection"] == "encrypted" and _is_lower_hex(enc_voice.get("frame_hex"))
 
     # Weak dPMR/NXDN call-options keep frame_hex; strong encryption omits it.
     weak_scch_raw = (((3 << 23) | (1 << 7)) << 7).to_bytes(4, "big")
@@ -403,7 +404,7 @@ def test_nxdn_encrypted_frames_omit_frame_hex():
     enc_scch_raw = (((3 << 23) | (2 << 7)) << 7).to_bytes(4, "big")
     enc_scch = nxdn_reader._scch(enc_scch_raw)
     assert enc_scch and enc_scch["protected_voice"] is True
-    assert enc_scch["protection"] == "encrypted" and "frame_hex" not in enc_scch
+    assert enc_scch["protection"] == "encrypted" and _is_lower_hex(enc_scch.get("frame_hex"))
 
     # Damaged, near-miss (reordered blocks -> no data-packet), and noise.
     assert (

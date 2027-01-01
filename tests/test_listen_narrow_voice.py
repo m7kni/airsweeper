@@ -95,7 +95,7 @@ def test_packet(short):
     assert "data_hex" in packet
     (strong,) = decode(cipher=2)
     assert strong["encrypted"] is True and strong["protection"] == "encrypted"
-    assert "frame_hex" not in strong and "data_hex" not in strong
+    assert "frame_hex" in strong and "data_hex" not in strong
 
 
 @pytest.mark.parametrize(

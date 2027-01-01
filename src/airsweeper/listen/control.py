@@ -9,7 +9,16 @@ from airsweeper.listen.sync import receive
 from airsweeper.listen_metadata import PacketOnsets, packet_identity, packet_tolerance
 
 
-def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
+def read(
+    iq: IQ,
+    cut: Cut,
+    hz: int,
+    mode: str,
+    *,
+    extended: bool | None = None,
+    receive_channels: range = range(0x1DF),
+    transmit_channels: range | None = None,
+) -> Batch:
     reader, check = {
         "dpmr-data": (dpmr.frames, "paired CCH Hamming and CRC7"),
         "nxdn-data": (nxdn.frames, "LICH parity and FACCH CRC"),
@@ -32,11 +41,16 @@ def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
         stop = start + 4 * RATE
         owned = range(start, stop)
         edge = PacketOnsets(margin) if margin else None
-        rows = (
-            nxdn.frames(bank, site_history=site_history, base_sample=base, owned=owned)
-            if mode == "nxdn-data"
-            else reader(bank)
-        )
+        if mode == "nxdn-data":
+            rows = nxdn.frames(bank, site_history=site_history, base_sample=base, owned=owned)
+        elif mode == "edacs":
+            rows = edacs.frames(bank, extended=extended)
+        elif mode == "smartnet":
+            rows = smartnet.frames(
+                bank, receive_channels=receive_channels, transmit_channels=transmit_channels
+            )
+        else:
+            rows = reader(bank)
         for delay, fields in rows:
             sample = base + round(RATE * delay)
             if sample not in owned:
@@ -75,9 +89,12 @@ def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
                     "sample_offset": cut.first + round(sample * cut.rate / RATE),
                     "mode": mode,
                     "decoder": mode,
-                    "decoder_version": {"p25-data": "5", "edacs": "2", "nxdn-data": "6"}.get(
-                        mode, "1"
-                    ),
+                    "decoder_version": {
+                        "p25-data": "6",
+                        "edacs": "3",
+                        "dpmr-data": "2",
+                        "nxdn-data": "7",
+                    }.get(mode, "1"),
                     "decoded": fields,
                     "passed": True,
                     "check": "LICH parity and four SACCH CRC6"

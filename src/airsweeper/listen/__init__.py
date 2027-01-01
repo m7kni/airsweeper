@@ -824,7 +824,7 @@ def decode_channel(
     if mode in DATA_MODES or (mode == "aprs" and database and aprs_reports):
         from airsweeper.listen_fields import PACKET_MODES, narrow, packets
 
-        if database and mode != "aprs":
+        if database:
             packets = partial(packets, partials=True)
         levels = {}
         packet_mode = "ax25" if mode == "aprs" else mode
@@ -1467,10 +1467,10 @@ def listen(
                     if store:
                         stamps = keys.copy()
                         # Without --save-data, keep an older completed read of this input.
-                        # APRS revision six also supersedes retained revision-four and -five windows.
+                        # APRS revision seven also supersedes retained older windows.
                         # Do not alias a new revision: a later --save-data must reread it.
                         previous_revisions = (
-                            (5, 4, None) if mode == "aprs" and reader_revision == 6 else (None,)
+                            (6, 5, 4, None) if mode == "aprs" and reader_revision == 7 else (None,)
                         )
                         legacy = (
                             {

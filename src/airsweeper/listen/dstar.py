@@ -10,12 +10,12 @@ from airsweeper.detectors import fourfsk as radio
 from airsweeper.detectors import hdlc
 from airsweeper.listen import Batch
 from airsweeper.listen.bank import IQ, RATE
-from airsweeper.listen.positions import _aprs
 from airsweeper.listen.recordings import Cut
 from airsweeper.listen.sync import receive
+from airsweeper.listen_aprs import report as aprs_report
 from airsweeper.listen_store import POSITION_CHECKS
 
-VERSION = 4
+VERSION = 5
 
 
 def _header(raw: bytes) -> dict:
@@ -75,12 +75,20 @@ def _dprs(data: bytes) -> Iterator[dict]:
                 },
             ],
         }
-        if fix := _aprs(info, "dstar-dprs"):
-            fields.update(latitude=fix.latitude, longitude=fix.longitude)
-            for key in ("altitude_m", "speed_kmh", "course_deg"):
-                if (value := getattr(fix, key)) is not None:
-                    fields[key] = value
-        yield fields
+        parsed = aprs_report(info, "")
+        if parsed:
+            for key in (
+                "latitude",
+                "longitude",
+                "altitude_m",
+                "speed_kmh",
+                "course_deg",
+                "measurements",
+            ):
+                if key in parsed:
+                    fields[key] = parsed[key]
+        if "latitude" in fields or "measurements" in fields:
+            yield fields
 
 
 def _coordinate(raw: str, side: str, axis: str) -> float:
@@ -199,15 +207,21 @@ def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
                         yield from ((sample, item) for item in _nmea(gps))
                         gps = gps.rpartition(b"\r")[2]
 
+            stripped = text.rstrip(b"\0 ")
+            decoded_text = stripped.decode("latin-1").rstrip()
             if (
-                len(text) == 20
+                decoded_text
                 and text == prior_text
-                and all(32 <= b < 127 for b in text)
-                and text.strip()
+                and all(byte in (9, 10, 13) or 32 <= byte < 127 or byte >= 160 for byte in stripped)
             ):
                 yield (
                     sample,
-                    {"type": "slow-text", "text": text.decode().rstrip(), "frame_hex": text.hex()},
+                    {
+                        "type": "slow-text",
+                        "text": decoded_text,
+                        "encoding": "latin-1" if any(b >= 128 for b in stripped) else "ascii",
+                        "frame_hex": text.hex(),
+                    },
                 )
             prior_text = text
 

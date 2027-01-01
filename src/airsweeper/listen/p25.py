@@ -44,7 +44,9 @@ def _fields(raw: bytes) -> dict:
         "frame_hex": raw.hex(),
         "body_hex": raw[2:10].hex(),
     }
-    if raw[1]:
+    if raw[0] & 0x40:
+        fields["protected"] = True
+    if raw[1] not in (0, 0x90, 0xA4):
         return fields
     if op == 0:
         fields.update(
@@ -303,19 +305,18 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
             bits = trunking.trellis_decode(levels[at])
             if radio.crc16(bits[:80]) ^ 65535 != radio.number(bits[80:]):
                 continue
-            if not bits[1]:
-                fields = _fields(np.packbits(bits).tobytes())
-                fields.update(nac=nac, duid=unit, block_index=index)
-                fields["parties"] = _parties(fields)
-                for grant in fields.get("grants", []):
-                    party = {
-                        "scheme": "p25-group",
-                        "role": "group",
-                        "value": str(grant["talkgroup"]),
-                    }
-                    if grant["talkgroup"] and party not in fields["parties"]:
-                        fields["parties"].append(party)
-                yield (hit.at + first * radio.P25.sps) / radio.P25.rate, fields
+            fields = _fields(np.packbits(bits).tobytes())
+            fields.update(nac=nac, duid=unit, block_index=index)
+            fields["parties"] = _parties(fields)
+            for grant in fields.get("grants", []):
+                party = {
+                    "scheme": "p25-group",
+                    "role": "group",
+                    "value": str(grant["talkgroup"]),
+                }
+                if grant["talkgroup"] and party not in fields["parties"]:
+                    fields["parties"].append(party)
+            yield (hit.at + first * radio.P25.sps) / radio.P25.rate, fields
             if bits[0]:
                 break
 
@@ -395,29 +396,44 @@ def _phase_one(symbols: radio.Symbols, hit: radio.Hit, unit: int, nac: int) -> d
     raw = np.packbits(bits[: size * 6]).tobytes()
     fields = {"type": "link-control", "variant": variant, "phase": 1, "nac": nac, "duid": unit}
     if unit == 0:
-        if raw[9] or raw[10] != 0x80:
+        # The HDU format octet carries the voice P-bit beside the header marker.
+        if raw[9] not in (0, 0x90, 0xA4) or raw[10] & 0x7B:
             return None
-        fields.update(message="voice-header", talkgroup=int.from_bytes(raw[13:15]))
+        fields.update(
+            message="voice-header",
+            manufacturer=raw[9],
+            talkgroup=int.from_bytes(raw[13:15]),
+        )
+        if raw[10] & 0x04:
+            fields["protected_voice"] = True
     elif unit == 10:
         if raw[9] != 0x80:
             return None
         fields["message"] = "clear-voice-indication"
-    elif unit == 15 and raw[0] == 0x4F:
+    elif unit == 15 and raw[0] & 0x7F == 0x4F:
         # Standard call termination/cancellation has no manufacturer octet.
         fields.update(message="call-termination", opcode=0x0F, source=int.from_bytes(raw[6:9]))
         fields["frame_hex"] = raw.hex()
     else:
-        # TIA-102.AABF: only explicit standard group and unit voice-channel users.
-        if raw[0] not in (0, 3) or raw[1] or raw[2] & 0x40:
+        # TIA-102.AABF: explicit standard group and unit voice-channel users.
+        opcode = raw[0] & 0x7F
+        if opcode not in (0, 3):
             return None
-        fields.update(opcode=raw[0], service_options=raw[2], source=int.from_bytes(raw[6:9]))
-        if raw[0] == 0:
+        fields.update(
+            opcode=opcode,
+            manufacturer=raw[1],
+            service_options=raw[2],
+            source=int.from_bytes(raw[6:9]),
+        )
+        if opcode == 0:
             if raw[3] & 1:  # Extended source needs the separate extension message.
                 del fields["source"]
             fields.update(message="group-voice-user", talkgroup=int.from_bytes(raw[4:6]))
         else:
             fields.update(message="unit-voice-user", destination=int.from_bytes(raw[3:6]))
         _service(fields)
+        if raw[0] & 0x80:
+            fields["protected_voice"] = True
         fields["frame_hex"] = raw.hex()
     fields["parties"] = _parties(fields)
     return fields

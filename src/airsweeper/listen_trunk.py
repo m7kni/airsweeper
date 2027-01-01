@@ -100,7 +100,7 @@ def _assignments(protocol, fields):
         channel = fields.get("absolute_channel", fields.get("channel"))
         slot = fields.get("grant_slot")
         target = fields.get("destination")
-        voice = op in (49, 50) and fields.get("group") is True and not fields.get("protected")
+        voice = op in (49, 50) and fields.get("group") is True
         if slot in (1, 2):
             yield (
                 channel,
@@ -108,7 +108,9 @@ def _assignments(protocol, fields):
                 target if voice and _positive(target) else None,
                 fields.get("source"),
             )
-    elif protocol == "p25-data" and kind == "tsbk" and fields.get("manufacturer") == 0:
+    elif (
+        protocol == "p25-data" and kind == "tsbk" and fields.get("manufacturer") in (0, 0x90, 0xA4)
+    ):
         if op not in (0, 2, 3, 4):
             return
         grants = fields.get("grants") if op == 2 else [fields]
@@ -118,7 +120,7 @@ def _assignments(protocol, fields):
             if not isinstance(grant, dict):
                 continue
             target = grant.get("talkgroup")
-            voice = op != 4 and not fields.get("protected_voice") and not fields.get("packet_mode")
+            voice = op != 4 and not fields.get("packet_mode")
             yield (
                 grant.get("channel"),
                 None,
