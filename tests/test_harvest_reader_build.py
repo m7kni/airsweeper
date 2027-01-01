@@ -327,6 +327,7 @@ def test_unclassified_release_inputs_are_shared():
             id="beacon-fec",
         ),
         ("detectors/aviation.py", {"packet-acars", "packet-uat", "packet-vdl2", "vdl2"}),
+        pytest.param("listen_acars.py", {"packet-acars", "packet-vdl2"}, id="embedded-acars-input"),
         pytest.param(
             "detectors/hdlc.py",
             {"packet-vdl2", "listen-aprs", "packet-ax25", "listen-dstar", "listen-dstar-data"},

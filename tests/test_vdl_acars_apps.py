@@ -213,6 +213,41 @@ def test_miam_keeps_structure_not_file_body(tmp_path, monkeypatch):
     assert "text" not in fields and "frame_hex" not in fields
 
 
+@pytest.mark.parametrize("mode", ["acars", "vdl2"])
+@pytest.mark.parametrize(
+    ("variant", "app_metadata", "body"),
+    [
+        ("acars", {"label": "ZZ"}, {"text": "INVENTED BODY"}),
+        ("non_acars", {"app_id": "TESTID"}, {"octet_string": "00 01 02 03"}),
+    ],
+)
+@pytest.mark.parametrize("damaged", [False, True], ids=["checked", "bad-crc"])
+def test_miam_nested_helper_body(tmp_path, monkeypatch, mode, variant, app_metadata, body, damaged):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(tmp_path / "missing"))
+    text = "T00!!!!!|!!!!!"
+    pdu = {"version": 2, "pdu_type": 0}
+    metadata = {"msg_num": 3, "ack_required": False, variant: app_metadata}
+    payload = {**body, **({"err": 16} if damaged else {})}
+    parsed = {**pdu, "data": {**metadata, variant: {**app_metadata, "message": payload}}}
+    _helper(tmp_path, "MA", text, {"miam": {"single_transfer": {"miam_core": parsed}}})
+    iq = (
+        acars.burst(text, label="MA")
+        if mode == "acars"
+        else vdlreader.burst(_embedded(text, label="MA"))
+    )
+    ((kind, row),), _ = _harvest(iq, mode)
+    fields = row["decoded"]
+    assert kind == "messages" and row["passed"]
+    assert not {"text", "frame_hex"} & fields.keys()
+    if damaged:
+        assert "miam" not in fields and "application" not in fields, "failed MIAM report retained"
+    else:
+        core = fields["miam"]["single_transfer"]["miam_core"]
+        assert "message" not in core["data"][variant], "MIAM body retained"
+        assert core == {**pdu, "data": metadata}
+
+
 def test_cli_stores_vdl_application(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
