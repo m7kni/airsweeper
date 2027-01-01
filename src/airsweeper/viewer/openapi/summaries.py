@@ -358,8 +358,26 @@ SCHEMAS = {
     | {
         "description": "Latest observed unit-to-group activity in this selection, not confirmed membership."
     },
-    "TrunkedChannel": obj(**_RANK, freq_hz=I, system=_SYSTEM, frames=I, calls=I),
-    "TrunkedRadio": obj(**_RANK, who=_PERSON, frames=I, calls=I, encrypted=I),
+    "TrunkedChannel": obj(
+        **_RANK, freq_hz=I, system=_SYSTEM, frames=I, calls=I, optional={"clear_calls": I}
+    ),
+    "TrunkedRadio": obj(
+        **_RANK,
+        who=_PERSON,
+        frames=I,
+        calls=I,
+        encrypted=I,
+        optional={
+            "clear_calls": I
+            | {"description": "Calls not marked encrypted, not a count of stored audio."},
+            "freq_hz": I
+            | {
+                "description": "Observed primary talkgroup frequency. Prefers the most calls, then the most items, then the lowest frequency."
+            },
+            "system": _SYSTEM
+            | {"description": "System observed on the primary talkgroup frequency."},
+        },
+    ),
     "TrunkedPair": obj(**_RANK, **{"from": _PERSON, "to": _PERSON}, kind=S),
     "UnknownMember": obj(
         **_MEASURED,
@@ -522,9 +540,17 @@ OPERATIONS = {
             | {
                 "description": "Use yes for all ranks instead of 40. Overview always returns up to 7."
             },
+            "sort": S
+            | {
+                "description": "Rank before limiting rows. Prefix a field with - for descending order. "
+                "Overview: events, calls, last. Channels and groups: events, calls, clear_calls, first, last, freq, frames, system. "
+                "Handsets: events, calls, clear_calls, first, last, unit. Pairs: events, first, last, sender, recipient, kind. "
+                "Affiliations: last, unit, group. Omit to keep the default (last descending for affiliations, events descending otherwise). "
+                "Sorted group ranks also include their observed primary frequency and system. Use kind=call for voice-only pairs."
+            },
         },
         description="Hourly summaries omit pending recordings. Otherwise pass after to continue "
-        "through sections of up to 10000 items.",
+        "through sections of up to 10000 items. Sorting changes ranks within each section, not the time cursor.",
     ),
     "GET /trunked/arrivals": op(
         _ARRIVALS,

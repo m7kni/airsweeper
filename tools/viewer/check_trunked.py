@@ -405,11 +405,11 @@ def _rank_controls(page: Page, viewer: Viewer) -> None:
     rows = page.get_by_role("table", name="Trunked channels").locator("tbody tr")
     expect(channel).to_have_value("450.0125")
     expect(rows).to_have_count(1)
-    for entered in ("450.025", "450025000 Hz"):
+    for entered, shown in (("450.025", "450.025 MHz"), ("450037500 Hz", "450.0375 MHz")):
         channel.fill(entered)
         page.get_by_role("button", name="Apply filters").click()
         expect(rows).to_have_count(1)
-        expect(rows.first).to_contain_text("450.025 MHz")
+        expect(rows.first).to_contain_text(shown)
     channel.fill("")
     page.get_by_role("button", name="Apply filters").click()
     order = page.get_by_label("Sort by", exact=True)

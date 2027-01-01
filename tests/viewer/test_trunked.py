@@ -577,6 +577,10 @@ def test_trunked_busy_history(world: World, monkeypatch: pytest.MonkeyPatch) -> 
     # There are three keys at almost every timestamp. Carry both exact boundaries of the
     # second section into a filtered list, including the last key of the section.
     middle = ask(client, "summary", view="groups", after=first["after"])
+    sorted_middle = ask(client, "summary", view="groups", sort="-calls", after=first["after"])
+    assert sorted_middle["marker"] == middle["marker"] == first["marker"]
+    assert sorted_middle["after"] == middle["after"]
+    assert sorted_middle["rows"][0]["events"] == middle["rows"][0]["events"] == 10_000
     span = {"marker": first["marker"], "before": first["after"], "through": middle["after"]}
     assert ask(client, "summary", view="frames", **GROUP, **span)["events"] == 10_000
     first_keys = world.pg.execute(

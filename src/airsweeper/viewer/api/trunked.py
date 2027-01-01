@@ -109,6 +109,8 @@ def _scope(
 ) -> tuple[LiteralString, dict[str, Any]]:
     asked = request.query_params
     controls = {"view", "after", "marker", "limit", "all", "before", "through"}
+    if request.url.path.endswith("/summary"):
+        controls.add("sort")
     names = {"system", "freq", "from", "to", "talkgroup", *_META, *_ID_FILTERS}
     for name in asked:
         if name not in controls | names or len(asked.getlist(name)) > 1:
@@ -494,6 +496,39 @@ _ACTIVITY: LiteralString = f"""{_COUNT},
     coalesce(sum(n) FILTER (WHERE kind='call'),0)::bigint AS calls"""
 _PERSON_ACTIVITY: LiteralString = f"""{_ACTIVITY},
     coalesce(sum(n) FILTER (WHERE encrypted),0)::bigint AS encrypted"""
+_CLEAR_CALLS: LiteralString = (
+    "coalesce(sum(n) FILTER (WHERE kind='call' AND NOT encrypted),0)::bigint AS clear_calls"
+)
+
+_RANK_SORT: dict[str, tuple[str, ...]] = {
+    "overview": ("events", "calls", "last"),
+    "channels": ("events", "calls", "clear_calls", "first", "last", "freq", "frames", "system"),
+    "groups": ("events", "calls", "clear_calls", "first", "last", "freq", "frames", "system"),
+    "handsets": ("events", "calls", "clear_calls", "first", "last", "unit"),
+    "pairs": ("events", "first", "last", "sender", "recipient", "kind"),
+    "affiliations": ("last", "unit", "group"),
+}
+_SORT_FIELDS: dict[str, tuple[LiteralString, ...]] = {
+    "events": ("events",), "calls": ("calls",), "clear_calls": ("clear_calls",),
+    "first": ("first",), "last": ("last",), "freq": ("freq_hz",), "frames": ("frames",),
+    "system": ("system",), "kind": ("kind",), "unit": ("scheme", "value"),
+    "sender": ("scheme", "value"), "recipient": ("to_scheme", "to_value"),
+    "group": ("scheme", "value"),
+}  # fmt: skip
+
+
+def _order(view: str, sort: str) -> LiteralString:
+    choice = sort or ("-last" if view == "affiliations" else "-events")
+    by = choice.removeprefix("-")
+    if by not in _RANK_SORT.get(view, ()):
+        raise Problem("bad_sort", "Choose a sort order available for this ranking.")
+    fields = (
+        ("unit_scheme", "unit_value")
+        if view == "affiliations" and by == "unit"
+        else _SORT_FIELDS[by]
+    )
+    direction = "DESC" if choice.startswith("-") else "ASC"
+    return ",".join(f"{field} {direction}" for field in fields)
 
 
 def _lookup(values: dict[str, Any]) -> LiteralString:
@@ -503,7 +538,7 @@ def _lookup(values: dict[str, Any]) -> LiteralString:
 
 
 async def _overview(
-    conn: AsyncConnection, scope: LiteralString | None, values: dict[str, Any]
+    conn: AsyncConnection, scope: LiteralString | None, values: dict[str, Any], order: LiteralString
 ) -> dict[str, Any]:
     """Share filtered hours or selected events, and count each archive projection once."""
     if scope:
@@ -527,17 +562,17 @@ async def _overview(
             WHERE {hours.WHO} GROUP BY 1,2,3),
         ranked AS (
             SELECT *,count(*) OVER (PARTITION BY part) AS total,
-                row_number() OVER (PARTITION BY part ORDER BY events DESC,scheme,value) AS pos
+                row_number() OVER (PARTITION BY part ORDER BY {order},scheme,value) AS pos
             FROM people)
         (SELECT 'channels' AS part,freq_hz,system,events,first,last,frames,calls,
             NULL::text AS scheme,NULL::text AS value,NULL::bigint AS encrypted,
             count(*) OVER () AS total,sum(events) OVER ()::bigint AS all_events,
             sum(frames) OVER ()::bigint AS all_frames,(SELECT count(DISTINCT system) FROM channels) AS systems
-            FROM channels ORDER BY events DESC,freq_hz,system LIMIT %(most)s)
+            FROM channels ORDER BY {order},freq_hz,system LIMIT %(most)s)
         UNION ALL
         SELECT part,NULL,NULL,events,first,last,frames,calls,scheme,value,encrypted,total,NULL,NULL,NULL
         FROM ranked WHERE pos<=%(most)s
-        ORDER BY part,events DESC,freq_hz,system,scheme,value""",
+        ORDER BY part,{order},freq_hz,system,scheme,value""",
         values,
     )
     result: dict[str, Any] = {"events": 0, "frames": 0, "systems": 0}
@@ -561,30 +596,61 @@ async def _overview(
     return result
 
 
+def _person_rank(
+    scoped: LiteralString,
+    values: dict[str, Any],
+    view: str,
+    order: LiteralString,
+    *,
+    expanded: bool,
+    detailed: bool,
+) -> LiteralString:
+    schemes = hours.GROUP if view == "groups" else hours.RADIO
+    people = "CROSS JOIN LATERAL unnest(e.who) x(party_id)" if expanded else ""
+    source = f"scoped e {people} JOIN {_lookup(values)} p ON p.id=party_id WHERE {schemes}"
+    if view == "groups" and detailed:
+        # Report an observed channel and its system, preferring voice traffic to
+        # other activity. Keep exact frequencies and break ties the same way on
+        # live rows and saved hours. Counts still include every channel used.
+        primary = "ORDER BY calls DESC,events DESC,freq_hz,system"
+        return f"""{scoped}, tuned AS (
+            SELECT p.scheme,p.value,e.freq_hz,e.system,{_PERSON_ACTIVITY},{_CLEAR_CALLS}
+            FROM {source} GROUP BY 1,2,3,4)
+            SELECT scheme,value,sum(events)::bigint AS events,min(first) AS first,max(last) AS last,
+                sum(frames)::bigint AS frames,sum(calls)::bigint AS calls,
+                sum(encrypted)::bigint AS encrypted,sum(clear_calls)::bigint AS clear_calls,
+                (array_agg(freq_hz {primary}))[1] AS freq_hz,(array_agg(system {primary}))[1] AS system,
+                count(*) OVER () AS total FROM tuned GROUP BY 1,2
+            ORDER BY {order},scheme,value LIMIT %(most)s"""
+    detail = f",{_CLEAR_CALLS}" if detailed else ""
+    return f"""{scoped} SELECT p.scheme,p.value,{_PERSON_ACTIVITY}{detail},
+        count(*) OVER () AS total FROM {source}
+        GROUP BY 1,2 ORDER BY {order},scheme,value LIMIT %(most)s"""
+
+
 async def _rank(
-    conn: AsyncConnection, scope: LiteralString | None, values: dict[str, Any], view: str
+    conn: AsyncConnection,
+    scope: LiteralString | None,
+    values: dict[str, Any],
+    view: str,
+    order: LiteralString,
+    sort: str,
 ) -> dict[str, Any]:
     scoped = scope or _totals(view, values)
     if view == "channels":
+        clear = f",{_CLEAR_CALLS}" if sort.removeprefix("-") == "clear_calls" else ""
         rows = await _rows(
             conn,
             f"""{scoped}
-            SELECT freq_hz,system,{_ACTIVITY},count(*) OVER () AS total
-            FROM scoped e GROUP BY 1,2 ORDER BY events DESC,1,2 LIMIT %(most)s""",
+            SELECT freq_hz,system,{_ACTIVITY}{clear},count(*) OVER () AS total
+            FROM scoped e GROUP BY 1,2 ORDER BY {order},freq_hz,system LIMIT %(most)s""",
             values,
         )
     elif view in ("groups", "handsets"):
-        schemes = hours.GROUP if view == "groups" else hours.RADIO
-        people = "CROSS JOIN LATERAL unnest(e.who) x(party_id)" if scope else ""
-        rows = await _rows(
-            conn,
-            f"""{scoped}
-            SELECT p.scheme,p.value,{_PERSON_ACTIVITY},
-                count(*) OVER () AS total FROM scoped e
-            {people} JOIN {_lookup(values)} p ON p.id=party_id WHERE {schemes}
-            GROUP BY 1,2 ORDER BY events DESC,1,2 LIMIT %(most)s""",
-            values,
+        query = _person_rank(
+            scoped, values, view, order, expanded=scope is not None, detailed=bool(sort)
         )
+        rows = await _rows(conn, query, values)
         for row in rows:
             row["who"] = _person(row)
             del row["scheme"], row["value"]
@@ -601,7 +667,7 @@ async def _rank(
                 ORDER BY sender,e.last_t DESC,p.scheme,p.value)
             SELECT a.scheme AS unit_scheme,a.value AS unit_value,l.scheme,l.value,l.last,
                 count(*) OVER () AS total FROM latest l JOIN {_lookup(values)} a ON a.id=l.sender
-            ORDER BY l.last DESC,a.scheme,a.value LIMIT %(most)s""",
+            ORDER BY {order},unit_scheme,unit_value LIMIT %(most)s""",
             values,
         )
         for row in rows:
@@ -622,7 +688,7 @@ async def _rank(
                 count(*) OVER () AS total
             FROM counted JOIN {_lookup(values)} a ON a.id=sender JOIN {_lookup(values)} b ON b.id=recipient
             GROUP BY a.scheme,a.value,b.scheme,b.value,kind
-            ORDER BY events DESC,a.scheme,a.value,b.scheme,b.value,kind LIMIT %(most)s""",
+            ORDER BY {order},a.scheme,a.value,b.scheme,b.value,counted.kind LIMIT %(most)s""",
             values,
         )
         for row in rows:
@@ -643,6 +709,8 @@ async def _counts(
     view: str,
     where: LiteralString,
     monthly: bool,
+    *,
+    channel_detail: bool,
 ) -> tuple[LiteralString | None, dict[str, Any]]:
     """Exclude previous loads. A null scope lets each view read its own recording totals."""
     asked = request.query_params
@@ -653,15 +721,21 @@ async def _counts(
         and await refresh.existing(conn, "viewer_derived.trunked_hour")
     ):
         whole = (
-            not asked.get("system")
+            not channel_detail
+            and not asked.get("system")
             and values.keys() <= {"protocols", "most", "systems"}
             and await refresh.existing(conn, "viewer_derived.trunked_channel")
         )
+        # Copies agree on protocol, frame type and slot. Time, frequency or a
+        # party filter can exclude the winner. Let the filtered walk choose again.
+        sensitive = any(
+            asked.get(key) for key in ("from", "to", "freq", "activity", "talkgroup", *_ID_FILTERS)
+        )
         copies = (
-            "false"
-            if whole
-            else """EXISTS(SELECT FROM viewer_derived.trunked_hour h
+            """EXISTS(SELECT FROM viewer_derived.trunked_hour h
             JOIN protocol p ON p.id=h.protocol_id WHERE h.has_copies AND p.name=ANY(%(protocols)s))"""
+            if sensitive
+            else "false"
         )
         [state] = await _rows(
             conn,
@@ -675,13 +749,8 @@ async def _counts(
         )
         top = await paging.last_id(conn)
         marker = asked.get("marker")
-        # Copies agree on protocol, frame type and slot. Time, frequency or a
-        # party filter can exclude the winner. Let the filtered walk choose again.
-        competing = state["copies"] and any(
-            asked.get(key) for key in ("from", "to", "freq", "activity", "talkgroup", *_ID_FILTERS)
-        )
         current = not marker or paging._open(marker).marker == top
-        if state["ready"] and current and not competing:
+        if state["ready"] and current and not state["copies"]:
             values["skipped"] = state["skipped"] or []
             page = {
                 "marker": paging._seal(paging._Place(top)),
@@ -736,12 +805,20 @@ async def summary(request: Request) -> JSONResponse:
     view = asked.get("view", "overview")
     if view not in _VIEWS:
         raise Problem("bad_filter", "Choose a trunked radio view.")
+    sort = asked.get("sort", "")
+    order = _order(view, sort) if sort or view in _RANK_SORT else ""
+    # Recording totals do not carry tuning per person, or protection per channel.
+    channel_detail = bool(sort) and (
+        view == "groups" or (view == "channels" and sort.removeprefix("-") == "clear_calls")
+    )
     async with _read(request) as conn:
         monthly = await paging.monthly(conn)
         where, values = _scope(request, frames=view == "frames", monthly=monthly)
         values["most"] = 7 if view == "overview" else (None if asked.get("all") == "yes" else 40)
         values["systems"] = Jsonb(hours.PROTOCOLS)
-        scope, page = await _counts(conn, request, values, view, where, monthly)
+        scope, page = await _counts(
+            conn, request, values, view, where, monthly, channel_detail=channel_detail
+        )
         # Only channels count every event exactly once, including those without identities.
         scoped = scope or _totals(view if view in ("frames", "timeline") else "channels", values)
         found: dict[str, Any]
@@ -755,9 +832,9 @@ async def summary(request: Request) -> JSONResponse:
             )
             found = {"breakdown": breakdown, "events": sum(row["events"] for row in breakdown)}
         elif view == "overview":
-            found = await _overview(conn, scope, values)
+            found = await _overview(conn, scope, values, order)
         else:
-            found = await _rank(conn, scope, values, view)
+            found = await _rank(conn, scope, values, view, order, sort)
             if "ids" in values:
                 found["events"] = len(values["ids"])
             else:
