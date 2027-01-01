@@ -14,6 +14,7 @@ from scipy.signal import resample_poly
 from airsweeper import listen_space
 from airsweeper.channel import Channel
 from airsweeper.model import Span
+from airsweeper.picture_rules import SATELLITE_VARIANTS
 
 RATES = {
     "sat-telemetry": 64000,
@@ -23,6 +24,15 @@ RATES = {
     "iridium": 160000,
     "inmarsat-c": 96000,
 }
+
+
+def read(channel: Channel, mode: str, staging: Path, **context):
+    """Keep weather products in the worker's private media stage until publication."""
+    if mode in SATELLITE_VARIANTS:
+        output = staging / "audio"
+        output.mkdir(mode=0o700, exist_ok=True)
+        context.update(output=output, use_picture_environment=False)
+    return listen_space.read(channel.iq, channel.rate_hz, mode, **context)
 
 
 def routes(work):
@@ -130,7 +140,7 @@ class Track:
                 if rate != target:
                     x = resample_poly(x, target // common, rate // common)
                 channel = Channel(self.candidate, target, x, (span,), self.noise)
-                rows = listen_space.read(x, target, mode, centre=p["hz"], norad=p["norad"])
+                rows = read(channel, mode, self.folder, centre=p["hz"], norad=p["norad"])
                 yield (
                     channel,
                     [
