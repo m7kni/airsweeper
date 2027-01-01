@@ -196,7 +196,7 @@ async def _hourly(request: Request, day: str) -> JSONResponse:
                 WHERE recording=v.recording AND hour>=%(day)s::timestamptz
                     AND hour<(%(day)s::date+1)::timestamptz OFFSET 0) s"""
         else:
-            slices = f"""SELECT date_trunc('hour',e.t) hour,{counts.TEXT} ready,count(*) items
+            slices = f"""SELECT date_trunc('hour',e.t) AS hour,{counts.TEXT} AS ready,count(*) AS items
                 {counts.JOIN} WHERE e.kind IN ('message','call') AND e.t>=%(day)s::timestamptz
                     AND e.t<(%(day)s::date+1)::timestamptz GROUP BY 1,2"""
         async with conn.cursor(row_factory=dict_row) as cur:
