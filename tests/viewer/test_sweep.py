@@ -76,6 +76,54 @@ def test_scans_checks_visits_and_gaps(world: World) -> None:
     assert client.get(f"/api/v1/sweep?snapshot={SNAPSHOT}").status_code == 404
 
 
+def test_sorted_sweep_pages(world: World) -> None:
+    fill(world.pg)
+    world.pg.execute(
+        """INSERT INTO viewer_derived.sweep_plan(sweep,position,centre_hz,radio,seconds,usable_hz)
+        SELECT %s,i,150000000+i,'EX-A',i,100000 FROM generate_series(3,53) AS i""",
+        (SNAPSHOT,),
+    )
+    world.pg.execute(
+        """INSERT INTO viewer_derived.sweep_source(sweep,position,state,samples_present,rate_hz)
+        SELECT %s,i,'complete',true,4000000 FROM generate_series(3,53) AS i""",
+        (SNAPSHOT,),
+    )
+    world.pg.execute(
+        """INSERT INTO viewer_derived.sweep_pair(sweep,centre_hz,a,b,difference_db,bins)
+        VALUES (%s,154000000,'EX-A','EX-B',3,2)""",
+        (SNAPSHOT,),
+    )
+    world.pg.execute(
+        """INSERT INTO viewer_derived.sweep_quiet(sweep,centre_hz,radio,rate_hz,usable_hz,report)
+        SELECT %s,150000000+i,r,100000*i,100000,
+        '{"answer":"not enough data","recordings":0,"expected":1,"verdict":null,
+        "carrier_db":null,"steady_db":null,"burst_db":null,"faint":[]}'::jsonb
+        FROM (VALUES (1,'EX-A'),(2,'EX-B')) AS rates(i,r)""",
+        (SNAPSHOT,),
+    )
+    client = world.browser()
+
+    def results(tab: str, sort: str, **extra: str) -> dict:
+        return client.get(f"{BASE}/{tab}", params={"sort": sort, **extra}).raise_for_status().json()
+
+    first = results("plan", "-seconds")
+    assert [row["seconds"] for row in first["plan"]] == list(range(53, 3, -1))
+    assert [
+        row["seconds"] for row in results("plan", "-seconds", after=str(first["after"]))["plan"]
+    ] == [3, None, None]
+    grouped = results("slices", "-seconds", receiver="EX-A")
+    assert grouped["total"] == grouped["visits"] == 52
+    assert [row["seconds"] for row in grouped["slices"]] == list(range(53, 3, -1))
+    assert [
+        row["recording"] for row in results("sources", "-recording", offset="50")["sources"]
+    ] == [3, 2]
+    assert [row["rate_hz"] for row in results("quiet", "-rate")["quiet"]] == [200000, 100000]
+    pair = results("compare", "-difference", a="EX-B", b="EX-A")
+    assert [row["difference_db"] for row in pair["comparison"]] == [2.5, -3]
+    for tab in ("plan", "slices", "sources", "quiet", "compare"):
+        assert client.get(f"{BASE}/{tab}", params={"sort": "nonexistent"}).status_code == 400
+
+
 def test_fixed_pages_and_first_page_cost(world: World) -> None:
     fill(world.pg)
     world.pg.execute(
