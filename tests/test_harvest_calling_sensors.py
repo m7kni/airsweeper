@@ -183,7 +183,7 @@ def test_double_mdc_roles_and_extended_fleetsync_cli_retained(tmp_path):
     assert not list(summary.glob("audio/*"))
 
 
-def test_mixed_nfm_keeps_long_fleetsync_across_minute(tmp_path):
+def test_mixed_nfm_keeps_long_fleetsync_across_minute(tmp_path, capsys):
     text = b"TEST MSG 1 ABCD " * 8
     iq = np.zeros(64 * RATE, np.complex64)
     for at, damaged in ((59.9, False), (61.5, True)):
@@ -213,8 +213,10 @@ def test_mixed_nfm_keeps_long_fleetsync_across_minute(tmp_path):
     assert fields["window_first"] + fields["window_samples"] == 60 * RATE
 
     summary = tmp_path / "summary"
-    _harvest(summary, source, channel, retain=False)
-    assert not _messages(summary)
+    args = ["harvest", "--data", str(summary), str(source), "--channel", channel]
+    assert cli.main(args) == 2
+    assert "private channel output requires --retain" in capsys.readouterr().err
+    assert not (summary / "harvest.db").exists()
     assert not list(summary.glob("audio/*"))
 
 
