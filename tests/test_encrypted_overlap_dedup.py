@@ -17,12 +17,21 @@ from airsweeper.harvest import decode, events, parse
 from airsweeper.listen import control
 from airsweeper.listen.recordings import Cut
 from airsweeper.sigmf import read_meta
-from airsweeper.synth import lora, scene, srd, vdlreader
+from airsweeper.synth import lora, narrow_voice, scene, srd, vdlreader
 from airsweeper.synth.aviation import _odd_parity, _reflected_crc
 from tests.test_listen import _tool
 
 
-def _scan(tmp_path: Path, iq: np.ndarray, rate: int, width: int, reader: str, *, retain=True):
+def _scan(
+    tmp_path: Path,
+    iq: np.ndarray,
+    rate: int,
+    width: int,
+    reader: str,
+    *,
+    retain=True,
+    checkpoint=False,
+):
     hz = 100_000_000
     scene.write_scene(tmp_path, "invented", iq.astype("c8"), hz, rate)
     meta_path = tmp_path / "invented.sigmf-meta"
@@ -30,7 +39,9 @@ def _scan(tmp_path: Path, iq: np.ndarray, rate: int, width: int, reader: str, *,
     reqs = tuple(parse([f"{hz}:{width}:{reader}"]))
     out_dir = tmp_path / "out"
     out_dir.mkdir(exist_ok=True)
-    work = decode.Work(meta_path, meta, reqs, 0, False, out_dir, retain=retain)
+    work = decode.Work(
+        meta_path, meta, reqs, 0, False, out_dir, retain=retain, checkpoint=checkpoint
+    )
     rows, errors, *_ = decode.scan(work, None)
     assert not errors
     [result] = rows.values()
@@ -67,6 +78,57 @@ def test_harvest_e9ca_encrypted_frame_across_overlapping_windows(tmp_path, retai
         assert not {"frame_hex", "body_hex", "check_hex"} & decoded.keys()
         assert not any("digest" in k or "sha" in k or "hash" in k for k in decoded)
         assert not any("digest" in k or "sha" in k or "hash" in k for k in row)
+
+
+@pytest.mark.parametrize(
+    ("retain", "checkpoint"),
+    [(True, False), (False, False), (False, True)],
+    ids=["retained", "summary", "summary-with-checkpoint"],
+)
+def test_nxdn_summary_preserves_overlap_counts(tmp_path, retain, checkpoint):
+    rate = 240_000
+    iq = np.full(round(4.5 * rate), 0.001, dtype=np.complex64)
+    service = bytes.fromhex("19 000102 0380 04700b")
+    wave = scene.resample(narrow_voice.cac([service], 2400), 48_000, rate)
+    # The first two receptions appear in both cuts [0, 4) and [3.5, 4.5).
+    # The later repeat appears in the second cut only.
+    starts = (3.60, 3.80, 4.20)
+    for when in starts:
+        at = round(when * rate)
+        iq[at : at + len(wave)] += 0.3 * wave
+
+    result = _scan(
+        tmp_path, iq, rate, 120_000, "listen-nxdn-data", retain=retain, checkpoint=checkpoint
+    )
+    assert result.visits == 2
+    assert result.frames == len(starts), "overlapping NXDN cuts changed the frame count"
+    if retain:
+        messages = [item for kind, item in result.output if kind == "messages"]
+        received = [event["sample_offset"] / rate for event in messages]
+        # The synthesized capture pads 800 samples and anchors CAC after sync and LICH.
+        anchor = 800 / 48_000 + 18 / 2400
+        assert received == pytest.approx([when + anchor for when in starts], abs=0.002)
+        assert all(event["passed"] and event["decoded"]["frame_hex"] for event in messages)
+    else:
+        assert result.output == [] and result.cuts == []
+        assert not list((tmp_path / "out").iterdir()), "private window data reached disk"
+
+
+def test_nxdn_summary_cli_requires_retain(tmp_path, capsys):
+    data = tmp_path / "summary"
+    result = cli.main(
+        [
+            "harvest",
+            "--data",
+            str(data),
+            "--channel",
+            "100000000:20000:listen-nxdn-data",
+            str(tmp_path),
+        ]
+    )
+    assert result == cli.USAGE
+    assert "private channel output requires --retain" in capsys.readouterr().err
+    assert not data.exists()
 
 
 def test_harvest_distinct_packets_jittered_encrypted_and_distinct_close_frames():
