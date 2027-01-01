@@ -1,5 +1,6 @@
 """Search coverage, estimates and explicit requests for meaning search."""
 
+from datetime import date
 from typing import Any
 
 from psycopg import AsyncConnection
@@ -61,7 +62,58 @@ async def _fields(conn: AsyncConnection, summary: bool) -> list[dict[str, Any]]:
         return rows
 
 
-async def _replica(conn: AsyncConnection) -> dict[str, Any] | None:
+_HEALTH_LIMIT = 10_000
+
+
+async def _embedding_health(conn: AsyncConnection) -> dict[str, Any]:
+    # Cap both inputs before joining. Each indexed lookup stops at its first hit:
+    # repeated hearings do not multiply a vector, nor do multiple models multiply a document.
+    # Hash order gives a stable slice when the archive exceeds the live count limit.
+    limits = {"probe": _HEALTH_LIMIT + 1, "take": _HEALTH_LIMIT}
+    row = await (
+        await conn.execute(
+            """WITH sample AS MATERIALIZED (
+                SELECT text_hash FROM radio.embedding ORDER BY text_hash,model LIMIT %(probe)s)
+            SELECT count(*),count(hit.found),(SELECT count(*) FROM sample)>%(take)s
+            FROM (SELECT * FROM sample LIMIT %(take)s) v LEFT JOIN LATERAL (
+                SELECT true AS found FROM radio.document d WHERE d.text_hash=v.text_hash LIMIT 1
+            ) hit ON true""",
+            limits,
+        )
+    ).fetchone()
+    assert row is not None
+    vectors, matched, vectors_sampled = row
+    rows = await conn.execute(
+        """WITH sample AS MATERIALIZED (
+            SELECT text_hash,part FROM radio.document ORDER BY text_hash LIMIT %(probe)s),
+        coverage AS (
+            SELECT part,count(*) possible,count(hit.found) matched
+            FROM (SELECT * FROM sample LIMIT %(take)s) d LEFT JOIN LATERAL (
+                SELECT true AS found FROM radio.embedding v WHERE v.text_hash=d.text_hash LIMIT 1
+            ) hit ON true GROUP BY part)
+        SELECT kind,coalesce(possible,0),coalesce(matched,0),
+            (SELECT count(*) FROM sample)>%(take)s
+        FROM (VALUES ('message'),('transcript')) k(kind) LEFT JOIN coverage ON part=kind""",
+        limits,
+    )
+    by_kind = await rows.fetchall()
+    return {
+        "matched": matched,
+        "orphaned": vectors - matched,
+        "vectors_sampled": vectors_sampled,
+        "documents_sampled": by_kind[0][3],
+        "documents": {
+            kind: {
+                "possible": possible,
+                "matched": ready,
+                "percent": round(100 * ready / possible, 1) if possible else None,
+            }
+            for kind, possible, ready, _ in by_kind
+        },
+    }
+
+
+async def _replica(conn: AsyncConnection, *, health: bool) -> dict[str, Any] | None:
     if (
         len(
             await refresh.existing(conn, "radio.budget", "radio.embedding_model", "radio.embedding")
@@ -96,6 +148,7 @@ async def _replica(conn: AsyncConnection) -> dict[str, Any] | None:
             async for name, dimensions, count in models
         ],
         "tokens": reserved[0] if reserved else 0,
+        **(await _embedding_health(conn) if health else {}),
     }
 
 
@@ -106,15 +159,12 @@ async def coverage(request: Request) -> JSONResponse:
         await conn.execute("SET LOCAL jit=off")
         options = await embedding.settings(conn, request.app.state.settings)
         status = await counts.status(conn)
+        after = request.query_params.get("after", "")
         preview, _ = await meaning.plan(
-            conn,
-            options,
-            status=status,
-            scans=request.app.state.meaning_scans,
-            after=request.query_params.get("after", ""),
+            conn, options, status=status, scans=request.app.state.meaning_scans, after=after
         )
         rows = await _fields(conn, status["summary"])
-        replica = await _replica(conn)
+        replica = await _replica(conn, health=not after)
     return JSONResponse(
         {
             **options,
@@ -127,8 +177,45 @@ async def coverage(request: Request) -> JSONResponse:
     )
 
 
+async def _hourly(request: Request, day: str) -> JSONResponse:
+    try:
+        chosen = date.fromisoformat(day)
+        if chosen.isoformat() != day:
+            raise ValueError
+    except ValueError as error:
+        raise Problem("bad_day", "Choose a UTC date as YYYY-MM-DD.") from error
+    async with tables(request.app.state.db.read()) as conn:
+        status = await counts.status(conn)
+        if status["loading"]:
+            return JSONResponse({"loading": True})
+        if status["summary"]:
+            # The summary is keyed by recording and hour. Read only the selected
+            # day's buckets for each current recording, not the per-item arrays.
+            slices = """SELECT s.hour,s.ready,s.items FROM valid v CROSS JOIN LATERAL (
+                SELECT hour,ready,items FROM viewer_derived.coverage_gap
+                WHERE recording=v.recording AND hour>=%(day)s::timestamptz
+                    AND hour<(%(day)s::date+1)::timestamptz OFFSET 0) s"""
+        else:
+            slices = f"""SELECT date_trunc('hour',e.t) AS hour,{counts.TEXT} AS ready,count(*) AS items
+                {counts.JOIN} WHERE e.kind IN ('message','call') AND e.t>=%(day)s::timestamptz
+                    AND e.t<(%(day)s::date+1)::timestamptz GROUP BY 1,2"""
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                f"""{await counts.current(conn)}, slices AS ({slices})
+                SELECT to_char(hour,'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS start,
+                    to_char(hour+interval '1 hour','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS end,
+                    coalesce(sum(items) FILTER(WHERE ready),0)::bigint ready,
+                    coalesce(sum(items) FILTER(WHERE NOT ready),0)::bigint unready
+                FROM slices GROUP BY hour ORDER BY hour""".encode(),
+                {"day": chosen},
+            )
+            return JSONResponse({"rows": await cur.fetchall()})
+
+
 async def gaps(request: Request) -> JSONResponse:
     """How many messages and calls in this period have any searchable text?"""
+    if "day" in request.query_params:
+        return await _hourly(request, request.query_params["day"])
     period = Filter.read(dict(request.query_params))
     async with tables(request.app.state.db.read()) as conn:
         status = await counts.status(conn)

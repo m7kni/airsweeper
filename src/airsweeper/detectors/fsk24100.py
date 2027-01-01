@@ -14,7 +14,7 @@ _SPLIT = SplitShortRange()
 
 class Fsk24100:
     name = MODE
-    version = 2
+    version = 3
     types = (MODE,)
     scope: Literal["slice"] = "slice"
     needs: tuple[str, ...] = ()
