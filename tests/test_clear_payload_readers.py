@@ -1,5 +1,7 @@
 """Invented single-channel IQ for the public payload reader entry points."""
 
+import json
+from datetime import UTC, datetime
 from importlib import import_module
 from uuid import UUID
 
@@ -204,6 +206,112 @@ def test_ble_sensor_and_beacon_decodes():
     assert rows["thermopro"]["battery_pct"] == 100
     assert rows["ibeacon"]["ibeacon_uuid"] == "12345678-1234-5678-1234-567812345678"
     assert (rows["ibeacon"]["major"], rows["ibeacon"]["minor"]) == (1, 2)
+
+
+def test_ble_short_thermopro_manufacturer_body_does_not_abort_reader():
+    read = import_module("airsweeper.listen_ble").read
+    short = _ad_element(0x09, b"TP357") + _ad_element(0xFF, b"\x88\xec\x00\xea\x00\x38")
+    valid = _ad_element(0x09, b"TP357") + _ad_element(0xFF, b"\xc2\xea\x00\x38\x02\x00")
+    short_iq, short_frame = _ble_frame(38, short)
+    valid_iq, _ = _ble_frame(38, valid)
+    iq = np.concatenate([short_iq, valid_iq])
+    rows = list(read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000))
+    assert [check for _, check, _ in rows] == ["BLE CRC-24", "BLE CRC-24"]
+    first, second = (row for _, _, row in rows)
+    assert first["local_name"] == "TP357" and first["frame_hex"] == short_frame.hex()
+    assert "temperature_C" not in first and "humidity" not in first
+    assert (second["temperature_C"], second["humidity"]) == (23.4, 56)
+
+
+@pytest.mark.parametrize(
+    ("ad", "encrypted", "outer"),
+    [
+        (
+            b"\x03\x31\x00\x01\x03\x03\x34\x12\x04\x09ENC",
+            True,
+            {"local_name": "ENC", "service_uuids": ["1234"]},
+        ),
+        (
+            _ad_element(0x16, b"\xd2\xfc\x41\x00\x01\x02\x03"),
+            True,
+            {"service_uuids": ["fcd2"]},
+        ),
+        (
+            _ad_element(0x16, b"\xd2\xfc\x40\x02\x29\x09\x03\x2e\x16"),
+            False,
+            {"service_uuids": ["fcd2"]},
+        ),
+    ],
+    ids=["ead", "encrypted-bthome", "clear-bthome"],
+)
+def test_ble_withheld_payload_encryption_reaches_store(tmp_path, ad, encrypted, outer):
+    from airsweeper import listen_store
+    from airsweeper.listen import decode_channel
+    from airsweeper.listen.recordings import Cut
+
+    read = import_module("airsweeper.listen_ble").read
+    iq, frame = _ble_frame(38, ad)
+    iq = iq.astype(np.complex64)
+    [(_, check, row)] = read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
+    assert check == "BLE CRC-24"
+    for key, value in outer.items():
+        assert row[key] == value
+    cut = Cut(
+        tmp_path / "ble.sigmf-data",
+        datetime(2026, 1, 1, tzinfo=UTC),
+        4_000_000,
+        2_426_000_000,
+        1_000_000,
+        "ci16_le",
+        1.0,
+        0,
+        iq.size,
+        (),
+        "synthetic",
+    )
+    batch = decode_channel(cut, 2_426_000_000, iq, "ble-adv", work=tmp_path)
+    assert len(batch.messages) == 1
+    with listen_store.run(tmp_path / "listen.db", {}) as store:
+        listen_store.save_batch(store, tmp_path, cut.recording(), "ble", vars(batch))
+        db, _ = store
+        [(stored_encrypted, raw, text, passed, check_kind, fields_json)] = db.execute(
+            "SELECT encrypted, raw, text, passed, check_kind, fields FROM messages"
+        ).fetchall()
+    decoded = json.loads(fields_json)["decoded"]
+    assert (stored_encrypted, passed, check_kind, text) == (int(encrypted), 1, "BLE CRC-24", None)
+    assert (row.get("encrypted") is True) if encrypted else ("encrypted" not in row)
+    for key, value in outer.items():
+        assert decoded[key] == value
+    if encrypted:
+        assert raw is None
+        assert decoded.get("encrypted") is True
+        assert "frame_hex" not in decoded
+    else:
+        assert raw == frame
+        assert decoded["frame_hex"] == frame.hex()
+        assert "encrypted" not in decoded
+
+
+def test_ble_withheld_payload_keeps_clear_outer_fields_in_harvest(tmp_path):
+    from airsweeper.harvest import decode, parse
+    from airsweeper.synth.scene import write_scene
+
+    ad = b"\x03\x31\x00\x01\x03\x03\x34\x12\x04\x09ENC"
+    iq, _ = _ble_frame(38, ad)
+    rate, hz = 4_000_000, 2_426_000_000
+    iq = np.pad(iq, (rate // 25, rate // 10)).astype(np.complex64)
+    folder = tmp_path / "recordings"
+    meta = write_scene(folder, "ble", iq, hz, rate)
+    requests = parse([f"{hz}:1000000:packet-ble-adv"])
+    work = decode.Work(folder / "ble.sigmf-meta", meta, requests, 0, False, tmp_path, True)
+    rows, errors, _, _ = decode.scan(work, None)
+    assert not errors
+    [result] = rows.values()
+    [(_, event)] = [item for item in result.output if item[0] == "messages"]
+    decoded = event["decoded"]
+    assert decoded["encrypted"] is True
+    assert decoded["local_name"] == "ENC" and decoded["service_uuids"] == ["1234"]
+    assert "frame_hex" not in decoded
 
 
 def test_ble_extended_advertisement_keeps_clear_fields():
