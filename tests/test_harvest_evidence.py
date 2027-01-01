@@ -793,7 +793,8 @@ def test_loaded_copies_of_an_encrypted_call(heard_twice, capsys):
         (name, name in ("flagged", "near", "nearer"), status, audio)
         for name, _, status, audio in loaded
     ]
-    marked = [(n, e, "encrypted-skip" if e else s, a and not e) for n, e, s, a in marked]
+    # Marking changes publication, not the verified clear audio reference.
+    marked = [(n, e, "encrypted-skip" if e else s, a) for n, e, s, a in marked]
     before = everything(pg)
     assert rows(pg, COPIES) == loaded
     files = {path: path.read_bytes() for path in (folders[0] / "audio").iterdir()}
@@ -867,8 +868,13 @@ def test_later_result_that_says_encrypted_itself(heard_twice):
     correct("--apply")
     with closing(sqlite3.connect(folders[0] / "harvest.db")) as db, db:
         db.execute(
-            """UPDATE calls SET encrypted=1,status='encrypted-skip',mp3=NULL
+            """UPDATE calls SET encrypted=1,status='encrypted-skip',mp3=NULL,
+            fields=json_set(fields,'$.encrypted',json('true'),'$.status','encrypted-skip')
             WHERE json_extract(fields,'$.made_up') LIKE 'near%'"""
+        )
+        db.execute(
+            """UPDATE call_observations SET encrypted=1,available=0,restricted=1
+            WHERE call IN (SELECT id FROM calls WHERE json_extract(fields,'$.made_up') LIKE 'near%')"""
         )
     reload(pg, act, folders[0])
     now = rows(pg, COPIES)

@@ -8,7 +8,7 @@ import math
 import os
 import sqlite3
 import stat
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Generator, Iterable, Iterator
 from compression import zstd
@@ -23,9 +23,10 @@ from scipy import fft
 
 from airsweeper import listen_store, sigmf
 from airsweeper.harvest import bundles
+from airsweeper.harvest.events import METADATA
 from airsweeper.survey import transform_size
 from airsweeper.viewer.build_clips import _SCHEMA, write_spectrum
-from airsweeper.viewer.media.hidden import Range, reach, union
+from airsweeper.viewer.media.hidden import CARRIER, Range, reach, union
 from airsweeper.viewer.media.survey_source import DB_LOW, DB_STEP, MAX_CUT, Waterfall
 
 if TYPE_CHECKING:
@@ -127,19 +128,39 @@ def _cuts(
     source: Source, items: list[Item], blocked: list[Range]
 ) -> tuple[Iterator[Range], Counter[tuple[str, str, int, str]]]:
     m = source.meta
-    # Full-band cuts cannot remove one carrier. Withhold the whole time span if any
-    # channel contains marked content or the harvest selected metadata-only retention.
-    restricted = union(blocked)
-    encrypted = union(
-        (0, m.samples)
-        if one.first is None and m.gaps
-        else reach(
+    # Metadata-only retention belongs to the broadcast or cellular observation,
+    # not to other readers that happen to share its time or passband.
+    restricted = union(
+        (max(0, first), min(m.samples, stop))
+        for first, stop in blocked
+        if first < m.samples and stop > 0 and first < stop
+    )
+    restricted_ends = [b for _, b in restricted]
+
+    # Keep encryption finite in time and local in frequency. In particular, an
+    # untimed item must never turn into a whole-recording veto.
+    secret = []
+    for one in items:
+        if not one.encrypted:
+            continue
+        first, stop = reach(
             _first(one, source), one.seconds, m.rate_hz, one.kind == "call", one.protocol, one.frame
         )
-        for one in items
-        if one.encrypted
-    )
-    restricted_ends, encrypted_ends = [b for _, b in restricted], [b for _, b in encrypted]
+        span = max(0, first), min(m.samples, stop)
+        if span[0] < span[1]:
+            secret.append((one.frequency, *span))
+    secret.sort()
+    secret_freqs = [freq for freq, _, _ in secret]
+    encrypted_cache: dict[int, tuple[list[Range], list[int]]] = {}
+
+    def encrypted_at(freq: int) -> tuple[list[Range], list[int]]:
+        if freq not in encrypted_cache:
+            left = bisect_left(secret_freqs, freq - CARRIER)
+            right = bisect_right(secret_freqs, freq + CARRIER)
+            ranges = union((first, stop) for _, first, stop in secret[left:right])
+            encrypted_cache[freq] = ranges, [stop for _, stop in ranges]
+        return encrypted_cache[freq]
+
     skips: Counter[tuple[str, str, int, str]] = Counter()
     spans = []
     width = m.usable_hz or m.rate_hz
@@ -152,9 +173,10 @@ def _cuts(
         else:
             pad = m.rate_hz // 20
             span = max(0, first - pad), min(m.samples, first + pad)
+        encrypted, encrypted_ends = encrypted_at(one.frequency)
         if one.encrypted or _intersects(span, encrypted, encrypted_ends):
             reason = "encrypted"
-        elif _intersects(span, restricted, restricted_ends):
+        elif one.protocol in METADATA and _intersects(span, restricted, restricted_ends):
             reason = "metadata only"
         elif not one.decoded:
             continue

@@ -95,11 +95,14 @@ class MissingObservations(ValueError):
         super().__init__("missing call observations; reload results into a new listen database")
 
 
-# Never retain a second media reference. Withdrawal changes the current decision,
-# but cannot restore anything that was withheld from the published call.
-WITHHOLD = """UPDATE calls SET encrypted=1,mp3=NULL,status='encrypted-skip',
-    fields=json_set(json_remove(fields,'$.file','$.mp3'),'$.encrypted',json('true'),
-                    '$.status','encrypted-skip')"""
+# A cross-copy decision changes the current publication state, not the original
+# observation. Keep its audio reference and fields so a reload can restore them.
+WITHHOLD = """UPDATE calls SET encrypted=1,status='encrypted-skip'"""
+RESTORE = """UPDATE calls SET encrypted=o.encrypted,
+    status=coalesce(json_extract(calls.fields,'$.status'),
+        CASE WHEN o.available THEN 'audio' ELSE 'unknown' END)
+    FROM call_observations o WHERE o.call=calls.id AND NOT o.restricted
+    AND (calls.encrypted IS NOT o.encrypted OR calls.status='encrypted-skip')"""
 
 
 def require_observations(db, *, initialise=False):

@@ -287,8 +287,8 @@ def test_list_without_transcripts_and_replacement(tmp_path):
     assert cli.main([*args, "--list", "--output", str(output)]) == 0
     rows = [json.loads(line) for line in output.read_text().splitlines()]
     assert [(r["speaker"], r["version"], r["gap_seconds"]) for r in rows] == [
-        ("left", 4, 0),
-        ("right", 4, 1),
+        ("left", 5, 0),
+        ("right", 5, 1),
     ]
     assert rows[0]["id"] == rows[1]["id"]
     with listen_store.run(tmp_path / "listen.db", {}) as (db, _), db:

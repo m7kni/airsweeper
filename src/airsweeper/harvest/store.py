@@ -799,13 +799,7 @@ def finish(
                 ],
             )
 
-        # A classification can arrive after another reader indexed the same
-        # passband. Retire only overlapping intervals from future replays.
-        for hz, width, first, stop in restrictions:
-            db.execute(
-                """delete from intervals where path=? and abs(hz-?)*2 < width+?
-                   and sample_offset<? and round(json_extract(cut,'$.stop')*?)>?""",
-                (path, hz, width, stop, m.rate_hz, first),
-            )
+        # Metadata-only ranges describe their own observations. They never
+        # withdraw another reader's retained intervals or block a clear replay.
     # Only a committed recording releases the private restart material.
     checkpoint.discard(work)

@@ -18,12 +18,15 @@ from airsweeper.viewer.media.hidden import Heard, hidden
 from tests.helpers import record
 
 CENTRE = 200_000_000
+ACTIVE = CENTRE + 31_000
 RATE = 48_000
 START = "2026-01-01T00:00:00Z"
 
 
 def _harvest_with_metadata(tmp_path: Path, monkeypatch, *, fail: bool) -> None:
-    placements = [] if fail else [Placement(generators()["wfm"], CENTRE, 28)]
+    placements = [Placement(generators()["pocsag"], ACTIVE, 24)]
+    if not fail:
+        placements.append(Placement(generators()["wfm"], CENTRE, 28))
     meta, reader = record(
         tmp_path,
         placements,
@@ -33,6 +36,7 @@ def _harvest_with_metadata(tmp_path: Path, monkeypatch, *, fail: bool) -> None:
     )
     reader.close()
     if fail:
+
         def broken(*args):
             raise ValueError("invented reader failure")
 
@@ -41,6 +45,7 @@ def _harvest_with_metadata(tmp_path: Path, monkeypatch, *, fail: bool) -> None:
         [
             f"{CENTRE}:180000:{'metadata-wfm' if fail else 'broadcast-fm'}",
             f"{CENTRE}:180000:observe",
+            f"{ACTIVE}:15000:packet-pocsag",
         ]
     )
     output = tmp_path / "result"
@@ -60,12 +65,20 @@ def _harvest_with_metadata(tmp_path: Path, monkeypatch, *, fail: bool) -> None:
         result = decode.scan(work, None)
         assert bool(result[1]) is fail
         clear = result[0][requests[1], 0]
-        assert clear.output, "the metadata reader withdrew the clear reader's observations"
-        assert clear.cuts, "the metadata reader withdrew the clear reader's IQ cut"
+        packet = result[0][requests[2], 0]
+        assert packet.output, "the metadata reader withdrew the clear reader's observations"
+        assert clear.cuts and packet.cuts, "the metadata reader withdrew clear IQ cuts"
         store.finish(db, run, work, *result)
-        assert db.execute(
-            "SELECT count(*) FROM intervals WHERE hz=? AND width=?", (CENTRE, 180_000)
-        ).fetchone() == (1,)
+        assert (
+            db.execute(
+                "SELECT count(*) FROM intervals WHERE (hz=? AND width=?) OR (hz=? AND width=?)",
+                (CENTRE, 180_000, ACTIVE, 15_000),
+            ).fetchone()[0]
+            == 2
+        )
+        ranges = db.execute("SELECT first,stop FROM metadata_only").fetchall()
+        assert bool(ranges) is not fail
+        assert all(0 <= first < stop <= meta.samples for first, stop in ranges)
 
 
 def test_scope_metadata_reader_preserves_overlapping_clear_reader(
@@ -74,15 +87,22 @@ def test_scope_metadata_reader_preserves_overlapping_clear_reader(
     _harvest_with_metadata(tmp_path, monkeypatch, fail=False)
 
 
-def test_scope_failed_metadata_reader_preserves_clear_reader(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_scope_failed_metadata_reader_preserves_clear_reader(tmp_path: Path, monkeypatch) -> None:
     _harvest_with_metadata(tmp_path, monkeypatch, fail=True)
 
 
 def test_scope_media_withholding_is_frequency_and_time_bounded() -> None:
     rate = 1_000
-    meta = Meta("invented", "cf32_le", rate, CENTRE, 10_000, START, "invented.sigmf-data")
+    meta = Meta(
+        "invented",
+        "cf32_le",
+        rate,
+        CENTRE,
+        10_000,
+        START,
+        "invented.sigmf-data",
+        usable_hz=100_000,
+    )
     source = SimpleNamespace(meta=meta)
     when = datetime(2026, 1, 1, tzinfo=UTC)
 

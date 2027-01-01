@@ -3,7 +3,9 @@
 import hashlib
 import json
 import random
+import sqlite3
 import wave
+from contextlib import closing
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -90,13 +92,16 @@ def harvest(folder, monkeypatch, calls, length=8, minute=0):
         result = decode.scan(job, None)
         assert not result[1]
         store.finish(db, ident, job, *result)
+    # Read the committed result after the writer's normal conversation rebuild.
+    with closing(sqlite3.connect(out / "harvest.db")) as db:
         rows = db.execute(
             """SELECT frequency_hz,coalesce(slot,0),source,encrypted,status,mp3,fields,event_key
             FROM calls ORDER BY utc,frequency_hz,slot,source"""
         ).fetchall()
     assert len(list((out / "audio").glob("*.mp3"))) == sum(row[5] is not None for row in rows)
     for row in rows:
-        assert (row[5] is None) == bool(row[3]) == (row[4] == "encrypted-skip")
+        assert (row[4] == "encrypted-skip") == bool(row[3])
+        assert row[5] is not None or row[3]
     return rows
 
 
