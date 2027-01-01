@@ -13,7 +13,7 @@ __all__ = ["world"]
 pytest_plugins = ["tests.test_listen_search"]
 
 
-def ask(client: TestClient, count: bool = False, **filters: Any) -> dict:
+def ask(client: TestClient, count: bool = False, /, **filters: Any) -> dict:
     suffix = "/count" if count else ""
     response = client.get(f"/api/v1/packets{suffix}", params=filters)
     assert response.status_code == 200, response.text
@@ -59,7 +59,7 @@ def test_packet_projection_and_filters(world: World) -> None:
         ({"freq": 433_025_000}, [newest, sealed]),
     ):
         assert ask(client, type="lora", **filters)["items"] == want
-        assert ask(client, count=True, type="lora", **filters) == {
+        assert ask(client, True, type="lora", **filters) == {
             "count": len(want), "complete": True,
         }  # fmt: skip
     for bad in (
