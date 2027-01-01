@@ -441,7 +441,7 @@ def test_transcript_quality(world: World, client: TestClient) -> None:
     key = keys(world)
     done, failed = (key[f"ex-lamp-{name}.mp3"] for name in ("three", "one"))
     segments = [{"start": 0.25, "end": 1.5, "text": "bring the lantern", "confidence": 0.375}]
-    started = "2025-07-11T09:00:00Z"
+    started = "2025-07-11T09:00:00.000000Z"
     world.pg.execute(
         "UPDATE radio.transcript SET score=0,segments=%s,attempts=2,run_started=%s WHERE event_key=%s",
         (Jsonb(segments), started, done),
