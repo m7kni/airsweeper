@@ -137,6 +137,7 @@ class InmarsatC:
     SEARCH_CUTS = 16
     SEARCH_FALSE_LIMIT = 2e-6
     SEARCH_SPECTRA = 96
+    SEARCH_RISE = 10**0.1  # 1 dB over the local floor, only to propose a cut
     SEARCH_HALF_HZ = 1_450  # keep a full 1.92 kHz carrier with room for the tuning estimate
     SEARCH_OFFSET_HZ = 500
 
@@ -171,7 +172,7 @@ class InmarsatC:
         rate = self.SYMBOLS * self.SPS
         points = round(seconds * rate)
         rate = points / seconds
-        half = min(points // 2, spectrum.size // 2)
+        half = points // 2
         if search:
             half = round(self.SEARCH_HALF_HZ * seconds)
         part = np.zeros(points, np.complex64)
@@ -246,7 +247,9 @@ class InmarsatC:
             a, b = np.searchsorted(hz, [known.centre_hz - 1_500, known.centre_hz + 1_500])
             contrast[a:b] = 0
         peaks, _ = signal.find_peaks(
-            np.where(middle, contrast, 0), height=1.3, distance=max(1, round(1_600 / step))
+            np.where(middle, contrast, 0),
+            height=self.SEARCH_RISE,
+            distance=max(1, round(1_600 / step)),
         )
         top = sorted(peaks, key=lambda i: -contrast[i])[: self.SEARCH_CUTS]
         return [
@@ -269,6 +272,8 @@ class InmarsatC:
         if seconds * self.SYMBOLS < self.ROW * (self.SEARCH_ROWS + 1):
             return
         proposals = self._proposals(subject, seconds)
+        if not proposals:
+            return
         for channel in subject.channels(proposals, seconds):
             measured = self._symbols(channel, search=True)
             if measured is None:
@@ -286,6 +291,8 @@ class InmarsatC:
             if stats.binom.sf(matches - 1, rows, 0.5) * trials > self.SEARCH_FALSE_LIMIT:
                 continue
             centre = round(channel.centre_hz + offset)
+            if not self.BAND_HZ[0] <= centre <= self.BAND_HZ[1]:
+                continue
             target = replace(
                 channel.candidate, centre_hz=centre, low_hz=centre - 1_000, high_hz=centre + 1_000
             )
