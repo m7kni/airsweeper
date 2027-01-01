@@ -1,4 +1,4 @@
-"""Invented paging transmissions, word checks, external process and local writer."""
+"""Invented paging transmissions, word checks and the local writer."""
 
 import json
 import sqlite3
@@ -28,19 +28,8 @@ def test_numeric_punctuation():
 
 @pytest.mark.parametrize("mode", ["pocsag", "flex"])
 def test_paging_export(tmp_path, monkeypatch, mode, capsys):
-    def external(command, **kwargs):
-        assert command[0] == "multimon-ng" and kwargs["check"]
-        assert kwargs["capture_output"] and len(kwargs["input"]) > 22050
-        page = b"POCSAG1200: Address:  1 Function: 3 Alpha: example"
-        if mode == "flex":
-            page = b"FLEX_NEXT|time|1600/4|00.000.A|0001|S|ALN|flags|example"
-        return subprocess.CompletedProcess(
-            command,
-            0,
-            b"\n".join([page, page, b"FLEX_NEXT|1600/4|00.000.A|BCH|POS|0:88|1:0|2:0|U:0"]),
-        )
-
-    monkeypatch.setattr(listen_paging.subprocess, "run", external)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
     rng = np.random.default_rng(1)
     make = paging.make_pocsag if mode == "pocsag" else paging.make_flex
     iq = make(rng, 6)
@@ -67,50 +56,25 @@ def test_paging_export(tmp_path, monkeypatch, mode, capsys):
         assert cli.main([*args, "--save-data"]) == 0
     with closing(sqlite3.connect(db)) as conn:
         rows = conn.execute("select fields from messages where passed=1").fetchall()
-    item = json.loads(rows[0][0])
-    assert item["decoder"] == "listen_paging" and item["decoder_version"] == 5
-    if mode == "flex":
-        assert len(rows) == 2
-        assert item["decoded"]["text"] == "example"
-        assert item["decoded"]["address"] == "0001"
-        assert item["sample_offset"] == 0
-        assert item["decoded"]["time_basis"] == "range"
-        assert 5.9 < item["decoded"]["time_window_s"] <= 6
-    else:
-        # Only actual codewords, never the invented external line.
-        assert item["decoded"]["text"].startswith(paging.TEXT)
-        assert item["decoded"]["time_basis"] == "address"
+    items = [json.loads(fields) for (fields,) in rows]
+    marked = [item for item in items if (item["decoded"].get("text") or "").startswith(paging.TEXT)]
+    assert marked
+    for item in marked:
+        assert item["decoder"] == "listen_paging" and item["decoder_version"] == 6
+        assert item["decoded"]["time_basis"] == ("frame" if mode == "flex" else "address")
         assert item["sample_offset"] > 0
-        assert all("example" not in fields for (fields,) in rows)
-    output = str(capsys.readouterr())
-    assert "example" not in output and paging.TEXT not in output
+    assert paging.TEXT not in str(capsys.readouterr())
 
 
-def test_pager_noise_and_failure(monkeypatch):
+@pytest.mark.parametrize("mode", ["pocsag", "flex"])
+def test_pager_noise_never_yields_a_page(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("PATH", str(tmp_path))
     x = mix([], 0, 48000, 2, np.random.default_rng(9))
-
-    def empty(command, **kwargs):
-        return subprocess.CompletedProcess(
-            command, 0, b"POCSAG1200: Address:  1 Function: 2 Alpha: example"
-        )
-
-    monkeypatch.setattr(listen_paging.subprocess, "run", empty)
-    assert listen_paging.read(x, 48000, "pocsag") == ([], (0, 0))
-
-    def fail(*args, **kwargs):
-        raise subprocess.CalledProcessError(1, "multimon-ng", stderr=b"private")
-
-    monkeypatch.setattr(listen_paging.subprocess, "run", fail)
-    with pytest.raises(ValueError, match=r"^multimon-ng failed to read the channel$"):
-        listen_paging.read(x, 48000, "flex")
+    assert listen_paging.read_with_partials(x, 48000, mode) == ([], (0, 0))
 
 
 @pytest.mark.parametrize("speed", [512, 1200, 2400, 0], ids=["512", "1200", "2400", "flex"])
 def test_pages_across_processing_boundaries(speed):
-    import shutil
-
-    if not speed and not shutil.which("multimon-ng"):
-        pytest.skip("requires multimon-ng with FLEX_NEXT")
     iq = paging.crossing_pages(speed)
     rows, _ = listen_paging.read(iq, paging.RATE, "pocsag" if speed else "flex")
     texts = [row["text"].split("<NUL>")[0] for _, _, row in rows if row["text"]]
@@ -122,29 +86,28 @@ def test_pages_across_processing_boundaries(speed):
 def test_decoder_keeps_one_stream_per_clock(monkeypatch):
     lengths = []
 
-    def external(command, **kwargs):
-        stream = kwargs["stdin"]
-        lengths.append(len(stream.read()) // 2)
-        return subprocess.CompletedProcess(command, 0, b"")
+    read = listen_paging._read
 
-    monkeypatch.setattr(listen_paging.subprocess, "run", external)
+    def record_length(pcm, *args, **kwargs):
+        lengths.append(pcm.size)
+        return read(pcm, *args, **kwargs)
+
+    monkeypatch.setattr(listen_paging, "_read", record_length)
     iq = paging.make_flex(np.random.default_rng(7), 63)
-    listen_paging.read(iq, paging.RATE, "flex")
+    rows, _ = listen_paging.read(iq, paging.RATE, "flex")
+    assert rows
     assert 1 <= len(lengths) <= 2
-    assert all(abs(n / listen_paging.AUDIO_RATE - 64) < 0.1 for n in lengths)
+    assert all(abs(n / listen_paging.AUDIO_RATE - 63) < 0.1 for n in lengths)
 
 
 @pytest.mark.parametrize("speed", [512, 0])
 def test_overlapping_timed_page_exports(speed, tmp_path):
-    import shutil
     from datetime import UTC, datetime, timedelta
 
     from airsweeper import listen_store
     from airsweeper.listen import decode_channel
     from airsweeper.listen.recordings import Cut
 
-    if not speed and not shutil.which("multimon-ng"):
-        pytest.skip("requires multimon-ng with FLEX_NEXT")
     iq = paging.crossing_pages(speed)
     rate = paging.RATE
     hz = 440000000
@@ -175,20 +138,8 @@ def test_overlapping_timed_page_exports(speed, tmp_path):
 
 
 @pytest.mark.parametrize("speed", [512, 1200, 2400, 0])
-def test_page_locations_without_external_reader(speed, monkeypatch):
-    # Capture the generated address from the synthesiser independently of the demodulator.
-    frame, words = paging._pocsag_message(np.random.default_rng(11), 1)
-    address = (int.from_bytes(np.packbits(words[0]).tobytes()) >> 13) * 8 + frame
-    line = f"POCSAG{speed}: Address: {address} Function: 3 Alpha: example".encode()
-    if not speed:
-        line = b"FLEX_NEXT|time|1600/2|01.002.A|0001|S|ALN|flags|example\nFLEX_NEXT|1600/2|01.002.A|BCH|POS|0:88|1:0|2:0|U:0"
-
-    def external(command, **kwargs):
-        return subprocess.CompletedProcess(
-            command, 0, b"\n".join([line, line.replace(b"01.002.", b"01.018.")])
-        )
-
-    monkeypatch.setattr(listen_paging.subprocess, "run", external)
+def test_page_locations_without_external_reader(speed, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
     rows, _ = listen_paging.read(
         paging.crossing_pages(speed), paging.RATE, "pocsag" if speed else "flex"
     )
@@ -197,9 +148,6 @@ def test_page_locations_without_external_reader(speed, monkeypatch):
 
 @pytest.mark.parametrize("code", [0x78F3, 0x4F97, 0x84E7, 0x215F])
 def test_flex_frame_that_stops_after_an_empty_first_block(code, monkeypatch):
-    monkeypatch.setattr(
-        listen_paging, "run_program", lambda c, **k: subprocess.CompletedProcess(c, 0, b"")
-    )
     rng = np.random.default_rng(8)
     iq = paging.empty_flex(rng, code) * np.float32(0.5)
     iq += mix([], 0, paging.RATE, iq.size / paging.RATE, rng, noise_rms=0.03)[: iq.size]
@@ -222,24 +170,19 @@ def test_flex_frame_that_stops_after_an_empty_first_block(code, monkeypatch):
     assert not listen_paging.read(damaged, paging.RATE, "flex")[0]
 
 
-def test_flex_frame_with_an_address_is_never_idle(monkeypatch):
-    monkeypatch.setattr(
-        listen_paging, "run_program", lambda c, **k: subprocess.CompletedProcess(c, 0, b"")
-    )
+def test_flex_frame_with_an_address_is_never_idle():
     for seed in range(4):
         iq = paging.make_flex(np.random.default_rng(seed), 6)
-        assert not listen_paging.read(iq, paging.RATE, "flex")[0]
+        rows, _ = listen_paging.read(iq, paging.RATE, "flex")
+        assert rows and {item["type"] for _, _, item in rows} == {"ALN"}
 
 
-def test_single_channel_listener_keeps_idle_flex_frames(tmp_path, monkeypatch):
+def test_single_channel_listener_keeps_idle_flex_frames(tmp_path):
     from datetime import UTC, datetime
 
     from airsweeper.listen import decode_channel
     from airsweeper.listen.recordings import Cut
 
-    monkeypatch.setattr(
-        listen_paging, "run_program", lambda c, **k: subprocess.CompletedProcess(c, 0, b"")
-    )
     iq = 0.5 * paging.empty_flex(np.random.default_rng(3))
     start = datetime(2026, 1, 1, tzinfo=UTC)
     rate, hz = paging.RATE, 440000000
@@ -250,19 +193,11 @@ def test_single_channel_listener_keeps_idle_flex_frames(tmp_path, monkeypatch):
     assert [row["level_db"] for row in rows] == pytest.approx([-6.02] * 3, abs=0.1)
 
 
-def test_extra_flex_decoder_in_listen_and_harvest(tmp_path, monkeypatch):
+def test_native_flex_in_listen_and_harvest(tmp_path, monkeypatch):
     from airsweeper.harvest import decode, parse
 
-    extras = tmp_path / "extras"
-    extras.mkdir()
-    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(extras))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
     monkeypatch.setenv("PATH", str(tmp_path))
-    tool = extras / "multimon-ng"
-    tool.write_text("""#!/bin/sh
-/bin/cat > /dev/null
-printf '%s\\n' 'FLEX_NEXT|time|1600/4|00.000.A|0001|S|ALN|flags|example' 'FLEX_NEXT|1600/4|00.000.A|BCH|POS|0:88|1:0|2:0|U:0'
-""")
-    tool.chmod(0o700)
     iq = paging.make_flex(np.random.default_rng(1), 6)
     recordings = tmp_path / "recordings"
     meta = write_scene(recordings, "sample", iq, 440000000, 48000)
@@ -287,24 +222,21 @@ printf '%s\\n' 'FLEX_NEXT|time|1600/4|00.000.A|0001|S|ALN|flags|example' 'FLEX_N
         == 0
     )
     with closing(sqlite3.connect(db)) as conn:
-        (fields,) = conn.execute("select fields from messages where passed=1").fetchone()
-        assert json.loads(fields)["decoded"]["text"] == "example"
+        stored = conn.execute("select fields from messages where passed=1").fetchall()
+        assert any(json.loads(fields)["decoded"]["text"] == paging.TEXT for (fields,) in stored)
     plan = parse(["440000000:15000:packet-flex"])
     work = decode.Work(recordings / "sample.sigmf-meta", meta, plan, 0, False, tmp_path, True)
     [result] = decode.scan(work, None)[0].values()
     assert any(
-        row["passed"] and row["decoded"]["text"] == "example"
+        row["passed"] and row["decoded"]["text"] == paging.TEXT
         for kind, row in result.output
         if kind == "messages"
     )
 
 
-def test_harvest_names_idle_flex_frames(tmp_path, monkeypatch):
+def test_harvest_names_idle_flex_frames(tmp_path):
     from airsweeper.harvest import decode, parse
 
-    monkeypatch.setattr(
-        listen_paging, "run_program", lambda c, **k: subprocess.CompletedProcess(c, 0, b"")
-    )
     rng = np.random.default_rng(3)
     iq = mix([], 0, paging.RATE, 6.2, rng, noise_rms=0.02)
     wave = paging.empty_flex(rng)
@@ -389,31 +321,24 @@ def test_adjacent_addresses_and_checked_body(errors, monkeypatch):
 
 
 @pytest.mark.parametrize("has_good_phase", [False, True])
-def test_flex_only_its_own_checked_phase(monkeypatch, has_good_phase):
+def test_flex_viewer_replay_only_its_own_checked_phase(monkeypatch, has_good_phase):
     def external(command, **kwargs):
         assert set(kwargs["env"]) == {"PATH"}
         lines = [
-            b"FLEX_NEXT|time|1600/4|00.000.A|0001|S|ALN|flags|damaged",
-            b"FLEX_NEXT|1600/4|00.000.A|BCH|POS|0:87|1:0|2:0|U:1",
-            b"FLEX_NEXT|time|1600/4|00.000.B|0002|S|ALN|flags|good",
-            b"FLEX_NEXT|1600/4|00.000.B|BCH|POS|0:86|1:1|2:1|U:0",
-            b"FLEX_NEXT|time|1600/4|00.001.B|0003|S|ALN|flags|unproved",
+            b"FLEX_NEXT|time|1600/2|01.000.A|0001|S|ALN|flags|damaged",
+            b"FLEX_NEXT|1600/2|01.000.A|BCH|POS|0:87|1:0|2:0|U:1",
+            b"FLEX_NEXT|time|1600/2|01.000.B|0002|S|ALN|flags|good",
+            b"FLEX_NEXT|1600/2|01.000.B|BCH|POS|0:86|1:1|2:1|U:0",
+            b"FLEX_NEXT|time|1600/2|00.001.B|0003|S|ALN|flags|unproved",
         ]
         if not has_good_phase:
             del lines[2:4]
         return subprocess.CompletedProcess(command, 0, b"\n".join(lines))
 
     monkeypatch.setattr(listen_paging.subprocess, "run", external)
-    rows, counts = listen_paging.read(
-        paging.make_flex(np.random.default_rng(1), 4), paging.RATE, "flex"
-    )
-    if not has_good_phase:
-        assert not rows and counts == (87, 1)
-        return
-    assert counts == (175, 1)
-    [(_, check, data)] = rows
-    assert check and data["text"] == "good"
-    assert data["phase_corrected_words"] == 2 and data["phase_corrected_bits"] == 3
+    iq, _ = paging.continuous_pages("flex", 2)
+    texts = listen_paging.flex_clip_text(iq, paging.RATE, "multimon-ng")
+    assert texts == (("good",) if has_good_phase else ())
 
 
 def test_unchecked_page_not_recorded_as_a_checked_message(tmp_path):
@@ -448,10 +373,6 @@ def test_unchecked_page_not_recorded_as_a_checked_message(tmp_path):
 
 @pytest.mark.parametrize("speed", [512, 1200, 2400, 0])
 def test_page_window_union(speed):
-    import shutil
-
-    if not speed and not shutil.which("multimon-ng"):
-        pytest.skip("requires multimon-ng with FLEX_NEXT")
     rate = paging.RATE
     iq = paging.crossing_pages(speed)[27 * rate : 33 * rate]
     mode = "pocsag" if speed else "flex"
@@ -475,16 +396,12 @@ def test_page_window_union(speed):
 @pytest.mark.parametrize("speed", [512, 1200, 2400, 0])
 @pytest.mark.parametrize("lookahead", [False, True])
 def test_harvest_joins_only_contiguous_cuts(speed, lookahead):
-    import shutil
-
     from airsweeper.channel import Channel
     from airsweeper.harvest import amateur, decode, events
     from airsweeper.harvest.stream import Tuning
     from airsweeper.model import Candidate, Span
     from airsweeper.sigmf import Meta
 
-    if not speed and not shutil.which("multimon-ng"):
-        pytest.skip("requires multimon-ng with FLEX_NEXT")
     rate = paging.RATE
     iq = paging.crossing_pages(speed)[27 * rate : 33 * rate]
     decoder = "packet-pocsag" if speed else "packet-flex"
@@ -559,8 +476,6 @@ def test_competing_clocks_cannot_vote_by_page_count():
 @pytest.mark.parametrize("mode", ["pocsag", "flex"])
 @pytest.mark.parametrize("seconds", [20, 60, 180])
 def test_continuous_pages(mode, seconds):
-    import shutil
-
     from airsweeper.channel import Channel
     from airsweeper.harvest.events import PageJoin
     from airsweeper.listen_bursts import spans
@@ -572,8 +487,6 @@ def test_continuous_pages(mode, seconds):
     assert len(cuts) == 1
     start, end = cuts[0]
     assert start <= rate and end >= (seconds + 1) * rate
-    if mode == "flex" and not shutil.which("multimon-ng"):
-        pytest.skip("full FLEX read requires multimon-ng with FLEX_NEXT")
 
     def times(rows):
         return [at for at, check, row in rows if check and row["text"].startswith(paging.TEXT)]
@@ -611,17 +524,16 @@ def test_flex_restart_keeps_whole_and_burst_phases(monkeypatch):
     iq = np.full(10 * rate, 0.02, np.complex64)
     iq[rate : 3 * rate] = 1
 
-    def external(command, **kwargs):
-        # A restart loses phase B. Only the local gain recovers C.
-        full = len(kwargs["input"]) > 8 * listen_paging.AUDIO_RATE * 2
+    def read_cuts(iq, rate, mode, cuts):
+        # A cut can lose phase B. Only the local gain recovers C.
+        full = cuts == [(0, len(iq))]
         phases = "AB" if full else "AC"
-        lines = []
-        for phase in phases:
-            lines.append(f"FLEX_NEXT|time|3200/4|01.001.{phase}|0001|S|ALN|flags|example")
-            lines.append(f"FLEX_NEXT|3200/4|01.001.{phase}|BCH|POS|0:88|1:0|2:0|U:0")
-        return subprocess.CompletedProcess(command, 0, "\n".join(lines).encode())
+        return [
+            (1.02, "BCH", {"routing": f"01.001.{phase}", "phase_corrected_bits": 0})
+            for phase in phases
+        ], (176, 0)
 
-    monkeypatch.setattr(listen_paging.subprocess, "run", external)
+    monkeypatch.setattr(listen_paging, "_read_cuts", read_cuts)
     rows, _ = listen_paging.read(iq, rate, "flex")
     assert sorted(item["routing"] for _, check, item in rows if check) == [
         "01.001.A",

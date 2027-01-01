@@ -75,9 +75,17 @@ def _flex(code, *, damage=None, protected=False, inverted=False):
 
 def _capture(iq):
     intervals = (Span(0, len(iq) / RATE),)
-    channel = Channel(Candidate(0, -9000, 9000, 0, 20, 24, 1, intervals), RATE, iq, intervals, 0)
+    centre = 100_000
+    candidate = Candidate(0, centre - 9000, centre + 9000, centre, 20, 24, 1, intervals)
+    channel = Channel(candidate, RATE, iq, intervals, 0)
     meta = Meta(
-        "scene", "cf32_le", RATE, 0, iq.size, datetime(2000, 1, 1, tzinfo=UTC).isoformat(), "scene"
+        "scene",
+        "cf32_le",
+        RATE,
+        centre,
+        iq.size,
+        datetime(2000, 1, 1, tzinfo=UTC).isoformat(),
+        "scene",
     )
     return meta, channel
 
@@ -115,6 +123,17 @@ def test_packet_flex_is_native(code, inverted, tmp_path, monkeypatch):
     }
 
 
+def test_flex_repeated_route_keeps_both_frame_onsets(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    wave = _flex(0x78F3)[RATE // 4 : -RATE // 4]
+    meta, channel = _capture(np.pad(np.tile(wave, 2), RATE // 4))
+    output, _ = packets(meta, channel, "packet-flex", True)
+    onsets = [
+        item["sample_offset"] / RATE for _, item in output if item["decoded"]["type"] == "ALN"
+    ]
+    assert onsets == pytest.approx([0.28, 0.28 + 1.875], abs=1 / 1600)
+
+
 def _with_partials(iq, mode, retain=True):
     meta, channel = _capture(iq)
     read = getattr(listen_paging, "read_with_partials", listen_paging.read)
@@ -136,6 +155,8 @@ def test_flex_erasure_is_local(damage, tmp_path, monkeypatch):
     assert not {"text", "address", "position", "parties", "measurements"} & checked.keys()
     if damage == 9:
         assert checked["decoded"]["text"] == "PH   0 TAIL"
+    else:
+        assert "text" not in checked["decoded"]
     assert all("partial_decode" not in r for _, r in _with_partials(iq, "flex", retain=False))
 
 
@@ -157,3 +178,26 @@ def test_pocsag_near_miss_is_a_partial_not_a_checked_message():
     assert item["decoded"]["text"] is None  # a failed word can change the recipient
     assert not {"text", "address", "parties", "measurements"} & item.keys()
     assert len(_with_partials(iq, "pocsag", retain=False)) == 2
+
+
+@pytest.mark.parametrize("mode", ["flex", "pocsag"])
+def test_partial_paging_writer(tmp_path, mode):
+    import json
+
+    from airsweeper import listen_search, listen_store
+
+    iq = _flex(0x78F3, damage=9) if mode == "flex" else paging.adjacent_pages(text_errors=3)
+    events = _with_partials(iq, mode)
+    with listen_store.run(tmp_path / "listen.db", {}) as (db, run):
+        listen_store.write(db, run, tmp_path, events)
+        [loaded] = [
+            row for row in listen_search._rows(db, "messages") if json.loads(row[10])["passed"] == 0
+        ]
+    body, detail = map(json.loads, loaded[10:12])
+    assert loaded[6] == "frame" and body["text"] is None and body["latitude"] is None
+    assert body["longitude"] is None and body["check_kind"] is None
+    assert detail["partial_decode"]["reason"] == "check_failed"
+    assert (
+        not {"address", "text", "parties", "measurements", "latitude", "longitude"} & detail.keys()
+    )
+    assert detail["decoded"]["text"] == ("PH   0 TAIL" if mode == "flex" else None)
