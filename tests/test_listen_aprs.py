@@ -119,7 +119,7 @@ def test_aprs_mice_altitude_and_partial_packet_on_aprs_mode(tmp_path):
     rows = list(listen_fields.packets(wave(good_bits), 48000, "ax25"))
     assert len(rows) == 1
     report = rows[0][2]["report"]
-    assert report["kind"] == "mic-e" and report["altitude_m"] == pytest.approx(76.2)
+    assert report["kind"] == "mic-e" and report["altitude_m"] == pytest.approx(250.0)
 
     partials = list(listen_fields.packets(wave(bad_bits), 48000, "ax25", partials=True))
     assert partials and partials[0][1] is None

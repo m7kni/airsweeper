@@ -29,7 +29,7 @@ def _base91(chars):
 def _mic_e_altitude(text: str) -> float | None:
     """APRS 1.2 Mic-E altitude: three base-91 bytes and `}` in the comment."""
     if match := re.match(r"([!-{]{3})\}", text):
-        return (_base91(match[1]) - 10000) * 0.3048
+        return _base91(match[1]) - 10000
     return None
 
 

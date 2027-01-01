@@ -177,12 +177,12 @@ def test_fusion_gps_motion(tmp_path):
     batch = run(moving)
     (pos,) = batch.positions
     assert pos["speed_kmh"] == pytest.approx(35 * 1.852)
-    assert pos["course_deg"] == 245 and pos["altitude_m"] == pytest.approx(76.2)
+    assert pos["course_deg"] == 245 and pos["altitude_m"] == pytest.approx(250.0)
     (message,) = [row["decoded"] for row in batch.messages if "gps_hex" in row["decoded"]]
     assert (message["speed_kmh"], message["course_deg"], message["altitude_m"]) == (
         pos["speed_kmh"],
         245,
-        pytest.approx(76.2),
+        pytest.approx(250.0),
     )
     assert message["certainty"] == "decoded"
 

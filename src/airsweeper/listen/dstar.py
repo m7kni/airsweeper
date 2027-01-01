@@ -87,8 +87,7 @@ def _dprs(data: bytes) -> Iterator[dict]:
             ):
                 if key in parsed:
                     fields[key] = parsed[key]
-        if "latitude" in fields or "measurements" in fields:
-            yield fields
+        yield fields
 
 
 def _coordinate(raw: str, side: str, axis: str) -> float:

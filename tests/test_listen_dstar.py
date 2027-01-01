@@ -162,6 +162,51 @@ def test_dstar_dprs_weather_measurements_persist(tmp_path):
     assert decoded["frame_hex"]
 
 
+def test_dstar_dprs_non_position_message_retained_and_stored(tmp_path):
+    from airsweeper import listen_store
+
+    body = b"TEST1>TEST2::TEST3    :hello\r"
+    checksum = int.from_bytes(fcs(body), "little")
+    iq = channel(sentence=f"$$CRC{checksum:04X},".encode() + body)
+    cut = Cut(
+        tmp_path / "invented.iq",
+        datetime(2025, 1, 1, tzinfo=UTC),
+        48000,
+        440000000,
+        48000,
+        "cf32_le",
+        1,
+        0,
+        None,
+        (),
+    )
+    batch = decode_channel(cut, cut.centre, iq, "dstar-data", work=tmp_path)
+    assert not batch.positions
+    (report,) = [row for row in batch.messages if row["decoded"]["type"] == "dprs"]
+    decoded = report["decoded"]
+    assert report["passed"] and report["check"] == "D-PRS CRC16"
+    assert decoded["text"] == body[:-1].decode() and decoded["frame_hex"]
+    assert [(item["role"], item["value"]) for item in decoded["parties"]] == [
+        ("source", "TEST1"),
+        ("destination", "TEST2"),
+    ]
+    with listen_store.run(tmp_path / "dstar.db", {}) as (db, run):
+        listen_store.write(
+            db,
+            run,
+            tmp_path,
+            [("messages", row) for row in batch.messages],
+            {"path": "x"},
+        )
+        (saved,) = db.execute("select fields from messages where frame_type='dprs'").fetchall()
+    stored = json.loads(saved[0])["decoded"]
+    assert stored["text"] == body[:-1].decode() and stored["frame_hex"]
+    assert [(item["role"], item["value"]) for item in stored["parties"]] == [
+        ("source", "TEST1"),
+        ("destination", "TEST2"),
+    ]
+
+
 def test_dstar_slow_text_latin1_and_newline():
     from airsweeper.synth import fourfsk as tx
 
