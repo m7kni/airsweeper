@@ -1,3 +1,4 @@
+import { pinControls } from "../actions/compare.js";
 import { h } from "../core/dom.js";
 import { check } from "../core/parts.js";
 import { render } from "./measure.js";
@@ -20,6 +21,7 @@ export default {
   title: "Compare signals",
   render(view, ctx) {
     const { key, recording, other, second } = ctx.filters;
-    void render(view, ctx, [{ key: key?.[0], recording: recording?.[0] }, { key: other?.[0], recording: second?.[0] }], switches);
+    const places = [{ key: key?.[0], recording: recording?.[0] }, { key: other?.[0], recording: second?.[0] }];
+    void render(view, ctx, places, switches, pinControls(ctx.signal, !ctx.filters.bookmark && places.some((one) => !one.recording)));
   },
 };

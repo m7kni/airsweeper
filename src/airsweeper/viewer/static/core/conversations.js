@@ -1,5 +1,6 @@
 // Conversations as a list: what core/results.js needs to show one card for each of them.
 import { playButton } from "../panel/conversation.js";
+import { transcriptScore } from "../panel/shared/transcript-quality.js";
 import { h } from "./dom.js";
 import { count, mhz, seconds } from "./format.js";
 import { chip } from "./parts.js";
@@ -26,6 +27,7 @@ function marked({ text, at }) {
 }
 
 const words = (label, text) => h("span", { class: "words" }, h("small", {}, label), text);
+const members = (row) => row.members.map(({ key, recording }) => ({ key, rec: recording }));
 
 /** filtered: something was searched for, so a card also says how many of its calls fit. */
 export const conversations = (filtered) => ({
@@ -34,15 +36,16 @@ export const conversations = (filtered) => ({
   fresh: ["conversation with new calls", "conversations with new calls"],
   freeze: "/calls/conversations/freeze",
   title,
-  picks: (row) => row.members.map((one) => ({ key: one.key, rec: one.recording })),
+  picks: members,
   picked: (n) => `, ${calls(n)}`,
   row(row, extra) {
     const item = { key: row.key, rec: row.recording };
     const { first_words: first, found } = row;
+    const score = !row.encrypted && transcriptScore(row.transcript);
     return itemRow({
       item,
       cls: "conv",
-      keys: [...new Set([row.key, ...row.members.map((one) => one.key)])],
+      members: members(row),
       icon: row.encrypted ? "lock" : "call",
       title: title(row),
       sub: [
@@ -58,6 +61,7 @@ export const conversations = (filtered) => ({
       more: [
         first && words("First words: ", found?.text === first ? marked(found) : first),
         found && found.text !== first && words("Found: ", marked(found)),
+        score && words("Opening call: ", score),
       ].filter(Boolean),
       time: time(row.start),
       day: date(row.start),

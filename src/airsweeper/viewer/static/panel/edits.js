@@ -63,13 +63,16 @@ function correct(found, save) {
   const transcript = reading(found);
   if (transcript) options.set("transcript", ["Transcript", transcript.text]);
   const initial = transcript ? "transcript" : message ? "text" : "type";
-  const value = field("Corrected value", { name: "value", maxlength: 3000, hint: "Leave blank to use the decoded original." });
-  const input = $("input", value);
+  const value = h("div");
+  let input;
   const original = h("p", { class: "quiet" });
   function choose(name) {
     const correction = corrections.get(name);
     const from = options.get(name)[1];
-    input.value = correction?.corrected ?? from;
+    const control = field("Corrected value", { name: "value", rows: ["text", "transcript"].includes(name) ? 4 : undefined,
+      maxlength: 3000, value: correction?.corrected ?? from, hint: "Leave blank to use the decoded original." });
+    input = $("input, textarea", control);
+    value.replaceChildren(control);
     const callStatus = name === "status" && found.call.some((part) => part.name === name);
     original.textContent = `The decoder said: ${callStatus ? statusName(from) : from}`;
   }

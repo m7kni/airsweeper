@@ -232,7 +232,7 @@ def test_control_check_label(tmp_path, monkeypatch, mode, kind, variant, label):
     )
     fields = {"type": kind, "variant": variant}
     monkeypatch.setattr(
-        getattr(control, mode.removesuffix("-data")), "frames", lambda bank: [(0, fields)]
+        getattr(control, mode.removesuffix("-data")), "frames", lambda bank, **replay: [(0, fields)]
     )
     batch = control.read(np.zeros(RATE // 10, "c8"), cut, hz, mode)
     with listen_store.run(tmp_path / "listen.db", {}) as store:

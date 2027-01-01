@@ -99,9 +99,10 @@ def _safetynet(rows, duration):
         if item.get("source") != "inmarsat-sniffer":
             raise ReaderError("incompatible inmarsat-sniffer output")
         service, priority = item.get("service"), item.get("priority")
+        descriptor = item.get("descriptor")
         if (
             item["type"] == "egc"
-            and item.get("descriptor") in ("0xB1", "0xB2")
+            and descriptor in ("0xB1", "0xB2")
             and "mes_id" not in item
             and type(service) is int
             and service in (0x04, 0x13, 0x24, 0x31)
@@ -114,6 +115,7 @@ def _safetynet(rows, duration):
                 {
                     "type": "inmarsat-c",
                     "variant": "SafetyNET",
+                    "descriptor": descriptor,
                     "service": service,
                     "priority": priority,
                     "timing": "window",
@@ -126,8 +128,8 @@ def _safetynet(rows, duration):
 def _broadcasts(parser, bursts, work, duration):
     from airsweeper.listen_space import _parse
 
-    # iridium-toolkit bitsparser.py: keep only the public timing and channel
-    # fields, never the paging list, spacecraft identifiers or coordinates.
+    # iridium-toolkit bitsparser.py: keep only public timing and channel
+    # fields and IBC beam/spacecraft numbers. Never keep paging or coordinates.
     for variant, kind, limits in (
         ("IBC", "IridiumBCMessage", {"slot": 1}),
         ("IRA", "IridiumRAMessage", {"ra_int": 127, "ra_ts": 1, "ra_bc_sb": 31}),
@@ -147,6 +149,12 @@ def _broadcasts(parser, bursts, work, duration):
             ):
                 raise ReaderError("invalid iridium-sniffer parser fields")
             fields = {k: item[k] for k in limits}
+            if variant == "IBC":
+                # Match the identifiers already exposed by the offline IBC reader.
+                for name, limit in (("sv_id", 127), ("beam_id", 63)):
+                    value = item.get(name)
+                    if type(value) is int and 0 <= value <= limit:
+                        fields[name] = value
             # frame_output.c rounds the first burst down to whole seconds to
             # establish its clock. It does not give the offset of sample zero.
             yield (

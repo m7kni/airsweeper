@@ -1,8 +1,9 @@
-// Incident views use the same frozen pages as the activity table. They never fetch a second list.
+// Incident views keep the same selection and frozen import marker as the activity table.
+import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { count } from "../core/format.js";
 import { systemName } from "../core/names.js";
-import { button } from "../core/parts.js";
+import { button, note } from "../core/parts.js";
 import { called, play, playable } from "./play.js";
 import { trunkedTimeline } from "./timeline.js";
 
@@ -27,28 +28,35 @@ export function channels(callLink) {
   return { node, append };
 }
 
-/** Build a fresh, time-ordered player queue on request. Keep choices when older pages arrive. */
-export function scanner() {
+const WALL_GROUPS = 8;
+const WALL_CALLS = 40;
+const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+
+/** Seed playable talkgroups from summary ranks, then merge later activity pages. */
+export function scanner(scope, signal) {
   const groups = new Map();
-  const calls = [];
+  const calls = new Map();
   const cards = h("ul", { class: "cards trunk-groups" });
   const summary = h("span", { role: "status" });
   const start = button("Play incident", () => play(queue()), { cls: "main", disabled: true });
+  const progress = h("div", { "aria-live": "polite" });
   const node = h("section", { class: "trunk-incident", "aria-label": "Scanner wall" },
     h("h2", {}, "Scanner wall"),
     h("p", { class: "quiet" }, "Hold to hear only selected talkgroups. Avoid mutes a group. Priority groups play first, oldest first within each set. Changes apply the next time you play."),
-    h("div", { class: "acts" }, start, summary), cards);
+    h("div", { class: "acts" }, start, summary), progress, cards);
+  let loading = String(scope.kind) === "call";
   let more;
   function queue() {
     const held = [...groups.values()].some((g) => g.hold);
-    // Pages arrive newest first. Keep that deterministic tie order when reversing them.
-    const chosen = calls.filter(({ group }) => !group.avoid && (!held || group.hold)).reverse();
-    return chosen.sort((a, b) => Number(b.group.priority) - Number(a.group.priority)).map(({ call }) => call);
+    const chosen = [...calls.values()].filter(({ group }) => !group.avoid && (!held || group.hold));
+    return chosen.sort((a, b) => Number(b.group.priority) - Number(a.group.priority)
+      || compare(a.call.t, b.call.t) || compare(a.call.key, b.call.key) || compare(a.call.recording, b.call.recording))
+      .map(({ call }) => call);
   }
   function refresh() {
     const n = queue().length;
-    start.disabled = !n;
-    summary.textContent = `${count(n)} of ${count(calls.length)} stored group calls selected.` +
+    start.disabled = loading || !n;
+    summary.textContent = `${count(n)} of ${count(calls.size)} stored group calls selected.` +
       (more ? " Show more to include older calls." : "");
     for (const group of groups.values()) {
       group.total.textContent = `${count(group.n)} stored`;
@@ -71,17 +79,52 @@ export function scanner() {
     groups.set(person.id, group);
     return group;
   }
-  function append(rows, after) {
-    more = after;
+  function collect(rows) {
     for (const call of rows) {
       if (!playable(call) || call.to.length !== 1) continue;
       const [person] = call.to;
-      if (!person.id.split(":")[0].endsWith("-group")) continue;
+      const key = `${call.recording}:${call.key}`;
+      if (!person.id.split(":")[0].endsWith("-group") || calls.has(key)) continue;
       const group = groups.get(person.id) || card(person);
       group.n++;
-      calls.push({ call, group });
+      calls.set(key, { call, group });
     }
+  }
+  function append(rows, after) {
+    more = after;
+    collect(rows);
     refresh();
   }
+  async function discover() {
+    loading = true;
+    refresh();
+    progress.replaceChildren(note("Finding active talkgroups…"));
+    try {
+      const ranking = await get("/trunked/summary", { ...scope, view: "groups", sort: "-clear_calls" }, signal);
+      const ranked = ranking.rows.filter((row) => row.clear_calls > 0).slice(0, WALL_GROUPS);
+      let limited = Boolean(ranking.after || ranking.pending || ranking.total > WALL_GROUPS);
+      // Fetch at most two pages at a time. Each group gets its own window, so a
+      // busy recent group cannot fill the wall at the expense of older groups.
+      for (let i = 0; i < ranked.length; i += 2) {
+        const pages = await Promise.all(ranked.slice(i, i + 2).map(async ({ who }) => {
+          const page = await get("/trunked/items", { ...scope, group: who.id, talkgroup: undefined, limit: WALL_CALLS }, signal);
+          return { ...page, items: page.items.filter(({ to }) => to.length === 1 && to[0].id === who.id) };
+        }));
+        if (signal.aborted) return;
+        for (const page of pages) {
+          limited ||= Boolean(page.after);
+          collect(page.items);
+        }
+      }
+      if (!signal.aborted) progress.replaceChildren(...(limited ? [note(
+        `The wall checks up to ${WALL_CALLS} recent calls per ranked talkgroup, for up to ${WALL_GROUPS} talkgroups. Older or pending activity may be missing.`)] : []));
+    } catch (error) {
+      if (!signal.aborted) progress.replaceChildren(note(error.message, " ", button("Retry talkgroup discovery", discover, { cls: "small" })));
+    } finally {
+      loading = false;
+      if (!signal.aborted) refresh();
+    }
+  }
+  if (loading) discover();
   return { node, append };
 }

@@ -20,6 +20,7 @@ from playwright.sync_api import Browser, Locator, Page, expect
 from airsweeper.viewer import migrate
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.refresh import media
+from tests.viewer import data
 from tests.viewer.data import servers
 from tests.viewer.test_edits import digest
 from tests.viewer.test_media_catalogue import CENTRE, FAINT, SECRET, message
@@ -309,7 +310,10 @@ def _from_rows(page: Page, viewer: Viewer) -> None:
         first()
     visit("#/recordings")
     table = page.get_by_role("table", name="Recordings", exact=True)
-    table.locator("tbody tr").last.get_by_role("link").click()
+    [evening] = [recording for recording in data.recordings() if recording.name == "evening"]
+    last = table.locator("tbody tr").last
+    details = last.locator(f'a[href="#/recordings?recording={evening.source["uid"][:32]}"]')
+    last.get_by_role("link").and_(details).click()
     page.get_by_role("link", name="See its items").click()
     first()
 
@@ -369,6 +373,7 @@ def _stored(page: Page, url: str, bench: Bench, recording: str) -> None:
     _unfold(panel)
     expect(_state(panel, "Raw samples")).to_contain_text("Not kept")
     expect(_state(panel, "Raw samples")).to_contain_text("It was too weak.")
+    expect(panel.get_by_role("button", name="Measure and bookmark")).to_have_count(0)
     panel = show(SECRET, 40)
     expect(panel.locator("h2")).to_contain_text(panel.locator(".p-type").inner_text())
     expect(panel.locator("h2")).to_contain_text(f"{SECRET / 1e6} MHz")
@@ -379,6 +384,7 @@ def _stored(page: Page, url: str, bench: Bench, recording: str) -> None:
     panel = show(CENTRE, 20)
     samples = _state(panel, "Raw samples")
     expect(samples).to_contain_text("Available")
+    expect(panel.get_by_role("button", name="Measure and bookmark")).to_be_visible()
     expect(samples).to_contain_text("3.0 s, 12.0 kHz wide, 192,000 bytes")
     expect(_state(panel, "Stored spectrum")).to_contain_text("Available")
     # The preview has its own status inside the clip's controls.

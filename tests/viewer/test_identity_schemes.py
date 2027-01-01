@@ -64,6 +64,44 @@ def _inferred_schemes() -> set[str]:
     return schemes
 
 
+def test_checked_clear_identity_labels() -> None:
+    from airsweeper.listen import m17, smartnet
+    from airsweeper.listen.sync import receive
+    from tests.test_listen_clear_signalling import _m17_address, _m17_iq, _smartnet_signalling_iq
+
+    # Use the identities emitted by checked grants and a checked system broadcast.
+    schemes = {
+        party["scheme"]
+        for _, fields in smartnet.frames(receive(_smartnet_signalling_iq()))
+        for party in fields["parties"]
+    }
+    assert schemes == {"smartnet-group", "smartnet-radio", "smartnet-system"}
+
+    # A repeater's extended call signs belong to the originator and reflector.
+    extra = _m17_address("ORIG1") + _m17_address("DEMORELAY") + bytes(2)
+    ((_, link),) = m17.frames(_m17_iq(0x45, extra))
+    roles = {party["role"] for party in link["parties"] if party["scheme"] == "callsign"}
+    assert {"originator", "reflector"} <= roles
+    script = """
+        import { roleName, schemeName } from './src/airsweeper/viewer/static/core/names.js';
+        const [schemes, roles] = JSON.parse(process.argv[1]);
+        console.log(JSON.stringify([schemes.map(schemeName), roles.map(role => roleName(role, 'callsign'))]));
+    """
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script, json.dumps([sorted(schemes), sorted(roles)])],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert not result.stderr, result.stderr
+    assert json.loads(result.stdout) == [
+        ["SmartNet talkgroup", "SmartNet radio", "SmartNet system"],
+        ["destination", "originating station", "reflector", "source"],
+    ]
+
+
 def _reader_schemes() -> set[str]:
     # Readers also build schemes from addresses, protocol names or field tables.
     # Cover these explicitly and require a case for each new dynamic writer.
@@ -103,6 +141,21 @@ def _reader_schemes() -> set[str]:
 def test_reader_identity_schemes_have_names() -> None:
     schemes = _reader_schemes()
     assert {"avlc", "registration", "flight", "wize", "uat-1", "uat-3", "uat-4", "uat-5"} <= schemes
+    _assert_scheme_names(schemes)
+
+
+def test_ais_schemes_from_iq_have_names() -> None:
+    from airsweeper import listen_ais
+    from tests.test_listen_ais import _payload, _read_one
+
+    part_b = _payload(24, (1, 2), (38, 8), (0, 42), ("TEST3", 7), (0, 30), (0, 6))
+    fields = _read_one(listen_ais.read, part_b)
+    schemes = {party["scheme"] for party in fields["parties"]}
+    assert schemes == {"mmsi", "callsign"}
+    _assert_scheme_names(schemes)
+
+
+def _assert_scheme_names(schemes: set[str]) -> None:
     script = """
         import { schemeName } from './src/airsweeper/viewer/static/core/names.js';
         for (const scheme of JSON.parse(process.argv[1])) {

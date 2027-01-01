@@ -22,6 +22,7 @@ from airsweeper.viewer.edits.store import copy_there
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
 from airsweeper.viewer.query import Filter, parse, search
+from airsweeper.viewer.query.filter import CHECKS, HAS, KINDS, TRANSCRIPT_STATES
 from airsweeper.viewer.query.parse import NAMES
 
 _MOST = 200
@@ -144,7 +145,21 @@ async def freeze(request: Request) -> JSONResponse:
 
 async def show_fields(_: Request) -> JSONResponse:
     """List what can be filtered: the names for the box, and the decoder's own fields by type."""
-    return JSONResponse({"names": NAMES, "types": fields.NAMED, "exact": sorted(fields.KNOWN)})
+    return JSONResponse(
+        {
+            "names": NAMES,
+            "types": fields.NAMED,
+            "exact": sorted(fields.KNOWN),
+            "enums": {
+                "kind": KINDS,
+                "check": CHECKS,
+                "has": HAS,
+                "encrypted": ("yes", "no"),
+                "routine": ("yes", "no"),
+                "transcript_state": TRANSCRIPT_STATES,
+            },
+        }
+    )
 
 
 async def _choices(conn: AsyncConnection) -> dict[str, list[dict[str, Any]]]:

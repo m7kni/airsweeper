@@ -94,10 +94,13 @@ def test_space_sniffer_public_headers_only(channel, tmp_path):
             "assert kind in ('IridiumBCMessage', 'IridiumRAMessage')\n"
             "print(json.dumps(dict(type=kind, timestamp=910, ra_int=4, ra_ts=1, ra_bc_sb=3, "
             "sv_id=1, beam_id=3, slot=0, paging=['omitted'], payload='omitted')))\n"
+            "if kind == 'IridiumBCMessage':\n"
+            "    print(json.dumps(dict(type=kind, timestamp=910, slot=0, sv_id=True, beam_id=-1)))\n"
         )
         parser.chmod(0o700)
         rows = decode()
         assert [(delay, check) for delay, check, _ in rows] == [
+            (0, "IBC BCH and parity"),
             (0, "IBC BCH and parity"),
             (0, "IRA BCH and parity"),
         ]
@@ -109,15 +112,17 @@ def test_space_sniffer_public_headers_only(channel, tmp_path):
             "burst_clock_ms": 910,
         }
         assert [fields for _, _, fields in rows] == [
+            {**common, "variant": "IBC", "slot": 0, "sv_id": 1, "beam_id": 3},
             {**common, "variant": "IBC", "slot": 0},
             {**common, "variant": "IRA", "ra_int": 4, "ra_ts": 1, "ra_bc_sb": 3},
         ]
     else:
         install(
             "import json\n"
-            "for kind, service in [('message', 4), ('egc', 2), ('egc', 4)]:\n"
+            "for kind, service, extra in [('message', 4, {}), ('egc', 2, {}), "
+            "('egc', 4, {'mes_id': 123}), ('egc', 4, {})]:\n"
             "    print(json.dumps(dict(source='inmarsat-sniffer', type=kind, descriptor='0xB1', "
-            "service=service, priority=1, text='omitted', station='omitted')))\n"
+            "service=service, priority=1, text='omitted', station='omitted', **extra)))\n"
         )
         rows = decode()
         assert rows == [
@@ -127,6 +132,7 @@ def test_space_sniffer_public_headers_only(channel, tmp_path):
                 {
                     "type": "inmarsat-c",
                     "variant": "SafetyNET",
+                    "descriptor": "0xB1",
                     "service": 4,
                     "priority": 1,
                     "timing": "window",
@@ -141,6 +147,15 @@ def test_space_sniffer_public_headers_only(channel, tmp_path):
     assert [(row["check"], row["decoded"]) for row in expected] == [
         (check, fields) for _, check, fields in rows
     ]
+
+
+def test_space_sniffer_empty(channel, tmp_path):
+    tool, install, decode, _ = channel
+    install("pass")
+    if tool == "iridium-sniffer":
+        parser = tmp_path / "parser.py"
+        parser.write_text("import sys\nassert not sys.stdin.read()\n")
+    assert not decode()
 
 
 @pytest.mark.parametrize("failure", ["missing", "incompatible", "nonzero", "malformed"])

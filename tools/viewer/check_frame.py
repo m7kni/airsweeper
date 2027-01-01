@@ -32,6 +32,7 @@ MENU = [
     "Collections",
     "Identities",
     "Recordings and jobs",
+    "Jobs Centre",
     "Tags and rules",
     "Listening tests",
     "Coverage",

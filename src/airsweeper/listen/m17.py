@@ -50,6 +50,30 @@ def _info(raw: bytes) -> dict:
             fields["parties"].append({"scheme": "callsign", "role": label, "value": name})
     if fix := _m17(raw):
         fields.update(latitude=fix.latitude, longitude=fix.longitude)
+        fields.update(
+            (key, value)
+            for key, value in (
+                ("altitude_m", fix.altitude_m),
+                ("speed_kmh", fix.speed_kmh),
+                ("course_deg", fix.course_deg),
+            )
+            if value is not None
+        )
+    elif not fields["encryption_type"] and fields["subtype"] == 2 and raw[26:28] == b"\0\0":
+        # M17 Extended Callsign META (type 2, not GNSS type 1). A repeater's
+        # originator is distinct from the station in this frame's source field.
+        originator = _callsign(raw[14:20])
+        reflector = _callsign(raw[20:26])
+        if originator not in ("", "@ALL"):
+            fields["originator"] = originator
+            fields["parties"].append(
+                {"scheme": "callsign", "role": "originator", "value": originator}
+            )
+            if reflector not in ("", "@ALL"):
+                fields["reflector"] = reflector
+                fields["parties"].append(
+                    {"scheme": "callsign", "role": "reflector", "value": reflector}
+                )
     return fields
 
 
@@ -205,11 +229,16 @@ def read(iq: IQ, cut: Cut, hz: int) -> Batch:
             "frequency_hz": hz,
             "sample_offset": cut.first + round(sample * cut.rate / RATE),
             "decoder": "m17",
-            "decoder_version": "1",
+            "decoder_version": "2",
         }
         if "latitude" in fields:
+            position = {
+                key: fields[key]
+                for key in ("latitude", "longitude", "altitude_m", "speed_kmh", "course_deg")
+                if key in fields
+            }
             batch.positions.append(
-                dict(row, format="m17", latitude=fields["latitude"], longitude=fields["longitude"])
+                dict(row, format="m17", check="LSF CRC16", passed=True, **position)
             )
         batch.messages.append(
             dict(

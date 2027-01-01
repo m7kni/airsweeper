@@ -79,6 +79,11 @@ def _tabs(page: Page, viewer: Viewer) -> None:
     tabs(page, "Who talks to whom").click()
     pairs = page.get_by_role("table", name="Directed pairs")
     expect(pairs.get_by_role("row").nth(1)).to_contain_text("EX-Handset")
+    voice = page.get_by_role("checkbox", name="Voice calls only")
+    voice.check()
+    expect(pairs.locator("tbody tr")).to_have_count(1)
+    expect(pairs.locator("tbody")).to_contain_text("Call")
+    voice.uncheck()
     shot(page, viewer, "pairs")
     pairs.get_by_role("link", name="1 item from EX-Peer to EX-Handset").click()
     expect(page.locator("#trunk-total")).to_have_text("1 item")
@@ -394,13 +399,74 @@ def _scanner(page: Page, viewer: Viewer, calls: list[str]) -> None:
     expect(start).to_be_disabled()
 
 
+def _rank_controls(page: Page, viewer: Viewer) -> None:
+    page.goto(viewer.url + address(tab="channels", freq="450012500"))
+    channel = page.get_by_label("Channel (MHz)", exact=True)
+    rows = page.get_by_role("table", name="Trunked channels").locator("tbody tr")
+    expect(channel).to_have_value("450.0125")
+    expect(rows).to_have_count(1)
+    for entered, shown in (("450.025", "450.025 MHz"), ("450037500 Hz", "450.0375 MHz")):
+        channel.fill(entered)
+        page.get_by_role("button", name="Apply filters").click()
+        expect(rows).to_have_count(1)
+        expect(rows.first).to_contain_text(shown)
+    channel.fill("")
+    page.get_by_role("button", name="Apply filters").click()
+    order = page.get_by_label("Sort by", exact=True)
+    order.select_option("-freq")
+    expect(rows).to_have_count(40)
+    expect(rows.first).to_contain_text("450.875 MHz")
+    page.get_by_role("link", name="Show all", exact=True).click()
+    expect(rows).to_have_count(71)
+    expect(rows.first).to_contain_text("450.875 MHz")
+    tabs(page, "Talkgroups").click()
+    group = page.get_by_role("listitem").filter(
+        has=page.get_by_role("heading", name="EX-Group", exact=True)
+    )
+    expect(group).to_contain_text("DMR")
+    expect(group).to_contain_text("450.000 MHz")
+
+
+def _scanner_beyond_first_page(page: Page, viewer: Viewer) -> None:
+    start = trunked.END + timedelta(hours=2)
+    made = trunked.recording("ex-wall-ranks", start)
+    for n in range(41):
+        made.add("calls", "dmr", n + 10, seconds=1, status="ok",
+                 talkgroup="EX-Recent", source="EX-Unit", group=True)  # fmt: skip
+    for n, group in enumerate(("EX-Old", "EX-Earlier")):
+        made.add("calls", "dmr", n + 1, seconds=1, status="audio", file=f"ex-incident-{n}.mp3",
+                 talkgroup=group, source="EX-Unit", group=True)  # fmt: skip
+    load(viewer, made)
+    catch_up(viewer)
+    page.goto(
+        viewer.url
+        + address(
+            tab="scanner",
+            **{"from": start.isoformat(), "to": (start + timedelta(minutes=2)).isoformat()},
+        )
+    )
+    activity = page.get_by_role("table", name="Activity timeline").locator("tbody")
+    expect(activity.locator("tr")).to_have_count(40)
+    expect(activity).not_to_contain_text("EX-Old")
+    expect(activity).not_to_contain_text("EX-Earlier")
+    wall = page.get_by_role("region", name="Scanner wall")
+    expect(wall.get_by_role("button", name="Hold DMR EX-Old")).to_be_visible()
+    expect(wall.get_by_role("button", name="Hold DMR EX-Earlier")).to_be_visible()
+    expect(wall.get_by_role("status")).to_contain_text("2 of 2 stored group calls selected")
+    page.get_by_role("button", name="Show more").click()
+    expect(activity.locator("tr")).to_have_count(43)
+    expect(wall.get_by_role("status")).to_contain_text("2 of 2 stored group calls selected")
+
+
 def check(page: Page, viewer: Viewer) -> None:
     initialise(viewer)
     page.goto(viewer.url + address())
     _tabs(page, viewer)
+    _rank_controls(page, viewer)
     calls = _incident(viewer)
     _listen(page, viewer, calls)
     _scanner(page, viewer, calls)
+    _scanner_beyond_first_page(page, viewer)
     _paging(page, viewer)
     _filters(page, viewer)
     _busy(page, viewer)
