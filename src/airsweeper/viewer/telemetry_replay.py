@@ -1,0 +1,219 @@
+"""Replay checked clear telemetry on an explicitly selected offline search copy."""
+
+import argparse
+import json
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from airsweeper import listen_home, listen_meters, listen_search
+
+_PROTOCOLS = ("ramses2", "wmbus", "mbus-2400", "mbus-n-b")
+_MAX_FRAMES = 1000
+_KEY = "clear_telemetry_replay"
+_METER_FIELDS = (
+    "manufacturer_code",
+    "medium_name",
+    "device_manufacturer_code",
+    "device_medium_name",
+    "compact",
+)
+_RECORD_FIELDS = (
+    "date",
+    "date_time",
+    "model",
+    "hardware_version",
+    "firmware_version",
+    "software_version",
+)
+
+_SELECT = """
+    SELECT f.id, f.t, f.raw, f.fields->%s::text,
+        ARRAY(SELECT m.name FROM radio.measurement m WHERE m.event_id=f.id)
+    FROM radio.frame f JOIN radio.protocol p ON p.id=f.protocol_id
+    WHERE p.name=%s AND f.recording_id=%s AND f.t >= %s AND f.t < %s
+        AND f.checked='passed' AND NOT f.encrypted
+        AND f.fields#>'{decoded,protected}' IS DISTINCT FROM 'true'::jsonb
+        AND (f.fields IS NULL OR jsonb_typeof(f.fields)='object')
+        AND octet_length(f.raw) BETWEEN 8 AND 290
+    ORDER BY f.t, f.id LIMIT %s
+"""
+_UPDATE = """
+    UPDATE radio.frame f SET fields=coalesce(f.fields,'{}') || jsonb_build_object(%s::text,p.facts)
+    FROM jsonb_to_recordset(%s) AS p(id bigint, t timestamptz, facts jsonb)
+    WHERE f.t=p.t AND f.id=p.id AND f.fields->%s::text IS DISTINCT FROM p.facts
+"""
+_INSERT = """
+    INSERT INTO radio.measurement(event_id,party_id,t,name,value,unit)
+    SELECT p.id, owner.party_id, p.t, m.name, m.value, m.unit
+    FROM jsonb_to_recordset(%s) AS p(id bigint, t timestamptz, readings jsonb)
+    CROSS JOIN LATERAL jsonb_to_recordset(p.readings) AS m(name text, value float8, unit text)
+    LEFT JOIN LATERAL (
+        SELECT min(ep.party_id) AS party_id FROM radio.event_party ep WHERE ep.event_id=p.id
+            AND ep.role IN ('sender','source','device') HAVING count(DISTINCT ep.party_id)=1
+    ) owner ON true
+    ON CONFLICT(event_id,name) DO NOTHING
+"""
+
+
+def _facts(protocol, raw):
+    if protocol == "ramses2":
+        data = listen_home.parse_frame(raw)
+        if not data or data["type"] == "request":
+            return None
+        selected = {"telemetry": data["telemetry"]} if "telemetry" in data else {}
+    else:
+        data = listen_meters.parse_frame(raw, mode=protocol)
+        if (
+            not data
+            or data.get("protected")
+            or data.get("security_mode")
+            or data.get("ci") not in (0x72, 0x73, 0x78, 0x7A, 0x7B)
+            or "frame_hex" not in data
+        ):
+            return None
+        selected = {key: data[key] for key in _METER_FIELDS if key in data}
+        records = {}
+        for i, record in enumerate(data.get("records", []), 1):
+            if metadata := {key: record[key] for key in _RECORD_FIELDS if key in record}:
+                records[str(i)] = metadata
+        if records:
+            selected["record_metadata"] = records
+    readings = data.get("measurements", [])
+    if readings:
+        # No raw frame, link identity, existing decoded fields or free-form
+        # record contents are written by replay.
+        selected["measurements"] = readings
+    return selected or None
+
+
+class ReplayRefused(ValueError):
+    """The explicit replay scope was invalid or larger than its limit."""
+
+
+def _check_scope(protocol, recording_id, start, stop, limit):
+    if (
+        protocol not in _PROTOCOLS
+        or not 0 < recording_id < 2**31
+        or start.utcoffset() is None
+        or stop.utcoffset() is None
+        or not timedelta(0) < stop - start <= timedelta(days=31)
+        or not 1 <= limit <= _MAX_FRAMES
+    ):
+        raise ReplayRefused(
+            "choose one supported protocol, recording, window of at most 31 days and limit from 1 to 1000"
+        )
+
+
+def replay(pg, *, protocol, recording_id, start, stop, limit, apply=False):
+    """Preview or add facts to one recording and UTC window in one transaction."""
+    _check_scope(protocol, recording_id, start, stop, limit)
+    with pg.transaction():
+        pg.execute(
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" + ("" if apply else " READ ONLY")
+        )
+        pg.execute("SET LOCAL statement_timeout = '5s'")
+        pg.execute("SET LOCAL lock_timeout = '1s'")
+        rows = pg.execute(
+            _SELECT, (_KEY, protocol, recording_id, start, stop, limit + 1)
+        ).fetchall()
+        if len(rows) > limit:
+            raise ReplayRefused("frame limit exceeded; narrow the window")
+        changes = []
+        for event_id, timestamp, raw, prior, names in rows:
+            if (facts := _facts(protocol, raw)) is None:
+                continue
+            readings = [m for m in facts.get("measurements", []) if m["name"] not in names]
+            if prior != facts or readings:
+                changes.append(
+                    {
+                        "id": event_id,
+                        "t": timestamp.isoformat(),
+                        "facts": facts,
+                        "readings": readings,
+                    }
+                )
+        count = sum(len(change["readings"]) for change in changes)
+        if apply and changes:
+            patch = Jsonb(changes)
+            pg.execute(_UPDATE, (_KEY, patch, _KEY))
+            count = pg.execute(_INSERT, (patch,)).rowcount
+    return {"selected_frames": len(rows), "changed_frames": len(changes), "new_measurements": count}
+
+
+def _instant(value):
+    try:
+        instant = datetime.fromisoformat(value)
+        if instant.utcoffset() is not None:
+            return instant.astimezone(UTC)
+    except ValueError, OverflowError:
+        pass
+    raise argparse.ArgumentTypeError("use an ISO 8601 timestamp with an offset")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--dsn-file",
+        type=Path,
+        required=True,
+        help="private connection settings for a disposable offline PostgreSQL search copy",
+    )
+    parser.add_argument("--protocol", choices=_PROTOCOLS, required=True)
+    parser.add_argument("--recording-id", type=int, required=True, help="numeric ID in that copy")
+    parser.add_argument(
+        "--start", type=_instant, required=True, help="inclusive time with an offset"
+    )
+    parser.add_argument(
+        "--stop",
+        type=_instant,
+        required=True,
+        help="exclusive time with an offset; at most 31 days from start",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        required=True,
+        help=f"stop without writing if more than this many frames match (1 to {_MAX_FRAMES})",
+    )
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--dry-run", action="store_true", help="preview counts without writing (default)"
+    )
+    action.add_argument(
+        "--apply",
+        action="store_true",
+        help="add facts and missing measurements; an import can replace them",
+    )
+    args = parser.parse_args(argv)
+    try:
+        _check_scope(args.protocol, args.recording_id, args.start, args.stop, args.limit)
+        dsn = listen_search.private(args.dsn_file)
+        if not dsn:
+            raise ReplayRefused("connection settings required")
+        with psycopg.connect(dsn, connect_timeout=5) as pg:
+            report = replay(
+                pg,
+                protocol=args.protocol,
+                recording_id=args.recording_id,
+                start=args.start,
+                stop=args.stop,
+                limit=args.limit,
+                apply=args.apply,
+            )
+    except ReplayRefused as exc:
+        print(f"telemetry replay refused: {exc}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, psycopg.Error) as exc:
+        # libpq can echo connection settings in its error text.
+        print(f"telemetry replay failed ({type(exc).__name__})", file=sys.stderr)
+        return 1
+    print(json.dumps({"dry_run": not args.apply, **report}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

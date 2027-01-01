@@ -134,6 +134,60 @@ def test_wmbus_header_formats(monkeypatch, ci):
         assert not rows
 
 
+def _clear_wire(body, layout="B"):
+    link = list(bytes.fromhex("44 7452 00000001 01 07"))
+    if layout == "B":
+        return bytes(srd.mbus_format_b(link + list(body)))
+    first = [len(link) + len(body), *link]
+    blocks = [body[i : i + 16] for i in range(0, len(body), 16)]
+    return bytes(first + srd._mbus_crc(first)) + b"".join(
+        block + bytes(srd._mbus_crc(list(block))) for block in blocks
+    )
+
+
+@pytest.mark.parametrize("layout", ["A", "B"])
+def test_meter_wire_replay_rechecks_complete_crc(layout):
+    body = bytes.fromhex("78 c2 31 13 0300 04 6d 3b171d32 0d 13 d2 1200 0d 13 e2 e803 02 fd")
+    wire = _clear_wire(body, layout)
+    actual = listen_meters.parse_frame(wire)
+    assert actual and actual == listen_meters.parse_frame(wire)
+    assert [item["name"] for item in actual["measurements"]] == ["volume_1", "volume_3", "volume_4"]
+    assert [item["value"] for item in actual["measurements"]] == pytest.approx([0.003, -0.012, 1])
+    assert actual["records"][0]["storage"] == 3 and actual["records"][0]["tariff"] == 3
+    assert actual["records"][1]["date_time"] == "2024-02-29T23:59"
+    assert len(actual["records"]) == 4  # Unfinished VIFE is not a record.
+    for bad in (wire[:-1], wire + b"\0", wire[:-1] + bytes([wire[-1] ^ 1])):
+        assert listen_meters.parse_frame(bad) is None
+
+
+@pytest.mark.parametrize("ci", [0x73, 0x7B])
+def test_compact_transport_has_no_inferred_readings(ci):
+    stub = bytes.fromhex("00000001 7452 0107") if ci == 0x73 else b""
+    head = bytes([ci]) + stub + b"\x01\0\0"
+    body = bytes.fromhex("00 3412 7856 02130300")
+    clear = listen_meters.parse_frame(_clear_wire(head + body))
+    assert clear and clear["compact"] == {"format_signature": 0x1234, "data_crc": 0x5678}
+    assert "measurements" not in clear and "records" not in clear
+    if stub:
+        assert clear["device_manufacturer_code"] == "TST" and clear["device_medium_name"] == "water"
+    hidden = listen_meters.parse_frame(_clear_wire(head + b"\x05" + body[1:]))
+    assert hidden and hidden["security_mode"] == 5
+    assert not {"frame_hex", "body_hex", "compact", "measurements"}.intersection(hidden)
+
+
+@pytest.mark.parametrize(
+    ("ci", "mode", "length"),
+    [(0x8C, "wmbus", 2), (0x8D, "mbus-2400", 8), (0x8E, "mbus-n-b", 10), (0x20, "mbus-n-b", 8)],
+)
+def test_meter_wire_replay_leaves_ambiguous_payloads_opaque(ci, mode, length):
+    body = bytes([ci, 7, 3]) + bytes(length - 2) + bytes.fromhex("78 02 13 0300")
+    actual = listen_meters.parse_frame(_clear_wire(body), mode=mode)
+    assert actual and actual["protected"]
+    if ci != 0x20:
+        assert actual["extended_link"] == {"control": 7, "access": 3}
+    assert not {"frame_hex", "body_hex", "records", "measurements"}.intersection(actual)
+
+
 def test_meter_signed_bcd():
     # A leading F is the minus sign. Embedded F or a non-digit is not a sign.
     data = [
