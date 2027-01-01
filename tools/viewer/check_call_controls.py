@@ -78,9 +78,8 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     press(action("Show more"))
     expect(page.get_by_role("button", name="Show more")).to_have_count(0)
     assert by_file["ex-long-0.mp3"] in shown(page)
-    for name in ("Tag all matches", "Follow"):
-        expect(action(name)).to_be_visible()
-    press(action("Tag all matches"))
+    expect(action("Follow")).to_be_visible()
+    press(page.get_by_role("button", name=re.compile(r"^Tag \d+ items$")))
     expect(page.get_by_role("dialog")).to_be_visible()
     page.keyboard.press("Escape")
     expect(page.get_by_role("dialog")).to_have_count(0)
