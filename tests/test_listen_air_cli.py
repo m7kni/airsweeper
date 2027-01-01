@@ -663,6 +663,93 @@ def test_dumphfdl_persists_clear_ohma_text(tmp_path, monkeypatch, install):
         assert [row["text"] for row in csv.DictReader(handle)] == [text]
 
 
+def test_dumphfdl_persists_clear_miam_body_and_text(tmp_path, monkeypatch, install):
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper import cli
+    from airsweeper.synth.scene import write_scene
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    text = "MIAM WEATHER TEST 010000Z"
+    parsed = {
+        "version": 2,
+        "pdu_type": 0,
+        "data": {
+            "msg_num": 3,
+            "ack_required": False,
+            "acars": {
+                "label": "ZZ",
+                "message": {"text": text},
+            },
+        },
+    }
+    acars = {
+        "err": False,
+        "crc_ok": True,
+        "more": False,
+        "reg": "TEST1A",
+        "mode": "2",
+        "label": "MA",
+        "blk_id": "1",
+        "ack": "!",
+        "flight": "ZZ0001",
+        "msg_text": "T00!!!!!|!!!!!",
+        "miam": {"single_transfer": {"miam_core": parsed}},
+    }
+    enveloped = _hfdl_acars({"err": False, "type": {"id": 0xFF, "name": "Enveloped data"}}, acars)
+    install("dumphfdl", json.dumps(_hfdl_payload(lpdu=_hfdl_lpdu(enveloped))))
+    write_scene(tmp_path / "recordings", "invented", samples(), 10_081_000, 12000)
+    out = tmp_path / "private"
+    db = out / "listen.db"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "10.081",
+                "--mode",
+                "dumphfdl",
+                "--data",
+                str(tmp_path),
+                "--out",
+                str(out),
+                "--database",
+                str(db),
+                "--save-data",
+            ]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(db)) as connection:
+        [(stored_text, fields)] = connection.execute("SELECT text,fields FROM messages").fetchall()
+    decoded = json.loads(fields)["decoded"]
+    assert decoded["application"] == "miam"
+    assert decoded["miam"]["single_transfer"]["miam_core"] == parsed
+    assert decoded["text"] == text
+    assert stored_text == text
+    report = tmp_path / "miam.csv"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "query",
+                "--database",
+                str(db),
+                "--text",
+                "WEATHER TEST",
+                "--format",
+                "csv",
+                "--output",
+                str(report),
+            ]
+        )
+        == 0
+    )
+    with report.open() as handle:
+        assert [row["text"] for row in csv.DictReader(handle)] == [text]
+
+
 def test_dumphfdl_persists_positions_parties_and_text(tmp_path, monkeypatch, install):
     import sqlite3
     from contextlib import closing
