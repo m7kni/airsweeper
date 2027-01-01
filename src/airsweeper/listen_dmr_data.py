@@ -539,7 +539,7 @@ def short_data(data: bytes) -> dict:
     return {}
 
 
-_WEAK = frozenset({"basic", "Hytera basic"})
+_WEAK = frozenset({"basic", "Caltta BP", "Hytera basic"})
 
 
 def weak_privacy(hidden: dict) -> bool:
@@ -569,3 +569,44 @@ def privacy(header: bytes) -> dict | None:
         }
     # A Vertex Standard maker identifier alone carries no privacy evidence.
     return None
+
+
+def voice_privacy(header: bytes) -> dict | None:
+    """Encryption signalled by a voice privacy indicator (DMR PI header), else None."""
+    algorithm = header[0]
+    maker = header[1]
+    key_id = header[2]
+    if maker == 0x10:
+        # Motorola DMRA voice PI: algorithm in byte 0, key ID in byte 2.
+        names = {
+            0: "basic",
+            1: "RC4",
+            2: "DES",
+            4: "AES-128",
+            5: "AES-256",
+            6: "Caltta BP",
+        }
+        name = (
+            names.get(algorithm & 7, f"code {algorithm:02X}")
+            if algorithm < 0x28
+            else (f"code {algorithm:02X}")
+        )
+    elif maker == 0x68:
+        # Hytera Enhanced voice PI: 1/0x68 is Basic Privacy, 2/0xD0 is Enhanced RC4.
+        names = {
+            0x01: "Hytera basic",
+            0x68: "Hytera basic",
+            0x02: "Hytera enhanced",
+            0xD0: "Hytera enhanced",
+        }
+        name = names.get(algorithm, f"Hytera {algorithm:02X}")
+    elif maker == 0x0A:
+        # Kirisun privacy variants; all use an unknown secret key here.
+        name = f"Kirisun {algorithm:02X}"
+    else:
+        return None
+    return {
+        "algorithm": name,
+        "key_id": key_id,
+        "protection": "obfuscated" if name in _WEAK else "encrypted",
+    }

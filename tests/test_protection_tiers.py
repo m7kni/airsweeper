@@ -16,7 +16,7 @@ from airsweeper.synth.m17 import packet
 
 
 def test_dmr_basic_privacy_pi_header_is_obfuscated_and_keeps_audio(tmp_path):
-    raw = bytes([0, 104, 1, 9, 0, 0, 0, *f.TALKGROUP.to_bytes(3)])
+    raw = bytes([0x68, 0x68, 9, 0, 0, 0, 0, *f.TALKGROUP.to_bytes(3)])
     iq = signalling(np.random.default_rng(9), [(0, raw)])
     rows, _ = listen_dmr.read(iq, 48000)
     [(_, _, link)] = rows
@@ -33,11 +33,12 @@ def test_dmr_basic_privacy_pi_header_is_obfuscated_and_keeps_audio(tmp_path):
 
 
 def test_dmr_unknown_key_privacy_header_still_withholds_audio(tmp_path):
-    raw = bytes([0, 16, 0x11, 9, 0, 0, 0, *f.TALKGROUP.to_bytes(3)])
+    raw = bytes([0x24, 0x10, 1, 9, 0, 0, 0, *f.TALKGROUP.to_bytes(3)])
     iq = signalling(np.random.default_rng(9), [(0, raw)])
     rows, _ = listen_dmr.read(iq, 48000)
     [(_, _, link)] = rows
-    assert link["algorithm"] == "RC4" and link["protection"] == "encrypted"
+    assert link["algorithm"] == "AES-128" and link["key_id"] == 1
+    assert link["protection"] == "encrypted"
     assert link["protected"] is True and link["encrypted"] is True
     tx = Transmission(0, len(iq), 0, "dmr")
     audio = tmp_path / "voice.wav"
@@ -45,6 +46,22 @@ def test_dmr_unknown_key_privacy_header_still_withholds_audio(tmp_path):
     [(voice, fields)] = listen_dmr.voice_calls([call], rows, tx)
     assert voice.encrypted is True and voice.wav is None
     assert fields["privacy_evidence"] == "PI header"
+
+
+def test_dmr_dmra_basic_privacy_pi_header_is_obfuscated_and_keeps_audio(tmp_path):
+    raw = bytes([0x00, 0x10, 1, 0, 0, 0, 0, *f.TALKGROUP.to_bytes(3)])
+    iq = signalling(np.random.default_rng(10), [(0, raw)])
+    rows, _ = listen_dmr.read(iq, 48000)
+    [(_, _, link)] = rows
+    assert link["algorithm"] == "basic" and link["key_id"] == 1
+    assert link["protection"] == "obfuscated"
+    assert link["protected"] is False and link["encrypted"] is False
+    tx = Transmission(0, len(iq), 0, "dmr")
+    audio = tmp_path / "voice.wav"
+    call = Call(audio, 0, 0.2, slot=1, talkgroup=str(f.TALKGROUP), code="CC 05")
+    [(voice, fields)] = listen_dmr.voice_calls([call], rows, tx)
+    assert voice.wav == audio and voice.encrypted is False
+    assert fields["protection"] == "obfuscated" and fields["privacy_evidence"] == "PI header"
 
 
 def test_m17_lfsr_scrambler_is_scrambled_and_aes_is_encrypted():
@@ -78,7 +95,7 @@ def test_dpmr_scrambler_is_scrambled_and_keeps_frame_hex():
 
 
 def _weak_pi_burst():
-    raw = bytes([0, 104, 1, 9, 0, 0, 0, *f.TALKGROUP.to_bytes(3)])
+    raw = bytes([0x68, 0x68, 9, 0, 0, 0, 0, *f.TALKGROUP.to_bytes(3)])
     bits = np.unpackbits(np.frombuffer(raw, np.uint8))
     check = f.crc(bits, 0x1021, 16) ^ 0xFFFF ^ 0x6969
     return f.dmr_data(0, np.r_[bits, f.bits_of(check, 16)], f.BS_DATA)
@@ -141,7 +158,7 @@ def test_dmr_weak_pi_overrides_generic_protected_emb_indication(tmp_path):
 
 
 def test_checked_strong_pi_clears_decoder_weak_marker(tmp_path):
-    raw = bytes([0, 16, 0x11, 9, 0, 0, 0, *f.TALKGROUP.to_bytes(3)])
+    raw = bytes([0x24, 0x10, 1, 9, 0, 0, 0, *f.TALKGROUP.to_bytes(3)])
     rows, _ = listen_dmr.read(signalling(np.random.default_rng(9), [(0, raw)]), 48000)
     tx = Transmission(0, 48000, 0, "dmr")
     audio = tmp_path / "voice.wav"

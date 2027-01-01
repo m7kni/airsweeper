@@ -864,7 +864,7 @@ def _fields(raw, kind):
             "destination": int.from_bytes(raw[7:10]) or None,
             "group": True,
         }
-        if hidden := applications.privacy(raw):
+        if hidden := applications.voice_privacy(raw):
             info.update(hidden)
             if applications.weak_privacy(hidden):
                 info.update(protected=False, encrypted=False)
