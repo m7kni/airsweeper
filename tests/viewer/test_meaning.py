@@ -13,7 +13,7 @@ import pytest
 from psycopg import AsyncServerCursor
 
 from airsweeper import listen_embed
-from airsweeper.viewer import embedding, migrate
+from airsweeper.viewer import embedding, jobs, migrate
 from tests.viewer import data
 from tests.viewer.data import servers
 from tests.viewer.data.embeddings import MODEL, allow, gateway
@@ -129,6 +129,7 @@ def test_local_meaning(world, dimensions, monkeypatch):
     ) as received:
         server = json.loads((world.folder / "embedding.json").read_bytes())
         monkeypatch.setattr(world, "settings", replace(world.settings, embedding=server))
+        monkeypatch.setattr(jobs, "settings", world.settings)
         client = world.browser()
         connect = socket.socket.connect
 
@@ -140,26 +141,28 @@ def test_local_meaning(world, dimensions, monkeypatch):
         monkeypatch.setattr(socket.socket, "connect", local)
         monkeypatch.setitem(sys.modules, "tiktoken", None)
         assert client.post(BASE + "meaning/settings", json=OPTIONS).is_success
+        catch_up(world)
         report = client.get(BASE + "coverage").json()
         assert report["model"] == "example/local" and report["dimensions"] == dimensions
         assert report["price"] == report["left"] == 0
-        assert report["preview"]["tokens"] == len(MESSAGE) and not received
+        local_texts = [MESSAGE, "Please hide the position"]
+        assert report["preview"]["tokens"] == sum(map(len, local_texts)) and not received
         quote = report["preview"]["quote"]
-        assert client.post(BASE + "meaning/index", json={"quote": quote}).json() == {"indexed": 1}
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).json() == {"indexed": 2}
         query = BASE + "meaning/query"
         assert client.post(query, json={"q": "car"}).json()["tokens"] == 3
         for send in (True, False):
             result = client.post(query, json={"q": "car", "send": send}).json()
             assert [item["passage"] for item in result["items"]] == [MESSAGE]
-        assert received == [MESSAGE, "car"]
+        assert sorted(received[:-1]) == sorted(local_texts) and received[-1] == "car"
         assert pg.execute(
             "SELECT sum(dollars),sum(tokens) FROM radio.embedding_send"
-        ).fetchone() == (0, len(MESSAGE) + 3)
+        ).fetchone() == (0, sum(map(len, local_texts)) + 3)
         rows, waiting, _ = world.run(lambda conn: embedding.summary(conn, report))
-        assert not waiting and rows[0]["model"] == "example/local" and rows[0]["ready"] == 1
+        assert not waiting and rows[0]["model"] == "example/local" and rows[0]["ready"] == 2
         other = report | {"model": "another"}
         rows, waiting, _ = world.run(lambda conn: embedding.summary(conn, other))
-        assert len(waiting) == 1 and rows[0]["ready"] == 0
+        assert len(waiting) == 2 and rows[0]["ready"] == 0
 
 
 def test_radio_queries_and_voice_protocols(browser):
