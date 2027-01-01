@@ -33,7 +33,7 @@ function local(value) {
 function parseField(spec) {
   const found = /^([A-Za-z0-9_.-]+)\s*(>=|<=|>|<|=)\s*(.+)$/.exec(spec.trim());
   if (!found) return null;
-  return [`field.${found[1]}${found[3] === "=" ? "" : found[2]}`, found[3]];
+  return [`field.${found[1]}${found[2] === "=" ? "" : found[2]}`, found[3]];
 }
 
 function controls(ctx, filters, sort, group) {

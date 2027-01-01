@@ -329,3 +329,41 @@ def test_reading_has_and_packet_filters_over_http(language_world: World) -> None
         == keys("kind:frame has:readings") - hot
     )
     assert keys("kind:frame reading.temperature_C:21.5") == hot
+
+
+def test_reading_predicates_are_conjunctive_over_http(language_world: World) -> None:
+    rec = Recording("reading-conj", "EX-Radio", datetime(2025, 1, 1, tzinfo=UTC), 100_000_000)
+    rows = (
+        ("10", 10, None),
+        ("30", 30, None),
+        ("22", 22, None),
+        ("22h", 22, 60),
+        ("30h", 30, 60),
+    )
+    for second, (opcode, temperature, humidity) in enumerate(rows, 1):
+        measurements = [{"name": "temperature_C", "unit": "°C", "value": temperature}]
+        if humidity is not None:
+            measurements.append({"name": "humidity", "unit": "%", "value": humidity})
+        rec.heard(
+            "ramses2", second, decoded={"opcode": opcode}, measurements=measurements
+        )  # fmt: skip
+    load(language_world, rec)
+    catch_up(language_world)
+    client = language_world.browser()
+
+    def keys(query: str) -> set[str]:
+        return {row["key"] for row in get(client, "search", q=query)["items"]}
+
+    in_range = keys("kind:frame reading.temperature_C>=20 reading.temperature_C<=25")
+    assert len(in_range) == 2
+    assert not keys(
+        "kind:frame reading.temperature_C>=20 reading.temperature_C<=25 field.opcode=10"
+    )
+    assert not keys(
+        "kind:frame reading.temperature_C>=20 reading.temperature_C<=25 field.opcode=30"
+    )
+    assert keys("kind:frame reading.temperature_C>=20 reading.temperature_C<=25 field.opcode=22h")
+    both = keys(
+        "kind:frame reading.temperature_C>=20 reading.temperature_C<=25 reading.humidity>=50"
+    )
+    assert both == keys("kind:frame field.opcode=22h")

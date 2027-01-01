@@ -6,6 +6,7 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Page, expect
 
@@ -30,6 +31,11 @@ def _recording() -> data.Recording:
         ramses_party,
         snr_db=14,
         measurements=[{"name": "temperature_C", "unit": "°C", "value": 21.5, "party": ramses_party[0]}],
+    )  # fmt: skip
+    heard(
+        "ramses2", 15,
+        {"opcode": "4", "addresses": ["EX-RAM-4"], "variant": "sum-zero"},
+        ramses_party,
     )  # fmt: skip
     heard(
         "zwave", 2,
@@ -157,6 +163,17 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(form.get_by_label("Field opcode", exact=True)).to_have_value("02")
     expect(page.get_by_text("1 packet", exact=True)).to_be_visible()
     expect(table).to_contain_text("Opcode: 02")
+
+    # Equality in the decoder field encodes as field.opcode=4, not field.opcode==4.
+    visit(page, viewer, "#/packets?type=ramses2")
+    form = page.get_by_role("search", name="Filter packets")
+    form.locator('input[name="field"]').fill("opcode=4")
+    with page.expect_response(lambda reply: urlsplit(reply.url).path == "/api/v1/packets") as asked:
+        form.get_by_role("button", name="Filter packets").click()
+    params = parse_qs(urlsplit(asked.value.url).query)
+    assert params.get("field.opcode") == ["4"]
+    assert asked.value.status == 200 and "bad_filter" not in asked.value.text()
+    expect(page.get_by_text("1 packet", exact=True)).to_be_visible()
 
     # Protocol cards and formatted reading tiles in the detail panel.
     ramses = _key(viewer, uid, "ramses2")

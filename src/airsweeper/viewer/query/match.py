@@ -671,8 +671,8 @@ async def _compile_flat(
         own, corrected = _field(match, part)
         match.corrected.append(corrected)
         match.add(f"({own} OR {_ITEM.format(corrected)})", plain=own)
-    if given.readings:
-        match.add(f"({' OR '.join(_reading(match, part) for part in given.readings)})")
+    for part in given.readings:
+        match.add(_reading(match, part))
     _call_visibility(match)
     if given.historical:
         match.add(
