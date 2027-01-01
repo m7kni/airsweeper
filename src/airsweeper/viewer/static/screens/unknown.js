@@ -8,6 +8,7 @@ import { redraw } from "../core/focus.js";
 import { count, hz, mhz } from "../core/format.js";
 import { anchor, button, check, facts, field, tabs } from "../core/parts.js";
 import { message } from "../core/states.js";
+import { tableExport } from "../core/table_export.js";
 import { full } from "../core/time.js";
 import { toast } from "../core/toast.js";
 import { HEIGHT, WIDTH, painter, tileReader } from "../core/waterfall.js";
@@ -275,10 +276,20 @@ function table(data, ctx, select, openGroup) {
         name === "modulation" && one.modulation ? terms(one.modulation) : shown(one[name]),
         !base && difference(one.difference?.[name]))));
   }
-  return h("div", { class: "card unknown-table" }, compare && compare.status, h("table", {},
+  const measurements = (one) => Object.fromEntries(Object.keys(labels).map((name) => [name, one[name] ?? null]));
+  const rows = data.items.map((one) => ({ heard_at: one.t, ...measurements(one),
+    ...(reference && { difference_from_reference: identity(one) !== identity(reference) && one.difference
+      ? measurements(one.difference) : null }),
+  }));
+  const filename = reference ? "members" : openGroup ? "clear-signals" : "faint-energy";
+  return h("div", {}, tableExport(`unknown-${filename}`, rows, {
+    label: "Export unknown signal measurements",
+    scope: reference ? "Member measurements on this page, without the pinned reference from another page"
+      : "Measurements on this page, without group names or IDs",
+  }), h("div", { class: "card unknown-table" }, compare && compare.status, h("table", {},
     h("thead", {}, h("tr", {}, [select && "Keep", "Heard", openGroup && "Group", ...Object.values(labels)].filter(Boolean).map((text) => h("th", { scope: "col" }, text)))),
     h("tbody", {}, reference && !data.items.some((one) => identity(one) === identity(reference)) && row(reference, true),
-      data.items.map((one) => row(one)))));
+      data.items.map((one) => row(one))))));
 }
 
 function review(ctx, data, group, out, saved) {

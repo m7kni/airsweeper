@@ -1,7 +1,9 @@
 """Rates for private packet readers. Keep optional DSP imports out of CLI help."""
 
 from collections import Counter
+from functools import partial
 from importlib import import_module
+from types import SimpleNamespace
 
 from airsweeper.listen_readers import OFFLINE_PICTURE_READERS, PACKET_READERS
 from airsweeper.packet_protocols import registration
@@ -140,6 +142,15 @@ def packets_with_checks(iq, rate, mode, **context):
 def packets(iq, rate, mode, **context):
     family, _ = LISTEN_DEVICES[mode]
     module = import_module("airsweeper.listen_" + family)
+    if mode == "ble-adv":
+        # Whitening depends on the tuned RF channel, not the baseband samples.
+        bound = SimpleNamespace(
+            NAME=module.NAME,
+            VERSION=module.VERSION,
+            read=partial(module.read, centre_hz=context.get("hz")),
+        )
+        yield from _windows(iq, rate, mode, family, bound)
+        return
     # Mode S keeps address evidence and CPR halves across its own bounded windows.
     if family in ("amateur", "sondes", "space", "modes"):
         options = context if family == "amateur" else {}
@@ -147,6 +158,8 @@ def packets(iq, rate, mode, **context):
             options = {"output": context["work"]}
         if mode == "iridium" and context.get("hz"):
             options = {"centre": context["hz"]}
+    elif mode == "nav-ident":
+        options = {"centre_hz": context.get("hz")}
     elif family in _SIGNALLING:
         options = {}
     else:

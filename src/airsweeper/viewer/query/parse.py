@@ -240,7 +240,7 @@ class _Reader:
             self.frequency(part)
         elif part.name in _NUMBERS:
             self.number(part)
-        elif part.name.startswith("field."):
+        elif part.name == "audio_peak_dbfs" or part.name.startswith("field."):
             self.field(part)
         elif part.sign not in (":", "="):
             part.wrong(

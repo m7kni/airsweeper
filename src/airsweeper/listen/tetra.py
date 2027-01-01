@@ -15,7 +15,9 @@ from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.recordings import Cut
 from airsweeper.listen_dmr_data import lip_motion
 
-VERSION = 9
+VERSION = 10
+
+_ALL_STATIONS = (1 << 24) - 1
 
 
 def _sync(bits: np.ndarray) -> dict:
@@ -213,6 +215,8 @@ def _ca_cell(take):
         "load": take(2),
         "carrier": take(12),
     }
+    # Tables 18.22 and 18.26: public cell capabilities, not a registration reply.
+    cell["forward_registration"] = bool(cell["reselection"] & 2)
     if take(1):
         for name, width in (
             ("carrier_extension", 10),
@@ -228,6 +232,8 @@ def _ca_cell(take):
         ):
             if take(1):
                 cell[name] = take(width)
+    if "services" in cell:
+        cell["registration"] = bool(cell["services"] & (1 << 11))
     return cell
 
 
@@ -240,6 +246,10 @@ def _da_cell(take):
         "path_measurements": take(2),
         "load_known": take(1),
     }
+    # Table 18.23 puts forward registration above the expedited-reselection bit
+    # and six reserved bits. Do not interpret an unknown reserved pattern.
+    if not cell["reselection"] & 0x3F:
+        cell["forward_registration"] = bool(cell["reselection"] & 0x80)
     if cell["load_known"]:
         cell["load"] = take(3)
     cell.update(carrier=take(12), modulation=take(3), bandwidth=take(3))
@@ -340,6 +350,116 @@ def _call(take, info, kind):
     return True
 
 
+# EN 300 392-2 tables 14.11, 14.12, 14.16 and 14.66. These can signal to a
+# group (14.5.2). Do not add the point-to-point alert/connect/disconnect procedures.
+_PUBLIC_CALLS = {5: "d-info", 6: "d-release", 9: "d-tx-ceased"}
+
+
+def _public_resource(info):
+    # An ordinary SSI cannot establish that traffic is public. Accept only the
+    # all-stations form, without an assignment or station-specific MAC options.
+    return (
+        "broadcast_address" in info
+        and info["address_type"] == 1
+        and not {"power_control", "slot_grant", "allocation_type"}.intersection(info)
+    )
+
+
+def _public_call(take, info, kind):
+    if not _public_resource(info):
+        return False
+    take(14)  # Call identifier is not reported or correlated.
+    if kind == 5:
+        info["reset_call_timeout"] = bool(take(1))
+        if take(1):  # Polling is for acknowledged group calls, not all stations.
+            return False
+    elif kind == 6:
+        info["disconnect_cause"] = take(5)
+    else:
+        info["request_permission"] = take(1)
+    if take(1):  # Optional section can include addresses or non-public data.
+        return False
+    info.update(type=_PUBLIC_CALLS[kind], _summary_only=True)
+    return True
+
+
+# Table 29.39 and the GSM default extension alphabet (ETSI TS 100 900).
+_GSM_DEFAULT = (
+    "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞ\x1bÆæßÉ"
+    " !\"#¤%&'()*+,-./0123456789:;<=>?"
+    "¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§"
+    "¿abcdefghijklmnopqrstuvwxyzäöñüà"
+)
+_GSM_EXTENSION = dict(zip((10, 20, 40, 41, 47, 60, 61, 62, 64, 101), "\f^{}\\[~]|€", strict=True))
+
+
+def _gsm_text(data):
+    # Tables 29.31 to 29.34: septets are packed low bits first into octets;
+    # TETRA transports each resulting octet MSB first. Seven padding bits are
+    # indistinguishable from an eighth septet, so do not strip a final @ or CR.
+    packed = int.from_bytes(data, "little")
+    count = len(data) * 8 // 7
+    if packed >> (count * 7):
+        return None
+    text = []
+    escaped = False
+    for i in range(count):
+        septet = (packed >> (i * 7)) & 127
+        if escaped:
+            char = _GSM_EXTENSION.get(septet)
+            if char is None:
+                return None
+            text.append(char)
+            escaped = False
+        elif septet == 27:
+            escaped = True
+        else:
+            text.append(_GSM_DEFAULT[septet])
+    return None if escaped else "".join(text)
+
+
+def _text_sdu(data, protocol):
+    # Tables 29.14, 29.27 to 29.29, 29.40. Only transparent SDS-TRANSFER for
+    # system broadcasts: no delivery report request, forwarding or TL reports.
+    if protocol == 130:
+        if len(data) < 4 or data[1] & 0xFD:
+            return None
+        coding = data[3] & 127
+        start = 4
+        if data[3] & 128:
+            if len(data) < 7:
+                return None
+            stamp = int.from_bytes(data[4:7], "big")
+            if (
+                stamp & 0x300000
+                or not 1 <= ((stamp >> 16) & 15) <= 12
+                or not ((stamp >> 11) & 31)
+                or ((stamp >> 6) & 31) >= 24
+                or (stamp & 63) >= 60
+            ):
+                return None
+            start = 7
+    else:
+        if len(data) < 2 or data[1] & 128:
+            return None
+        coding, start = data[1], 2
+    payload = data[start:]
+    if coding == 0:
+        text = _gsm_text(payload)
+    elif coding == 1:
+        text = payload.decode("latin-1")
+    elif coding == 26:
+        if payload.startswith((b"\xfe\xff", b"\xff\xfe")):
+            return None
+        try:
+            text = payload.decode("utf-16-be")
+        except UnicodeDecodeError:
+            return None
+    else:
+        return None
+    return None if text is None else (coding, text)
+
+
 def _location(data, size, info):
     # The short report has 76 bits after the eight-bit protocol identifier.
     if size != 84 or data[1] >> 6:
@@ -369,14 +489,26 @@ def _cmce(take, info):
     info["cmce_pdu"] = kind
     if kind in (7, 11):
         return _call(take, info, kind)
-    prefix = "broadcast-" if "broadcast_address" in info else ""
+    if kind in _PUBLIC_CALLS:
+        return _public_call(take, info, kind)
+    if kind not in (8, 15):
+        return False
     party = take(2)
-    if kind not in (8, 15) or party not in (1, 2):
+    if party not in (1, 2):
         return False
     source = take(24)
+    extension = take(24) if party == 2 else None
+    prefix = "broadcast-" if "broadcast_address" in info else ""
+    if kind == 8:
+        info.update(type=prefix + "status", status=take(16))
+    elif not _sds(take, info, prefix, party == 1 and source == _ALL_STATIONS):
+        return False
+    if not info.get("payload_skipped"):
+        info["optional_elements"] = bool(take(1))
+    if info.get("_summary_only"):
+        return not info["optional_elements"]
     info.update(calling_party_type=party, source=source)
-    if party == 2:
-        extension = take(24)
+    if extension is not None:
         info.update(
             calling_party_extension=extension,
             source_mcc=extension >> 14,
@@ -391,37 +523,45 @@ def _cmce(take, info):
         )
     else:
         info["parties"].append({"scheme": "tetra-ssi", "role": "sender", "value": str(source)})
-    if kind == 8:
-        info.update(type=prefix + "status", status=take(16))
-    else:
-        form = take(2)
-        size = take(11) if form == 3 else 16 << form
-        if form == 3 and size < 8:
+    return True
+
+
+def _sds(take, info, prefix, public_sender):
+    form = take(2)
+    size = take(11) if form == 3 else 16 << form
+    if form == 3 and size < 8:
+        return False
+    info.update(type=prefix + "sds", short_data_type=form, data_bits=size)
+    data = bytearray(take(8) for _ in range(size // 8))
+    if size % 8:
+        data.append(take(size % 8) << (8 - size % 8))
+    if form == 3:
+        protocol = data[0]
+        info["protocol_id"] = protocol
+        # Encrypted SDS, key management, authentication and nested messages are opaque.
+        if protocol in (1, 7, 8, 12, 136, 140):
+            info.update(encrypted=protocol in (8, 136), payload_skipped=True)
+            return True
+        if "destination" in info and protocol not in (2, 9, 10):
+            # Do not retain unknown addressed application payloads.
             return False
-        info.update(type=prefix + "sds", short_data_type=form, data_bits=size)
-        data = bytearray(take(8) for _ in range(size // 8))
-        if size % 8:
-            data.append(take(size % 8) << (8 - size % 8))
-        if form == 3:
-            protocol = data[0]
-            info["protocol_id"] = protocol
-            # Encrypted SDS, key management, authentication and nested messages are opaque.
-            if protocol in (1, 7, 8, 12, 136, 140):
-                info.update(encrypted=protocol in (8, 136), payload_skipped=True)
-                return True
-            if "destination" in info and protocol not in (2, 9, 10):
-                # Do not retain unknown addressed application payloads.
+        if protocol == 10 and not _location(data, size, info) and "destination" in info:
+            return False
+        if protocol in (2, 9, 130):
+            if size < 16 or size % 8:
                 return False
-            if protocol == 10 and not _location(data, size, info) and "destination" in info:
-                return False
-            if protocol in (2, 9):
-                if size < 16 or data[1] & 128:
+            if protocol == 130 or data[1] != 1:
+                # For new variants require the system broadcast form in clause
+                # 29.3.3 and publish only text, not the transport frame.
+                if not public_sender or not _public_resource(info):
                     return False
-                info["text_coding"] = data[1]
-                if size % 8 == 0 and data[1] == 1:
-                    info["text"] = data[2:].decode("latin-1")
-        info["data_hex"] = data.hex()
-    info["optional_elements"] = bool(take(1))
+                decoded = _text_sdu(data, protocol)
+                if decoded is None or not decoded[1]:
+                    return False
+                info.update(text_coding=decoded[0], text=decoded[1], _summary_only=True)
+                return True
+            info.update(text_coding=1, text=data[2:].decode("latin-1"))
+    info["data_hex"] = data.hex()
     return True
 
 
@@ -439,7 +579,7 @@ def _network(take, info):
     if info["encryption_mode"] or info["address_type"] not in (1, 5, 6):
         return False
     destination = take(24)
-    if destination == 0xFFFFFF:
+    if destination == _ALL_STATIONS:
         info["broadcast_address"] = destination
     else:
         # A destination SSI can be individual or group. Do not infer which from its value.
@@ -640,6 +780,16 @@ def _broadcast(bits: np.ndarray, cell: dict, pending=None, place=0) -> dict | No
         return None
     # Other PDUs in this block may be protected. Retain only the parsed PDU.
     if info.get("payload_skipped"):
+        return info
+    if info.pop("_summary_only", False):
+        if not fragments:
+            # Clause 23.4.3: the parsed PDU must end at the length boundary or
+            # immediately before the one-bit fill marker and trailing zeroes.
+            if info["fill"]:
+                if at >= limit or not bits[at] or bits[at + 1 : limit].any():
+                    return None
+            elif at != limit:
+                return None
         return info
     info.update(frame_bits=limit, frame_hex=np.packbits(bits[:limit]).tobytes().hex())
     return info

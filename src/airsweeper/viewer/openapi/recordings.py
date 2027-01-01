@@ -260,6 +260,35 @@ OPERATIONS = {
     ),
     "POST /operations/duo": op(obj(revision=S), body=obj(revision=S, mode=enum(*MODES))),
     "POST /operations/radios": op(obj(revision=I), body=obj(**_ASSIGNMENT)),
+    "GET /calls/grouping-diagnostics": op(
+        obj(
+            available=B,
+            has_windows=nullable(B) | {"description": "Null if the window summary is unavailable."},
+            build_version=nullable(I),
+            truncated=B,
+            histograms=arr(
+                obj(
+                    mode=S,
+                    reason=S,
+                    limit_seconds=nullable(N)
+                    | {
+                        "description": "Cutoff from the build that produced these counts, if known."
+                    },
+                    buckets=arr(
+                        obj(
+                            through_seconds=nullable(N)
+                            | {
+                                "description": "Inclusive upper edge in seconds; null means over 60 s."
+                            },
+                            count=I | {"minimum": 1},
+                        )
+                    ),
+                )
+            ),
+        ),
+        description="Half-second buckets with observed pauses only. At most 8192 buckets across "
+        "complete mode and reason histograms. No individual calls or recordings are returned.",
+    ),
     "GET /recordings": op(
         obj(**_AGE, recordings=arr(ref("Recording")), after=nullable(AFTER), unchecked=I),
         query={

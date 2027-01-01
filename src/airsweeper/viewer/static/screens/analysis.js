@@ -6,6 +6,7 @@ import { mhz, seconds } from "../core/format.js";
 import { button, field, FieldError, fieldErrors, note } from "../core/parts.js";
 import { describe, megahertz, question, retype } from "../core/results.js";
 import { completeQuery } from "../core/search-complete.js";
+import { tableExport } from "../core/table_export.js";
 import { date, dateOf, day, full, moments, time, zone, zoneName } from "../core/time.js";
 
 const stamp = (t) => new Date(t).toISOString();
@@ -183,8 +184,19 @@ function chart(series, title, key, label) {
     return h("tr", {}, h("th", { scope: "row" }, text), h("td", {}, !covered && !n ? "Not recorded" : bar),
       [covered || n ? cell.transmissions : "n/a", covered ? seconds(covered) : "None", rate(cell.receptions_per_hour), rate(cell.transmissions_per_hour)].map((v) => h("td", {}, v)));
   });
-  return h("table", { class: "num", "aria-label": `${series.title}: ${title}` },
-    h("thead", {}, h("tr", {}, headers)), h("tbody", {}, rows));
+  const name = `${series.title}: ${title}`;
+  const exported = cells.map((cell) => ({
+    ...(key === "channels" ? { channel_hz: cell.hz } : { start: cell.from, end: cell.to }),
+    receptions: cell.covered_seconds || cell.receptions ? cell.receptions : null,
+    transmissions: cell.covered_seconds || cell.receptions ? cell.transmissions : null,
+    covered_seconds: cell.covered_seconds,
+    receptions_per_hour: cell.receptions_per_hour,
+    transmissions_per_hour: cell.transmissions_per_hour,
+  }));
+  return [tableExport(`analysis-${series.title.toLowerCase()}-${key}`, exported, {
+    label: `Export ${name}`, scope: `Displayed rows: ${name}`,
+  }), h("table", { class: "num", "aria-label": name },
+    h("thead", {}, h("tr", {}, headers)), h("tbody", {}, rows))];
 }
 
 function results(series) {
@@ -212,22 +224,18 @@ function difference(cells, hz = null) {
   return { cells, values: [hz, a, b, delta, a && delta !== null ? 100 * delta / a : null] };
 }
 
-function downloadComparison(series, rows) {
-  const [a, b] = series.map(({ data }) => data.total);
-  // Every cell is a fixed heading, an ISO timestamp, or a number.
-  const text = [
-    ["channel_hz", "period_1_transmissions_per_hour", "period_2_transmissions_per_hour", "delta_per_hour", "change_percent",
-      "period_1_start", "period_1_end", "period_2_start", "period_2_end"],
-    ...rows.map(({ values }) => [...values, a.from, a.to, b.from, b.to]),
-  ].map((row) => row.join(",")).join("\r\n");
-  const href = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
-  h("a", { href, download: "comparison.csv" }).click();
-  setTimeout(() => URL.revokeObjectURL(href), 30000);
-}
+const comparisonKeys = ["channel_hz", "period_1_transmissions_per_hour", "period_2_transmissions_per_hour", "delta_per_hour", "change_percent",
+  "period_1_start", "period_1_end", "period_2_start", "period_2_end"];
+
+// Preserve the existing comparison.csv bytes. Cells are only ISO timestamps, numbers or null.
+const comparisonCSV = (rows) => [comparisonKeys, ...rows.map((row) => comparisonKeys.map((key) => row[key]))]
+  .map((row) => row.join(",")).join("\r\n");
 
 function comparison(series, channels, matched) {
   const total = difference(series.map(({ data }) => data.total));
   const rows = channels.map((hz) => difference(matched.map((m) => m.get(hz)), hz));
+  const dates = series.flatMap(({ data }) => [data.total.from, data.total.to]);
+  const exported = [];
   const body = h("tbody", {});
   let sort = 0;
   let descending = false;
@@ -254,11 +262,17 @@ function comparison(series, channels, matched) {
       return (a[sort] - b[sort]) * (descending ? -1 : 1) || a[0] - b[0];
     });
     body.replaceChildren(...rows.map(row));
+    const ordered = [total, ...rows].map(({ values }) => {
+      const fields = [...values, ...dates];
+      return Object.fromEntries(comparisonKeys.map((key, i) => [key, fields[i]]));
+    });
+    exported.splice(0, exported.length, ...ordered);
   }
   redraw();
   return h("section", { class: "card scroll" }, h("h2", {}, "Period comparison"),
     h("p", { class: "quiet" }, "Transmissions per covered hour. Channel rows include the busiest channels from either period. Percentage change is unavailable without coverage in both periods or when Period 1 has a zero rate."),
-    button("Download comparison CSV", () => downloadComparison(series, [total, ...rows])),
+    tableExport("comparison", exported, { label: "Export period comparison", scope: "Displayed total and channels in table order",
+      csvLabel: "Download comparison CSV", csvText: comparisonCSV }),
     h("table", { class: "num", "aria-label": "Period totals" },
       h("thead", {}, h("tr", {}, ["Scope", ...columns.slice(1)].map((label) => h("th", { scope: "col" }, label)))),
       h("tbody", {}, row(total))),

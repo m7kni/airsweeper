@@ -143,8 +143,8 @@ def _cli_database(tmp_path, iq, mode):
 @pytest.mark.parametrize(
     "mode,version",
     [
-        ("tetra-bsch", "9"),
-        ("aprs", "4"),
+        ("tetra-bsch", "10"),
+        ("aprs", "5"),
         ("dmr-data", "14"),
         ("il2p", "4"),
         ("fx25", "4"),

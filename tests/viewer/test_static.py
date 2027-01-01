@@ -102,6 +102,10 @@ def test_readable_identity_names() -> None:
     _scripts("--test-name-pattern=item identities give readable kinds and roles")
 
 
+def test_legacy_call_details() -> None:
+    _scripts("--test-name-pattern=legacy call details retain fields without inventing observations")
+
+
 def test_workbench_sample_link() -> None:
     _scripts("--test-name-pattern=the workbench requests the linked sample interval")
 

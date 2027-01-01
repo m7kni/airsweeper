@@ -37,6 +37,7 @@ from airsweeper.listen_devices import BEACON_CONTEXT, DEVICES
 from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Certainty, Evidence
 from airsweeper.naming import check
+from airsweeper.packet_protocols import CLEAR_BROADCAST_RATES
 from airsweeper.picture_rules import SATELLITE_VARIANTS
 from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.taxonomy import load
@@ -93,7 +94,7 @@ EXTRA = (
     | PACKETS
     | DECLARED
     | {"observe", f"listen-{events.FM_SIGNALLING}"}
-    | {f"listen-{mode}" for mode in AUDIO | SIGNALLING | amateur.AMATEUR}
+    | {f"listen-{mode}" for mode in AUDIO | SIGNALLING | amateur.AMATEUR | {amateur.WEFAX}}
 )
 
 
@@ -105,7 +106,7 @@ def registry() -> dict[str, ChannelDetector]:
 def reader_version(name: str) -> int:
     if name not in EXTRA:
         return registry()[name].version
-    if name.startswith("listen-") and name[7:] in amateur.AMATEUR:
+    if name.startswith("listen-") and name[7:] in amateur.AMATEUR | {amateur.WEFAX}:
         from airsweeper.listen_amateur import VERSION
 
         return VERSION
@@ -136,6 +137,8 @@ def reader_context(name: str) -> ReaderContext:
         return ReaderContext(amateur.HISTORY["nfm"], DTMF_LOOKAHEAD, adjacent=True)
     if name.startswith("listen-"):
         mode = name[7:]
+        if mode == amateur.WEFAX:
+            return ReaderContext(amateur.FAX_HISTORY, amateur.FAX_AHEAD)
         return ReaderContext(
             amateur.HISTORY.get(mode, 0),
             amateur.RIGHT.get(mode, 0),
@@ -272,6 +275,11 @@ _SCOPED_INPUTS = frozenset(
         "packet_rules.py",
         "packet_spec.py",
         "varicode.py",
+        # Clear broadcast payloads do not affect other packet readers.
+        "listen_802154.py",
+        "listen_ble.py",
+        "listen_dect.py",
+        "listen_ermes.py",
     }
 )
 
@@ -427,7 +435,7 @@ def _scoped_inputs(name: str) -> set[str]:
     aprs = ("listen_aprs.py", "detectors/hdlc.py")
     by_reader = {
         "listen-sstv": ("detectors/amateur.py",),  # VIS codes
-        "listen-wefax": ("listen_wefax.py",),
+        "listen-wefax": ("listen_wefax.py", "listen_amateur.py"),
         "listen-nfm": ("detectors/tones.py", "detectors/aviation.py"),
         f"listen-{events.FM_SIGNALLING}": ("detectors/tones.py", "detectors/aviation.py"),
         "listen-aprs": aprs,
@@ -508,6 +516,8 @@ def _scoped_inputs(name: str) -> set[str]:
     files.extend(package / path for path in by_reader.get(name, ()))
     # Shared DSP used by both packet readers and channel detectors.
     helpers = {
+        "listen_802154.py": ("framing.py",),
+        "listen_dect.py": ("framing.py",),
         "listen_meters.py": ("listen_srd.py",),
         "listen_mesh.py": ("lora_body.py", "detectors/lora.py"),
         "listen_packet_fec.py": ("listen_packet.py", "detectors/packet.py"),
@@ -716,6 +726,8 @@ def sampled(work: Work, tune: Tuning, minute: int) -> bool:
 
 def reader_minimum_rate(name: str, original_rate: int) -> int:
     """The rate needed by the reader in addition to its requested passband."""
+    if name.startswith("packet-") and (rate := CLEAR_BROADCAST_RATES.get(name[7:])) is not None:
+        return rate
     if name in {"packet-dme", "gen2-query"}:
         return 2_000_000
     if name == "packet-ais":
@@ -1226,10 +1238,15 @@ def _scan(
         future = {}
         long_future = {}
         calls = set()
+        faxes = set()
         for req in work.requests:
             ctx = reader_context(req.decoder)
             if ctx.packet_history is not None:
                 histories[req] = ctx.packet_history()
+            elif req.decoder == "listen-wefax":
+                faxes.add(req.tuning)
+                frames_before[req] = amateur.FrameHistory(ctx.before, ahead=ctx.ahead)
+                continue
             elif ctx.before:
                 frames_before[req] = amateur.FrameHistory(ctx.before, adjacent=ctx.adjacent)
             if ctx.adjacent:
@@ -1355,17 +1372,28 @@ def _scan(
         needed = future | {
             tune: max(seconds, future.get(tune, 0.0)) for tune, seconds in long_future.items()
         }
-        stream = amateur.extended(frames, needed, calls, staging)
+        stream = amateur.extended(frames, needed, calls, staging, fax=faxes)
         for (minute, tune, channel, stop), extra, raw, task in _sensor_windows(
             stream, work, by_tune, protected, pool, width, errors, job
         ):
-            long_extra = extra
-            if tune in long_future:
+            fax_extra = long_extra = extra
+            if tune in faxes:
+                long_extra = amateur.limit_context(
+                    channel,
+                    extra,
+                    max(
+                        long_future.get(tune, 0.0),
+                        amateur.lookahead(channel, future.get(tune, 0.0), tune in calls),
+                    ),
+                )
+            if tune in long_future or tune in faxes:
                 extra = amateur.limit_context(
                     channel, extra, amateur.lookahead(channel, future.get(tune, 0.0), tune in calls)
                 )
             widened = {
-                req: frames_before[req].feed(channel, extra)
+                req: frames_before[req].feed(
+                    channel, fax_extra if req.decoder == "listen-wefax" else extra
+                )
                 for req in by_tune[tune]
                 if req in frames_before
             }
@@ -1600,6 +1628,19 @@ def _scan(
                                     continue
                                 if row.state == "rejected":
                                     row.state = "empty"
+                            elif mode == amateur.WEFAX:
+                                if saved and saved.get("warm_up"):
+                                    continue
+                                starts, selected = widened[request]
+                                own = round(starts * meta.rate_hz)
+                                out = [
+                                    event
+                                    for part in amateur.fax_parts(
+                                        selected, meta, starts, stop / meta.rate_hz
+                                    )
+                                    for event in events.voice(meta, part, mode, staging, work.path)
+                                    if own <= event[1]["sample_offset"] < stop
+                                ]
                             elif request in joins:
                                 if saved:
                                     joins[request].owned = not saved.get("warm_up")
@@ -1755,6 +1796,8 @@ def _scan(
                             )
                             else Certainty.DECODED
                         )
+                        if row.protocol in CLEAR_BROADCAST_RATES:
+                            row.certainty = Certainty.MEASURED
                     if work.retain:
                         events.annotate(
                             accepted, channel, name, build(name), first, stop, meta.rate_hz

@@ -136,6 +136,32 @@ def test_protocol_fields_exact_search(world: World) -> None:
     assert _search(client, "kind:frame plmn:EX-PLMN cell_id:18") == []
 
 
+def test_clear_broadcast_fields_reach_packet_search(world: World) -> None:
+    from airsweeper.listen_devices import packets
+    from tests.test_clear_payload_readers import clear_broadcast_iq
+
+    made = Recording("clear-field-filters", "EX-Radio", CLOCK_CHANGE, TRUNKED)
+    queries = {
+        "ble-adv": "pdu_type:ADV_NONCONN_IND",
+        "ieee802154": "mac.source_pan:abcd",
+        "dect": "physical_mac_capabilities:16384",
+        "ermes": "country_code:99",
+    }
+    for slot, mode in enumerate(queries, start=1):
+        iq, rate, hz, _, _ = clear_broadcast_iq(mode)
+        for offset, _, fields, *_ in packets(iq, rate, mode, hz=hz):
+            made.heard(mode, slot + offset, decoded=fields)
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    for mode, query in queries.items():
+        assert _search(client, f"kind:frame {query}") == [(mode, "frame")]
+        response = client.get("/api/v1/packets", params={"type": mode, "check": "passed"})
+        assert response.status_code == 200
+        assert {row["type"] for row in response.json()["items"]} == {mode}
+    assert _search(client, "kind:frame country_code:98") == []
+
+
 def test_aviation_fields_exact_search(world: World) -> None:
     made = Recording("aviation-filters", "EX-Radio", CLOCK_CHANGE, TRUNKED)
     intention = {"bds": "4,0", "mcp_altitude_ft": 7360, "qnh_hpa": 1009.7}

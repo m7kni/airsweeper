@@ -171,6 +171,30 @@ MODE_NOTES = {
         "Code, polarity and timing; no speech",
         SYNTH,
     ),
+    "ble-adv": Detail(
+        "Bluetooth LE primary advertisements",
+        "Built-in LE 1M sync, dewhitening and CRC-24 on channels 37 to 39",
+        "Advertisement type and service fields; no advertiser address, name or frame bytes",
+        SYNTH,
+    ),
+    "ieee802154": Detail(
+        "IEEE 802.15.4 2.4 GHz beacons",
+        "Built-in O-QPSK symbol recovery and FCS on clear legacy beacons",
+        "Frame type, sequence and PAN; no device addresses or frame bytes",
+        SYNTH,
+    ),
+    "dect": Detail(
+        "DECT fixed part broadcast",
+        "Built-in short-slot sync and A-field R-CRC; no B-field",
+        "Class, manufacturer, capabilities and multiframe timing; no fixed part identity or voice",
+        SYNTH,
+    ),
+    "ermes": Detail(
+        "ERMES system information",
+        "Built-in four-level FSK and BCH checks on public system words",
+        "Network and batch data; no pager addresses or messages",
+        SYNTH,
+    ),
     "pocsag": Detail(
         "POCSAG paging",
         "Built-in discriminator, BCH and parity",
@@ -1022,6 +1046,10 @@ def mode_tables(bundle: dict[str, str]) -> list[str]:
             )
         title = {
             "srd": "Short-range devices",
+            "ble": "Bluetooth LE",
+            "802154": "IEEE 802.15.4",
+            "dect": "DECT",
+            "ermes": "ERMES",
             "sgb": "Second-generation beacons",
             "modes": "Mode S and ADS-B",
             "uat": "UAT",

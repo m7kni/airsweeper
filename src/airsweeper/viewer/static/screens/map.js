@@ -2,6 +2,7 @@ import { positionFilters } from "../actions/map.js";
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { line } from "../core/chart.js";
+import { collectionLink } from "../core/collections.js";
 import { inform } from "../core/dialog.js";
 import { h, svg } from "../core/dom.js";
 import { keepSortFocus, redraw } from "../core/focus.js";
@@ -22,6 +23,7 @@ import { playback, replayTime, segments } from "./map/playback.js";
 import { background } from "./map/tiles.js";
 
 const SIZE = 200;
+const COLLECTION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const item = ({ key, recording: rec }) => ({ key, rec });
 const addressOf = (p) => `${p.recording}:${p.key}`;
 const stationName = (who) => who ? `${who.name ? `${who.name} (${who.value})` : who.value} on ${schemeName(who.scheme)}` : "Unknown sender";
@@ -125,10 +127,10 @@ function grid(points, groups, selected, ctx, isolate, applyArea, signal) {
   const status = h("small", { class: "quiet", role: "status" }, "Loading local map…");
   const tiles = background(canvas, credit, status, redraw, signal);
   const overlay = overlays(redraw);
-  const drawing = drawArea(map, { apply: applyArea, signal });
+  const drawing = applyArea ? drawArea(map, { apply: applyArea, signal }) : undefined;
   const colours = mapColours(points, (who) => ink(groups, who), redraw);
   layer.prepend(overlay.layer);
-  layer.append(drawing.layer);
+  if (drawing) layer.append(drawing.layer);
   for (const marker of markers) {
     for (const name of ["pointerenter", "focus"]) marker.node.addEventListener(name, () => overlay.hover(marker));
     for (const name of ["pointerleave", "blur"]) marker.node.addEventListener(name, () => overlay.hover(null));
@@ -144,7 +146,7 @@ function grid(points, groups, selected, ctx, isolate, applyArea, signal) {
         west === east && north === south ? 2 ** 23 : 2 ** 29);
     }
     const left = width / 2 - world * x, top = height / 2 - world * y;
-    drawing.camera(left, top, world);
+    drawing?.camera(left, top, world);
     const screen = ([u, v]) => [left + world * u, top + world * v];
     // Anchor a group at a real report, so a chain of neighbours cannot move it away.
     visible.length = 0;
@@ -199,7 +201,7 @@ function grid(points, groups, selected, ctx, isolate, applyArea, signal) {
   observer.observe(map);
   signal.addEventListener("abort", () => observer.disconnect(), { once: true });
   const move = (dx, dy, factor = 1, px = 0, py = 0) => {
-    if (!world || drawing.active()) return;
+    if (!world || drawing?.active()) return;
     fitted = false;
     const next = Math.max(256, Math.min(2 ** 29, world * factor));
     x += px * (1 / world - 1 / next) - dx / world;
@@ -207,7 +209,7 @@ function grid(points, groups, selected, ctx, isolate, applyArea, signal) {
     world = next;
     redraw();
   };
-  const reset = () => { if (!drawing.active()) { fitted = true; redraw(); } };
+  const reset = () => { if (!drawing?.active()) { fitted = true; redraw(); } };
   function zoom(factor) {
     const cx = map.clientWidth / 2, cy = map.clientHeight / 2;
     const distance = (m) => Math.hypot(m.px - cx, m.py - cy);
@@ -262,7 +264,7 @@ function grid(points, groups, selected, ctx, isolate, applyArea, signal) {
     labels.setAttribute("aria-pressed", !layer.classList.toggle("hide-labels"));
   }, { cls: "small", pressed: true });
   function shortcut(e) {
-    if (!map.isConnected || drawing.active() || ctx.item || !singleKeysEnabled() || e.isComposing || e.defaultPrevented ||
+    if (!map.isConnected || drawing?.active() || ctx.item || !singleKeysEnabled() || e.isComposing || e.defaultPrevented ||
         e.ctrlKey || e.metaKey || e.altKey || e.repeat ||
         e.target.closest("input,select,textarea,[contenteditable],dialog,aside[aria-label='Details']")) return;
     const key = e.key.toLowerCase();
@@ -285,7 +287,7 @@ function grid(points, groups, selected, ctx, isolate, applyArea, signal) {
     button("−", () => zoom(1 / 1.5), { cls: "small", aria: "Zoom out" }),
     button("Fit points", reset, { cls: "small" }), tracks, labels, status);
   replay.controls.append(colours.control);
-  const extras = [drawing.controls, colours.legend, overlay.controls, files.controls];
+  const extras = [drawing?.controls, colours.legend, overlay.controls, files.controls];
   return { zoomers, map, replay, extras,
     observe(run) { onSeek = run; run(active); },
     show(p) {
@@ -296,11 +298,10 @@ function grid(points, groups, selected, ctx, isolate, applyArea, signal) {
   };
 }
 
-function mapView(points, groups, selected, ctx, isolate, sync, applyArea, signal) {
-  const { filters } = ctx;
+function mapView(points, groups, selected, ctx, { isolate, sync, applyArea, sender, signal }) {
   const { map, zoomers, show, replay, extras, observe } = grid(points, groups, selected, ctx, isolate, applyArea, signal);
   const stations = stationList(groups, { selected, name: stationName,
-    link: (who) => senderLink(who, filters), ink: (who) => ink(groups, who) });
+    link: sender, ink: (who) => ink(groups, who) });
   function update(active) {
     sync(active);
     stations.update(active);
@@ -348,27 +349,39 @@ function mapView(points, groups, selected, ctx, isolate, sync, applyArea, signal
 }
 
 function render(view, ctx) {
-  const { after, station, replay, ...search } = ctx.filters;
-  const filters = positionFilters(search);
+  const { collection, after, station: _station, replay: _replay, ...search } = ctx.filters;
+  const scoped = Boolean(collection);
+  const collectionId = collection?.length === 1 && COLLECTION_ID.test(collection[0]) ? collection[0] : undefined;
+  const scope = { collection, view: ctx.filters.view };
+  const filters = scoped ? scope : positionFilters(search);
   const tab = ctx.tab === "list" ? "list" : undefined;
   const apply = (next) => ctx.go(link("map", { tab, sort: ctx.sort, filters: next }));
-  const bar = filterBar(filters, apply);
-  const viewLink = (tab, changes = {}, sort = ctx.sort) => link("map", { tab, sort, filters: { ...filters, after, station: ctx.filters.station, replay: ctx.filters.replay, ...changes } });
-  const openSearch = anchor("Open in Search", link("search", { filters }));
-  const labels = Object.entries(filters).flatMap(([name, values]) => values.map((v) => h("span", { class: "tag" }, name === "q" ? v : describe(name, v))));
+  const bar = !scoped && filterBar(filters, apply);
+  const viewLink = (tab, changes = {}, sort = ctx.sort) => link("map", { tab, sort, filters: {
+    ...filters, ...(!scoped && { after, station: ctx.filters.station }), replay: ctx.filters.replay, ...changes,
+  } });
+  const sender = scoped ? stationName : (who) => senderLink(who, filters);
+  const labels = scoped ? [] : Object.entries(filters).flatMap(([name, values]) =>
+    values.map((v) => h("span", { class: "tag" }, name === "q" ? v : describe(name, v))));
   const content = h("div");
   if (tab) keepSortFocus(content, ctx.go);
   const listLink = () => viewLink("list", {}, ctx.sort || "-t");
   const navigation = tabs("Position view", [["Map", viewLink(undefined), !tab], ["List", listLink(), !!tab]]);
-  view.append(...ctx.head("Checked location reports, not proof of who sent them.", openSearch), navigation,
-    h("div", { class: "map-filters", "aria-label": "Search filters" }, labels), bar.controls, content);
+  const side = !scoped ? anchor("Open in Search", link("search", { filters })) : collectionId
+    ? anchor("Back to collection", collectionLink(collectionId, scope.view?.[0]))
+    : anchor("All collections", link("collections"));
+  const sub = scoped ? "Checked location reports from this collection only, not proof of who sent them."
+    : "Checked location reports, not proof of who sent them.";
+  view.append(...ctx.head(sub, side), navigation);
+  if (bar) view.append(h("div", { class: "map-filters", "aria-label": "Search filters" }, labels), bar.controls);
+  view.append(content);
 
-  let drawing;
+  let drawing, localStation = "";
   function draw(reply) {
     drawing?.abort();
     drawing = new AbortController();
     const signal = AbortSignal.any([ctx.signal, drawing.signal]);
-    const selected = ctx.filters.station?.[0] || "";
+    const selected = scoped ? localStation : ctx.filters.station?.[0] || "";
     const groups = new Map();
     for (const p of reply.points) {
       if (!p.station) continue;
@@ -382,19 +395,21 @@ function render(view, ctx) {
     const points = limit ? reports.filter((p) => p.t <= limit) : reports;
     const gaps = points.filter((p) => p.gap).length;
     const where = reply.searched_back_to && full(reply.searched_back_to);
-    const pages = h("div", { class: "acts map-pages" },
+    const pages = !scoped && h("div", { class: "acts map-pages" },
       after && anchor("Newest positions", viewLink(tab, { after: undefined, station: undefined })),
       !reply.complete && anchor("Earlier positions", viewLink(tab, { after: reply.after, station: undefined })),
       where && h("span", { class: "small quiet" }, `Read back to ${where}. More matches may follow.`));
     const empty = message(reply.empty === "indexing" ? "indexing" : "empty", {
-      title: selected ? "This station has no points on this page" : "No positions on this page",
-      text: "Look at earlier positions or change the filters above.",
+      title: selected ? "This station has no points on this page" : scoped ? "No checked positions in this collection view" : "No positions on this page",
+      text: scoped ? "Only available, checked reports saved in this collection view are shown."
+        : "Look at earlier positions or change the filters above.",
     });
-    const applyArea = (term) => apply(areaFilters(filters, reply.read || [], term));
+    const applyArea = !scoped && ((term) => apply(areaFilters(filters, reply.read || [], term)));
     // Station is a projection of this page, like replay, not part of the positions query.
     function isolate(station, picking = false) {
       if (ctx.item) openItem(undefined);
-      rememberFilters(ctx, { ...ctx.filters, station: station || undefined });
+      if (scoped) localStation = station;
+      else rememberFilters(ctx, { ...ctx.filters, station: station || undefined });
       draw(reply);
       content.querySelector(picking ? "select[name=station]" : ".map-grid").focus({ preventScroll: true });
     }
@@ -405,25 +420,36 @@ function render(view, ctx) {
     });
     const info = tab ? null : h("p", { class: "quiet small map-info" },
       "Drag to pan. Scroll to zoom at the pointer. Unknown senders never join a trail. ",
-      `Trails stop at gaps over ${reply.gap_seconds / 3600} hours and at batch boundaries.`,
+      `Trails stop at gaps over ${reply.gap_seconds / 3600} hours${scoped ? "." : " and at batch boundaries."}`,
       gaps ? ` ${count(gaps)} ${gaps === 1 ? "gap" : "gaps"} in these reports.` : "");
     const total = h("p", { class: "quiet small", role: "status" });
     function sync(active) {
       navigation.firstElementChild.href = viewLink(undefined);
       navigation.lastElementChild.href = listLink();
-      total.textContent = `${count(active.length)} ${active.length === 1 ? "position" : "positions"} on this page`;
+      total.textContent = `${count(active.length)} ${active.length === 1 ? "position" : "positions"} ${scoped ? "in this collection view" : "on this page"}`;
     }
     sync(points);
     const shown = !points.length ? empty : tab
-      ? reportList(points, { sort: ctx.sort, signal }, { stationName, senderLink: (who) => senderLink(who, filters), motion: LRRP_MOTION })
-      : mapView(points, groups, selected, ctx, isolate, sync, applyArea, signal);
-    content.replaceChildren(h("div", { class: "map-controls" }, picker, total),
-      ...reply.notes.map((note) => h("p", { class: "quiet small" }, note)), info || "", shown, pages);
+      ? reportList(points, { sort: ctx.sort, signal }, { stationName, senderLink: sender, motion: LRRP_MOTION })
+      : mapView(points, groups, selected, ctx, { isolate, sync, applyArea, sender, signal });
+    content.replaceChildren(...(scoped ? [h("h2", {}, reply.name)] : []),
+      h("div", { class: "map-controls" }, picker, total),
+      ...(reply.notes || []).map((note) => h("p", { class: "quiet small" }, note)), info || "", shown,
+      ...(pages ? [pages] : []));
   }
 
   async function load() {
     content.replaceChildren(message("loading", { title: "Loading positions" }));
     try {
+      if (scoped) {
+        if (!collectionId) {
+          content.replaceChildren(message("error", { text: "Choose one collection." }));
+          return;
+        }
+        const reply = await get(`/collections/${collectionId}/positions`, { view: scope.view }, ctx.signal);
+        if (!ctx.signal.aborted) redraw(() => draw(reply));
+        return;
+      }
       let reply, from = after?.[0];
       const points = [];
       // Bound the overview even when a sparse read finds nothing before its time limit.
@@ -441,10 +467,12 @@ function render(view, ctx) {
       if (ctx.signal.aborted) return;
       if (error.retry === undefined) console.error(error);
       content.replaceChildren(message("error", { text: error.retry !== undefined ? error.message : undefined,
-        actions: error.retry ? [button("Try again", load, { cls: "main" })] : after ? [anchor("Newest positions", viewLink(tab, { after: undefined }))] : [] }));
+        actions: error.retry ? [button("Try again", load, { cls: "main" })] : !scoped && after ? [anchor("Newest positions", viewLink(tab, { after: undefined }))] : [] }));
     }
   }
   load();
 }
 
-export default { title: "Map", styles: true, render };
+export default { title: "Map", styles: true, render,
+  resume(_, ctx) { if (ctx.filters.collection) ctx.reload(); },
+};

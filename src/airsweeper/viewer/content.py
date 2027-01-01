@@ -10,6 +10,7 @@ encrypted. Readings, positions, words, status codes, bytes and whatever is made 
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator, Sequence
 from typing import Any
 
@@ -77,6 +78,43 @@ STORED_FIELDS = frozenset(("file", "recording", "image"))
 _PARTY = frozenset(("scheme", "value", "role"))
 _AROUND = ("decoded", "facts")  # a decoder's fields can lie in one of these
 PARTIAL_REASONS = ("check_failed", "repeat_only", "no_check", "truncated")
+DMR_PRIVACY_EVIDENCE = (
+    "EMB indication",
+    "PI header",
+    "terminator LC",
+    "embedded LC",
+    "voice LC header",
+    "decoder event",
+    "clear copy",
+    "encrypted copy",
+    "stored clear copy",
+)
+
+
+def call_metadata(row: dict[str, Any], protocol: str | None) -> dict[str, Any]:
+    """Project only typed observations, obeying the same field redaction as item details."""
+    stored = row["fields"]
+    if not isinstance(stored, dict):
+        return {}
+    found: dict[str, Any] = {}
+    for level in (stored, stored.get("decoded")):
+        if not isinstance(level, dict):
+            continue
+        tone, code = level.get("ctcss_hz"), level.get("dcs_code")
+        peak, evidence = level.get("audio_peak_dbfs"), level.get("privacy_evidence")
+        if type(tone) in (int, float) and 0 < tone < 1_000:
+            found.setdefault("ctcss_hz", tone)
+        if isinstance(code, str) and re.fullmatch(r"[0-7]{3}", code):
+            found.setdefault("dcs_code", code)
+        if type(peak) in (int, float) and -100 <= peak <= 0:
+            found.setdefault("audio_peak_dbfs", peak)
+        if protocol == "dmr" and isinstance(evidence, str) and evidence in DMR_PRIVACY_EVIDENCE:
+            found.setdefault("privacy_evidence", evidence)
+    return (
+        {name: value for name, value in found.items() if shows((name,), value)}
+        if row["encrypted"]
+        else found
+    )
 
 
 def partial_decode(fields: Any, places: Sequence[str]) -> dict[str, Any] | None:
