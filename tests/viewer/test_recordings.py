@@ -514,6 +514,70 @@ def test_recording_statistics(night: Night) -> None:
     assert night.client.get("/api/v1/health").json()["clips"]["clips"] == 1
 
 
+def test_recording_archive_picker(night: Night) -> None:
+    oldest = night.record("old-spectrum", 0, minutes=8, receiver="EX-Archive-A", centre=81_000_000)
+    newer = night.record("new-spectrum", 1, minutes=3, receiver="EX-Archive-B", centre=81_000_000)
+    broken = night.record("broken-spectrum", 2, receiver="EX-Archive-C", centre=82_000_000)
+    no_band = night.record("no-band", 3, receiver="EX-Archive-D")
+    night.pg.execute("UPDATE radio.recording SET centre_hz=NULL WHERE uid=%s", (no_band,))
+    night.pg.execute(
+        """INSERT INTO radio.recording (uid,path,radio,start,seconds,centre_hz,rate)
+        SELECT md5('invented archive '||i)::uuid,'/invented/archive/'||i,'EX-Other',
+            %s+i*interval '1 minute',60,80000000,48000 FROM generate_series(10,50) s(i)""",
+        (EVENING,),
+    )
+    night.pg.execute(
+        """WITH sets AS (
+            INSERT INTO viewer_derived.clip_set (recording,plan,ordinal,published,attempt,clips,state)
+            VALUES (%s,'invented',1,true,1,1,'available'),(%s,'invented',2,true,1,0,'available'),
+                (%s,'invented',3,true,1,0,'available'),(%s,'invented',4,false,1,1,'available')
+            RETURNING id,ordinal
+        ), cuts AS (
+            INSERT INTO viewer_derived.clip
+            (set_id,key,first,samples,centre_hz,width_hz,rate_hz,stored,scale,start,bytes,sha256,meta_sha256,state,seen)
+            SELECT id,'cut',0,12000,81000000,24000,48000,12000,1,now(),48000,'hash','meta','available',1
+            FROM sets WHERE ordinal IN (1,4)
+        ) INSERT INTO viewer_derived.spectrum
+            (set_id,low_hz,high_hz,seconds,levels,bytes,index_bytes,sha256,index_sha256,state,seen)
+        SELECT id,80900000,81100000,180,'[]',2000,100,'hash','index',
+            CASE WHEN ordinal=3 THEN 'changed' ELSE 'available' END,1 FROM sets""",
+        (oldest, newer, broken, broken),
+    )
+    url = "/api/v1/recordings"
+    filters = {"q": "ex-archive", "has_spectrum": "1", "sort": "frequency", "limit": 1}
+    reply = night.client.get(url, params=filters)
+    assert reply.status_code == 200, "archive controls must be applied before paging"
+    page = reply.json()
+    assert [row["recording"] for row in page["recordings"]] == [oldest]
+    assert page["after"]
+    next_page = night.get("", **filters, after=page["after"])
+    assert [row["recording"] for row in next_page["recordings"]] == [newer]
+    assert next_page["after"] is None
+    assert night.get("", 400, sort="longest", after=page["after"])["error"]["code"] == "bad_place"
+
+    def recordings(**params: Any) -> list[str]:
+        return [row["recording"] for row in night.get("", **params)["recordings"]]
+
+    assert recordings(q="81 MHz", has_clips="1", has_spectrum="1") == [oldest]
+    assert recordings(q="81000000 Hz", has_clips="0", has_spectrum="1") == [newer]
+    assert recordings(q="EX-Archive", has_clips="0", has_spectrum="0") == [no_band, broken]
+    assert recordings(q="EX-Archive", sort="frequency") == [oldest, newer, broken, no_band]
+    assert recordings(q="EX-Archive", sort="oldest") == [oldest, newer, broken, no_band]
+    long = night.get("", q="EX-Archive", sort="longest", limit=2)
+    assert [row["recording"] for row in long["recordings"]] == [broken, no_band]
+    assert recordings(q="EX-Archive", sort="longest", after=long["after"]) == [oldest, newer]
+    assert recordings(q=oldest) == [oldest]
+    assert recordings(q="2025-10-25", limit=1) == recordings(limit=1)
+    assert recordings(q="%") == []
+    assert "coverage" not in page["recordings"][0]
+    assert (
+        night.get("", q=oldest, coverage="1")["recordings"][0]["coverage"]["clips"]["available"]
+        == 1
+    )
+    for bad in ({"sort": "unrecognised"}, {"has_spectrum": "yes"}, {"q": "x" * 101}):
+        assert night.get("", 400, **bad)["error"]["code"] == "bad_filter"
+
+
 def test_decoder_health_bounded_archive(night: Night, monkeypatch: pytest.MonkeyPatch) -> None:
     old = night.record("old-metrics", 0, minutes=250)
     recent = night.record("recent-metrics", 300, minutes=250)
