@@ -24,6 +24,7 @@ OFFLINE_AVIATION = {
 # All four tools omit rejected frames. Per-message errors are not failed frame totals.
 COUNTED_MODES = frozenset()
 _VERSIONS = {"dumpvdl2": "2.7.0", "dumphfdl": "1.7.0", "acarsdec": "4.7"}
+_JSON_DEPTH = 64
 _ACARS = [
     "-m",
     "4",
@@ -48,6 +49,10 @@ _READSB = [
 
 class _Missing(ReaderError):
     """Distinguish an absent program from one that failed its probe."""
+
+
+class _LimitExceeded(ValueError):
+    """A decoded value exceeded a safe nesting or collection bound."""
 
 
 def _invoke(mode, args, data=None):
@@ -188,8 +193,8 @@ def _measurement(mode, line):
 
 def _clean_json(value, depth=0):
     """Copy decoded JSON values with finite numbers and bounded nesting."""
-    if depth > 8:
-        raise ValueError
+    if depth > _JSON_DEPTH:
+        raise _LimitExceeded
     if value is None or type(value) in (str, int, bool):
         return value
     if type(value) is float:
@@ -198,10 +203,12 @@ def _clean_json(value, depth=0):
         return value
     if isinstance(value, list):
         if len(value) > 2048:
-            raise ValueError
+            raise _LimitExceeded
         return [_clean_json(item, depth + 1) for item in value]
     if isinstance(value, dict):
-        if len(value) > 512 or not all(isinstance(key, str) for key in value):
+        if len(value) > 512:
+            raise _LimitExceeded
+        if not all(isinstance(key, str) for key in value):
             raise ValueError
         return {key: _clean_json(item, depth + 1) for key, item in value.items()}
     raise ValueError
@@ -421,6 +428,9 @@ def read(iq, rate, mode, *, hz):
                     event = _hfdl(line)
                 else:
                     event = _measurement(mode, line)
+            except _LimitExceeded:
+                # One oversized record must not stop later records in the same window.
+                continue
             except KeyError, TypeError, ValueError, OverflowError, RecursionError:
                 raise ReaderError(f"{mode} invalid output") from None
             if event is not None:

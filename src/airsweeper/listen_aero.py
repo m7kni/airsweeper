@@ -242,33 +242,40 @@ def _acars(payload: bytes) -> tuple[dict, bool] | None:
     return fields, False
 
 
+class _Message:
+    """One user-data message and the signal units buffered for it."""
+
+    def __init__(self, isu: dict, row: dict) -> None:
+        self.isu = isu
+        self.ssu: list[bytes] = []
+        self.invalid = False
+        self.rows: list[dict] = [row]
+        self.message_rows: list[dict] = [row]
+
+
 class Parser:
     """Reassemble user-data signal units and decode their clear contents."""
 
     def __init__(self) -> None:
-        self._isu: dict | None = None
-        self._ssu: list[bytes] = []
-        self._invalid = False
-        self._pending: list[dict] = []
-        self._message_rows: list[dict] = []
+        self._contexts: dict[tuple[int, int, int, int], _Message] = {}
+        self._last: _Message | None = None
 
-    def _flush_incomplete(self) -> list[dict]:
-        rows = self._pending
-        if rows:
-            for row in self._message_rows:
-                row.pop("payload_hex", None)
-                row.pop("text", None)
-                row["incomplete"] = True
-        self._pending = []
-        self._message_rows = []
-        self._isu = None
-        self._ssu = []
-        self._invalid = False
-        return rows
+    def _forget(self, key: tuple[int, int, int, int], context: _Message) -> None:
+        self._contexts.pop(key, None)
+        if self._last is context:
+            last = next(reversed(self._contexts), None)
+            self._last = self._contexts[last] if last is not None else None
 
-    def _withhold_message_payloads(self) -> None:
+    def _flush_context(self, context: _Message) -> list[dict]:
+        for row in context.message_rows:
+            row.pop("payload_hex", None)
+            row.pop("text", None)
+            row["incomplete"] = True
+        return context.rows
+
+    def _withhold_context(self, context: _Message) -> None:
         """Keep clear unit headers but withhold every payload octet of one message."""
-        for row in self._message_rows:
+        for row in context.message_rows:
             raw = row.pop("frame_hex", None)
             if raw:
                 header_octets = 8 if row["variant"] == "user-data-isu" else 2
@@ -277,33 +284,49 @@ class Parser:
             row.pop("text", None)
             row["protected"] = True
 
-    def _final_payload(self) -> bytes:
-        isu_data = self._isu["user_data"]
-        last_len = min(self._isu["no_of_bytes_in_last_su"], 8)
-        return isu_data + b"".join(self._ssu[:-1]) + self._ssu[-1][:last_len]
+    def _final_payload(self, context: _Message) -> bytes:
+        isu_data = context.isu["user_data"]
+        last_len = min(context.isu["no_of_bytes_in_last_su"], 8)
+        return isu_data + b"".join(context.ssu[:-1]) + context.ssu[-1][:last_len]
 
-    def _finish(self, final_row: dict) -> list[dict]:
-        if self._invalid or self._isu is None:
-            return self._flush_incomplete()
-        payload = self._final_payload()
+    def _finish(self, context: _Message, final_row: dict) -> list[dict]:
+        if context.invalid:
+            return self._flush_context(context)
+        payload = self._final_payload(context)
         acars = _acars(payload)
         if acars is None:
             final_row["payload_hex"] = payload.hex()
         else:
             acars_fields, opaque = acars
             if opaque:
-                self._withhold_message_payloads()
+                self._withhold_context(context)
                 final_row.update(acars_fields)
             else:
                 final_row["payload_hex"] = payload.hex()
                 final_row.update(acars_fields)
-        rows = self._pending
-        self._pending = []
-        self._message_rows = []
-        self._isu = None
-        self._ssu = []
-        self._invalid = False
-        return rows
+        return context.rows
+
+    def _find(
+        self, q_no: int, ref_no: int, seq_no: int
+    ) -> tuple[tuple[int, int, int, int], _Message] | None:
+        matches = [
+            (key, context)
+            for key, context in self._contexts.items()
+            if context.isu["q_no"] == q_no and context.isu["ref_no"] == ref_no
+        ]
+        if len(matches) > 1:
+            expected = [
+                pair
+                for pair in matches
+                if not pair[1].invalid and seq_no + 1 == pair[1].isu["remaining"]
+            ]
+            if len(expected) == 1:
+                matches = expected
+        if matches:
+            return matches[0]
+        if len(self._contexts) == 1:
+            return next(iter(self._contexts.items()))
+        return None
 
     def feed(self, unit: bytes) -> list[dict]:
         """Return zero or more rows after one CRC-16-verified signal unit."""
@@ -338,14 +361,14 @@ class Parser:
                 has_eirp_table_partial=bool((unit[3] >> 1) & 1),
                 has_spot_beam_series=bool(unit[9] & 1),
             )
-            if self._pending:
-                self._pending.append(fields)
+            if self._contexts and self._last is not None:
+                self._last.rows.append(fields)
                 return []
             return [fields]
         if packet_id == _ISU:
-            out = self._flush_incomplete() if self._pending else []
+            out: list[dict] = []
             seq_no = unit[6] & 0x3F
-            self._isu = {
+            isu = {
                 "aes_id": int.from_bytes(unit[1:4], "big"),
                 "ges_id": unit[4],
                 "q_no": unit[5] >> 4,
@@ -355,54 +378,69 @@ class Parser:
                 "no_of_bytes_in_last_su": unit[7] >> 4,
                 "user_data": unit[8:10],
             }
-            self._ssu = []
-            self._invalid = self._isu["no_of_bytes_in_last_su"] > 8
             fields.update(
-                aes_id=self._isu["aes_id"],
-                ges_id=self._isu["ges_id"],
-                q_no=self._isu["q_no"],
-                ref_no=self._isu["ref_no"],
-                seq_no=self._isu["seq_no"],
-                no_of_bytes_in_last_su=self._isu["no_of_bytes_in_last_su"],
+                aes_id=isu["aes_id"],
+                ges_id=isu["ges_id"],
+                q_no=isu["q_no"],
+                ref_no=isu["ref_no"],
+                seq_no=isu["seq_no"],
+                no_of_bytes_in_last_su=isu["no_of_bytes_in_last_su"],
             )
-            self._pending.append(fields)
-            self._message_rows.append(fields)
+            key = (isu["aes_id"], isu["ges_id"], isu["q_no"], isu["ref_no"])
+            if previous := self._contexts.get(key):
+                self._forget(key, previous)
+                out.extend(self._flush_context(previous))
+            context = _Message(isu, fields)
+            context.invalid = isu["no_of_bytes_in_last_su"] > 8
+            self._contexts[key] = context
+            self._last = context
             return out
         if packet_id & _SSU == _SSU:
             seq_no = unit[0] & 0x3F
             q_no, ref_no = unit[1] >> 4, unit[1] & 0xF
             fields.update(seq_no=seq_no, q_no=q_no, ref_no=ref_no)
-            if self._isu is None:
+            found = self._find(q_no, ref_no, seq_no)
+            if found is None:
                 return [fields]
-            self._pending.append(fields)
-            self._message_rows.append(fields)
+            key, context = found
+            context.rows.append(fields)
+            context.message_rows.append(fields)
+            self._last = context
             matched = (
-                not self._invalid
-                and q_no == self._isu["q_no"]
-                and ref_no == self._isu["ref_no"]
-                and seq_no + 1 == self._isu["remaining"]
+                not context.invalid
+                and q_no == context.isu["q_no"]
+                and ref_no == context.isu["ref_no"]
+                and seq_no + 1 == context.isu["remaining"]
             )
             if not matched:
-                self._invalid = True
+                context.invalid = True
                 if seq_no == 0:
-                    return self._flush_incomplete()
+                    self._forget(key, context)
+                    return self._flush_context(context)
                 return []
-            self._isu["remaining"] -= 1
-            self._ssu.append(unit[2:10])
-            if self._isu["remaining"] == 0:
+            context.isu["remaining"] -= 1
+            context.ssu.append(unit[2:10])
+            if context.isu["remaining"] == 0:
                 if seq_no == 0:
-                    return self._finish(fields)
-                self._invalid = True
-                return self._flush_incomplete()
+                    self._forget(key, context)
+                    return self._finish(context, fields)
+                context.invalid = True
+                self._forget(key, context)
+                return self._flush_context(context)
             return []
-        if self._pending:
-            self._pending.append(fields)
+        if self._contexts and self._last is not None:
+            self._last.rows.append(fields)
             return []
         return [fields]
 
     def flush(self) -> list[dict]:
         """Return buffered rows for an incomplete message at the end of input."""
-        return self._flush_incomplete()
+        rows: list[dict] = []
+        for context in self._contexts.values():
+            rows.extend(self._flush_context(context))
+        self._contexts.clear()
+        self._last = None
+        return rows
 
 
 def parse_output(folder: Path) -> Iterator[dict]:
