@@ -124,8 +124,9 @@ async def _previews(conn: AsyncConnection, rows: list[dict[str, Any]], group: st
 async def show(request: Request) -> JSONResponse:
     """List previews, pages, batch checks or protocol reports with the Search filter and cursor.
 
-    Use the returned filter and marker with /search/count. Payload state describes what the
-    handset reader assembled, separately from the event's check (which can be for a header).
+    Keep the sort unchanged when continuing. Use the returned filter and marker with
+    /search/count. Payload state describes what the handset reader assembled, separately
+    from the event's check (which can be for a header).
     """
     given, read = _filter(request.query_params)
     group = given.message_group or "messages"
@@ -134,7 +135,13 @@ async def show(request: Request) -> JSONResponse:
     limit = _limit(request)
     async with tables(request.app.state.db.read()) as conn:
         await _there(conn)
-        found = await search.page(conn, given, request.query_params.get("after"), limit)
+        found = await search.page(
+            conn,
+            given,
+            request.query_params.get("after"),
+            limit,
+            sort=request.query_params.get("sort", "newest"),
+        )
         await _previews(conn, found["items"], group)
     return JSONResponse(
         {

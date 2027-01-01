@@ -376,8 +376,13 @@ OPERATIONS = {
     ),
     "GET /messages": op(
         obj(**_RESULT, items=arr(ref("MessagePreview"))),
-        query=_LIST,
+        query=_LIST
+        | {
+            "sort": enum("newest", "oldest", "strongest", "frequency", "longest", "shortest", "-t")
+            | {"default": "newest"},
+        },
         description="The filter defaults to message_group messages. Batches and reports can omit preview states. "
+        "Keep the filter and sort unchanged until after is null, even on a short or empty page. "
         "Use the returned filter and marker with /search/count.",
     ),
     **{
