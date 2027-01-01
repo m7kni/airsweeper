@@ -550,8 +550,12 @@ def _bidcos_parse(raw):
             channel=ch & 0x3F,
             battery_low=bool(ch & 0x80),
         )
+        # FHEM KFM100 tank sensor shares the generic length pattern, so match it first.
+        if len(p) >= 7 and (p[1] >> 4) == 4 and p[2:4] == b"\x02\x00":
+            raw_value = 1408 - (((p[6] & 0x07) << 8) + p[5])
+            fields.update(subtype="sensor_data_kfm100", raw_value=raw_value)
         # FHEM THSensor multi-channel layout: channel byte then (channel, int16).
-        if (len(p) - 1) % 3 == 0:
+        elif (len(p) - 1) % 3 == 0:
             values = []
             single = len(p) == 4
             for i in range(1, len(p), 3):
@@ -567,9 +571,6 @@ def _bidcos_parse(raw):
                     fields["temperature_C"] = temp
                     fields["temperature"] = temp
             measurements = _bidcos_measurements(values)
-        elif len(p) >= 7 and (p[1] >> 4) == 4 and p[2:4] == b"\x02\x00":
-            raw_value = 1408 - (((p[6] & 0x07) << 8) + p[5])
-            fields.update(subtype="sensor_data_kfm100", raw_value=raw_value)
         elif (len(p) - 1) % 2 == 0 and len(p) >= 3:
             values = []
             for i in range(1, len(p), 2):

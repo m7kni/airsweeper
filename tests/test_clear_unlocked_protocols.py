@@ -91,6 +91,27 @@ def test_bidcos_clear_frames(raw, expected):
         }
 
 
+def test_bidcos_kfm100_payload_precedes_temperature_layout():
+    p = bytes.fromhex("01410200000001")
+    raw = bytes([5, 0x84, 0x53, 0x11, 0x22, 0x33, 0xAA, 0xBB, 0xCC]) + p
+    [(_, check, row)] = bidcos_read(raw)
+    assert check == "CRC-16/CMS" and row["type"] == "BidCoS"
+    assert row["subtype"] == "sensor_data_kfm100" and row["raw_value"] == 1152
+    assert not row.get("measurements")
+    assert not any(key.startswith("temperature") for key in row)
+    persisted(row, "e9ca")
+
+
+def test_bidcos_thsensor_temperature_layout_still_parses():
+    p = bytes.fromhex("010100D7")
+    raw = bytes([5, 0x84, 0x53, 0x11, 0x22, 0x33, 0xAA, 0xBB, 0xCC]) + p
+    [(_, check, row)] = bidcos_read(raw)
+    assert check == "CRC-16/CMS" and row["subtype"] == "sensor_data"
+    assert row["temperature_C"] == 21.5 and "raw_value" not in row
+    assert row["measurements"] == [{"name": "temperature_C", "unit": "°C", "value": 21.5}]
+    persisted(row, "e9ca")
+
+
 def test_bidcos_default_aes_signature_and_challenge():
     key = listen_srd._BIDCOS_DEFAULT_KEY
     base = bytes([5, 0x84, 0x70, 0x11, 0x22, 0x33, 0, 0, 0, 0x00, 0xC8, 0x40])
