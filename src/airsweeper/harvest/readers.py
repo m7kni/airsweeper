@@ -94,7 +94,7 @@ MANUAL = {
     "listen-auto": "Choose automatic voice search explicitly on ambiguous channels.",
     "packet-inmarsat-aero-1200": "Choose a known 1200 bit/s Aero channel; the sweep cannot identify it.",
     **dict.fromkeys(
-        ("packet-msf60", "packet-dcf77", "packet-dgps"),
+        ("packet-msf60", "packet-dcf77", "packet-tdf162", "packet-dgps"),
         "Choose a single beacon channel. These readers do not identify signals in a sweep.",
     ),
     "packet-sat-telemetry": "Provide the satellite transmitter and pass.",

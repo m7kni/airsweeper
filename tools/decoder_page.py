@@ -378,7 +378,7 @@ MODE_NOTES = {
     "inmarsat-sniffer": Detail(
         "Inmarsat SafetyNET headers (explicit sniffer)",
         "External demodulation; no checksum evidence in this output",
-        "Public service and priority measurements only",
+        "Public EGC header, text and area fields plus station fields when present; measured only",
         STAND_IN,
     ),
     "acarsdec": Detail(
@@ -425,24 +425,24 @@ MODE_NOTES = {
     ),
     "lrpt": Detail(
         "Low Rate Picture Transmission",
-        "External demodulation and image products; built-in transfer-frame checks",
-        "Private weather image and checked frame counts",
+        "External demodulation and image products; built-in transfer-frame checks. Tries every compatible weather pipeline unless `SATDUMP_WEATHER` names one",
+        "Private weather images, checked frame counts, and measured images below the checked threshold",
         "Fixture checks; no image reception proof",
     ),
     "hrpt": Detail(
         "High Resolution Picture Transmission",
-        "External demodulation and image products; built-in transfer-frame checks",
-        "Private weather image and checked frame counts",
+        "External demodulation and image products; built-in transfer-frame checks. Tries every compatible weather pipeline unless `SATDUMP_WEATHER` names one",
+        "Private weather images, checked frame counts, and measured images below the checked threshold",
         "Fixture checks; no image reception proof",
     ),
     "inmarsat-c": Detail(
         "Inmarsat-C marine satellite signalling",
-        "SatDump first; built-in fallback when `listen` has no checked SatDump bulletin. Walks "
-        "checked packet boundaries only. See [fallback limits](listen.md#writing-results-from-a-recording)",
-        "Public signalling fields. Fallback: measured bulletin fields and clear geographic "
-        "SafetyNET service and priority only; no text, addresses or frame bytes",
-        "Coordinator independently confirmed geographic SafetyNET service and priority from the "
-        "installed fallback on private recordings, with no message output. Synthetic headers at 1 dB Es/N0",
+        "SatDump first; shared STD-C packet parser for SatDump frames and weak native frames. "
+        "Walks checksum-verified packets, including long EGC and multi-packet reassembly. "
+        "See [fallback limits](listen.md#writing-results-from-a-recording)",
+        "Checked bulletin, EGC text and areas, FleetNET/system/group EGC, non-EGC packets and "
+        "`frame_hex`",
+        "Synthetic headers at 1 dB Es/N0 and standalone frames",
     ),
     "inmarsat-aero-1200": Detail(
         "Inmarsat Aero at 1200 bit/s",
@@ -453,19 +453,19 @@ MODE_NOTES = {
     "orbcomm": Detail(
         "ORBCOMM satellite signalling",
         "External STX demodulation and deframing; built-in Fletcher-16 check and signalling filter",
-        "Checked signalling fields only",
+        "Checked channel lists, gateway/network, ephemeris and element fields with `frame_hex`",
         "Fixture checks; no image reception proof",
     ),
     "iridium": Detail(
         "Iridium satellite signalling",
         "External burst extraction and parser; standalone listen reads the available band, including simplex",
-        "Checked broadcast and time fields. Listen only: measured Ring Alert satellite, beam and coordinates. No paging or voice",
+        "Checked broadcast, clear messaging (`IMS`) and system info (`ISY`) fields, plus checked Ring Alert positions. No voice or private payloads",
         "Fixture checks; no image reception proof",
     ),
     "sat-telemetry": Detail(
         "Amateur satellite telemetry",
         "External SatYAML demodulation and deframing; built-in admission of known checked formats",
-        "Checked fields or length observations for the selected transmitter. For CCSDS, listen reports lengths only; the profile alone does not verify the bytes",
+        "Checked fields, or measured lengths and `frame_hex` for other CCSDS transmitters. For GEOSCAN/USP/AX.25 only the checked payload is kept",
         "Fixture checks; no image reception proof",
     ),
     "sensor-rtl433": Detail(
@@ -647,20 +647,26 @@ MODE_NOTES = {
     ),
     "msf60": Detail(
         "MSF 60 kHz time signal",
-        "Built-in AM; odd parity in two consecutive ordinary minutes",
-        "Measured civil time fields, separate from the recording clock",
+        "Built-in AM; odd parity in each complete ordinary minute",
+        "Measured civil time, DUT1 and summer-time fields, separate from the recording clock",
         SYNTH,
     ),
     "dcf77": Detail(
         "DCF77 time signal",
-        "Built-in AM; even parity in two consecutive ordinary minutes",
-        "Measured civil time fields, separate from the recording clock",
+        "Built-in AM; even parity in each complete ordinary minute",
+        "Measured civil time, weather, call, DST and leap announcement fields, separate from the recording clock",
+        SYNTH,
+    ),
+    "tdf162": Detail(
+        "TDF 162 kHz time signal",
+        "Built-in phase modulation; even parity and Hamming-weight check in each complete minute",
+        "Measured civil time, DST, leap warning, holiday and Hamming-weight fields, separate from the recording clock",
         SYNTH,
     ),
     "dgps": Detail(
         "Marine DGPS beacon",
         "Built-in MSK at 50, 100 or 200 bit/s; three linked RTCM messages with parity and sequence checks",
-        "Measured header fields only; no station identity, payload or position",
+        "Checked station identity and party, Type 3 coordinates, Type 7 almanac, Type 16 safety text and `frame_hex`",
         SYNTH,
     ),
     "slowlink": Detail(

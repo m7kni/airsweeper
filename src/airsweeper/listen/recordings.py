@@ -1,12 +1,15 @@
-"""Find SigMF pairs and map contiguous pieces to UTC and file sample offsets."""
+"""Find SigMF pairs and map contiguous pieces to UTC and file sample offsets.
+
+The recorder links files that it cut from one reception. Those are read as one stream.
+"""
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -14,6 +17,10 @@ from airsweeper.sigmf import DTYPES, FULL_SCALE
 from airsweeper.storage import Folder
 
 META = ".sigmf-meta"
+# Readers hold a whole channel, so this bounds their memory: ten minutes at 48 kS/s. A stream that
+# stops here has an edge like any recording. Reading past it would count some results twice,
+# because several readers can only say that a message was somewhere in what they were given.
+STREAM_SAMPLES = 28_800_000
 
 
 def utc(text: str) -> datetime:
@@ -43,6 +50,31 @@ class Cut:
     # Read constraints do not change the identity of a completed export.
     compressed: bool = field(default=False, repr=False)
     known_end: bool = field(default=False, repr=False)
+    # The names of this whole recording and of the one it continues, if either end can be joined.
+    name: str = field(default="", repr=False, compare=False)
+    follows: str = field(default="", repr=False, compare=False)
+    # The files that continue this one, read with it as one stream.
+    then: tuple[Cut, ...] = field(default=(), repr=False, compare=False)
+
+    @property
+    def files(self) -> tuple[Cut, ...]:
+        """Each file of the stream, in order."""
+        return (self, *self.then)
+
+    def place(self, row: dict) -> tuple[int, int]:
+        """Which of files holds a result's first sample, and where that file begins in the stream."""
+        if (sample := row.get("sample_offset")) is not None:
+            at = sample - self.first
+        else:
+            at = round((utc(row["utc"]) - self.start).total_seconds() * self.rate)
+        begin = 0
+        for number, cut in enumerate(self.files[:-1]):
+            assert cut.stop is not None  # only a file of known length can be continued
+            following = begin + cut.stop - cut.first
+            if at < following:
+                return number, begin
+            begin = following
+        return len(self.then), begin
 
     def recording(self) -> dict:
         return {
@@ -55,6 +87,12 @@ class Cut:
             "radio": self.receiver,
             "checksum": self.checksum,
         }
+
+    @property
+    def end(self) -> datetime:
+        """When a cut of known length ends. Otherwise its start."""
+        samples = self.first if self.stop is None else self.stop
+        return self.start + timedelta(seconds=(samples - self.first) / self.rate)
 
     def covers(self, hz: int, required_width: int = 0) -> bool:
         offset = 2 * abs(hz - self.centre)
@@ -72,7 +110,7 @@ def _index(db: sqlite3.Connection, path: Path) -> dict | list[str]:
         "SELECT value FROM cache WHERE name=? AND stamp=?", (str(path), stamp)
     ).fetchone()
     directory = path.is_dir()
-    if row and (directory or "_identity" in json.loads(row[0])):
+    if row and (directory or json.loads(row[0]).get("_identity") == 2):
         value = json.loads(row[0])
     else:
         if directory:
@@ -105,10 +143,11 @@ def _index(db: sqlite3.Connection, path: Path) -> dict | list[str]:
                     "airsweeper:frames",
                     "airsweeper:gaps",
                     "airsweeper:usable_hz",
+                    "airsweeper:follows",
                 )
                 if k in info
             }
-            value["_identity"] = 1
+            value["_identity"] = 2
             value["captures"] = [
                 {
                     k: c[k]
@@ -235,10 +274,73 @@ def _cuts(info: dict, after: datetime | None, before: datetime | None) -> Iterat
                     info.get("core:sha512"),
                     compressed=data.name.endswith(".zst"),
                     known_end=stop is not None,
+                    name=path.name.removesuffix(META) if high == end and end not in gaps else "",
+                    follows=info.get("airsweeper:follows", "") if not low and 0 not in gaps else "",
                 )
             if stop is not None:
                 clock += timedelta(seconds=(stop - first) / rate)
                 first = stop
+
+
+def _streams(
+    cuts: Iterable[Cut],
+    wanted: Callable[[Cut], list[int]],
+    channel_rate: int | None,
+    unreadable: set[Cut] | None,
+    held: Callable[[Sequence[Cut]], dict[Cut, object]] | None,
+) -> Iterator[tuple[Cut, list[int]]]:
+    """Join files that the recorder cut from one reception and that serve the same channels.
+
+    channel_rate is what the reader holds in memory: 0 for the whole band, None to keep files apart.
+    held can mark files that must not be joined to files with another mark.
+    """
+    ordered = list(cuts)
+    following: dict[str, list[Cut]] = {}
+    for cut in ordered:
+        if cut.follows and channel_rate is not None:
+            following.setdefault(cut.follows, []).append(cut)
+
+    marks = held(ordered) if held and following else {}
+
+    def after(cut: Cut) -> Cut | None:
+        found = following.get(cut.name, []) if cut.name else []
+        # Each RSPduo pair has a folder of its own. With copies about, stay in the same folder.
+        found = [new for new in found if new.data.parent == cut.data.parent] or found
+        if len(found) != 1:
+            return None
+        (new,) = found
+        if (
+            cut.stop is None
+            or new.stop is None
+            or marks.get(new) != marks.get(cut)
+            or (new.rate, new.centre, new.width, new.receiver)
+            != (cut.rate, cut.centre, cut.width, cut.receiver)
+        ):
+            return None
+        # A larger step means a loss that the recording does not place.
+        return new if abs((new.start - cut.end).total_seconds()) < 0.1 else None
+
+    done: set[Cut] = set()
+    for first in ordered:
+        if first in done or not (channels := wanted(first)):
+            continue
+        run = [first]
+        limit = STREAM_SAMPLES / (channel_rate or first.rate)
+        seconds = (first.end - first.start).total_seconds()
+        while (new := after(run[-1])) is not None and new not in done and new not in run:
+            seconds += (new.end - new.start).total_seconds()
+            if seconds > limit or wanted(new) != channels:
+                break
+            run.append(new)
+        done.update(run)
+        if len(run) > 1:
+            yield replace(first, then=tuple(run[1:])), channels
+            if unreadable is None or first not in unreadable:
+                continue
+            # One bad file must not hide its neighbours.
+            unreadable.discard(first)
+        for cut in run:
+            yield cut, channels
 
 
 def find(
@@ -253,8 +355,13 @@ def find(
     required_width: int = 0,
     minimum_width: int = 0,
     whole_band: bool = False,
+    channel_rate: int | None = None,
+    held: Callable[[Sequence[Cut]], dict[Cut, object]] | None = None,
 ) -> Iterator[tuple[Cut, list[int]]]:
-    """Prefer narrow channels, or select all of a cut by any overlapping anchor."""
+    """Prefer narrow channels, or select all of a cut by any overlapping anchor.
+
+    Give channel_rate to read linked recordings as one stream, except across a change in held.
+    """
     folder.root.mkdir(parents=True, exist_ok=True)
     roots = ([folder.recordings] if folder.recordings.exists() else []) + list(paths)
     cuts = set()
@@ -292,12 +399,17 @@ def find(
                 raise ValueError(f"channel needs {required_width} Hz of usable recording bandwidth")
     if whole_band:
         # Requested frequencies select recordings, not overlapping channel cuts.
-        for cut in sorted(cuts, key=lambda c: (c.start, str(c.data), c.first)):
-            if any(cut.covers(hz) for hz in channels):
-                yield cut, [cut.centre]
+        yield from _streams(
+            sorted(cuts, key=lambda c: (c.start, str(c.data), c.first)),
+            lambda cut: [cut.centre] if any(cut.covers(hz) for hz in channels) else [],
+            channel_rate,
+            unreadable,
+            held,
+        )
         return
     covered: dict[int, dict[int, list[tuple[datetime, datetime]]]] = {}
-    for cut in sorted(cuts, key=lambda c: (c.rate, c.start, str(c.data), c.first)):
+
+    def uncovered(cut: Cut) -> list[int]:
         wanted = []
         for hz in channels:
             if (
@@ -306,26 +418,34 @@ def find(
             ):
                 continue
             if cut.stop is not None:
-                end = cut.start + timedelta(seconds=(cut.stop - cut.first) / cut.rate)
                 by_rate = covered.setdefault(hz, {})
                 if any(
-                    a <= cut.start and b >= end
+                    a <= cut.start and b >= cut.end
                     for r, periods in by_rate.items()
                     if r < cut.rate
                     for a, b in periods
                 ):
                     continue
             wanted.append(hz)
-        if not wanted:
-            continue
-        yield cut, wanted
+        return wanted
+
+    for stream, wanted in _streams(
+        sorted(cuts, key=lambda c: (c.rate, c.start, str(c.data), c.first)),
+        uncovered,
+        channel_rate,
+        unreadable,
+        held,
+    ):
+        yield stream, wanted
         # Only a readable narrow cut can replace the wider recording.
-        if cut.stop is None or (unreadable is not None and cut in unreadable):
+        if unreadable is not None and stream in unreadable:
             continue
-        end = cut.start + timedelta(seconds=(cut.stop - cut.first) / cut.rate)
-        for hz in wanted:
-            periods = covered[hz].setdefault(cut.rate, [])
-            if periods and periods[-1][1] >= cut.start:
-                periods[-1] = (periods[-1][0], max(end, periods[-1][1]))
-            else:
-                periods.append((cut.start, end))
+        for cut in stream.files:
+            if cut.stop is None:
+                continue
+            for hz in wanted:
+                periods = covered[hz].setdefault(cut.rate, [])
+                if periods and periods[-1][1] >= cut.start:
+                    periods[-1] = (periods[-1][0], max(cut.end, periods[-1][1]))
+                else:
+                    periods.append((cut.start, cut.end))
