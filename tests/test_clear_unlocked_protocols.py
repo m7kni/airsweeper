@@ -503,6 +503,99 @@ def test_knx_group_value_requires_explicit_dpt():
     assert row["value"] == 12.5
 
 
+def test_knx_dpt1_compact_apci_values():
+    for apci, service, value in (
+        (0x0080, "GroupValueWrite", False),
+        (0x0081, "GroupValueWrite", True),
+        (0x0040, "GroupValueResponse", False),
+        (0x0041, "GroupValueResponse", True),
+    ):
+        row = listen_knx.link(_knx_link(b"", apci=apci), dpt="1.001")
+        assert row["apci"] == apci and row["service"] == service
+        assert row["dpt"] == "1.001" and row["raw_int"] == int(value)
+        assert row["value"] is value and row["switch"] is value
+        assert row["state"] == ("on" if value else "off")
+        persisted(row, "knx-rf")
+    row = listen_knx.link(_knx_link(b"", apci=0x0081))
+    assert row["apci_name"] == "GroupValueWrite" and row["service"] == "GroupValueWrite"
+    assert not {"dpt", "value", "switch", "state", "raw_int", "measurements"} & row.keys()
+
+
+@pytest.mark.parametrize(
+    ("dpt", "payload", "text"),
+    [
+        ("16.000", b"Lounge" + bytes(8), "Lounge"),
+        ("16.001", b"Caf\xe9" + bytes(10), "Caf\u00e9"),
+    ],
+)
+def test_knx_dpt16_fixed_width_padded_string(dpt, payload, text):
+    row = listen_knx.link(_knx_link(payload), dpt=dpt)
+    assert row["text"] == text and row["dpt"] == dpt
+    assert row["raw_int"] == int.from_bytes(payload, "big")
+    persisted(row, "knx-rf")
+    row = listen_knx.link(_knx_link(payload), dpt="16.xxx")
+    assert "text" not in row and row["raw_int"] == int.from_bytes(payload, "big")
+
+
+def _x3d_frame(flags1, flags2, *, payload=b""):
+    header = [0xC3, 0x17, 0x5A, 0x34, flags1, flags2, 0x00, 0x34, 0x12, 0x00, 0x00]
+    frame = [0, 0xFF, 0x01, 0x00, (0x20 if not payload else 0) | len(header), *header, *payload]
+    frame[0] = len(frame) + 2
+    crc = crc_hqx(bytes(frame), 0)
+    frame += [crc >> 8, crc & 0xFF]
+    return frame
+
+
+def _x3d_wave(frame):
+    bits = srd._bits([0xAA] * 4 + [0x81, 0x69, 0x96, 0x7E, *srd.ccitt_whitened(frame)])
+    return np.pad(srd.gfsk(bits, 20, 800_000, 80_000, 0), 4000).astype("c8")
+
+
+@pytest.mark.parametrize(
+    ("flags1", "flags2", "opened"),
+    [(0x01, 0x41, True), (0x41, 0x01, False)],
+)
+def test_x3d_window_status_reads_second_header_flag(flags1, flags2, opened):
+    wave = _x3d_wave(_x3d_frame(flags1, flags2))
+    [(_, check, row)] = list(listen_fields.packets(wave, 800_000, "x3d"))
+    assert check == "CRC-16" and row["type"] == "sensor"
+    assert row["wnd_stat"] == ("Opened" if opened else "Closed")
+    assert row["window_open"] is opened
+    assert row["shutter"] == ("open" if opened else "closed")
+    persisted(row, "x3d")
+
+
+def test_x3d_window_status_persisted_to_store(tmp_path):
+    from airsweeper import listen_store
+
+    wave = _x3d_wave(_x3d_frame(0x01, 0x41))
+    rows = [
+        {
+            "utc": "2026-01-01T00:00:00.000000Z",
+            "frequency_hz": 868_950_000,
+            "mode": "x3d",
+            "sample_offset": round(delay * 800_000),
+            "decoder": "listen_test",
+            "decoder_version": "1",
+            "passed": bool(check),
+            "check": check,
+            "decoded": row,
+        }
+        for delay, check, row in listen_fields.packets(wave, 800_000, "x3d")
+    ]
+    with listen_store.run(tmp_path / "x3d.db", {}) as (db, run):
+        listen_store.write(
+            db,
+            run,
+            tmp_path,
+            [("messages", row) for row in rows],
+            {"path": str(tmp_path / "synthetic")},
+        )
+        [saved] = [json.loads(item) for (item,) in db.execute("SELECT fields FROM messages")]
+    assert saved["decoded"]["window_open"] is True
+    assert saved["decoded"]["wnd_stat"] == "Opened"
+
+
 def test_zwave_luminance_scale_selects_measurement_and_unit():
     for scale, head, name, unit in (
         (0, 0x01, "luminance_pct", "%"),
