@@ -243,6 +243,8 @@ def _reader_revision(mode: str) -> int | str | None:
     if mode in ("aprs", "ax25", "il2p", "fx25"):
         return reader("ax25" if mode == "aprs" else mode).VERSION
     if mode in _STANDALONE_PACKET_ADAPTERS:
+        if mode == "sat-telemetry":
+            return f"{reader('ax25').VERSION}+{reader(mode).VERSION}"
         return reader("ax25").VERSION
     if mode == "flex":
         return f"{reader(mode).VERSION}+{decoder_programs.optional_fingerprint('multimon-ng')}"
@@ -250,7 +252,23 @@ def _reader_revision(mode: str) -> int | str | None:
         return reader(mode).VERSION
     if mode == "iridium":
         return reader(mode).BAND_VERSION
-    if mode in ("toyota-tpms", "x3d", "eurochron", "imet4", "imet54", "lms6", "meisei"):
+    if mode in (
+        "orbcomm",
+        "inmarsat-c",
+        "inmarsat-aero-1200",
+        "lrpt",
+        "hrpt",
+    ):
+        return reader(mode).VERSION
+    if mode in ("dgps", "msf60", "dcf77", "tdf162"):
+        return reader(mode).VERSION
+    if mode in ("imet4", "imet54", "lms6", "meisei"):
+        return reader(mode).VERSION
+    if mode in ("iridium-sniffer", "inmarsat-sniffer"):
+        from airsweeper import listen_space_sniffers
+
+        return listen_space_sniffers.VERSION
+    if mode in ("toyota-tpms", "x3d", "eurochron"):
         return 1  # The device decoders did not change, only the standalone writer.
     return None
 
@@ -658,6 +676,8 @@ def decode_channel(
                     in (
                         "beacon-406",
                         "beacon-406-sgb",
+                        "iridium",
+                        "dgps",
                         "rs41",
                         "dfm",
                         "m10",

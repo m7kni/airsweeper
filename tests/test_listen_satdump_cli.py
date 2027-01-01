@@ -97,7 +97,9 @@ def test_satdump_pipeline_preserves_outputs(
         (row,) = batch.observations
         assert row["decoded"]["certainty"] == "measured"
         assert row["decoded"]["frames_in_run"] == 0
-        assert not batch.messages and not list(pictures.iterdir())
+        assert row["decoded"]["image"].endswith(".png")
+        assert [path.name for path in pictures.iterdir()] == [row["decoded"]["image"]]
+        assert not batch.messages
 
 
 def test_satdump_pipeline_nonzero_with_output_is_an_error(satdump_job):

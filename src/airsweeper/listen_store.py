@@ -1104,6 +1104,8 @@ POSITION_CHECKS = {
     "lms6": "frame CRC",
     "meisei": "BCH",
     "beacon-406": "BCH-1 and BCH-2",
+    "iridium": "IRA BCH and parity",
+    "dgps": "RTCM word parity",
     "beacon-406-sgb": "BCH(250,202)",
     "ads-b": "CRC-24",
     "mode-s": "CRC-24",

@@ -38,6 +38,57 @@ def _minute(mode: str, fields: tuple[int, ...]) -> list[tuple[int, int]]:
     return [(bit, 0) for bit in a] + [(2, 0)]
 
 
+def _tdf_bits(fields: tuple[int, ...]) -> list[int]:
+    """The TDF 162 kHz minute code: DCF77 time bits plus a Hamming weight field."""
+    year, month, day, weekday, hour, minute = fields
+    minute_code = _digits(minute, 7, msb=False)
+    hour_code = _digits(hour, 6, msb=False)
+    date = (
+        _digits(day, 6, msb=False)
+        + _digits(weekday, 3, msb=False)
+        + _digits(month, 5, msb=False)
+        + _digits(year, 8, msb=False)
+    )
+    a = [0] * 60
+    a[18] = 1  # Winter zone (Z2).
+    a[20] = 1  # Start of time code.
+    a[21:29] = [*minute_code, sum(minute_code) % 2]
+    a[29:36] = [*hour_code, sum(hour_code) % 2]
+    a[36:59] = [*date, sum(date) % 2]
+    weight = sum(a[21:59])
+    for bit in range(4):
+        a[3 + bit] = (weight // 2 >> bit) & 1
+    a[59] = 2  # Unmodulated minute marker.
+    return a
+
+
+def _tdf_iq(
+    rate: int,
+    minutes: Sequence[tuple[int, ...]],
+    flips: Sequence[tuple[int, int, int]],
+    lead: float,
+) -> NDArray[np.complex64]:
+    first = round(lead * rate)
+    iq = np.ones(first + rate * (len(minutes) * 60 + 1), np.complex64)
+    phase = {}
+    for bit, increments in (
+        (0, [1, -1, -1, 1]),
+        (1, [1, -1, -1, 1, 1, -1, -1, 1]),
+        (2, []),
+    ):
+        steps = np.zeros(40) if bit == 2 else np.cumsum(increments + [0] * (40 - len(increments)))
+        phase[bit] = steps[np.arange(rate) * 40 // rate]
+    for minute, fields in enumerate([*minutes, minutes[-1]]):
+        marks = _tdf_bits(fields)
+        for index, second, bit in flips:
+            if index == minute and bit == 0:
+                marks[second] ^= 1
+        for second, value in enumerate(marks[: 1 if minute == len(minutes) else 60]):
+            at = first + (minute * 60 + second) * rate
+            iq[at : at + rate] = np.exp(1j * phase.get(value, phase[2]))
+    return iq
+
+
 def clock_iq(
     mode: str,
     rate: int,
@@ -47,6 +98,8 @@ def clock_iq(
     lead: float = 0.437,
 ) -> NDArray[np.complex64]:
     """Make regular minutes; flips are (minute index, second, A/B index) after parity."""
+    if mode == "tdf162":
+        return _tdf_iq(rate, minutes, flips, lead)
     first = round(lead * rate)
     iq = np.ones(first + rate * (len(minutes) * 60 + 1), np.complex64)
     tg = rate // 10
@@ -80,20 +133,50 @@ _PARITY_POSITIONS = (
 )
 
 
-def dgps_bits(*, sequences: Sequence[int] = (7, 0, 1)) -> NDArray[np.uint8]:
-    """Make successive Type 6 null messages, each with one alternating-bit fill word."""
+def _rtcm_word(data: list[int], p: int, q: int) -> list[int]:
+    parity = [
+        (prior + sum(data[i - 1] for i in positions)) % 2
+        for prior, positions in zip((p, q, p, q, q, p), _PARITY_POSITIONS, strict=True)
+    ]
+    return [bit ^ q for bit in data] + parity
+
+
+def dgps_bits(
+    *,
+    sequences: Sequence[int] = (7, 0, 1),
+    messages: Sequence[dict] | None = None,
+) -> NDArray[np.uint8]:
+    """Make successive RTCM 2.x frames.
+
+    By default this makes Type 6 null messages, each with one alternating-bit
+    fill word. ``messages`` may instead supply dicts with ``kind``, ``station``,
+    ``z_count``, ``sequence``, ``health`` and ``data`` (24-bit words).
+    """
+    if messages is None:
+        messages = [
+            {
+                "kind": 6,
+                "station": 0,
+                "z_count": 1234,
+                "sequence": sequence,
+                "health": 6,
+                "data": [0xAAAAAA],
+            }
+            for sequence in sequences
+        ]
     stream = [1, 1]  # Invented previous word's final two bits, not part of the first frame.
-    for sequence in sequences:
-        d1 = f"01100110{6:06b}{0:010b}"  # No transmitter identity in this fixture apart from zeros.
-        d2 = f"{1234:013b}{sequence:03b}{1:05b}{6:03b}"
-        for word in (d1, d2, "10" * 12):
-            data = list(map(int, word))
+    for message in messages:
+        kind = int(message.get("kind", 6))
+        station = int(message.get("station", 0))
+        z_count = int(message.get("z_count", 1234))
+        sequence = int(message.get("sequence", 0))
+        health = int(message.get("health", 6))
+        words = [int(word) for word in message.get("data", ())]
+        header = f"01100110{kind & 63:06b}{station & 1023:010b}"
+        second = f"{z_count & 0x1FFF:013b}{sequence & 7:03b}{len(words) & 31:05b}{health & 7:03b}"
+        for value in (header, second, *(f"{word & 0xFFFFFF:024b}" for word in words)):
             p, q = stream[-2:]
-            parity = [
-                (prior + sum(data[i - 1] for i in positions)) % 2
-                for prior, positions in zip((p, q, p, q, q, p), _PARITY_POSITIONS, strict=True)
-            ]
-            stream.extend([bit ^ q for bit in data] + parity)
+            stream.extend(_rtcm_word(list(map(int, value)), p, q))
     return np.array(stream, dtype=np.uint8)
 
 
