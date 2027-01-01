@@ -452,7 +452,10 @@ class Examiner:
         minimum = survey.minimum_samples(meta.rate_hz)
         rows: list[Observed] = []
         skipped = 0
-        for first, stop in zip([0, *cuts], [*cuts, meta.samples], strict=True):
+        sections = list(zip([0, *cuts], [*cuts, meta.samples], strict=True))
+        # Keep the extra Inmarsat-C search budget once per recording, not once per gap.
+        longest_start, _ = max(sections, key=lambda interval: interval[1] - interval[0])
+        for first, stop in sections:
             if stop - first < minimum or time.monotonic() > self.deadline:
                 skipped += 1
                 continue
@@ -463,7 +466,7 @@ class Examiner:
             part.context = replace(
                 self.context, seconds=part.reader.meta.seconds, packet_trials=PacketTrials()
             )
-            result = part._run()
+            result = part._run(recover_inmarsat=first == longest_start)
             share = (stop - first) / meta.samples
             for row in result.observations:
                 if row.named.type != "overload":
@@ -492,7 +495,7 @@ class Examiner:
             skipped_runs=skipped,
         )
 
-    def _run(self) -> Analysis:
+    def _run(self, *, recover_inmarsat: bool = True) -> Analysis:
         began = time.monotonic()
         self.step("survey")
         with diagnostics.phase("transform"):
@@ -617,6 +620,8 @@ class Examiner:
             )
         if neighbours:
             observations = _split_voice(observations, neighbours, self.plan, self.taxonomy)
+        if recover_inmarsat:
+            self._recover_inmarsat(made, observations)
         return Analysis(
             code_version=__version__,
             survey_version=survey.VERSION,
@@ -628,6 +633,40 @@ class Examiner:
             observations=tuple(observations),
             errors=tuple(sorted(self.errors)),
         )
+
+    def _recover_inmarsat(self, made: Survey, observations: list[Observed]) -> None:
+        """Add independently measured carriers without changing the other readers' inputs."""
+        if time.monotonic() > self.deadline:
+            return
+        detector = next((d for d in self.detectors if d.name == "inmarsat-c"), None)
+        if detector is None:
+            return
+        known = tuple(
+            o.candidate for o in observations if o.named.type == detector.name and not o.inside
+        )
+        reported = time.monotonic()
+
+        def checkpoint() -> bool:
+            nonlocal reported
+            now = time.monotonic()
+            if now >= self.deadline:
+                return False
+            if now - reported >= 1:
+                self.step(f"detector:{detector.name}")
+                reported = now
+            return True
+
+        subject = SliceSubject(made, known, self.reader, checkpoint=checkpoint)
+        number = max((o.candidate.id for o in observations), default=-1) + 1
+        for finding in self.ask(detector, subject):
+            item = finding.evidence
+            if item is None or item.candidate is None:
+                continue
+            candidate = replace(item.candidate, id=number)
+            own = (replace(finding, evidence=replace(item, candidate=candidate)),)
+            named = from_findings(candidate, None, own, self.plan, self.taxonomy)
+            observations.append(Observed(candidate, named, None, own, True))
+            number += 1
 
     def _is_tooth(self, c: Candidate, type_id: str, combs: list[Candidate]) -> bool:
         if self.taxonomy[type_id].kind != "interference":

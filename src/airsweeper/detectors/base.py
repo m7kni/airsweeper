@@ -5,7 +5,7 @@ from __future__ import annotations
 import resource
 import subprocess
 import tempfile
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -109,10 +109,18 @@ def _slice_taps(rate: int, width_hz: float) -> NDArray[np.float32]:
 class SliceSubject:
     """The whole slice, for detectors of wide signals and of patterns across many candidates."""
 
-    def __init__(self, survey: Survey, candidates: tuple[Candidate, ...], reader: Reader) -> None:
+    def __init__(
+        self,
+        survey: Survey,
+        candidates: tuple[Candidate, ...],
+        reader: Reader,
+        *,
+        checkpoint: Callable[[], bool] = lambda: True,
+    ) -> None:
         self.survey = survey
         self.candidates = candidates
         self._reader = reader
+        self.checkpoint = checkpoint
 
     def read(self, start_s: float, seconds: float) -> NDArray[np.complex64]:
         rate = self.survey.rate_hz

@@ -13,17 +13,19 @@ repair. Second generation uses the private reader's metadata-only path. Neither 
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import math
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from functools import cache
 from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import fft, ndimage
+from scipy import fft, ndimage, stats
 
 from airsweeper.channel import Channel
-from airsweeper.detectors.base import Context
-from airsweeper.model import Candidate, Certainty, Evidence, Fact, score_count, score_db
+from airsweeper.detectors.base import Context, SliceSubject
+from airsweeper.model import Candidate, Certainty, Evidence, Fact, Span, score_count, score_db
+from airsweeper.stream_bank import Bank, Cut
 
 
 def _longest(channel: Channel, seconds: float) -> NDArray[np.complex64]:
@@ -116,7 +118,7 @@ class InmarsatC:
     """BPSK at 1,200 symbols/s with the unique word spread over the frame, two symbols in every 162."""
 
     name = "inmarsat-c"
-    version = 1
+    version = 3
     scope: Literal["channel"] = "channel"
     types = ("inmarsat-c",)
     needs: tuple[str, ...] = ()
@@ -131,56 +133,266 @@ class InmarsatC:
     ROW = 162
     ROWS_NEEDED = 23  # 46 symbols, nine tenths right, at 20,736 places: once in 100,000 recordings
     SHARE = 0.9
+    SEARCH_ROWS = 64
+    SEARCH_SECONDS = 14.0
+    SEARCH_FALSE_LIMIT = 2e-6
+    RASTER_HZ = 5_000
+    RASTER_OFFSET_HZ = 900
+    INTERSTITIAL_HZ = RASTER_HZ // 2
+    INTERSTITIAL_OFFSET_HZ = INTERSTITIAL_HZ - RASTER_OFFSET_HZ + 20
+    OCCUPIED_HALF_HZ = 1_000
+    TILE_HZ = 1_600_000
+    TILE_RATE = 2_000_000
+    TILES_PER_PASS = 2  # up to 448 MB of retained complex64 samples before FFT scratch
 
     def wants(self, candidate: Candidate) -> bool:
         inside = self.BAND_HZ[0] <= candidate.centre_hz <= self.BAND_HZ[1]
         return inside and candidate.width_hz <= 8_000 and candidate.duty > 0.05
 
-    def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
-        iq = _longest(subject, 18.0)
-        size = iq.size
-        seconds = size / subject.rate_hz
-        if seconds * self.SYMBOLS < self.ROW * (self.ROWS_NEEDED + 1):
+    def examine(self, subject: Channel | SliceSubject, context: Context) -> Iterable[Evidence]:
+        if isinstance(subject, SliceSubject):
+            yield from self._recover(subject, context.seconds)
             return
+        measured = self._symbols(subject)
+        if measured is None:
+            return
+        soft, _ = measured
+        rows = soft.size // self.ROW
+        grid = np.sign(soft[: rows * self.ROW].reshape(rows, self.ROW))
+        grid = grid + np.roll(grid, -1, axis=1)  # each bit of the word is sent twice
+        share = self._agreement(grid[:, :-1], 2)
+        if rows >= self.ROWS_NEEDED and share >= self.SHARE:
+            yield self._evidence(share, round(2 * rows * share), 2 * self.ROWS_NEEDED)
+
+    def _symbols(self, channel: Channel) -> tuple[NDArray[np.float64], float] | None:
+        iq = _longest(channel, 18.0)
+        seconds = iq.size / channel.rate_hz
+        if seconds * self.SYMBOLS < self.ROW * (self.ROWS_NEEDED + 1):
+            return None
         spectrum = fft.fft(iq)
-        rate = self.SYMBOLS * self.SPS
-        points = round(seconds * rate)
-        rate = points / seconds
+        points = round(seconds * self.SYMBOLS * self.SPS)
         half = points // 2
         part = np.zeros(points, np.complex64)
         part[:half] = spectrum[:half]
         part[-half:] = spectrum[-half:]
         base = fft.ifft(part)
-        # squaring removes the data; the line it leaves is at twice the offset
-        squared = np.abs(fft.fft(base**2)) ** 2
-        reach = round(4_000 * seconds)
-        near = np.concatenate([squared[-reach:], squared[: reach + 1]])
+        offset = self._carrier(base, seconds, 2_000)
+        if offset is None:
+            return None
+        return self._soft_symbols(base, seconds, offset, self.SPS), offset
+
+    @staticmethod
+    def _carrier(base: NDArray[np.complex64], seconds: float, reach_hz: int) -> float | None:
+        # Squaring removes BPSK data. This tests line concentration, not received strength.
+        squared = fft.fft(base**2, overwrite_x=True)
+        reach = round(2 * reach_hz * seconds)
+        near = np.abs(np.concatenate([squared[-reach:], squared[: reach + 1]])) ** 2
         top = int(np.argmax(near))
-        if near[top] < 40 * np.median(near):
-            return
-        base = _shift(base, (top - reach) / seconds / 2, rate)
-        base = np.convolve(base, _pulse(self.SPS, 0.6, 8), mode="same")
+        if near[top] <= 40 * np.median(near):
+            return None
+        return (top - reach) / (2 * seconds)
+
+    def _soft_symbols(
+        self, base: NDArray[np.complex64], seconds: float, offset: float, sps: int
+    ) -> NDArray[np.float64]:
+        points = base.size
+        rate = points / seconds
+        shifted = _shift(base, offset, rate)
+        filtered = np.convolve(shifted, _pulse(sps, 0.6, 8), mode="same")
         phase = -np.angle(
-            np.sum(np.abs(base) ** 2 * np.exp(-2j * np.pi * np.arange(points) / self.SPS))
+            np.sum(np.abs(filtered) ** 2 * np.exp(-2j * np.pi * np.arange(points) / sps))
         )
-        first = (phase / (2 * np.pi) * self.SPS) % self.SPS
-        symbols = base[np.rint(np.arange(first, points - 1, rate / self.SYMBOLS)).astype(int)]
-        soft = self._straighten(symbols)
-        rows = soft.size // self.ROW
+        first = (phase / (2 * np.pi) * sps) % sps
+        symbols = filtered[np.rint(np.arange(first, points - 1, rate / self.SYMBOLS)).astype(int)]
+        return self._straighten(symbols)
+
+    @staticmethod
+    def _agreement(grid: NDArray, weight: int = 1) -> float:
         word = np.array([(STD_C_WORD >> (63 - i)) & 1 for i in range(64)]) * 2 - 1
-        grid = np.sign(soft[: rows * self.ROW].reshape(rows, self.ROW))
-        grid = grid + np.roll(grid, -1, axis=1)  # each bit of the word is sent twice
-        shifts = np.stack([word[(np.arange(rows) + s) % 64] for s in range(64)])
-        match = np.abs(shifts @ grid[:, :-1]) / (2 * rows)  # 1 when every symbol agrees
-        share = float(0.5 + 0.5 * match.max())
-        if rows < self.ROWS_NEEDED or share < self.SHARE:
-            return
-        yield Evidence(
-            "inmarsat-c",
+        rows = np.arange(grid.shape[0])
+        shifts = word[(np.arange(64)[:, None] + rows) % 64]
+        match = np.abs(shifts @ grid).max() / (weight * rows.size)
+        return float(0.5 + 0.5 * match)
+
+    def _evidence(
+        self, share: float, count: int, needed: int, target: Candidate | None = None
+    ) -> Evidence:
+        return Evidence(
+            self.name,
             Certainty.MEASURED,
-            score_count(round(2 * rows * share), 2 * self.ROWS_NEEDED),
+            score_count(count, needed),
             {"rate": self.SYMBOLS, "word_match": round(100 * share, 1), "carries": "data"},
+            candidate=target,
         )
+
+    def _spectra(
+        self, subject: SliceSubject, tunings: Sequence[int], start: float, seconds: float
+    ) -> Iterator[tuple[NDArray[np.complex64], int, int, Sequence[int]]]:
+        centre, rate = subject.survey.centre_hz, subject.survey.rate_hz
+        if rate <= self.TILE_RATE:
+            # One input transform for all the narrow cuts, not one per tuning.
+            yield fft.fft(subject.read(start, seconds), overwrite_x=True), centre, rate, tunings
+            return
+        if rate % 1000 or rate > 50_000_000:
+            return  # The wide overlap-save bank uses an integer millisecond grid.
+
+        # Keep the long transforms small on a wide capture. Each pass shares its short
+        # input transforms across adjacent tiles, then each tile shares one long FFT.
+        count = round(seconds * rate)
+
+        def chunks() -> Iterator[NDArray[np.complex64]]:
+            for at in range(0, count, 1 << 20):
+                if not subject.checkpoint():
+                    return
+                yield subject.read(start + at / rate, min(count - at, 1 << 20) / rate)
+
+        per_tile = self.TILE_HZ // self.INTERSTITIAL_HZ
+        tiles = [tunings[i : i + per_tile] for i in range(0, len(tunings), per_tile)]
+        for first in range(0, len(tiles), self.TILES_PER_PASS):
+            group = tiles[first : first + self.TILES_PER_PASS]
+            centres = [(steps[0] + steps[-1]) // 2 for steps in group]
+            cuts = [
+                Cut(
+                    hz - centre,
+                    min(steps[-1] - steps[0] + 6_000, rate - 2 * abs(hz - centre)),
+                    self.TILE_RATE,
+                )
+                for hz, steps in zip(centres, group, strict=True)
+            ]
+            bank = Bank(rate, cuts)
+            iq = np.empty((len(cuts), round(seconds * self.TILE_RATE)), np.complex64)
+            stop = 0
+            for batch in bank.stream(chunks()):
+                stop = batch.first + batch.iq.shape[1]
+                iq[list(batch.rows), batch.first : stop] = batch.iq
+            if not subject.checkpoint() or stop != iq.shape[1]:
+                return
+            for row, hz, steps in zip(iq, centres, group, strict=True):
+                yield fft.fft(row, overwrite_x=True), hz, self.TILE_RATE, steps
+            del row, iq
+
+    def _recover(self, subject: SliceSubject, duration: float) -> Iterable[Evidence]:
+        seconds = min(duration, self.SEARCH_SECONDS)
+        if seconds * self.SYMBOLS < self.ROW * (self.SEARCH_ROWS + 1):
+            return
+        survey = subject.survey
+        edge_low = survey.centre_hz - survey.usable_hz / 2
+        edge_high = survey.centre_hz + survey.usable_hz / 2
+        half = self.OCCUPIED_HALF_HZ
+        low = max(self.BAND_HZ[0], math.ceil(edge_low + half))
+        high = min(self.BAND_HZ[1], math.floor(edge_high - half))
+        if low > high:
+            return
+        step = self.INTERSTITIAL_HZ
+        tunings = list(range(-(-low // step) * step, high + 1, step))
+        # A usable-band edge need not line up with the raster. Close any gap left
+        # by the first or last grid step without tuning outside the usable band.
+        if not tunings or tunings[0] - low > self._reach(tunings[0]):
+            tunings.insert(0, low)
+        if high - tunings[-1] > self._reach(tunings[-1]):
+            tunings.append(high)
+        if duration <= seconds:
+            starts = (0.0,)
+        elif duration < 3 * seconds:
+            starts = (0.0, duration - seconds)
+        else:
+            # Check the end before spending the remaining deadline on the middle.
+            starts = (0.0, duration - seconds, (duration - seconds) / 2)
+        # Charge every core and interstitial tuning, even if it yields no carrier
+        # estimate, and every window, whether overlapping or not. One carrier estimate
+        # per cut feeds the word test. The union bound does not require independent cuts.
+        trials = (
+            2 * self.ROW * 64 * len(tunings) * len(starts)
+        )  # polarity, timing, shift, tune, window
+        seen = [c.centre_hz for c in subject.candidates]
+        for start in starts:
+            if not subject.checkpoint():
+                return
+            for spectrum, centre, rate, steps in self._spectra(subject, tunings, start, seconds):
+                for hz in steps:
+                    if not subject.checkpoint():
+                        return
+                    found = self._search_cut(
+                        spectrum, centre, rate, hz, (edge_low, edge_high), trials
+                    )
+                    if found is None:
+                        continue
+                    carrier, share, matches = found
+                    if not low <= carrier <= high or any(abs(x - carrier) <= half for x in seen):
+                        continue
+                    seen.append(carrier)
+                    left, right = carrier - half, carrier + half
+                    # Use the reported band, not the wider cut used to find the carrier.
+                    # The input FFT is unscaled; Parseval gives mean power by dividing by N².
+                    bins_per_hz = spectrum.size / rate
+                    bins = np.arange(
+                        math.ceil((left - centre) * bins_per_hz),
+                        math.ceil((right - centre) * bins_per_hz),
+                    )
+                    band = spectrum[bins % spectrum.size]
+                    power = float(np.vdot(band, band).real) / spectrum.size**2
+                    density = survey.noise_density(left, right)
+                    noise = max(1e-20, density * (right - left))
+                    target = Candidate(
+                        -1,
+                        left,
+                        right,
+                        carrier,
+                        10 * math.log10(max(1e-3, power / noise - 1)),
+                        10 * math.log10(max(1e-20, power)),
+                        min(1.0, seconds / survey.seconds),
+                        (Span(start, start + seconds),),
+                        origin="detector",
+                    )
+                    yield self._evidence(share, matches, self.SEARCH_ROWS, target)
+                del spectrum
+
+    def _reach(self, hz: int) -> int:
+        return self.INTERSTITIAL_OFFSET_HZ if hz % self.RASTER_HZ else self.RASTER_OFFSET_HZ
+
+    def _search_cut(
+        self,
+        spectrum: NDArray[np.complex64],
+        centre: int,
+        rate: int,
+        hz: int,
+        edges: tuple[float, float],
+        trials: int,
+    ) -> tuple[int, float, int] | None:
+        # The interstitial steps preserve discovery away from the public 5 kHz grid.
+        # A core step keeps its own narrower frequency search clear of those neighbours.
+        reach = self._reach(hz)
+        sps = 4 if reach == self.RASTER_OFFSET_HZ else 6
+        seconds = spectrum.size / rate
+        tune = round((hz - centre) * seconds)
+        tuned = centre + tune / seconds
+        width = reach + self.OCCUPIED_HALF_HZ
+        low = math.ceil(max(-width, edges[0] - tuned) * seconds)
+        high = math.floor(min(width, edges[1] - tuned) * seconds) + 1
+        points = round(seconds * sps * self.SYMBOLS)
+        part = np.zeros(points, np.complex64)
+        # Each half is contiguous except where it crosses the input FFT's DC bin.
+        for start, out in ((tune, part[:high]), (tune + low, part[points + low :])):
+            at = start % spectrum.size
+            take = min(out.size, spectrum.size - at)
+            out[:take] = spectrum[at : at + take]
+            out[take:] = spectrum[: out.size - take]
+        base = fft.ifft(part, overwrite_x=True)
+        offset = self._carrier(base, seconds, reach)
+        if offset is None:
+            return None
+        soft = self._soft_symbols(base, seconds, offset, sps)
+        rows = (soft.size - 1) // self.ROW
+        if rows < self.SEARCH_ROWS:
+            return None
+        # Count a pair as one symmetric noise vote, not two. The cut length sets
+        # how many votes can disagree without raising the recording's false limit.
+        pairs = soft[: rows * self.ROW] + soft[1 : rows * self.ROW + 1]
+        share = self._agreement(np.sign(pairs.reshape(rows, self.ROW)))
+        matches = int(share * rows + 1e-9)
+        if stats.binom.sf(matches - 1, rows, 0.5) * trials > self.SEARCH_FALSE_LIMIT:
+            return None
+        return round(tuned + offset), share, matches
 
     @staticmethod
     def _straighten(symbols: NDArray) -> NDArray[np.float64]:
