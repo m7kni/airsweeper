@@ -233,6 +233,7 @@ _SCOPED_INPUTS = frozenset(
         "listen_acars.py",
         "listen_acars_apps.py",
         "listen_aero.py",
+        "listen_ais.py",
         "listen_amateur.py",
         "listen_announcement.py",
         "listen_aprs.py",
@@ -508,6 +509,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "detectors/sensors.py": ("data/rtl_433.toml",),
         "listen_sigfox.py": ("detectors/srd.py",),
         "listen_acars.py": ("detectors/aviation.py", "listen_acars_apps.py"),
+        "listen_ais.py": ("detectors/hdlc.py",),
         "listen_dsc.py": ("detectors/dsc.py",),
         "listen_modes.py": ("detectors/modes.py",),
         "listen_uat.py": ("detectors/aviation.py", "detectors/reed_solomon.py"),
@@ -706,6 +708,10 @@ def reader_minimum_rate(name: str, original_rate: int) -> int:
     """The rate needed by the reader in addition to its requested passband."""
     if name in {"packet-dme", "gen2-query"}:
         return 2_000_000
+    if name == "packet-ais":
+        from airsweeper.listen_ais import MIN_RATE
+
+        return MIN_RATE
     if name == "packet-ramses2":
         # Resampling inside the reader cannot recover detail lost when cutting the clip.
         return min(250_000, original_rate)

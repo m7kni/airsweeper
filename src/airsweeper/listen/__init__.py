@@ -786,7 +786,7 @@ def decode_channel(
                 positions.append(_packet_position(row, "aprs", report))
                 continue
             if (
-                mode in ("acars", "dsc-vhf", "dsc-mf")
+                mode in ("acars", "ais", "dsc-vhf", "dsc-mf")
                 and check
                 and fields.get("position_format") == mode
             ):

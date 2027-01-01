@@ -219,6 +219,12 @@ MODE_NOTES = {
         "Packet fields and correction counts",
         SYNTH,
     ),
+    "ais": Detail(
+        "Marine AIS",
+        "Built-in 9600-baud GMSK, AIS training and HDLC frame check",
+        "Checked positions, vessel and voyage fields, safety text and payload bytes",
+        SYNTH,
+    ),
     "acars": Detail(
         "ACARS aviation data",
         "Built-in AM demodulation, block parity and check sequence",
