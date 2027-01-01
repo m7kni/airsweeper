@@ -68,6 +68,51 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     matches(page, decoded)
     expect(scope("Calls and Messages")).to_have_attribute("aria-pressed", "true")
 
+    # Older viewers could save an entirely empty search, without a sort or a scope.
+    response = page.request.post(
+        f"{viewer.url}api/v1/edits/saved-searches",
+        headers={"Origin": viewer.url.rstrip("/")},
+        data={"name": "Example legacy view", "filters": {}, "sort": None},
+    )
+    assert response.ok
+    saved = response.json()["saved"]
+    assert saved["filters"] == {} and saved["sort"] is None
+    ordinary = stored(viewer, "e.kind<>'frame'")
+    bare, newest = viewer.url + "#/search", viewer.url + "#/search?sort=newest"
+    page.keyboard.press("ControlOrMeta+k")
+    legacy = page.get_by_role("dialog", name="Command palette").get_by_role(
+        "link", name="View: Example legacy view"
+    )
+    activate(legacy)
+    expect(page, "An empty saved view must not open bare Search").to_have_url(newest)
+    matches(page, ordinary)
+    page.go_back()
+    expect(page).to_have_url(bare)
+    matches(page, decoded)
+
+    tags_url = "#/tags?tab=saved"
+    visit(page, viewer, tags_url)
+    legacy = page.get_by_role("link", name="Example legacy view", exact=True)
+    bookmark = legacy.get_attribute("href")
+    assert bookmark and parse_qs(urlsplit(bookmark).fragment.partition("?")[2])["saved"] == [
+        saved["id"]
+    ]
+    activate(legacy)
+    expect(page).to_have_url(newest)
+    matches(page, ordinary)
+    page.go_back()
+    expect(page).to_have_url(viewer.url + tags_url)
+    expect(legacy).to_be_visible()
+    page.go_forward()
+    expect(page).to_have_url(newest)
+    matches(page, ordinary)
+    visit(page, viewer, bookmark)
+    expect(page).to_have_url(newest)
+    page.reload()
+    matches(page, ordinary)
+    visit(page, viewer)
+    matches(page, decoded)
+
     choose("Unknown signals", unknown)
     page.reload()
     matches(page, unknown)
