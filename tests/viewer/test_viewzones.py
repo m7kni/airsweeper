@@ -7,6 +7,7 @@ from tests.viewer.test_day import publish, read
 from tests.viewer.test_edits import World, world
 from tests.viewer.test_refresh import load
 
+pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
 RADIO = "dmr-radio::EX-Clock"
 SUMMER = "2025-07-07"
