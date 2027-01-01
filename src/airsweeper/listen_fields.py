@@ -233,7 +233,9 @@ def packets_with_checks(iq, rate, mode, *, owned=None, partials=False, eep_conte
 
 def _visible(mode, rows):
     for delay, check, item in rows:
-        if item.get("encrypted") or item.get("protected"):
+        if (item.get("encrypted") or item.get("protected")) and not (
+            item.get("header_only") and check
+        ):
             continue
         if "partial_decode" in item:
             if check is not None:

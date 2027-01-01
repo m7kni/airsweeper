@@ -348,7 +348,10 @@ def test_zwave_clear_commands_routed_and_security_header_only():
         assert check and row["command_class"] == cc and row["encrypted"] is True
         assert row["header_only"] is True and not row.get("frame_hex")
         assert not {"body_hex", "parameters_hex", "payload_hex"} & row.keys()
-        assert not list(listen_fields.packets(wave, 400000, "zwave"))
+        [(_, vcheck, visible)] = list(listen_fields.packets(wave, 400000, "zwave"))
+        assert vcheck == check and visible["encrypted"] is True
+        assert not {"frame_hex", "body_hex", "parameters_hex", "payload_hex"} & visible.keys()
+        assert visible["parties"] == row["parties"]
 
 
 def test_zwave_security_commands_classified_before_redacting():
@@ -407,7 +410,51 @@ def test_zwave_security_commands_classified_before_redacting():
         {"scheme": "zwave", "value": "01020304/5", "role": "receiver"},
     ]
     assert row["home"] == "01020304" and row["source"] == 1 and row["destination"] == 5
-    assert not list(listen_fields.packets(wave, 400000, "zwave"))
+    [(_, vcheck, visible)] = list(listen_fields.packets(wave, 400000, "zwave"))
+    assert vcheck == "XOR-8" and visible["encrypted"] is True
+    assert not {"frame_hex", "body_hex", "parameters_hex", "payload_hex"} & visible.keys()
+    assert visible["parties"] == row["parties"]
+
+
+@pytest.mark.parametrize("payload", ([0x98, 0x81, 0xAA, 0xBB], [0x9F, 0x03, 0xCC, 0xDD]))
+def test_zwave_routed_encrypted_headers_survive_visibility(payload):
+    from types import SimpleNamespace
+
+    from airsweeper.harvest.events import packet_events
+
+    routing = [5, 0x00, 0x11, 9, *payload]
+    frame = [1, 2, 3, 4, 1, 0xC1, 0x07, 0, *routing]
+    frame[7] = len(frame) + 1
+    check_byte = 0xFF
+    for byte in frame:
+        check_byte ^= byte
+    frame.append(check_byte)
+    wave = np.pad(zwave_wave(frame), 4000)
+    packets = list(listen_fields.packets(wave, 400000, "zwave"))
+    with_checks, counts = listen_fields.packets_with_checks(wave, 400000, "zwave")
+    assert counts is None and list(with_checks) == packets
+    [(_, check, row)] = packets
+    assert check == "XOR-8"
+    assert row["encrypted"] is True and row["header_only"] is True
+    assert row["command_class"] == payload[0] and row["command"] == payload[1]
+    assert row["home"] == "01020304" and row["source"] == 1 and row["destination"] == 5
+    assert row["repeaters"] == [9] and row["hop"] == 1 and row["direction"] == "outbound"
+    assert row["parties"] == [
+        {"scheme": "zwave", "value": "01020304/1", "role": "sender"},
+        {"scheme": "zwave", "value": "01020304/5", "role": "receiver"},
+    ]
+    assert not {"frame_hex", "body_hex", "parameters_hex", "payload_hex"} & row.keys()
+
+    meta = SimpleNamespace(rate_hz=400000, start="2000-01-01T00:00:00Z")
+    channel = SimpleNamespace(
+        times=[SimpleNamespace(start=0)], candidate=SimpleNamespace(centre_hz=868_400_000)
+    )
+    ((kind, event),) = packet_events(meta, channel, "packet-zwave", True, packets)
+    assert kind == "messages" and event["passed"]
+    decoded = event["decoded"]
+    assert decoded["encrypted"] is True and decoded["header_only"] is True
+    assert decoded["parties"] == row["parties"] and decoded["repeaters"] == [9]
+    assert not {"frame_hex", "body_hex", "parameters_hex", "payload_hex"} & decoded.keys()
 
 
 def _ram_frame(opcode, payload, header=0x34):
@@ -683,6 +730,26 @@ def test_zwave_luminance_scale_selects_measurement_and_unit():
         assert row["measurements"] == [{"name": name, "unit": unit, "value": 50}]
         assert row[name] == 50
         persisted(row, "zwave")
+
+
+@pytest.mark.parametrize(
+    ("sensor_type", "name", "unit"),
+    [
+        (26, "seismic_magnitude", "1"),
+        (27, "ultraviolet", "1"),
+        (30, "loudness", "dB"),
+        (35, "pm25", "µg/m³"),
+    ],
+)
+def test_zwave_sensor_multilevel_wire_type_names(sensor_type, name, unit):
+    body = [0x31, 0x05, sensor_type, 0x01, 0x32]
+    frame = srd.zwave_frame([1, 2, 3, 4], 1, body, "R2")
+    wave = np.pad(zwave_wave(frame), 4000)
+    [(_, check, row)] = list(listen_home.read(wave, 400000, "zwave"))
+    assert check == "XOR-8" and row["sensor_type"] == sensor_type
+    assert row["sensor_type_name"] == name and row[name] == 50
+    assert row["measurements"] == [{"name": name, "unit": unit, "value": 50}]
+    persisted(row, "zwave")
 
 
 def _knx_wave(tail):

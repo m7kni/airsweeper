@@ -697,35 +697,74 @@ def packet_events(meta, channel, decoder, retain, raw, *, identities=None) -> li
                 output.append(("messages", marked))
             continue
         if decoded.get("encrypted") or decoded.get("protected"):
-            if mode != "dmr" or not check:
+            if mode == "dmr" and check:
+                decoded = {
+                    k: decoded[k]
+                    for k in (
+                        "protected",
+                        "type",
+                        "slot_type",
+                        "slot",
+                        "colour",
+                        "level_db",
+                        "width_hz",
+                        "crc",
+                        # Who sent an encrypted message, to whom and how much. Never its content.
+                        "source",
+                        "destination",
+                        "group",
+                        "sap",
+                        "extended_sap",
+                        "packet_format",
+                        "manufacturer",
+                        "algorithm",
+                        "key_id",
+                        "blocks",
+                        "sequence",
+                        "payload_state",
+                    )
+                    if k in decoded
+                }
+            elif mode == "zwave" and decoded.get("header_only") and check:
+                # Keep the clear Z-Wave routing and security outer header, never ciphertext.
+                decoded = {
+                    k: decoded[k]
+                    for k in (
+                        "layout",
+                        "variant",
+                        "symbol_rate",
+                        "home",
+                        "source",
+                        "flags",
+                        "destination",
+                        "frame_type",
+                        "routed",
+                        "ack_requested",
+                        "low_power",
+                        "sequence",
+                        "length",
+                        "parties",
+                        "direction",
+                        "routed_ack",
+                        "routed_error",
+                        "hop",
+                        "repeaters",
+                        "failed_hop",
+                        "speed_modified",
+                        "routing_extension_type",
+                        "destination_wakeup",
+                        "repeater_rssi_raw",
+                        "repeater_rssi",
+                        "command_class",
+                        "command",
+                        "encrypted",
+                        "header_only",
+                        "body_encrypted",
+                    )
+                    if k in decoded
+                }
+            else:
                 continue
-            decoded = {
-                k: decoded[k]
-                for k in (
-                    "protected",
-                    "type",
-                    "slot_type",
-                    "slot",
-                    "colour",
-                    "level_db",
-                    "width_hz",
-                    "crc",
-                    # Who sent an encrypted message, to whom and how much. Never its content.
-                    "source",
-                    "destination",
-                    "group",
-                    "sap",
-                    "extended_sap",
-                    "packet_format",
-                    "manufacturer",
-                    "algorithm",
-                    "key_id",
-                    "blocks",
-                    "sequence",
-                    "payload_state",
-                )
-                if k in decoded
-            }
         if decoded.get("certainty") == "measured" and not check:
             item.update(
                 timing="measurement",
