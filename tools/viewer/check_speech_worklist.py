@@ -188,7 +188,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
         "word search", ignore_case=True
     )
     assert shown(page) == []
-    expect(page.get_by_role("searchbox", name="Search the calls")).to_be_disabled()
+    expect(page.get_by_role("combobox", name="Search the calls", exact=True)).to_be_disabled()
 
 
 def check(page: Page, viewer: Viewer) -> None:
