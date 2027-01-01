@@ -62,6 +62,9 @@ separate `listen` content setting. DAB harvest reads only the Fast Information C
 GSM harvest reads only Synchronisation and System Information Type 3 broadcasts, never
 subscriber or traffic data. A checked broadcast observation and a declared passband use
 distinct event indices so the search copy cannot attribute a passing check to a declaration.
+For one tuning, `metadata-rds` takes precedence over `metadata-wfm` and the legacy
+`broadcast-fm` detector. The other readers do not repeat its RDS examination or save
+another checked observation.
 An observation keeps the recording path, absolute sample offset and available measurements even
 after a reader recognises it. This allows another reader to replay that interval. A successful
 pass can replace the results of its decoder on one frequency and half-open sample interval.

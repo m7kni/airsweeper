@@ -12,6 +12,7 @@ from airsweeper import cli
 from airsweeper.detectors.base import Context
 from airsweeper.detectors.broadcast import metadata
 from airsweeper.harvest import broadcast as reader
+from airsweeper.harvest.readers import selection
 from airsweeper.harvest.stream import Tuning, windows
 from airsweeper.synth import dab_metadata
 from airsweeper.synth.gsm_broadcast import gsm_si3
@@ -83,6 +84,16 @@ def test_dab_broadcast_reader(tmp_path, monkeypatch):
     received = _read(tmp_path, iq, rate, 200_000_000, 1_650_000, "metadata-dab")
     ((kind, fields),) = received.observations
     assert kind == "observations" and fields["passed"] is True
+    _checked_dab(fields)
+
+
+def test_dab_arriving_late_in_a_window(tmp_path, monkeypatch):
+    iq, rate = _dab_signal(monkeypatch)
+    leading = 6 * rate // 5
+    late = np.r_[np.zeros(leading, np.complex64), iq]
+    received = _read(tmp_path, late, rate, 200_000_000, 1_650_000, "metadata-dab")
+    ((kind, fields),) = received.observations
+    assert kind == "observations" and fields["sample_offset"] >= leading
     _checked_dab(fields)
 
 
@@ -165,6 +176,11 @@ def test_broadcast_does_not_certify_noise_or_damage(tmp_path, monkeypatch, name,
     if noise:
         iq = (rng.standard_normal(iq.size) + 1j * rng.standard_normal(iq.size)).astype(np.complex64)
     assert not _read(tmp_path, iq, rate, centre, width, name).observations
+
+
+def test_gsm_r_scan_selection_includes_the_public_reader():
+    assert "metadata-gsm" in selection(detectors_only=False)["gsm-r"]
+    assert "metadata-gsm" not in selection(detectors_only=True)["gsm-r"]
 
 
 def test_gsm_without_checked_sch_cannot_report_si3(tmp_path):

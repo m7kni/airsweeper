@@ -14,7 +14,9 @@ from airsweeper.sigmf import Meta
 
 from . import events
 
-READERS = frozenset({"metadata-wfm", "metadata-rds", "metadata-dab", "metadata-gsm"})
+# Prefer the RDS-specific reader when a plan asks for both FM aliases.
+FM_READERS = ("metadata-rds", "metadata-wfm")
+READERS = frozenset((*FM_READERS, "metadata-dab", "metadata-gsm"))
 RDS_CHECK = "RDS block checks and offset sequence"
 DAB_CHECK = "DAB FIB CRC"
 GSM_CHECK = "GSM SCH parity and SI3 Fire code"
@@ -42,22 +44,23 @@ def _checked(
     item = events.metadata(meta, channel, name, evidence)
     item[1].update(events.stamp(meta, channel, evidence.type, name, delay))
     # Declarations use index zero, including when they share the checked onset.
-    item[1].update(fields, event_index=1, passed=True, check=check)
+    item[1].update(fields, classification="checked", event_index=1, passed=True, check=check)
     return item
 
 
 def read(meta: Meta, channel: Channel, name: str, context: Context) -> Reading:
     """Return only checked public fields. The caller keeps the whole passband protected."""
     result = Reading()
-    if name in ("metadata-wfm", "metadata-rds"):
+    if name in FM_READERS:
         service: Service = {}
         counts = RdsChecks()
         for evidence in _FM.examine(
             channel, context, service=service, checks=counts, public_fields=True
         ):
             if evidence.type == "wfm":
-                if name == "metadata-wfm":
-                    result.found.append(evidence)
+                # The legacy detector may still report the measured pilot, but
+                # only the public metadata reader owns the checked RDS result.
+                result.found.append(evidence)
             elif evidence.certainty == Certainty.DECODED and (pi := service.get("pi")):
                 result.found.append(evidence)
                 fields = dict(service, blocks=evidence.facts["rds_blocks"])

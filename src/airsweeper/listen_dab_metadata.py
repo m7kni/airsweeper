@@ -134,8 +134,9 @@ def search_dab_broadcast(
     """Acquire Mode I from a centred wide channel, with a bounded FIC search."""
     if rate < 1_600_000:
         return None
-    # One second usually includes several copies of the public signalling.
-    probe = iq[:rate]
+    # Cover a whole harvest window, including its overlap, without accepting
+    # an unbounded station-command input here.
+    probe = iq[: 3 * rate]
     if probe.size * RATE < dab_fic.PREFIX * rate or not np.isfinite(probe).all():
         return None
     if rate != RATE:

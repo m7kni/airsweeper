@@ -44,6 +44,7 @@ from . import (
     amateur,
     amateur_policy,
     association,
+    broadcast,
     checkpoint,
     copies,
     events,
@@ -166,6 +167,7 @@ def keyring_input(name: str) -> bytes:
 # not silently narrow the set of readers affected by an unclassified change.
 _SCOPED_INPUTS = frozenset(
     {
+        "dab_fic.py",
         "data/packets/cc-50000.toml",
         "data/packets/cc-76800.toml",
         "data/packets/e9ca.toml",
@@ -208,7 +210,10 @@ _SCOPED_INPUTS = frozenset(
         "gen2.py",
         "growatt_link.py",
         "harvest/amateur_policy.py",
+        "harvest/broadcast.py",
         "harvest/mobile.py",
+        "listen_dab_metadata.py",
+        "listen_gsm_broadcast.py",
         "listen_lte_broadcast.py",
         "listen_nr_broadcast.py",
         "lte_search.py",
@@ -416,10 +421,13 @@ def _scoped_inputs(name: str) -> set[str]:
         # Both accept the LoRa APRS marker on the private sync word.
         "packet-lora": ("listen_aprs.py",),
         "packet-meshcore": ("listen_aprs.py",),
+        "broadcast-fm": ("harvest/broadcast.py",),
+        "metadata-dab": ("harvest/broadcast.py", "listen_dab_metadata.py"),
+        "metadata-gsm": ("harvest/broadcast.py", "listen_gsm_broadcast.py"),
         "metadata-lte": ("harvest/mobile.py", "station_search.py"),
         "metadata-nr": ("harvest/mobile.py", "nr_sib.py"),
-        "metadata-rds": ("detectors/broadcast.py",),
-        "metadata-wfm": ("detectors/broadcast.py",),
+        "metadata-rds": ("harvest/broadcast.py", "detectors/broadcast.py"),
+        "metadata-wfm": ("harvest/broadcast.py", "detectors/broadcast.py"),
         "observe": ("detectors/broadcast.py",),
         "packet-repeated-ppm": ("detectors/burst_formats.py", *ppm),
         "packet-fsk-30000": ("detectors/burst_formats.py", *length_fsk),
@@ -501,6 +509,7 @@ def _scoped_inputs(name: str) -> set[str]:
             "detectors/reed_solomon.py",
             "listen_acars.py",
         ),
+        "listen_dab_metadata.py": ("dab_fic.py",),
         "listen_packet.py": aprs,
         "detectors/calling.py": ("detectors/aviation.py",),
         "detectors/fast_pair.py": (
@@ -522,6 +531,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "detectors/trunking.py": ("detectors/fourfsk.py",),
         "detectors/sondes.py": ("detectors/hdlc.py",),
         "detectors/weak_modes.py": ("detectors/amateur.py", "detectors/ofdm.py"),
+        # The channel readers only borrow OFDM prefix helpers, not its DAB FIC path.
         "detectors/ofdm.py": ("dvbt.py",),
         "detectors/widechirp.py": ("detectors/lora.py",),
         "detectors/dsc.py": ("detectors/hdlc.py",),
@@ -1159,6 +1169,11 @@ def _scan(
                 errors[request] = "MissingTool"
                 continue
             by_tune.setdefault(request.tuning, []).append(request)
+        fm_owner = {
+            tune: next((name for name in broadcast.FM_READERS if name in names), None)
+            for tune, requests in by_tune.items()
+            if (names := {r.decoder for r in requests}).intersection(broadcast.FM_READERS)
+        }
         # Even if every tool is missing, the first pass owns the observer
         # and both recording digests. Drain it without running any filters.
         job.phase("load")
@@ -1373,8 +1388,11 @@ def _scan(
             metadata_only = False
             if work.retain and not restricted and active:
                 neighbours.hear(tune, channel, first)
+            fm = fm_owner.get(tune)
+            fm_reading = None
             for request in sorted(
-                by_tune[tune], key=lambda r: (not recogniser(r.decoder), r.decoder == "observe")
+                by_tune[tune],
+                key=lambda r: (not recogniser(r.decoder), r.decoder != fm, r.decoder == "observe"),
             ):
                 if request in errors:
                     continue
@@ -1394,6 +1412,42 @@ def _scan(
                     row.add(evidence)
                     row.restrictions.append((0, 2**63 - 1))
                     row.visits += 1
+                    name = request.decoder
+                    if name in broadcast.READERS and saved and saved.get("warm_up"):
+                        continue  # No broadcast reader needs context from an earlier window.
+                    if name in broadcast.READERS and (
+                        name not in broadcast.FM_READERS or name == fm
+                    ):
+                        before = time.monotonic()
+                        try:
+                            with job.reader(name):
+                                reading = broadcast.read(meta, channel, name, context)
+                            if name == fm:
+                                fm_reading = reading
+                            for item in reading.found:
+                                row.add(item)
+                            if reading.counts is not None:
+                                passed, failed = reading.counts
+                                row.checked_words += passed
+                                row.failures = (row.failures or 0) + failed
+                            row.frames += len(reading.observations)
+                            job.outcome(name, len(reading.observations))
+                            if work.retain:
+                                events.annotate(
+                                    reading.observations,
+                                    channel,
+                                    name,
+                                    build(name),
+                                    first,
+                                    stop,
+                                    meta.rate_hz,
+                                )
+                                row.output.extend(reading.observations)
+                        except Exception as exc:  # noqa: BLE001 - same isolation as other readers
+                            errors[request] = type(exc).__name__
+                            continue
+                        finally:
+                            timings[name] += time.monotonic() - before
                     if work.retain:
                         if request not in declarations:
                             item = events.metadata(meta, channel, request.decoder, evidence)
@@ -1559,10 +1613,18 @@ def _scan(
                             service: Service = {}
                             rds_checks = None
                             if isinstance(detector, BroadcastFm):
-                                rds_checks = RdsChecks()
-                                evidence_rows = detector.examine(
-                                    channel, context, service=service, checks=rds_checks
-                                )
+                                if fm is not None:
+                                    # The same examination already ran for the declared owner.
+                                    evidence_rows = (
+                                        item
+                                        for item in (fm_reading.found if fm_reading else ())
+                                        if item.type == "wfm"
+                                    )
+                                else:
+                                    rds_checks = RdsChecks()
+                                    evidence_rows = detector.examine(
+                                        channel, context, service=service, checks=rds_checks
+                                    )
                             else:
                                 evidence_rows = detector.examine(channel, context)
                             for item in evidence_rows:
@@ -1588,7 +1650,7 @@ def _scan(
                                             service,
                                             event_index=1,
                                             passed=True,
-                                            check="RDS block checks and offset sequence",
+                                            check=broadcast.RDS_CHECK,
                                             blocks=evidence.facts["rds_blocks"],
                                         )
                                     out.append(observation)
