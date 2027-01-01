@@ -18,11 +18,12 @@ from typing import Literal, Protocol
 import numpy as np
 from scipy import signal
 
-from airsweeper import decoder_process, decoder_programs, diagnostics
+from airsweeper import decoder_process, decoder_programs, diagnostics, dmr_keyring
 from airsweeper.listen import frames as speech
 from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.positions import Fix, checked
 from airsweeper.listen.sync import Transmission
+from airsweeper.listen_dmr_data import DMR_WEAK_ALGORITHMS
 
 # The speech worker uses these helpers here; reader tests instrument the execution boundary.
 launcher = decoder_process.launcher
@@ -61,6 +62,8 @@ class Call:
     voice_runs: tuple[tuple[int, int], ...] = ()  # observed DMR intervals on the channel clock
     reported_zero: bool = False  # a checked colour replaced the decoder's zero
     signalled: int | None = None  # first of the repeated headers before the voice
+    protection: str | None = None  # tier-two protection, never unknown-key encryption
+    key_source: str | None = None  # default or published key, when known
 
 
 class Decoder(Protocol):
@@ -345,6 +348,10 @@ def _length(path: Path) -> float:
 
 
 ENCRYPTED_EVENT = re.compile(r"(?:^|;)\s*ENC;")
+SCRAMBLER_EVENT = re.compile(r"\bScrambler Enc;", re.IGNORECASE)
+ALGORITHM = re.compile(r"\bALG: *([0-9A-Fa-f]+)")
+BP_LOG = re.compile(r"\b(?:Moto BP|Hytera BP|Basic Privacy)\b", re.IGNORECASE)
+BP_SLOT = re.compile(r"\b(?:Slot|SLOT|VCH) ([12])\b")
 EVENT_SLOT = re.compile(r";\s*Slot ([12]);\s*$")
 PAIR = re.compile(r"TGT[:=] *([^; ]+).*?SRC[:=] *([^; ]+)")
 CODE = re.compile(r"\b(CC|CAN|NAC|RAN): *([0-9A-F]+)")
@@ -363,7 +370,7 @@ class Dsd:
         return decoder_programs.dsd_program(mode)
 
     def command(self, mode: str, path: Path) -> list[str]:
-        return [
+        command = [
             self.program(mode),
             "-f" + FLAGS[mode],
             "-i",
@@ -377,6 +384,10 @@ class Dsd:
             "events",
             "-Z",
         ]
+        if mode == "dmr" and dmr_keyring.load().entries:
+            # Relax DMR RAS/CRC checks for non-default repeaters configured by the keyring.
+            command.append("-F")
+        return command
 
     def read(self, folder: Path, tx: Transmission) -> tuple[list[Call], list[Fix]]:
         log = re.sub(r"\x1b\[[0-9;]*m", "", (folder / "diagnostics").read_text(errors="replace"))
@@ -384,8 +395,16 @@ class Dsd:
         slots: dict[tuple[str, str], deque[int]] = defaultdict(deque)
         headers: dict[tuple[str, str], int] = defaultdict(int)
         encrypted = set()
+        weak: dict[tuple[tuple[str, str], int, str], str] = {}
         codes = {}
         dmr_events = defaultdict(set)
+        bp_slots = set()
+        slot_hint = None
+        for line in log.splitlines():
+            if bp_slot := BP_SLOT.search(line):
+                slot_hint = int(bp_slot[1])
+            if slot_hint is not None and BP_LOG.search(line):
+                bp_slots.add(slot_hint)
         for line in log.splitlines():
             if slot := SLOT.search(line):
                 pair = (_id(slot[3]), _id(slot[4]))
@@ -412,7 +431,22 @@ class Dsd:
                 elif label:
                     codes[pair] = label
                 if ENCRYPTED_EVENT.search(line):
-                    encrypted.add((pair, event_slot, label if tx.mode == "dmr" else ""))
+                    algorithm = ALGORITHM.search(line)
+                    alg = int(algorithm[1], 16) if algorithm else None
+                    protection = None
+                    if tx.mode == "dmr" and (
+                        alg in DMR_WEAK_ALGORITHMS
+                        or (alg is None and event_slot and event_slot in bp_slots)
+                    ):
+                        protection = "obfuscated"
+                    elif tx.mode in ("nxdn48", "nxdn96") and alg == 1:
+                        protection = "scrambled"
+                    if protection:
+                        weak[pair, event_slot, label if tx.mode == "dmr" else ""] = protection
+                    else:
+                        encrypted.add((pair, event_slot, label if tx.mode == "dmr" else ""))
+                elif SCRAMBLER_EVENT.search(line):
+                    weak[pair, event_slot, label if tx.mode == "dmr" else ""] = "scrambled"
         channel_slots = (
             {number for turns in slots.values() for number in turns} if tx.mode == "dmr" else set()
         )
@@ -459,6 +493,24 @@ class Dsd:
                     "elapsed" if sample != tx.onset else "onset",
                 )
             )
+        for (pair, event_slot, label), protection in sorted(weak.items()):
+            indices = wave_indices[pair]
+            number = event_slot
+            if tx.mode == "dmr":
+                possible = pair_slots.get(pair, set())
+                if not number and len(possible) == 1:
+                    number = next(iter(possible))
+                if not number and len(channel_slots) > 1:
+                    indices = []
+                else:
+                    indices = [
+                        i
+                        for i in indices
+                        if (not number or calls[i].slot == number)
+                        and (not label or calls[i].code == label)
+                    ]
+            for i in indices:
+                calls[i] = replace(calls[i], encrypted=False, protection=protection)
         for pair, event_slot, label in sorted(encrypted):
             # DSD events have no recording time. A repeated pair
             # cannot tell us which WAV the event belongs to.
@@ -483,7 +535,13 @@ class Dsd:
                 for i in indices:
                     if calls[i].wav is not None:
                         calls[i].wav.unlink()
-                    calls[i] = replace(calls[i], wav=None, encrypted=True)
+                    calls[i] = replace(
+                        calls[i],
+                        wav=None,
+                        encrypted=True,
+                        protection=None,
+                        key_source=None,
+                    )
                 continue
             calls.append(
                 Call(

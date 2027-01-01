@@ -31,6 +31,7 @@ class Stay(io.RawIOBase):
         self.ends = tuple(accumulate(lengths))
         self.pace: Pace | None = None  # None: this source cannot lose samples
         self.facts: dict[str, Any] = {}  # what the driver knows at the start, for each Capture
+        self._given: list[Capture] = []  # from a worker that writes the files itself
         self._stop = Event()
         self._whole = self._written = self._total = 0
         self._lost = 0
@@ -72,11 +73,22 @@ class Stay(io.RawIOBase):
     def stop(self) -> None:
         self._stop.set()
 
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
+    def relay(self, capture: Capture) -> None:
+        """Take the next finished file from a worker process that runs a stay over the same paths."""
+        self._given.append(capture)
+
     def over(self) -> bool:
         """Whether a driver that waits for samples should give up."""
         return self._stop.is_set() or time.monotonic() - self._heard > QUIET_S
 
-    def _ready(self, number: int, job: Future[Capture]) -> bool:
+    def _ready(self, number: int, job: Future[Any]) -> bool:
+        if number < len(self._given):
+            # The worker has judged it. Wait for the last reply: it says that reception ended well.
+            return number + 1 < len(self.paths) or (job.done() and job.exception() is None)
         if self._whole <= number:
             return False
         if job.done() and job.exception() is None:
@@ -86,7 +98,7 @@ class Stay(io.RawIOBase):
         kept = self.pace.kept if self.pace else self._total // self.unit
         return kept >= self.ends[number] + round(LOOK_S * self.rate_hz)
 
-    def captures(self, job: Future[Capture]) -> Iterator[Capture]:
+    def captures(self, job: Future[Any]) -> Iterator[Capture]:
         """Each file as soon as it is whole and its losses are known, in order."""
         for number in range(len(self.paths)):
             while not self._ready(number, job):
@@ -97,8 +109,12 @@ class Stay(io.RawIOBase):
             yield self._capture(number)
 
     def _capture(self, number: int) -> Capture:
+        if number < len(self._given):
+            return self._given[number]
         begin, end = (self.ends[number - 1] if number else 0), self.ends[number]
         dropped, gaps = self.pace.between(begin, end) if self.pace else (0, ())
+        if gaps and dropped is None:
+            dropped = sum(count for _, count in gaps)
         began = self.pace.started if self.pace and self.pace.started else self._clock
         offset = begin + self._lost
         self._lost += max(dropped or 0, sum(count for _, count in gaps))

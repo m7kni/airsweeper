@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TextIO
 
 from airsweeper import listen_pages
-from airsweeper.listen_metadata import names_radio, normalise, same_dmr_report
+from airsweeper.listen_metadata import names_radio, normalise, same_dmr_report, weak_protection
 
 
 def _stamp(value: str) -> str:
@@ -653,6 +653,8 @@ def _item(
     if kind == "calls" and encrypted and "event_index" not in row:
         row = {**row, "event_index": call_index(row.get("source"), row.get("destination"))}
     typed = normalise(row, protocol, kind)
+    if encrypted and weak_protection(typed):
+        raise ValueError("decoded weak protection cannot be encrypted")
     fields = json.dumps(typed, ensure_ascii=False, allow_nan=False, sort_keys=True)
     if "sample_offset" in row and (
         type(row["sample_offset"]) is not int or row["sample_offset"] < 0

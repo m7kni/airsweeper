@@ -39,6 +39,15 @@ busy channel thread. It passes the same arguments and a private directory descri
 socket. Each forked child starts with clean decoder state. Both paths use the same output parser.
 A DMR decoder that times out gets one fresh attempt on either path, as described in
 [what listen saves](../listen.md#what-it-saves).
+Private `listen` and `harvest --retain` use the three-tier protection model. Clear traffic is kept
+in full. Obfuscation, weak voice scramblers, DMR RAS access marks and ciphers using published or
+factory-default keys carry `protection`, `key_source` or `access_restricted` fields and never
+`encrypted=True` once decoded; their readings, `frame_hex` and audio are retained. Only an unknown
+non-default secret key is `encrypted=True`, which withholds ciphertext and garbled audio while
+clear outer headers stay scoped by slot, frequency and a finite time. DMR RAS blocks with zero
+BPTC errors are unpacked without a non-default word, a keyring word keeps the received check bytes
+with the decoded frame, and `dsd-fme` receives `-F` when a non-default keyring is configured.
+Viewer content, device totals and telemetry replay keep decoded weak-protection rows visible.
 The adapter reports sample offsets on the 48 kHz channel clock. The exporter dates these from SigMF
 capture times and recorded gaps. Neither the catalogue nor a detector fact receives the exports.
 `listen.decode_channel` accepts a contiguous voice channel at 48 kHz, except for mono
@@ -1448,7 +1457,9 @@ sample. A clock time cannot show this, because it is rounded to a millisecond.
 The recorder saves a file about two seconds after it is whole, once the clock can tell a late block from a lost one.
 It notes losses inside a long visit instead of recording that file again, because a second try would stop the radio.
 A visit in progress does not wait for the analysis to catch up. It ends early only when the disk is nearly full.
-The link is then missing from the next file. SDRplay runs in a service of its own and still restarts for each file, as does an
+The link is then missing from the next file. An SDRplay's worker process writes the files itself and reports each one when it is finished.
+The two tuners of an RSPduo each have their own files and links under one reception, and a pair is published when both are finished.
+The radio still restarts for each file on an SDRplay with antenna power on, or an
 RTL-SDR with antenna power on, which has to prove that the power is off again.
 `listen` reads linked files as one stream without a copy and gives each result to the file that holds its first sample.
 Readers hold a whole channel in memory, so a stream ends at the last whole file within 28.8 million channel samples.

@@ -288,6 +288,23 @@ def partial_event(row: dict, kind: str = "messages", *, columns: dict | None = N
     return {**row, "certainty": certainty}
 
 
+def weak_protection(data: object) -> bool:
+    """Whether a decoded row carries tier-two obfuscation, scrambling, RAS or a default key."""
+    if not isinstance(data, dict):
+        return False
+    for level in (data, data.get("decoded")):
+        if not isinstance(level, dict):
+            continue
+        if (
+            level.get("protection") in ("obfuscated", "scrambled")
+            or level.get("key_source") in ("default", "published")
+            or level.get("default_key") is True
+            or level.get("algorithm") in ("basic", "Hytera basic")
+        ):
+            return True
+    return False
+
+
 def normalise(row: dict, protocol: str, kind: str, *, columns: dict | None = None) -> dict:
     if "partial_decode" in row:
         return partial_event(row, kind, columns=columns)

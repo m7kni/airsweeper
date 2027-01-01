@@ -246,6 +246,8 @@ def test_replay_consumes_verified_default_key_meter_facts(world: World) -> None:
             "frame_hex": raw.hex(),
             "security_mode": 5,
             "key_source": "default",
+            "protection": "obfuscated",
+            "protected": True,
             "complete": True,
             "payload_checked": True,
             "certainty": "decoded",
@@ -277,6 +279,7 @@ def test_replay_consumes_verified_default_key_meter_facts(world: World) -> None:
         0
     ]
     assert facts["key_source"] == "default" and facts["security_mode"] == 5
+    assert facts["protection"] == "obfuscated"
 
 
 def test_replay_ramses_address_zero_boundaries(world: World) -> None:

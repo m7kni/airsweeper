@@ -344,10 +344,15 @@ itself. Embedded link control, multi-block control headers and confirmed data bl
 are not read, as neither DSD-FME nor US patent 8,914,699 B2 confirms their check. The data,
 privacy and voice headers have only been tested on made-up transmissions.
 
-On a system with a word of its own, every such message counts as a failed CRC, and the reader
-saves nothing of it. Clear signals with failures only point to this. Weak signals fail now and
-then and pass in between. If you run that system, or may test it, and you were given its word,
-put the word in a keyring.
+On a system with a word of its own, a voice link header or CSBK with zero BPTC(196,96) errors is
+unpacked without the word and marked `access_restricted`. The received check bytes stay with the
+decoded frame. Other blocks with a non-default word still fail their check unless the word is in
+the keyring. Clear signals with failures only point to this. Weak signals fail now and then and
+pass in between. If you run that system, or may test it, and you were given its word, put the
+word in a keyring. With a non-default keyring configured, `dsd-fme` also receives `-F` so it can
+relax DMR RAS checks for the repeater. Weak obfuscation and voice scramblers, including DMR Basic
+Privacy, NXDN 15-bit LFSR, M17 LFSR and the dPMR 15-bit scrambler, are marked `obfuscated` or
+`scrambled` with `encrypted=false`, and their audio and decoded fields are retained.
 
 ### Unverified data announcements
 
