@@ -134,9 +134,10 @@ def _seed_tools(viewer: Viewer) -> dict[str, str]:
         decoded = {"source": "EX-Tool-A" if i <= 3 else "EX-Tool-B"}
         if mode == "aprs":
             decoded = {"text": "Invented map note"}
+        # The highest report is the slowest, so switching measures must repaint it.
         rec.add("positions", mode, i * 120, channel=i-1, passed=True, check="example",
                 latitude=i / 100, longitude=i / 100, snr_db=i * 2, decoded=decoded,
-                altitude_m=i * 10, speed_kmh=i)  # fmt: skip
+                altitude_m=i * 10, speed_kmh=6 - i)  # fmt: skip
     with TemporaryDirectory() as folder:
         for rec in (old, recent):
             path = Path(folder) / f"{rec.name}.db"
@@ -198,6 +199,10 @@ def _tools(page: Page, viewer: Viewer, activate, *, keys: bool) -> None:
 
     colour = page.get_by_label("Colour by")
     legend = page.get_by_role("list", name="Map colour legend")
+    highest = grid.get_by_role("button", name="Open point: Unknown sender", exact=False)
+    expect(highest).to_have_count(1)
+    extremes = {"altitude_m": "50 m", "speed_kmh": "1 km/h"}
+    marker_colours = {}
     for mode, values in (
         ("altitude_m", ["10 m", "50 m"]), ("speed_kmh", ["1 km/h", "5 km/h"]),
         ("snr_db", ["2 dB", "10 dB"]), ("age", ["0 min"]), ("protocol", ["aprs", "dmr-lrrp"]),
@@ -209,6 +214,13 @@ def _tools(page: Page, viewer: Viewer, activate, *, keys: bool) -> None:
             "nodes => nodes.map(n => getComputedStyle(n, '::before').backgroundColor)"
         )
         assert len(set(painted)) >= 2, (mode, painted)
+        if mode in extremes:
+            swatch = legend.get_by_text(extremes[mode], exact=True).locator("i")
+            marker = highest.evaluate("node => getComputedStyle(node, '::before').backgroundColor")
+            expected = swatch.evaluate("node => getComputedStyle(node).backgroundColor")
+            assert marker == expected, (mode, marker, expected)
+            marker_colours[mode] = marker
+    assert marker_colours["altitude_m"] != marker_colours["speed_kmh"], marker_colours
     choose(colour, "altitude_m")
     replay = page.get_by_role("slider", name="Replay time")
     replay.press("Home")
