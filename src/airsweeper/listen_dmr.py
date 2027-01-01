@@ -197,7 +197,8 @@ def _corroborated_embedded(rows):
 
     Corroboration uses the owning A-sync time, which repeats every 0.36 s
     superframe, while the returned row keeps the EMB fragment time for call
-    assignment.
+    assignment. The row also carries every fragment time in its run so calls
+    sharing that run keep their own local evidence.
     """
     groups = defaultdict(list)
     for row in rows:
@@ -215,8 +216,12 @@ def _corroborated_embedded(rows):
                 if start is None:
                     start = i - 1
             elif start is not None:
-                # A time gap ends one run. Later calls need their own local evidence.
-                _, at, fields = group[start]
+                # A time gap ends one run. Keep every fragment time in the run
+                # so call assignment can still scope evidence to each call.
+                members = group[start:i]
+                _, at, fields = members[0]
+                if len(members) > 1:
+                    fields = {**fields, "_run": tuple(item[1] for item in members)}
                 output.append((at, fields))
                 start = None
     return sorted(output, key=lambda row: row[0])
@@ -2478,6 +2483,43 @@ def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
                 timeline[sample] = len(separate), key
             separate.append(_voice_metadata(event, [link]))
 
+    def assign_embedded(delay, link, candidates):
+        members = link.get("_run")
+        if not members:
+            assign(delay, link, candidates)
+            return
+        clean = {key: value for key, value in link.items() if key != "_run"}
+        first = None
+        owners = set()
+        for at in members:
+            sample = round(at * RATE)
+            if not tx.first <= sample < tx.stop:
+                continue
+            if first is None:
+                first = sample
+            timeline[sample] = None
+            found = [
+                i
+                for i, call in enumerate(candidates)
+                if call.basis != "range"
+                and (
+                    resolved[i] is not None
+                    or clean["type"] == "privacy header"
+                    or clean["protected"]
+                )
+                and _can_take_link(call, sample, clean)
+            ]
+            if len(found) == 1:
+                owners.add(found[0])
+        if first is None:
+            return
+        if owners:
+            for i in sorted(owners):
+                assigned[i].append(clean)
+            return
+        # No call owns a fragment; keep one separate burst event for the run.
+        assign(first / RATE, clean, [])
+
     # A checked clear link can supply a missing colour or destination.
     # Use it before testing any encrypted indication, in either arrival order.
     protected = []
@@ -2498,7 +2540,7 @@ def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
             _voice_metadata(call, links)[0] for call, links in zip(decoded, assigned, strict=True)
         ]
         for delay, link in protected:
-            assign(delay, link, candidates)
+            assign_embedded(delay, link, candidates)
     return [
         _voice_metadata(call, links) for call, links in zip(decoded, assigned, strict=True)
     ] + _combine_headers(separate, timeline, defer_until_store)
