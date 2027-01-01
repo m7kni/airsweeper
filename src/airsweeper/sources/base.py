@@ -204,7 +204,12 @@ class Pace:
         self._check_rate(at, count, int(checked))
         behind = at - count / self.rate_hz
         stays = np.minimum.accumulate(behind[::-1])[::-1]
-        steps = np.diff(stays)[at[1:] <= checked]
+        judged = at[1:] <= checked
+        if end is not None:
+            # Later samples only show whether a delay stays. Their own losses belong to the next file.
+            judged &= kept[:-1] <= end - begin
+            checked = min(checked, (end - begin) / self.rate_hz)
+        steps = np.diff(stays)[judged]
         places = np.flatnonzero(steps > LEAST_S)
         rest = float(
             steps.sum() - steps[places].sum()
@@ -212,8 +217,6 @@ class Pace:
         if rest <= 2 * LEAST_S + CRYSTAL * checked:
             rest = 0.0
         found = [(int(kept[i]), round(float(steps[i]) * self.rate_hz)) for i in places]
-        if end is not None:
-            found = [(place, missing) for place, missing in found if place <= end - begin]
         lost = known + sum(n for _, n in found) + round(rest * self.rate_hz)
         return lost, tuple(sorted(told + found))
 

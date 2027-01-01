@@ -239,6 +239,16 @@ def test_clock_gives_a_loss_between_two_files_to_the_first() -> None:
     assert pace.finish() == (0, ())
 
 
+def test_clock_keeps_small_losses_of_a_later_file_out_of_the_first() -> None:
+    pace = Pace(1000)
+    for tenth in range(1200):
+        # After a minute, each block comes 10 ms later still: too little to place, but it adds up.
+        pace.add(100, 0.1 * tenth + 0.01 * max(0, tenth - 600))
+    assert pace.between(0, 60_000) == (0, ())
+    dropped, gaps = pace.between(60_000, 120_000)
+    assert dropped == pytest.approx(5900, abs=150) and not gaps
+
+
 def test_join_keeps_samples_that_the_analysis_stored_in_8_bits(
     run: Callable[..., Folder], tmp_path: Path
 ) -> None:
