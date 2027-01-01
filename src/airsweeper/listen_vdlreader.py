@@ -229,7 +229,11 @@ def _fields(raw):
             _party("receiver", raw[:4], destination),
         ],
     }
-    if control & 0xEF == 0xAF:
+    if control & 0x0F == 0x01 and not info:
+        # Receive Ready (RR) contains only checked link addresses and control.
+        # Do not retain AVLC information fields, even after their FCS passes.
+        result["frame_hex"] = raw.hex()
+    elif control & 0xEF == 0xAF:
         if xid := _xid(info):
             result.update(xid, type="XID")
             if source[0] in (4, 5) and (fix := xid.get("ground_station_position")):
