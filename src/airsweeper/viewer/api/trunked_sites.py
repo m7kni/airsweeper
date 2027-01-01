@@ -27,7 +27,6 @@ _TETRA_TYPES = ("sysinfo", "network-broadcast", "access-assign", "sync")
 WHERE: LiteralString = f"""e.checked='passed' AND NOT e.encrypted
     AND {field("protected")} IS DISTINCT FROM 'true'
     AND {field("protected_voice")} IS DISTINCT FROM 'true'
-    AND {field("access_label")} IS NULL
     AND ((e.protocol_id IN (SELECT id FROM protocol WHERE name IN ('dmr','dmr-tier3'))
         AND e.frame_type IN ('CSBK','MBC header','short link control')
         AND ({field("site")} IS NOT NULL OR {field("network")} IS NOT NULL

@@ -11,12 +11,18 @@ def _iq(bits: np.ndarray, baud: int) -> np.ndarray:
     return np.pad(tx.four_level(bits, sps, 48000, 350 if baud == 2400 else 800, taps), 800)
 
 
-def dpmr(*, damage: bool = False) -> np.ndarray:
+def dpmr(*, damage: bool = False, scrambled: bool = False) -> np.ndarray:
     parts = []
     for n in range(4):
         parts.append(tx.hex_bits("5FF77D" if n % 2 == 0 else "577577"))
+        version = [0, 0, 0, 1, 1, 0, 0, 0, 0] if scrambled else [0] * 9
         bits = np.concatenate(
-            [tx.bits_of(n, 2), tx.bits_of(10 + n, 12), np.zeros(9, np.uint8), tx.bits_of(7, 18)]
+            [
+                tx.bits_of(n, 2),
+                tx.bits_of(10 + n, 12),
+                np.array(version, np.uint8),
+                tx.bits_of(7, 18),
+            ]
         )
         bits = np.concatenate([bits, tx.bits_of(tx.crc(bits, 9, 7) ^ int(damage), 7)])
         words = [

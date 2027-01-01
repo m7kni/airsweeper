@@ -9,7 +9,7 @@ from __future__ import annotations
 import ctypes as c
 import math
 import time
-from collections.abc import Collection, Generator, Iterator, Mapping
+from collections.abc import Collection, Generator, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing, contextmanager
 from copy import copy
@@ -330,7 +330,7 @@ class Soapy:
         )
         self._play = module == b"sdrplay"
         self._hack = module == b"hackrf"
-        self.stays = not self._play  # an SDRplay runs in a service of its own
+        self.stays = not self._play  # an SDRplay stays through its worker, see sdrplay.py
         self._dual = self._play and selected.get(b"mode") == b"DT"
         if any(b"bias" in key.lower() for key in selected):
             raise SourceError("unsafe device arguments")
@@ -658,9 +658,19 @@ class Soapy:
             raise
 
     def capture_pair(
-        self, other: Radio, centres: list[int], rate_hz: int, seconds: float, paths: list[str]
+        self,
+        other: Radio,
+        centres: list[int],
+        rate_hz: int,
+        seconds: float,
+        paths: list[str],
+        *,
+        stays: Sequence[Stay] = (),
     ) -> list[Capture]:
-        """Configure both tuners before activation. Only this object owns the device."""
+        """Configure both tuners before activation. Only this object owns the device.
+
+        Give a stay for each tuner in place of the paths to write consecutive files.
+        """
         if not self._dual or self._channel != 0 or other.channel != 1:
             raise SourceError("need RSPduo channels 0 and 1 in mode DT")
         peer = copy(self)
@@ -680,14 +690,22 @@ class Soapy:
                 source._configure(SessionConfig(centre, rate_hz, 0)).gain
                 for source, centre in zip(channels, centres, strict=True)
             ]
-            files = [stack.enter_context(Path(path).open("xb")) for path in paths]
+            files: list[Sink] = (
+                [stack.enter_context(stay) for stay in stays]
+                if stays
+                else [stack.enter_context(Path(path).open("xb")) for path in paths]
+            )
             streams = [stack.enter_context(source._stream()) for source in channels]
             # Separate streams keep timestamps, gaps and files local to each tuner.
             pool = stack.enter_context(ThreadPoolExecutor(max_workers=2))
             cancelled = Event()
             jobs = [
-                pool.submit(source._receive, stream, rate_hz, seconds, gain, out, cancelled)
-                for source, stream, gain, out in zip(channels, streams, gains, files, strict=True)
+                pool.submit(
+                    source._receive, stream, rate_hz, seconds, gain, out, cancelled, stay=stay
+                )
+                for source, stream, gain, out, stay in zip(
+                    channels, streams, gains, files, stays or (None, None), strict=True
+                )
             ]
             finished, unfinished = wait(jobs, return_when=FIRST_EXCEPTION)
             if unfinished:

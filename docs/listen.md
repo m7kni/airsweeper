@@ -344,10 +344,15 @@ itself. Embedded link control, multi-block control headers and confirmed data bl
 are not read, as neither DSD-FME nor US patent 8,914,699 B2 confirms their check. The data,
 privacy and voice headers have only been tested on made-up transmissions.
 
-On a system with a word of its own, every such message counts as a failed CRC, and the reader
-saves nothing of it. Clear signals with failures only point to this. Weak signals fail now and
-then and pass in between. If you run that system, or may test it, and you were given its word,
-put the word in a keyring.
+On a system with a word of its own, a voice link header or CSBK with zero BPTC(196,96) errors is
+unpacked without the word and marked `access_restricted`. The received check bytes stay with the
+decoded frame. Other blocks with a non-default word still fail their check unless the word is in
+the keyring. Clear signals with failures only point to this. Weak signals fail now and then and
+pass in between. If you run that system, or may test it, and you were given its word, put the
+word in a keyring. With a non-default keyring configured, `dsd-fme` also receives `-F` so it can
+relax DMR RAS checks for the repeater. Weak obfuscation and voice scramblers, including DMR Basic
+Privacy, NXDN 15-bit LFSR, M17 LFSR and the dPMR 15-bit scrambler, are marked `obfuscated` or
+`scrambled` with `encrypted=false`, and their audio and decoded fields are retained.
 
 ### Unverified data announcements
 
@@ -553,6 +558,8 @@ Use one-channel SigMF at 12 kS/s to 1 GS/s with a frequency and start time. Keep
 
 The reader prefers a narrow recording that covers the whole requested interval. It takes simultaneous channels from one transform of each block. For the largest recording, allow eight scratch bytes per channel sample plus decoder files. That is 384 kB/s at 48 kS/s, 1.92 MB/s for broadcast FM and 64 MB/s at 8 MS/s for television.
 
+A visit longer than 60 seconds is saved as several files that [fit together without a missing sample](operations.md#join-a-long-recording). `listen` reads such files as one stream, so a message or call that starts in one file and ends in the next comes out whole and once. A result names the file that holds its first sample and the offset in that file. A reader that only knows its input window names the first file and gives the length of the window. To limit memory, a stream ends at the last whole file within 28.8 million channel samples: ten minutes at 48 kS/s, two minutes for broadcast FM, and one file at a time for Iridium. Files without the link, or with a break between them, are read on their own.
+
 The default `--mode auto` checks sync before running a decoder. To restrict the check, choose `dmr`, `dpmr`, `nxdn48`, `nxdn96`, `p25-1`, `p25-2`, `ysf`, `dstar`, `m17`, `x2-tdma` or `aprs`. A short fragment may have too few sync words. For trunked systems you need recordings of the voice channels. A control channel alone cannot supply audio. Phase 2 decoding can also require system parameters unavailable in a voice cut.
 
 ## What it saves
@@ -576,7 +583,7 @@ A failed stretch gets a `failed` row without diagnostic text. The command contin
 
 The command creates a private output folder. If you supply an existing folder, only its owner may have access. The command leaves its permissions alone.
 
-Keep the private `.listen.jsonl` checkpoint with the reports. It includes sensitive data such as positions. Database exports keep checkpoints in SQLite. Repeat the command to retry failures and skip completed stretches, including silent channels. You can add recordings or frequencies. Changing inputs, time limits, mode or format can export a call twice. Start a new folder if the checkpoint is missing.
+Keep the private `.listen.jsonl` checkpoint with the reports. It includes sensitive data such as positions. Database exports keep checkpoints in SQLite. Repeat the command to retry failures and skip completed stretches, including silent channels. You can add recordings or frequencies. When a new file continues a stream, the stream is read again and takes the place of its earlier results. Changing inputs, time limits, mode or format can export a call twice. Start a new folder if the checkpoint is missing.
 
 Synthetic tests cover sync for all listed voice modes, output handling and the M17 audio path. The DMR timeout retry is tested with a synthetic channel and a simulated voice reader. The optional FreeDV test exercises the Codec2 modem separately. The explicit `freedv-rade` mode reports modem output counts, not speech.
 
@@ -629,9 +636,10 @@ covering the Ring Alert channel. For a narrow time-channel recording around
 `1626.104167`, give that frequency instead. A single matching anchor is enough
 for a wide capture. No path can recover channels outside the saved band.
 
-The database keeps checked public broadcast and time fields, including the
-burst frequency when read from the band. Ring Alerts remain measured
-observations, not checked messages. Paging, voice and private payloads are
+The database keeps checked broadcast, clear messaging (`IMS`), system info
+(`ISY`) and time fields, including the burst frequency when read from the band.
+Valid BCH-repaired frames with `fixederrs` above zero are kept. Ring Alerts
+are checked positions with `IRA BCH and parity`; voice and private payloads are
 not saved. The explicit `iridium-sniffer` mode and the tuned harvest reader
 keep their own tuning rules. The coordinator tested the installed decoders on a
 private wideband recording. The other checks used invented signals and stand-ins.
@@ -722,7 +730,7 @@ for the limits of these readers. Neither mode produces audio.
 
 With private database output and data saving enabled, `dme` measures pulse pairs and `nav-ident` measures repeated Morse identifiers. These are observations, not navigation advice. For `dvbt-tps`, centre an 8 MHz DVB-T multiplex. The reader saves signalling observations, never programme data.
 
-For `lrpt` and `hrpt`, install SatDump (GPL-3.0) and select a compatible pipeline with `SATDUMP_WEATHER` if needed. These modes and `orbcomm` use the SatDump 2.0 `pipeline` command by default. Set `SATDUMP_PIPELINE_STYLE=direct` for the older syntax. The command saves verified PNGs in the private output folder. An explicit private `SATDUMP_PICTURES` folder still takes precedence. A picture without enough checked transfer frames is not published.
+For `lrpt` and `hrpt`, install SatDump (GPL-3.0) and select a compatible pipeline with `SATDUMP_WEATHER` if needed. Without that setting, the reader tries every compatible weather pipeline. These modes and `orbcomm` use the SatDump 2.0 `pipeline` command by default. Set `SATDUMP_PIPELINE_STYLE=direct` for the older syntax. The command saves verified PNGs in the private output folder. An explicit private `SATDUMP_PICTURES` folder still takes precedence. A picture with enough checked transfer frames is published as checked; a picture below that threshold is kept as a measured observation with its image name.
 
 SatDump and gr-satellites sometimes hang. All satellite modes stop a tool after 150 seconds and start it again with the same input, up to six tries (15 minutes) for each tool run. If every try times out, or a tool reports an error, the reading fails unless the Inmarsat-C fallback below recovers it.
 
@@ -730,16 +738,17 @@ For `inmarsat-c`, tune to a known 1,200 symbol/s STD-C broadcast carrier. To rer
 recording already marked complete, use a new private `--out` directory and `--database`
 with `--save-data`. An existing checkpoint can reuse the earlier result.
 
-The reader keeps the existing SatDump bulletin results. If SatDump is absent or gives no
-checked bulletin in the cut, the built-in reader looks for complete frames lasting 8.64 seconds.
-It starts at a checked bulletin and steps past checksum-verified unrelated packets without
-interpreting their contents. It stops at padding, an invalid length or checksum, or unsupported
-or restricted EGC. It never searches inside a packet or rejoins a broken packet chain.
+SatDump frames and weak native frames share one STD-C packet parser. The reader keeps checked
+bulletin, EGC and non-EGC packets, including SafetyNET text and areas, FleetNET/system/group EGC,
+long EGC headers, multi-packet EGC reassembly and `frame_hex`. It walks checksum-verified packet
+boundaries, skips unrelated or unchecked packets and stops at padding or an invalid length. It
+never searches inside a packet or rejoins a broken packet chain. If SatDump is absent or gives no
+checked output, the built-in reader looks for complete frames lasting 8.64 seconds, starting at a
+checked bulletin and continuing across later frames for an anchored EGC message.
 
-The fallback reports bulletin fields and the service and priority of clear geographic SafetyNET
-headers, including coastal warnings. It lists each service and priority pair at most once per
-bulletin. These are measured observations, not message counts or a recording-level decode. The
-fallback saves no message text, addresses or frame bytes. Do not use the results for safety decisions.
+The native fallback reports checked bulletin and packet fields as checked messages, and the
+explicit `inmarsat-sniffer` adapter still reports its output as measured observations because its
+JSON feed cannot show whether a checksum was present. Do not use either for safety decisions.
 
 The coordinator tested the installed fallback on private recordings and independently confirmed the
 expected geographic SafetyNET service and priority, with no message output. Synthetic tests also

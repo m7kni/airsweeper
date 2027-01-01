@@ -33,7 +33,7 @@ def test_itl_access_header_and_sequence_gate(monkeypatch):
         if args[0] == "iridium-extractor":
             assert "--offline" in args
             return frame
-        assert data == frame and "-p" in args and "-e" in args and "IridiumSTLMessage" in args
+        assert data == frame and "-p" not in args and "-e" in args and "IridiumSTLMessage" in args
         return b"\n".join(
             json.dumps(valid | change).encode()
             for change in [
@@ -48,11 +48,14 @@ def test_itl_access_header_and_sequence_gate(monkeypatch):
         )
 
     monkeypatch.setattr(listen_space, "_run", run)
-    (packet,) = listen_space.read(
-        np.zeros(96000, "c8"), 160000, "iridium", centre=listen_itl.CENTRE
+    rows = list(
+        listen_space.read(np.zeros(96000, "c8"), 160000, "iridium", centre=listen_itl.CENTRE)
     )
-    delay, check, fields = packet
-    assert delay == 0.5 and check == "ITL access, header and PRS" and fields["variant"] == "ITL"
+    assert [(delay, check, fields["variant"]) for delay, check, fields in rows] == [
+        (0.5, "ITL access, header and PRS", "ITL"),
+        (0.5, "ITL access, header and PRS", "ITL"),
+    ]
+    _delay, _check, fields = rows[0]
     assert "other" not in fields
     for index in [0, 23, 24, 119]:
         damaged = bits[:index] + str(1 - int(bits[index])) + bits[index + 1 :]

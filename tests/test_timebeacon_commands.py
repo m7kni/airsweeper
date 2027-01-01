@@ -9,12 +9,12 @@ from datetime import datetime
 import numpy as np
 import pytest
 
-from airsweeper import cli
+from airsweeper import cli, listen_dgps, listen_timebeacons
 from airsweeper.sigmf import write_meta
 from airsweeper.synth.scene import write_scene
 from airsweeper.synth.timebeacons import clock_iq, dgps_bits, msk_iq
 
-_MODES = ("msf60", "dcf77", "dgps")
+_MODES = ("msf60", "dcf77", "tdf162", "dgps")
 _RATE = 16000
 _TUNE = 1_001_000  # Invented tune, not a beacon frequency or transmitter identifier.
 
@@ -53,7 +53,8 @@ def _fixture(folder, mode, gap):
     if breaks:
         meta = replace(meta, gaps=breaks, dropped=3 * _RATE)
         write_meta(folder, meta)
-    return (folder / "invented.sigmf-meta", meta, () if gap else values, starts)
+    expected = () if gap and mode == "dgps" else (values[0],) if gap else values
+    return (folder / "invented.sigmf-meta", meta, expected, starts)
 
 
 def _readback(filename, meta, mode, values, starts):
@@ -63,19 +64,24 @@ def _readback(filename, meta, mode, values, starts):
             "FROM messages ORDER BY utc, event_key"
         ).fetchall()
         assert not db.execute("SELECT 1 FROM positions LIMIT 1").fetchall()
-    expected_check = {"msf60": "odd parity", "dcf77": "even parity", "dgps": "RTCM word parity"}
+    expected_check = {
+        "msf60": "odd parity",
+        "dcf77": "even parity",
+        "tdf162": "even parity and Hamming weight",
+        "dgps": "RTCM word parity",
+    }
     assert [(p, c, ok) for p, c, ok, _, _, _ in rows] == [
         (mode, expected_check[mode], 1) for _ in values
     ]
     times = []
     output = []
     for _, _, _, utc, fields, raw in rows:
-        assert raw is None
         item = json.loads(fields)
         data = item["decoded"]
         assert data["certainty"] == "measured"
-        assert set(data) == (
-            {
+        if mode == "dgps":
+            assert raw is not None and bytes.fromhex(data["frame_hex"]) == raw
+            expected_fields = {
                 "certainty",
                 "type",
                 "message_type",
@@ -83,10 +89,14 @@ def _readback(filename, meta, mode, values, starts):
                 "z_count",
                 "sequence",
                 "station_health",
+                "station_id",
+                "parties",
+                "frame_hex",
                 "symbol_rate",
             }
-            if mode == "dgps"
-            else {
+        else:
+            assert raw is None
+            expected_fields = {
                 "certainty",
                 "type",
                 "year_of_century",
@@ -97,7 +107,27 @@ def _readback(filename, meta, mode, values, starts):
                 "minute",
                 "utc_offset_minutes",
             }
-        )
+            if mode == "msf60":
+                expected_fields |= {
+                    "dut1",
+                    "dut1_bits",
+                    "summer_time_warning",
+                    "summer_time",
+                }
+            elif mode == "dcf77":
+                expected_fields |= {"weather_bits", "r", "a1", "z1", "z2", "a2"}
+            else:
+                expected_fields |= {
+                    "a1",
+                    "z1",
+                    "z2",
+                    "positive_leap_warning",
+                    "negative_leap_warning",
+                    "holiday_tomorrow",
+                    "holiday_today",
+                    "hamming_weight",
+                }
+        assert set(data) == expected_fields
         times.append(
             (datetime.fromisoformat(utc) - datetime.fromisoformat(meta.start)).total_seconds()
         )
@@ -105,7 +135,9 @@ def _readback(filename, meta, mode, values, starts):
     assert tuple(output) == values
     if values:
         elapsed_gap = sum(length for _, length in meta.gaps) / meta.rate_hz
-        assert times == pytest.approx(starts + elapsed_gap, abs=0.035)
+        if meta.gaps and starts[0] < meta.gaps[0][0] / meta.rate_hz:
+            elapsed_gap = 0
+        assert times == pytest.approx(starts[: len(values)] + elapsed_gap, abs=0.035)
 
 
 @pytest.mark.parametrize("mode", _MODES)
@@ -151,8 +183,9 @@ def test_timebeacon_commands(tmp_path, capsys, mode, gap):
     )
     harvest_db = harvest / "harvest.db"
     _readback(harvest_db, meta, mode, values, starts)
+    expected_version = listen_dgps.VERSION if mode == "dgps" else listen_timebeacons.VERSION
     with closing(sqlite3.connect(harvest_db)) as db:
-        assert db.execute("SELECT DISTINCT version FROM work").fetchall() == [(1,)]
+        assert db.execute("SELECT DISTINCT version FROM work").fetchall() == [(expected_version,)]
         assert db.execute("SELECT DISTINCT certainty FROM harvest WHERE frames > 0").fetchall() == (
             [("measured",)] if values else []
         )

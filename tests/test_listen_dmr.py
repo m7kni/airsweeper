@@ -809,21 +809,32 @@ def test_signalled_encryption_keeps_who_and_how_much_but_no_content():
     from airsweeper.synth.dmr_data import packet
 
     secret = b"made-up secret"
-    for head, name in (
-        (bytes([0x4F, 16, 0x11, 9, 0, 0, 1, 2, 3, 4]), "RC4"),
-        (bytes([0x4F, 104, 1, 9, 0, 0, 1, 2, 3, 4]), "Hytera basic"),
-    ):
-        air = packet(
-            np.random.default_rng(8),
-            confirmed=True,
-            service=(4007, secret, False),
-            extended=head,
-        )
-        for _, _, fields in listen_dmr.read(air, 48000)[0]:
-            assert fields["protected"] and fields["algorithm"] == name and fields["key_id"] == 9
-            assert (fields["source"], fields["destination"]) == (1, 2)
-            assert not {"frame_hex", "blocks_hex", "checked_blocks", "extended_hex"} & set(fields)
-            assert secret.hex() not in str(fields) and "text" not in fields
+    head = bytes([0x4F, 16, 0x11, 9, 0, 0, 1, 2, 3, 4])
+    air = packet(
+        np.random.default_rng(8), confirmed=True, service=(4007, secret, False), extended=head
+    )
+    for _, _, fields in listen_dmr.read(air, 48000)[0]:
+        assert fields["protected"] and fields["algorithm"] == "RC4" and fields["key_id"] == 9
+        assert fields["protection"] == "encrypted" and fields["encrypted"] is True
+        assert (fields["source"], fields["destination"]) == (1, 2)
+        assert not {"frame_hex", "blocks_hex", "checked_blocks", "extended_hex"} & set(fields)
+        assert secret.hex() not in str(fields) and "text" not in fields
+
+
+def test_basic_privacy_is_obfuscation_and_keeps_decoded_payload():
+    from airsweeper.synth.dmr_data import packet
+
+    secret = b"made-up secret"
+    head = bytes([0x4F, 104, 1, 9, 0, 0, 1, 2, 3, 4])
+    air = packet(
+        np.random.default_rng(8), confirmed=True, service=(4007, secret, False), extended=head
+    )
+    rows = [fields for _, _, fields in listen_dmr.read(air, 48000)[0]]
+    assert all(row["algorithm"] == "Hytera basic" and row["key_id"] == 9 for row in rows)
+    assert all(row["protection"] == "obfuscated" and row["encrypted"] is False for row in rows)
+    assert all(row["protected"] is False for row in rows)
+    (fields,) = [row for row in rows if row.get("payload_state") == "complete"]
+    assert "blocks_hex" in fields and "extended_hex" in fields
 
 
 @pytest.mark.parametrize(

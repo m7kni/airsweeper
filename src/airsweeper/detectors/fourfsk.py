@@ -518,6 +518,25 @@ def block_decode(bits: Ints) -> Ints | None:
     return None if rows is None else rows[3:]
 
 
+def dmr_zero_error_restricted(bits: Ints) -> bytes | None:
+    """A 12-byte block with the RAS mark and no BPTC(196,96) errors.
+
+    A non-default access word masks the CRC-16, so the product code alone proves
+    that the 96 information and check bits arrived whole.
+    """
+    if bits.shape != (196,):
+        return None
+    word = bits[np.arange(196) * 181 % 196]
+    if word[0] or tuple(int(value) for value in word[1:4]) != DMR_RESTRICTED:
+        return None
+    grid = word[1:].reshape(13, 15)
+    if np.bitwise_xor.reduce(grid * HAMMING_ROWS, axis=1).any():
+        return None
+    if np.bitwise_xor.reduce(grid.T * HAMMING_COLUMNS, axis=1).any():
+        return None
+    return np.packbits(grid[:9, :11].ravel()[3:]).tobytes()
+
+
 @cache
 def _field() -> tuple[list[int], dict[int, int]]:
     """Powers and logarithms in GF(256) of TS 102 361-1 B.3.6."""
@@ -675,32 +694,39 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
             busy.add(slot)
         if kind not in (0, 1, 2, 3) or (kind != 2 and sum(controls.values()) > 60):
             continue
-        rows = block_rows(np.append(bits[:98], bits[166:]))
+        air = np.append(bits[:98], bits[166:])
+        rows = block_rows(air)
         if rows is None:
             continue
         info = rows[3:]
+        restricted = tuple(rows[:3].tolist()) == DMR_RESTRICTED
+        marked = dmr_zero_error_restricted(air) if restricted else None
         if kind == 0:
             # A Golay slot-type match alone is not evidence of a cipher.
             raw = np.packbits(info).tobytes()
             checked_pi = dmr_crc_passes(raw[:10], raw, 0x6969) or (
-                tuple(rows[:3].tolist()) == DMR_RESTRICTED
-                and dmr_crc_passes(dmr_access_data(raw[:10]), raw, 0x6969)
+                restricted
+                and (dmr_crc_passes(dmr_access_data(raw[:10]), raw, 0x6969) or marked is not None)
             )
             if checked_pi:
                 checked += 1
                 private.setdefault(slot, []).append(True)
         elif kind == 1:
             header = _header_control(info)
-            if header is None and tuple(rows[:3].tolist()) == DMR_RESTRICTED:
+            if header is None and restricted:
                 header = dmr_restricted_control(rows)
+                if header is None and marked is not None:
+                    header = np.frombuffer(marked[:9], np.uint8)
             if header is not None:
                 checked += 1
                 private.setdefault(slot, []).append(_is_private(header))
         elif kind == 2:
-            # TS 102 361-1 clauses 7.1.1 and 9.3. Only use standard, checked LC.
-            if rows[:3].any():
+            # TS 102 361-1 clauses 7.1.1 and 9.3. Only use checked LC.
+            if rows[:3].any() and not restricted:
                 continue
             end = _header_control(info, 0x99)
+            if end is None and restricted and marked is not None:
+                end = np.frombuffer(marked[:9], np.uint8)
             if end is not None:
                 checked += 1
                 if tuple(end[:2]) == (0x30, 0):
@@ -710,6 +736,9 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
         elif _dmr_csbk_passes(rows):
             checked += 1
             controls[int(number(info[2:8])), int(number(info[8:16]))] += 1
+        elif marked is not None:
+            # A zero-error RAS mark proves the block arrived whole, not which access word checked it.
+            checked += 1
     known = [value for values in private.values() for value in values if value is not None]
     private_by_slot = {
         slot: any(value for value in values if value is not None)
@@ -1127,7 +1156,10 @@ def _m17(bank: Bank) -> tuple[Reading, ...] | None:
         )
         if crc16(setup, 0x5935, 0xFFFF) == 0:
             kind = int(number(setup[96:112]))
-            facts["encrypted"] = kind >> 3 & 3 != 0
+            encryption = kind >> 3 & 3
+            facts["encrypted"] = encryption >= 2
+            if encryption == 1:
+                facts["protection"] = "scrambled"
             content = {1: "data", 2: "voice", 3: "mixed"}.get(kind >> 1 & 3)
             if content:
                 facts["carries"] = content
