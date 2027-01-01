@@ -367,7 +367,11 @@ OPERATIONS = {
     "POST /changes/{id}/undo": op(ref("Turn"), responses=_TURN),
     "POST /changes/{id}/redo": op(ref("Turn"), responses=_TURN),
     "POST /changes/{id}/retry": op(_QUEUED, status=202),
-    "GET /edits/tags": op(obj(tags=arr(obj(id=UUID, name=S, items=I)), writable=B)),
+    "GET /edits/tags": op(
+        obj(tags=arr(obj(id=UUID, name=S, optional={"items": I})), writable=B),
+        query={"names": enum("1")},
+        description="Supply names=1 for the first 50 names without item counts.",
+    ),
     "POST /edits/tags/{id}/preview": op(
         obj(
             token=S,
@@ -487,7 +491,20 @@ OPERATIONS = {
             "409": response(ref("Error"), description="Saved search changed. Read it again."),
         },
     ),
-    "GET /jobs": op(obj(jobs=arr(ref("Job")) | {"maxItems": 100})),
+    "GET /jobs": op(
+        obj(
+            jobs=arr(obj(**JOB_FIELDS, optional={"file": S, "cancellable": B})) | {"maxItems": 100},
+            optional={
+                "writable": B,
+                "actions": arr(
+                    obj(id=UUID, kind=S, action=enum("pause", "resume", "retry"), version=S)
+                ),
+            },
+        ),
+        query={"controls": enum("1")},
+        description="Supply controls=1 for available controls and links to kept exports. "
+        "The exports route still checks that each file is available and safe to download.",
+    ),
     "GET /jobs/{id}": op(ref("Job")),
     "POST /jobs/{id}/cancel": op(ref("Job")),
     "GET /rules": op(obj(rules=arr(ref("Rule")), writable=B)),
