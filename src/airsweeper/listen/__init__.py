@@ -730,8 +730,14 @@ def decode_channel(
             events = listen_squelch.read(iq, RATE)[0]
         else:
             events = (packets if module else narrow)(iq, RATE, packet_mode)
+        if packet_mode == "pocsag-512-batch":
+            from airsweeper.listen_paging_batch import report_rows
+
+            reports = report_rows(events, retain=True)
+        else:
+            reports = ((mode, delay, check, fields) for delay, check, fields in events)
         copies: dict[tuple[int, str], int] = {}
-        for delay, check, fields in events:
+        for report_mode, delay, check, fields in reports:
             metadata = {}
             if mode == "dcs":
                 metadata = {
@@ -753,7 +759,7 @@ def decode_channel(
                     decoder_version=listen_mpt.VERSION,
                     sample_offset=cut.first + round(delay * cut.rate),
                 )
-            if mode in ("pocsag", "flex"):
+            if report_mode in ("pocsag", "flex"):
                 # The writer already keys packets by checked bytes. Pages have no
                 # frame_hex. Use immutable page fields and count only identical
                 # copies at this sample. Decoder flags can depend on earlier pages.
@@ -773,7 +779,7 @@ def decode_channel(
                 **metadata,
                 "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
                 "frequency_hz": hz,
-                "mode": mode,
+                "mode": report_mode,
                 "check": check,
                 "passed": bool(check),
                 "decoded": fields,

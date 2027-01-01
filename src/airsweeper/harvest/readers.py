@@ -30,6 +30,7 @@ BY_TYPE = {
     "ax25-1200": ("packet-ax25",),
     "ax25-9600": ("packet-ax25",),
     "aprs": ("packet-ax25", "listen-aprs"),
+    "pocsag": ("packet-pocsag", "packet-pocsag-512-batch"),
     "am-voice": ("listen-am",),
     "nfm-voice": ("listen-nfm", "packet-dcs"),
     **dict.fromkeys(
@@ -97,7 +98,6 @@ MANUAL = {
         "Choose a single beacon channel. These readers do not identify signals in a sweep.",
     ),
     "packet-sat-telemetry": "Provide the satellite transmitter and pass.",
-    "packet-pocsag-512-batch": "Choose a known 512 baud batch.",
     "metadata-wcdma": "The scan names UMTS instead.",
     "carrier-keying": "Choose a carrier and observation interval.",
     "observe": "Choose an unclassified passband to measure.",

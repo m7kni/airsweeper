@@ -1,10 +1,13 @@
 """Check totals from invented batches and tower frames, before packet retention."""
 
+import json
+
 import numpy as np
 import pytest
 
 from airsweeper import listen_lj1200, listen_paging_batch
 from airsweeper.synth import lj1200, paging
+from tests.test_paging_batch import MODE, PAGES, damaged_words, invented_iq, invented_words
 
 
 def _counts(reader, iq, mode):
@@ -37,6 +40,57 @@ def test_batchwords_in_result(tmp_path, retain, silent):
         store.finish(db, run, work, *result)
         rows = db.execute("SELECT passed,failed FROM packet_checks")
         assert [tuple(row) for row in rows] == [(0, 0) if silent else (6, 10)]
+
+
+@pytest.mark.parametrize("case", ["batch", "both", "summary", "damaged", "noise"])
+def test_harvest_batch_pages(tmp_path, case):
+    from airsweeper.harvest import parse, store
+    from airsweeper.harvest.decode import build, scan
+    from airsweeper.synth import scene
+
+    iq = invented_iq(damaged_words() if case == "damaged" else invented_words())
+    if case == "noise":
+        iq = np.random.default_rng(1477).permutation(iq)
+    hz = 200_000_000
+    meta = scene.write_scene(tmp_path, "batch", iq, hz, paging.RATE)
+    path = (tmp_path / meta.file).with_suffix(".sigmf-meta")
+    requests = [f"{hz}:15000:packet-{MODE}"]
+    if case == "both":
+        requests.append(f"{hz}:15000:packet-pocsag")
+    with store.connect(tmp_path, {}) as (db, run):
+        work = store.claim(
+            db, path, parse(requests), 0, False, False, tmp_path, case != "summary", False
+        )
+        assert work
+        result = scan(work, None)
+        assert not result[1]
+        store.finish(db, run, work, *result)
+        checks = db.execute(
+            "SELECT passed,failed,frames FROM packet_checks WHERE decoder=?", (f"packet-{MODE}",)
+        ).fetchall()
+        pages = db.execute(
+            "SELECT fields,raw FROM messages WHERE protocol='pocsag' ORDER BY sample_offset"
+        ).fetchall()
+        batches = db.execute("SELECT fields,raw FROM messages WHERE protocol=?", (MODE,)).fetchall()
+    expected_words = {"damaged": (14, 2, 1), "noise": (0, 0, 0)}.get(case, (16, 0, 1))
+    assert [tuple(row) for row in checks] == [expected_words]
+    if case in {"batch", "both"}:
+        assert pages, "batch reader must write standard POCSAG pages"
+        results = [json.loads(fields) for fields, _ in pages]
+        assert [(p["decoded"]["address"], p["decoded"]["text"]) for p in results] == [
+            (p[1], p[-1]) for p in PAGES
+        ]
+        assert all(raw is None for _, raw in pages)
+        if case == "batch":
+            assert all(p["decoder_version"] == build(f"packet-{MODE}") for p in results)
+    else:
+        assert not pages
+    if case in {"batch", "both", "damaged"}:
+        [(fields, raw)] = batches
+        batch = json.loads(fields)["decoded"]
+        assert raw is None and len(batch["words"]) == expected_words[0] and "pages" not in batch
+    else:
+        assert not batches
 
 
 def test_batchwords_accepted_only():

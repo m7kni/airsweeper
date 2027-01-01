@@ -563,10 +563,16 @@ def _aprs_fix(decoded: dict) -> tuple[float, float] | None:
 def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
     from airsweeper import listen_store
 
-    mode = decoder.removeprefix("packet-")
+    packet_mode = decoder.removeprefix("packet-")
+    if packet_mode == "pocsag-512-batch":
+        from airsweeper.listen_paging_batch import report_rows
+
+        reports = report_rows(raw, retain=retain)
+    else:
+        reports = ((packet_mode, delay, check, fields) for delay, check, fields in raw)
     output: list[Event] = []
     copies: dict[tuple[int, str], int] = {}
-    for index, (delay, check, decoded) in enumerate(raw):
+    for index, (mode, delay, check, decoded) in enumerate(reports):
         item = stamp(meta, channel, mode, decoder, delay)
         if "partial_decode" in decoded:
             # Partial packet readers supply an envelope rather than bare data.

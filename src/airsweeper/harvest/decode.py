@@ -1765,11 +1765,13 @@ def _scan(
                     elif isinstance(packet_history, events.LongPacketJoin):
                         owned_first = round(packet_history.owned_since * meta.rate_hz)
                     # Uncertain pages stay local and cannot certify a find.
-                    found = (
-                        sum(bool(r.get("passed")) for _, r in out)
-                        if name == "packet-pocsag"
-                        else len(out)
-                    )
+                    if name == "packet-pocsag":
+                        found = sum(bool(r.get("passed")) for _, r in out)
+                    elif name == "packet-pocsag-512-batch":
+                        # Derived pages are not extra batch frames or BCH checks.
+                        found = sum(r["mode"] == "pocsag-512-batch" for _, r in out)
+                    else:
+                        found = len(out)
                     present = bool(found) or (request in joins and joins[request].present)
                     if request not in tracks:
                         job.outcome(name, found or int(present or best is not None))
