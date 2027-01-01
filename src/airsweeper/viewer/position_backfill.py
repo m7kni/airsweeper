@@ -10,13 +10,22 @@ from airsweeper.listen_search import private
 from airsweeper.viewer.content import ENCRYPTED
 
 _MAX_RANGE = 10_000
-_CANDIDATES = f"""WITH candidates AS (
+# Materialise the small position range before reaching the event view. The loader
+# copies the event time into each position, so the lookup also prunes frame months.
+_CANDIDATES = f"""WITH eligible AS MATERIALIZED (
+    SELECT event_id,t FROM radio.position
+    WHERE event_id>=%(first)s AND event_id<%(stop)s AND party_id IS NULL AND format='dmr-lrrp'
+), clear AS MATERIALIZED (
+    SELECT o.event_id FROM eligible o CROSS JOIN LATERAL (
+        SELECT e.id FROM radio.event e LEFT JOIN radio.call c ON c.event_id=e.id
+        WHERE e.id=o.event_id AND e.t=o.t AND e.checked='passed' AND NOT {ENCRYPTED}
+        OFFSET 0
+    ) e
+), candidates AS (
     SELECT o.event_id,min(p.id) FILTER (WHERE p.scheme='dmr-radio') AS party_id
-    FROM radio.position o JOIN radio.event e ON e.id=o.event_id
-    LEFT JOIN radio.call c ON c.event_id=e.id
-    JOIN radio.event_party ep ON ep.event_id=e.id JOIN radio.party p ON p.id=ep.party_id
-    WHERE o.event_id>=%s AND o.event_id<%s AND o.party_id IS NULL AND o.format='dmr-lrrp'
-      AND e.checked='passed' AND NOT {ENCRYPTED} AND ep.role IN ('sender','source','device')
+    FROM clear o JOIN radio.event_party ep ON ep.event_id=o.event_id
+    JOIN radio.party p ON p.id=ep.party_id
+    WHERE ep.role IN ('sender','source','device')
     GROUP BY o.event_id
     HAVING count(DISTINCT p.id) FILTER (WHERE p.scheme<>'ip')=1
       AND bool_or(p.scheme='dmr-radio') AND bool_or(p.scheme='ip')
@@ -27,6 +36,7 @@ def repair(pg: psycopg.Connection, first: int, stop: int, *, apply: bool = False
     """Count or repair unowned, checked LRRP fixes in [first, stop) on an idle connection."""
     if not 1 <= first < stop < 2**63 or stop - first > _MAX_RANGE:
         raise ValueError(f"choose a positive event ID range of at most {_MAX_RANGE} IDs")
+    bounds = {"first": first, "stop": stop}
     with pg.transaction():
         if not apply:
             pg.execute("SET TRANSACTION READ ONLY")
@@ -37,10 +47,11 @@ def repair(pg: psycopg.Connection, first: int, stop: int, *, apply: bool = False
             return pg.execute(
                 _CANDIDATES
                 + """ UPDATE radio.position o SET party_id=candidates.party_id
-                FROM candidates WHERE o.event_id=candidates.event_id AND o.party_id IS NULL""",
-                (first, stop),
+                FROM candidates WHERE o.event_id=candidates.event_id AND o.party_id IS NULL
+                  AND o.event_id>=%(first)s AND o.event_id<%(stop)s""",
+                bounds,
             ).rowcount
-        row = pg.execute(_CANDIDATES + " SELECT count(*) FROM candidates", (first, stop)).fetchone()
+        row = pg.execute(_CANDIDATES + " SELECT count(*) FROM candidates", bounds).fetchone()
         assert row is not None
         return row[0]
 
