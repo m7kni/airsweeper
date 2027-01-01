@@ -317,7 +317,18 @@ def test_unclassified_release_inputs_are_shared():
 @pytest.mark.parametrize(
     ("dependency", "affected"),
     [
-        pytest.param("detectors/lora.py", {"lora", "widechirp"}, id="widechirp"),
+        pytest.param(
+            "detectors/lora.py",
+            {
+                "lora",
+                "widechirp",
+                "packet-lora",
+                "packet-lorawan",
+                "packet-meshtastic",
+                "packet-meshcore",
+            },
+            id="widechirp",
+        ),
         pytest.param(
             "listen_sgb.py", {"beacon-406-sgb", "packet-beacon-406-sgb"}, id="beacon-helper"
         ),

@@ -410,6 +410,9 @@ def _scoped_inputs(name: str) -> set[str]:
         "listen-auto": aprs,
         "listen-dstar": aprs,
         "listen-dstar-data": aprs,
+        # Both accept the LoRa APRS marker on the private sync word.
+        "packet-lora": ("listen_aprs.py",),
+        "packet-meshcore": ("listen_aprs.py",),
         "metadata-lte": ("harvest/mobile.py", "station_search.py"),
         "metadata-nr": ("harvest/mobile.py", "nr_sib.py"),
         "metadata-rds": ("detectors/broadcast.py",),
