@@ -8,6 +8,7 @@ import { count, mhz } from "../core/format.js";
 import { roleName, schemeName, statusName } from "../core/names.js";
 import { anchor, button, chip, field, note, tabs } from "../core/parts.js";
 import { describe, identityLabel, question } from "../core/results.js";
+import { completeQuery } from "../core/search-complete.js";
 import { message, region } from "../core/states.js";
 import { full } from "../core/time.js";
 import { toast } from "../core/toast.js";
@@ -270,6 +271,9 @@ function editor(ctx, data, item) {
     });
   }
   const form = h("form", { class: "card", on: { input: reset, change: reset, submit: (e) => { e.preventDefault(); preview(); } } }, controls);
+  for (const name of ["q", "replacement"]) {
+    if (form.elements[name]) completeQuery(form.elements[name], ctx.signal);
+  }
   let version = 0;
   let approved;
   function reset() {
