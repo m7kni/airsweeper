@@ -119,7 +119,11 @@ def _reader_schemes() -> set[str]:
     }
     schemes = set().union(*dynamic.values())
     package = ROOT / "src/airsweeper"
-    for path in [*package.glob("*.py"), *package.joinpath("listen").rglob("*.py")]:
+    for path in [
+        *package.glob("*.py"),
+        *package.joinpath("listen").rglob("*.py"),
+        *package.joinpath("harvest").rglob("*.py"),
+    ]:
         source = path.read_text()
         if "scheme" not in source:
             continue
@@ -140,7 +144,18 @@ def _reader_schemes() -> set[str]:
 
 def test_reader_identity_schemes_have_names() -> None:
     schemes = _reader_schemes()
-    assert {"avlc", "registration", "flight", "wize", "uat-1", "uat-3", "uat-4", "uat-5"} <= schemes
+    assert {
+        "avlc",
+        "registration",
+        "flight",
+        "wize",
+        "uat-1",
+        "uat-3",
+        "uat-4",
+        "uat-5",
+        "rds-pi",
+        "gsm-cell",
+    } <= schemes
     _assert_scheme_names(schemes)
 
 

@@ -12,7 +12,6 @@ from airsweeper.viewer import content, ids, refresh
 from airsweeper.viewer.api.changes import _uuid, body, tables
 from airsweeper.viewer.edits import store
 from airsweeper.viewer.errors import Problem
-from airsweeper.viewer.files import ANALOGUE
 from airsweeper.viewer.paging import stamp
 
 _MAX_REVIEW = 200
@@ -132,16 +131,15 @@ async def preview(request: Request) -> JSONResponse:
         # Both layouts index exact frequency and time. In a monthly copy skip the frame leaves.
         events = "hot_event" if await refresh.existing(conn, "radio.hot_event") else "event"
         # Walk only the newest slice of the tuning. Fetch words only after picking the calls.
-        # As in the speech queue, a historical digital call needs an explicit clear verdict.
+        # As in the speech queue, missing encryption metadata is not a positive verdict.
         await rows.execute(
             f"""WITH tuning AS MATERIALIZED (
                 SELECT id,t,event_key,recording_id,protocol_id,kind,seconds,encrypted,fields,freq_hz
                 FROM {events} WHERE freq_hz=%(hz)s AND kind<>'frame' ORDER BY t DESC LIMIT 128
             ), recent AS MATERIALIZED (
                 SELECT e.*,r.uid,r.path,c.mp3,({content.ENCRYPTED} OR c.restricted
-                    OR c.observed_encrypted IS TRUE OR (c.historical_reason IS NOT NULL
-                    AND NOT coalesce(e.fields->'encrypted'='false'::jsonb OR (p.name=ANY(%(analogue)s)
-                        AND coalesce(e.fields->'encrypted','null'::jsonb)='null'::jsonb),false))) AS withheld,
+                    OR c.observed_encrypted IS TRUE
+                    OR coalesce(e.fields->'encrypted'='true'::jsonb,false)) AS withheld,
                     {content.SHORT_CALL} AS too_short
                 FROM tuning e JOIN call c ON c.event_id=e.id JOIN protocol p ON p.id=e.protocol_id
                 JOIN recording r ON r.id=e.recording_id WHERE p.name=%(mode)s AND e.kind='call'
@@ -152,7 +150,6 @@ async def preview(request: Request) -> JSONResponse:
             {
                 "hz": int(hz),
                 "mode": subject.network,
-                "analogue": sorted(ANALOGUE),
                 **content.SHORT_PARAMS,
             },
         )

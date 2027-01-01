@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import re
 import subprocess
 from contextlib import suppress
 from functools import cache
+from importlib.util import resolve_name
 from pathlib import Path
 
 FULL = {"ordinary", "database", "browser", "image", "bench"}
@@ -33,38 +35,30 @@ DETECTORS = {
 READERS = {
     f"src/airsweeper/listen_{name}.py"
     for name in [
+        "802154",
+        "ble",
+        "dect",
+        "dgps",
         "dme",
+        "dsc",
+        "dvbt",
         "enocean",
+        "ermes",
         "ffsk_sync",
+        "fx919",
+        "modes",
         "nav_ident",
         "packet_fec",
         "pulse_train",
         "satellite",
+        "timebeacons",
         "vdlreader",
+        "waveforms",
     ]
 }
 
-# Includes indirect fixture imports from tools.viewer and tests.viewer.data.
-SHARED = {
-    "tests/viewer/test_app.py",
-    "tests/viewer/test_edits.py",
-    "tests/viewer/test_jobs.py",
-    "tests/viewer/test_media_catalogue.py",
-    "tests/viewer/test_redecode.py",
-    "tests/viewer/test_refresh.py",
-    "tests/viewer/test_search.py",
-    "tests/viewer/test_signal.py",
-    "tests/viewer/test_unknown.py",
-    "tests/viewer/test_waveforms.py",
-    "tests/test_listen_trunked_readers.py",
-    "tests/test_harvest_cluster.py",
-    "tests/test_harvest_move_pg.py",
-    "tests/test_web_recording_calls.py",
-    "tests/test_listen_sgb.py",
-    "tests/test_ci_paths.py",
-    "tests/test_ci_queue.py",
-    "tests/test_ci_dependencies.py",
-}
+# Files whose indirect consumers cannot be inferred from Python imports alone.
+SHARED: set[str] = set()
 IMAGE_TESTS = {
     "tests/detectors/test_sensors.py",
     "tests/test_listen_home.py",
@@ -142,24 +136,61 @@ BENCH = {
 }
 
 
+def _module_name(path: str) -> str:
+    return path.removesuffix(".py").replace("/", ".").removesuffix(".__init__")
+
+
 @cache
-def import_lines() -> dict[str, str]:
-    """The import lines of every test and tool in the tested tree."""
-    return {
-        str(p): "\n".join(re.findall(r"^\s*(?:from|import)\s.*", p.read_text(), re.MULTILINE))
+def reverse_imports() -> dict[str, set[str]]:
+    """Map every tests/ and tools/ Python file to the files that import it."""
+    files = {
+        _module_name(str(p)): str(p)
         for root in ("tests", "tools")
         for p in Path(root).rglob("*.py")
     }
+    imported_by: dict[str, set[str]] = {}
+    for mod, path in files.items():
+        package = mod if path.endswith("/__init__.py") else mod.rpartition(".")[0]
+        tree = None
+        with suppress(OSError, SyntaxError):
+            tree = ast.parse(Path(path).read_bytes())
+        if tree is None:
+            continue
+        targets: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                targets.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                with suppress(ValueError):
+                    base = resolve_name("." * node.level + (node.module or ""), package)
+                    targets.add(base)
+                    targets.update(f"{base}.{alias.name}" for alias in node.names)
+            elif isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "pytest_plugins" for t in node.targets
+            ):
+                with suppress(ValueError, SyntaxError):
+                    plugins = ast.literal_eval(node.value)
+                    if isinstance(plugins, str):
+                        targets.add(plugins)
+                    elif isinstance(plugins, (list, tuple)):
+                        targets.update(item for item in plugins if isinstance(item, str))
+        for target in targets:
+            name = target
+            while name:
+                if name in files and files[name] != path:
+                    imported_by.setdefault(files[name], set()).add(path)
+                name = name.rpartition(".")[0]
+    return imported_by
 
 
 def importers(path: str) -> set[str]:
     """Every test and tool that imports this one, directly or through another."""
-    if not re.fullmatch(r"(?:tests|tools)/(?:\w+/)*(?:test_\w+|\w+_test|check_\w+)\.py", path):
+    if not path.startswith(("tests/", "tools/")) or not path.endswith(".py"):
         return set()
+    graph = reverse_imports()
     found, pending = set(), [path]
     while pending:
-        name = re.compile(rf"\b{Path(pending.pop()).stem}\b")
-        new = {p for p, lines in import_lines().items() if name.search(lines)} - found - {path}
+        new = graph.get(pending.pop(), set()) - found - {path}
         found |= new
         pending += new
     return found
@@ -247,7 +278,11 @@ def direct(path: str, change: str) -> set[str]:
         return {"ordinary"}
     if path in {"Dockerfile", ".dockerignore"}:
         return {"ordinary", "image", "bench"}
-    if path in {"tests/viewer/rolling.py", "tests/viewer/rolling_service.py"}:
+    if path in {
+        "tests/viewer/rolling.py",
+        "tests/viewer/rolling_service.py",
+        "tests/viewer/archive_duckdb.py",
+    }:
         return {"database"}
     # Deployment files, licence records and release tools are read by their own
     # tests, never by the viewer or the benchmark.
@@ -276,9 +311,37 @@ def direct(path: str, change: str) -> set[str]:
         return {"ordinary", "image", "bench"}
     if path == "README.md":
         return {"ordinary", "image"}
+    if path in {
+        "tools/check_recording_calls.py",
+        "tools/check_spectrum_bands.py",
+        "tools/check_survey_export.py",
+        "tools/check_table_filters.py",
+        "tools/check_waterfall.py",
+        "tools/viewer/demo_smoke.py",
+        "tools/viewer/dev.py",
+        "tools/viewer/dev_smoke.py",
+        "tools/viewer/register_parity.py",
+    }:
+        return set()
+    if path == "tools/viewer/smoke.py":
+        return {"browser"}
+    if path in {"tools/viewer/run.py", "tools/viewer/share.py", "tools/viewer/audit.py"}:
+        return {"database", "browser"}
+    if path in {"tools/viewer/scale.py", "tools/viewer/scale_screens.py"}:
+        return {"database"}
     if re.fullmatch(r"tools/viewer/check_\w+\.py", path):
         return {"browser"}
     if path == "tests/viewer/test_pointer.py":
+        return {"database", "browser"}
+    if path == "tests/viewer/test_identity_schemes.py":
+        return {"ordinary"}
+    if path in {
+        "tests/viewer/__init__.py",
+        "tests/viewer/data/__init__.py",
+        "tests/viewer/data/servers.py",
+    }:
+        return FULL - {"bench"}
+    if re.fullmatch(r"tests/viewer/(?:conftest|contract|secret|data/\w+)\.py", path):
         return {"database", "browser"}
     if re.fullmatch(r"tests/viewer/test_\w+\.py", path):
         return {"database"}
@@ -339,6 +402,8 @@ def direct(path: str, change: str) -> set[str]:
     if not path.startswith("src/airsweeper/viewer/"):
         return FULL
     relative = path.removeprefix("src/airsweeper/")
+    if relative == "viewer/static/core/names.js":
+        return {"ordinary", "database", "browser", "image"}
     # test_static runs Node over screen scripts, but does not read the screen CSS.
     if re.fullmatch(r"viewer/static/screens/[^/]+\.css", relative):
         return {"browser", "image"}
@@ -412,6 +477,76 @@ def only_wider_lists(base: str) -> bool:
     return False
 
 
+VERSION_RE = re.compile(r"\d+\.\d+\.\d+(?:[-+][\w.-]+)?")
+VERSION_FILES = {
+    "CHANGELOG.md",
+    ".release-please-manifest.json",
+    "pyproject.toml",
+    "uv.lock",
+    "src/airsweeper/__init__.py",
+}
+
+
+def only_version_bump(base: str, changed: list[tuple[str, bytes]]) -> bool:
+    """Whether a pull request only updates Release Please version markers and CHANGELOG.md."""
+    paths = dict(changed)
+    if (
+        not paths
+        or ".release-please-manifest.json" not in paths
+        or not paths.keys() <= VERSION_FILES
+    ):
+        return False
+    for path, kind in paths.items():
+        if kind != b"M" and not (path == "CHANGELOG.md" and kind == b"A"):
+            return False
+
+    def blob(ref: str, path: str) -> str:
+        return git("show", f"{ref}:{path}").decode()
+
+    with suppress(OSError, subprocess.SubprocessError, UnicodeDecodeError, ValueError):
+        old_manifest = json.loads(blob(base, ".release-please-manifest.json"))
+        new_manifest = json.loads(blob("HEAD", ".release-please-manifest.json"))
+        if (
+            not isinstance(old_manifest, dict)
+            or not isinstance(new_manifest, dict)
+            or old_manifest.keys() != new_manifest.keys()
+            or not all(
+                isinstance(v, str) and VERSION_RE.fullmatch(v)
+                for v in (*old_manifest.values(), *new_manifest.values())
+            )
+        ):
+            return False
+
+        def single_line_version_diff(path: str, pattern: str, prev_line: str | None = None) -> bool:
+            if path not in paths:
+                return True
+            old_lines = blob(base, path).splitlines()
+            new_lines = blob("HEAD", path).splitlines()
+            if len(old_lines) != len(new_lines):
+                return False
+            diffs = [
+                (i, a, b)
+                for i, (a, b) in enumerate(zip(old_lines, new_lines, strict=True))
+                if a != b
+            ]
+            if len(diffs) != 1:
+                return False
+            idx, before, after = diffs[0]
+            if prev_line is not None and (idx == 0 or old_lines[idx - 1] != prev_line):
+                return False
+            return bool(re.fullmatch(pattern, before) and re.fullmatch(pattern, after))
+
+        ver = VERSION_RE.pattern
+        return (
+            single_line_version_diff("pyproject.toml", rf'version = "{ver}"')
+            and single_line_version_diff(
+                "src/airsweeper/__init__.py", rf'    __version__ = "{ver}"'
+            )
+            and single_line_version_diff("uv.lock", rf'version = "{ver}"', 'name = "airsweeper"')
+        )
+    return False
+
+
 def browser_tool(path: str) -> bool:
     """Whether a path is part of the browser test harness or CI selection."""
     return path.startswith("tools/viewer/") or path in {
@@ -473,14 +608,18 @@ def scope() -> set[str]:
     if not diff:
         return FULL
     records = iter(diff.removesuffix(b"\0").split(b"\0"))
-    selected = set()
-    full_browser = event == "pull_request" and os.environ.get("FULL_BROWSER") == "true"
-    keep_browser = keep_image = False
+    changed: list[tuple[str, bytes]] = []
     for header, name in zip(records, records, strict=True):
         old, new, _, _, kind = header[1:].split()
         if {old, new} - {b"100644", b"100755", b"000000"}:
             return FULL
-        path = os.fsdecode(name)
+        changed.append((os.fsdecode(name), kind))
+    full_browser = event == "pull_request" and os.environ.get("FULL_BROWSER") == "true"
+    if event == "pull_request" and not full_browser and only_version_bump(base, changed):
+        return set()
+    selected = set()
+    keep_browser = keep_image = False
+    for path, kind in changed:
         if path == "justfile" and kind == b"M" and only_new_recipes(base):
             selected.add("ordinary")
             continue
@@ -490,9 +629,9 @@ def scope() -> set[str]:
         if not path.isprintable() or browser_tool(path):
             keep_browser = True
         needs = jobs(path, kind.decode())
-        # Package code goes into the image, but rarely breaks its build. The queue
-        # builds it on both platforms before it lands.
-        if "image" in needs and not path.startswith("src/airsweeper/"):
+        # Package and test code rarely breaks the image build. The merge queue
+        # builds and exercises the image on both platforms before it lands.
+        if "image" in needs and not path.startswith(("src/airsweeper/", "tests/")):
             keep_image = True
         selected.update(needs)
     if full_browser:

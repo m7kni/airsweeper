@@ -21,37 +21,26 @@ def _wspr(rate, offset):
     return np.pad(burst, (rate, 119 * rate - len(burst)))
 
 
-@pytest.mark.parametrize(
-    "rate,shift", [(12000, 6000), (25000, 10000), (48000, 19200), (50000, 20000)]
-)
-@pytest.mark.parametrize("native", [8000, 11025, 12000, 16000])
-def test_control_images(rate, shift, native):
-    from scipy.signal import resample_poly
-
-    # Pilot inside the reader band and witness outside it. The latter must
-    # survive translation. Neither the pilot nor its images may follow it.
-    iq = fm(np.full(rate, 1500.0), rate) + fm(np.full(rate, 800.0 - shift), rate)
+@pytest.mark.parametrize("rate", [12000, 25000, 48000, 50000])
+@pytest.mark.parametrize("mode", ["psk63", "jt65"])
+def test_shifted_copy_does_not_wipe_decodes(rate, mode):
+    iq = fm(np.full(rate, 1500.0), rate) + fm(np.full(rate, -8500.0), rate)
     hz = 144144000
     times = (Span(0, 1),)
     candidate = Candidate(0, hz - 3000, hz + 3000, hz, 40, 0, 1, times)
     channel = Channel(candidate, rate, iq, times, 0)
-    mode = {8000: "psk63", 11025: "thor11", 12000: "jt65", 16000: "thor56"}[native]
-    levels = []
+    calls = []
 
     def decode(part):
-        work = resample_poly(part.iq, 48000, part.rate_hz)
-        audio = resample_poly(work, native, 48000)
-        levels.append(audio)
+        calls.append(part)
         yield "observations", {"text": "GENERATED"}
 
-    assert amateur_policy.screen(mode, hz, "detector", channel, decode) == ([], "shifted-control")
-    original, control = levels
-    assert abs(np.fft.fft(original)[1500]) > 0.9 * native
-    witness = fm(np.full(rate, 800.0), rate)
-    expected = resample_poly(resample_poly(witness, 48000, rate), native, 48000)
-    # Compare the spectrum: the frequency shift can change the initial phase.
-    residual = abs(np.fft.fft(control)) - abs(np.fft.fft(expected))
-    assert abs(residual).max() < native * 1e-6
+    rows, refusal = amateur_policy.screen(mode, hz, "detector", channel, decode)
+    assert refusal is None
+    assert len(calls) == 1
+    [(kind, row)] = rows
+    assert kind == "observations"
+    assert row["text"] == "GENERATED" and row["admission_reason"] == "detector"
 
 
 @pytest.mark.parametrize("other", [False, True])
@@ -88,11 +77,7 @@ if (power.argmax(axis=1) == expected).sum() > 145:
         return events.voice(meta, part, "wspr", tmp_path, tmp_path / "sample.sigmf-meta")
 
     rows, refusal = amateur_policy.screen("wspr", hz, "band-plan", channel, decode)
-    if other:
-        assert (rows, refusal) == ([], "shifted-control")
-    else:
-        assert refusal is None
-        [(kind, row)] = rows
-        assert kind == "observations"
-        assert row["decoded"]["text"] == "0A0XX AA00 7"
-        assert row["admission_reason"] == "band-plan"
+    assert refusal is None
+    texts = [row["decoded"]["text"] for kind, row in rows if kind == "observations"]
+    assert "0A0XX AA00 7" in texts
+    assert all(row["admission_reason"] == "band-plan" for _, row in rows)

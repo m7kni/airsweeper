@@ -32,7 +32,8 @@ _SAME = timedelta(seconds=0.1)  # a radio does not send its next report this soo
 _SECONDS = 2 * search.SECONDS  # to start another read of the same page
 _HANDSET = frozenset(("dmr-gps", "dmr-udt", "dmr-lip", "dmr-lrrp", "dmr-hytera", "dmr-locn"))
 
-# Only project named motion and uncertainty fields, never decoder objects, text or raw bytes.
+# Only project named motion, uncertainty and DMR application fields, never decoder objects,
+# text or raw bytes.
 # A trail uses the loader's unambiguous source, sender or device, never a destination.
 _COLUMNS = """SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS kind,
     ST_Y(o.geog::geometry) AS latitude,ST_X(o.geog::geometry) AS longitude,
@@ -43,7 +44,11 @@ _COLUMNS = """SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS k
     CASE WHEN o.format='dmr-lrrp' THEN
         coalesce(e.fields#>'{decoded,vertical_speed_ms}',e.fields->'vertical_speed_ms') END AS vertical_speed_ms,
     CASE WHEN o.format='dmr-lrrp' THEN
-        coalesce(e.fields#>'{decoded,altitude_accuracy_m}',e.fields->'altitude_accuracy_m') END AS altitude_accuracy_m"""
+        coalesce(e.fields#>'{decoded,altitude_accuracy_m}',e.fields->'altitude_accuracy_m') END AS altitude_accuracy_m,
+    CASE WHEN o.format LIKE 'dmr-%%' THEN
+        coalesce(e.fields#>'{decoded,mnis_application}',e.fields->'mnis_application') END AS mnis_application,
+    CASE WHEN o.format LIKE 'dmr-%%' THEN
+        coalesce(e.fields#>'{decoded,action}',e.fields->'action') END AS action"""
 _SENDER = "LEFT JOIN party p ON p.id=o.party_id LEFT JOIN protocol ON protocol.id=e.protocol_id"
 _POINTS = f"""{_COLUMNS}
     FROM radio.position o JOIN event e ON e.id=o.event_id JOIN recording r ON r.id=e.recording_id
@@ -111,6 +116,11 @@ async def _trails(conn: AsyncConnection, rows: list[dict[str, Any]]) -> list[dic
         for name in ("altitude_m", "speed_kmh", "course_deg", "snr_db"):
             if row[name] is not None and not math.isfinite(row[name]):
                 row[name] = None
+        application = row["mnis_application"]
+        if type(application) is not int or not 0 <= application <= 255:
+            row.pop("mnis_application")
+        if not isinstance(row["action"], str) or not row["action"]:
+            row.pop("action")
         row["recording"] = row["recording"].hex
         row["station"] = who
         row["previous"] = None

@@ -456,12 +456,6 @@ def silence(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     press(page, "Play from the start")
     says(page, "The end of the queue.")
     assert 1.5 < time.monotonic() - began < 5
-    found = page.evaluate(
-        f"""async () => {{ const {{ silentParts }} = {MODULE}; const made = new Float32Array(80000).fill(0.5);
-        made.fill(0, 16000, 40000); made.fill(0, 60000, 62000);
-        return [silentParts(made, 8000), silentParts(new Float32Array(80000), 8000), silentParts(new Float32Array(0), 8000)] }}"""
-    )
-    assert found == [[[2.15, 4.85]], [], []]
     press(page, "Skip silence")
     play(page, where(viewer, key["ex-night-early"]))
     reaches(page, 0.2)

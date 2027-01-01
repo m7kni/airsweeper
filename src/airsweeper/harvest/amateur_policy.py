@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 import numpy as np
-from scipy import fft, signal
+from scipy import signal
 
 from airsweeper.channel import Channel
 from airsweeper.listen_devices import FLDIGI
@@ -12,12 +12,54 @@ from airsweeper.model import Span
 REASONS = {"band-plan", "checked-frame", "detector", "rsid", "manual"}
 # Receiver plan. Dial frequencies in Hz, not the FFT bin of a single tone.
 BANDS = (
+    (1_810_000, 2_000_000),
+    (3_500_000, 3_800_000),
+    (5_351_500, 5_366_500),
+    (7_000_000, 7_200_000),
+    (10_100_000, 10_150_000),
+    (14_000_000, 14_350_000),
+    (18_068_000, 18_168_000),
+    (21_000_000, 21_450_000),
+    (24_890_000, 24_990_000),
     (28_000_000, 29_700_000),
     (50_000_000, 52_000_000),
     (70_000_000, 70_500_000),
     (144_000_000, 146_000_000),
     (430_000_000, 440_000_000),
     (1_240_000_000, 1_325_000_000),
+    (2_300_000_000, 2_450_000_000),
+    (5_650_000_000, 5_850_000_000),
+    (10_000_000_000, 10_500_000_000),
+)
+TELEVISION_DIALS = (
+    1_249_000_000,
+    1_255_000_000,
+    1_275_000_000,
+    1_280_000_000,
+    2_320_000_000,
+    2_335_000_000,
+    2_350_000_000,
+    2_365_000_000,
+    2_380_000_000,
+    2_395_000_000,
+    2_400_000_000,
+    2_410_000_000,
+    2_425_000_000,
+    2_440_000_000,
+    5_665_000_000,
+    5_685_000_000,
+    5_695_000_000,
+    5_705_000_000,
+    5_725_000_000,
+    5_745_000_000,
+    5_765_000_000,
+    5_785_000_000,
+    5_800_000_000,
+    5_805_000_000,
+    10_250_000_000,
+    10_368_000_000,
+    10_400_000_000,
+    10_450_000_000,
 )
 DIALS = {
     "ft8": (28074000, 50313000, 50323000, 70154000, 144174000, 432174000, 1296174000),
@@ -60,22 +102,60 @@ DIALS = {
         432475000,
         1296850000,
     ),
+    "js8": (
+        1_842_000,
+        3_578_000,
+        7_078_000,
+        10_136_000,
+        14_078_000,
+        18_104_000,
+        21_078_000,
+        24_922_000,
+        28_078_000,
+        50_318_000,
+        144_174_000,
+        432_174_000,
+    ),
+    "feldhell": (
+        3_574_000,
+        7_038_000,
+        7_040_000,
+        10_137_000,
+        14_063_000,
+        18_105_000,
+        21_063_000,
+        24_915_000,
+        28_063_000,
+        50_318_000,
+        144_138_000,
+    ),
+    "atv-*": TELEVISION_DIALS,
+    "datv-*": TELEVISION_DIALS,
 }
+DIALS.update(dict.fromkeys(("atv-625-am", "atv-625-fm"), TELEVISION_DIALS))
+DIALS.update({f"datv-dvbs-{rate}": TELEVISION_DIALS for rate in (125, 250, 333, 500, 1000, 2000)})
 UNCHECKED_USB = {"jt4", "jt9", "jt65", "wspr", "q65"}
 UNCHECKED = {"cw", "cw-fm", "psk31", "rtty", *UNCHECKED_USB, *FLDIGI}
+
+
+def _listed_dials(mode):
+    exact = DIALS.get(mode)
+    if exact is not None:
+        return exact
+    return DIALS.get(mode.split("-", 1)[0] + "-*", ())
 
 
 def refusal(mode, hz, reason):
     """The planner supplies evidence for this particular mode and tuning only."""
     if reason not in REASONS or not any(a <= hz < b for a, b in BANDS):
         return "outside-plan"
-    if mode in FLDIGI and reason not in {"detector", "rsid"}:
+    if mode in FLDIGI and reason not in {"detector", "rsid", "manual"}:
         return "no-modulation"
     if reason == "rsid" and mode not in FLDIGI:
         return "unsupported-rsid"
     if reason == "checked-frame" and mode in UNCHECKED:
         return "unchecked-mode"
-    if reason == "band-plan" and hz not in DIALS.get(mode, ()):
+    if reason == "band-plan" and hz not in _listed_dials(mode):
         return "unlisted-channel"
     return None
 
@@ -123,32 +203,6 @@ def _part(channel, start, stop):
     )
 
 
-def _shift(channel, mode):
-    # Select the control band *before* the conversions to 48 kHz and then
-    # modem audio. Mixing the whole channel lets those conversions fold a
-    # strong signal back into the control, which the reader normalises again.
-    # Keep the original offset except on narrow inputs: 6 kHz separates
-    # two centred 6 kHz bands even at the minimum input rate of 12 kHz.
-    seconds = channel.seconds
-    offset = round(max(6000, 0.4 * channel.rate_hz) * seconds)
-    # USB audio occupies 0 to 4 kHz. Centred readers need both sides;
-    # keep up to 4 kHz each way without overlapping the original band.
-    edge = round(4000 * seconds)
-    if mode in UNCHECKED_USB:
-        lower, upper = 0, edge
-    else:
-        lower = upper = min(edge, offset // 2)
-    # Reuse the transform buffer, not the retained samples. Both source
-    # slices lie between the destination slices in FFT order.
-    bins = fft.fft(channel.iq)
-    bins[:upper] = bins[-offset : upper - offset]
-    if lower:
-        bins[-lower:] = bins[-offset - lower : -offset]
-    bins[upper : bins.size - lower] = 0
-    shifted = fft.ifft(bins, overwrite_x=True)
-    return Channel(channel.candidate, channel.rate_hz, shifted, channel.times, channel.noise_power)
-
-
 def screen(mode, hz, reason, channel, decode):
     """Return events and a rejection code. A rejection is distinct from an empty read."""
     rejected = refusal(mode, hz, reason)
@@ -163,10 +217,7 @@ def screen(mode, hz, reason, channel, decode):
             return [], "no-keying"
     rows = []
     for part in parts:
-        hits = list(decode(part))
-        if hits and mode in UNCHECKED and any(decode(_shift(part, mode))):
-            return [], "shifted-control"
-        rows.extend(hits)
+        rows.extend(decode(part))
     for _, row in rows:
         row["admission_reason"] = reason
     return rows, None

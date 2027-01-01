@@ -57,15 +57,7 @@ def safe_slug(value: str) -> str:
 
 
 def policy(name: str) -> str:
-    words = re.sub(r"[^a-z0-9]+", " ", name.lower())
-    if re.search(r"\b(acars|vdl *(mode *)?2|ads *b|mode *s|ais)\b", words):
-        return "omit"
-    if re.search(
-        r"\b(wfm|rds|fm radio|fm broadcast|broadcast fm|dab|mobile (phone|network|uplink)|"
-        r"cellular|gsm|gprs|lte|nr|umts|wcdma|cdma2000|frmcs|nb *iot|[2345]g)\b",
-        words,
-    ):
-        return "metadata"
+    """Keep every identification. The collection never drops or strips media by type."""
     return "keep"
 
 

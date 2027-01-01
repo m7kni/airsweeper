@@ -1,5 +1,6 @@
 """Follow invented text from the viewer to a loopback vector service and back."""
 
+import hashlib
 import json
 import os
 import socket
@@ -14,6 +15,7 @@ from psycopg import AsyncServerCursor
 
 from airsweeper import listen_embed
 from airsweeper.viewer import embedding, migrate
+from airsweeper.viewer.refresh import coverage
 from tests.viewer import data
 from tests.viewer.data import servers
 from tests.viewer.data.embeddings import MODEL, allow, gateway
@@ -140,26 +142,264 @@ def test_local_meaning(world, dimensions, monkeypatch):
         monkeypatch.setattr(socket.socket, "connect", local)
         monkeypatch.setitem(sys.modules, "tiktoken", None)
         assert client.post(BASE + "meaning/settings", json=OPTIONS).is_success
+        catch_up(world)
         report = client.get(BASE + "coverage").json()
         assert report["model"] == "example/local" and report["dimensions"] == dimensions
         assert report["price"] == report["left"] == 0
-        assert report["preview"]["tokens"] == len(MESSAGE) and not received
+        local_texts = [MESSAGE, "Please hide the position"]
+        assert report["preview"]["tokens"] == sum(map(len, local_texts)) and not received
         quote = report["preview"]["quote"]
-        assert client.post(BASE + "meaning/index", json={"quote": quote}).json() == {"indexed": 1}
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).json() == {"indexed": 2}
         query = BASE + "meaning/query"
         assert client.post(query, json={"q": "car"}).json()["tokens"] == 3
         for send in (True, False):
             result = client.post(query, json={"q": "car", "send": send}).json()
             assert [item["passage"] for item in result["items"]] == [MESSAGE]
-        assert received == [MESSAGE, "car"]
+        assert sorted(received[:-1]) == sorted(local_texts) and received[-1] == "car"
         assert pg.execute(
             "SELECT sum(dollars),sum(tokens) FROM radio.embedding_send"
-        ).fetchone() == (0, len(MESSAGE) + 3)
+        ).fetchone() == (0, sum(map(len, local_texts)) + 3)
         rows, waiting, _ = world.run(lambda conn: embedding.summary(conn, report))
-        assert not waiting and rows[0]["model"] == "example/local" and rows[0]["ready"] == 1
+        assert not waiting and rows[0]["model"] == "example/local" and rows[0]["ready"] == 2
         other = report | {"model": "another"}
         rows, waiting, _ = world.run(lambda conn: embedding.summary(conn, other))
-        assert len(waiting) == 1 and rows[0]["ready"] == 0
+        assert len(waiting) == 2 and rows[0]["ready"] == 0
+
+
+def test_local_same_time_waiting_continuation_visits_every_passage(world, monkeypatch):
+    """201 waiting passages at one timestamp page without overlap or a skipped event."""
+    pg = world.pg
+    allow(pg)
+    pg.execute("TRUNCATE radio.embedding,radio.embedding_model,radio.embedding_send,radio.budget")
+    pg.execute(
+        """UPDATE radio.embedding_control SET enabled=DEFAULT,daily=DEFAULT,
+        speech=DEFAULT,allowed=DEFAULT"""
+    )
+    short = "Please move the vehicle"
+    long_texts = [f"Please move the vehicle to gate {i:03d}" for i in range(1, 202)]
+    made = data.Recording("same-time-waiting", "EX-Receiver-7", NOON, data.PAGER)
+    for i, text in enumerate(long_texts):
+        made.heard("dmr", 10, event_index=i, decoded={"text": text})
+    for i in range(1001):
+        made.heard("example", 10, event_index=i, decoded={"type": "state", "sequence": i})
+    load(world, made)
+    try:
+        # Make the earliest event id the only passage that fits the daily allowance.
+        (first_event,) = pg.execute(
+            """SELECT e.id FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+            JOIN radio.document d ON d.event_id=e.id
+            WHERE r.radio=%s AND e.kind='message' ORDER BY e.id LIMIT 1""",
+            (made.receiver,),
+        ).fetchone()
+        pg.execute(
+            """UPDATE radio.document SET text=%s,
+            text_hash=substr(encode(sha256(convert_to(%s,'UTF8')),'hex'),1,32)::uuid
+            WHERE event_id=%s AND part='message'""",
+            (short, short, first_event),
+        )
+        catch_up(world)
+        texts = [
+            text
+            for (text,) in pg.execute(
+                """SELECT d.text FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+                JOIN radio.document d ON d.event_id=e.id
+                WHERE r.radio=%s AND e.kind='message' ORDER BY e.id""",
+                (made.receiver,),
+            )
+        ]
+        assert len(texts) == 201 and texts[0] == short
+        with _viewer_gateway(
+            world, model="example/local:small", dimensions=512, price="0"
+        ) as received:
+            server = json.loads((world.folder / "embedding.json").read_bytes())
+            monkeypatch.setattr(world, "settings", replace(world.settings, embedding=server))
+            client = world.browser()
+            options = {
+                "server": True,
+                "enabled": True,
+                "allowed": ["dmr"],
+                "daily": len(short.encode()),
+                "speech": False,
+            }
+            assert client.post(BASE + "meaning/settings", json=options).is_success
+            report = client.get(BASE + "coverage").json()
+            expected = {hashlib.sha256(text.encode()).digest() for text in texts}
+            _, first, after = world.run(lambda conn: embedding.summary(conn, report))
+            assert after is not None and len(first) == 200
+            _, second, following = world.run(lambda conn: embedding.summary(conn, report, after))
+            assert following is None
+            assert first.keys().isdisjoint(second), "continuation repeated scanned passages"
+            assert set(first) | set(second) == expected
+            assert first[hashlib.sha256(short.encode()).digest()] == first_event
+            assert report["preview"]["count"] == 1
+            assert report["preview"]["tokens"] == len(short.encode())
+            quote = report["preview"]["quote"]
+            assert client.post(BASE + "meaning/index", json={"quote": quote}).json() == {
+                "indexed": 1
+            }
+            assert received == [short]
+            assert client.post(BASE + "meaning/settings", json=options | {"daily": 1000}).is_success
+            result = client.post(BASE + "meaning/query", json={"q": "vehicle", "send": True}).json()
+            assert [item["passage"] for item in result["items"]] == [short]
+            assert received == [short, "vehicle"]
+    finally:
+        remove(world, made.name)
+        catch_up(world)
+        pg.execute(
+            "TRUNCATE radio.embedding,radio.embedding_model,radio.embedding_send,radio.budget"
+        )
+        pg.execute(
+            """UPDATE radio.embedding_control SET enabled=DEFAULT,daily=DEFAULT,
+            speech=DEFAULT,allowed=DEFAULT"""
+        )
+
+
+def test_local_waiting_continuation_keeps_older_copy_after_new_arrival(world, monkeypatch):
+    """A newer hearing of the final waiting passage cannot hide its older eligible copy."""
+    pg = world.pg
+    allow(pg)
+    pg.execute("TRUNCATE radio.embedding,radio.embedding_model,radio.embedding_send,radio.budget")
+    pg.execute(
+        """UPDATE radio.embedding_control SET enabled=DEFAULT,daily=DEFAULT,
+        speech=DEFAULT,allowed=DEFAULT"""
+    )
+    short = "Please move the vehicle"
+    long_texts = [f"Please move the vehicle to gate {i:03d}" for i in range(1, 201)]
+    made = data.Recording("waiting-copy", "EX-Receiver-7", NOON, data.PAGER)
+    for i, text in enumerate(long_texts):
+        made.heard("dmr", 20, event_index=i, decoded={"text": text})
+    made.heard("dmr", 10, decoded={"text": short})
+    for i in range(1001):
+        made.heard("example", 10, event_index=i, decoded={"type": "state", "sequence": i})
+    newer = data.Recording("newer-copy", "EX-Receiver-8", NOON, data.PAGER)
+    newer.heard("dmr", 30, decoded={"text": short})
+    load(world, made)
+    try:
+        catch_up(world)
+        with _viewer_gateway(
+            world, model="example/local:waiting-copy", dimensions=512, price="0"
+        ) as received:
+            server = json.loads((world.folder / "embedding.json").read_bytes())
+            monkeypatch.setattr(world, "settings", replace(world.settings, embedding=server))
+            client = world.browser()
+            options = {
+                "server": True,
+                "enabled": True,
+                "allowed": ["dmr"],
+                "daily": len(short.encode()),
+                "speech": False,
+            }
+            assert client.post(BASE + "meaning/settings", json=options).is_success
+            first = client.get(BASE + "coverage").json()["preview"]
+            assert first["count"] == 0 and first["after"]
+            load(world, newer)
+            catch_up(world)
+            second = client.get(BASE + "coverage", params={"after": first["after"]}).json()
+            assert second["preview"]["count"] == 1, "newer copy hid the older eligible passage"
+            assert second["preview"]["tokens"] == len(short.encode())
+            assert client.post(
+                BASE + "meaning/index", json={"quote": second["preview"]["quote"]}
+            ).json() == {"indexed": 1}
+            assert received == [short]
+    finally:
+        remove(world, newer.name)
+        remove(world, made.name)
+        catch_up(world)
+        pg.execute(
+            "TRUNCATE radio.embedding,radio.embedding_model,radio.embedding_send,radio.budget"
+        )
+        pg.execute(
+            """UPDATE radio.embedding_control SET enabled=DEFAULT,daily=DEFAULT,
+            speech=DEFAULT,allowed=DEFAULT"""
+        )
+
+
+def test_local_search_filters_before_collecting_passages(world, monkeypatch):
+    """A narrow local search reads only its own candidate passages before ranking."""
+    pg = world.pg
+    allow(pg)
+    pg.execute("TRUNCATE radio.embedding,radio.embedding_model,radio.embedding_send,radio.budget")
+    pg.execute(
+        """UPDATE radio.embedding_control SET enabled=DEFAULT,daily=DEFAULT,
+        speech=DEFAULT,allowed=DEFAULT"""
+    )
+    made = data.Recording("local-filter", "EX-Receiver-9", NOON, data.PAGER)
+    for i in range(1001):
+        made.heard("example", i + 100, decoded={"type": "state"})
+    matching = [f"Please move the vehicle to gate {i:03d}" for i in range(55)]
+    excluded = [f"Please move the vehicle elsewhere {i:03d}" for i in range(20)]
+    for i, text in enumerate(matching):
+        made.heard("pocsag", 10 + i, channel=1, decoded={"text": text})
+    for i, text in enumerate(excluded):
+        made.heard("pocsag", 200 + i, channel=0, decoded={"text": text})
+    load(world, made)
+    try:
+        catch_up(world)
+        with _viewer_gateway(
+            world, model="example/local:filter", dimensions=512, price="0"
+        ) as received:
+            server = json.loads((world.folder / "embedding.json").read_bytes())
+            monkeypatch.setattr(world, "settings", replace(world.settings, embedding=server))
+            client = world.browser()
+            options = {
+                "server": True,
+                "enabled": True,
+                "allowed": ["pocsag"],
+                "daily": 100000,
+                "speech": False,
+            }
+            assert client.post(BASE + "meaning/settings", json=options).is_success
+            quote = client.get(BASE + "coverage").json()["preview"]["quote"]
+            indexed = client.post(BASE + "meaning/index", json={"quote": quote}).json()
+            assert indexed["indexed"] >= len(matching) + len(excluded)
+            allowed_ids = {
+                row[0]
+                for row in pg.execute(
+                    """SELECT e.id FROM radio.event e JOIN radio.recording r
+                    ON r.id=e.recording_id WHERE r.radio=%s AND e.freq_hz=%s""",
+                    (made.receiver, data.PAGER + 12_500),
+                )
+            }
+            seen: list[int] = []
+            safe = embedding.sender.safe
+
+            def observe(row, local=False):
+                seen.append(row["id"])
+                return safe(row, local=local)
+
+            monkeypatch.setattr(embedding.sender, "safe", observe)
+            asked = {
+                "q": "vehicle",
+                "send": True,
+                "filter": {"frequencies": [{"hz": data.PAGER + 12_500}]},
+            }
+            first = client.post(BASE + "meaning/query", json=asked)
+            assert first.is_success, first.json()
+            page = first.json()
+            assert [item["passage"] for item in page["items"]] == matching[::-1][:50]
+            assert page["more"] and page["after"]
+            assert set(seen) == allowed_ids, "local search checked passages outside the filter"
+            seen.clear()
+            second = client.post(
+                BASE + "meaning/query",
+                json={"q": "vehicle", "filter": asked["filter"], "after": page["after"]},
+            )
+            assert second.is_success, second.json()
+            rest = second.json()
+            assert [item["passage"] for item in rest["items"]] == matching[::-1][50:]
+            assert not rest["more"] and rest["after"] is None
+            assert set(seen) <= allowed_ids
+            assert received.count("vehicle") == 1
+    finally:
+        remove(world, made.name)
+        catch_up(world)
+        pg.execute(
+            "TRUNCATE radio.embedding,radio.embedding_model,radio.embedding_send,radio.budget"
+        )
+        pg.execute(
+            """UPDATE radio.embedding_control SET enabled=DEFAULT,daily=DEFAULT,
+            speech=DEFAULT,allowed=DEFAULT"""
+        )
 
 
 def test_radio_queries_and_voice_protocols(browser):
@@ -458,7 +698,7 @@ def test_completed_coverage_rechecks_eligible_passages_once(world, browser, monk
         with monkeypatch.context() as old:
             old.setattr(embedding, "TYPES", ("pocsag", "flex", "dmr"))
             catch_up(world)
-        pg.execute("DELETE FROM viewer_derived.loaded WHERE step='meaning-passages-v2'")
+        pg.execute("DELETE FROM viewer_derived.loaded WHERE step=%s", (coverage.PASSAGES,))
         projection = "SELECT xmin::text FROM viewer_derived.coverage_passage WHERE protocol='am'"
         assert not pg.execute(projection).fetchall()
         assert (
@@ -481,6 +721,91 @@ def test_completed_coverage_rechecks_eligible_passages_once(world, browser, monk
         reply = client.post(BASE + "meaning/query", json={"q": "car", "send": True}).json()
         assert [item["passage"] for item in reply["items"]] == [text]
         assert received == [text, "car"]
+    finally:
+        pg.execute("DELETE FROM radio.transcript WHERE model='invented'")
+        remove(world, archive.name)
+        catch_up(world)
+
+
+def test_upgraded_passage_projection_revisits_widened_eligibility(world, browser):
+    client, received = browser
+    pg = world.pg
+    archive = data.Recording("widened-eligibility", "EX-Receiver-9", NOON, data.PAGER)
+    for i in range(1001):
+        archive.heard("example", i + 100, decoded={"type": "state"})
+    archive.add("calls", "nxdn48", 10, seconds=3, status="audio", encrypted=None)
+    load(world, archive)
+    try:
+        key = pg.execute(
+            """SELECT e.event_key FROM radio.event e JOIN radio.protocol p
+            ON e.protocol_id=p.id JOIN radio.recording r ON r.id=e.recording_id
+            WHERE r.radio=%s AND p.name='nxdn48' AND e.kind='call'""",
+            (archive.receiver,),
+        ).fetchone()[0]
+        text = "Go to 3"
+        transcribe(world, key, "invented", text)
+        catch_up(world)
+        # A copy that already finished the v2 passage projection under the old
+        # eligibility keeps its current recording stamp while missing this key.
+        (stamp,) = pg.execute(
+            """SELECT l.stamp FROM viewer_derived.loaded l JOIN radio.recording r
+            ON r.uid=l.recording WHERE r.radio=%s AND l.step='text-coverage'""",
+            (archive.receiver,),
+        ).fetchone()
+        pg.execute(
+            """DELETE FROM viewer_derived.loaded l USING radio.recording r
+            WHERE l.recording=r.uid AND r.radio=%s AND l.step LIKE 'meaning-passages-%%'
+            AND l.step<>'meaning-passages-v2'""",
+            (archive.receiver,),
+        )
+        pg.execute(
+            """INSERT INTO viewer_derived.loaded(step,recording,stamp)
+            SELECT 'meaning-passages-v2',r.uid,%s FROM radio.recording r WHERE r.radio=%s
+            ON CONFLICT(step,recording) DO UPDATE
+            SET stamp=excluded.stamp,failed=NULL,retry=NULL""",
+            (stamp, archive.receiver),
+        )
+        pg.execute(
+            """DELETE FROM viewer_derived.coverage_passage p USING radio.recording r
+            WHERE p.recording=r.uid AND r.radio=%s AND p.field='Transcript'""",
+            (archive.receiver,),
+        )
+        assert not pg.execute(
+            """SELECT FROM viewer_derived.coverage_passage p JOIN radio.recording r
+            ON r.uid=p.recording WHERE r.radio=%s AND p.field='Transcript'""",
+            (archive.receiver,),
+        ).fetchall()
+        assert (
+            pg.execute(
+                """SELECT count(*) FROM viewer_derived.loaded l JOIN radio.recording r
+                ON r.uid=l.recording WHERE r.radio=%s AND l.step='meaning-passages-v2'
+                AND l.stamp IS NOT NULL""",
+                (archive.receiver,),
+            ).fetchone()[0]
+            == 1
+        )
+        # The ordinary worker upgrade revisits unchanged recordings when the
+        # passage projection version changes.
+        catch_up(world)
+        assert (
+            pg.execute(
+                """SELECT count(*) FROM viewer_derived.coverage_passage p
+            JOIN radio.recording r ON r.uid=p.recording
+            WHERE r.radio=%s AND p.field='Transcript'""",
+                (archive.receiver,),
+            ).fetchone()[0]
+            == 1
+        )
+        options = OPTIONS | {"speech": True, "allowed": ["nxdn48"]}
+        assert client.post(BASE + "meaning/settings", json=options).is_success
+        report = client.get(BASE + "coverage").json()
+        assert report["summary"] and not report["loading"]
+        assert report["preview"]["count"] == 1
+        quote = report["preview"]["quote"]
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).json() == {"indexed": 1}
+        reply = client.post(BASE + "meaning/query", json={"q": "fire", "send": True}).json()
+        assert [item["passage"] for item in reply["items"]] == [text]
+        assert received == [text, "fire"]
     finally:
         pg.execute("DELETE FROM radio.transcript WHERE model='invented'")
         remove(world, archive.name)
@@ -533,8 +858,6 @@ def test_numbered_reading_and_unknown_call(world, browser):
         pg.execute(
             """UPDATE radio.event SET fields=fields || '{"encrypted":null}' WHERE kind='call'"""
         )
-        assert index().status_code == 409 and not received
-        pg.execute("UPDATE radio.event SET fields=%s WHERE kind='call'", (fields,))
         assert index().json() == {"indexed": 2}
         assert sorted(received) == ["Go to 3", SPEECH]
         result = client.post(BASE + "meaning/query", json={"q": "fire", "send": True}).json()

@@ -549,6 +549,5 @@ def privacy(header: bytes) -> dict | None:
     if maker in (8, 104) and header[0] >> 4 != 1 and header[2]:
         names = {1: "Hytera basic", 2: "Hytera enhanced"}
         return {"algorithm": names.get(header[2], f"Hytera {header[2]}"), "key_id": header[3]}
-    if maker == 119:
-        return {"algorithm": "Vertex Standard"}
+    # A Vertex Standard maker identifier alone carries no privacy evidence.
     return None

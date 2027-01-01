@@ -498,14 +498,15 @@ def test_transcript_queue_projection(world: World, client: TestClient) -> None:
         (pending,),
     )
     world.pg.execute("UPDATE radio.event SET fields='{}' WHERE event_key=%s", (pending,))
-    assert transcript_turn(client, pending)["state"] == "not_possible", (
-        "historical digital call without a clear verdict was shown waiting"
+    assert transcript_turn(client, pending)["state"] == "waiting", (
+        "missing encryption metadata must not block a clear historical digital call"
     )
-    world.pg.execute(
-        "UPDATE radio.event SET fields=%s WHERE event_key=%s",
-        (Jsonb({"encrypted": False}), pending),
-    )
-    assert transcript_turn(client, pending)["state"] == "waiting"
+    for verdict in (None, False):
+        world.pg.execute(
+            "UPDATE radio.event SET fields=%s WHERE event_key=%s",
+            (Jsonb({"encrypted": verdict}), pending),
+        )
+        assert transcript_turn(client, pending)["state"] == "waiting"
     world.pg.execute(
         """UPDATE radio.call SET restricted=true FROM radio.event e
             WHERE e.id=event_id AND e.event_key=ANY(%s)""",

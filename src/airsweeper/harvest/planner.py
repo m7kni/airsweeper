@@ -140,7 +140,7 @@ def _channels(meta, findings, mapping, selected, extra, note, rules=(), *, detec
             if selected and name not in selected:
                 note(f"{label} filtered out {name}")
                 continue
-            minimum = plan_rules.native_minimum(name)
+            minimum = plan_rules.finding_minimum(name)
             if meta.rate_hz < minimum:
                 note(f"{label} {name} needs at least {minimum / 1e6:g} MS/s")
                 continue

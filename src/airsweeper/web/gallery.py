@@ -104,7 +104,7 @@ def migrate(db: sqlite3.Connection, root: Path) -> None:
             if item.get("iq")
         )
         action = apply_import(db, Identification(event, name, level, rule, original, items))
-        if action in ("keep", "omit"):
+        if action == "keep":
             continue
         db.execute(
             """INSERT INTO entries(slug,name,category,band) VALUES(?,?,?,?)
@@ -140,8 +140,6 @@ def migrate(db: sqlite3.Connection, root: Path) -> None:
                 json.dumps(facts),
             ),
         )
-        if action == "strip media":
-            continue
         for item in entry["examples"]:
             if not item.get("iq"):
                 continue
