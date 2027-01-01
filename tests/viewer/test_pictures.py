@@ -310,7 +310,14 @@ def test_harvest_publishes_weather_pictures(
     ):
         name = f"weather-{index}"
         # A short recording is enough for the stand-in. Predicted passes last one second.
-        write_scene(tmp_path, name, np.ones(rate // 8, dtype="c8"), centre, rate)
+        write_scene(
+            tmp_path,
+            name,
+            np.ones(rate // 8, dtype="c8"),
+            centre,
+            rate,
+            start=f"2025-01-01T00:00:0{index}+00:00",
+        )
         path = tmp_path / f"{name}.sigmf-meta"
         if index < 2:
             doc = json.loads(path.read_bytes())
@@ -345,7 +352,7 @@ def test_harvest_publishes_weather_pictures(
                 ]
             )
             == 0
-        )
+        ), "Weather harvest failed before publishing a PNG"
     assert (tmp_path / "audio" / filename).is_file(), "Harvest did not publish the checked PNG"
     assert (tmp_path / "audio" / filename).read_bytes() == png
     assert not list((tmp_path / "standalone").iterdir()), "Harvest wrote outside its media stage"
@@ -410,7 +417,7 @@ def test_gallery_admits_amateur_previews(tmp_path: Path) -> None:
                 passed=True,
                 check=check,
             )
-    bad = [
+    bad: list[tuple[str, str, str, dict[str, Any], dict[str, Any]]] = [
         (
             "observations",
             measured[0],
