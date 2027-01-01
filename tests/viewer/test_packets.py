@@ -197,3 +197,43 @@ def test_zero_minimum_snr_filters_count_and_binds_cursor(world: World) -> None:
             params={"type": "ax25", "after": first["after"], **changed},
         )
         assert reply.status_code == 410, "Newest-first cursor ignored a changed zero SNR filter"
+
+
+def test_packet_identity_scheme_restricts_field_fallbacks(world: World) -> None:
+    rec = data.Recording("packet-identity", "EX-Identity", data.EMPTY_HOUR, data.SENSOR)
+    rec.heard(
+        "meshtastic", 1, snr_db=10,
+        decoded={"type": "PHY frame", "source": "EX-MS1"},
+        parties=[{"scheme": "meshtastic", "value": "EX-MS1", "role": "sender"}],
+    )  # fmt: skip
+    rec.heard("aprs", 2, snr_db=11, decoded={"source": "EX-MS1"})
+    load(world, rec)
+    client = world.browser()
+
+    mesh = ask(client, type="meshtastic")["items"][0]
+    aprs = ask(client, type="aprs")["items"][0]
+    assert ask(client, True, id="meshtastic::EX-MS1") == {"count": 1, "complete": True}
+    assert [r["key"] for r in ask(client, id="meshtastic::EX-MS1")["items"]] == [mesh["key"]]
+    assert {r["key"] for r in ask(client, id="EX-MS1")["items"]} == {
+        mesh["key"],
+        aprs["key"],
+    }
+    assert ask(client, True, id="EX-MS1") == {"count": 2, "complete": True}
+
+
+def test_packet_field_equality_matches_array_members(world: World) -> None:
+    rec = data.Recording("packet-field-array", "EX-Array", data.EMPTY_HOUR, data.SENSOR)
+    rec.heard(
+        "ramses2", 1, snr_db=8,
+        decoded={"opcode": "02", "addresses": ["EX-A", "EX-B"], "variant": "sum-zero"},
+    )  # fmt: skip
+    rec.heard("zwave", 2, snr_db=9, decoded={"home": "01020304", "source": 1})
+    load(world, rec)
+    client = world.browser()
+
+    ram = ask(client, type="ramses2")["items"][0]
+    zwave = ask(client, type="zwave")["items"][0]
+    assert ask(client, True, **{"field.addresses": "EX-A"}) == {"count": 1, "complete": True}
+    assert [r["key"] for r in ask(client, **{"field.addresses": "EX-A"})["items"]] == [ram["key"]]
+    assert ask(client, True, **{"field.home": "01020304"}) == {"count": 1, "complete": True}
+    assert [r["key"] for r in ask(client, **{"field.home": "01020304"})["items"]] == [zwave["key"]]
