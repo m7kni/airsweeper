@@ -33,9 +33,9 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     [(copied,)] = viewer.pg.execute(
         """UPDATE radio.event e SET uid=a.uid,event_key_bytes=a.event_key_bytes
         FROM radio.call c,radio.event a,radio.recording r WHERE c.event_id=e.id
-        AND r.id=e.recording_id AND c.mp3 LIKE '%ex-lamp-copy.mp3' AND a.event_key=%s
+        AND r.id=e.recording_id AND c.mp3 LIKE %s AND a.event_key=%s
         RETURNING r.uid""",
-        (key,),
+        ("%ex-lamp-copy.mp3", key),
     ).fetchall()
     assert original != copied
     item = f"{viewer.url}api/v1/items/{key}"
