@@ -763,6 +763,34 @@ def packet_events(meta, channel, decoder, retain, raw, *, identities=None) -> li
                     )
                     if k in decoded
                 }
+            elif mode == "e9ca" and decoded.get("header_only") and check:
+                # Keep the clear BidCoS outer header, never ciphertext or raw hex.
+                decoded = {
+                    k: decoded[k]
+                    for k in (
+                        "layout",
+                        "variant",
+                        "symbol_rate",
+                        "length",
+                        "body_length",
+                        "type",
+                        "subtype",
+                        "message_type",
+                        "message_name",
+                        "counter",
+                        "control",
+                        "source",
+                        "destination",
+                        "parties",
+                        "aes_response",
+                        "key_source",
+                        "key_number",
+                        "aes_verified",
+                        "encrypted",
+                        "header_only",
+                    )
+                    if k in decoded
+                }
             else:
                 continue
         if decoded.get("certainty") == "measured" and not check:

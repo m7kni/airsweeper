@@ -301,7 +301,7 @@ def _parse_31da(body):
         raw = body[start : start + 2]
         if raw in (b"\x7f\xff", b"\x31\xff"):
             facts[key] = None
-        elif raw[0] in (0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85):
+        elif raw[0] in (0x80, 0x81, 0x82, 0x83, 0x84, 0x85):
             facts[key] = None
             facts[f"{key}_fault"] = fault_map.get(raw[0], f"invalid_{raw.hex().upper()}")
         else:

@@ -128,6 +128,66 @@ def test_bidcos_default_aes_signature_and_challenge():
     persisted(rows[2][2], "e9ca")
 
 
+def test_bidcos_unknown_key_headers_survive_visibility_and_harvest():
+    from types import SimpleNamespace
+
+    from airsweeper.harvest.events import packet_events
+
+    raw = bytes([7, 0x84, 0x03, 0x11, 0x22, 0x33, 0xAA, 0xBB, 0xCC]) + bytes(range(16))
+    wave = np.pad(bidcos_wave(raw), 4000)
+    [(delay, check, row)] = list(listen_srd.read(wave, 240000, "e9ca"))
+    assert check == "CRC-16/CMS"
+    assert row["encrypted"] is True and row["header_only"] is True
+    assert row["type"] == "BidCoS" and row["subtype"] == "aes_response"
+    assert row["source"] == "112233" and row["destination"] == "aabbcc"
+    assert row["counter"] == 7 and row["key_source"] == "unknown"
+    assert row["parties"] == [
+        {"scheme": "bidcos", "value": "112233", "role": "device"},
+        {"scheme": "bidcos", "value": "aabbcc", "role": "device"},
+    ]
+    withheld = {
+        "frame_hex",
+        "body_hex",
+        "decoded_hex",
+        "raw_hex",
+        "payload_hex",
+        "aes_response_hex",
+    }
+    assert not withheld & row.keys()
+
+    [(vdelay, vcheck, visible)] = list(listen_fields.packets(wave, 240000, "e9ca"))
+    assert (vdelay, vcheck) == (delay, check)
+    for key in (
+        "encrypted",
+        "header_only",
+        "type",
+        "subtype",
+        "message_type",
+        "message_name",
+        "counter",
+        "control",
+        "source",
+        "destination",
+        "parties",
+        "key_source",
+    ):
+        assert visible[key] == row[key]
+    assert not withheld & visible.keys()
+
+    meta = SimpleNamespace(rate_hz=240000, start="2000-01-01T00:00:00Z")
+    channel = SimpleNamespace(
+        times=[SimpleNamespace(start=0)], candidate=SimpleNamespace(centre_hz=868_300_000)
+    )
+    [(kind, event)] = packet_events(meta, channel, "packet-e9ca", True, [(vdelay, vcheck, visible)])
+    assert kind == "messages" and event["passed"]
+    decoded = event["decoded"]
+    assert decoded["encrypted"] is True and decoded["header_only"] is True
+    assert decoded["source"] == "112233" and decoded["destination"] == "aabbcc"
+    assert decoded["counter"] == 7 and decoded["key_source"] == "unknown"
+    assert decoded["parties"] == row["parties"]
+    assert not any(key.endswith("_hex") for key in decoded)
+
+
 def _crc8(data):
     check = 0
     for byte in data:
@@ -529,6 +589,29 @@ def test_ramses_clear_opcodes_and_opentherm_ids():
         assert row["measurements"][0]["name"] == name
         assert abs(row["measurements"][0]["value"] - raw_value / divisor) < 0.01
         persisted(row, "ramses2")
+
+
+def test_ramses_31da_negative_temperatures_and_faults():
+    body = bytearray(29)
+    body[7:9] = (-3000).to_bytes(2, "big", signed=True)
+    body[9:11] = (-3000).to_bytes(2, "big", signed=True)
+    body[11:13] = b"\x84\x00"
+    body[13:15] = (-3000).to_bytes(2, "big", signed=True)
+    row = listen_home.parse_frame(_ram_frame("31DA", bytes(body)))
+    assert row is not None
+    telemetry = row["telemetry"]
+    assert telemetry["exhaust_temp"] == -30.0
+    assert telemetry["supply_temp"] == -30.0
+    assert telemetry["outdoor_temp"] == -30.0
+    assert "outdoor_temp_fault" not in telemetry
+    assert telemetry["indoor_temp"] is None
+    assert telemetry["indoor_temp_fault"] == "out_of_range_low"
+    readings = {item["name"]: item["value"] for item in row["measurements"]}
+    assert readings["exhaust_temperature_C"] == -30.0
+    assert readings["supply_temperature_C"] == -30.0
+    assert readings["outdoor_temperature_C"] == -30.0
+    assert "indoor_temperature_C" not in readings
+    persisted(row, "ramses2")
 
 
 def _knx_link(payload, apci=0x80):
