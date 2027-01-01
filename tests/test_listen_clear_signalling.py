@@ -94,7 +94,7 @@ def test_p25_clear_phase_1_voice_link():
     assert (unit["source"], unit["destination"]) == (25, 53)
 
 
-def test_p25_phase_1_header_clear_indication_and_termination():
+def _p25_phase_one_iq():
     # BAAA-A header uses shortened (18,6) Golay; TDULC uses full (24,12).
     # Keep the clear and otherwise valid protected headers on the same grid.
     def golay_unit(unit, payload, parity, symbol_bits):
@@ -117,8 +117,13 @@ def test_p25_phase_1_header_clear_indication_and_termination():
         golay_unit(15, "4f0000000000000037", 12, 12),
         tx.p25_unit(3, np.zeros(0, np.uint8)),
     ]
-    iq = tx.p25_iq(np.concatenate(parts))
-    rows = [row for _, row in p25.frames(receive(iq)) if row["type"] == "link-control"]
+    return tx.p25_iq(np.concatenate(parts))
+
+
+def test_p25_phase_1_header_clear_indication_and_termination():
+    rows = [
+        row for _, row in p25.frames(receive(_p25_phase_one_iq())) if row["type"] == "link-control"
+    ]
     assert [row["variant"] for row in rows] == ["hdu", "ldu2", "tdulc"]
     assert rows[0]["talkgroup"] == 53 and rows[2]["source"] == 55
     assert rows[2]["message"] == "call-termination"
@@ -305,30 +310,30 @@ def _dpmr_copy(info, *, interleaved, poly, width, damage=False):
     return bits
 
 
-def test_dpmr_duplicate_header_and_end_status():
+def _dpmr_boundaries_iq(*, damage=False, message_type=0):
     # ETSI TS 102 658 table 5.4 and clauses 11.5 and 11.6.
-    header = tx.hex_bits("000002100003132000")
+    header = tx.hex_bits(f"{message_type:x}00002100003132000")
     ending = tx.bits_of((1 << 15) | (1 << 13) | (2 << 9) | (17 << 4), 17)
+    mi = _dpmr_copy(header, interleaved=True, poly=7, width=8)
+    mi_second = _dpmr_copy(header, interleaved=True, poly=7, width=8, damage=damage)
+    end = _dpmr_copy(ending, interleaved=False, poly=9, width=7, damage=damage)
+    return narrow_voice._iq(
+        np.r_[
+            tx.hex_bits("55555555555555555557ff5f75d577"),
+            mi,
+            tx.hex_bits("577577"),
+            mi_second,
+            tx.hex_bits("7ddff5"),
+            end,
+            end,
+            tx.hex_bits("555555555555"),
+        ],
+        2400,
+    )
 
-    def signal(*, damage=False):
-        mi = _dpmr_copy(header, interleaved=True, poly=7, width=8)
-        mi_second = _dpmr_copy(header, interleaved=True, poly=7, width=8, damage=damage)
-        end = _dpmr_copy(ending, interleaved=False, poly=9, width=7, damage=damage)
-        return narrow_voice._iq(
-            np.r_[
-                tx.hex_bits("55555555555555555557ff5f75d577"),
-                mi,
-                tx.hex_bits("577577"),
-                mi_second,
-                tx.hex_bits("7ddff5"),
-                end,
-                end,
-                tx.hex_bits("555555555555"),
-            ],
-            2400,
-        )
 
-    iq = signal()
+def test_dpmr_duplicate_header_and_end_status():
+    iq = _dpmr_boundaries_iq()
     rows = [row for _, row in dpmr.frames(receive(iq))]
     assert [row["type"] for row in rows] == ["header", "end"], "missing checked dPMR header or end"
     assert (rows[0]["source"], rows[0]["destination"], rows[0]["communications_mode"]) == (
@@ -337,18 +342,28 @@ def test_dpmr_duplicate_header_and_end_status():
         1,
     )
     assert (rows[1]["status"], rows[1]["ack_requested"], rows[1]["wait_code"]) == (17, True, 2)
-    assert not list(dpmr.frames(receive(signal(damage=True))))
+    assert not list(dpmr.frames(receive(_dpmr_boundaries_iq(damage=True))))
     assert not list(dpmr.frames(receive(np.random.default_rng(36).permutation(iq))))
 
 
-def test_dpmr_slow_data_continuation_is_not_an_encoding():
-    # ETSI TS 102 658 table 5.94: each byte has its own CONT bit.
+def test_dpmr_disconnect_has_no_message_information():
+    header, end = [row for _, row in dpmr.frames(receive(_dpmr_boundaries_iq(message_type=2)))]
+    assert (header["variant"], header["source"], header["destination"]) == (
+        "disconnect-request",
+        49,
+        33,
+    )
+    assert "message_detail" not in header
+    assert end["status"] == 17
+
+
+def _dpmr_slow_iq(mode, slow_words):
     parts = []
-    for fn, data in [(0, 0x20041), (1, 0x00142)]:
+    for fn, data in enumerate(slow_words):
         info = np.r_[
             tx.bits_of(fn, 2),
             tx.bits_of(10 + fn, 12),
-            tx.bits_of(1, 3),
+            tx.bits_of(mode, 3),
             tx.bits_of(0, 6),
             tx.bits_of(data, 18),
         ]
@@ -359,9 +374,26 @@ def test_dpmr_slow_data_continuation_is_not_an_encoding():
                 np.zeros(288, np.uint8),
             ]
         )
-    rows = [row for _, row in dpmr.frames(receive(narrow_voice._iq(np.concatenate(parts), 2400)))]
+    return narrow_voice._iq(np.concatenate(parts), 2400)
+
+
+def test_dpmr_slow_data_continuation_is_not_an_encoding():
+    # ETSI TS 102 658 table 5.94: each byte has its own CONT bit.
+    iq = _dpmr_slow_iq(1, (0x20041, 0x00142))
+    rows = [row for _, row in dpmr.frames(receive(iq))]
     assert [row.get("slow_data_ends") for row in rows] == [[True, False], [False, True]]
     assert all("content" not in row for row in rows)
+
+
+def test_dpmr_attached_data_descriptor_without_payload_guess():
+    # Table 5.95: DP=3, format=2 (free text), CONT=1, length=12.
+    descriptor = (3 << 11) | (2 << 7) | (1 << 6) | 12
+    for mode in (2, 3, 5):
+        # Reserved high bits make the second descriptor uninterpretable.
+        iq = _dpmr_slow_iq(mode, (descriptor, descriptor | (1 << 13)))
+        checked, reserved = [row for _, row in dpmr.frames(receive(iq))]
+        assert checked.get("attached_data") == {"format": "free-text", "ends": True, "bytes": 12}
+        assert "attached_data" not in reserved and "content" not in checked
 
 
 def _mpt_iq(words):
@@ -409,51 +441,84 @@ def test_mpt_head_complete_ascii_only():
     assert not list(listen_fields.narrow(shuffled, 48_000, "mpt"))
 
 
+def _cut(folder, name="demo"):
+    return Cut(
+        folder / name,
+        utc("2025-01-01T00:00:00Z"),
+        48000,
+        440_000_000,
+        48000,
+        "ci8",
+        128,
+        0,
+        None,
+        (),
+    )
+
+
+def _m17_address(name):
+    return tx.base40(name).to_bytes(6)
+
+
+def _m17_iq(kind=0x25, meta=None, *, damage=False):
+    if meta is None:
+        meta = bytes.fromhex("00e12b00000000000005dd049000")
+    raw = _m17_address("DEMO1") + _m17_address("DEMO2") + kind.to_bytes(2) + meta
+    bits = np.unpackbits(np.frombuffer(raw, np.uint8))
+    check = tx.crc(bits, 0x5935, 16, 0xFFFF) ^ int(damage)
+    lsf = tx.m17_code(np.r_[bits, tx.bits_of(check, 16)], [1, *[1, 0, 1, 1] * 15])
+    wire = np.r_[
+        np.tile(tx.hex_bits("77"), 48), tx.m17_frame("55F7", lsf), np.tile(tx.hex_bits("555D"), 24)
+    ]
+    return tx.four_level(wire, 10, 48_000, 800.0, tx.rrc_taps(10, 0.5, 12))
+
+
 def test_m17_clear_meta_reaches_position_batch(tmp_path):
     # M17 2.2: type 1 is GNSS, type 2 is Extended Callsign. The latter
     # identifies the originator without replacing the repeater in the LSF.
-    hz = 440_000_000
-    cut = Cut(
-        tmp_path / "demo", utc("2025-01-01T00:00:00Z"), 48000, hz, 48000, "ci8", 128, 0, None, ()
-    )
-
-    def address(name):
-        return tx.base40(name).to_bytes(6)
-
-    def signal(kind, meta, *, damage=False):
-        raw = address("DEMO1") + address("DEMO2") + kind.to_bytes(2) + meta
-        bits = np.unpackbits(np.frombuffer(raw, np.uint8))
-        check = tx.crc(bits, 0x5935, 16, 0xFFFF) ^ int(damage)
-        lsf = tx.m17_code(np.r_[bits, tx.bits_of(check, 16)], [1, *[1, 0, 1, 1] * 15])
-        wire = np.r_[
-            np.tile(tx.hex_bits("77"), 48),
-            tx.m17_frame("55F7", lsf),
-            np.tile(tx.hex_bits("555D"), 24),
-        ]
-        return tx.four_level(wire, 10, 48_000, 800.0, tx.rrc_taps(10, 0.5, 12))
-
     def read(iq):
-        return decode_channel(cut, hz, iq, "m17-data", work=tmp_path)
+        return decode_channel(_cut(tmp_path), 440_000_000, iq, "m17-data", work=tmp_path)
 
-    gnss = bytes.fromhex("00e12b00000000000005dd049000")
-    iq = signal(0x25, gnss)
+    iq = _m17_iq()
     (position,) = read(iq).positions
     assert position.get("altitude_m") == 250.5, "missing checked M17 GNSS altitude"
     assert (position["course_deg"], position["speed_kmh"]) == (299, 36.5)
     assert position["passed"] and position["check"] == "LSF CRC16"
-    gnss_without_velocity = bytes([0, 0x81]) + gnss[2:]
-    (invalid,) = read(signal(0x25, gnss_without_velocity)).positions
+    gnss_without_velocity = bytes.fromhex("00812b00000000000005dd049000")
+    (invalid,) = read(_m17_iq(meta=gnss_without_velocity)).positions
     assert not {"altitude_m", "speed_kmh", "course_deg"}.intersection(invalid)
-    extended = address("ORIG1") + address("DEMORELAY") + bytes(2)
-    (clear,) = read(signal(0x45, extended)).messages
+    extended = _m17_address("ORIG1") + _m17_address("DEMORELAY") + bytes(2)
+    (clear,) = read(_m17_iq(0x45, extended)).messages
     assert (clear["decoded"]["originator"], clear["decoded"]["reflector"]) == ("ORIG1", "DEMORELAY")
     assert clear["decoded"]["source"] == "DEMO2"
-    private = read(signal(0x4D, extended))
+    private = read(_m17_iq(0x4D, extended))
     assert not private.positions and not any(
         "originator" in row["decoded"] for row in private.messages
     )
-    assert not read(signal(0x25, gnss, damage=True)).positions
+    assert not read(_m17_iq(damage=True)).positions
     assert not read(np.random.default_rng(39).permutation(iq)).messages
+
+
+def test_replay_checked_boundary_labels(tmp_path):
+    rows = decode_channel(
+        _cut(tmp_path), 440_000_000, _p25_phase_one_iq(), "p25-data", work=tmp_path
+    ).messages
+    links = [row for row in rows if row["decoded"]["type"] == "link-control"]
+    assert [row["check"] for row in links] == [
+        "NID BCH, Golay and Reed-Solomon",
+        "NID BCH, Hamming and Reed-Solomon",
+        "NID BCH, Golay and Reed-Solomon",
+    ], "P25 voice link check must include inner and outer parity"
+    assert all(row["passed"] for row in links)
+
+    rows = decode_channel(
+        _cut(tmp_path), 440_000_000, _dpmr_boundaries_iq(), "dpmr-data", work=tmp_path
+    ).messages
+    assert [(row["decoded"]["type"], row["check"]) for row in rows] == [
+        ("header", "paired MI Hamming and CRC8"),
+        ("end", "paired END Hamming and CRC7"),
+    ], "dPMR boundary checks are not payload CCH checks"
+    assert all(row["passed"] for row in rows)
 
 
 def test_mpt_sith_fragment_requires_marker_and_all_word_checks():
@@ -486,3 +551,38 @@ def test_mpt_sith_fragment_requires_marker_and_all_word_checks():
         None,
     ]
     assert all("content" not in row for row in rows)
+
+
+def test_mpt_sith_marker_at_word_boundary():
+    # LASTBIT=48 puts the marker in a separate word, with no user bits in it.
+    start = trunking.mpt_system_word(41, data_channel=True)
+    base = (1 << 47) | (23 << 37) | (1 << 26) | (5 << 23) | (3 << 21)
+    header = _mpt_word(base | (48 << 13) | (2 << 7))
+    marker = _mpt_word(1 << 46)
+    full = _mpt_word(0x12345)
+    parts = [start, header, full, marker, start, header, full, marker ^ 1, start, header, marker]
+    rows = [r for _, _, r in listen_fields.narrow(_mpt_iq(parts), 48_000, "mpt")]
+    assert [row.get("assembled_words") for row in rows if row["message"] == "SITH"] == [
+        2,
+        None,
+        None,
+    ]
+
+
+def test_mpt_status_ahoy_uses_only_checked_interprefix_address():
+    # MPT 1327, Status Ahoy. IDENT2=IPFIXI requires one
+    # separately checked address word. An ordinary IDENT2 takes its own prefix.
+    control = trunking.mpt_system_word(41)
+    base = (1 << 47) | (3 << 40) | (21 << 27) | (1 << 26) | (2 << 21) | (6 << 18)
+    ahoy = _mpt_word(base | (8189 << 5) | 17)
+    common = _mpt_word(base | (29 << 5) | 18)
+    extension = _mpt_word((7 << 13) | 23)
+    parts = [control, ahoy, extension, control, ahoy, extension ^ 1, control, common]
+    rows = [r for _, _, r in listen_fields.narrow(_mpt_iq(parts), 48_000, "mpt")]
+    assert [row.get("status") for row in rows] == [17, 17, 18]
+    assert [row.get("assembled_words") for row in rows] == [1, None, None]
+    assert [[(p["role"], p["value"]) for p in row["parties"]] for row in rows] == [
+        [("receiver", "3/21"), ("sender", "7/23")],
+        [("receiver", "3/21")],
+        [("receiver", "3/21"), ("sender", "3/29")],
+    ]
