@@ -9,7 +9,7 @@ from starlette.testclient import TestClient
 
 from airsweeper import listen_search
 from airsweeper.viewer import create_app
-from airsweeper.viewer.api.devices import _packet
+from airsweeper.viewer.api.packets import _packet
 from airsweeper.viewer.settings import Settings
 from tests.viewer.data import devices, servers
 
