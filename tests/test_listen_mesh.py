@@ -1273,7 +1273,9 @@ def test_lorawan_unknown_version_withholds_fopts_and_aprs_motion_persists(tmp_pa
             {"path": str(tmp_path / "invented.sigmf-meta")},
         )
     with closing(sqlite3.connect(db_path)) as db:
-        [(raw, fields)] = db.execute("SELECT raw, fields FROM messages").fetchall()
+        [(raw, fields)] = db.execute(
+            "SELECT raw, fields FROM messages WHERE protocol='lorawan'"
+        ).fetchall()
         assert raw is None
         assert "fopts" not in json.loads(fields)["decoded"]
         [(speed, course, fmt)] = db.execute(

@@ -457,6 +457,30 @@ def _parse_zigbee_transport_key(plain: bytes) -> dict | None:
     return out
 
 
+_ZIGBEE_TRANSPORT_KEY_LENGTHS = {
+    0x00: 34,
+    0x01: 35,
+    0x02: 27,
+    0x03: 27,
+    0x04: 34,
+    0x05: 35,
+    0xB0: 2,
+    0xB1: 2,
+    0xB2: 35,
+    0xB3: 18,
+}
+
+
+def _validated_zigbee_transport_key(plain: bytes) -> dict | None:
+    """Accept MIC-less plaintext only when it is a complete known transport-key command."""
+    if len(plain) < 2 or plain[0] != 0x05:
+        return None
+    expected = _ZIGBEE_TRANSPORT_KEY_LENGTHS.get(plain[1])
+    if expected is None or len(plain) != expected:
+        return None
+    return _parse_zigbee_transport_key(plain)
+
+
 def _parse_zigbee_aps(
     data: bytes, nwk_version: int, fallback_src64: bytes | None = None
 ) -> tuple[dict | None, bytes | None, bool]:
@@ -577,6 +601,12 @@ def _parse_zigbee_aps(
     for key in keys:
         plain = _ccm_decrypt(key, nonce, aad, ciphertext, mic_len, mic)
         if plain is not None:
+            # Level 4 has no MIC, so every key returns bytes. Require independent
+            # plaintext validation before calling it a default-key decode.
+            if mic_len == 0 and not (
+                frame_type == 1 and _validated_zigbee_transport_key(plain) is not None
+            ):
+                continue
             aps["key_source"] = "default"
             return aps, plain, False
     return aps, None, True

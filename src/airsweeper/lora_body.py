@@ -2873,7 +2873,7 @@ def public(data, sync, *, profile=None, factor=None):
             item.update(app)
         return item
     if sync == lora.LORAWAN_SYNC:
-        return lorawan.public(data, mac_version="1.0.4")
+        return lorawan.public(data)
     if profile == "meshcore":
         return _meshcore(data)
     if sync != lora.MESHTASTIC_SYNC:

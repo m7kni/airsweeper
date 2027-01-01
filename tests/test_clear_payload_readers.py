@@ -840,6 +840,16 @@ def test_802154_zigbee_aps_level4_requires_validated_plaintext(tmp_path):
     assert "key_source" not in data_row["aps"] and "key_source" not in data_row
     assert "frame_hex" not in data_row
 
+    # A complete transport-key command decrypted with the default key is
+    # independent plaintext validation, so this MIC-less frame still decodes.
+    iq_good, good_frame = frame_for(aps_for(command_prefix, default_key, plain))
+    [(_, _, good_row)] = listen_802154.read(iq_good, 4_000_000, "ieee802154")
+    assert good_row["aps"]["key_source"] == "default"
+    assert good_row["aps"]["aps_command"] == "transport_key"
+    assert good_row["aps"]["key_hex"] == bytes(range(16)).hex()
+    assert good_row["key_source"] == "default"
+    assert good_row["frame_hex"] == good_frame.hex()
+
     # Neither protected frame retains raw ciphertext in the private store.
     db_path = tmp_path / "zigbee-level4.db"
     recording = {"path": str(tmp_path / "invented.sigmf-meta"), "start": "2000-01-01T00:00:00Z"}
@@ -864,7 +874,7 @@ def test_802154_zigbee_aps_level4_requires_validated_plaintext(tmp_path):
     assert len(stored) == 2
     assert all(raw is None for raw, _ in stored)
     for _, fields in stored:
-        decoded = json.loads(fields)["decoded"]
+        decoded = json.loads(fields)
         assert "key_source" not in decoded and "key_hex" not in decoded
         assert "frame_hex" not in decoded
 
