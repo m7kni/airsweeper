@@ -271,7 +271,9 @@ def _receivers(parts):
         if len(readings) == 1:
             yield readings[0]
             continue
-        if any(one.clues[0] for one in readings):
+        if any(one.clues[0] or one.restricted for one in readings):
+            # An original encrypted reading or a derived encrypted-copy mark
+            # restricts every matching receiver without changing their verdict.
             best = max(group, key=lambda one: one.quality)
             for one in readings:
                 one.restricted = True
