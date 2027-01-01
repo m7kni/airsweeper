@@ -75,10 +75,12 @@ def analysis(page: Page, viewer: Viewer, press: Callable[[Locator], None]) -> No
 
 def unknown(page: Page, viewer: Viewer, press: Callable[[Locator], None]) -> None:
     invented = family(size=3)
+    for _, item in invented.rows[1:]:
+        item["width_hz"] = 9123
     invented.rows[-1][1]["modulation"] = '=EXAMPLE("x,y")'
     load(viewer, invented)
     catch_up(viewer)
-    visit(page, viewer, "#/unknown?view=signals&bandwidth_hz=9000")
+    visit(page, viewer, "#/unknown?view=signals&bandwidth_hz=9123")
     expect(page.get_by_role("table").locator("tbody tr")).to_have_count(2)
     rows = json.loads(
         download(
@@ -89,7 +91,7 @@ def unknown(page: Page, viewer: Viewer, press: Callable[[Locator], None]) -> Non
         )
     )
     assert [datetime.fromisoformat(row["heard_at"]).second for row in rows] == [3, 2]
-    assert [row["bandwidth_hz"] for row in rows] == [9000, 9000]
+    assert [row["bandwidth_hz"] for row in rows] == [9123, 9123]
     assert rows[0]["modulation"] == '=EXAMPLE("x,y")'
     assert all(not {"recording", "key", "uid", "group"} & row.keys() for row in rows)
     cells = list(
@@ -105,7 +107,7 @@ def unknown(page: Page, viewer: Viewer, press: Callable[[Locator], None]) -> Non
         )
     )
     assert cells[0]["modulation"] == '\'=EXAMPLE("x,y")'
-    visit(page, viewer, "#/unknown?view=signals&bandwidth_hz=9100")
+    visit(page, viewer, "#/unknown?view=signals&bandwidth_hz=9124")
     expect(page.get_by_text("No matches on this page")).to_be_visible()
     expect(page.get_by_role("button", name="Export CSV")).to_have_count(0)
 
@@ -150,6 +152,40 @@ def trunked_tables(page: Page, viewer: Viewer, press: Callable[[Locator], None])
     assert {row["frame_type"] for row in cells} == {"control", "channel grant", "registration"}
     assert "EX-Handset" not in appended and "EX-Group" not in appended
     assert not {"recording", "key", "from", "to", "snippet", "possible_call"} & cells[0].keys()
+
+    visit(page, viewer, address(tab="timeline", group=trunked.GROUP))
+    press(page.get_by_text("Timeline as a table", exact=True))
+    controls = page.get_by_role("group", name="Export timeline events")
+    plotted = json.loads(
+        download(
+            page,
+            press,
+            controls.get_by_role("button", name="Export JSON"),
+            "trunked-timeline-events.json",
+        )
+    )
+    assert [datetime.fromisoformat(row["start"]).minute for row in plotted] == [3, 4]
+    assert [row["activity"] for row in plotted] == ["Call", "Call"]
+    assert all(row["freq_hz"] == 450_000_000 and "label" not in row for row in plotted)
+
+    visit(page, viewer, address(system="DMR"))
+    chart = page.get_by_role("figure", name="Busiest channels")
+    expect(chart.get_by_role("button", name="Export CSV")).to_have_count(0)
+    press(chart.get_by_text("Show as a table", exact=True))
+    table = chart.get_by_role("table")
+    chart_rows = json.loads(
+        download(
+            page,
+            press,
+            chart.get_by_role("button", name="Export JSON"),
+            "trunked-overview-channels.json",
+        )
+    )
+    shown = table.locator("tbody tr")
+    assert [int(text.replace(",", "")) for text in shown.locator("td").all_text_contents()] == [
+        row["events"] for row in chart_rows
+    ]
+    assert chart_rows[0]["freq_hz"] == 450_000_000
 
 
 def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
