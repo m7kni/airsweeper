@@ -230,15 +230,19 @@ def read(iq, rate, mode):
         row, si_words = parsed_si
         total_words = 190 if row["batch"] == 15 else 154
         available_words = min(total_words, int((frequency.sum.size - 1 - hit.at) // (15 * symbol)))
-        # Silence must not stand in for the address or message partitions.
-        sync_amp = float(np.median(np.abs(x[int(hit.at) : int(hit.at + 30 * symbol)])))
-        on_air_words = 5
-        for word_idx in range(5, available_words):
-            a = int(hit.at + word_idx * 15 * symbol)
-            b = int(hit.at + (word_idx + 1) * 15 * symbol)
-            if float(np.min(np.abs(x[a:b]))) < 0.15 * sync_amp:
-                break
-            on_air_words = word_idx + 1
+        on_air_words = available_words
+        if available_words >= 10:
+            # Stop before the first word with sustained silence, not a single
+            # low sample. Look across word boundaries for runs of half a symbol.
+            sync_amp = float(np.median(np.abs(x[int(hit.at) : int(hit.at + 30 * symbol)])))
+            word_edges = (hit.at + 15 * symbol * np.arange(5, available_words + 1)).astype(np.intp)
+            quiet = np.abs(x[word_edges[0] : word_edges[-1]]) < 0.15 * sync_amp
+            changes = np.flatnonzero(np.diff(quiet, prepend=False, append=False))
+            starts, stops = changes[::2], changes[1::2]
+            sustained = starts[stops - starts >= symbol / 2]
+            if sustained.size:
+                silence_at = word_edges[0] + sustained[0]
+                on_air_words = 5 + int(np.searchsorted(word_edges[1:], silence_at, side="right"))
         if on_air_words >= 10:
             soft_rest = frequency.after(hit, hit.at + 75 * symbol, (on_air_words - 5) * 15, _BAUD)
             dibits_rest = _GRAY[np.digitize(soft_rest, [-2 / 3, 0, 2 / 3])]
