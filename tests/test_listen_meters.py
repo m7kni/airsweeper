@@ -80,6 +80,20 @@ def _wmbus_iq(monkeypatch, body):
     return np.pad(srd.gfsk(chips, 5, 500000, 45000, 0.5), 3000)
 
 
+def test_clear_variable_telemetry(monkeypatch):
+    # EN 13757-3: HCA units, FB MWh, FD voltage, CP16 leap day and LVAR model.
+    body = bytes.fromhex("78 02 6e 7b00 02 fb00 0c00 02 fd49 e600 02 6c 1d32 0d fd0c 05 444f4d2d58")
+    [(_, _, item, *_)] = listen_fields.packets(_wmbus_iq(monkeypatch, list(body)), 500000, "wmbus")
+    assert item["measurements"] == [
+        {"name": "heat_cost_allocation_1", "unit": "HCA", "value": 123},
+        {"name": "energy_2", "unit": "MWh", "value": pytest.approx(1.2)},
+        {"name": "voltage_3", "unit": "V", "value": 230},
+    ], "clear W-MBus extensions were not decoded"
+    assert item["records"][3]["date"] == "2024-02-29"
+    assert item["records"][4]["model"] == "X-MOD"
+    assert item["manufacturer_code"] == "TST" and item["medium_name"] == "water"
+
+
 def test_wmbus_vife_units(monkeypatch):
     # Three litres with a VIFE, a plain temperature and an unfinished extension.
     iq = _wmbus_iq(monkeypatch, [0x78, 2, 0x93, 0x3B, 3, 0, 1, 0x5B, 254, 2, 0x93, 0xBB])
