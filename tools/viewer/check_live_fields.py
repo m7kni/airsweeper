@@ -87,6 +87,64 @@ def search(page: Page, viewer: Viewer, *, keys: bool) -> None:
     expect(query).not_to_have_attribute("aria-invalid", "true")
 
 
+def calls_query(page: Page, viewer: Viewer, *, keys: bool) -> None:
+    address = "#/calls" if keys else "#/calls?tab=calls"
+    endpoint = "/api/v1/calls/conversations" if keys else SEARCH
+    visit(page, viewer, address)
+    settled(page)
+    original = page.url
+    query = page.get_by_role("searchbox", name="Search the calls", exact=True)
+    problem = page.locator("#q-problem")
+    empty_live(problem, "Calls query alert")
+    problem.evaluate("node => { window.callsAlert = node; }")
+    viewer.expected.add(f"400 for {endpoint}")
+    if keys:
+        viewer.tab_to(page, query)
+    else:
+        query.click()
+    page.keyboard.insert_text('example "word')
+    page.keyboard.press("Enter")
+    expect(problem).to_have_text("This quote is not closed.")
+    expect(problem).to_be_visible()
+    expect(query).to_have_accessible_description("This quote is not closed.")
+    expect(query).to_have_attribute("aria-invalid", "true")
+    expect(query).to_be_focused()
+    assert page.url == original
+    assert problem.evaluate("node => node === window.callsAlert")
+
+    # Hold only the corrected request. Inspect the old screen before the reply can replace it.
+    page.evaluate(
+        """path => {
+      const request = window.fetch;
+      window.fetch = async (url, options) => {
+        if (new URL(url, location.href).pathname === path) {
+          await new Promise(resolve => { window.releaseCallsQuery = resolve; });
+        }
+        return request(url, options);
+      };
+    }""",
+        endpoint,
+    )
+    page.keyboard.press("ControlOrMeta+A")
+    page.keyboard.insert_text("example")
+    page.keyboard.press("Enter")
+    until(page, "typeof window.releaseCallsQuery === 'function'")
+    try:
+        empty_live(problem, "Calls query alert during retry")
+        assert problem.evaluate("node => node === window.callsAlert")
+        expect(query).to_have_accessible_description("")
+        assert query.get_attribute("aria-invalid") is None
+        expect(query).to_be_focused()
+        assert page.url == original
+    finally:
+        page.evaluate("window.releaseCallsQuery()")
+    until(page, "location.hash.includes('q=example')")
+    settled(page)
+    empty_live(problem, "Calls query alert after retry")
+    expect(query).to_have_value("example")
+    expect(query).to_be_focused()
+
+
 def saved_search(page: Page, viewer: Viewer, *, keys: bool) -> None:
     example = "00000000-0000-4000-8000-000000000001"
     viewer.pg.execute(
@@ -116,9 +174,11 @@ def check(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
     search(page, viewer, keys=False)
     saved_search(page, viewer, keys=False)
+    calls_query(page, viewer, keys=False)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
     search(page, viewer, keys=True)
     saved_search(page, viewer, keys=True)
+    calls_query(page, viewer, keys=True)
