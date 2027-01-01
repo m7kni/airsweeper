@@ -4,6 +4,7 @@ import json
 import sqlite3
 import sys
 from contextlib import closing
+from datetime import datetime
 
 import numpy as np
 import pytest
@@ -126,6 +127,7 @@ def _saved_signal(tmp_path, rate, centre, frequencies):
         tilt_db=0,
     )
     scene.write_scene(tmp_path / "recordings", "invented", iq, centre, rate, usable_hz=rate)
+    return iq
 
 
 def _listen(tmp_path, anchors):
@@ -147,7 +149,7 @@ def _listen(tmp_path, anchors):
     )
     with closing(sqlite3.connect(db)) as conn:
         messages = [
-            (stamp, json.loads(fields)["decoded"])
+            (datetime.fromisoformat(stamp), json.loads(fields)["decoded"])
             for stamp, fields in conn.execute(
                 "SELECT utc,fields FROM messages WHERE protocol='iridium'"
             )
@@ -180,8 +182,8 @@ def test_iridium_saved_band(tmp_path, tools, case):
         return
     assert status == 0
     assert [(stamp, row["variant"]) for stamp, row in messages] == (
-        [("2026-01-01T00:00:00.070000+00:00", "IBC")] * (2 if case == "wide" else 0)
-        + [("2026-01-01T00:00:00.120000+00:00", "ITL")]
+        [(datetime.fromisoformat("2026-01-01T00:00:00.070Z"), "IBC")] * (2 if case == "wide" else 0)
+        + [(datetime.fromisoformat("2026-01-01T00:00:00.120Z"), "ITL")]
     ), "saved band did not retain both broadcast carriers and the time frame"
     if case == "wide":
         assert [row["beam_id"] for _, row in messages[:2]] == [11, 12]
@@ -193,3 +195,31 @@ def test_iridium_saved_band(tmp_path, tools, case):
     assert {"payload", "paging", "frame_hex"}.isdisjoint(alert)
     assert all("payload" not in row for _, row in messages)
     assert _listen(tmp_path, anchors[::-1]) == (status, messages, observations)
+
+
+@pytest.mark.parametrize("case", ["wide", "simplex", "noise", "malformed"])
+def test_iridium_band_reader(tmp_path, tools, case):
+    from airsweeper import listen_space
+    from airsweeper.listen_readers import ReaderError
+
+    if case == "simplex":
+        rate, centre = 400000, 1626200000
+        frequencies = [1626104167, 1626270833]
+    else:
+        rate, centre = 10000000, 1622000000
+        frequencies = [] if case == "noise" else list(FRAMES)
+    tools("not JSON: discard" if case == "malformed" else None)
+    iq = _saved_signal(tmp_path, rate, centre, frequencies)
+    rows = listen_space.read(iq, rate, "iridium", centre=centre, band_width=rate)
+    if case == "malformed":
+        with pytest.raises(ReaderError, match="invalid iridium parser output"):
+            list(rows)
+        return
+    expected = (
+        []
+        if not frequencies
+        else [(0.10, None, 1626270833), (0.12, "ITL access, header and PRS", 1626104167)]
+    )
+    if case == "wide":
+        expected[:0] = [(0.07, "IBC BCH and parity", hz) for hz in (1618450000, 1624500000)]
+    assert [(delay, check, data["burst_frequency_hz"]) for delay, check, data in rows] == expected
