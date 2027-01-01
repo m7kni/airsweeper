@@ -585,7 +585,7 @@ def decode_channel(
                 start=start_utc,
                 hz=hz,
                 work=work,
-                partials=(mode == "sensor-rtl433"),
+                **({"partials": True} if mode == "sensor-rtl433" else {}),
             )
         partials: dict[int, int] = {}
         for index, (delay, check, fields, name, version) in enumerate(reports):
@@ -1282,12 +1282,27 @@ def listen(
                     }
                     if store:
                         stamps = keys.copy()
-                        # Without --save-data, prefer a completed pre-revision result to a
-                        # refresh that would discard its retained data. Never alias a new
-                        # revision to the old result, so a later --save-data can refresh it.
+                        # Without --save-data, keep an older completed read of this input.
+                        # APRS revision six also supersedes retained revision-four and -five windows.
+                        # Do not alias a new revision: a later --save-data must reread it.
+                        previous_revisions = (
+                            (5, 4, None) if mode == "aprs" and reader_revision == 6 else (None,)
+                        )
                         legacy = (
                             {
-                                hz: _checkpoint(cut, hz, mode, codec, batches, out, content)
+                                hz: tuple(
+                                    _checkpoint(
+                                        cut,
+                                        hz,
+                                        mode,
+                                        codec,
+                                        batches,
+                                        out,
+                                        content,
+                                        reader_revision=revision,
+                                    )
+                                    for revision in previous_revisions
+                                )
                                 for hz in wanted
                             }
                             if reader_revision is not None and not save_data
@@ -1307,17 +1322,19 @@ def listen(
                                 v.get("file") and not (out / v["file"]).is_file() for v in old.calls
                             ):
                                 batches.pop(key)
-                            if hz in legacy and not completed(key):
-                                previous = (
-                                    store[0]
-                                    .execute(
-                                        "SELECT checkpoint FROM listen_inputs WHERE stamp=?",
-                                        (legacy[hz],),
+                            if not completed(key):
+                                for prior_stamp in legacy.get(hz, ()):
+                                    previous = (
+                                        store[0]
+                                        .execute(
+                                            "SELECT checkpoint FROM listen_inputs WHERE stamp=?",
+                                            (prior_stamp,),
+                                        )
+                                        .fetchone()
                                     )
-                                    .fetchone()
-                                )
-                                if previous and completed(previous[0]):
-                                    keys[hz] = previous[0]
+                                    if previous and completed(previous[0]):
+                                        keys[hz] = previous[0]
+                                        break
                     pending = [
                         hz
                         for hz, key in keys.items()
@@ -1371,17 +1388,19 @@ def listen(
                                 + ":"
                                 + hashlib.sha256((settings + digest).encode()).hexdigest()
                             )
-                            if hz in legacy and not completed(key):
-                                old_prefix, old_settings, _ = legacy[hz].rsplit(":", 2)
-                                old_key = (
-                                    old_prefix
+                            if not completed(key) and any(
+                                completed(
+                                    prefix
                                     + ":"
                                     + hashlib.sha256((old_settings + digest).encode()).hexdigest()
                                 )
-                                if completed(old_key):
-                                    path.unlink()
-                                    fault(faults[hz])
-                                    continue
+                                for _, old_settings, _ in (
+                                    prior.rsplit(":", 2) for prior in legacy.get(hz, ())
+                                )
+                            ):
+                                path.unlink()
+                                fault(faults[hz])
+                                continue
                             with store[0] as db:
                                 db.execute(
                                     "INSERT OR REPLACE INTO listen_inputs VALUES (?,?)",
