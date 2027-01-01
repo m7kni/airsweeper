@@ -383,11 +383,12 @@ def test_large_quote_and_listener_totals(world, browser):
 
 
 def _assert_unique_ranking_uids(pg, receiver):
-    assert not pg.execute(
-        """SELECT FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+    duplicates = pg.execute(
+        """SELECT 1 FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
         WHERE r.radio=%s GROUP BY e.recording_id,e.uid HAVING count(*)>1 LIMIT 1""",
         (receiver,),
-    ).fetchone(), "duplicate event UID in ranking fixture"
+    )
+    assert duplicates.fetchone() is None, "duplicate event UID in ranking fixture"
 
 
 def test_duplicate_ranking_frame_uid_is_rejected(world):
