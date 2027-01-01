@@ -69,7 +69,12 @@ async function controls(filters, ctx) {
   });
   const problem = h("p", { class: "problem", role: "alert", hidden: true });
   const errors = fieldErrors(problem);
-  const form = h("form", { class: "card periods", on: { input: errors.edited } });
+  const editedTimes = new Set();
+  const form = h("form", { class: "card periods", on: { input(event) {
+    const { target } = event;
+    if (target.type === "datetime-local") editedTimes.add(target.name);
+    errors.edited(event);
+  } } });
   const options = [["", "All receivers"], ...receivers.map((v) => [v, v])];
   const rows = periods.map((p, i) => {
     const title = i ? "Second" : "First";
@@ -101,15 +106,22 @@ async function controls(filters, ctx) {
     let a, b;
     try {
       [a, b] = periods.map((p, i) => {
-        const from = read(`from${i}`, (text) => moment(text, p.from, false));
-        const to = read(`to${i}`, (text) => moment(text, p.to, true));
-        if (Date.parse(from) >= Date.parse(to)) throw new FieldError("The start must be before the end.", `from${i}`, `to${i}`);
+        const fromName = `from${i}`, toName = `to${i}`;
+        const from = read(fromName, (text) => moment(text, p.from, false));
+        const to = read(toName, (text) => moment(text, p.to, true));
+        // Untouched fields may show the same minute for distinct UTC instants.
+        // An edited range must not silently rely on that hidden distinction.
+        const editedEqual = (editedTimes.has(fromName) || editedTimes.has(toName)) && value(fromName) === value(toName);
+        if (editedEqual || Date.parse(from) >= Date.parse(to)) throw new FieldError("The start must be before the end.", fromName, toName);
         return { from, to, receiver: value(`receiver${i}`) ?? p.receiver,
           freq: form.elements[`freq${i}`] ? read(`freq${i}`, band) : p.freq };
       });
     } catch (error) {
       if (!(error instanceof FieldError)) throw error;
-      return errors.show(error.message, ...error.fields.map((name) => form.elements[name]));
+      const inputs = error.fields.map((name) => form.elements[name]);
+      errors.show(error.message, ...inputs);
+      inputs.at(-1)?.focus();
+      return;
     }
     ctx.go(link("analysis", { filters: { ...rest, q: value("q"), ...a, independent: true,
       secondFrom: b.from, secondTo: b.to, secondReceiver: b.receiver, secondFreq: b.freq } }));
