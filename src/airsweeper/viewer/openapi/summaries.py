@@ -309,6 +309,18 @@ _DEVICE = obj(
     also_heard=nullable(_RECEPTION),
     last_heard=_RECEPTION,
     last_measured=nullable(_RECEPTION),
+    optional={
+        "stale": B,
+        "metrics": arr(
+            obj(
+                name=S,
+                unit=nullable(S),
+                t=T,
+                value=N,
+                points=arr(obj(t=T, value=N, break_before=B)),
+            )
+        ),
+    },
 )
 _SERIES = obj(
     name=S,
@@ -637,6 +649,7 @@ OPERATIONS = {
                 series=arr(_SERIES),
                 more_series=B,
                 recent=arr(_RECEPTION),
+                optional={"choices": obj(names=arr(S), units=arr(S))},
             ),
             obj(
                 channels=arr(
@@ -666,16 +679,37 @@ OPERATIONS = {
             **_SPAN,
             "tab": enum("sensors", "meters", "telemetry") | {"default": "sensors"},
             "device": _WHO,
-            "protocol": _TEXT | {"description": "For one telemetry channel, also supply freq_hz."},
+            "protocol": _TEXT
+            | {
+                "description": "Exact stored protocol. For one telemetry channel, also supply freq_hz."
+            },
             "freq_hz": I | {"minimum": 0, "maximum": 2**63 - 1},
             "name": _TEXT,
             "unit": _TEXT,
+            "q": _TEXT
+            | {"description": "Part of a device ID or saved display name, ignoring case."},
+            "scheme": _TEXT | {"description": "Exact identity scheme."},
+            "freq": I
+            | {
+                "minimum": 0,
+                "maximum": 2**63 - 1,
+                "description": "Exact frequency of the last reception in Hz.",
+            },
+            "checked": _CHECK | {"description": "Check on the last reception."},
+            "stale": enum("true", "false"),
+            "low_battery": enum("true", "false"),
+            "sort": enum("last_heard", "receptions", "readings", "frequency", "interval", "stale"),
+            "profile": enum("1")
+            | {
+                "description": "On the named-device list, include archive choices and up to four current readings with recent points per card."
+            },
             "after": AFTER,
         },
         description="Next is an alias for after. A device adds up to 12 series and 25 recent receptions. "
         "The telemetry tab groups unattributed readings by protocol and frequency. Selecting a channel "
         "adds up to 12 series. Series above 240 readings use buckets instead of points. Name and unit "
-        "filter readings without lowering a device's reception count.",
+        "filter readings without lowering a device's reception count. Keep the same named-device filters and sort when paging. "
+        "Frequency and mean interval sort low first; other sorts put the highest first, with the latest reception breaking ties.",
     ),
     "GET /packets": op(
         obj(
