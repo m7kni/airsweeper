@@ -412,15 +412,20 @@ def test_ranking_thousands_of_vectors(world, browser, monkeypatch):
             model,
         )
         # On a real copy nearly every event is a frame, so the planner expects few passages.
+        # Load through the partitioned parent and check UIDs together instead of routing
+        # each row through the event view's duplicate lookups and insert.
         started = perf_counter()
-        frames = pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
+        frames = pg.execute("""INSERT INTO radio.frame(id,t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
                 decoder_id,kind,checked,frame_type)
-            SELECT t,freq_hz,left(k,32)::uuid,decode(k,'hex'),recording_id,protocol_id,decoder_id,'frame',checked,'busy'
+            SELECT nextval('radio.event_id_seq'),t,freq_hz,left(k,32)::uuid,decode(k,'hex'),
+                recording_id,protocol_id,decoder_id,'frame',checked,'busy'
             FROM (SELECT e.* FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
                     WHERE r.radio='EX-Receiver-2' LIMIT 1) original,
                 (SELECT encode(sha256(int8send(n)),'hex') k FROM generate_series(1,600000) n) keys""")
         print(f"Ranking fixture: {frames.rowcount} frames in {perf_counter() - started:.2f}s")
         assert frames.rowcount == 600_000
+        assert not pg.execute("""SELECT FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+            WHERE r.radio='EX-Receiver-2' GROUP BY e.recording_id,e.uid HAVING count(*)>1 LIMIT 1""").fetchone()
         pg.execute(
             "ANALYZE radio.hot_event,radio.frame,radio.archived_fact,radio.embedding,viewer_derived.coverage_passage"
         )
