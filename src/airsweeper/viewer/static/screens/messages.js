@@ -171,6 +171,8 @@ function reportGallery() {
 function render(view, ctx) {
   const group = Object.hasOwn(MESSAGE_GROUPS, ctx.tab) ? ctx.tab : "messages";
   const form = controls(ctx, group);
+  const box = form.node.elements.q;
+  if (box) completeQuery(box, ctx.signal);
   const gallery = group === "reports" && reportGallery();
   const shortcut = group === "messages" && h("span", { hidden: true }, " ",
     anchor("Pager messages only", link("messages", { filters: { ...ctx.address.filters, type: PAGER_TYPES } }), { cls: "" }));
@@ -206,18 +208,15 @@ function render(view, ctx) {
   view.append(...ctx.head(), h("section", { class: "message-list", "aria-label": MESSAGE_GROUPS[group] },
     tabs("Message lists", Object.entries(MESSAGE_GROUPS).map(([value, label]) => [label, address(value), value === group])),
     h("p", { class: "quiet" }, words[group], shortcut), form.node, gallery && gallery.node, list.node));
-  const box = form.node.elements.q;
-  if (box) completeQuery(box, ctx.signal);
-  views.set(view, {
-    leave() {
-      box?.blur(); // Close suggestions before the router detaches this cached view.
-      list.pause();
-    },
-    resume: list.resume,
-  });
+  views.set(view, list);
 }
 
 export default {
   title: "Messages and data", styles: true, render,
-  leave: (view) => views.get(view)?.leave(), resume: (view) => views.get(view)?.resume(),
+  leave(view) {
+    // Close suggestions before the router detaches this cached view.
+    view.querySelector('.message-controls input[name="q"]')?.blur();
+    views.get(view)?.pause();
+  },
+  resume: (view) => views.get(view)?.resume(),
 };
