@@ -208,7 +208,8 @@ def versions(world: World) -> dict[str, dict]:
     }
 
 
-def get(client: Any, path: str, status: int = 200, **params: Any) -> dict[str, Any]:
+def get(client: Any, path: str, status: int = 200, /, **params: Any) -> dict[str, Any]:
+    """Keep the expected HTTP status separate from the query parameters."""
     params = {k: v.isoformat() if isinstance(v, datetime) else v for k, v in params.items()}
     reply = client.get(f"/api/v1/summary/{path}", params=params)
     assert reply.status_code == status, reply.text
