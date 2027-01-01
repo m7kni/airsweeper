@@ -186,8 +186,11 @@ def test_double_mdc_roles_and_extended_fleetsync_cli_retained(tmp_path):
 def test_mixed_nfm_keeps_long_fleetsync_across_minute(tmp_path):
     text = b"TEST MSG 1 ABCD " * 8
     iq = np.zeros(64 * RATE, np.complex64)
-    for at, damage in ((59.9, None), (61.5, 23)):
-        wave = calling.burst(fleet_extended(1020, flags1=0x43, text=text, damage_index=damage))
+    for at, damaged in ((59.9, False), (61.5, True)):
+        word = fleet_extended(1020, flags1=0x43, text=text)
+        if damaged:
+            word[-8] ^= 1  # Flip a CRC bit before the edge of the final block.
+        wave = calling.burst(word)
         first = round(at * RATE)
         iq[first : first + len(wave)] = wave
     write_scene(tmp_path, "mixed", iq, CALL_HZ, RATE)
