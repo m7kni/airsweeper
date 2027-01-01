@@ -142,7 +142,8 @@ def calls_query(page: Page, viewer: Viewer, *, keys: bool) -> None:
     settled(page)
     empty_live(problem, "Calls query alert after retry")
     expect(query).to_have_value("example")
-    expect(query).to_be_focused()
+    # A successful submission opens a new address. The router focuses its heading.
+    expect(page.get_by_role("heading", name="Calls and conversations", level=1)).to_be_focused()
 
 
 def saved_search(page: Page, viewer: Viewer, *, keys: bool) -> None:
