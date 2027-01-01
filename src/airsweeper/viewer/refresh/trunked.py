@@ -171,8 +171,8 @@ async def totals(conn: AsyncConnection, recording: UUID) -> None:
             JOIN protocol p ON p.id=h.protocol_id WHERE recording=%s)
         INSERT INTO viewer_derived.trunked_total
         SELECT recording,'channel',kind,sum(n),min(first_t),max(last_t),freq_hz,system,
-            NULL::bigint,NULL::boolean,NULL::bigint,NULL::bigint,NULL::text,NULL::text
-            FROM hours GROUP BY recording,kind,freq_hz,system
+            NULL::bigint,encrypted,NULL::bigint,NULL::bigint,NULL::text,NULL::text
+            FROM hours GROUP BY recording,kind,freq_hz,system,encrypted
         UNION ALL SELECT recording,'party',kind,sum(n),min(first_t),max(last_t),NULL,NULL,
             party_id,encrypted,NULL,NULL,NULL,NULL
             FROM hours CROSS JOIN LATERAL unnest(who) x(party_id) GROUP BY recording,kind,party_id,encrypted

@@ -12,15 +12,14 @@ export function play(rows) {
   document.dispatchEvent(new CustomEvent("viewer:play", { cancelable: true, detail: { calls } }));
 }
 
-/** Start the latest page of calls in this card's frozen selection, oldest first. */
-export function groupPlayer(person, ctx, scope) {
+function caller(scope, ctx, text, aria) {
   const status = h("span", { role: "status", class: "small" });
-  const start = button("Play talkgroup", async () => {
+  const start = button(text, async () => {
     if (start.hasAttribute("aria-busy")) return;
     start.setAttribute("aria-busy", "true");
     status.textContent = "Finding calls…";
     try {
-      const page = await get("/trunked/items", { ...scope, group: person.id, talkgroup: undefined, kind: "call", view: "timeline", limit: 100 }, ctx.signal);
+      const page = await get("/trunked/items", { ...scope, kind: "call", view: "timeline", limit: 100 }, ctx.signal);
       if (!start.isConnected || ctx.signal.aborted) return;
       const calls = page.items.filter(playable).reverse();
       status.textContent = (calls.length ? `Playing ${calls.length} ${calls.length === 1 ? "call" : "calls"}.` : "No stored audio here.") +
@@ -31,6 +30,17 @@ export function groupPlayer(person, ctx, scope) {
     } finally {
       start.removeAttribute("aria-busy");
     }
-  }, { cls: "small", aria: `Play talkgroup ${called(person)}` });
+  }, { cls: "small", aria });
   return [start, status];
+}
+
+/** Start the latest page of calls in this card's frozen selection, oldest first. */
+export function groupPlayer(person, ctx, scope) {
+  return caller({ ...scope, group: person.id, talkgroup: undefined }, ctx,
+    "Play talkgroup", `Play talkgroup ${called(person)}`);
+}
+
+/** Start the latest page of stored, clear calls in a filtered channel or system selection. */
+export function selectionPlayer(scope, ctx, text = "Play calls", aria = "Play calls") {
+  return caller(scope, ctx, text, aria);
 }

@@ -130,13 +130,15 @@ def trunked_tables(page: Page, viewer: Viewer, press: Callable[[Locator], None])
         )
 
     expect(cells).to_have_count(40)
+    expect(table.get_by_role("columnheader", name="Unencrypted calls")).to_be_visible()
     top = channels()
     assert all(row["system"] == "DMR" and isinstance(row["freq_hz"], int) for row in top)
     assert [float(text.split()[0]) for text in cells.all_text_contents()] == [
         row["freq_hz"] / 1e6 for row in top
     ]
     assert all(
-        row["first_heard_at"] == row["last_heard_at"] and "clear_calls" not in row for row in top
+        row["first_heard_at"] == row["last_heard_at"] and isinstance(row["clear_calls"], int)
+        for row in top
     )
     press(page.get_by_role("link", name="Show all", exact=True))
     expect(cells).to_have_count(68)
