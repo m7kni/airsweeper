@@ -16,7 +16,7 @@ from airsweeper.sigmf import Reader, RecordingError, meta_path, read_meta
 from airsweeper.storage import Folder
 from airsweeper.taxonomy import load
 
-from . import parse, plan_rules, readers
+from . import amateur, parse, plan_rules, readers
 from .decode import EXTRA, channel_passes, registry
 from .leases import PlanError
 from .stream import Tuning, busy_bank, window_seconds
@@ -147,16 +147,33 @@ def _channels(meta, findings, mapping, selected, extra, note, rules=(), *, detec
 
 def _entry(path, meta, channels):
     try:
-        groups = channel_passes(parse(channels), meta.rate_hz)
+        requests = parse(channels)
+        groups = channel_passes(requests, meta.rate_hz)
     except RecordingError as error:
         raise PlanError(str(error)) from error
+    faxes = {req.tuning for req in requests if req.decoder == "listen-wefax"}
 
     # Charge the largest resident pass, including its half-second guard.
     def samples_in(group):
         busy = busy_bank(group)
-        return sum(
+        bank = sum(
             rate * min(meta.seconds, window_seconds(rate, busy) + 0.5) for rate in group.values()
         )
+        # The phase probe and real reader keep short histories per fax tuning.
+        # Only one chart at a time needs a contiguous context and resampled copy.
+        rates = [group[tune] for tune in faxes & group.keys()]
+        if not rates:
+            return bank
+        history = 2 * min(meta.seconds, amateur.FAX_HISTORY) * sum(rates)
+        context = max(
+            rate
+            * min(
+                meta.seconds,
+                amateur.FAX_HISTORY + amateur.FAX_AHEAD + window_seconds(rate, busy),
+            )
+            for rate in rates
+        )
+        return bank + (history + 3 * context) / 2
 
     samples = max(map(samples_in, groups))
     return {
@@ -323,7 +340,7 @@ def main(argv) -> int:
     print(
         "Estimates: 1 processing second per channel-second plus real time for each extra pass. "
         "Memory: 512 MiB per worker plus one second of input and two channel windows per tuning "
-        "in the largest pass, all complex64.",
+        "in the largest pass, all complex64. Weather fax also reserves its chart context.",
         file=sys.stderr,
     )
     try:

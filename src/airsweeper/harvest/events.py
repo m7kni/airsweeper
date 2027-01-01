@@ -956,9 +956,9 @@ def _voice(
     from airsweeper import listen, listen_store
     from airsweeper.listen.bank import RATE
     from airsweeper.listen.recordings import Cut
-    from airsweeper.listen_devices import DEVICES
+    from airsweeper.listen_devices import LISTEN_DEVICES
 
-    family, registered = DEVICES.get(mode, ("", RATE))
+    family, registered = LISTEN_DEVICES.get(mode, ("", RATE))
     rate = registered if family == "amateur" else RATE
     if mode == "broadcast-fm":
         raise ValueError("broadcast FM is metadata only")

@@ -13,8 +13,19 @@ from math import ceil, pi
 import numpy as np
 from numpy.typing import NDArray
 
+from airsweeper.picture_rules import MOST_BYTES, MOST_EDGE, MOST_PIXELS
+
+IOC = 576
 _LINE_S = 0.5
 _STOP_HZ = 450
+
+
+def _max_rows(width: int) -> int:
+    header = len(f"P6\n{width} {MOST_EDGE}\n255\n")
+    return min(MOST_EDGE, MOST_PIXELS // width, (MOST_BYTES - header) // (3 * width))
+
+
+MAX_ROWS = _max_rows(int(pi * IOC))
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,12 +108,19 @@ def _fit_phasing(iq, rate, track, step, train):
     return float(first + len(centres) * period), float(period), black, white
 
 
-def read(iq: NDArray[np.complexfloating], rate: int, *, ioc: int = 576) -> Raster | None:
+def has_start(iq: NDArray[np.complexfloating], rate: int, first: int, stop: int) -> bool:
+    """Look for phasing ending in the owned samples without decoding any pixels."""
+    if stop <= first or iq.size < 3 * rate:
+        return False
+    return any(first <= timing[0] < stop for timing in _phasings(iq[: stop + rate], rate))
+
+
+def read(iq: NDArray[np.complexfloating], rate: int, *, ioc: int = IOC) -> Raster | None:
     """Read the first raster from a contiguous USB capture, or return None."""
     return next(rasters(iq, rate, ioc=ioc), None)
 
 
-def rasters(iq: NDArray[np.complexfloating], rate: int, *, ioc: int = 576) -> Iterator[Raster]:
+def rasters(iq: NDArray[np.complexfloating], rate: int, *, ioc: int = IOC) -> Iterator[Raster]:
     """Read successive charts from filtered USB IQ centred 1900 Hz above the dial.
 
     Supply complex IQ at 8 kHz or more and select IOC 576 or 288. Each chart
@@ -129,6 +147,7 @@ def rasters(iq: NDArray[np.complexfloating], rate: int, *, ioc: int = 576) -> It
 
 
 def _raster(iq, rate, width, start, period, black, white):
+    limit = _max_rows(width)
     columns = np.linspace(0, period, width + 1)
     size = round(period) - 1
     # 225 cycles per nominal scan line, on the fitted clock. A single row
@@ -145,10 +164,12 @@ def _raster(iq, rate, width, start, period, black, white):
         strength = abs(level[:size] @ tone) / size
         stop_lines = stop_lines + 1 if strength > 0.23 * (white - black) else 0
         if stop_lines == 3:
-            del rows[-2:]
+            del rows[line - 2 :]
             # Advance over the stop evidence, not just the exported pixels.
             resume = ceil(origin + period)
             break
+        if line >= limit:
+            continue
         # Mean frequency over each pixel, including fractional sample edges.
         integral = np.concatenate(([0.0], np.cumsum(level, dtype=np.float64)))
         area = np.interp(origin - (left + 1) + columns, np.arange(len(integral)), integral)
@@ -156,5 +177,6 @@ def _raster(iq, rate, width, start, period, black, white):
         rows.append(np.rint(grey).clip(0, 255).astype(np.uint8))
     if not rows:
         return None, resume
-    raster = Raster(np.stack(rows), start / rate, len(rows) * period / rate, resume is not None)
+    complete = resume is not None and line - 2 <= limit
+    raster = Raster(np.stack(rows), start / rate, len(rows) * period / rate, complete)
     return raster, resume

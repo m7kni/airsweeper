@@ -70,6 +70,7 @@ MANUAL = {
         "Choose a service profile for this voice channel.",
     ),
     **dict.fromkeys(("listen-usb", "listen-lsb"), "Choose the sideband and dial frequency."),
+    "listen-wefax": "Choose the weather fax USB dial and tune 1900 Hz above it.",
     **dict.fromkeys(
         (
             "packet-beacon-homing",

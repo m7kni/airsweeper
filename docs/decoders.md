@@ -313,7 +313,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Weather fax | `wefax` (12 kS/s) | None | Built-in start, phasing and line timing; no picture integrity check | None | Built in | Private PPM and stop-tone observation | Synthetic |
+| Weather fax | `wefax` (12 kS/s) | `listen-wefax` | Built-in start, phasing and line timing; no picture integrity check | None | Built in | Private PPM and stop-tone observation | Synthetic |
 
 ### Offline decoders
 

@@ -17,6 +17,7 @@ PPM = re.compile(r"[0-9a-f]{64}\.ppm")
 # The viewer applies these limits both when indexing and when opening a raster.
 MOST_EDGE = 8192
 MOST_PIXELS = 8_000_000
+MOST_BYTES = 16 << 20
 
 
 def valid_satellite_picture(mode: str, variant: object, name: object, frames: object) -> bool:

@@ -118,7 +118,8 @@ def test_listen_mode_parity(capsys):
     for name in aviation | offline:
         assert {f"listen-{name}", f"packet-{name}"}.isdisjoint(decode.EXTRA)
         assert name not in data
-    assert {"listen-broadcast-fm", "listen-wefax", "packet-wefax"}.isdisjoint(decode.EXTRA)
+    assert "listen-wefax" in decode.EXTRA
+    assert {"listen-broadcast-fm", "packet-wefax"}.isdisjoint(decode.EXTRA)
 
     assert cli.main(["listen", "modes"]) == 0
     listing = capsys.readouterr().out
