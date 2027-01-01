@@ -395,7 +395,9 @@ def _segments(candidate: Candidate, seconds: float, rate: int) -> list[tuple[int
     return [(int(s.start * rate), int(s.stop * rate)) for s in kept if s.seconds * rate >= 16]
 
 
-def _sideband_hz(candidate: Candidate, offset: float, input_rate: int, rate: int) -> float:
+def _sideband_hz(
+    candidate: Candidate, offset: float, input_rate: int, rate: int, *, sideband_limit: float
+) -> float:
     """Furthest sideband needed by a detector that could use this cut."""
     # Detectors themselves import Channel. Reuse their admission rules only
     # when planning a candidate, never for a continuous, explicitly sized tune.
@@ -419,7 +421,17 @@ def _sideband_hz(candidate: Candidate, offset: float, input_rate: int, rate: int
         and MONO_BAND_HZ[0] <= candidate.centre_hz <= MONO_BAND_HZ[1]
         and BroadcastFm().wants(candidate)
     ):
-        return 3 * PILOT_HZ + 2400 + 3000
+        quiet = 3 * PILOT_HZ + 2400 + 3000
+        # Programme modulation spreads RDS in RF, but a wider cut adds noise.
+        # With weak stereo FM, that noise causes large phase steps that look
+        # like excess deviation. Budget for at least 10 dB measured signal
+        # power over noise in the wider cut, assuming a flat noise floor.
+        noise_budget_hz = candidate.width_hz * 10 ** ((candidate.snr_db - 10) / 10)
+        # The flat part is 90% of the available half-width. Stop at 102 kHz
+        # to leave room before the next station, 200 kHz away.
+        programme = min(102_000, 0.9 * min(noise_budget_hz, 0.9 * rate) / 2)
+        # Keep the quiet cut where the wider ramp would cross the recording edge.
+        return max(quiet, programme) if programme <= sideband_limit else quiet
     return 0.0
 
 
@@ -459,13 +471,16 @@ class Channeliser:
     def job(self, candidate: Candidate) -> _Job:
         rate = channel_rate(candidate.width_hz, self.rate)
         offset = candidate.centre_hz - self.centre
-        centre_bin = round(offset / (self.rate / self.size))
+        step = self.rate / self.size
+        centre_bin = round(offset / step)
         tune_bin = round(offset / (self.rate / self.tune_size))
         tuned = tune_bin * self.rate / self.tune_size
-        reach = _sideband_hz(candidate, tuned, self.rate, rate)
-        # Include the outer edge of the ramp when checking for wraparound
-        # into the opposite end of the recording.
-        if abs(offset) + reach * 1.1 / 0.9 > self.rate / 2:
+        # Include the outer edge of the ramp at the actual FFT bin as well as
+        # the requested centre when checking for wraparound.
+        edge_room = self.rate / 2 - max(abs(offset), abs(centre_bin * step))
+        sideband_limit = edge_room * 0.9 / 1.1
+        reach = _sideband_hz(candidate, tuned, self.rate, rate, sideband_limit=sideband_limit)
+        if reach > sideband_limit:
             reach = 0.0
         taps = passband(candidate.width_hz, rate, self.rate, self.size, sideband_hz=reach)
         # Use the shared FFT at its own bin, then mix the fractional difference

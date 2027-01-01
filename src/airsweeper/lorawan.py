@@ -1,8 +1,42 @@
-"""LoRaWAN 1.1 sections 4 and 6.2. Public fields, without addresses on unchecked downlinks."""
+"""LoRaWAN TS001 public fields, without addresses on unchecked downlinks."""
+
+# TS001-1.0.4 core MAC commands: name and parameter length for uplink, then downlink.
+_MAC_COMMANDS = {
+    0x02: (("LinkCheckReq", 0), ("LinkCheckAns", 2)),
+    0x03: (("LinkADRAns", 1), ("LinkADRReq", 4)),
+    0x04: (("DutyCycleAns", 0), ("DutyCycleReq", 1)),
+    0x05: (("RXParamSetupAns", 1), ("RXParamSetupReq", 4)),
+    0x06: (("DevStatusAns", 2), ("DevStatusReq", 0)),
+    0x07: (("NewChannelAns", 1), ("NewChannelReq", 5)),
+    0x08: (("RXTimingSetupAns", 0), ("RXTimingSetupReq", 1)),
+    0x09: (("TxParamSetupAns", 0), ("TxParamSetupReq", 1)),
+    0x0A: (("DlChannelAns", 1), ("DlChannelReq", 4)),
+    0x0D: (("DeviceTimeReq", 0), ("DeviceTimeAns", 5)),
+}
 
 
-def public(data: bytes, *, checked: bool = True) -> dict:
-    """Return structural fields only for an RP002 downlink without a PHY CRC."""
+def _fopts(data: bytes, up: bool) -> list[dict] | None:
+    result = []
+    offset = 0
+    while offset < len(data):
+        cid = data[offset]
+        if (shapes := _MAC_COMMANDS.get(cid)) is None:
+            return None  # Without a known length, subsequent bytes are not command boundaries.
+        name, count = shapes[0 if up else 1]
+        end = offset + 1 + count
+        if end > len(data):
+            return None
+        result.append({"cid": cid, "command": name, "parameters_hex": data[offset + 1 : end].hex()})
+        offset = end
+    return result
+
+
+def public(data: bytes, *, checked: bool = True, mac_version: str | None = None) -> dict:
+    """Only parse FOpts when trusted context identifies a LoRaWAN 1.0.4 session.
+
+    The MHDR Major field alone does not distinguish 1.0.4 (clear FOpts) from
+    1.1 (encrypted FOpts). Unknown versions and unchecked downlinks expose length only.
+    """
     if len(data) < 12 or data[0] & 31:
         return {}
     kind = data[0] >> 5
@@ -39,7 +73,9 @@ def public(data: bytes, *, checked: bool = True) -> dict:
                 {"scheme": "lorawan", "value": str(address), "role": "sender" if up else "receiver"}
             ],
         )
-    if port < len(data) - 4:
+        if mac_version == "1.0.4" and port > 8 and (commands := _fopts(data[8:port], up)):
+            item["fopts"] = commands
+    if port < end:
         item["port"] = data[port]
     return item
 

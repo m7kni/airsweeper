@@ -43,6 +43,7 @@ class Program:
     downloads: tuple[Download, ...] = ()
     terms: str = ""
     prefer_extra: bool = False
+    optional_readers: tuple[str, ...] = ()
 
     @property
     def download(self) -> Download | None:
@@ -178,7 +179,7 @@ PROGRAMS = {
         Program("iridium-sniffer", _listen("iridium-sniffer")),
         Program("inmarsat-sniffer", _listen("inmarsat-sniffer")),
         Program("decode_acars_apps", _listen("acars-apps")),
-        Program("meshcore-phy", _listen("meshcore-soft")),
+        Program("meshcore-phy", _listen("meshcore-soft"), optional_readers=_packet("meshcore")),
         Program("redsea", _listen("rds2")),
         Program("decode_ft8", _listen("ft4-lib", "ft8-lib")),
         Program("rade_rx_iq", _listen("freedv-rade")),
@@ -207,9 +208,13 @@ PROGRAMS = {
 }
 
 
-def programs_for(reader: str) -> tuple[str, ...]:
-    """Include alternatives and optional helpers, in declaration order."""
-    return tuple(item.name for item in PROGRAMS.values() if reader in item.readers)
+def programs_for(reader: str, *, include_optional: bool = False) -> tuple[str, ...]:
+    """List tools in declaration order. Opt in to fallbacks that preflight need not require."""
+    return tuple(
+        item.name
+        for item in PROGRAMS.values()
+        if reader in item.readers or (include_optional and reader in item.optional_readers)
+    )
 
 
 def dsd_choices(mode: str) -> tuple[str, ...]:
@@ -530,7 +535,12 @@ def inventory(*, extras_only: bool = False, probe: bool = True) -> dict:
                 "program": name,
                 "availability": "missing" if source == "missing" else "present",
                 "version": version,
-                "readers": sorted(item.readers),
+                "readers": sorted((*item.readers, *item.optional_readers)),
+                **(
+                    {"optional_readers": sorted(item.optional_readers)}
+                    if item.optional_readers
+                    else {}
+                ),
                 "source": source,
                 "extra_state": state,
                 "extra_version": receipt,
