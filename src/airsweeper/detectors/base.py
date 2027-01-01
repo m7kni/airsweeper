@@ -5,7 +5,7 @@ from __future__ import annotations
 import resource
 import subprocess
 import tempfile
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -16,7 +16,7 @@ from numpy.typing import NDArray
 from scipy import signal
 
 from airsweeper import decoder_programs, diagnostics
-from airsweeper.channel import Channel
+from airsweeper.channel import Channel, Channeliser
 from airsweeper.diagnostics import run_program
 from airsweeper.model import Candidate, Certainty, Evidence, Fact
 from airsweeper.sigmf import Reader
@@ -117,6 +117,12 @@ class SliceSubject:
     def read(self, start_s: float, seconds: float) -> NDArray[np.complex64]:
         rate = self.survey.rate_hz
         return self._reader.read(round(start_s * rate), round(seconds * rate))
+
+    def channels(self, candidates: Sequence[Candidate], seconds: float) -> Iterator[Channel]:
+        """Cut several channels from a bounded prefix, sharing the wide transforms."""
+        count = min(self._reader.meta.samples, round(seconds * self.survey.rate_hz))
+        reader = self._reader.section(0, count, dropped=self._reader.meta.dropped)
+        return Channeliser(reader, self.survey).run(candidates)
 
     def tune(
         self, centre_hz: float, width_hz: float, start_s: float, seconds: float, rate_hz: float

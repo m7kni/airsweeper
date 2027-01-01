@@ -14,16 +14,17 @@ repair. Second generation uses the private reader's metadata-only path. Neither 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from functools import cache
 from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import fft, ndimage
+from scipy import fft, ndimage, signal, stats
 
 from airsweeper.channel import Channel
-from airsweeper.detectors.base import Context
-from airsweeper.model import Candidate, Certainty, Evidence, Fact, score_count, score_db
+from airsweeper.detectors.base import Context, SliceSubject
+from airsweeper.model import Candidate, Certainty, Evidence, Fact, Span, score_count, score_db
 
 
 def _longest(channel: Channel, seconds: float) -> NDArray[np.complex64]:
@@ -116,7 +117,7 @@ class InmarsatC:
     """BPSK at 1,200 symbols/s with the unique word spread over the frame, two symbols in every 162."""
 
     name = "inmarsat-c"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("inmarsat-c",)
     needs: tuple[str, ...] = ()
@@ -131,56 +132,164 @@ class InmarsatC:
     ROW = 162
     ROWS_NEEDED = 23  # 46 symbols, nine tenths right, at 20,736 places: once in 100,000 recordings
     SHARE = 0.9
+    SEARCH_ROWS = 64
+    SEARCH_SECONDS = 14.0
+    SEARCH_CUTS = 16
+    SEARCH_FALSE_LIMIT = 2e-6
+    SEARCH_SPECTRA = 96
+    SEARCH_HALF_HZ = 1_450  # keep a full 1.92 kHz carrier with room for the tuning estimate
+    SEARCH_OFFSET_HZ = 500
 
     def wants(self, candidate: Candidate) -> bool:
         inside = self.BAND_HZ[0] <= candidate.centre_hz <= self.BAND_HZ[1]
         return inside and candidate.width_hz <= 8_000 and candidate.duty > 0.05
 
-    def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
-        iq = _longest(subject, 18.0)
-        size = iq.size
-        seconds = size / subject.rate_hz
-        if seconds * self.SYMBOLS < self.ROW * (self.ROWS_NEEDED + 1):
+    def examine(self, subject: Channel | SliceSubject, context: Context) -> Iterable[Evidence]:
+        if isinstance(subject, SliceSubject):
+            yield from self._recover(subject)
             return
+        measured = self._symbols(subject)
+        if measured is None:
+            return
+        soft, _ = measured
+        rows = soft.size // self.ROW
+        grid = np.sign(soft[: rows * self.ROW].reshape(rows, self.ROW))
+        grid = grid + np.roll(grid, -1, axis=1)  # each bit of the word is sent twice
+        share = self._agreement(grid[:, :-1], 2)
+        if rows >= self.ROWS_NEEDED and share >= self.SHARE:
+            yield self._evidence(share, round(2 * rows * share), 2 * self.ROWS_NEEDED)
+
+    def _symbols(
+        self, channel: Channel, *, search: bool = False
+    ) -> tuple[NDArray[np.float64], float] | None:
+        iq = _longest(channel, 18.0)
+        seconds = iq.size / channel.rate_hz
+        needed = self.SEARCH_ROWS if search else self.ROWS_NEEDED
+        if seconds * self.SYMBOLS < self.ROW * (needed + 1):
+            return None
         spectrum = fft.fft(iq)
         rate = self.SYMBOLS * self.SPS
         points = round(seconds * rate)
         rate = points / seconds
-        half = points // 2
+        half = min(points // 2, spectrum.size // 2)
+        if search:
+            half = round(self.SEARCH_HALF_HZ * seconds)
         part = np.zeros(points, np.complex64)
         part[:half] = spectrum[:half]
         part[-half:] = spectrum[-half:]
         base = fft.ifft(part)
         # squaring removes the data; the line it leaves is at twice the offset
         squared = np.abs(fft.fft(base**2)) ** 2
-        reach = round(4_000 * seconds)
+        reach = round((2 * self.SEARCH_OFFSET_HZ if search else 4_000) * seconds)
         near = np.concatenate([squared[-reach:], squared[: reach + 1]])
         top = int(np.argmax(near))
         if near[top] < 40 * np.median(near):
-            return
-        base = _shift(base, (top - reach) / seconds / 2, rate)
+            return None
+        offset = (top - reach) / seconds / 2
+        base = _shift(base, offset, rate)
         base = np.convolve(base, _pulse(self.SPS, 0.6, 8), mode="same")
         phase = -np.angle(
             np.sum(np.abs(base) ** 2 * np.exp(-2j * np.pi * np.arange(points) / self.SPS))
         )
         first = (phase / (2 * np.pi) * self.SPS) % self.SPS
         symbols = base[np.rint(np.arange(first, points - 1, rate / self.SYMBOLS)).astype(int)]
-        soft = self._straighten(symbols)
-        rows = soft.size // self.ROW
+        return self._straighten(symbols), offset
+
+    @staticmethod
+    def _agreement(grid: NDArray, weight: int = 1) -> float:
         word = np.array([(STD_C_WORD >> (63 - i)) & 1 for i in range(64)]) * 2 - 1
-        grid = np.sign(soft[: rows * self.ROW].reshape(rows, self.ROW))
-        grid = grid + np.roll(grid, -1, axis=1)  # each bit of the word is sent twice
-        shifts = np.stack([word[(np.arange(rows) + s) % 64] for s in range(64)])
-        match = np.abs(shifts @ grid[:, :-1]) / (2 * rows)  # 1 when every symbol agrees
-        share = float(0.5 + 0.5 * match.max())
-        if rows < self.ROWS_NEEDED or share < self.SHARE:
-            return
-        yield Evidence(
-            "inmarsat-c",
+        rows = np.arange(grid.shape[0])
+        shifts = word[(np.arange(64)[:, None] + rows) % 64]
+        match = np.abs(shifts @ grid).max() / (weight * rows.size)
+        return float(0.5 + 0.5 * match)
+
+    def _evidence(
+        self, share: float, count: int, needed: int, target: Candidate | None = None
+    ) -> Evidence:
+        return Evidence(
+            self.name,
             Certainty.MEASURED,
-            score_count(round(2 * rows * share), 2 * self.ROWS_NEEDED),
+            score_count(count, needed),
             {"rate": self.SYMBOLS, "word_match": round(100 * share, 1), "carries": "data"},
+            candidate=target,
         )
+
+    def _proposals(self, subject: SliceSubject, seconds: float) -> list[Candidate]:
+        survey = subject.survey
+        low = max(self.BAND_HZ[0], survey.centre_hz - survey.usable_hz / 2 + 3_000)
+        high = min(self.BAND_HZ[1], survey.centre_hz + survey.usable_hz / 2 - 3_000)
+        if high <= low:
+            return []
+        # The normal survey's bins are about as wide as this signal. Average a limited
+        # number of finer spectra to see small humps, even on top of a raised band.
+        size = 2 ** min(19, max(8, round(np.log2(survey.rate_hz / 200))))
+        step = survey.rate_hz / size
+        window = np.hanning(size + 1)[:-1].astype(np.float32)
+        first = max(-size // 2, int(np.floor((low - survey.centre_hz - 5_000) / step)))
+        stop = min(size // 2, int(np.ceil((high - survey.centre_hz + 5_000) / step)))
+        bins = np.arange(first, stop)
+        power = np.zeros(bins.size, np.float64)
+        last = round(seconds * survey.rate_hz) - size
+        for start in np.linspace(0, last, self.SEARCH_SPECTRA).astype(int):
+            part = subject.read(start / survey.rate_hz, size / survey.rate_hz)
+            spectrum = fft.fft(part * window)[bins]
+            power += spectrum.real**2 + spectrum.imag**2
+        power /= self.SEARCH_SPECTRA * float(window.sum()) ** 2
+        hz = survey.centre_hz + bins * step
+        middle = (hz >= low) & (hz <= high)
+        # A narrow local rise is a proposal, not evidence. Comparing with the nearby
+        # median, not the slice floor, avoids filling the shortlist with a raised band.
+        smooth = ndimage.uniform_filter1d(power, max(1, round(1_200 / step)))
+        floor = ndimage.median_filter(power, max(3, round(9_000 / step) | 1))
+        contrast = smooth / np.maximum(floor, 1e-30)
+        for known in subject.candidates:
+            a, b = np.searchsorted(hz, [known.centre_hz - 1_500, known.centre_hz + 1_500])
+            contrast[a:b] = 0
+        peaks, _ = signal.find_peaks(
+            np.where(middle, contrast, 0), height=1.3, distance=max(1, round(1_600 / step))
+        )
+        top = sorted(peaks, key=lambda i: -contrast[i])[: self.SEARCH_CUTS]
+        return [
+            Candidate(
+                -1,
+                round(hz[i]) - 1_000,
+                round(hz[i]) + 1_000,
+                round(hz[i]),
+                10 * float(np.log10(contrast[i] - 1)),
+                10 * float(np.log10(smooth[i])),
+                seconds / survey.seconds,
+                (Span(0.0, seconds),),
+                origin="detector",
+            )
+            for i in top
+        ]
+
+    def _recover(self, subject: SliceSubject) -> Iterable[Evidence]:
+        seconds = min(subject.survey.seconds, self.SEARCH_SECONDS)
+        if seconds * self.SYMBOLS < self.ROW * (self.SEARCH_ROWS + 1):
+            return
+        proposals = self._proposals(subject, seconds)
+        for channel in subject.channels(proposals, seconds):
+            measured = self._symbols(channel, search=True)
+            if measured is None:
+                continue
+            soft, offset = measured
+            rows = (soft.size - 1) // self.ROW
+            if rows < self.SEARCH_ROWS:
+                continue
+            # Combine the two copies before making one vote per row. Longer cuts can
+            # tolerate more errors without increasing the chance of a random match.
+            pairs = soft[: rows * self.ROW] + soft[1 : rows * self.ROW + 1]
+            share = self._agreement(np.sign(pairs.reshape(rows, self.ROW)))
+            matches = int(share * rows + 1e-9)
+            trials = 2 * self.ROW * 64 * self.SEARCH_CUTS  # polarity, timing, word shift, cut
+            if stats.binom.sf(matches - 1, rows, 0.5) * trials > self.SEARCH_FALSE_LIMIT:
+                continue
+            centre = round(channel.centre_hz + offset)
+            target = replace(
+                channel.candidate, centre_hz=centre, low_hz=centre - 1_000, high_hz=centre + 1_000
+            )
+            yield self._evidence(share, matches, self.SEARCH_ROWS, target)
 
     @staticmethod
     def _straighten(symbols: NDArray) -> NDArray[np.float64]:
