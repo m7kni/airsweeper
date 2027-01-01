@@ -414,16 +414,20 @@ unchanging copy. Create a private checkpoint directory once:
 ```sh
 shape_state=$(mktemp -d)
 airsweeper viewer backfill-unknown-shapes --config viewer.toml \
-    --checkpoint "$shape_state/continue.json" --batch-size 250 --apply
+    --checkpoint "$shape_state/continue.json" --batch-size 250 --batches 20 --apply
 ```
 
-Run the same command until it reports `"done": true`. Each invocation examines up to
-250 existing Unknown rows by default (choose 1 to 1000), even when none can be updated.
-It commits the batch before advancing the checkpoint. After an interruption, run it with
-the same checkpoint. If a batch committed before the checkpoint was saved, it can be
-repeated without writing the same values again. Use a fresh checkpoint for each database
-or to run another pass from the beginning. Keep the checkpoint private and do not share it
-with the command output, which reports only counts and completion.
+Run the same command until it reports `"done": true`. Each run defaults to one batch.
+Use `--batches` to allow up to 1000 batches in one run. Each batch examines up to 250
+existing Unknown rows by default (`--batch-size` accepts 1 to 1000), even when none can
+be updated. The command stops when it reaches the end, the batch limit or the first
+failure. On success it reports the total rows scanned and updated by that run.
+
+Each batch commits before advancing the checkpoint. If a later batch fails, earlier
+batches stay committed. Retry with the same checkpoint. If a batch committed before the
+checkpoint was saved, repeating it does not write the same values again. Use a fresh
+checkpoint for each database or to run another pass from the beginning. Keep the
+checkpoint private and share only the command output, which reports counts and completion.
 
 ## Roll back
 
