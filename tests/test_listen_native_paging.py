@@ -1,6 +1,8 @@
 """Invented clear FLEX pages and a POCSAG near miss through the packet boundary."""
 
+import os
 from datetime import UTC, datetime
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -27,7 +29,7 @@ def _pack(chars, width):
     return sum(int(c) << (width * i) for i, c in enumerate(chars))
 
 
-def _phase(phase, damage, protected):
+def _phase(phase, damage, protected, errors):
     # BIW, three short addresses, three vectors, then disjoint payloads.
     addresses = [0x8000 + 37 + 4 * phase + i for i in range(3)]
     alpha = f"PHASE{phase} TAIL"
@@ -54,15 +56,15 @@ def _phase(phase, damage, protected):
     ]
     words = np.stack([paging._flex_word(value) for value in values + [0] * (88 - len(values))])
     if damage is not None:
-        words[damage, :3] ^= 1
+        words[damage, :errors] ^= 1
     return words.reshape(11, 8, 32).transpose(0, 2, 1).reshape(-1)
 
 
-def _flex(code, *, damage=None, protected=False, inverted=False):
+def _flex(code, *, damage=None, protected=False, inverted=False, errors=3):
     baud, levels, phases = MODES[code]
     wave = paging._flex_frame(np.random.default_rng(1), code, 2, 17)
     head = wave[: round(0.115 * RATE)]  # syncs and FIW, before interleaved data
-    columns = [_phase(i, damage if i == 0 else None, protected) for i in range(len(phases))]
+    columns = [_phase(i, damage if i == 0 else None, protected, errors) for i in range(len(phases))]
     if levels == 2:
         data = (np.stack(columns, axis=1).reshape(-1) * 2.0 - 1) * 4800
     else:
@@ -71,6 +73,88 @@ def _flex(code, *, damage=None, protected=False, inverted=False):
         data = sign * magnitude
     iq = np.pad(fm(np.r_[head, paging._hold(data, baud)], RATE), RATE // 4)
     return iq.conj() if inverted else iq
+
+
+def _clear_alpha(text, *, fragment=3, more=False, number=0, signature_text=None):
+    chars = [*map(ord, text)]
+    if fragment == 3:
+        chars.insert(0, ~sum(map(ord, signature_text or text)) & 127)
+    chars.extend([3] * (-len(chars) % 3))
+    body = [_pack(chars[i : i + 3], 7) for i in range(0, len(chars), 3)]
+    header = (number << 13) | (fragment << 11) | (int(more) << 10)
+    total = sum(sum(value >> k & 255 for k in (0, 8, 16)) for value in [header, *body])
+    return header | (~total & 1023), body
+
+
+def legacy_flex_signal():
+    """Invented long and two-part short pages, each with an exact phase check."""
+
+    def make_frame(frame, words):
+        filler = [0, 0x1FFFFF] * 44
+        rows = np.stack([paging._flex_word(word) for word in (words + filler)[:88]])
+        bits = rows.reshape(11, 8, 32).transpose(0, 2, 1).reshape(-1)
+        sync = paging._flex_frame(np.random.default_rng(1), 0x78F3, 2, frame)
+        return np.r_[sync[: round(0.115 * RATE)], paging._hold((2.0 * bits - 1) * 4800, 1600)]
+
+    header, words = _clear_alpha("LONG SAMPLE")
+    long = make_frame(
+        17,
+        [
+            paging._flex_sum(3 << 10),
+            10,
+            0x1FFFFE,
+            paging._flex_sum(5 << 4 | 5 << 7 | (1 + len(words)) << 14),
+            header,
+            *words,
+        ],
+    )
+
+    def short(frame, text, *, fragment, more):
+        header, words = _clear_alpha(
+            text, fragment=fragment, more=more, number=7, signature_text="PART ONE PART TWO"
+        )
+        return make_frame(
+            frame,
+            [
+                paging._flex_sum(2 << 10),
+                0x8000 + 41,
+                paging._flex_sum(5 << 4 | 3 << 7 | (1 + len(words)) << 14),
+                header,
+                *words,
+            ],
+        )
+
+    frames = [
+        long,
+        short(18, "PART ONE ", fragment=3, more=True),
+        short(19, "PART TWO", fragment=0, more=False),
+    ]
+    return np.pad(fm(np.concatenate(frames), RATE), RATE // 4)
+
+
+def test_flex_preserves_legacy_checked_pages(monkeypatch):
+    """Prove legacy compatibility when the pinned FLEX_NEXT launcher is supplied."""
+    if not (executable := os.environ.get("AIRSWEEPER_TEST_FLEX")):
+        pytest.skip("set AIRSWEEPER_TEST_FLEX to the FLEX_NEXT launcher for this proof")
+    path = Path(executable)
+    assert path.is_absolute() and path.name == "multimon-ng" and path.is_file()
+    monkeypatch.setenv("PATH", str(path.parent))
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(path.parent))
+    rows, counts = listen_paging.read(legacy_flex_signal(), RATE, "flex")
+    actual = [(data.get("address"), data.get("text")) for _, check, data in rows if check]
+    assert ("0002101258", "LONG SAMPLE") in actual, "checked long FLEX page was lost"
+    assert actual == [
+        ("0002101258", "LONG SAMPLE"),
+        ("0000000041", "PART ONE "),
+        ("0000000041", "PART ONE PART TWO"),
+    ], "checked multipart FLEX page was lost"
+    assert [t for t, _, _ in rows] == pytest.approx([0.28, 2.155, 4.03], abs=0.001)
+    assert all(
+        check == "multimon-ng BCH" and data["time_basis"] == "frame" for _, check, data in rows
+    )
+    assert counts == (264, 0)
+    extended, _ = listen_paging.read_with_partials(legacy_flex_signal(), RATE, "flex")
+    assert extended == rows
 
 
 def _capture(iq):
@@ -132,6 +216,30 @@ def test_flex_repeated_route_keeps_both_frame_onsets(tmp_path, monkeypatch):
         item["sample_offset"] / RATE for _, item in output if item["decoded"]["type"] == "ALN"
     ]
     assert onsets == pytest.approx([0.28, 0.28 + 1.875], abs=1 / 1600)
+
+
+@pytest.mark.parametrize("errors", [1, 2])
+def test_flex_reports_checked_word_corrections(errors, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
+    iq = _flex(0x78F3, damage=9, errors=errors)
+    rows, counts = listen_paging.read_with_partials(iq, RATE, "flex")
+    assert counts == (88, 0)
+    assert [data["text"] for _, check, data in rows if check] == ["PHASE0 TAIL", "1234", ""]
+    assert {
+        (data["phase_corrected_words"], data["phase_corrected_bits"]) for _, _, data in rows
+    } == {(1, errors)}
+
+
+def test_flex_optional_tool_failure_keeps_native_pages(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
+    iq = _flex(0x78F3)
+    native = listen_paging.read(iq, RATE, "flex")
+    broken = tmp_path / "multimon-ng"
+    broken.write_text("#!/bin/sh\nexit 1\n")
+    broken.chmod(0o700)
+    assert listen_paging.read(iq, RATE, "flex") == native
 
 
 def _with_partials(iq, mode, retain=True):
