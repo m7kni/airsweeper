@@ -254,6 +254,66 @@ def test_local_same_time_waiting_continuation_visits_every_passage(world, monkey
         )
 
 
+def test_local_waiting_continuation_keeps_older_copy_after_new_arrival(world, monkeypatch):
+    """A newer hearing of the final waiting passage cannot hide its older eligible copy."""
+    pg = world.pg
+    allow(pg)
+    pg.execute("TRUNCATE radio.embedding,radio.embedding_model,radio.embedding_send,radio.budget")
+    pg.execute(
+        """UPDATE radio.embedding_control SET enabled=DEFAULT,daily=DEFAULT,
+        speech=DEFAULT,allowed=DEFAULT"""
+    )
+    short = "Please move the vehicle"
+    long_texts = [f"Please move the vehicle to gate {i:03d}" for i in range(1, 201)]
+    made = data.Recording("waiting-copy", "EX-Receiver-7", NOON, data.PAGER)
+    for i, text in enumerate(long_texts):
+        made.heard("dmr", 20, event_index=i, decoded={"text": text})
+    made.heard("dmr", 10, decoded={"text": short})
+    for i in range(1001):
+        made.heard("example", 10, event_index=i, decoded={"type": "state", "sequence": i})
+    newer = data.Recording("newer-copy", "EX-Receiver-8", NOON, data.PAGER)
+    newer.heard("dmr", 30, decoded={"text": short})
+    load(world, made)
+    try:
+        catch_up(world)
+        with _viewer_gateway(
+            world, model="example/local:waiting-copy", dimensions=512, price="0"
+        ) as received:
+            server = json.loads((world.folder / "embedding.json").read_bytes())
+            monkeypatch.setattr(world, "settings", replace(world.settings, embedding=server))
+            client = world.browser()
+            options = {
+                "server": True,
+                "enabled": True,
+                "allowed": ["dmr"],
+                "daily": len(short.encode()),
+                "speech": False,
+            }
+            assert client.post(BASE + "meaning/settings", json=options).is_success
+            first = client.get(BASE + "coverage").json()["preview"]
+            assert first["count"] == 0 and first["after"]
+            load(world, newer)
+            catch_up(world)
+            second = client.get(BASE + "coverage", params={"after": first["after"]}).json()
+            assert second["preview"]["count"] == 1, "newer copy hid the older eligible passage"
+            assert second["preview"]["tokens"] == len(short.encode())
+            assert client.post(
+                BASE + "meaning/index", json={"quote": second["preview"]["quote"]}
+            ).json() == {"indexed": 1}
+            assert received == [short]
+    finally:
+        remove(world, newer.name)
+        remove(world, made.name)
+        catch_up(world)
+        pg.execute(
+            "TRUNCATE radio.embedding,radio.embedding_model,radio.embedding_send,radio.budget"
+        )
+        pg.execute(
+            """UPDATE radio.embedding_control SET enabled=DEFAULT,daily=DEFAULT,
+            speech=DEFAULT,allowed=DEFAULT"""
+        )
+
+
 def test_local_search_filters_before_collecting_passages(world, monkeypatch):
     """A narrow local search reads only its own candidate passages before ranking."""
     pg = world.pg
