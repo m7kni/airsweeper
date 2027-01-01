@@ -66,14 +66,26 @@ def test_seaenergy_harvest_projects_only_checked_fields(world: World):
     ]
     assert [value for _, _, value, _ in measured] == pytest.approx([49.97, 230.2])
     assert world.pg.execute("""
+        SELECT e.checked::text, e.fields #>> '{decoded,device_type}',
+               e.fields #> '{decoded,frequency_hz}'
+          FROM radio.event e JOIN radio.protocol p ON p.id=e.protocol_id
+         WHERE p.name='mains-energy' AND e.kind='frame'
+    """).fetchall() == [("passed", "eddi", 49.97)]
+    assert world.pg.execute("""
         SELECT e.checked::text, e.kind::text, e.raw, e.fields #>> '{facts,cell_id}'
           FROM radio.event e JOIN radio.protocol p ON p.id=e.protocol_id WHERE p.name='dvb-t2'
     """).fetchall() == [("passed", "signal", None, "4660")]
     catch_up(world)
     client = world.browser()
     assert _search(client, "type:navtex b1_station:X text:TEST") == [("navtex", "message")]
-    assert _search(client, "type:mains-energy device_type:eddi frequency_hz:49.97") == [
-        ("mains-energy", "frame"),
-    ]
+    # Unlike bulletins and named signals, routine frames need explicit scope.
+    mains_query = "type:mains-energy device_type:eddi frequency_hz:49.97"
+    assert _search(client, mains_query) == []
+    assert _search(client, f"kind:frame {mains_query}") == [("mains-energy", "frame")]
+    assert _search(client, f"routine:yes {mains_query}") == [("mains-energy", "frame")]
+    assert _search(client, "kind:frame type:mains-energy device_type:eddi frequency_hz:49.98") == []
     assert _search(client, "type:dvb-t2 facts.cell_id:4660") == [("dvb-t2", "signal")]
     assert _search(client, "type:dvb-t2 facts.cell_id:4661") == []
+    assert _search(
+        client, "kind:signal type:dvb-t2 facts.network_id:9029 facts.t2_system_id:13398"
+    ) == [("dvb-t2", "signal")]
