@@ -16,7 +16,7 @@ def _names(text: str) -> tuple[str, ...]:
 _AX25 = _names("aprs destination path pid source speed")
 _DSC = _names("variant category distress_nature channel position_utc")
 _SONDE = _names("serial telemetry.id telemetry.frame telemetry.subtype")
-_WEATHER = _names("satellite predicted_norad variant frames_in_run width height image")
+_WEATHER = _names("satellite predicted_norad variant frames_in_run width height")
 _P25 = _names("nac wacn system rfss site site_id channel talkgroup source destination duid opcode")
 _AVIATION_MOTION = _names("speed_kmh course_deg heading_deg vertical_rate_fpm")
 # The Mode S reader also emits these extended squitter fields. CPR fractions are wire values,
@@ -99,7 +99,7 @@ _EXTRA: dict[str, tuple[str, ...]] = {
         local_id status_b status randomizing_interval descriptor header_size service service_name
         priority repetition sequence message_sequence_number packet_number packet_sequence_number
         packet_numbers
-        continuation presentation address_hex shape area text text_encoding
+        continuation presentation address_hex shape area text_encoding
         incomplete payload_state payload_reason
         latitude longitude uplink_mhz tdm_slots mes_id mes_id_hex downlink_mhz direction
         logical_channel message_reference_number sub_address number_of_packets last_count les
@@ -110,7 +110,7 @@ _EXTRA: dict[str, tuple[str, ...]] = {
         """variant sv_id beam_id slot iri_time sv_blocking acqu_subband acqu_channels ra_int ra_ts
         ra_bc_sb ra_pos_x ra_pos_y ra_pos_z geocentric_radius_km burst_frequency_hz group block
         bch_blocks msg_trailer fill msg_ric ric msg_format msg_seq msg_len msg_ctr msg_ctr_max
-        msg_checksum pkt_csum frame sync ft lcw_ft lcw_code lcw2 lcw3 text latitude longitude
+        msg_checksum pkt_csum frame sync ft lcw_ft lcw_code lcw2 lcw3 latitude longitude
         bcd"""
     ),
     "sat-telemetry": _names(
@@ -129,8 +129,8 @@ _EXTRA: dict[str, tuple[str, ...]] = {
         positive_leap_warning negative_leap_warning holiday_tomorrow holiday_today hamming_weight"""
     ),
     "dgps": _names(
-        """symbol_rate message_type data_words z_count sequence station_health station_id parties
-        x_m y_m z_m latitude longitude altitude_m almanac text"""
+        """symbol_rate message_type data_words z_count sequence station_health station_id
+        x_m y_m z_m latitude longitude altitude_m almanac"""
     ),
     # Trunked and digital voice headers.
     **dict.fromkeys(("p25", "p25-data", "p25-1", "p25-2", "p25-control"), _P25),
