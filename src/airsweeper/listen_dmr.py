@@ -202,12 +202,16 @@ def _corroborated_embedded(rows):
     output = []
     for group in groups.values():
         group.sort(key=lambda row: row[0])
-        accepted = set()
-        for i, (at, _) in enumerate(group):
-            for j in (i - 1, i + 1):
-                if 0 <= j < len(group) and 0.30 <= abs(at - group[j][0]) <= 0.75:
-                    accepted.update((i, j))
-        output.extend(row for i, row in enumerate(group) if i in accepted and i - 1 not in accepted)
+        start = None
+        for i in range(1, len(group) + 1):
+            linked = i < len(group) and 0.30 <= group[i][0] - group[i - 1][0] <= 0.75
+            if linked:
+                if start is None:
+                    start = i - 1
+            elif start is not None:
+                # A time gap ends one run. Later calls need their own local evidence.
+                output.append(group[start])
+                start = None
     return sorted(output, key=lambda row: row[0])
 
 
