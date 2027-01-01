@@ -27,11 +27,18 @@ def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
             sample = base + round(RATE * delay)
             if not start <= sample < start + 4 * RATE:
                 continue
-            verdict = (
-                "LICH parity and CAC CRC16"
-                if mode == "nxdn-data" and fields.get("variant") == "cac"
-                else check
-            )
+            kind, variant = fields["type"], fields.get("variant")
+            verdict = check
+            if mode == "nxdn-data" and variant == "cac":
+                verdict = "LICH parity and CAC CRC16"
+            elif mode == "p25-data" and kind == "link-control":
+                inner = "Golay" if variant in ("hdu", "tdulc") else "Hamming"
+                verdict = f"NID BCH, {inner} and Reed-Solomon"
+            elif mode == "dpmr-data":
+                verdict = {
+                    "header": "paired MI Hamming and CRC8",
+                    "end": "paired END Hamming and CRC7",
+                }.get(kind, check)
             batch.messages.append(
                 {
                     "utc": (
@@ -47,16 +54,16 @@ def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
                     "decoded": fields,
                     "passed": True,
                     "check": "LICH parity and four SACCH CRC6"
-                    if mode == "nxdn-data" and fields.get("variant") == "sacch"
+                    if mode == "nxdn-data" and variant == "sacch"
                     else {
                         "data-packet": "LICH parity, block CRC and packet CRC32",
                         "scch": "LICH parity and adjacent SCCH CRC7",
                         "tsbk": "NID BCH and TSBK CRC16",
                         "mac": "DUID, RS parity and MAC CRC16"
-                        if fields.get("variant") == "lcch"
+                        if variant == "lcch"
                         else "DUID, RS parity and MAC CRC12",
                         "packet": "NID BCH, PDU CRC16 and CRC32",
-                    }.get(fields["type"], verdict),
+                    }.get(kind, verdict),
                 }
             )
     return batch

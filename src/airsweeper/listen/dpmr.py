@@ -40,14 +40,15 @@ def _control(levels: np.ndarray) -> dict | None:
 
 
 def _header(raw: bytes) -> dict | None:
-    # Table 5.4. The other FS1 message types do not share this layout.
-    if raw[0] >> 4:
+    # Tables 5.4 and 5.14: a Communications Start or Disconnect Request.
+    message_type = raw[0] >> 4
+    if message_type not in (0, 2):
         return None
     value = int.from_bytes(raw)
     source, destination = value >> 28 & 0xFFFFFF, value >> 52 & 0xFFFFFF
-    return {
+    fields = {
         "type": "header",
-        "variant": "communications-start",
+        "variant": "disconnect-request" if message_type else "communications-start",
         "frame_hex": raw.hex(),
         "source": source,
         "destination": destination,
@@ -55,13 +56,14 @@ def _header(raw: bytes) -> dict | None:
         "version": value >> 23 & 3,
         "format": value >> 21 & 3,
         "emergency_priority": bool(value & (1 << 20)),
-        "message_information_type": value >> 16 & 7,
-        "message_detail": value >> 8 & 255,
         "parties": [
             {"scheme": "dpmr-radio", "role": "sender", "value": str(source)},
             {"scheme": "dpmr-radio", "role": "receiver", "value": str(destination)},
         ],
     }
+    if message_type == 0:
+        fields.update(message_information_type=value >> 16 & 7, message_detail=value >> 8 & 255)
+    return fields
 
 
 def _end(raw: bytes) -> dict | None:
@@ -102,6 +104,32 @@ def _boundaries(bank: radio.Bank, symbols: radio.Symbols) -> Iterator[tuple[floa
                 yield (hit.at + first * wave.sps) / wave.rate, fields
 
 
+def _slow(fields: dict) -> None:
+    mode, value = fields["communications_mode"], fields["slow_data"]
+    if mode == 1:
+        # Table 5.94 gives the continuation flags, but no text or GPS encoding.
+        fields["slow_data_ends"] = [bool(value & (1 << 17)), bool(value & (1 << 8))]
+    elif mode in (2, 3, 5) and value >> 11 == 3:
+        # Table 5.95: reserved high bits are zero and DP=3 marks a data frame.
+        formats = (
+            "status-text",
+            "precoded",
+            "free-text",
+            "short-file",
+            "user-1",
+            "user-2",
+            "user-3",
+            "user-4",
+        )
+        code = value >> 7 & 15
+        if code < len(formats):
+            fields["attached_data"] = {
+                "format": formats[code],
+                "ends": bool(value & 64),
+                "bytes": value & 63,
+            }
+
+
 def _payload(bank: radio.Bank, symbols: radio.Symbols) -> Iterator[tuple[float, dict]]:
     wave = radio.NARROW
     for hit in symbols.hits(radio.levels_of(radio.DPMR_SYNC), 0.9):
@@ -121,10 +149,7 @@ def _payload(bank: radio.Bank, symbols: radio.Symbols) -> Iterator[tuple[float, 
         for offset, fields in ((12, first), (204, second)):
             fields[role] = value
             fields["parties"] = [{"scheme": "dpmr-radio", "role": role, "value": str(value)}]
-            if fields["communications_mode"] == 1:
-                # Table 5.94 gives the continuation flags, but no text or GPS encoding.
-                slow = fields["slow_data"]
-                fields["slow_data_ends"] = [bool(slow & (1 << 17)), bool(slow & (1 << 8))]
+            _slow(fields)
             yield (hit.at + offset * wave.sps) / wave.rate, fields
 
 

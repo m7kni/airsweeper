@@ -9,7 +9,7 @@ from scipy import signal
 from airsweeper.detectors.trunking import _mpt_passes
 
 NAME = "mpt"
-VERSION = 5
+VERSION = 6
 MODES = ("mpt",)
 ALLI = 8191
 IPFIXI = 8189
@@ -382,6 +382,43 @@ def _short_text(words: list[int]) -> str | None:
     return None
 
 
+def _status_ahoy(row: dict, samples: np.ndarray) -> None:
+    """MPT 1327 Status Ahoy, including the checked interprefix address."""
+    row["status"] = row["arguments"] & 31
+    caller = row["arguments"] >> 5 & 8191
+    prefix = row["prefix"]
+    parties = []
+    if _user_ident(row["ident1"]):
+        parties.append(_party(prefix, row["ident1"], "radio", "receiver"))
+    if caller == IPFIXI:
+        words = _appended(samples[:64], 1, False)
+        if words and words[0] >> 20 == 0 and _user_ident(words[0] & 8191):
+            prefix, caller = words[0] >> 13, words[0] & 8191
+            row["assembled_words"] = 1
+    if _user_ident(caller):
+        parties.append(_party(prefix, caller, "radio", "sender"))
+    if parties:
+        row["parties"] = parties
+
+
+def _sith_end(row: dict, samples: np.ndarray, traffic: bool) -> None:
+    # MPT 1327 section 17. In the no-HADT form the tail is a marker bit
+    # followed by zeros. Report checked framing, not a reassembled transaction.
+    count, last = row["fragment_words"], row["last_bit"]
+    if count == 0:
+        if 12 <= last <= 20 and row["parameters"] & ((1 << (21 - last)) - 1) == 1 << (20 - last):
+            row["assembled_words"] = 0
+        return
+    if count > 62 or not (words := _appended(samples[: count * 64], count, traffic)):
+        return
+    tail = words[-1]
+    # If the last bit occupied the preceding data field, the marker spilled.
+    spilled = ((last == 48 and count > 1) or (last == 21 and count == 1)) and tail == 1 << 46
+    inline = 2 <= last <= 47 and tail & ((1 << (48 - last)) - 1) == 1 << (47 - last)
+    if spilled or inline:
+        row["assembled_words"] = count
+
+
 def _assemble(row: dict, samples: np.ndarray, traffic: bool) -> None:
     message = row.get("message")
     if message == "HEAD" and not traffic:
@@ -390,16 +427,10 @@ def _assemble(row: dict, samples: np.ndarray, traffic: bool) -> None:
             if text := _short_text(words):
                 row["content"] = text
                 row["encoding"] = "mpt1343-ascii"
-    elif (
-        message == "SITH"
-        and 0 < (count := row["fragment_words"]) <= 62
-        and (words := _appended(samples[: count * 64], count, traffic))
-    ):
-        # MPT 1327 section 17, "The ARQ scheme" and "Setting the fields in SITH".
-        # Report a wholly checked fragment, not a transaction or guessed encoding.
-        last_bit = row["last_bit"]
-        if 2 <= last_bit <= 47 and words[-1] & ((1 << (48 - last_bit)) - 1) == 1 << (47 - last_bit):
-            row["assembled_words"] = len(words)
+    elif message == "SITH":
+        _sith_end(row, samples, traffic)
+    elif message == "AHYQ" and not traffic:
+        _status_ahoy(row, samples)
 
 
 def mpt(iq: np.ndarray, fs: int) -> Iterator[tuple[float, dict]]:
@@ -456,7 +487,7 @@ def mpt(iq: np.ndarray, fs: int) -> Iterator[tuple[float, dict]]:
             continue
         last = i
         at, _, result = max((v for v in hits[j : j + 10] if v[0] < i + 10), key=lambda v: v[1])
-        if result.get("system_word") and result.get("message") in ("HEAD", "SITH"):
+        if result.get("system_word") and result.get("message") in ("HEAD", "SITH", "AHYQ"):
             _assemble(
                 result, hard[at + 800 : at + 800 + 62 * 640 : 10], result["variant"] == "traffic"
             )
