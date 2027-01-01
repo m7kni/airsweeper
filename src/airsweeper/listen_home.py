@@ -198,17 +198,46 @@ def _parse_31da(body):
 
     if len(body) < 29:
         return facts, readings
+    fault_map = {
+        0xF0: "short_circuit",
+        0xF1: "open_circuit",
+        0xF2: "unavailable",
+        0xF3: "out_of_range_high",
+        0xF4: "out_of_range_low",
+        0xF5: "unreliable",
+        0x80: "short_circuit",
+        0x81: "open_circuit",
+        0x82: "unavailable",
+        0x83: "out_of_range_high",
+        0x84: "out_of_range_low",
+        0x85: "unreliable",
+    }
+
+    def unsigned_fault(hex_str):
+        high = int(hex_str[:2], 16)
+        if high >> 4 not in (0x8, 0xD, 0xF):
+            return None
+        return {
+            **fault_map,
+            0xFD: "stuck_valve",
+            0xFE: "stuck_actuator",
+        }.get(high, f"invalid_{hex_str}")
+
     facts["hvac_id"] = body[0]
     fan_info = body[18]
     if fan_info in (0xEF, 0xFF):
         facts["fan_info"] = None
     else:
         facts["fan_info"] = _31DA_FAN_INFO.get(fan_info & 0x1F, f"-unknown 0x{fan_info:02X}-")
-    if body[19] == 0xFF:
+    raw = body[19]
+    if raw == 0xFF:
         facts["exhaust_fan_speed"] = None
+    elif fault := unsigned_fault(f"{raw:02X}"):
+        facts["exhaust_fan_speed"] = None
+        facts["exhaust_fan_speed_fault"] = fault
     else:
-        facts["exhaust_fan_speed"] = body[19] / 200
-        measure("exhaust_fan_pct", "%", body[19] / 2)
+        facts["exhaust_fan_speed"] = raw / 200
+        measure("exhaust_fan_pct", "%", raw / 2)
     aq_raw = body[1:3]
     if aq_raw == b"\xef\x00":
         facts["air_quality"] = None
@@ -265,20 +294,6 @@ def _parse_31da(body):
             facts["co2_level_fault"] = fault
         if level is not None:
             measure("co2_ppm", "ppm", level)
-    fault_map = {
-        0xF0: "short_circuit",
-        0xF1: "open_circuit",
-        0xF2: "unavailable",
-        0xF3: "out_of_range_high",
-        0xF4: "out_of_range_low",
-        0xF5: "unreliable",
-        0x80: "short_circuit",
-        0x81: "open_circuit",
-        0x82: "unavailable",
-        0x83: "out_of_range_high",
-        0x84: "out_of_range_low",
-        0x85: "unreliable",
-    }
     for idx, key, name in (
         (5, "indoor_humidity", "indoor_humidity_pct"),
         (6, "outdoor_humidity", "outdoor_humidity_pct"),
@@ -346,11 +361,15 @@ def _parse_31da(body):
     else:
         facts["bypass_position"] = body[17] / 200
         measure("bypass_position_pct", "%", body[17] / 2)
-    if body[20] == 0xFF:
+    raw = body[20]
+    if raw == 0xFF:
         facts["supply_fan_speed"] = None
+    elif fault := unsigned_fault(f"{raw:02X}"):
+        facts["supply_fan_speed"] = None
+        facts["supply_fan_speed_fault"] = fault
     else:
-        facts["supply_fan_speed"] = body[20] / 200
-        measure("supply_fan_pct", "%", body[20] / 2)
+        facts["supply_fan_speed"] = raw / 200
+        measure("supply_fan_pct", "%", raw / 2)
     remaining = body[21:23]
     if remaining == b"\x00\x00":
         facts["remaining_mins"] = 0
@@ -368,6 +387,9 @@ def _parse_31da(body):
         raw = body[idx]
         if raw == 0xEF:
             facts[key] = None
+        elif fault := unsigned_fault(f"{raw:02X}"):
+            facts[key] = None
+            facts[f"{key}_fault"] = fault
         else:
             facts[key] = raw / 200
             measure(name, "%", raw / 2)
@@ -378,6 +400,9 @@ def _parse_31da(body):
         raw = body[start : start + 2]
         if raw == b"\x7f\xff":
             facts[key] = None
+        elif fault := unsigned_fault(raw.hex().upper()):
+            facts[key] = None
+            facts[f"{key}_fault"] = fault
         else:
             value = int.from_bytes(raw, "big") / 100
             facts[key] = value

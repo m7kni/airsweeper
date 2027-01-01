@@ -614,6 +614,72 @@ def test_ramses_31da_negative_temperatures_and_faults():
     persisted(row, "ramses2")
 
 
+def test_ramses_31da_heater_fan_and_flow_faults():
+    body = bytearray(29)
+    body[19] = 0xF0
+    body[20] = 0x80
+    body[23] = 0xF0
+    body[24] = 0x84
+    body[25:27] = b"\x80\x00"
+    body[27:29] = b"\xf0\x00"
+    row = listen_home.parse_frame(_ram_frame("31DA", bytes(body)))
+    assert row is not None
+    telemetry = row["telemetry"]
+    assert telemetry["exhaust_fan_speed"] is None
+    assert telemetry["exhaust_fan_speed_fault"] == "short_circuit"
+    assert telemetry["supply_fan_speed"] is None
+    assert telemetry["supply_fan_speed_fault"] == "short_circuit"
+    assert telemetry["post_heat"] is None
+    assert telemetry["post_heat_fault"] == "short_circuit"
+    assert telemetry["pre_heat"] is None
+    assert telemetry["pre_heat_fault"] == "out_of_range_low"
+    assert telemetry["supply_flow"] is None
+    assert telemetry["supply_flow_fault"] == "short_circuit"
+    assert telemetry["exhaust_flow"] is None
+    assert telemetry["exhaust_flow_fault"] == "short_circuit"
+    names = {item["name"] for item in row["measurements"]}
+    assert (
+        not {
+            "exhaust_fan_pct",
+            "supply_fan_pct",
+            "post_heat_pct",
+            "pre_heat_pct",
+            "supply_flow_m3_h",
+            "exhaust_flow_m3_h",
+        }
+        & names
+    )
+    persisted(row, "ramses2")
+
+
+def test_ramses_31da_heater_fan_and_flow_valid_readings():
+    body = bytearray(29)
+    body[19] = 100
+    body[20] = 150
+    body[23] = 50
+    body[24] = 75
+    body[25:27] = (500).to_bytes(2, "big")
+    body[27:29] = (750).to_bytes(2, "big")
+    row = listen_home.parse_frame(_ram_frame("31DA", bytes(body)))
+    assert row is not None
+    telemetry = row["telemetry"]
+    assert telemetry["exhaust_fan_speed"] == 0.5
+    assert telemetry["supply_fan_speed"] == 0.75
+    assert telemetry["post_heat"] == 0.25
+    assert telemetry["pre_heat"] == 0.375
+    assert telemetry["supply_flow"] == 5.0
+    assert telemetry["exhaust_flow"] == 7.5
+    assert not any(key.endswith("_fault") for key in telemetry)
+    readings = {item["name"]: item["value"] for item in row["measurements"]}
+    assert readings["exhaust_fan_pct"] == 50.0
+    assert readings["supply_fan_pct"] == 75.0
+    assert readings["post_heat_pct"] == 25.0
+    assert readings["pre_heat_pct"] == 37.5
+    assert readings["supply_flow_m3_h"] == 5.0
+    assert readings["exhaust_flow_m3_h"] == 7.5
+    persisted(row, "ramses2")
+
+
 def _knx_link(payload, apci=0x80):
     header = bytes(
         [
