@@ -255,7 +255,13 @@ SCHEMAS = {
         station=nullable(obj(**_IDENTITY)),
         previous=nullable(ref("ItemRef")),
         gap=B,
-        optional={"vertical_speed_ms": N, "altitude_accuracy_m": N | {"minimum": 0}},
+        optional={
+            "vertical_speed_ms": N,
+            "altitude_accuracy_m": N | {"minimum": 0},
+            "freq_hz": I,
+            "type": nullable(S),
+            "format": S,
+        },
     ),
 }
 
@@ -398,9 +404,14 @@ OPERATIONS = {
         for kind, media in POSITION_MEDIA.items()
     },
     "GET /positions": op(
-        obj(**_PAGE, points=arr(ref("PositionPoint")), gap_seconds=I),
+        obj(
+            **_PAGE,
+            points=arr(ref("PositionPoint")),
+            gap_seconds=I,
+            optional={"read": arr(ref("SearchTerm"))},
+        ),
         query=_LIST,
         description="Includes only items with a position. Previous links stay within this page and "
-        "station. A gap breaks the trail after gap_seconds.",
+        "station. A gap breaks the trail after gap_seconds. Read explains the typed Search terms.",
     ),
 }
