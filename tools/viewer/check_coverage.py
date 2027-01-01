@@ -127,7 +127,7 @@ def check(page: Page, viewer: Viewer) -> None:
     batch.click()
     expect(page.get_by_text("Next batch: 0", exact=False)).to_be_visible()
     expect(page.get_by_text("1 matched vectors · 1 orphaned", exact=False)).to_be_visible()
-    expect(page.get_by_text("may be stale", exact=False)).to_be_visible()
+    expect(page.get_by_text("Some current passages have no compatible vector.")).to_be_visible()
     page.get_by_role("link", name="Back to search").click()
     expect(page.get_by_text(TEXT, exact=True)).to_be_visible()
     page.get_by_text(TEXT, exact=True).click()

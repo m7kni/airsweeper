@@ -158,8 +158,9 @@ async def passages(
     recording: UUID | None = None,
     events: list[int] | None = None,
     candidates: dict[bytes, int] | None = None,
+    vector_state: bool = True,
 ):
-    """Recheck current source flags and original text, even on a hit in a previous load."""
+    """Recheck current source flags and original text, optionally without the vector ledger."""
     speech = options["speech"] and bool(await refresh.existing(conn, "radio.transcript"))
     found = match.Match(Filter(), None)
     found.add(f"p.name=ANY({found.value(options['allowed'])}::text[])")
@@ -180,7 +181,7 @@ async def passages(
     # Counting a recording needs neither the sender's tables nor any tokenizer files.
     sql = (
         raw
-        if recording is not None
+        if recording is not None or not vector_state
         else f"""SELECT x.*,s.reserved AS updated,b.text_hash IS NOT NULL AS ready
         FROM ({raw}) x {_join(found.value(options["model"]), found.value(options["dimensions"]))}
         ORDER BY x.t DESC,x.id,x.field,x.digest"""

@@ -497,12 +497,46 @@ OPERATIONS = {
                     tokens=I,
                     optional={
                         "matched": I
-                        | {"description": "Checked vectors with a live document hash."},
+                        | {"description": "Compatible vectors with a checked passage hash."},
                         "orphaned": I
-                        | {"description": "Checked vectors without a live document hash."},
+                        | {
+                            "description": "Vectors without a current passage hash. Omitted if the set of passages was sampled."
+                        },
+                        "incompatible": I
+                        | {
+                            "description": "Vectors with a checked passage hash but an unknown model or wrong dimensions. Excluded from matched."
+                        },
+                        "health_as_of": T
+                        | {"description": "Snapshot of the complete archive count."},
+                        "health_pending": B
+                        | {
+                            "description": "The worker has not yet published the first scheduled archive count."
+                        },
+                        "model_health": arr(
+                            obj(
+                                name=S,
+                                dimensions=nullable(I),
+                                matched=I,
+                                orphaned=I,
+                                incompatible=I,
+                            )
+                        ),
                         "vectors_sampled": B,
-                        "documents_sampled": B,
-                        "documents": obj(message=_DOCUMENT_MATCHES, transcript=_DOCUMENT_MATCHES),
+                        "passages_sampled": B,
+                        "passages": obj(message=_DOCUMENT_MATCHES, transcript=_DOCUMENT_MATCHES)
+                        | {
+                            "description": "Distinct eligible passages per kind covered by any compatible model."
+                        },
+                        "documents_sampled": B
+                        | {"description": "Legacy alias of passages_sampled."},
+                        "documents": obj(message=_DOCUMENT_MATCHES, transcript=_DOCUMENT_MATCHES)
+                        | {
+                            "description": "Legacy per-kind totals counting repeated passage occurrences."
+                        },
+                        "document_hashes": obj(
+                            message=_DOCUMENT_MATCHES, transcript=_DOCUMENT_MATCHES
+                        )
+                        | {"description": "Legacy alias of passages."},
                     },
                 )
             ),
@@ -515,7 +549,8 @@ OPERATIONS = {
         ),
         query={"after": AFTER},
         description="Follow preview.after until it is null before using the quote to index text. "
-        "Document-hash checks are on the first response only. Sampled counts cover only the checked rows.",
+        "Passage checks are on the first response only. Sampled counts cover only the checked rows. "
+        "When health_as_of is set, counts share one complete snapshot and matches require a compatible vector.",
     ),
     "GET /coverage/speech": op(_SPEECH_QUEUE),
     "GET /coverage/gaps": op(

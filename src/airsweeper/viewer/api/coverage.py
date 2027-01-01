@@ -16,6 +16,7 @@ from airsweeper.viewer.api.search import _filter
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.query import Filter
 from airsweeper.viewer.refresh import coverage as counts
+from airsweeper.viewer.refresh import embedding_health
 
 # Start at the active edits, not the history. The pair of short keys is indexed;
 # confirm the full key before counting anything, including after a reload.
@@ -62,58 +63,66 @@ async def _fields(conn: AsyncConnection, summary: bool) -> list[dict[str, Any]]:
         return rows
 
 
-_HEALTH_LIMIT = 10_000
+_HEALTH_LIMIT = embedding_health.LIVE_LIMIT
 
 
-async def _embedding_health(conn: AsyncConnection) -> dict[str, Any]:
-    # Cap both inputs before joining. Each indexed lookup stops at its first hit:
-    # repeated hearings do not multiply a vector, nor do multiple models multiply a document.
-    # Hash order gives a stable slice when the archive exceeds the live count limit.
-    limits = {"probe": _HEALTH_LIMIT + 1, "take": _HEALTH_LIMIT}
-    row = await (
-        await conn.execute(
-            """WITH sample AS MATERIALIZED (
-                SELECT text_hash FROM radio.embedding ORDER BY text_hash,model LIMIT %(probe)s)
-            SELECT count(*),count(hit.found),(SELECT count(*) FROM sample)>%(take)s
-            FROM (SELECT * FROM sample LIMIT %(take)s) v LEFT JOIN LATERAL (
-                SELECT true AS found FROM radio.document d WHERE d.text_hash=v.text_hash LIMIT 1
-            ) hit ON true""",
-            limits,
-        )
-    ).fetchone()
-    assert row is not None
-    vectors, matched, vectors_sampled = row
-    rows = await conn.execute(
-        """WITH sample AS MATERIALIZED (
-            SELECT text_hash,part FROM radio.document ORDER BY text_hash LIMIT %(probe)s),
-        coverage AS (
-            SELECT part,count(*) possible,count(hit.found) matched
-            FROM (SELECT * FROM sample LIMIT %(take)s) d LEFT JOIN LATERAL (
-                SELECT true AS found FROM radio.embedding v WHERE v.text_hash=d.text_hash LIMIT 1
-            ) hit ON true GROUP BY part)
-        SELECT kind,coalesce(possible,0),coalesce(matched,0),
-            (SELECT count(*) FROM sample)>%(take)s
-        FROM (VALUES ('message'),('transcript')) k(kind) LEFT JOIN coverage ON part=kind""",
-        limits,
-    )
-    by_kind = await rows.fetchall()
+def _document_coverage(possible: int, matched: int) -> dict[str, int | float | None]:
     return {
+        "possible": possible,
         "matched": matched,
-        "orphaned": vectors - matched,
-        "vectors_sampled": vectors_sampled,
-        "documents_sampled": by_kind[0][3],
-        "documents": {
-            kind: {
-                "possible": possible,
-                "matched": ready,
-                "percent": round(100 * ready / possible, 1) if possible else None,
-            }
-            for kind, possible, ready, _ in by_kind
-        },
+        "percent": round(100 * matched / possible, 1) if possible else None,
     }
 
 
-async def _replica(conn: AsyncConnection, *, health: bool) -> dict[str, Any] | None:
+def _passage_coverage(rows: dict, sampled: bool) -> dict:
+    distinct = {kind: _document_coverage(*row[2:]) for kind, row in rows.items()}
+    return {
+        "passages": distinct,
+        "passages_sampled": sampled,
+        # Keep the old names for clients that already display these totals.
+        "documents": {kind: _document_coverage(*row[:2]) for kind, row in rows.items()},
+        "documents_sampled": sampled,
+        "document_hashes": distinct,
+    }
+
+
+def _exact_health(report: dict, *, health: bool) -> dict[str, Any]:
+    totals = ("matched", "orphaned", "incompatible")
+    models: list[dict[str, Any]] = [
+        {
+            "name": (_placeless(row["name"]) or "Unnamed model")
+            if row["registered"]
+            else "Unregistered model",
+            "dimensions": row["dimensions"],
+            **{key: row[key] for key in totals},
+        }
+        for row in report["models"]
+    ]
+    replica = {
+        "as_of": report["as_of"],
+        "models": [
+            {
+                "name": model["name"],
+                "dimensions": model["dimensions"],
+                "texts": sum(model[key] for key in totals),
+            }
+            for model, row in zip(models, report["models"], strict=True)
+            if row["registered"]
+        ],
+    }
+    if not health:
+        return replica
+    return {
+        **replica,
+        **{key: sum(model[key] for model in models) for key in totals},
+        "health_as_of": report["as_of"],
+        "model_health": models,
+        "vectors_sampled": False,
+        **_passage_coverage(report["passages"], False),
+    }
+
+
+async def _replica(conn: AsyncConnection, status: dict, *, health: bool) -> dict[str, Any] | None:
     if (
         len(
             await refresh.existing(conn, "radio.budget", "radio.embedding_model", "radio.embedding")
@@ -121,6 +130,16 @@ async def _replica(conn: AsyncConnection, *, health: bool) -> dict[str, Any] | N
         != 3
     ):
         return None
+    reserved = await (
+        await conn.execute("SELECT tokens FROM budget WHERE day=current_date")
+    ).fetchone()
+    tokens = reserved[0] if reserved else 0
+    report, pending = await embedding_health.published(conn)
+    # Keep cheap live counts on small copies. For an archive, keep showing
+    # the last complete count until the timer publishes another one.
+    if report is not None and embedding_health.archive(report):
+        return {"tokens": tokens, **_exact_health(report, health=health)}
+
     as_of = None
     if await (await conn.execute("SELECT 1 FROM embedding OFFSET 1000 LIMIT 1")).fetchone():
         stamp = await (
@@ -134,9 +153,15 @@ async def _replica(conn: AsyncConnection, *, health: bool) -> dict[str, Any] | N
         f"""SELECT m.name,m.dimensions,coalesce(i.texts,0) FROM embedding_model m
         LEFT JOIN {totals} i ON i.model=m.id ORDER BY m.name,m.dimensions""".encode()
     )
-    reserved = await (
-        await conn.execute("SELECT tokens FROM budget WHERE day=current_date")
-    ).fetchone()
+    checks = await embedding_health.sampled(conn, status, _HEALTH_LIMIT) if health else {}
+    if passages := checks.pop("passages", None):
+        checks.update(_passage_coverage(passages, checks["passages_sampled"]))
+    if (
+        health
+        and pending
+        and (not checks or checks["vectors_sampled"] or checks["passages_sampled"])
+    ):
+        checks["health_pending"] = True
     return {
         "as_of": as_of,
         "models": [
@@ -147,8 +172,8 @@ async def _replica(conn: AsyncConnection, *, health: bool) -> dict[str, Any] | N
             }
             async for name, dimensions, count in models
         ],
-        "tokens": reserved[0] if reserved else 0,
-        **(await _embedding_health(conn) if health else {}),
+        "tokens": tokens,
+        **checks,
     }
 
 
@@ -164,7 +189,7 @@ async def coverage(request: Request) -> JSONResponse:
             conn, options, status=status, scans=request.app.state.meaning_scans, after=after
         )
         rows = await _fields(conn, status["summary"])
-        replica = await _replica(conn, health=not after)
+        replica = await _replica(conn, status, health=not after)
         speech = await speech_status.project(conn)
     return JSONResponse(
         {
