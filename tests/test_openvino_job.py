@@ -242,7 +242,12 @@ def test_historical_speech_follows_fresh_and_updates_coverage(postgres, tmp_path
     pg, dsn = postgres
     command = _command(postgres, tmp_path, "airband-am", "dmr", "dmr", "airband-am", "dmr")
     air, general, encrypted = _historical(pg, 3)
-    pg.execute("UPDATE event SET encrypted=true WHERE id=%s", (encrypted,))
+    # Analogue readers do not carry a digital encryption verdict.
+    pg.execute("""UPDATE event SET fields=fields || '{"encrypted":null}' WHERE id=%s""", (air,))
+    pg.execute(
+        """UPDATE event SET encrypted=true,fields=fields || '{"encrypted":true}' WHERE id=%s""",
+        (encrypted,),
+    )
     pg.execute("UPDATE call SET restricted=true,mp3=NULL WHERE event_id=%s", (encrypted,))
     assert (
         pg.execute(
