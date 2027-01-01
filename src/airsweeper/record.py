@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from typing import cast
@@ -24,6 +25,7 @@ from airsweeper.rf_health import RFHealth
 from airsweeper.sigmf import DTYPES, FULL_SCALE, Meta, recording_name, sync_folder, write_meta
 from airsweeper.sources import Locked, shared
 from airsweeper.sources.base import Capture, RadioInfo, Source, SourceError
+from airsweeper.sources.stay import Stay
 from airsweeper.storage import Folder, lacks_room
 
 TRIES = 3
@@ -229,18 +231,32 @@ class Recorder:
         at = 0
         for visit in range(plan.visits):
             for item in mine:
+                first = at
+
+                def where(part: int, first: int = first, item: Slice = item) -> str:
+                    return f"{plan.name}: {first + part + 1} of {total}, {item.centre_hz / 1e6:.3f} MHz"
+
+                todo = [
+                    part
+                    for part in range(len(lengths))
+                    if (self.radio.label, item.centre_hz, visit, part) not in recorded
+                ]
+                for part in self._stays(plan, pass_id, item, visit, lengths, todo, gains, where):
+                    recorded.add((self.radio.label, item.centre_hz, visit, part))
+                    if on_recorded is not None:
+                        on_recorded(first + part + 1, total)
                 for part, seconds in enumerate(lengths):
                     at += 1
                     key = (self.radio.label, item.centre_hz, visit, part)
                     diagnostics.waiting(total - at)
                     if key in recorded:
-                        diagnostics.log("skip", "AlreadyDone")
+                        if part not in todo:
+                            diagnostics.log("skip", "AlreadyDone")
                         continue
                     self._wait_for_room(
                         item, seconds if item.centre_hz in gains else item.capture_seconds(seconds)
                     )
-                    where = f"{plan.name}: {at} of {total}, {item.centre_hz / 1e6:.3f} MHz"
-                    self._status("recording", where)
+                    self._status("recording", where(part))
                     with (
                         diagnostics.operation(None, diagnostics.token()),
                         diagnostics.phase("capture"),
@@ -259,6 +275,110 @@ class Recorder:
             for part in range(len(lengths))
         ):
             self.catalogue.finish_pass(pass_id)
+
+    def _stays(
+        self,
+        plan: PassPlan,
+        pass_id: int,
+        item: Slice,
+        visit: int,
+        lengths: Sequence[float],
+        todo: Sequence[int],
+        gains: dict[int, float | Reductions],
+        where: Callable[[int], str],
+    ) -> Iterator[int]:
+        """Record a long visit without stopping the radio between its files. Yields each saved part.
+
+        A lost sample is noted, not recorded again: a second try would stop the radio and lose far more.
+        """
+        # Parts that an interrupted run left out may not be next to each other.
+        left = list(todo) if getattr(self.source, "stays", False) else []
+        failures = 0
+        while len(left) > 1:
+            run = [part for i, part in enumerate(left) if part == left[0] + i]
+            if len(run) == 1:
+                del left[0]  # the caller records it on its own
+                continue
+            seconds = lengths[run[0]]
+            self._wait_for_room(
+                item, seconds if item.centre_hz in gains else item.capture_seconds(seconds)
+            )
+            try:
+                for part in self._stream(plan, pass_id, item, visit, lengths, run, gains, where):
+                    left.remove(part)
+                    failures = 0
+                    yield part
+            except SourceError as error:
+                failures += 1
+                self.metrics.state("retrying")
+                self._status("retrying", str(error))
+                if failures == TRIES:
+                    raise
+                diagnostics.log("retry", error)
+                time.sleep(2.0 * failures)
+
+    def _stream(
+        self,
+        plan: PassPlan,
+        pass_id: int,
+        item: Slice,
+        visit: int,
+        lengths: Sequence[float],
+        run: Sequence[int],
+        gains: dict[int, float | Reductions],
+        where: Callable[[int], str],
+    ) -> Iterator[int]:
+        if item.centre_hz not in gains:
+            gains[item.centre_hz] = self._gain(item)
+        gain = cast(float, gains[item.centre_hz])
+        unit = BYTES[self.info.format]
+        counts = [round(lengths[part] * item.rate_hz) for part in run]
+        paths = [self.folder.recordings / f"stay{part}_{self.radio.label}.part" for part in run]
+        source = cast(Locked, self.source)
+        before = ""
+
+        def status(part: int) -> None:
+            self.metrics.state("recording", frequency=item.centre_hz, sample_rate=item.rate_hz)
+            self._status("recording", where(part))
+
+        try:
+            with Stay(paths, counts, item.rate_hz, unit) as stay, ThreadPoolExecutor(1) as pool:
+                seconds = sum(counts) / item.rate_hz
+                status(run[0])
+                job = pool.submit(
+                    source.capture,
+                    item.centre_hz,
+                    item.rate_hz,
+                    seconds,
+                    gain,
+                    paths[0],
+                    stay=stay,
+                )
+                try:
+                    captures = stay.captures(job)
+                    for part, path, count in zip(run, paths, counts, strict=True):
+                        with (
+                            diagnostics.operation(None, diagnostics.token()),
+                            diagnostics.phase("capture"),
+                        ):
+                            got = next(captures)
+                            before = self._keep(
+                                plan, pass_id, item, visit, part, count, got, path, gain, before
+                            )
+                        yield part
+                        if part == run[-1]:
+                            break
+                        status(part + 1)
+                        wanted = lengths[part + 1] * item.rate_hz * unit
+                        if lacks_room(self.folder, self.config, wanted):
+                            remove_oldest(self.folder, self.config, self.catalogue, wanted)
+                            if lacks_room(self.folder, self.config, wanted):
+                                return  # the next try waits for room
+                finally:
+                    stay.stop()
+        finally:
+            for path in paths:
+                path.unlink(missing_ok=True)
 
     def _gain(self, item: Slice) -> float | Reductions:
         path = self.folder.recordings / f"gain_{self.radio.label}.part"
@@ -351,7 +471,23 @@ class Recorder:
                 break
         assert best is not None
         got, path = best
-        requested = gains[item.centre_hz]
+        self._keep(plan, pass_id, item, visit, part, wanted, got, path, gains[item.centre_hz])
+
+    def _keep(
+        self,
+        plan: PassPlan,
+        pass_id: int,
+        item: Slice,
+        visit: int,
+        part: int,
+        wanted: int,
+        got: Capture,
+        path: Path,
+        requested: float | Reductions,
+        follows: str = "",
+    ) -> str:
+        """Turn finished samples into a recording and hand it to the analysis. Returns its name."""
+        base = self.folder.recordings
         fallback = None if isinstance(requested, Reductions) else requested
         name = recording_name(got.start, item.centre_hz, self.radio.label)
         with path.open("rb+") as handle:
@@ -377,6 +513,7 @@ class Recorder:
             pass_name=plan.name,
             visit=visit,
             part=part,
+            follows=follows,
             synthetic=self.radio.driver == "synthetic",
             driver="" if self.radio.driver == "synthetic" else self.radio.driver,
             antenna_type=self.radio.antenna_type,
@@ -390,6 +527,7 @@ class Recorder:
         self.rf_health.publish(self.catalogue, recording)
         if op := diagnostics.current():
             op.seconds = meta.seconds
+        return name
 
 
 def _missing(got: Capture, wanted: int) -> int:

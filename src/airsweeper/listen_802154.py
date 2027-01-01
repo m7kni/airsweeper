@@ -1,10 +1,10 @@
 """IEEE 802.15.4-2006 / 802.15.4-2015 2450 MHz O-QPSK (clauses 6.5, 7.2, 9).
 
 Demodulates 32-chip DSSS symbols, verifies the IEEE 802.15.4 CRC-16 FCS and
-parses clear MAC headers and short/EUI-64 addresses via ``listen_sun.header``.
-When the MAC security-enabled bit (bit 3) is set, the clear MAC and auxiliary
-security header fields are kept while the payload and MIC are not interpreted
-or exported. Checked frames stay measured without a recording-level noise bound.
+parses MAC headers, beacons, Wi-SUN IEs and clear Zigbee NWK/APS fields via
+``listen_sun.header``. Security levels without encryption (MIC-only, bit 2
+clear) keep ``frame_hex``; encrypted payloads stay unread and withheld.
+Checked frames stay measured without a recording-level noise bound.
 """
 
 import numpy as np
@@ -66,10 +66,11 @@ def _frame(iq, at):
     row: dict = {"certainty": "measured", **parsed}
     if not row.get("parties"):
         row.pop("parties", None)
-    if row["mac"]["frame_control"] & 8:
-        # Keep the clear header, not the protected payload or MIC.
+    if row["mac"]["frame_control"] & 8 and (row["mac"].get("security_level") or 0) & 4:
+        # Keep the clear header, not the encrypted payload or MIC.
         row.pop("frame_hex", None)
-    else:
+    elif "frame_hex" in row:
+        # The MAC reader returns bytes without FCS; this reader saw the FCS.
         row["frame_hex"] = frame.hex()
     return row
 

@@ -78,9 +78,9 @@ For four-level telemetry it checks the HDLC frame. Neither result includes readi
 A long PN9 test sequence has no checksum, so its evidence shows how many bits differed from the
 expected pattern. These three detectors have been tested with synthetic recordings only.
 
-For QAM packet radio at 10 kbaud, the receiver checks the error-correcting code of QPSK frames. Bursts
-in 16QAM or 64QAM have no known check, so alone they give a measurement. This detector has been tested
-with real and synthetic recordings.
+For QAM packet radio at 10 kbaud, the receiver checks the error-correcting code of QPSK frames and
+CRC-16/X-25 on uncoded 16QAM and 64QAM frames. This detector has been tested with real and synthetic
+recordings.
 
 To look for interference from an idle 100BASE-TX Ethernet link, use a sample rate of at least 4 MS/s
 with at least 3 MHz of usable spectrum. The relative strengths of the lines must fit the idle pattern.

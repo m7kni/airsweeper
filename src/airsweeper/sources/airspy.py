@@ -22,6 +22,7 @@ from typing import Any
 from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
 from airsweeper.sources.push import MAX_BLOCK, Incoming, PushSource
 from airsweeper.sources.session import SessionConfig
+from airsweeper.sources.stay import Stay
 
 INT16_IQ = 2
 OK = 0
@@ -202,7 +203,14 @@ class Airspy(PushSource):
             self._check(self._library.airspy_stop_rx(self._device))
 
     def capture(
-        self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
+        self,
+        centre_hz: int,
+        rate_hz: int,
+        seconds: float,
+        gain: float,
+        path: Path,
+        *,
+        stay: Stay | None = None,
     ) -> Capture:
         library, device = self._library, self._device
         if rate_hz < 1_000_000:  # the library would take it for a place in its own list
@@ -218,8 +226,13 @@ class Airspy(PushSource):
         left = wanted
         first = 0.0
         pace = Pace(rate_hz, driver_tells=True)
+        chain: dict[str, object] = (
+            {"bias_t_requested": True, "bias_t": True} if self._bias_t else {"bias_t": False}
+        )
+        if stay:
+            stay.pace, stay.facts = pace, {"rf_chain": chain}
         # Open the file before starting the radio. Its callback runs on libairspy's thread, so another thread writes.
-        with path.open("wb") as out, closing(Writer(out)) as writer:
+        with stay or path.open("wb") as out, closing(Writer(out)) as writer:
 
             def receive(pointer: Any) -> int:
                 nonlocal skip, left, first
@@ -248,6 +261,8 @@ class Airspy(PushSource):
             self._start(callback)
             try:
                 while left > 0 and not writer.problem and time.monotonic() < limit:
+                    if stay and stay.over():
+                        break
                     time.sleep(0.02)
             finally:
                 self._end()
@@ -264,9 +279,7 @@ class Airspy(PushSource):
             start,
             elapsed,
             gaps,
-            rf_chain={"bias_t_requested": True, "bias_t": True}
-            if self._bias_t
-            else {"bias_t": False},
+            rf_chain=chain,
         )
 
     def close(self) -> None:

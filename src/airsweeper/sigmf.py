@@ -89,6 +89,7 @@ class Meta:
     frames: tuple[int, ...] = ()  # byte offsets of the zstd frames; empty for a plain file
     rf_chain: dict[str, object] | None = None  # private, omitted from cuts and exports
     global_index: int | None = None  # hardware index of the first retained sample, never UTC
+    follows: str = ""  # the recording that this one continues from the very next sample
     driver: str = ""
     antenna_type: str = ""
     acq_scale_factor: float | None = None
@@ -213,7 +214,7 @@ def write_meta(
 ) -> None:
     """Replace the sidecar atomically. A supplied digest covers the exact dataset file."""
     if public:
-        meta = replace(meta, rf_chain=None, global_index=None)
+        meta = replace(meta, rf_chain=None, global_index=None, follows="")
     extra = {
         "airsweeper:file": meta.file,
         "airsweeper:radio": meta.radio,
@@ -227,6 +228,7 @@ def write_meta(
         "airsweeper:pass": meta.pass_name,
         "airsweeper:visit": meta.visit,
         "airsweeper:part": meta.part,
+        "airsweeper:follows": meta.follows or None,
         "airsweeper:synthetic": meta.synthetic,
         "airsweeper:removed": meta.removed,
         "airsweeper:scale": meta.scale,
@@ -465,6 +467,7 @@ def read_meta(path: Path, *, sequential: bool = False, allow_missing_data: bool 
         pass_name=str(info.get("airsweeper:pass", "")),
         visit=int(info.get("airsweeper:visit", 0)),
         part=int(info.get("airsweeper:part", 0)),
+        follows=str(info.get("airsweeper:follows", "")),
         synthetic=synthetic,
         driver=info["core:hw"] if info.get("core:hw") in DRIVERS else "",
         antenna_type=info["antenna:type"] if info.get("antenna:type") in ANTENNA_TYPES else "",
@@ -898,6 +901,7 @@ def export_pair(
         frames=(),
         rf_chain=None,
         global_index=None,
+        follows="",
     )
     digest = sha512()
     with (folder / meta.file).open("wb") as out:

@@ -1,12 +1,13 @@
-"""Measured short-range formats. No payload or checksum is inferred from repeats."""
+"""Short-range pulse and FSK formats with private partial codewords or CRC checks."""
 
 import numpy as np
 from scipy import ndimage, signal
 
 from airsweeper.detectors import burst_formats, polled_fsk, srd
+from airsweeper.listen_tones import partial
 
 NAME = "listen_pulses"
-VERSION = 4
+VERSION = 5
 MODES = ("repeated-ppm", "fsk-30000", "fsk-2504", "polled-20000")
 
 
@@ -28,21 +29,31 @@ def read(iq, rate, mode):
         return
     if mode == "polled-20000":
         step = round(rate)
+        calls = []
         for i in range(0, len(x), step):
             for t, word in polled_fsk.calls(x[i : i + step + round(0.02 * rate)], rate):
                 if t < 1:
-                    yield (
-                        i / rate + t,
-                        None,
-                        {
-                            "certainty": "measured",
-                            "modulation": "2-FSK",
-                            "symbol_rate": polled_fsk.BAUD,
-                            "frame_bits": word.size,
-                            "blank": not word[polled_fsk.FIELD].any(),
-                            "duration_s": polled_fsk.SECONDS,
-                        },
-                    )
+                    calls.append((i / rate + t, word))
+        counts = {}
+        for _, word in calls:
+            key = word.tobytes()
+            counts[key] = counts.get(key, 0) + 1
+        for at, word in calls:
+            fields = {
+                "modulation": "2-FSK",
+                "symbol_rate": polled_fsk.BAUD,
+                "frame_bits": word.size,
+                "blank": not word[polled_fsk.FIELD].any(),
+                "duration_s": polled_fsk.SECONDS,
+            }
+            if counts[word.tobytes()] >= 2:
+                row = partial(word.astype(np.uint8), fields, "repeat_only")
+                row["certainty"] = "measured"
+                row["timing"] = "measurement"
+                row["duration_s"] = polled_fsk.SECONDS
+                yield at, None, row
+            else:
+                yield at, None, {"certainty": "measured", **fields}
         return
     ppm = mode == "repeated-ppm"
     if rate < (80000 if ppm else 125000):
@@ -56,45 +67,49 @@ def read(iq, rate, mode):
         if len(part) < rate * (0.035 if ppm else 0.009):
             break
         if taps is not None:
-            for start, bits, offset in burst_formats._ppm_bursts(part, rate, taps):
+            for start, bits, offset, word in burst_formats._ppm_word_bursts(part, rate, taps):
                 if start < step:
                     at = i + start
-                    last = previous.get(bits)
-                    previous[bits] = at
+                    key = bits, word.tobytes()
+                    last = previous.get(key)
+                    previous[key] = at
                     if (
                         last is not None
                         and at - last <= step
                         and _continuous_train(x[last:at], rate)
                     ):
                         continue
-                    yield (
-                        float(at / rate),
-                        None,
-                        {
-                            "certainty": "measured",
-                            "modulation": "OOK",
-                            "row_bits": bits,
-                            "minimum_copies": next(
-                                fmt.repeats for fmt in burst_formats._FORMATS if fmt.bits == bits
-                            ),
-                            "offset_hz": offset,
-                        },
-                    )
+                    fields = {
+                        "modulation": "OOK",
+                        "row_bits": bits,
+                        "minimum_copies": next(
+                            fmt.repeats for fmt in burst_formats._FORMATS if fmt.bits == bits
+                        ),
+                        "offset_hz": offset,
+                    }
+                    row = partial(word.astype(np.uint8), fields, "repeat_only")
+                    row["certainty"] = "measured"
+                    row["timing"] = "measurement"
+                    yield float(at / rate), None, row
         else:
             spec = burst_formats.LENGTH_FSK
-            for start, offset, length in spec.bursts(part, rate):
+            for start, offset, length, frame, payload in spec.checked_bursts(part, rate):
                 if start < step:
+                    fields = {
+                        "modulation": "2-FSK",
+                        "symbol_rate": spec.baud,
+                        "sync": spec.sync.hex().upper(),
+                        "length": length,
+                        "offset_hz": round(offset),
+                    }
+                    if frame is not None and payload is not None:
+                        fields.update(frame_hex=frame.hex(), payload_hex=payload.hex())
+                    else:
+                        fields["certainty"] = spec.certainty.name.lower()
                     yield (
                         float((i + start) / rate),
-                        None,
-                        {
-                            "certainty": spec.certainty.name.lower(),
-                            "modulation": "2-FSK",
-                            "symbol_rate": spec.baud,
-                            "sync": spec.sync.hex().upper(),
-                            "length": length,
-                            "offset_hz": round(offset),
-                        },
+                        ("CRC-8/MAXIM-DOW" if frame is not None else None),
+                        fields,
                     )
 
 
@@ -129,21 +144,25 @@ def _pattern(x, rate):
         pos = stream.find(prefix, rule.preamble)
         while pos >= 0:
             first = pos - rule.preamble
-            if next(srd._pattern(v[first : first + rule.symbols]), None):
-                hits.append((phase + first * 5) / clock)
+            frame = next(srd._pattern(v[first : first + rule.symbols]), None)
+            if frame is not None and frame.wire:
+                hits.append(((phase + first * 5) / clock, frame.wire))
             pos = stream.find(prefix, pos + 1)
     last = -1.0
-    for t in sorted(hits):
+    for t, wire in sorted(hits):
         if t - last > 1 / rule.baud:
-            yield (
-                t,
-                None,
+            bits = np.unpackbits(np.frombuffer(wire, np.uint8))
+            row = partial(
+                bits,
                 {
-                    "certainty": "measured",
                     "modulation": "2-FSK",
                     "symbol_rate": rule.baud,
                     "frame_bits": rule.frame_bits,
                     "sync": rule.sync,
                 },
+                "no_check",
             )
+            row["certainty"] = "measured"
+            row["timing"] = "measurement"
+            yield t, None, row
             last = t

@@ -1,7 +1,6 @@
 """Synthetic portable light replies through the slotted FSK harvest reader."""
 
 import json
-import re
 
 import numpy as np
 import pytest
@@ -44,23 +43,49 @@ def test_light_status(tmp_path):
         listen_store.write(db, run, tmp_path, [("messages", row) for row in rows])
         saved = db.execute("SELECT * FROM messages ORDER BY id").fetchall()
         assert len(saved) == 6
-        for row in saved:
-            stored = str(tuple(row)).lower()
-            # A short substring can occur in the build or event hash by chance.
-            assert not re.search(r"(?<![0-9a-f])(?:0x)?(?:cafe|51966)(?![0-9a-f])", stored)
         fields = db.execute("SELECT raw,fields FROM messages ORDER BY id").fetchall()
-        assert all(raw is None for raw, _ in fields)
         facts = [json.loads(value)["decoded"] for _, value in fields]
+        assert [raw.hex() for raw, _ in fields] == [item["frame_hex"] for item in facts]
     for item in facts:
         assert np.isfinite(item.pop("level_db"))
-    base = {"type": "portable traffic light", "mode": "running"}
-    assert facts == [
+    base = {
+        "type": "portable traffic light",
+        "mode": "running",
+        "site_id": "cafe",
+        "flags": 0xA0,
+        "data_9_11": "0000",
+    }
+    expected = [
         dict(base, position_number=8, colour=c, elapsed_s=3.7)
         for c in ("red", "red and amber", "green", "amber")
-    ] + [dict(base, mode="standby", position_number=1), base]
+    ] + [
+        dict(base, mode="standby", flags=0x90, position_number=1),
+        dict(base, position_number=None),
+    ]
+    expected[-1].pop("position_number")
+    for item, want in zip(facts, expected, strict=True):
+        assert set(item) == set(want) | {"frame_hex"}
+        assert len(bytes.fromhex(item["frame_hex"])) == 24
+        item.pop("frame_hex")
+        assert item == want
 
 
-@pytest.mark.parametrize("fault", [0, 1, 11, 12, 13, 14, 15, 23, "other", "reversed", "noise"])
+@pytest.mark.parametrize("fault", [0, 1, "other"])
+def test_unprotected_type_bytes_still_keep_the_checked_frame(fault):
+    iq = _recording(0.25)
+    wave = light(fault=fault)
+    iq[500 : 500 + len(wave)] += 0.25 * wave
+    [(_, check, row)] = listen_fields.packets(iq, _RATE, "slotted-fsk")
+    assert check == "FX919B trellis and sum"
+    assert row["type"] == "portable traffic light"
+    assert len(bytes.fromhex(row["frame_hex"])) == 24
+    if fault == "other":
+        assert row["frame_hex"].startswith("7342")
+
+
+@pytest.mark.parametrize(
+    "fault", [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 23, "reversed", "noise"]
+)
 def test_reject_bad_status(fault):
     iq = _recording(0.25)
     if fault != "noise":

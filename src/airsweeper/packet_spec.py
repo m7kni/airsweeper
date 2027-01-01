@@ -1,8 +1,9 @@
 """Empirical length-prefixed 2-FSK. An alternating preamble and length are not a checksum.
 
 Use parse_packet_spec on TOML text. Both readers pass a window of complex samples
-through the same burst, clock and frame tests. Only timing, offset and size leave
-that path. Version 1 assumes NRZ, high tone one, MSB first and no whitening.
+through the same burst, clock and frame tests. Timing, offset and size leave that
+path; a passing CRC-8 check also returns the verified frame and protected payload
+bytes. Version 1 assumes NRZ, high tone one, MSB first and no whitening.
 
 See data/packets/fsk-length-30k.toml for a complete document. Burst duration
 and mean absolute deviation must lie strictly between the given bounds. Sync
@@ -170,6 +171,43 @@ class PacketSpec(FskGate):
     crc: str | None = None
     certainty: Certainty = field(default=Certainty.MEASURED, init=False)
 
+    def checked_bursts(
+        self,
+        x: NDArray[np.complex64],
+        fs: int,
+        *,
+        trials: PacketTrials | None = None,
+        channel_id: int = 0,
+    ) -> Iterator[tuple[int, float, int, bytes | None, bytes | None]]:
+        """Yield start, offset, size, frame bytes and payload bytes when the check passes."""
+        if not self.supports_rate(fs):
+            if trials is not None:
+                trials.complete = False
+                trials.below_rate[channel_id] += 1
+            return
+        for at, offset, bits in self.payloads(x, fs):
+            if len(bits) < 8:
+                continue
+            declared = int(np.packbits(bits[:8])[0])
+            end = (declared + 1) * 8
+            if declared not in self.lengths or abs(len(bits) - end) > self.tail_tolerance_bits:
+                continue
+            frame = payload = None
+            if self.crc is not None:
+                if len(bits) >= end:
+                    checked = np.packbits(bits[16:end], bitorder="big").tobytes()
+                    agrees = _maxim_dow(checked[:-1]) == checked[-1]
+                    if trials is not None:
+                        trials.count_crc(checked, channel_id, agrees)
+                    if agrees:
+                        frame = np.packbits(bits[:end], bitorder="big").tobytes()
+                        payload = checked[:-1]
+                # Report the nearest duration, even for an incomplete terminal octet.
+                size = min(self.lengths, key=lambda length: abs(len(bits) - 8 * (length + 1)))
+            else:
+                size = declared
+            yield at, offset, size, frame, payload
+
     def bursts(
         self,
         x: NDArray[np.complex64],
@@ -179,24 +217,9 @@ class PacketSpec(FskGate):
         channel_id: int = 0,
     ) -> Iterator[tuple[int, float, int]]:
         """Yield start, offset and size. Exhaust the iterator to count every trial."""
-        if not self.supports_rate(fs):
-            if trials is not None:
-                trials.complete = False
-                trials.below_rate[channel_id] += 1
-            return
-        for at, offset, bits in self.payloads(x, fs):
-            if len(bits) < 8:
-                continue
-            size = int(np.packbits(bits[:8])[0])
-            end = (size + 1) * 8
-            if size not in self.lengths or abs(len(bits) - end) > self.tail_tolerance_bits:
-                continue
-            if self.crc is not None:
-                if trials is not None and len(bits) >= end:
-                    checked = np.packbits(bits[16:end], bitorder="big").tobytes()
-                    trials.count_crc(checked, channel_id, _maxim_dow(checked[:-1]) == checked[-1])
-                # Report the nearest duration, even for an incomplete terminal octet.
-                size = min(self.lengths, key=lambda length: abs(len(bits) - 8 * (length + 1)))
+        for at, offset, size, _, _ in self.checked_bursts(
+            x, fs, trials=trials, channel_id=channel_id
+        ):
             yield at, offset, size
 
 

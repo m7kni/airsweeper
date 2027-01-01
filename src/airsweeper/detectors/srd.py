@@ -296,6 +296,7 @@ class _Frame:
     # Start of the matched prefix in the slicing clock.
     onset: int = field(default=0, compare=False)
     plain: bool = False  # its start is so long that one frame is enough to be measured
+    sync_word: int | None = None  # matched 16-bit CC1101 sync word
 
 
 @dataclass(frozen=True, slots=True)
@@ -1199,7 +1200,7 @@ def _e9ca(bits: Bits) -> Iterator[_Frame]:
 
 
 def _cc_fast(values: Floats, power: Floats, rule: CCFraming) -> Iterator[_Frame]:
-    """Find a repeated sync word without assuming or keeping its value."""
+    """Find a repeated sync word without assuming its value."""
     bits = values > 0
     word = rule.sync_word_bits
     lead_bits = rule.preamble
@@ -1235,6 +1236,7 @@ def _cc_fast(values: Floats, power: Floats, rule: CCFraming) -> Iterator[_Frame]
                 size=length,
                 wire=data,
                 onset=_training(bits, int(start)),
+                sync_word=int.from_bytes(np.packbits(bits[start : start + word]).tobytes(), "big"),
             )
             pending.append((frame, end, edge))
     # A following checked preamble can replace the falling edge on a continuous carrier.
@@ -1267,7 +1269,13 @@ def _pattern(values: Floats) -> Iterator[_Frame]:
             and private_field(data, PATTERN.next_bits) == (low + 1) % 4
         ):
             yield _Frame(
-                PATTERN.type, PATTERN.sync, False, plain=True, size=PATTERN.frame_bits // 8
+                PATTERN.type,
+                PATTERN.sync,
+                False,
+                plain=True,
+                size=PATTERN.frame_bits // 8,
+                wire=_pack(frame),
+                onset=start,
             )
 
 
@@ -1980,6 +1988,7 @@ FACTS: Mapping[str, Fact] = {
     "blocks": Fact("", 1, 17),
     "good_blocks": Fact("", 1, 17),
     "pulse": Fact("µs", 20, 10_000),
+    "sync_word": Fact("", 0, 0xFFFF),
 }
 
 
@@ -2199,6 +2208,8 @@ class ShortRange:
             facts["good_blocks"] = first.good_blocks
         if first.size is not None:
             facts["bytes"] = first.size
+        if first.sync_word is not None:
+            facts["sync_word"] = first.sync_word
         if (
             (first.mode == "XMODEM+1" and decoded)
             or first.type in ("wmbus", "knx-rf", "zwave", *PACKETS)
@@ -2460,17 +2471,20 @@ class SplitShortRange:
                     assert frame.size is not None
                     duty = c.duty * sum(s.seconds for s in matched) / c.on_air_s
                     target = replace(c, id=-1, spans=tuple(matched), duty=duty)
+                    facts = {
+                        "rate": round(baud),
+                        "frames": len(found),
+                        "carries": "data",
+                        "bytes": frame.size,
+                        "mode": frame.mode,
+                    }
+                    if frame.sync_word is not None:
+                        facts["sync_word"] = frame.sync_word
                     yield Evidence(
                         mode.type,
                         Certainty.DECODED,
                         score_count(len(found), 1),
-                        {
-                            "rate": round(baud),
-                            "frames": len(found),
-                            "carries": "data",
-                            "bytes": frame.size,
-                            "mode": frame.mode,
-                        },
+                        facts,
                         candidate=target,
                     )
                     break

@@ -10,7 +10,7 @@ from importlib.resources import files
 import numpy as np
 import pytest
 
-from airsweeper import cli, listen_store
+from airsweeper import cli, listen_conversations, listen_store
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
 
@@ -155,6 +155,160 @@ def test_import_and_query(tmp_path):
     with out.open() as f:
         assert [r["text"] for r in csv.DictReader(f)] == ["synthetic"]
     assert cli.main(args) == 1
+
+
+def test_query_calls_overlays_publication_without_mutating_fields(tmp_path):
+    path = tmp_path / "listen.db"
+    clear = {
+        "mode": "dmr",
+        "frequency_hz": 440000000,
+        "seconds": 2,
+        "source": "left",
+        "recording": "take0",
+        "receiver": "receiver0",
+        "utc": "2026-01-01T00:00:00.000Z",
+        "slot": 1,
+        "event_index": 0,
+        "encrypted": False,
+        "status": "audio",
+        "file": "placeholder.mp3",
+    }
+    encrypted = {
+        **clear,
+        "recording": "take1",
+        "receiver": "receiver1",
+        "utc": "2026-01-01T00:00:00.010Z",
+        "encrypted": True,
+        "status": "encrypted-skip",
+        "file": "",
+    }
+    alone = {
+        **clear,
+        "frequency_hz": 440020000,
+        "recording": "take2",
+        "receiver": "receiver2",
+        "file": "alone.mp3",
+    }
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.write(db, run, tmp_path, [("calls", row) for row in (clear, encrypted, alone)])
+        listen_conversations.rebuild(db)
+    out = tmp_path / "calls.jsonl"
+    assert (
+        cli.main(
+            ["listen", "query", "--kind", "calls", "--database", str(path), "--output", str(out)]
+        )
+        == 0
+    )
+    rows = {row["receiver"]: row for row in map(json.loads, out.read_text().splitlines())}
+    assert rows["receiver0"]["encrypted"] is True
+    assert rows["receiver0"]["status"] == "encrypted-skip"
+    assert "file" not in rows["receiver0"] and "mp3" not in rows["receiver0"]
+    assert rows["receiver2"]["encrypted"] is False
+    assert rows["receiver2"]["status"] == "audio"
+    assert rows["receiver2"]["file"] == "alone.mp3"
+    with closing(sqlite3.connect(path)) as db:
+        (stored,) = db.execute(
+            """SELECT c.fields FROM calls c JOIN recordings r ON r.id=c.recording
+            WHERE r.radio='receiver0'"""
+        ).fetchone()
+    assert json.loads(stored) == {
+        **clear,
+        "parties": [{"scheme": "dmr-radio", "role": "sender", "value": "left"}],
+    }
+
+
+def test_existing_store_upgrades_replacement_trigger(tmp_path):
+    path = tmp_path / "listen.db"
+    centre = 440_000_000
+    start = "2026-01-01T00:00:00Z"
+
+    def recording(name):
+        return {
+            "path": str(tmp_path / f"{name}.sigmf-data"),
+            "radio": name,
+            "start": start,
+            "hz": centre,
+            "fs": 48_000,
+            "samples": 96_000,
+        }
+
+    def call(encrypted):
+        return "calls", {
+            "mode": "dmr",
+            "frequency_hz": centre,
+            "sample_offset": 0,
+            "utc": start,
+            "seconds": 2,
+            "slot": 1,
+            "source": "one",
+            "destination": "group",
+            "event_index": 0,
+            "encrypted": encrypted,
+            "status": "encrypted-skip" if encrypted else "audio",
+            "file": "" if encrypted else "clear.mp3",
+        }
+
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.replace(
+            db,
+            run,
+            tmp_path,
+            [call(False)],
+            recording("clear"),
+            frequency_hz=centre,
+            decoder="listen-dmr",
+            generation=1,
+        )
+        listen_store.replace(
+            db,
+            run,
+            tmp_path,
+            [call(True)],
+            recording("noisy"),
+            frequency_hz=centre,
+            decoder="listen-dmr",
+            generation=1,
+        )
+    old = """CREATE TRIGGER replace_call AFTER UPDATE OF run ON calls BEGIN
+        UPDATE calls SET encrypted=1,mp3=NULL,status='encrypted-skip',
+            fields=json_set(json_remove(fields,'$.file','$.mp3'),'$.encrypted',json('true'),
+                            '$.status','encrypted-skip') WHERE id=new.id AND old.encrypted AND new.mp3 IS NOT NULL
+            AND EXISTS(SELECT 1 FROM call_observations WHERE call=new.id AND NOT encrypted);
+        UPDATE call_observations SET encrypted=new.encrypted,
+            available=new.mp3 IS NOT NULL AND NOT new.encrypted,restricted=new.encrypted
+            WHERE call=new.id;
+        END"""
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("DROP TRIGGER replace_call")
+        db.execute(old)
+    expected_audio = str(tmp_path / "clear.mp3")
+    with listen_store.run(path, {}) as (db, run):
+        (sql,) = db.execute(
+            "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='replace_call'"
+        ).fetchone()
+        assert sql == listen_store.REPLACE_CALL
+        listen_store.replace(
+            db,
+            run,
+            tmp_path,
+            [call(False)],
+            recording("clear"),
+            frequency_hz=centre,
+            decoder="listen-dmr",
+            generation=2,
+        )
+        db.execute(
+            "DELETE FROM calls WHERE recording=(SELECT id FROM recordings WHERE radio='noisy')"
+        )
+    with closing(sqlite3.connect(path)) as db:
+        encrypted, status, mp3, fields = db.execute(
+            """SELECT c.encrypted,c.status,c.mp3,c.fields FROM calls c
+            JOIN recordings r ON r.id=c.recording WHERE r.radio='clear'"""
+        ).fetchone()
+        assert (encrypted, status, mp3) == (0, "audio", expected_audio)
+        stored = json.loads(fields)
+        assert stored["file"] == "clear.mp3"
+        assert stored["encrypted"] is False and stored["status"] == "audio"
 
 
 @pytest.mark.parametrize(

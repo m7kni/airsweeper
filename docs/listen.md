@@ -1230,10 +1230,10 @@ Use `airsweeper listen 868.300 --mode e9ca --save-data --database private/listen
 The mode selects a channel rate. A narrow voice cut cannot replace a wider packet recording.
 Use `--mode` with one of the following names.
 
-* Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x`, `v23-kermit`, `fsk-24100`, `fsk-9600-crc8`, `manchester-15625-crc10`, `manchester-16000-crc8` and `manchester-7812`. The last keeps the time, size and check of a message but none of its contents, which may contain a changing code. See the [detector reference](detectors.md) for the checks and test evidence for the four FSK and Manchester formats.
+* Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x`, `v23-kermit`, `fsk-24100`, `fsk-9600-crc8`, `manchester-15625-crc10`, `manchester-16000-crc8` and `manchester-7812`. The private reader keeps checked `frame_hex` and `payload_hex` on `manchester-7812`. `cc-50000` and `cc-76800` keep the matched 16-bit `sync_word` and checked `frame_hex`. See the [detector reference](detectors.md) for the checks and test evidence for the four FSK and Manchester formats.
 * Meter formats include `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200` and `zigbee-subghz`.
 * Home and sensor formats include `ramses2`, `zwave`, `x3d`, `toyota-tpms`, `telemetry-crc8`, `sensor-rtl433` and `eurochron`. The external rtl_433 program supplies X3D, Toyota, sensor-rtl433 and a fallback for Eurochron. The `eurochron` reader checks for Nexus-TH first because the same pulses can fit both layouts with different readings. Three matching rows support an observation, not a checked message. Earlier results change only if you read the original recordings again.
-* Radio profiles include `lora`, `meshtastic` and `meshcore`. Check the scope of the integrity result on each row. A valid header alone cannot verify a payload. With a passing PHY CRC-16, the reader returns clear LoRa APRS text or public Meshtastic and LoRaWAN data headers. The Meshtastic application port is inside the protected body. LoRaWAN exposes the low 16 bits of the counter and an optional port. Its MIC is unchecked. Other bodies stay private.
+* Radio profiles include `lora`, `meshtastic`, `lorawan` and `meshcore`. Check the scope of the integrity result on each row. A valid header alone cannot verify a payload. With a passing PHY CRC-16, the reader decodes clear LoRa APRS reports (including top-level motion fields), LoRaWAN data headers (FOpts stay opaque without trusted 1.0.4 session context), public Meshtastic default-channel payloads (PSK 0 and 1-byte public aliases, public port numbers and telemetry measurements), MeshCore adverts, public `#Public` and common `#hashtag` group channels, and clear SuperLink `0xE0` SF5 headers. Published or default keys mark `key_source="default"` and retain `frame_hex`; unknown keys stay opaque and omit `frame_hex`. LoRaWAN MICs and Meshtastic application authentication are not verified by the PHY CRC.
 
 For an already centred complex64 array, pass its actual sample rate as `channel_rate` to `decode_channel`. Device modes default to their rate in `listen_devices.DEVICES`. The original recording rate determines absolute sample offsets.
 
@@ -1241,17 +1241,17 @@ A mode's default rate is not a measured minimum. For example, `listen` selects 5
 
 For `tyre-rtl433`, keep the original recording if you might need a wider channel. The planner uses the observed width, which can cover only part of a burst. Resampling a clip cannot restore the missing frequencies. On a missed train of Renault tyre bursts, the reader can retry once at the channel's own 250 or 500 ksample/s. It requires matching readings from separate bursts. No checked result means no packet passed, not that the channel was silent. A missing or failed `rtl_433` is an error.
 
-Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-ppm`, `fsk-30000`, `fsk-2504`, `polled-20000`, and `pulse-12` modes retain framing observations only. The command writes them to the SQLite observations table and excludes them from checked messages.
+Use `cc-50000` for coherent 50 kbaud packets with a passing CRC; checked rows keep `sync_word` and `frame_hex`. In `fsk-30000`, a passing CRC-8/MAXIM-DOW check gives a checked message with `frame_hex` and protected `payload_hex`; a framing match without that check remains a measured observation. The `repeated-ppm`, `fsk-2504`, `polled-20000` and `pulse-12` modes keep corroborated repeated codewords as private partial messages. Their `decoded` field holds `frame_hex` and the fields that describe the repetition, and `partial_decode` records why the row is not a full check. The command excludes partial messages from checked messages.
 
 In `ffsk-3b28` mode, look in messages for packets that pass every block check and CRC-16/XMODEM.
 The `frame_hex` field includes the final CRC and omits block headers and padding.
 Bursts without a passing packet remain in observations. The reader does not interpret the payload.
 
-Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each row gives the start and measured duration. On data bursts, `length` counts bytes before the two check bytes, including any parity. A filler burst has `filler` set and no byte count. Checked QPSK frames keep their BCH-verified bytes in `frame_hex` without assigning them a meaning. Uncoded 16QAM and 64QAM bursts, failed checks and filler bursts omit `frame_hex`.
+Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each row gives the start and measured duration. On data bursts, `length` counts bytes before the two check bytes, including any parity. A filler burst has `filler` set and no byte count. Checked QPSK frames keep their BCH-verified bytes in `frame_hex`; passing 16QAM and 64QAM frames keep their CRC-16/X-25-verified bytes in `frame_hex` and report `check` as `CRC-16/X-25`. Failed checks and filler bursts omit `frame_hex`.
 
 A checked QPSK message gives `data_bytes` after removing parity. BCH can repair up to four bits per word even if the trailing check bytes are damaged. Five to nine repairs in any word also need CRC-16/X-25 to pass on the repaired frame. For the shortest coded frame of 15 bytes, random bits pass either route about once in 396 million attempts.
 
-Where present, `crc_ok` reports the frame check. For uncoded 16QAM and 64QAM the reader tries the received symbols once, without changing bits. A random frame passes once in 65,536 tries on average, so these bursts remain observations even when the check passes. The reader has recovered checked QPSK frames from recordings. Uncoded CRC passes have only been verified on invented signals.
+Where present, `crc_ok` reports the frame check. For uncoded 16QAM and 64QAM the reader tries the received symbols once, without changing bits. A random frame passes once in 65,536 tries on average, so a passing CRC is a checked message. The reader has recovered checked QPSK frames from recordings. Uncoded CRC passes have only been verified on invented signals.
 
 
 #### Look up a clear meter telegram
@@ -1378,12 +1378,15 @@ No framing match gives `UNKNOWN`. Framing alone gives `MEASURED`. Only a verifie
 Both the sweep and `fsk-30000` keep a size measurement when the framing fits,
 even if the empirical CRC-8/MAXIM-DOW check fails or the tail is up to six bits
 short. The first two bytes after sync are **unprotected**. The first supplies the
-length for framing only. Neither reader saves the packet or identifies the transmitter.
+length for framing only. Neither reader identifies the transmitter.
 
-Listening reports only `measured` observations. A sweep can report `decoded`
-for the format alone, only on channels with at least one matching check. The
-sweep must finish every channel tried for this format and have full coverage
-with no known sample loss. A cut cannot establish this.
+When the CRC-8/MAXIM-DOW check passes, private `fsk-30000` keeps a checked
+message with `frame_hex` covering the length, unprotected octet, protected
+payload and CRC, and `payload_hex` covering the protected payload octets. A
+framing match without that check remains a `measured` observation. The sweep
+can report `decoded` for the format alone, only on channels with at least one
+matching check. The sweep must finish every channel tried for this format and
+have full coverage with no known sample loss. A cut cannot establish this.
 
 The sweep counts all `n` distinct complete packets with the required framing
 and length, including failed checks. A short tail is not a trial. The sweep

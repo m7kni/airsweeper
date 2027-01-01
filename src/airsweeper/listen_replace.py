@@ -153,9 +153,11 @@ def _events(pg, db, local, rid, folder, chosen, versions, seen, calls):
                 if table == "calls":
                     doc = json.loads(body)
                     if doc.get("mp3"):
+                        # Keep an observed-clear audio reference for later
+                        # restoration while an encrypted copy restricts publication.
                         doc["mp3"] = (
                             None
-                            if doc["encrypted"]
+                            if doc["encrypted"] and doc.get("observed_encrypted") is not False
                             else str(folder / "audio" / Path(doc["mp3"]).name)
                         )
                     body = json.dumps(doc, allow_nan=False)

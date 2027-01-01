@@ -562,7 +562,7 @@ def _diehl_prios(data: bytes):
     }
 
 
-def meter(b, layout, *, mode="wmbus"):
+def meter(b, layout, *, mode="wmbus", dpt=None):
     """A damaged A continuation must not invalidate, or extend, the checked link."""
     if len(b) < 12 or b[0] < 9:
         return None
@@ -588,7 +588,7 @@ def meter(b, layout, *, mode="wmbus"):
         else:
             b = b[: length + 1 + 2 * (1 + (length - 9 + 15) // 16)]
     if layout == "A" and data[2:4] == b"\xff\x03":
-        return listen_knx.link(data)
+        return listen_knx.link(data, dpt=dpt)
     maker = int.from_bytes(data[2:4], "little")
     address = data[4:8][::-1].hex()
     result = {
@@ -874,7 +874,7 @@ def _wize(iq, rate):
     yield from sorted(found)
 
 
-def read(iq, rate, mode):
+def read(iq, rate, mode, *, dpt=None):
     if mode not in MODES:
         raise ValueError("unknown meter")
     if mode == "wize-ld1200":
@@ -903,7 +903,7 @@ def read(iq, rate, mode):
                     },
                 )
         return
-    for delay, item in _links(iq, rate, "wmbus" if mode == "knx-rf" else mode):
+    for delay, item in _links(iq, rate, "wmbus" if mode == "knx-rf" else mode, dpt=dpt):
         if mode == "knx-rf" and item.get("network") != "knx-rf":
             continue
         yield (
@@ -913,7 +913,7 @@ def read(iq, rate, mode):
         )
 
 
-def _links(iq, rate, mode):
+def _links(iq, rate, mode, *, dpt=None):
     candidates = frames(iq, rate, mode)
     if mode == "wmbus":
         # Each clock and phase can see several transmissions in one burst.
@@ -922,7 +922,7 @@ def _links(iq, rate, mode):
     found = []
     for delay, frame, baud in candidates:
         layout = frame.layout if mode == "wmbus" else frame.mode
-        item = meter(frame.wire, layout, mode=mode)
+        item = meter(frame.wire, layout, mode=mode, dpt=dpt)
         if not item:
             continue
         if item.get("network") == "knx-rf" and frame.mode != "S":

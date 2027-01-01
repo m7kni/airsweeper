@@ -546,13 +546,14 @@ def _clear_frame_capture(mode):
         bad = fsk_checks.packet(np.random.default_rng(12), baud, bad=True)
         return fsk_checks.RATE, 100_000, [good, bad], [bytes.fromhex(frame_hex)]
     if mode == "qam-10000":
-        expected_wire = qam_packet.coded(np.random.default_rng(11).bytes(40))[:40]
+        body = np.random.default_rng(11).bytes(40)
+        expected_wire = qam_packet.coded(body)[:40]
         waves = [
             qam_packet.frame(np.random.default_rng(11), data=40),
             qam_packet.frame(np.random.default_rng(11), data=40, qam=16),
             qam_packet.frame(np.random.default_rng(11), data=40, fault="parity"),
         ]
-        return qam_packet.RATE, 12_500, waves, [expected_wire]
+        return qam_packet.RATE, 12_500, waves, [expected_wire, body]
     if mode == "nxdn-data":
         service = bytes.fromhex("19 000102 0380 04700b")  # outbound CAC service information
         clear_pkt = narrow_voice.packet(short=True)

@@ -111,8 +111,31 @@ def _read_both(iq, expected, *, recording_seconds=None):
         assert hit.certainty == Certainty.MEASURED and not hit.facts and not hit.content
     assert [row["length"] for _, _, row in rows] == expected
     for _, check, row in rows:
-        assert check is None and row["certainty"] == "measured"
-        assert set(row) == {"modulation", "symbol_rate", "sync", "length", "offset_hz", "certainty"}
+        if check is None:
+            assert row["certainty"] == "measured"
+            assert set(row) == {
+                "modulation",
+                "symbol_rate",
+                "sync",
+                "length",
+                "offset_hz",
+                "certainty",
+            }
+            continue
+        assert check == "CRC-8/MAXIM-DOW"
+        assert set(row) == {
+            "modulation",
+            "symbol_rate",
+            "sync",
+            "length",
+            "offset_hz",
+            "frame_hex",
+            "payload_hex",
+        }
+        frame = bytes.fromhex(row["frame_hex"])
+        payload = bytes.fromhex(row["payload_hex"])
+        assert len(frame) == row["length"] + 1
+        assert frame[2:-1] == payload and len(payload) == row["length"] - 2
     return trials
 
 
@@ -137,7 +160,11 @@ def test_checked_readers_measure_repeats_and_distinct_packets_separately():
     rng = np.random.default_rng(17)
     first, _ = fsk(rng, 25, flip=0)  # the octet after length is outside the check
     second, _ = fsk(rng, 28, size=28)
-    assert _read_both(np.tile(first, 3), [25, 25, 25]).matches == 1
+    rows = _read_both(np.tile(first, 3), [25, 25, 25])
+    assert rows.matches == 1
+    checked = list(listen_pulses.read(np.tile(first, 3), 240000, "fsk-30000"))
+    assert all(check == "CRC-8/MAXIM-DOW" for _, check, _ in checked)
+    assert len({row["frame_hex"] for _, _, row in checked}) == 1
     assert _read_both(np.concatenate([first, second]), [25, 28]).matches == 2
 
 

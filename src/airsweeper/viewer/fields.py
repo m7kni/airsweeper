@@ -99,11 +99,12 @@ _EXTRA: dict[str, tuple[str, ...]] = {
     "dpmr": _names("communications_mode source destination fn version format emergency_priority"),
     "edacs": _names("variant message_type channel group source destination"),
     "smartnet": _names("address command channel group"),
+    "cc-76800": _names("sync_word"),
     "lj1200": _names("address function variant"),
     # Meters, sensors and packet links.
     "fx25": _AX25,
     "slowlink": _names("ambiguous"),
-    "cc-50000": _names("variant symbol_rate body_length"),
+    "cc-50000": _names("variant symbol_rate body_length sync_word"),
     "repeated-ppm": _names("facts.row_bits facts.minimum_copies"),
     "fsk-30000": _names("facts.symbol_rate facts.sync facts.length"),
     "fsk-2504": _names("facts.symbol_rate facts.sync facts.frame_bits"),

@@ -12,7 +12,7 @@ from airsweeper.listen.speech_backend import MAX_ATTEMPTS, PERMANENT, TEXT_REJEC
 from airsweeper.listen.transcript_queue import VERSION_REJECTED
 from airsweeper.listen_cohere import MODELS
 from airsweeper.viewer import content, refresh
-from airsweeper.viewer.files import ANALOGUE, AUDIBLE
+from airsweeper.viewer.files import AUDIBLE
 from airsweeper.viewer.paging import stamp
 
 # A copy or a conflicting event key can be on another recording. Never report
@@ -95,10 +95,10 @@ async def archive(conn: AsyncConnection) -> Projection | None:
 
 
 # Both the live probe and the indexed duplicate-key lookup protect the same inputs.
-_PROTECTED = f"""{content.ENCRYPTED} OR c.restricted OR (c.historical_reason IS NOT NULL AND (
-    e.encrypted IS NOT FALSE OR NOT coalesce(e.fields->'encrypted'='false'::jsonb OR
-        (p.name=ANY(%(analogue)s) AND coalesce(e.fields->'encrypted','null'::jsonb)='null'),false)
-    ))"""
+# Missing encryption metadata is not a positive encryption verdict.
+_PROTECTED = (
+    f"{content.ENCRYPTED} OR c.restricted OR coalesce(e.fields->'encrypted'='true'::jsonb,false)"
+)
 
 # Match the worker without reading transcript text or copying queue admission
 # into a separate roll-up. Both read paths supply *whole* reception families.
@@ -216,7 +216,6 @@ def _params() -> dict[str, Any]:
     return {
         "air": list(_AIR),
         "audible": sorted(AUDIBLE),
-        "analogue": sorted(ANALOGUE),
         "routes": ["atc-whisper", *MODELS],
         "attempts": MAX_ATTEMPTS,
         "permanent": list(PERMANENT),

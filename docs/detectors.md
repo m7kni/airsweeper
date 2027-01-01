@@ -82,10 +82,10 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| Length-prefixed 30 kbaud bursts | good | synthetic recordings | - | Framing measures the size. Distinct CRC-8/MAXIM-DOW agreements across the entire recording can confirm the format. The first two bytes are unprotected. |
+| Length-prefixed 30 kbaud bursts | good | synthetic recordings | - | Framing measures the size. Distinct CRC-8/MAXIM-DOW agreements across the entire recording can confirm the format. The first two bytes are unprotected. The private reader keeps CRC-8-verified frame_hex and protected payload_hex. |
 | Paired 5 kbaud bursts | good | synthetic recordings | - | Long and short bursts with separate clock fits, repeated on a half-second grid. Format measured, no checksum. |
-| Repeated 24-bit pulse positions | misses some | synthetic recordings | - | Three matching rows with short pulses and a longer separator. Format measured, no checksum. |
-| Repeated 36-bit pulse positions | misses some | real and synthetic recordings | - | Three matching rows with half-millisecond pulses. Format measured, no checksum. |
+| Repeated 24-bit pulse positions | misses some | synthetic recordings | - | Three matching rows with short pulses and a longer separator. Format measured, no checksum. The private reader keeps the repeated word in partial_decode with frame_hex. |
+| Repeated 36-bit pulse positions | misses some | real and synthetic recordings | - | Three matching rows with half-millisecond pulses. Format measured, no checksum. The private reader keeps the repeated word in partial_decode with frame_hex. |
 
 ## calling
 
@@ -98,7 +98,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| CC1101-style packet at 50000 baud | good | synthetic recordings | - | Two coherent tones, alternating training, repeated sync, PN9 whitening and CRC-16/CMS. The sync and payload are discarded. |
+| CC1101-style packet at 50000 baud | good | synthetic recordings | - | Two coherent tones, alternating training, repeated sync, PN9 whitening and CRC-16/CMS. The sweep keeps the sync word and count; the private reader keeps the checked frame bytes and sync_word. |
 
 ## cellular
 
@@ -285,13 +285,13 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| Polled 20 kbaud two-way link | good | real and synthetic recordings | - | Repeated equal calls of 114 Manchester bits with a blank data field. The product is unknown. Format measured, no checksum. |
+| Polled 20 kbaud two-way link | good | real and synthetic recordings | - | Repeated equal calls of 114 Manchester bits with a blank data field. The product is unknown. The private reader keeps corroborated calls in partial_decode with frame_hex; the sweep measures the format. |
 
 ## qam_packet
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| QAM packet radio at 10 kbaud | good | real and synthetic recordings | - | Short data bursts that switch between QPSK, 16QAM and 64QAM at 10,000 symbols per second. QPSK frames need a BCH check and, above four repairs per word, CRC-16/X-25. Uncoded frames are measured only. The format is measured, the maker is unknown and the contents are discarded. |
+| QAM packet radio at 10 kbaud | good | real and synthetic recordings | - | Short data bursts that switch between QPSK, 16QAM and 64QAM at 10,000 symbols per second. QPSK frames need a BCH check and, above four repairs per word, CRC-16/X-25. Uncoded 16QAM and 64QAM frames are decoded when CRC-16/X-25 passes. The private reader keeps checked frame bytes; the sweep drops them. |
 
 ## radar
 
@@ -349,13 +349,13 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| CC1101-style packet at 76800 baud | good | synthetic recordings | - | A repeated sync word, PN9 whitening and CRC-16/CMS. The sync value and body are discarded. |
+| CC1101-style packet at 76800 baud | good | synthetic recordings | - | A repeated sync word, PN9 whitening and CRC-16/CMS. The sweep keeps the sync word and count; the private reader keeps the checked frame bytes and sync_word. |
 | E9CA packet at 10000 baud | good | real and synthetic recordings | - | A packet with a repeated E9CA sync word, PN9 whitening and a 16-bit radio checksum. Several products share this framing. The packet reader looks for the Homematic IP header after checking the frame. |
 | Hopping packet at 23000 baud | good | real and synthetic recordings | - | A 64-byte packet with Si443x sync, tones about 23.82 kHz apart and CRC-16/ARC. A packet on one channel identifies the format. It cannot establish the hop sequence. |
-| FSK telemetry with 2504 prefix | good | real and synthetic recordings | - | A 128-bit frame at 100000 baud with alternating training symbols and a relationship between three fields. The countdown reader tests the high byte of a CRC-16 and keeps the frame measured. |
+| FSK telemetry with 2504 prefix | good | real and synthetic recordings | - | A 128-bit frame at 100000 baud with alternating training symbols and a relationship between three fields. The private reader keeps repeated frames as partial codewords; the sweep keeps the frame measured. |
 | FSK device | good | synthetic recordings | - | A sensor, alarm or remote control that sends short bursts of data by shifting between two frequencies. |
 | KNX RF Ready | good | synthetic recordings | - | Building controls such as switches, blinds and lighting. These telegrams share the wireless M-Bus S-mode waveform but carry a KNX link header. |
-| 433.92 MHz packet at 7812.5 bit/s | good | real and synthetic recordings | - | Two tones carry Manchester pairs behind a mark that breaks the pair rule. A CRC-8 checks 6, 14 or 17 octets. The product and the meaning of the octets are unknown. |
+| 433.92 MHz packet at 7812.5 bit/s | good | real and synthetic recordings | - | Two tones carry Manchester pairs behind a mark that breaks the pair rule. A CRC-8 checks 6, 14 or 17 octets. The private reader keeps the checked frame and payload bytes; the product and meaning are unknown. |
 | EN 13757 format A at 2400 baud | good | synthetic recordings | - | Mode N sync and a separate CRC-16 for each block. The counts show how many blocks passed, including the first. |
 | EN 13757 mode N format B | good | synthetic recordings | - | The format B marker and a checksum over a complete frame at 2400 or 4800 baud. No readings are kept. |
 | On-off keyed device | misses some | synthetic recordings | - | A device that sends data by switching its carrier on and off. Some remotes and other devices use the same unchecked pulse code, so the code alone does not tell them apart. The older benchmark reports 100% for on-off keyed devices at 15 dB. A later run of just these two types at 15 dB named 22 of 40 on-off keyed devices and 40 of 40 remote controls correctly. The other 18 on-off keyed devices were named as likely remotes. |
@@ -378,7 +378,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | --- | --- | --- | --- | --- |
 | FFSK with 3B28 sync | good | real and synthetic recordings | The packet reader passed block and CRC checks on real and synthetic recordings. | Audio tones at 1200 and 1800 Hz on FM, alternating training symbols and a 3B28 marker. The marker alone gives a measurement. The packet reader also checks each block and the packet CRC. |
 | Long PN9 test sequence | good | synthetic recordings | - | A fixed test pattern at 2400 baud. The receiver checks the start marker and 5360 following bits. There is no packet checksum. |
-| Repeated twelve-cell signalling | good | synthetic recordings | - | A short pulse and twelve pulse widths repeat on a fixed grid at least four times. There is no checksum. |
+| Repeated twelve-cell signalling | good | synthetic recordings | - | A short pulse and twelve pulse widths repeat on a fixed grid at least four times. There is no checksum. The private reader keeps corroborated words in partial_decode with frame_hex. |
 | 4FSK telemetry | good | synthetic recordings | - | Continuous four-level data at 4800 symbols per second. The receiver checks HDLC frame boundaries and the frame check sequence. |
 | Wize LD1200 | good | synthetic recordings | - | Low-power meter radio. The receiver checks the physical frame, its parity blocks and CRC-8. It keeps no meter identifiers or readings. |
 

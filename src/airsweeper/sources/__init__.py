@@ -9,13 +9,14 @@ from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Protocol, cast, runtime_checkable
 
 from airsweeper.config import Config, ConfigError, Radio, check_power
 from airsweeper.reductions import Reductions
 from airsweeper.sources import lock
 from airsweeper.sources.base import Capture, RadioInfo, Source, SourceError
 from airsweeper.sources.session import SessionConfig, SourceSession
+from airsweeper.sources.stay import Stay
 
 DRIVERS = ("airspy", "airspyhf", "hydrasdr", "ka9q", "rtlsdr", "soapy", "sdrplay", "synthetic")
 # "run" tells its recorders what it found, because a radio that one of them holds cannot be asked again
@@ -25,6 +26,19 @@ FOUND = "AIRSWEEPER_FOUND"
 @runtime_checkable
 class _Streaming(Protocol):
     def start(self, config: SessionConfig) -> SourceSession: ...
+
+
+class Staying(Protocol):
+    def capture(
+        self,
+        centre_hz: int,
+        rate_hz: int,
+        seconds: float,
+        gain: float,
+        path: Path,
+        *,
+        stay: Stay | None = None,
+    ) -> Capture: ...
 
 
 class Locked:
@@ -49,11 +63,23 @@ class Locked:
         self._session = session
         return session
 
+    @property
+    def stays(self) -> bool:
+        """Whether capture can write consecutive files from one reception."""
+        return bool(getattr(self._source, "stays", False))
+
     def describe(self) -> RadioInfo:
         return self._source.describe()
 
     def capture(
-        self, centre_hz: int, rate_hz: int, seconds: float, gain: float | Reductions, path: Path
+        self,
+        centre_hz: int,
+        rate_hz: int,
+        seconds: float,
+        gain: float | Reductions,
+        path: Path,
+        *,
+        stay: Stay | None = None,
     ) -> Capture:
         if self._session is not None:
             self._session.stop()
@@ -64,6 +90,10 @@ class Locked:
             if not isinstance(self._source, SDRplay):
                 raise SourceError("RFGR and IFGR require SDRplay")
             return self._source.capture(centre_hz, rate_hz, seconds, gain, path)
+        if stay is not None:
+            return cast(Staying, self._source).capture(
+                centre_hz, rate_hz, seconds, gain, path, stay=stay
+            )
         return self._source.capture(centre_hz, rate_hz, seconds, gain, path)
 
     def capture_pair(

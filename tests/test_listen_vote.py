@@ -9,7 +9,7 @@ from airsweeper import cli, listen_store
 from airsweeper.listen import frames
 
 
-def _capture(folder, receiver, first, fade, *, mode=1):
+def _capture(folder, receiver, first, fade, *, mode=1, encrypted=False):
     name = f"{receiver}.mp3"
     path = folder / name
     path.write_bytes(b"")
@@ -31,16 +31,16 @@ def _capture(folder, receiver, first, fade, *, mode=1):
         "utc": f"2025-01-01T00:00:00.{first * 20:03d}Z",
         "seconds": 0.24,
         "file": name,
-        "encrypted": False,
+        "encrypted": encrypted,
         "snr_db": 15 - first,
     }
 
 
-def _args(folder, *, mode=1):
+def _args(folder, *, mode=1, encrypted=False):
     path = folder / "listen.db"
     rows = [
-        _capture(folder, "first", 0, range(4, 8)),
-        _capture(folder, "second", 1, range(8, 12), mode=mode),
+        _capture(folder, "first", 0, range(4, 8), encrypted=encrypted),
+        _capture(folder, "second", 1, range(8, 12), mode=mode, encrypted=encrypted),
     ]
     with listen_store.run(path, {}) as (db, run):
         listen_store.write(db, run, folder, rows)
@@ -53,8 +53,9 @@ def _args(folder, *, mode=1):
     return [*args, "--vote", key, "--output", str(folder / "vote.mbe")]
 
 
-def test_vote_complementary_fades(tmp_path):
-    args = _args(tmp_path)
+@pytest.mark.parametrize("encrypted", [False, None])
+def test_vote_complementary_fades(tmp_path, encrypted):
+    args = _args(tmp_path, encrypted=encrypted)
     originals = {p: p.read_bytes() for p in tmp_path.glob("*.mp3")}
     assert cli.main(args) == 0
     chosen = list(frames.records((tmp_path / "vote.mbe").read_bytes()))

@@ -241,15 +241,15 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| CC1101-style packet at 50000 baud | `cc-50000` (250 kS/s) | `packet-cc-50000` | Built-in demodulation and format checks where available | None | Built in | Private packet fields | Synthetic |
-| CC1101-style packet at 76800 baud | `cc-76800` (250 kS/s) | `packet-cc-76800` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `symbol_rate`, `variant` | Synthetic |
+| CC1101-style packet at 50000 baud | `cc-50000` (250 kS/s) | `packet-cc-50000` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `variant`, `symbol_rate`, `body_length`, `sync_word` | Synthetic |
+| CC1101-style packet at 76800 baud | `cc-76800` (250 kS/s) | `packet-cc-76800` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `symbol_rate`, `variant`, `sync_word` | Synthetic |
 | E9CA packet at 10000 baud | `e9ca` (100 kS/s) | `packet-e9ca` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `symbol_rate`, `variant` | Synthetic |
 | Hopping packet at 23000 baud | `fhss-23000` (100 kS/s) | `packet-fhss-23000` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `symbol_rate`, `variant` | Synthetic |
 | 24100 baud FSK with sum and CRC-16 | `fsk-24100` (100 kS/s) | `packet-fsk-24100` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `symbol_rate`, `frame_bits`, `sync` | Synthetic |
 | 9600 baud FSK with CRC-8 | `fsk-9600-crc8` (100 kS/s) | `packet-fsk-9600-crc8` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `symbol_rate`, `frame_bits`, `sync` | Synthetic |
 | 15625 chip/s Manchester with CRC-10 | `manchester-15625-crc10` (100 kS/s) | `packet-manchester-15625-crc10` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `symbol_rate`, `frame_bits`, `sync` | Synthetic |
 | 16000 chip/s Manchester with CRC-8 | `manchester-16000-crc8` (100 kS/s) | `packet-manchester-16000-crc8` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `symbol_rate`, `frame_bits`, `sync` | Synthetic |
-| 7812.5 bit/s Manchester packets | `manchester-7812` (250 kS/s) | `packet-manchester-7812` | Built-in framing and repeated-row comparison | None | Built in | Frame measurements, not payload bytes | Synthetic |
+| 7812.5 bit/s Manchester packets | `manchester-7812` (250 kS/s) | `packet-manchester-7812` | Built-in framing and CRC-8 check | None | Built in | Checked frame and payload bytes, or measured frame fields | Synthetic |
 | Paired tones at 2400 baud | `paired-2400` (250 kS/s) | `packet-paired-2400` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `symbol_rate`, `variant` | Synthetic |
 | Paired-tone packet at 19200 baud | `paired-fsk` (250 kS/s) | `packet-paired-fsk` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `symbol_rate`, `variant` | Synthetic |
 | Si443x packet radio | `si443x` (250 kS/s) | `packet-si443x` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `symbol_rate`, `variant` | Synthetic |
@@ -259,16 +259,16 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| FSK telemetry with 2504 prefix | `fsk-2504` (500 kS/s) | `packet-fsk-2504` | Built-in waveform or frame measurements | None | Built in | Measurements only | See recognition evidence |
-| 30 kbaud FSK bursts | `fsk-30000` (250 kS/s) | `packet-fsk-30000` | Built-in sync and length checks; no payload checksum | None | Built in | Length, rate and offset observations | Synthetic |
-| 20 kbaud polled FSK | `polled-20000` (100 kS/s) | `packet-polled-20000` | Built-in framing; no payload checksum | None | Built in | Length, blank indicator and timing | See recognition evidence |
-| Repeated pulse-position modulation | `repeated-ppm` (250 kS/s) | `packet-repeated-ppm` | Built-in repeated-row comparison; not a checksum | None | Built in | Row lengths, repetition and offset observations | Synthetic |
+| FSK telemetry with 2504 prefix | `fsk-2504` (500 kS/s) | `packet-fsk-2504` | Built-in preamble, sync and field relationship checks; no checksum | None | Built in | Partial codewords with frame bytes and repeated fields | See recognition evidence |
+| 30 kbaud FSK bursts | `fsk-30000` (250 kS/s) | `packet-fsk-30000` | Built-in sync, length and CRC-8/MAXIM-DOW checks | None | Built in | Checked frame and protected payload bytes, or measured length and offset | Synthetic |
+| 20 kbaud polled FSK | `polled-20000` (100 kS/s) | `packet-polled-20000` | Built-in framing; no payload checksum | None | Built in | Partial repeated codewords with frame bytes and timing, or measurements | See recognition evidence |
+| Repeated pulse-position modulation | `repeated-ppm` (250 kS/s) | `packet-repeated-ppm` | Built-in repeated-row comparison; not a checksum | None | Built in | Partial repeated words with frame bytes and offset, or measurements | Synthetic |
 
 ### Pulse train
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Repeated twelve-cell signalling | `pulse-12` (25 kS/s) | `packet-pulse-12` | Built-in waveform or frame measurements | None | Built in | Measurements only | See recognition evidence |
+| Repeated twelve-cell signalling | `pulse-12` (25 kS/s) | `packet-pulse-12` | Built-in waveform or frame measurements; no checksum | None | Built in | Partial corroborated codewords with frame bytes and timing, or measurements | See recognition evidence |
 
 ### FFSK sync
 
@@ -289,7 +289,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 10 kbaud QAM packet radio | `qam-10000` (25 kS/s) | `packet-qam-10000` | Built-in training and demodulation; check on supported QPSK frames | None | Built in | Lengths, frame measurements and checked QPSK frame bytes | Synthetic |
+| 10 kbaud QAM packet radio | `qam-10000` (25 kS/s) | `packet-qam-10000` | Built-in training and demodulation; BCH(127,71) and CRC-16/X-25 checks | None | Built in | Checked QPSK, 16QAM and 64QAM frame bytes, lengths and measurements | Synthetic |
 
 ### Enocean
 
@@ -461,9 +461,9 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | Countdown FSK bursts | None | `packet-countdown-fsk` | Built-in burst sync, timing and partial check | None | Built in | Partial report with countdown and timing; not checked payload | Synthetic |
 | IL2P | None | `packet-fec` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Paired-mark on-off keying | None | `packet-paired-mark-ook` | Built-in burst timing and pulse shape | None | Built in | Partial frame and timing observations | Synthetic |
-| Repeated-block FSK bursts | None | `packet-repeated-block-fsk` | Built-in repeat and timing comparison | None | Built in | Partial report with repeat agreement; not checked payload | Synthetic |
+| Repeated-block FSK bursts | None | `packet-repeated-block-fsk` | Built-in repeat and timing comparison; weekly heating programme schedule | None | Built in | Partial report with repeat agreement, header fields and parsed schedule | Synthetic |
 | Short sync FSK bursts | None | `packet-short-sync-fsk` | Built-in burst timing and sync | None | Built in | Partial frame and timing observations | Synthetic |
-| Slotted FSK bursts | None | `packet-slotted-fsk` | Built-in burst and slot search with supported frame checks | None | Built in | Frame and slot fields or partial observations | Synthetic |
+| Slotted FSK bursts | None | `packet-slotted-fsk` | Built-in burst and slot search with supported frame checks | None | Built in | Checked light fields and frame bytes, or partial slot observations with raw bits | Synthetic |
 | POCSAG pager | None | `pocsag` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Polled 20 kbaud two-way link | None | `polled-fsk` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | ProVoice | None | `provoice` | Built-in full-length traffic-channel sync measurement; no voice decoding | None | Built in | Measured sync counts; no identities or audio | Synthetic |

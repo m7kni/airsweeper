@@ -126,11 +126,12 @@ def test_offline_copy_decisions(postgres, tmp_path, capsys):
         assert not mark_copies.correct(pg), "pending copy decisions after load"
         assert not mark_copies.correct(pg, clear=True), "pending copy confirmations after load"
         assert f"copies marked {changes} confirmed {changes}" in output
+        # Marking a clear copy changes publication, not its verified audio reference.
         assert pg.execute("""SELECT e.encrypted,c.mp3 IS NOT NULL
             FROM radio.event e JOIN radio.call c ON c.event_id=e.id
             ORDER BY e.freq_hz""").fetchall() == [
             (True, False),
-            (True, False),
+            (True, True),
             (False, True),
             (False, True),
         ]

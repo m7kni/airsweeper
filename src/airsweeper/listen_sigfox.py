@@ -1,5 +1,7 @@
 """100 Bd Sigfox uplink, public header only. See Renard spec, uplink framing.
 
+Class sizes and the clear payload/CMAC split follow the Renard Sigfox uplink
+frame description (uplink.tex, table of frame classes and flags MSBs).
 The FFT bank spans the 192 kHz RC1 uplink band. A preamble alone is not a
 packet. Undo the replica code and verify the complete radio CRC before export.
 """
@@ -37,17 +39,42 @@ def _check(bits, index):
     if crc_hqx(frame[:-2], 0) ^ 0xFFFF != int.from_bytes(frame[-2:], "big"):
         return None
     device = frame[2:6][::-1].hex()
-    return {
+    flags = frame[0] >> 4
+    payload_bytes = 0
+    payload_hex = ""
+    total = len(frame) - 2  # packet length excludes the CRC-16 tail
+    if total == 8:
+        # Class A carries a single-bit message in flag V; the two MAC bytes
+        # occupy the tail, so there are no clear payload bytes.
+        pass
+    elif total == 9:
+        # Class B: one payload byte, two MAC bytes.
+        payload_bytes = 1
+    elif total == 12:
+        payload_bytes = {2: 2, 1: 3, 0: 4}.get(flags >> 2, 0)
+    elif total == 16:
+        payload_bytes = {3: 5, 2: 6, 1: 7, 0: 8}.get(flags >> 2, 0)
+    elif total == 20:
+        payload_bytes = {3: 9, 2: 10, 1: 11, 0: 12}.get(flags >> 2, 0)
+    if payload_bytes:
+        payload_hex = frame[6 : 6 + payload_bytes].hex()
+    result = {
         "copy": copy + 1,
         "frame_class": "ABCDE"[kind],
-        "flags": frame[0] >> 4,
+        "flags": flags,
         "sequence": int.from_bytes(frame[:2], "big") & 4095,
         "device": device,
         "header_hex": frame[:6].hex(),
+        "payload_hex": payload_hex,
+        "payload_bytes": payload_bytes,
+        "frame_hex": frame.hex(),
         "symbol_rate": 100,
         "mac_checked": False,
         "parties": [{"scheme": "sigfox", "value": device, "role": "sender"}],
     }
+    if total == 8:
+        result["single_bit"] = (flags >> 2) & 1
+    return result
 
 
 def _decode(samples):

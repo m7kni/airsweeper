@@ -18,7 +18,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
-from typing import BinaryIO
+from typing import Any
 
 import numpy as np
 
@@ -30,8 +30,9 @@ from airsweeper.config import (
     check_power,
 )
 from airsweeper.reductions import GAIN_ERROR, Reductions, configured, model_name, rf_steps
-from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
+from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, Sink, SourceError, Writer
 from airsweeper.sources.session import IQChunk, SessionConfig
+from airsweeper.sources.stay import Stay
 
 # SoapySDR/Constants.h and Errors.h
 RX = 1
@@ -329,6 +330,7 @@ class Soapy:
         )
         self._play = module == b"sdrplay"
         self._hack = module == b"hackrf"
+        self.stays = not self._play  # an SDRplay runs in a service of its own
         self._dual = self._play and selected.get(b"mode") == b"DT"
         if any(b"bias" in key.lower() for key in selected):
             raise SourceError("unsafe device arguments")
@@ -640,6 +642,7 @@ class Soapy:
         path: Path,
         *,
         reductions: Reductions | None = None,
+        stay: Stay | None = None,
     ) -> Capture:
         # Recorder retries the slice under the same lock. Never reuse a stale USB
         # handle or switch to another receiver when the original returns.
@@ -647,8 +650,8 @@ class Soapy:
             self._open_selected()
         try:
             applied = self._configure(SessionConfig(centre_hz, rate_hz, gain, reductions))
-            with path.open("wb") as out, self._stream() as stream:
-                return self._receive(stream, rate_hz, seconds, applied.gain, out)
+            with stay or path.open("wb") as out, self._stream() as stream:
+                return self._receive(stream, rate_hz, seconds, applied.gain, out, stay=stay)
         except SourceError:
             if self._hack:
                 self.close()
@@ -914,8 +917,10 @@ class Soapy:
         rate: int,
         seconds: float,
         gain: float,
-        out: BinaryIO,
+        out: Sink,
         cancelled: Event | None = None,
+        *,
+        stay: Stay | None = None,
     ) -> Capture:
         iq = np.empty((65536, 2), dtype=self._dtype)
         little = self._dtype.newbyteorder("<")
@@ -932,6 +937,14 @@ class Soapy:
             return self._read(stream, iq, wanted, timeout_us)
 
         pace = Pace(rate)
+        chain = self._chain | {"channel": self._channel}
+        if not self._play:
+            chain["gain"] = gain
+        if not self._play and self._agc is not None:
+            chain["agc"] = self._agc
+        facts: dict[str, Any] = {"gain": None if self._play else gain, "rf_chain": chain}
+        if stay:
+            stay.pace, stay.facts = pace, facts
         wanted = round(rate * seconds)
         with closing(Writer(out)) as writer:
             settling = prefix = round(rate * SETTLE_S)
@@ -955,7 +968,7 @@ class Soapy:
                     # Device time need not be UTC. Keep integer precision at large epochs.
                     index = (stamp * rate + 500_000_000) // 1_000_000_000
                     if not kept:
-                        global_index = index
+                        global_index = facts["global_index"] = index
                         expected = index
                     if self._dual and global_index is not None:
                         if index < expected:
@@ -979,20 +992,13 @@ class Soapy:
         dropped, gaps = pace.finish()
         if gaps and dropped is None:
             dropped = sum(length for _, length in gaps)
-        chain = self._chain | {"channel": self._channel}
-        if not self._play:
-            chain["gain"] = gain
-        if not self._play and self._agc is not None:
-            chain["agc"] = self._agc
         return Capture(
             kept,
             dropped,
             start,
             elapsed,
             gaps,
-            gain=None if self._play else gain,
-            rf_chain=chain,
-            global_index=global_index,
+            **facts,
         )
 
 

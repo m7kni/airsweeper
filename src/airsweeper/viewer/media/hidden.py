@@ -13,7 +13,6 @@ Range = tuple[int, int]
 
 CARRIER = 6250  # Hz. One signal is read at several tunings up to this far apart
 REACH = 5 * CARRIER  # Hz. Calls as far as this can show that one on the channel was read both ways
-END = 1 << 60  # later than any sample
 CUT = 3.0  # seconds. Clips are cut this far from encrypted samples, such as in a pause between two calls
 # A DMR burst lasts 30 ms, and its time is that of the sync in its middle. The next one in its slot
 # comes 60 ms after it.
@@ -40,11 +39,11 @@ class Heard:
 def reach(
     first: int, seconds: float | None, rate_hz: int, call: bool, protocol: str, frame: str
 ) -> Range:
-    """The samples that an item can be in. Without a length, it is taken to be as long as it can be."""
+    """The samples an item can occupy, with a finite burst window when its length is unknown."""
     if seconds and seconds > 0:
         return first, first + max(1, -int(-seconds * rate_hz // 1))
-    if call or protocol != "dmr":  # nothing says when it ends
-        return first, END
+    if call or protocol != "dmr":
+        return first, first + max(1, round(CUT * rate_hz))
     longest = _BURST if frame in _SINGLE else _PACKET
     return first - round(_BEFORE * rate_hz), first + round(longest * rate_hz)
 
@@ -54,13 +53,14 @@ def _overlap(a: Heard, b: Heard) -> bool:
 
 
 def _same(a: Heard, b: Heard) -> bool:
-    """One transmission that was read twice, at another tuning or in the other slot."""
+    """One transmission read twice, at another tuning but never in another known DMR slot."""
     parties = a.source, a.target
     return (
         all(parties)
         and a.source != a.target
         and parties == (b.source, b.target)
         and abs(a.freq_hz - b.freq_hz) <= 2 * CARRIER
+        and (a.slot is None or b.slot is None or a.slot == b.slot)
         and _overlap(a, b)
     )
 

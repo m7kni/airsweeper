@@ -182,12 +182,8 @@ def _hallucination(text):
     words = _words(text)
     triples = Counter(zip(words, words[1:], words[2:], strict=False))
     return max(triples.values(), default=0) >= max(8, len(words) / 5) or " ".join(words) in {
-        "thank you",
-        "thanks",
         "thanks for watching",
         "thank you for watching",
-        "goodbye",
-        "bye",
     }
 
 

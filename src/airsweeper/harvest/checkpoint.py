@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import tempfile
 from collections import Counter
 from contextlib import closing, contextmanager
@@ -121,18 +122,60 @@ def staging(work, *, groups=()):
             _current.reset(current)
 
 
+def plain_name(name):
+    """Accept only a single plain filename from a private pass row."""
+    if (
+        not isinstance(name, str)
+        or not name
+        or name in {".", ".."}
+        or "/" in name
+        or "\\" in name
+        or "\0" in name
+    ):
+        raise ValueError("invalid pass media")
+    return name
+
+
+def _regular(path):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError("invalid pass media") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("invalid pass media")
+    except BaseException:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, "rb")
+
+
 def _files(row, root):
     from .events import picture_file
 
     for kind, item in row.output:
-        if kind == "calls" and item.get("file"):
-            yield root / "audio" / item["file"]
-        elif name := picture_file(kind, item):
-            yield root / "audio" / name
+        if not isinstance(item, dict):
+            raise TypeError("invalid pass media")
+        if item.get("file"):
+            name = plain_name(item["file"])
+            if kind == "calls":
+                yield root / "audio" / name
+        decoded = item.get("decoded")
+        if decoded is not None:
+            if not isinstance(decoded, dict):
+                raise TypeError("invalid pass media")
+            if decoded.get("file"):
+                plain_name(decoded["file"])
+        if name := picture_file(kind, item):
+            yield root / "audio" / plain_name(name)
     for cut in row.cuts:
+        if not isinstance(cut, dict):
+            raise TypeError("invalid pass media")
+        name = plain_name(cut.get("name"))
         if cut.get("sigmf"):
             for suffix in (".sigmf-meta", ".sigmf-data.zst"):
-                yield root / "intervals" / (cut["name"] + suffix)
+                yield root / "intervals" / (name + suffix)
 
 
 def save_pass(part, work, rows, seconds, digest, source_digest=None, *, neighbours=None):
@@ -159,7 +202,7 @@ def save_pass(part, work, rows, seconds, digest, source_digest=None, *, neighbou
         for (request, minute), row in rows.items():
             media = []
             for file in _files(row, root if part else work.folder):
-                with file.open("rb") as source:
+                with _regular(file) as source:
                     os.fsync(source.fileno())
                     media.append(hashlib.file_digest(source, "sha256").hexdigest())
             db.execute(
@@ -318,7 +361,9 @@ def capture(channel, mode, run, *, extra=None):
 
 
 def valid(file, expected):
-    if file.is_symlink() or not file.is_file():
+    try:
+        source = _regular(file)
+    except OSError, ValueError:
         return False
-    with file.open("rb") as source:
+    with source:
         return hashlib.file_digest(source, "sha256").hexdigest() == expected

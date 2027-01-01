@@ -30,15 +30,31 @@ def test_checked(mode):
     for delay, check, row in exercise(listen_srd, mode):
         assert delay >= 0 and check
         assert row["frame_hex"].endswith(row["body_hex"] + row["check_hex"])
+        if mode in {"cc-50000", "cc-76800"}:
+            assert isinstance(row["sync_word"], int)
+            assert 0 <= row["sync_word"] <= 0xFFFF
+        else:
+            assert "sync_word" not in row
 
 
-def test_manchester_keeps_no_contents():
+def test_manchester_keeps_checked_frame_and_payload():
     rows = exercise(listen_srd, "manchester-7812")
     assert len(rows) > 1
     for delay, check, row in rows:
         assert delay >= 0 and check == "CRC-8"
-        assert set(row) == {"layout", "variant", "symbol_rate", "payload_bytes"}
+        assert set(row) == {
+            "layout",
+            "variant",
+            "symbol_rate",
+            "payload_bytes",
+            "frame_hex",
+            "payload_hex",
+        }
         assert row["payload_bytes"] == 17
+        frame = bytes.fromhex(row["frame_hex"])
+        payload = bytes.fromhex(row["payload_hex"])
+        assert len(frame) == 18 and len(payload) == 17
+        assert frame[:17] == payload
 
 
 def test_manchester_repeats_at_different_strengths():
@@ -88,7 +104,7 @@ def test_paired_2400_at_bank_rate(offset):
     assert not list(packets(shifted + noise, rate, "paired-2400"))
 
 
-def test_short_manchester_keeps_no_content():
+def test_short_manchester_keeps_checked_frame_and_payload():
     from airsweeper.synth import srd
 
     def read(**options):
@@ -97,9 +113,36 @@ def test_short_manchester_keeps_no_content():
 
     [(_, check, fields)] = read()
     assert check == "CRC-8" and fields["payload_bytes"] == 6
-    assert set(fields) == {"layout", "variant", "symbol_rate", "payload_bytes"}
+    assert set(fields) == {
+        "layout",
+        "variant",
+        "symbol_rate",
+        "payload_bytes",
+        "frame_hex",
+        "payload_hex",
+    }
+    assert len(bytes.fromhex(fields["frame_hex"])) == 7
+    assert fields["frame_hex"][:12] == fields["payload_hex"]
     assert not read(bad=True)
     assert not read(longer=True)
+
+
+def test_cc_sync_word_matches_the_repeated_16_bits():
+    from airsweeper.synth.base import fm
+    from airsweeper.synth.srd import _cc_body
+
+    sync = [0x12, 0x34]
+    payload = 21
+    bits = np.unpackbits(
+        np.array(
+            [0xAA] * 4 + sync + sync + _cc_body(np.random.default_rng(8), False, payload),
+            dtype="u1",
+        )
+    )
+    wave = fm(np.repeat(np.where(bits, 25000.0, -25000.0), 8), 400000)
+    [(_, check, row)] = listen_srd.read(np.pad(wave, 10000), 400000, "cc-50000")
+    assert check == "CRC-16/CMS"
+    assert row["sync_word"] == 0x1234
 
 
 @pytest.mark.parametrize(

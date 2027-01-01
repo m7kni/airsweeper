@@ -2,6 +2,6 @@
 label = "Polled 20 kbaud two-way link"
 kind = "signal"
 told_by = "marker"
-description = "Repeated equal calls of 114 Manchester bits with a blank data field. The product is unknown. Format measured, no checksum."
+description = "Repeated equal calls of 114 Manchester bits with a blank data field. The product is unknown. The private reader keeps corroborated calls in partial_decode with frame_hex; the sweep measures the format."
 widths_hz = [12000, 100000]
 waveform = ["constant_envelope"]
