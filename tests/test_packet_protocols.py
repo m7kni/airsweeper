@@ -46,7 +46,7 @@ def test_ais_registration_reaches_listen_harvest_and_viewer(capsys, receiver):
     assert "ais" not in listen_devices.DEVICES
     assert decode.reader_version("packet-ais") == listen_readers.reader("ais").VERSION
     assert {"message_type", "mmsi", "callsign"} <= set(fields.NAMED["ais"])
-    assert "ais" in devices._PACKET_TYPES and "ais" not in devices._AX25
+    assert "ais" in packets._TYPES and "ais" not in packets._AX25
     assert diagnostics.init("listen")
     try:
         job = telemetry.start()
