@@ -110,6 +110,14 @@ def _recording() -> data.Recording:
         {"rfpi": "EX-RFPI", "ari_class": 2, "arc": 3},
         [{"scheme": "dect-rfpi", "value": "EX-RFPI", "role": "sender"}],
     )  # fmt: skip
+    meter_party = [{"scheme": "wmbus", "value": "EX-METER", "role": "device"}]
+    for second, value in ((16, 12.5), (17, 13.5)):
+        heard(
+            "wmbus", second,
+            {"manufacturer": "EX", "medium": "water", "address": "EX-METER"},
+            meter_party,
+            measurements=[{"name": "volume", "unit": "L", "value": value, "party": meter_party[0]}],
+        )  # fmt: skip
     return rec
 
 
@@ -185,6 +193,18 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(readings).to_contain_text("Temperature C")
     expect(readings).to_contain_text("21.5 °C")
     expect(panel.get_by_role("link", name="Open device chart")).to_be_visible()
+    meter = _key(viewer, uid, "wmbus")
+    _open_panel(page, viewer, meter, uid)
+    expect(panel.get_by_role("list", name="Readings")).to_contain_text("Volume")
+    chart = panel.get_by_role("link", name="Open device chart")
+    expect(chart).to_be_visible()
+    with page.expect_response(lambda reply: "/api/v1/devices?" in reply.url) as asked:
+        chart.click()
+    params = parse_qs(urlsplit(asked.value.url).query)
+    assert params.get("tab") == ["meters"], "Meter chart link did not select the meters tab"
+    assert params.get("device") == ["wmbus::EX-METER"]
+    expect(page.get_by_role("figure", name="volume (L)", exact=True)).to_be_visible()
+    expect(page.get_by_text("No sensors matched")).to_have_count(0)
     for mode, expected in (
         ("zwave", "Command class"),
         ("e9ca", "Subtype"),

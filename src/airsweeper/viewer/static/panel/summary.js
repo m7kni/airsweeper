@@ -55,10 +55,16 @@ const PROTOCOL_FIELDS = {
   nr: [["pci", "PCI"], ["plmn", "PLMN"], ["tac", "TAC"], ["cell_id", "Cell"]],
 };
 const TEXT_PROTOCOLS = new Set(["pocsag", "flex", "ermes", "tetra", "dmr", "dmr-data", "meshtastic", "meshcore", "aprs", "acars", "navtex", "inmarsat-c", "inmarsat-aero-1200", "rds", "dab"]);
+// Mirrors refresh/devices.py METERS and its wmbus meter scheme.
+const METER_PROTOCOLS = new Set(["mbus-2400", "mbus-n-b", "wmbus", "wmbus-c", "wmbus-t", "wize-ld1200"]);
 const NUMBER = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 
 function protocolOf(found) {
   return found.source?.find((part) => part.name === "type")?.value;
+}
+
+function meterDevice(found, device) {
+  return Boolean(device) && (device.scheme === "wmbus" || METER_PROTOCOLS.has(protocolOf(found)));
 }
 
 /** Decoder fields that the protocol card takes out of the ordinary fields list. */
@@ -244,7 +250,7 @@ export default {
           return h("li", {}, button(label, () => openItem({ key, rec: recording }), { cls: "link value" }));
         }))],
       readings.length > 0 && [h("h3", {}, "Readings"),
-        device && anchor("Open device chart", link("devices", { filters: { device: device.id } }), { cls: "btn small" }),
+        device && anchor("Open device chart", link("devices", { tab: meterDevice(found, device) ? "meters" : undefined, filters: { device: device.id } }), { cls: "btn small" }),
         h("ul", { class: "cards", "aria-label": "Readings" }, readings.map(readingCard))],
       found.position.length > 0 && [h("h3", {}, "Position"), lines(found.position)]);
   },
