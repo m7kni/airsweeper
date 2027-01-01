@@ -48,11 +48,12 @@ function row(job, offer, control, signal) {
       file && control(id, "Download export", download, { ...small, name: `download-${id}`, icon: "down" }))));
 }
 
-/** The older queue view may offer an action for a job outside the recent list, or when the list is unavailable. */
+/** Show all offered actions. Operations can fall back to its queue response if the job list is unavailable. */
 export function showJobs({ jobs: rows = [], actions, error }, control, signal, queue = []) {
-  const controls = new Map((actions ?? queue).map((action) => [action.id, action]));
+  const offered = actions ?? queue;
+  const controls = new Map(offered.map((action) => [action.id, action]));
   const listed = new Set(rows.map((job) => job.id));
-  const older = queue.filter(({ id }) => !listed.has(id));
+  const older = offered.filter(({ id }) => !listed.has(id));
   return h("div", { "data-key": "viewer-jobs" },
     error ? h("p", { role: "status" }, "Recent jobs could not be loaded. ", error)
       : rows.length ? h("div", { class: "scroll", tabindex: "0", role: "region", "aria-label": "Recent background jobs" },

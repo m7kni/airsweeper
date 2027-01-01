@@ -7,7 +7,6 @@ import { h } from "../core/dom.js";
 import { itemLink, publicItem } from "../core/editing.js";
 import { count, mhz } from "../core/format.js";
 import { anchor, badge, button, check, field, note, tabs } from "../core/parts.js";
-import { playAllButton } from "../core/player-scan.js";
 import { full } from "../core/time.js";
 import { toast } from "../core/toast.js";
 
@@ -221,10 +220,14 @@ function detail(ctx, book) {
   ];
   const current = views.find(([, tab]) => tab === ctx.tab) || views[0];
   const indices = book.items.flatMap((item, i) => current[2](item, i) ? [i] : []);
-  const calls = indices.filter((i) => book.records[i]?.audio).map((i) => publicItem(book.items[i]));
-  const play = playAllButton(async (offset = 0) => ({ calls: calls.slice(offset, offset + 50),
-    after: offset + 50 < calls.length ? offset + 50 : null }), ctx.signal, !calls.length);
-  play.setAttribute("aria-label", "Play all calls");
+  // A collection is already bounded and ordered. Play the saved receptions, not the scanner's preferred copies.
+  const calls = indices.filter((i) => book.records[i]?.audio).map((i) => {
+    const { key, recording: rec } = book.items[i];
+    return { key, rec };
+  });
+  const play = button("Play all calls", () => document.dispatchEvent(new CustomEvent("viewer:play", {
+    cancelable: true, detail: { calls },
+  })), { ...small, icon: "play", disabled: !calls.length });
   return h("section", { class: "collection" },
     h("div", { class: "head" }, h("h2", {}, book.name),
       h("div", { class: "acts" }, book.writable && button("Rename", rename, small), button("Share link", () => share(book), small),
