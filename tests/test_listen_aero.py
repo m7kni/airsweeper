@@ -407,6 +407,26 @@ else:
     assert finals["TEST2B"]["arinc622"] == envelope_b
 
 
+def test_aero_unmatched_ssu_does_not_invalidate_weather_message(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    text = "INVENTED WEATHER REPORT WITH MANY WORDS"
+    units = _user_data_units(_acars_payload(text))
+    stray = _user_data_units(_acars_payload("OTHER"), q_no=2, ref_no=3)[1]
+    units.insert(1, stray)
+    (tmp_path / "units.frm").write_bytes(b"".join(units))
+    rows = list(listen_aero.parse_output(tmp_path))
+    assert len(rows) == len(units)
+    good = [row for row in rows if row.get("text") == text]
+    assert len(good) == 1
+    assert good[0]["registration"] == "TEST1A"
+    assert "incomplete" not in good[0]
+    stray_rows = [row for row in rows if row.get("q_no") == 2 and row.get("ref_no") == 3]
+    assert len(stray_rows) == 1
+    assert stray_rows[0]["variant"] == "user-data-ssu"
+    assert stray_rows[0]["incomplete"] is True
+    assert "text" not in stray_rows[0]
+
+
 def test_counts_only_complete_checked_units_from_a_file(tmp_path):
     frames = tmp_path / "invented.frm"
     damaged = b"!" + FIRST[1:]
