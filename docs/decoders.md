@@ -100,7 +100,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | VHF maritime digital selective call | `dsc-vhf` | `packet-dsc-vhf` | Built-in FSK, symbol and end-to-end checks | None | Built in | Call fields and checked positions | Synthetic |
 | D-STAR data | `dstar-data` | `listen-dstar-data` | Built-in checked headers and slow data | None | Built in | Checked fields and positions; no speech | Synthetic |
 | EDACS control channel | `edacs` | `listen-edacs` | Built-in checked control words | None | Built in | Signalling and grants; no speech | Synthetic |
-| FLEX paging | `flex` | `packet-flex` | Built-in FM and timing; external FLEX_NEXT for page correction and text; built-in idle-frame checks | `multimon-ng` | Yes | Pages with phase checks, or checked idle frames | Fixture tests for reader and phase checks |
+| FLEX paging | `flex` | `packet-flex` | Built-in FM, timing and BCH; optional FLEX_NEXT for installed-reader compatibility | `multimon-ng` | Yes | Checked single-part clear text, numbers, tones and idle frames; marked erasures | Invented pages in four modes; installed-tool compatibility in image tests |
 | Yaesu System Fusion data | `fusion-data` | `listen-fusion-data` | Built-in frame information and payload checks | None | Built in | Checked fields and positions; no speech | Synthetic |
 | FX.25 packet radio | `fx25` | `packet-fx25` | Built-in Reed-Solomon and AX.25 checks | None | Built in | Packet fields and correction counts | Synthetic |
 | IL2P packet radio | `il2p` | `packet-il2p` | Built-in frame correction and checks | None | Built in | Packet fields and correction counts | Synthetic |
@@ -110,7 +110,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | NAVTEX maritime bulletins | `navtex` | `packet-navtex` | Built-in SITOR-B time diversity and complete bulletin envelope checks | None | Built in | Station, subject, serial and bulletin text only with data retention enabled | Synthetic |
 | NXDN control and link data | `nxdn-data` | `listen-nxdn-data` | Built-in checked control and link fields | None | Built in | Signalling; no speech | Synthetic |
 | Project 25 signalling | `p25-data` | `listen-p25-data` | Built-in checked signalling blocks | None | Built in | Control, link and grant fields; no speech | Synthetic |
-| POCSAG paging | `pocsag` | `packet-pocsag` | Built-in discriminator, BCH and parity | None | Built in | Checked pages and timing | Real and synthetic |
+| POCSAG paging | `pocsag` | `packet-pocsag` | Built-in discriminator, BCH and parity | None | Built in | Checked pages and timing; a marked recipient-only row when the page check fails | Real and synthetic |
 | POCSAG 512 baud batch | `pocsag-512-batch` | `packet-pocsag-512-batch` | Built-in batch synchronisation, BCH and parity | None | Built in | Batch and checked word fields | Synthetic |
 | FM Radio Data System | `rds` | None | Built-in FM multiplex and RDS block checks | None | Built in | Service fields; RadioText only with explicit permission | Synthetic |
 | Slow FSK packet link | `slowlink` | `packet-slowlink` | Built-in demodulation and frame checks | None | Built in | Private packet fields | Real and synthetic |
@@ -571,7 +571,7 @@ extra does not replace an installed copy.
 | `m20mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0-only source terms | radiosonde_auto_rx 1.9.0 | Yes / yes | None |
 | `meisei100mod` | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) | GPL-3.0 source terms | 1.9.1 (reader reference) | No / no | Supply a compatible build; the default image omits it. |
 | `meshcore-phy` | [MeshCoreSniffer PHY](https://github.com/SarahRoseLives/MeshCoreSniffer) | MIT | 99a0590a | Yes / yes | None |
-| `multimon-ng` | [multimon-ng](https://github.com/EliasOenal/multimon-ng) | GPL-3.0-or-later for FLEX and FLEX_NEXT; other file terms apply | 1.6.2 | Yes / yes | FLEX needs the FLEX_NEXT command and phase counts, not only a version banner. |
+| `multimon-ng` | [multimon-ng](https://github.com/EliasOenal/multimon-ng) | GPL-3.0-or-later for FLEX and FLEX_NEXT; other file terms apply | 1.6.2 | Yes / yes | Viewer replay and optional paging compatibility use FLEX_NEXT and checked phase counts. |
 | `python3` | [Python](https://www.python.org/) | PSF | 3.15 series (app image) | Yes / yes | The image links the reviewed JS8Py and Iridium parser dependencies into the reader environment. |
 | `rade_rx_iq` | [RADE](https://github.com/freedv/rade_c) | BSD-2-Clause; Opus BSD-3-Clause | e60b1b3 (local recipe) | No / no | The image omits it. Links neural vocoders. See [local build recipes](operator-decoders.md). |
 | `readsb` | [readsb](https://github.com/wiedehopf/readsb) | GPL-3.0-or-later with component notices | 3.16.23 | No / no | Supply a compatible build; the default image omits it. |

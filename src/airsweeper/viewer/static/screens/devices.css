@@ -6,6 +6,9 @@
 .device-state { display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: baseline; overflow-wrap: anywhere; }
 .device-summary h2, .device-detail h2 { margin-bottom: 4px; overflow-wrap: anywhere; }
 .device-summary p, .device-detail p { margin: 6px 0; overflow-wrap: anywhere; }
+.device-metrics { list-style: none; padding: 0; margin: 10px 0 0; }
+.device-metrics li { display: flex; gap: 8px; justify-content: space-between; align-items: center; overflow-wrap: anywhere; }
+.device-sparkline { inline-size: 75px; flex: 0 0 75px; color: var(--ink-2); }
 .device-detail .spread { justify-content: space-between; }
 .device-detail .device-latest { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin: 16px 0; }
 .device-series { border-top: 1px solid var(--grid); padding: 14px 0; }

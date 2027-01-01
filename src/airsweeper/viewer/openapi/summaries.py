@@ -315,6 +315,18 @@ _DEVICE = obj(
     also_heard=nullable(_RECEPTION),
     last_heard=_RECEPTION,
     last_measured=nullable(_RECEPTION),
+    optional={
+        "stale": B,
+        "metrics": arr(
+            obj(
+                name=S,
+                unit=nullable(S),
+                t=T,
+                value=N,
+                points=arr(obj(t=T, value=N, break_before=B)),
+            )
+        ),
+    },
 )
 _SERIES = obj(
     name=S,
@@ -333,6 +345,24 @@ _PACKETS = {
     "variant": _TEXT,
     "address": _TEXT,
     "path": _TEXT | {"description": "Match any one hop."},
+    "freq": I
+    | {
+        "minimum": 0,
+        "maximum": 9_999_999_999_999,
+        "description": "Exact observed frequency in Hz.",
+    },
+    "receiver": _TEXT | {"description": "Exact recording receiver label."},
+    "encrypted": enum("true", "false"),
+    "payload_checked": enum("true", "false", "absent", "unknown")
+    | {
+        "description": "LoRa CRC: passed, present but not verified, not present, or presence not known. Not the reception check."
+    },
+    "tag": _TEXT | {"description": "Exact viewer tag name, ignoring case."},
+    "sort": enum("newest", "oldest", "frequency", "strongest")
+    | {
+        "default": "newest",
+        "description": "Frequency is ascending; strongest sorts by SNR with unmeasured packets last.",
+    },
 }
 _PACKET = obj(
     **_HEARD,
@@ -345,6 +375,14 @@ _PACKET = obj(
     path=arr(S),
     path_hidden=B,
     payload_check=nullable(obj(present=nullable(B), passed=nullable(B))),
+    freq_hz=I,
+    snr_db=nullable(N),
+    receiver=nullable(S),
+    decoded_summary={
+        "type": "object",
+        "additionalProperties": either(S, N),
+        "description": "Selected decoded fields only. Empty for protected and partial items. No payload bytes or text.",
+    },
 )
 
 SCHEMAS = {
@@ -669,6 +707,7 @@ OPERATIONS = {
                 series=arr(_SERIES),
                 more_series=B,
                 recent=arr(_RECEPTION),
+                optional={"choices": obj(names=arr(S), units=arr(S))},
             ),
             obj(
                 channels=arr(
@@ -698,16 +737,37 @@ OPERATIONS = {
             **_SPAN,
             "tab": enum("sensors", "meters", "telemetry") | {"default": "sensors"},
             "device": _WHO,
-            "protocol": _TEXT | {"description": "For one telemetry channel, also supply freq_hz."},
+            "protocol": _TEXT
+            | {
+                "description": "Exact stored protocol. For one telemetry channel, also supply freq_hz."
+            },
             "freq_hz": I | {"minimum": 0, "maximum": 2**63 - 1},
             "name": _TEXT,
             "unit": _TEXT,
+            "q": _TEXT
+            | {"description": "Part of a device ID or saved display name, ignoring case."},
+            "scheme": _TEXT | {"description": "Exact identity scheme."},
+            "freq": I
+            | {
+                "minimum": 0,
+                "maximum": 2**63 - 1,
+                "description": "Exact frequency of the last reception in Hz.",
+            },
+            "checked": _CHECK | {"description": "Check on the last reception."},
+            "stale": enum("true", "false"),
+            "low_battery": enum("true", "false"),
+            "sort": enum("last_heard", "receptions", "readings", "frequency", "interval", "stale"),
+            "profile": enum("1")
+            | {
+                "description": "On the named-device list, include archive choices and up to four current readings with recent points per card."
+            },
             "after": AFTER,
         },
         description="Next is an alias for after. A device adds up to 12 series and 25 recent receptions. "
         "The telemetry tab groups unattributed readings by protocol and frequency. Selecting a channel "
         "adds up to 12 series. Series above 240 readings use buckets instead of points. Name and unit "
-        "filter readings without lowering a device's reception count.",
+        "filter readings without lowering a device's reception count. Keep the same named-device filters and sort when paging. "
+        "Frequency and mean interval sort low first; other sorts put the highest first, with the latest reception breaking ties.",
     ),
     "GET /packets": op(
         obj(
@@ -717,12 +777,12 @@ OPERATIONS = {
             types=arr(obj(type=S, title=S)),
         ),
         query=_PACKETS,
-        description="Continue with after (also called next), even if none of the candidates matched.",
+        description="Keep the same filters and sort when continuing with after (also called next), even if none of the candidates matched.",
     ),
     "GET /packets/count": op(
         obj(count=I, complete=B),
         query=_PACKETS,
-        description="With a symbol rate, variant, address or path, count matches in up to 1000 "
-        "candidates after the cursor. Otherwise ignore after and count up to 10000.",
+        description="With a symbol rate, variant, address, path, receiver or LoRa CRC filter, count matches in up to 1000 "
+        "candidates after the cursor. Otherwise ignore after and count up to 10000 (or use an exact precomputed count).",
     ),
 }

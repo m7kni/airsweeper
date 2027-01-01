@@ -72,6 +72,13 @@ function mount() {
   box = globalThis.document && $("#toast");
   if (!box) return;
   box.removeAttribute("role");
+  // Keep Details clear of the notice that is showing, not its maximum height.
+  new ResizeObserver(() => {
+    const root = document.documentElement.style;
+    const height = box.getBoundingClientRect().height;
+    if (height) root.setProperty("--toast-height", `${height}px`);
+    else root.removeProperty("--toast-height");
+  }).observe(box, { box: "border-box" });
   box.addEventListener("focusin", ({ relatedTarget }) => {
     if (!box.contains(relatedTarget)) from = mark(relatedTarget);
   });

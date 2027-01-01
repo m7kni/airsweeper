@@ -16,11 +16,12 @@ from airsweeper.channel import percentile
 from airsweeper.detectors import sensors
 from airsweeper.diagnostics import decoder_env, run_program
 from airsweeper.listen_bursts import spans
+from airsweeper.listen_metadata import partial_packet
 from airsweeper.listen_readers import ReaderError
 from airsweeper.listen_srd import frames
 
 NAME = "listen_sensors"
-VERSION = 13
+VERSION = 14
 MODES = ("toyota-tpms", "sensor-rtl433", "tyre-rtl433", "telemetry-crc8", "eurochron")
 UNITS = {
     "C": "°C",
@@ -283,7 +284,7 @@ def _external(iq, rate, model, *, native=False):
         )
 
 
-def read(iq, rate, mode):
+def read(iq, rate, mode, *, partials=False):
     if mode not in MODES:
         raise ValueError("unknown sensor")
     if mode == "eurochron":
@@ -310,6 +311,15 @@ def read(iq, rate, mode):
         yield from tyres(iq, rate)
     else:
         yield from external(iq, rate, "Toyota" if mode == "toyota-tpms" else None)
+        if mode == "sensor-rtl433" and partials:
+            for start, _, word, count in _weather_trains(iq, rate):
+                if count != 36:
+                    continue
+                fields = _thermometer(word)
+                if fields and fields["model"] == "Eurochron-TH":
+                    # Three matching wire rows are repeat evidence, not a CRC.
+                    # Do not retain the payload, sender or readings of this near miss.
+                    yield start, None, partial_packet({"model": fields["model"]}, "repeat_only")
 
 
 def tyres(iq, rate):
@@ -489,14 +499,19 @@ def _same_train(delay, fields, start, stop, word, count):
     )
 
 
-def observations(iq, rate):
-    """Keep repeated pulse readings separate from checked messages."""
+def _weather_trains(iq, rate):
     trains = []
     if len(iq) >= 0.12 * rate:
         for view in (48000, 16000):
             for start, stop, word, count in _thermometer_rows(iq, rate, view):
                 if not any(a < stop and start < b for a, b, _, _ in trains):
                     trains.append((start, stop, word, count))
+    return trains
+
+
+def observations(iq, rate):
+    """Keep repeated pulse readings separate from checked messages."""
+    trains = _weather_trains(iq, rate)
     readings = []
     for start, _, word, count in trains:
         fields = _infactory(word) if count == 40 else _thermometer(word >> (count - 36))

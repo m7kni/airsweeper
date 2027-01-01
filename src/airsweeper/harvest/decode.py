@@ -614,6 +614,8 @@ def build(name: str | None) -> str:
         ):
             digest.update(hashlib.sha256(Path(manifest).read_bytes()).digest())
         digest.update(keyring_input(name))
+        if name == "packet-flex":
+            digest.update(decoder_programs.optional_fingerprint("multimon-ng").encode())
     return digest.hexdigest()
 
 

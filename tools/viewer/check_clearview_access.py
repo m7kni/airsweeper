@@ -94,7 +94,8 @@ def shot(page: Page, viewer: Viewer, mode: str, name: str) -> None:
 
 def search(page: Page, viewer: Viewer, call: str, problems: list[str], mode: str) -> None:
     page.set_viewport_size({"width": 1280, "height": 800})
-    visit(page, viewer)
+    # Unknown rows before this call give the test room to scroll the results bar into place.
+    visit(page, viewer, "#/search?sort=newest")
     settled(page)
     bar = ".results .rbar"
     row = f'.results .rows .row[data-key="{call}"]'

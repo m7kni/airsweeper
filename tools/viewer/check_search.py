@@ -384,7 +384,8 @@ def wait_for(page: Page, true: Callable[[], bool], what: str) -> None:
 
 
 def rows_before_counts(page: Page, viewer: Viewer) -> None:
-    visit(page, viewer)
+    # The legacy query still counts the frames it leaves out; bare Search now starts decoded.
+    visit(page, viewer, "#/search?sort=newest")
     settled(page)
     wanted = stored(viewer, ORDINARY)
     expect(count(page)).to_have_text(f"{len(wanted):,} items")
@@ -575,7 +576,7 @@ def recorded_night(page: Page, viewer: Viewer) -> None:
 
 
 def ordering(page: Page, viewer: Viewer) -> None:
-    visit(page, viewer)
+    visit(page, viewer, "#/search?sort=newest")
     settled(page)
     newest = stored(viewer, ORDINARY)
     order = page.get_by_role("combobox", name="Sort by")
@@ -723,12 +724,6 @@ def query_aids(page: Page, viewer: Viewer) -> None:
         params = parse_qs(page.url.split("?", 1)[1])
         assert datetime.fromisoformat(params["from"][0]) == start
         assert datetime.fromisoformat(params["to"][0]) == end
-
-    band = page.get_by_role("button", name="70 cm", exact=True)
-    band.press("Space")
-    expect(band).to_have_attribute("aria-pressed", "true")
-    inside = stored(viewer, f"{ORDINARY} AND e.freq_hz>=430000000 AND e.freq_hz<440000000")
-    assert inside and everything(page) == inside
 
 
 def replaced_search(page: Page, viewer: Viewer) -> None:

@@ -550,8 +550,11 @@ never supply protected content. Clear text, digits, addresses and positions stay
 A reader may keep the original clear frame in `decoded.frame_hex` for replay. The loader
 checks those bytes against the raw column. Raw bytes alone do not turn a failed check into a
 success. A checked event at the same sample has a different key and cannot upgrade a partial.
-An absent marker preserves the original rules. This storage contract does not enable
-partial output for any reader.
+An absent marker preserves the original rules. Paging, AX.25, ACARS and the
+checked VDL2 link reader can keep narrowly defined near misses on explicit
+private data reads. Repeated Eurochron-compatible pulse trains in the generic
+sensor reader carry a model hint, not an identity or a reading. These rows do
+not count as successful packet checks.
 
 The independent `listen embed` process reads checked messages and, with permission, individual completed transcripts. It shares one
 embedding across identical texts per model and dimension. A dry run counts tokens locally. Sending

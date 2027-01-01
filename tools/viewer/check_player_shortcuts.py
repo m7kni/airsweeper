@@ -41,7 +41,8 @@ def check(page: Page, viewer: Viewer) -> None:
     copy = bar.get_by_role("button", name="Cleaned", exact=True)
     speed = bar.get_by_role("combobox", name="Speed", exact=True)
     seek = bar.get_by_role("slider", name="Place in the call")
-    play(page, where(viewer, early), where(viewer, late))
+    early_call = where(viewer, early)
+    play(page, early_call, where(viewer, late))
     reaches(page, 0.3)
     initially_muted = mute.get_attribute("aria-pressed")
     press(page, "m")
@@ -94,8 +95,23 @@ def check(page: Page, viewer: Viewer) -> None:
     # The same keys are listed in help but cannot act through its open dialog.
     press(page, "?")
     help_dialog = page.get_by_role("dialog", name="Keyboard shortcuts")
-    for key_name in ("Space", "n", "p", ",", ".", "m", "c", "<", ">"):
-        expect(help_dialog.get_by_text(key_name, exact=True)).to_be_visible()
+    global_help = help_dialog.get_by_role("group", name="Across the viewer", exact=True)
+    for key_name, action in (
+        ("Space", "Play or pause"),
+        ("n", "Next queued call"),
+        ("p", "Previous queued call"),
+        (",", "Seek back 5 seconds"),
+        (".", "Seek forward 5 seconds"),
+        ("m", "Mute or unmute"),
+        ("c", "Switch between original and cleaned sound"),
+        ("<", "Lower playback speed"),
+        (">", "Raise playback speed"),
+    ):
+        row = global_help.locator("dl > div").filter(has=page.get_by_text(action, exact=True))
+        expect(row.get_by_text(key_name, exact=True)).to_be_visible()
+    plot_help = help_dialog.get_by_role("group", name="Workbench plot", exact=True)
+    move_help = plot_help.locator("dl > div").filter(has=page.get_by_text("Move", exact=True))
+    expect(move_help.get_by_text("m", exact=True)).to_be_visible()
     press(page, "m", ".", "n", ">", "c")
     expect(mute).to_have_attribute("aria-pressed", "false")
     expect(audio).to_have_js_property("currentTime", at)
@@ -137,6 +153,24 @@ def check(page: Page, viewer: Viewer) -> None:
     press(page, "g", "c")
     expect(page.get_by_role("heading", name="Calls and conversations", exact=True)).to_be_visible()
     expect(copy).to_have_attribute("aria-pressed", "false")
+
+    # The same-document jump keeps the queued player available while the plot owns M.
+    _, recording = early_call.split()
+    page.goto(f"{viewer.url}#/workbench?recording={recording}&key={early}")
+    plot = page.get_by_role("group", name="Waterfall", exact=True)
+    expect(plot).to_be_visible()
+    viewer.tab_to(page, plot)
+    tools = page.get_by_role("group", name="Pointer tool", exact=True)
+    press(page, "z")
+    expect(tools.get_by_role("button", name="Zoom box", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    press(page, "m")
+    expect(tools.get_by_role("button", name="Move", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    expect(mute).to_have_attribute("aria-pressed", "true")
+    expect(plot).to_be_focused()
 
     # A comparison owns C while the docked player still has a cleaned copy it could select.
     visit(page, viewer, "#/search?kind=call&type=nfm&from=2025-07-10T22:59Z&to=2025-07-10T23:01Z")

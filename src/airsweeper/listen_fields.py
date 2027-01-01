@@ -188,9 +188,11 @@ def narrow(iq: np.ndarray, rate: int, mode: str) -> Iterator[tuple[float, str, d
 
 
 PACKET_MODES = tuple(PACKET_READERS)
+_PARTIAL_PAGES = {"pocsag", "flex"}
+_PARTIAL_PACKETS = {"acars", "ax25", "vdl2", "sensor-rtl433"}
 
 
-def packets(iq, rate, mode, *, centre=None, owned=None):
+def packets(iq, rate, mode, *, centre=None, owned=None, partials=False):
     """Yield a checked event or an explicitly unverified measurement for harvest."""
     module = reader(mode)
     if rate <= 0 or iq.ndim != 1:
@@ -198,18 +200,25 @@ def packets(iq, rate, mode, *, centre=None, owned=None):
     options = {"centre": centre} if mode == "iridium" and centre is not None else {}
     if (mode == "lora" or PACKET_READERS.get(mode) == "listen_waveforms") and owned is not None:
         options["owned"] = owned
-    result = module.read(iq, rate, mode, **options)
-    yield from _visible(mode, result[0] if mode in ("pocsag", "flex") else result)
+    if partials and mode in _PARTIAL_PACKETS:
+        options["partials"] = True
+    if mode == "flex":
+        options["retry_on_tool_failure"] = True
+    read = module.read_with_partials if partials and mode in _PARTIAL_PAGES else module.read
+    result = read(iq, rate, mode, **options)
+    yield from _visible(mode, result[0] if mode in _PARTIAL_PAGES else result)
 
 
-def packets_with_checks(iq, rate, mode, *, owned=None):
+def packets_with_checks(iq, rate, mode, *, owned=None, partials=False):
     """Return visible rows and independent check totals, or None when unavailable."""
     module = reader(mode)
     if mode not in getattr(module, "COUNTED_MODES", ()):
-        return packets(iq, rate, mode), None
+        return packets(iq, rate, mode, partials=partials), None
     if rate <= 0 or iq.ndim != 1:
         raise ValueError("expected one channel at a positive sample rate")
     options = {"owned": owned} if mode in ("dsc-vhf", "dsc-mf", "ffsk-3b28") else {}
+    if partials and mode in _PARTIAL_PACKETS:
+        options["partials"] = True
     rows, counts = module.read_counted(iq, rate, mode, **options)
     return _visible(mode, rows), counts
 

@@ -7,7 +7,7 @@ import { anchor, badge, button, field, fieldErrors, note } from "../core/parts.j
 import { identityLabel, identityParts } from "../core/results.js";
 import { openItem, rememberFilters } from "../core/router.js";
 import { keep, settings as preferences } from "../core/settings.js";
-import { singleKeysEnabled } from "../core/shortcuts.js";
+import { PLOT_TOOLS as TOOLS, singleKeysEnabled } from "../core/shortcuts.js";
 import { full } from "../core/time.js";
 import { spectrumSlice } from "../core/spectrum-slice.js";
 import { inspection } from "../core/inspect.js";
@@ -19,7 +19,6 @@ const CHECKS = { passed: "Passed", failed: "Failed", none: "No check" };
 const NO_RAW = "Raw settings need a view wholly inside a clip with retained samples.";
 const NO_STORE = "No clip storage is set up. Recorded items can still be explored.";
 const SOURCE = { raw: "Raw samples", stored: "Stored spectrum", none: "No spectrum" };
-const TOOLS = [["m", "Move"], ["z", "Zoom box"], ["r", "Reference"]];
 const PAGE = 30;
 const blank = () => ({ mode: "items", items: [] });
 const labelOffset = (t, digits = t < 60 ? 3 : 1) => `${Number(t.toFixed(digits))} s`;

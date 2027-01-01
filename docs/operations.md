@@ -1115,8 +1115,10 @@ binary from a source checkout. This example shows the shape of a tools file:
 
 An empty reader object asserts that it needs no external tools. It cannot
 waive a known dependency. For example, the tyre, Toyota, Eurochron, X3D and
-sensor readers all need an `rtl_433` version. For digital voice give the
-actual DSD binary name and version alongside `ffmpeg`. Omit a reader if you
+sensor readers all need an `rtl_433` version. `packet-flex` does not require
+multimon-ng. Record its version if the worker uses it for compatibility, as
+its presence can change the checked pages. For digital voice give the actual
+DSD binary name and version alongside `ffmpeg`. Omit a reader if you
 cannot establish its dependencies. Unknown evidence means rerun, not
 compatibility. The planner checks module and data hashes as well as the
 stored reader build, work, intervals and arithmetic. Unclassified changes

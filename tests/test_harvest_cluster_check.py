@@ -131,7 +131,7 @@ def test_check_reports_independent_repairs(node, tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     plan = Path(cfg["plan"])
     row = json.loads(plan.read_text())
-    row.update(channels=["200000000:10000:packet-flex"])
+    row.update(channels=["200000000:10000:packet-lrpt"])
     plan.write_text(json.dumps(row))
     cfg.update(floor_bytes=2**60, result_floor_bytes=2**60, share_id="different")
     settings.write_text(json.dumps(cfg))
@@ -148,8 +148,8 @@ def test_check_reports_independent_repairs(node, tmp_path, capsys, monkeypatch):
         "spool",
         "results",
         "share_id",
-        "packet-flex",
-        "multimon-ng",
+        "packet-lrpt",
+        "satdump",
     ):
         assert detail in report.err
     assert "Ready" not in report.out
@@ -178,12 +178,12 @@ def test_decoder_path_is_the_worker_path(node, monkeypatch, tmp_path, capsys):
     empty = tmp_path / "empty"
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
-    program = tmp_path / "multimon-ng"
+    program = tmp_path / "satdump"
     program.write_text("#!/bin/sh\nexit 1\n")
     program.chmod(0o700)
     plan = Path(cfg["plan"])
     row = json.loads(plan.read_text())
-    row.update(channels=["200000000:10000:packet-flex"])
+    row.update(channels=["200000000:10000:packet-lrpt"])
     plan.write_text(json.dumps(row))
     cfg.update(env={"PATH": str(tmp_path)})
     settings.write_text(json.dumps(cfg))
@@ -201,23 +201,23 @@ def test_node_extra_decoder_selection(node, monkeypatch, tmp_path):
     settings, cfg, _ = node
     plan = Path(cfg["plan"])
     row = json.loads(plan.read_text())
-    row.update(channels=["200000000:10000:packet-flex"])
+    row.update(channels=["200000000:10000:packet-lrpt"])
     plan.write_text(json.dumps(row))
-    extra = tmp_path / "extras" / "multimon-ng"
+    extra = tmp_path / "extras" / "satdump"
     extra.parent.mkdir()
     extra.write_text("#!/bin/sh\nexit 1\n")
     extra.chmod(0o700)
     directory = "AIRSWEEPER_DECODER_DIR"
-    preference = "AIRSWEEPER_PREFER_MULTIMON_NG"
+    preference = "AIRSWEEPER_PREFER_SATDUMP"
     monkeypatch.setenv(directory, str(tmp_path / "absent"))
     monkeypatch.delenv(preference, raising=False)
     cfg["env"] = {"PATH": str(tmp_path), directory: str(extra.parent)}
     settings.write_text(json.dumps(cfg))
-    assert cli.main(["cluster-check", str(settings)]) == 0, "node-only multimon-ng rejected"
+    assert cli.main(["cluster-check", str(settings)]) == 0, "node-only satdump rejected"
 
     # Both files count as installed. Observe the actual selection before preflight
     # reduces it to a presence flag, without starting either decoder.
-    installed = tmp_path / "multimon-ng"
+    installed = tmp_path / "satdump"
     installed.write_text("#!/bin/sh\nexit 2\n")
     installed.chmod(0o700)
     selected = []

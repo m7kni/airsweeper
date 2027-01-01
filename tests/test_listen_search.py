@@ -626,6 +626,33 @@ def test_partial_replica(postgres, tmp_path):
             assert pg.execute(f"SELECT count(*) FROM radio.{table}").fetchone() == (0,)
 
 
+def test_radio_near_misses_stay_out_of_projections(postgres, tmp_path, monkeypatch):
+    from airsweeper.harvest.events import packets
+    from tests.test_packet_partials import MODES, capture, sample
+
+    pg, dsn = postgres
+    path = tmp_path / "near-misses.db"
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
+    with listen_store.run(path, {}) as (db, run):
+        for mode in MODES:
+            iq, rate = sample(mode, monkeypatch)
+            meta, channel = capture(iq, rate)
+            events, _ = packets(meta, channel, f"packet-{mode}", True)
+            [partial] = [event for event in events if "partial_decode" in event[1]]
+            listen_store.write(db, run, tmp_path, [partial])
+        [(text, raw)] = db.execute("SELECT count(text),count(raw) FROM messages").fetchall()
+        assert (text, raw) == (0, 0)
+    assert cli.main(["listen", "sync", "--dsn-file", str(dsn), "--database", str(path)]) == 0
+    rows = pg.execute("""SELECT checked::text,kind::text,fields->'partial_decode'->>'reason',
+        fields->>'certainty' FROM radio.event ORDER BY checked::text""").fetchall()
+    assert rows == [("failed", "frame", "check_failed", "measured")] * 4 + [
+        ("none", "frame", "repeat_only", "measured")
+    ]
+    for table in ("document", "party", "event_party", "position", "measurement"):
+        assert pg.execute(f"SELECT count(*) FROM radio.{table}").fetchone() == (0,)
+
+
 def test_sync_recording_replay(postgres, tmp_path, capsys):
     pg, dsn = postgres
     path = tmp_path / "calls.db"

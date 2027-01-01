@@ -198,7 +198,7 @@ MODE_NOTES = {
     "pocsag": Detail(
         "POCSAG paging",
         "Built-in discriminator, BCH and parity",
-        "Checked pages and timing",
+        "Checked pages and timing; a marked recipient-only row when the page check fails",
         "Real and synthetic",
     ),
     "pocsag-512-batch": Detail(
@@ -209,9 +209,9 @@ MODE_NOTES = {
     ),
     "flex": Detail(
         "FLEX paging",
-        "Built-in FM and timing; external FLEX_NEXT for page correction and text; built-in idle-frame checks",
-        "Pages with phase checks, or checked idle frames",
-        "Fixture tests for reader and phase checks",
+        "Built-in FM, timing and BCH; optional FLEX_NEXT for installed-reader compatibility",
+        "Checked single-part clear text, numbers, tones and idle frames; marked erasures",
+        "Invented pages in four modes; installed-tool compatibility in image tests",
     ),
     "viewer-flex": Detail(
         "FLEX page clip in the viewer",

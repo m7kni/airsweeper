@@ -167,13 +167,13 @@ def packets(iq, rate, mode, **context):
         # original recording, not the window, for a decoded result.
         options = {"context": context.get("mains_context")}
     else:
-        yield from _windows(iq, rate, mode, family, module)
+        yield from _windows(iq, rate, mode, family, module, partials=context.get("partials", False))
         return
     for delay, check, data in module.read(iq, rate, mode, **options):
         yield delay, check, data, module.NAME, module.VERSION
 
 
-def _windows(iq, rate, mode, family, module, *, counts=None, soft=None):
+def _windows(iq, rate, mode, family, module, *, counts=None, soft=None, partials=False):
     # Bound working memory on long captures. Assign a frame to the window
     # containing its onset, including when it ends in the next window.
     step = rate * (8 if family in PACKET_LOOKAHEAD else 1)
@@ -200,9 +200,11 @@ def _windows(iq, rate, mode, family, module, *, counts=None, soft=None):
             rows, (passed, failed) = module.read_counted(part, rate, mode, owned=owned)
             counts.update(passed=passed, failed=failed)
         else:
-            options = {"owned": (pos - start, pos + step - start)} if family == "mesh" else {}
+            options: dict = {"owned": (pos - start, pos + step - start)} if family == "mesh" else {}
             if soft is not None:
                 options["soft"] = soft
+            if partials and mode == "sensor-rtl433":
+                options["partials"] = True
             rows = module.read(part, rate, mode, **options)
         for delay, check, data in rows:
             at = start + round(delay * rate)

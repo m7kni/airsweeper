@@ -121,13 +121,16 @@ def messages(
         yield "messages", {**item, "decoded": decoded, "event_index": index}
 
 
-def read_checks(channel: Channel, mode: str):
+def read_checks(channel: Channel, mode: str, *, partials=False):
     """Load the optional checked packet reader only for an explicit request."""
     from importlib import import_module
 
     from .decode import MODULES
 
-    return import_module("airsweeper." + MODULES[mode]).read(channel.iq, channel.rate_hz, mode)
+    module = import_module("airsweeper." + MODULES[mode])
+    read = module.read_with_partials if partials and mode in ("pocsag", "flex") else module.read
+    options = {"retry_on_tool_failure": True} if mode == "flex" else {}
+    return read(channel.iq, channel.rate_hz, mode, **options)
 
 
 # A single strong neighbour can otherwise set the burst threshold for
@@ -175,8 +178,17 @@ class PageJoin:
         self.stop = 0
         self.seen = []
 
-    def join(self, channel, mode, rows, extra=None):
+    def join(self, channel, mode, rows, extra=None, *, partials=False):
         from airsweeper import listen_paging, listen_store
+
+        def identity(fields):
+            if "partial_decode" in fields:
+                return (
+                    fields["partial_decode"]["reason"],
+                    fields["event_index"],
+                    listen_store.page_identity(fields["decoded"]),
+                )
+            return listen_store.page_identity(fields)
 
         rate = channel.rate_hz
         first = round(channel.times[0].start * rate)
@@ -194,15 +206,16 @@ class PageJoin:
         fresh = []
         for t, check, d in rows:
             at = first + round(t * rate)
-            key = listen_store.page_identity(d)
+            key = identity(d)
+            marked = "partial_decode" in d
             if (
-                check
+                (check or marked)
                 and at < self.stop
                 and any(k == key and abs(at - u) < rate * 0.005 for u, k in self.seen)
             ):
                 continue
             fresh.append((t, check, d))
-            if check:
+            if check or marked:
                 seen.append((at, key))
         # Only the ordinary pass owns the word counters. A replay
         # replaces a range by onset, so read through its right edge too.
@@ -216,13 +229,16 @@ class PageJoin:
         for origin, seam in seams:
             start = max(first, self.stop) if extra is not None else origin
             owned = start - origin, end - origin
-            for t, check, d in listen_paging.read(seam, rate, mode, owned=owned)[0]:
+            read = listen_paging.read_with_partials if partials else listen_paging.read
+            for t, check, d in read(
+                seam, rate, mode, owned=owned, retry_on_tool_failure=mode == "flex"
+            )[0]:
                 at = origin + round(t * rate)
-                if not check or at >= end or d["time_basis"] == "range":
+                if not (check or "partial_decode" in d) or at >= end or d["time_basis"] == "range":
                     continue
                 if extra is not None and at < max(first, self.stop):
                     continue
-                key = listen_store.page_identity(d)
+                key = identity(d)
                 if not any(key == k and abs(at - u) < rate * 0.005 for u, k in seen):
                     fresh.append(((at - first) / rate, check, d))
                     seen.append((at, key))
@@ -540,9 +556,9 @@ def _packets(
             channel.iq, channel.rate_hz, mode, centre=channel.candidate.centre_hz
         )
     elif mode in ("pocsag", "flex", "dmr", "dcs"):
-        raw, counts = read_checks(channel, mode)
+        raw, counts = read_checks(channel, mode, partials=retain)
         if history is not None and mode in ("pocsag", "flex"):
-            raw = history.join(channel, mode, raw, extra)
+            raw = history.join(channel, mode, raw, extra, partials=retain)
     elif mode in SHORT_PACKET_RATES:
         raw = short_packets(channel, mode, listen_fields.packets)
     elif (rate := OFFLINE_PACKET_RATES.get(mode)) is not None:
@@ -553,7 +569,9 @@ def _packets(
             channel.resampled(rate), rate, mode, start, channel.candidate.centre_hz
         )
     elif decoder.startswith("packet-"):
-        raw, counts = listen_fields.packets_with_checks(channel.iq, channel.rate_hz, mode)
+        raw, counts = listen_fields.packets_with_checks(
+            channel.iq, channel.rate_hz, mode, partials=retain
+        )
     else:
         raw = listen_fields.narrow(channel.iq, channel.rate_hz, mode)
     return packet_events(meta, channel, decoder, retain, raw), counts
