@@ -104,6 +104,7 @@ export default {
     const type = found.source.find((part) => part.name === "type")?.value;
     ctx.moreActions(button("Copy permalink", () => copyLink(found), { cls: "small" }));
     const targets = [];
+    // registerLookup resolves the saved channel name before askName so guarded writes carry was.
     if (type && Number.isInteger(hz) && hz > 0 && hz <= 6e9) targets.push({ who: channelWho(type, hz), label: "channel" });
     const group = identities.find((who) => String(who.scheme || "").endsWith("-group"));
     if (group) targets.push({ who: group, label: "talkgroup" });

@@ -2,10 +2,9 @@
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
-import { askName } from "../core/editing.js";
 import { count, mhz } from "../core/format.js";
 import { anchor, button, field, note } from "../core/parts.js";
-import { channelWho } from "../core/suggestions.js";
+import { adoptName, channelWho } from "../core/suggestions.js";
 import { message, region } from "../core/states.js";
 import { full } from "../core/time.js";
 
@@ -64,18 +63,12 @@ function register(view, ctx) {
   const type = ctx.filters.type?.[0];
   const who = type ? channelWho(type, hz) : null;
   const part = region({ ...ctx, address: { ...ctx.address, filters: {} } }, {
-    async load(signal) {
-      const [reply, names] = await Promise.all([
-        get("/register", { hz, ...(type && { type }) }, signal),
-        who ? get("/edits/names", {}, signal).catch(() => ({ names: [] })) : { names: [] },
-      ]);
-      return { ...reply, current: names.names?.find((one) => one.id === who?.id)?.name ?? null };
-    },
-    show: ({ dated, possible_users: users, attribution, current }) => [h("h2", {}, `Register for ${mhz(hz)}`),
+    load: (signal) => get("/register", { hz, ...(type && { type }) }, signal),
+    show: ({ dated, possible_users: users, attribution }) => [h("h2", {}, `Register for ${mhz(hz)}`),
       note(dated ? `Register dated ${dated}. A licence does not identify a signal.` : "No register available."),
       users.length ? table("Possible users", ["Organisation", "Licence", "Frequency", "Name"], users.map((row) =>
         [row.name || "Not published", row.licence, mhz(row.hz),
-          who && button("Use as name...", () => askName({ ...who, name: current }, row.name || ""), { cls: "link small" })])) : dated && h("p", {}, "No matching licences."),
+          who && button("Use as name...", () => adoptName(who, row.name || "", ctx.signal), { cls: "link small" })])) : dated && h("p", {}, "No matching licences."),
       attribution && h("p", { class: "small quiet" }, attribution)],
   });
   view.append(part.node);

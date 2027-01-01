@@ -28,10 +28,12 @@ RADIO_WHO = "dmr-radio::EX-301"
 def viewer_settings(folder: Path, _pg: object) -> Iterator[str]:
     source = folder / "invented-register.csv"
     source.write_text(
-        f"{HEAD}\n{CHANNEL_HZ},T,12500,25,W,E,10,11K0F3E,-,-,Example Council,Business Radio,,,,\n"
+        f"{HEAD}\n"
+        f"{CHANNEL_HZ},T,12500,25,W,E,10,11K0F3E,-,-,Example Council,Business Radio,,,,\n"
+        f"{CHANNEL_HZ},T,12500,25,W,E,10,11K0F3E,-,-,Example Network Ltd,Business Radio,,,,\n"
     )
     target = folder / "invented-register.zst"
-    assert reference.build(source, target, date(2026, 1, 2)) == 1
+    assert reference.build(source, target, date(2026, 1, 2)) == 2
     previous = os.environ.get("VIEWER_INVENTED_REGISTER")
     os.environ["VIEWER_INVENTED_REGISTER"] = str(target)
     try:
@@ -93,12 +95,54 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     assert named(viewer, RADIO_WHO) == "EX Desk"
 
     # Register lookup is one click from both the summary and the conversation header.
+    summary_lookup = (
+        panel.locator("section")
+        .filter(has_not=page.locator(".conversation"))
+        .get_by_role("button", name="Register lookup")
+    )
     expect(panel.get_by_role("button", name="Register lookup")).to_have_count(2)
+    expect(summary_lookup).to_have_count(1)
+
+    def register_row(dialog, name):
+        return dialog.get_by_role("listitem").filter(has_text=name)
+
     press(conversation.get_by_role("button", name="Register lookup"))
     register = page.get_by_role("dialog", name="Register lookup")
     expect(register).to_contain_text("Example Council")
     expect(register).to_contain_text("451.000 MHz")
-    press(register.get_by_role("button", name="Use as name..."))
+    press(
+        register_row(register, "Example Council").get_by_role(
+            "button", name="Use as name...", exact=True
+        )
+    )
+    naming = page.get_by_role("dialog").filter(has_text="Name 451000000 on Channel")
+    expect(naming.get_by_role("textbox", name="Name")).to_have_value("Example Council")
+    press(naming.get_by_role("button", name="Save", exact=True))
+    expect(conversation.locator(".channel-name")).to_have_text("Example Council")
+    assert named(viewer, CHANNEL_WHO) == "Example Council"
+
+    # A saved channel name is replaced from the summary without a guarded-write conflict.
+    press(summary_lookup)
+    register = page.get_by_role("dialog", name="Register lookup")
+    press(
+        register_row(register, "Example Network Ltd").get_by_role(
+            "button", name="Use as name...", exact=True
+        )
+    )
+    naming = page.get_by_role("dialog").filter(has_text="Name 451000000 on Channel")
+    expect(naming.get_by_role("textbox", name="Name")).to_have_value("Example Network Ltd")
+    press(naming.get_by_role("button", name="Save", exact=True))
+    expect(conversation.locator(".channel-name")).to_have_text("Example Network Ltd")
+    assert named(viewer, CHANNEL_WHO) == "Example Network Ltd"
+
+    # Adopting twice in a row replaces the previous adoption cleanly.
+    press(conversation.get_by_role("button", name="Register lookup"))
+    register = page.get_by_role("dialog", name="Register lookup")
+    press(
+        register_row(register, "Example Council").get_by_role(
+            "button", name="Use as name...", exact=True
+        )
+    )
     naming = page.get_by_role("dialog").filter(has_text="Name 451000000 on Channel")
     expect(naming.get_by_role("textbox", name="Name")).to_have_value("Example Council")
     press(naming.get_by_role("button", name="Save", exact=True))
@@ -108,7 +152,11 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     # The same register row can pre-fill a talkgroup name, still with explicit Save.
     press(panel.locator(".conversation").get_by_role("button", name="Register lookup"))
     register = page.get_by_role("dialog", name="Register lookup")
-    press(register.get_by_role("button", name="Use as talkgroup name..."))
+    press(
+        register_row(register, "Example Council").get_by_role(
+            "button", name="Use as talkgroup name...", exact=True
+        )
+    )
     naming = page.get_by_role("dialog").filter(has_text="Name EX-TG-Lamp")
     expect(naming.get_by_role("textbox", name="Name")).to_have_value("Example Council")
     press(naming.get_by_role("button", name="Cancel", exact=True))

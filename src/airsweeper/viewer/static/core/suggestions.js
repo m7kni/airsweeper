@@ -31,6 +31,23 @@ export const channelWho = (protocol, hz, name = null) => ({
   name,
 });
 
+/** Resolve the saved name before a guarded write so "was" is the value the store holds. */
+export async function currentName(who, signal) {
+  try {
+    const { names = [] } = await get("/edits/names", {}, signal);
+    return names.find((one) => one.id === who.id)?.name ?? null;
+  } catch {
+    return who.name ?? null;
+  }
+}
+
+/** Open the explicit naming dialog from the target's current saved value. */
+export async function adoptName(who, proposed, signal) {
+  const name = await currentName(who, signal);
+  if (signal?.aborted) return;
+  askName({ ...who, name }, proposed);
+}
+
 /** Ask the local register and offer a licence holder as a name, never as a fact. */
 export function registerLookup({ hz, type, targets = [], signal, title = "Register lookup" }) {
   const result = h("div", { role: "status" }, "Checking the register…");
@@ -47,9 +64,11 @@ export function registerLookup({ hz, type, targets = [], signal, title = "Regist
       const list = users.map((row) => {
         const offers = chosen.map((one, i) => button(
           i === 0 ? "Use as name..." : `Use as ${one.label || "name"} name...`,
-          () => {
+          async () => {
+            const name = await currentName(one.who, active);
+            if (active.aborted) return;
             box.close();
-            askName(one.who, row.name || "");
+            askName({ ...one.who, name }, row.name || "");
           },
           { cls: "link small" },
         ));
