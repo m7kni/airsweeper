@@ -539,6 +539,37 @@ class GoldenIq(unittest.TestCase):
         self.assertIn("Sample 1: packet-ble-adv ok checked=0 measured=1", output)
         self.assertNotIn("QA", output)
 
+    def test_local_rows_share_samples_with_distinct_selectors(self):
+        iq = analogue.nfm(np.random.default_rng(2), 1)
+        write_scene(self.root, "invented-voice", iq, 446_006_250, 48_000)
+        digest = self.digest(self.root / "invented-voice.sigmf-data")
+        base = (
+            '[[sample]]\npath = "invented-voice.sigmf-meta"\n'
+            f'sha256 = "{digest}"\nreader = "nfm-voice"\n'
+            'expected_types = ["nfm-voice"]\nmin_measured = 1\ncertainty = "measured"\n'
+        )
+        detector = base + 'engine = "detector"\nhz = 446006250\n'
+        harvest = base + 'engine = "harvest"\nhz = 446006250\nwidth_hz = 15000\n'
+        other = base + 'engine = "harvest"\nhz = 446007250\nwidth_hz = 16000\n'
+        self.manifest.write_text(detector + harvest + other)
+        result, output = self.run_check()
+        self.assertEqual(
+            (result, output.splitlines()),
+            (
+                0,
+                [
+                    "Sample 1: nfm-voice ok checked=0 measured=1",
+                    "Sample 2: nfm-voice ok checked=0 measured=1",
+                    "Sample 3: nfm-voice ok checked=0 measured=1",
+                    "3 checked, 3 passed, 0 failed",
+                ],
+            ),
+        )
+        self.manifest.write_text(harvest + harvest)
+        result, output = self.run_check()
+        self.assertEqual(result, 1)
+        self.assertIn("invalid reference source", output)
+
     def test_listen_core_dataset_is_the_verified_file(self):
         meta_path = self.telemetry(self.root, "invented-core", seconds=0.3)
         conventional = self.root / "invented-core.sigmf-data"

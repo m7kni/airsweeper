@@ -251,7 +251,18 @@ def entries(raw: bytes, base_dir: Path | None = None) -> list[dict]:
     checked = []
     for row in rows:
         item = _row(row, folder)
-        key = item["sha256"], item["reader"]
+        if item["_kind"] == "remote":
+            key = ("remote", item["sha256"], item["reader"])
+        else:
+            key = (
+                "local",
+                item["sha256"],
+                item["reader"],
+                item["_engine"],
+                item.get("hz"),
+                item.get("width_hz"),
+                item.get("rate"),
+            )
         if key in seen:
             raise ValueError
         seen.add(key)
