@@ -531,8 +531,8 @@ def _scoped_inputs(name: str) -> set[str]:
         "detectors/trunking.py": ("detectors/fourfsk.py",),
         "detectors/sondes.py": ("detectors/hdlc.py",),
         "detectors/weak_modes.py": ("detectors/amateur.py", "detectors/ofdm.py"),
-        # The channel readers only borrow OFDM prefix helpers, not its DAB FIC path.
-        "detectors/ofdm.py": ("dvbt.py",),
+        # Importing the OFDM prefix helpers also loads these modules.
+        "detectors/ofdm.py": ("dab_fic.py", "dvbt.py"),
         "detectors/widechirp.py": ("detectors/lora.py",),
         "detectors/dsc.py": ("detectors/hdlc.py",),
     }
