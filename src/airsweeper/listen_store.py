@@ -913,6 +913,22 @@ def reports(folder: Path, *, data: bool) -> Iterator[tuple[str, dict]]:
                     yield name, row
 
 
+def _call_fields(fields: str, encrypted: int, status: str | None) -> str:
+    """Overlay current publication columns without changing the stored fields."""
+    data = json.loads(fields)
+    if encrypted or status == "encrypted-skip":
+        data["encrypted"] = True
+        data["status"] = status if status is not None else "encrypted-skip"
+        data.pop("file", None)
+        data.pop("mp3", None)
+    else:
+        if data.get("encrypted") is not None:
+            data["encrypted"] = bool(encrypted)
+        if status is not None:
+            data["status"] = status
+    return json.dumps(data, ensure_ascii=False, allow_nan=False)
+
+
 def _query(db: sqlite3.Connection, args: argparse.Namespace, stream: TextIO) -> None:
     columns = "m.fields,m.text"
     conditions = []
@@ -929,7 +945,10 @@ def _query(db: sqlite3.Connection, args: argparse.Namespace, stream: TextIO) -> 
     if args.kind == "observations":
         query = "SELECT utc,frequency_hz,protocol,fields,NULL AS text,NULL AS latitude,NULL AS longitude FROM observations"
     if args.kind == "calls":
-        query = "SELECT utc,frequency_hz,protocol,fields,NULL AS text,NULL AS latitude,NULL AS longitude FROM calls"
+        db.create_function("call_fields", 3, _call_fields)
+        query = """SELECT utc,frequency_hz,protocol,
+            call_fields(fields,encrypted,status) AS fields,
+            NULL AS text,NULL AS latitude,NULL AS longitude FROM calls"""
     if args.kind == "positions" or args.format == "geojson":
         conditions.append("latitude IS NOT NULL")
     if args.protocol:

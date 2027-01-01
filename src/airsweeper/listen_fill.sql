@@ -39,7 +39,9 @@ INSERT INTO call(event_id,status,slot,colour,mp3,audio_seconds,
  SELECT eid,coalesce(v->>'status','unknown'),(v->>'slot')::smallint,
  CASE WHEN lower(protocol)='dmr' THEN
    coalesce(f->>'colour',substring(f->>'code' FROM '^CC (0?[0-9]|1[0-5])$'))::smallint
- END,CASE WHEN NOT coalesce((v->>'encrypted')::boolean,false) THEN v->>'mp3' END,(v->>'seconds')::real,
+ END,CASE WHEN NOT coalesce((v->>'encrypted')::boolean,false)
+   OR (v->>'historical_reason' IS NULL AND v->>'observed_encrypted'='false')
+   THEN v->>'mp3' END,(v->>'seconds')::real,
  (v->>'observed_encrypted')::boolean,(v->>'observed_available')::boolean,
  CASE WHEN v->>'historical_reason' IS NOT NULL THEN (v->>'encrypted')::boolean
       ELSE (v->>'observed_encrypted')::boolean END,v->>'historical_reason'
