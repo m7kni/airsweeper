@@ -211,7 +211,7 @@ test("search autocomplete splits transcript_state comma lists and keeps quoted v
   const states = ["done", "no_speech", "failed", "waiting", "not_allowed"];
   t.mock.method(globalThis, "fetch", async (path) => {
     assert.equal(path, "/api/v1/search/fields");
-    return Response.json({ names: [], types: {}, exact: [], enums: { transcript_state: states } });
+    return Response.json({ names: [], types: { p25: ["opcode"] }, exact: ["opcode"], enums: { transcript_state: states } });
   });
   const view = h("div");
   const box = h("input", { type: "search" });
@@ -245,6 +245,47 @@ test("search autocomplete splits transcript_state comma lists and keeps quoted v
     assert.deepEqual(await ask("has:au"), { hidden: false, options: ["has:audio"] });
     assert.deepEqual(await ask("transcript_state:done,"), {
       hidden: false, options: states.map((state) => `transcript_state:done,${state}`),
+    });
+  } finally {
+    stop.abort();
+    view.remove();
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
+test("search autocomplete qualifies decoder field numeric comparisons", async (t) => {
+  const { completeQuery } = await load("core/search-complete.js");
+  const states = ["done", "no_speech", "failed", "waiting", "not_allowed"];
+  t.mock.method(globalThis, "fetch", async (path) => {
+    assert.equal(path, "/api/v1/search/fields");
+    return Response.json({ names: [], types: { p25: ["opcode"] }, exact: ["opcode"], enums: { transcript_state: states } });
+  });
+  const view = h("div");
+  const box = h("input", { type: "search" });
+  view.append(box);
+  document.body.append(view);
+  const stop = new AbortController();
+  const previousWindow = globalThis.window;
+  globalThis.window = { innerHeight: 800 };
+  completeQuery(box, stop.signal);
+  const list = view.querySelectorAll("span").find((el) => el.getAttribute("role") === "listbox");
+  const ask = async (text, caret = text.length) => {
+    box.value = text;
+    box.selectionStart = box.selectionEnd = caret;
+    box.focus();
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    return { hidden: list.hidden, options: list.children.map((row) => row.textContent) };
+  };
+  try {
+    assert.deepEqual(await ask("opcode"), {
+      hidden: false,
+      options: ["opcode=", "field.opcode>=", "field.opcode<=", "field.opcode>", "field.opcode<"],
+    });
+    assert.deepEqual(await ask("field.op"), {
+      hidden: false,
+      options: ["field.opcode=", "field.opcode>=", "field.opcode<=", "field.opcode>", "field.opcode<"],
     });
   } finally {
     stop.abort();

@@ -55,7 +55,7 @@ function tokenAt(text, caret) {
   return token && { ...token, types };
 }
 
-function keys(prefix, using, { names, types = {}, exact }) {
+export function keys(prefix, using, { names, types = {}, exact }) {
   const qualified = prefix.startsWith("field.");
   const preferred = new Map();
   for (const type of using) {
@@ -68,11 +68,24 @@ function keys(prefix, using, { names, types = {}, exact }) {
   const builtIn = qualified ? [] : names.flatMap((name) =>
     (NUMBERS.has(name) ? SIGNS : [":"]).map((sign) => ({ value: name + sign })));
   const fields = [...new Set([...preferred.keys(), ...exact])].flatMap((name) => {
-    const head = `${qualified || names.includes(name) ? "field." : ""}${name}`;
+    const fieldOnly = qualified || names.includes(name);
+    const head = `${fieldOnly ? "field." : ""}${name}`;
     const detail = preferred.get(name)?.join(", ");
-    return ["=", ">=", "<=", ">", "<"].map((sign) => ({ value: head + sign, detail }));
+    return ["=", ">=", "<=", ">", "<"].map((sign) => {
+      // A bare decoder field accepts only ":" or "=". Numeric comparisons need "field.".
+      const value = (fieldOnly || sign === "=" ? head : `field.${name}`) + sign;
+      return {
+        value,
+        detail,
+        matches: value.startsWith(prefix)
+          || (!qualified && !names.includes(name) && value.startsWith(`field.${prefix}`)),
+      };
+    });
   });
-  return [...builtIn, ...fields].filter(({ value }) => value.startsWith(prefix));
+  return [
+    ...builtIn.filter(({ value }) => value.startsWith(prefix)),
+    ...fields.filter(({ matches }) => matches).map(({ matches, ...row }) => row),
+  ];
 }
 
 async function choices(text, token) {

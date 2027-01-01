@@ -514,9 +514,12 @@ _SUMMARY_TELEMETRY = frozenset(
 
 def _summary_value(item: _Item, name: str) -> Any:
     path = tuple(name.split("."))
-    for _, level in item.levels:
+    for prefix, level in item.levels:
+        # A level holds the unwrapped body of "decoded" or "facts" and keeps that wrapper
+        # as its path. A qualified name such as facts.cell_id starts at that level.
+        steps = path[len(prefix) :] if prefix and path[: len(prefix)] == prefix else path
         value: Any = level
-        for step in path:
+        for step in steps:
             value = value.get(step) if isinstance(value, dict) else None
         if value is not None:
             return value

@@ -194,6 +194,7 @@ def test_protocol_lists_include_new_families(world: World) -> None:
     )
     for second, (mode, fields) in enumerate(reports, start=2):
         rec.heard(mode, second, decoded=fields)
+    rec.add("observations", "dvb-t2", 20, facts={"cell_id": 4660, "network_id": 9029})
     load(world, rec)
     catch_up(world)
     client = world.browser()
@@ -213,3 +214,8 @@ def test_protocol_lists_include_new_families(world: World) -> None:
         "Station",
     }
     assert {part["label"] for part in by_type["dab"]["summary"]} >= {"Ensemble", "Name"}
+    assert by_type["dvb-t2"]["summary"] == [
+        {"name": "facts.cell_id", "label": "Cell", "value": "4660"},
+        {"name": "facts.network_id", "label": "Network", "value": "9029"},
+    ]
+    assert by_type["dvb-t2"]["report"] == "Cell: 4660 · Network: 9029"

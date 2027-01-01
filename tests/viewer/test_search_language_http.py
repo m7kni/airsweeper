@@ -363,6 +363,8 @@ def test_reading_predicates_are_conjunctive_over_http(language_world: World) -> 
         "kind:frame reading.temperature_C>=20 reading.temperature_C<=25 field.opcode=30"
     )
     assert keys("kind:frame reading.temperature_C>=20 reading.temperature_C<=25 field.opcode=22h")
+    numeric = keys("kind:frame field.opcode>=20 field.opcode<=25")
+    assert len(numeric) == 1 and numeric == keys("kind:frame field.opcode=22")
     both = keys(
         "kind:frame reading.temperature_C>=20 reading.temperature_C<=25 reading.humidity>=50"
     )
