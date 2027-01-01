@@ -144,7 +144,7 @@ def _cli_database(tmp_path, iq, mode):
     "mode,version",
     [
         ("tetra-bsch", "9"),
-        ("aprs", "4"),
+        ("aprs", "5"),
         ("dmr-data", "14"),
         ("il2p", "4"),
         ("fx25", "4"),
