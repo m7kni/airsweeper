@@ -1019,6 +1019,26 @@ def test_802154_zigbee_nwk_command_does_not_reach_aps_parser():
     assert row["frame_hex"] == frame.hex()
 
 
+def test_802154_6lowpan_first_fragment_retains_frame_hex():
+    from airsweeper import listen_802154, listen_sun
+
+    # RFC 4944 section 5.3 first fragment of a 306-byte IPv6 datagram:
+    # FRAG1 dispatch 0xC1 with datagram_size 306 (0x132) starts c1 32.
+    mac_head = (0xA801).to_bytes(2, "little") + b"\x37\x34\x12\x78\x56\xcd\xab\x34\x12"
+    payload = bytes.fromhex("c1 32 34 12") + bytes(79)
+    iq, frame = _wp_frame(0xA801, mac_head[2:] + payload)
+    assert len(frame) == 96
+
+    direct = listen_sun.header(frame)
+    assert {"nwk", "aps", "transport_key", "key_source"}.isdisjoint(direct)
+    assert direct["frame_hex"] == frame[:-2].hex()
+
+    [(_, check, row)] = listen_802154.read(iq, 4_000_000, "ieee802154")
+    assert check == "IEEE 802.15.4 FCS"
+    assert {"nwk", "aps", "transport_key", "key_source"}.isdisjoint(row)
+    assert row["frame_hex"] == frame.hex()
+
+
 def test_802154_beacon_gts_descriptors_before_pending_addresses(tmp_path):
     import json
     import sqlite3

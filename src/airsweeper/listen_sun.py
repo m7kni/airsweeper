@@ -627,6 +627,20 @@ def _parse_zigbee_aps(
     return aps, None, True
 
 
+def _is_6lowpan(data: bytes) -> bool:
+    """Return whether a MAC payload starts with a recognised 6LoWPAN dispatch."""
+    if not data:
+        return False
+    dispatch = data[0]
+    if dispatch in (0x41, 0x42, 0x50, 0xF1):
+        return True
+    return (
+        0x60 <= dispatch <= 0xBF  # LOWPAN_IPHC (RFC 6282) and MESH
+        or 0xC0 <= dispatch <= 0xC7  # FRAG1
+        or 0xE0 <= dispatch <= 0xE7  # FRAGN
+    )
+
+
 def _parse_zigbee_nwk(
     data: bytes, dst_mode: int, src_mode: int
 ) -> tuple[dict | None, bytes | None, bool]:
@@ -868,7 +882,7 @@ def _read(data):
             _parse_beacon(data, pos, end, result)
         elif kind == 3:
             _parse_mac_command(data, pos, end, result, mac)
-        elif kind == 1:
+        elif kind == 1 and not _is_6lowpan(data[pos:end]):
             nwk, payload, protected = _parse_zigbee_nwk(data[pos:end], dst, src)
             if nwk is not None:
                 src64_hint = nwk.pop("_src64_bytes", None)

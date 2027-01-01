@@ -259,6 +259,23 @@ def test_knx_rf_clear_and_data_secure_frame_hex():
     assert not list(listen_meters.read(_noise(524288, 0.05), 524288, "knx-rf"))
 
 
+def test_sun_fsk_6lowpan_first_fragment_retains_frame_hex():
+    # RFC 4944 section 5.3 first fragment of a 306-byte IPv6 datagram: FRAG1
+    # dispatch 0xC1 with datagram_size 306 (0x132) starts c1 32.
+    mac = (
+        (0xA801).to_bytes(2, "little")
+        + b"\x37\x34\x12\x78\x56\xcd\xab\x34\x12"
+        + bytes.fromhex("c1 32 34 12")
+        + bytes(79)
+    )
+    assert len(mac) == 94
+    wave = srd_synth.zigbee_burst(np.random.default_rng(15), 35000, 0x904E, checked=True, mac=mac)
+    [(_, check, row)] = listen_meters.read(np.pad(wave, 8000), 800000, "zigbee-subghz")
+    assert check == "PSDU CRC-16/KERMIT"
+    assert {"nwk", "aps", "transport_key", "key_source"}.isdisjoint(row)
+    assert row["frame_hex"] == mac.hex()
+
+
 def test_sun_fsk_clear_and_secured_frame_hex():
     # Positive: unsecured 2015 data frame and legacy immediate ACK both retain frame_hex.
     unsecured = bytes.fromhex("41 aa 37 3412 0200 0600 803f") + b"INVENTED"
