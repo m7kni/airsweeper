@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from airsweeper import cli, listen_devices, listen_readers, telemetry
-from airsweeper.harvest import decode
+from airsweeper.harvest import decode, readers
 from airsweeper.packet_protocols import PacketProtocol, registration
 from airsweeper.viewer import fields
 from airsweeper.viewer.api import devices
@@ -36,6 +36,26 @@ def test_ax25_registration_matches_existing_entry_points(capsys):
     assert telemetry._decoder(mode, telemetry._DECODERS) == mode
     assert pilot.named_fields[mode] == fields.NAMED[mode]
     assert mode in pilot.ax25_modes and mode in devices._AX25 and mode in devices._PACKET_TYPES
+
+
+def test_ais_registration_reaches_listen_harvest_and_viewer(capsys):
+    assert cli.main(["listen", "modes"]) == 0
+    assert capsys.readouterr().out.split().count("ais") == 1, "AIS missing from listen modes"
+    assert readers.selection(False)["ais"] == ["ais", "packet-ais"]
+    assert listen_readers.PACKET_READERS["ais"] == "listen_ais"
+    assert "ais" not in listen_devices.DEVICES
+    assert decode.reader_version("packet-ais") == listen_readers.reader("ais").VERSION
+    assert telemetry._decoder("ais", telemetry._DECODERS) == "ais"
+    assert {"message_type", "mmsi", "callsign"} <= set(fields.NAMED["ais"])
+    assert "ais" in devices._PACKET_TYPES and "ais" not in devices._AX25
+
+
+def test_ais_harvest_inputs_are_scoped_to_the_reader():
+    paths = {"listen_ais.py", "detectors/hdlc.py"}
+    assert paths <= decode.reader_inputs("packet-ais", paths)
+    assert not paths & decode.reader_inputs("observe", paths)
+    assert decode.reader_minimum_rate("packet-ais", 48_000) >= 24_000
+    assert decode.reader_context("packet-ais").owns_overlap
 
 
 def test_discovery_advertises_only_available_declarations():
