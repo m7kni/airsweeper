@@ -1,5 +1,6 @@
 """Invented clear FLEX pages and a POCSAG near miss through the packet boundary."""
 
+import subprocess
 from datetime import UTC, datetime
 
 import numpy as np
@@ -9,6 +10,7 @@ from airsweeper import listen_paging
 from airsweeper.channel import Channel
 from airsweeper.harvest.events import packet_events, packets
 from airsweeper.listen_metadata import normalise
+from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Candidate, Span
 from airsweeper.sigmf import Meta
 from airsweeper.synth import paging
@@ -156,6 +158,40 @@ def test_flex_optional_tool_failure_keeps_native_pages(tmp_path, monkeypatch):
     broken.write_text("#!/bin/sh\nexit 1\n")
     broken.chmod(0o700)
     assert listen_paging.read(iq, RATE, "flex") == native
+
+
+@pytest.mark.parametrize("retain", [False, True])
+@pytest.mark.parametrize("failure", ["exit", "timeout"])
+def test_flex_saved_events_retry_selected_tool(tmp_path, monkeypatch, retain, failure):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
+    iq = _flex(0x78F3)
+    meta, channel = _capture(iq)
+    native = listen_paging.read(iq, RATE, "flex")
+    expected = packets(meta, channel, "packet-flex", retain)
+    assert len(expected[0]) == 3 and all(row["passed"] is True for _, row in expected[0])
+    tool = tmp_path / "multimon-ng"
+    tool.write_text("#!/bin/sh\nexit 1\n")
+    tool.chmod(0o700)
+
+    def fail(cmd, **kwargs):
+        assert kwargs["executable"] == str(tool)
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(cmd, 1)
+        raise subprocess.CalledProcessError(2, cmd)
+
+    with monkeypatch.context() as failing:
+        failing.setattr(subprocess, "run", fail)
+        assert listen_paging.read(iq, RATE, "flex") == native
+        with pytest.raises(ReaderError, match="multimon-ng failed to read the channel"):
+            packets(meta, channel, "packet-flex", retain)
+
+    def recover(cmd, **kwargs):
+        assert kwargs["executable"] == str(tool)
+        return subprocess.CompletedProcess(cmd, 0, b"")
+
+    monkeypatch.setattr(subprocess, "run", recover)
+    assert packets(meta, channel, "packet-flex", retain) == expected
 
 
 def _with_partials(iq, mode, retain=True):
