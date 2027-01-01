@@ -1123,8 +1123,11 @@ def publish_pair(staging: Path, work: Work, cut: dict) -> None:
 
     # A per-worker temporary folder can fit its budget while the shared
     # cache cannot. Recheck the combined limit under the publication lock.
-    names = [cut["name"] + suffix for suffix in (".sigmf-meta", ".sigmf-data.zst")]
+    name = checkpoint.plain_name(cut.get("name"))
+    names = [name + suffix for suffix in (".sigmf-meta", ".sigmf-data.zst")]
     folder = work.folder / "intervals"
+    if any((staging / "intervals" / n).is_symlink() for n in names):
+        raise ValueError("invalid retained file")
     with (work.folder / "intervals.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         used = sum(
@@ -1148,8 +1151,13 @@ def recogniser(name: str) -> bool:
 
 
 def publish(staging: Path, folder: Path, group: str, name: str) -> None:
+    if group not in {"audio", "intervals"}:
+        raise ValueError("invalid publication group")
+    name = checkpoint.plain_name(name)
     source = staging / group / name
     target = folder / group / name
+    if (folder / group).is_symlink() or source.is_symlink():
+        raise ValueError("invalid retained file")
     if target.suffix == ".png" and not checkpoint.valid(source, target.stem):
         raise ValueError("invalid staged picture")
     target.parent.mkdir(mode=0o700, exist_ok=True)
