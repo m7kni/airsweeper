@@ -495,6 +495,7 @@ OPERATIONS = {
         obj(
             jobs=arr(obj(**JOB_FIELDS, optional={"file": S, "cancellable": B})) | {"maxItems": 100},
             optional={
+                "available": B | {"description": "False if the viewer job store is not installed."},
                 "writable": B,
                 "actions": arr(
                     obj(id=UUID, kind=S, action=enum("pause", "resume", "retry"), version=S)
