@@ -10,6 +10,9 @@ from .decode import EXTRA, PACKETS, registry
 # A detector may name several types. Select content readers only for the type it named.
 BY_TYPE = {
     **{kind: ("packet-" + kind,) for kind in load() if "packet-" + kind in PACKETS},
+    # LMS6 and Meisei use their scan names above. Both iMet waveforms are named imet;
+    # the two readers check independently.
+    "imet": ("packet-imet4", "packet-imet54"),
     **{mode: ("metadata-" + mode,) for mode in ("dab", "gsm", "lte", "nr", "rds", "umts", "wfm")},
     **dict.fromkeys(
         ("sensor-alarm", "sensor-meter", "sensor-other"),

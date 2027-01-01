@@ -2478,7 +2478,9 @@ has one accepted result with the same events, times, frequencies and lengths.
 observations from the serial examiner or the read-only scan catalogue through
 the detector declarations and the harvest's channel registry. The type
 mapping in `harvest/readers.py` also selects content and measurement readers.
-Installed programs affect the preview notes only. The planner writes
+Offline sonde packet modes use the same checked IQ adapters as explicit `listen`,
+not the narrow or live device routes. Harvest summary runs keep counts, not reports
+or positions. Installed programs affect the preview notes only. The planner writes
 the same input that a hand-written plan supplies. Only `seed` installs it.
 
 [Deferred discovery](../operations.md#start-reading-before-all-scans-finish)

@@ -22,6 +22,7 @@ from airsweeper.listen import fragments, periodicity
 from airsweeper.listen.decoder import Decoder
 from airsweeper.listen_devices import DEVICES, PACKET_LEAD_DIVISOR, PACKET_LOOKAHEAD
 from airsweeper.listen_metadata import partial_event
+from airsweeper.listen_readers import OFFLINE_PACKET_RATES
 from airsweeper.model import Certainty, Evidence
 from airsweeper.picture_rules import AMATEUR_MEASURED, PNG, PPM, SATELLITE_VARIANTS
 from airsweeper.sigmf import Meta
@@ -454,7 +455,14 @@ def _packets(
 
     mode = decoder.removeprefix("packet-")
     counts = None
-    if mode in listen_fields.MEASUREMENT_READERS:
+    if (rate := OFFLINE_PACKET_RATES.get(mode)) is not None:
+        from airsweeper import listen_bundled
+
+        start = datetime.fromisoformat(meta.start) + timedelta(seconds=channel.times[0].start)
+        raw = listen_bundled.read(
+            channel.resampled(rate), rate, mode, start, channel.candidate.centre_hz
+        )
+    elif mode in listen_fields.MEASUREMENT_READERS:
         from scipy.signal import resample_poly
 
         target = 48000 if mode == "nav-ident" else channel.rate_hz

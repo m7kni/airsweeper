@@ -30,13 +30,14 @@ Run `airsweeper decoder-programs` inside an image to check the registered progra
 versions it knows.
 
 For local installs, **Built in** means no separate decoder program. Other rows name required
-helpers or explicitly marked alternatives. An explicit adapter does not replace the ordinary mode
-or join a harvest when you install it. If a required tool is missing, voice exports and explicit
-adapters can refuse to start; other reads can report a failed or retriable window. Harvest can
-also report unavailable readers. A missing tool is not evidence of silence. Radiosonde readers look on `PATH` first,
-then in the configured `AUTORX_DIR`. If the DATV preview step fails, the checked programme tables
-can still be saved. Satellite telemetry retries an empty 1200 baud USP result with a narrower
-setting in the same tool. It does not switch to another decoder.
+helpers or explicitly marked alternatives. Installing a tool does not replace the ordinary mode
+or change a saved plan. A missing tool can stop a selected adapter or leave a harvest read
+retryable. It is not evidence of silence. Radiosonde readers look on `PATH` first, then in the
+configured `AUTORX_DIR`. A scan names both iMet waveforms `imet`, so the planner lists both readers.
+Use `cluster-plan --reader` to keep only a known variant. The preview reports unavailable tools
+without changing the plan. If the DATV preview step fails, the checked programme tables can still
+be saved. Satellite telemetry retries an empty 1200 baud USP result with a narrower setting in the
+same tool. It does not switch to another decoder.
 
 `packet-meshcore` runs without `meshcore-phy`. If the worker can use the helper, record its verified
 version under `packet-meshcore` in the [release inventory](operations.md#check-the-two-releases).
@@ -342,12 +343,12 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | Digital Audio Broadcasting service count | `dab-cli` | None | External ensemble reader; no programme selected | `welle-cli` | No; supply missing tools | Service count only | Synthetic or stand-in; not an installed decoder check |
 | FreeDV RADE V2 modem | `freedv-rade` | None | Built-in input preparation; external modem; no speech or message checks | `rade_rx_iq` | No; supply missing tools | Valid modem output counts, no features or speech | Synthetic or stand-in; not an installed decoder check |
 | FT8 / FT4 via ft8_lib | `ft4-lib`, `ft8-lib` | None | Built-in USB audio and slot extraction; external synchronisation, correction and CRC | `decode_ft8` | No; supply missing tools | Checked slots; sync score is not signal-to-noise ratio | Synthetic or stand-in; not an installed decoder check |
-| IMET4 weather radiosonde (IQ adapter) | `imet4` | None | External IQ decoder and its frame checks | `imet4iq` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
-| IMET54 weather radiosonde (IQ adapter) | `imet54` | None | External IQ decoder and its frame checks | `imet54mod` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
+| IMET4 weather radiosonde (IQ adapter) | `imet4` | `packet-imet4` | External IQ decoder and its frame checks | `imet4iq` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
+| IMET54 weather radiosonde (IQ adapter) | `imet54` | `packet-imet54` | External IQ decoder and its frame checks | `imet54mod` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
 | Inmarsat SafetyNET headers (explicit sniffer) | `inmarsat-sniffer` | None | External demodulation; no checksum evidence in this output | `inmarsat-sniffer` | No; supply missing tools | Public service and priority measurements only | Synthetic or stand-in; not an installed decoder check |
 | Iridium broadcast (explicit sniffer) | `iridium-sniffer` | None | External burst extraction and parser with built-in signalling filters; no voice | `iridium-parser.py`, `python3`, `iridium-sniffer` | No; supply missing tools | Broadcast timing and signalling fields | Synthetic or stand-in; not an installed decoder check |
-| LMS6 weather radiosonde (IQ adapter) | `lms6` | None | External IQ decoder and its frame checks | `lms6Xmod` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
-| MEISEI weather radiosonde (IQ adapter) | `meisei` | None | External IQ decoder and its frame checks | `meisei100mod` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
+| LMS6 weather radiosonde (IQ adapter) | `lms6` | `packet-lms6` | External IQ decoder and its frame checks | `lms6Xmod` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
+| MEISEI weather radiosonde (IQ adapter) | `meisei` | `packet-meisei` | External IQ decoder and its frame checks | `meisei100mod` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
 | MeshCore with soft decisions | `meshcore-soft` | None | Built-in burst and symbol detection; external soft decisions; built-in payload CRC | `meshcore-phy` | Yes | Checked SF8 frame measurements | Synthetic through the image helper check |
 | Extended Radio Data System | `rds2` | None | Built-in FM multiplex extraction; external group decoder | `redsea` | No; supply missing tools | Group, stream, programme code and transfer size, not audio, text or files | Synthetic or stand-in; not an installed decoder check |
 

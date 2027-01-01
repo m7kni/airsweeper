@@ -34,7 +34,7 @@ from airsweeper.detectors.base import ChannelDetector, Context
 from airsweeper.detectors.broadcast import BroadcastFm, RdsChecks, Service
 from airsweeper.detectors.mains import MainsBurst
 from airsweeper.listen_devices import BEACON_CONTEXT, DEVICES
-from airsweeper.listen_readers import ReaderError
+from airsweeper.listen_readers import OFFLINE_PACKET_RATES, ReaderError
 from airsweeper.model import Certainty, Evidence
 from airsweeper.naming import check
 from airsweeper.picture_rules import SATELLITE_VARIANTS
@@ -237,6 +237,7 @@ _SCOPED_INPUTS = frozenset(
         "listen_amateur.py",
         "listen_announcement.py",
         "listen_aprs.py",
+        "listen_bundled.py",
         "listen_dgps.py",
         "listen_dme.py",
         "listen_dsc.py",
@@ -256,6 +257,7 @@ _SCOPED_INPUTS = frozenset(
         "listen_sensors.py",
         "listen_sgb.py",
         "listen_sigfox.py",
+        "listen_sonde_cli.py",
         "listen_squelch.py",
         "listen_srd.py",
         "listen_timebeacons.py",
@@ -367,6 +369,8 @@ def _scoped_inputs(name: str) -> set[str]:
         family = MODULES.get(name.removeprefix("packet-"))
         if family:
             files.append(package / f"{family}.py")
+        if name[7:] in OFFLINE_PACKET_RATES:
+            files.append(package / "listen_bundled.py")
         if name == "packet-inmarsat-aero-1200":
             files.append(package / "listen_aero.py")
         # Follow the active mode, not every import in a multi-mode reader.
@@ -717,8 +721,12 @@ def reader_minimum_rate(name: str, original_rate: int) -> int:
         return min(250_000, original_rate)
     if name == "dvbt-tps":
         return original_rate
-    if name.startswith("packet-") and name[7:] in BEACON_CONTEXT:
-        return DEVICES[name[7:]][1]
+    if name.startswith("packet-"):
+        mode = name[7:]
+        if mode in BEACON_CONTEXT:
+            return DEVICES[mode][1]
+        if mode in OFFLINE_PACKET_RATES:
+            return OFFLINE_PACKET_RATES[mode]
     return satellite.RATES.get(name[7:], 0)
 
 
@@ -1178,8 +1186,16 @@ def _scan(
             # Keep old plans valid. The sweep alone reports receiver images.
             if request.decoder == "widechirp":
                 continue
-            if request.decoder not in EXTRA and missing_programs(readers[request.decoder]):
-                job.outcome(request.decoder, 0, failed=True)
+            name = request.decoder
+            if (name not in EXTRA and missing_programs(readers[name])) or (
+                name.startswith("packet-")
+                and name[7:] in OFFLINE_PACKET_RATES
+                and any(
+                    decoder_programs.find(tool) is None
+                    for tool in decoder_programs.programs_for(name)
+                )
+            ):
+                job.outcome(name, 0, failed=True)
                 errors[request] = "MissingTool"
                 continue
             by_tune.setdefault(request.tuning, []).append(request)

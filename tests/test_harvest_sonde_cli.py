@@ -32,6 +32,7 @@ def tools(tmp_path, monkeypatch):
     folder.mkdir()
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     monkeypatch.setenv("AUTORX_DIR", str(folder))
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(tmp_path / "empty"))
     return folder
 
 
