@@ -158,16 +158,19 @@ def test_802154_rejects_security_private_and_bad_fcs():
     assert not list(read(iq[:-1300], 4_000_000, "ieee802154"))
 
 
+def _dect_burst(header, tail, *, corrupt=False, extended=False):
+    body = header << 40 | tail
+    check = _remainder(body << 16, 0x10589) ^ 1
+    bits = _bits(0xAAAAE98A, 32) + _bits(body, 48) + _bits(check ^ corrupt, 16)
+    if extended:
+        bits.extend([0, 1] * 160)
+    return gfsk(np.array(bits, np.uint8), 4, 4_608_000, 288_000, 0.5)
+
+
 def _dect_train(headers, *, corrupt=False, extended=False):
-    rate = 4_608_000
-    samples = np.zeros(rate // 25, np.complex64)
+    samples = np.zeros(4_608_000 // 25, np.complex64)
     for i, (header, tail) in enumerate(headers):
-        body = header << 40 | tail
-        check = _remainder(body << 16, 0x10589) ^ 1
-        bits = _bits(0xAAAAE98A, 32) + _bits(body, 48) + _bits(check ^ corrupt, 16)
-        if extended:
-            bits.extend([0, 1] * 160)
-        wave = gfsk(np.array(bits, np.uint8), 4, rate, 288_000, 0.5)
+        wave = _dect_burst(header, tail, corrupt=corrupt, extended=extended)
         start = 201 + i * 46_080
         samples[start : start + wave.size] = wave
     return samples
@@ -202,6 +205,37 @@ def test_dect_rejects_nonbroadcast_and_bad_crc():
         _dect_train(headers[:2]),
     ):
         assert not list(read(iq, 4_608_000, "dect"))
+
+
+@pytest.mark.parametrize("first_frame", [0, 8])
+def test_dect_keeps_interleaved_short_slots(first_frame):
+    read = import_module("airsweeper.listen_dect").read
+    rate, frame = 4_608_000, 46_080
+    # Two valid three-frame runs in different slots. The second placement
+    # crosses the 100 ms scan seam with its last frame on the far side.
+    start = first_frame * frame
+    expected = [
+        (start + n * frame + slot + drift * n, value + n)
+        for n in range(3)
+        for slot, drift, value in [(203, 2, 1000), (2 * 1920 + 209, -2, 2000)]
+    ]
+    rng = np.random.default_rng(11)
+    noise = rng.normal(size=(2, (first_frame + 4) * frame))
+    iq = (0.015 * (noise[0] + 1j * noise[1])).astype(np.complex64)
+    # Checked packets without a third consecutive frame must not borrow the
+    # timing proof from either of the established slots.
+    unproved = [(start + n * frame + 6 * 1920 + 211, 9000 + n) for n in (0, 1)]
+    for at, value in expected + unproved:
+        wave = _dect_burst(0x8E, 0x6F0F000000 | value)
+        iq[at : at + len(wave)] += wave
+    rows = list(read(iq, rate, "dect"))
+    assert [row for _, _, row in rows] == [
+        {"certainty": "measured", "multiframe_number": value} for _, value in expected
+    ], "Interleaved DECT slots must each be reported once in sample order"
+    assert all(check == "DECT A-field R-CRC" for _, check, _ in rows)
+    assert [delay * rate for delay, _, _ in rows] == pytest.approx(
+        [at for at, _ in expected], abs=4
+    )
 
 
 def _ermes_batch(errors=0, *, country=99):
