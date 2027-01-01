@@ -49,7 +49,16 @@ def _save(path: Path, folder: Path) -> list[tuple[str, float | None]]:
         ),
         start=2,
     ):
-        made.add("calls", "dmr", 30 * n, 0, seconds=1, file="marker.mp3", status="audio", **policy)
+        made.add(
+            "calls",
+            "dmr",
+            30 * n,
+            0,
+            seconds=1,
+            file=name if policy["encrypted"] is None else "marker.mp3",
+            status="audio",
+            **policy,
+        )
     made.add("calls", "dmr", 210, seconds=1, status="audio", encrypted=False, file="missing.mp3")
     with listen_store.run(path, {}, program="harvest") as (db, run):
 
@@ -77,7 +86,8 @@ def _save(path: Path, folder: Path) -> list[tuple[str, float | None]]:
         ]
         peaks = [peak for _, peak in saved]
         assert peaks[0] is not None and peaks[0] < -50 < peaks[1], peaks
-        assert peaks[2:] == [None] * 6
+        assert peaks[2] is None and peaks[3] == peaks[1]
+        assert peaks[4:] == [None] * 4
         return saved
 
 

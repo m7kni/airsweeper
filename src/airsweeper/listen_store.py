@@ -361,14 +361,14 @@ def _recording(db: sqlite3.Connection, r: dict) -> int:
 
 
 def _with_peak(row: dict, folder: Path) -> dict:
-    """Measure only the final, explicitly clear sound in a completed pass.
+    """Measure the final sound in a completed pass unless encryption was stated.
 
     Earlier fragments can be joined or withdrawn when the other readings arrive.
     Do not follow audio references in imported reports or older database rows.
     """
     name = row.get("file")
     if (
-        row.get("encrypted") is not False
+        row.get("encrypted") not in (False, None)
         or row.get("status") != "audio"
         or row.get("metadata_only")
         or row.get("protected")

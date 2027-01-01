@@ -1,6 +1,7 @@
 """Untimed DSD events through harvest and SQLite, using noise and file markers."""
 
 import json
+import subprocess
 import wave
 from pathlib import Path
 
@@ -100,7 +101,8 @@ def test_untimed_event(tmp_path, monkeypatch, mode, verdict):
     def encode(command, folder, seconds):
         with wave.open(command[command.index("-i") + 1], "rb") as raw:
             ticks.append(raw.getnframes())
-        (folder / command[-1]).write_bytes(b"marker")
+        # The completed pass measures its clear audio through FFmpeg, so encode real MP3.
+        subprocess.run(command, cwd=folder, stdin=subprocess.DEVNULL, check=True, timeout=30)
 
     monkeypatch.setattr(decoder, "run", markers)
     monkeypatch.setattr(listen, "run", encode)
@@ -154,6 +156,7 @@ def test_untimed_event(tmp_path, monkeypatch, mode, verdict):
             assert {json.loads(row[4])["time_basis"] for row in skips} == expected
             assert audio[1] == ("1" if ambiguous else "3")
             assert json.loads(audio[4])["encrypted"] is None
+            assert -120 < json.loads(audio[4])["audio_peak_dbfs"] < 0
             assert [f.bits[0] for f in frames.read(Path(audio[3]))] == (
                 [1] * 50 if ambiguous else []
             ) + [2] * 50

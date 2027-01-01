@@ -145,20 +145,21 @@ def speech(text: str) -> bool:
     return len(words) >= 3 and not _REPEAT.search(" ".join(words) + " ")
 
 
-def safe(row):
-    """Check the source as well as the text. A decoder may have kept a fix in its fields."""
+def _local_text(text: str) -> bool:
+    """Keep empty, self-test and repeated noise out without filtering local content away."""
+    if not 1 <= len(text) <= 4096 or not text.strip() or _TEST.search(text):
+        return False
+    words = re.findall(r"\w+", text.casefold())
+    return bool(words) and not _REPEAT.search(" ".join(words) + " ")
+
+
+def safe(row, *, local=False):
+    """Check the source and text, relaxing only disclosure filters for a local endpoint."""
     from airsweeper.viewer import content
 
     fields = row["fields"] or {}
     reading = row["field"] == "Transcript"
-    digital = False
-    if reading:
-        from airsweeper.listen.analogue import PROFILES
-
-        # The importer stores unknown encryption as false in the event column.
-        # Only analogue receivers have no digital privacy indication by design.
-        digital = row["name"] not in PROFILES
-    unknown = digital and fields.get("encrypted") is not False
+    unknown = False
     for level in (fields, fields.get("decoded"), fields.get("facts")):
         if not isinstance(level, dict):
             continue
@@ -167,19 +168,25 @@ def safe(row):
             level.get("encrypted")
             or level.get("protected")
             or privacy not in ("clear", "unknown", None)
-            or {"latitude", "longitude", "position", "position_format", "lat", "lon"} & level.keys()
+            or (
+                not local
+                and {"latitude", "longitude", "position", "position_format", "lat", "lon"}
+                & level.keys()
+            )
         ):
             return False
-        if reading and (
-            privacy != "clear" or (digital and level.get("encrypted", False) is not False)
-        ):
+        if reading and privacy != "clear":
             unknown = True
-    allowed = speech if reading else prose
+    allowed = _local_text if local else speech if reading else prose
     text = row["text"]
-    return allowed(text) and (not unknown or _legible(text)) and content.words(row, text) == text
+    return (
+        allowed(text)
+        and (local or not unknown or _legible(text))
+        and content.words(row, text) == text
+    )
 
 
-def source(speech, *, by_recording=False):
+def source(speech, *, by_recording=False, local=False):
     """SQL shared by the loader, the estimate, the pre-send check and retrieval."""
     from airsweeper.viewer import content
 
@@ -205,11 +212,13 @@ def source(speech, *, by_recording=False):
         rows = """radio.document d CROSS JOIN LATERAL (SELECT * FROM radio.event
                 WHERE id=d.event_id AND kind IN ('message','call') OFFSET 0) e
             JOIN radio.recording r ON r.id=e.recording_id"""
+    positions = (
+        "" if local else "AND NOT EXISTS(SELECT FROM radio.position o WHERE o.event_id=e.id)"
+    )
     return f"""FROM {rows} JOIN radio.protocol p ON p.id=e.protocol_id
         LEFT JOIN radio.call c ON c.event_id=e.id CROSS JOIN LATERAL ({texts}) a
         CROSS JOIN LATERAL (SELECT sha256(convert_to(a.text,'UTF8')) AS digest) h
-        WHERE NOT {content.ENCRYPTED} AND NOT EXISTS(SELECT FROM radio.position o WHERE o.event_id=e.id)
-        AND length(a.text) <= 4096"""
+        WHERE NOT {content.ENCRYPTED} {positions} AND length(a.text) <= 4096"""
 
 
 def tokens(text, encoding="cl100k_base"):
@@ -357,8 +366,8 @@ def _policy(pg, settings, revision=None):
 _COLUMNS = "e.id,a.text,a.field,p.name,e.fields,r.path,c.mp3,h.digest"
 
 
-def _passages(speech, allowed):
-    sql = source(speech)
+def _passages(speech, allowed, *, local=False):
+    sql = source(speech, local=local)
     params = []
     if allowed is not None:
         sql += " AND p.name=ANY(%s::text[])"
@@ -366,15 +375,19 @@ def _passages(speech, allowed):
     return sql, params
 
 
-def _eligible(pg, rows, sql, params, *, include_speech):
+def _eligible(pg, rows, sql, params, *, include_speech, local=False):
     """Find one safe source per digest. A different event can carry different private fields."""
     from psycopg.rows import dict_row
 
     retry = set()
     for row in rows:
-        if safe(row):
+        if safe(row, local=local):
             yield row
-        elif row["copies"] > 1 and (prose(row["text"]) or (include_speech and speech(row["text"]))):
+        elif row["copies"] > 1 and (
+            (local and _local_text(row["text"]))
+            or prose(row["text"])
+            or (include_speech and speech(row["text"]))
+        ):
             retry.add(row["digest"])
     if not retry:
         return
@@ -388,18 +401,18 @@ def _eligible(pg, rows, sql, params, *, include_speech):
             (*params, list(retry)),
         )
         for row in copies:
-            if row["digest"] in retry and safe(row):
+            if row["digest"] in retry and safe(row, local=local):
                 retry.remove(row["digest"])
                 yield row
                 if not retry:
                     break
 
 
-def _live(pg, speech, allowed, passages):
+def _live(pg, speech, allowed, passages, *, local=False):
     """Re-read only the requested event and digest pairs, even for multi-model calls."""
     from psycopg.rows import dict_row
 
-    sql, params = _passages(speech, allowed)
+    sql, params = _passages(speech, allowed, local=local)
     with pg.cursor(row_factory=dict_row) as cur:
         cur.execute(
             f"""SELECT DISTINCT ON (e.id,h.digest) {_COLUMNS}
@@ -407,7 +420,9 @@ def _live(pg, speech, allowed, passages):
             AND (e.id,h.digest) IN (SELECT * FROM unnest(%s::bigint[],%s::bytea[]))""".encode(),
             (*params, list(passages.values()), list(passages.values()), list(passages)),
         )
-        return {(r["id"], r["digest"]): (r["text"], r["field"]) for r in cur if safe(r)}
+        return {
+            (r["id"], r["digest"]): (r["text"], r["field"]) for r in cur if safe(r, local=local)
+        }
 
 
 def _retry_keys(attempt):
@@ -455,7 +470,7 @@ def send(pg, settings, passages, *, query=None, revision=None):
         if query is not None:
             asked = {hashlib.sha256(query.encode()).digest(): (query, "Query")}
         else:
-            live = _live(pg, speech, allowed, passages)
+            live = _live(pg, speech, allowed, passages, local=not rate)
             asked = {d: live[e, d] for d, e in passages.items() if (e, d) in live}
             if len(asked) != len(passages):
                 raise Refused("The source changed. Check coverage again.")
@@ -533,7 +548,7 @@ def embed(pg, settings, execute):
 
     rate = validate(settings)
     speech, allowed, _ = _policy(pg, settings)
-    sources, params = _passages(speech, allowed)
+    sources, params = _passages(speech, allowed, local=not rate)
     # PostgreSQL holds the result across the separate commits for each send.
     # Prefer a confirmed clear source when different events carry the same text.
     # Discard both successful and uncertain sends before fetching.
@@ -552,7 +567,9 @@ def embed(pg, settings, execute):
         while rows := cur.fetchmany(64):
             with activity("embed") as totals:
                 candidates = {}
-                for row in _eligible(pg, rows, sources, params, include_speech=speech):
+                for row in _eligible(
+                    pg, rows, sources, params, include_speech=speech, local=not rate
+                ):
                     candidates[row["digest"]] = row["id"]
                     count += count_tokens(
                         row["text"], rate, settings.get("encoding", "cl100k_base")
