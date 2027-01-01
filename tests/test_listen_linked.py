@@ -1,6 +1,7 @@
 """Listen reads files that the recorder cut from one reception as one stream."""
 
 import json
+import os
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -151,6 +152,37 @@ def test_loose_reports_follow_a_growing_stream(tmp_path: Path) -> None:
         _files(tmp_path / "recordings", iq[: size * RATE], 3)
         assert cli.main(args) == 0
         assert len((out / "positions.jsonl").read_text().splitlines()) == expected
+
+
+@pytest.mark.parametrize("database", [True, False])
+def test_a_moving_stream_keeps_old_results_and_counts_none_twice(
+    tmp_path: Path, database: bool
+) -> None:
+    """The recorder deletes the oldest file while it adds the next."""
+    position = b"!0000.00N/00000.00E-"
+    iq = _reception(9, {1: position, 3: position, 4.5: position, 7: position})
+    folder, out = tmp_path / "recordings", tmp_path / "private"
+    args = ["listen", "440", "--data", str(tmp_path), "--out", str(out), "--mode", "aprs"]
+    if database:
+        args += ["--database", str(out / "listen.db"), "--save-data"]
+
+    def count() -> int:
+        assert cli.main(args) == 0
+        if not database:
+            return len((out / "positions.jsonl").read_text().splitlines())
+        with closing(sqlite3.connect(out / "listen.db")) as db:
+            return db.execute("SELECT count(*) FROM positions").fetchone()[0]
+
+    _files(folder, iq[: 6 * RATE], 3)
+    assert count() == 3
+    times = {path: path.stat() for path in folder.iterdir()}
+    _files(folder, iq, 3)
+    for path, info in times.items():
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    for path in folder.glob("part0*"):
+        path.rename(tmp_path / path.name)
+    assert count() == 4
+    assert count() == 4
 
 
 def test_loose_reports_from_before_streams_are_replaced(tmp_path: Path) -> None:

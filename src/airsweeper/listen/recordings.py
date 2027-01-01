@@ -287,16 +287,20 @@ def _streams(
     wanted: Callable[[Cut], list[int]],
     channel_rate: int | None,
     unreadable: set[Cut] | None,
+    held: Callable[[Sequence[Cut]], dict[Cut, object]] | None,
 ) -> Iterator[tuple[Cut, list[int]]]:
     """Join files that the recorder cut from one reception and that serve the same channels.
 
     channel_rate is what the reader holds in memory: 0 for the whole band, None to keep files apart.
+    held can mark files that must not be joined to files with another mark.
     """
     ordered = list(cuts)
     following: dict[str, list[Cut]] = {}
     for cut in ordered:
         if cut.follows and channel_rate is not None:
             following.setdefault(cut.follows, []).append(cut)
+
+    marks = held(ordered) if held and following else {}
 
     def after(cut: Cut) -> Cut | None:
         found = following.get(cut.name, []) if cut.name else []
@@ -308,6 +312,7 @@ def _streams(
         if (
             cut.stop is None
             or new.stop is None
+            or marks.get(new) != marks.get(cut)
             or (new.rate, new.centre, new.width, new.receiver)
             != (cut.rate, cut.centre, cut.width, cut.receiver)
         ):
@@ -351,10 +356,11 @@ def find(
     minimum_width: int = 0,
     whole_band: bool = False,
     channel_rate: int | None = None,
+    held: Callable[[Sequence[Cut]], dict[Cut, object]] | None = None,
 ) -> Iterator[tuple[Cut, list[int]]]:
     """Prefer narrow channels, or select all of a cut by any overlapping anchor.
 
-    Give channel_rate to read linked recordings as one stream.
+    Give channel_rate to read linked recordings as one stream, except across a change in held.
     """
     folder.root.mkdir(parents=True, exist_ok=True)
     roots = ([folder.recordings] if folder.recordings.exists() else []) + list(paths)
@@ -398,6 +404,7 @@ def find(
             lambda cut: [cut.centre] if any(cut.covers(hz) for hz in channels) else [],
             channel_rate,
             unreadable,
+            held,
         )
         return
     covered: dict[int, dict[int, list[tuple[datetime, datetime]]]] = {}
@@ -427,6 +434,7 @@ def find(
         uncovered,
         channel_rate,
         unreadable,
+        held,
     ):
         yield stream, wanted
         # Only a readable narrow cut can replace the wider recording.

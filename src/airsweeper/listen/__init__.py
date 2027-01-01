@@ -1309,6 +1309,18 @@ def listen(
             key = streams.get(files[0], "")
             return completed(key) and set(files) < set(batches[key].files)
 
+        def held(cuts: Sequence[Cut]) -> dict[Cut, object]:
+            """Keep such files apart from new ones, or the stream would count their results twice."""
+            marks: dict[Cut, list[str]] = {cut: [] for cut in cuts}
+            for hz in sorted(set(frequencies)):
+                names = {cut: _window(cut, hz, mode, codec) for cut in cuts}
+                present = set(names.values())
+                for cut, name in names.items():
+                    key = streams.get(name, "")
+                    gone = completed(key) and not present.issuperset(batches[key].files)
+                    marks[cut].append(key if gone else "")
+            return dict(marks)
+
         def fault(key: str, batch: Batch | None = None) -> None:
             # An unreadable folder has neither a frequency nor a time, so its
             # failure belongs in the checkpoint, never in the calls table.
@@ -1369,6 +1381,7 @@ def listen(
             before,
             report=header,
             unreadable=unreadable,
+            held=held,
             required_width=analogue.PROFILES["broadcast-fm"][0]
             if mode in ("broadcast-fm", "rds")
             else 0,
