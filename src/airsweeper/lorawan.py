@@ -1,9 +1,9 @@
 """LoRaWAN TS001-1.0.4 (sections 4.2, 4.3, 6.2.4) and 1.1 (section 6.2.4) public fields.
 
-Clear PHY-checked frames (join/rejoin requests and empty or 1.0.4 FOpts-only
-data frames) keep their bytes in ``frame_hex``. Frames carrying encrypted
-FRMPayload, ambiguous FOpts, Join-Accept or unchecked downlinks emit no
-``frame_hex``.
+Clear PHY-checked frames (join/rejoin requests and empty or valid 1.0.4
+FOpts-only data frames) keep their bytes in ``frame_hex``. Frames carrying
+encrypted FRMPayload, ambiguous or invalid FOpts, Join-Accept or unchecked
+downlinks emit no ``frame_hex``.
 """
 
 # TS001-1.0.4 core MAC commands: name and parameter length for uplink, then downlink.
@@ -79,11 +79,15 @@ def public(data: bytes, *, checked: bool = True, mac_version: str | None = None)
                 {"scheme": "lorawan", "value": str(address), "role": "sender" if up else "receiver"}
             ],
         )
-        if mac_version == "1.0.4" and port > 8 and (commands := _fopts(data[8:port], up)):
-            item["fopts"] = commands
+        commands = None
+        if mac_version == "1.0.4" and port > 8:
+            commands = _fopts(data[8:port], up)
+            if commands is not None:
+                item["fopts"] = commands
         # FRMPayload (port < end) is always encrypted (TS001 section 4.3.3).
-        # FOpts (port > 8) are encrypted in LoRaWAN 1.1 and clear in 1.0.4.
-        if port == end and (port == 8 or mac_version == "1.0.4"):
+        # FOpts (port > 8) are encrypted in LoRaWAN 1.1 and clear in 1.0.4;
+        # retain frame_hex only when the clear FOpts bytes are valid MAC commands.
+        if port == end and (port == 8 or commands is not None):
             item["frame_hex"] = data.hex()
     if port < end:
         item["port"] = data[port]

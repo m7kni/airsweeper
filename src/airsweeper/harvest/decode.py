@@ -495,7 +495,12 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-si443x": ("growatt_link.py", "data/packets/si443x.toml"),
         "packet-wmbus": ("listen_knx.py",),
         "packet-knx-rf": ("listen_knx.py",),
-        "packet-zigbee-subghz": ("listen_sun.py",),
+        "packet-zigbee-subghz": (
+            "listen_sun.py",
+            "lora_body.py",
+            "detectors/lora.py",
+            "listen_aprs.py",
+        ),
         "packet-telemetry-crc8": ("data/packets/telemetry-crc8.toml",),
         "packet-wize-ld1200": ("detectors/telemetry.py",),
         "telemetry-4fsk": ("detectors/telemetry.py",),
@@ -527,7 +532,13 @@ def _scoped_inputs(name: str) -> set[str]:
     files.extend(package / path for path in by_reader.get(name, ()))
     # Shared DSP used by both packet readers and channel detectors.
     helpers = {
-        "listen_802154.py": ("framing.py", "listen_sun.py"),
+        "listen_802154.py": (
+            "framing.py",
+            "listen_sun.py",
+            "lora_body.py",
+            "detectors/lora.py",
+            "listen_aprs.py",
+        ),
         "listen_dect.py": ("framing.py",),
         "listen_meters.py": ("listen_srd.py",),
         "listen_mesh.py": ("lora_body.py", "detectors/lora.py"),
