@@ -21,16 +21,22 @@ from airsweeper.viewer.paging import stamp
 
 
 async def tags(request: Request) -> JSONResponse:
-    """List tags by name with the number of distinct items carrying each one."""
+    """List tags by name, or give the palette a bounded names-only list."""
+    names_only = request.query_params.get("names") == "1"
     async with (
         tables(request.app.state.db.read()) as conn,
         conn.cursor(row_factory=dict_row) as rows,
     ):
-        await rows.execute(
-            """SELECT t.id::text AS id,t.name,count(DISTINCT d.item) AS items FROM viewer.tag t
-            LEFT JOIN viewer.edit d ON d.kind='tag' AND d.subject=t.id::text
-            GROUP BY t.id ORDER BY lower(t.name),t.id"""
-        )
+        if names_only:
+            await rows.execute(
+                "SELECT id::text AS id,name FROM viewer.tag ORDER BY lower(name),id LIMIT 50"
+            )
+        else:
+            await rows.execute(
+                """SELECT t.id::text AS id,t.name,count(DISTINCT d.item) AS items FROM viewer.tag t
+                LEFT JOIN viewer.edit d ON d.kind='tag' AND d.subject=t.id::text
+                GROUP BY t.id ORDER BY lower(t.name),t.id"""
+            )
         return JSONResponse(
             {"tags": await rows.fetchall(), "writable": bool(request.app.state.settings.edit_dsn)}
         )

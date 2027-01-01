@@ -1,15 +1,57 @@
+import tag from "../actions/tag.js";
 import { link } from "../core/address.js";
-import { get } from "../core/api.js";
+import { get, send } from "../core/api.js";
 import { collectionLink, entryLink, evidence, evidenceFields, library, listen, nameField, saveBook, stopSound } from "../core/collections.js";
 import { confirm, edit, inform } from "../core/dialog.js";
 import { h } from "../core/dom.js";
-import { itemLink } from "../core/editing.js";
+import { itemLink, publicItem } from "../core/editing.js";
 import { count, mhz } from "../core/format.js";
-import { anchor, badge, button, field, note, tabs } from "../core/parts.js";
+import { anchor, badge, button, check, field, note, tabs } from "../core/parts.js";
+import { playAllButton } from "../core/player-scan.js";
 import { full } from "../core/time.js";
 import { toast } from "../core/toast.js";
 
 const small = { cls: "small" };
+const itemId = (item) => item.entry || `${item.recording.replaceAll("-", "")}:${item.key}`;
+const endpoint = (id) => `/collections/${encodeURIComponent(id)}`;
+
+async function withHealth(book, signal) {
+  // Labels already establish that a direct link is current. Ask only about missing pairs.
+  const pending = book.writable ? book.items.flatMap((item, i) => item.entry || book.records[i]
+    ? [] : [[i, publicItem(item)]]) : [];
+  const health = [];
+  for (let start = 0; start < pending.length && !signal.aborted; start += 200) {
+    const batch = pending.slice(start, start + 200);
+    try {
+      const { items } = await send("POST", "/items/resolve", { items: batch.map(([, item]) => item) });
+      batch.forEach(([i], j) => { health[i] = items[j]; });
+    } catch (error) {
+      return { ...book, health, healthError: error.message };
+    }
+  }
+  return { ...book, health };
+}
+
+function linkHealth(book, i) {
+  const result = book.health[i];
+  if (!result || result.status === "current") return null;
+  if (result.status === "gone") return badge("Link missing", { tone: "bad" });
+  if (result.status === "ambiguous") return badge("More than one possible match", { tone: "bad" });
+  if (result.status !== "moved") return null;
+  const moved = publicItem(result);
+  const already = book.items.some((other, j) => i !== j && itemId(other) === itemId(moved));
+  return h("div", { class: "acts" }, badge("Item moved"),
+    anchor("Inspect new link", itemLink(moved), small),
+    book.writable && (already ? note("The new link is already in this collection.") : button("Repair link", async ({ currentTarget }) => {
+      currentTarget.disabled = true;
+      try {
+        await saveBook({ ...book, items: book.items.with(i, { ...book.items[i], ...moved }) });
+      } catch (error) {
+        toast(error.message);
+        currentTarget.disabled = false;
+      }
+    }, small)));
+}
 const newBook = (ctx) => edit({
   title: "New collection", body: nameField(""), save: "Create",
   onSave: async ({ name }) => ctx.go(collectionLink(await saveBook({ name, items: [] }))),
@@ -72,7 +114,7 @@ function controls(book, i) {
     button("Remove", remove, { cls: "link small" }));
 }
 
-function member(book, item, i) {
+function member(book, item, i, pick) {
   const row = book.records[i];
   const state = item.verified === null ? "No verdict" : item.verified ? "Verified" : "Unverified";
   const name = !row ? "Item no longer available" : item.entry ? row.personal?.name || row.name
@@ -93,10 +135,12 @@ function member(book, item, i) {
       }
     },
   } : {};
-  return h("li", { class: "card", "data-key": item.entry || item.key + item.recording, draggable: String(book.writable), on },
+  return h("li", { class: "card", "data-key": itemId(item), draggable: String(book.writable), on },
     h("div", { class: "acts" }, h("strong", { class: "quiet num" }, i + 1),
+      book.writable && check(`Select item ${i + 1}`, { on: { change: ({ target }) => pick(i, target.checked) } }),
       h("h3", {}, row ? anchor(name, href, { cls: "" }) : name),
       badge(state, { tone: item.verified ? "good" : "" })),
+    linkHealth(book, i),
     row?.description && h("p", { class: "original" }, row.description),
     item.evidence && h("p", { class: "note-box" }, item.evidence),
     row?.personal?.note && h("p", {}, row.personal.note),
@@ -105,6 +149,54 @@ function member(book, item, i) {
       : anchor("Review original", href, { cls: "btn link small" })),
     audio && listen(`/api/v1/catalogue/files/${audio}`, name),
     book.writable && controls(book, i));
+}
+
+function bulk(book, indices) {
+  const selected = new Set();
+  const status = h("span", { role: "status", class: "quiet" });
+  const apply = (items) => saveBook({ ...book, items });
+  const verify = button("Verify selected", async () => {
+    verify.disabled = true;
+    try {
+      await apply(book.items.map((item, i) => selected.has(i) ? { ...item, verified: true } : item));
+    } catch (error) { toast(error.message); draw(); }
+  }, small);
+  const remove = button("Remove selected", () => confirm({ title: "Remove the selected items?", action: "Remove",
+    text: "The originals will stay where they are. You can undo this in History.",
+    onConfirm: () => apply(book.items.filter((_, i) => !selected.has(i))) }), small);
+  const taggable = () => [...selected].filter((i) => !book.items[i].entry && book.records[i]);
+  const tagItems = button("Tag selected", () => tag.run({ items: taggable().map((i) => book.items[i]), address: { filters: {} } }), small);
+  const all = check("Select all shown", { on: { change: ({ target }) => {
+    for (const box of rows.querySelectorAll('input[type="checkbox"]')) box.checked = target.checked;
+    selected.clear();
+    if (target.checked) indices.forEach((i) => selected.add(i));
+    draw();
+  } } });
+  const selectAll = all.querySelector("input");
+  function draw() {
+    status.textContent = `${count(selected.size)} selected`;
+    verify.disabled = remove.disabled = !selected.size;
+    tagItems.disabled = !taggable().length;
+    selectAll.checked = selected.size === indices.length;
+    selectAll.indeterminate = !!selected.size && !selectAll.checked;
+  }
+  const rows = h("ol", {}, indices.map((i) => member(book, book.items[i], i, (index, checked) => {
+    if (checked) selected.add(index);
+    else selected.delete(index);
+    draw();
+  })));
+  draw();
+  return [h("div", { class: "acts" }, all, verify, tagItems, remove, status), rows];
+}
+
+function sortBook(book) {
+  edit({ title: "Sort collection", body: field("New order", { name: "order", options: [["time", "Newest first"], ["frequency", "Lowest frequency first"]] }),
+    save: "Save order", onSave: ({ order }) => {
+      const value = (i) => order === "time" ? -Date.parse(book.records[i]?.t) : book.records[i]?.hz;
+      const items = book.items.map((item, i) => [item, value(i)]).sort(([, a], [, b]) =>
+        (Number.isFinite(a) ? a : Infinity) - (Number.isFinite(b) ? b : Infinity)).map(([item]) => item);
+      return saveBook({ ...book, items });
+    } });
 }
 
 function detail(ctx, book) {
@@ -124,18 +216,26 @@ function detail(ctx, book) {
     ["All", undefined, () => true],
     ["Verified", "verified", (item) => item.verified === true],
     ["Unverified", "unverified", (item) => item.verified === false],
+    ["No verdict", "no-verdict", (item) => item.verified === null],
     ["Needs a match", "unlinked", (item, i) => item.entry && (book.records[i]?.missing?.length || book.records[i]?.examples?.some((_, n) => !book.records[i].personal?.links?.[n]))],
   ];
   const current = views.find(([, tab]) => tab === ctx.tab) || views[0];
-  const rows = book.items.map((item, i) => current[2](item, i) && member(book, item, i)).filter(Boolean);
+  const indices = book.items.flatMap((item, i) => current[2](item, i) ? [i] : []);
+  const calls = indices.filter((i) => book.records[i]?.audio).map((i) => publicItem(book.items[i]));
+  const play = playAllButton(async (offset = 0) => ({ calls: calls.slice(offset, offset + 50),
+    after: offset + 50 < calls.length ? offset + 50 : null }), ctx.signal, !calls.length);
+  play.setAttribute("aria-label", "Play all calls");
   return h("section", { class: "collection" },
     h("div", { class: "head" }, h("h2", {}, book.name),
       h("div", { class: "acts" }, book.writable && button("Rename", rename, small), button("Share link", () => share(book), small),
+        book.writable && book.items.length > 1 && button("Sort collection", () => sortBook(book), small), play,
         [["JSON", "json"], ["Markdown", "md"], ["ZIP", "zip"]].map(([label, format]) =>
           anchor(`Export ${label}`, `/api/v1/collections/${book.id}/export?format=${format}`, { cls: "btn small", icon: "down" })))),
     tabs("Show receptions", views.map((view) =>
       [`${view[0]} (${book.items.filter(view[2]).length})`, collectionLink(book.id, view[1]), view === current])),
-    rows.length ? h("ol", {}, rows) : note(book.items.length ? "No items in this view." : "This collection is empty."),
+    book.healthError && note("Link health could not be checked. ", book.healthError),
+    indices.length ? (book.writable ? bulk(book, indices) : h("ol", {}, indices.map((i) => member(book, book.items[i], i))))
+      : note(book.items.length ? "No items in this view." : "This collection is empty."),
     h("div", { class: "acts" }, anchor("Find items in Search", link("search")),
       book.writable && button("Delete collection", remove, { cls: "small" })));
 }
@@ -146,7 +246,7 @@ export default {
     const id = ctx.filters.id?.[0];
     library(view, ctx, "Keep items in order with the evidence for each one.",
       id && anchor("All collections", link("collections")),
-      (signal) => get(id ? `/collections/${encodeURIComponent(id)}` : "/collections", {}, signal),
+      async (signal) => id ? withHealth(await get(endpoint(id), {}, signal), signal) : get("/collections", {}, signal),
       (data) => id ? detail(ctx, data) : index(ctx, data));
   },
   resume: (view) => view.refresh(),
