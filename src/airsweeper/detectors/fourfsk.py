@@ -733,9 +733,12 @@ def _dmr_as(symbols: Symbols, role: str, hits: list[Hit], sign: int) -> DmrReadi
                     data_ends += 1
                 elif end[0] in (0, 3) and _is_private(end) is not None:
                     voice += 1
-        elif _dmr_csbk_passes(rows) or marked is not None:
+        elif _dmr_csbk_passes(rows):
             checked += 1
             controls[int(number(info[2:8])), int(number(info[8:16]))] += 1
+        elif marked is not None:
+            # A zero-error RAS mark proves the block arrived whole, not which access word checked it.
+            checked += 1
     known = [value for values in private.values() for value in values if value is not None]
     private_by_slot = {
         slot: any(value for value in values if value is not None)

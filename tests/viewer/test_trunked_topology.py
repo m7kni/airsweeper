@@ -223,7 +223,7 @@ def test_decoded_weak_protection_is_visible_while_unknown_key_is_withheld(world:
     })  # fmt: skip
     made.heard("dmr", 2, decoded={
         "type": "CSBK", "protected": True, "encrypted": True,
-        "frame_hex": "00112233445566778899aabb",
+        "algorithm": "RC4", "key_id": 1,
     })  # fmt: skip
     trunked.install(world.pg, world.folder, made, replica=True)
     catch_up(world)
@@ -241,4 +241,4 @@ def test_decoded_weak_protection_is_visible_while_unknown_key_is_withheld(world:
     assert weak["encrypted"] is False
     assert "99100c07165555000000c30b" in str(weak) and "obfuscated" in str(weak)
     assert strong["encrypted"] is True
-    assert "00112233445566778899aabb" not in str(strong)
+    assert "frame_hex" not in str(strong)
