@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, errors
 from psycopg.types.json import Jsonb
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -13,12 +13,14 @@ from starlette.routing import Route
 from airsweeper.viewer import content, files, paging, receptions
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.api.search import _filter
-from airsweeper.viewer.api.summary import _name, _open, _public
+from airsweeper.viewer.api.summary import _name, _open, _public, _zone
 from airsweeper.viewer.edits import items, store
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.query import Filter, match, search, walk
 
 _MOST = 50
+_OVERVIEW_SECONDS = 2.0
+_COUNT_SECONDS = 0.25
 _MISSING = "You no longer follow this."
 _STALE = "This list changed. Refresh it before marking it as seen."
 # Editing tags or finishing an index pass can change the matching set below
@@ -29,13 +31,16 @@ _FITS = """SELECT e.id,e.event_key AS key,r.uid AS recording,e.kind,e.t
     FROM {source} e JOIN recording r ON r.id=e.recording_id WHERE {where}"""
 # A match in ANY copy counts. Queue the preferred one, but remember that the
 # owner has seen the transmission even when a better copy arrives later.
-# Apply the conversation's sound policy before the cap, not to the totals.
-# The player still checks the file itself at playback.
-_REPORT = """WITH fits AS MATERIALIZED ({fits}), copies AS MATERIALIZED ({links}),
+_UNITS = """WITH fits AS MATERIALIZED ({fits}), copies AS MATERIALIZED ({links}),
     units AS (SELECT coalesce(x.peer,f.id) AS id,bool_or(s.key IS NOT NULL) AS seen
         FROM fits f LEFT JOIN copies x ON x.call=f.id AND x.preferred AND NOT x.separate
         LEFT JOIN viewer.follow_seen s ON s.follow=%(follow)s AND s.key=f.key AND s.recording=f.recording
-        GROUP BY 1),
+        GROUP BY 1)"""
+# Apply the conversation's sound policy before the cap, not to the totals.
+# The player still checks the file itself at playback.
+_REPORT = (
+    _UNITS
+    + """,
     heard AS MATERIALIZED (SELECT u.id,u.seen,e.kind,e.t,e.event_key AS key,r.uid AS recording,
             coalesce(e.t<%(marked)s::timestamptz,false) AS late
         FROM units u CROSS JOIN LATERAL (SELECT * FROM event WHERE id=u.id OFFSET 0) e
@@ -48,21 +53,24 @@ _REPORT = """WITH fits AS MATERIALIZED ({fits}), copies AS MATERIALIZED ({links}
     speakers AS (SELECT p.scheme,p.value FROM heard h JOIN event_party a ON a.event_id=h.id
         JOIN party p ON p.id=a.party_id WHERE a.role IN ('sender','source','device')
         GROUP BY 1,2 HAVING NOT bool_or(h.seen) AND bool_or(NOT h.late)),
-    days AS (SELECT t::date AS day,count(*) AS n FROM heard
-        WHERE t::date BETWEEN current_date-6 AND current_date GROUP BY 1)
+    calendar AS (SELECT (now() AT TIME ZONE %(zone)s)::date AS today),
+    days AS (SELECT (t AT TIME ZONE %(zone)s)::date AS day,count(*) AS n FROM heard,calendar
+        WHERE t >= ((today-6)::timestamp AT TIME ZONE %(zone)s)
+            AND t < ((today+1)::timestamp AT TIME ZONE %(zone)s) GROUP BY 1)
     SELECT ({check}),count(*) FILTER (WHERE NOT seen AND NOT late),
         count(*) FILTER (WHERE NOT seen AND NOT late AND kind='call'),
         count(*) FILTER (WHERE NOT seen AND late),max(t),
         (SELECT count(*) FROM speakers),
         ARRAY(SELECT jsonb_build_object('scheme',scheme,'value',value) FROM speakers ORDER BY scheme,value LIMIT 12),
-        ARRAY(SELECT jsonb_build_object('date',current_date-i,'count',coalesce(n,0))
-            FROM generate_series(6,0,-1) i LEFT JOIN days ON day=current_date-i ORDER BY i DESC),
+        ARRAY(SELECT jsonb_build_object('date',today-i,'count',coalesce(n,0))
+            FROM calendar CROSS JOIN generate_series(6,0,-1) i LEFT JOIN days ON day=today-i ORDER BY i DESC),
         count(*) FILTER (WHERE NOT seen AND kind='call'),(SELECT count(*) FROM audible),
         ARRAY(SELECT jsonb_build_object('key',key,'rec',replace(recording::text,'-',''))
             FROM audible ORDER BY t DESC,key,recording LIMIT 100 OFFSET %(queue_offset)s),
         ARRAY(SELECT jsonb_build_object('key',key,'rec',replace(recording::text,'-',''),
             'kind',kind,'t',t,'late',late) FROM heard WHERE NOT seen ORDER BY t DESC,key,recording LIMIT 20)
     FROM heard"""
+)
 
 
 async def _fits(conn: AsyncConnection, found: match.Match) -> str:
@@ -70,16 +78,47 @@ async def _fits(conn: AsyncConnection, found: match.Match) -> str:
     return _FITS.format(source=source, where=found.where)
 
 
+async def _units(conn: AsyncConnection, found: match.Match) -> dict[str, str]:
+    links = await receptions.links(
+        conn, "SELECT id,key,recording FROM fits WHERE kind IN ('call','message')", keyed=True
+    )
+    return {"fits": await _fits(conn, found), "links": links}
+
+
 async def index(request: Request) -> JSONResponse:
-    """List the owner's choices without running their searches."""
+    """List follows. Opt in to unread counts with a bounded work budget."""
+    overview = request.query_params.get("counts") == "1"
     async with tables(request.app.state.db.read()) as conn:
         rows = await conn.execute(
-            "SELECT id,name FROM viewer.follow WHERE listed ORDER BY lower(name),id LIMIT %s",
+            "SELECT id,name,filters FROM viewer.follow WHERE listed ORDER BY lower(name),id LIMIT %s",
             (_MOST,),
         )
-        return JSONResponse(
-            {"follows": [{"id": str(key), "name": name} async for key, name in rows]}
-        )
+        choices = await rows.fetchall()
+        follows: list[dict[str, str | int | None]] = [
+            {"id": str(key), "name": name} for key, name, _ in choices
+        ]
+        if overview:
+            available = await store.copy_there(conn)
+            await conn.execute("SET LOCAL jit=off")
+            budget = walk.Clock(_OVERVIEW_SECONDS)
+            for follow, (key, _, filters) in zip(follows, choices, strict=True):
+                follow["unread"] = None
+                if not available or budget.left <= 0:
+                    continue
+                try:
+                    async with walk.Clock(min(budget.left, _COUNT_SECONDS)).limit(conn):
+                        found = await match.compile(conn, Filter.read(filters))
+                        sql = _UNITS.format(**await _units(conn, found))
+                        [(n,)] = await (
+                            await conn.execute(
+                                (sql + " SELECT count(*) FROM units WHERE NOT seen").encode(),
+                                found.params | {"follow": key},
+                            )
+                        ).fetchall()
+                    follow["unread"] = n
+                except errors.QueryCanceled:
+                    pass  # No count is better than calling a timed-out search empty.
+        return JSONResponse({"follows": follows})
 
 
 async def room(conn: AsyncConnection) -> None:
@@ -111,8 +150,9 @@ async def follow(request: Request) -> JSONResponse:
 
 
 async def report(request: Request) -> JSONResponse:
-    """Show new activity, late imports and seven UTC days. Only unseen calls enter the queue."""
+    """Show new activity, late imports and seven days, in UTC by default."""
     key = request.path_params["id"]
+    zone = _zone(request) or "UTC"
     offset = request.query_params.get("queue_offset", "0")
     if not (offset.isascii() and offset.isdecimal() and len(offset) <= 9):
         raise Problem("bad_number", "queue_offset must be a whole number from zero.")
@@ -131,18 +171,12 @@ async def report(request: Request) -> JSONResponse:
             if previous.recording != revision:
                 raise Problem("stale", _STALE, 409)
             edge, now = previous.marker, previous.t
-        found = await match.compile(conn, Filter.read(filters), edge if previous else None)
+        found = await match.compile(conn, Filter.read(filters), edge if previous else None, now=now)
         _, age = await search._age(conn, found)
-        links = await receptions.links(
-            conn, "SELECT id,key,recording FROM fits WHERE kind IN ('call','message')", keyed=True
-        )
         query = _REPORT.format(
-            fits=await _fits(conn, found),
-            links=links,
-            check=_CHECK,
-            encrypted=content.ENCRYPTED,
+            **await _units(conn, found), check=_CHECK, encrypted=content.ENCRYPTED
         )
-        params = {"follow": key, "marked": marked, "audible": sorted(files.AUDIBLE)}
+        params = {"follow": key, "marked": marked, "audible": sorted(files.AUDIBLE), "zone": zone}
         params["queue_offset"] = int(offset)
         rows = await conn.execute(query.encode(), found.params | params)
         [
@@ -187,7 +221,7 @@ async def seen(request: Request) -> JSONResponse:
         )
         if not (row := await rows.fetchone()):
             raise Problem("stale", _STALE, 409)
-        found = await match.compile(conn, Filter.read(row[0]), place.marker)
+        found = await match.compile(conn, Filter.read(row[0]), place.marker, now=place.t)
         sql = f"""WITH fits AS MATERIALIZED ({await _fits(conn, found)}),
             {items.remembering("SELECT id FROM fits")},
             remember AS (INSERT INTO viewer.follow_seen(follow,recording,key)

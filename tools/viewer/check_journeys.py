@@ -158,7 +158,9 @@ def recordings(page: Page, press: Press, keys: dict[str, str]) -> None:
     press(page.get_by_role("link", name="3 recordings", exact=True))
     table = page.get_by_role("table", name="Recordings", exact=True)
     expect(table.locator("tbody tr")).to_have_count(3)
-    press(table.get_by_role("link", name="23:30:00"))
+    [night] = [recording for recording in calls.recordings() if recording.name == "night"]
+    details = table.locator(f'a[href="#/recordings?recording={night.source["uid"][:32]}"]')
+    press(table.get_by_role("link", name="23:30:00").and_(details))
     expect(page.get_by_text("2 of 2 audio files are missing.")).to_be_visible()
     press(page.get_by_role("link", name="See its items"))
     expect(count(page)).to_have_text("2 items")

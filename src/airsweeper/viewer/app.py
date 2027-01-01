@@ -27,6 +27,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from airsweeper import __version__, diagnostics
 from airsweeper.config import ConfigError, Viewer
 from airsweeper.listen_search import private
+from airsweeper.packs import BandPlan
 from airsweeper.viewer import api, mcp_http, mcp_services, migrate, openapi, paging, worker
 from airsweeper.viewer.access import Access
 from airsweeper.viewer.api.events import Notices
@@ -34,6 +35,7 @@ from airsweeper.viewer.api.health import healthz, readyz, upgrade_problem
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import HANDLERS, Problem
 from airsweeper.viewer.files import Files
+from airsweeper.viewer.query.parse import REFERENCE_PLAN
 from airsweeper.viewer.request_telemetry import RequestTelemetry, observe_problem
 from airsweeper.viewer.settings import Settings, collector_origin, resolve
 from airsweeper.web.app import Guard, authority
@@ -198,6 +200,18 @@ class _PagingKey:
             await self.app(scope, receive, send)
 
 
+class _SearchReference:
+    """Use the same reference plan for every API filter as the viewer's band list."""
+
+    def __init__(self, app: ASGIApp, plan: BandPlan) -> None:
+        self.app = app
+        self.plan = plan
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        with REFERENCE_PLAN.set(self.plan):
+            await self.app(scope, receive, send)
+
+
 class _Assets(StaticFiles):
     async def get_response(self, path: str, scope: Scope) -> Response:
         response = await super().get_response(path, scope)
@@ -328,7 +342,14 @@ def create_app(
     native = [
         *probes,
         Route("/client.json", client),
-        Mount(api.PREFIX, routes=api_routes, middleware=[Middleware(SchemaGate)]),
+        Mount(
+            api.PREFIX,
+            routes=api_routes,
+            middleware=[
+                Middleware(SchemaGate),
+                Middleware(_SearchReference, plan=settings.reference_plan),
+            ],
+        ),
     ]
     middleware = [Middleware(WriteCheck), Middleware(StopWhenDropped)]
     if settings.upgrade:

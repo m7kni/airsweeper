@@ -34,7 +34,10 @@ def _inputs(source):
     with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
         rows = db.execute("""
             SELECT r.name,r.state,r.centre_hz,r.rate_hz,r.start,r.seconds,
-                   a.errors,o.type,o.centre_hz,o.high_hz-o.low_hz,o.inside
+                   a.errors,o.type,o.centre_hz,o.high_hz-o.low_hz,o.inside,
+                   (SELECT json_group_array(DISTINCT json_extract(e.facts,'$.protocol'))
+                    FROM evidence e WHERE e.observation=o.id AND e.detector='sensors'
+                        AND json_type(e.facts,'$.protocol')='text')
             FROM recording r LEFT JOIN analysis a ON a.recording=r.id
             LEFT JOIN observation o ON o.recording=r.id
             ORDER BY r.name,o.id
@@ -44,7 +47,16 @@ def _inputs(source):
             if not name or Path(name).name != name:
                 raise ValueError("invalid recording name")
             findings = [row[7:] for row in group if row[8] is not None]
-            yield meta_path(folder, name), (identity, findings)
+            yield (
+                meta_path(folder, name),
+                (
+                    identity,
+                    [
+                        (kind, hz, width, inside, set(json.loads(models)))
+                        for kind, hz, width, inside, models in findings
+                    ],
+                ),
+            )
 
 
 def _observations(reader, saved, *, step=lambda _: None):
@@ -69,7 +81,19 @@ def _observations(reader, saved, *, step=lambda _: None):
     if result.errors:
         raise PlanError(_FAILED)
     return [
-        (o.named.type, o.candidate.centre_hz, o.candidate.width_hz, o.inside)
+        (
+            o.named.type,
+            o.candidate.centre_hz,
+            o.candidate.width_hz,
+            o.inside,
+            {
+                model
+                for f in o.findings
+                if f.detector == "sensors"
+                and f.evidence
+                and isinstance(model := f.evidence.facts.get("protocol"), str)
+            },
+        )
         for o in result.observations
     ]
 
@@ -77,7 +101,7 @@ def _observations(reader, saved, *, step=lambda _: None):
 def _channels(meta, findings, mapping, selected, extra, note, rules=()):
     known = load()
     choices = {}
-    for number, (kind, hz, width, inside) in enumerate(findings, 1):
+    for number, (kind, hz, width, inside, protocols) in enumerate(findings, 1):
         label = f"observation {number}"
         if inside:
             note(f"{label} inside a wider signal")
@@ -95,6 +119,8 @@ def _channels(meta, findings, mapping, selected, extra, note, rules=()):
             note(f"{label} outside usable recording")
             continue
         for name in mapping[kind]:
+            if not readers.matches_model(name, protocols):
+                continue
             if selected and name not in selected:
                 note(f"{label} filtered out {name}")
                 continue
@@ -105,6 +131,20 @@ def _channels(meta, findings, mapping, selected, extra, note, rules=()):
                 chosen_width = min(width, 25000)
             if name in {"gen2-query", "packet-dme"} and meta.rate_hz < 2_000_000:
                 note(f"{label} {name} needs at least 2 MS/s")
+                continue
+            if name == "packet-enocean" and meta.rate_hz < 250_000:
+                note(f"{label} {name} needs at least 250 kS/s")
+                continue
+            # OOK scan peaks can show only the carrier. Keep enough spectrum
+            # for the selected waveform, without extending outside the recording.
+            minimum_width = {
+                "packet-enocean": 200000,
+                "packet-eurochron": 24000,
+                "listen-fm-signalling": 12500,
+            }.get(name, 0)
+            chosen_width = max(chosen_width, minimum_width)
+            if minimum_width and not Tuning(hz, chosen_width).covered(meta):
+                note(f"{label} {name} needs a wider usable passband")
                 continue
             if key in choices:
                 note(f"{label} duplicate {name}, keeping the wider channel")

@@ -14,7 +14,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from airsweeper.viewer import ids, refresh
+from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.edits import store
 from airsweeper.viewer.errors import Problem
@@ -77,7 +77,9 @@ async def index(request: Request) -> JSONResponse:
         rows = await conn.execute(
             """SELECT subject,value->>'name',jsonb_array_length(value->'items'),
             jsonb_array_length(jsonb_path_query_array(value, '$.items[*] ? (@.verified == false)'))
-            FROM viewer.edit WHERE kind='collection' AND source='hand' ORDER BY lower(value->>'name'),subject"""
+            FROM viewer.edit WHERE kind='collection' AND source='hand'
+            ORDER BY lower(value->>'name'),subject LIMIT %s""",
+            (50 if request.query_params.get("short") == "1" else None,),
         )
         books = [
             {"id": key, "name": name, "count": n, "unverified": pending}
@@ -158,16 +160,17 @@ async def _labels(conn: AsyncConnection, items: list[Record]) -> dict[store.Plac
     if not places or not await store.copy_there(conn):
         return {}
     rows = await conn.execute(
-        f"""SELECT w.key,w.recording,e.t,e.freq_hz,p.name,e.kind FROM
+        f"""SELECT w.key,w.recording,e.t,e.freq_hz,p.name,e.kind,
+        coalesce(c.mp3<>'' AND p.name=ANY(%s) AND NOT {content.ENCRYPTED},false) AS audio FROM
         unnest(%s::text[],%s::uuid[]) w(key,recording)
         JOIN recording r ON r.uid=w.recording
         JOIN {store.KEYED_EVENT.format(w="w")}
-        LEFT JOIN protocol p ON p.id=e.protocol_id""",
-        ([key for key, _ in places], [uid for _, uid in places]),
+        LEFT JOIN protocol p ON p.id=e.protocol_id LEFT JOIN call c ON c.event_id=e.id""",
+        (sorted(files.AUDIBLE), [key for key, _ in places], [uid for _, uid in places]),
     )
     return {
-        (key, uid): {"name": title(protocol), "kind": kind, "t": stamp(t), "hz": hz}
-        async for key, uid, t, hz, protocol, kind in rows
+        (key, uid): {"name": title(protocol), "kind": kind, "t": stamp(t), "hz": hz, "audio": audio}
+        async for key, uid, t, hz, protocol, kind, audio in rows
     }
 
 
