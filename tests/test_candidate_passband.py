@@ -18,6 +18,7 @@ from airsweeper.synth.base import fm
 from airsweeper.synth.broadcast import _rds
 from airsweeper.synth.sample_clock import clock_line
 from airsweeper.synth.scene import Placement, mix, write_scene
+from airsweeper.trial import analyse
 
 
 @pytest.mark.parametrize("rate", [8_000_000, 10_000_000])
@@ -97,6 +98,22 @@ def test_programme_rds(tmp_path: Path) -> None:
                 for row in result.observations
             )
     assert decoded >= 34, f"Programme RDS decode rate below 85%: {decoded}/40"
+
+
+def test_weak_stereo_fm() -> None:
+    # Programme and stereo pilot without RDS. Extra noise must not make the
+    # discriminator mistake the weak station for a wide digital signal.
+    hz, seconds, rate = 98_200_000, 0.8, 960_000
+    station = Placement(generators()["wfm"], hz, 10)
+    detected = 0
+    for seed, offset in ((17, 85_000), (29, 85_000), (31, -85_000), (37, -85_000)):
+        rows = analyse([station], hz + offset, seconds, seed, rate, detectors=("broadcast-fm",))
+        detected += any(
+            abs(row.candidate.centre_hz - hz) < 15_000
+            and (row.named.type, row.named.certainty) == ("wfm", Certainty.MEASURED)
+            for row in rows
+        )
+    assert detected >= 3, f"Weak stereo FM disappeared: {detected}/4 detected"
 
 
 @pytest.mark.parametrize("separation", [-200_000, 200_000])
