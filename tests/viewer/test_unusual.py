@@ -1,6 +1,6 @@
 """Five synthetic Saturdays through the viewer, with real imports and copy choices."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from time import perf_counter
 
 from starlette.testclient import TestClient
@@ -107,6 +107,54 @@ def test_custom_overnight_window_includes_quiet_named_identity(world: World) -> 
     assert quiet["samples"][0]["seconds"] == 7200
     for query in ("start=24:00", "end=00", "start=00:00", "end=18:00"):
         assert client.get(f"/api/v1/unusual?date=2026-04-11&{query}").status_code == 400
+
+
+def test_spring_clock_gap_is_not_recorded_time(world: World) -> None:
+    # In London the second window has no elapsed time, even though a
+    # recording and a message straddle the instant where its bounds coincide.
+    for channel, dates in enumerate(((5, 29, 22, 15), (5, 29, 22))):
+        for day in dates:
+            start = (
+                datetime(2026, 4, day, 0, 30, tzinfo=UTC)
+                if day == 5
+                else datetime(
+                    2026,
+                    3,
+                    day,
+                    1,
+                    15 if day == 29 else 30,
+                    tzinfo=UTC,
+                )
+            )
+            rec = Recording(
+                f"clock-{channel}-{day}",
+                "EX-A",
+                start,
+                HZ + 20_000_000 * channel,
+                minutes=60 if day == 29 else 30,
+            )
+            rec.heard(
+                "dmr",
+                900 if day == 29 else 1,
+                channel=1 if day == 5 else 0,
+                decoded={"text": "example clock", "source": f"EX-{channel}"},
+            )
+            load(world, rec)
+    catch_up(world)
+    client = world.browser()
+    response = client.get("/api/v1/unusual?date=2026-04-05&start=01:30&end=02:00")
+    assert response.status_code == 200, (
+        f"clock-jump comparison should return coverage: {response.text}"
+    )
+    data = response.json()
+    assert data["complete"]
+    assert [p["seconds"] for p in data["periods"]] == [1800, 0, 1800, 1800, 0]
+    [channel] = data["quieter_channels"]
+    [identity] = data["quieter_identities"]
+    assert channel["hz"] == HZ and identity["identity"]["value"] == "EX-0"
+    for row in (channel, identity):
+        assert row["increase"] == -2
+        assert row["samples"][1] == {"receptions": 0, "transmissions": 0, "seconds": 0}
 
 
 def test_copies_and_too_little_history(world: World) -> None:

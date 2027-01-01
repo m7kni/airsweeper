@@ -161,6 +161,23 @@ def aligned_comparison(page: Page, viewer: Viewer) -> None:
     )
 
 
+def correct_invalid_query(page: Page, viewer: Viewer) -> None:
+    viewer.expected.add("400 for /api/v1/analysis/choices")
+    with page.expect_response(
+        lambda reply: urlsplit(reply.url).path == "/api/v1/analysis/choices" and reply.status == 400
+    ):
+        visit(page, viewer, "#/analysis?receiver=EX-A&freq=150000000..151000000&q=kind:cal")
+    query = page.get_by_label("Search both periods", exact=True)
+    expect(query, "invalid analysis query must stay editable").to_be_editable()
+    expect(query).to_have_value("kind:cal")
+    expect(page.get_by_role("alert")).to_be_visible()
+    expect(page.get_by_label("From", exact=True).last).to_have_value("2026-06-06T18:00")
+    query.fill("kind:call")
+    page.get_by_role("button", name="Compare", exact=True).click()
+    hour = page.get_by_role("table", name="Second: Hour").get_by_role("link", name="19:00 BST")
+    expect(hour).to_have_text("16")
+
+
 def check(page: Page, viewer: Viewer) -> None:
     begin(page, viewer, single=False)
     original = page.url
@@ -205,6 +222,7 @@ def check(page: Page, viewer: Viewer) -> None:
     page.keyboard.press("Home")
     expect(page.get_by_role("heading", level=1)).to_be_in_viewport(ratio=1)
     aligned_comparison(page, viewer)
+    correct_invalid_query(page, viewer)
     busy_evening(page, viewer)
 
 
