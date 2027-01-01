@@ -11,7 +11,7 @@ from airsweeper.listen_aprs import report
 from airsweeper.listen_metadata import partial_packet
 
 NAME = "ax25"
-VERSION = 5
+VERSION = 6
 MODES = ("ax25",)
 COUNTED_MODES = frozenset(MODES)
 
