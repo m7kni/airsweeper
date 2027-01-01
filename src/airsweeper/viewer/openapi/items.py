@@ -1,6 +1,6 @@
 """Item details, media, reception choices, identities and satellite pictures."""
 
-from airsweeper.viewer.content import PARTIAL_REASONS
+from airsweeper.viewer.content import DMR_PRIVACY_EVIDENCE, PARTIAL_REASONS
 from airsweeper.viewer.openapi.schema import (
     ANY,
     BINARY,
@@ -110,8 +110,29 @@ SCHEMAS = {
     | {
         "description": "Unverified. The payload check failed for check_failed and was absent otherwise."
     },
+    "CallMetadata": obj(
+        optional={
+            "ctcss_hz": N,
+            "dcs_code": S | {"pattern": "^[0-7]{3}$"},
+            "audio_peak_dbfs": N,
+            "privacy_evidence": enum(*DMR_PRIVACY_EVIDENCE),
+        },
+    )
+    | {"description": "Recorded call metadata, subject to the item's redaction rules."},
+    "CallObservation": obj(
+        observed_encrypted=nullable(B),
+        observed_available=nullable(B),
+        restricted=B,
+        historical_reason=nullable(enum("accepted_without_observations")),
+    )
+    | {"description": "Source observation and restriction, not a current playback verdict."},
     "ItemDetail": obj(
-        optional={"partial_decode": ref("PartialDecode"), "unconfirmed": B},
+        optional={
+            "partial_decode": ref("PartialDecode"),
+            "unconfirmed": B,
+            "call_metadata": ref("CallMetadata"),
+            "call_observation": ref("CallObservation"),
+        },
         several=B | {"const": False},
         moved=B,
         key=KEY,

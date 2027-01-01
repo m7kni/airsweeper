@@ -10,7 +10,7 @@ import { openItem } from "../core/router.js";
 import { date, full, time } from "../core/time.js";
 import { toast } from "../core/toast.js";
 import { compare } from "./shared/readings.js";
-import { about, lines, words } from "./shared/item.js";
+import { about, line, lines, words } from "./shared/item.js";
 
 const KINDS = { __proto__: null, call: ["Call", "call"], message: ["Message", "msg"], frame: ["Control frame", "packet"], signal: ["Signal", "q"] };
 const FROM = ["sender", "source", "device"];
@@ -80,6 +80,21 @@ const said = (one, _, readings) => h("div", { class: "said" },
   one.model && h("p", { class: "quiet small" }, `${one.model}, version ${one.version}${one.language ? `, ${one.language}` : ""}`),
   h("p", {}, compare(readings.find((other) => other !== one && other.state === "done")?.text, one.text) ?? (one.state === "failed" ? `This model failed: ${one.failure}` : "This model heard no speech.")));
 
+function observations(metadata = {}, seen) {
+  const { ctcss_hz: tone, dcs_code: code, audio_peak_dbfs: peak, privacy_evidence: evidence } = metadata;
+  if (!seen && !Object.keys(metadata).length) return null;
+  return h("dl", {},
+    Number.isFinite(tone) && line("CTCSS tone", `${tone} Hz`),
+    code && line("DCS code", code),
+    Number.isFinite(peak) && line("Audio peak", `${Number(peak.toFixed(1))} dBFS`),
+    evidence && line("DMR privacy evidence", evidence),
+    seen?.observed_available != null && line("Audio observation",
+      seen.observed_available ? "Audio available when observed" : "Audio unavailable when observed"),
+    seen?.observed_encrypted != null && line("Encryption observed", seen.observed_encrypted ? "Yes" : "No"),
+    seen?.restricted && line("Restriction", "Restricted"),
+    seen?.historical_reason === "accepted_without_observations" && line("Observation history", "Imported without call observations"));
+}
+
 async function copyLink(found) {
   const href = new URL(link(found.kind === "call" ? "calls" : "search", {
     item: { key: found.key, rec: found.recording },
@@ -133,6 +148,7 @@ export default {
       found.moved && note("A newer decoder gave this item a new key. This is where it is now."),
       found.partial_decode && partial(found.partial_decode),
       encrypted && note(found.reason),
+      kind === "call" && observations(found.call_metadata, found.call_observation),
       found.partial_decode && found.fields.length > 0 && lines(found.fields),
       h("div", { class: "acts" }, anchor("See the signal",
         link("workbench", { filters: { recording: found.recording, key: found.key } }), { cls: "btn small", icon: "wave" }),

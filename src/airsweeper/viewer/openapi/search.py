@@ -108,6 +108,7 @@ SCHEMAS = {
         sound=B,
         optional={
             "unconfirmed": B,
+            "call_metadata": ref("CallMetadata"),
             "transcript": enum("done", "no_speech", "waiting", "failed", "not_allowed")
             | {"description": "Calls only. Only done matches has:transcript."},
         },
@@ -149,6 +150,8 @@ SCHEMAS = {
         calls=I,
         matching=I,
         optional={
+            "call_metadata": ref("CallMetadata")
+            | {"description": "Metadata of the call the card opens."},
             "matching_seconds": N
             | {
                 "minimum": 0,
