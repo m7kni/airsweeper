@@ -94,6 +94,10 @@ async def _pending(conn: AsyncConnection, evenings: list[Span]) -> str:
 
 async def _evening(conn: AsyncConnection, bounds: Span) -> Evening | None:
     start, end = bounds
+    if start == end:
+        # A spring clock jump can erase this window. Keep its place in the
+        # reply without reading items or counting it towards the baseline.
+        return Evening(bounds, {}, {})
     given = Filter(start=start, end=end, kinds=_KINDS)
     items = await analysis._items(conn, given)
     if items is None:
@@ -211,9 +215,16 @@ async def show(request: Request) -> JSONResponse:
         periods = []
         for evening in days:
             start, end = evening.bounds
-            evening.spans = await analysis._coverage(conn, Filter(start=start, end=end), channels)
+            if start < end:
+                evening.spans = await analysis._coverage(
+                    conn, Filter(start=start, end=end), channels
+                )
             periods.append(
-                {"from": stamp(start), "to": stamp(end), "seconds": _covered(evening.spans[None])}
+                {
+                    "from": stamp(start),
+                    "to": stamp(end),
+                    "seconds": _covered(evening.spans.get(None, [])),
+                }
             )
         ranking = _rank(days)
         await _name(

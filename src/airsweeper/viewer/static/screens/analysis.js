@@ -39,11 +39,25 @@ async function controls(filters, ctx) {
     { from: secondFrom?.[0], to: secondTo?.[0],
       receiver: secondReceiver || (independent ? undefined : receiver), freq: secondFreq || (independent ? undefined : freq) },
   ];
-  const scopes = periods.map(({ receiver, freq }) => question({ receiver, freq, recording: rest.recording, q }));
-  const same = scopes[0].filter === scopes[1].filter;
-  const readChoices = (scope) => get("/analysis/choices", scope, ctx.signal);
-  const first = readChoices(scopes[0]);
-  const choices = await Promise.all([first, same ? first : readChoices(scopes[1])]);
+  async function readChoices(text) {
+    const scopes = periods.map(({ receiver, freq }) => question({ receiver, freq, recording: rest.recording, q: text }));
+    const read = (scope) => get("/analysis/choices", scope, ctx.signal);
+    const first = read(scopes[0]);
+    return Promise.all([first, scopes[0].filter === scopes[1].filter ? first : read(scopes[1])]);
+  }
+  const empty = { receivers: [] };
+  let choices, choiceError;
+  try {
+    choices = await readChoices(q);
+  } catch (error) {
+    if (ctx.signal.aborted) throw error;
+    choiceError = error;
+    // Keep the bad query editable. Fall back to dates from the receiver and band
+    // controls, not the unparsed search text, and do not request results yet.
+    if (error.status === 400 && q?.length) choices = await readChoices().catch(() => null);
+    choices ??= [empty, empty];
+  }
+  const same = choices[0] === choices[1];
   const { receivers, latest } = choices[0];
   const last = dateOf(latest || Date.now());
   const evenings = [evening(dateOf(day(last)[0] - 1)), evening(last)];
@@ -107,7 +121,10 @@ async function controls(filters, ctx) {
     receivers.length < 2 && h("small", { class: "quiet" }, receivers.length ? "Only one receiver recorded. Receiver comparison is off." : "No receivers recorded."),
     Object.entries(rest).flatMap(([name, values]) => values.map((v) => h("span", { class: "tag" }, describe(name, v))))), problem);
   completeQuery(form.elements.q, ctx.signal);
-  return { form, questions: periods.map((p) => ({ ...rest, q, ...p })) };
+  if (choiceError) {
+    errors.show(choiceError.message, ...(choiceError.status === 400 && q?.length ? [form.elements.q] : []));
+  }
+  return { form, ready: !choiceError, questions: periods.map((p) => ({ ...rest, q, ...p })) };
 }
 
 // Only remove typed clauses that the new, narrower filter already implies.
@@ -256,9 +273,10 @@ async function render(view, ctx) {
   const status = h("div", { role: "status" }, "Reading the recordings…");
   view.append(...ctx.head(`Compare two periods in ${zone()}. Evening runs from 18:00 to midnight. Band and time ranges exclude the upper edge.`), status);
   try {
-    const { form, questions } = await controls(ctx.address.filters, ctx);
+    const { form, ready, questions } = await controls(ctx.address.filters, ctx);
     if (ctx.signal.aborted) return;
     view.insertBefore(form, status);
+    if (!ready) return status.remove();
     const slots = ["First", "Second"].map((title) => h("div", { class: "card period", role: "status" }, `${title}: reading the recordings…`));
     const pair = h("div", { class: "comparisons" }, slots);
     const complete = [];
