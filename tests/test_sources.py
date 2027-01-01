@@ -165,6 +165,65 @@ class Library:
         return call
 
 
+class NamedLibrary(Library):
+    copies = 1
+    number = 0xAB
+
+    def airspy_list_devices(self, found: Any, count: int) -> int:
+        for i in range(self.copies):
+            found[i] = 0xAB
+        return self.copies
+
+    def airspy_open_sn(self, out: Any, number: Any) -> int:
+        assert number.value == 0xAB
+        return self.airspy_open(out)
+
+    def airspy_board_partid_serialno_read(self, device: Any, out: Any) -> int:
+        out._obj.serial_no[3] = self.number
+        return 0
+
+    @property
+    def power(self) -> list[int]:
+        return [value for key, value in self.calls if key == "airspy_set_rf_bias"]
+
+
+def test_named_aerial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import closing
+
+    from airsweeper import config, sources
+    from airsweeper.sources.session import SessionConfig
+
+    settings = tmp_path / "radio.toml"
+    settings.write_text(
+        '[[radio]]\nlabel="patch"\ndriver="airspy"\nserial="00000000000000ab"\nbias_t=true\n'
+    )
+    library = NamedLibrary()
+    monkeypatch.setattr(airspy, "_library", lambda: library)
+    monkeypatch.setenv(sources.lock.FOLDER, str(tmp_path / "locks"))
+    (radio,) = config.load(settings).radios
+    with closing(sources.open_source(radio)) as source:
+        source.describe()
+        assert library.power == [0]
+        got = source.capture(100_000_000, RATE, 0.01, 12, tmp_path / "iq")
+        assert library.power == [0, 1, 0]
+        assert got.rf_chain == {"bias_t_requested": True, "bias_t": True}
+        session = source.start(SessionConfig(100_000_000, 2_500_000, 10))
+        assert library.power[-1] == 1
+        session.stop()
+        assert library.power == [0, 1, 0, 1, 0]
+
+
+@pytest.mark.parametrize(
+    "field,value", [("copies", 0), ("copies", 2), ("number", 0), ("number", 5)]
+)
+def test_unverified_aerial(field: str, value: int) -> None:
+    library = NamedLibrary()
+    setattr(library, field, value)
+    with pytest.raises(SourceError, match="serial"):
+        Airspy("00000000000000ab", library=library, bias_t=True)
+    assert 1 not in library.power
+
+
 class MiniLibrary(Library):
     rates = (3_000_000, 6_000_000)
 
