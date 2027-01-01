@@ -251,6 +251,11 @@ class _SlowData:
         return result
 
 
+def new_state() -> _SlowData:
+    """Return a persistent per-channel slow-data assembler for replay windows."""
+    return _SlowData()
+
+
 def _payload(bank: radio.Bank, symbols: radio.Symbols) -> Iterator[tuple[float, dict]]:
     wave = radio.NARROW
     for hit in symbols.hits(radio.levels_of(radio.DPMR_SYNC), 0.9):
@@ -275,27 +280,45 @@ def _payload(bank: radio.Bank, symbols: radio.Symbols) -> Iterator[tuple[float, 
             yield (hit.at + offset * wave.sps) / wave.rate, fields
 
 
-def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
+def frames(
+    bank: radio.Bank,
+    *,
+    slow_state: _SlowData | None = None,
+    base_sample: int = 0,
+    owned: range | None = None,
+    final: bool | None = None,
+) -> Iterator[tuple[float, dict]]:
     symbols = bank.symbols(radio.NARROW)
     events = sorted(
         (*_payload(bank, symbols), *_boundaries(bank, symbols)),
         key=lambda row: row[0],
     )
-    slow = _SlowData()
+    slow = slow_state if slow_state is not None else _SlowData()
+    flush_end = owned is None if final is None else final
     rows: list[tuple[float, dict]] = []
     last_payload: dict | None = None
     for when, fields in events:
-        if fields["type"] in ("header", "end"):
-            flushed = slow.reset_scope()
-            if flushed and last_payload is not None:
-                last_payload.update(flushed)
+        sample = base_sample + round(bank.rate * when)
+        if owned is not None and sample not in owned:
             rows.append((when, fields))
             continue
-        result = slow.feed(fields, when)
+        if fields["type"] in ("header", "end"):
+            flushed = slow.reset_scope()
+            if flushed:
+                if last_payload is not None:
+                    last_payload.update(flushed)
+                else:
+                    fields.update(flushed)
+            rows.append((when, fields))
+            continue
+        result = slow.feed(fields, sample / bank.rate)
         if slow.previous_returned:
             slow.previous_returned = False
-            if result and last_payload is not None:
-                last_payload.update(result)
+            if result:
+                if last_payload is not None:
+                    last_payload.update(result)
+                else:
+                    fields.update(result)
             current = slow.take_ready()
             if current:
                 fields.update(current)
@@ -303,7 +326,8 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
             fields.update(result)
         rows.append((when, fields))
         last_payload = fields
-    flushed = slow.flush()
-    if flushed and last_payload is not None:
-        last_payload.update(flushed)
+    if flush_end:
+        flushed = slow.flush()
+        if flushed and last_payload is not None:
+            last_payload.update(flushed)
     yield from rows

@@ -4,7 +4,7 @@ import numpy as np
 from scipy.signal import resample_poly
 
 from airsweeper import listen_fields
-from airsweeper.listen import decode_channel, dpmr, edacs, nxdn, p25, smartnet
+from airsweeper.listen import control, decode_channel, dpmr, edacs, nxdn, p25, smartnet
 from airsweeper.listen.recordings import Cut, utc
 from airsweeper.listen.sync import receive
 from airsweeper.synth import fourfsk as tx
@@ -908,6 +908,26 @@ def test_dpmr_slow_data_resets_at_call_identity_and_boundary():
         == "AB"
     )
     assert slow.flush()["text"] == "CD"
+
+
+def test_dpmr_attached_text_carries_across_replay_window(tmp_path):
+    payload = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"
+    descriptor = (3 << 11) | (2 << 7) | (1 << 6) | len(payload)
+    frames = [(2, descriptor), (2, descriptor)] + [
+        (1, (payload[index] << 9) | payload[index + 1]) for index in range(0, len(payload), 2)
+    ]
+    burst = _dpmr_slow_frames(frames)
+    iq = np.zeros(6 * 48_000, np.complex64)
+    first = round(3.0 * 48_000)
+    iq[first : first + burst.size] = burst
+
+    single = [row["text"] for _, row in dpmr.frames(receive(iq)) if row.get("text")]
+    assert single == [payload.decode()]
+    batch = control.read(iq, _cut(tmp_path), 446_100_000, "dpmr-data")
+    replay = [
+        message["decoded"]["text"] for message in batch.messages if message["decoded"].get("text")
+    ]
+    assert replay == [payload.decode()]
 
 
 def test_dpmr_slow_data_text_status_and_gps(tmp_path):

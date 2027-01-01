@@ -28,6 +28,7 @@ def read(
     }[mode]
     batch = Batch()
     site_history: nxdn.SiteHistory = {}
+    dpmr_slow = dpmr.new_state() if mode == "dpmr-data" else None
     ahead = 3 * RATE if mode in ("p25-data", "nxdn-data") else RATE // 2
     margin = packet_tolerance(RATE, mode) if mode == "nxdn-data" else 0
     prev_edge = PacketOnsets(margin) if margin else None
@@ -43,6 +44,14 @@ def read(
         edge = PacketOnsets(margin) if margin else None
         if mode == "nxdn-data":
             rows = nxdn.frames(bank, site_history=site_history, base_sample=base, owned=owned)
+        elif mode == "dpmr-data":
+            rows = dpmr.frames(
+                bank,
+                slow_state=dpmr_slow,
+                base_sample=base,
+                owned=owned,
+                final=stop >= len(iq),
+            )
         elif mode == "edacs":
             rows = edacs.frames(bank, extended=extended)
         elif mode == "smartnet":
