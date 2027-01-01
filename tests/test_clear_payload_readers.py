@@ -48,20 +48,13 @@ def test_ble_public_advertisement(channel, centre):
     read = import_module("airsweeper.listen_ble").read
     vendor = b"\xff\xff"
     service128 = UUID(int=0x1020304050604070809000A0B0C0D0E0)
-    ad = (
-        b"\x03\xff"
-        + vendor
-        + b"\x03\x03\x34\x12"
-        + b"\x11\x07"
-        + service128.bytes[::-1]
-        + b"\x03\x09QA\x02\x0a\xfc"
-    )
+    ad = b"\x03\xff" + vendor + b"\x11\x07" + service128.bytes[::-1] + b"\x03\x09QA\x02\x0a\xfc"
     iq, frame = _ble_frame(channel, ad)
     [(delay, check, row)] = read(iq, 4_000_000, "ble-adv", centre_hz=centre)
     assert delay == pytest.approx(173 / 4_000_000, abs=1e-6)
     assert check == "BLE CRC-24"
     assert row["pdu_type"] == "ADV_NONCONN_IND" and row["channel"] == channel
-    assert row["manufacturer_id"] == 0xFFFF and row["service_uuids"] == ["1234", str(service128)]
+    assert row["manufacturer_id"] == 0xFFFF and row["service_uuids"] == [str(service128)]
     assert row["local_name"] == "QA" and row["tx_power_dbm"] == -4
     assert row["parties"] == [
         {"scheme": "ble-addr", "role": "sender", "value": bytes(range(23, 17, -1)).hex()}
@@ -77,8 +70,9 @@ def test_ble_omits_opaque_data_and_rejects_nonpublic_or_corrupt_frames():
             read(_ble_frame(38, *args, **kw)[0], 4_000_000, "ble-adv", centre_hz=2_426_000_000)
         )
 
-    [(_, _, row)] = receive(b"\x05\xff\xff\xff\x2a\x4a")
+    [(_, _, row)] = receive(b"\x05\xff\xff\xff\x2a\x4a\x03\x03\x34\x12")
     assert row["manufacturer_id"] == 0xFFFF and "frame_hex" not in row
+    assert row["service_uuids"] == ["1234"]
     assert not receive(b"\x03\x31\x00\x01")  # Encrypted Advertising Data
     assert not receive(b"\x06\x09QA")  # AD element extends past PDU
     assert not receive(b"", kind=5)  # connection request, not an advertisement
