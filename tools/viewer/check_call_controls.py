@@ -45,6 +45,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
 
     def channel(value: str):
         control = side.get_by_role("combobox", name="Single channel")
+        expect(control).to_be_enabled()
         choices = control.locator("option").evaluate_all("all => all.map(one => one.value)")
         assert value in choices
         if keyboard_only:
@@ -177,7 +178,13 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     visit(page, viewer, "#/calls?q=on:2025-07-10")
     settled(page)
     expect(action("Save search")).to_be_disabled()
+    expect(action("Create alert")).to_be_enabled()
     expect(page.get_by_role("status").filter(has_text="time filter")).to_be_visible()
+    visit(page, viewer, "#/calls?during=lantern")
+    settled(page)
+    expect(action("Save search")).to_be_disabled()
+    expect(action("Create alert")).to_be_disabled()
+    expect(page.get_by_role("status").filter(has_text="words during calls")).to_be_visible()
 
 
 def check(page: Page, viewer: Viewer) -> None:
