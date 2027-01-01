@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import psycopg
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from airsweeper import listen_home, listen_meters, listen_search
@@ -38,8 +39,8 @@ _RECORD_FIELDS = (
 _SELECT = """
     SELECT f.id, f.t, f.raw, f.fields->%s::text,
         ARRAY(SELECT m.name FROM radio.measurement m WHERE m.event_id=f.id)
-    FROM radio.frame f JOIN radio.protocol p ON p.id=f.protocol_id
-    WHERE p.name=%s AND f.recording_id=%s AND f.t >= %s AND f.t < %s
+    FROM {table} f JOIN radio.protocol p ON p.id=f.protocol_id
+    WHERE f.kind='frame' AND p.name=%s AND f.recording_id=%s AND f.t >= %s AND f.t < %s
         AND f.checked='passed' AND NOT f.encrypted
         AND NOT EXISTS (
             SELECT FROM (VALUES (f.fields), (f.fields->'decoded'), (f.fields->'facts')) envelope(meta)
@@ -62,9 +63,9 @@ _SELECT = """
     ORDER BY f.t, f.id LIMIT %s
 """
 _UPDATE = """
-    UPDATE radio.frame f SET fields=coalesce(f.fields,'{}') || jsonb_build_object(%s::text,p.facts)
+    UPDATE {table} f SET fields=coalesce(f.fields,'{{}}') || jsonb_build_object(%s::text,p.facts)
     FROM jsonb_to_recordset(%s) AS p(id bigint, t timestamptz, facts jsonb)
-    WHERE f.t=p.t AND f.id=p.id AND f.fields->%s::text IS DISTINCT FROM p.facts
+    WHERE f.kind='frame' AND f.t=p.t AND f.id=p.id AND f.fields->%s::text IS DISTINCT FROM p.facts
 """
 _INSERT = """
     INSERT INTO radio.measurement(event_id,party_id,t,name,value,unit)
@@ -119,6 +120,21 @@ class ReplayRefused(ValueError):
     """The explicit replay scope was invalid or larger than its limit."""
 
 
+def _frame_table(pg):
+    # radio.event is a union view on monthly replicas; replay must lock and
+    # update the physical frame row, never the view or an archived fact.
+    layout = dict(
+        pg.execute("""SELECT relname,relkind FROM pg_catalog.pg_class
+        WHERE oid IN (pg_catalog.to_regclass('radio.event'),pg_catalog.to_regclass('radio.frame'))
+        """).fetchall()
+    )
+    if layout == {"event": "v", "frame": "p"}:
+        return sql.Identifier("radio", "frame")
+    if layout == {"event": "r"}:
+        return sql.Identifier("radio", "event")
+    raise ReplayRefused("unsupported search-copy layout")
+
+
 def _check_scope(protocol, recording_id, start, stop, limit):
     if (
         protocol not in _PROTOCOLS
@@ -152,7 +168,10 @@ def replay(pg, *, protocol, recording_id, start, stop, limit, apply=False):
             pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         pg.execute("SET LOCAL statement_timeout = '5s'")
         pg.execute("SET LOCAL lock_timeout = '1s'")
-        query = _SELECT + (" FOR NO KEY UPDATE OF f" if apply else "")
+        table = _frame_table(pg)
+        query = sql.SQL(_SELECT).format(table=table)
+        if apply:
+            query += sql.SQL(" FOR NO KEY UPDATE OF f")
         rows = pg.execute(query, (_KEY, protocol, recording_id, start, stop, limit + 1)).fetchall()
         if len(rows) > limit:
             raise ReplayRefused("frame limit exceeded; narrow the window")
@@ -173,7 +192,7 @@ def replay(pg, *, protocol, recording_id, start, stop, limit, apply=False):
         count = sum(len(change["readings"]) for change in changes)
         if apply and changes:
             patch = Jsonb(changes)
-            updated = pg.execute(_UPDATE, (_KEY, patch, _KEY)).rowcount
+            updated = pg.execute(sql.SQL(_UPDATE).format(table=table), (_KEY, patch, _KEY)).rowcount
             count = pg.execute(_INSERT, (patch,)).rowcount
             if updated or count:
                 pg.execute(_DIRTY, (recording_id,))

@@ -696,8 +696,9 @@ writes. Resynchronise the replica after a successful run.
 ### Replay clear telemetry from stored frames
 
 Use this on a **disposable offline PostgreSQL search copy**, with the `search`
-extra installed. Replay does not open recordings. Only use frames you are
-allowed to decode, and keep the copy private. Stop any importer before applying.
+extra installed. Both ordinary search copies and dedicated monthly replicas
+are supported. Replay does not open recordings. Only use frames you are allowed
+to decode, and keep the copy private. Stop any importer before applying.
 
 Preview one protocol and numeric recording ID, with an inclusive start and an
 exclusive stop. This example uses invented values. Replace them and supply a
