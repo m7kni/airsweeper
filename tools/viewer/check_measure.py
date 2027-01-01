@@ -161,8 +161,14 @@ def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
         if side == "B":
             expect(page.get_by_role("dialog")).to_contain_text("150.000 MHz")
         page.get_by_role("button", name=f"Pin {side}", exact=True).click()
+        if side == "A":
+            page.reload()
     a, b = [page.get_by_role("region", name=f"Signal {side}") for side in "AB"]
     expect(a.get_by_label("Start sample")).to_have_value(str(FIRST))
+    expect(b.get_by_label("Start sample")).to_have_value(str(25 * RATE))
+    expect(page.get_by_role("status").get_by_text("2 pins", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Clear pins").click()
+    expect(page.get_by_role("status").get_by_text("0 pins", exact=True)).to_be_visible()
     expect(b.get_by_label("Start sample")).to_have_value(str(25 * RATE))
     for width, height in ((1500, 950), (1920, 1080)):
         page.set_viewport_size({"width": width, "height": height})
@@ -176,14 +182,55 @@ def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
     expect(a).to_contain_text("1200 baud")
     bits = a.get_by_label("Sliced bits")
     assert bits.input_value().startswith("01010101")
+    original = "01010101"
+    bits.fill(original)
+    working = a.get_by_label("Working bits")
     a.get_by_role("button", name="Keep for comparison").click()
     a.get_by_label("Transform", exact=True).select_option("Invert")
     a.get_by_role("button", name="Transform bits").click()
     expect(a.get_by_label("Aligned XOR")).to_contain_text("11111111")
+    expect(bits).to_have_value(original)
+    inverted = original.translate(str.maketrans("01", "10"))
+    expect(working).to_have_value(inverted)
+    a.get_by_label("Transform", exact=True).select_option("Manchester")
+    a.get_by_role("button", name="Transform bits").click()
+    expect(working).to_have_value(inverted[::2])
+    undo = a.get_by_role("button", name="Undo transform")
+    redo = a.get_by_role("button", name="Redo transform")
+    undo.click()
+    expect(working).to_have_value(inverted)
+    redo.click()
+    expect(working).to_have_value(inverted[::2])
+    undo.click()
+    a.get_by_label("Transform", exact=True).select_option("Differential")
+    a.get_by_role("button", name="Transform bits").click()
+    expect(working).to_have_value("1" * (len(original) - 1))
+    expect(redo).to_be_disabled()
     bits.fill("010000010100001010000011")
+    expect(undo).to_be_disabled()
     a.get_by_label("Field format").fill("ID:16h SUM:8u")
     expect(a.get_by_text("ID = 0x4142 · SUM = 131")).to_be_visible()
     expect(a.get_by_text("Possible checks: Sum-8")).to_be_visible()
+    bits.fill("10101")
+    a.get_by_label("Field format").fill("")
+    a.get_by_label("Bits per row").fill("2")
+    a.get_by_label("Preamble or sync word").fill("101")
+    expect(a.get_by_label("Preamble matches")).to_have_text("2 matches at bit 0, 2")
+    pixels = a.get_by_role("img", name="Bit raster").evaluate("""canvas => {
+        const ctx = canvas.getContext('2d');
+        const row = y => [...ctx.getImageData(0, y, canvas.width, 1).data];
+        return [canvas.width, canvas.height, row(0), row(1), row(2)];
+    }""")
+    assert pixels[:2] == [2, 3] and pixels[2] == pixels[3]
+    assert pixels[2][:3] != pixels[2][4:7] and pixels[4][-1] == 0
+    # CRC-8/SMBUS of ASCII 123456789 is F4. Add framing outside the octets.
+    message = "".join(f"{byte:08b}" for byte in b"123456789" + bytes([0xF4]))
+    bits.fill(f"001{message}11")
+    a.get_by_label("Check start bit").fill("3")
+    a.get_by_label("Check end bit (exclusive)").fill("83")
+    expect(a.get_by_label("Slice checks")).to_contain_text("CRC-8/SMBUS")
+    a.get_by_label("Check start bit").fill("2")
+    expect(a.get_by_label("Slice checks")).not_to_contain_text("CRC-8/SMBUS")
     if path := os.getenv("MEASURE_SHOTS"):
         page.screenshot(path=Path(path) / f"bits-{viewer.theme}.png", full_page=True)
     a.get_by_label("Eye rate (baud)").fill("1200")
