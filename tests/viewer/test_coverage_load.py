@@ -7,6 +7,8 @@ from time import perf_counter
 from typing import Any
 from uuid import UUID
 
+import pytest
+
 from airsweeper.viewer import embedding, meaning
 from airsweeper.viewer.api import coverage as coverage_api
 from airsweeper.viewer.refresh import coverage, search_items
@@ -380,6 +382,32 @@ def test_large_quote_and_listener_totals(world, browser):
         catch_up(world)
 
 
+def _assert_unique_ranking_uids(pg, receiver):
+    assert not pg.execute(
+        """SELECT FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+        WHERE r.radio=%s GROUP BY e.recording_id,e.uid HAVING count(*)>1 LIMIT 1""",
+        (receiver,),
+    ).fetchone(), "duplicate event UID in ranking fixture"
+
+
+def test_duplicate_ranking_frame_uid_is_rejected(world):
+    pg = world.pg
+    receiver = "EX-Receiver-3"  # the invented recording already loaded by world
+    with pg.transaction(force_rollback=True):
+        frame = pg.execute(
+            """INSERT INTO radio.frame(id,t,freq_hz,uid,event_key_bytes,recording_id,
+                protocol_id,decoder_id,kind,checked,frame_type)
+            SELECT -e.id,e.t,e.freq_hz,e.uid,e.event_key_bytes,e.recording_id,
+                e.protocol_id,e.decoder_id,'frame',e.checked,'busy'
+            FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+            WHERE r.radio=%s LIMIT 1""",
+            (receiver,),
+        )
+        assert frame.rowcount == 1
+        with pytest.raises(AssertionError, match="duplicate event UID in ranking fixture"):
+            _assert_unique_ranking_uids(pg, receiver)
+
+
 def test_ranking_thousands_of_vectors(world, browser, monkeypatch):
     """The join used to compare every passage with every vector."""
     client, _ = browser
@@ -424,8 +452,7 @@ def test_ranking_thousands_of_vectors(world, browser, monkeypatch):
                 (SELECT encode(sha256(int8send(n)),'hex') k FROM generate_series(1,600000) n) keys""")
         print(f"Ranking fixture: {frames.rowcount} frames in {perf_counter() - started:.2f}s")
         assert frames.rowcount == 600_000
-        assert not pg.execute("""SELECT FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
-            WHERE r.radio='EX-Receiver-2' GROUP BY e.recording_id,e.uid HAVING count(*)>1 LIMIT 1""").fetchone()
+        _assert_unique_ranking_uids(pg, "EX-Receiver-2")
         pg.execute(
             "ANALYZE radio.hot_event,radio.frame,radio.archived_fact,radio.embedding,viewer_derived.coverage_passage"
         )
