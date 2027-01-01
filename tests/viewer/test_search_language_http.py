@@ -91,7 +91,7 @@ def test_search_v2_http_pins_clock_and_load(
     changed = get(
         client,
         "search",
-        status=409,
+        409,
         q="kind:message (last:2m OR on:yesterday)",
         zone="UTC",
         after=page["after"],
