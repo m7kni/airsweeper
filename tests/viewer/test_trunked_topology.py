@@ -150,3 +150,52 @@ def test_trunked_sites_merge_clear_structural_broadcasts(world: World) -> None:
         "type": "network-broadcast",
     } in tetra["frames"]
     assert ask(client, "sites", **DATES, system="DMR", freq=data.TRUNKED)["sites"] == [site]
+
+
+def test_trunked_sites_only_join_unambiguous_neighbour_reports(world: World) -> None:
+    made = trunked.recording("ex-site-association")
+    for at, channel, site in ((1, 0, 2), (2, 1, 4), (3, 1, 5)):
+        made.heard("dmr", at, channel=channel, decoded={
+            "type": "short link control", "variant": "Connect Plus", "service": "control channel",
+            "network": 19, "site": site, "colour": 7,
+        })  # fmt: skip
+    for at, channel in ((4, 0), (5, 1)):
+        made.heard("dmr", at, channel=channel, decoded={
+            "type": "CSBK", "variant": "Connect Plus", "service": "adjacent sites",
+            "neighbours": [3], "colour": 7,
+        })  # fmt: skip
+    trunked.install(world.pg, world.folder, made, replica=True)
+    cards = {site.get("site"): site for site in ask(world.browser(), "sites", **DATES)["sites"]}
+    assert cards[2]["control_hz"] == [data.TRUNKED]
+    assert cards[2]["neighbours"] == cards[None]["neighbours"] == [{"site": 3}]
+    assert cards[4]["neighbours"] == cards[5]["neighbours"] == []
+
+
+def test_trunked_sites_keep_bounded_sections_frozen(world: World) -> None:
+    made = trunked.recording("ex-site-sections")
+    for at in range(201):
+        made.heard("dmr", at, decoded={"type": "short link control", "site": int(at > 0)})
+    trunked.install(world.pg, world.folder, made, replica=True)
+    client = world.browser()
+    page = ask(client, "sites", **DATES)
+    assert page["after"] and [site["site"] for site in page["sites"]] == [1]
+    late = trunked.recording("ex-site-late")
+    late.heard("dmr", 0, decoded={"type": "short link control", "site": 2})
+    trunked.install(world.pg, world.folder, late, replica=True)
+    following = ask(client, "sites", **DATES, after=page["after"])
+    assert following["marker"] == page["marker"] and not following["after"]
+    assert [site["site"] for site in following["sites"]] == [0]
+
+
+def test_trunked_sites_requires_a_frequency_plan_for_tetra_neighbours(world: World) -> None:
+    made = trunked.recording("ex-neighbour-carriers")
+    made.heard("tetra", 1, decoded={"type": "network-broadcast", "mcc": 1, "mnc": 2,
+        "neighbours": [{"identifier": 3, "carrier": 15, "carrier_extension": 0x50},
+                       {"identifier": 4, "carrier": 15}],
+    })  # fmt: skip
+    trunked.install(world.pg, world.folder, made, replica=True)
+    [site] = ask(world.browser(), "sites", **DATES)["sites"]
+    assert site["neighbours"] == [
+        {"site": 3, "carrier": 15, "frequency_hz": 100_381_250},
+        {"site": 4, "carrier": 15},
+    ]
