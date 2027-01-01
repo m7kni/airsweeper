@@ -1,4 +1,4 @@
-"""Offline LTE FDD normal-prefix acquisition. TS 36.211 §§6.3, 6.6, 6.10, 6.11."""
+"""Offline LTE normal-prefix acquisition. TS 36.211 §§6.3, 6.6, 6.10, 6.11."""
 
 from binascii import crc_hqx
 from dataclasses import dataclass
@@ -19,6 +19,7 @@ class Sync:
     offset: int
     start: int
     error: float
+    tdd: bool = False
 
 
 def acquire(iq, rate, centre):
@@ -40,25 +41,31 @@ def acquire(iq, rate, centre):
             if row[peak] < 8 * row.mean() or not row[peak]:
                 continue
             y = fft.ifft(sub)
+            # FDD SSS precedes the PSS in the same slot. TDD SSS is at
+            # the end of subframe 0/5, three symbols before the PSS in 1/6.
             indices = (
                 peak
                 + 9600 * np.arange(8)[:, None, None]
-                + np.array([-137, 0])[:, None]
+                + np.array([-137, -412, 0])[:, None]
                 + np.arange(128)
             )
             grid = fft.fft(y[indices % n])[:, :, np.r_[-31:0, 1:32]]
-            cross = grid[:, 0] * grid[:, 1].conj() * np.delete(primary[sector], 31)
-            z = cross.reshape(4, 2, 62).mean(0)
-            matches = z @ _secondary(sector).T + z[::-1] @ _secondary(sector, later=True).T
-            half, group = np.unravel_index(abs(matches).argmax(), matches.shape)
-            if abs(matches[half, group]) < 0.45 * np.linalg.norm(z) * np.sqrt(124):
-                continue
-            start = (peak - 832 + int(half) * 9600) % 19200
-            cp = (
-                start + np.arange(70)[:, None] * 137 + np.arange(70)[:, None] // 7 + np.arange(2, 9)
-            )
-            error = np.angle(np.vdot(y[cp % n], y[(cp + 128) % n])) * 15000 / (2 * np.pi)
-            yield Sync(int(group) * 3 + sector, offset, start, float(error))
+            reference = grid[:, 2].conj() * np.delete(primary[sector], 31)
+            for tdd, pss_start in enumerate((832, 2204)):
+                z = (grid[:, tdd] * reference).reshape(4, 2, 62).mean(0)
+                matches = z @ _secondary(sector).T + z[::-1] @ _secondary(sector, later=True).T
+                half, group = np.unravel_index(abs(matches).argmax(), matches.shape)
+                if abs(matches[half, group]) <= 0.45 * np.linalg.norm(z) * np.sqrt(124):
+                    continue
+                start = (peak - pss_start + int(half) * 9600) % 19200
+                cp = (
+                    start
+                    + np.arange(70)[:, None] * 137
+                    + np.arange(70)[:, None] // 7
+                    + np.arange(2, 9)
+                )
+                error = np.angle(np.vdot(y[cp % n], y[(cp + 128) % n])) * 15000 / (2 * np.pi)
+                yield Sync(int(group) * 3 + sector, offset, start, float(error), bool(tdd))
 
 
 def subframes(iq, rate, sync, blocks, subframe):
