@@ -1,33 +1,38 @@
-"""Compile and walk extended filters on a disposable search copy, with invented rows only."""
+"""Execute extended filters through the real HTTP service and disposable search copy."""
 
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import UUID
 
 import pytest
-from psycopg import AsyncConnection
 
 from airsweeper.packs import Band, BandPlan
-from airsweeper.viewer import paging
-from airsweeper.viewer.query import Filter, language, match, parse, search, walk
+from airsweeper.viewer.query import search
+from airsweeper.viewer.refresh import rules as rule_worker
 from tests.viewer import data
 from tests.viewer.data import servers
 from tests.viewer.test_edits import change
 from tests.viewer.test_refresh import catch_up, load
+from tests.viewer.test_rules import save
 from tests.viewer.test_search import made_world
+from tests.viewer.test_search_language_http import get, post
 
 
-def test_walks_the_whole_boolean_filter(tmp_path: Path) -> None:
+def test_walks_the_whole_boolean_filter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     if os.getenv("TEST_PARADEDB") != "1":
         pytest.skip("set TEST_PARADEDB=1 with Docker and the search extra")
     now = datetime(2025, 3, 30, 12, tzinfo=UTC)
+    monkeypatch.setattr(search, "_reference_time", lambda: now)
     centre = 100_000_000
     plan = BandPlan("example", (Band(centre, centre + 12_500, "EX-Band"),))
     with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
         tmp_path.chmod(0o700)
         world = made_world(tmp_path, pg, dsn)
+        world.settings = replace(world.settings, reference_plan=plan)
         rec = data.Recording("language", "EX-Receiver", datetime(2025, 3, 30, tzinfo=UTC), centre)
         for second, value in ((1, "27"), (2, 10), (3, True), (4, 25), (5, 19)):
             rec.heard("example", second, decoded={"text": "plain", "temperature": value})
@@ -55,6 +60,8 @@ def test_walks_the_whole_boolean_filter(tmp_path: Path) -> None:
             group=True,
             file="ex-12.mp3",
         )
+        rec.heard("lte", 13, decoded={"cell_id": 17, "type": "state"})
+        rec.heard("lte", 14, decoded={"cell_id": 23, "type": "state"})
         load(world, rec)
         keys = {
             t.second: (key, uid.hex)
@@ -97,15 +104,8 @@ def test_walks_the_whole_boolean_filter(tmp_path: Path) -> None:
             assert response.status_code == 200, response.text
             catch_up(world)
 
-            async def listed(conn: AsyncConnection, given: Filter) -> list[int]:
-                compiled = await language.compile(
-                    conn, given, await paging.last_id(conn), now=now, base=match.compile
-                )
-                found = await walk.walk(conn, compiled, None, 20, walk.Clock(2))
-                assert found.place is None
-                rows = await search._items(conn, compiled, [one.event for one in found.rows])
-                return [datetime.fromisoformat(row["t"]).second for row in rows]
-
+            [band] = get(client, "bands", low=centre, high=centre + 1)["bands"]
+            assert band["name"] == "EX-Band"
             cases = {
                 "on:today kind:message band:EX-Band type:example (-has:tag field.temperature>=20 OR text:mint)": [
                     10,
@@ -124,10 +124,48 @@ def test_walks_the_whole_boolean_filter(tmp_path: Path) -> None:
                 "kind:message has:name -id:EX-6": [],
                 "kind:message has:clip -has:name": [],
                 "kind:call transcript_state:waiting": [12],
+                "from:-24h kind:message (text:mint OR field.temperature>=25) -check:failed": [
+                    8,
+                    7,
+                    6,
+                    5,
+                    4,
+                    1,
+                ],
+                "last:7d kind:frame (cell_id:17 OR field.cell_id>20) -check:failed": [14, 13],
+                "(kind:frame OR kind:message) (cell_id:17 OR has:clip)": [13, 6],
             }
             for text, expected in cases.items():
-                given, _ = parse(text, reference_plan=plan)
-                stored = Filter.read(given.json())
-                assert world.run(lambda conn, stored=stored: listed(conn, stored)) == expected, text
+                reply = get(client, "search", q=text)
+                assert reply["complete"]
+                found = [datetime.fromisoformat(row["t"]).second for row in reply["items"]]
+                assert found == expected, text
+                if reply["filter"].keys() & {"all_of", "any_of"}:
+                    reopened = get(client, "search", filter=reply["filter"])
+                    assert [row["key"] for row in reopened["items"]] == [
+                        row["key"] for row in reply["items"]
+                    ]
+
+            question = "on:today (transcript_state:waiting OR tag:allow)"
+            cards = get(client, "calls/conversations", q=question)
+            assert [card["key"] for card in cards["items"]] == [keys[12][0]]
+            params = {"filter": cards["filter"], "marker": cards["marker"]}
+            assert get(client, "calls/conversations/count", **params)["count"] == 1
+            assert post(client, "calls/conversations/freeze", params)["items"] == 1
+
+            # The worker evaluates a rule against trial item edits. A collection is a global
+            # definition and must still supply the same match as the preview and save.
+            save(
+                client,
+                {
+                    "name": "EX evidence rule",
+                    "tag": "EX Listed",
+                    "enabled": True,
+                    "search": {"q": 'collection:"EX-Evidence" OR check:failed'},
+                },
+            )
+            world.run(lambda conn: rule_worker.apply(conn, UUID(hex=keys[6][1])))
+            tagged = get(client, "search", q='tag:"EX Listed"')
+            assert [row["key"] for row in tagged["items"]] == [keys[6][0]]
         finally:
             client.__exit__(None, None, None)

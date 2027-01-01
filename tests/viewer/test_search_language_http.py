@@ -5,15 +5,18 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from starlette.testclient import TestClient
 
-from tests.viewer.data import servers
+from airsweeper.viewer.query import search
+from tests.viewer.data import Recording, servers
+from tests.viewer.data import positions as position_data
 from tests.viewer.test_edits import World, change
-from tests.viewer.test_refresh import catch_up
+from tests.viewer.test_refresh import catch_up, load
 from tests.viewer.test_search import made_world
 
 
@@ -52,3 +55,127 @@ def test_search_v2_http_exclusion(language_world: World) -> None:
         get(client, "messages", filter=found["filter"])["items"][0]["key"] == keys["first lantern"]
     )
     assert get(client, "search/count", filter=found["filter"], marker=found["marker"])["count"] == 1
+
+
+def post(client: TestClient, endpoint: str, body: dict, status: int = 200) -> dict:
+    reply = client.post(f"/api/v1/{endpoint}", json=body)
+    assert reply.status_code == status, reply.text
+    return reply.json()
+
+
+def test_search_v2_http_pins_clock_and_load(
+    language_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [datetime(2025, 1, 1, 10, 0, 30, tzinfo=UTC)]
+    monkeypatch.setattr(search, "_reference_time", lambda: now[0])
+    keys = language_world.load("pin-time", ("first bell", 2), ("second bell", 20))
+    client = language_world.browser()
+    args = {"q": "kind:message (last:1m OR on:yesterday)", "zone": "UTC", "limit": 1}
+    page = get(client, "search", **args)
+    assert [row["key"] for row in page["items"]] == [keys["second bell"]]
+    assert {"relative": {"key": "last", "value": "1m", "zone": "UTC"}} in page["filter"]["any_of"]
+    now[0] = datetime(2025, 1, 1, 10, 2, tzinfo=UTC)
+    language_world.load("later-load", ("new bell", 10))
+
+    assert get(client, "search", **args)["items"] == []
+    later = get(client, "search", after=page["after"], **args)
+    assert [row["key"] for row in later["items"]] == [keys["first bell"]]
+    assert (
+        get(client, "search/arrivals", filter=page["filter"], marker=page["marker"])["count"] == 1
+    )
+    assert get(client, "search/count", filter=page["filter"], marker=page["marker"])["count"] == 2
+    assert (
+        post(client, "search/freeze", {"filter": page["filter"], "marker": page["marker"]})["items"]
+        == 2
+    )
+    changed = get(
+        client,
+        "search",
+        status=409,
+        q="kind:message (last:2m OR on:yesterday)",
+        zone="UTC",
+        after=page["after"],
+    )
+    assert changed["error"]["code"] == "other_search"
+
+
+def test_search_v2_http_sorts_and_reports_scope_errors(language_world: World) -> None:
+    rec = Recording("sort-language", "EX-Radio", datetime(2025, 1, 1, tzinfo=UTC), 100_000_000)
+    rec.heard("example", 1, decoded={"text": "copper kettle"}, snr_db=40)
+    rec.heard("example", 2, decoded={"text": "copper"}, snr_db=15, channel=1)
+    rec.heard("example", 3, decoded={"text": "kettle"}, channel=2)
+    load(language_world, rec)
+    catch_up(language_world)
+    client = language_world.browser()
+    fields = get(client, "search/fields")
+    assert {"tag", "transcript", "clip", "name"} <= set(fields["enums"]["has"])
+    assert {"band", "collection", "last"} <= set(fields["names"])
+    assert "cell_id" in fields["types"]["lte"]
+    for order, expected in (
+        ("relevance", [1, 3, 2]),
+        ("frequency_desc", [3, 2, 1]),
+        ("weakest", [2, 1, 3]),
+    ):
+        seen = []
+        after = None
+        for _ in range(6):
+            args = {"q": "kind:message (text:copper OR text:kettle)", "sort": order, "limit": 1}
+            if after:
+                args["after"] = after
+            found = get(client, "search", **args)
+            seen.extend(datetime.fromisoformat(row["t"]).second for row in found["items"])
+            assert found["sort"] == order
+            after = found["after"]
+            if not after:
+                break
+        assert not after
+        assert seen == expected, order
+    assert (
+        get(client, "search", 400, q="kind:message", sort="relevance")["error"]["code"]
+        == "bad_sort"
+    )
+    assert get(client, "search", 400, q="snr<20 OR text:kettle")["error"]["code"] == "need_time"
+    assert get(client, "search", 400, q="text:kettle OR ()")["error"]["code"] == "bad_query"
+    bad = {"fields": [{"name": "temperature", "value": 12, "op": "not an operator"}]}
+    assert get(client, "search", 400, filter=bad)["error"]["code"] == "bad_filter"
+
+
+def test_search_v2_http_saves_search_and_alert_but_not_vetoing_rule(language_world: World) -> None:
+    rec, _, _ = position_data.recordings()
+    load(language_world, rec)
+    catch_up(language_world)
+    client = language_world.browser()
+    area = "bbox:-1,-1,1,1 near:0,0,100"
+    first, second = get(client, "search", q=area)["items"]
+    change(client, "tag", True, first["key"], tag="seen")
+    question = f"{area} (-has:tag OR tag:allow)"
+    baseline = get(client, "search", q=question)
+    assert [one["key"] for one in baseline["items"]] == [second["key"]]
+    draft = {"name": "EX nearby", "filters": {"q": [question]}, "sort": "frequency_desc"}
+    saved = post(client, "edits/saved-searches", draft, 201)["saved"]
+    restored = get(client, f"edits/saved-searches/{saved['id']}")
+    assert restored == saved
+    saved_filter = get(client, "search", q=restored["filters"]["q"][0], sort=restored["sort"])[
+        "filter"
+    ]
+    assert saved_filter == baseline["filter"]
+    alert = {"name": "EX report", "when": "match", "search": {"filter": saved_filter}}
+    checked = post(client, "alerts/preview", alert)
+    assert checked["count"] == len(baseline["items"])
+    ident = post(client, "alerts/save", alert | {"token": checked["token"]})["id"]
+    [stored] = get(client, "alerts")["alerts"]
+    assert stored["id"] == ident and stored["filter"] == saved_filter
+
+    rule = {"name": "EX rule", "tag": "allow", "enabled": True}
+    allowed = post(
+        client, "rules/preview", rule | {"search": {"q": "has:position OR check:passed"}}
+    )
+    assert allowed["rule"]["filter"]["any_of"]
+    for veto in ("-has:tag", "-tag:allow", "-copper"):
+        invalid = post(
+            client,
+            "rules/preview",
+            rule | {"search": {"q": f"check:passed OR (type:example {veto})"}},
+            400,
+        )
+        assert invalid["error"]["code"] == "bad_filter"

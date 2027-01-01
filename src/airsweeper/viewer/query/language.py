@@ -18,6 +18,7 @@ from airsweeper.viewer.media.catalogue import _ORDER as CLIP_ORDER
 from airsweeper.viewer.query import match as matching
 from airsweeper.viewer.query.filter import NEGATED, Field, Filter, Word
 from airsweeper.viewer.query.match import Match
+from airsweeper.viewer.refresh import search_items
 
 _EXTRA_HAS = frozenset(("name", "clip"))
 _OLD_NEGATED = {"types", "tags", "words"}
@@ -54,16 +55,27 @@ def extended(given: Filter) -> bool:
     )
 
 
-def _take(outer: Match, inner: Match) -> str:
+def _take(outer: Match, inner: Match, *, branch: bool = False) -> tuple[str, str]:
     if inner.nothing:
-        return "FALSE"
+        return "FALSE", "FALSE"
     bind = {
         name: outer.value(value) for name, value in inner.params.items() if name.startswith("q")
     }
     outer.params.update(
         {name: value for name, value in inner.params.items() if not name.startswith("q")}
     )
-    return _PARAM.sub(lambda ref: bind[ref[1]], inner.where) or "TRUE"
+
+    def sql(value: str) -> str:
+        return _PARAM.sub(lambda ref: bind[ref[1]], value)
+
+    condition = sql(inner.where) or "TRUE"
+    if branch:
+        for word, scores in inner.ranks.items():
+            outer.ranks.setdefault(word, []).extend(
+                f"CASE WHEN {condition} THEN {sql(score)} ELSE 0 END" for score in scores
+            )
+    visible = sql(inner.frame_visible)
+    return condition, f"(({condition}) AND ({visible}))"
 
 
 def _compare(match: Match, path: str, part: Field) -> str:
@@ -81,11 +93,15 @@ def _compare(match: Match, path: str, part: Field) -> str:
 
 
 def _measured(match: Match, part: Field) -> tuple[str, str]:
-    path = part.name.split(".")
     own = []
-    for keys in (path, ["decoded", *path]):
-        test = _compare(match, f"e.fields#>{match.value(keys)}::text[]", part)
+    for alias, keys in matching.field_paths(part.name):
+        test = _compare(match, f"e.fields#>{match.value(list(keys))}::text[]", part)
+        if part.name == "ps" and alias == "station":
+            test = f"(e.protocol_id IN (SELECT id FROM protocol WHERE name='rds') AND {test})"
         own.append(test if content.shows(keys, part.value) else f"({matching._CLEAR} AND {test})")
+    if part.name in matching._SHAPES:
+        shape = matching._SHAPE.format(_compare(match, f"to_jsonb(h.{part.name})", part))
+        own.append(f"(e.kind='signal' AND {shape})")
     names = [part.name, f"field.{part.name}", f"decoded.{part.name}"]
     subjects = f"d.subject=ANY({match.value(names)})"
     public = [name for name in names if content.shows(matching._correction_path(name), part.value)]
@@ -150,7 +166,9 @@ async def _predicates(conn: AsyncConnection, match: Match, given: Filter, base: 
         )
     for name in given.collections:
         asked = match.value(name)
-        match.add(f"""EXISTS(SELECT FROM viewer.edit d WHERE d.kind='collection' AND d.source='hand'
+        # Quoted intentionally: a rule trial replaces item edits with its temporary slots,
+        # not global definitions such as a collection.
+        match.add(f"""EXISTS(SELECT FROM viewer."edit" d WHERE d.kind='collection' AND d.source='hand'
             AND lower(d.value->>'name')=lower({asked}) AND d.value->'items' @>
             jsonb_build_array(jsonb_build_object('key',e.event_key,'recording',replace(r.uid::text,'-',''))))""")
     if given.transcript_states:
@@ -178,7 +196,8 @@ async def _predicates(conn: AsyncConnection, match: Match, given: Filter, base: 
         positive = await base(
             conn, Filter(routine=True, mode=given.mode, **values), document=match.document
         )
-        match.add(f"({_take(match, positive)}) IS NOT TRUE")
+        condition, _ = _take(match, positive)
+        match.add(f"({condition}) IS NOT TRUE")
 
     for name in sorted(NEGATED - _OLD_NEGATED - {"fields", "has", "identities", "encrypted"}):
         if values := getattr(given, f"exclude_{name}"):
@@ -208,24 +227,14 @@ async def _compile(
     hidden: bool,
     base: Compile,
     *,
-    scoped: bool = False,
+    grouped: bool = False,
     earliest: datetime | None = None,
 ) -> Match:
-    grouped = bool(given.all_of or given.any_of)
-    scoped |= bool(
-        given.routine
-        or given.kinds
-        or given.message_group
-        or given.call_visibility
-        or given.bbox
-        or given.near
-        or "position" in given.has
-    )
     asked = {key: value for key, value in given.json().items() if key not in _NEW_KEYS}
     if group_has := _EXTRA_HAS.intersection(given.has):
         asked["has"] = [kind for kind in given.has if kind not in group_has]
     asked["fields"] = [one for one in asked.get("fields", ()) if "op" not in one]
-    if (scoped and not hidden) or (grouped and not scoped):
+    if grouped:
         asked["routine"] = True
     if given.snr_db is not None and not given.start and earliest:
         if given.end and given.end <= earliest:
@@ -236,7 +245,7 @@ async def _compile(
         Filter.read(asked),
         marker,
         document=document,
-        hidden=hidden and (not grouped or scoped),
+        hidden=hidden and not grouped,
     )
     match.filter = given
     if match.nothing:
@@ -244,8 +253,19 @@ async def _compile(
     await _predicates(conn, match, given, base)
     _visible_words(match)
 
+    if not grouped:
+        return match
+    shown: list[str] = []
+    if given.routine or given.kinds or given.message_group or match.position:
+        shown.append("TRUE")
+    else:
+        if match.terms or match.edits:
+            shown.append(matching._ITEM.format(matching._EDITED.format("")))
+        if any("place" in term.columns for term in match.terms):
+            shown.append(search_items.LABELLED_FRAME)
+    inherited = max(filter(None, (given.start, earliest)), default=None)
+
     async def condition(part: Filter) -> str:
-        inherited = max(filter(None, (given.start, earliest)), default=None)
         built = await _compile(
             conn,
             replace(part, mode=given.mode),
@@ -253,10 +273,13 @@ async def _compile(
             document,
             hidden,
             base,
-            scoped=scoped,
+            grouped=True,
             earliest=inherited,
         )
-        return _take(match, built)
+        sql, visible = _take(match, built, branch=True)
+        if built.frame_visible != "FALSE":
+            shown.append(visible)
+        return sql
 
     if given.any_of:
         terms = [await condition(part) for part in given.any_of]
@@ -266,6 +289,7 @@ async def _compile(
         term = await condition(part)
         match.nothing |= term == "FALSE"
         match.add(f"({term})")
+    match.frame_visible = "TRUE" if "TRUE" in shown else " OR ".join(shown) or "FALSE"
     return match
 
 
@@ -282,4 +306,14 @@ async def compile(
     """Build a match with the same boundary for every branch and relative time window."""
     if not extended(given):
         return await base(conn, given, marker, hidden=hidden, document=document)
-    return await _compile(conn, given.at(now or datetime.now(UTC)), marker, document, hidden, base)
+    grouped = bool(given.any_of or given.all_of)
+    match = await _compile(
+        conn, given.at(now or datetime.now(UTC)), marker, document, hidden, base, grouped=grouped
+    )
+    if grouped and hidden:
+        match.nothing |= match.frame_visible == "TRUE"
+        match.add(f"(e.kind='frame' AND ({match.frame_visible}) IS NOT TRUE)")
+        match.kinds = ("frame",)
+    elif grouped and match.frame_visible != "TRUE":
+        match.add(f"(e.kind<>'frame' OR ({match.frame_visible}))")
+    return match

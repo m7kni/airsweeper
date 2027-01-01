@@ -38,8 +38,13 @@ _LISTS = {
     "kinds": enum(*filters.KINDS),
     "checks": enum(*filters.CHECKS),
     "recordings": REC,
-    "fields": obj(name=S, value=either(_TEXT, N, B)),
+    "fields": obj(
+        name=S, value=either(_TEXT, N, B), optional={"op": enum("=", "<", "<=", ">", ">=")}
+    ),
     "has": enum(*filters.HAS),
+    "band_ranges": _RANGE,
+    "transcript_states": enum(*filters.TRANSCRIPT_STATES),
+    "collections": _TEXT,
     **dict.fromkeys(
         (
             "roles",
@@ -54,9 +59,10 @@ _LISTS = {
         _TEXT,
     ),
 }
+_LISTS.update({f"exclude_{name}": _LISTS[name] for name in filters.NEGATED if name in _LISTS})
 _FILTER = {
     name: arr(schema)
-    | {"maxItems": 10 if name in ("words", "exclude_words", "identities") else 100}
+    | {"maxItems": 10 if name.removeprefix("exclude_") in ("words", "identities") else 100}
     for name, schema in _LISTS.items()
 } | {
     "mode": enum(*filters.MODES),
@@ -77,6 +83,10 @@ _FILTER = {
     | {"description": "Calls only. Without this filter, short and silent calls are included."},
     "historical": B | {"description": "Limit results to historical calls. Off by default."},
     "routine": B | {"description": "Include routine frames. Off by default."},
+    "exclude_encrypted": B,
+    "relative": obj(key=enum("from", "last", "on"), value=_TEXT, optional={"zone": _TEXT}),
+    "any_of": arr(ref("Filter")) | {"minItems": 2, "maxItems": filters.MAX_ALTERNATIVES},
+    "all_of": arr(ref("Filter")) | {"minItems": 1, "maxItems": filters.MAX_ALTERNATIVES},
 }
 _CHECKED = obj(state=S, checked=T)
 _FAILED = obj(state=S, message=S, retry=B)
@@ -92,7 +102,8 @@ SCHEMAS = {
     | {
         "description": "From is inclusive, to exclusive. Use Hz and seconds. All words, identities, "
         "fields, tags and has conditions must match. Other lists allow alternatives. Roles need "
-        "an identity. Give an id as scheme::value, or a value across all schemes.",
+        "an identity. Give an id as scheme::value, or a value across all schemes. "
+        "All of all_of and at least one of any_of must match; groups inherit the outer mode.",
         "dependentRequired": {"roles": ["identities"]},
     },
     "Error": obj(

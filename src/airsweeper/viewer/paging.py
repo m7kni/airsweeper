@@ -29,6 +29,8 @@ COUNTED = 10_000
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _PLACE = struct.Struct(">Qq16s16s")
 _DOCUMENT = struct.Struct(">Q")
+_ANCHOR = struct.Struct(">Bq")
+_SIZES = (_PLACE.size, _PLACE.size + _DOCUMENT.size)
 _TEMPORARY = secrets.token_bytes(32)
 _KEY = ContextVar("paging_key", default=_TEMPORARY)
 _NIL = UUID(int=0)
@@ -41,10 +43,19 @@ class _Place:
     uid: UUID = _NIL
     recording: UUID = _NIL
     document: int | None = None
+    anchor: datetime | None = None
 
-    def later(self, *, transcripts: bool) -> tuple[LiteralString, int]:
+    def later(self, *, transcripts: bool, events: bool = False) -> tuple[LiteralString, int]:
         """The IDs to check for arrivals, including old calls with new words."""
         if transcripts and self.document is not None:
+            if events:
+                return (
+                    """id IN (SELECT id FROM event WHERE id>%(_event_marker)s
+                        UNION ALL SELECT event_id FROM document WHERE part='transcript' AND id>%(_marker)s
+                        UNION ALL SELECT d.event_id FROM first_words f JOIN document d ON d.id=f.document_id
+                        WHERE f.arrival>%(_marker)s)""",
+                    self.document,
+                )
             return (
                 """id IN (SELECT event_id FROM document WHERE part='transcript' AND id>%(_marker)s
                     UNION ALL SELECT d.event_id FROM first_words f JOIN document d ON d.id=f.document_id
@@ -75,6 +86,8 @@ def _seal(place: _Place) -> str:
     plain = _PLACE.pack(place.marker, micros, place.uid.bytes, place.recording.bytes)
     if place.document is not None:
         plain += _DOCUMENT.pack(place.document)
+    if place.anchor is not None:
+        plain += _ANCHOR.pack(1, (place.anchor - _EPOCH) // timedelta(microseconds=1))
     tag = hmac.digest(_KEY.get(), plain, "sha256")
     return base64.urlsafe_b64encode(tag + _xor(plain, _mask(tag, len(plain)))).rstrip(b"=").decode()
 
@@ -83,7 +96,7 @@ def _open(text: str) -> _Place:
     try:
         raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
         size = len(raw) - 32
-        if size not in (_PLACE.size, _PLACE.size + _DOCUMENT.size):
+        if size not in (*_SIZES, *(one + _ANCHOR.size for one in _SIZES)):
             raise ValueError
         tag, plain = raw[:32], _xor(raw[32:], _mask(raw[:32], size))
     except ValueError:
@@ -91,6 +104,15 @@ def _open(text: str) -> _Place:
     if not hmac.compare_digest(tag, hmac.digest(_KEY.get(), plain, "sha256")):
         raise Problem("list_expired", "This list has expired. Load it again from the start.", 410)
     marker, micros, uid, recording = _PLACE.unpack_from(plain)
+    anchor = None
+    if len(plain) not in _SIZES:
+        version, ticks = _ANCHOR.unpack_from(plain, len(plain) - _ANCHOR.size)
+        if version != 1:
+            raise Problem(
+                "list_expired", "This list has expired. Load it again from the start.", 410
+            )
+        anchor = _EPOCH + timedelta(microseconds=ticks)
+        plain = plain[: -_ANCHOR.size]
     document = _DOCUMENT.unpack_from(plain, _PLACE.size)[0] if len(plain) > _PLACE.size else None
     return _Place(
         marker,
@@ -98,6 +120,7 @@ def _open(text: str) -> _Place:
         UUID(bytes=uid),
         UUID(bytes=recording),
         document,
+        anchor,
     )
 
 
@@ -203,10 +226,17 @@ async def arrivals(
     where: LiteralString = "TRUE",
     params: Mapping[str, Any] | None = None,
     transcripts: bool = False,
+    events: bool = False,
 ) -> dict[str, Any]:
     """Count what was loaded since the first page. Above COUNTED, the count is "at least"."""
-    later, edge = _open(marker).later(transcripts=transcripts)
-    values = {**(params or {}), "_marker": edge, "_most": COUNTED + 1}
+    place = _open(marker)
+    later, edge = place.later(transcripts=transcripts, events=events)
+    values = {
+        **(params or {}),
+        "_marker": edge,
+        "_event_marker": place.marker,
+        "_most": COUNTED + 1,
+    }
     rows = await conn.execute(
         f"""SELECT count(*) FROM (SELECT FROM event e JOIN recording r ON r.id=e.recording_id
         WHERE e.{later} AND ({where}) LIMIT %(_most)s) found""",

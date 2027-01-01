@@ -10,6 +10,7 @@ id:EX-101              a whole identity      opcode:4             a decoder's ow
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -25,6 +26,7 @@ from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query import filter as parts
 from airsweeper.viewer.query.filter import Filter
 
+REFERENCE_PLAN = ContextVar[packs.BandPlan | None]("search_reference_plan", default=None)
 _LONGEST = 2000
 # Parentheses in older queries are part of words. Only treat them as grouping in an OR query.
 _LOGIC = re.compile(r'"[^"]*"|(?<!\S)OR(?=\s|$)')
@@ -567,7 +569,7 @@ def parse(
     except (ValueError, OSError, KeyError) as error:
         raise Problem("bad_zone", "zone must be a time zone, such as Europe/London.") from error
     logic = any(found[0] == "OR" for found in _LOGIC.finditer(text))
-    reader = _Reader(text, local, reference_plan, logic)
+    reader = _Reader(text, local, reference_plan or REFERENCE_PLAN.get(), logic)
     pieces = reader.split()
     if not logic:
         return _conjunction(reader, pieces, mode), reader.read
