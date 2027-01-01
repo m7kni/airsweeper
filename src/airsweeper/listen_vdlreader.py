@@ -14,7 +14,7 @@ from airsweeper.detectors import aviation as air
 from airsweeper.detectors import hdlc
 
 NAME = "vdl2"
-VERSION = 4
+VERSION = 5
 MODES = (NAME,)
 COUNTED_MODES = frozenset(MODES)
 _SPS = 8

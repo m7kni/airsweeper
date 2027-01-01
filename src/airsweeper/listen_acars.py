@@ -12,7 +12,7 @@ from scipy import ndimage, signal
 from airsweeper.detectors import aviation as air
 
 NAME = "listen_acars"
-VERSION = 4
+VERSION = 5
 MODES = ("acars",)
 COUNTED_MODES = frozenset(MODES)
 CHECK = "ARINC 618 odd parity and CRC-16/KERMIT"
@@ -116,18 +116,18 @@ def _fields(frame, counts):
 
 def enrich(item, check, mode):
     """Attach checked application fields without relying on the optional helper."""
-    from airsweeper import listen_bundled
+    from airsweeper import listen_acars_apps
 
-    app = listen_bundled.application(item, optional=True)
+    app = listen_acars_apps.application(item, optional=True)
     # OHMA and MIAM can carry opaque data. Keep the accepted application
     # fields, not the encoded envelope or its complete replay bytes.
-    if listen_bundled.application_hint(item) in ("ohma", "miam"):
+    if listen_acars_apps.application_hint(item) in ("ohma", "miam"):
         for key in ("text", "frame_hex", "layout"):
             item.pop(key, None)
     if app is None:
         return check
     item.update(app)
-    if app["application"] == "adsc" and (fix := listen_bundled.adsc_fix(app["arinc622"])):
+    if app["application"] == "adsc" and (fix := listen_acars_apps.adsc_fix(app["arinc622"])):
         item.update(fix, position_format=mode)
     return check + " and ARINC 622 CRC" if "arinc622" in app else check
 
