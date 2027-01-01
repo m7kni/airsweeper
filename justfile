@@ -302,7 +302,7 @@ image-demo tag="airsweeper:dev":
     done
     echo "Image demo exited cleanly and removed both containers and their volumes."
 
-# Run the tests that need rtl_433 inside the image, then the viewer from the image beside a database
+# Run tests against the installed decoders, then the viewer from the image beside a database
 [group('build')]
 [script("bash")]
 image-test tag="airsweeper:dev":
@@ -317,7 +317,8 @@ image-test tag="airsweeper:dev":
             exit 1
         fi
         PYTHONPATH=/tmp/dev:/work python -m pytest -q -p no:cacheprovider \
-            tests/detectors/test_sensors.py tests/test_listen_home.py tests/test_listen_sensors.py tests/test_listen_devices.py
+            tests/detectors/test_sensors.py tests/test_listen_home.py tests/test_listen_sensors.py tests/test_listen_devices.py \
+            tests/image_paging.py
     '
     tools/viewer/image_smoke.sh {{ quote(tag) }}
 
