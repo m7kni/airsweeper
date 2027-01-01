@@ -1,0 +1,15 @@
+"""Invented UAT uplinks with independently known payload octets."""
+
+from airsweeper.synth import uat
+
+# Slot 7, valid application data, one complete FIS-B APDU (product 413).
+FIS_B_FRAME = bytes.fromhex("0000000000002700 0300 067400000000").ljust(432, b"\0")
+
+
+def ground_frame(frame: bytes, *, errors: int = 0):
+    blocks = [frame[i : i + 72] for i in range(0, 432, 72)]
+    words = [block + uat.rs_parity(block, 20) for block in blocks]
+    interleaved = bytearray(b for column in zip(*words, strict=True) for b in column)
+    for i in range(errors):
+        interleaved[6 * i + 5] ^= 0xAA
+    return uat._burst(uat.UAT_GROUND, bytes(interleaved))
