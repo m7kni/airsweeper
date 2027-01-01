@@ -10,7 +10,10 @@ reader: operator
 
 The browser only talks to the viewer. The viewer passes everything on to this service.
 
-The [hardware tests](../radios.md) cover ordinary recording, not live use from the viewer. Tests of live listening, recording triggers, in-place retuning and sharing an agent input used simulated radios only. Do the [test with a real radio](#test-it-with-a-real-radio) before you rely on the service.
+See the [Airspy R2 viewer checks](../radios.md#airspy-r2-viewer-checks) for live audio, retuning and
+recording evidence. The [RSPduo hardware checks](../radios.md#hackrf-one-and-rspduo-hardware-checks)
+cover live gain and short recordings. Do the [test with a real radio](#test-it-with-a-real-radio)
+before you rely on the service.
 
 ## Before you start
 
@@ -46,7 +49,21 @@ The [hardware tests](../radios.md) cover ordinary recording, not live use from t
 
 ## Local streaming
 
-When the browser, viewer and live service run on the same machine, use loopback for both listeners and the `live` address. Set `live_streams = true` under `[viewer]` and restart the viewer. The default is off. Local streams require the viewer's own origin and the same live grant and request allowance as HTTP. The browser cannot send commands over a stream.
+Run the browser, viewer and live service where they share the same loopback interface. Set
+`listen = "127.0.0.1"` in both `[viewer]` and `[live]`. Set `live = "http://127.0.0.1:8091"` and
+`live_streams = true` under `[viewer]`. Restart both services and open the viewer at
+`http://127.0.0.1:8090` or at your configured viewer port. Local streaming is off by default.
+
+The container image sets `AIRSWEEPER_LISTEN=0.0.0.0`, which overrides `listen` in both sections. With
+`live_streams = true`, the viewer refuses that listener. Set `AIRSWEEPER_LISTEN=127.0.0.1` for both
+container processes. This binds them to loopback **inside** the container. Ordinary port publishing,
+even to host loopback, cannot reach a container's loopback listener. Use a browser in the same network
+namespace as both services, or run the viewer and live service directly on the browser's machine with
+loopback listeners.
+If neither is possible, leave local streaming off. Do not expose or forward the live service port.
+
+Local streams require the viewer's own origin and the same live grant and request allowance as HTTP.
+The browser cannot send commands over a stream.
 
 **Tune live** in a Search or Calls item, Sweep history or the Signal workbench fills the frequency box. Press **Tune** to apply it. Opening a shared address never changes a radio by itself.
 

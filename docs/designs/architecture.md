@@ -453,8 +453,8 @@ Check that you may receive at the chosen centre and at 48 and 96 kHz above it.
 Pin holds the first centre. Resume cycles through all three. The viewer cannot choose
 other frequencies. This mode discards samples and does not accept `--spool`.
 A planned recording takes priority. Restart the agent after it yields the receiver or
-reports a connection or input failure. The assignment path was tested with an invented
-Airspy input, not hardware.
+reports a connection or input failure. See the [Airspy R2 viewer checks](../radios.md#airspy-r2-viewer-checks)
+for the configured agent's assignment evidence and its limits.
 
 The Queues panel counts work across the viewer, harvest, transcription and embedding stores.
 It can pause and resume a viewer job between committed steps. A pause puts the job back in
@@ -665,7 +665,7 @@ and [Settings](../configuration.md). The following notes describe departures fro
     The viewer reads the current and requested modes and writes only a choice for the next visit.
     A local file lock marks a running recorder. A separate lock serialises changes, each with a fresh
     revision to reject stale requests. Neither labels nor driver arguments enter this directory or API.
-    The shared device is not two independent agent slots. See the [RSPduo check limits](../radios.md#hackrf-and-sdrplay)
+    The shared device is not two independent agent slots. See the [RSPduo hardware checks](../radios.md#hackrf-one-and-rspduo-hardware-checks)
     for the difference between paired capture and mode-switch evidence.
 *   **Lost samples.** A steady clock checks every driver, and Airspy's own count is used as well. Only a delay that never
     goes away again counts as loss, so nothing is said about the last second. The metadata holds the total and each known
@@ -1321,8 +1321,9 @@ to stream a selected receiver. The sample clock then runs between commands. End 
 it. Combine `--pinned` with `--roving` to run a watchlist on other radios at the same time.
 The pinned label, planned recordings and other live users take precedence. The roving pool checks
 presence and claims again for each slice and retries a failed slice on a different eligible radio.
-A configured antenna cannot be overridden by its watchlist tag. These paths have been exercised
-with invented inputs and a stand-in library, not hardware.
+A configured antenna cannot be overridden by its watchlist tag. These command-line paths were exercised
+with invented inputs and a stand-in library. The [Airspy R2 viewer checks](../radios.md#airspy-r2-viewer-checks)
+cover Operations assignments for a configured agent.
 
 Streaming drivers return an iterator from `start(config)`. One owner reads it and applies controls
 between chunks. An index jump signals loss, not silence. The recording wrapper refuses to publish
@@ -1330,8 +1331,9 @@ a clip across a gap. The live holder reads streaming drivers continuously throug
 Starting or stopping a clip does not restart the input. It keeps up to `pre_trigger_s` seconds
 (default 30) and `history_bytes` bytes (default 512 million) per radio. History counts towards
 the requested duration, up to half of it, so the existing disk reservation is sufficient. The
-holder drains history alongside new samples. File-only drivers use an anonymous pipe. This path
-has been tested with invented IQ only.
+holder drains history alongside new samples. File-only drivers use an anonymous pipe, tested with
+invented IQ. See the [RSPduo hardware checks](../radios.md#hackrf-one-and-rspduo-hardware-checks) for
+limited live recording evidence.
 
 A file capture source is a small class with two methods: `describe()` (tuning range, sample rates, usable width, gain steps, sample
 format) and `capture(centre_hz, rate_hz, seconds, gain, path)`, which returns the sample count, the dropped-sample count
@@ -1341,11 +1343,11 @@ It reports known gaps even when the loss is too small to cause a retry.
 
 | Source | How it reads the radio | Why | Recording evidence |
 | --- | --- | --- | --- |
-| Airspy R2/Mini | libairspy (BSD) through ctypes | `airspy_rx` exits 0 after a short write and never reports dropped samples | Mini on hardware, not R2 |
+| Airspy R2/Mini | libairspy (BSD) through ctypes | `airspy_rx` exits 0 after a short write and never reports dropped samples | Mini and [R2](../radios.md#airspy-r2-recording-checks) on hardware |
 | RTL-SDR | `rtl_sdr` as a subprocess; it reports no drops, so only the clock tells | librtlsdr is GPL, so it stays outside our process | two sticks on hardware |
 | bladeRF | SoapySDR 0.8 C API through ctypes | receive only, with the Debian bladeRF module | generated IQ through a stand-in, untested on a real radio |
 | HF+ and HydraSDR | native libraries | separate receiver controls and tuning ranges | stand-ins only |
-| HackRF and SDRplay | SoapySDR modules | native integer samples and receiver-specific controls | [limited RSPduo hardware check, HackRF stand-ins](../radios.md#hackrf-and-sdrplay) |
+| HackRF and SDRplay | SoapySDR modules | native integer samples and receiver-specific controls | [HackRF One and local RSPduo hardware checks](../radios.md#hackrf-one-and-rspduo-hardware-checks) |
 | Other SoapySDR modules | explicit module selection | avoid probing arbitrary devices and networks | stand-ins only |
 | ka9q | existing radiod channel | tuning stays with the sender | generated samples only |
 | File | supported SigMF recordings | import, and re-running old data | tests in CI |

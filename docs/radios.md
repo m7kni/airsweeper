@@ -10,7 +10,7 @@ Use this table to choose a driver. Recording with a radio and reading a saved fi
 
 | Radio | `driver` | Slice | Tested |
 | --- | --- | --- | --- |
-| Airspy R2 | `airspy` | 10 MS/s, 8 MHz used | recorded on hardware, including USB reconnect during a sweep |
+| Airspy R2 | `airspy` | 10 MS/s, 8 MHz used | [recording and recovery checked on hardware](#airspy-r2-recording-checks) |
 | Airspy Mini | `airspy` | 6 MS/s, 4.8 MHz used | recorded on hardware |
 | Airspy HF+ Discovery | `airspyhf` | 80% of the selected rate | experimental, C library stand-in only |
 | HydraSDR RFOne | `hydrasdr` | 80% of the selected rate | experimental, C library stand-in only |
@@ -18,8 +18,8 @@ Use this table to choose a driver. Recording with a radio and reading a saved fi
 | RTL-SDR | `rtlsdr` | 2.4 MS/s, 2 MHz used | recorded on two sticks |
 | bladeRF | `soapy` | 2 MS/s, 1.6 MHz used when available | experimental, generated samples through a stand-in, untested on a real radio |
 | Other installed SoapySDR modules and SoapyRemote | `soapy` | module dependent | experimental, local and remote stand-ins only |
-| HackRF | `soapy` | module dependent, signed 8-bit IQ | experimental, receive only, tested with a stand-in |
-| SDRplay through SoapySDR or SoapyRemote | `sdrplay` | module dependent, signed 16-bit IQ | experimental, [limited local RSPduo hardware check](#hackrf-and-sdrplay) |
+| HackRF | `soapy` | module dependent, signed 8-bit IQ | experimental, receive only, [HackRF One checked on hardware](#hackrf-one-and-rspduo-hardware-checks) |
+| SDRplay through SoapySDR or SoapyRemote | `sdrplay` | module dependent, signed 16-bit IQ | experimental, [local RSPduo checked on hardware](#hackrf-one-and-rspduo-hardware-checks) |
 | None | `synthetic` | 2.4 MS/s | generated samples in CI |
 
 Use `rate_hz` to override the preferred rate. It need not be a listed rate. The clock check can detect a rate error over 10% after four whole seconds of measurements excluding the final second. Shorter recordings may reveal only larger errors.
@@ -34,16 +34,39 @@ An Airspy Mini at 6 MS/s and an RTL-SDR at 2.4 MS/s also recorded together for a
 
 Recovery after unplugging was not tested with the RTL-SDR or either Airspy Mini.
 
-In an Airspy R2 sweep with the published `:main` image, the radio was unplugged and plugged back in mid-pass. The recorder reported a USB error, retried after 2 s and 4 s, and resumed without intervention. It completed all 36 ten-second slices with no lost samples reported. The container needed a [USB bus bind mount and device rule](getting-started.md#keep-usb-access-after-reconnecting) to see the reconnected radio.
-
 Radios sharing a pass divide the work. If the wider radio covers the whole range, the other can finish normally without recording anything.
 
 Airspy R2 and Mini use a continuous callback for live and agent sessions. A reported loss fails
 the session rather than joining samples across the gap. The RTL-SDR program runs without a sample
 limit. It cannot change tuning or gain in place, so open another session for those changes. Neither
-driver restarts for a recording trigger. Tests of [live use](viewer/live.md), recording triggers, in-place retuning and sharing an agent input used stand-ins, not real radios.
+driver restarts for a recording trigger. The [Airspy R2 viewer checks](#airspy-r2-viewer-checks) used
+hardware. Airspy Mini and RTL-SDR live and agent tests used stand-ins.
 
 Airspy R2, Mini and RTL-SDR in tuner mode cover 24 MHz to 1,766 MHz. For unsupported radios, [import](operations.md#import-recordings) what other programs record as SigMF.
+
+## Airspy R2 recording checks
+
+In a signed image, an Airspy R2 at 10 MS/s completed 60 alternating one-minute watches to local disk in
+61.4 minutes. No samples were reported lost or clipped, no loss counts were unknown, and all file hashes
+passed. Pauses of 0.16 to 2.75 seconds between watches mean this was not an uninterrupted stream. Recovery
+after a forced stop was checked separately.
+
+In an Airspy R2 sweep with the published `:main` image, the radio was unplugged and plugged back in mid-pass. The recorder reported a USB error, retried after 2 s and 4 s, and resumed without intervention. It completed all 36 ten-second slices with no lost samples reported. The container needed a [USB bus bind mount and device rule](getting-started.md#keep-usb-access-after-reconnecting) to see the reconnected radio.
+
+### Airspy R2 viewer checks
+
+Receive-only checks used an isolated amd64 candidate image with networking off and `bias_t = false` in
+the settings. Aerial power off was a setting, not a measurement.
+
+- **Operations:** The configured agent ran at 2.5 MS/s. In two pin and resume cycles, the page confirmed
+  that the receiver held one tuning when pinned and returned to three when resumed. A clean interrupt
+  released the receiver. Neither unplugging the receiver nor losing the database during an assignment
+  was tested.
+- **Live:** At the same sample rate, Chromium carried wideband FM stereo audio and waterfall updates
+  during a 30-second recording and accepted a retune. Audio kept streaming on Search while the
+  waterfall stopped, then the waterfall returned on Live. The recording showed no clipping.
+  Dropped samples were not counted. Listening by ear, a second receiver, CW and takeover by a planned
+  recording were not checked.
 
 ## Native receivers
 
@@ -107,7 +130,7 @@ The radio [Compose file](https://github.com/m7kni/airsweeper/blob/main/compose.y
 - /run/airsweeper-modules:uid=10001,gid=10001,mode=0700,size=8m,exec,nodev,nosuid
 ```
 
-Recreate the container. The launcher checks that the module loads before starting the service. This mount was tested with an invented shared library, not a radio.
+Recreate the container. The launcher checks that the module loads before starting the service. See the [hardware check](#hackrf-one-and-rspduo-hardware-checks) for what this Compose setup verified.
 
 HackRF is receive only; airsweeper does not transmit. A powered aerial feed can damage another radio on a splitter. Keep aerial power off. On each open, airsweeper asks HackRF and SDRplay to switch it off and checks the reply. If the check fails, reception stops. Do not bypass it.
 
@@ -127,9 +150,32 @@ gains = { rfgr = 0, ifgr = 40 }
 
 Omit `device_args` on other SDRplay models. For SoapyRemote, adapt the [remote example](#explicit-modules) with `driver = "sdrplay"` and `"remote:driver" = "sdrplay"`. The remote host needs the compatible module and vendor service. If the SDRplay worker stops responding, reception fails. A fresh attempt starts a new worker, not the vendor service.
 
-An experimental amd64 candidate image made short single-tuner RSPduo captures and paired runs of up to 20 seconds with fixed gain reductions. This does not verify device timestamps, sample alignment, live gain adjustments or firmware changes. The checks for HackRF, SoapyRemote and changes between RSPduo modes used stand-ins. Other SDRplay models and modes in the step table are based on vendor data, not hardware tests.
-
 For local and remote SDRplay, use at most 10 MS/s with one tuner or 2 MS/s per tuner with both. An RSPduo advertised 10.66 MS/s but could not activate reception at that rate. If you set a higher `rate_hz`, remove the override or choose a supported rate from `airsweeper doctor`. The 8 MHz single-tuner filter limit is separate from the sample rate.
+
+### HackRF One and RSPduo hardware checks
+
+The drivers remain experimental. Receive-only checks on a signed amd64 image used a read-only container with executable scratch space. Aerial power stayed off on both receivers.
+
+- **HackRF One:** 27 five-second slices, no dropped samples reported and one value at the sample limit.
+  The amplifier stayed off.
+- **RSPduo, one tuner:** 23 five-second slices at 10 MS/s, no dropped samples reported and 4,882 values at
+  the sample limit across six files. Live checks confirmed manual reductions, IF automatic gain control
+  (AGC) and band-specific RF steps. A three-second live recording completed in each gain mode. The live
+  service refused numeric gain and changes to gain during recording.
+- **RSPduo, both tuners:** 2 MS/s per tuner with unequal fixed gain reductions. The same-frequency and
+  different-frequency checks each wrote 11 pairs (22 files), recording 10 minutes and 10 seconds per tuner
+  in parts of at most 60 seconds. Neither check reported drops, values at the sample limit or gap notes.
+  The time between parts was not measured. These were separate captures, not uninterrupted streams.
+
+A separate amd64 check used the supplied Compose recipe with the dedicated 8 MiB executable mount, a
+read-only root and non-executable `/tmp`. The container had no network, used USB group access and mounted
+the decoder folder read-only with SDRplay licence opt-in. `doctor` found the RSPduo, HackRF and Airspy.
+The RSPduo completed three three-second single-tuner captures at 10 MS/s, with aerial power off and no
+reported drops or values at the sample limit. With `/tmp` still non-executable and the dedicated mount
+removed, startup refused to proceed before opening a device.
+
+These checks did not verify device timestamps, alignment between tuners, SoapyRemote, the Hi-Z input,
+other SDRplay models, mode changes in Operations or arm64.
 
 ### SDRplay gain reductions
 
