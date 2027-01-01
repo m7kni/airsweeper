@@ -33,7 +33,7 @@ import { icon } from "./icons.js";
 import { anchor, badge, button, check, CHECKS, chip, field, note } from "./parts.js";
 import { itemList, itemRow, table, tableRow } from "./rows.js";
 import { message } from "./states.js";
-import { singleKeysEnabled } from "./shortcuts.js";
+import { SELECT_RESULT_KEY, singleKeysEnabled } from "./shortcuts.js";
 import { date, dateOf, day, full, time, zone } from "./time.js";
 import { playButton } from "../panel/conversation.js";
 
@@ -497,7 +497,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
 
   let lastPick;
   rows.addEventListener("keydown", (event) => {
-    if (event.key !== "x" || event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.isComposing ||
+    if (event.key !== SELECT_RESULT_KEY || event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.isComposing ||
       !singleKeysEnabled() || !event.target.closest("[data-open], .pick")) return;
     event.preventDefault();
     event.target.closest("[data-key]")?.querySelector(".pick input")?.click();
