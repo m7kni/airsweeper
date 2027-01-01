@@ -786,8 +786,12 @@ def links_from_other_screens(page: Page, viewer: Viewer) -> None:
     follow(hours, f"{ORDINARY} AND {hour}")
 
     visit(page, viewer, home)
-    new = page.locator("section.card").filter(has_text="Heard for the first time")
-    expect(new.get_by_role("link")).to_have_count(5)
+    new = page.locator("section.card").filter(
+        has=page.get_by_role("heading", name="Heard for the first time", exact=True)
+    )
+    identities = new.get_by_role("listitem").get_by_role("link")
+    expect(identities).to_have_count(5)
+    expect(new.get_by_role("link", name="View all first heard", exact=True)).to_be_visible()
     view = page.locator("#view")
     frames_link = view.get_by_role("link", name="control frames")
     expect(frames_link).to_be_visible()
@@ -813,7 +817,7 @@ def links_from_other_screens(page: Page, viewer: Viewer) -> None:
     only_frames = 0
     for i in range(5):
         visit(page, viewer, home)
-        link = new.get_by_role("link").nth(i)
+        link = identities.nth(i)
         url = link.get_attribute("href")
         assert url and url.startswith("#/identity?")
         params = parse_qs(url.split("?")[1])
