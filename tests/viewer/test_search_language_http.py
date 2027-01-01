@@ -34,7 +34,7 @@ def language_world(tmp_path: Path) -> Iterator[World]:
                 client.__exit__(None, None, None)
 
 
-def get(client: TestClient, endpoint: str, status: int = 200, **params: Any) -> dict[str, Any]:
+def get(client: TestClient, endpoint: str, status: int = 200, /, **params: Any) -> dict[str, Any]:
     if isinstance(params.get("filter"), dict):
         params["filter"] = json.dumps(params["filter"])
     reply = client.get(f"/api/v1/{endpoint}", params=params)

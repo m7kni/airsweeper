@@ -49,7 +49,10 @@ def test_incomplete_or(query: str) -> None:
         parse(query)
     error = caught.value.body["error"]
     assert error["code"] == "bad_query"
-    start, end = error["at"]
+    span = error["at"]
+    assert isinstance(span, list)
+    start, end = span
+    assert isinstance(start, int) and isinstance(end, int)
     assert 0 <= start < end <= len(query)
 
 
