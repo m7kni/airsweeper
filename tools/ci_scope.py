@@ -132,6 +132,7 @@ BENCH = {
     "sigmf",
     "slicing",
     "storage",
+    "stream_bank",
     "survey",
     "taxonomy",
     "telemetry",
