@@ -8,7 +8,7 @@ import { cursors } from "../core/cursors.js";
 import { inspection } from "../core/inspect.js";
 import { rememberFilters } from "../core/router.js";
 import { palettes } from "../core/waterfall.js";
-import { clipPicker } from "./clip-picker.js";
+import { clipPicker } from "./measure/clip-picker.js";
 
 const fields = ["first", "samples", "low", "high", "start", "stop", "lower", "upper", "contrast", "symbols"];
 const prefix = (i, name) => i ? `b_${name}` : name;

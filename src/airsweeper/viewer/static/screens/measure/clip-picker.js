@@ -1,9 +1,9 @@
-import { link } from "../core/address.js";
-import { get } from "../core/api.js";
-import { h } from "../core/dom.js";
-import { mhz } from "../core/format.js";
-import { anchor, button, field } from "../core/parts.js";
-import { full } from "../core/time.js";
+import { link } from "../../core/address.js";
+import { get } from "../../core/api.js";
+import { h } from "../../core/dom.js";
+import { mhz } from "../../core/format.js";
+import { anchor, button, field } from "../../core/parts.js";
+import { full } from "../../core/time.js";
 
 const option = (value, text) => h("option", { value }, text);
 const empty = (select, text) => { select.replaceChildren(option("", text)); };
