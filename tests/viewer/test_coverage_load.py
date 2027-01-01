@@ -52,6 +52,13 @@ def test_embedding_health_matches_the_sender_transcript_passage(world, browser):
     health = client.get(BASE + "coverage").json()["replica"]
     assert health["matched"] == 1, "coverage counts a vector written by the sender as orphaned"
     assert health["orphaned"] == 0
+    # A retained bad vector sharing that same sender key must not count as ready.
+    pg.execute("""WITH m AS (
+        INSERT INTO radio.embedding_model(name,dimensions) VALUES('invented bad shape',3) RETURNING id
+    ) INSERT INTO radio.embedding SELECT text_hash,m.id,'[0,1]'::halfvec FROM radio.embedding CROSS JOIN m""")
+    health = client.get(BASE + "coverage").json()["replica"]
+    assert (health["matched"], health["orphaned"], health["incompatible"]) == (1, 0, 1)
+    assert health["passages"]["transcript"] == {"possible": 1, "matched": 1, "percent": 100}
 
 
 def test_embedding_health_after_transcript_replacement(world, browser):
@@ -190,6 +197,9 @@ def test_archive_embedding_health_after_transcript_replacement(world, browser, m
             (primary, secondary),
         )
         catch_up(world)
+        # A previous report measured document hashes. Never present it as a passage count.
+        pg.execute("""INSERT INTO viewer_derived.archive_total(name,as_of,payload)
+            VALUES('embedding',now(),'{"documents":{},"document_rows":11053,"models":[]}')""")
         fallback = replica()
         assert fallback["vectors_sampled"] and "health_as_of" not in fallback
         on(world, count_archive)

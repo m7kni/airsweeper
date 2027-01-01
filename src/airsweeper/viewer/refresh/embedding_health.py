@@ -55,13 +55,15 @@ _KIND_TOTALS = """kind_counts AS (
 
 # The recording scheduler applies source revisions before invalidating the rows
 # that read them. Don't publish in that gap, or while any projection is partial.
-_RECOUNT = f"""ready AS MATERIALIZED (
+_READY = """ready AS MATERIALIZED (
     SELECT true WHERE NOT EXISTS(SELECT FROM loads l LEFT JOIN valid v USING(recording)
         WHERE v.recording IS NULL)
     AND NOT EXISTS(SELECT FROM radio.dirty_recording d
         LEFT JOIN viewer_derived.recording_seen s USING(recording)
         WHERE d.revision IS DISTINCT FROM s.revision)
-), passages AS MATERIALIZED (
+)"""
+
+_RECOUNT = f"""{_READY}, passages AS MATERIALIZED (
     SELECT lower(field) AS kind,left(encode(digest,'hex'),32)::uuid AS text_hash,sum(items) AS items
     FROM viewer_derived.coverage_passage JOIN valid USING(recording)
     WHERE EXISTS(TABLE ready) GROUP BY 1,2
@@ -97,14 +99,17 @@ async def _sample_passages(conn: AsyncConnection, status: dict, limit: int):
     if status["summary"]:
         if status["loading"] or not await refresh.existing(conn, _PASSAGES):
             return None
-        return await (
+        rows = await (
             await conn.execute(
-                f"""{await coverage.current(conn)}
-                SELECT lower(field),digest,items FROM viewer_derived.coverage_passage
-                JOIN valid USING(recording) LIMIT %s""".encode(),
+                f"""{await coverage.current(conn)}, {_READY}
+                SELECT lower(field),digest,items FROM ready LEFT JOIN LATERAL (
+                    SELECT field,digest,items FROM viewer_derived.coverage_passage
+                    JOIN valid USING(recording) LIMIT %s
+                ) p ON true""".encode(),
                 (limit,),
             )
         ).fetchall()
+        return [row for row in rows if row[1] is not None] if rows else None
     # Small copies use the sender's live extractor even before the first worker
     # pass. Don't check the configured model or sending consent for a shared index.
     options = {"speech": True, "allowed": list(embedding.TYPES)}
