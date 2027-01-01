@@ -324,8 +324,6 @@ class Parser:
                 matches = expected
         if matches:
             return matches[0]
-        if len(self._contexts) == 1:
-            return next(iter(self._contexts.items()))
         return None
 
     def feed(self, unit: bytes) -> list[dict]:
@@ -401,6 +399,7 @@ class Parser:
             fields.update(seq_no=seq_no, q_no=q_no, ref_no=ref_no)
             found = self._find(q_no, ref_no, seq_no)
             if found is None:
+                fields["incomplete"] = True
                 return [fields]
             key, context = found
             context.rows.append(fields)
