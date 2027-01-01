@@ -64,6 +64,7 @@ MOST_OPEN = 5  # exports that wait or run
 MOST_COLUMNS = 2000
 MOST_BYTES = 8 << 30  # for one file
 SPARE_BYTES = 1 << 30  # what an export leaves free on the disk
+REWRITE_SUFFIX = ".rewrite"  # temporary copies made while redacting an export
 KEEP = timedelta(hours=24)
 _LOCK = 319000423
 _USUAL_LIMIT = 4  # seconds, for a type without a limit of its own, as in listen_conversations
@@ -1320,7 +1321,7 @@ def _redact(
             raise Problem("file_changed", "The file of this export was changed.")
         # JSON pads its rewritten copy in place; CSV writes a padded copy beside it.
         _reserve(here, expected * (2 if format_ == "csv" else 1))
-        fd, raw_name = tempfile.mkstemp(prefix=f"{number}.", dir=here)
+        fd, raw_name = tempfile.mkstemp(prefix=f"{number}.", suffix=REWRITE_SUFFIX, dir=here)
         raw = Path(raw_name)
         final = None
         try:
@@ -1364,7 +1365,9 @@ def _redact(
                 os.replace(raw, target)
             elif padding:
                 _reserve(here, expected)
-                fd, final_name = tempfile.mkstemp(prefix=f"{number}.", dir=here)
+                fd, final_name = tempfile.mkstemp(
+                    prefix=f"{number}.", suffix=REWRITE_SUFFIX, dir=here
+                )
                 final = Path(final_name)
                 with raw.open("rb") as source, os.fdopen(fd, "wb") as output:
                     _pad_csv(source, output, padding, changed)
@@ -1469,8 +1472,29 @@ async def tidy(db: Database) -> None:
     def remove() -> None:
         for file in files:
             number, _, kind = file.name.partition(".")
-            if number not in wanted or (wanted[number] and kind in ("part", "rows")):
-                file.unlink(missing_ok=True)
+            if number in wanted and not (
+                wanted[number] and (kind in ("part", "rows") or kind.endswith(REWRITE_SUFFIX))
+            ):
+                continue
+            if kind.endswith(REWRITE_SUFFIX):
+                try:
+                    fd = os.open(here / f"{number}.redact", os.O_RDWR | os.O_NOFOLLOW, 0o600)
+                except FileNotFoundError:
+                    file.unlink(missing_ok=True)
+                    continue
+                except OSError:
+                    continue
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    os.close(fd)
+                    continue
+                try:
+                    file.unlink(missing_ok=True)
+                finally:
+                    os.close(fd)
+                continue
+            file.unlink(missing_ok=True)
 
     await _disk(remove)
     async with db.edit(60) as conn:

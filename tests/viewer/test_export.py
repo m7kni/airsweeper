@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import fcntl
 import gc
 import io
 import json
 import os
 import re
+import tempfile
 import time
 import tracemalloc
 from collections.abc import Callable, Iterator
@@ -679,6 +681,60 @@ def test_redaction_keeps_the_disk_reserve(
     assert reply.status_code == 200, reply.text
     assert len(reply.content) == found["bytes"]
     assert path.stat().st_size == found["bytes"]
+
+
+@pytest.mark.parametrize("format_", ["json", "csv"])
+def test_abandoned_redaction_files_are_reclaimed(
+    exports: Exports, monkeypatch: pytest.MonkeyPatch, format_: str
+) -> None:
+    pg = exports.world.pg
+    items = exports.items(
+        "e.kind='message' AND EXISTS(SELECT FROM radio.document d "
+        "WHERE d.event_id=e.id AND d.part='message')"
+    )[:4]
+    made = exports.ask(format=format_, items=items)
+    number = UUID(made["id"])
+    assert exports.claim() == number
+    exports.finish(made)
+    exports.tidy()
+    found = exports.show(made)
+    pg.execute("UPDATE radio.event SET encrypted=true WHERE event_key=%s", (items[0]["key"],))
+    created: list[Path] = []
+    real_mkstemp = tempfile.mkstemp
+
+    def mkstemp(*args: Any, **kwargs: Any) -> tuple[int, str]:
+        fd, name = real_mkstemp(*args, **kwargs)
+        created.append(Path(name))
+        return fd, name
+
+    with monkeypatch.context() as patch:
+        patch.setattr(export.tempfile, "mkstemp", mkstemp)
+        reply = exports.client.get(found["file"])
+    assert reply.status_code == 200, reply.text
+    assert created and all(path.name.endswith(export.REWRITE_SUFFIX) for path in created)
+    assert not any(path.exists() for path in created)
+
+    # A redaction killed mid-write leaves its rewrite files behind.
+    stale = [exports.folder / f"{number}.{tag}.rewrite" for tag in ("first", "second")]
+    for path in stale:
+        path.write_bytes(b"invented partial rewrite")
+    lock_path = exports.folder / f"{number}.redact"
+    with os.fdopen(
+        os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b"
+    ) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        exports.tidy()
+        assert all(path.exists() for path in stale)
+    exports.tidy()
+    assert not any(path.exists() for path in stale)
+    assert (exports.folder / f"{number}.{format_}").exists()
+    assert (exports.folder / f"{number}.withheld").exists()
+    orphan = uuid4()
+    orphan_file = exports.folder / f"{orphan}.orphan.rewrite"
+    orphan_file.write_bytes(b"invented orphan")
+    exports.tidy()
+    assert not orphan_file.exists()
+    assert not (exports.folder / f"{orphan}.redact").exists()
 
 
 def test_a_row_without_content_is_no_reason_to_refuse(exports: Exports) -> None:
