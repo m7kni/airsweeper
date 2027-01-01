@@ -280,7 +280,8 @@ function actions(ctx, when) {
     if (target.open) { follows.reload(); names.reload(); }
   } } }, h("summary", {}, "Following and name suggestions"), follows.node, names.node);
   alerts.reload();
-  return h("section", { class: "card home-queue" }, h("h2", {}, "Action queue"), alerts.node, more);
+  return h("section", { class: "card home-queue" }, h("h2", {}, "Action queue"), alerts.node, more,
+    anchor("Open Following", link("following"), { cls: "btn small" }));
 }
 
 export default {
