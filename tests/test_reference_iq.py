@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -418,14 +419,14 @@ class GoldenIq(unittest.TestCase):
         result, output = self.run_check(manifest)
         self.assertEqual(result, 0, output)
 
-    def test_extract_stdout_entry_roundtrips(self):
+    def test_extract_stdout_entry_from_checkout_roundtrips(self):
         self.telemetry(self.root, "invented-wide", seconds=0.4, offset_hz=50_000)
         logs = io.StringIO()
-        with chdir(self.root), redirect_stdout(logs):
+        with chdir(reference_iq.ROOT), redirect_stdout(logs):
             result = reference_iq.extract(
                 [
-                    "invented-wide.sigmf-meta",
-                    "invented-slices",
+                    str(self.root / "invented-wide.sigmf-meta"),
+                    str(self.root / "invented-slices"),
                     "--frequency",
                     "433966000",
                     "--offset",
@@ -446,6 +447,71 @@ class GoldenIq(unittest.TestCase):
         self.assertIn("min_checked = 1", text)
         self.assertIn("min_measured = 1", text)
         self.manifest.write_text(text)
+        result, output = self.run_check()
+        self.assertEqual(result, 0, output)
+
+    def test_extract_with_sibling_folder_manifest(self):
+        self.telemetry(self.root, "invented-wide", seconds=0.4, offset_hz=50_000)
+        slices = self.root / "invented-slices"
+        manifests = self.root / "invented-manifests"
+        manifests.mkdir()
+        manifest = manifests / "private.toml"
+        result = reference_iq.extract(
+            [
+                str(self.root / "invented-wide.sigmf-meta"),
+                str(slices),
+                "--frequency",
+                "433966000",
+                "--offset",
+                "0",
+                "--duration",
+                "0.3",
+                "--bandwidth",
+                "150000",
+                "--reader",
+                "telemetry-crc8",
+                "--name",
+                "invented-sibling",
+                "--manifest",
+                str(manifest),
+            ]
+        )
+        self.assertEqual(result, 0)
+        text = manifest.read_text()
+        self.assertIn('path = "../invented-slices/invented-sibling.sigmf-meta"', text)
+        result, output = self.run_check(manifest)
+        self.assertEqual(result, 0, output)
+
+    def test_extract_advances_start_time_by_offset(self):
+        rate = 387_240
+        offset = rate // 100
+        self.telemetry(self.root, "invented-offset", seconds=0.4)
+        slices = self.root / "invented-slices"
+        result = reference_iq.extract(
+            [
+                str(self.root / "invented-offset.sigmf-meta"),
+                str(slices),
+                "--frequency",
+                "433916000",
+                "--offset",
+                str(offset),
+                "--duration",
+                "0.3",
+                "--bandwidth",
+                "150000",
+                "--reader",
+                "telemetry-crc8",
+                "--name",
+                "invented-offset-slice",
+                "--manifest",
+                str(self.manifest),
+            ]
+        )
+        self.assertEqual(result, 0)
+        meta = json.loads((slices / "invented-offset-slice.sigmf-meta").read_text())
+        start = datetime.fromisoformat(meta["captures"][0]["core:datetime"])
+        expected = datetime.fromisoformat("2026-01-01T00:00:00Z") + timedelta(seconds=offset / rate)
+        self.assertEqual(start, expected)
         result, output = self.run_check()
         self.assertEqual(result, 0, output)
 

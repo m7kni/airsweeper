@@ -130,9 +130,13 @@ def _local_path(base_dir: Path, name: object) -> Path:
     if not isinstance(name, str) or not name:
         raise ValueError
     path = Path(name)
-    if path.is_absolute() or ".." in path.parts or _suffix(path) not in LOCAL_SUFFIXES:
+    if _suffix(path) not in LOCAL_SUFFIXES:
         raise ValueError
-    resolved = (base_dir / path).resolve(strict=False)
+    resolved = (
+        path.resolve(strict=False)
+        if path.is_absolute()
+        else (base_dir / path).resolve(strict=False)
+    )
     if resolved.is_relative_to(ROOT):
         raise ValueError
     return resolved
@@ -908,13 +912,14 @@ def _extract_slice(
         temp_path.unlink(missing_ok=True)
     from airsweeper.sigmf import Meta
 
+    start = meta.utc_at(offset).isoformat() if offset else meta.start
     out_meta = Meta(
         name=name,
         format="ci16_le",
         rate_hz=out_rate,
         centre_hz=frequency,
         samples=len(raw) // 2,
-        start=meta.start,
+        start=start,
         file=target_data.name,
         radio=meta.radio,
         usable_hz=bandwidth,
@@ -963,7 +968,7 @@ def _extract_slice(
         "path": (
             os.path.relpath(target_meta, manifest.parent)
             if manifest is not None
-            else os.path.relpath(target_meta, Path.cwd())
+            else str(target_meta)
         ),
         "sha256": digest,
         "licence": licence,

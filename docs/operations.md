@@ -231,7 +231,7 @@ positions, coordinates and raw payload hex are never printed.
 
 Existing `merbanan/rtl_433_tests` rows keep their `url`, `sha256`, `licence`,
 `reader`, `rate` and `expected` keys. A local row uses `path` relative to the
-manifest folder and the sample file's `sha256`:
+manifest folder or an absolute path outside the checkout, and the sample file's `sha256`:
 
 ```toml
 [[sample]]

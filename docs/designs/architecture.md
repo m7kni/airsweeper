@@ -1844,7 +1844,7 @@ Ordinary tests stay synthetic and offline. Keep recordings private by default. T
 check uses a separate private TOML manifest and cache outside the checkout. CI does not fetch recordings. A
 generated signal alone cannot show that a reader works on a received signal.
 
-The manifest keeps the existing `merbanan/rtl_433_tests` `.cu8` rows and adds local slices by relative path and
+The manifest keeps the existing `merbanan/rtl_433_tests` `.cu8` rows and adds local slices by path and
 sample SHA-256. A local row names any registered detector, `listen` reader or `harvest` reader, with an optional
 engine when the name is shared. Invariants are aggregate only: expected protocol or type names, minimum checked
 and measured counts, minimum certainty, expected field keys, and optional call or audio presence. The runner
