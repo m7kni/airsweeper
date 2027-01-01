@@ -24,6 +24,7 @@ from airsweeper.storage import Folder
 from airsweeper.synth import calling, pulses, srd, tones
 from airsweeper.synth.base import fm
 from airsweeper.synth.scene import write_scene
+from tests.calling_frames import fleet_extended, mdc_call
 
 CALL_HZ = 440_000_000
 RATE = 48_000
@@ -130,6 +131,56 @@ def test_double_mdc_cli_retained(tmp_path):
         assert not db.execute("SELECT 1 FROM calls").fetchone()
         assert not db.execute("SELECT 1 FROM positions").fetchone()
     assert not list(kept.glob("audio/*"))
+
+
+def test_double_mdc_roles_and_extended_fleetsync_cli_retained(tmp_path):
+    iq = np.zeros(62 * RATE, np.complex64)
+    text = b"TEST MSG 1 ABCD " * 8
+    bursts = (
+        (1.0, mdc_call(0x35, 42, bytes.fromhex("830d0033"), argument=0x89)),
+        (5.0, fleet_extended(1020, flags1=0x43, text=b"BAD BLOCK", damage_index=2)),
+        # Only the preceding minute owns the onset, but the frame ends after 61 s.
+        (59.9, fleet_extended(1020, flags1=0x43, text=text)),
+    )
+    for at, word in bursts:
+        wave = calling.burst(word)
+        first = round(at * RATE)
+        iq[first : first + len(wave)] = wave
+    write_scene(tmp_path, "extended", iq, CALL_HZ, RATE)
+    kept = tmp_path / "kept"
+    source = tmp_path / "extended.sigmf-meta"
+    _harvest(kept, source, f"{CALL_HZ}:15000:listen-fm-signalling")
+    rows = _messages(kept)
+    assert [r[0] for r in rows] == ["mdc1200", "fleetsync"]
+    assert all(ok == 1 and check and raw is None for _, ok, check, _, raw in rows)
+    assert all("frame_hex" not in fields["decoded"] for _, _, _, fields, _ in rows)
+    mdc_fields = rows[0][3]
+    assert mdc_fields["decoded"]["command"] == "call alert"
+    assert {(p["role"], p["value"]) for p in mdc_fields["parties"]} == {
+        ("sender", "51"),
+        ("receiver", "42"),
+    }
+    fleet_fields = rows[1][3]
+    assert fleet_fields["decoded"]["text"] == text.decode()
+    assert fleet_fields["decoded"]["destination_fleet"] == 105
+    assert {(p["role"], p["value"]) for p in fleet_fields["parties"]} == {
+        ("sender", "102/1020"),
+        ("receiver", "105/1022"),
+    }
+    assert not list(kept.glob("audio/*"))
+
+    # A separate, contiguous expected-signal cut checks the public count and no content.
+    wave = calling.burst(fleet_extended(1020, flags1=0x43, text=text))
+    write_scene(tmp_path, "fleet", np.pad(wave, RATE // 5), CALL_HZ, RATE)
+    summary = tmp_path / "summary"
+    _harvest(summary, tmp_path / "fleet.sigmf-meta", f"{CALL_HZ}:15000:calling", retain=False)
+    with closing(sqlite3.connect(summary / "harvest.db")) as db:
+        assert db.execute("SELECT protocol,certainty,frames FROM harvest").fetchall() == [
+            ("fleetsync", "decoded", 1)
+        ]
+        assert not db.execute("SELECT 1 FROM messages").fetchone()
+        assert not db.execute("SELECT 1 FROM positions").fetchone()
+    assert not list(summary.glob("audio/*"))
 
 
 @pytest.mark.parametrize(
