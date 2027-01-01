@@ -466,7 +466,9 @@ def _wmbus_payload(ci: int) -> tuple[str, str]:
     return "Payload", "payload"
 
 
-def _wmbus_spans(raw: bytes) -> list[dict[str, Any]]:
+def _wmbus_spans(raw: bytes, *, protocol: str | None = None) -> list[dict[str, Any]]:
+    if protocol == "knx-rf" or (len(raw) >= 4 and raw[1:4] == b"\x44\xff\x03"):
+        return []
     if len(raw) < 12 or raw[0] < 9:
         return []
     length = raw[0]
@@ -585,10 +587,10 @@ def frame_spans(
         return _zwave_spans(data, text, mode)
     if name in ("e9ca", "bidcos"):
         return _bidcos_spans(data)
-    if name in ("wmbus", "mbus-2400", "mbus-n-b", "knx-rf") or (text or "").startswith(
-        "EN 13757-4"
-    ):
-        return _wmbus_spans(data)
+    if name == "knx-rf":
+        return []
+    if name in ("wmbus", "mbus-2400", "mbus-n-b") or (text or "").startswith("EN 13757-4"):
+        return _wmbus_spans(data, protocol=name)
     if name in ("ax25", "aprs") or (text or "").startswith("AX.25"):
         return _ax25_spans(data, aprs=aprs or name == "aprs")
     return []

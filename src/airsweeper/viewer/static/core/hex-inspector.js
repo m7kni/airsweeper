@@ -192,7 +192,9 @@ export function hexInspector(hex, { spans = [], onOpenBitBench, name = "frame" }
       document.addEventListener("pointerup", stopSelecting, { once: true });
     });
     node.addEventListener("pointerenter", () => {
-      if (selecting && anchor !== null) setSelection(anchor, index + 1);
+      if (selecting && anchor !== null) {
+        setSelection(Math.min(anchor, index), Math.max(anchor, index) + 1);
+      }
     });
     node.addEventListener("pointerup", stopSelecting);
     (kind === "hex" ? hexCells : asciiCells).push(node);

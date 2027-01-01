@@ -334,6 +334,16 @@ test("the hex inspector renders bytes, spans and hands exact bits to Bit Bench",
   assert.ok(classes(pill).includes("is-active"));
   assert.ok(classes(hex[1]).includes("is-span-hover"));
   assert.match(readout.textContent, /Span Header/);
+  const selected = () => hex.filter((el) => classes(el).includes("is-selected"))
+    .map((el) => el.getAttribute("data-offset"));
+  hex[1].dispatchEvent(new Event("pointerdown"));
+  hex[3].dispatchEvent(new Event("pointerenter"));
+  document.dispatchEvent(new Event("pointerup"));
+  assert.deepEqual(selected(), ["1", "2", "3"], "forward drag lost a byte");
+  hex[3].dispatchEvent(new Event("pointerdown"));
+  hex[1].dispatchEvent(new Event("pointerenter"));
+  document.dispatchEvent(new Event("pointerup"));
+  assert.deepEqual(selected(), ["1", "2", "3"], "backward drag lost both endpoints");
   const open = view.querySelectorAll("button").find((el) => el.textContent === "Open in Bit Bench");
   assert.ok(open, "the Bit Bench button is missing");
   open.dispatchEvent(new Event("click"));

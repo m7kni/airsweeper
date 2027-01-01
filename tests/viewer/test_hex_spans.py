@@ -187,6 +187,15 @@ def test_ax25_and_aprs_spans_cover_addresses_control_pid_and_information() -> No
     assert aprs[-1]["label"] == "APRS information"
 
 
+def test_knx_rf_frames_are_not_wmbus_format_b() -> None:
+    block = bytes.fromhex("94 1234 5678 60 0080 01")
+    raw = bytes([9 + len(block), 0x44, 0xFF, 0x03, 1, 2, 3, 4, 5, 6]) + block
+    assert len(raw) == 19 and raw[0] + 1 == len(raw)
+    assert frame_spans("knx-rf", raw) == []
+    assert frame_spans("knx-rf", raw, layout="KNX RF Ready, EN 13757 format A") == []
+    assert frame_spans("wmbus", raw) == []
+
+
 def test_decoder_supplied_layout_spans_win_and_invalid_ones_are_dropped() -> None:
     supplied = [
         {"start": 0, "end": 2, "name": "head", "label": "Head", "group": "header"},
