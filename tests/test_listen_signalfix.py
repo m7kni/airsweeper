@@ -141,17 +141,19 @@ def _cli_database(tmp_path, iq, mode):
 
 
 @pytest.mark.parametrize(
-    "mode,version",
+    "mode,version,prior",
     [
-        ("tetra-bsch", "9"),
-        ("aprs", "6"),
-        ("dmr-data", "14"),
-        ("il2p", "4"),
-        ("fx25", "4"),
-        ("dstar-data", "3"),
+        pytest.param("tetra-bsch", "9", None, id="tetra-bsch-9"),
+        pytest.param("aprs", "6", None, id="aprs-6-from-unversioned"),
+        pytest.param("aprs", "6", 4, id="aprs-6-from-v4"),
+        pytest.param("aprs", "6", 5, id="aprs-6-from-v5"),
+        pytest.param("dmr-data", "14", None, id="dmr-data-14"),
+        pytest.param("il2p", "4", None, id="il2p-4"),
+        pytest.param("fx25", "4", None, id="fx25-4"),
+        pytest.param("dstar-data", "3", None, id="dstar-data-3"),
     ],
 )
-def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version):
+def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version, prior):
     monkeypatch.setenv("HOME", str(tmp_path))
     if mode == "tetra-bsch":
         iq = _tetra()
@@ -169,10 +171,8 @@ def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version):
 
         head, rest = _motorola(17, LRRP_FIX)
         iq = packet(np.random.default_rng(8), 7, service=(None, rest, False), extended=head)
-    # APRS must replay a completed revision-5 window; the other cases still
-    # exercise windows written before reader revisions were added.
-    prior = 5 if mode == "aprs" else None
-    prior_version = "5" if mode == "aprs" else "old"
+    # Seed a completed window under the older stamp, without changing the reader under test.
+    prior_version = "old" if prior is None else str(prior)
     with monkeypatch.context() as old:
         old.setattr(listen, "_reader_revision", lambda _: prior, raising=False)
         path = _cli_database(tmp_path, iq, mode)
