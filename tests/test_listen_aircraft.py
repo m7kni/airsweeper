@@ -10,14 +10,16 @@ import pytest
 from airsweeper import cli
 from airsweeper.synth import listen_modes, uat
 from airsweeper.synth.scene import write_scene
+from tests.uat_frames import FIS_B_FRAME, ground_frame
+
+_UAT_AIR_FRAME = bytes.fromhex("00 01 02 03 E0 00 01 80 00 01 05 19 10 A4 0F 80 00 00")
 
 
 def _recording(mode):
     if mode == "uat":
         # Basic ADS-B: -40 knots north and 30 east, on top of the ordinary invented fix.
-        frame = bytes.fromhex("00 01 02 03 E0 00 01 80 00 01 05 19 10 A4 0F 80 00 00")
-        word = frame + uat.rs_parity(frame, 12)
-        return np.concatenate([uat._burst(uat.UAT_AIR, word), uat.ground()]), uat.RATE
+        word = _UAT_AIR_FRAME + uat.rs_parity(_UAT_AIR_FRAME, 12)
+        return np.concatenate([uat._burst(uat.UAT_AIR, word), ground_frame(FIS_B_FRAME)]), uat.RATE
     if mode == "mode-s":
         return np.concatenate(
             [listen_modes.replies(repeat=True), listen_modes.flight(18)]
@@ -46,6 +48,7 @@ def test_private_aviation_command(tmp_path, capsys, mode, mhz, count):
         ).fetchall()
         fixes = conn.execute("SELECT format,latitude,longitude,altitude FROM positions").fetchall()
         movement = conn.execute("SELECT speed,course FROM positions").fetchone()
+        raw = conn.execute("SELECT raw FROM messages ORDER BY sample_offset").fetchall()
     assert len(rows) == count
     assert all(protocol == mode and passed and check for protocol, passed, check, _ in rows)
     fields = [json.loads(row[-1]) for row in rows]
@@ -54,11 +57,14 @@ def test_private_aviation_command(tmp_path, capsys, mode, mhz, count):
     if mode == "uat":
         assert fixes == [(mode, -180 / 8, -360 / 4, pytest.approx(304.8))]
         assert movement == pytest.approx((92.6, 143.1301))
+        assert raw == [(_UAT_AIR_FRAME,), (FIS_B_FRAME,)]
+        assert data[0]["frame_hex"] == _UAT_AIR_FRAME.hex()
         assert data[1] == {
             "type": "uat",
             "variant": "fis-b",
             "slot_id": 7,
             "products": [{"product_id": 413, "segmented": False}],
+            "frame_hex": FIS_B_FRAME.hex(),
         }
     else:
         assert fixes == [

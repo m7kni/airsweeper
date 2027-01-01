@@ -609,7 +609,7 @@ Use the private database and data export options together, as in the `mpt` examp
 
 `acars` keeps checked blocks including text. It recognises some Q1 times and explicit POS reports. For ground station squitters it omits station details and raw bytes.
 
-`vdl2` keeps checked link addresses and frame details, including XID groups, ISO 8208 headers and ACARS envelope lengths. These addresses are not verified aircraft identities. It does not read application messages or positions.
+`vdl2` keeps checked link addresses and frame details, including XID groups, ISO 8208 headers and supported embedded ACARS reports. These addresses are not verified aircraft identities. Complete clear frames keep their checked bytes in `frame_hex`. Unrecognised or fragmented envelopes and protected applications keep link metadata, not their original bytes.
 
 ### Choose an offline decoder explicitly
 
@@ -723,7 +723,9 @@ At 1090 MHz, `ads-b` reads direct extended squitters. `mode-s` also reads all-ca
 
 Address parity (AP) matches an address but does not independently check the message. `mode-s` counts an AP reply only after a clean DF17 or zero-code DF11 from that aircraft in the previous 60 seconds. AP replies cannot confirm an address or renew that time limit. They carry no saved identity or raw frame. The first reply gives a count only. A second reply from the same aircraft within 60 seconds can give a matching squawk or an altitude consistent with the time between replies.
 
-An airborne position needs an even and an odd report from the same source within ten seconds of each other in one cut. Neither mode guesses a surface position. At 978 MHz, `uat` reads aircraft state vectors and FIS-B product headers, not product bodies.
+An airborne position needs an even and an odd report from the same source within ten seconds of each other in one cut. Neither mode guesses a surface position.
+
+At 978 MHz, `uat` reads aircraft state vectors and FIS-B product headers without interpreting product bodies. Private results keep error-corrected bytes in `frame_hex` for defined aircraft messages and complete uplinks carrying only unsegmented FIS-B. A passing radio check does not make reserved, mixed or invalid application data eligible for replay. Summary harvest and the sweep do not save these bytes.
 
 ## Decode a channel in memory
 

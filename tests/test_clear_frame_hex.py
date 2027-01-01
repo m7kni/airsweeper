@@ -58,6 +58,7 @@ from airsweeper.synth.aviation import _odd_parity, _reflected_crc
 from airsweeper.synth.base import bits_of
 from tests.test_listen import _tool
 from tests.test_vdl_acars_apps import _DOWN, _embedded
+from tests.uat_frames import FIS_B_FRAME, ground_frame
 
 
 def _noise(rate: int, seconds: float = 0.2, seed: int = 99) -> np.ndarray:
@@ -207,29 +208,20 @@ def test_vdl2_opaque_envelope_frame_hex(tmp_path, monkeypatch, state):
 
 
 def test_uat_adsb_reserved_and_uplink_frame_hex():
-    # Positive: ADS-B state vector, reserved ADS-B payload_type (31), and FIS-B ground uplink all get frame_hex.
+    # Checked clear messages get corrected bytes, reserved layouts get only header fields.
     basic = uat_synth.aircraft(fix=False, errors=2)
     reserved = uat_synth.aircraft(kind=31, fix=False)
-    uplink = uat_synth.ground(errors=3)
+    uplink = ground_frame(FIS_B_FRAME, errors=3)
 
     rows = [
         list(listen_uat.read(wave, uat_synth.RATE, "uat")) for wave in (basic, reserved, uplink)
     ]
     assert all(len(group) == 1 for group in rows)
     basic_row, reserved_row, uplink_row = (group[0][2] for group in rows)
-    assert (
-        _is_lower_hex(basic_row.get("frame_hex"))
-        and len(bytes.fromhex(basic_row["frame_hex"])) == 18
-    )
-    assert (
-        _is_lower_hex(reserved_row.get("frame_hex"))
-        and len(bytes.fromhex(reserved_row["frame_hex"])) == 34
-    )
-    assert "latitude" not in reserved_row
-    assert (
-        _is_lower_hex(uplink_row.get("frame_hex"))
-        and len(bytes.fromhex(uplink_row["frame_hex"])) == 432
-    )
+    assert basic_row["frame_hex"] == (b"\0\x01\x02\x03" + bytes(14)).hex()
+    assert reserved_row["payload_type"] == 31
+    assert not {"frame_hex", "latitude"} & reserved_row.keys()
+    assert uplink_row["frame_hex"] == FIS_B_FRAME.hex()
     assert uplink_row["variant"] == "fis-b"
 
     # Damaged, near-miss (truncated), and noise.

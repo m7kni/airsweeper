@@ -6,11 +6,12 @@ from scipy.signal import resample_poly
 
 from airsweeper import listen_devices, listen_uat
 from airsweeper.synth.uat import RATE, aircraft, ground
+from tests.uat_frames import FIS_B_FRAME, ground_frame
 
 
 def test_mixed_channel():
     short = aircraft(errors=2)
-    uplink = ground(errors=3)
+    uplink = ground_frame(FIS_B_FRAME, errors=3)
     iq = resample_poly(np.concatenate([short, uplink, aircraft(kind=1, qualifier=1)]), 2, 5)
     first, second, third = listen_devices.packets(iq, 2_500_000, "uat")
     for row in (first, second, third):
@@ -25,12 +26,12 @@ def test_mixed_channel():
     assert report["altitude_m"] == pytest.approx(304.8)
     assert report["altitude_source"] == "geometric"
     assert report["position_format"] == "uat"
-    assert len(bytes.fromhex(second[2]["frame_hex"])) == 432
-    assert {k: v for k, v in second[2].items() if k != "frame_hex"} == {
+    assert second[2] == {
         "type": "uat",
         "variant": "fis-b",
         "slot_id": 7,
         "products": [{"product_id": 413, "segmented": False}],
+        "frame_hex": FIS_B_FRAME.hex(),
     }
     assert third[2]["payload_type"] == 1
     assert "icao" not in third[2]
@@ -57,8 +58,7 @@ def test_no_invented_fix(iq):
 @pytest.mark.parametrize("iq", [ground(valid=False), ground(overrun=True)])
 def test_no_products_from_invalid_application_data(iq):
     ((_, _, fields),) = listen_uat.read(iq, RATE, "uat")
-    assert len(bytes.fromhex(fields["frame_hex"])) == 432
-    assert {k: v for k, v in fields.items() if k != "frame_hex"} == {
+    assert fields == {
         "type": "uat",
         "variant": "ground",
         "slot_id": 7,
