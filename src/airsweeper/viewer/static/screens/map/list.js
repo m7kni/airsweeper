@@ -9,7 +9,7 @@ import { downloads } from "./layers.js";
 const measurement = (n, unit) => n == null ? "unknown" : `${n} ${unit}`;
 
 /** Select only reports on this List page. Exports never widen the selection. */
-export function reportList(points, { sort = "-t", signal }, { stationName, senderLink }) {
+export function reportList(points, { sort = "-t", signal }, { stationName, senderLink, motion }) {
   const columns = [
     ["t", "Time", (p) => full(p.t)],
     ["report", "Report"],
@@ -19,6 +19,8 @@ export function reportList(points, { sort = "-t", signal }, { stationName, sende
     ["altitude_m", "Height", (p) => measurement(p.altitude_m, "m"), true],
     ["speed_kmh", "Speed", (p) => measurement(p.speed_kmh, "km/h"), true],
     ["course_deg", "Course", (p) => measurement(p.course_deg, "°"), true],
+    ...motion.filter(([key]) => points.some((p) => Number.isFinite(p[key])))
+      .map(([key, label, unit]) => [key, label, (p) => measurement(p[key], unit), true]),
     ["freq_hz", "Frequency", (p) => Number.isFinite(p.freq_hz) ? mhz(p.freq_hz) : "Not reported", true],
     ["snr_db", "SNR", (p) => Number.isFinite(p.snr_db) ? `${p.snr_db} dB` : "Not reported", true],
     ["receiver", "Receiver", (p) => p.receiver || "Not reported"],

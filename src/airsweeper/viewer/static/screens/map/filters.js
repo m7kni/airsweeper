@@ -47,7 +47,7 @@ function showFrequency(value) {
 
 /** Edit only the filters the user changes, using the same address fields as Search. */
 export function filterBar(filters, apply) {
-  let parts = [];
+  let parts = [], ready = !typed(filters);
   const time = field("Time", { name: "time-range", options: [
     ["", "Keep current range"], ["24", "Last 24 hours"], ["168", "Last 7 days"], ["all", "All time"],
   ] });
@@ -62,8 +62,10 @@ export function filterBar(filters, apply) {
   const noProtocol = button("Clear protocol", () => clear({ type: undefined }, ["types"]), { cls: "small", disabled: true });
   const noBand = button("Clear frequency", () => clear({ freq: undefined }, ["frequencies"]), { cls: "small", disabled: true });
   const noArea = button("Clear area", () => apply(areaFilters(filters, parts)), { cls: "small", disabled: true });
+  const submitButton = h("button", { type: "submit", class: "btn small", disabled: !ready }, "Apply filters");
   function submit(event) {
     event.preventDefault();
+    if (!ready) return;
     errors.clear();
     const updates = {}, names = [];
     if (t.value) {
@@ -85,13 +87,14 @@ export function filterBar(filters, apply) {
     }
     if (names.length) clear(updates, names);
   }
-  function read(found = []) {
-    parts = found;
-    const types = found.flatMap(({ filter }) => filter.types || []);
-    const frequencies = found.flatMap(({ filter }) => filter.frequencies || []);
-    noProtocol.disabled = !filters.type?.length && !types.length;
-    noBand.disabled = !filters.freq?.length && !frequencies.length;
-    noArea.disabled = !found.some(({ filter }) => filter.bbox || filter.near);
+  function read(found) {
+    if (found) { parts = found; ready = true; }
+    submitButton.disabled = !ready;
+    const types = parts.flatMap(({ filter }) => filter.types || []);
+    const frequencies = parts.flatMap(({ filter }) => filter.frequencies || []);
+    noProtocol.disabled = !ready || (!filters.type?.length && !types.length);
+    noBand.disabled = !ready || (!filters.freq?.length && !frequencies.length);
+    noArea.disabled = !parts.some(({ filter }) => filter.bbox || filter.near);
     if (types.length && !filters.type?.length && p.value === p.defaultValue) p.defaultValue = [...new Set(types)].join(", ");
     if (frequencies.length === 1 && !filters.freq?.length && f.value === f.defaultValue) {
       const { hz, tolerance, low, high } = frequencies[0];
@@ -101,7 +104,7 @@ export function filterBar(filters, apply) {
   }
   read();
   return { read, controls: h("form", { "aria-label": "Filter positions", on: { submit, input: errors.edited } },
-    h("div", { class: "map-controls" }, time, protocol, band, h("button", { type: "submit", class: "btn small" }, "Apply filters"), noProtocol, noBand, noArea), problem) };
+    h("div", { class: "map-controls" }, time, protocol, band, submitButton, noProtocol, noBand, noArea), problem) };
 }
 
 /** Filter and sort the sidebar, without changing the set of reports shown on the map. */
@@ -117,7 +120,8 @@ export function stationList(groups, { selected, name, link, ink }) {
   const legend = h("ul", { class: "map-legend" });
   const fit = { "max-width": "100%" };
   const search = field("Find a station", { name: "station-search", type: "search", style: fit, on: { input: arrange } });
-  const sort = field("Sort stations", { name: "station-order", style: fit, options: [["name", "Name"], ["count", "Most points"], ["latest", "Latest report"]],
+  const sort = field("Sort stations", { name: "station-order", value: "latest", style: fit,
+    options: [["name", "Name"], ["count", "Most points"], ["latest", "Latest report"]],
     on: { change: arrange } });
   const controls = h("div", { class: "map-controls" }, search, sort);
   const find = search.querySelector("input"), order = sort.querySelector("select");

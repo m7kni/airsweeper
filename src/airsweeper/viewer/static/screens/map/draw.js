@@ -103,7 +103,7 @@ export function drawArea(map, { apply, signal }) {
     box.setAttribute("aria-pressed", String(mode === "bbox"));
     circle.setAttribute("aria-pressed", String(mode === "near"));
     map.style.setProperty("cursor", "crosshair");
-    map.focus({ preventScroll: true });
+    map.focus();
     status.textContent = kind === "bbox" ? "Drag a box or choose two corners. With a keyboard, use arrows and Enter. Escape cancels."
       : "Drag from the centre or choose a centre and edge. With a keyboard, use arrows and Enter. Escape cancels.";
     outline();

@@ -172,6 +172,7 @@ def _move(page: Page, grid: Locator, unknown: Locator) -> None:
     grid.scroll_into_view_if_needed()
     anchor, coast = unknown.first, unknown.last
     before = _centre(coast)
+    grid_before = _centre(grid)
     fixed = _centre(anchor)
 
     def aligned() -> None:
@@ -221,7 +222,10 @@ def _move(page: Page, grid: Locator, unknown: Locator) -> None:
         "([node, x]) => node.getBoundingClientRect().left < x",
         arg=[coast.element_handle(), before[0]],
     )
-    assert math.dist(_centre(coast), before) < 1
+    # Focus on Fit points can scroll the page. The fit is relative to the grid.
+    fitted = [p - origin for p, origin in zip(_centre(coast), _centre(grid), strict=True)]
+    original = [p - origin for p, origin in zip(before, grid_before, strict=True)]
+    assert math.dist(fitted, original) < 1, (fitted, original)
     aligned()
 
 
@@ -376,14 +380,11 @@ def _playback(page: Page, grid: Locator) -> None:
         east.locator("i").evaluate("node => new DOMMatrix(getComputedStyle(node).transform).b") == 1
     )
     colour = page.get_by_label("Colour by")
+    legend = page.get_by_role("list", name="Map colour legend")
     colour.select_option("altitude_m")
-    hue = "node => getComputedStyle(node, '::before').backgroundColor"
-    until(
-        page, "n => n.style.getPropertyValue('--station-hue') === '240'", arg=east.element_handle()
-    )
-    height = east.evaluate(hue)
+    expect(legend.get_by_text("0 m", exact=True)).to_be_visible()
     colour.select_option("speed_kmh")
-    until(page, f"n => ({hue})(n) !== '{height}'", arg=east.element_handle())
+    expect(legend.get_by_text("300 km/h", exact=True)).to_be_visible()
     _shortcuts(page, grid, east)
     grid.focus()
     page.keyboard.press("t")
@@ -519,7 +520,9 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(dots).to_have_count(2)
     assert "/api/v1/positions" not in requests, "station selection fetched positions again"
     expect(station).to_be_focused()
-    expect(page.locator(".map-legend")).to_contain_text("2 points")
+    expect(page.get_by_role("complementary", name="Stations on this page")).to_contain_text(
+        "2 points"
+    )
     expect(unknown).to_have_count(0)
     # The smaller extent is fit again to the stage, not drawn at the original coordinates.
     xs = dots.evaluate_all("nodes => nodes.map(n => parseFloat(n.style.left))")

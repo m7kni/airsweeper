@@ -176,9 +176,10 @@ export function overlays(redraw) {
   return { layer, controls, draw, hover(marker) { hovered = marker; redraw(); } };
 }
 
-const CSV_COLUMNS = ["t", "report", "latitude", "longitude", "altitude_m", "speed_kmh", "course_deg", "freq_hz", "snr_db", "receiver"];
+const CSV_COLUMNS = ["t", "report", "latitude", "longitude", "altitude_m", "speed_kmh", "course_deg",
+  "vertical_speed_ms", "altitude_accuracy_m", "freq_hz", "snr_db", "receiver"];
 
-/** CSV of the selected visible columns, without station identities or uploaded overlays. */
+/** CSV of report measurements and receiver, without station identities or uploaded overlays. */
 export function positionsCsv(points) {
   function cell(value) {
     if (value == null) return "";

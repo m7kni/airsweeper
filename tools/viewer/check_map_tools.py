@@ -90,8 +90,8 @@ def _overlay(page: Page, viewer: Viewer, activate) -> None:
 
 
 def _contracts(page: Page) -> None:
-    # These modules are handed off to the Map screen separately. Pin the browser-to-Search
-    # contract with the real parser, rather than treating recognition of the link as proof.
+    # Use the real Search parser on a box that crosses the date line. The smaller
+    # drawing area in the browser flows below cannot exercise that seam.
     original = 'text:"keep near:1,2,3" bbox:0,0,1,1'
     _, read = parse(original, "UTC")
     box, nearby, limits, exported = page.evaluate(
@@ -178,7 +178,10 @@ def _tools(page: Page, viewer: Viewer, activate, *, keys: bool) -> None:
         if keys:
             viewer.tab_to(page, node)
             page.keyboard.press("ControlOrMeta+A")
-            page.keyboard.insert_text(value) if value else page.keyboard.press("Backspace")
+            if value:
+                page.keyboard.insert_text(value)
+            else:
+                page.keyboard.press("Backspace")
         else:
             node.fill(value)
 
@@ -202,6 +205,10 @@ def _tools(page: Page, viewer: Viewer, activate, *, keys: bool) -> None:
         choose(colour, mode)
         for value in values:
             expect(legend.get_by_text(value, exact=True)).to_be_visible()
+        painted = dots.evaluate_all(
+            "nodes => nodes.map(n => getComputedStyle(n, '::before').backgroundColor)"
+        )
+        assert len(set(painted)) >= 2, (mode, painted)
     choose(colour, "altitude_m")
     replay = page.get_by_role("slider", name="Replay time")
     replay.press("Home")
@@ -211,7 +218,7 @@ def _tools(page: Page, viewer: Viewer, activate, *, keys: bool) -> None:
 
     search = page.get_by_role("link", name="Open in Search")
     apply = form.get_by_role("button", name="Apply filters")
-    choose(form.get_by_label("Time", exact=True), "24")
+    choose(form.get_by_label("Time"), "24")
     activate(apply)
     expect(dots).to_have_count(4)
     first = _params(search.get_attribute("href") or "")
@@ -230,7 +237,7 @@ def _tools(page: Page, viewer: Viewer, activate, *, keys: bool) -> None:
     assert _params(search.get_attribute("href") or "")["freq"] == ["450025000"]
     activate(form.get_by_role("button", name="Clear frequency"))
     expect(dots).to_have_count(4)
-    choose(form.get_by_label("Time", exact=True), "all")
+    choose(form.get_by_label("Time"), "all")
     activate(apply)
     expect(dots).to_have_count(5)
 
