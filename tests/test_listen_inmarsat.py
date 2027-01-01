@@ -22,10 +22,27 @@ def _bulletin():
     return _packet(bytes.fromhex("7d01002a0806000000010200"))
 
 
-def _egc(service=0x31, presentation=0, *, descriptor=0xB0):
-    area = bytes(6) + b"\x01" if service == 0x04 else bytes(3) + b"\x01"
-    body = bytes((service, 0x20, 0, 3, 0, presentation)) + area + b"INVENTED"
+def _egc(service=0x31, presentation=0, *, descriptor=0xB0, priority=1):
+    address_length = {0x04: 7, 0x13: 6, 0x31: 4}[service]
+    area = bytes(address_length - 1) + b"\x01"
+    body = bytes((service, priority << 5, 0, 3, 0, presentation)) + area + b"INVENTED"
     return _packet(bytes((descriptor, len(body) + 2)) + body)
+
+
+def _coastal_frame():
+    short = _packet(b"\x25ABC")  # 6 octets in all.
+    nested = _egc()  # Not a top-level EGC even though its own checksum passes.
+    medium = _packet(bytes((0xA5, len(nested) + 2)) + nested)
+    long = _packet(b"\xd1\x01\x02" + bytes(256))  # 258 octets after the descriptor.
+    return (
+        _bulletin()
+        + short
+        + medium
+        + long
+        + _egc(0x13, descriptor=0xB1)
+        + _egc(0x13, descriptor=0xB2)
+        + _egc(0x13, descriptor=0xB2, priority=2)
+    )
 
 
 def _wire(frame, *, step=23):
@@ -96,15 +113,27 @@ def test_weak_inmarsat_without_satdump_lock(tmp_path, monkeypatch, seed):
     assert not {"frame_hex", "address_hex", "text", "content", "payload"} & row.keys()
 
 
-@pytest.mark.parametrize("case", ["noise", "wrong", "damaged"])
+def test_coastal_headers_after_checked_descriptors(tmp_path, monkeypatch):
+    _satdump(tmp_path, monkeypatch)
+    ((_, check, row),) = listen_space.read(_iq(7, _coastal_frame()), RATE, MODE)
+    assert check is None and row["certainty"] == "measured"
+    assert row["safetynet"] == [
+        {"service": 0x13, "priority": 1},
+        {"service": 0x13, "priority": 2},
+    ], "checked coastal headers were not recovered at packet boundaries"
+
+
+@pytest.mark.parametrize("case", ["noise", "wrong", "damaged", "interrupted"])
 def test_unverified_inmarsat_has_no_public_fields(tmp_path, monkeypatch, case):
     monkeypatch.setenv("PATH", str(tmp_path))
-    frame = _bulletin() + _egc()
+    frame = _coastal_frame()
     if case == "noise":
         noise = np.random.default_rng(5).standard_normal(RATE * 20 * 2, dtype=np.float32)
         samples = noise.view("c8")
     elif case == "wrong":
         samples = _iq(7, frame, wrong=True)
+    elif case == "interrupted":
+        samples = _iq(7, frame)[: RATE * 8]
     else:
         corrupted = bytearray(frame)
         corrupted[4] ^= 0x04  # The damaged bulletin must not anchor even a valid EGC.
@@ -112,24 +141,48 @@ def test_unverified_inmarsat_has_no_public_fields(tmp_path, monkeypatch, case):
     assert not list(listen_space.read(samples, RATE, MODE))
 
 
-@pytest.mark.parametrize("case", ["unknown", "fleet", "binary", "bad-egc", "bad-channel", "short"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "padding",
+        "fleet",
+        "binary",
+        "bad-egc",
+        "bad-channel",
+        "short",
+        "short-coastal",
+        "long-egc",
+        "long-length",
+    ],
+)
 def test_inmarsat_does_not_read_past_restricted_or_invalid_packet(tmp_path, monkeypatch, case):
     monkeypatch.setenv("PATH", str(tmp_path))
-    if case == "unknown":
-        blocked = _packet(bytes((0xA5, len(_egc()) + 2)) + _egc())
+    if case == "padding":
+        blocked = b"\x00"
     elif case == "fleet":
         body = bytes((2, 0, 0, 1, 0, 0)) + bytes(5) + b"INVENTED GROUP"
         blocked = _packet(bytes((0xB0, len(body) + 2)) + body)
     elif case == "binary":
         blocked = _egc(presentation=7)
     elif case == "bad-egc":
-        blocked = _egc()[:-1] + bytes((_egc()[-1] ^ 1,))
+        egc = _egc()
+        blocked = egc[:-1] + bytes((egc[-1] ^ 1,))
     elif case == "bad-channel":
         blocked = b"\x6c" + bytes(12)
-    else:
+    elif case == "short":
         blocked = _packet(bytes((0xB0, 9, 0x31, 0x20, 0, 3, 0, 0, 0)))
-    ((_, _, row),) = listen_space.read(_iq(2, _bulletin() + blocked + _egc()), RATE, MODE)
-    assert row["frame"] == 42 and row["safetynet"] == []
+    elif case == "short-coastal":
+        # A coastal B2 with room for only five of its six address octets.
+        blocked = _packet(b"\xb2\x0d\x13\x20\x00\x03\x00\x00" + bytes(5))
+    elif case == "long-egc":
+        egc = _egc(0x13, descriptor=0xB2)
+        blocked = _packet(b"\xf2\x00" + egc[1:-2])  # Not the supported medium header layout.
+    else:
+        blocked = b"\xd1\xff\xff"
+    already_checked = _egc(0x04)
+    frame = _bulletin() + already_checked + blocked + _egc()
+    ((_, _, row),) = listen_space.read(_iq(2, frame), RATE, MODE)
+    assert row["frame"] == 42 and row["safetynet"] == [{"service": 0x04, "priority": 1}]
 
 
 def test_inmarsat_public_frames_across_a_window(tmp_path, monkeypatch):
@@ -177,7 +230,7 @@ def test_weak_inmarsat_cli_saves_only_measured_public_fields(tmp_path, monkeypat
 
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PATH", str(tmp_path))
-    samples = _iq(19, _bulletin() + _egc()) / 4
+    samples = _iq(19, _coastal_frame()) / 4
     write_scene(tmp_path / "recordings", "example", samples, 600000000, RATE)
     folder = tmp_path / "output"
     db = folder / "listen.db"
@@ -206,5 +259,5 @@ def test_weak_inmarsat_cli_saves_only_measured_public_fields(tmp_path, monkeypat
     assert "INVENTED" not in rows[0][0]
     data = json.loads(rows[0][0])["decoded"]
     assert data["frame"] == 42 and data["certainty"] == "measured"
-    assert data["safetynet"] == [{"service": 0x31, "priority": 1}]
+    assert data["safetynet"] == [{"service": 0x13, "priority": 1}, {"service": 0x13, "priority": 2}]
     assert not {"frame_hex", "address_hex", "text", "content", "payload"} & data.keys()
