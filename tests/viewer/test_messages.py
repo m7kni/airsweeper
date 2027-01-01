@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 from uuid import UUID
@@ -42,6 +43,64 @@ def test_message_preview_uses_item_policy() -> None:
     assert row["text"] is None and row["text_state"] == "hidden"
     assert row["t"] == "2025-10-28T12:00:00Z" and row["title"] == "Example radio"
     assert row["checked"] == "passed"
+
+
+def test_messages_sort_binds_the_cursor(tmp_path: Path) -> None:
+    if os.getenv("TEST_PARADEDB") != "1":
+        pytest.skip("set TEST_PARADEDB=1 with Docker and the search extra")
+    with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
+        listen_search.initialise(pg)
+        recording, keys = messages.load(pg, tmp_path)
+        reader = servers.reader(pg, dsn)
+        with pg.transaction():
+            for group in migrate.SCHEMAS:
+                migrate.apply(pg, group)
+            migrate._let_read(pg, servers.READER)
+        with servers.viewer(tmp_path, reader) as url:
+            asked = json.dumps({"recordings": [recording], "types": ["dmr-data"]})
+
+            def get(path="messages", **params):
+                query = urlencode({"filter": asked, **params})
+                with urlopen(f"{url}api/v1/{path}?{query}", timeout=5) as response:
+                    return json.load(response)
+
+            first = get(sort="oldest", limit=1)
+            assert [row["key"] for row in first["items"]] == [keys[9]], (
+                "Messages ignored oldest sort"
+            )
+            assert first["after"]
+            for changed in ({"sort": "frequency"}, {"sort": "oldest", "filter": "{}"}):
+                with pytest.raises(HTTPError) as error:
+                    get(after=first["after"], **changed)
+                with error.value as reply:
+                    assert reply.code == 409 and json.load(reply)["error"]["code"] == "other_search"
+            last = get(sort="oldest", after=first["after"], limit=20)
+            assert [row["key"] for row in last["items"]] == [keys[10]]
+            assert last["after"] is None
+            assert (
+                get("search/count", filter=json.dumps(first["filter"]), marker=first["marker"])[
+                    "count"
+                ]
+                == 2
+            )
+
+            # Both rows have the same frequency. The time tie-break still gives each row once.
+            tied = get(sort="frequency", limit=1)
+            [newest] = tied["items"]
+            [oldest] = get(sort="frequency", after=tied["after"])["items"]
+            assert newest["freq_hz"] == oldest["freq_hz"]
+            assert (newest["key"], oldest["key"]) == (keys[10], keys[9])
+
+            # The default order and its legacy spelling still accept the same cursor.
+            default = get(limit=1)
+            assert [row["key"] for row in default["items"]] == [keys[10]]
+            assert [row["key"] for row in get(sort="-t", after=default["after"])["items"]] == [
+                keys[9]
+            ]
+            with pytest.raises(HTTPError) as error:
+                get(sort="recipient")
+            with error.value as reply:
+                assert reply.code == 400 and json.load(reply)["error"]["code"] == "bad_sort"
 
 
 def test_handset_texts_keep_header_state_without_inventing_text(tmp_path: Path) -> None:
