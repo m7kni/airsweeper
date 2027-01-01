@@ -8,6 +8,7 @@ import json
 import os
 from collections import defaultdict
 from collections.abc import AsyncGenerator, AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,11 +16,15 @@ from threading import current_thread
 from typing import Any, Self
 from uuid import uuid4
 
+import numpy as np
 import pytest
 from PIL import Image
 from starlette.testclient import TestClient
 
-from airsweeper import listen_search, listen_store
+from airsweeper import listen_search, listen_space, listen_store
+from airsweeper.cli import main
+from airsweeper.synth import satellite
+from airsweeper.synth.scene import write_scene
 from airsweeper.viewer import create_app, export
 from tests.viewer.data import AUDIO, Recording, pictures, servers
 from tests.viewer.test_app import settings
@@ -268,6 +273,195 @@ def test_checked_satellite_picture_from_the_same_harvest(tmp_path: Path) -> None
     with Image.open(io.BytesIO(new_image.content)) as shown:
         assert shown.format == "PNG" and shown.size == pixels.size
         assert shown.convert("RGB").tobytes() == pixels.tobytes()
+
+
+@pytest.mark.skipif(os.getenv("TEST_PARADEDB") != "1", reason="needs the disposable ParadeDB")
+def test_harvest_publishes_weather_pictures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the external demodulator is replaced; make its PNG and checked frames here."""
+    monkeypatch.delenv("AIRSWEEPER_PASSES", raising=False)
+    monkeypatch.delenv("SATDUMP_PICTURES", raising=False)
+    monkeypatch.delenv("SATDUMP_WEATHER", raising=False)
+    monkeypatch.setattr(
+        "airsweeper.harvest.futures.ProcessPoolExecutor",
+        lambda workers, **kwargs: ThreadPoolExecutor(workers),
+    )
+    payload = np.random.default_rng(5).integers(0, 256, (12, 223))
+    words = np.concatenate([payload, satellite.reed_solomon(payload)], axis=1).astype("u1")
+    frames = b"".join(
+        bytes.fromhex("1acffc1d") + word.T.tobytes() for word in words.reshape(3, 4, 255)
+    )
+    image = io.BytesIO()
+    with Image.new("RGB", (2, 1), (19, 41, 97)) as raster:
+        raster.save(image, "PNG")
+    png = image.getvalue()
+    filename = hashlib.sha256(png).hexdigest() + ".png"
+
+    def external(args, work):
+        (work / "output.cadu").write_bytes(frames)
+        (work / "output.png").write_bytes(png)
+        return b""
+
+    monkeypatch.setattr(listen_space, "_run", external)
+    shapes = [
+        ("lrpt", 137_100_000, 1_000_000, 200_000),
+        ("hrpt", 1_700_000_000, 8_000_000, 3_000_000),
+    ]
+    for mode, centre, rate, width in shapes:
+        # A short recording is enough for the stand-in. The predicted pass lasts one second.
+        write_scene(tmp_path, mode, np.ones(rate // 8, dtype="c8"), centre, rate)
+        path = tmp_path / f"{mode}.sigmf-meta"
+        doc = json.loads(path.read_bytes())
+        doc["global"]["airsweeper:passes"] = [
+            {"start": 0, "end": 1, "hz": centre, "mode": mode, "norad": 123, "doppler_hz": [0, 0]}
+        ]
+        path.write_text(json.dumps(doc))
+        assert (
+            main(
+                [
+                    "harvest",
+                    "--data",
+                    str(tmp_path),
+                    "--jobs",
+                    "1",
+                    "--retain",
+                    "--channel",
+                    f"{centre}:{width}:packet-{mode}",
+                    str(path),
+                ]
+            )
+            == 0
+        )
+    assert (tmp_path / "audio" / filename).is_file(), "Harvest did not publish the checked PNG"
+    assert (tmp_path / "audio" / filename).read_bytes() == png
+    root = "[viewer.roots.pictures]\nprefix='/invented/audio'\nfolder='audio'\n"
+    with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
+        listen_search.initialise(pg)
+        listen_search.sync(pg, tmp_path / "harvest.db")
+        reader = servers.reader(pg, dsn)
+        pictures.catalogue(dsn, reader)
+        expected = {"meteor_m2-x_lrpt", "meteor_hrpt"}
+        assert {
+            row[0] for row in pg.execute("SELECT source FROM viewer_derived.picture")
+        } == expected
+        with TestClient(create_app(settings(tmp_path, root, reader)), "http://localhost") as client:
+            found = client.get("/api/v1/pictures")
+            assert found.status_code == 200
+            assert {row["source"] for row in found.json()["items"]} == expected
+            for row in found.json()["items"]:
+                reply = client.get(f"/api/v1/pictures/{row['recording']}/{row['key']}/image")
+                assert reply.status_code == 200
+                with (
+                    Image.open(io.BytesIO(reply.content)) as clean,
+                    Image.open(io.BytesIO(png)) as original,
+                ):
+                    assert clean.tobytes() == original.convert("RGB").tobytes()
+
+
+@pytest.mark.skipif(os.getenv("TEST_PARADEDB") != "1", reason="needs the disposable ParadeDB")
+def test_gallery_admits_amateur_previews(tmp_path: Path) -> None:
+    pixels = b"\x13\x29\x61" * 2
+    ppm = b"P6\n2 1\n255\n" + pixels
+    digest = hashlib.sha256(ppm).hexdigest()
+    filename = digest + ".ppm"
+    media = tmp_path / "pictures"
+    media.mkdir(mode=0o700)
+    (media / filename).write_bytes(ppm)
+    capture = Recording(
+        "example-raster", "EX-Picture", datetime(2025, 1, 1, tzinfo=UTC), 123_450_000
+    )
+    measured = ("feldhell", "atv-625-am", "atv-625-fm")
+    checked = tuple(f"datv-dvbs-{rate}" for rate in (125, 250, 333, 500, 1000, 2000))
+    check = "MPEG-TS PAT and PMT CRC-32"
+    raster = {"file": filename, "sha256": digest, "width_px": 2, "height_px": 1}
+    for second, mode in enumerate((*measured, *checked), 1):
+        data = {"type": mode, **raster}
+        if mode in measured:
+            capture.add(
+                "observations",
+                mode,
+                second,
+                decoder="listen_amateur",
+                decoded={**data, "certainty": "measured"},
+            )
+        else:
+            capture.add(
+                "messages",
+                mode,
+                second,
+                decoder="listen_amateur",
+                decoded=data,
+                passed=True,
+                check=check,
+            )
+    bad = [
+        (
+            "observations",
+            measured[0],
+            "listen_amateur",
+            {"certainty": "measured", "sha256": "0" * 64},
+            {},
+        ),
+        (
+            "observations",
+            measured[1],
+            "listen_amateur",
+            {"certainty": "measured", "protected": True},
+            {},
+        ),
+        ("observations", measured[2], "example", {"certainty": "measured"}, {}),
+        ("observations", checked[0], "listen_amateur", {"certainty": "measured"}, {}),
+        ("messages", checked[1], "listen_amateur", {}, {"passed": False, "check": check}),
+        (
+            "messages",
+            checked[2],
+            "listen_amateur",
+            {},
+            {"passed": True, "check": "unrelated check"},
+        ),
+    ]
+    for second, (kind, mode, decoder, override, extra) in enumerate(bad, 20):
+        capture.add(
+            kind,
+            mode,
+            second,
+            decoder=decoder,
+            decoded={"type": mode, **raster, **override},
+            **extra,
+        )
+    source = tmp_path / "harvest.db"
+    with listen_store.run(source, {}, program="harvest") as (db, run):
+        listen_store.insert(db, run, AUDIO, capture.rows, capture.source)
+    with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
+        listen_search.initialise(pg)
+        listen_search.sync(pg, source)
+        reader = servers.reader(pg, dsn)
+        pictures.catalogue(dsn, reader)
+        expected = sorted(mode.upper() for mode in (*measured, *checked))
+        assert [
+            row[0]
+            for row in pg.execute("SELECT source FROM viewer_derived.picture ORDER BY source")
+        ] == expected, "Catalogue did not admit the checked and measured amateur previews"
+        with TestClient(
+            create_app(settings(tmp_path, pictures.ROOT, reader)), "http://localhost"
+        ) as client:
+            page = client.get("/api/v1/pictures")
+            assert page.status_code == 200 and filename not in page.text
+            assert sorted(row["source"] for row in page.json()["items"]) == expected
+            for row in page.json()["items"]:
+                assert row["frames"] == 0, "A programme check is not a video-frame check"
+                url = f"/api/v1/pictures/{row['recording']}/{row['key']}"
+                assert client.get(url).status_code == 200
+                reply = client.get(url + "/image")
+                assert reply.status_code == 200
+                with Image.open(io.BytesIO(reply.content)) as clean:
+                    assert clean.size == (2, 1) and clean.tobytes() == pixels
+                pg.execute(
+                    "UPDATE radio.event SET fields=fields-'check' WHERE event_key=%s", (row["key"],)
+                )
+                if row["source"].startswith("DATV-"):
+                    assert client.get(url + "/image").status_code == 404
 
 
 @pytest.mark.skipif(os.getenv("TEST_PARADEDB") != "1", reason="needs the disposable ParadeDB")

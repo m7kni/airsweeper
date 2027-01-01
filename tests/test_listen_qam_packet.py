@@ -69,6 +69,17 @@ def test_only_the_lengths_leave_the_reader():
     assert set(rows[1]) == measured | {"certainty"} and rows[1]["certainty"] == "measured"
 
 
+def test_packet_fields_keep_checked_qam():
+    from airsweeper.listen_fields import packets as packet_fields
+
+    iq, _ = _scene()
+    rows = list(packet_fields(iq, RATE, MODE))
+    assert [check for _, check, _ in rows] == ["BCH(127,71)", None, None, "BCH(127,71)"], (
+        "listen_fields dropped checked QAM packets"
+    )
+    assert [row.get("data_bytes") for _, _, row in rows] == [64, None, None, 100]
+
+
 def test_a_burst_across_a_window_edge_is_read_once():
     places = [(0.98, CODED), (1.99, CODED), (9.97, CODED), (10.4, CODED)]
     iq, sent = _scene(places, 11.0)
