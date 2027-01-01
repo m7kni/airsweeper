@@ -80,8 +80,12 @@ export function date(t, now = Date.now()) {
   return `${weekday} ${number} ${month}${year === dateOf(now).slice(0, 4) ? "" : ` ${year}`}`;
 }
 
-/** "Sat 7 Jun, 17:39:19 BST" */
-export const full = (t, now) => `${date(t, now)}, ${clock(ms(t))} ${zoneName(t)}`;
+/** "Sat 7 Jun, 17:39:19 BST", with optional fractional seconds for precise timelines. */
+export function full(t, now, precise = false) {
+  const instant = ms(t);
+  const fraction = precise && instant % 1000 ? new Date(instant).toISOString().slice(19, 23) : "";
+  return `${date(t, now)}, ${clock(instant)}${fraction} ${zoneName(t)}`;
+}
 
 export function ago(t, now = Date.now()) {
   const minutes = Math.max(0, Math.round((now - ms(t)) / 60e3));
