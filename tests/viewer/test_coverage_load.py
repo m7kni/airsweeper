@@ -30,6 +30,53 @@ def test_no_types_no_history():
     assert not parts and not preview["rows"] and preview["words"] == preview["count"] == 0
 
 
+def test_embedding_health_after_transcript_replacement(world, browser):
+    client, received = browser
+    pg = world.pg
+    reply = lambda: client.get(BASE + "coverage").json()["replica"]
+    reading = pg.execute(
+        "SELECT event_key,text FROM radio.transcript WHERE model='sample'"
+    ).fetchone()
+    model = pg.execute(
+        "INSERT INTO radio.embedding_model(name,dimensions) VALUES('invented',2) RETURNING id"
+    ).fetchone()[0]
+    # Two live message rows share one vector. A call has a vector for its old joined text.
+    original = data.Recording("repeated-message", "EX-Receiver-2", NOON, data.PAGER)
+    original.heard("pocsag", 1, decoded={"text": MESSAGE})
+    load(world, original)
+    try:
+        pg.execute(
+            """INSERT INTO radio.embedding(text_hash,model,vec)
+            SELECT DISTINCT text_hash,%s,'[0,1]'::halfvec FROM radio.document
+            WHERE part='transcript' OR text=%s""",
+            (model, MESSAGE),
+        )
+        before = reply()
+        assert before["models"][0]["texts"] == 2
+        pg.execute(
+            "UPDATE radio.transcript SET text=%s WHERE event_key=%s AND model='sample'",
+            ("The example reading has changed", reading[0]),
+        )
+        after = reply()
+        assert after["models"][0]["texts"] == 2  # older clients still get the stored count
+        assert (after.get("matched"), after.get("orphaned")) == (1, 1), (
+            "coverage counts stale vectors as indexed"
+        )
+        assert (before["matched"], before["orphaned"]) == (2, 0)
+        assert after["documents"]["transcript"] == {"possible": 1, "matched": 0, "percent": 0}
+        assert after["documents"]["message"]["matched"] == 2
+        assert not received
+    finally:
+        pg.execute(
+            "UPDATE radio.transcript SET text=%s WHERE event_key=%s AND model='sample'",
+            (reading[1], reading[0]),
+        )
+        pg.execute("DELETE FROM radio.embedding WHERE model=%s", (model,))
+        pg.execute("DELETE FROM radio.embedding_model WHERE id=%s", (model,))
+        remove(world, original.name)
+        catch_up(world)
+
+
 def test_coverage_reads_less_than_one_pass(world, browser, monkeypatch):
     client, received = browser
     busy = data.Recording("busy", "EX-Receiver-2", NOON, data.PAGER)
