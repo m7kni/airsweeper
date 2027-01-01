@@ -20,7 +20,7 @@ The recorder saves samples as it tunes across the band. A separate analyser look
 - [Try a shared harvest](shared-harvest.md) with generated recordings and two workers.
 - [Export and search calls](listen.md) from recordings you are authorised to use.
 - [Watch a command](telemetry.md) with optional traces, metrics and logs.
-- [What it can recognise](detectors.md), and [how well](benchmark.md).
+- [What it can recognise](detectors.md), [how well](benchmark.md) and [what decodes what](decoders.md).
 - [Law and privacy](law-and-privacy.md). Read this before you listen to anything.
 
 ## How sure is a name?

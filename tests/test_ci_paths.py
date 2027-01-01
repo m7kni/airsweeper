@@ -281,6 +281,7 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
             ),
             {"ordinary"},
         ),
+        pytest.param(("docs/decoders.md",), {"ordinary"}, id="generated-decoder-page"),
         (("src/airsweeper/listen_store.py",), FULL - {"bench"}),
         (("src/airsweeper/listen_fill.sql",), FULL - {"bench"}),
         (

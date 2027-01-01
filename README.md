@@ -11,7 +11,7 @@ airsweeper sweeps radio spectrum with one or more software-defined radios (SDRs)
 
 ![The spectrum page of the built-in demo, with named signals listed under a chart](docs/images/spectrum.png)
 
-- **It names what it hears.** The [detector list](docs/detectors.md) covers signals such as airband voice, DMR, ships' AIS and LoRa, with evidence for each detector and gaps in coverage.
+- **It names what it hears.** The [detector list](docs/detectors.md) covers signals such as airband voice, DMR, ships' AIS and LoRa, with evidence for each detector and gaps in coverage. [What decodes what](docs/decoders.md) shows which programs read recordings.
 - **It says how sure it is.** *Decoded* means that a checksum was right. *Measured* means that the waveform has the structure that defines the type. *Likely* means that it only fits. The rest is *unknown*, and stays easy to look into.
 - **It keeps samples in SigMF.** When a detector gets better, [analyse the saved recordings again](docs/operations.md#analyse-again).
 - **It works without a radio.** The demo invents a small world of signals and analyses it for real.

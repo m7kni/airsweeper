@@ -205,6 +205,7 @@ def consumers(path: str, change: str) -> set[str]:
 def direct(path: str, change: str) -> set[str]:
     """Return the suites that open this file themselves."""
     if path in {
+        "docs/decoders.md",
         "docs/telemetry.md",
         "deploy/airsweeper-jobs.json",
         "deploy/airsweeper-alerts.json",
