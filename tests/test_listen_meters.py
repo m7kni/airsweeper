@@ -732,7 +732,7 @@ def _wire_from_plain(data: bytes, layout: str) -> bytes:
 
 
 def _prios_plain(length: int, ci: int) -> bytes:
-    header = bytes.fromhex("44 7452 01020304 0107")
+    header = bytes.fromhex("44 a511 01020304 0107")
     body_header = bytes([ci]) + bytes.fromhex("01 3d 40 13")
     decoded = (
         b"\x4b"
@@ -756,6 +756,7 @@ def test_prios_lfsr_decodes_volume_history_alarms_and_battery(layout, ci, mode):
     item = listen_meters.parse_frame(wire, mode=mode)
     assert item is not None and not item.get("protected")
     assert item["key_source"] == "default" and item["obfuscated"] is True
+    assert item["manufacturer_code"] == "DME"
     assert item.get("encrypted") is False
     assert item["alarms"] == ["meter_blocked", "underflow"]
     assert {m["name"]: m["value"] for m in item["measurements"]} == {
@@ -767,6 +768,31 @@ def test_prios_lfsr_decodes_volume_history_alarms_and_battery(layout, ci, mode):
     assert item["records"][0]["transmit_period_s"] == 8
     assert item["records"][-1]["date"] == "2024-02-29"
     assert item["frame_hex"] == wire.hex()
+
+
+def test_prios_rejects_non_diehl_manufacturer_and_invalid_pattern():
+    body_header = bytes([0xA2]) + bytes.fromhex("01 3d 40 13")
+    decoded = (
+        b"\x4b"
+        + (1234).to_bytes(4, "little")
+        + (1200).to_bytes(4, "little")
+        + bytes.fromhex("1d32")
+    )
+    for manufacturer, payload_decoded in (
+        (bytes.fromhex("43 04"), decoded),  # ABC, valid-looking pattern
+        (bytes.fromhex("a5 11"), b"\x4b" + bytes(10)),  # DME, bad date
+    ):
+        header = bytes.fromhex("44 ") + manufacturer + bytes.fromhex(" 01020304 0107")
+        data = bytes([len(header) + len(body_header) + len(payload_decoded)]) + header
+        data += body_header + bytes(len(payload_decoded))
+        stream = listen_meters._diehl_lfsr(data, 0x39BC8A10 ^ 0xE66D83F8)
+        encrypted = bytes(a ^ b for a, b in zip(payload_decoded, stream, strict=True))
+        wire = _wire_from_plain(data[:15] + encrypted, "B")
+        item = listen_meters.parse_frame(wire)
+        assert item is not None and item.get("protected") is True, manufacturer.hex()
+        assert "obfuscation" not in item and "obfuscated" not in item
+        names = {m["name"] for m in item.get("measurements", [])}
+        assert not {"volume_total", "battery_years", "alarm_status"} & names
 
 
 def _cbc_encrypt(key: bytes, iv: bytes, plain: bytes) -> bytes:

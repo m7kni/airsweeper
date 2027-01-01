@@ -461,6 +461,9 @@ def _decode_compact(entries, data, data_crc):
     return {"records": values, "measurements": readings}
 
 
+# Diehl meter manufacturer codes used by PRIOS / Izar frames (wmbusmeters
+# diehl_manufacturers): DME, EWT, HYD, SAP and SPL.
+_DIEHL_PRIOS_MANUFACTURERS = frozenset({"DME", "EWT", "HYD", "SAP", "SPL"})
 _DIEHL_PRIOS_ALARMS = (
     (0x008000, "leakage"),
     (0x002000, "meter_blocked"),
@@ -491,12 +494,22 @@ def _diehl_lfsr(data: bytes, key: int) -> bytes:
     return bytes(out)
 
 
-def _diehl_prios(data: bytes):
+def _diehl_prios(data: bytes, *, ci: int | None = None):
     if len(data) < 20:
+        return None
+    if _manufacturer_code(int.from_bytes(data[2:4], "little")) not in _DIEHL_PRIOS_MANUFACTURERS:
+        return None
+    if data[1] not in (0x44, 0x46):
+        return None
+    if ci is None:
+        ci = data[10]
+    if ci not in range(0xA0, 0xA8) and ci != 0x20:
         return None
     for seed in (0x39BC8A10 ^ 0xE66D83F8, 0x51728910 ^ 0xE66D83F8):
         decoded = _diehl_lfsr(data, seed)
-        if len(decoded) >= 5 and decoded[0] == 0x4B:
+        if decoded[0] == 0x4B and (
+            len(decoded) == 5 or (len(decoded) >= 11 and _record_time(decoded[9:11]) is not None)
+        ):
             break
     else:
         return None
@@ -617,7 +630,7 @@ def meter(b, layout, *, mode="wmbus", dpt=None):
                     if not result.get("protected"):
                         result.update(body_hex=body[1:].hex(), frame_hex=b.hex())
                     return result
-            if prios := _diehl_prios(data):
+            if outer_ci == 0x20 and (prios := _diehl_prios(data, ci=outer_ci)):
                 result.update(prios)
                 result.update(body_hex=body[1:].hex(), frame_hex=b.hex())
                 return result
@@ -647,7 +660,7 @@ def meter(b, layout, *, mode="wmbus", dpt=None):
             result["ci"] = body[0]
         ci = body[0]
         if ci in range(0xA0, 0xA8) or (ci == 0x20 and mode != "mbus-n-b"):
-            if prios := _diehl_prios(data):
+            if prios := _diehl_prios(data, ci=ci):
                 result.update(prios)
                 result.update(body_hex=body[1:].hex(), frame_hex=b.hex())
                 return result
