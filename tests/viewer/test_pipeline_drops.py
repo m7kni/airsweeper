@@ -211,7 +211,10 @@ def test_ac2_reader_text_reaches_sqlite_and_search(world, tmp_path):
     path = tmp_path / "text.db"
     with listen_store.run(path, {}) as (db, run):
         listen_store.insert(db, run, tmp_path, rows, {"path": "invented", "start": START})
-        stored = db.execute("SELECT text FROM messages ORDER BY sample_offset").fetchall()
+        stored = [
+            tuple(row)
+            for row in db.execute("SELECT text FROM messages ORDER BY sample_offset").fetchall()
+        ]
     assert stored == [("INVENTED MSG",), ("INVENTED",)]
 
     listen_search.sync(
@@ -224,7 +227,7 @@ def test_ac2_reader_text_reaches_sqlite_and_search(world, tmp_path):
     found = world.pg.execute(
         "SELECT text FROM radio.document WHERE part='message' ORDER BY text"
     ).fetchall()
-    assert found == [("INVENTED MSG",), ("INVENTED",)]
+    assert found == [("INVENTED",), ("INVENTED MSG",)]
 
 
 def test_ac3_harvested_amateur_pictures_reach_refresh_and_api(world, tmp_path):
@@ -333,6 +336,17 @@ def test_ac4_export_redacts_only_items_that_change_later(exports: Exports, forma
         assert not changed["texts.message"] and not changed["raw_hex"]
         assert not changed["links.audio"] and not changed["links.clips"]
     assert unchanged == original
+    assert len(reply.content) == exports.show(made)["bytes"]
+
+    # A later change must preserve the first redaction and the file's size.
+    exports.world.pg.execute(
+        "UPDATE radio.event SET encrypted=true WHERE event_key=%s", (items[1]["key"],)
+    )
+    again = exports.client.get(exports.show(made)["file"])
+    assert again.status_code == 200 and len(again.content) == len(reply.content)
+    for row in before:
+        text = row["texts"]["message"] if format_ == "json" else row["texts.message"]
+        assert text not in again.text
 
 
 def test_ac5_ermes_flushes_message_without_trailing_delimiter():
@@ -359,6 +373,17 @@ def test_ac5_navtex_reads_multi_minute_bulletin_and_frame():
     sent[5::2] = words
     sent[1:5:2] = bits[1]
     sent[-4::2] = bits[0]
+    # Six four-pair phasing breaks exceed the old one-minute allowance but
+    # remain well inside the scaled ten-minute allowance.
+    shift = np.arange(7)
+    for group in range(6):
+        direct = np.tile((0x66 >> shift) & 1, (4, 1))
+        repeat = np.tile((0x0F >> shift) & 1, (4, 1))
+        start = 50 + group * 100
+        stream = np.empty((len(sent) + 8, 7), np.uint8)
+        stream[::2] = np.insert(sent[::2], start, direct, axis=0)
+        stream[1::2] = np.insert(sent[1::2], start + 2, repeat, axis=0)
+        sent = stream
     tones = np.where(np.repeat(np.vstack((bits[:20], sent)), RATE // 100), -85.0, 85.0)
     iq = fm(tones, RATE)
     rows = list(listen_navtex.read(iq, RATE, "navtex", owned=(0, 20 * RATE)))

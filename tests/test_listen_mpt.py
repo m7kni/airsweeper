@@ -58,9 +58,15 @@ def test_dispatch_keeps_measurements_separate(monkeypatch):
     monkeypatch.setitem(fields.MEASUREMENT_READERS, "sample", "sample")
     assert list(fields.packets(iq, 48000, "sample")) == [
         (0, None, {"certainty": "measured"}),
+        (1, "CRC", {"encrypted": True}),
+        (2, "CRC", {"protected": True}),
         (3, "CRC", {"type": "example"}),
     ]
-    assert list(fields.packets(iq, 48000, "checked")) == [(3, "CRC", {"type": "example"})]
+    assert list(fields.packets(iq, 48000, "checked")) == [
+        (1, "CRC", {"encrypted": True}),
+        (2, "CRC", {"protected": True}),
+        (3, "CRC", {"type": "example"}),
+    ]
     assert not set(listen_readers.NARROW_MODES).intersection(fields.MEASUREMENT_READERS)
 
 
