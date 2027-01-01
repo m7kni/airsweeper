@@ -8,6 +8,7 @@ A failed operation ends that connection; only a fresh session or capture may ret
 from __future__ import annotations
 
 import json
+import signal
 import socket
 import subprocess
 import sys
@@ -128,7 +129,13 @@ class SDRplay:
         self.link.close()
         child, self.child = self.child, None
         if child is not None:
-            child.kill()
+            # Let an interrupted worker unwind the active stream and switch off.
+            child.terminate()
+            try:
+                child.wait(timeout=1)
+                return
+            except subprocess.TimeoutExpired:
+                child.kill()
             try:
                 child.wait(timeout=1)
             except subprocess.TimeoutExpired:
@@ -144,19 +151,29 @@ class SDRplay:
             self.link.settimeout(TIMEOUT)
             _send(self.link, {"command": command, **fields})
             header, data = _receive(self.link, deadline)
+        except KeyboardInterrupt:
+            self._abort()
+            raise
         except (OSError, ValueError, SourceError) as error:
             self._abort()
             why = "timed out" if isinstance(error, TimeoutError) else "disconnected"
-            raise SourceError(f"SDRplay worker {why} during {command}") from None
+            hint = (
+                "; check antenna power support, input and serial"
+                if getattr(self, "radio", None) and self.radio.bias_t
+                else ""
+            )
+            raise SourceError(f"SDRplay worker {why} during {command}{hint}") from None
         if "error" in header:
             if command not in {"retune", "set_reductions"}:
                 self._abort()
             reason = header["error"]
             if command == "pair" and isinstance(reason, str) and reason in PAIR_ERRORS:
-                raise SourceError(f"SDRplay worker refused pair: {reason}")
+                hint = "; check antenna power" if fields["other"].get("bias_t") else ""
+                raise SourceError(f"SDRplay worker refused pair: {reason}{hint}")
             if command in {"capture", "start"} and reason in RX_ERRORS.values():
                 raise SourceError(f"SDRplay worker refused {command}: {reason}")
-            raise SourceError(f"SDRplay worker refused {command}")
+            hint = "; cannot confirm antenna power" if self.radio.bias_t else ""
+            raise SourceError(f"SDRplay worker refused {command}{hint}")
         return header, data
 
     def describe(self) -> RadioInfo:
@@ -214,7 +231,10 @@ class SDRplay:
             raise SourceError(GAIN_ERROR)
         self._open()
         reply, _ = self.request("start", **asdict(config))
-        return _Session(self, replace(config, reductions=Reductions(**reply["reductions"])))
+        return _Session(
+            self,
+            replace(config, reductions=Reductions(**reply["reductions"]), power=reply["power"]),
+        )
 
     def close(self) -> None:
         if self.child is not None:
@@ -384,5 +404,6 @@ def _serve(link: socket.socket) -> None:
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     with socket.socket(fileno=0) as link:
         _serve(link)

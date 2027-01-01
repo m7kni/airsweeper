@@ -190,7 +190,7 @@ The live service holds a radio in a process below a guard. The guard stops every
 
 | Driver | Where the radio is held | When it hangs |
 | --- | --- | --- |
-| `rtlsdr` | In another program, `rtl_sdr` | That program is killed |
+| `rtlsdr` | In a separate receiver process | That process is stopped |
 | `airspy`, `soapy` | In a library inside the process | The process is killed, as there is no other way |
 
 On Linux nothing is left behind, even when the service or the guard is killed. When both are killed at once, a driver's program can stay until the next planned recording stops it. On macOS a program that left the process group can stay, and nothing finds it. A planned recording in another container cannot see these processes. It then relies on the live service to let go.

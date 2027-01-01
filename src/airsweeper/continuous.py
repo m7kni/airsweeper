@@ -388,8 +388,10 @@ def _settings(config: Config, watches: Sequence[Dwell]) -> list[Radio]:
         if not 0 <= size < math.inf:
             raise ValueError("invalid storage limit")
     for radio in config.radios:
-        if radio.bias_t or radio.driver not in {"synthetic", "airspy"}:
-            raise ValueError("use synthetic or Airspy with antenna power off")
+        if radio.driver not in {"synthetic", "airspy"} or (
+            radio.driver == "synthetic" and radio.bias_t
+        ):
+            raise ValueError("use synthetic or Airspy")
         if (
             len(radio.label) > 128
             or not 1000 <= radio.rate_hz <= 1_000_000_000
@@ -403,7 +405,7 @@ def _settings(config: Config, watches: Sequence[Dwell]) -> list[Radio]:
         ):
             raise ValueError("invalid frequency or dwell time")
         if radio.driver == "airspy":
-            radio = replace(radio, bias_t=False)
+            radio = replace(radio, bias_t=bool(radio.bias_t))
         else:
             radio = replace(radio, serial=radio.label, bias_t=None)
         radios.append(radio)

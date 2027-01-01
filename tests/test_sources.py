@@ -416,7 +416,7 @@ def test_capture_driver_airspy_clamps_gain(tmp_path: Path, gain: float, expected
 PROGRAM = """#!/usr/bin/env python3
 import sys, time
 arguments = sys.argv[1:]
-if "99" in arguments:
+if "--list" in arguments:
     sys.stderr.write("Found 2 device(s):\\n  0:  Realtek, RTL2838UHIDIR, SN: 00000001\\n")
     sys.stderr.write("  1:  Realtek, RTL2838UHIDIR, SN: made-up-2\\n\\nNo supported devices.\\n")
     sys.exit(1)
@@ -444,6 +444,8 @@ def _program(
 def _install_program(folder: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
     path = folder / "rtl_sdr"
     path.write_text(text)
+    monkeypatch.setattr(rtlsdr, "PROGRAM", [str(path)])
+    monkeypatch.setattr(rtlsdr, "find_library", lambda _: "invented")
     path.chmod(0o755)
     monkeypatch.setenv("PATH", str(folder), prepend=":")
 
@@ -482,7 +484,7 @@ import sys
 if '-h' in sys.argv:
     print('{usage}',file=sys.stderr)
     sys.exit(1)
-if '99' in sys.argv:
+if '--list' in sys.argv:
     sys.exit(1)
 assert sys.argv[7:sys.argv.index('-n')] == {[*args, "-p", "-4"]!r}
 print('Enabled direct sampling mode, input {mode}/{"I" if mode == 1 else "Q"}.',file=sys.stderr)
@@ -526,7 +528,7 @@ def test_capture_driver_rtlsdr_keeps_complete_pairs_across_reads(
     child.stdout = OddChunks(bytes(range(21)))
     child.__enter__.return_value = child
     child.poll.return_value = child.wait.return_value = 0
-    monkeypatch.setattr(rtlsdr, "which", lambda _: "rtl_sdr")
+    monkeypatch.setattr(rtlsdr, "find_library", lambda _: "invented")
     monkeypatch.setattr(rtlsdr.subprocess, "Popen", lambda *args, **kwargs: child)
     monkeypatch.setattr(rtlsdr.select, "select", lambda *args: ([child.stdout], [], []))
 
@@ -671,10 +673,9 @@ def _radio(
     queue_s: float,
     pauses: list[tuple[float, float]],
 ) -> None:
-    path = folder / "rtl_sdr"
-    path.write_text(RADIO.replace("QUEUE_S", str(queue_s)).replace("PAUSES", str(pauses)))
-    path.chmod(0o755)
-    monkeypatch.setenv("PATH", str(folder), prepend=":")
+    _install_program(
+        folder, monkeypatch, RADIO.replace("QUEUE_S", str(queue_s)).replace("PAUSES", str(pauses))
+    )
 
 
 def _jumps(data: bytes) -> list[tuple[int, int]]:

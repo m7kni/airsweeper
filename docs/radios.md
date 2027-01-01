@@ -74,7 +74,7 @@ List `airspyhf` and `hydrasdr` explicitly. Neither library ships in the image. O
 
 * Airspy HF+ Discovery needs `libairspyhf.so.0`. The planner covers 9 kHz to 31 MHz and 60 to 260 MHz separately. The driver saves floating-point IQ. Manual gain is negative attenuation, from -48 to 0 in steps of 6 dB.
 * HydraSDR RFOne needs `libhydrasdr.so.0`. It covers 24 MHz to 1,800 MHz. Gain is a linearity index from 0 to 21. It saves signed 16-bit IQ. The driver disables sample packing on open, as for Airspy R2 and Mini.
-* RTL-SDR runs `rtl_sdr` separately. Direct sampling bypasses the tuner and uses its own range up to 28.8 MHz. The Osmocom program with a single direct sampling switch selects Q. I requires a program with a numbered input option. If the program does not confirm the requested input or non-zero correction, the recording fails.
+* RTL-SDR needs Osmocom `librtlsdr` with bias tee control. A separate process opens the stick and checks its serial. Only unpowered use accepts an unambiguous prefix or suffix. Direct sampling bypasses the tuner and uses its own range up to 28.8 MHz. If the program does not confirm the requested input or non-zero correction, the recording fails.
 
 ## Existing radiod channels
 
@@ -119,6 +119,31 @@ stream_args = { "remote:mtu" = 1400, "remote:window" = 65536 }
 ```
 
 [Radio settings](configuration.md) lists the available controls. Scheduled SoapySDR recordings keep the applied settings in `airsweeper:rf_chain` and, when available, the first retained hardware sample index in `core:global_index`. That index is not a UTC timestamp. Cuts and exports omit the receiver settings and hardware index. Gap markers in exports use only relative sample counts, labelled `airsweeper:index_reference = relative`. Keep the original metadata private.
+
+## Aerial power
+
+!!! warning "Check the whole cable first"
+    Power on the aerial socket can damage equipment. Leave it off on splitters, shared aerials and direct connections to other receivers. Never combine it with an external power feed. Check the aerial's voltage, polarity and current against the receiver manual. Do not use a driver or stick configured to force power on.
+
+Power is off by default. Check old settings before upgrading: a previously rejected `bias_t = true` can now supply power. Use one dedicated receiver for a compatible active L-band patch. This example uses an invented serial. Replace it with the full 16 hexadecimal digits of your Airspy R2 or Mini, including leading zeroes. Keep the file private.
+
+```toml
+[[radio]]
+label = "patch"
+driver = "airspy"
+serial = "00000000000000ab"
+bias_t = true
+```
+
+The setting follows the receiver, not the frequency. Gain tests, live tuning and unattended recordings can all start reception. Omit `bias_t` to disable it. Automatic discovery cannot enable it. The viewer assignment agent requires power off.
+
+* RTL-SDR accepts power only on a Blog V4 identified by its USB manufacturer and product, with the full serial and direct sampling off. The driver accepts a request but cannot confirm the output.
+* Local SDRplay requires the image's checked driver and an explicit `antenna`. Use `"Tuner 2 50 ohm"` on RSPduo (channel 0 in single mode or channel 1 in dual mode), or `"RX"` on RSP1A and RSP1B. Other models and SoapyRemote cannot opt in.
+* HackRF and all other drivers refuse power.
+
+`doctor` reports requests but never enables power. The private recording details use `bias_t_requested = true` for an opt-in and `bias_t = true` only after driver acknowledgement. On RTL-SDR they say `bias_t_confirmed = false` instead. Missing details are not evidence of the socket voltage. No driver reply is a voltage measurement.
+
+Each open requests off first. Reception ends with a request to switch off, including after a recording error. If the process is killed or the receiver stops responding, power may remain on. Disconnect the receiver from power before changing cables. Only stand-ins have tested this feature and the RTL-SDR receiver process.
 
 ## HackRF and SDRplay
 
@@ -258,7 +283,7 @@ The interfaces below were checked at these upstream revisions. These references 
 | Airspy HF+ library header | [2e2bf92e](https://github.com/airspy/airspyhf/blob/2e2bf92e989fea791f5065caaa1d0a5b9e2c2919/libairspyhf/src/airspyhf.h) | BSD-3-Clause |
 | HydraSDR library | [a62d24fc](https://github.com/hydrasdr/hydrasdr-host/tree/a62d24fcbcc4c7c40dd437de5cdc861cef1bed16/libhydrasdr) | BSD-3-Clause and MIT |
 | ka9q-python | [dd8507bb](https://github.com/HamSCI/ka9q-python/tree/dd8507bbb6c803a1a122145e413d510fac1c6bd8) | MIT |
-| `rtl_sdr` argument forms | [Osmocom](https://github.com/osmocom/rtl-sdr/tree/797f8143266d983c56d8f35d2d442527529dd8a5) and [Keenerd](https://github.com/keenerd/rtl-sdr/tree/0d825fe08ef1e0225340fa7d8dffa621ad80a818) | GPL, external programs |
+| RTL-SDR receiver API | [Osmocom](https://github.com/osmocom/rtl-sdr/blob/master/include/rtl-sdr.h) | GPL, separate process |
 
 ## Several radios
 

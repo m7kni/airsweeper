@@ -260,9 +260,10 @@ class RecordingSession(Iterator[IQChunk]):
             radio=self._label,
             gain=self._config.gain if reductions is None else None,
             rf_chain=(
-                {"gains": reductions.stages(), "agc": reductions.ifgr is None}
+                self._config.power_facts()
+                | {"gains": reductions.stages(), "agc": reductions.ifgr is None}
                 if reductions is not None
-                else None
+                else self._config.power_facts() or None
             ),
             dropped=0 if self._synthetic else None,
             synthetic=self._synthetic,

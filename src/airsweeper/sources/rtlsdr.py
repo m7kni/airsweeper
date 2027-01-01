@@ -1,4 +1,4 @@
-"""RTL-SDR, through the rtl_sdr program.
+"""RTL-SDR, through a separate receive-only program.
 
 librtlsdr is under the GPL, so it stays in a process of its own. rtl_sdr does not say how many samples the USB link
 lost, so they are counted by the clock. Written from its documentation; not yet tried on a radio.
@@ -12,13 +12,15 @@ import re
 import select
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack, closing
+from ctypes.util import find_library
+from dataclasses import replace
 from datetime import UTC, datetime
 from os import SEEK_END
 from pathlib import Path
-from shutil import which
 from tempfile import TemporaryFile
 from typing import BinaryIO
 
@@ -28,12 +30,13 @@ from airsweeper import diagnostics
 from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
 from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession
 
-PROGRAM = "rtl_sdr"
+PROGRAM = [sys.executable, str(Path(__file__).with_name("rtl_receiver.py"))]
 PATIENCE_S = 15.0
 STOP_S = 1.0
 STDERR_BYTES = 4096
 # Complete lines from rtl-sdr's convenience.c and librtlsdr.c. Status readers get only fixed hints.
 _STDERR_HINTS = {
+    b"RTL-SDR antenna power failed.": "RTL-SDR cannot set antenna power",
     b"No supported devices found.": "no supported RTL-SDR device was found",
     b"No matching devices found.": "the requested RTL-SDR device was not found",
     b"usb_open error -3": "check USB permissions for the RTL-SDR device",
@@ -49,12 +52,12 @@ GAINS = (
 
 
 def serials() -> list[str]:
-    """Ask for a radio that cannot exist; the program then lists the ones that do."""
-    if which(PROGRAM) is None:
+    """List without opening a receiver by index."""
+    if not find_library("rtlsdr"):
         return []
     try:
         done = subprocess.run(
-            [PROGRAM, "-d", "99", "-n", "1", "-"],
+            [*PROGRAM, "--list"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -114,21 +117,38 @@ def _controls(messages: list[bytes], mode: int | None, ppm: float | None) -> dic
     return chain
 
 
+def _reset_checked(messages: list[bytes]) -> None:
+    if [m for m in messages if m.startswith(b"Bias ")] != [
+        b"Bias reset.",
+        b"Bias requested.",
+        b"Bias reset.",
+    ]:
+        raise SourceError("RTL-SDR antenna power reset not acknowledged")
+
+
 class RtlSdr:
     def __init__(
-        self, serial: str = "", *, direct_sampling: int | None = None, ppm: float | None = None
+        self,
+        serial: str = "",
+        *,
+        direct_sampling: int | None = None,
+        ppm: float | None = None,
+        bias_t: bool | None = None,
     ) -> None:
-        if which(PROGRAM) is None:
-            raise SourceError("rtl_sdr is not installed")
+        if bias_t and (bias_t is not True or direct_sampling or not serial.strip()):
+            raise SourceError("RTL-SDR antenna power requires tuner mode and an exact serial")
+        if not find_library("rtlsdr"):
+            raise SourceError("librtlsdr is not installed")
+        self._power = bool(bias_t)
         self.serial = serial
         self._mode, self._ppm = direct_sampling, ppm
-        self._args: list[str] = []
+        self._args = ["--power"] if self._power else []
         if direct_sampling:
             # Osmocom 797f8143 uses a bare -D for Q. Keenerd 0d825fe0
             # requires an argument. A stray numeric argument can become a filename.
             try:
                 usage = subprocess.run(
-                    [PROGRAM, "-h"],
+                    [*PROGRAM, "-h"],
                     stdin=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
@@ -163,7 +183,7 @@ class RtlSdr:
         ):
             raise SourceError("invalid RTL-SDR settings")
         argv = [
-            PROGRAM,
+            *PROGRAM,
             "-f",
             str(config.centre_hz),
             "-s",
@@ -172,7 +192,7 @@ class RtlSdr:
             f"{config.gain:.1f}",
         ]
         argv += [*self._args, *(("-d", self.serial) if self.serial else ()), "-"]
-        return _Session(config, argv, self._mode, self._ppm)
+        return _Session(config, argv, self._mode, self._ppm, self._power)
 
     def capture(
         self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
@@ -181,7 +201,7 @@ class RtlSdr:
         skip = 2 * round(SETTLE_S * rate_hz)
         # the program works in blocks of 16,384 bytes, so ask for a little more than is kept
         count = wanted + skip // 2 + 65_536
-        argv = [PROGRAM, "-f", str(centre_hz), "-s", str(rate_hz), "-g", f"{gain:.1f}"]
+        argv = [*PROGRAM, "-f", str(centre_hz), "-s", str(rate_hz), "-g", f"{gain:.1f}"]
         argv += [*self._args, "-n", str(count), *(("-d", self.serial) if self.serial else ()), "-"]
         left = 2 * wanted
         first = None
@@ -233,7 +253,7 @@ class RtlSdr:
                 diagnostics.log("child", code=code)
             if writer.problem:
                 raise writer.problem
-            failed = code != 0 and not stopped
+            failed = code != 0 and (not stopped or self._power)
             if failed or first is None:
                 problem = (
                     f"rtl_sdr exited with code {code}"
@@ -242,11 +262,13 @@ class RtlSdr:
                 )
                 hint = _stderr_hint(stderr)
                 raise SourceError(f"{problem}: {hint}" if hint else problem)
-            chain: dict[str, object] = {}
-            if self._mode is not None or self._ppm is not None:
-                stderr.seek(0)
-                messages = stderr.read(65536).splitlines()
-                chain = _controls(messages, self._mode, self._ppm)
+            stderr.seek(0)
+            messages = stderr.read(65536).splitlines()
+            chain = _controls(messages, self._mode, self._ppm)
+            if self._power:
+                _reset_checked(messages)
+            if b"Bias reset." in messages:
+                chain.update(bias_t_requested=self._power, bias_t_confirmed=False)
         start = datetime.fromtimestamp(first, UTC)
         dropped, gaps = pace.finish()
         return Capture(
@@ -261,9 +283,15 @@ class _Session(Iterator[IQChunk]):
     """Stream complete pairs. This executable has no command channel for retuning."""
 
     def __init__(
-        self, config: SessionConfig, argv: list[str], mode: int | None, ppm: float | None
+        self,
+        config: SessionConfig,
+        argv: list[str],
+        mode: int | None,
+        ppm: float | None,
+        power: bool,
     ) -> None:
-        self.config = config
+        self.config = replace(config, power="requested" if power else "reset")
+        self._power = power
         self._mode, self._ppm = mode, ppm
         self._first = 0
         self._skip = 2 * round(SETTLE_S * config.rate_hz)
@@ -312,6 +340,7 @@ class _Session(Iterator[IQChunk]):
             chunk = IQChunk(self._first, self.config, iq.view(np.complex64))
             self._first += whole // 2
             return chunk
+        self.stop()
         raise SourceError("rtl_sdr timed out")
 
     def retune(self, centre_hz: int) -> None:
@@ -326,5 +355,8 @@ class _Session(Iterator[IQChunk]):
             with self._resources, self._process:
                 code, stopped = _finish(self._process, False)
                 diagnostics.log("child", code=code)
-                if code != 0 and not stopped:
-                    raise SourceError(f"rtl_sdr exited with code {code}")
+                if code != 0 and (not stopped or self._power):
+                    hint = _stderr_hint(self._stderr)
+                    raise SourceError(hint or f"rtl_sdr exited with code {code}")
+                if self._power and self._first:
+                    _reset_checked(os.pread(self._stderr.fileno(), 65536, 0).splitlines())

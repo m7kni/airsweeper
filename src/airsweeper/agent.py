@@ -34,7 +34,7 @@ def _agent_radio(radio: Radio) -> Radio:
     check_sdrplay_gain(radio, radio.gain)
     if not is_sdrplay(radio):
         return radio
-    return replace(radio, gains=sdrplay_reductions(radio).stages(), bias_t=False)
+    return replace(radio, gains=sdrplay_reductions(radio).stages(), bias_t=bool(radio.bias_t))
 
 
 def _watchlist(path: Path, pool: Pool) -> Watchlist:

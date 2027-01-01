@@ -180,7 +180,7 @@ The following settings use the table names shown above. There is no default loca
 | `radio.channel` | `0` | Receive channel number, starting at zero. Non-zero settings require an explicit module. |
 | `radio.device_args` | `{}` | Private string selection arguments. Do not include `driver`, `serial`, `label` or keys containing `bias`. For a local RSPduo use `{ mode = "ST" }` for one tuner or `{ mode = "DT" }` for both. The `remote` module requires a `remote` endpoint and can contact it during planning. |
 | `radio.stream_args` | `{}` | Only for `remote`. The keys `"remote:mtu"` and `"remote:window"` take positive integers below 2147483648. |
-| `radio.bias_t` | omitted | Aerial power must stay off. Remove `bias_t = true` before upgrading, including on Airspy. Otherwise the settings file is rejected. Omit the key on radios without this control. |
+| `radio.bias_t` | omitted | Off unless you set `true` on a supported receiver with its exact serial. Read the [aerial power warning](radios.md#aerial-power) first. Omit the key on other radios. |
 | `radio.agc` | omitted | `true` enables hardware gain control and skips sweep gain probes. On SDRplay, it controls IF only and allows a fixed `rfgr`. SDRplay leaves IF AGC off by default. On other SoapySDR radios, `true` overrides manual gain and cannot be combined with `gains`. Omit on devices without adjustable gain mode. |
 | `radio.antenna` | omitted | SoapySDR aerial name, as listed by the module. |
 | `radio.antenna_port` | omitted | Index in that channel's list of aerials, starting at zero. If you specify both, the name and index must agree. |

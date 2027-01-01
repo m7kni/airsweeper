@@ -117,8 +117,15 @@ Args *SoapySDRDevice_enumerate(const Args *filter, size_t *n) {
 static bool powered;
 static char *antenna;
 int SoapySDRDevice_writeSetting(void *d, const char *name, const char *value) {
-    if (strcmp(name, is_hack ? "bias_tx" : "biasT_ctrl") || strcmp(value, "false") || fault("bias-write")) return -1;
-    powered = fault("bias-stuck");
+    if (strcmp(name, is_hack ? "bias_tx" : "biasT_ctrl") || fault("bias-write")) return -1;
+    if (strcmp(value, "false") && (!is_play || !active || !antenna || strcmp(antenna, "Tuner 2 50 ohm"))) return -1;
+    const char *log = getenv("TEST_POWER_LOG");
+    if (log) {
+        FILE *out = fopen(log, "a");
+        fprintf(out, "%s\n", value);
+        fclose(out);
+    }
+    powered = fault("bias-stuck") || (!strcmp(value, "true") && !fault("bias-ignored"));
     return 0;
 }
 char *SoapySDRDevice_readSetting(void *d, const char *name) {
@@ -182,6 +189,12 @@ char *SoapySDRDevice_getHardwareKey(void *d) {
 }
 Args SoapySDRDevice_getHardwareInfo(void *d) {
     allocated++;
+    static char *hw_keys[] = {"serial", "airsweeper_bias_checked"};
+    static char *hw_values[] = {"isolated", "true"};
+    if (is_play && !fault("unverified")) {
+        hw_values[0] = fault("swapped") ? "other" : "isolated";
+        return (Args){2, hw_keys, hw_values};
+    }
     return is_hack ? hack : is_play ? play : is_remote ? remote : found[fault("two") || fault("swapped")];
 }
 size_t SoapySDRDevice_getNumChannels(void *d, int dir) {
@@ -263,7 +276,8 @@ static char *stages[] = {"LNA", "Mixer", "VGA"};
 static double stage_gains[3], correction, bandwidth;
 static char *clock_source, *time_source;
 char **SoapySDRDevice_listAntennas(void *d, int dir, size_t ch, size_t *n) {
-    allocated++; *n = rx(dir, ch) ? 2 : 0; return ports;
+    static char *duo_ports[] = {"Tuner 1 50 ohm", "Tuner 2 50 ohm"};
+    allocated++; *n = rx(dir, ch) ? 2 : 0; return is_play && getenv("TEST_POWER_LOG") ? duo_ports : ports;
 }
 char **SoapySDRDevice_listGains(void *d, int dir, size_t ch, size_t *n) {
     static char *play_stages[] = {"IFGR", "RFGR"};
@@ -273,7 +287,9 @@ char **SoapySDRDevice_listGains(void *d, int dir, size_t ch, size_t *n) {
 }
 int SoapySDRDevice_setAntenna(void *d, int dir, size_t ch, const char *name) {
     if (!rx(dir, ch)) return -2;
-    antenna = strcmp(name, "RX2") ? ports[0] : ports[1]; return 0;
+    if (is_play && !strcmp(name, "Tuner 2 50 ohm")) antenna = "Tuner 2 50 ohm";
+    else antenna = strcmp(name, "RX2") ? ports[0] : ports[1];
+    return 0;
 }
 char *SoapySDRDevice_getAntenna(void *d, int dir, size_t ch) {
     allocated++;

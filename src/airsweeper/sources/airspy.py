@@ -14,17 +14,22 @@ from collections.abc import Callable
 from contextlib import closing
 from ctypes import CFUNCTYPE, POINTER, byref, c_char_p, c_int, c_uint8, c_uint32, c_uint64, c_void_p
 from ctypes.util import find_library
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
-from airsweeper.sources.push import MAX_BLOCK, PushSource
+from airsweeper.sources.push import MAX_BLOCK, Incoming, PushSource
 from airsweeper.sources.session import SessionConfig
 
 INT16_IQ = 2
 OK = 0
 MAX_GAIN = 21
+
+
+class _Identity(ctypes.Structure):
+    _fields_ = (("part_id", c_uint32 * 2), ("serial_no", c_uint32 * 4))
 
 
 class _Transfer(ctypes.Structure):
@@ -64,9 +69,14 @@ class Airspy(PushSource):
     def __init__(
         self, serial: str = "", library: Any = None, *, bias_t: bool | None = None
     ) -> None:
-        if bias_t:
-            raise SourceError("antenna power must stay off")
+        if bias_t and (
+            bias_t is not True
+            or not re.fullmatch(r"[0-9a-fA-F]{16}", serial)
+            or not int(serial, 16)
+        ):
+            raise SourceError("antenna power needs a full Airspy serial")
         self._bias_t = bias_t
+        self._powered = False
         if serial and re.fullmatch(r"(?:0[xX])?[0-9a-fA-F]{1,16}", serial) is None:
             raise SourceError("an Airspy serial needs 1 to 16 hexadecimal digits")
         self._library = library or _library()
@@ -79,12 +89,55 @@ class Airspy(PushSource):
         if result != OK:
             raise SourceError(f"cannot open the Airspy: {self._say(result)}")
         try:
-            self._check(self._library.airspy_set_rf_bias(self._device, c_uint8(0)))
+            self._power(False)
+            if bias_t:
+                self._verify(int(serial, 16))
             # airspyone_host v1.0.10 airspy.h: 0 disables USB sample packing.
             self._check(self._library.airspy_set_packing(self._device, c_uint8(0)))
             self._check(self._library.airspy_set_sample_type(self._device, c_int(INT16_IQ)))
         except BaseException:
             self.close()
+            raise
+
+    def _verify(self, number: int) -> None:
+        # airspy_info prints words 2 and 3, most significant word first.
+        found = (c_uint64 * 64)()
+        identity = _Identity()
+        try:
+            count = self._library.airspy_list_devices(found, len(found))
+            status = self._library.airspy_board_partid_serialno_read(self._device, byref(identity))
+        except AttributeError:
+            raise SourceError("Airspy cannot check serial for antenna power") from None
+        words = identity.serial_no
+        if (
+            not 0 < count < len(found)
+            or found[:count].count(number) != 1
+            or status != OK
+            or (words[2] << 32 | words[3]) != number
+        ):
+            raise SourceError("Airspy antenna power needs one matching serial")
+
+    def _power(self, enabled: bool) -> None:
+        if enabled:
+            self._powered = True  # even an unsuccessful write needs a reset
+        try:
+            status = self._library.airspy_set_rf_bias(self._device, c_uint8(enabled))
+        except AttributeError:
+            raise SourceError("Airspy cannot control antenna power") from None
+        if status != OK:
+            raise SourceError(f"Airspy refused antenna power setting: {self._say(status)}")
+        self._powered = enabled
+
+    def _start(self, callback: Any) -> None:
+        if self._powered:
+            raise SourceError("reopen Airspy after failed antenna power reset")
+        try:
+            if self._bias_t:
+                self._power(True)
+            self._check(self._library.airspy_start_rx(self._device, callback, None))
+        except BaseException:
+            if self._powered:
+                self._power(False)
             raise
 
     def _say(self, code: int) -> str:
@@ -119,6 +172,10 @@ class Airspy(PushSource):
             raise SourceError("Airspy needs a whole gain step from 0 to 21")
         self._check(self._library.airspy_set_linearity_gain(self._device, c_uint8(int(gain))))
 
+    def start(self, config: SessionConfig) -> Incoming:
+        power = "on" if self._bias_t else "off" if self._bias_t is False else ""
+        return super().start(replace(config, power=power))
+
     def _begin(self, config: SessionConfig, deliver: Callable[[bytes], None]) -> None:
         library, device = self._library, self._device
         self._check(library.airspy_set_samplerate(device, c_uint32(config.rate_hz)))
@@ -135,10 +192,14 @@ class Airspy(PushSource):
             return 0
 
         self._callback = _Callback(receive)
-        self._check(library.airspy_start_rx(device, self._callback, None))
+        self._start(self._callback)
 
     def _end(self) -> None:
-        self._check(self._library.airspy_stop_rx(self._device))
+        try:
+            if self._powered:
+                self._power(False)
+        finally:
+            self._check(self._library.airspy_stop_rx(self._device))
 
     def capture(
         self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
@@ -184,12 +245,12 @@ class Airspy(PushSource):
 
             callback = _Callback(receive)
             limit = time.monotonic() + 1.2 * seconds + 5
-            self._check(library.airspy_start_rx(device, callback, None))
+            self._start(callback)
             try:
                 while left > 0 and not writer.problem and time.monotonic() < limit:
                     time.sleep(0.02)
             finally:
-                library.airspy_stop_rx(device)
+                self._end()
             elapsed = time.time() - first if first else 0.0
         if writer.problem:
             raise writer.problem
@@ -203,8 +264,14 @@ class Airspy(PushSource):
             start,
             elapsed,
             gaps,
-            rf_chain={"bias_t": self._bias_t} if self._bias_t is not None else None,
+            rf_chain={"bias_t_requested": True, "bias_t": True}
+            if self._bias_t
+            else {"bias_t": False},
         )
 
     def close(self) -> None:
-        self._library.airspy_close(self._device)
+        try:
+            if self._powered:
+                self._power(False)
+        finally:
+            self._library.airspy_close(self._device)

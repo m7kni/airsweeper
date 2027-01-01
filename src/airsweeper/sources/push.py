@@ -148,6 +148,8 @@ class Incoming(Iterator[IQChunk]):
                 self._discarded += skip
             if skip * self.unit < len(data):
                 return data[skip * self.unit :]
+        if self.config.power == "on":
+            self.stop()
         raise SourceError(
             "receiver reported lost or invalid samples" if self.failed else "receiver timed out"
         )
