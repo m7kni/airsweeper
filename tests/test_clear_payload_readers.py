@@ -1,5 +1,7 @@
 """Invented single-channel IQ for the public payload reader entry points."""
 
+import json
+from datetime import UTC, datetime
 from importlib import import_module
 from uuid import UUID
 
@@ -20,9 +22,8 @@ def _bits(value, width):
     return [int(bit) for bit in f"{value:0{width}b}"]
 
 
-def _ble_frame(channel, ad, *, corrupt=False, kind=2):
-    address = bytes(range(18, 24))
-    pdu = bytes([kind | 0x40, len(address + ad)]) + address + ad
+def _ble_payload_frame(channel, payload, *, corrupt=False, kind=2):
+    pdu = bytes([kind | 0x40, len(payload)]) + payload
     data = np.unpackbits(np.frombuffer(pdu, np.uint8), bitorder="little").tolist()
     stream = int("".join(map(str, data)), 2)
     check = _remainder((stream << 24) ^ (0x555555 << len(data)), 0x100065B)
@@ -39,6 +40,73 @@ def _ble_frame(channel, ad, *, corrupt=False, kind=2):
     prefix = np.unpackbits(np.array([0xAA, 0xD6, 0xBE, 0x89, 0x8E], np.uint8), bitorder="little")
     iq = gfsk(np.array([*prefix, *checked], np.uint8), 4, 4_000_000, 250_000, 0.5)
     return np.pad(iq, (173, 4096)), pdu + np.packbits(crc, bitorder="little").tobytes()
+
+
+def _ble_frame(channel, ad, *, corrupt=False, kind=2):
+    address = bytes(range(18, 24))
+    return _ble_payload_frame(channel, address + ad, corrupt=corrupt, kind=kind)
+
+
+def _ad_element(kind, body):
+    return bytes([len(body) + 1, kind]) + body
+
+
+def _ruuvi_format5_ad(mac):
+    payload = (
+        b"\x99\x04\x05"
+        + (2350).to_bytes(2, "big")
+        + (5680).to_bytes(2, "big")
+        + (101325 - 50000).to_bytes(2, "big")
+        + bytes(6)
+        + (((2000 >> 5) << 5) | 5).to_bytes(2, "big")
+        + b"\x07\x00\x09"
+        + mac
+    )
+    return _ad_element(0xFF, payload)
+
+
+def _ble_store_rows(tmp_path, ad, name):
+    from airsweeper import listen_store
+    from airsweeper.listen import decode_channel
+    from airsweeper.listen.recordings import Cut
+
+    iq, frame = _ble_frame(38, ad)
+    iq = iq.astype(np.complex64)
+    cut = Cut(
+        tmp_path / f"{name}.sigmf-data",
+        datetime(2026, 1, 1, tzinfo=UTC),
+        4_000_000,
+        2_426_000_000,
+        1_000_000,
+        "ci16_le",
+        1.0,
+        0,
+        iq.size,
+        (),
+        "synthetic",
+    )
+    batch = decode_channel(cut, 2_426_000_000, iq, "ble-adv", work=tmp_path)
+    with listen_store.run(tmp_path / f"{name}.db", {}) as store:
+        listen_store.save_batch(store, tmp_path, cut.recording(), "ble", vars(batch))
+        db, _ = store
+        return db.execute("SELECT encrypted, raw, text, fields FROM messages").fetchall(), frame
+
+
+def _ble_harvest_messages(tmp_path, ad, name):
+    from airsweeper.harvest import decode, parse
+    from airsweeper.synth.scene import write_scene
+
+    iq, _ = _ble_frame(38, ad)
+    rate, hz = 4_000_000, 2_426_000_000
+    iq = np.pad(iq, (rate // 25, rate // 10)).astype(np.complex64)
+    folder = tmp_path / "recordings"
+    meta = write_scene(folder, name, iq, hz, rate)
+    requests = parse([f"{hz}:1000000:packet-ble-adv"])
+    work = decode.Work(folder / f"{name}.sigmf-meta", meta, requests, 0, False, tmp_path, True)
+    rows, errors, _, _ = decode.scan(work, None)
+    assert not errors
+    [result] = rows.values()
+    return [event for kind, event in result.output if kind == "messages"]
 
 
 @pytest.mark.parametrize(
@@ -88,7 +156,13 @@ def test_ble_ad_variants_and_rejections():
     assert row["parties"] == [
         {"scheme": "ble-addr", "role": "sender", "value": "17:16:15:14:13:12"}
     ]
-    assert not receive(b"\x03\x31\x00\x01")  # Encrypted Advertising Data
+    # Encrypted Advertising Data keeps the clear header, name and UUIDs without ciphertext.
+    [(_, check, encrypted)] = receive(b"\x03\x31\x00\x01\x03\x03\x34\x12\x04\x09ENC")
+    assert check == "BLE CRC-24"
+    assert encrypted["adva"] == "17:16:15:14:13:12"
+    assert encrypted["service_uuids"] == ["1234"]
+    assert encrypted["local_name"] == "ENC"
+    assert "frame_hex" not in encrypted
     assert not receive(b"\x06\x09QA")  # AD element extends past PDU
     assert not receive(b"", kind=5)  # connection request, not an advertisement
     assert not receive(b"", corrupt=True)
@@ -99,6 +173,295 @@ def test_ble_ad_variants_and_rejections():
     iq_off = _ble_frame(38, b"")[0]
     iq_off = iq_off * np.exp(2j * np.pi * 220_000 / 4_000_000 * np.arange(iq_off.size))
     assert not list(read(iq_off, 4_000_000, "ble-adv", centre_hz=2_426_000_000))
+
+
+def _ble_extra_rows():
+    from importlib import import_module
+
+    from airsweeper.listen_metadata import normalise
+
+    read_ble = import_module("airsweeper.listen_ble").read
+
+    def read(ad):
+        iq, frame = _ble_frame(38, ad)
+        [(_, check, row)] = read_ble(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
+        assert check == "BLE CRC-24" and row["frame_hex"] == frame.hex()
+        normalise(row, "ble-adv", "messages")
+        return row
+
+    rows = {}
+    rows["bthome"] = read(_ad_element(0x16, b"\xd2\xfc\x40\x02\x29\x09\x03\x2e\x16"))
+    rows["mibeacon"] = read(
+        _ad_element(
+            0x16,
+            b"\x95\xfe\x40\x20\x34\x12\x05\x0d\x10\x04\xea\x00\x37\x02",
+        )
+    )
+    rows["atc"] = read(
+        _ad_element(
+            0x16,
+            b"\x1a\x18"
+            + bytes([6, 5, 4, 3, 2, 1])
+            + (2345).to_bytes(2, "little")
+            + (5678).to_bytes(2, "little")
+            + (3050).to_bytes(2, "little")
+            + bytes([87, 9, 1]),
+        )
+    )
+    rows["switchbot"] = read(
+        _ad_element(0x16, b"\x3d\xfd" + bytes([ord("T"), 0, 87, 4, 0x80 | 23, 56]))
+    )
+    rows["eddystone"] = read(_ad_element(0x16, b"\xaa\xfe\x10\xeb\x01test\x00"))
+    rows["ruuvi"] = read(_ruuvi_format5_ad(bytes([1, 2, 3, 4, 5, 6])))
+    rows["govee"] = read(_ad_element(0xFF, b"\x88\xec\x00\x03\xde\xa1\x57\x00"))
+    rows["inkbird"] = read(
+        _ad_element(0x09, b"sps")
+        + _ad_element(
+            0xFF,
+            (2345).to_bytes(2, "little") + (5678).to_bytes(2, "little") + b"\x00\x00\x00\x57\x00",
+        )
+    )
+    rows["thermopro"] = read(
+        _ad_element(0x09, b"TP357") + _ad_element(0xFF, b"\xc2\xea\x00\x38\x02\x00")
+    )
+    rows["ibeacon"] = read(
+        _ad_element(
+            0xFF,
+            b"\x4c\x00\x02\x15"
+            + UUID("12345678-1234-5678-1234-567812345678").bytes
+            + bytes([0, 1, 0, 2, 0xC5]),
+        )
+    )
+    return rows
+
+
+def test_ble_sensor_and_beacon_decodes():
+    rows = _ble_extra_rows()
+    assert (rows["bthome"]["temperature_C"], rows["bthome"]["humidity"]) == (23.45, 56.78)
+    assert rows["bthome"]["service_uuids"] == ["fcd2"]
+    assert (rows["mibeacon"]["temperature_C"], rows["mibeacon"]["humidity"]) == (23.4, 56.7)
+    assert rows["mibeacon"]["product_id"] == 0x1234
+    assert rows["atc"]["mac"] == "01:02:03:04:05:06"
+    assert rows["atc"]["temperature_C"] == 23.45 and rows["atc"]["voltage_V"] == 3.05
+    assert rows["switchbot"]["temperature_C"] == 23.4
+    assert rows["eddystone"]["url"] == "https://www.test.com/"
+    assert rows["ruuvi"]["mac"] == "01:02:03:04:05:06"
+    assert rows["ruuvi"]["temperature_C"] == 11.75
+    assert rows["ruuvi"]["pressure_hPa"] == 1013.25
+    assert (rows["govee"]["temperature_C"], rows["govee"]["humidity"]) == (25.3, 60.1)
+    assert (rows["inkbird"]["temperature_C"], rows["inkbird"]["humidity"]) == (23.45, 56.78)
+    assert (rows["thermopro"]["temperature_C"], rows["thermopro"]["humidity"]) == (23.4, 56)
+    assert rows["thermopro"]["battery_pct"] == 100
+    assert rows["ibeacon"]["ibeacon_uuid"] == "12345678-1234-5678-1234-567812345678"
+    assert (rows["ibeacon"]["major"], rows["ibeacon"]["minor"]) == (1, 2)
+
+
+def test_ble_bthome_channel_keeps_rf_channel():
+    from airsweeper.listen_metadata import normalise
+
+    read = import_module("airsweeper.listen_ble").read
+    ad = _ad_element(0x16, b"\xd2\xfc\x40\x60\x03")
+    iq, frame = _ble_frame(38, ad)
+    [(_, check, row)] = read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
+    assert check == "BLE CRC-24" and row["frame_hex"] == frame.hex()
+    assert row["channel"] == 38
+    assert row["bthome_channel"] == 3
+    stored = normalise(row, "ble-adv", "messages")
+    assert stored["channel"] == 38 and stored["bthome_channel"] == 3
+
+
+def test_ble_short_thermopro_manufacturer_body_does_not_abort_reader():
+    read = import_module("airsweeper.listen_ble").read
+    short = _ad_element(0x09, b"TP357") + _ad_element(0xFF, b"\x88\xec\x00\xea\x00\x38")
+    valid = _ad_element(0x09, b"TP357") + _ad_element(0xFF, b"\xc2\xea\x00\x38\x02\x00")
+    short_iq, short_frame = _ble_frame(38, short)
+    valid_iq, _ = _ble_frame(38, valid)
+    iq = np.concatenate([short_iq, valid_iq])
+    rows = list(read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000))
+    assert [check for _, check, _ in rows] == ["BLE CRC-24", "BLE CRC-24"]
+    first, second = (row for _, _, row in rows)
+    assert first["local_name"] == "TP357" and first["frame_hex"] == short_frame.hex()
+    assert "temperature_C" not in first and "humidity" not in first
+    assert (second["temperature_C"], second["humidity"]) == (23.4, 56)
+
+
+@pytest.mark.parametrize(
+    ("ad", "encrypted", "outer"),
+    [
+        (
+            b"\x03\x31\x00\x01\x03\x03\x34\x12\x04\x09ENC",
+            True,
+            {"local_name": "ENC", "service_uuids": ["1234"]},
+        ),
+        (
+            _ad_element(0x16, b"\xd2\xfc\x41\x00\x01\x02\x03"),
+            True,
+            {"service_uuids": ["fcd2"]},
+        ),
+        (
+            _ad_element(0x16, b"\xd2\xfc\x40\x02\x29\x09\x03\x2e\x16"),
+            False,
+            {"service_uuids": ["fcd2"]},
+        ),
+    ],
+    ids=["ead", "encrypted-bthome", "clear-bthome"],
+)
+def test_ble_withheld_payload_encryption_reaches_store(tmp_path, ad, encrypted, outer):
+    from airsweeper import listen_store
+    from airsweeper.listen import decode_channel
+    from airsweeper.listen.recordings import Cut
+
+    read = import_module("airsweeper.listen_ble").read
+    iq, frame = _ble_frame(38, ad)
+    iq = iq.astype(np.complex64)
+    [(_, check, row)] = read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
+    assert check == "BLE CRC-24"
+    for key, value in outer.items():
+        assert row[key] == value
+    cut = Cut(
+        tmp_path / "ble.sigmf-data",
+        datetime(2026, 1, 1, tzinfo=UTC),
+        4_000_000,
+        2_426_000_000,
+        1_000_000,
+        "ci16_le",
+        1.0,
+        0,
+        iq.size,
+        (),
+        "synthetic",
+    )
+    batch = decode_channel(cut, 2_426_000_000, iq, "ble-adv", work=tmp_path)
+    assert len(batch.messages) == 1
+    with listen_store.run(tmp_path / "listen.db", {}) as store:
+        listen_store.save_batch(store, tmp_path, cut.recording(), "ble", vars(batch))
+        db, _ = store
+        [(stored_encrypted, raw, text, passed, check_kind, fields_json)] = db.execute(
+            "SELECT encrypted, raw, text, passed, check_kind, fields FROM messages"
+        ).fetchall()
+    decoded = json.loads(fields_json)["decoded"]
+    assert (stored_encrypted, passed, check_kind, text) == (int(encrypted), 1, "BLE CRC-24", None)
+    assert (row.get("encrypted") is True) if encrypted else ("encrypted" not in row)
+    for key, value in outer.items():
+        assert decoded[key] == value
+    if encrypted:
+        assert raw is None
+        assert decoded.get("encrypted") is True
+        assert "frame_hex" not in decoded
+    else:
+        assert raw == frame
+        assert decoded["frame_hex"] == frame.hex()
+        assert "encrypted" not in decoded
+
+
+def test_ble_withheld_payload_keeps_clear_outer_fields_in_harvest(tmp_path):
+    from airsweeper.harvest import decode, parse
+    from airsweeper.synth.scene import write_scene
+
+    ad = b"\x03\x31\x00\x01\x03\x03\x34\x12\x04\x09ENC"
+    iq, _ = _ble_frame(38, ad)
+    rate, hz = 4_000_000, 2_426_000_000
+    iq = np.pad(iq, (rate // 25, rate // 10)).astype(np.complex64)
+    folder = tmp_path / "recordings"
+    meta = write_scene(folder, "ble", iq, hz, rate)
+    requests = parse([f"{hz}:1000000:packet-ble-adv"])
+    work = decode.Work(folder / "ble.sigmf-meta", meta, requests, 0, False, tmp_path, True)
+    rows, errors, _, _ = decode.scan(work, None)
+    assert not errors
+    [result] = rows.values()
+    [(_, event)] = [item for item in result.output if item[0] == "messages"]
+    decoded = event["decoded"]
+    assert decoded["encrypted"] is True
+    assert decoded["local_name"] == "ENC" and decoded["service_uuids"] == ["1234"]
+    assert "frame_hex" not in decoded
+
+
+def test_ble_ead_and_clear_bthome_text_reaches_listen_store(tmp_path):
+    ad = b"\x03\x31\x00\x01" + _ad_element(0x16, b"\xd2\xfc\x40\x53\x02OK")
+    read = import_module("airsweeper.listen_ble").read
+    iq, _ = _ble_frame(38, ad)
+    [(_, check, row)] = read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
+    assert check == "BLE CRC-24"
+    assert row["text"] == "OK" and "frame_hex" not in row
+    stored, _ = _ble_store_rows(tmp_path, ad, "ead_text")
+    [(encrypted, raw, text, fields_json)] = stored
+    decoded = json.loads(fields_json)["decoded"]
+    assert (encrypted, raw, text) == (0, None, "OK")
+    assert decoded["text"] == "OK" and "frame_hex" not in decoded
+    assert "encrypted" not in decoded
+    assert row.get("encrypted") is not True
+
+
+def test_ble_ead_and_clear_bthome_text_survives_harvest(tmp_path):
+    ad = b"\x03\x31\x00\x01" + _ad_element(0x16, b"\xd2\xfc\x40\x53\x02OK")
+    [event] = _ble_harvest_messages(tmp_path, ad, "ead_text")
+    decoded = event["decoded"]
+    assert decoded.get("text") == "OK"
+    assert "frame_hex" not in decoded
+    assert decoded.get("encrypted") is not True
+
+
+def test_ble_ruuvi_format5_mac_is_msb_first(tmp_path):
+    read = import_module("airsweeper.listen_ble").read
+    ad = _ruuvi_format5_ad(bytes(range(0x12, 0x18)))
+    iq, frame = _ble_frame(38, ad)
+    [(_, check, row)] = read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
+    assert check == "BLE CRC-24"
+    assert row["mac"] == "12:13:14:15:16:17"
+    assert row["adva"] == "17:16:15:14:13:12"
+    assert {"scheme": "ble-addr", "role": "sender", "value": "17:16:15:14:13:12"} in row["parties"]
+    assert {"scheme": "ble-addr", "role": "device", "value": "12:13:14:15:16:17"} in row["parties"]
+    stored, _ = _ble_store_rows(tmp_path, ad, "ruuvi")
+    [(encrypted, raw, text, fields_json)] = stored
+    decoded = json.loads(fields_json)["decoded"]
+    assert (encrypted, raw, text) == (0, frame, None)
+    assert decoded["mac"] == "12:13:14:15:16:17"
+    assert {
+        "scheme": "ble-addr",
+        "role": "device",
+        "value": "12:13:14:15:16:17",
+    } in decoded["parties"]
+
+
+def test_ble_eddystone_eid_identifier_offset(tmp_path):
+    read = import_module("airsweeper.listen_ble").read
+    frame_data = bytes.fromhex("30ee1020304050607080")
+    ad = _ad_element(0x16, b"\xaa\xfe" + frame_data)
+    iq, frame = _ble_frame(38, ad)
+    [(_, check, row)] = read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
+    assert check == "BLE CRC-24"
+    assert row["eddystone_type"] == "eid"
+    assert row["eid"] == "1020304050607080"
+    short_iq, _ = _ble_frame(38, _ad_element(0x16, b"\xaa\xfe" + frame_data[:9]))
+    [(_, _, short_row)] = read(short_iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
+    assert "eddystone_type" not in short_row and "eid" not in short_row
+    stored, _ = _ble_store_rows(tmp_path, ad, "eid")
+    [(encrypted, raw, text, fields_json)] = stored
+    decoded = json.loads(fields_json)["decoded"]
+    assert (encrypted, raw, text) == (0, frame, None)
+    assert decoded["eid"] == "1020304050607080"
+
+
+def test_ble_extended_advertisement_keeps_clear_fields():
+    from importlib import import_module
+
+    from airsweeper.listen_metadata import normalise
+
+    read_ble = import_module("airsweeper.listen_ble").read
+    adva = bytes(range(18, 24))
+    ad = _ad_element(0x09, b"EXT") + _ad_element(0x16, b"\xd2\xfc\x40\x02\x29\x09")
+    header = bytes([0x01 | 0x08 | 0x40]) + adva + b"\x34\x12" + b"\xee"
+    payload = bytes([len(header)]) + header + ad
+    iq, frame = _ble_payload_frame(38, payload, kind=7)
+    [(_, check, row)] = read_ble(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
+    assert check == "BLE CRC-24"
+    assert row["pdu_type"] == "ADV_EXT_IND"
+    assert row["adva"] == "17:16:15:14:13:12"
+    assert row["local_name"] == "EXT" and row["temperature_C"] == 23.45
+    assert (row["adi"], row["did"], row["sid"]) == (0x1234, 0x234, 1)
+    assert row["tx_power_dbm"] == -18
+    assert row["frame_hex"] == frame.hex()
+    normalise(row, "ble-adv", "messages")
 
 
 # IEEE 802.15.4-2006 table 24, in c0-first order (each row is a PHY symbol).
@@ -250,6 +613,19 @@ def _dect_train(headers, *, corrupt=False, extended=False):
     return samples
 
 
+def _dect_active_train(header, tail, total_bits):
+    body = header << 40 | tail
+    check = _remainder(body << 16, 0x10589) ^ 1
+    bits = _bits(0xAAAAE98A, 32) + _bits(body, 48) + _bits(check, 16)
+    bits += [0, 1] * ((total_bits - 96) // 2)
+    wave = gfsk(np.array(bits[:total_bits], np.uint8), 4, 4_608_000, 288_000, 0.5)
+    samples = np.zeros(4_608_000 // 25, np.complex64)
+    for i in range(3):
+        start = 201 + i * 46_080
+        samples[start : start + wave.size] = wave
+    return samples
+
+
 def test_dect_fixed_part_a_field_only():
     read = import_module("airsweeper.listen_dect").read
     emc, fpn, rpn = 0xFEDC, 0x1FFAA, 3
@@ -360,6 +736,49 @@ def test_dect_keeps_interleaved_short_slots(first_frame):
     assert [delay * rate for delay, _, _ in rows] == pytest.approx(
         [at for at, _ in expected], abs=4
     )
+
+
+def test_dect_active_p32_p08_and_class_e_headers():
+    from airsweeper.listen_metadata import normalise
+
+    read = import_module("airsweeper.listen_dect").read
+
+    def read_one(header, tail, total_bits):
+        rows = list(read(_dect_active_train(header, tail, total_bits), 4_608_000, "dect"))
+        assert len(rows) == 3
+        for _, check, row in rows:
+            assert check == "DECT A-field R-CRC" and len(row["frame_hex"]) == 16
+            normalise(row, "dect", "messages")
+        return rows[0][2]
+
+    # QT type 0: static system information on P32.
+    tail = (0 << 36) | (0x05 << 32) | (0x02 << 24) | (0x00 << 16) | (0x05 << 8) | 0x06
+    row = read_one(0x8E, tail, 424)
+    assert row["qt_type"] == 0 and row["slot_number"] == 5
+    assert row["carrier_number"] == 5 and row["scan_carrier_number"] == 6
+    assert 0 in row["carriers_available"]
+
+    # QT type 4: extended fixed part capabilities on P08.
+    a8 = (1 << 2) | (1 << 1)
+    a9 = 0x80 | 0x20 | 0x04 | 0x02
+    tail = (4 << 36) | (a8 << 32) | (a9 << 24) | (0x12 << 16) | (0x34 << 8) | 0x56
+    row = read_one(0x8E, tail, 200)
+    assert row["qt_type"] == 4
+    assert row["crfp_hops"] == 1 and row["crfp_encryption"] is True
+    assert row["rep_hops"] == 1 and row["sync"] == 2
+    assert row["mac_suspend"] is True and row["mac_ipq"] is True
+    assert row["higher_layer_capabilities"] == 0x123456
+
+    # QT type 6: multiframe number on P32.
+    tail = (6 << 36) | (0x00 << 32) | (0x00 << 24) | (0x12 << 16) | (0x34 << 8) | 0x56
+    row = read_one(0x8E, tail, 424)
+    assert row["qt_type"] == 6 and row["multiframe_number"] == 0x123456
+
+    # Class E NT identity on P08.
+    tail = (1 << 39) | (4 << 36) | (0x1234 << 20) | (0xABC << 8) | 0x5D
+    row = read_one(0x6E, tail, 200)
+    assert row["ari_class"] == "E" and row["sari_available"] is True
+    assert (row["fil"], row["fpn"], row["rpn"]) == (0x1234, 0xABC, 0x5D)
 
 
 _ERMES_APT = 0x24E188E4

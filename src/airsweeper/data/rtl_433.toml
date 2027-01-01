@@ -31,7 +31,7 @@
 "AOK-5056" = 8
 "Archos-TBH" = 16
 "Arexx-ML" = 8
-"Atech-WS308" = 0
+"Atech-WS308" = 4
 "Auriol-4LD5661" = 0
 "Auriol-AFT77B2" = 8
 "Auriol-AFW2A1" = 0
@@ -64,7 +64,7 @@
 "EcoWitt-WN20" = 16
 "EcoWitt-WS68" = 16
 "Elsner-Solexa" = 16
-"ELV-WS2000" = 0
+"ELV-WS2000" = 4
 "Emax-EM3551H" = 8
 "Emax-W6" = 8
 "EMOS-E6016" = 8
@@ -116,7 +116,7 @@
 "IMETEO-X6" = 8
 "inFactory-TH" = 4
 "Inkbird-ITH20R" = 16
-"Inovalley-kw9015b" = 0
+"Inovalley-kw9015b" = 4
 "Kedsum-TH" = 4
 "Klimalogg-Pro" = 8
 "LaCrosse-BreezePro" = 8
@@ -124,7 +124,7 @@
 "LaCrosse-R3" = 8
 "LaCrosse-TH2" = 8
 "LaCrosse-TH3" = 8
-"LaCrosse-TX" = 0
+"LaCrosse-TX" = 4
 "LaCrosse-TX141B" = 8
 "LaCrosse-TX141Bv2" = 8
 "LaCrosse-TX141Bv3" = 8
@@ -141,14 +141,14 @@
 "LaCrosse-W1" = 8
 "LaCrosse-WR1" = 8
 "LaCrosse-WS2310" = 0
-"LaCrosse-WS250019" = 8
+"LaCrosse-WS250019" = 4
 "LaCrosse-WS3600" = 0
 "Lacrosse-WS6262" = 8
-"LaCrosse-WS700015" = 8
-"LaCrosse-WS700016" = 8
-"LaCrosse-WS700020" = 8
-"LaCrosse-WS700022" = 8
-"LaCrosse-WS700027" = 8
+"LaCrosse-WS700015" = 4
+"LaCrosse-WS700016" = 4
+"LaCrosse-WS700020" = 4
+"LaCrosse-WS700022" = 4
+"LaCrosse-WS700027" = 4
 "Mebus-433" = 0
 "Missil-ML0757" = 0
 "NetAtmo-TH" = 16
@@ -190,7 +190,7 @@
 "Oregon-WMR500" = 16
 "Oria-WA150KM" = 4
 "Philips-AJ7010" = 8
-"Philips-Temperature" = 0
+"Philips-Temperature" = 4
 "Prologue-TH" = 0
 "RainPoint-HCS012ARF" = 8
 "Rosenborg-66796" = 8
@@ -299,7 +299,7 @@
 "FHT" = 0
 "Ford-CarRemote" = 0
 "FS20" = 0
-"Funkbus-Remote" = 8
+"Funkbus-Remote" = 4
 "GangQi-Remote" = 4
 "GE-ColorEffects" = 0
 "Generic-Remote" = 0
@@ -344,11 +344,11 @@
 "Siemens-5WY72XX" = 8
 "Silvercrest-Remote" = 0
 "Somfy-IOHC" = 16
-"Somfy-RTS" = 8
+"Somfy-RTS" = 4
 "SRSmith-SRS2CTX" = 16
 "TR-502MSV" = 4
 "TwoGig-KEY2E345" = 16
-"UniFan-24V" = 8
+"UniFan-24V" = 4
 "Waveman-Switch" = 0
 "X10-RF" = 0
 
@@ -375,6 +375,7 @@
 "emonTx-Energy" = 16
 "ERT-SCM" = 16
 "ESA-unknown" = 4
+"ESA-x000" = 16
 "ESA1000Z" = 4
 "ESAx000WZ" = 4
 "ESIC-EMT7110" = 8
@@ -431,7 +432,7 @@
 "SimpliSafe-Keypad" = 0
 "SimpliSafe-Sensor" = 0
 "Smoke-GS558" = 0
-"Visonic-Powercode" = 8
+"Visonic-Powercode" = 4
 "Vivint-Security" = 16
 "X10-Security" = 4
 "Yale-HSA" = 8
@@ -485,7 +486,7 @@
 "RF-T0912" = 4
 "Rosstech-Spa" = 8
 "SensibleLiving-Moisture" = 16
-"Springfield-Soil" = 8
+"Springfield-Soil" = 4
 "TFA-141504v2" = 16
 "ThermoPro-TempSpikeXR" = 8
 "Thermopro-TP11" = 8
