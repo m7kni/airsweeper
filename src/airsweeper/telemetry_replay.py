@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 
 from airsweeper import listen_home, listen_meters, listen_search
 
-_PROTOCOLS = ("ramses2", "wmbus", "mbus-2400", "mbus-n-b")
+_PROTOCOLS = ("ramses2", "wmbus", "mbus-2400", "mbus-n-b", "wize-ld1200")
 _MAX_FRAMES = 1000
 # The transaction-level writer lock also used by listen_search and listen_replace.
 _LOADER_LOCK = 119323301
@@ -55,7 +55,9 @@ _SELECT = """
                     WHERE meta ? key AND meta->key <> 'true'::jsonb
                 )
                 OR (meta ? 'checked' AND meta->'checked' NOT IN ('true'::jsonb, '"passed"'::jsonb))
-                OR (meta ? 'security_mode' AND meta->'security_mode' <> '0'::jsonb)
+                OR (meta ? 'security_mode' AND meta->'security_mode' <> '0'::jsonb
+                    AND NOT coalesce(meta->>'key_source' IN ('default','published')
+                        OR meta->'default_key'='true'::jsonb,false))
                 OR (meta ? 'certainty' AND meta->'certainty' NOT IN ('"decoded"'::jsonb, '"measured"'::jsonb))
                 OR (meta ? 'payload_state' AND meta->'payload_state' <> '"complete"'::jsonb)
         )
@@ -73,8 +75,17 @@ _INSERT = """
     FROM jsonb_to_recordset(%s) AS p(id bigint, t timestamptz, readings jsonb)
     CROSS JOIN LATERAL jsonb_to_recordset(p.readings) AS m(name text, value float8, unit text)
     LEFT JOIN LATERAL (
-        SELECT min(ep.party_id) AS party_id FROM radio.event_party ep WHERE ep.event_id=p.id
-            AND ep.role IN ('sender','source','device') HAVING count(DISTINCT ep.party_id)=1
+        SELECT CASE
+            WHEN count(DISTINCT ep.party_id) FILTER
+                (WHERE ep.role IN ('sender','source','device'))=1
+            THEN min(ep.party_id) FILTER (WHERE ep.role IN ('sender','source','device'))
+            WHEN count(DISTINCT ep.party_id) FILTER
+                (WHERE ep.role IN ('sender','source','device'))=0
+                AND count(DISTINCT ep.party_id) FILTER (WHERE ep.role='address-0')=1
+            THEN min(ep.party_id) FILTER (WHERE ep.role='address-0')
+        END AS party_id
+        FROM radio.event_party ep WHERE ep.event_id=p.id
+            AND ep.role IN ('sender','source','device','address-0')
     ) owner ON true
     ON CONFLICT(event_id,name) DO NOTHING
 """
@@ -85,6 +96,10 @@ _DIRTY = """
 """
 
 
+def _default_key(data):
+    return data.get("key_source") in ("default", "published") or data.get("default_key") is True
+
+
 def _facts(protocol, raw):
     if protocol == "ramses2":
         data = listen_home.parse_frame(raw)
@@ -92,13 +107,16 @@ def _facts(protocol, raw):
             return None
         selected = {"telemetry": data["telemetry"]} if "telemetry" in data else {}
     else:
-        data = listen_meters.parse_frame(raw, mode=protocol)
-        if (
-            not data
-            or data.get("protected")
-            or data.get("security_mode")
+        data = (
+            listen_meters.parse_wize_frame(raw)
+            if protocol == "wize-ld1200"
+            else listen_meters.parse_frame(raw, mode=protocol)
+        )
+        if not data or data.get("protected") or data.get("encrypted") or "frame_hex" not in data:
+            return None
+        if protocol != "wize-ld1200" and (
+            (data.get("security_mode") and not _default_key(data))
             or data.get("ci") not in (0x72, 0x73, 0x78, 0x7A, 0x7B)
-            or "frame_hex" not in data
         ):
             return None
         selected = {key: data[key] for key in _METER_FIELDS if key in data}
