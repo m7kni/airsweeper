@@ -390,7 +390,7 @@ def test_harvest_wefax_picture_served(tmp_path: Path) -> None:
     tune = centre + offset  # 1900 Hz above the USB dial, not the capture centre.
     iq = np.pad(wefax.capture(expected, rate), (28 * rate, 0))
     iq *= np.exp(2j * np.pi * (np.arange(iq.size) % 4) / 4).astype(np.complex64)
-    write_scene(tmp_path, "fax", iq, centre, rate)
+    write_scene(tmp_path, "fax", iq, centre, rate, usable_hz=11_000)
     args = [
         "harvest",
         "--data",
