@@ -81,9 +81,10 @@ export function help() {
       drawShortcuts();
     } },
   });
-  const group = (title, entries, note) => [h("h3", {}, title), note && h("p", { class: "quiet" }, note),
+  const group = (title, entries, note) => h("div", { role: "group", "aria-label": title },
+    h("h3", {}, title), note && h("p", { class: "quiet" }, note),
     h("dl", { class: "keys" }, entries.map(([key, text]) =>
-      h("div", {}, h("dt", {}, h("kbd", {}, key)), h("dd", {}, text))))];
+      h("div", {}, h("dt", {}, h("kbd", {}, key)), h("dd", {}, text)))));
   inform("Keyboard shortcuts", toggle,
     h("p", { class: "quiet" }, "This also controls sequential jumps. The command palette and keys on focused controls, such as Enter and Escape, still work when single-key shortcuts are off."),
     group("Across the viewer", [
