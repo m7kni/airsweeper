@@ -6,6 +6,7 @@ import { mhz } from "../core/format.js";
 import { roleHeading } from "../core/names.js";
 import { anchor, badge, CHECKS, field, tabs } from "../core/parts.js";
 import { MESSAGE_GROUPS, resultList } from "../core/results.js";
+import { completeQuery } from "../core/search-complete.js";
 import { date, full, time } from "../core/time.js";
 import { recipientGroups } from "./messages/groups.js";
 
@@ -201,6 +202,8 @@ function reportGallery() {
 function render(view, ctx) {
   const group = Object.hasOwn(MESSAGE_GROUPS, ctx.tab) ? ctx.tab : "messages";
   const form = controls(ctx, group);
+  const box = form.node.elements.q;
+  if (box) completeQuery(box, ctx.signal);
   const gallery = group === "reports" && reportGallery();
   const filters = ctx.address.filters;
   const recipients = group !== "batches" && recipientGroups((id) => messageLink(ctx, {
@@ -254,5 +257,10 @@ function render(view, ctx) {
 
 export default {
   title: "Messages and data", styles: true, render,
-  leave: (view) => views.get(view)?.pause(), resume: (view) => views.get(view)?.resume(),
+  leave(view) {
+    // Close suggestions before the router detaches this cached view.
+    view.querySelector('.message-controls input[name="q"]')?.blur();
+    views.get(view)?.pause();
+  },
+  resume: (view) => views.get(view)?.resume(),
 };

@@ -118,8 +118,9 @@ def conversations(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     main.get_by_role("checkbox").uncheck()
 
     # A search: the card says how many of its calls fit, and marks the words.
-    page.get_by_role("searchbox", name="Search the calls").fill("lantern")
-    page.get_by_role("searchbox", name="Search the calls").press("Enter")
+    query = page.get_by_role("combobox", name="Search the calls", exact=True)
+    query.fill("lantern")
+    query.press("Enter")
     expect(count(page)).to_have_text("1 conversation")
     expect(main).to_contain_text("1 of 4 calls matches")
     expect(main.locator("mark")).to_have_text("lantern")
@@ -312,8 +313,9 @@ def check(page: Page, viewer: Viewer) -> None:
     settled(page)
     evening(page, viewer, key)
 
-    page.get_by_role("searchbox", name="Search the calls").fill("lantern")
-    page.get_by_role("searchbox", name="Search the calls").press("Enter")
+    query = page.get_by_role("combobox", name="Search the calls", exact=True)
+    query.fill("lantern")
+    query.press("Enter")
     expect(count(page)).to_have_text("1 item")
     assert shown(page) == [three]
     page.get_by_role("button", name="Play conversation:").click()
@@ -444,7 +446,7 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
     """Leaving while any one request is open, and coming back, gives the page of who never left."""
     from tools.viewer.check_player import until  # check_player imports our call fixtures
 
-    search = page.get_by_role("searchbox", name="Search the calls")
+    search = page.get_by_role("combobox", name="Search the calls", exact=True)
     status_ = page.get_by_role("combobox", name="Status", exact=True)
     more = page.get_by_role("button", name="Show more")
     problems = []
@@ -864,8 +866,9 @@ def filters(page: Page, viewer: Viewer) -> None:
     side.get_by_role("combobox", name="Status", exact=True).select_option("audio")
     expects(IN_CALLS.format("c.slot=1 AND c.status='audio'"))
     viewer.expected.add("400 for /api/v1/search")
-    page.get_by_role("searchbox", name="Search the calls").fill('"not closed')
-    page.get_by_role("searchbox", name="Search the calls").press("Enter")
+    query = page.get_by_role("combobox", name="Search the calls", exact=True)
+    query.fill('"not closed')
+    query.press("Enter")
     expect(page.locator("#q-problem")).to_have_text("This quote is not closed.")
     expect(page.locator("#q-problem")).to_be_visible()
     expect(rows(page).first).to_be_visible()
@@ -890,7 +893,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(page.locator(".active")).to_contain_text("From")
     settled(page)
     evening(page, viewer, key)
-    viewer.tab_to(page, page.get_by_role("searchbox", name="Search the calls"))
+    viewer.tab_to(page, page.get_by_role("combobox", name="Search the calls", exact=True))
     page.keyboard.type("lantern")
     page.keyboard.press("Enter")
     expect(count(page)).to_have_text("1 item")

@@ -53,7 +53,9 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     def return_to_search() -> None:
         if keyboard_only:
             page.keyboard.press("/")
-            expect(page.get_by_role("searchbox", name="Search the calls")).to_be_focused()
+            expect(
+                page.get_by_role("combobox", name="Search the calls", exact=True)
+            ).to_be_focused()
 
     def channel(value: str) -> None:
         control = side.get_by_role("combobox", name="Single channel")
