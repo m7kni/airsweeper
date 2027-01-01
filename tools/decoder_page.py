@@ -41,6 +41,12 @@ VOICE_SYNC = "Synthetic sync; not a voice result"
 PACKET = "Private packet fields"
 OBS = "Measurements only"
 MODE_NOTES = {
+    "listen-fm-signalling": Detail(
+        "Narrow FM calling signals",
+        "Built-in MDC1200 and single-block FleetSync frame checks; DTMF and five-tone measurement",
+        "Checked calling fields and known parties; measured tone sequences without a check; no audio",
+        SYNTH,
+    ),
     "auto": Detail(
         "Automatic digital voice and APRS",
         "Built-in sync search and APRS; selects the voice chain for the detected mode",

@@ -19,6 +19,7 @@ import { date, dateOf, full, time } from "../core/time.js";
 import { editTranscript } from "./edits.js";
 import { compare } from "./shared/readings.js";
 import { lines, path } from "./shared/item.js";
+import { QUALITY_NOTE, segmentConfidence, transcriptScore } from "./shared/transcript-quality.js";
 import { changeVoice, voiceSettings } from "./shared/voices.js";
 
 const AUDIO = {
@@ -175,6 +176,7 @@ export default {
     const linked = address().screen === "calls" ? Number(address().filters.t?.[0]) : NaN;
     const remembered = memory(item, about);
     const correction = detail?.corrections?.find((one) => one.field === "transcript")?.corrected;
+    const explanation = h("p", { class: "quiet small" }, "The words are automatic text and may contain mistakes. ", QUALITY_NOTE);
     const colours = new Map();
     if (signal.aborted) return null;
     const segments = new Map();
@@ -385,12 +387,22 @@ export default {
     }
 
     function transcript(call) {
-      const parts = call.audio === "stored" && timed(call.transcript);
-      if (!parts) return call.transcript.text;
-      const buttons = parts.map(({ start, end, text }) => ({ start, end,
-        node: button(text, () => seekTurn(call, start), { cls: "link small", tip: `Play from ${seconds(start)}` }) }));
-      segments.set(identity(call), buttons);
-      return buttons.flatMap(({ node }) => [node, " "]);
+      const parts = timed(call.transcript);
+      const playable = call.audio === "stored";
+      if (!parts || (!playable && !parts.some(segmentConfidence))) return call.transcript.text;
+      const buttons = [];
+      const shown = parts.flatMap((part, i) => {
+        const { start, end, text } = part;
+        const label = segmentConfidence(part);
+        const node = playable && button(text, () => seekTurn(call, start), { cls: "link small", tip: `Play from ${seconds(start)}` });
+        if (node) buttons.push({ start, end, node });
+        if (!label) return [node || text, " "];
+        const id = `confidence-${call.key}-${call.recording}-${i}`;
+        if (node) node.setAttribute("aria-describedby", id);
+        return [h("span", {}, node || text, " ", h("small", { class: "quiet", id }, label)), " "];
+      });
+      if (playable) segments.set(identity(call), buttons);
+      return shown;
     }
 
     function line(call) {
@@ -403,8 +415,12 @@ export default {
       const speaker = called(call.speaker);
       if (speaker && !colours.has(speaker)) colours.set(speaker, colours.size % 4 + 1);
       const words = [speaker || (call.turns?.length ? "Speaker turns" : "Speaker not known"), time(call.t), seconds(call.seconds)].join(", ");
+      const score = !call.encrypted && transcriptScore(said);
       const spoken = said.state === "too_short" ? state(SAID.too_short)
-        : said.state === "done" && h("span", { class: "said", "data-tip": said.model && `Automatic text by ${said.model}` }, transcript(call));
+        : !call.encrypted && said.state === "done" && [
+          score && badge(score),
+          h("span", { class: "said", "data-tip": said.model && `Automatic text by ${said.model}` }, transcript(call)),
+        ];
       const alt = said.alternative;
       const text = call.copy_of ? [call.key === mine && spoken, badge(`Copy: the same call, ${other(call)}`)]
         : [spoken || !call.encrypted && state(SAID[said.state] || SAID.none),
@@ -466,6 +482,7 @@ export default {
       top.replaceChildren(...rest(found.earlier, "before", "earlier calls"));
       bottom.replaceChildren(...rest(found.later, "after", "later calls"));
       list.replaceChildren(...rows);
+      explanation.hidden = !found.calls.some((call) => !call.encrypted && call.transcript.state === "done");
     }
 
     player.addEventListener("ended", () => go(at + 1));
@@ -516,7 +533,6 @@ export default {
       player, status,
       found.calls.some((call) => timed(call.transcript)) && check("Follow spoken words", { checked: settings.followWords,
         on: { change: ({ target }) => keep({ followWords: target.checked }) } }),
-      found.calls.some((call) => call.transcript.state === "done") && h("p", { class: "quiet small" }, "The words are automatic text and may contain mistakes."),
-      top, list, bottom, checked(endpoint, about, signal), selected?.audio === "stored" && controls?.writable && voiceSettings(signal, selected, controls), reasons(found, remembered));
+      explanation, top, list, bottom, checked(endpoint, about, signal), selected?.audio === "stored" && controls?.writable && voiceSettings(signal, selected, controls), reasons(found, remembered));
   },
 };
