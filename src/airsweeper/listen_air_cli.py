@@ -321,7 +321,15 @@ def _hfdl_acars(acars, direction, parties):
         else:
             fields.pop("text", None)
             fields["application"] = "ohma"
-            fields["ohma"] = _clean_json(ohma)
+            cleaned = _clean_json(ohma)
+            fields["ohma"] = cleaned
+            if (
+                type(cleaned.get("err")) is int
+                and cleaned["err"] == 0
+                and isinstance(cleaned.get("text"), str)
+                and cleaned["text"]
+            ):
+                fields["text"] = cleaned["text"]
     return fields
 
 
