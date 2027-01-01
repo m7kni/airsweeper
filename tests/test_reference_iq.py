@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -11,7 +12,9 @@ from unittest.mock import patch
 
 import numpy as np
 
-from airsweeper.synth import srd
+from airsweeper.synth import analogue, modes, srd
+from airsweeper.synth.dmr_data import packet
+from airsweeper.synth.scene import mix, write_scene
 from tools import reference_iq
 
 
@@ -66,6 +69,11 @@ expected = 1
                     [
                         "Sample 1: telemetry-crc8 events: 1, expected 1",
                         f"Sample 2: telemetry-crc8 events: 1, expected {expected}",
+                        (
+                            "2 checked, 2 passed, 0 failed"
+                            if expected == 1
+                            else "2 checked, 1 passed, 1 failed"
+                        ),
                     ],
                 )
 
@@ -125,3 +133,301 @@ expected = 1
     def test_reader_error(self):
         with patch("airsweeper.listen_sensors.read", side_effect=ValueError("private-marker")):
             self.assertIn("telemetry-crc8 failed", self.check(1))
+
+
+class GoldenIq(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.manifest = self.root / "private-marker.toml"
+
+    def run_check(self, manifest=None):
+        logs = io.StringIO()
+        with redirect_stdout(logs), redirect_stderr(logs):
+            result = reference_iq.main(manifest or self.manifest)
+        return result, logs.getvalue()
+
+    def digest(self, path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def telemetry(self, folder=None, name="telemetry", seconds=0.3, offset_hz=0):
+        folder = folder or self.root
+        rate = 387_240
+        signal = srd.telemetry_series(np.random.default_rng(7), seconds)
+        if offset_hz:
+            turns = offset_hz * np.arange(signal.size) / rate
+            signal = (signal * np.exp(2j * np.pi * turns)).astype(np.complex64)
+        write_scene(folder, name, signal, 433_916_000, rate, radio="invented-radio")
+        return folder / f"{name}.sigmf-meta"
+
+    def test_local_validation_rejects_checkout_paths_hash_and_unknown_reader(self):
+        checkout = self.root / "invented-checkout"
+        checkout.mkdir()
+        meta = self.telemetry(checkout)
+        data = meta.with_name("telemetry.sigmf-data")
+        digest = self.digest(data)
+        outside = self.root / "private"
+        outside.mkdir()
+        local = self.telemetry(outside)
+        local_digest = self.digest(local.with_name("telemetry.sigmf-data"))
+        with patch.object(reference_iq, "ROOT", checkout):
+            self.manifest.write_text(
+                f'[[sample]]\npath = "invented-checkout/telemetry.sigmf-meta"\n'
+                f'sha256 = "{digest}"\nreader = "telemetry-crc8"\nmin_measured = 1\n'
+            )
+            result, output = self.run_check()
+            self.assertEqual(result, 1, output)
+            (checkout / "inside.toml").write_text(
+                f'[[sample]]\npath = "telemetry.sigmf-meta"\n'
+                f'sha256 = "{digest}"\nreader = "telemetry-crc8"\nmin_measured = 1\n'
+            )
+            result, output = self.run_check(checkout / "inside.toml")
+            self.assertEqual(result, 1, output)
+        self.manifest.write_text(
+            f'[[sample]]\npath = "private/telemetry.sigmf-meta"\n'
+            f'sha256 = "{local_digest}"\nreader = "not-a-reader"\nmin_measured = 1\n'
+        )
+        result, output = self.run_check()
+        self.assertEqual(result, 1, output)
+        self.assertNotIn("not-a-reader", output)
+        self.manifest.write_text(
+            f'[[sample]]\npath = "private/telemetry.sigmf-meta"\n'
+            f'sha256 = "{"0" * 64}"\nreader = "telemetry-crc8"\nmin_measured = 1\n'
+        )
+        result, output = self.run_check()
+        self.assertEqual(result, 1, output)
+        self.assertIn("verification failed", output)
+        self.assertNotIn("private", output)
+        self.assertNotIn(local_digest, output)
+
+    def test_local_detector_invariants_and_redaction(self):
+        rate, hz = 8_000_000, 1_090_000_000
+        iq = mix([], hz, rate, 0.4, np.random.default_rng(3), noise_rms=0.005)
+        pulses = modes._pulses(modes._acquisition(0xF00001))
+        for milliseconds in (11, 35, 86, 144, 179):
+            start = milliseconds * rate // 1000
+            iq[start : start + len(pulses)] += 0.5 * pulses
+        write_scene(self.root, "invented-transponder", iq, hz, rate)
+        digest = self.digest(self.root / "invented-transponder.sigmf-data")
+        self.manifest.write_text(
+            f'[[sample]]\npath = "invented-transponder.sigmf-meta"\n'
+            f'sha256 = "{digest}"\nreader = "modes"\n'
+            'expected_types = ["mode-s"]\nmin_checked = 1\nmin_measured = 1\n'
+            'certainty = "decoded"\nfields = ["frames", "carries"]\n'
+        )
+        result, output = self.run_check()
+        self.assertEqual(
+            (result, output.splitlines()),
+            (
+                0,
+                [
+                    "Sample 1: modes ok checked=1 measured=1",
+                    "1 checked, 1 passed, 0 failed",
+                ],
+            ),
+        )
+        self.assertNotIn("F00001", output)
+        self.assertNotIn("5df0000163d7dd", output)
+        self.manifest.write_text(
+            f'[[sample]]\npath = "invented-transponder.sigmf-meta"\n'
+            f'sha256 = "{digest}"\nreader = "modes"\nexpected_types = ["not-a-type"]\n'
+        )
+        result, output = self.run_check()
+        self.assertEqual(result, 1)
+        self.assertIn("Sample 1: modes failed", output)
+        self.assertNotIn("not-a-type", output)
+
+    def test_local_harvest_reader_redacts_text_identities_and_hex(self):
+        rate, centre = 48_000, 444_022_000
+        rng = np.random.default_rng(12)
+        pulse = packet(rng, 7, confirmed=True)
+        iq = mix([], centre, rate, 2, rng, noise_rms=0.005)
+        first = rate // 4
+        iq[first : first + len(pulse)] += 0.5 * pulse
+        write_scene(self.root, "invented-packet", iq, centre, rate)
+        digest = self.digest(self.root / "invented-packet.sigmf-data")
+        self.manifest.write_text(
+            f'[[sample]]\npath = "invented-packet.sigmf-meta"\n'
+            f'sha256 = "{digest}"\nreader = "packet-dmr"\nengine = "harvest"\n'
+            'width_hz = 15000\nexpected_types = ["dmr"]\nmin_checked = 1\n'
+            'min_measured = 1\ncertainty = "decoded"\n'
+            'fields = ["frame_hex", "text", "source"]\n'
+        )
+        result, output = self.run_check()
+        self.assertEqual(
+            (result, output.splitlines()),
+            (
+                0,
+                [
+                    "Sample 1: packet-dmr ok checked=1 measured=1",
+                    "1 checked, 1 passed, 0 failed",
+                ],
+            ),
+        )
+        for private in (
+            "synthetic message",
+            "blocks_hex",
+            "4da300000200000149483ef0",
+            "001873796e74686574696320",
+            "dmr-radio",
+            digest,
+            "invented-packet",
+        ):
+            self.assertNotIn(private, output)
+
+    def test_listen_calls_and_audio_presence(self):
+        iq = analogue.nfm(np.random.default_rng(2), 2)
+        write_scene(self.root, "invented-call", iq, 446_006_250, 48_000)
+        digest = self.digest(self.root / "invented-call.sigmf-data")
+        row = (
+            f'[[sample]]\npath = "invented-call.sigmf-meta"\n'
+            f'sha256 = "{digest}"\nreader = "nfm"\n'
+            'expected_types = ["nfm"]\nmin_measured = 1\ncalls = true\naudio = true\n'
+        )
+        self.manifest.write_text(row)
+        result, output = self.run_check()
+        self.assertEqual(
+            (result, output.splitlines()),
+            (
+                0,
+                [
+                    "Sample 1: nfm ok checked=0 measured=1",
+                    "1 checked, 1 passed, 0 failed",
+                ],
+            ),
+        )
+        self.manifest.write_text(row.replace("calls = true", "calls = false"))
+        result, output = self.run_check()
+        self.assertEqual(result, 1)
+        self.assertIn("Sample 1: nfm failed", output)
+
+    def test_extract_slice_roundtrips_and_strips_metadata(self):
+        frequency = 433_966_000
+        self.telemetry(self.root, "invented-wide", seconds=0.4, offset_hz=50_000)
+        slices = self.root / "invented-slices"
+        result = reference_iq.extract(
+            [
+                str(self.root / "invented-wide.sigmf-meta"),
+                str(slices),
+                "--frequency",
+                str(frequency),
+                "--offset",
+                "0",
+                "--duration",
+                "0.3",
+                "--bandwidth",
+                "150000",
+                "--reader",
+                "telemetry-crc8",
+                "--name",
+                "invented-slice",
+                "--strip-metadata",
+                "--manifest",
+                str(self.manifest),
+            ]
+        )
+        self.assertEqual(result, 0)
+        text = self.manifest.read_text()
+        data = slices / "invented-slice.sigmf-data.zst"
+        self.assertTrue(data.is_file())
+        self.assertIn(f'sha256 = "{self.digest(data)}"', text)
+        self.assertIn('expected_types = ["telemetry-crc8"]', text)
+        self.assertIn("min_checked = 1", text)
+        meta = json.loads((slices / "invented-slice.sigmf-meta").read_text())
+        self.assertEqual(meta["captures"][0]["core:frequency"], frequency)
+        self.assertEqual(meta["captures"][0]["core:datetime"], "1970-01-01T00:00:00Z")
+        self.assertEqual(meta["global"]["airsweeper:radio"], "slice")
+        self.assertNotIn("invented-radio", json.dumps(meta))
+        self.assertNotIn("airsweeper:source_centre_hz", json.dumps(meta))
+        result, output = self.run_check()
+        self.assertEqual(
+            (result, output.splitlines()),
+            (
+                0,
+                [
+                    "Sample 1: telemetry-crc8 ok checked=1 measured=1",
+                    "1 checked, 1 passed, 0 failed",
+                ],
+            ),
+        )
+        self.assertNotIn(str(self.root), output)
+        self.manifest.write_text(
+            '[[sample]]\npath = "invented-slices/invented-slice.sigmf-data.zst"\n'
+            f'sha256 = "{self.digest(data)}"\nreader = "telemetry-crc8"\n'
+            'expected_types = ["telemetry-crc8"]\nmin_checked = 1\nmin_measured = 1\n'
+        )
+        result, output = self.run_check()
+        self.assertEqual(result, 0, output)
+        export = self.root / "invented-export.json"
+        export.write_text(
+            json.dumps(
+                {
+                    "items": [
+                        {
+                            "recording": "invented-wide.sigmf-meta",
+                            "frequency_hz": frequency,
+                            "sample_offset": 0,
+                            "duration_s": 0.3,
+                            "bandwidth_hz": 150000,
+                            "name": "invented-export-slice",
+                            "reader": "telemetry-crc8",
+                        }
+                    ]
+                }
+            )
+        )
+        exported_manifest = self.root / "invented-export.toml"
+        result = reference_iq.extract(
+            [
+                str(export),
+                str(slices),
+                "--manifest",
+                str(exported_manifest),
+                "--strip-metadata",
+            ]
+        )
+        self.assertEqual(result, 0)
+        result, output = self.run_check(exported_manifest)
+        self.assertEqual(result, 0, output)
+
+    def test_extract_rejects_checkout_output_and_manifest(self):
+        checkout = self.root / "invented-checkout"
+        checkout.mkdir()
+        meta = self.telemetry()
+        with patch.object(reference_iq, "ROOT", checkout):
+            result = reference_iq.extract(
+                [
+                    str(meta),
+                    str(checkout / "slices"),
+                    "--frequency",
+                    "433916000",
+                    "--offset",
+                    "0",
+                    "--duration",
+                    "0.1",
+                    "--bandwidth",
+                    "150000",
+                    "--reader",
+                    "telemetry-crc8",
+                ]
+            )
+            self.assertEqual(result, 1)
+            self.assertFalse((checkout / "slices").exists())
+            result = reference_iq.extract(
+                [
+                    str(meta),
+                    str(self.root / "invented-slices"),
+                    "--frequency",
+                    "433916000",
+                    "--offset",
+                    "0",
+                    "--duration",
+                    "0.1",
+                    "--bandwidth",
+                    "150000",
+                    "--reader",
+                    "telemetry-crc8",
+                    "--manifest",
+                    str(checkout / "private.toml"),
+                ]
+            )
+            self.assertEqual(result, 1)

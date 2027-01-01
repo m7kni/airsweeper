@@ -563,7 +563,12 @@ leak:
     python3 bin/leak-scan --path . ${flag[@]+"${flag[@]}"}
     python3 bin/leak-scan --history ${flag[@]+"${flag[@]}"}
 
-# Check pinned CU8 counts with a private manifest (format in tools/reference_iq.py)
+# Check private golden IQ slices or pinned CU8 counts (format in tools/reference_iq.py)
 [group('dev')]
 reference-iq manifest:
     @uv run --locked --offline python -m tools.reference_iq {{ quote(manifest) }}
+
+# Extract private narrowband slices and a matching manifest entry
+[group('dev')]
+reference-iq-extract *args:
+    @uv run --locked --offline python -m tools.reference_iq extract {{ args }}
