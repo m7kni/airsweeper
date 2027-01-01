@@ -11,13 +11,12 @@ from airsweeper.listen.speech_backend import MAX_ATTEMPTS, PERMANENT, TEXT_REJEC
 from airsweeper.listen_automatic import Automatic
 from airsweeper.listen_cohere import MODELS
 from airsweeper.viewer import content
-from airsweeper.viewer.files import ANALOGUE, AUDIBLE
+from airsweeper.viewer.files import AUDIBLE
 
 _AIR = ("airband-am", "military-am")
 _PARAMS = {
     "air": list(_AIR),
     "audible": sorted(AUDIBLE),
-    "analogue": sorted(ANALOGUE),
     "general": Automatic.model,
     "attempts": MAX_ATTEMPTS,
     "permanent": list(PERMANENT),
@@ -120,11 +119,8 @@ def _queue(pg, *, single=False):
         choice = "LEFT JOIN viewer.reception_choice d USING(members)"
         unit = "CASE WHEN d.members IS NOT NULL AND d.preferred IS NULL THEN id ELSE original END"
         preferred = "coalesce(d.preferred=ref,id=original)"
-    # The event flag collapses unknown to false on import. Historical digital
-    # voice needs an explicit clear verdict. Analogue readers leave it unset.
-    uncertain = """c.historical_reason IS NOT NULL AND (e.encrypted IS NOT FALSE OR NOT coalesce(
-        e.fields->'encrypted'='false'::jsonb OR (p.name=ANY(%(analogue)s)
-            AND coalesce(e.fields->'encrypted','null'::jsonb)='null'::jsonb),false))"""
+    # Missing encryption metadata is not an unknown-secret verdict. The event
+    # flag, protected markers and restriction decision carry the positive evidence.
     return f"""WITH linked AS (
         SELECT e.id,e.event_key AS key,coalesce(m.copy_of,e.id) AS original,
             e.event_key||r.uid::text AS ref,c.mp3,m.call IS NULL AS historical,
@@ -142,7 +138,8 @@ def _queue(pg, *, single=False):
         LEFT JOIN (SELECT e.event_key FROM event e JOIN call c ON c.event_id=e.id
             LEFT JOIN protocol p ON p.id=e.protocol_id
             WHERE e.kind='call' AND e.event_key IN (SELECT key FROM linked)
-            GROUP BY e.event_key HAVING bool_or({content.ENCRYPTED} OR c.restricted OR ({uncertain}))
+            GROUP BY e.event_key HAVING bool_or({content.ENCRYPTED} OR c.restricted
+                OR coalesce(e.fields->'encrypted'='true'::jsonb,false))
                 OR count(DISTINCT c.mp3)>1
         ) blocked ON blocked.event_key=l.key
         GROUP BY original HAVING count(blocked.event_key)=0),
