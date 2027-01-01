@@ -3,6 +3,12 @@
 .sbox input { flex: 1; font-size: 17px; min-height: 46px; min-width: 0; }
 .sbox input[aria-invalid] { border-color: var(--bad); }
 #q-problem { margin: -4px 0 10px; }
+.search-query { flex-wrap: wrap; align-items: center; }
+.search-entry { display: flex; gap: 8px; flex: 1 1 20rem; min-width: 0; }
+.search-entry > .query-complete { flex: 1; min-width: 0; }
+.search-scopes { max-width: 100%; }
+.band-presets .fld { grid-template-columns: minmax(0, 1fr); }
+.search-group h3 { margin: 0; font-size: 1rem; }
 .sbar { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-bottom: 14px; }
 .split { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 20px; }
 .split > section { min-width: 0; }
@@ -23,6 +29,8 @@
 .rbar .rline > .btn, .rbar .news { margin-left: auto; }
 .rbar .ck { padding-left: 8px; }
 .rbar .with { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 40px; padding: 3px 0 3px 8px; }
+/* A count arriving after a restored page must not push the search actions onto another line. */
+.search-results .rbar .with > .quiet { flex-basis: 100%; }
 /* Keep the selection target below the fixed bars while its row has room for it. */
 .results .row > .pick {
   position: sticky; top: calc(var(--sticky-top-height) + var(--strip-height, 0px) + var(--sticky-results, 0px));

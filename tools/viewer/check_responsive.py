@@ -74,7 +74,8 @@ def exercise(page: Page, viewer: Viewer, keys_only: bool) -> None:
     panel = page.get_by_role("complementary", name="Details")
     for width in (1440, 1200):
         size(width)
-        visit(page, viewer)
+        # The legacy scope still advertises hidden frames; the decoded scope never matches them.
+        visit(page, viewer, "#/search?sort=newest")
         settled(page)
         routine = page.get_by_role("button", name="Show them")
         expect(routine).to_be_visible()
