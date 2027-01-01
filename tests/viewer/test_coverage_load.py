@@ -82,6 +82,83 @@ def test_embedding_health_after_transcript_replacement(world, browser):
         catch_up(world)
 
 
+def test_archive_embedding_health_after_transcript_replacement(world, browser):
+    client, received = browser
+    pg = world.pg
+    original = data.Recording("archive-repeated-message", "EX-Receiver-2", NOON, data.PAGER)
+    original.heard("pocsag", 1, decoded={"text": MESSAGE})
+    load(world, original)
+    key, text = pg.execute(
+        "SELECT event_key,text FROM radio.transcript WHERE model='sample'"
+    ).fetchone()
+    primary, secondary = (
+        row[0]
+        for row in pg.execute(
+            """INSERT INTO radio.embedding_model(name,dimensions)
+            VALUES('invented',2),('other invented',3) RETURNING id"""
+        )
+    )
+
+    def replica():
+        reply = client.get(BASE + "coverage")
+        assert reply.is_success, reply.json()
+        return reply.json()["replica"]
+
+    async def count_archive(db):
+        for _ in range(8):
+            if await coverage._embeddings(db):
+                break
+
+    try:
+        pg.execute(
+            """INSERT INTO radio.embedding
+            SELECT md5('archive vector '||n)::uuid,%s,'[0,1]'::halfvec FROM generate_series(1,11050) n
+            UNION ALL SELECT DISTINCT text_hash,%s,'[0,1]'::halfvec FROM radio.document
+            WHERE part='transcript' OR text=%s
+            UNION ALL SELECT DISTINCT text_hash,%s,'[0,1]'::halfvec FROM radio.document
+            WHERE part='transcript'""",
+            (primary, primary, MESSAGE, secondary),
+        )
+        on(world, count_archive)
+        before = replica()
+        assert not before["vectors_sampled"], "archive vector totals still use a sample"
+        assert (before["matched"], before["orphaned"], before["incompatible"]) == (2, 11050, 1)
+        assert before["document_hashes"]["message"]["matched"] == 1
+        assert before["document_hashes"]["transcript"]["matched"] == 1
+        assert (
+            before["documents"]["message"]["matched"] == 2
+        )  # the all-document count also survives
+        assert not before["health_pending"]
+        pg.execute(
+            "UPDATE radio.transcript SET text=%s WHERE event_key=%s AND model='sample'",
+            ("The invented archive reading has changed", key),
+        )
+        pending = replica()
+        assert pending["health_pending"] and pending["health_as_of"] == before["health_as_of"]
+        assert (pending["matched"], pending["orphaned"]) == (2, 11050)
+        on(world, count_archive)
+        after = replica()
+        assert not after["health_pending"] and after["health_as_of"] > before["health_as_of"]
+        assert (after["matched"], after["orphaned"], after["incompatible"]) == (1, 11052, 0)
+        assert after["document_hashes"]["transcript"] == {"possible": 1, "matched": 0, "percent": 0}
+        assert [(m["name"], m["matched"], m["orphaned"]) for m in after["model_health"]] == [
+            ("invented", 1, 11051),
+            ("other invented", 0, 1),
+        ]
+        pg.execute("DELETE FROM radio.embedding WHERE model=%s", (primary,))
+        on(world, count_archive)
+        assert (replica()["matched"], replica()["orphaned"]) == (0, 1)
+        assert not received
+    finally:
+        pg.execute(
+            "UPDATE radio.transcript SET text=%s WHERE event_key=%s AND model='sample'", (text, key)
+        )
+        pg.execute("DELETE FROM radio.embedding WHERE model=ANY(%s)", ([primary, secondary],))
+        pg.execute("DELETE FROM radio.embedding_model WHERE id=ANY(%s)", ([primary, secondary],))
+        remove(world, original.name)
+        catch_up(world)
+
+
 def test_embedding_health_labels_bounded_counts(world, browser, monkeypatch):
     client, _ = browser
     pg = world.pg
