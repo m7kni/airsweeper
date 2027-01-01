@@ -151,10 +151,12 @@ def test_ramses_measurement_owner_boundaries(world: World) -> None:
     ]
     for i, (mode, parties, fields, _) in enumerate(cases):
         detail = reading | ({"party": fields["party"]} if "party" in fields else {})
+        passed = fields.get("passed", True)
+        assert isinstance(passed, bool)
         recording.heard(
             mode,
             i,
-            fields.get("passed", True),
+            passed,
             parties=parties,
             measurements=[detail],
             protected=fields.get("protected", False),
