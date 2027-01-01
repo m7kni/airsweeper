@@ -357,6 +357,56 @@ def test_aero_cpdlc_application_is_retained(tmp_path, monkeypatch):
     assert last["frame_hex"] == units[-12:].hex()
 
 
+def test_aero_interleaved_messages_keep_their_contexts(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    text_a = "TEST.ADS.TEST01"
+    text_b = "TEST.ADS.TEST02"
+    envelope_a = {
+        "msg_type": "adsc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "adsc": {"err": False, "tags": [{"basic_report": {"lat": -0.5, "lon": 0.25, "alt": 400}}]},
+    }
+    envelope_b = {
+        "msg_type": "adsc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST2B",
+        "adsc": {"err": False, "tags": [{"basic_report": {"lat": -0.25, "lon": 0.5, "alt": 300}}]},
+    }
+    units_a = _user_data_units(_acars_payload(text_a, registration="TEST1A"), q_no=1, ref_no=2)
+    units_b = _user_data_units(_acars_payload(text_b, registration="TEST2B"), q_no=2, ref_no=3)
+    units = []
+    for index in range(max(len(units_a), len(units_b))):
+        if index < len(units_a):
+            units.append(units_a[index])
+        if index < len(units_b):
+            units.append(units_b[index])
+    (tmp_path / "units.frm").write_bytes(b"".join(units))
+    helper = f"""import json, sys
+text = sys.stdin.read().split(" ", 2)[2].strip()
+print(text)
+if text == {text_a!r}:
+    print(json.dumps({{"arinc622": {envelope_a!r}}}))
+elif text == {text_b!r}:
+    print(json.dumps({{"arinc622": {envelope_b!r}}}))
+else:
+    raise AssertionError(text)
+"""
+    _tool(tmp_path, "decode_acars_apps", helper)
+    rows = list(listen_aero.parse_output(tmp_path))
+    assert len(rows) == len(units)
+    finals = {row["registration"]: row for row in rows if "registration" in row}
+    assert set(finals) == {"TEST1A", "TEST2B"}
+    assert finals["TEST1A"]["text"] == text_a
+    assert finals["TEST2B"]["text"] == text_b
+    assert finals["TEST1A"]["application"] == "adsc"
+    assert finals["TEST2B"]["application"] == "adsc"
+    assert finals["TEST1A"]["arinc622"] == envelope_a
+    assert finals["TEST2B"]["arinc622"] == envelope_b
+
+
 def test_counts_only_complete_checked_units_from_a_file(tmp_path):
     frames = tmp_path / "invented.frm"
     damaged = b"!" + FIRST[1:]

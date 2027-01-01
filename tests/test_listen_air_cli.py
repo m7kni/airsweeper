@@ -368,6 +368,37 @@ def _hfdl_acars(hfnpdu, acars):
     return hfnpdu
 
 
+def _nested(value, depth):
+    for index in range(depth):
+        value = {f"level_{index}": value}
+    return value
+
+
+def _cpdlc_route_clearance(extra_depth=0):
+    rte_info = {"route": "TEST ROUTE", "level": 350, "fixes": ["EXA", "EXB"]}
+    if extra_depth:
+        rte_info["extra"] = _nested("END", extra_depth)
+    return {
+        "msg_type": "fans1a_cpdlc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "cpdlc": {
+            "err": False,
+            "header": {"msg_id": 2},
+            "atc_uplink_msg": {
+                "atc_uplink_msg_element_id": {
+                    "data": {
+                        "rte_clearance": {
+                            "rte_info_seq": [{"rte_info": rte_info}],
+                        }
+                    }
+                }
+            },
+        },
+    }
+
+
 def test_dumphfdl_retains_payloads_positions_parties_and_text(install):
     performance = {
         "err": False,
@@ -480,6 +511,79 @@ def test_dumphfdl_cpdlc_bad_crc_and_lpdu_error(install):
         "noise_level",
         "freq_skew",
     }
+
+
+def test_dumphfdl_retains_deep_cpdlc_route_clearance(install):
+    envelope = _cpdlc_route_clearance(extra_depth=4)
+    acars = {
+        "err": False,
+        "crc_ok": True,
+        "more": False,
+        "reg": "TEST1A",
+        "mode": "2",
+        "label": "BA",
+        "blk_id": "2",
+        "ack": "!",
+        "flight": "ZZ0001",
+        "msg_text": "TEST.AT1.TEST01",
+        "arinc622": envelope,
+    }
+    cpdlc = _hfdl_acars({"err": False, "type": {"id": 0xFF, "name": "Enveloped data"}}, acars)
+    following = {
+        "err": False,
+        "type": {"id": 0xD1, "name": "Performance data"},
+        "version": 1,
+        "flight_id": "ZZ0002",
+    }
+    rows = [
+        _hfdl_payload(lpdu=_hfdl_lpdu(cpdlc)),
+        _hfdl_payload(lpdu=_hfdl_lpdu(following)),
+    ]
+    install("dumphfdl", "\n".join(json.dumps(row) for row in rows))
+    first, second = events("dumphfdl")
+    assert first[1] == second[1] == "HFDL LPDU FCS"
+    assert first[2]["application"] == "cpdlc"
+    assert first[2]["arinc622"] == envelope
+    assert first[2]["text"] == "TEST.AT1.TEST01"
+    assert first[2]["registration"] == "TEST1A"
+    assert second[2]["lpdu_type"] == "Unnumbered data"
+    assert second[2]["flight_id"] == "ZZ0002"
+    assert second[2]["hfnpdu"]["type"]["name"] == "Performance data"
+
+
+def test_dumphfdl_skips_over_limit_record_and_keeps_reading(install):
+    envelope = _cpdlc_route_clearance(extra_depth=70)
+    acars = {
+        "err": False,
+        "crc_ok": True,
+        "more": False,
+        "reg": "TEST1A",
+        "mode": "2",
+        "label": "BA",
+        "blk_id": "2",
+        "ack": "!",
+        "flight": "ZZ0001",
+        "msg_text": "TEST.AT1.TEST01",
+        "arinc622": envelope,
+    }
+    oversized = _hfdl_payload(
+        lpdu=_hfdl_lpdu(
+            _hfdl_acars({"err": False, "type": {"id": 0xFF, "name": "Enveloped data"}}, acars)
+        )
+    )
+    following = {
+        "err": False,
+        "type": {"id": 0xD1, "name": "Performance data"},
+        "version": 1,
+        "flight_id": "ZZ0002",
+    }
+    rows = [oversized, _hfdl_payload(lpdu=_hfdl_lpdu(following))]
+    install("dumphfdl", "\n".join(json.dumps(row) for row in rows))
+    (row,) = events("dumphfdl")
+    assert row[1] == "HFDL LPDU FCS"
+    assert row[2]["lpdu_type"] == "Unnumbered data"
+    assert row[2]["flight_id"] == "ZZ0002"
+    assert row[2]["hfnpdu"]["type"]["name"] == "Performance data"
 
 
 def test_dumphfdl_persists_positions_parties_and_text(tmp_path, monkeypatch, install):
