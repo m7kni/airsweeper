@@ -3,6 +3,7 @@
 import tomllib
 from pathlib import Path
 
+from airsweeper import dvbt2_l1
 from airsweeper.slicing import DME_MARGIN_HZ, MODE_S, dme_channels
 
 from . import parse
@@ -43,6 +44,7 @@ _NATIVE_RATES = {
     "packet-slotted-fsk": 25_000,
     "packet-repeated-block-fsk": 50_000,
 }
+_FINDING_RATES = {"dvbt2-l1": dvbt2_l1.MIN_RATE}
 # Known allocations only. Select the reader explicitly to try an allocation with
 # no matching scan result. Other regional channels can be given in the rules file.
 _FIXED = {
@@ -75,8 +77,13 @@ AUTO_NATIVE = frozenset(
 
 
 def native_minimum(name):
-    """Minimum sample rate for a native automatic channel."""
+    """Minimum sample rate for a fixed native automatic allocation."""
     return _NATIVE_RATES.get(name, 0)
+
+
+def finding_minimum(name):
+    """Minimum sample rate for a reader channel created from a scan finding."""
+    return _FINDING_RATES.get(name, native_minimum(name))
 
 
 def _native_width(name, hz):
@@ -90,7 +97,7 @@ def _native_width(name, hz):
 
 def finding_tunings(kind, name, hz, width):
     """Give native readers enough passband even when the scan saw only part of a signal."""
-    if name in {"dvbt-tps", "dvbt2-l1"}:
+    if name == "dvbt-tps":
         # A wide finding may cover several multiplexes. Never read them as one
         # tuning: the signalling search reports only its first checked result.
         tiles = [
@@ -99,6 +106,16 @@ def finding_tunings(kind, name, hz, width):
             if 2 * abs(centre - hz) < max(width, _TV_WIDTH)
         ]
         return tiles or [Tuning(hz, _TV_WIDTH)]
+    if name == "dvbt2-l1":
+        # Keep the detected multiplex passband. The reader searches the
+        # supported widths and rates for itself.
+        return [Tuning(hz, width)]
+    if kind == "ssb-voice" and name in {"listen-usb", "listen-lsb"}:
+        # The analogue reader expects a suppressed-carrier dial and selects one
+        # sideband around it. Keep the whole occupied passband on that side.
+        offset = max(1650, width // 2 + 150)
+        dial = hz - offset if name == "listen-usb" else hz + offset
+        return [Tuning(dial, width + 2 * offset)]
     if name == "packet-nav-ident":
         width = max(width, _NAV_WIDTHS.get(kind, 0))
     elif name == "packet-ax25" and kind == "ax25-9600":
