@@ -121,7 +121,7 @@ async function review(_, signal) {
       await put("/edits/review", { item: publicItem(one), ...decision });
       edited();
     }
-    const errorBox = h("p", { class: "problem", role: "alert" });
+    const errorBox = h("p", { class: "problem live-empty", role: "alert" });
     return h("li", {}, h("div", {}, h("b", {}, when(one)), h("p", {}, one.reason),
       h("span", { class: "quiet" }, one.edits.map((kind) => labels[kind] || kind).join(", "))),
       h("div", { class: "acts" }, button("Link", () => chooseLink(one, save), small),
@@ -141,14 +141,13 @@ async function searches(ctx, signal) {
   }
   const { searches } = await get("/edits/saved-searches", {}, signal);
   return searches.length ? h("ul", { class: "plain card edit-list" }, searches.map((one) => {
-    const problem = h("p", { class: "problem", role: "alert", hidden: true });
+    const problem = h("p", { class: "problem live-empty", role: "alert" });
     const remove = async () => {
       try {
         notice(await send("DELETE", `/edits/saved-searches/${one.id}`, one));
         edited();
       } catch (error) {
         problem.textContent = error.message;
-        problem.hidden = false;
       }
     };
     return h("li", {}, anchor(one.name, savedLink(one.id), { cls: "" }),
