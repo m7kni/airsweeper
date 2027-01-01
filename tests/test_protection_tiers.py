@@ -161,3 +161,92 @@ def test_checked_strong_pi_clears_decoder_weak_marker(tmp_path):
     assert voice.encrypted is True and voice.wav is None
     assert voice.protection is None and voice.key_source is None
     assert "protection" not in fields and "key_source" not in fields
+
+
+def test_dmr_decoder_weak_protection_overrides_generic_protected_voice_lc(tmp_path):
+    rng = np.random.default_rng(14)
+    idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
+    header = f.dmr_header(f.LC_HEADER, f.BS_DATA, 0x40)
+    first = [idle, header, idle]
+    iq = f.dmr_iq(f.dmr_downlink(rng, first, [idle] * len(first)))
+    rows, _ = listen_dmr.read(iq, 48000)
+    assert any(link.get("protected") and link["type"] == "voice link header" for _, _, link in rows)
+    assert not any(link.get("protection") for _, _, link in rows)
+    tx = Transmission(0, len(iq), 0, "dmr")
+    audio = tmp_path / "voice.wav"
+    call = Call(
+        audio,
+        round(rows[0][0] * 48000),
+        0.2,
+        slot=1,
+        source=str(f.SOURCE),
+        talkgroup=str(f.TALKGROUP),
+        code="CC 05",
+        protection="obfuscated",
+        key_source="default",
+        encrypted=False,
+    )
+    [(voice, fields)] = listen_dmr.voice_calls([call], rows, tx)
+    assert voice.wav == audio and voice.encrypted is False
+    assert fields["protection"] == "obfuscated" and fields["key_source"] == "default"
+    assert fields["privacy_evidence"] == "decoder event"
+
+
+def test_dmr_decoder_weak_protection_overrides_generic_protected_emb_indication(tmp_path):
+    rng = np.random.default_rng(15)
+    idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
+    bursts = f.dmr_superframe(rng, f.BS_VOICE, 0)
+    bursts[2][116:148] ^= 1
+    pi_word = f.by_rows(f.bits_of(f.COLOUR << 3 | 4 | 2, 7), f.RESIDUE_16_7, 9)
+    bursts[4][108:116], bursts[4][148:156] = pi_word[:8], pi_word[8:]
+    bursts = [*bursts, *bursts]
+    first = [idle, *bursts, idle]
+    iq = f.dmr_iq(f.dmr_downlink(rng, first, [idle] * len(first)))
+    privacy = []
+    rows, _ = listen_dmr.read(iq, 48000, privacy=privacy)
+    assert not rows
+    assert privacy and privacy[0][1]["protected"] is True and "protection" not in privacy[0][1]
+    tx = Transmission(0, len(iq), 0, "dmr")
+    audio = tmp_path / "voice.wav"
+    call = Call(
+        audio,
+        round(privacy[0][0] * 48000),
+        0.2,
+        slot=1,
+        source=str(f.SOURCE),
+        talkgroup=str(f.TALKGROUP),
+        code="CC 05",
+        protection="obfuscated",
+        key_source="default",
+        encrypted=False,
+    )
+    [(voice, fields)] = listen_dmr.voice_calls([call], rows, tx, privacy)
+    assert voice.wav == audio and voice.encrypted is False
+    assert fields["protection"] == "obfuscated" and fields["key_source"] == "default"
+
+
+def test_strong_decoder_event_clears_weak_marker_with_generic_lc(tmp_path):
+    rng = np.random.default_rng(16)
+    idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
+    header = f.dmr_header(f.LC_HEADER, f.BS_DATA, 0x40)
+    first = [idle, header, idle]
+    iq = f.dmr_iq(f.dmr_downlink(rng, first, [idle] * len(first)))
+    rows, _ = listen_dmr.read(iq, 48000)
+    tx = Transmission(0, len(iq), 0, "dmr")
+    audio = tmp_path / "voice.wav"
+    call = Call(
+        audio,
+        round(rows[0][0] * 48000),
+        0.2,
+        slot=1,
+        source=str(f.SOURCE),
+        talkgroup=str(f.TALKGROUP),
+        code="CC 05",
+        protection="obfuscated",
+        key_source="default",
+        encrypted=True,
+    )
+    [(voice, fields)] = listen_dmr.voice_calls([call], rows, tx)
+    assert voice.encrypted is True and voice.wav is None
+    assert voice.protection is None and voice.key_source is None
+    assert "protection" not in fields and "key_source" not in fields

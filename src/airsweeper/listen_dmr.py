@@ -2299,6 +2299,15 @@ def _strong_link(link):
     return link.get("protection") == "encrypted"
 
 
+def _call_weak_protection(call):
+    """Tier-two protection already identified by the decoder for this call, if any."""
+    if call.protection in ("obfuscated", "scrambled"):
+        return call.protection
+    if call.key_source in ("default", "published"):
+        return call.protection or "obfuscated"
+    return None
+
+
 def _can_take_link(call, sample, link):
     if not _near(call, sample):
         return False
@@ -2342,18 +2351,26 @@ def _voice_metadata(call, links):
 
     colour = call.code.removeprefix("CC ")
     extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None}
-    weak = next((link for link in links if _weak_protection(link) is not None), None)
+    weak_link = next((link for link in links if _weak_protection(link) is not None), None)
+    weak_call = _call_weak_protection(call)
+    weak = weak_link is not None or weak_call is not None
     hidden = [link for link in links if _hidden_link(link)]
-    if weak is not None:
-        # A recognised weak PI overrides a generic protected LC or EMB indication on the same call.
+    if weak:
+        # A recognised weak PI or decoder weak indication overrides a generic protected
+        # LC or EMB indication on the same call, but never an explicit strong link.
         hidden = [link for link in hidden if _strong_link(link)]
     protected = hidden[0] if hidden else None
-    if weak is not None and protected is None and not call.encrypted:
-        extra["protection"] = _weak_protection(weak)
-        for name in ("key_source", "default_key", "access_restricted", "algorithm", "key_id"):
-            if name in weak:
-                extra[name] = weak[name]
-        extra["privacy_evidence"] = _privacy_evidence(weak)
+    if weak and protected is None and not call.encrypted:
+        extra["protection"] = _weak_protection(weak_link) if weak_link is not None else weak_call
+        if weak_link is not None:
+            for name in ("key_source", "default_key", "access_restricted", "algorithm", "key_id"):
+                if name in weak_link:
+                    extra[name] = weak_link[name]
+        elif call.key_source in ("default", "published"):
+            extra["key_source"] = call.key_source
+        extra["privacy_evidence"] = (
+            _privacy_evidence(weak_link) if weak_link is not None else "decoder event"
+        )
         call = replace(call, encrypted=False)
     if call.encrypted or protected:
         extra["privacy_evidence"] = _privacy_evidence(protected) if protected else "decoder event"
