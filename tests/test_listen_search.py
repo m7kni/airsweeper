@@ -13,6 +13,8 @@ import pytest
 
 from airsweeper import cli, listen_embed, listen_search, listen_store
 from airsweeper.synth import lora, scene, srd, vdlreader
+from airsweeper.synth.scene import write_scene
+from tests.mobile_broadcast import wide_lte
 from tests.test_listen_service_telemetry import (
     MARKERS,
     assert_no_payload,
@@ -71,6 +73,79 @@ def postgres(postgres_template, tmp_path):
         # Roles belong to the whole server and outlive the database that held their grants.
         with servers.connect(postgres_template) as pg:
             pg.execute(f"DROP ROLE IF EXISTS example_read, example_edit, {servers.READER}")
+
+
+def test_sync_checks_broadcast_observations(postgres, tmp_path):
+    pg, dsn = postgres
+    centre, rate = 1840000000, 10000000
+    write_scene(tmp_path, "invented", wide_lte(), centre, rate)
+    path = tmp_path / "harvest.db"
+    assert (
+        cli.main(
+            [
+                "harvest",
+                "--data",
+                str(tmp_path),
+                "--retain",
+                "--channel",
+                f"{centre + 600000}:200000:metadata-lte",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    # Populate the same observation shapes the NR and TPS writers produce,
+    # including declarations and measurements without an in-signal check.
+    measurements = [
+        (
+            "nr",
+            "metadata-nr",
+            "broadcast",
+            {"transmitters": [{"pci": 2, "sib1": "no checked SIB1"}]},
+        ),
+        ("nr", "metadata-nr", "declared", {}),
+        ("dvb-t", "dvbt-tps", "checked", {"blocks": 1}),
+        ("unknown", "dvbt-tps", "measured", {"blocks": 0}),
+        ("lte", "metadata-lte", "declared", {}),
+        ("nr", "other", "broadcast", {"transmitters": [{"pci": 2}]}),
+    ]
+    with listen_store.run(path, {}) as (db, run), db:
+        listen_store.insert(
+            db,
+            run,
+            tmp_path,
+            [
+                (
+                    "observations",
+                    {
+                        "mode": mode,
+                        "decoder": decoder,
+                        "classification": kind,
+                        "facts": facts,
+                        "metadata_only": True,
+                        "utc": "2025-01-01T00:00:00Z",
+                        "frequency_hz": centre,
+                        "sample_offset": i,
+                    },
+                )
+                for i, (mode, decoder, kind, facts) in enumerate(measurements)
+            ],
+            {"path": "invented-observations"},
+        )
+    assert cli.main(["listen", "sync", "--dsn-file", str(dsn), "--database", str(path)]) == 0
+    rows = pg.execute("""SELECT d.name, e.fields->>'classification', e.checked::text,
+        e.fields->>'check' FROM radio.event e JOIN radio.decoder d ON d.id=e.decoder_id""").fetchall()
+    assert sorted(rows) == sorted(
+        [
+            ("metadata-lte", "broadcast", "passed", "LTE PBCH CRC and SIB1 transport CRC"),
+            ("metadata-lte", "declared", "none", None),
+            ("metadata-nr", "broadcast", "passed", "NR PBCH CRC"),
+            ("metadata-nr", "declared", "none", None),
+            ("dvbt-tps", "checked", "passed", "DVB-T TPS BCH"),
+            ("dvbt-tps", "measured", "none", None),
+            ("other", "broadcast", "none", None),
+        ]
+    ), "expected native broadcast CRC and BCH verdicts in the search copy"
 
 
 def test_sync_retains_colliding_decoded_keys(postgres, tmp_path, capsys):

@@ -72,7 +72,8 @@ def test_packet_cli(tmp_path, capsys, mode):
     assert outputs[0] and outputs[0] == outputs[1]
     for fields, raw in outputs[0]:
         row = json.loads(fields)
-        assert row["decoder_version"] == (2 if mode == "pocsag-512-batch" else 3)
+        # Version 4 promotes checked APRS fields in AX.25, IL2P and FX.25.
+        assert row["decoder_version"] == (2 if mode == "pocsag-512-batch" else 4)
         if mode == "pocsag-512-batch":
             assert row["decoded"]["valid_words"] == 5
         else:
@@ -80,6 +81,32 @@ def test_packet_cli(tmp_path, capsys, mode):
         if mode == "fx25":
             assert row["parties"] == [{"scheme": "callsign", "role": "sender", "value": "TEST2-1"}]
     assert "TEST1" not in str(capsys.readouterr())
+
+
+@pytest.mark.parametrize("mode", ["ax25", "il2p", "fx25"])
+def test_packet_cli_keeps_identical_receptions_once(tmp_path, mode):
+    from tests.test_listen_channel import _aprs_burst
+    from tests.test_listen_signalfix import _cli_database
+
+    burst = _aprs_burst(mode)
+    gap = np.zeros(4800, dtype=burst.dtype)
+    iq = np.concatenate((burst, gap, burst))
+    saved = None
+    for samples in (iq, None):
+        path = _cli_database(tmp_path, samples, mode)
+        with closing(sqlite3.connect(path)) as db:
+            rows = db.execute(
+                """SELECT m.event_key,m.raw,json_extract(m.fields,'$.sample_offset'),
+                          p.latitude,p.longitude FROM messages m
+                   JOIN positions p ON p.message=m.id WHERE m.passed=1 ORDER BY m.utc"""
+            ).fetchall()
+        first, second = rows
+        assert first[0] != second[0] and first[1] and first[1] == second[1]
+        assert second[2] - first[2] == pytest.approx(len(burst) + len(gap), abs=192)
+        assert first[3:] == second[3:] == (0, 0)
+        if saved is not None:
+            assert rows == saved
+        saved = rows
 
 
 def test_weak_batches():

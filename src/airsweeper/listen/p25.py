@@ -2,11 +2,36 @@
 
 import itertools
 from collections.abc import Iterator
+from functools import cache
 
 import numpy as np
 
 from airsweeper.detectors import fourfsk as radio
 from airsweeper.detectors import trunking
+
+
+def _service(fields: dict) -> None:
+    options = fields["service_options"]
+    fields.update(
+        emergency=bool(options & 0x80),
+        protected_voice=bool(options & 0x40),
+        duplex=bool(options & 0x20),
+        packet_mode=bool(options & 0x10),
+        priority=options & 7,
+    )
+
+
+def _parties(fields: dict) -> list[dict]:
+    return [
+        {"scheme": scheme, "role": role, "value": str(fields[key])}
+        for key, scheme, role in (
+            ("destination", "p25-radio", "receiver"),
+            ("source", "p25-radio", "sender"),
+            ("talkgroup", "p25-group", "group"),
+            ("system", "p25-system", "network"),
+        )
+        if key in fields
+    ]
 
 
 def _fields(raw: bytes) -> dict:
@@ -52,6 +77,90 @@ def _fields(raw: bytes) -> dict:
             destination=int.from_bytes(raw[4:7]),
             source=int.from_bytes(raw[7:10]),
         )
+    # Outbound control message layouts, TIA-102.AABC.
+    elif op == 0x28:
+        fields.update(
+            message="group-affiliation-response",
+            global_affiliation=bool(raw[2] & 0x80),
+            response=raw[2] & 3,
+            announcement_group=int.from_bytes(raw[3:5]),
+            talkgroup=int.from_bytes(raw[5:7]),
+            destination=int.from_bytes(raw[7:10]),
+        )
+    elif op == 0x29:
+        fields.update(
+            message="secondary-control-channel-explicit",
+            rfss=raw[2],
+            site=raw[3],
+            channel=int.from_bytes(raw[4:6]),
+            receive_channel=int.from_bytes(raw[7:9]),
+            service_class=raw[9],
+        )
+    elif op == 0x2C:
+        fields.update(
+            message="unit-registration-response",
+            response=raw[2] >> 4 & 3,
+            system=int.from_bytes(raw[2:4]) & 4095,
+            registered_id=int.from_bytes(raw[4:7]),
+            destination=int.from_bytes(raw[7:10]),
+        )
+    elif op == 0x2F:
+        network = int.from_bytes(raw[3:7])
+        fields.update(
+            message="unit-deregistration-acknowledgement",
+            wacn=network >> 12,
+            system=network & 4095,
+            destination=int.from_bytes(raw[7:10]),
+        )
+    elif op in (0x33, 0x34):
+        word = int.from_bytes(raw[2:6])
+        code = word >> 24 & 15
+        spacing = (word & 1023) * 125
+        offset = word >> 10 & 0x3FFF
+        fields.update(
+            message="identifier-update-tdma" if op == 0x33 else "identifier-update-vhf-uhf",
+            identifier=word >> 28,
+            measurements=[
+                {"name": "spacing", "value": spacing, "unit": "Hz"},
+                {"name": "base_frequency", "value": int.from_bytes(raw[6:10]) * 5, "unit": "Hz"},
+            ],
+        )
+        if offset != 0x3FFF:  # All ones means no transmit offset is specified.
+            fields["measurements"].append(
+                {
+                    "name": "transmit_offset",
+                    "value": (offset & 8191) * spacing * (1 if offset & 8192 else -1),
+                    "unit": "Hz",
+                }
+            )
+        if op == 0x33:
+            fields["channel_type"] = code
+            if code < 6:
+                fields["slots_per_carrier"] = (1, 1, 1, 2, 4, 2)[code]
+        else:
+            fields["bandwidth_code"] = code
+    elif op == 0x38:
+        fields.update(
+            message="system-service-broadcast",
+            available_services=int.from_bytes(raw[3:6]),
+            supported_services=int.from_bytes(raw[6:9]),
+            request_priority_level=raw[9],
+        )
+    elif op == 0x39:
+        fields.update(
+            message="secondary-control-channel",
+            rfss=raw[2],
+            site=raw[3],
+            channels=[
+                {
+                    "channel": int.from_bytes(raw[i : i + 2]),
+                    "identifier": raw[i] >> 4,
+                    "channel_number": int.from_bytes(raw[i : i + 2]) & 4095,
+                    "service_class": raw[i + 2],
+                }
+                for i in (4, 7)
+            ],
+        )
     elif op in (0x3A, 0x3C):
         fields.update(
             lra=raw[2],
@@ -88,14 +197,7 @@ def _fields(raw: bytes) -> dict:
             ],
         )
     if "service_options" in fields:
-        options = fields["service_options"]
-        fields.update(
-            emergency=bool(options & 128),
-            protected_voice=bool(options & 64),
-            duplex=bool(options & 32),
-            packet_mode=bool(options & 16),
-            priority=options & 7,
-        )
+        _service(fields)
     if "channel" in fields:
         fields.update(identifier=fields["channel"] >> 12, channel_number=fields["channel"] & 4095)
     return fields
@@ -174,12 +276,9 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
         raw = np.packbits(radio.bits_of_levels(np.delete(levels, 11))).tobytes()
         nid, errors = radio.network_code().nearest(int.from_bytes(raw))
         nac = nid >> 4
-        # A lone NID cannot establish a channel. A packet also checks the
-        # header CRC16 and payload CRC32, once at this fixed block alignment.
-        if len(reading.units) < 2:
-            if unit != 12:
-                continue
-        else:
+        # A lone NID cannot establish a channel. At the fixed block alignment,
+        # packets and voice signalling have independent integrity checks.
+        if len(reading.units) >= 2:
             yield (
                 hit.at / radio.P25.rate,
                 {
@@ -192,7 +291,9 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
             )
         if unit == 12 and (packet := _pdu(symbols, hit, nac)):
             yield (hit.at + 57 * radio.P25.sps) / radio.P25.rate, packet
-        if unit != radio.P25_CONTROL:
+        if unit in (0, 5, 10, 15) and (link := _phase_one(symbols, hit, unit, nac)):
+            yield hit.at / radio.P25.rate, link
+        if unit != radio.P25_CONTROL or len(reading.units) < 2:
             continue
         for index in range(3):
             at, first = radio.data_symbols(56 + 98 * index, 98)
@@ -205,16 +306,7 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
             if not bits[1]:
                 fields = _fields(np.packbits(bits).tobytes())
                 fields.update(nac=nac, duid=unit, block_index=index)
-                fields["parties"] = [
-                    {"scheme": scheme, "role": role, "value": str(fields[k])}
-                    for k, scheme, role in (
-                        ("destination", "p25-radio", "receiver"),
-                        ("source", "p25-radio", "sender"),
-                        ("talkgroup", "p25-group", "group"),
-                        ("system", "p25-system", "network"),
-                    )
-                    if k in fields
-                ]
+                fields["parties"] = _parties(fields)
                 for grant in fields.get("grants", []):
                     party = {
                         "scheme": "p25-group",
@@ -228,31 +320,107 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
                 break
 
 
-def _parity(bits: np.ndarray, size: int) -> bool:
-    """BBAC-A table 16. Compare the transmitted part of RS(63,35) over GF(64)."""
+def _mul(a: int, b: int) -> int:
+    result = 0
+    while b:
+        if b & 1:
+            result ^= a
+        b >>= 1
+        a = (a << 1) ^ (0x43 if a & 32 else 0)
+    return result
 
-    def mul(a, b):
-        result = 0
-        while b:
-            if b & 1:
-                result ^= a
-            b >>= 1
-            a = (a << 1) ^ (0x43 if a & 32 else 0)
-        return result
 
+@cache
+def _rs_generator(checks: int) -> tuple[int, ...]:
     generator = [1]
     root = 1
-    for _ in range(28):
-        root = mul(root, 2)
+    for _ in range(checks):
+        root = _mul(root, 2)
         generator = [
-            a ^ mul(root, b) for a, b in zip([*generator, 0], [0, *generator], strict=True)
+            a ^ _mul(root, b) for a, b in zip([*generator, 0], [0, *generator], strict=True)
         ]
+    return tuple(generator[1:])
+
+
+def _parity(bits: np.ndarray, size: int, checks: int = 28) -> bool:
+    """Check shortened Reed-Solomon words over GF(64), including punctured BBAC-A MACs."""
+    generator = _rs_generator(checks)
     words = radio.number(bits.reshape(-1, 6)).tolist()
-    parity = [0] * 28
+    parity = [0] * checks
     for word in words[:size]:
         lead = word ^ parity[0]
-        parity = [a ^ mul(lead, b) for a, b in zip([*parity[1:], 0], generator[1:], strict=True)]
+        parity = [a ^ _mul(lead, b) for a, b in zip([*parity[1:], 0], generator, strict=True)]
     return words[size:] == parity[: len(words) - size]
+
+
+def _codewords(symbols: radio.Symbols, hit: radio.Hit, unit: int) -> np.ndarray | None:
+    def data(start: int, size: int) -> np.ndarray | None:
+        at, first = radio.data_symbols(start, size)
+        levels = symbols.read(hit, first, int(at[-1]) + 1)
+        return radio.bits_of_levels(levels[at]) if levels is not None else None
+
+    if unit in (5, 10):
+        # TIA-102.BAAA-A: six sets of four Hamming words between voice frames.
+        parts = [data(56 + 144 + 92 * group, 20) for group in range(6)]
+        complete = [part for part in parts if part is not None]
+        if len(complete) != 6:
+            return None
+        bits = np.concatenate(complete).reshape(-1, 10)
+        code = radio.hamming_10_6()
+        size, radius = 6, 1
+    else:
+        size, radius = (6 if unit == 0 else 12), 2
+        raw = data(56, 324 if unit == 0 else 144)
+        if raw is None:
+            return None
+        bits = raw.reshape(-1, size + 12)
+        code = radio.golay_24_12()
+    # Bound inner correction and still require the exact outer parity. Do not
+    # accept a Golay correction into the omitted high bits of a shortened word.
+    words = [code.nearest(int(word)) for word in radio.number(bits)]
+    if any(errors > radius or word >= (1 << size) for word, errors in words):
+        return None
+    return (
+        (np.array([word for word, _ in words])[:, None] >> np.arange(size - 1, -1, -1)) & 1
+    ).ravel()
+
+
+def _phase_one(symbols: radio.Symbols, hit: radio.Hit, unit: int, nac: int) -> dict | None:
+    """Report only verifiable clear Phase 1 signalling, never voice or sync material."""
+    sizes = {0: (20, 16, "hdu"), 5: (12, 12, "ldu1"), 10: (16, 8, "ldu2"), 15: (12, 12, "tdulc")}
+    size, checks, variant = sizes[unit]
+    bits = _codewords(symbols, hit, unit)
+    if bits is None or not _parity(bits, size, checks):
+        return None
+    raw = np.packbits(bits[: size * 6]).tobytes()
+    fields = {"type": "link-control", "variant": variant, "phase": 1, "nac": nac, "duid": unit}
+    if unit == 0:
+        if raw[9] or raw[10] != 0x80:
+            return None
+        fields.update(message="voice-header", talkgroup=int.from_bytes(raw[13:15]))
+    elif unit == 10:
+        if raw[9] != 0x80:
+            return None
+        fields["message"] = "clear-voice-indication"
+    elif unit == 15 and raw[0] == 0x4F:
+        # Standard call termination/cancellation has no manufacturer octet.
+        fields.update(message="call-termination", opcode=0x0F, source=int.from_bytes(raw[6:9]))
+        fields["frame_hex"] = raw.hex()
+    else:
+        # TIA-102.AABF: only explicit standard group and unit voice-channel users.
+        if raw[0] not in (0, 3) or raw[1] or raw[2] & 0x40:
+            return None
+        fields.update(opcode=raw[0], service_options=raw[2], source=int.from_bytes(raw[6:9]))
+        if raw[0] == 0:
+            if raw[3] & 1:  # Extended source needs the separate extension message.
+                del fields["source"]
+            fields.update(message="group-voice-user", talkgroup=int.from_bytes(raw[4:6]))
+        else:
+            fields.update(message="unit-voice-user", destination=int.from_bytes(raw[3:6]))
+        _service(fields)
+        fields["frame_hex"] = raw.hex()
+    fields["parties"] = _parties(fields)
+    return fields
 
 
 def _grants(raw: bytes) -> list[dict]:

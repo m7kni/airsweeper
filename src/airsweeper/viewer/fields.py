@@ -1,8 +1,7 @@
 """Which fields of a decoder can be filtered, by type.
 
-A named filter has its own control on a screen. Every other field in OTHER can be matched by its
-exact value, by typing its name and the value. Raw bytes and copies of a column are in neither.
-"field.NAME" reaches any field, also a nested one such as field.header.length.
+The search API publishes named fields by protocol and exact fields for the search box. Names
+describe typed metadata, not payloads. "field.NAME" still reaches unlisted and nested fields.
 """
 
 from __future__ import annotations
@@ -14,7 +13,30 @@ def _names(text: str) -> tuple[str, ...]:
     return tuple(text.split())
 
 
-NAMED: dict[str, tuple[str, ...]] = {
+_AX25 = _names("aprs destination path pid source speed")
+_DSC = _names("variant category distress_nature channel position_utc")
+_SONDE = _names("serial telemetry.id telemetry.frame telemetry.subtype")
+_WEATHER = _names("satellite predicted_norad variant frames_in_run width height")
+_P25 = _names("nac wacn system rfss site site_id channel talkgroup source destination duid opcode")
+_AVIATION_MOTION = _names("speed_kmh course_deg heading_deg vertical_rate_fpm")
+# The Mode S reader also emits these extended squitter fields. CPR fractions are wire values,
+# not positions; advertise the interpreted surface motion, not the encoded fix or frame bytes.
+_ADSB = (
+    *_names(
+        """icao callsign squawk df type_code altitude_ft altitude_m emitter_category
+            surface_movement surface_angle_deg ifr_capable nac_v geo_minus_baro_ft emergency_status
+            tcas_ara tcas_rac tcas_ra_terminated tcas_multiple_threat tcas_threat_type
+            mcp_altitude_ft fms_altitude_ft qnh_hpa autopilot vnav_mode altitude_hold_mode
+            approach_mode tcas_mode lnav_mode nac_p nic_baro sil adsb_version nic_a nic_c
+            aircraft_length_m aircraft_width_m sil_supplement"""
+    ),
+    *_AVIATION_MOTION,
+)
+_PACKETS = registration().named_fields
+_LORA_PHY = _PACKETS["lora"]
+_DVBT = _names("mode guard code_rate cell blocks facts.mode facts.guard facts.code_rate facts.cell")
+
+_EXTRA: dict[str, tuple[str, ...]] = {
     "dmr": _names(
         """kind colour variant service protected slot feature_set opcode site model network
             destination group source system version response manufacturer status action
@@ -25,7 +47,6 @@ NAMED: dict[str, tuple[str, ...]] = {
             corrected_bits mcc mnc key_id address_type encryption_mode"""
     ),
     "mpt": _names("variant category function ident1 prefix channel_low ident2 channel"),
-    **registration().named_fields,
     "nxdn-data": _names(
         """call_type destination opcode source variant cipher_type key_id ran function
             rf_channel encrypted status"""
@@ -33,9 +54,95 @@ NAMED: dict[str, tuple[str, ...]] = {
     "ysf": _names("cm dt variant destination_id source_id source"),
     "dmr-lrrp": _names("colour destination group kind response slot source"),
     "dcs": _names("dcs_code"),
+    # Aircraft, maritime and navigation reports.
+    "ads-b": _ADSB,
+    "mode-s": (
+        *_ADSB,
+        *_names(
+            """fs dr um bds target_altitude_source wind_speed_kt wind_direction_deg temperature_c
+                roll_deg ground_speed_kt track_rate_deg_s tas_kt ias_kt mach
+                baro_vertical_rate_fpm inertial_vertical_rate_fpm"""
+        ),
+    ),
+    "acars": _names("registration flight flight_id label direction block_id message_number"),
+    "vdl2": _names("control information_octets packet_type channel send_sequence receive_sequence"),
+    "uat": (
+        *_names(
+            """icao variant payload_type address_qualifier nic slot_id callsign squawk emitter_category
+                emergency_status nac_p nac_v sil north_velocity_kt east_velocity_kt
+                magnetic_heading_deg vertical_rate_source ground_station_latitude ground_station_longitude"""
+        ),
+        *_AVIATION_MOTION,
+    ),
+    "dme": _names("facts.spacing facts.pairs facts.mode facts.variant carries"),
+    "nav-ident": _names("variant facts.variant modulation"),
+    "ais": _names("mmsi vessel_name callsign frames carries"),
+    **dict.fromkeys(("dsc-vhf", "dsc-mf"), _DSC),
+    "navtex": _names("carries station"),
+    # Radiosondes and satellite links. Use the reader's typed fields, not its original packet.
+    **dict.fromkeys(("rs41", "dfm", "m10", "m20"), _SONDE),
+    **dict.fromkeys(("lrpt", "hrpt"), _WEATHER),
+    "beacon-406": _names(
+        "beacon_id serial serial_type country_code variant protocol_code self_test"
+    ),
+    "beacon-406-sgb": _names("beacon_id serial country_code variant self_test"),
+    "beacon-homing": _names("facts.modulation facts.symbol_rate"),
+    "orbcomm": _names("variant list_index channel_hz"),
+    "inmarsat-c": _names("satellite station variant network_version"),
+    "inmarsat-aero-1200": _names("signal_units"),
+    "iridium": _names("variant sv_id beam_id slot"),
+    "sat-telemetry": _names("norad satellite predicted_norad framing source destination"),
+    # Trunked and digital voice headers.
+    **dict.fromkeys(("p25", "p25-data", "p25-1", "p25-2", "p25-control"), _P25),
+    "dstar": _names("source destination repeater repeater_control data"),
+    "m17": _names("source destination can data_type encryption_type stream protocol_id"),
+    "dpmr": _names("communications_mode source destination fn version format emergency_priority"),
+    "edacs": _names("variant message_type channel group source destination"),
+    "smartnet": _names("address command channel group"),
+    "lj1200": _names("address function variant"),
+    # Meters, sensors and packet links.
+    "fx25": _AX25,
+    "slowlink": _names("ambiguous"),
+    "cc-50000": _names("variant symbol_rate body_length"),
+    "repeated-ppm": _names("facts.row_bits facts.minimum_copies"),
+    "fsk-30000": _names("facts.symbol_rate facts.sync facts.length"),
+    "fsk-2504": _names("facts.symbol_rate facts.sync facts.frame_bits"),
+    "polled-20000": _names("facts.symbol_rate facts.frame_bits facts.blank"),
+    "pulse-12": _names("facts.symbol_rate facts.repeats facts.complete"),
+    "ffsk-3b28": _names("symbol_rate sync_words facts.sync_words facts.complete"),
+    "qam-10000": _names("symbol_rate length crc_ok facts.length facts.crc_ok"),
+    "eurochron": _names("facts.model facts.id facts.battery_ok"),
+    "wmbus": _names("address manufacturer version medium ci control device device_manufacturer"),
+    "wize-ld1200": _names("length"),
+    "knx-rf": _names("serial_or_domain source destination group tpci apci"),
+    "enocean": _names("rorg sender status repeater_count"),
+    "zwave": _names("home source destination command_class command"),
+    "sigfox": _names("device sequence direction variant"),
+    "zigbee-subghz": _names("mac.source mac.destination pan_id"),
+    "lorawan": (
+        *_LORA_PHY,
+        *_names("device_address dev_addr device_eui join_eui network_id direction port"),
+    ),
+    "meshtastic": (*_LORA_PHY, *_names("source destination packet_id channel_hash next_hop relay")),
+    "meshcore": _LORA_PHY,
+    # Public broadcast system metadata.
+    "lte": _names("pci plmn plmns tac cell_id band"),
+    "nr": _names("pci plmn plmns tac cell_id band"),
+    "gsm": _names("bsic mcc mnc lac cell_id"),
+    "umts": _names("psc"),
+    "dab": _names("eid ensemble_label"),
+    **dict.fromkeys(("dvb-t", "dvbt-tps"), _DVBT),
+    "rds": _names("pi ps pty station af_khz"),
+    # Some harvest readers put their observations under a scan type, not their listen mode.
+    "gen2": _names("facts.queries"),
     # A signal that nothing reads. These are measurements, in columns of their own.
     "unknown": ("modulation", "symbol_rate", "signal_group"),
 }
+# Viewer-specific additions cannot shadow a PacketProtocol declaration.
+NAMED = _PACKETS | {
+    mode: tuple(dict.fromkeys((*_PACKETS.get(mode, ()), *extra))) for mode, extra in _EXTRA.items()
+}
+
 OTHER = frozenset(
     _names(
         """
@@ -77,3 +184,13 @@ OTHER = frozenset(
     )
 )
 KNOWN = OTHER.union(*NAMED.values())
+
+# Alternate paths in existing search copies. Programme service is not a general station alias.
+ALIASES: dict[str, tuple[str, ...]] = {
+    "flight": ("flight_id",),
+    "serial": ("telemetry.id",),
+    "site_id": ("site",),
+    "dev_addr": ("device_address",),
+    "pan_id": ("mac.source_pan", "mac.destination_pan"),
+    "ps": ("station",),
+}
