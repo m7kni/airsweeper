@@ -1,13 +1,18 @@
 """Change the header clock without changing the archive's instants."""
 
+import csv
+import json
 import re
+from io import StringIO
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Locator, Page, expect
 
 from tests.viewer.test_viewzones import RADIO, SUMMER, fixture
 from tools.viewer.check_calls import load
+from tools.viewer.check_edits import activate
 from tools.viewer.check_search import prepare, visit
+from tools.viewer.check_table_downloads import download
 from tools.viewer.check_trunked_timeline import mount
 from tools.viewer.run import Viewer
 
@@ -113,6 +118,36 @@ def _shift(page: Page, viewer: Viewer, *, keys: bool) -> None:
     instant = timeline.locator("time").first
     expect(instant).to_contain_text("00:30:00.500 BST")
     expect(instant).to_have_attribute("datetime", "2025-07-06T23:30:00.500Z")
+
+    press = activate(page, viewer, keys)
+    press(timeline.get_by_text("Timeline as a table", exact=True))
+    events = timeline.get_by_role("table", name="Timeline events")
+    expect(events.get_by_role("columnheader", name="Start (London)", exact=True)).to_be_visible()
+    expect(events.get_by_role("cell").first).to_contain_text("00:30:00.500 BST")
+    controls = timeline.get_by_role("group", name="Export timeline events")
+    expected = {
+        "start": "2025-07-06T23:30:00.500Z",
+        "freq_hz": 450_000_000,
+        "slot": None,
+        "activity": "Call",
+        "seconds": None,
+    }
+    for kind in ("JSON", "CSV"):
+        content = download(
+            page,
+            press,
+            controls.get_by_role("button", name=f"Export {kind}"),
+            f"trunked-timeline-events.{kind.lower()}",
+        )
+        if kind == "JSON":
+            assert json.loads(content) == [expected]
+        else:
+            records = csv.DictReader(StringIO(content))
+            assert records.fieldnames == list(expected)
+            assert list(records) == [
+                {key: "" if value is None else str(value) for key, value in expected.items()}
+            ]
+
     pointer = _slice(page)
     expect(pointer).to_contain_text("00:30:00 BST · 2025-07-06T23:30:00.000Z")
 

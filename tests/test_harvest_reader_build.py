@@ -77,6 +77,13 @@ def test_reader_input_selection(tmp_path, monkeypatch, capsys):
         ("viewer/layout.toml", set()),
         ("web/app.py", set()),
         ("live/service.py", set()),
+        (
+            "harvest/broadcast.py",
+            {"broadcast-fm", "metadata-dab", "metadata-gsm", "metadata-rds", "metadata-wfm"},
+        ),
+        # The OFDM module imports dab_fic when the weak-mode module loads.
+        ("dab_fic.py", {"metadata-dab", "ft4", "freedv-rade", "js8"}),
+        ("listen_gsm_broadcast.py", {"metadata-gsm"}),
         ("harvest/mobile.py", {"metadata-lte", "metadata-nr"}),
         ("station_search.py", {"metadata-lte"}),
         ("nr_search.py", {"metadata-nr"}),

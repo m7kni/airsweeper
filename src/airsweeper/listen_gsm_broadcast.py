@@ -3,17 +3,20 @@
 3GPP TS 45.002 (bursts and BCCH schedule), 45.004 (differential GMSK),
 45.003 (SCH and BCCH channel coding), 44.018 (synchronisation information
 and System Information Type 3) and 24.008 (location area identification).
-Only exact codewords count. There is no acquisition or error correction.
+Only exact codewords count. The wide-channel reader requires both SCH and SI3.
 """
 
 from __future__ import annotations
 
+from itertools import pairwise
+from math import gcd
 from typing import TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy import signal
 
-from airsweeper.detectors.cellular import SYNC, TRAINING
+from airsweeper.detectors.cellular import BIT_HZ, FRAME_S, SYNC, TONE_HZ, TRAINING, find_tones
 
 type _Bits = NDArray[np.uint8]
 type _IQ = NDArray[np.complex64]
@@ -28,6 +31,20 @@ class Broadcast(TypedDict, total=False):
     mnc: str
     lac: int
     cell_id: int
+    arfcn: int
+
+
+def downlink_arfcn(carrier_hz: float) -> int | None:
+    """GSM 900, extended railway GSM and DCS 1800 downlink raster (TS 45.005)."""
+    for base, first, last in (
+        (918_200_000, 940, 1023),
+        (935_000_000, 0, 124),
+        (1_805_200_000, 512, 885),
+    ):
+        step = round((carrier_hz - base) / 200_000)
+        if first <= first + step <= last and abs(carrier_hz - base - step * 200_000) < 75_000:
+            return first + step
+    return None
 
 
 def _burst(iq: _IQ, frame: int, training: str) -> _Bits | None:
@@ -129,3 +146,63 @@ def read_gsm_broadcast(iq: _IQ, *, public_fields: bool = False) -> Broadcast | N
         if t3 == 1 and (frame // 51) % 8 in (2, 6):
             result.update(_si3(iq, first >> 2))
     return result
+
+
+_SAMPLES_HZ = 4 * BIT_HZ
+_BCCH_SAMPLES = 20592
+_TRAINING_DIFF = np.array([a != b for a, b in pairwise(SYNC)])
+
+
+def _aligned_si3(iq: _IQ, around: int) -> tuple[int, Broadcast] | None:
+    # Tone centres are estimates. Test only alignments whose long training
+    # sequence has the right differential signs before attempting codewords.
+    begin = max(0, around - 220)
+    end = min(iq.size - _BCCH_SAMPLES + 1, around + 221)
+    if begin >= end:
+        return None
+    turns = (iq[2:] * iq[:-2].conj()).imag
+    at = np.arange(begin, end)[:, None] + 4 * np.arange(43, 106)
+    matches = np.all((turns[at] < 0) == _TRAINING_DIFF, axis=1)
+    for start in np.flatnonzero(matches) + begin:
+        fields = read_gsm_broadcast(iq[start : start + _BCCH_SAMPLES], public_fields=True)
+        if fields and "cell_id" in fields:
+            return int(start), fields
+    return None
+
+
+def search_gsm_broadcast(iq: _IQ, rate: int, centre_hz: float) -> tuple[float, Broadcast] | None:
+    """Find FCCH, correct its carrier offset, and return only a checked BCCH SI3.
+
+    Call on a contiguous GSM passband, with both sides of the expected carrier.
+    Delay is the SCH onset on the supplied sample clock. No traffic slots or
+    common-channel messages are parsed.
+    """
+    samples = iq[: 2 * rate]
+    if rate < 240_000 or samples.size < rate // 40 or not np.isfinite(samples).all():
+        return None
+    if (tones := find_tones(samples, rate)) is None:
+        return None
+    offset = tones.hz - TONE_HZ
+    arfcn = downlink_arfcn(centre_hz + offset)
+    if arfcn is None or abs(offset) + 100_000 > rate / 2:
+        return None
+    # Work on a short burst train at a time, while retaining the exact GSM
+    # 4x symbol clock and the phase estimated from the FCCH.
+    divisor = gcd(13_000_000, 12 * rate)
+    up, down = 13_000_000 // divisor, 12 * rate // divisor
+    if max(up, down) > 10_000:
+        return None  # arbitrary recording rates use the harvest channel bank first
+    for tone in tones.times:
+        expected = tone + FRAME_S - 74 / BIT_HZ
+        first = max(0, round((expected - 0.0006) * rate))
+        stop = min(samples.size, round((expected + _BCCH_SAMPLES / _SAMPLES_HZ + 0.0006) * rate))
+        if stop <= first:
+            continue
+        cut = samples[first:stop] * np.exp(-2j * np.pi * offset / rate * np.arange(stop - first))
+        aligned = signal.resample_poly(cut.astype(np.complex64), up, down)
+        around = round((expected - first / rate) * _SAMPLES_HZ)
+        if result := _aligned_si3(aligned, around):
+            start, fields = result
+            fields["arfcn"] = arfcn
+            return first / rate + start / _SAMPLES_HZ, fields
+    return None

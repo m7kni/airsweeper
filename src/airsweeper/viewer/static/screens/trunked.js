@@ -8,6 +8,7 @@ import { systemName } from "../core/names.js";
 import { anchor, badge, button, facts, field, note, tabs } from "../core/parts.js";
 import { table } from "../core/rows.js";
 import { message, region } from "../core/states.js";
+import { tableExport } from "../core/table_export.js";
 import { full } from "../core/time.js";
 import { version, watchChanges } from "../core/events.js";
 import { times } from "./search.js";
@@ -137,26 +138,32 @@ function controls(filters, apply, signal) {
 
 function overview(data, href, sort) {
   const metric = sort.endsWith("calls") ? "calls" : "events";
+  const unit = metric === "calls" ? "calls" : "items";
   const ranked = sort.endsWith("last") ? "Talkgroups and channels ranked by last heard; bars show total items."
     : sort === "-events" ? "" : `Ranked by ${metric === "calls" ? "voice calls" : "total items"}.`;
-  const chart = (label, rows) => h("section", { class: "card" }, h("h2", {}, label), bars({ label, rows }));
+  const chart = (label, rows, filename, exported, scope) => h("section", { class: "card" }, h("h2", {}, label),
+    bars({ label, rows, unit, tableTools: tableExport(filename, exported, { label: `Export ${label}`, scope }) }));
   const tile = (label, number, url) => h(url ? "a" : "div", { class: "tile", href: url }, h("span", {}, label), h("b", {}, count(number)));
   return [h("div", { class: "tiles" }, tile("Systems", data.systems),
     tile("Channels", data.channels.total, href("channels")), tile("Talkgroups", data.groups.total, href("groups")),
     tile("Radios", data.handsets.total, href("handsets")), tile("Frames", data.frames, href("frames"))),
   ranked && h("p", { class: "quiet" }, ranked),
   h("div", { class: "two" }, chart(sort === "-events" ? "Busiest talkgroups" : "Ranked talkgroups", data.groups.rows.map((row) => ({ label: called(row.who),
-    value: { value: row[metric], href: href("groups", { group: row.who.id }) } }))),
+    value: { value: row[metric], href: href("groups", { group: row.who.id }) } })),
+  "trunked-overview-talkgroups", data.groups.rows.map((row) => ({ [metric]: row[metric] })), "Ranked counts shown here, without identities"),
   chart(sort === "-events" ? "Busiest channels" : "Ranked channels", data.channels.rows.map((row) => ({ label: `${channelLabel(row.freq_hz)} · ${row.system}`,
-    value: { value: row[metric], href: href("frames", { freq: row.freq_hz, system: row.system }) } }))))];
+    value: { value: row[metric], href: href("frames", { freq: row.freq_hz, system: row.system }) } })),
+  "trunked-overview-channels", data.channels.rows.map((row) => ({ freq_hz: row.freq_hz, system: row.system, [metric]: row[metric] })), "Ranked channels shown here"))];
 }
+
+const showsClearCalls = (rows) => rows[0]?.clear_calls != null;
 
 function channels(rows, href) {
   return table({ label: "Trunked channels", rows, columns: [
     col("Channel", (x) => channelLabel(x.freq_hz), true), col("System", (x) => x.system),
     col("Calls", (x) => count(x.calls), true), col("Control and other frames", (x) => count(x.frames), true),
     col("Items", (x) => count(x.events), true), ...heard,
-    ...(rows[0]?.clear_calls == null ? [] : [col("Unencrypted calls", (x) => count(x.clear_calls), true)]),
+    ...(showsClearCalls(rows) ? [col("Unencrypted calls", (x) => count(x.clear_calls), true)] : []),
     col("", (x) => anchor("Frames", href("frames", { freq: x.freq_hz, system: x.system }), { cls: "" })),
   ] });
 }
@@ -269,6 +276,27 @@ function sortOptions(selected) {
   });
 }
 
+// Only export displayed measurement and count columns, not party labels, IDs or links.
+const RANK_EXPORTS = {
+  channels: ({ freq_hz, system, calls, frames, events, first, last, clear_calls }, clear) => ({
+    freq_hz, system, calls, frames, events, first_heard_at: first, last_heard_at: last, ...(clear && { clear_calls }),
+  }),
+  pairs: ({ kind, first, last, events }) => ({ type: activityName(kind), first_heard_at: first, last_heard_at: last, events }),
+  handsets: ({ events, calls, clear_calls, first, last }) => ({ events, calls, clear_calls, first_heard_at: first, last_heard_at: last }),
+  affiliations: ({ last }) => ({ last_heard_at: last }),
+};
+
+function rankExport(selected, rows, short) {
+  const project = RANK_EXPORTS[selected];
+  if (!project) return null;
+  const label = TABS.find(([tab]) => tab === selected)[1];
+  const range = short ? `Only the ${count(rows.length)} ranked rows shown here` : "Rows shown in this section";
+  const clear = showsClearCalls(rows);
+  return tableExport(`trunked-${selected}`, rows.map((row) => project(row, clear)), {
+    label: `Export ${label}`, scope: selected === "channels" ? range : `${range}, without identities`,
+  });
+}
+
 function ranking(ctx, selected, href, filters) {
   let after;
   let marker = ctx.range.marker;
@@ -317,7 +345,8 @@ function ranking(ctx, selected, href, filters) {
       return [scope, h("div", { class: "controls trunk-rank" }, h("b", {}, total), controls(),
         (short || all) && (partial ? button(toggle, () => move(after, data.marker, short), { cls: "small" })
           : anchor(toggle, href(selected, {}, { sort, all: short }), { cls: "btn small" }))), RANKINGS[selected](data.rows, href, ctx.who, ctx,
-            { ...filters, ...ctx.range, marker: data.marker, before: after || ctx.range.before, through: data.after || ctx.range.through })];
+            { ...filters, ...ctx.range, marker: data.marker, before: after || ctx.range.before, through: data.after || ctx.range.through }),
+        rankExport(selected, data.rows, short)];
     },
   });
   return part;
@@ -341,6 +370,17 @@ function itemTable(rows, frames, ctx) {
           seconds(x.seconds), x.snippet && h("div", {}, x.snippet))),
       col("Signal", (x) => anchor("Workbench", link("workbench", { filters: { recording: x.recording, key: x.key } }), { cls: "" })),
     ] });
+}
+
+function activityRow(row, frames) {
+  return {
+    heard_at: row.t, system: row.system,
+    ...(frames ? { frame_type: row.frame_type || "Unspecified" } : { activity: activityName(row.activity) }),
+    encrypted: Boolean(row.encrypted), freq_hz: row.freq_hz, slot: row.slot ?? null,
+    grant_channel: row.activity === "grant" ? row.grant_channel ?? null : null,
+    grant_slot: row.activity === "grant" ? row.grant_slot ?? null : null,
+    ...(!frames && { seconds: row.kind === "call" ? row.seconds ?? null : null }),
+  };
 }
 
 function activity(view, ctx, selected, href, filters) {
@@ -373,6 +413,12 @@ function activity(view, ctx, selected, href, filters) {
         : selected === "scanner" ? scanner({ ...query, marker }, ctx.signal) : null;
       incident?.append(page.items, page.after);
       const list = itemTable(page.items, frames, ctx);
+      const exported = page.items.map((row) => activityRow(row, frames));
+      const label = frames ? "frames" : "activity timeline";
+      const exportLoaded = () => tableExport(frames ? "trunked-frames" : "trunked-activity", exported, {
+        label: `Export ${label}`, scope: "Loaded rows only. Identities and message text are not included.",
+      });
+      const tools = h("div", {}, exportLoaded());
       let after = page.after;
       let length = page.items.length;
       let timer;
@@ -459,6 +505,9 @@ function activity(view, ctx, selected, href, filters) {
           const rows = itemTable(found.items, frames, ctx).querySelector("tbody");
           const first = rows.querySelector("button[data-open]");
           tbody.append(...rows.children);
+          const wasEmpty = !exported.length;
+          exported.push(...found.items.map((row) => activityRow(row, frames)));
+          if (wasEmpty && exported.length) tools.append(exportLoaded());
           incident?.append(found.items, found.after);
           length += found.items.length;
           after = found.after;
@@ -483,7 +532,8 @@ function activity(view, ctx, selected, href, filters) {
       if (after && !length) finished.textContent = `No matches yet. Searched back to ${full(page.searched_back_to)}.`;
       countRows();
       return [ctx.section && note("Showing the selected section only. ", button("Search the whole period", ctx.reload, { cls: "small" })),
-        summary, news, incident?.node, length || after ? list : message("empty", { title: frames ? "No frames matched" : "No activity matched", text: "Widen the date range or remove a filter." }),
+        summary, news, incident?.node, tools,
+        length || after ? list : message("empty", { title: frames ? "No frames matched" : "No activity matched", text: "Widen the date range or remove a filter." }),
         h("div", { class: "trunk-page" }, more, finished), failure];
     },
   });

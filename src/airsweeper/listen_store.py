@@ -1046,6 +1046,7 @@ POSITION_CHECKS = {
     "dsc-vhf": "ITU-R M.493 symbol checks and ECC",
     "dsc-mf": "ITU-R M.493 symbol checks and ECC",
     "acars": "ARINC 618 odd parity and CRC-16/KERMIT",
+    "ais": "HDLC CRC-16 FCS",
     "rs41": "block CRC",
     "dfm": "Hamming",
     "m10": "Meteomodem checksum",

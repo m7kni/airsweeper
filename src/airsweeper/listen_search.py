@@ -135,13 +135,40 @@ def _broadcast_check(protocol, fields):
     if fields.get("metadata_only") is not True or "partial_decode" in fields:
         return None
     reader = fields.get("decoder")
-    if (
-        protocol == "rds"
-        and reader == "broadcast-fm"
-        and fields.get("passed") is True
-        and fields.get("check") == "RDS block checks and offset sequence"
-    ):
-        return fields["check"]
+    classification = fields.get("classification")
+    if fields.get("passed") is True:
+        check = fields.get("check")
+        if protocol == "rds" and check == "RDS block checks and offset sequence":
+            if reader == "broadcast-fm" and classification is None:
+                return check  # older retained harvest output
+            blocks = fields.get("blocks")
+            if (
+                reader in ("metadata-rds", "metadata-wfm")
+                and classification == "checked"
+                and isinstance(fields.get("pi"), str)
+                and type(blocks) is int
+                and blocks >= 5
+            ):
+                return check
+        if classification == "checked":
+            blocks = fields.get("fic_blocks")
+            if (
+                protocol == "dab"
+                and reader == "metadata-dab"
+                and check == "DAB FIB CRC"
+                and type(blocks) is int
+                and blocks >= 2
+                and type(fields.get("eid")) is int
+            ):
+                return check
+            if (
+                protocol == "gsm"
+                and reader == "metadata-gsm"
+                and check == "GSM SCH parity and SI3 Fire code"
+                and all(type(fields.get(k)) is int for k in ("bsic", "lac", "cell_id", "arfcn"))
+                and all(isinstance(fields.get(k), str) for k in ("mcc", "mnc"))
+            ):
+                return check
     facts = fields.get("facts")
     if not isinstance(facts, dict):
         return None
