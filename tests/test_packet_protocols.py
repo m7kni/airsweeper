@@ -10,7 +10,7 @@ from airsweeper import cli, listen_devices, listen_readers, telemetry
 from airsweeper.harvest import decode
 from airsweeper.packet_protocols import PacketProtocol, registration
 from airsweeper.viewer import fields
-from airsweeper.viewer.api import devices
+from airsweeper.viewer.api import packets
 from tests import test_telemetry
 
 receiver = test_telemetry.receiver
@@ -35,7 +35,7 @@ def test_ax25_registration_matches_existing_entry_points(capsys):
     assert mode in pilot.decoder_labels
     assert telemetry._decoder(mode, telemetry._DECODERS) == mode
     assert pilot.named_fields[mode] == fields.NAMED[mode]
-    assert mode in pilot.ax25_modes and mode in devices._AX25 and mode in devices._PACKET_TYPES
+    assert mode in pilot.ax25_modes and mode in packets._AX25 and mode in packets._TYPES
 
 
 def test_discovery_advertises_only_available_declarations():
@@ -72,7 +72,7 @@ packets.PROTOCOLS += (
 from airsweeper import cli, diagnostics, listen_devices, listen_readers, telemetry
 from airsweeper.harvest import decode
 from airsweeper.viewer import fields
-from airsweeper.viewer.api import devices
+from airsweeper.viewer.api import packets as viewer_packets
 
 assert listen_devices.DEVICES['example'] == ('packet', 48000)
 assert 'absent' not in listen_devices.DEVICES
@@ -82,7 +82,7 @@ assert 'packet-example' in decode.EXTRA
 assert decode.reader_version('packet-example') == listen_readers.reader('example').VERSION
 assert 'packet-absent' not in decode.EXTRA
 assert fields.NAMED['example'] == ('speed',)
-assert 'example' in devices._AX25 and 'example' in devices._PACKET_TYPES
+assert 'example' in viewer_packets._AX25 and 'example' in viewer_packets._TYPES
 assert diagnostics.init('listen')
 job = telemetry.start()
 job.stage('decode', 0.1, 'example')
