@@ -50,13 +50,24 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
         else:
             target.click()
 
+    scopes = page.get_by_role("group", name="Search scope")
+
     def scope(name: str) -> Locator:
-        return page.get_by_role("group", name="Search scope").get_by_role(
-            "button", name=name, exact=True
-        )
+        return scopes.get_by_role("button", name=name, exact=True)
 
     def choose(name: str, expected: list[str]) -> None:
-        activate(scope(name))
+        target = scope(name)
+        if keyboard_only:
+            reach(scopes.locator('button[tabindex="0"]'))
+            page.keyboard.press("Home")
+            for _ in range(scopes.get_by_role("button").count()):
+                if target.evaluate("node => node === document.activeElement"):
+                    break
+                page.keyboard.press("ArrowRight")
+            expect(target).to_be_focused()
+            page.keyboard.press("Enter")
+        else:
+            activate(target)
         expect(scope(name)).to_have_attribute("aria-pressed", "true")
         matches(page, expected)
 
@@ -203,10 +214,15 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     matches(page, stored(viewer, "e.kind IN ('message','frame') AND p.name='aprs'"))
 
     visit(page, viewer)
-    band = page.get_by_role("button", name="Example search band", exact=True)
-    activate(band, "Space")
+    band = page.get_by_role("combobox", name="Band preset", exact=True)
+    expect(band.get_by_role("option", name="Example search band", exact=True)).to_be_attached()
+    if keyboard_only:
+        reach(band)
+        page.keyboard.press("ArrowDown")
+    else:
+        band.select_option(label="Example search band")
     expect(page).to_have_url(re.compile(r"[?&]freq=149999000\.\.150000001(?:&|$)"))
-    expect(band).to_have_attribute("aria-pressed", "true")
+    expect(band).to_have_value("149999000..150000001")
     matches(
         page, stored(viewer, "e.kind<>'frame' AND e.freq_hz>=149999000 AND e.freq_hz<150000001")
     )

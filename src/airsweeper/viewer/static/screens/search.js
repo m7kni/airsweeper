@@ -54,6 +54,25 @@ function scopeFilters(filters, scope) {
   return { ...next, routine: ["yes"] };
 }
 
+function scopes(filters, open) {
+  const active = scopeOf(filters);
+  const buttons = SCOPES.map(([scope, label]) =>
+    button(label, () => open((now) => scopeFilters(now, scope), false, true), { pressed: scope === active }));
+  const tabStop = (index) => buttons.forEach((control, i) => { control.tabIndex = index === i ? 0 : -1; });
+  tabStop(Math.max(0, SCOPES.findIndex(([scope]) => scope === active)));
+  return h("div", { class: "acts search-scopes", role: "group", "aria-label": "Search scope",
+    "aria-description": "Use Left and Right to move and Enter or Space to choose.", on: {
+      focusin: ({ target }) => tabStop(buttons.indexOf(target)),
+      keydown(event) {
+        const at = buttons.indexOf(event.target);
+        const next = { __proto__: null, ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: buttons.length - 1 }[event.key];
+        if (at < 0 || next === undefined || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+        event.preventDefault();
+        buttons[(next + buttons.length) % buttons.length].focus();
+      },
+    } }, buttons);
+}
+
 function yesterdayEvening() {
   const midnight = day(dateOf(Date.now()))[0];
   return { from: stamp(moment(`${dateOf(midnight - 1)}T18:00`)), to: stamp(midnight) };
@@ -163,14 +182,15 @@ function strength(filters, open) {
 let reference;
 
 function bandPresets(value, open) {
-  const target = h("div");
+  const target = h("div", { class: "band-presets" });
   const draw = (bands) => {
-    const group = (items) => h("div", { class: "acts" }, items.map(([label, range]) =>
-      button(label, () => open((now) => ({ ...now, freq: String(now.freq ?? "") === range ? "" : range })),
-        { cls: "small pill", pressed: range === value })));
-    redraw(() => target.replaceChildren(bands.length ? h("div", { role: "group", "aria-label": "Band presets" },
-      group(bands.slice(0, SHOWN)),
-      bands.length > SHOWN && h("details", {}, h("summary", { class: "small" }, "More bands"), group(bands.slice(SHOWN)))) : ""));
+    if (!bands.length) return;
+    const names = new Map();
+    for (const [name] of bands) names.set(name, 1 + (names.get(name) || 0));
+    const options = bands.map(([label, range]) => [range, names.get(label) === 1 ? label :
+      `${label} (${range.split("..").map((hz) => Number(hz) / 1e6).join(" to ")} MHz)`]);
+    redraw(() => target.replaceChildren(field("Band preset", { id: "f-band-preset", value,
+      options: [["", "No band preset"], ...options], on: { change: ({ target }) => open((now) => ({ ...now, freq: target.value })) } })));
   };
   async function load() {
     try {
@@ -180,10 +200,7 @@ function bandPresets(value, open) {
         reference = undefined;
         throw error;
       });
-      const bands = await reference;
-      // Keep the current band in view even if it is normally under More.
-      const selected = bands.findIndex(([, range]) => range === value);
-      draw(selected < SHOWN ? bands : [bands[selected], ...bands.filter((_, i) => i !== selected)]);
+      draw(await reference);
     } catch {
       redraw(() => target.replaceChildren(h("p", { class: "quiet small" }, "Band presets did not load. ", button("Load bands", load, { cls: "link" }))));
     }
@@ -414,7 +431,7 @@ function render(view, ctx) {
     },
   });
   grouped?.watch(list.node);
-  const section = h("section", { "aria-label": "Results" }, warning,
+  const section = h("section", { class: "search-results", "aria-label": "Results" }, warning,
     grouped && h("p", { class: "quiet small" }, "Only loaded items are grouped. Groups follow their first result in the chosen sort order."), list.node);
   section.classList.toggle("compact", Boolean(settings.compact));
   const density = check("Compact rows", { checked: settings.compact, on: { change({ target }) {
@@ -496,10 +513,10 @@ function render(view, ctx) {
   }, { signal: ctx.signal });
   view.append(...ctx.head(undefined, h("div", { class: "acts" }, anchor("Create alert", link("alerts", { tab: "new", filters: shownFilters }), { icon: "bell" }),
     button("Saved views", savedViews), button("Save this search", () => saveSearch({ ...ctx.address, filters: shownFilters }), { icon: "plus" }))),
-    h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search"), box, h("button", { class: "btn main" }, "Search")),
+    h("form", { class: "sbox search-query", role: "search", on: { submit } },
+      h("div", { class: "search-entry" }, h("label", { class: "sr", for: "q" }, "Search"), box, h("button", { class: "btn main" }, "Search")),
+      scopes(shownFilters, open)),
     problem,
-    h("div", { class: "acts search-scopes", role: "group", "aria-label": "Search scope" }, SCOPES.map(([scope, label]) =>
-      button(label, () => open((now) => scopeFilters(now, scope), false, true), { pressed: scope === scopeOf(shownFilters) }))),
     h("div", { class: "sbar" },
       choice("How to match", [["exact", "Exact"], ["fuzzy", "Fuzzy"], ["meaning", "Meaning"]], mode, (value) => open((now) => ({ ...now, mode: value === "exact" ? "" : value, hybrid: value === "meaning" ? now.hybrid : "" }))),
       order, grouping, density,
