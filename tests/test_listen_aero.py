@@ -407,6 +407,38 @@ else:
     assert finals["TEST2B"]["arinc622"] == envelope_b
 
 
+def test_aero_acars_blocks_reassemble_before_application_decode(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    text = "TEST.ADS.TEST01"
+    first_text, second_text = "TEST.", "ADS.TEST01"
+    units = _user_data_units(_acars_payload(first_text, block="A", more=True)) + _user_data_units(
+        _acars_payload(second_text, block="B", more=False), q_no=1, ref_no=3
+    )
+    (tmp_path / "units.frm").write_bytes(b"".join(units))
+    adsc = {"err": False, "tags": [{"basic_report": {"lat": -0.5, "lon": 0.25, "alt": 400}}]}
+    envelope = {
+        "msg_type": "adsc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "adsc": adsc,
+    }
+    _install_helper(tmp_path, "B6", text, {"arinc622": envelope})
+    rows = list(listen_aero.parse_output(tmp_path))
+    assert [row["frame_hex"] for row in rows] == [unit.hex() for unit in units]
+    finals = [row for row in rows if "registration" in row]
+    assert len(finals) == 2
+    assert finals[0]["block_id"] == "A" and finals[0]["more"] is True
+    assert finals[0]["text"] == first_text
+    assert finals[1]["block_id"] == "B" and finals[1]["more"] is False
+    assert finals[1]["text"] == text
+    assert finals[1]["application"] == "adsc"
+    assert finals[1]["arinc622"] == envelope
+    assert finals[1]["latitude"] == -0.5 and finals[1]["longitude"] == 0.25
+    assert finals[1]["altitude_m"] == pytest.approx(121.92)
+    assert finals[1]["position_format"] == "aero"
+
+
 def test_aero_unmatched_ssu_does_not_invalidate_weather_message(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     text = "INVENTED WEATHER REPORT WITH MANY WORDS"
