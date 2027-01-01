@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from urllib.parse import parse_qs
 
 from playwright.sync_api import Locator, Page, expect
@@ -29,7 +30,6 @@ def _fixture(viewer: Viewer) -> None:
             VALUES(%s,%s,'EX-Receiver-1',%s,%s,150000000,2400000)""",
             (uid, f"/invented/control-{uid}", f"2025-10-26T{clock}Z", seconds),
         )
-    prepare(viewer)
     pg.execute(leases.SCHEMA, prepare=False)
     pg.execute("""CREATE TABLE harvest_source(source text PRIMARY KEY,
         recording_id int UNIQUE NOT NULL REFERENCES recording ON DELETE CASCADE,
@@ -38,6 +38,7 @@ def _fixture(viewer: Viewer) -> None:
     _job(viewer, 2, "done", "evening", digest="'example'", loaded="now()")
     pg.execute("UPDATE harvest_job SET attempt=12 WHERE ordinal=1")
     pg.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA radio TO {servers.READER}")
+    prepare(viewer)
     pg.execute(
         """WITH s AS (INSERT INTO viewer_derived.clip_set
             (recording,plan,ordinal,attempt,published,state) VALUES (%s,'example',1,1,true,'available')
@@ -102,18 +103,22 @@ def _exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     expect(rows).to_have_count(2)
     if keyboard_only:
         expect(sort_length).to_be_focused()
-    expect(page.get_by_text("loaded recordings", exact=False).first).to_be_visible()
+    expect(page.get_by_text("Sort and filter loaded recordings", exact=False)).to_be_visible()
+    reset = page.get_by_role("button", name="All loaded recordings")
+    spectrum = page.get_by_role("button", name="Has spectrum")
+    activate(spectrum)
+    expect(rows).to_have_count(0)
     activate(page.get_by_role("button", name="Show more"))
+    expect(spectrum).to_have_attribute("aria-pressed", "true")
+    expect(rows).to_have_count(1)
+    expect(recording(rows.first, EARLIER)).to_be_visible()
+    expect(rows.first).to_contain_text("1,234 B catalogued")
+    activate(reset)
     expect(recording(rows.first, EARLIER)).to_be_visible()
     expect(rows).to_have_count(4)
     activate(sort_length)
     expect(length).to_have_attribute("aria-sort", "descending")
     expect(recording(rows.first, FIRST)).to_be_visible()
-    reset = page.get_by_role("button", name="All loaded recordings")
-    activate(page.get_by_role("button", name="Has spectrum"))
-    expect(rows).to_have_count(1)
-    expect(recording(rows.first, EARLIER)).to_be_visible()
-    expect(rows.first).to_contain_text("1,234 B catalogued")
     activate(page.get_by_role("button", name="Has failures"))
     expect(rows).to_have_count(0)
     expect(page.get_by_role("button", name="Show more")).to_be_hidden()
@@ -130,7 +135,9 @@ def _exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     page.goto(viewer.url + "#/recordings?from=2025-10-25T17:00Z&to=2025-10-26T11:00Z")
     gaps = page.get_by_text("gaps and overlaps as a table")
     activate(gaps)
-    expect(page.get_by_role("table", name="Gaps and overlaps")).to_contain_text("Not recorded")
+    expect(page.get_by_role("table", name="Gaps and overlaps")).to_contain_text(
+        "Planned, not loaded yet"
+    )
     activate(page.get_by_role("button", name="Has failures"))
     expect(rows).to_have_count(1)
     expect(rows.first).to_contain_text("Decoder failed")
@@ -183,7 +190,9 @@ def _exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     query = parse_qs(page.url.split("?", 1)[1])
     assert query["kind"] == ["message", "call"]
     assert query["from"] == [label[:16].replace(" ", "T") + ":00Z"]
-    assert query["to"] != query["from"]
+    assert datetime.fromisoformat(query["to"][0]) - datetime.fromisoformat(
+        query["from"][0]
+    ) == timedelta(hours=1)
 
 
 def check(page: Page, viewer: Viewer) -> None:
