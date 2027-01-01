@@ -139,6 +139,34 @@ def _wp_frame(control, fields, *, corrupt=False):
     return iq * np.exp(2j * np.pi * 55_000 / 4_000_000 * np.arange(iq.size)), frame
 
 
+def _aps_ccm_encrypt(key, nonce, aad, plain, mic_len=4):
+    from airsweeper.lora_body import _aes128_encrypt_block as aes_block
+
+    padded = plain + bytes(-len(plain) % 16)
+    ct = bytearray()
+    for index, offset in enumerate(range(0, len(padded), 16), 1):
+        stream = aes_block(key, bytes([1]) + nonce + index.to_bytes(2, "big"))
+        ct.extend(a ^ b for a, b in zip(padded[offset : offset + 16], stream, strict=True))
+    ct = bytes(ct[: len(plain)])
+    if not mic_len:
+        return ct
+    s0 = aes_block(key, bytes([1]) + nonce + bytes(2))
+    flags = 0x40 | (((mic_len - 2) // 2) << 3) | 1
+    x = aes_block(key, bytes([flags]) + nonce + len(plain).to_bytes(2, "big"))
+
+    def mac(block):
+        nonlocal x
+        x = aes_block(key, bytes(a ^ b for a, b in zip(x, block, strict=True)))
+
+    auth = len(aad).to_bytes(2, "big") + aad
+    auth += bytes(-len(auth) % 16)
+    for offset in range(0, len(auth), 16):
+        mac(auth[offset : offset + 16])
+    for offset in range(0, len(padded), 16):
+        mac(padded[offset : offset + 16])
+    return ct + bytes(a ^ b for a, b in zip(x[:mic_len], s0[:mic_len], strict=True))
+
+
 @pytest.mark.parametrize("mode", [2, 3])
 def test_802154_public_beacon(mode):
     read = import_module("airsweeper.listen_802154").read
@@ -589,7 +617,6 @@ def test_802154_mic_only_frame_hex_beacon_wisun_and_zigbee_aps(tmp_path):
     from contextlib import closing
 
     from airsweeper import listen_802154, listen_store, listen_sun
-    from airsweeper.lora_body import _aes128_encrypt_block as aes_block
 
     # MIC-only MAC security (level 1) keeps clear payload and frame_hex; level 5 does not.
     fields = (
@@ -694,29 +721,6 @@ def test_802154_mic_only_frame_hex_beacon_wisun_and_zigbee_aps(tmp_path):
     # Zigbee NWK header and default-key APS Transport-Key decryption.
     default_key = bytes.fromhex("5a6967426565416c6c69616e63653039")
 
-    def ccm_encrypt(key, nonce, aad, plain, mic_len=4):
-        s0 = aes_block(key, bytes([1]) + nonce + bytes(2))
-        padded = plain + bytes(-len(plain) % 16)
-        ct = bytearray()
-        for index, offset in enumerate(range(0, len(padded), 16), 1):
-            stream = aes_block(key, bytes([1]) + nonce + index.to_bytes(2, "big"))
-            ct.extend(a ^ b for a, b in zip(padded[offset : offset + 16], stream, strict=True))
-        ct = bytes(ct[: len(plain)])
-        flags = 0x40 | (((mic_len - 2) // 2) << 3) | 1
-        x = aes_block(key, bytes([flags]) + nonce + len(plain).to_bytes(2, "big"))
-
-        def mac(block):
-            nonlocal x
-            x = aes_block(key, bytes(a ^ b for a, b in zip(x, block, strict=True)))
-
-        auth = len(aad).to_bytes(2, "big") + aad
-        auth += bytes(-len(auth) % 16)
-        for offset in range(0, len(auth), 16):
-            mac(auth[offset : offset + 16])
-        for offset in range(0, len(padded), 16):
-            mac(padded[offset : offset + 16])
-        return ct + bytes(a ^ b for a, b in zip(x[:mic_len], s0[:mic_len], strict=True))
-
     plain = (
         bytes([5, 1]) + bytes(range(16)) + bytes([9]) + bytes(range(16, 24)) + bytes(range(24, 32))
     )
@@ -726,7 +730,7 @@ def test_802154_mic_only_frame_hex_beacon_wisun_and_zigbee_aps(tmp_path):
     aps_counter = 7
     aad = bytes([0x21, aps_counter, sec_ctrl]) + counter.to_bytes(4, "little") + src64
     nonce = src64 + counter.to_bytes(4, "little") + bytes([sec_ctrl])
-    encrypted = ccm_encrypt(default_key, nonce, aad, plain)
+    encrypted = _aps_ccm_encrypt(default_key, nonce, aad, plain)
     aps = bytes([0x21, aps_counter]) + aad[2:] + encrypted
     nwk = (
         (0x0008).to_bytes(2, "little")
@@ -751,7 +755,7 @@ def test_802154_mic_only_frame_hex_beacon_wisun_and_zigbee_aps(tmp_path):
 
     # Unknown APS key: header kept, ciphertext and frame_hex withheld.
     wrong_key = bytes.fromhex("00112233445566778899aabbccddeeff")
-    bad_enc = ccm_encrypt(wrong_key, nonce, aad, plain)
+    bad_enc = _aps_ccm_encrypt(wrong_key, nonce, aad, plain)
     bad_aps = bytes([0x21, aps_counter]) + aad[2:] + bad_enc
     bad_nwk = nwk[:8] + bad_aps
     bad_frame = (0xA801).to_bytes(2, "little") + b"\x37\x34\x12\x78\x56\xcd\xab\x34\x12" + bad_nwk
@@ -782,6 +786,87 @@ def test_802154_mic_only_frame_hex_beacon_wisun_and_zigbee_aps(tmp_path):
         listen_store.write(db, run_id, tmp_path, stored_rows, recording)
     with closing(sqlite3.connect(db_path)) as db:
         assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 3
+
+
+def test_802154_zigbee_aps_level4_requires_validated_plaintext(tmp_path):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper import listen_802154, listen_store
+
+    default_key = bytes.fromhex("5a6967426565416c6c69616e63653039")
+    wrong_key = bytes.fromhex("00112233445566778899aabbccddeeff")
+    src64 = bytes.fromhex("0102030405060708")
+    counter = 0x11223344
+    aps_counter = 7
+    plain = (
+        bytes([5, 1]) + bytes(range(16)) + bytes([9]) + bytes(range(16, 24)) + bytes(range(24, 32))
+    )
+    sec_ctrl = 0x24  # APS security level 4 encrypts without a MIC.
+
+    def frame_for(aps: bytes):
+        nwk = (
+            (0x0008).to_bytes(2, "little")
+            + (0x0000).to_bytes(2, "little")
+            + (0x1234).to_bytes(2, "little")
+            + bytes([1, 2])
+            + aps
+        )
+        return _wp_frame(0xA801, b"\x37\x34\x12\x78\x56\xcd\xab\x34\x12" + nwk)
+
+    def aps_for(prefix: bytes, key: bytes, payload: bytes) -> bytes:
+        aad = prefix + bytes([sec_ctrl]) + counter.to_bytes(4, "little") + src64
+        nonce = src64 + counter.to_bytes(4, "little") + bytes([sec_ctrl])
+        encrypted = _aps_ccm_encrypt(key, nonce, aad, payload, mic_len=0)
+        return prefix + bytes([sec_ctrl]) + counter.to_bytes(4, "little") + src64 + encrypted
+
+    # A level 4 command frame encrypted with a different key decrypts under the
+    # default key to bytes that do not validate as a transport-key command.
+    command_prefix = bytes([0x21, aps_counter])
+    iq_bad, _ = frame_for(aps_for(command_prefix, wrong_key, plain))
+    [(_, _, bad_row)] = listen_802154.read(iq_bad, 4_000_000, "ieee802154")
+    assert bad_row["aps"]["security_level"] == 4
+    assert "key_source" not in bad_row["aps"] and "key_source" not in bad_row
+    assert {"key_hex", "transport_key", "frame_hex"}.isdisjoint(bad_row)
+    assert "encrypted" not in bad_row
+
+    # A level 4 data frame with the default key has no independent plaintext
+    # check, so its payload stays protected even though decryption returns bytes.
+    data_prefix = bytes([0x20, 1]) + b"\x00\x00" + b"\x00\x00" + bytes([1, aps_counter])
+    iq_data, _ = frame_for(aps_for(data_prefix, default_key, b"application payload"))
+    [(_, _, data_row)] = listen_802154.read(iq_data, 4_000_000, "ieee802154")
+    assert data_row["aps"]["security_level"] == 4
+    assert "key_source" not in data_row["aps"] and "key_source" not in data_row
+    assert "frame_hex" not in data_row
+
+    # Neither protected frame retains raw ciphertext in the private store.
+    db_path = tmp_path / "zigbee-level4.db"
+    recording = {"path": str(tmp_path / "invented.sigmf-meta"), "start": "2000-01-01T00:00:00Z"}
+    stored_rows = [
+        (
+            "messages",
+            {
+                **row,
+                "utc": "2000-01-01T00:00:00.001+00:00",
+                "frequency_hz": 100_000_000,
+                "mode": "ieee802154",
+                "check": "IEEE 802.15.4 FCS",
+                "passed": True,
+            },
+        )
+        for row in (bad_row, data_row)
+    ]
+    with listen_store.run(db_path, {}) as (db, run_id):
+        listen_store.write(db, run_id, tmp_path, stored_rows, recording)
+    with closing(sqlite3.connect(db_path)) as db:
+        stored = db.execute("SELECT raw, fields FROM messages").fetchall()
+    assert len(stored) == 2
+    assert all(raw is None for raw, _ in stored)
+    for _, fields in stored:
+        decoded = json.loads(fields)["decoded"]
+        assert "key_source" not in decoded and "key_hex" not in decoded
+        assert "frame_hex" not in decoded
 
 
 def test_802154_mac_command_and_meshcore_opaque_types_keep_frame_hex():

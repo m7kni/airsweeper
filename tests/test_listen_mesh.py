@@ -1230,20 +1230,30 @@ def test_listen_cli_saves_mesh_positions(tmp_path):
             assert check_kind == expected_check
 
 
-def test_lorawan_104_fopts_and_aprs_motion_persist(tmp_path):
+def test_lorawan_unknown_version_withholds_fopts_and_aprs_motion_persists(tmp_path):
+    import json
     import sqlite3
     from contextlib import closing
 
     from airsweeper import listen_store
 
-    fopts_only = bytes.fromhex("60 01 02 03 04 03 08 00 02 05 01 00 00 00 00")
-    [(kind, row)] = _harvest(
-        np.pad(packet(list(fopts_only), 7, 125000, 0x34, 16), 5000), 250000, "lorawan"
+    # In LoRaWAN 1.1 these FOpts bytes are encrypted. The sync word and MHDR do
+    # not identify a version, and 0x02/02 05 01 only resemble 1.0.4 commands.
+    frames = (
+        (bytes.fromhex("40 01 02 03 04 01 08 00 02 01 02 03 04"), "uplink", 1),
+        (bytes.fromhex("60 01 02 03 04 03 08 00 02 05 01 00 00 00 00"), "downlink", 3),
     )
-    assert kind == "messages"
-    decoded = row["decoded"]
-    assert decoded["fopts"] == [{"cid": 2, "command": "LinkCheckAns", "parameters_hex": "0501"}]
-    assert decoded["frame_hex"] == fopts_only.hex()
+    rows = []
+    for frame, direction, options in frames:
+        [(kind, row)] = _harvest(
+            np.pad(packet(list(frame), 7, 125000, 0x34, 16), 5000), 250000, "lorawan"
+        )
+        assert kind == "messages"
+        decoded = row["decoded"]
+        assert decoded["direction"] == direction and decoded["options_bytes"] == options
+        assert "fopts" not in decoded and "frame_hex" not in decoded
+        assert frame.hex() not in repr(row)
+        rows.append(("messages", row))
 
     body = b"<\xff\x01TEST-1>APRS:!0015.00S/00030.00E>123/045"
     [(kind, pos_row)] = _harvest(np.pad(packet(list(body), 7, 125000, 18), 5000), 250000, "lora")
@@ -1259,10 +1269,13 @@ def test_lorawan_104_fopts_and_aprs_motion_persist(tmp_path):
             db,
             run_id,
             tmp_path,
-            [("messages", row), ("positions", pos_row)],
+            [rows[0], ("positions", pos_row)],
             {"path": str(tmp_path / "invented.sigmf-meta")},
         )
     with closing(sqlite3.connect(db_path)) as db:
+        [(raw, fields)] = db.execute("SELECT raw, fields FROM messages").fetchall()
+        assert raw is None
+        assert "fopts" not in json.loads(fields)["decoded"]
         [(speed, course, fmt)] = db.execute(
             "SELECT speed, course, format FROM positions"
         ).fetchall()
