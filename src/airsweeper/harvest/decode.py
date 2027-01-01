@@ -167,6 +167,11 @@ def keyring_input(name: str) -> bytes:
 # not silently narrow the set of readers affected by an unclassified change.
 _SCOPED_INPUTS = frozenset(
     {
+        # Clear broadcast payloads do not affect other packet readers.
+        "listen_802154.py",
+        "listen_ble.py",
+        "listen_dect.py",
+        "listen_ermes.py",
         "data/packets/cc-50000.toml",
         "data/packets/cc-76800.toml",
         "data/packets/e9ca.toml",
@@ -222,17 +227,13 @@ _SCOPED_INPUTS = frozenset(
         "keying.py",
         "listen_acars.py",
         "listen_acars_apps.py",
-        "listen_802154.py",
         "listen_aero.py",
         "listen_amateur.py",
         "listen_announcement.py",
         "listen_aprs.py",
-        "listen_ble.py",
-        "listen_dect.py",
         "listen_dme.py",
         "listen_dsc.py",
         "listen_enocean.py",
-        "listen_ermes.py",
         "listen_ffsk_sync.py",
         "listen_fx919.py",
         "listen_lj1200.py",
