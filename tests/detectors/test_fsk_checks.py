@@ -5,7 +5,8 @@ import pytest
 from scipy import signal
 
 from airsweeper import listen_devices, listen_fields
-from airsweeper.model import Certainty, overlap_s
+from airsweeper.detectors.srd import SplitShortRange
+from airsweeper.model import Candidate, Certainty, Span, overlap_s
 from airsweeper.synth import generators
 from airsweeper.synth.fsk_checks import RATE, packet
 from airsweeper.synth.scene import Placement
@@ -61,6 +62,7 @@ def test_channel(mode, baud, size, sync, check, rate):
     assert not list(listen_devices.packets(x[: round(0.054 * rate)], rate, mode))
 
 
+@pytest.mark.parametrize("focused", [False, True], ids=["full", "focused"])
 @pytest.mark.parametrize(
     ("mode", "rate", "seed"),
     [
@@ -69,10 +71,10 @@ def test_channel(mode, baud, size, sync, check, rate):
         ("fsk-9600-crc8", 2_400_000, 201),
     ],
 )
-def test_tone_lobes_belong_to_the_checked_signal(mode, rate, seed):
+def test_tone_lobes_belong_to_the_checked_signal(mode, rate, seed, focused):
     # In the first two scenes the survey sees the whole channel on only some bursts.
     detectors = [mode] if mode == "fsk-24100" else ["srd-split", "fsk-checks"]
-    hit, rows = one(mode, 15, rate_hz=rate, seed=seed, detectors=detectors)
+    hit, rows = one(mode, 15, rate_hz=rate, seed=seed, detectors=detectors if focused else None)
     assert hit and hit.named.type == mode and hit.named.certainty == Certainty.DECODED
     owner = hit.candidate
     nearby = [
@@ -83,7 +85,34 @@ def test_tone_lobes_belong_to_the_checked_signal(mode, rate, seed):
     assert nearby and all(row.inside for row in nearby), "unaccounted FSK tone lobes"
 
 
-def test_independent_signal_inside_a_checked_burst():
+@pytest.mark.parametrize("focused", [False, True], ids=["full", "focused"])
+def test_same_checked_fsk_packet_is_not_listed_twice(focused):
+    mode = "fsk-9600-crc8"
+    hit, rows = one(mode, 15, seed=143, detectors=["srd-split", "fsk-checks"] if focused else None)
+    assert hit and hit.named.type == mode and hit.named.certainty == Certainty.DECODED
+    assert [r for r in rows if r.named.type == mode and not r.inside] == [hit], (
+        "same checked FSK packet listed twice"
+    )
+
+
+@pytest.mark.parametrize("coincident", [False, True], ids=["separate", "shared"])
+def test_whole_candidate_must_cover_the_shared_burst(coincident):
+    early, shared, late = Span(0.1, 0.12), Span(0.3, 0.34), Span(0.5, 0.52)
+    left = Candidate(0, -40_000, -20_000, -30_000, 15, -30, 0.06, (early, shared))
+    right = Candidate(1, 20_000, 40_000, 30_000, 15, -30, 0.06, (shared, late))
+    wide_spans = (shared,) if coincident else (early, late)
+    wide = Candidate(2, -40_000, 40_000, 0, 15, -30, 0.04, wide_spans)
+    joined = list(SplitShortRange._joined((left, right, wide)))
+    if coincident:
+        assert not joined
+    else:
+        assert [(c.low_hz, c.high_hz) for c, _, _ in joined] == [(-40_000, 40_000)], (
+            "whole candidate vetoed a pair without covering its shared burst"
+        )
+
+
+@pytest.mark.parametrize("focused", [False, True], ids=["full", "focused"])
+def test_independent_signal_inside_a_checked_burst(focused):
     waves = generators()
     rows = analyse(
         [
@@ -94,7 +123,7 @@ def test_independent_signal_inside_a_checked_burst():
         1,
         seed=200,
         rate_hz=2_000_000,
-        detectors=["fsk-24100", "dmr-short-lc"],
+        detectors=["fsk-24100", "dmr-short-lc"] if focused else None,
     )
     owner = next(row.candidate for row in rows if row.named.type == "fsk-24100")
     other = next(row for row in rows if row.named.type == "dmr-short-lc")
