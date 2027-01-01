@@ -352,7 +352,7 @@ def test_upgrade_refreshes_stored_directions(
     assert search.status_code == 200, search.text
     assert [item["type"] for item in search.json()["items"]] == ["dab"]
     settled = stamps()
-    for step in ("receptions", "text-coverage", "devices-v3", "viewer-days", "trunked-totals"):
+    for step in ("receptions", "text-coverage", "devices-v4", "viewer-days", "trunked-totals"):
         assert settled[recording, step][3] > before[recording, step][3], step
     assert settled[recording, "unknown"] == before[recording, "unknown"]
     assert not any(rec == deleted for rec, _ in settled)

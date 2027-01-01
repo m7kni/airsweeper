@@ -9,8 +9,8 @@ from airsweeper.viewer import content, refresh
 from airsweeper.viewer.media.hidden import CARRIER
 from airsweeper.viewer.refresh.summaries import PARTIES
 
-STEP = "devices-v3"
-PREVIOUS = "devices-v2"
+STEP = "devices-v4"
+PREVIOUS = "devices-v3"
 # These are stored protocol, scheme and role names, not labels inferred from payloads.
 # Some schemes (such as eui64) are shared with traffic that is not device telemetry.
 DEVICE_ROLES = """(VALUES
