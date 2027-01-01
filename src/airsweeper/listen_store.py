@@ -1112,6 +1112,8 @@ POSITION_CHECKS = {
     "ads-b": "CRC-24",
     "mode-s": "CRC-24",
     "uat": "Reed-Solomon",
+    "aero": "Aero signal unit CRC-16",
+    "hfdl": "HFDL LPDU FCS",
     "aprs": "AX.25 FCS",
     "dmr-lrrp": "DMR CRC32",
     "ysf": "YSF GPS sum",

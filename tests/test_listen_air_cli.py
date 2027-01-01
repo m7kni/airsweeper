@@ -330,3 +330,243 @@ def test_offline_cli_store(tmp_path, monkeypatch, install, capsys):
     assert (protocol, hz) == ("acarsdec", 131550000)
     data = json.loads(fields)["decoded"]
     assert data["level_db"] == -10 and "text" not in data
+
+
+def _hfdl_payload(*, bit_rate=1200, lpdu=None):
+    return {
+        "hfdl": {
+            "bit_rate": bit_rate,
+            "sig_level": -12.5,
+            "noise_level": -26.0,
+            "freq_skew": 0.5,
+            "lpdu": lpdu,
+        }
+    }
+
+
+def _hfdl_lpdu(hfnpdu, *, direction="downlink", acars=None):
+    aircraft = {
+        "type": "Aircraft",
+        "id": 7,
+        "ac_info": {"icao": "00012D"},
+    }
+    ground = {"type": "Ground station", "id": 4, "name": "INVENTED"}
+    src, dst = (aircraft, ground) if direction == "downlink" else (ground, aircraft)
+    lpdu = {
+        "err": False,
+        "src": src,
+        "dst": dst,
+        "type": {"id": 13, "name": "Unnumbered data"},
+        "hfnpdu": hfnpdu,
+    }
+    return lpdu
+
+
+def _hfdl_acars(hfnpdu, acars):
+    hfnpdu = dict(hfnpdu)
+    hfnpdu["acars"] = acars
+    return hfnpdu
+
+
+def test_dumphfdl_retains_payloads_positions_parties_and_text(install):
+    performance = {
+        "err": False,
+        "type": {"id": 0xD1, "name": "Performance data"},
+        "version": 1,
+        "flight_id": "ZZ0001",
+        "pos": {"lat": -0.5, "lon": 0.25},
+        "time": {"hour": 1, "min": 2, "sec": 3},
+    }
+    text = "TEST.ADS.TEST01"
+    envelope = {
+        "msg_type": "adsc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "adsc": {"err": False, "tags": [{"basic_report": {"lat": -0.5, "lon": 0.25, "alt": 400}}]},
+    }
+    acars = {
+        "err": False,
+        "crc_ok": True,
+        "more": False,
+        "reassembly": "complete",
+        "reg": "TEST1A",
+        "mode": "2",
+        "label": "B6",
+        "blk_id": "1",
+        "ack": "!",
+        "flight": "ZZ0001",
+        "msg_num": "M01A",
+        "msg_num_seq": "A",
+        "msg_text": text,
+        "arinc622": envelope,
+    }
+    enveloped = _hfdl_acars({"err": False, "type": {"id": 0xFF, "name": "Enveloped data"}}, acars)
+    rows = [
+        _hfdl_payload(lpdu=_hfdl_lpdu(performance)),
+        _hfdl_payload(lpdu=_hfdl_lpdu(enveloped)),
+    ]
+    install("dumphfdl", "\n".join(json.dumps(row) for row in rows))
+    first, second = events("dumphfdl")
+    assert first[0] == second[0] == 0
+    assert first[1] == second[1] == "HFDL LPDU FCS"
+    common = {"bit_rate": 1200, "sig_level": -12.5, "noise_level": -26.0, "freq_skew": 0.5}
+    assert first[2]["parties"] == [
+        {"role": "sender", "scheme": "icao24", "value": "00012D"},
+        {"role": "receiver", "scheme": "hfdl-gs", "value": "4"},
+    ]
+    assert first[2]["lpdu_type"] == "Unnumbered data" and first[2]["direction"] == "downlink"
+    assert first[2]["flight_id"] == "ZZ0001"
+    assert first[2]["latitude"] == -0.5 and first[2]["longitude"] == 0.25
+    assert first[2]["position_format"] == "hfdl"
+    assert first[2]["hfnpdu"] == performance
+    assert common.items() <= first[2].items()
+    assert second[2]["text"] == text
+    assert second[2]["registration"] == "TEST1A" and second[2]["label"] == "B6"
+    assert second[2]["flight_id"] == "ZZ0001" and second[2]["block_id"] == "1"
+    assert second[2]["application"] == "adsc"
+    assert second[2]["arinc622"] == envelope
+    assert second[2]["latitude"] == -0.5 and second[2]["longitude"] == 0.25
+    assert second[2]["altitude_m"] == pytest.approx(121.92)
+    assert {"role": "sender", "scheme": "registration", "value": "TEST1A"} in second[2]["parties"]
+    assert {"role": "sender", "scheme": "flight", "value": "ZZ0001"} in second[2]["parties"]
+    assert common.items() <= second[2].items()
+
+
+def test_dumphfdl_cpdlc_bad_crc_and_lpdu_error(install):
+    envelope = {
+        "msg_type": "fans1a_cpdlc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "cpdlc": {"err": False, "header": {"msg_id": 2}, "msg_elements": [{"dM0": None}]},
+    }
+    good = {
+        "err": False,
+        "crc_ok": True,
+        "more": False,
+        "reg": "TEST1A",
+        "mode": "2",
+        "label": "BA",
+        "blk_id": "2",
+        "ack": "!",
+        "flight": "ZZ0001",
+        "msg_text": "TEST.AT1.TEST01",
+        "arinc622": envelope,
+    }
+    bad_crc = dict(good, crc_ok=False)
+    cpdlc = _hfdl_acars({"err": False, "type": {"id": 0xFF, "name": "Enveloped data"}}, good)
+    bad = _hfdl_acars({"err": False, "type": {"id": 0xFF, "name": "Enveloped data"}}, bad_crc)
+    failed = {"err": True}
+    rows = [
+        _hfdl_payload(lpdu=_hfdl_lpdu(cpdlc)),
+        _hfdl_payload(lpdu=_hfdl_lpdu(bad)),
+        _hfdl_payload(lpdu=failed),
+    ]
+    install("dumphfdl", "\n".join(json.dumps(row) for row in rows))
+    first, second, third = events("dumphfdl")
+    assert first[1] == "HFDL LPDU FCS"
+    assert first[2]["application"] == "cpdlc" and first[2]["arinc622"] == envelope
+    assert first[2]["text"] == "TEST.AT1.TEST01"
+    assert second[1] == "HFDL LPDU FCS"
+    assert "text" not in second[2] and "application" not in second[2]
+    assert "arinc622" not in second[2] and second[2]["lpdu_type"] == "Unnumbered data"
+    assert third[1] is None
+    assert set(third[2]) == {
+        "timing",
+        "time_window_s",
+        "bit_rate",
+        "sig_level",
+        "noise_level",
+        "freq_skew",
+    }
+
+
+def test_dumphfdl_persists_positions_parties_and_text(tmp_path, monkeypatch, install):
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper import cli
+    from airsweeper.synth.scene import write_scene
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    text = "TEST.ADS.TEST01"
+    envelope = {
+        "msg_type": "adsc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "adsc": {"err": False, "tags": [{"basic_report": {"lat": -0.5, "lon": 0.25, "alt": 400}}]},
+    }
+    acars = {
+        "err": False,
+        "crc_ok": True,
+        "more": False,
+        "reg": "TEST1A",
+        "mode": "2",
+        "label": "B6",
+        "blk_id": "1",
+        "ack": "!",
+        "flight": "ZZ0001",
+        "msg_text": text,
+        "arinc622": envelope,
+    }
+    performance = {
+        "err": False,
+        "type": {"id": 0xD1, "name": "Performance data"},
+        "version": 1,
+        "flight_id": "ZZ0001",
+        "pos": {"lat": -0.5, "lon": 0.25},
+        "time": {"hour": 1, "min": 2, "sec": 3},
+    }
+    enveloped = _hfdl_acars({"err": False, "type": {"id": 0xFF, "name": "Enveloped data"}}, acars)
+    output = "\n".join(
+        json.dumps(row)
+        for row in (
+            _hfdl_payload(lpdu=_hfdl_lpdu(performance)),
+            _hfdl_payload(lpdu=_hfdl_lpdu(enveloped)),
+        )
+    )
+    install("dumphfdl", output)
+    write_scene(tmp_path / "recordings", "invented", samples(), 10_081_000, 12000)
+    out = tmp_path / "private"
+    db = out / "listen.db"
+    args = [
+        "listen",
+        "10.081",
+        "--mode",
+        "dumphfdl",
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(out),
+        "--database",
+        str(db),
+        "--save-data",
+    ]
+    assert cli.main(args) == 0
+    with closing(sqlite3.connect(db)) as connection:
+        messages = connection.execute(
+            "SELECT protocol,text,fields FROM messages ORDER BY id"
+        ).fetchall()
+        positions = connection.execute(
+            "SELECT format,latitude,longitude,altitude FROM positions ORDER BY message"
+        ).fetchall()
+    assert len(messages) == 2
+    assert all(protocol == "dumphfdl" for protocol, _, _ in messages)
+    assert any(stored_text == text for _, stored_text, _ in messages)
+    stored = [json.loads(fields)["decoded"] for _, _, fields in messages]
+    assert any(row.get("text") == text for row in stored)
+    assert any(row["flight_id"] == "ZZ0001" for row in stored)
+    assert all(
+        {"role": "sender", "scheme": "icao24", "value": "00012D"} in row["parties"]
+        for row in stored
+    )
+    assert positions == [
+        ("hfdl", -0.5, 0.25, None),
+        ("hfdl", -0.5, 0.25, pytest.approx(121.92)),
+    ] or positions == [
+        ("hfdl", -0.5, 0.25, pytest.approx(121.92)),
+        ("hfdl", -0.5, 0.25, None),
+    ]

@@ -723,10 +723,17 @@ def decode_channel(
                         "ads-b",
                         "mode-s",
                         "uat",
+                        "dumphfdl",
+                        "inmarsat-aero-1200",
                     )
                     and "latitude" in fields
                 ):
-                    positions.append(_packet_position(row, mode, fields))
+                    format_ = (
+                        fields.get("position_format") or mode
+                        if mode in ("dumphfdl", "inmarsat-aero-1200")
+                        else mode
+                    )
+                    positions.append(_packet_position(row, format_, fields))
                 elif (
                     mode in ("lora", "meshtastic", "meshcore")
                     and (position_format := fields.get("position_format"))

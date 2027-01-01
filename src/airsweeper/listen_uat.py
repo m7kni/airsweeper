@@ -1,9 +1,8 @@
 """Private UAT reader, ICAO Annex 10 volume III ch. 12, Doc 9861 Part I and RTCA DO-282B.
 
-Read ADS-B state vectors and mode status, and FIS-B uplink headers (RTCA
-DO-358). Keep Reed-Solomon-corrected bytes in ``frame_hex`` only for defined
-aircraft messages and complete, unsegmented FIS-B uplinks. Do not interpret
-product bodies.
+Read ADS-B state vectors and mode status, and FIS-B uplink headers and public
+product text (RTCA DO-358). Keep Reed-Solomon-corrected bytes in ``frame_hex``
+for every verified frame, including segmented FIS-B uplinks.
 """
 
 from math import atan2, degrees, hypot
@@ -14,11 +13,13 @@ from numpy.typing import NDArray
 from airsweeper.detectors.aviation import UAT_BAUD, UAT_SPS, Uat, rs_correct
 
 NAME = "listen_uat"
-VERSION = 4
+VERSION = 5
 MODES = ("uat",)
 COUNTED_MODES = frozenset(MODES)
 CHECK = "Reed-Solomon"
 _BASE40 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ *"
+_DLAC = "~ABCDEFGHIJKLMNOPQRSTUVWXYZ~\t~\n| !\"#$%&'()*+,-./0123456789:;<=>?"
+_FIS_B_TEXT_PRODUCTS = frozenset({8, 11, 12, 13, 14, 15, 16, 17})
 
 
 def _coordinates(lat, lon):
@@ -83,7 +84,13 @@ def _mode_status(frame, data):
 def _aircraft(frame: bytes) -> dict:
     kind, qualifier = divmod(frame[0], 8)
     address = frame[1:4].hex().upper()
-    data = {"type": "uat", "variant": "ads-b", "payload_type": kind, "address_qualifier": qualifier}
+    data = {
+        "type": "uat",
+        "variant": "ads-b",
+        "payload_type": kind,
+        "address_qualifier": qualifier,
+        "frame_hex": frame.hex(),  # corrected payload, without FEC octets
+    }
     # A TIS-B track number or a self-assigned address is not an ICAO address.
     if qualifier < 6 and address not in ("000000", "FFFFFF"):
         scheme = "icao24" if qualifier in (0, 2) else f"uat-{qualifier}"
@@ -92,8 +99,6 @@ def _aircraft(frame: bytes) -> dict:
             data["icao"] = address
     if kind > 10:  # no assumed state vector layout for reserved messages
         return data
-    if qualifier < 6:
-        data["frame_hex"] = frame.hex()  # corrected ADS-B payload, without FEC octets
     # The first 47 state vector bits are a 23-bit latitude and a 24-bit longitude.
     lat, lon = divmod(int.from_bytes(frame[4:10], "big") >> 1, 1 << 24)
     nic = frame[11] & 15
@@ -113,8 +118,78 @@ def _aircraft(frame: bytes) -> dict:
     return data
 
 
+def _dlac_text(data: bytes) -> str:
+    """Decode FIS-B 6-bit DLAC text, including the run-length space marker."""
+    characters: list[str] = []
+    tab = False
+    for index, byte in enumerate(data):
+        remainder = index % 3
+        if remainder == 0:
+            values = (byte >> 2,)
+        elif remainder == 1:
+            values = (((data[index - 1] & 3) << 4) | (byte >> 4),)
+        else:
+            values = (((data[index - 1] & 15) << 2) | (byte >> 6), byte & 63)
+        for value in values:
+            if tab:
+                characters.append(" " * value)
+                tab = False
+            elif value == 28:
+                tab = True
+            else:
+                characters.append(_DLAC[value])
+    return "".join(characters).replace("~", "")
+
+
+def _twgo_text(payload: bytes) -> str:
+    """Read active text records from a FIS-B TWGO product body."""
+    if len(payload) < 6 or payload[0] >> 4 != 2:
+        return ""
+    record_count = payload[1] >> 4
+    offset = 6
+    texts = []
+    for _ in range(record_count):
+        if offset + 5 > len(payload):
+            break
+        length = int.from_bytes(payload[offset : offset + 2], "big")
+        if length < 5 or offset + length > len(payload):
+            break
+        if payload[offset + 4] & 4:  # report status: active
+            text = _dlac_text(payload[offset + 5 : offset + length])
+            if text:
+                texts.append(text)
+        offset += length
+    return "\n".join(texts)
+
+
+def _fis_b_product(apdu: bytes) -> dict | None:
+    if len(apdu) < 2:
+        return None
+    product_id = (int.from_bytes(apdu[:2], "big") >> 2) & 0x7FF
+    segmented = bool(apdu[1] & 2)
+    product = {"product_id": product_id, "segmented": segmented}
+    if segmented:
+        return product
+    time_option = (apdu[1] & 1) * 2 + (apdu[2] >> 7) if len(apdu) > 2 else 0
+    header_bits = (28, 34, 37, 43)[time_option]
+    payload_start = (header_bits + 7) // 8
+    if len(apdu) <= payload_start:
+        return product
+    payload = apdu[payload_start:]
+    if product_id == 413:
+        text = _dlac_text(payload)
+    elif product_id in _FIS_B_TEXT_PRODUCTS:
+        text = _twgo_text(payload)
+    else:
+        text = ""
+    if text:
+        product["text"] = text
+    return product
+
+
 def _uplink(frame: bytes) -> dict:
     data = {"type": "uat", "variant": "ground", "slot_id": frame[6] & 31}
+    data["frame_hex"] = frame.hex()  # corrected uplink payload, without FEC octets
     if frame[5] & 1:
         lat, lon = divmod(int.from_bytes(frame[:6]) >> 1, 1 << 24)
         latitude, longitude = _coordinates(lat, lon)
@@ -122,7 +197,6 @@ def _uplink(frame: bytes) -> dict:
     if not frame[6] & 0x20:  # application data invalid
         return data
     products = []
-    complete_fis_b = True
     offset = 8
     while offset + 2 <= len(frame):
         header = int.from_bytes(frame[offset : offset + 2], "big")
@@ -131,31 +205,12 @@ def _uplink(frame: bytes) -> dict:
             break
         offset += 2
         if offset + size > len(frame):
-            return data
-        if header & 15 == 0:  # FIS-B information frame
-            apdu = frame[offset : offset + size]
-            if size < 4:
-                return data
-            segmented = bool(apdu[1] & 2)
-            complete_fis_b &= not segmented and not header & 0x70
-            time_option = (apdu[1] & 1) * 2 + (apdu[2] >> 7)
-            header_bits = (28, 34, 37, 43)[time_option] + 20 * segmented
-            if size <= (header_bits + 7) // 8:
-                return data
-            products.append(
-                {
-                    "product_id": (int.from_bytes(apdu[:2], "big") >> 2) & 0x7FF,
-                    "segmented": segmented,
-                }
-            )
-        else:
-            complete_fis_b = False  # Other information frames are not identified here.
+            break
+        if header & 15 == 0 and (product := _fis_b_product(frame[offset : offset + size])):
+            products.append(product)
         offset += size
     if products:
         data.update(variant="fis-b", products=products)
-        # A valid RS word alone cannot certify ambiguous application bytes.
-        if complete_fis_b and not any(frame[offset:]):
-            data["frame_hex"] = frame.hex()
     return data
 
 

@@ -37,7 +37,7 @@ from tests.test_listen_service_telemetry import (
 )
 from tests.test_telemetry import signals
 from tests.test_vdl_acars_apps import _embedded
-from tests.uat_frames import FIS_B_FRAME, ground_frame
+from tests.uat_frames import FIS_B_FRAME, ground_bytes, ground_frame
 
 pytest_plugins = ("tests.test_listen_service_telemetry",)
 
@@ -496,8 +496,7 @@ def _clear_frame_capture(mode):
             ],
         )
     if mode == "uat":
-        # Store corrected ADS-B and complete FIS-B payload bytes, without RS parity.
-        # A passing RS check does not admit mixed, invalid or reserved data.
+        # Store corrected payload bytes, without RS parity, for every verified frame.
         waves = [
             uat.aircraft(fix=False, errors=5),
             ground_frame(FIS_B_FRAME, errors=4),
@@ -510,7 +509,13 @@ def _clear_frame_capture(mode):
             uat.RATE,
             2_500_000,
             waves,
-            [b"\0\x01\x02\x03" + bytes(14), FIS_B_FRAME, None, None, None],
+            [
+                b"\0\x01\x02\x03" + bytes(14),
+                FIS_B_FRAME,
+                ground_bytes(),
+                ground_bytes(valid=False),
+                bytes([0xFF, 1, 2, 3]) + bytes(30),
+            ],
         )
     if mode == "e9ca":
         pair = bytes(range(6))

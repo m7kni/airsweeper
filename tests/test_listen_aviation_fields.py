@@ -341,7 +341,7 @@ def test_clear_aviation_uat_ground_aircraft_and_squawk():
 
 
 @pytest.mark.parametrize("has_fix", [True, False])
-def test_clear_aviation_uat_uplink_keeps_bytes_without_interpreting_body(has_fix):
+def test_clear_aviation_uat_uplink_keeps_bytes_and_decodes_product_text(has_fix):
     # The station position flag does not change the application validity flag.
     header = _word(48, (1, 23, 1 << 20), (24, 47, 3 << 21), (48, 48, has_fix))
     frame = bytearray(432)
@@ -353,7 +353,7 @@ def test_clear_aviation_uat_uplink_keeps_bytes_without_interpreting_body(has_fix
         "type": "uat",
         "variant": "fis-b",
         "slot_id": 7,
-        "products": [{"product_id": 413, "segmented": False}],
+        "products": [{"product_id": 413, "segmented": False, "text": "*<"}],
         "frame_hex": frame.hex(),
     }
     if has_fix:

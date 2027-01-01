@@ -225,7 +225,7 @@ def test_vdl2_opaque_envelope_frame_hex(tmp_path, monkeypatch, state):
 
 
 def test_uat_adsb_reserved_and_uplink_frame_hex():
-    # Checked clear messages get corrected bytes, reserved layouts get only header fields.
+    # Every Reed-Solomon-verified frame keeps its corrected bytes, including reserved layouts.
     basic = uat_synth.aircraft(fix=False, errors=2)
     reserved = uat_synth.aircraft(kind=31, fix=False)
     uplink = ground_frame(FIS_B_FRAME, errors=3)
@@ -237,7 +237,8 @@ def test_uat_adsb_reserved_and_uplink_frame_hex():
     basic_row, reserved_row, uplink_row = (group[0][2] for group in rows)
     assert basic_row["frame_hex"] == (b"\0\x01\x02\x03" + bytes(14)).hex()
     assert reserved_row["payload_type"] == 31
-    assert not {"frame_hex", "latitude"} & reserved_row.keys()
+    assert "latitude" not in reserved_row
+    assert reserved_row["frame_hex"] == (bytes([0xF8, 1, 2, 3]) + bytes(30)).hex()
     assert uplink_row["frame_hex"] == FIS_B_FRAME.hex()
     assert uplink_row["variant"] == "fis-b"
 
