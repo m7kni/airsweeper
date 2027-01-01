@@ -1,9 +1,10 @@
 """Complete a search condition at the caret through the real viewer and its API."""
 
 from datetime import UTC, datetime
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, Page, Request, expect
 
 from tools.viewer.check_search import prepare, visit
 from tools.viewer.run import Viewer
@@ -46,6 +47,17 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
         else:
             item.click()
 
+    def submit(path: str, query: str) -> dict[str, Any]:
+        with page.expect_response(
+            lambda reply: (
+                urlsplit(reply.url).path == path
+                and parse_qs(urlsplit(reply.url).query).get("q") == [query]
+            )
+        ) as reply:
+            page.keyboard.press("Enter")
+        assert reply.value.ok, reply.value.text()
+        return reply.value.json()
+
     edit(box, 'text:"blue kettle" kin', "junk check:passed")
     expect(option("kind:"), "a filter key can be completed at the caret").to_be_visible()
     choose("kind:")
@@ -65,15 +77,8 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     tag = r'tag:"Sample \ marker (test)"'
     choose(tag)
     expect(box).to_have_value(tag + " check:passed")
-    with page.expect_response(
-        lambda reply: (
-            urlsplit(reply.url).path == "/api/v1/search"
-            and parse_qs(urlsplit(reply.url).query).get("q") == [tag + " check:passed"]
-        )
-    ) as reply:
-        page.keyboard.press("Enter")
-    assert reply.value.ok, reply.value.text()
-    assert reply.value.json()["filter"]["tags"] == [r"Sample \ marker (test)"]
+    found = submit("/api/v1/search", tag + " check:passed")
+    assert found["filter"]["tags"] == [r"Sample \ marker (test)"]
 
     # The header stays attached on navigation; its choices use actual recent activity.
     top = page.get_by_role("combobox", name="Search everything")
@@ -95,6 +100,63 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
         edit(box, "kind:cal")
         choose("kind:call")
         expect(box).to_have_value("kind:call")
+
+    visit(page, viewer, "#/calls")
+    fields: list[str] = []
+
+    def fields_request(request: Request) -> None:
+        if urlsplit(request.url).path == "/api/v1/search/fields":
+            fields.append(request.url)
+
+    page.on("request", fields_request)
+    box = page.get_by_role("combobox", name="Search the calls", exact=True)
+    expect(box, "Calls search has no query combobox").to_be_visible()
+    edit(box, "id:EX-TG7", "junk type:dmr")
+    identity = "dmr-group::EX-TG7"
+    choose(f"id:{identity} · EX-TG7")
+    query = f"id:{identity} type:dmr"
+    expect(box).to_have_value(query)
+    expect(box).to_have_attribute("data-replay-exclude", "")
+    found = submit("/api/v1/calls/conversations", query)
+    assert found["filter"]["identities"] == [{"id": identity}]
+    assert found["filter"]["types"] == ["dmr"]
+    assert found["items"]
+    expect(box).to_have_value(query)
+
+    page.go_back()
+    expect(box).to_have_value("")
+    expect(box).to_have_attribute("aria-expanded", "false")
+    edit(box, "type:dmr field.opc")
+    expect(option("field.opcode= · dmr")).to_be_visible()
+    edit(box, "lantern")
+    expect(box).to_have_attribute("aria-expanded", "false")
+    found = submit("/api/v1/calls/conversations", "lantern")
+    assert found["filter"]["words"] == [{"text": "lantern"}]
+
+    # Keep the document, as a normal navigation does. The two inputs share the schema request.
+    page.goto(viewer.url + "#/messages")
+    box = page.get_by_role("combobox", name="Words", exact=True)
+    expect(box, "Messages Words has no query combobox").to_be_visible()
+    edit(box, "check:pass", "junk Example note")
+    choose("check:passed")
+    query = "check:passed Example note"
+    expect(box).to_have_value(query)
+    found = submit("/api/v1/messages", query)
+    assert found["filter"]["checks"] == ["passed"]
+    expect(page.get_by_text("Example note 0", exact=True)).to_be_visible()
+    expect(box).to_have_value(query)
+
+    edit(box, 'tag:"Sample ', 'junk" check:passed')
+    choose(tag)
+    expect(box).to_have_attribute("data-replay-exclude", "")
+    found = submit("/api/v1/messages", tag + " check:passed")
+    assert found["filter"]["tags"] == [r"Sample \ marker (test)"]
+    expect(box).to_have_value(tag + " check:passed")
+    edit(box, "Example note")
+    found = submit("/api/v1/messages", "Example note")
+    assert found["filter"]["words"] == [{"text": "Example"}, {"text": "note"}]
+    expect(page.get_by_text("Example note 0", exact=True)).to_be_visible()
+    assert len(fields) == 1, "returning to Calls and moving to Messages should reuse the schema"
 
 
 def check(page: Page, viewer: Viewer) -> None:
