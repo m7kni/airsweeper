@@ -633,8 +633,9 @@ The database keeps checked public broadcast and time fields, including the
 burst frequency when read from the band. Ring Alerts remain measured
 observations, not checked messages. Paging, voice and private payloads are
 not saved. The explicit `iridium-sniffer` mode and the tuned harvest reader
-keep their own tuning rules. The band route was tested with invented signals
-and stand-ins, not with installed decoders or radio reception.
+keep their own tuning rules. The coordinator tested the installed decoders on a
+private wideband recording. The other checks used invented signals and stand-ins.
+This did not verify a real simplex-only recording, harvest or an arm64 build.
 
 ### Choose an offline decoder explicitly
 

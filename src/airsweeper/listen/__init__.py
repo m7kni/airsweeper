@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from typing import TypedDict
 
 import numpy as np
 
@@ -1174,6 +1175,11 @@ def _publish(work: Path, out: Path, batches: dict[str, Batch]) -> None:
         (work / name).replace(out / name)
 
 
+class _CutSelection(TypedDict, total=False):
+    minimum_width: int
+    whole_band: bool
+
+
 def listen(
     folder: Folder,
     paths: Sequence[Path],
@@ -1293,9 +1299,11 @@ def listen(
             )
 
         # A narrow voice slice must never hide a wider packet recording.
-        selection = (
-            {"minimum_width": LISTEN_DEVICES[mode][1] // 2} if mode in LISTEN_DEVICES else {}
-        )
+        selection: _CutSelection = {}
+        if mode == "iridium":
+            selection["whole_band"] = True
+        elif mode in LISTEN_DEVICES:
+            selection["minimum_width"] = LISTEN_DEVICES[mode][1] // 2
         for cut, wanted in find(
             folder,
             paths,
@@ -1304,7 +1312,6 @@ def listen(
             before,
             report=header,
             unreadable=unreadable,
-            whole_band=mode == "iridium",
             required_width=analogue.PROFILES["broadcast-fm"][0]
             if mode in ("broadcast-fm", "rds")
             else 0,
