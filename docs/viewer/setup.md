@@ -58,7 +58,7 @@ file for your real search copy. Use a separate private spool directory for each 
 
 ## Browse saved results
 
-Open `http://127.0.0.1:8090/` in a desktop browser. Under **Messages and data**, choose **Sensors** or **Meters** to compare devices and open their readings. Choose **Packets** to inspect individual packets and their checks. To see all the roles of [one radio or device](identities.md), open its identity instead. To follow a saved channel or talkgroup down to its frames, see [Trunked radio](trunked.md).
+Open `http://127.0.0.1:8090/` in a desktop browser. Under **Messages and data**, choose **Sensors** or **Meters** to [filter device cards and compare readings](identities.md#find-and-compare-devices). Choose **Packets** to inspect individual packets and their checks. To follow a saved channel or talkgroup down to its frames, see [Trunked radio](trunked.md).
 
 The settings above are read-only. Even with [live radio](live.md) off and no [media folders](files.md), you can search saved calls and inspect their details. To play stored audio, give the viewer access to the files.
 

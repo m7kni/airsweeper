@@ -6,11 +6,11 @@ reader: user
 
 # Read a daily summary
 
-On **Home**, choose **Daily summary** for the latest date in the archive. Each page covers midnight to midnight in London, including the 23 or 25 hours on a clock change. The clock at the top changes how individual times appear.
+On **Home**, choose **Daily summary** for the latest date in the archive. A page covers midnight to midnight in the header time zone, so a clock change can make the day 23 or 25 hours long. Set the time zone before following a count or choosing a date.
 
 Use **Previous day**, **Next day** or the calendar. Underlined dates have entries in the archive. You can also type a date and choose **Go**. Tab reaches the controls and Enter follows a link. Back returns to the same place.
 
-**Copy link** gives you a dated address such as `#/day?date=2025-10-26`. It leaves out any words you searched for and any call you opened. Only share it with people who should have access to the viewer. **Print** leaves out the player and navigation.
+**Copy link** gives you a dated address such as `#/day?date=2025-10-26`. It leaves out the time zone, any words you searched for and any call you opened. Use the same header time zone to see the same interval. Only share it with people who should have access to the viewer. **Print** leaves out the player and navigation.
 
 ## Check what was recorded
 
@@ -35,4 +35,4 @@ Enter up to 80 characters in **Words in calls** to find calls whose indexed tran
 
 The [background worker](setup.md#start-the-background-worker) prepares pages from the database. It needs the viewer tables. If a page is waiting, it checks again for a short time. Reload to see later results. A late import or replacement can move a first sighting to another date and change the rates on later days. The dated link always opens the latest available version.
 
-To read the same summary in a client, request `GET /api/v1/day?date=2025-10-26`. Omit `date` for the latest day or add `words` for transcript matches. The response includes the month's `calendar`, inclusive `from` and exclusive `to` times in UTC, and a `built` time. Read `page` when `state` is `ready`. A `pending` day is waiting for the worker. An `absent` day has no recording in the current copy. While `loading` is true the archive can still change.
+To read the same summary in a client, request `GET /api/v1/day?date=2025-10-26` with `zone` set to the viewer's time zone. Without `zone` the API uses London. Omit `date` for the latest day or add `words` for transcript matches. The response includes the month's `calendar`, inclusive `from` and exclusive `to` times in UTC, and a `built` time. Read `page` when `state` is `ready`. A `pending` day is waiting for the worker. An `absent` day has no recording in the current copy. While `loading` is true the archive can still change.
