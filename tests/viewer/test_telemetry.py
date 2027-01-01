@@ -1,0 +1,79 @@
+"""Telemetry and device roles through the search-copy loader, worker and viewer API."""
+
+from tests.viewer.data import devices
+from tests.viewer.test_day import publish, read
+from tests.viewer.test_devices import ask
+from tests.viewer.test_edits import World, world
+from tests.viewer.test_refresh import load, remove
+
+pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["world"]
+
+
+def test_unattributed_telemetry(world: World) -> None:
+    recording = devices.telemetry()
+    load(world, recording)
+    client = world.browser()
+    endpoint = "/api/v1/devices"
+    reply = client.get(endpoint, params={"tab": "telemetry"})
+    assert reply.status_code == 200, "Devices API does not expose unattributed telemetry"
+    data = reply.json()
+    assert [(row["protocol"], row["freq_hz"]) for row in data["channels"]] == [
+        ("example-telemetry", devices.TELEMETRY_HZ),
+        ("si443x", devices.TELEMETRY_HZ),
+        ("si443x", devices.TELEMETRY_HZ + 12_500),
+    ]
+    group = {"tab": "telemetry", "protocol": "si443x", "freq_hz": str(devices.TELEMETRY_HZ)}
+    detail = ask(client, "devices", **group)
+    [temperature, voltage] = detail["channels"][0]["metrics"]
+    assert temperature == {
+        "name": "temperature_C",
+        "unit": "C",
+        "readings": 2,
+        "min": 15,
+        "max": 27,
+    }
+    assert voltage == {"name": "voltage", "unit": "V", "readings": 2, "min": 0, "max": 12}
+    [series] = ask(client, "devices", **group, unit="V")["series"]
+    assert [p["value"] for p in series["points"]] == [0, 12]
+    assert all(p["recording"] == recording.source["uid"][:32] for p in series["points"])
+    [series] = ask(client, "devices", **group, name="temperature", unit="C")["series"]
+    assert [p["value"] for p in series["points"]] == [15, 27]
+    assert ask(client, "devices", **group, name="temperature", unit="V")["channels"] == []
+    assert (
+        ask(client, "devices", **group, unit="V", to="2026-03-05T00:00:20Z")["series"][0][
+            "readings"
+        ]
+        == 1
+    )
+    remove(world, recording.name)
+    assert ask(client, "devices", **group)["channels"] == []
+
+
+def test_attributed_telemetry_roles(world: World) -> None:
+    recording = devices.telemetry()
+    load(world, recording)
+    client = world.browser()
+    expected = {
+        "ramses2", "zwave", "knx-individual", "enocean", "sigfox", "802.15.4-short",
+        "lorawan", "meshtastic", "nav-ident",
+    }  # fmt: skip
+
+    def sensors(**filters):
+        return {
+            entry["device"]["scheme"]: entry
+            for entry in ask(client, "devices", **filters)["devices"]
+        }
+
+    direct = sensors()
+    assert direct.keys() == expected, "Device list omits non-device telemetry roles"
+    assert all(row["readings"] == row["receptions"] == 1 for row in direct.values())
+    [series] = ask(client, "devices", device="ramses2::EX-Test")["series"]
+    assert [p["value"] for p in series["points"]] == [3]
+    publish(world)
+    assert sensors() == direct
+    assert sensors(**{"from": "2026-03-05T00:00:00Z"}) == direct
+    page = read(client, "2026-03-05")["page"]
+    assert page["first"]["device"]["total"] == 9
+    assert all(row["total"] == 9 and row["reports"] == 1 for row in page["devices"])
+    assert {row["scheme"] for row in page["devices"]} <= expected

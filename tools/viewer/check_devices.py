@@ -167,6 +167,28 @@ def _history(page: Page, viewer: Viewer) -> None:
     expect(_chart(page, "C")).to_be_visible()
 
 
+def _telemetry(page: Page, viewer: Viewer) -> None:
+    with TemporaryDirectory() as folder:
+        devices.fill(viewer.pg, Path(folder), devices.telemetry())
+    _open(page, viewer, "devices", tab="sensors")
+    page.get_by_role("link", name=re.compile("EX-Test")).filter(has_text="RAMSES").click()
+    measured = page.get_by_role("figure", name="level (dB)")
+    measured.locator("summary").click()
+    expect(measured.get_by_role("link", name="3 dB", exact=True)).to_be_visible()
+
+    page.get_by_role("link", name="Telemetry", exact=True).click()
+    page.get_by_label("Reading name", exact=True).fill("voltage")
+    page.get_by_label("Unit", exact=True).fill("V")
+    page.get_by_role("button", name="Filter readings").click()
+    page.get_by_role("link", name=re.compile(r"432\.125 MHz")).filter(
+        has_text=re.compile("si443x", re.IGNORECASE)
+    ).click()
+    chart = page.get_by_role("figure", name="voltage (V)", exact=True)
+    chart.locator("summary").click()
+    expect(chart.get_by_role("link")).to_have_text(["0 V", "12 V"])
+    expect(_chart(page, "C")).to_have_count(0)
+
+
 def check(page: Page, viewer: Viewer) -> None:
     _prepare(viewer)
     _tyres(page, viewer)
@@ -335,6 +357,7 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(rows.get_by_role("row")).to_have_count(2)
     expect(rows.get_by_role("row", name=re.compile("EX A.*No check"))).to_have_count(1)
     _history(page, viewer)
+    _telemetry(page, viewer)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
