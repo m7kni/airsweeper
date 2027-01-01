@@ -143,7 +143,10 @@ def _cli_database(tmp_path, iq, mode):
 @pytest.mark.parametrize(
     "mode,version,prior",
     [
-        pytest.param("tetra-bsch", "10", None, id="tetra-bsch-10"),
+        pytest.param("tetra-bsch", "11", None, id="tetra-bsch-11-from-unversioned"),
+        pytest.param("tetra-bsch", "11", 10, id="tetra-bsch-11-from-v10"),
+        pytest.param("fusion-data", "3", None, id="fusion-data-3-from-unversioned"),
+        pytest.param("dpmr-data", "2", None, id="dpmr-data-2-from-unversioned"),
         pytest.param("aprs", "6", None, id="aprs-6-from-unversioned"),
         pytest.param("aprs", "6", 4, id="aprs-6-from-v4"),
         pytest.param("aprs", "6", 5, id="aprs-6-from-v5"),
@@ -157,6 +160,14 @@ def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version, prior):
     monkeypatch.setenv("HOME", str(tmp_path))
     if mode == "tetra-bsch":
         iq = _tetra()
+    elif mode == "fusion-data":
+        from tests.test_listen_fusion import _motion_iq
+
+        iq = _motion_iq()
+    elif mode == "dpmr-data":
+        from tests.test_listen_clear_signalling import _dpmr_window_iq
+
+        iq = _dpmr_window_iq()
     elif mode == "aprs":
         iq = _aprs(b"!0100.00S/00200.00W-090/010/A=001000")
     elif mode == "dstar-data":
@@ -172,14 +183,19 @@ def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version, prior):
         head, rest = _motorola(17, LRRP_FIX)
         iq = packet(np.random.default_rng(8), 7, service=(None, rest, False), extended=head)
     # Seed a completed window under the older stamp, without changing the reader under test.
-    prior_version = "old" if prior is None else str(prior)
+    prior_version = {"fusion-data": "2", "dpmr-data": "1"}.get(
+        mode, "old" if prior is None else str(prior)
+    )
     with monkeypatch.context() as old:
         old.setattr(listen, "_reader_revision", lambda _: prior, raising=False)
         path = _cli_database(tmp_path, iq, mode)
     with closing(sqlite3.connect(path)) as db, db:
         (previous,) = db.execute("SELECT key FROM progress").fetchone()
-        assert db.execute("SELECT count(*) FROM positions").fetchone()[0]
-        db.execute("DELETE FROM positions")
+        if mode == "dpmr-data":
+            assert db.execute("SELECT count(*) FROM messages").fetchone() == (18,)
+        else:
+            assert db.execute("SELECT count(*) FROM positions").fetchone()[0]
+            db.execute("DELETE FROM positions")
         db.execute("UPDATE messages SET version=?", (prior_version,))
 
     def calls_only():
@@ -197,7 +213,18 @@ def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version, prior):
     with closing(sqlite3.connect(path)) as db:
         (current,) = db.execute("SELECT key FROM progress").fetchone()
         assert current != previous, "completed window kept the old reader checkpoint"
-        assert db.execute("SELECT count(*) FROM positions").fetchone()[0]
+        if mode == "dpmr-data":
+            assert db.execute("SELECT count(*) FROM messages").fetchone() == (18,)
+            messages = db.execute(
+                """SELECT json_extract(fields,'$.decoded.slow_data_messages[0]') FROM messages
+                WHERE json_type(fields,'$.decoded.slow_data_messages[0]')='text' ORDER BY utc"""
+            ).fetchall()
+            assert [bytes.fromhex(value) for (value,) in messages] == [
+                b"A" + b"BC" * 14 + b"Z",
+                b"OK",
+            ]
+        else:
+            assert db.execute("SELECT count(*) FROM positions").fetchone()[0]
         assert set(db.execute("SELECT DISTINCT version FROM messages")) == {(version,)}
     # A calls-only APRS invocation must not wipe retained packet results.
     if mode == "aprs":

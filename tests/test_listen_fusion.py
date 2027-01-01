@@ -18,17 +18,20 @@ from airsweeper.synth.scene import write_scene
 NAMES = b"GROUP     TEST      DOWN      UP        "
 
 
-def test_fusion(tmp_path):
+def _motion_iq():
     # The checked YSF report carries 35 knots and 245 degrees in Mic-E form.
     # There is no documented YSF altitude field; the saved column must stay NULL.
     gps = bytes.fromhex("01 22 62 5f 27 30 31 30 52 55 30 78 5b 35 1f 50 49 20 03")
-    iq = channel(
+    return channel(
         frame(0, NAMES, kind=0),
         *(frame(i, b" " * 10) for i in range(6)),
         frame(6, gps[:10]),
         frame(7, gps[10:] + bytes([sum(gps) % 256])),
     )
-    write_scene(tmp_path / "recordings", "demo", iq, 440000000, 48000)
+
+
+def test_fusion(tmp_path):
+    write_scene(tmp_path / "recordings", "demo", _motion_iq(), 440000000, 48000)
     path = tmp_path / "out" / "listen.db"
     args = [
         "listen",
