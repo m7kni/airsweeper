@@ -38,8 +38,30 @@ _RECORD_FIELDS = (
 # values may override the default of treating an unexpected marker as barred.
 _SELECT = """
     SELECT f.id, f.t, f.raw, f.fields->%s::text, f.fields,
-        ARRAY(SELECT m.name FROM radio.measurement m WHERE m.event_id=f.id)
+        ARRAY(SELECT m.name FROM radio.measurement m WHERE m.event_id=f.id),
+        ARRAY(SELECT m.name FROM radio.measurement m
+            WHERE m.event_id=f.id AND m.party_id IS NULL),
+        owner.party_id
     FROM {table} f JOIN radio.protocol p ON p.id=f.protocol_id
+    LEFT JOIN LATERAL (
+        SELECT CASE
+            WHEN count(DISTINCT ep.party_id) FILTER
+                (WHERE ep.role IN ('sender','source','device'))=1
+            THEN min(ep.party_id) FILTER (WHERE ep.role IN ('sender','source','device'))
+            WHEN count(DISTINCT ep.party_id) FILTER
+                (WHERE ep.role IN ('sender','source','device'))=0
+                AND count(*) FILTER (WHERE ep.role='address-0')=1
+                AND bool_and(party.scheme='ramses2' AND party.value ~ '^[0-9a-f]{{6}}$'
+                    AND party.value<>'fffffe') FILTER (WHERE ep.role='address-0')
+                AND EXISTS (
+                    SELECT FROM radio.event e JOIN radio.protocol proto ON proto.id=e.protocol_id
+                    WHERE e.id=f.id AND proto.name='ramses2'
+                )
+            THEN min(ep.party_id) FILTER (WHERE ep.role='address-0')
+        END AS party_id
+        FROM radio.event_party ep JOIN radio.party party ON party.id=ep.party_id
+        WHERE ep.event_id=f.id AND ep.role IN ('sender','source','device','address-0')
+    ) owner ON true
     WHERE f.kind='frame' AND p.name=%s AND f.recording_id=%s AND f.t >= %s AND f.t < %s
         AND f.checked='passed' AND NOT f.encrypted
         AND NOT EXISTS (
@@ -71,28 +93,9 @@ _UPDATE = """
 """
 _INSERT = """
     INSERT INTO radio.measurement AS target(event_id,party_id,t,name,value,unit)
-    SELECT p.id, owner.party_id, p.t, m.name, m.value, m.unit
-    FROM jsonb_to_recordset(%s) AS p(id bigint, t timestamptz, readings jsonb)
+    SELECT p.id, p.owner, p.t, m.name, m.value, m.unit
+    FROM jsonb_to_recordset(%s) AS p(id bigint, t timestamptz, readings jsonb, owner bigint)
     CROSS JOIN LATERAL jsonb_to_recordset(p.readings) AS m(name text, value float8, unit text)
-    LEFT JOIN LATERAL (
-        SELECT CASE
-            WHEN count(DISTINCT ep.party_id) FILTER
-                (WHERE ep.role IN ('sender','source','device'))=1
-            THEN min(ep.party_id) FILTER (WHERE ep.role IN ('sender','source','device'))
-            WHEN count(DISTINCT ep.party_id) FILTER
-                (WHERE ep.role IN ('sender','source','device'))=0
-                AND count(*) FILTER (WHERE ep.role='address-0')=1
-                AND bool_and(party.scheme='ramses2' AND party.value ~ '^[0-9a-f]{6}$'
-                    AND party.value<>'fffffe') FILTER (WHERE ep.role='address-0')
-                AND EXISTS (
-                    SELECT FROM radio.event e JOIN radio.protocol proto ON proto.id=e.protocol_id
-                    WHERE e.id=p.id AND proto.name='ramses2'
-                )
-            THEN min(ep.party_id) FILTER (WHERE ep.role='address-0')
-        END AS party_id
-        FROM radio.event_party ep JOIN radio.party party ON party.id=ep.party_id
-        WHERE ep.event_id=p.id AND ep.role IN ('sender','source','device','address-0')
-    ) owner ON true
     ON CONFLICT(event_id,name) DO UPDATE SET party_id=excluded.party_id
         WHERE target.party_id IS NULL AND excluded.party_id IS NOT NULL
 """
@@ -234,10 +237,14 @@ def replay(pg, *, protocol, recording_id, start, stop, limit, apply=False):
         if len(rows) > limit:
             raise ReplayRefused("frame limit exceeded; narrow the window")
         changes = []
-        for event_id, timestamp, raw, prior, stored, names in rows:
+        for event_id, timestamp, raw, prior, stored, names, unowned, owner in rows:
             if (facts := _facts(protocol, raw, stored)) is None:
                 continue
-            readings = [m for m in facts.get("measurements", []) if m["name"] not in names]
+            readings = [
+                m
+                for m in facts.get("measurements", [])
+                if m["name"] not in names or (m["name"] in unowned and owner is not None)
+            ]
             if prior != facts or readings:
                 changes.append(
                     {
@@ -245,6 +252,7 @@ def replay(pg, *, protocol, recording_id, start, stop, limit, apply=False):
                         "t": timestamp.isoformat(),
                         "facts": facts,
                         "readings": readings,
+                        "owner": owner,
                     }
                 )
         count = sum(len(change["readings"]) for change in changes)
