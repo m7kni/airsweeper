@@ -7,6 +7,7 @@ are transient and never become sweep facts, even with content enabled.
 
 from binascii import crc_hqx
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from functools import cache
 
 import numpy as np
@@ -42,6 +43,20 @@ def null_offset(iq: NDArray[np.complex64]) -> int | None:
         return None
     energy = np.concatenate(([0.0], np.cumsum(np.abs(iq[:stop]) ** 2, dtype=np.float64)))
     return int(np.argmin(energy[_NULL:] - energy[:-_NULL]))
+
+
+def has_mode_i_prefix(frame: NDArray[np.complex64]) -> bool:
+    """Reject a quiet interval or an unrelated waveform before attempting its FIBs."""
+    if frame.size != PREFIX:
+        return False
+    blank = frame[:_NULL]
+    rows = frame[_NULL:].reshape(4, _SYMBOL)
+    if np.mean(np.abs(blank) ** 2) >= 0.35 * np.mean(np.abs(rows) ** 2):
+        return False
+    leading, trailing = rows[:, 64:440], rows[:, _USEFUL + 64 : _USEFUL + 440]
+    return abs(complex(np.vdot(leading, trailing))) > 0.6 * float(
+        np.linalg.norm(leading) * np.linalg.norm(trailing)
+    )
 
 
 def _symbols(iq: NDArray[np.complex64]) -> NDArray[np.complex64] | None:
@@ -135,6 +150,76 @@ def _label(group: bytes) -> tuple[int, bytes, bytes] | None:
     if len(group) != (23 if extension == 5 else 21):
         return None
     return extension, group[1:-18], group[-18:-2]
+
+
+def subchannels(data: bytes) -> Iterator[dict[str, int]]:
+    """FIG 0/1: short UEP table entries or long EEP protection and size."""
+    while len(data) >= 3:
+        options = data[2]
+        row = {"id": data[0] >> 2, "start_cu": (data[0] & 3) << 8 | data[1]}
+        if not options & 128:
+            if not options & 64 and row["start_cu"] < 864:
+                yield row | {"table_index": options & 63}
+            data = data[3:]
+        elif len(data) >= 4:
+            size = (options & 3) << 8 | data[3]
+            option = options >> 4 & 7
+            if option <= 1 and size and row["start_cu"] + size <= 864:
+                yield row | {
+                    "option": option,
+                    "protection": (options >> 2 & 3) + 1,
+                    "size_cu": size,
+                }
+            data = data[4:]
+        else:
+            return
+
+
+def clock(data: bytes) -> str | None:
+    """FIG 0/10: UTC clock, with seconds and milliseconds when supplied."""
+    if len(data) not in (4, 6):
+        return None
+    first = int.from_bytes(data[:4], "big")
+    mjd, hours, minutes = first >> 14 & 0x1FFFF, first >> 6 & 31, first & 63
+    long = bool(first & 0x800)
+    if hours >= 24 or minutes >= 60 or long != (len(data) == 6):
+        return None
+    last = int.from_bytes(data[4:], "big")
+    seconds, millis = last >> 10, last & 1023
+    if seconds >= 60 or millis >= 1000:
+        return None  # an ISO datetime cannot represent a leap second
+    date = datetime(1858, 11, 17, tzinfo=UTC)
+    return (
+        date
+        + timedelta(days=mjd, hours=hours, minutes=minutes, seconds=seconds, milliseconds=millis)
+    ).isoformat()
+
+
+def programme_types(data: bytes) -> Iterator[tuple[int, int]]:
+    """FIG 0/17: per-service international programme type."""
+    while len(data) >= 4:
+        flags = data[2]
+        pty = 4 if flags & 32 else 3
+        size = pty + 1 + bool(flags & 16)
+        if len(data) < size:
+            return
+        yield int.from_bytes(data[:2], "big"), data[pty] & 31
+        data = data[size:]
+
+
+def transmitters(data: bytes) -> Iterator[dict[str, int | float]]:
+    """FIG 0/22 main transmitters. Do not infer positions from relative sub-site data."""
+    while len(data) >= 6 and not data[0] & 128:
+        main_id = data[0] & 127
+        lat = int.from_bytes(data[1:3], "big", signed=True) * 16 + (data[5] >> 4)
+        lon = int.from_bytes(data[3:5], "big", signed=True) * 16 + (data[5] & 15)
+        if main_id < 70:
+            yield {
+                "main_id": main_id,
+                "latitude": lat * (180 / (1 << 20)),
+                "longitude": lon * (360 / (1 << 20)),
+            }
+        data = data[6:]
 
 
 def checked_blocks(iq: NDArray[np.complex64]) -> Iterator[bytes]:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import re
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
@@ -25,10 +27,15 @@ def begin(page: Page, viewer: Viewer, *, single: bool) -> None:
         )
         for i in range(n):
             capture.add("calls", "dmr", 3600 + i * 60, source="EX-1", seconds=4, status="ok")
-        capture.add("calls", "dmr", 3700, channel=-1, source="EX-1", seconds=4, status="ok")
+        if day == 5:
+            capture.add("calls", "dmr", 3700, channel=-1, source="EX-1", seconds=4, status="ok")
         capture.heard("dmr", 3701, decoded={"text": "another kind"})
         captures.append(capture)
-    load(viewer, *captures)
+    outside = Recording(
+        "later-out-of-scope", "EX-B", datetime(2026, 6, 20, 10, tzinfo=UTC), 180_000_000
+    )
+    outside.heard("dmr", 10, decoded={"text": "outside the band"})
+    load(viewer, *captures, outside)
     if single:
         viewer.pg.execute("UPDATE recording SET radio='EX-A'")
     prepare(viewer)
@@ -46,6 +53,8 @@ def begin(page: Page, viewer: Viewer, *, single: bool) -> None:
             .get_by_role("link", name="19:00 BST")
         )
         expect(hour).to_have_text(str(n))
+    expect(page.get_by_label("From", exact=True).first).to_have_value("2026-06-05T18:00")
+    expect(page.get_by_label("From", exact=True).last).to_have_value("2026-06-06T18:00")
     if single:
         expect(page.get_by_role("combobox", name="Receiver", exact=True).first).to_be_disabled()
         expect(page.locator(".periods")).to_contain_text("Only one receiver")
@@ -77,6 +86,32 @@ def clock_change(page: Page, viewer: Viewer) -> None:
         ]
         page.go_back()
         expect(bar).to_have_text(str(len(data["items"])))
+
+
+def edit_folded_range(page: Page, viewer: Viewer) -> None:
+    visit(page, viewer, "#/analysis?from=2025-10-26T00:30Z&to=2025-10-26T01:30Z")
+    first = page.get_by_role("group", name="First", exact=True)
+    start, end = first.get_by_label("From"), first.get_by_label("Before")
+    compare = page.get_by_role("button", name="Compare", exact=True)
+    expect(start).to_have_value("2025-10-26T01:30")
+    expect(end).to_have_value("2025-10-26T01:30")
+    # Untouched fields stand for two different UTC instants in the clock fold.
+    compare.click()
+    expect(page).to_have_url(re.compile(r"independent=true"))
+    expect(page.get_by_role("table", name="First: Hour")).to_be_visible()
+    params = parse_qs(urlsplit(page.url).fragment.split("?")[1])
+    assert params["from"] == ["2025-10-26T00:30Z"] and params["to"] == ["2025-10-26T01:30Z"]
+    end.fill(start.input_value())
+    compare.click()
+    expect(end, "edited equal analysis times must be marked invalid").to_have_attribute(
+        "aria-invalid", "true"
+    )
+    expect(start).to_have_attribute("aria-invalid", "true")
+    expect(end).to_be_focused()
+    end.fill("2025-10-26T01:40")
+    expect(first.locator('[aria-invalid="true"]')).to_have_count(0)
+    compare.click()
+    expect(page).to_have_url(re.compile(r"to=2025-10-26T01%3A40%3A00.000Z"))
 
 
 def gap_targets(page: Page) -> None:
@@ -115,10 +150,64 @@ def busy_evening(page: Page, viewer: Viewer) -> None:
     assert message["t"].startswith("2026-06-06T18:")
 
 
+def aligned_comparison(page: Page, viewer: Viewer) -> None:
+    visit(page, viewer, "#/analysis?freq=149000000..151000000&receiver=EX-A&q=kind:call")
+    table = page.get_by_role("table", name="Channel comparison")
+    by_rate = table.get_by_role("button", name="Period 1 rate")
+    main = table.get_by_role("row").filter(
+        has=page.get_by_role("rowheader", name="150.000 MHz", exact=True)
+    )
+    expect(main.get_by_role("cell", name="11", exact=True)).to_be_visible()
+    expect(main.get_by_role("cell", name="10.67", exact=True)).to_be_visible()
+    by_rate.click()
+    expect(table.get_by_role("row").nth(1)).to_contain_text("150.000 MHz")
+    by_rate.click()
+    quiet = table.get_by_role("row").nth(1)
+    expect(quiet.get_by_role("cell", name="-100%", exact=True)).to_be_visible()
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Download comparison CSV").click()
+    with download.value.path().open(newline="") as exported:
+        _, first, second = list(csv.DictReader(exported))
+    assert first["channel_hz"] == "149987500" and float(first["change_percent"]) == -100
+    assert (
+        second["channel_hz"] == "150000000"
+        and float(second["period_2_transmissions_per_hour"]) == 16 / 1.5
+    )
+    with page.expect_response(lambda r: urlsplit(r.url).path == "/api/v1/search") as response:
+        quiet.get_by_role("link", name="0", exact=True).click()
+    settled(page)
+    data = response.value.json()
+    assert not data["items"]
+    assert data["filter"]["frequencies"] == [{"hz": 149987500, "tolerance": 0}]
+    assert data["filter"]["from"].startswith("2026-06-06T17:")
+    page.go_back()
+    query = page.get_by_label("Search both periods", exact=True)
+    query.fill("kin")
+    expect(page.get_by_role("option", name="kind:", exact=True)).to_be_visible()
+
+
+def correct_invalid_query(page: Page, viewer: Viewer) -> None:
+    viewer.expected.add("400 for /api/v1/analysis/choices")
+    with page.expect_response(
+        lambda reply: urlsplit(reply.url).path == "/api/v1/analysis/choices" and reply.status == 400
+    ):
+        visit(page, viewer, "#/analysis?receiver=EX-A&freq=150000000..151000000&q=kind:cal")
+    query = page.get_by_label("Search both periods", exact=True)
+    expect(query, "invalid analysis query must stay editable").to_be_editable()
+    expect(query).to_have_value("kind:cal")
+    expect(page.locator("form").filter(has=query).get_by_role("alert")).to_be_visible()
+    expect(page.get_by_label("From", exact=True).last).to_have_value("2026-06-06T18:00")
+    query.fill("kind:call")
+    page.get_by_role("button", name="Compare", exact=True).click()
+    hour = page.get_by_role("table", name="Second: Hour").get_by_role("link", name="19:00 BST")
+    expect(hour).to_have_text("16")
+
+
 def check(page: Page, viewer: Viewer) -> None:
     begin(page, viewer, single=False)
     original = page.url
     clock_change(page, viewer)
+    edit_folded_range(page, viewer)
     page.goto(original)
     expect(page.locator("a.activity")).to_have_count(8)
     page.get_by_label("From", exact=True).first.fill("2026-06-05T18:45")
@@ -158,6 +247,8 @@ def check(page: Page, viewer: Viewer) -> None:
         expect(anchor).to_be_visible()
     page.keyboard.press("Home")
     expect(page.get_by_role("heading", level=1)).to_be_in_viewport(ratio=1)
+    aligned_comparison(page, viewer)
+    correct_invalid_query(page, viewer)
     busy_evening(page, viewer)
 
 

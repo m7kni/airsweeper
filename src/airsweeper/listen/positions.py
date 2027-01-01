@@ -27,13 +27,26 @@ class Fix:
     longitude: float
     sample: int = 0
     window: float | None = None
+    altitude_m: float | None = None
+    speed_kmh: float | None = None
+    course_deg: int | None = None
 
 
 def _aprs(data: bytes, protocol: str, sample: int = 0) -> Fix | None:
     fields = report(data, "")
     if not fields or "latitude" not in fields:
         return None
-    return Fix(protocol, fields["latitude"], fields["longitude"], sample)
+    # D-PRS GPS-A carries an APRS packet. `report` has already converted
+    # feet and knots and kept wind measurements separate from station motion.
+    return Fix(
+        protocol,
+        fields["latitude"],
+        fields["longitude"],
+        sample,
+        altitude_m=fields.get("altitude_m"),
+        speed_kmh=fields.get("speed_kmh"),
+        course_deg=fields.get("course_deg"),
+    )
 
 
 # The file bank tapers from 8.5 to 10.5 kHz. An array may still contain
@@ -81,9 +94,22 @@ def _m17(frame: bytes) -> Fix | None:
         return None
     lat = int.from_bytes(frame[17:20], signed=True) * 90 / 8388607
     lon = int.from_bytes(frame[20:23], signed=True) * 180 / 8388607
-    if abs(lat) <= 90 and abs(lon) <= 180:
-        return Fix("m17", lat, lon)
-    return None
+    if abs(lat) > 90 or abs(lon) > 180:
+        return None
+    # M17 GNSS META: separate flags for altitude and velocity. Altitude is
+    # measured in half metres above -500 m; speed is in half km/h.
+    flags = frame[15]
+    altitude = int.from_bytes(frame[23:25]) / 2 - 500 if flags & 0x40 else None
+    speed = (int.from_bytes(frame[25:27]) >> 4) / 2 if flags & 0x20 else None
+    course = int.from_bytes(frame[15:17]) & 511
+    return Fix(
+        "m17",
+        lat,
+        lon,
+        altitude_m=altitude,
+        speed_kmh=speed,
+        course_deg=course if flags & 0x20 and course < 360 else None,
+    )
 
 
 def packet_crc(pdu: bytes) -> bool:

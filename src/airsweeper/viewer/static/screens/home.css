@@ -1,8 +1,9 @@
 .problems li > :nth-child(2) { margin-left: 0; }
 .problems .badge { min-width: 170px; }
-.frames { margin-bottom: 16px; }
-/* Leave room for 15 hourly links of 24px, gaps, the scale and card padding, even beside Details. */
-.night-columns { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
-.night-columns > div { flex: 1; min-width: min(100%, 480px); }
-.night-columns > div:first-child { flex-grow: 1.25; }
-.night-columns .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.home-count-note { margin: -6px 0 12px; }
+.home-hourly .seg { flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.home-hourly .seg .btn { border-radius: 7px; margin: 0; }
+.home-action { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; }
+.home-queue .skel i { height: 20px; }
+.home-queue .skel i:not(:first-of-type) { display: none; }
+.home-status .plain li > span:first-child::first-letter { text-transform: uppercase; }

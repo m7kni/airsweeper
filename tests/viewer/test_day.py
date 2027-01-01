@@ -307,8 +307,9 @@ def test_regroup_after_reading_the_calls_while_publishing(
     catch_up(world)
     original = daily.conversations
 
-    async def during(conn, date):
-        result = await original(conn, date)
+    async def during(conn, date, *, zone):
+        assert zone == daily.ZONE
+        result = await original(conn, date, zone=zone)
         world.pg.execute("SET lock_timeout='2s'")
         replica.refresh(world.pg, "example")
         return result

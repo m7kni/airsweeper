@@ -43,13 +43,12 @@ _CARDS = """WITH line AS MATERIALIZED (
         UNION ALL SELECT 'call '||one,0,one,NULL FROM unnest(%(_alone)s::bigint[]) one),
     known AS MATERIALIZED (SELECT line.*,e.event_key AS key,r.uid AS recording,e.uid,e.t,e.seconds,e.freq_hz,
             {encrypted} AS encrypted,coalesce(p.name,'') AS type,
-            p.title,w_c.mp3 IS NOT NULL AS stored,coalesce(w_s.transcript,'')<>'' AS said,
+            p.title,w_c.mp3 IS NOT NULL AS stored,({said}) AS said,
             ({done}) AS transcribed,({where}) AS fits
         FROM line CROSS JOIN LATERAL (SELECT * FROM event WHERE id=line.call AND kind='call' OFFSET 0) e
         JOIN recording r ON r.id=e.recording_id
         LEFT JOIN call w_c ON w_c.event_id=e.id LEFT JOIN protocol p ON p.id=e.protocol_id
-        LEFT JOIN viewer_derived.search_item w_s ON w_s.recording=r.uid AND w_s.uid=e.uid
-            AND w_s.event=e.id AND w_s.t=e.t)
+        {preview})
     SELECT id,count(*) FILTER (WHERE copy_of IS NULL) AS calls,
         count(DISTINCT coalesce(copy_of,call)) FILTER (WHERE fits) AS matching,
         count(DISTINCT coalesce(copy_of,call)) FILTER (WHERE transcribed) AS transcribed,
@@ -97,12 +96,14 @@ def _calls(given: Filter) -> Filter:
 
 async def _begin(
     conn: AsyncConnection, given: Filter, after: str | None, listed: str | None, purpose: str
-) -> tuple[Match, _Token | None, int]:
+) -> tuple[Match, _Token | None, paging._Place]:
     await conn.execute("SET LOCAL jit=off")
     token = _Token.open(after, purpose, given) if after else None
     edge = await search._edge(conn, given, token, listed)
-    match = await matching.compile(conn, given, edge.marker, document=edge.document)
-    return match, token, edge.marker
+    match = await matching.compile(
+        conn, given, edge.marker, document=edge.document, now=edge.anchor
+    )
+    return match, token, edge
 
 
 async def _new(
@@ -157,7 +158,7 @@ async def page(
     cursor, _, signature = (after or "").rpartition(".")
     if after and not cursor:
         raise conversation_order.expired()
-    match, token, marker = await _begin(conn, given, cursor, None, purpose)
+    match, token, edge = await _begin(conn, given, cursor, None, purpose)
     effective = await membership(conn)
     members = effective.relation
     groups = await conversation_order.partition(conn, match, effective, clock) if token else None
@@ -198,7 +199,9 @@ async def page(
     if not chosen and not after and not place:
         empty, last = await _empty(conn, match, behind)
     following = (
-        _Token(marker, place, stretch, document=match.document).seal(purpose, given)
+        _Token(edge.marker, place, stretch, document=edge.document, anchor=edge.anchor).seal(
+            purpose, given
+        )
         if place
         else None
     )
@@ -209,7 +212,7 @@ async def page(
         "sort": sort,
         "items": await _cards(conn, match, members, chosen),
         "after": following,
-        "marker": paging._seal(paging._Place(marker, document=match.document)),
+        "marker": paging._seal(edge),
         "complete": place is None,
         "searched_back_to": stamp(place.t) if place and sort == "newest" else None,
         "empty": empty,
@@ -258,15 +261,29 @@ async def _said(conn: AsyncConnection, events: set[int]) -> dict[int, str]:
 
 
 async def _cards(
-    conn: AsyncConnection, match: Match, members: str, chosen: dict[str, float | None]
+    conn: AsyncConnection,
+    match: Match,
+    members: str,
+    chosen: dict[str, float | None],
+    *,
+    previews: bool = True,
 ) -> list[dict[str, Any]]:
     if not chosen:
         return []
     alone = [int(name[5:]) for name in chosen if name.startswith("call ")]
     groups = {"_groups": [name for name in chosen if not name.startswith("call ")], "_alone": alone}
-    done = (await matching.transcript(conn, match, predicate=True)).replace("c.", "w_c.")
+    done, said, preview = "FALSE", "FALSE", ""
+    if previews:
+        done = (await matching.transcript(conn, match, predicate=True)).replace("c.", "w_c.")
+        said = "coalesce(w_s.transcript,'')<>''"
+        preview = """LEFT JOIN viewer_derived.search_item w_s ON w_s.recording=r.uid AND w_s.uid=e.uid
+            AND w_s.event=e.id AND w_s.t=e.t"""
     query = (
-        _CARDS.replace("{members}", members).replace("{done}", done).replace("{where}", match.where)
+        _CARDS.replace("{members}", members)
+        .replace("{done}", done)
+        .replace("{said}", said)
+        .replace("{preview}", preview)
+        .replace("{where}", match.where)
     )
     rows = {row["id"]: row for row in await _dicts(conn, query, match.params | groups)}
     people: dict[str, list[dict[str, Any]]] = {}
@@ -275,7 +292,8 @@ async def _cards(
     named = await matching.names(conn)
     events = [row["first_match"] for row in rows.values()]
     first = {
-        (one["key"], one["recording"]): one for one in await search._items(conn, match, events)
+        (one["key"], one["recording"]): one
+        for one in await search._items(conn, match, events, previews=previews)
     }
     numbers = await _dicts(
         conn,
@@ -284,7 +302,11 @@ async def _cards(
         {"_e": events},
     )
     keys = {one["id"]: (one["event_key"], one["uid"].hex) for one in numbers}
-    said = await _said(conn, {row["first_said"] for row in rows.values()} - {None} | set(events))
+    spoken = (
+        await _said(conn, {row["first_said"] for row in rows.values()} - {None} | set(events))
+        if previews
+        else {}
+    )
     words = [term.asked.text for term in match.terms if isinstance(term.asked, Word)]
     return [
         _card(
@@ -292,7 +314,7 @@ async def _cards(
             people.get(name, []),
             named,
             first[keys[rows[name]["first_match"]]],
-            said,
+            spoken,
             words,
         )
         | ({"matching_seconds": length} if length is not None else {})
@@ -328,6 +350,7 @@ def _card(
         "matching": row["matching"],
         "transcribed": row["transcribed"],
         "matched": call["matched"],
+        **({"call_metadata": call["call_metadata"]} if "call_metadata" in call else {}),
         "tags": call["tags"],
         "speakers": list(speakers.values())[:_SPEAKERS],
         "more_speakers": max(0, len(speakers) - _SPEAKERS),
@@ -362,7 +385,7 @@ async def count(
     """How many conversations have a call that fits. "state" is as for search.count()."""
     given = _calls(given)
     clock = Clock(seconds)
-    match, token, marker = await _begin(conn, given, after, listed, "count conversations")
+    match, token, edge = await _begin(conn, given, after, listed, "count conversations")
     members = await _members(conn)
     if token is None and given == Filter(kinds=("call",)):
         # The loader writes one call per call event in the same transaction.
@@ -376,7 +399,7 @@ async def count(
                         + count(*) FILTER (WHERE m.conversation IS NULL)
                     FROM radio.call c LEFT JOIN {members} m ON m.call=c.event_id
                     WHERE c.event_id<=%s""",
-                    (marker,),
+                    (edge.marker,),
                 )
         except errors.QueryCanceled:
             pass  # Continue in smaller steps with the time left.
@@ -399,23 +422,28 @@ async def count(
             behind, _ = await _age(conn, match)
             return {"count": counted, "state": "stale" if behind else "exact", "after": None}
         if clock.left <= 0.05:
-            following = _Token(marker, place, stretch, counted, match.document).seal(
-                "count conversations", given
-            )
+            following = _Token(
+                edge.marker, place, stretch, counted, edge.document, edge.anchor
+            ).seal("count conversations", given)
             return {"count": counted, "state": "working", "after": following}
 
 
 async def arrivals(conn: AsyncConnection, given: Filter, marker: str) -> dict[str, Any]:
     """How many conversations got a call that fits since a page."""
     await conn.execute("SET LOCAL jit=off")
-    match = await matching.compile(conn, _calls(given))
-    later, number = paging._open(marker).later(transcripts="transcript" in given.has)
-    values = {"_marker": number, "_most": COUNTED + 1}
+    edge = paging._open(marker)
+    given = _calls(given)
+    match = await matching.compile(conn, given, now=edge.anchor)
+    transcripts = search._transcripts(given)
+    mixed = transcripts and "transcript" not in given.has
+    later, number = edge.later(transcripts=transcripts, events=mixed)
+    where = await search._after_match(conn, given, edge, match, mixed=mixed)
+    values = {"_marker": number, "_event_marker": edge.marker, "_most": COUNTED + 1}
     [row] = await _dicts(
         conn,
         f"""SELECT count(*) AS calls,count(DISTINCT coalesce(m.conversation,'call '||f.id)) AS n FROM (
             SELECT e.id FROM event e JOIN recording r ON r.id=e.recording_id
-            WHERE e.{later} AND {match.where} LIMIT %(_most)s) f
+            WHERE e.{later} AND {where} LIMIT %(_most)s) f
         LEFT JOIN {await _members(conn)} m ON m.call=f.id""",
         match.params | values,
     )
@@ -430,7 +458,11 @@ async def freeze(
     listed = paging._open(marker) if marker else None
     edge = listed.marker if listed else None
     match = await matching.compile(
-        conn, _calls(given), edge, document=listed.document if listed else None
+        conn,
+        _calls(given),
+        edge,
+        document=listed.document if listed else None,
+        now=listed.anchor if listed else None,
     )
     members = await _members(conn)
     before = f"AND n.call<={match.value(edge)}" if edge is not None else ""

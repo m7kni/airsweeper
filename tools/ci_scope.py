@@ -35,7 +35,6 @@ READERS = {
         "dme",
         "enocean",
         "ffsk_sync",
-        "meters",
         "nav_ident",
         "packet_fec",
         "paging_batch",
@@ -289,6 +288,9 @@ def direct(path: str, change: str) -> set[str]:
 
     if path in DETECTORS:
         return FULL - {"browser"}
+    # The offline replay integration runs against the database, not the browser.
+    if change == "M" and path == "src/airsweeper/listen_meters.py":
+        return {"ordinary", "image", "database"}
     if change == "M" and path in READERS:
         return {"ordinary", "image"}
 

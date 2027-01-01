@@ -1347,14 +1347,23 @@ def test_listen_reader_coverage() -> None:
     from airsweeper.harvest.decode import AUDIO, SIGNALLING
 
     # One harvest name per reader, even where listen accepts multiple aliases.
-    for mode in set(listen_readers.PACKET_READERS) | set(listen.DATA_MODES):
+    beacons = {"msf60", "dcf77", "dgps"}
+    modes = set(listen_readers.PACKET_READERS) | set(listen.DATA_MODES)
+    assert beacons <= modes
+    for mode in modes:
         if mode in SIGNALLING | AMATEUR:
             reader = "listen-" + mode
         elif mode in {"telemetry-4fsk", "mpt", "dvbt-tps"}:
             reader = mode
         else:
             reader = "packet-" + ("dmr" if mode == "dmr-data" else mode)
-        assert parse([f"{ACTIVE}:15000:{reader}"])[0].decoder == reader
+        width = 2000 if mode in beacons else 15000
+        request = parse([f"{ACTIVE}:{width}:{reader}"])[0]
+        assert request.decoder == reader
+        if mode in beacons:
+            assert request.tuning.width == 2000
+            with pytest.raises(ValueError, match="beacon readers require one tuned channel"):
+                parse([f"{ACTIVE}:2001:{reader}"])
     assert set(listen.MODES) <= AUDIO
     assert "broadcast-fm" not in AUDIO
 

@@ -14,6 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from psycopg import AsyncConnection, errors
 from psycopg.rows import dict_row
@@ -21,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import ids, paging, refresh
+from airsweeper.viewer import civil, ids, paging, refresh
 from airsweeper.viewer.api.changes import tables
 from airsweeper.viewer.api.search import _there
 from airsweeper.viewer.api.summary import _name
@@ -98,6 +99,7 @@ class Reader:
                 "marker": number,
                 "scoped": True,
                 "parties": [key async for (key,) in parties],
+                "new": [],
             }
             return new
         # A recording with items after the marker is read directly, and so is one that the tables
@@ -264,8 +266,37 @@ async def _listed(
     ], reader.state
 
 
+async def _local_hours(reader: Reader, zone: ZoneInfo) -> list[list[int]]:
+    # Only needed when a UTC aggregate straddles a local hour. Do not shift an
+    # indivisible count to one side of a part-hour offset or clock change.
+    rows = await _rows(
+        reader.conn,
+        """SELECT extract(isodow FROM wall)::int-1 AS day, extract(hour FROM wall)::int AS hour,
+            count(*) AS n FROM (
+                SELECT e.t AT TIME ZONE %(zone)s AS wall FROM (
+                    SELECT DISTINCT event_id FROM event_party WHERE party_id=ANY(%(parties)s)
+                ) p CROSS JOIN LATERAL (SELECT id,t,recording_id FROM event
+                    WHERE id=p.event_id OFFSET 0) e
+                WHERE e.id<=%(marker)s AND e.recording_id<>ALL(%(omit)s)
+                    AND (%(_start)s::timestamptz IS NULL OR e.t>=%(_start)s)
+                    AND (%(_end)s::timestamptz IS NULL OR e.t<%(_end)s)
+            ) hits GROUP BY 1,2""",
+        reader.values | {"zone": zone.key, "omit": [] if reader.complete else reader.values["new"]},
+    )
+    hourly = [[0] * 24 for _ in range(7)]
+    for row in rows:
+        hourly[row["day"]][row["hour"]] = row["n"]
+    return hourly
+
+
 async def one(
-    conn: AsyncConnection, who: Identity, given: Filter, marker: str | None, most: int
+    conn: AsyncConnection,
+    who: Identity,
+    given: Filter,
+    marker: str | None,
+    most: int,
+    *,
+    zone: ZoneInfo | None = None,
 ) -> Row:
     """The numbers of one identity. "roles" can add up to more than the items, which count once."""
     reader = await Reader.open(conn, [who], given, marker)
@@ -274,8 +305,17 @@ async def one(
     parts: dict[tuple[str, str], Tally] = {}
     roles: dict[tuple[str, ...], dict[str, int]] = {}
     hourly = [[0] * 24 for _ in range(7)]
+    split = False
     for row in await reader.uses(hourly=True):
         hour = row["hour"].astimezone(UTC)
+        if zone is not None:
+            hour = row["first_t"].astimezone(zone)
+            last = row["last_t"].astimezone(zone)
+            split |= (hour.date(), hour.hour, hour.utcoffset()) != (
+                last.date(),
+                last.hour,
+                last.utcoffset(),
+            )
         hourly[hour.weekday()][hour.hour] += row["events"]
         kind, what = row["kind"], row["what"]
         for tally in (
@@ -288,6 +328,8 @@ async def one(
             by_role = roles.setdefault(key, {})
             for role in row["roles"]:
                 by_role[role] = by_role.get(role, 0) + row["events"]
+    if split and zone is not None:
+        hourly = await _local_hours(reader, zone)
     met: dict[Identity, tuple[Tally, dict[str, int]]] = {}
     directions: dict[Identity, dict[str, int]] = {}
     for row in await reader.met():
@@ -365,13 +407,15 @@ async def show(request: Request) -> JSONResponse:
     "most" is how many others to name. Of these, "met_count" is the full number.
     """
     who, given = _given(request)
+    zone = request.query_params.get("zone")
+    clock = civil.read_zone(zone) if zone is not None else None
     text = request.query_params.get("most", "20")
     if not (text.isascii() and text.isdigit() and len(text) < 10):
         raise Problem("bad_number", "most must be a whole number.")
     async with tables(request.app.state.db.read()) as conn:
         await _there(conn)
         found = await one(
-            conn, who, given, request.query_params.get("marker"), min(int(text), 1000)
+            conn, who, given, request.query_params.get("marker"), min(int(text), 1000), zone=clock
         )
         state = await refresh.status(conn, STEP)
     return JSONResponse(found | state | {"writable": bool(request.app.state.settings.edit_dsn)})

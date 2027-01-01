@@ -69,6 +69,8 @@ _ENTRY = obj(
         "high_hz": I,
         "illustrated": B,
         "preview": B,
+        "thumbnail": UUID
+        | {"description": "An available picture's id for the catalogue files route."},
         "artemis": obj(
             optional={"frequency": arr(I), "bandwidth": arr(I), "acf": arr(N), "modulation": arr(S)}
         ),
@@ -92,7 +94,11 @@ _RECORDS = {
     "id": UUID,
     "revision": UUID,
     "present": arr(B),
-    "records": arr(nullable(either(ref("CatalogueEntry"), obj(name=S, kind=S, t=T, hz=I)))),
+    "records": arr(
+        nullable(
+            either(ref("CatalogueEntry"), obj(name=S, kind=S, t=T, hz=I, optional={"audio": B}))
+        )
+    ),
 }
 # Original SigMF files retain their own fields and extensions. They need not carry
 # the provenance that the viewer adds to clips it makes itself.
@@ -142,7 +148,9 @@ OPERATIONS = {
     "GET /catalogue/{entry}/example.{extension}": _EXAMPLE,
     **_DOWNLOAD,
     "GET /collections": op(
-        obj(collections=arr(obj(id=UUID, name=S, count=I, unverified=I)), writable=B)
+        obj(collections=arr(obj(id=UUID, name=S, count=I, unverified=I)), writable=B),
+        query={"short": enum("1")},
+        description="Supply short=1 for at most the first 50 collections in name order.",
     ),
     "POST /collections": op(_REPLY, body=obj(**_BOOK)),
     "GET /collections/{id}": op(
@@ -152,4 +160,11 @@ OPERATIONS = {
     "POST /collections/{id}": op(_REPLY, body=obj(**_BOOK, revision=UUID), responses=_OLD),
     "DELETE /collections/{id}": op(_REPLY, body=obj(revision=UUID), responses=_OLD),
     "GET /collections/{id}/export": _EXPORT,
+    "GET /collections/{id}/positions": op(
+        obj(name=S, points=arr(ref("PositionPoint")), gap_seconds=I),
+        query={"view": enum("verified", "unverified", "no-verdict", "unlinked")},
+        description="Checked, clear positions for exact saved receptions in the collection. "
+        "Omit view for all saved items. Catalogue entries, unavailable receptions and "
+        "protected positions are not included.",
+    ),
 }

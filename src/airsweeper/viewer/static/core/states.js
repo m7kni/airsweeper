@@ -27,13 +27,15 @@ export function message(kind, { title, text, actions = [] } = {}) {
 }
 
 /** The filters in use, each with a button that takes it off. label(name, value) gives the words. */
-function chosen(address, label, go) {
+function chosen(address, label, go, removeTogether) {
   const all = Object.entries(address.filters).flatMap(([name, values]) => values.map((value) => [name, value]));
   if (!all.length) return null;
   const without = (filters) => () => go(link(address.screen, { ...change(address, { item: undefined }), filters }));
   return h("div", { class: "active", role: "group", "aria-label": "Filters in use" },
     all.map(([name, value]) => {
       const rest = { ...address.filters, [name]: address.filters[name].filter((v) => v !== value) };
+      const paired = removeTogether.find((keys) => keys.includes(name));
+      for (const key of paired || []) delete rest[key];
       const aria = `Remove the filter ${label(name, value)}`;
       return button(label(name, value), without(rest), { cls: "small pill", icon: "x", aria });
     }),
@@ -45,8 +47,9 @@ function chosen(address, label, go) {
  *
  * load(signal) returns the data, or {state: "empty", title, text} for one of the states above.
  * show(data) returns what to draw. reload() stops the request before it, so its rows never appear.
+ * Each group of keys in removeTogether is cleared when one of its chips is removed.
  */
-export function region(ctx, { label = (name, value) => `${name}: ${value}`, load, show }) {
+export function region(ctx, { label = (name, value) => `${name}: ${value}`, load, show, removeTogether = [] }) {
   const body = h("div");
   let run;
   let filled = false;
@@ -81,5 +84,5 @@ export function region(ctx, { label = (name, value) => `${name}: ${value}`, load
     draw(found.node);
   }
 
-  return { node: h("div", {}, chosen(ctx.address, label, ctx.go), body), reload };
+  return { node: h("div", {}, chosen(ctx.address, label, ctx.go, removeTogether), body), reload };
 }

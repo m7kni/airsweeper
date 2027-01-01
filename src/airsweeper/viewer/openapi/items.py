@@ -1,6 +1,6 @@
 """Item details, media, reception choices, identities and satellite pictures."""
 
-from airsweeper.viewer.content import PARTIAL_REASONS
+from airsweeper.viewer.content import DMR_PRIVACY_EVIDENCE, PARTIAL_REASONS
 from airsweeper.viewer.openapi.schema import (
     ANY,
     BINARY,
@@ -23,6 +23,22 @@ from airsweeper.viewer.openapi.schema import (
     required,
     response,
 )
+
+TRANSCRIPT_METADATA = {
+    "score": N
+    | {"description": "Quality on this model's scale, not a probability of correct text."},
+    "attempts": I,
+    "run_started": T,
+}
+SEGMENT_TIMES = {
+    "start": N,
+    "end": N,
+    "confidence": nullable(N)
+    | {"description": "Model-specific segment quality. Do not compare across models."},
+}
+TRANSCRIPT_SEGMENTS = arr(obj(**SEGMENT_TIMES, text=S)) | {
+    "description": "Start and end in seconds from the start of this call's audio."
+}
 
 _WITHIN = {"recording": REC | {"description": "Choose a recording if the key occurs in several."}}
 _PLACE = {"key": KEY, "recording": REC, "t": T, "receiver": nullable(S)}
@@ -94,8 +110,29 @@ SCHEMAS = {
     | {
         "description": "Unverified. The payload check failed for check_failed and was absent otherwise."
     },
+    "CallMetadata": obj(
+        optional={
+            "ctcss_hz": N,
+            "dcs_code": S | {"pattern": "^[0-7]{3}$"},
+            "audio_peak_dbfs": N,
+            "privacy_evidence": enum(*DMR_PRIVACY_EVIDENCE),
+        },
+    )
+    | {"description": "Recorded call metadata, subject to the item's redaction rules."},
+    "CallObservation": obj(
+        observed_encrypted=nullable(B),
+        observed_available=nullable(B),
+        restricted=B,
+        historical_reason=nullable(enum("accepted_without_observations")),
+    )
+    | {"description": "Source observation and restriction, not a current playback verdict."},
     "ItemDetail": obj(
-        optional={"partial_decode": ref("PartialDecode"), "unconfirmed": B},
+        optional={
+            "partial_decode": ref("PartialDecode"),
+            "unconfirmed": B,
+            "call_metadata": ref("CallMetadata"),
+            "call_observation": ref("CallObservation"),
+        },
         several=B | {"const": False},
         moved=B,
         key=KEY,
@@ -123,7 +160,12 @@ SCHEMAS = {
                 version=nullable(S),
                 state=enum("done", "no speech", "failed", "too_short"),
                 text=nullable(S),
-                optional={"language": nullable(S), "failure": nullable(S)},
+                optional={
+                    **TRANSCRIPT_METADATA,
+                    "segments": TRANSCRIPT_SEGMENTS,
+                    "language": nullable(S),
+                    "failure": nullable(S),
+                },
             )
         ),
         corrections=arr(obj(field=S, label=S, original=ANY, corrected=ANY, at=T)),
@@ -263,6 +305,7 @@ OPERATIONS = {
             "to": T | {"description": "Exclusive end."},
             "marker": MARKER,
             "most": I | {"minimum": 0, "default": 20, "description": "Limit met to at most 1000."},
+            "zone": S | {"default": "UTC", "description": "IANA time zone of the hourly heatmap."},
         },
         description="Use a search marker to count the same list. The full count of met is met_count.",
         responses={"410": response(ref("Error"), description="The list expired. Start again.")},

@@ -260,6 +260,35 @@ OPERATIONS = {
     ),
     "POST /operations/duo": op(obj(revision=S), body=obj(revision=S, mode=enum(*MODES))),
     "POST /operations/radios": op(obj(revision=I), body=obj(**_ASSIGNMENT)),
+    "GET /calls/grouping-diagnostics": op(
+        obj(
+            available=B,
+            has_windows=nullable(B) | {"description": "Null if the window summary is unavailable."},
+            build_version=nullable(I),
+            truncated=B,
+            histograms=arr(
+                obj(
+                    mode=S,
+                    reason=S,
+                    limit_seconds=nullable(N)
+                    | {
+                        "description": "Cutoff from the build that produced these counts, if known."
+                    },
+                    buckets=arr(
+                        obj(
+                            through_seconds=nullable(N)
+                            | {
+                                "description": "Inclusive upper edge in seconds; null means over 60 s."
+                            },
+                            count=I | {"minimum": 1},
+                        )
+                    ),
+                )
+            ),
+        ),
+        description="Half-second buckets with observed pauses only. At most 8192 buckets across "
+        "complete mode and reason histograms. No individual calls or recordings are returned.",
+    ),
     "GET /recordings": op(
         obj(**_AGE, recordings=arr(ref("Recording")), after=nullable(AFTER), unchecked=I),
         query={
@@ -269,11 +298,33 @@ OPERATIONS = {
             "after": AFTER,
             "limit": _LIMIT,
             "coverage": enum("1"),
+            "q": S
+            | {
+                "maxLength": 100,
+                "description": "Part of a receiver or stage name, a recording UUID, a UTC date "
+                "(YYYY-MM-DD), or an exact centre frequency in MHz (default) or Hz.",
+            },
+            "sort": enum("newest", "oldest", "frequency", "longest")
+            | {
+                "default": "newest",
+                "description": "Frequency sorts low to high and longest sorts by descending duration. "
+                "Recordings without that field come last.",
+            },
+            "has_spectrum": enum("0", "1")
+            | {
+                "description": "Match recordings with (1) or without (0) a selected available catalogue spectrum.",
+            },
+            "has_clips": enum("0", "1")
+            | {
+                "description": "Match recordings with (1) or without (0) available clips in the selected catalogue set.",
+            },
         },
         description=(
             "Recordings overlapping [from, to). Duration and centre frequency bounds are inclusive. "
-            "Use Hz for low, high and rate. With media_missing, unchecked counts storage failures. "
-            "An empty page can still have a next page. Give coverage=1 for catalogued media."
+            "Use Hz for low, high and rate. Search, sort and catalogue media filters apply before paging. "
+            "Keep them unchanged when passing after. Media filters do not open stored files. "
+            "With media_missing, unchecked counts storage failures. An empty page can still have a "
+            "next page. Give coverage=1 for catalogued media."
         ),
     ),
     "GET /recordings/latest-night": op(
@@ -443,7 +494,23 @@ OPERATIONS = {
                     },
                 )
             ),
-            optional={"recordings": I, "counted": I, "failures": I},
+            optional={
+                "recordings": I,
+                "counted": I,
+                "failures": I,
+                "speech_queue": obj(
+                    state=enum("current", "too_large", "unavailable"),
+                    models=arr(
+                        obj(model=S, done=I, waiting=I, no_speech=I, failed=I, not_allowed=I)
+                    ),
+                )
+                | {
+                    "description": "Current work units per registered shared speech model, not word index "
+                    "coverage. Copies form one unit unless kept separate. Waiting includes retryable failures "
+                    "and missing copies. Not allowed includes audible calls not yet eligible for work. "
+                    "No totals are available when the copy is too large or no shared models are registered."
+                },
+            },
         ),
         query={"after": AFTER},
         description="Follow preview.after until it is null before using the quote to index text. "
@@ -455,9 +522,9 @@ OPERATIONS = {
             obj(possible=I, ready=I),
             obj(rows=arr(obj(start=T, end=T, ready=I, unready=I))),
         ),
-        query={**_PERIOD, "day": _DAY},
-        description="Counts cover [from, to). Supply a UTC day instead for a breakdown by hour. "
-        "Try again if the summary is loading.",
+        query={**_PERIOD, "day": _DAY, "zone": S | {"default": "UTC"}},
+        description="Counts cover [from, to). Supply a day and optional IANA zone instead for a "
+        "breakdown by local hour, with UTC edges. Try again if the summary is loading.",
     ),
     "POST /meaning/settings": op(
         obj(),

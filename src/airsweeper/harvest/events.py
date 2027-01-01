@@ -21,8 +21,10 @@ from airsweeper.channel import Channel, percentile
 from airsweeper.listen import fragments, periodicity
 from airsweeper.listen.decoder import Decoder
 from airsweeper.listen_devices import DEVICES, PACKET_LEAD_DIVISOR, PACKET_LOOKAHEAD
+from airsweeper.listen_devices import packets as device_packets
 from airsweeper.listen_metadata import partial_event
 from airsweeper.model import Certainty, Evidence
+from airsweeper.packet_protocols import CLEAR_BROADCAST_RATES
 from airsweeper.picture_rules import AMATEUR_MEASURED, PNG, PPM, SATELLITE_VARIANTS
 from airsweeper.sigmf import Meta
 
@@ -31,6 +33,7 @@ from .calls import Calls
 
 type Event = tuple[str, dict]
 SENSOR = "packet-sensor-rtl433"
+FM_SIGNALLING = "fm-signalling"
 METADATA = frozenset({"wfm", "rds", "dab", "gsm", "umts", "wcdma", "lte", "nr"})
 ANALOGUE = {
     "am",
@@ -278,6 +281,8 @@ LONG_PACKET_LOOKAHEAD = {
 }
 # M.493 phasing and up to 40 symbol pairs at 1,200 or 100 baud.
 LONG_PACKET_LOOKAHEAD.update({"packet-dsc-vhf": 1, "packet-dsc-mf": 10, "packet-si443x": 6})
+# A maximally stuffed AIS packet finishes within 150 ms of its opening flag.
+LONG_PACKET_LOOKAHEAD["packet-ais"] = 1
 
 
 class LongPacketJoin:
@@ -451,7 +456,14 @@ def _packets(
 
     mode = decoder.removeprefix("packet-")
     counts = None
-    if mode in listen_fields.MEASUREMENT_READERS:
+    if mode in CLEAR_BROADCAST_RATES:
+        raw = (
+            (delay, check, fields)
+            for delay, check, fields, _, _ in device_packets(
+                channel.iq, channel.rate_hz, mode, hz=channel.centre_hz
+            )
+        )
+    elif mode in listen_fields.MEASUREMENT_READERS:
         from scipy.signal import resample_poly
 
         target = 48000 if mode == "nav-ident" else channel.rate_hz
@@ -464,10 +476,13 @@ def _packets(
             else resample_poly(channel.iq, target // common, channel.rate_hz // common)
         )
         read = import_module("airsweeper." + MODULES[mode]).read
+        tuning = {"centre_hz": channel.candidate.centre_hz} if mode == "nav-ident" else {}
         if history is None:
-            raw = read(samples, target, mode)
+            raw = read(samples, target, mode, **tuning)
         else:
-            raw = read(samples, target, mode, history=history, origin=channel.times[0].start)
+            raw = read(
+                samples, target, mode, history=history, origin=channel.times[0].start, **tuning
+            )
     elif mode == "iridium":
         raw = listen_fields.packets(
             channel.iq, channel.rate_hz, mode, centre=channel.candidate.centre_hz
@@ -623,6 +638,9 @@ def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
                 item["event_index"] = f"{identity}:{ordinal}"
                 copies[key] = ordinal + 1
         item.update(passed=bool(check), check=check, decoded=decoded if retain else {})
+        if mode in CLEAR_BROADCAST_RATES:
+            # A wire check does not establish the detector's recording-level certainty.
+            item["certainty"] = "measured"
         if decoder == SENSOR and not retain and decoded:
             # Only the opaque comparison key reaches the private summary checkpoint.
             item["_sensor_fingerprint"] = _sensor_fingerprint(decoded)
@@ -937,6 +955,38 @@ def voice(
     yield from rows
 
 
+def _fm_signalling(iq, cut, hz: int) -> Iterator[Event]:
+    """Keep clear checked fields and marked tone sequences, never raw frames."""
+    from airsweeper.listen import calling, tones
+
+    for row in calling.messages(iq, cut, hz):
+        row["decoded"].pop("frame_hex", None)
+        yield "messages", row
+    for row in tones.messages(iq, cut, hz, dtmf=False):
+        yield "messages", partial_event(row)
+
+
+def _listen_cut(meta: Meta, channel: Channel, path: Path):
+    from airsweeper.listen.recordings import Cut
+
+    first = channel.times[0].start
+    return Cut(
+        path.parent / meta.file,
+        datetime.fromisoformat(meta.start) + timedelta(seconds=first),
+        meta.rate_hz,
+        meta.centre_hz,
+        meta.usable_hz or meta.rate_hz,
+        meta.format,
+        meta.scale,
+        round(first * meta.rate_hz),
+        round(channel.times[-1].stop * meta.rate_hz),
+        meta.frames,
+        meta.radio,
+        source_start=meta.start,
+        source_samples=meta.samples or None,
+    )
+
+
 def _voice(
     meta: Meta,
     channel: Channel,
@@ -952,33 +1002,14 @@ def _voice(
 
     from airsweeper import listen, listen_store
     from airsweeper.listen.bank import RATE
-    from airsweeper.listen.recordings import Cut
-    from airsweeper.listen_devices import DEVICES
+    from airsweeper.listen_devices import LISTEN_DEVICES
 
-    family, registered = DEVICES.get(mode, ("", RATE))
+    family, registered = LISTEN_DEVICES.get(mode, ("", RATE))
     rate = registered if family == "amateur" else RATE
     if mode == "broadcast-fm":
         raise ValueError("broadcast FM is metadata only")
-    root = folder / "audio"
-    root.mkdir(mode=0o700, exist_ok=True)
-    origin = datetime.fromisoformat(meta.start)
-    start = origin + timedelta(seconds=channel.times[0].start)
     hz = channel.candidate.centre_hz
-    cut = Cut(
-        path.parent / meta.file,
-        start,
-        meta.rate_hz,
-        meta.centre_hz,
-        meta.usable_hz or meta.rate_hz,
-        meta.format,
-        meta.scale,
-        round(channel.times[0].start * meta.rate_hz),
-        round(channel.times[-1].stop * meta.rate_hz),
-        meta.frames,
-        meta.radio,
-        source_start=meta.start,
-        source_samples=meta.samples or None,
-    )
+    cut = _listen_cut(meta, channel, path)
     factor = math.gcd(channel.rate_hz, rate)
     up, down = rate // factor, channel.rate_hz // factor
     if mode in {"dmr", "auto"} and channel.iq.dtype == np.complex64:
@@ -987,6 +1018,12 @@ def _voice(
         iq = listen_dmr.resample_iq(channel.iq, up, down)
     else:
         iq = resample_poly(channel.iq, up, down).astype(np.complex64, copy=False)
+    if mode in {"nfm", FM_SIGNALLING}:
+        yield from _fm_signalling(iq, cut, hz)
+    if mode == FM_SIGNALLING:
+        return
+    root = folder / "audio"
+    root.mkdir(mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root) as staging:
         read = partial(listen.decode_channel, cut, hz, iq, mode, work=Path(staging))
         if decoder is not None:
@@ -1092,7 +1129,9 @@ def _voice(
                 elif not row.get("passed") or not row.get("check"):
                     continue
                 if "sample_offset" not in row:
-                    n = round((datetime.fromisoformat(row["utc"]) - start).total_seconds() * rate)
+                    n = round(
+                        (datetime.fromisoformat(row["utc"]) - cut.start).total_seconds() * rate
+                    )
                     row["sample_offset"] = round((channel.times[0].start + n / rate) * meta.rate_hz)
                 yield kind, row
 
@@ -1126,13 +1165,40 @@ def call_window(
     end = core.times[-1].stop
     if first % (60 * meta.rate_hz) == 0:
         end = max(end, first / meta.rate_hz + 60)
-    right = min(len(merged.iq), round((end - start + 1) * rate))
-    times = (Span(start + left / rate, start + right / rate),)
-    narrow = Channel(
-        replace(core.candidate, spans=times), rate, merged.iq[left:right], times, core.noise_power
-    )
+
+    def part(guard: float) -> Channel:
+        right = min(len(merged.iq), round((end - start + guard) * rate))
+        times = (Span(start + left / rate, start + right / rate),)
+        return Channel(
+            replace(core.candidate, spans=times),
+            rate,
+            merged.iq[left:right],
+            times,
+            core.noise_power,
+        )
+
+    narrow = part(1)
     batch = list(voice(meta, narrow, mode, folder, path, pcm=True, decoder=decoder))
+    until = round(min(end, merged.times[-1].stop) * meta.rate_hz)
+    if mode in {"nfm", FM_SIGNALLING}:
+        from scipy.signal import resample_poly
+
+        from airsweeper.listen import tones
+        from airsweeper.listen.bank import RATE
+
+        data = part(tones.DTMF_LOOKAHEAD)
+        cut = _listen_cut(meta, data, path)
+        factor = math.gcd(rate, RATE)
+        iq = resample_poly(data.iq, RATE // factor, rate // factor)
+        if first != calls.next_sample:
+            calls.dtmf_consumed = cut.first  # never join across a gap in the decoded cuts
+        for row, consumed in tones.dtmf_messages(
+            iq, cut, core.candidate.centre_hz, consumed=calls.dtmf_consumed, until=until
+        ):
+            if row["sample_offset"] >= first:
+                batch.append(("messages", partial_event(row)))
+            calls.dtmf_consumed = consumed
     calls.batch = batch
     calls.next_sample = stop
-    calls.until = round(min(end, merged.times[-1].stop) * meta.rate_hz)
+    calls.until = until
     return calls.feed(batch, first, stop)

@@ -11,7 +11,8 @@
 // asks the server about the call first, and the server decides again whether the call may be heard.
 import { encode, link } from "./address.js";
 import { get, send } from "./api.js";
-import { inform } from "./dialog.js";
+import { collectionLink, nameField, saveBook } from "./collections.js";
+import { edit, inform } from "./dialog.js";
 import { $, $$, h, styles } from "./dom.js";
 import { redraw } from "./focus.js";
 import { count, mhz, seconds } from "./format.js";
@@ -19,9 +20,10 @@ import { icon } from "./icons.js";
 import { openCall } from "./panel.js";
 import { badge, button, field } from "./parts.js";
 import { mixer } from "./player-mixer.js";
-import { allowed, markPlayed, scanner } from "./player-scan.js";
+import { allowed, hasPlayed, markPlayed, scanner } from "./player-scan.js";
 import { measure, waveform } from "./player-wave.js";
 import { keep, settings } from "./settings.js";
+import { go } from "./router.js";
 import { command } from "./shortcuts.js";
 import { date, time } from "./time.js";
 import { toast } from "./toast.js";
@@ -66,6 +68,8 @@ let number = 0;
 let audio;
 let bar;
 let list; // the open queue
+let queueTools;
+let sortOrder = 1;
 
 const nameOf = ({ key, rec, recording = rec }) => `${key} ${recording}`;
 const itemOf = ({ key, rec, info }) => ({ key: info?.key ?? key, rec: info?.recording ?? rec });
@@ -451,6 +455,28 @@ function moved() {
 
 const speed = () => (SPEEDS.includes(settings.speed) ? settings.speed : 1);
 
+function changeSpeed(value) {
+  keep({ speed: value });
+  audio.defaultPlaybackRate = audio.playbackRate = speed();
+  $("select", bar.speed).value = speed();
+}
+
+function stepSpeed(by) {
+  const value = SPEEDS[SPEEDS.indexOf(speed()) + by];
+  if (value !== undefined) changeSpeed(value);
+}
+
+function seekBy(by) {
+  if (Number(bar.seek.max) <= 0) return;
+  bar.seek.valueAsNumber = now() + by; // the range clamps to the ends of the call
+  bar.seek.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+const canClean = () => !states || ["available", "not_made"].includes(states.cleaned.state);
+const selectedCopy = () => loaded ? copy : settings.cleaned ? "cleaned" : "original";
+const previous = () => { if (at() > 0) open(queue[at() - 1]); };
+const canNext = () => at() < queue.length - 1 || Boolean(more && !ended);
+
 function choose(cleaned) {
   keep({ cleaned });
   if (loaded && copy === (cleaned ? "cleaned" : "original")) draw();
@@ -527,6 +553,56 @@ function remove(one) {
 }
 
 const queued = (one) => queue.find((each) => nameOf(itemOf(each)) === nameOf(itemOf(one)));
+const removablePlayed = (one) => hasPlayed(itemOf(one)) && (one !== current || !wanted);
+
+function clearPlayed() {
+  const after = queue.slice(at() + 1).find((one) => !removablePlayed(one));
+  queue = queue.filter((one) => !removablePlayed(one));
+  if (queue.includes(current)) return changed();
+  if (queue.length) return open(after || queue[0], { play: false });
+  stop();
+  current = undefined;
+  more = undefined;
+  changed();
+}
+
+async function sortQueue(signal) {
+  const before = queue;
+  try {
+    for (const one of [...before]) {
+      if (signal.aborted || queue !== before) return;
+      if (!one.info?.t) await learn(one);
+    }
+    if (signal.aborted || queue !== before) return;
+    const timestamp = (one) => Date.parse(one.info?.t);
+    queue.sort((a, b) => {
+      const first = timestamp(a), second = timestamp(b);
+      if (Number.isNaN(first)) return Number.isNaN(second) ? 0 : 1;
+      if (Number.isNaN(second)) return -1;
+      return sortOrder * (first - second);
+    });
+    sortOrder *= -1;
+    changed();
+  } catch (error) {
+    if (!signal.aborted) toast(`Not sorted. ${problemWords(error)}`);
+  }
+}
+
+function saveQueue(box) {
+  const selected = [...queue]; // The rest of Play all is not in the queue yet.
+  box.close();
+  edit({ title: "Save queue as collection", body: nameField(""), onSave: async ({ name }) => {
+    const items = new Map();
+    for (const one of selected) {
+      if (!itemOf(one).rec) await learn(one);
+      const { key, rec: recording } = itemOf(one);
+      if (!recording) throw new Error("A call needs a recording before it can be saved.");
+      items.set(nameOf({ key, recording }), { key, recording, evidence: "", verified: null });
+    }
+    if (items.size > 500) throw new Error("A collection holds at most 500 items. Remove some calls from the queue.");
+    go(collectionLink(await saveBook({ name, items: [...items.values()] })));
+  } });
+}
 
 function append(calls) {
   const idle = !current || ended;
@@ -704,7 +780,7 @@ function controls() {
 
 function build(box) {
   const part = {
-    prev: act("", () => open(queue[at() - 1]), { cls: "icon", icon: "prev", aria: "Previous call" }),
+    prev: act("", previous, { cls: "icon", icon: "prev", aria: "Previous call" }),
     play: h("button", { type: "button", class: "btn icon main", id: "player-play", on: { click: toggle } }),
     next: act("", next, { cls: "icon", icon: "next", aria: "Next call" }),
     title: h("button", { type: "button", class: "player-title", "data-tip": "Open this call", on: { click: () => openCall(itemOf(current)) } }),
@@ -724,8 +800,7 @@ function build(box) {
     } } }),
     time: h("span", { class: "num small" }),
     speed: field("Speed", { value: speed(), options: SPEEDS.map((v) => [v, `${v}×`]), on: { change: ({ target }) => {
-      keep({ speed: Number(target.value) });
-      audio.defaultPlaybackRate = audio.playbackRate = speed();
+      changeSpeed(Number(target.value));
     } } }),
     silence: button("Skip silence", () => {
       keep({ silence: !settings.silence });
@@ -738,6 +813,7 @@ function build(box) {
     original: button("Original", () => choose(false), { cls: "small" }),
     cleaned: act("Cleaned", () => choose(true), { cls: "small" }),
     why: h("p", { class: "small quiet", id: "player-why" }),
+    download: h("a", { class: "btn small", download: "call.mp3", hidden: true }, "Download MP3"),
     count: button("Queue", showQueue, { cls: "small", name: "queue" }),
     close: button("", close, { cls: "icon", icon: "x", aria: "Clear the queue and close the player" }),
     words: h("p", { class: "player-words", tabindex: "0", role: "group", "aria-label": "Words of this call" }),
@@ -747,13 +823,23 @@ function build(box) {
     h("div", { class: "player-wave" }, h("canvas", { "aria-hidden": "true" }), part.seek),
     part.time, part.speed, part.silence,
     h("div", { class: "seg", role: "group", "aria-label": "Sound" }, part.original, part.cleaned), part.count, part.close,
-    h("div", { class: "player-more" }, button("Audio controls", controls, { cls: "small" }), part.replay, part.receiver, part.scan.node, part.words, part.why));
+    h("div", { class: "player-more" }, mix.node, part.download, button("Audio controls", controls, { cls: "small" }), part.replay, part.receiver, part.scan.node, part.words, part.why));
   return { box, ...part };
 }
 
 function draw() {
   bar.box.hidden = !current;
   command("play", current && toggle);
+  command("player-next", current && canNext() && next);
+  command("player-previous", current && at() > 0 && previous);
+  command("player-seek-back", current && (() => seekBy(-5)));
+  command("player-seek-forward", current && (() => seekBy(5)));
+  command("player-mute", current && mix.toggleMute);
+  command("player-slower", current && (() => stepSpeed(-1)));
+  command("player-faster", current && (() => stepSpeed(1)));
+  const can = canClean();
+  const mine = selectedCopy();
+  command("player-cleaned", current && (mine === "cleaned" || can) && (() => choose(mine !== "cleaned")));
   if (!current) return;
   const label = wanted ? "Pause" : ended ? "Play from the start" : now() > 0 ? "Resume" : "Play";
   if (bar.play.getAttribute("aria-label") !== label) {
@@ -763,16 +849,17 @@ function draw() {
   }
   const n = `${count(at() + 1)} of ${count(queue.length)}`;
   turn(bar.prev, at() > 0);
-  turn(bar.next, at() < queue.length - 1 || Boolean(more && !ended));
+  turn(bar.next, canNext());
+  bar.download.hidden = !loaded;
+  if (loaded) bar.download.href = audio.dataset.source;
+  else bar.download.removeAttribute("href");
   bar.scan.draw();
   bar.title.textContent = title(current);
   const says = message || `${wanted ? loaded ? "Playing" : "Loading" : "Paused"} ${n}`;
   if (bar.says.textContent !== says) bar.says.textContent = says;
   $("span", bar.count).textContent = `Queue: ${n}`;
   bar.silence.setAttribute("aria-pressed", String(Boolean(settings.silence)));
-  const mine = loaded ? copy : settings.cleaned ? "cleaned" : "original";
   for (const name of ["original", "cleaned"]) bar[name].setAttribute("aria-pressed", String(name === mine));
-  const can = !states || ["available", "not_made"].includes(states.cleaned.state);
   turn(bar.cleaned, can);
   const why = can ? "" : `Cleaned sound is not available. ${states.cleaned.message}`;
   bar.why.textContent = message.includes(states?.cleaned.message) ? "" : why;
@@ -786,8 +873,7 @@ function scrub(event) {
   const by = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[event.key];
   if (!by) return;
   event.preventDefault();
-  event.target.valueAsNumber += by; // the range clamps to the ends of the call
-  event.target.dispatchEvent(new Event("input", { bubbles: true }));
+  seekBy(by);
 }
 
 /** The parts of the text with their times, or null when they are not known for all of it. */
@@ -842,6 +928,7 @@ function row(one) {
     button("", press, { cls: "icon", icon: playing ? "pause" : "play", name: "play", aria: `${verb}: ${name}`, tip: verb }),
     h("div", { class: "line" }, h("b", {}, name),
       h("span", { class: "quiet small" }, [info?.t && date(info.t), info && seconds(info.seconds), source].filter(Boolean).join(", ")),
+      hasPlayed(itemOf(one)) && badge("Played", { tone: "good", icon: "check" }),
       one.problem && badge(`No sound: ${one.problem}`, { icon: "warn", tone: "bad" }),
       info?.copyLabel && badge(info.copyLabel, { icon: "call" }),
       queue.some((each) => each !== one && nameOf(itemOf(each)) === nameOf(itemOf(one))) && badge("In the queue more than once", { icon: "warn" })),
@@ -854,16 +941,28 @@ function row(one) {
 
 function drawQueue() {
   if (!list) return;
+  turn(queueTools.clear, queue.some(removablePlayed));
+  turn(queueTools.sort, queue.length > 1);
+  turn(queueTools.save, queue.length > 0);
   redraw(() => list.replaceChildren(...(queue.length ? queue.map(row) : [h("li", { class: "quiet" }, "The queue is empty.")])));
 }
 
 function showQueue() {
   list = h("ol", { class: "queue", "aria-label": "Calls in the queue" });
-  const box = inform("Queue", list);
-  box.classList.add("wide");
   const closed = new AbortController();
+  let sorting = false;
+  const sort = act("Sort", async () => {
+    if (sorting) return;
+    sorting = true;
+    try { await sortQueue(closed.signal); } finally { sorting = false; }
+  }, { cls: "small", tip: "Sort by time; press again to reverse" });
+  const clear = act("Clear played", clearPlayed, { cls: "small" });
+  const save = act("Save queue as collection", () => saveQueue(box), { cls: "small" });
+  queueTools = { sort, clear, save };
+  const box = inform("Queue", h("div", { class: "acts" }, sort, clear, save), list);
+  box.classList.add("wide");
   box.addEventListener("close", () => {
-    list = undefined;
+    if (queueTools?.save === save) list = queueTools = undefined;
     closed.abort();
   });
   drawQueue();
@@ -924,6 +1023,7 @@ export default {
       audio.pause();
       toggle();
     });
+    document.addEventListener("viewer:heard", drawQueue);
     document.addEventListener("viewer:play", (event) => {
       event.preventDefault();
       playAll(event.detail);
@@ -950,6 +1050,7 @@ export default {
       draw();
       drawQueue();
     });
+    draw();
     restore();
   },
 };

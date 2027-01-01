@@ -844,7 +844,7 @@ def _pictures(iq, rate, work):
 
 
 def _wefax(iq, rate, work):
-    ioc = 576
+    ioc = listen_wefax.IOC
     for raster in listen_wefax.rasters(iq, rate, ioc=ioc):
         yield (
             raster.start_s,

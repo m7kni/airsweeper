@@ -19,11 +19,29 @@ from airsweeper.viewer.openapi.schema import (
 _RADIOS = {"a": S, "b": S}
 _OFFSET = I | {"minimum": 0, "maximum": 100000}
 _PAGE = {"after": _OFFSET | {"description": "Takes precedence over offset."}, "offset": _OFFSET}
+_DIFF_PAGE = {name: schema | {"maximum": 200000} for name, schema in _PAGE.items()}
 _CONTINUATION = {"after": nullable(I), "next": nullable(I)}
 _LEVEL = nullable(N)
+_COUNT = I | {"minimum": 0}
 _HZ = I | {"minimum": 0}
 _SCAN = enum("main", "sensitive")
 _BIN = {"minItems": 128, "maxItems": 128}
+_OUTCOME_STATES = ("ran", "failed", "disabled", "not examined")
+_OUTCOME_FAULT = enum("timeout", "missing tool", "tool failure", "other", "multiple")
+_OUTCOME_FILTERS = {
+    "state": enum(*_OUTCOME_STATES, "found")
+    | {"description": "Found matches a slice that ran and recorded at least one finding."},
+    "fault": _OUTCOME_FAULT,
+}
+
+
+def _sort(*columns: str) -> dict:
+    return S | {
+        "pattern": rf"^-?({'|'.join(columns)})$",
+        "description": "Order by a named column. Prefix with a minus sign to reverse the order; nulls remain last.",
+    }
+
+
 SCHEMAS = {
     "SweepSnapshot": obj(
         id=UUID,
@@ -147,6 +165,11 @@ OPERATIONS = {
         query={"snapshot": UUID},
         description="Defaults to the latest saved snapshot. Null means no import.",
     ),
+    "GET /sweep/snapshots": op(
+        obj(snapshots=arr(ref("SweepSnapshot")) | {"maxItems": 50}, **_CONTINUATION),
+        query=_PAGE,
+        description="Recently published snapshots first. The list is empty when no sweep has been saved.",
+    ),
     "GET /sweep/possible-calls": op(
         obj(
             calls=arr(
@@ -192,6 +215,29 @@ OPERATIONS = {
         ),
         query={"hz": required(_HZ)},
         description="Exact frequency only. These events have no survey identity.",
+    ),
+    "GET /sweep/{snapshot}/diff": op(
+        obj(
+            changes=arr(
+                obj(
+                    hz=_HZ,
+                    type=S,
+                    change=enum("new", "vanished", "shifted"),
+                    before_count=_COUNT,
+                    after_count=_COUNT,
+                    radio=nullable(S)
+                    | {"description": "Shared receiver used for the level comparison."},
+                    power_delta_db=_LEVEL
+                    | {"description": "Change in peak level above the floor, in dB."},
+                    occupancy_delta=_LEVEL
+                    | {"description": "Change in estimated on-air share, as a fraction."},
+                )
+            )
+            | {"maxItems": 50},
+            **_CONTINUATION,
+        ),
+        query=_DIFF_PAGE | {"baseline": required(UUID)},
+        description="Compare visible signals in the two saved sweeps by exact frequency and stored type, not by transmitter. Deltas subtract the baseline from the selected snapshot. Missing or ambiguous measurements are null.",
     ),
     "GET /sweep/{snapshot}/signals": op(
         obj(signals=arr(ref("SweepSignal")) | {"maxItems": 50}, **_CONTINUATION),
@@ -249,11 +295,25 @@ OPERATIONS = {
             | {"maxItems": 50},
             **_CONTINUATION,
         ),
-        query=_PAGE,
+        query=_PAGE | {"sort": _sort("centre", "radio", "rate", "width")},
     ),
     "GET /sweep/{snapshot}/sources": op(
         obj(sources=arr(ref("SweepSource")) | {"maxItems": 50}, **_CONTINUATION),
-        query=_PAGE,
+        query=_PAGE
+        | {
+            "sort": _sort(
+                "recording",
+                "state",
+                "samples",
+                "found",
+                "radio",
+                "start",
+                "centre",
+                "seconds",
+                "stage",
+            )
+        },
+        description="Omitting sort keeps plan order and its position-based pagination. With sort, the continuation is a row offset; keep the same sort for later pages.",
     ),
     "GET /sweep/{snapshot}/sources/{position}": op(
         obj(
@@ -337,7 +397,12 @@ OPERATIONS = {
             | {"maxItems": 50},
             **_CONTINUATION,
         ),
-        query=_PAGE,
+        query=_PAGE
+        | {
+            "sort": _sort(
+                "position", "centre", "radio", "stage", "start", "seconds", "lost", "done"
+            )
+        },
     ),
     "GET /sweep/{snapshot}/outcomes": op(
         obj(
@@ -351,15 +416,60 @@ OPERATIONS = {
                 obj(
                     detector=S,
                     stage=enum("slice", "channel"),
-                    state=enum("ran", "failed", "disabled", "not examined"),
+                    state=enum(*_OUTCOME_STATES),
                     count=I,
-                    fault=nullable(
-                        enum("timeout", "missing tool", "tool failure", "other", "multiple")
-                    ),
+                    fault=nullable(_OUTCOME_FAULT),
                 )
             ),
         ),
         query={"slice": I | {"minimum": 1, "maximum": 100000}},
+    ),
+    "GET /sweep/{snapshot}/outcomes/summary": op(
+        obj(
+            detectors=arr(
+                obj(
+                    detector=S,
+                    stage=enum("slice", "channel"),
+                    recorded=_COUNT,
+                    ran=_COUNT,
+                    found=_COUNT
+                    | {"description": "Slices that ran and recorded at least one finding."},
+                    failed=_COUNT,
+                    disabled=_COUNT,
+                    not_examined=_COUNT,
+                    total_count=_COUNT
+                    | {"description": "Sum of findings and faults, not a slice count."},
+                    faults=arr(_OUTCOME_FAULT) | {"uniqueItems": True},
+                )
+            )
+            | {"maxItems": 50},
+            total=_COUNT
+            | {"description": "All saved slices, including those with no outcome rows."},
+            **_CONTINUATION,
+        ),
+        query=_PAGE | _OUTCOME_FILTERS,
+        description="One row per detector and stage. Filters select rows with at least one matching slice; counts still cover the whole snapshot.",
+    ),
+    "GET /sweep/{snapshot}/outcomes/slices": op(
+        obj(
+            slices=arr(
+                obj(
+                    position=I,
+                    centre_hz=_HZ,
+                    radio=S,
+                    start_t=nullable(T),
+                    state=enum(*_OUTCOME_STATES),
+                    count=_COUNT,
+                    fault=nullable(_OUTCOME_FAULT),
+                )
+            )
+            | {"maxItems": 50},
+            **_CONTINUATION,
+        ),
+        query=_PAGE
+        | _OUTCOME_FILTERS
+        | {"detector": required(S | {"minLength": 1, "maxLength": 100})},
+        description="Matching outcomes for one detector, in saved slice order.",
     ),
     "GET /sweep/{snapshot}/slices": op(
         obj(
@@ -382,7 +492,21 @@ OPERATIONS = {
             visits=I,
             **_CONTINUATION,
         ),
-        query=_PAGE | {"receiver": S},
+        query=_PAGE
+        | {
+            "receiver": S,
+            "sort": _sort(
+                "centre",
+                "radio",
+                "width",
+                "visits",
+                "seconds",
+                "floor",
+                "gain",
+                "clip",
+                "not-examined",
+            ),
+        },
         description="Totals cover all pages for the selected receiver. Clipping is a fraction.",
     ),
     "GET /sweep/{snapshot}/compare": op(
@@ -390,7 +514,7 @@ OPERATIONS = {
             comparison=arr(obj(centre_hz=I, bins=I, difference_db=_LEVEL)) | {"maxItems": 50},
             **_CONTINUATION,
         ),
-        query=_PAGE | _RADIOS,
+        query=_PAGE | _RADIOS | {"sort": _sort("centre", "bins", "difference")},
     ),
     "GET /sweep/{snapshot}/growth": op(
         obj(growth=arr(obj(at=T, finds=I)) | {"maxItems": 200}),

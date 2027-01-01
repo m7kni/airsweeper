@@ -1,0 +1,444 @@
+"""Compare the Coverage API and the speech queue on invented calls."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+from starlette.testclient import TestClient
+
+from airsweeper import listen_conversations
+from airsweeper.listen import transcript_queue
+from airsweeper.viewer import create_app
+from tests.viewer import data
+from tests.viewer.contract import _exact
+from tests.viewer.data import calls
+from tests.viewer.test_app import settings
+from tests.viewer.test_edits import EVENT_READS, World, world
+from tests.viewer.test_refresh import catch_up, load
+
+__all__ = ["world"]
+pytest_plugins = ["tests.test_listen_search"]
+
+AIR = "atc-whisper"
+GENERAL = "cohere-transcribe-2"
+
+
+def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
+    pg = world.pg
+    first = data.Recording("speech-status", "EX-Receiver-1", calls.DAY, calls.CHANNEL)
+    for second, name in enumerate(
+        (
+            "source",
+            "rejected",
+            "spent",
+            "retry",
+            "clear",
+            "unknown",
+            "unclear",
+            "restricted",
+            "missing",
+            "ungrouped",
+        ),
+        start=1,
+    ):
+        first.add("calls", "dmr", **calls.lamp(second * 10, name, source=f"EX-{second}"))
+    for second, name in ((15, "air"), (25, "quiet")):
+        first.add("calls", "airband-am", second, seconds=4, status="audio", file=f"{name}.mp3")
+    load(world, first)
+    listen_conversations.rebuild(pg, replica=True)
+    audio = {
+        Path(path).stem.removeprefix("ex-lamp-"): event
+        for event, path in pg.execute("SELECT event_id,mp3 FROM call")
+    }
+    historical = [audio[name] for name in ("clear", "unknown", "unclear")]
+    pg.execute(
+        """UPDATE call SET historical_reason='accepted_without_observations',
+            observed_encrypted=NULL,observed_available=NULL WHERE event_id=ANY(%s)""",
+        (historical,),
+    )
+    for name, fields in (
+        ("clear", '{"encrypted":false}'),
+        ("unknown", "{}"),
+        ("unclear", '{"encrypted":true}'),
+    ):
+        pg.execute("UPDATE event SET fields=%s::jsonb WHERE id=%s", (fields, audio[name]))
+    pg.execute("UPDATE call SET mp3=NULL WHERE event_id=%s", (audio["missing"],))
+    transcript_queue.register(pg, "invented")
+    client = world.browser()
+    path = "/api/v1/coverage"
+
+    def report():
+        response = client.get(path)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def expect(waiting: int, done: int, not_allowed: int):
+        reply = report()
+        assert "speech_queue" in reply, "coverage omits per-model speech status"
+        models = [
+            {"model": AIR, "done": 1, "no_speech": 1, "waiting": 0, "failed": 0, "not_allowed": 0},
+            {
+                "model": GENERAL,
+                "done": done,
+                "no_speech": 0,
+                "waiting": waiting,
+                "failed": 2,
+                "not_allowed": not_allowed,
+            },
+        ]
+        assert reply["speech_queue"] == {"state": "current", "models": models}
+        assert isinstance(reply["speech"], bool)  # existing meaning-search option
+        # The worker CLI combines done and no speech and excludes ineligible units.
+        run = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "airsweeper.listen.openvino_job",
+                "--dsn-file",
+                str(world.folder / "local"),
+                "--status",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=15,
+        )
+        assert json.loads(run.stdout.splitlines()[-1]) == {
+            "done": 2 + done,
+            "waiting": waiting,
+            "failed": 2,
+        }
+        return reply
+
+    def save(name, model, text=None, failure=None):
+        job = next(j for j in transcript_queue.pending(pg, model, 30) if j.event == audio[name])
+        assert transcript_queue.save(pg, job, "invented", text, [], failure)
+
+    save("source", GENERAL, "Bring the lantern")
+    save("rejected", GENERAL, failure="invalid_audio")
+    for _ in range(3):
+        save("spent", GENERAL, failure="timeout")
+    save("retry", GENERAL, failure="timeout")
+    save("quiet", AIR)
+    copy = data.Recording("speech-copy", "EX-Receiver-2", calls.DAY, calls.CHANNEL)
+    copy.add("calls", "dmr", **calls.lamp(10.05, "copy", source="EX-1"))
+    load(world, copy)
+    listen_conversations.rebuild(pg, replica=True)
+    catch_up(world)
+    pg.execute("UPDATE call SET restricted=true WHERE event_id=%s", (audio["restricted"],))
+    pg.execute(
+        "DELETE FROM conversation_members WHERE call=ANY(%s)", ([*historical, audio["ungrouped"]],)
+    )
+    save("air", AIR, "Mind the step")
+    before = expect(waiting=3, done=0, not_allowed=5)
+    assert any(
+        row["field"] == "Speech" and row["model"] == AIR and row["waiting"]
+        for row in before["rows"]
+    ), "the example must have speech that has not reached the word index"
+
+    [job] = [j for j in transcript_queue.pending(pg, GENERAL, 30) if j.reuse]
+    assert transcript_queue.save(pg, job, "", None, [], None)
+    expect(waiting=2, done=1, not_allowed=5)
+    # An old digest is not a valid copy, even with transcript text on both receptions.
+    pg.execute(
+        "UPDATE transcript SET digest='replaced' WHERE event_key=%s AND model=%s",
+        (job.key, GENERAL),
+    )
+    expect(waiting=3, done=0, not_allowed=5)
+    assert transcript_queue.save(pg, job, "", None, [], None)
+    pg.execute(
+        """INSERT INTO viewer.reception_choice
+           SELECT array_agg(e.event_key||r.uid::text ORDER BY e.event_key||r.uid::text),NULL
+           FROM call c JOIN event e ON e.id=c.event_id JOIN recording r ON r.id=e.recording_id
+           WHERE c.mp3 LIKE '%%ex-lamp-source.mp3' OR c.mp3 LIKE '%%ex-lamp-copy.mp3'"""
+    )
+    expect(waiting=3, done=1, not_allowed=5)
+
+    document = client.get("/api/v1/openapi.json").json()
+    schema = document["paths"][path]["get"]["responses"]["200"]["content"]["application/json"][
+        "schema"
+    ]
+    validator = Draft202012Validator(document).evolve(schema=schema["properties"]["speech_queue"])
+    validator.validate(report()["speech_queue"])
+
+    from airsweeper.viewer import speech_status
+
+    projection = world.run(speech_status.project)
+    assert {
+        (unit.key, unit.recording)
+        for unit in projection.units
+        if unit.model == GENERAL and unit.state == "failed"
+    } == set(
+        pg.execute(
+            """SELECT e.event_key,replace(r.uid::text,'-','') FROM event e JOIN recording r ON r.id=e.recording_id
+            WHERE e.kind='call' AND e.id=ANY(%s)""",
+            ([audio["rejected"], audio["spent"]],),
+        )
+    )
+    monkeypatch.setattr(speech_status, "_CALL_LIMIT", 2)
+    too_large = report()["speech_queue"]
+    assert too_large == {"state": "too_large", "models": []}
+    validator.validate(too_large)
+
+    async def bounded(conn):
+        before = await (await conn.execute(EVENT_READS)).fetchone()
+        assert (await speech_status.project(conn)).state == "too_large"
+        after = await (await conn.execute(EVENT_READS)).fetchone()
+        assert before == after, "speech revisited events after the call probe hit its limit"
+
+    world.run(bounded)
+
+
+def test_calls_speech_filter(world: World, monkeypatch) -> None:
+    from airsweeper.viewer import speech_status
+
+    pg = world.pg
+    first = data.Recording("speech-review", "EX-Receiver-1", calls.DAY, calls.CHANNEL)
+    for second, name in (
+        (10, "zero"), (15, "high"), (30, "low"), (45, "absent"), (60, "old"),
+        (75, "stale"), (90, "new"), (105, "quiet"), (120, "failed"), (135, "barred"),
+        (150, "file"),
+    ):  # fmt: skip
+        first.add("calls", "dmr", **calls.lamp(second, name, source=f"EX-{second}"))
+    first.add("calls", "airband-am", 160, seconds=4, status="audio", file="air.mp3")
+    copy = data.Recording("speech-review-copy", "EX-Receiver-2", calls.DAY, calls.CHANNEL)
+    copy.add("calls", "dmr", **calls.lamp(10.05, "copy", source="EX-10"))
+    load(world, first)
+    load(world, copy)
+    listen_conversations.rebuild(pg, replica=True)
+    refs = {
+        Path(mp3).stem.removeprefix("ex-lamp-"): (key, recording)
+        for mp3, key, recording in pg.execute(
+            """SELECT c.mp3,e.event_key,replace(r.uid::text,'-','') FROM call c
+            JOIN event e ON e.id=c.event_id JOIN recording r ON r.id=e.recording_id"""
+        )
+    }
+    client = world.browser()
+    path = "/api/v1/calls/conversations"
+
+    def ask(state=None, *, model=GENERAL, **query):
+        speech = {"model": model} | ({"state": state} if state else {})
+        return {"speech": json.dumps(speech), "view": "rows", **query}
+
+    def page(**query):
+        response = client.get(path, params=query)
+        assert response.status_code == 200, "Calls speech filter did not return a page"
+        return response.json()
+
+    def refs_of(rows):
+        return [(row["key"], row["recording"]) for row in rows]
+
+    unavailable = client.get(path, params=ask("waiting"))
+    assert unavailable.status_code == 503, "Calls speech filter did not report unavailable"
+    assert unavailable.json()["error"]["code"] == "speech_unavailable"
+    transcript_queue.register(pg, "invented")
+
+    def save(name, state, score=None, *, version="invented", text="Invented reading"):
+        pg.execute(
+            """INSERT INTO radio.transcript (event_key,model,version,state,text,score,failure,
+                attempts,priority,settings,run_started,source,digest)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,1,1,'{}',now(),'openvino',%s)""",
+            (
+                refs[name][0],
+                GENERAL,
+                version,
+                state,
+                text if state == "done" else None,
+                score,
+                "invalid_audio" if state == "failed" else None,
+                name,
+            ),
+        )
+
+    for name, score in (("zero", 0), ("high", 0.5), ("low", 0.25), ("absent", None)):
+        save(name, "done", score)
+    save("copy", "done", 0)
+    pg.execute(
+        """UPDATE transcript SET settings=jsonb_build_object('copy_of',%s::text,'source_digest','zero')
+        WHERE event_key=%s""",
+        (refs["zero"][0], refs["copy"][0]),
+    )
+    save("old", "done", 0, version="earlier")
+    save("stale", "done", 0, text="Outdated invented reading")
+    save("barred", "done", 0, text="Withheld invented reading")
+    save("file", "done", 0, text="Play ex-lamp-file.mp3")
+    save("quiet", "no speech")
+    save("failed", "failed")
+    catch_up(world)
+    pg.execute("UPDATE call SET mp3='replaced.mp3' WHERE mp3 LIKE '%ex-lamp-stale.mp3'")
+    pg.execute("UPDATE transcript SET settings='{\"audio\":\"old-audio\"}' WHERE digest='stale'")
+    pg.execute("UPDATE call SET restricted=true WHERE mp3 LIKE '%ex-lamp-barred.mp3'")
+
+    review = {"model": GENERAL, "version": "invented", "score_below": 0.5}
+    query = {"speech": json.dumps(review)}
+    newest = page(**query, view="rows", limit=1)
+    assert refs_of(newest["items"]) == [refs["low"]]
+    assert newest["after"] and newest["total"] == 2
+    last = page(**query, view="rows", after=newest["after"], limit=1)
+    assert refs_of(last["items"]) == [refs["zero"]]
+    assert last["items"][0]["speech"]["score"] == 0
+    assert not last["after"] and newest["marker"] == last["marker"]
+    cards = page(**query)
+    assert refs_of(cards["items"]) == [refs["low"], refs["zero"]]
+    members = [member for card in cards["items"] for member in card["members"]]
+    assert refs_of(members) == [refs["low"], refs["zero"]]
+    assert all(member["sound"] for member in members)
+    assert all(card["first_words"] is None and card["found"] is None for card in cards["items"])
+    assert page(**(query | {"filter": json.dumps({"recordings": [refs["copy"][1]]})}))["total"] == 0
+
+    for state, names in (
+        ("waiting", {"new", "stale"}), ("no_speech", {"quiet"}), ("failed", {"failed"}),
+        ("not_allowed", {"barred"}), ("done", {"zero", "high", "low", "absent", "old", "file"}),
+    ):  # fmt: skip
+        reply = page(**ask(state))
+        assert set(refs_of(reply["items"])) == {refs[name] for name in names}
+        assert reply["total"] == len(names)
+        assert all(
+            row["speech"]["state"] == state and row["text"] is None for row in reply["items"]
+        )
+        assert all("failure" not in row["speech"] for row in reply["items"])
+        if state == "not_allowed":
+            [barred] = reply["items"]
+            assert not barred["sound"] and "score" not in barred["speech"]
+    assert refs_of(page(**ask("waiting", model=AIR))["items"]) == [refs["air"]]
+    coverage = client.get("/api/v1/coverage").json()["speech_queue"]
+    [general] = [model for model in coverage["models"] if model["model"] == GENERAL]
+    for state in ("waiting", "failed", "not_allowed", "done", "no_speech"):
+        assert general[state] == page(**ask(state))["total"]
+
+    count = client.get(path + "/count", params=query | {"marker": cards["marker"]})
+    assert count.json() == {"count": 2, "state": "exact", "after": None}
+    frozen = client.post(path + "/freeze", json={"speech": review, "marker": cards["marker"]})
+    assert frozen.status_code == 200, frozen.text
+    selection = frozen.json()
+    assert selection["items"] == 2
+    assert set(
+        pg.execute(
+            """SELECT key,replace(recording::text,'-','') FROM viewer.selection_item WHERE selection=%s""",
+            (selection["selection"],),
+        )
+    ) == {refs["zero"], refs["low"]}
+    pg.execute("UPDATE transcript SET score=1 WHERE digest='low'")
+    assert (
+        client.get(path, params=query | {"view": "rows", "after": newest["after"]}).status_code
+        == 410
+    )
+    assert (
+        client.post(
+            path + "/freeze", json={"speech": review, "marker": cards["marker"]}
+        ).status_code
+        == 410
+    )
+
+    # The probe must refuse the whole request, not return a plausible but partial zero.
+    monkeypatch.setattr(speech_status, "_CALL_LIMIT", 2)
+    for url, params in ((path, query), (path + "/count", query)):
+        response = client.get(url, params=params)
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "speech_too_large"
+    response = client.post(path + "/freeze", json={"speech": review})
+    assert response.status_code == 409 and response.json()["error"]["code"] == "speech_too_large"
+    assert client.get(path).status_code == 200  # ordinary Calls remains available
+
+
+def test_speech_selector_http(tmp_path: Path) -> None:
+    path = "/api/v1/calls/conversations"
+    with TestClient(create_app(settings(tmp_path)), "http://localhost") as client:
+        document = client.get("/api/v1/openapi.json").json()
+        freeze = document["paths"][path + "/freeze"]["post"]["requestBody"]
+        schema = freeze["content"]["application/json"]["schema"]
+        check = Draft202012Validator(document).evolve(schema=schema)
+        check.validate({"speech": {"model": GENERAL, "version": "invented", "score_below": 0}})
+        check.validate({"filter": {"kinds": ["call"]}})  # older client request
+        for selector in (
+            {"state": "waiting"},
+            {"model": GENERAL, "state": "no speech"},
+            {"model": GENERAL, "score_below": 0.25},
+            {"model": GENERAL, "version": "invented", "score_below": True},
+            {"model": GENERAL, "version": "invented", "score_below": float("nan")},
+            {"model": GENERAL, "version": "invented", "state": "failed", "score_below": 0},
+        ):
+            reply = client.get(path, params={"speech": json.dumps(selector)})
+            assert (reply.status_code, reply.json()["error"]["code"]) == (400, "bad_filter")
+        for incompatible in ({"q": "said:lantern"}, {"during": "lantern"}, {"sort": "longest"}):
+            reply = client.get(
+                path, params={"speech": json.dumps({"model": GENERAL})} | incompatible
+            )
+            assert (reply.status_code, reply.json()["error"]["code"]) == (400, "bad_filter")
+
+
+def test_speech_worklist_strict_schema(tmp_path: Path) -> None:
+    with TestClient(create_app(settings(tmp_path)), "http://localhost") as client:
+        document = client.get("/api/v1/openapi.json").json(object_hook=_exact)
+    path = "/api/v1/calls/conversations"
+    schema = document["paths"][path]["get"]["responses"]["200"]["content"]["application/json"][
+        "schema"
+    ]
+    check = Draft202012Validator(document).evolve(schema=schema)
+    at = "2025-01-01T12:00:00Z"
+    page = {
+        "loading": False,
+        "refreshed": at,
+        "after": None,
+        "marker": "invented",
+        "complete": True,
+        "searched_back_to": None,
+        "empty": None,
+        "captured": True,
+        "last_recorded": None,
+        "notes": [],
+        "indexing": False,
+        "read": [],
+        "filter": {},
+        "titles": {},
+        "sort": "newest",
+    }
+    place = {"key": "a" * 64, "recording": "b" * 32, "sound": True}
+    common = {
+        **place,
+        "seconds": 4,
+        "type": "dmr",
+        "title": "DMR",
+        "freq_hz": data.TRUNKED,
+        "encrypted": False,
+        "matched": [],
+        "tags": [],
+    }
+    reading = {"model": GENERAL, "state": "done", "version": "invented", "score": 0}
+    row = {
+        **common,
+        "t": at,
+        "kind": "call",
+        "snr_db": None,
+        "checked": "none",
+        "frame_type": None,
+        "receiver": None,
+        "text": None,
+        "identities": [],
+    }
+    card = {
+        **common,
+        "start": at,
+        "calls": 1,
+        "matching": 1,
+        "transcribed": 1,
+        "speakers": [],
+        "more_speakers": 0,
+        "to": None,
+        "some_encrypted": False,
+        "first_words": None,
+        "found": None,
+        "members": [place],
+    }
+    for view, item in (("rows", row), ("cards", card)):
+        work = page | {"view": view, "total": 1}
+        assert check.is_valid(work | {"items": [item | {"speech": reading}]}), (
+            f"strict Calls schema rejected typed speech {view}"
+        )
+        assert not check.is_valid(work | {"items": [item]})
+        assert not check.is_valid(work | {"items": [item | {"speech": reading, "extra": True}]})
+        assert not check.is_valid(work | {"items": [item | {"speech": reading | {"score": "0"}}]})
+    check.validate(page | {"items": [card]})  # ordinary card response is unchanged
+    assert not check.is_valid(page | {"items": [card | {"speech": reading}]})

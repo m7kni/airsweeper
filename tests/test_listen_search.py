@@ -2,13 +2,19 @@
 
 import hashlib
 import json
+import sqlite3
+from contextlib import closing
 from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from airsweeper import cli, listen_embed, listen_search, listen_store
+from airsweeper.synth import lora, scene, srd, vdlreader
+from airsweeper.synth.scene import write_scene
+from tests.mobile_broadcast import wide_lte
 from tests.test_listen_service_telemetry import (
     MARKERS,
     assert_no_payload,
@@ -67,6 +73,113 @@ def postgres(postgres_template, tmp_path):
         # Roles belong to the whole server and outlive the database that held their grants.
         with servers.connect(postgres_template) as pg:
             pg.execute(f"DROP ROLE IF EXISTS example_read, example_edit, {servers.READER}")
+
+
+def test_sync_checks_broadcast_observations(postgres, tmp_path):
+    pg, dsn = postgres
+    centre, rate = 1840000000, 10000000
+    write_scene(tmp_path, "invented", wide_lte(), centre, rate)
+    path = tmp_path / "harvest.db"
+    assert (
+        cli.main(
+            [
+                "harvest",
+                "--data",
+                str(tmp_path),
+                "--retain",
+                "--channel",
+                f"{centre + 600000}:200000:metadata-lte",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    # Populate the observation shapes produced by the other broadcast writers,
+    # including declarations and measurements without an in-signal check.
+    measurements = [
+        (
+            "nr",
+            "metadata-nr",
+            "broadcast",
+            {"transmitters": [{"pci": 2, "sib1": "no checked SIB1"}]},
+        ),
+        ("nr", "metadata-nr", "declared", {}),
+        ("dvb-t", "dvbt-tps", "checked", {"blocks": 1}),
+        ("unknown", "dvbt-tps", "measured", {"blocks": 0}),
+        ("lte", "metadata-lte", "declared", {}),
+        ("nr", "other", "broadcast", {"transmitters": [{"pci": 2}]}),
+    ]
+    rds = {"check": "RDS block checks and offset sequence", "pi": "FACE", "blocks": 5}
+    dab = {"check": "DAB FIB CRC", "fic_blocks": 2, "eid": 0xF0F1}
+    gsm = {
+        "check": "GSM SCH parity and SI3 Fire code",
+        "bsic": 37,
+        "lac": 42,
+        "cell_id": 17,
+        "mcc": "001",
+        "mnc": "01",
+        "arfcn": 15,
+    }
+    public = [
+        ("rds", "metadata-rds", "checked", rds),
+        ("rds", "metadata-wfm", "checked", rds),
+        ("dab", "metadata-dab", "checked", dab),
+        ("gsm", "metadata-gsm", "checked", gsm),
+        ("rds", "metadata-rds", "declared", rds),  # a passing flag cannot certify a declaration
+        ("dab", "metadata-gsm", "checked", dab),  # correct check, wrong writer
+        ("dab", "metadata-dab", "checked", {**dab, "fic_blocks": 1}),
+        ("gsm", "metadata-gsm", "checked", {**gsm, "cell_id": None}),
+    ]
+    inputs = [
+        (mode, decoder, kind, {"facts": facts}) for mode, decoder, kind, facts in measurements
+    ] + [
+        (mode, decoder, kind, {"passed": True, **fields}) for mode, decoder, kind, fields in public
+    ]
+    with listen_store.run(path, {}) as (db, run), db:
+        listen_store.insert(
+            db,
+            run,
+            tmp_path,
+            [
+                (
+                    "observations",
+                    {
+                        "mode": mode,
+                        "decoder": decoder,
+                        "classification": kind,
+                        "metadata_only": True,
+                        "utc": "2025-01-01T00:00:00Z",
+                        "frequency_hz": centre,
+                        "sample_offset": i,
+                        **fields,
+                    },
+                )
+                for i, (mode, decoder, kind, fields) in enumerate(inputs)
+            ],
+            {"path": "invented-observations"},
+        )
+    assert cli.main(["listen", "sync", "--dsn-file", str(dsn), "--database", str(path)]) == 0
+    rows = pg.execute("""SELECT d.name, e.fields->>'classification', e.checked::text,
+        e.fields->>'check' FROM radio.event e JOIN radio.decoder d ON d.id=e.decoder_id""").fetchall()
+    assert sorted(rows) == sorted(
+        [
+            ("metadata-lte", "broadcast", "passed", "LTE PBCH CRC and SIB1 transport CRC"),
+            ("metadata-lte", "declared", "none", None),
+            ("metadata-nr", "broadcast", "passed", "NR PBCH CRC"),
+            ("metadata-nr", "declared", "none", None),
+            ("dvbt-tps", "checked", "passed", "DVB-T TPS BCH"),
+            ("dvbt-tps", "measured", "none", None),
+            ("other", "broadcast", "none", None),
+            ("metadata-rds", "checked", "passed", rds["check"]),
+            ("metadata-wfm", "checked", "passed", rds["check"]),
+            ("metadata-dab", "checked", "passed", dab["check"]),
+            ("metadata-gsm", "checked", "passed", gsm["check"]),
+            ("metadata-rds", "declared", "none", rds["check"]),
+            ("metadata-gsm", "checked", "none", dab["check"]),
+            ("metadata-dab", "checked", "none", dab["check"]),
+            ("metadata-gsm", "checked", "none", gsm["check"]),
+        ]
+    ), "expected native broadcast CRC and BCH verdicts in the search copy"
 
 
 def test_sync_retains_colliding_decoded_keys(postgres, tmp_path, capsys):
@@ -276,6 +389,111 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
     ).fetchone() == (1,)
     for table in ("party", "event_party", "measurement"):
         assert pg.execute("select count(*) from radio." + table).fetchone()[0] == 0
+
+
+def _clear_frame_capture(mode):
+    if mode == "knx-rf":
+        # GroupValueRead has no application data. A normal data telegram and a
+        # lookalike read with an extra byte must still stop at the APCI.
+        read = bytes.fromhex("94 1234 5678 e0 0000")
+        waves = [srd.knx(block=read), srd.knx(), srd.knx(block=read + b"\x5a")]
+        waves.append(srd.knx(block=read, bad=True))
+        return (
+            512000,
+            160000,
+            [scene.resample(w, 524288, 512000) for w in waves],
+            [
+                bytes.fromhex("11 44 ff03 010203040506") + read,
+                None,
+                None,
+            ],
+        )
+    if mode == "zigbee-subghz":
+        ack = bytes.fromhex("02 00 37")
+        # A data frame can contain private bytes even with the security bit off.
+        unsecured = bytes.fromhex("41 aa 37 3412 0200 0600 803f") + b"INVENTED"
+        secured = bytes.fromhex("49 98 11 1234 5678 4200 0d 01020304 03") + bytes(12)
+        rng = np.random.default_rng(4)
+        waves = [
+            srd.zigbee_burst(rng, 35000, 0x904E, checked=True, mac=mac, bad=bad)
+            for mac, bad in ((ack, False), (unsecured, False), (secured, False), (ack, True))
+        ]
+        return 800000, 300000, waves, [ack, None, None]
+    if mode == "vdl2":
+        address = bytes.fromhex("04007084 100040b5")
+        ready = address + b"\x21"
+        opaque = address + bytes.fromhex("00 10 07 00") + b"INVENTED"
+        waves = [
+            vdlreader.burst(ready, opaque, ready + b"\x5a"),
+            vdlreader.burst(ready, bad_fcs=True),
+        ]
+        return vdlreader.RATE, 24000, waves, [ready, None, None]
+    if mode == "enocean":
+        waves = [srd.erp1(), srd.erp1(legacy=True), srd.erp1(bad=True), srd.erp1(rorg=0x30)]
+        return (
+            500000,
+            220000,
+            waves,
+            [
+                bytes.fromhex("a5 10203040 01020304 80 a1"),
+                bytes.fromhex("a5 10203040 01020304 00 4f"),
+            ],
+        )
+    assert mode == "lora"
+    aprs = b"<\xff\x01TEST>APRS:!0015.00S/00030.00E>invented"
+    # SF5 does not identify a sync word; its PHY CRC still passes.
+    waves = [
+        lora.packet(list(aprs), 7, 125000, 0x12),
+        lora.packet(list(b"INVENTED"), 5, 125000, 0x12),
+    ]
+    return 250000, 160000, waves, [aprs, None]
+
+
+@pytest.mark.parametrize("mode", ["knx-rf", "zigbee-subghz", "vdl2", "enocean", "lora"])
+def test_clear_frame_roundtrip(mode, postgres, tmp_path, monkeypatch):
+    pg, dsn = postgres
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    rate, width, waves, expected = _clear_frame_capture(mode)
+    iq = np.concatenate([np.pad(w / (2 * np.abs(w).max()), rate // 20) for w in waves])
+    hz = 100_000_000
+    scene.write_scene(tmp_path, "invented", iq.astype("c8"), hz, rate)
+    path = tmp_path / "results" / "harvest.db"
+    args = [
+        "--jobs",
+        "1",
+        "--worker-timeout",
+        "20",
+        "--channel",
+        f"{hz}:{width}:packet-{mode}",
+        str(tmp_path / "invented.sigmf-meta"),
+    ]
+    assert cli.main(["harvest", "--data", str(path.parent), *args, "--retain"]) == 0
+    if mode == "vdl2":
+        # Without the opt-in, harvest still checks frames but saves only counts.
+        summary = tmp_path / "summary"
+        assert cli.main(["harvest", "--data", str(summary), *args]) == 0
+        with closing(sqlite3.connect(summary / "harvest.db")) as db:
+            assert db.execute("SELECT sum(passed), sum(failed) FROM packet_checks").fetchone() == (
+                len(expected),
+                1,
+            )
+            assert not db.execute("SELECT 1 FROM messages").fetchone()
+    with closing(sqlite3.connect(path)) as db:
+        local = db.execute(
+            "SELECT passed, raw, json_extract(fields, '$.decoded.frame_hex') FROM messages ORDER BY utc"
+        ).fetchall()
+    assert cli.main(["listen", "sync", "--dsn-file", str(dsn), "--database", str(path)]) == 0
+    replica = pg.execute(
+        "SELECT checked::text, raw FROM radio.event WHERE kind IN ('frame', 'message') ORDER BY t"
+    ).fetchall()
+    assert [passed for passed, _, _ in local] == [1] * len(expected)
+    assert [check for check, _ in replica] == ["passed"] * len(expected)
+    assert [raw for _, raw, _ in local] == [raw for _, raw in replica]
+    assert [raw for _, raw, _ in local] == expected, "clear-frame retention differs"
+    assert [raw_hex for _, _, raw_hex in local] == [
+        raw.hex() if raw is not None else None for raw in expected
+    ]
 
 
 def test_partial_raw_replica(postgres, tmp_path):

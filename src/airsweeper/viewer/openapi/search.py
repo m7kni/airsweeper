@@ -1,6 +1,7 @@
 """Search pages, conversation playback, message previews and position reports."""
 
 from airsweeper.viewer.export import MOST_NAMED, POSITION_MEDIA
+from airsweeper.viewer.openapi.items import SEGMENT_TIMES, TRANSCRIPT_METADATA, TRANSCRIPT_SEGMENTS
 from airsweeper.viewer.openapi.schema import (
     AFTER,
     BINARY,
@@ -14,6 +15,7 @@ from airsweeper.viewer.openapi.schema import (
     I,
     N,
     S,
+    Schema,
     T,
     arr,
     either,
@@ -24,6 +26,7 @@ from airsweeper.viewer.openapi.schema import (
     ref,
     required,
 )
+from airsweeper.viewer.speech_status import STATES
 
 _OFFSETS = arr(I) | {
     "minItems": 2,
@@ -53,6 +56,17 @@ _PERSON = {"id": S, "value": S, "name": nullable(S)}
 _IDENTITY = {**_PERSON, "scheme": S}
 _CALLER = obj(**_PERSON)
 _CARD_ORDER = enum("newest", "oldest", "longest", "shortest", "most_calls")
+_SEARCH_ORDERS = (
+    "newest",
+    "oldest",
+    "strongest",
+    "weakest",
+    "frequency",
+    "frequency_desc",
+    "longest",
+    "shortest",
+    "relevance",
+)
 _DURING = S | {"minLength": 1, "maxLength": 500, "description": "Literal text during calls."}
 _MESSAGE = obj(t=T, mode=nullable(S), text=S)
 _CHOICES = arr(obj(**_IDENTITY, calls=I))
@@ -82,11 +96,34 @@ _PLACE = {
     "from": nullable(T),
     "to": nullable(T),
 }
-_SEGMENTS = arr(obj(start=N, end=N, text=S, confidence=nullable(N))) | {
-    "description": "Start and end in seconds from the start of this call's audio."
+_TRANSCRIPT_STATE = enum(
+    "done", "waiting", "no_speech", "failed", "none", "not_possible", "too_short"
+)
+_READING = TRANSCRIPT_METADATA | {"version": S, "failure": S}
+
+_SPEECH_STATE = enum(*STATES)
+_SPEECH_READING = obj(
+    model=S,
+    state=_SPEECH_STATE,
+    optional={"version": S, "score": N},
+) | {
+    "description": "Queue state of the exact representative. A visible score is in this model and version's own scale, not a probability."
 }
+_SPEECH_VIEW = enum("cards", "rows") | {"default": "cards"}
 
 SCHEMAS = {
+    "SpeechSelector": obj(
+        model=S | {"pattern": "^[A-Za-z0-9_-]{1,100}$"},
+        optional={
+            "state": _SPEECH_STATE,
+            "version": S | {"maxLength": 200},
+            "score_below": N | {"minimum": -1e39, "maximum": 1e39},
+        },
+    )
+    | {
+        "description": "One registered speech model. Omit state for all its states. "
+        "score_below is exclusive and requires an exact version and done (or no state). Missing scores never match."
+    },
     # A role is a separate term from the identity it qualifies.
     "SearchTerm": obj(text=S, at=_OFFSETS, says=S, filter=either(ref("Filter"), obj(roles=arr(S)))),
     "SearchMatch": obj(asked=S, **{"in": arr(S)}, optional={"identities": arr(obj(id=S, role=S))}),
@@ -95,6 +132,7 @@ SCHEMAS = {
         sound=B,
         optional={
             "unconfirmed": B,
+            "call_metadata": ref("CallMetadata"),
             "transcript": enum("done", "no_speech", "waiting", "failed", "not_allowed")
             | {"description": "Calls only. Only done matches has:transcript."},
         },
@@ -113,7 +151,7 @@ SCHEMAS = {
         **_RESULT,
         items=arr(ref("SearchItem")),
         also_identities=arr(S),
-        sort=enum("newest", "oldest", "strongest", "frequency", "longest", "shortest"),
+        sort=enum(*_SEARCH_ORDERS),
     ),
     "SearchCount": obj(
         count=I, state=enum("exact", "at least", "working", "stale"), after=nullable(AFTER)
@@ -136,6 +174,8 @@ SCHEMAS = {
         calls=I,
         matching=I,
         optional={
+            "call_metadata": ref("CallMetadata")
+            | {"description": "Metadata of the call the card opens."},
             "matching_seconds": N
             | {
                 "minimum": 0,
@@ -143,6 +183,12 @@ SCHEMAS = {
                 "shortest. Counts one reception per matching call. Uses the call duration if the "
                 "audio length is missing, zero if both are missing, and floors negative lengths at zero.",
             },
+            "transcript": obj(
+                state=_TRANSCRIPT_STATE,
+                model=nullable(S),
+                optional=_READING | {"segments": arr(obj(**SEGMENT_TIMES))},
+            )
+            | {"description": "Reading of the call the card opens, not of the preview text."},
         },
         transcribed=I | {"description": "Calls with words, counting duplicate receptions once."},
         matched=arr(ref("SearchMatch")),
@@ -195,13 +241,12 @@ SCHEMAS = {
         joined=nullable(obj(gap=nullable(N), uncertain=B)),
         audio=enum("encrypted", "left_out", "not_stored", "stored"),
         transcript=obj(
-            state=enum(
-                "done", "waiting", "no_speech", "failed", "none", "not_possible", "too_short"
-            ),
+            state=_TRANSCRIPT_STATE,
             text=nullable(S),
             model=nullable(S),
-            optional={
-                "segments": _SEGMENTS,
+            optional=_READING
+            | {
+                "segments": TRANSCRIPT_SEGMENTS,
                 "alternative": obj(text=S, agreeing=I, tunings=I),
             },
         ),
@@ -248,19 +293,55 @@ SCHEMAS = {
         station=nullable(obj(**_IDENTITY)),
         previous=nullable(ref("ItemRef")),
         gap=B,
+        optional={
+            "vertical_speed_ms": N,
+            "altitude_accuracy_m": N | {"minimum": 0},
+            "freq_hz": I,
+            "type": nullable(S),
+            "format": S,
+        },
     ),
 }
+
+
+def _speech_item(item: Schema) -> Schema:
+    # Extend a complete record. With allOf, a strict reader would check each
+    # half separately and reject the fields from the other half.
+    return item | {
+        "properties": item["properties"] | {"speech": _SPEECH_READING},
+        "required": [*item["required"], "speech"],
+    }
+
+
+SCHEMAS["SpeechWorklist"] = either(
+    *(
+        obj(
+            **_RESULT,
+            sort={"const": "newest"},
+            view={"const": view},
+            total=I,
+            items=arr(_speech_item(SCHEMAS[item])),
+        )
+        for view, item in (("cards", "ConversationCard"), ("rows", "SearchItem"))
+    )
+)
 
 _LIST = SEARCH | {"limit": LIMIT, "after": AFTER}
 _COUNT = SEARCH | {"marker": MARKER, "after": AFTER}
 _ARRIVALS = SEARCH | {"marker": required(MARKER)}
 _CHOICE = S | {"maxLength": 500, "description": "Exact number or part of a name."}
+_SPEECH = {
+    "speech": S
+    | {
+        "description": "SpeechSelector encoded as JSON. Use the bounded live queue, not indexed words."
+    },
+    "view": _SPEECH_VIEW,
+}
 
 OPERATIONS = {
     "GET /search": op(
         ref("SearchPage"),
-        query=_LIST
-        | {"sort": enum("newest", "oldest", "strongest", "frequency", "longest", "shortest", "-t")},
+        query=_LIST | {"sort": enum(*_SEARCH_ORDERS, "-t")},
         description="Continue until after is null, even on a short or empty page. "
         "Keep the filter and sort unchanged. Start again on 409 (other search) or 410 (expired list).",
     ),
@@ -280,7 +361,12 @@ OPERATIONS = {
     ),
     "GET /search/arrivals": op(ref("SearchArrivals"), query=_ARRIVALS),
     "GET /search/fields": op(
-        obj(names=arr(S), types={"type": "object", "additionalProperties": arr(S)}, exact=arr(S))
+        obj(
+            names=arr(S),
+            types={"type": "object", "additionalProperties": arr(S)},
+            exact=arr(S),
+            optional={"enums": {"type": "object", "additionalProperties": arr(S)}},
+        )
     ),
     "GET /search/choices": op(
         obj(
@@ -298,6 +384,7 @@ OPERATIONS = {
     "GET /calls/conversations": op(
         either(
             obj(**_RESULT, items=arr(ref("ConversationCard")), sort=_CARD_ORDER),
+            ref("SpeechWorklist"),
             obj(
                 during=_DURING,
                 items=arr(
@@ -307,6 +394,7 @@ OPERATIONS = {
             ),
         ),
         query=_LIST
+        | _SPEECH
         | {
             "sort": _CARD_ORDER,
             "during": _DURING,
@@ -314,11 +402,31 @@ OPERATIONS = {
         },
         description="Omit kinds or specify only call. Keep the order. Restart on regrouping (410). "
         "With during, get one transcript or checked message hit per conversation, newest first. "
-        "Omit sort and after. Pass next as offset until null. Offset requires during.",
+        "Omit sort and after. Pass next as offset until null. Offset requires during. "
+        "With speech, use newest order and structural call filters only, without during. Rows are exact "
+        "queue representatives. Cards group those rows and their members contain only matching representatives. "
+        "Both omit indexed previews. Coverage totals correspond to rows without other filters. "
+        "409 speech_too_large or 503 speech_unavailable return no results or totals. "
+        "Restart on 410 if the speech worklist changes.",
     ),
-    "GET /calls/conversations/count": op(ref("SearchCount"), query=_COUNT),
-    "GET /calls/conversations/arrivals": op(ref("SearchArrivals"), query=_ARRIVALS),
-    "POST /calls/conversations/freeze": op(ref("Frozen"), body=ref("Freeze")),
+    "GET /calls/conversations/count": op(ref("SearchCount"), query=_COUNT | _SPEECH),
+    "GET /calls/conversations/arrivals": op(
+        ref("SearchArrivals"),
+        query=_ARRIVALS | _SPEECH,
+        description="With speech, check the page marker. Changes expire the page (410) rather than counting arrivals.",
+    ),
+    "POST /calls/conversations/freeze": op(
+        ref("Frozen"),
+        body=either(
+            ref("Freeze"),
+            obj(
+                speech=ref("SpeechSelector"),
+                optional=SCHEMAS["Freeze"]["properties"] | {"view": _SPEECH_VIEW},
+            ),
+        ),
+        description="With speech, freeze matching queue representatives only, in either view. "
+        "Pass the page marker to refuse a changed worklist (410).",
+    ),
     "GET /calls/voices": op(
         either(
             obj(available={"const": False}),
@@ -390,9 +498,14 @@ OPERATIONS = {
         for kind, media in POSITION_MEDIA.items()
     },
     "GET /positions": op(
-        obj(**_PAGE, points=arr(ref("PositionPoint")), gap_seconds=I),
+        obj(
+            **_PAGE,
+            points=arr(ref("PositionPoint")),
+            gap_seconds=I,
+            optional={"read": arr(ref("SearchTerm"))},
+        ),
         query=_LIST,
         description="Includes only items with a position. Previous links stay within this page and "
-        "station. A gap breaks the trail after gap_seconds.",
+        "station. A gap breaks the trail after gap_seconds. Read explains the typed Search terms.",
     ),
 }

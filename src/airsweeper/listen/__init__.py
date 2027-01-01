@@ -203,6 +203,46 @@ def _rds_text(content: Content | None) -> bool:
     return content is not None and any(kind in ("rds", "wfm") for kind in content.store_for)
 
 
+_STANDALONE_PACKET_ADAPTERS = frozenset(
+    (
+        "packet-300",
+        "packet-2400",
+        "packet-2400-j",
+        "packet-4800",
+        "packet-19200",
+        "packet-38400",
+        "sat-telemetry",
+    )
+)
+
+
+def _reader_revision(mode: str) -> int | str | None:
+    """Replay retained data for changed readers and standalone storage rules only."""
+    if mode == "auto":
+        from airsweeper.listen.dstar import VERSION as dstar_version
+
+        return f"dmr.{listen_dmr.VERSION}+ax25.{reader('ax25').VERSION}+dstar.{dstar_version}"
+    if mode in ("dmr", "dmr-data"):
+        return listen_dmr.VERSION
+    if mode == "tetra-bsch":
+        from airsweeper.listen.tetra import VERSION
+
+        return VERSION
+    if mode in ("dstar", "dstar-data"):
+        from airsweeper.listen.dstar import VERSION
+
+        return VERSION
+    if mode == "m17":
+        return 1  # Replay voice windows to retain checked GNSS motion.
+    if mode in ("aprs", "ax25", "il2p", "fx25"):
+        return reader("ax25" if mode == "aprs" else mode).VERSION
+    if mode in _STANDALONE_PACKET_ADAPTERS:
+        return reader("ax25").VERSION
+    if mode in ("toyota-tpms", "x3d", "eurochron", "imet4", "imet54", "lms6", "meisei"):
+        return 1  # The device decoders did not change, only the standalone writer.
+    return None
+
+
 def _checkpoint(
     cut: Cut,
     hz: int,
@@ -211,6 +251,8 @@ def _checkpoint(
     batches: dict[str, Batch],
     out: Path | None,
     content: Content | None = None,
+    *,
+    reader_revision: int | str | None = None,
 ) -> str:
     """Version the explicit settings. Dataclass additions must not invalidate a run."""
     settings = {
@@ -221,6 +263,8 @@ def _checkpoint(
         "mode": mode,
         "codec": codec,
     }
+    if reader_revision is not None:
+        settings["reader_revision"] = reader_revision
     if mode == "rds":
         settings["include_text"] = _rds_text(content)
     if mode == "tetra-bsch":
@@ -423,6 +467,25 @@ def rds_with_checks(
     return rows, (passed, failed)
 
 
+def _packet_position(row: dict, format_: str, coordinates: dict) -> dict:
+    fields = row["decoded"]
+    return dict(
+        row,
+        format=format_,
+        latitude=coordinates["latitude"],
+        longitude=coordinates["longitude"],
+        **{
+            name: fields[key]
+            for name, key in (
+                ("altitude", "altitude_m"),
+                ("speed", "speed_kmh"),
+                ("course", "course_deg"),
+            )
+            if key in fields
+        },
+    )
+
+
 def decode_channel(
     cut: Cut,
     hz: int,
@@ -523,9 +586,13 @@ def decode_channel(
                 "mode": mode,
                 "sample_offset": cut.first + round(delay * cut.rate),
                 "decoder": name,
-                "decoder_version": str(version),
+                "decoder_version": (
+                    f"{version}+ax25.{reader('ax25').VERSION}"
+                    if mode in _STANDALONE_PACKET_ADAPTERS
+                    else str(version)
+                ),
             }
-            if mode == "ramses2" and "partial_decode" in fields:
+            if "partial_decode" in fields:
                 # Keep the channel's provenance and separate same-sample reports.
                 sample = row["sample_offset"]
                 row["event_index"] = partials.get(sample, 0)
@@ -564,17 +631,7 @@ def decode_channel(
                     )
                     and "latitude" in fields
                 ):
-                    batch.positions.append(
-                        dict(
-                            row,
-                            format=mode,
-                            latitude=fields["latitude"],
-                            longitude=fields["longitude"],
-                            **(
-                                {"altitude": fields["altitude_m"]} if "altitude_m" in fields else {}
-                            ),
-                        )
-                    )
+                    positions.append(_packet_position(row, mode, fields))
                 else:
                     batch.messages.append(row)
             else:
@@ -728,26 +785,15 @@ def decode_channel(
                 and packet_mode in ("ax25", "il2p", "fx25")
                 and "latitude" in (report := fields.get("report", {}))
             ):
-                positions.append(
-                    dict(
-                        row,
-                        format="aprs",
-                        latitude=report["latitude"],
-                        longitude=report["longitude"],
-                    )
-                )
+                positions.append(_packet_position(row, "aprs", report))
                 continue
             if (
-                mode in ("acars", "dsc-vhf", "dsc-mf")
+                mode in ("acars", "ais", "dsc-vhf", "dsc-mf")
                 and check
                 and fields.get("position_format") == mode
             ):
                 # A position also writes its parent message. Keep the full block once.
-                positions.append(
-                    dict(
-                        row, format=mode, latitude=fields["latitude"], longitude=fields["longitude"]
-                    )
-                )
+                positions.append(_packet_position(row, mode, fields))
             else:
                 batch.messages.append(row)
         return batch
@@ -766,6 +812,15 @@ def decode_channel(
                 ),
                 "latitude": fix.latitude,
                 "longitude": fix.longitude,
+                **{
+                    key: value
+                    for key, value in (
+                        ("altitude", fix.altitude_m),
+                        ("speed", fix.speed_kmh),
+                        ("course", fix.course_deg),
+                    )
+                    if value is not None
+                },
             }
         )
 
@@ -1115,8 +1170,18 @@ def listen(
             }
         else:
             batches = _resume(out)
+        reader_revision = _reader_revision(mode) if store else None
         published = False
         unreadable: set[Cut] = set()
+
+        def completed(key: str) -> bool:
+            old = batches.get(key)
+            return bool(
+                old
+                and not old.retry
+                and (old.data_saved or not save_data)
+                and all(not v.get("file") or (out / v["file"]).is_file() for v in old.calls)
+            )
 
         def fault(key: str, batch: Batch | None = None) -> None:
             # An unreadable folder has neither a frequency nor a time, so its
@@ -1191,12 +1256,30 @@ def listen(
                 try:
                     keys = {
                         hz: _checkpoint(
-                            cut, hz, mode, codec, batches, out if store else None, content
+                            cut,
+                            hz,
+                            mode,
+                            codec,
+                            batches,
+                            out if store else None,
+                            content,
+                            reader_revision=reader_revision,
                         )
                         for hz in wanted
                     }
                     if store:
                         stamps = keys.copy()
+                        # Without --save-data, prefer a completed pre-revision result to a
+                        # refresh that would discard its retained data. Never alias a new
+                        # revision to the old result, so a later --save-data can refresh it.
+                        legacy = (
+                            {
+                                hz: _checkpoint(cut, hz, mode, codec, batches, out, content)
+                                for hz in wanted
+                            }
+                            if reader_revision is not None and not save_data
+                            else {}
+                        )
                         for hz, stamp in stamps.items():
                             cached = (
                                 store[0]
@@ -1211,6 +1294,17 @@ def listen(
                                 v.get("file") and not (out / v["file"]).is_file() for v in old.calls
                             ):
                                 batches.pop(key)
+                            if hz in legacy and not completed(key):
+                                previous = (
+                                    store[0]
+                                    .execute(
+                                        "SELECT checkpoint FROM listen_inputs WHERE stamp=?",
+                                        (legacy[hz],),
+                                    )
+                                    .fetchone()
+                                )
+                                if previous and completed(previous[0]):
+                                    keys[hz] = previous[0]
                     pending = [
                         hz
                         for hz, key in keys.items()
@@ -1245,7 +1339,16 @@ def listen(
                         inputs = []
                         for hz, path in zip(pending, files, strict=True):
                             stamp = stamps[hz]
-                            if stamp != _checkpoint(cut, hz, mode, codec, batches, out, content):
+                            if stamp != _checkpoint(
+                                cut,
+                                hz,
+                                mode,
+                                codec,
+                                batches,
+                                out,
+                                content,
+                                reader_revision=reader_revision,
+                            ):
                                 raise ValueError("recording changed during extraction")
                             with path.open("rb") as channel:
                                 digest = hashlib.file_digest(channel, "sha256").hexdigest()
@@ -1255,21 +1358,23 @@ def listen(
                                 + ":"
                                 + hashlib.sha256((settings + digest).encode()).hexdigest()
                             )
+                            if hz in legacy and not completed(key):
+                                old_prefix, old_settings, _ = legacy[hz].rsplit(":", 2)
+                                old_key = (
+                                    old_prefix
+                                    + ":"
+                                    + hashlib.sha256((old_settings + digest).encode()).hexdigest()
+                                )
+                                if completed(old_key):
+                                    path.unlink()
+                                    fault(faults[hz])
+                                    continue
                             with store[0] as db:
                                 db.execute(
                                     "INSERT OR REPLACE INTO listen_inputs VALUES (?,?)",
                                     (stamp, key),
                                 )
-                            old = batches.get(key)
-                            if (
-                                old
-                                and not old.retry
-                                and (old.data_saved or not save_data)
-                                and all(
-                                    not v.get("file") or (out / v["file"]).is_file()
-                                    for v in old.calls
-                                )
-                            ):
+                            if completed(key):
                                 path.unlink()
                                 fault(faults[hz])
                                 continue

@@ -43,9 +43,12 @@ class Element extends EventTarget {
   attributes = new Map();
   dataset = {};
   parent = null;
-  hidden = false;
   open = false;
   style = { setProperty() {} };
+  classList = { add: (...tokens) => {
+    const existing = this.getAttribute("class")?.match(/\S+/g) || [];
+    this.setAttribute("class", [...new Set([...existing, ...tokens])].join(" "));
+  } };
   constructor(tag) {
     super();
     this.tag = tag;
@@ -73,7 +76,6 @@ class Element extends EventTarget {
   }
   setAttribute(name, value) {
     this.attributes.set(name, String(value));
-    if (name === "hidden") this.hidden = true;
     if (name === "value") this.value = String(value);
   }
   removeAttribute(name) {
@@ -84,6 +86,13 @@ class Element extends EventTarget {
   }
   get id() {
     return this.getAttribute("id") ?? "";
+  }
+  get hidden() {
+    return this.attributes.has("hidden");
+  }
+  set hidden(value) {
+    if (value) this.setAttribute("hidden", "");
+    else this.removeAttribute("hidden");
   }
   get isConnected() {
     return this === document.body || Boolean(this.parent?.isConnected);
@@ -462,18 +471,34 @@ test("Cancel, Close and Escape save nothing", async () => {
 
 test("a failed save keeps the dialog, the typed value and the reason, and can be tried again", async () => {
   page();
-  let fail = true;
+  let reject;
+  let saves = 0;
   const box = edit({
     title: "Name EX-101", body: field("Name", { name: "name" }),
-    onSave: async () => { if (fail) throw new Error("That name is taken."); },
+    onSave: () => {
+      saves++;
+      if (saves === 1) return new Promise((_, no) => { reject = no; });
+    },
   });
+  const save = named(box, "Save");
   box.querySelector("input").value = "Example";
+  save.focus();
   await enter(box);
+  // A form submission can arrive even when the submit button cannot be activated.
+  const duplicate = new Event("submit", { cancelable: true });
+  box.querySelector("form").dispatchEvent(duplicate);
+  assert.equal(duplicate.defaultPrevented, true);
+  assert.equal(saves, 1);
+  assert.equal(save.getAttribute("aria-disabled"), "true", "a pending save must be exposed as unavailable");
+  reject(new Error("That name is taken."));
+  await settle();
   assert.equal(box.open, true);
   assert.equal(box.querySelector("input").value, "Example");
   assert.match(box.textContent, /That name is taken/);
-  fail = false;
+  assert.equal(save.getAttribute("aria-disabled"), null);
+  assert.equal(document.activeElement, save);
   await enter(box);
+  assert.equal(saves, 2);
   assert.equal(box.open, false);
 });
 
@@ -650,6 +675,27 @@ test("identity controls include their visible label in the accessible name", asy
     }
   }
   assert.deepEqual(mismatches, [], "visible identity labels missing from accessible names");
+});
+
+test("legacy call details retain fields without inventing observations", async () => {
+  const { callObservationParts, callParts } = await load("panel/shared/item.js");
+  const reply = {
+    kind: "call", encrypted: true,
+    call: [{ name: "status", label: "Status", value: "encrypted" }],
+    fields: [{ name: "dcs_code", label: "DCS code", value: "023", find: "field.dcs_code:023" }],
+    readings: [{ name: "ctcss_hz", label: "CTCSS", value: 88.5, unit: "Hz" }],
+  };
+  const { fields, readings } = structuredClone(reply);
+  assert.deepEqual(callParts(reply), { facts: [], fields, readings });
+  assert.deepEqual(callObservationParts(reply.call_observation), []);
+
+  const historical = {
+    observed_available: null, observed_encrypted: null, restricted: false,
+    historical_reason: "accepted_without_observations",
+  };
+  assert.deepEqual(callObservationParts(historical).map(({ label, value }) => [label, value]), [
+    ["Observation history", "Imported without call observations"],
+  ]);
 });
 
 test("insertions in a reading do not mark all the following words", async () => {

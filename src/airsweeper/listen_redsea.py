@@ -1,4 +1,4 @@
-"""IEC 62106 RDS and RDS2 group metadata only. No audio or transferred files."""
+"""IEC 62106 RDS and RDS2 group metadata only. No RadioText, audio or files."""
 
 import json
 import math
@@ -14,8 +14,29 @@ VERSION = 1
 MODES = ("rds2",)
 
 
+def _service(record, fields):
+    # Redsea emits the assembled short PS and the programme type label. Do not
+    # retain RadioText, open data applications, TMC payloads or transfer data.
+    for source, target, limit in (("ps", "station_name", 8), ("prog_type", "programme_type", 32)):
+        name = record.get(source)
+        if isinstance(name, str) and 0 < len(name) <= limit and name.isprintable() and name.strip():
+            fields[target] = name.strip()
+    # Alternative FM frequencies are in MHz. Retain only the VHF AF raster
+    # and use kHz, as the built-in RDS reader does.
+    frequencies = record.get("alt_freqs")
+    if isinstance(frequencies, list) and len(frequencies) <= 25:
+        af = set()
+        for mhz in frequencies:
+            if type(mhz) in (int, float) and 87.6 <= mhz <= 107.9:
+                tenth = round(mhz * 10)
+                if math.isclose(mhz * 10, tenth, rel_tol=0, abs_tol=1e-6):
+                    af.add(tenth * 100)
+        if af:
+            fields["af_khz"] = sorted(af)
+
+
 def read(iq, rate, mode):
-    """Retain stream, group, programme code and transfer size, never message data."""
+    """Retain measured service and group metadata, never message data."""
     if mode not in MODES or rate < 200000:
         raise ValueError("expected a wide FM multiplex channel")
     step = 20 * rate
@@ -31,6 +52,8 @@ def read(iq, rate, mode):
             pcm.tobytes(),
         )
         for line in output.splitlines():
+            if not line.strip():
+                continue
             try:
                 record = json.loads(line)
                 stream = record["stream"]
@@ -63,6 +86,8 @@ def read(iq, rate, mode):
             pi = record.get("pi")
             if isinstance(pi, str) and re.fullmatch(r"0x[\da-fA-F]{4}", pi):
                 fields["programme_code"] = pi
+            if stream == 0 and group != "C":
+                _service(record, fields)
             if type(size) is int and size >= 0:
                 fields["transfer_bytes"] = size
             yield pos / rate, None, fields

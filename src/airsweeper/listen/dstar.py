@@ -15,6 +15,8 @@ from airsweeper.listen.recordings import Cut
 from airsweeper.listen.sync import receive
 from airsweeper.listen_store import POSITION_CHECKS
 
+VERSION = 4
+
 
 def _header(raw: bytes) -> dict:
     fields: dict = {
@@ -75,6 +77,9 @@ def _dprs(data: bytes) -> Iterator[dict]:
         }
         if fix := _aprs(info, "dstar-dprs"):
             fields.update(latitude=fix.latitude, longitude=fix.longitude)
+            for key in ("altitude_m", "speed_kmh", "course_deg"):
+                if (value := getattr(fix, key)) is not None:
+                    fields[key] = value
         yield fields
 
 
@@ -215,12 +220,20 @@ def read(iq: IQ, cut: Cut, hz: int) -> Batch:
             "frequency_hz": hz,
             "sample_offset": cut.first + round(sample * cut.rate / RATE),
             "decoder": "dstar",
-            "decoder_version": "2",
+            "decoder_version": str(VERSION),
         }
         position_format = "dstar-nmea" if fields["type"] == "nmea" else "dstar-dprs"
         if "latitude" in fields and position_format in POSITION_CHECKS:
             values = {m["name"]: m["value"] for m in fields.get("measurements", [])}
-            extra = {}
+            extra = {
+                name: fields[key]
+                for name, key in (
+                    ("altitude", "altitude_m"),
+                    ("speed", "speed_kmh"),
+                    ("course", "course_deg"),
+                )
+                if key in fields
+            }
             if "altitude" in values:
                 extra["altitude"] = values["altitude"]
             if "knots" in values and values["knots"] >= 0:

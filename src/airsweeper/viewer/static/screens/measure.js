@@ -8,6 +8,7 @@ import { cursors } from "../core/cursors.js";
 import { inspection } from "../core/inspect.js";
 import { rememberFilters } from "../core/router.js";
 import { palettes } from "../core/waterfall.js";
+import { clipPicker } from "./measure/clip-picker.js";
 
 const fields = ["first", "samples", "low", "high", "start", "stop", "lower", "upper", "contrast", "symbols"];
 const prefix = (i, name) => i ? `b_${name}` : name;
@@ -177,10 +178,16 @@ function resize(data, values) {
 }
 
 /** The comparison screen supplies its own pin addresses and scale switches. */
-export async function render(view, ctx, places, switches) {
+export async function render(view, ctx, places, switches, controls) {
   const id = ctx.filters.bookmark?.[0];
   const { signal } = ctx;
-  view.replaceChildren(...ctx.head(), note("Finding retained clips…"));
+  const heading = (sub, right) => ctx.head(sub, controls ? [controls, right] : right);
+  const missing = places.flatMap((place, i) => place.recording && (place.key || ctx.filters[prefix(i, "frequency")]) ? [] : [i]);
+  if (!id && missing.length) {
+    view.replaceChildren(...heading(), clipPicker(ctx, places, missing));
+    return;
+  }
+  view.replaceChildren(...heading(), note("Finding retained clips…"));
   try {
     await styles("screens/measure.css");
     const saved = id && await get(`/bookmarks/${encodeURIComponent(id)}`, {}, signal);
@@ -192,7 +199,7 @@ export async function render(view, ctx, places, switches) {
     // Paint whichever signal arrives first. Scale locks need both sets of bounds.
     const slots = places.map(() => note("Reading raw samples…"));
     const plots = h("div", { class: switches && "ms-pair", inert: true }, slots);
-    view.replaceChildren(...ctx.head(), plots);
+    view.replaceChildren(...heading(), plots);
     const panels = [];
     const data = await Promise.all((saved?.views || places).map(async (place, i) => {
       const { initial, ...d } = await resolve(linked(place, ctx.filters, i, saved), signal, Boolean(saved));
@@ -252,11 +259,11 @@ export async function render(view, ctx, places, switches) {
     }
     const save = bookmarks({ id, views: data.map((d) => d.one), note: saved?.note || "", locks }, () => panels.every((p) => p.valid()));
     const links = h("div", { class: "acts" }, current, a.key && b?.key && anchor("Source pair", link(ctx.screen, { filters: source })));
-    view.replaceChildren(...ctx.head("Offset from each clip start. Set cursors on the trace, then enter the number of symbols you counted.", links),
+    view.replaceChildren(...heading("Offset from each clip start. Set cursors on the trace, then enter the number of symbols you counted.", links),
       ...(switches ? [switches(locks, (on) => on ? change(data[0], panels[0].settings()) : remember())] : []),
       problem, plots, save);
   } catch (error) {
-    if (!signal.aborted) view.replaceChildren(...ctx.head(), note(error.message), anchor("Open workbench", link("workbench")));
+    if (!signal.aborted) view.replaceChildren(...heading(), note(error.message), anchor("Open workbench", link("workbench")));
   }
 }
 

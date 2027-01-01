@@ -8,6 +8,8 @@ import { count, mhz } from "../core/format.js";
 import { roleName, schemeName, statusName } from "../core/names.js";
 import { anchor, button, chip, field, note, tabs } from "../core/parts.js";
 import { describe, identityLabel, question } from "../core/results.js";
+import { rememberFilters } from "../core/router.js";
+import { completeQuery } from "../core/search-complete.js";
 import { message, region } from "../core/states.js";
 import { full } from "../core/time.js";
 import { toast } from "../core/toast.js";
@@ -30,6 +32,7 @@ const hints = {
 };
 const amount = (n) => `${count(n)} ${n === 1 ? "transmission" : "transmissions"}`;
 const changed = () => document.dispatchEvent(new Event("alerts-changed"));
+const SNOOZE = [[15, "15 minutes"], [360, "6 hours"], [1440, "24 hours"], [10080, "7 days"]];
 const SEARCH_KEYS = {
   kinds: "kind", types: "type", checks: "check", receivers: "receiver", recordings: "recording",
   decoders: "decoder", frame_types: "frame", modulations: "modulation", signal_groups: "signal_group",
@@ -176,12 +179,15 @@ function inbox(ctx, data, reload) {
     });
     const description = [labels[when], word, minutes && `${minutes} min`].filter(Boolean).join(" · ");
     const search = searchScope(alert.filter);
-    return h("section", { class: "card alert-row" },
+    const snooze = (minutes) => update(`${path}/snooze`, { minutes, revision: alert.revision });
+    return h("section", { class: "card alert-row", "data-key": id },
       h("div", { class: "acts" }, h("h2", { class: "grow" }, name), batch && h("b", { class: "num" }, amount(batch.count)),
         tab === "unread" && writable && button("Mark seen", () => update(`${path}/seen`, { marker: batch.marker }), { cls: "small" }),
         writable && anchor("Edit alert", here("edit", { id }), { cls: "btn small" }),
-        writable && alert.enabled && button(alert.snoozed_until ? "Resume now" : "Snooze for 1 hour",
-          () => update(`${path}/snooze`, { minutes: alert.snoozed_until ? 0 : 60, revision: alert.revision }), { cls: "small" }),
+        writable && alert.enabled && [button(alert.snoozed_until ? "Resume now" : "Snooze for 1 hour",
+          () => snooze(alert.snoozed_until ? 0 : 60), { cls: "small" }),
+          h("details", {}, h("summary", {}, "Snooze"), h("div", { class: "acts" },
+            SNOOZE.map(([minutes, title]) => button(`Snooze for ${title}`, () => snooze(minutes), { cls: "small" }))))],
         writable && (alert.enabled ? button("Turn off", () => update(`${path}/off`, {}), { cls: "small" })
           : anchor("Turn on", here("follow", { id }), { cls: "btn small" }))),
       h("p", { class: "quiet" }, description),
@@ -196,18 +202,38 @@ function inbox(ctx, data, reload) {
           writable && button("Remove alert", remove, { cls: "small" }))));
   }
   const empty = { unread: "No unread alerts", seen: "Nothing marked seen", on: "No active rules", off: "No alerts turned off" };
+  const nav = tabs("Alerts", Object.entries(views).map(([key, label]) => [`${label} (${lists[key].length})`, here(key), tab === key]));
+  const rows = h("div");
+  const found = h("p", { class: "quiet small", role: "status" });
+  const filters = h("form", { class: "card controls", on: { input: draw, submit: (e) => { e.preventDefault(); draw(); } } },
+    field("Find alerts", { name: "q", type: "search", value: ctx.filters.q?.[0] }),
+    field("Sort alerts", { name: "order", value: ctx.filters.order?.[0], options: [
+      ["", "Default"], ["name", "Name"], ["unread", "Most unread"], ["snoozed", "Snoozed until"]] }), found);
+  function draw() {
+    const { q, order } = Object.fromEntries(new FormData(filters));
+    const state = { q, order };
+    rememberFilters(ctx, state);
+    [...nav.querySelectorAll("a")].forEach((a, i) => { a.href = here(Object.keys(views)[i], state); });
+    const text = q.trim().toLowerCase();
+    const matches = lists[tab].filter((alert) => [alert.name, labels[alert.when], alert.word].join(" ").toLowerCase().includes(text));
+    if (order) matches.sort((a, b) => (order === "unread" ? (b.unread?.count || 0) - (a.unread?.count || 0)
+      : order === "snoozed" ? (a.snoozed_until || "~").localeCompare(b.snoozed_until || "~") : 0)
+      || a.name.localeCompare(b.name));
+    found.textContent = text ? `${count(matches.length)} matching rules` : "";
+    rows.replaceChildren(...(matches.length ? matches.map(entry) : [message("empty", { title: text ? "No matching alerts" : empty[tab],
+      text: text ? "Try another name or rule type." : alerts.length ? "Each rule holds its unread matches and the last summary you marked seen." : "Start with a search, an item or a new alert rule.",
+      actions: [anchor("Search", link("search")), anchor("Following", link("following"))] })]));
+  }
+  draw();
   return h("div", { class: "alerts" },
-    tabs("Alerts", Object.entries(views).map(([key, label]) => [`${label} (${lists[key].length})`, here(key), tab === key])),
+    nav, filters,
     delivery && h("div", { class: "acts" },
       h("span", {}, `Local delivery: ${delivery.targets} configured · ${delivery.queued} queued · ${delivery.retrying} retrying`),
       button("Test delivery", () => update("/alerts/test", {}), { cls: "small" })),
     !writable && note("Editing is not set up on this viewer."),
     writable && tab === "unread" && lists.unread.length > 0 && h("div", { class: "acts" },
       button("Mark all seen", markAll)),
-    loading && note("Recordings are still being checked. Refresh to see later matches."),
-    lists[tab].length ? lists[tab].map(entry) : message("empty", { title: empty[tab],
-      text: alerts.length ? "Each rule holds its unread matches and the last summary you marked seen." : "Start with a search, an item or a new alert rule.",
-      actions: [anchor("Search", link("search")), anchor("Following", link("following"))] }));
+    loading && note("Recordings are still being checked. Refresh to see later matches."), rows);
 }
 
 function sources(item) {
@@ -270,6 +296,9 @@ function editor(ctx, data, item) {
     });
   }
   const form = h("form", { class: "card", on: { input: reset, change: reset, submit: (e) => { e.preventDefault(); preview(); } } }, controls);
+  for (const name of ["q", "replacement"]) {
+    if (form.elements[name]) completeQuery(form.elements[name], ctx.signal);
+  }
   let version = 0;
   let approved;
   function reset() {

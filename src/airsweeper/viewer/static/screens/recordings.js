@@ -4,11 +4,13 @@ import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { count, hz, mhz, seconds } from "../core/format.js";
 import { anchor, badge, button, facts, field, fieldErrors, note, tabs } from "../core/parts.js";
-import { table, tableRow } from "../core/rows.js";
+import { table } from "../core/rows.js";
 import { message, region } from "../core/states.js";
 import { ago, date, dateOf, full, moment, moments as times, time, zoneLabel } from "../core/time.js";
 import { possibleMatches } from "../core/possible_matches.js";
+import { groupingDiagnostics } from "./recordings/grouping-diagnostics.js";
 import { operations } from "./recordings/operations.js";
+import { orderedTable } from "./recordings/ordered_table.js";
 
 const HOUR = 3600e3;
 const RECORDING = {
@@ -280,11 +282,24 @@ const planned = ({ state, start, end }) =>
   (state === "planned" ? moments(start, end) : state === "not_planned" ? "Nothing planned" : "Schedule unknown");
 
 /** Keep earlier rows and any open details in place when another page arrives. */
-function paged(ctx, first, { label, columns, added }) {
-  const grid = table({ label, columns, rows: [] });
-  const body = grid.querySelector("tbody");
+function paged(ctx, first, { label, columns, added, presets }) {
+  const grid = orderedTable(label, columns);
   const problem = h("div", { role: "alert", class: "problem", tabindex: "-1" });
+  const notice = h("p", { class: "quiet small", role: "status" });
   const jobs = Boolean(first.jobs);
+  let filter = 0;
+  const tools = (presets || []).map(([text, match], i) => button(text, () => {
+    tools[filter].setAttribute("aria-pressed", "false");
+    filter = i;
+    tools[filter].setAttribute("aria-pressed", "true");
+    grid.filter(match);
+    report();
+  }, { cls: "small pill", pressed: i === 0 }));
+  const report = () => {
+    notice.textContent = !filter || grid.count ? "" : after
+      ? "No loaded recordings match. Show more to check the next page."
+      : "No loaded recordings match this filter.";
+  };
   const seen = new Set();
   let after;
   const more = button("Show more", async () => {
@@ -294,8 +309,8 @@ function paged(ctx, first, { label, columns, added }) {
       const page = await get(jobs ? "/recordings/jobs" : "/recordings", { ...ctx.filters, after, coverage: jobs ? null : 1 }, ctx.signal);
       more.disabled = false;
       const row = add(page);
-      if (!row && !after) problem.textContent = "There are no more matches.";
-      (row?.querySelector("a, summary") || (after ? more : problem)).focus();
+      if (!row && !after && !filter) problem.textContent = "There are no more matches.";
+      (row?.querySelector("a, summary") || (after ? more : filter ? tools[filter] : problem)).focus();
     } catch (error) {
       if (ctx.signal.aborted) return;
       problem.textContent = error.message;
@@ -309,13 +324,19 @@ function paged(ctx, first, { label, columns, added }) {
     // A job may have changed state and moved later in the queue.
     const rows = (page.jobs || page.recordings).filter((r) => !seen.has(r.job || r.recording));
     for (const r of rows) seen.add(r.job || r.recording);
-    added?.(page, rows, grid.querySelector("table"));
-    const fresh = rows.map((r) => tableRow(r, columns));
-    body.append(...fresh);
-    return fresh[0];
+    added?.(page, rows, grid);
+    const row = grid.add(rows);
+    report();
+    return row;
   }
   add(first);
-  return [grid, h("div", { class: "center" }, more, problem)];
+  return [
+    h("p", { class: "quiet small" }, jobs
+      ? "Column sorting applies to loaded jobs. Show more loads the next page in queue order."
+      : "Sort and filter loaded recordings below. Show more loads the next page in newest-first order. The timeline uses the search filters above."),
+    tools.length > 0 && h("div", { class: "acts pills", role: "group", "aria-label": "Filter loaded recordings" }, tools),
+    notice, grid.node, h("div", { class: "center" }, more, problem),
+  ];
 }
 
 function listed(ctx, first) {
@@ -347,36 +368,39 @@ function listed(ctx, first) {
     return cell;
   }
   const columns = [
-    { label: "Start", cell: (r) => h("a", { href: recordingLink(r.recording) }, full(r.start)) },
-    { label: "Length", num: true, cell: (r) => length(r.seconds) },
-    { label: "Receiver", cell: (r) => radio(r.receiver) },
-    { label: "Centre", num: true, cell: (r) => (r.centre_hz === null ? "Unknown" : mhz(r.centre_hz)) },
-    { label: "Rate", num: true, cell: (r) => (r.rate === null ? "Unknown" : hz(r.rate)) },
-    { label: "State", cell: state },
-    { label: "Rows copied", num: true, cell: (r) => count(r.rows) },
+    { label: "Start", order: (r) => Date.parse(r.start), cell: (r) => h("a", { href: recordingLink(r.recording) }, full(r.start)) },
+    { label: "Length", order: (r) => r.seconds, num: true, cell: (r) => length(r.seconds) },
+    { label: "Receiver", order: (r) => r.receiver ? radio(r.receiver) : null, cell: (r) => radio(r.receiver) },
+    { label: "Centre", order: (r) => r.centre_hz, num: true, cell: (r) => (r.centre_hz === null ? "Unknown" : mhz(r.centre_hz)) },
+    { label: "Rate", order: (r) => r.rate, num: true, cell: (r) => (r.rate === null ? "Unknown" : hz(r.rate)) },
+    { label: "State", order: (r) => r.states.map((s) => (RECORDING[s] || [s])[0]).join(", "), cell: state },
+    { label: "Rows copied", order: (r) => r.rows, num: true, cell: (r) => count(r.rows) },
     { label: "Media coverage", cls: "txt", cell: (r) => mediaCoverage(r.coverage) },
+    { label: "Workbench", cell: (r) => anchor("Open in Workbench", link("workbench", { filters: { recording: r.recording } }), {
+      cls: "btn small", aria: `Open in Workbench: ${full(r.start)}, ${radio(r.receiver)}`,
+    }) },
+  ];
+  const presets = [
+    ["All loaded recordings", () => true],
+    ["Has spectrum", (r) => r.coverage?.spectrum?.state === "available"],
+    ["Has failures", (r) => r.states.some((s) => s === "failed" || s === "import_failed")],
   ];
   let staged = false, total = 0;
   function added(page, rows, grid) {
     total += page.unchecked;
     if (total) unchecked.replaceChildren(note(`The files of ${recordings(total)} could not be checked, so this list may be too short.`));
     // Only add an optional column on the first page that has a value for it.
-    function column(label, cell, earlier) {
-      columns.push({ label, cell });
-      grid.tHead.rows[0].append(h("th", { scope: "col" }, label));
-      for (const row of grid.tBodies[0].rows) row.append(h("td", {}, earlier));
-    }
     if (!staged && rows.some((r) => r.stage)) {
       staged = true;
-      column("Stage", (r) => r.stage || "", "");
+      grid.column({ label: "Stage", order: (r) => r.stage || null, cell: (r) => r.stage || "" });
     }
     if (!schedule.hidden && scheduled(rows)) {
       schedule.hidden = true;
-      column("Planned", (r) => planned(r.plan), "Schedule unknown");
+      grid.column({ label: "Planned", order: (r) => r.plan.start ? Date.parse(r.plan.start) : null, cell: (r) => planned(r.plan) });
     }
     files(rows);
   }
-  return [trouble, unchecked, schedule, paged(ctx, first, { label: "Recordings", columns, added })];
+  return [trouble, unchecked, schedule, paged(ctx, first, { label: "Recordings", columns, added, presets })];
 }
 
 function list(view, ctx) {
@@ -573,12 +597,12 @@ function jobs(view, ctx) {
         data.queue === "paused" && note("The queue is paused. Jobs that run now will finish, and no other starts."),
         h("div", { class: "acts pills" }, Object.entries(data.counts).map(pill)),
         data.jobs.length ? paged(ctx, data, { label: "Processing jobs", columns: [
-          { label: "Job", cell: (j) => j.job.slice(0, 10) },
-          { label: "State", cell: (j) => jobState(j.state) },
-          { label: "Recording", cell: (j) => (j.recording ? h("a", { href: recordingLink(j.recording) }, full(j.start)) : "Not imported, so its time is not known") },
-          { label: "Length", num: true, cell: (j) => length(j.seconds) },
-          { label: "Attempt", num: true, cell: (j) => count(j.attempt) },
-          { label: "Last sign of life", cell: (j) => (j.seen ? h("span", { "data-tip": full(j.seen) }, ago(j.seen)) : "None yet") },
+          { label: "Job", order: (j) => j.job, cell: (j) => j.job.slice(0, 10) },
+          { label: "State", order: (j) => (JOB[j.state] || [j.state])[0], cell: (j) => jobState(j.state) },
+          { label: "Recording", order: (j) => j.start ? Date.parse(j.start) : null, cell: (j) => (j.recording ? h("a", { href: recordingLink(j.recording) }, full(j.start)) : "Not imported, so its time is not known") },
+          { label: "Length", order: (j) => j.seconds, num: true, cell: (j) => length(j.seconds) },
+          { label: "Attempt", order: (j) => j.attempt, num: true, cell: (j) => count(j.attempt) },
+          { label: "Last sign of life", order: (j) => j.seen ? Date.parse(j.seen) : null, cell: (j) => (j.seen ? h("span", { "data-tip": full(j.seen) }, ago(j.seen)) : "None yet") },
           { label: "Problem", cls: "txt", cell: (j) => [j.technical.error && problemOf(j.technical.error), j.technical.import_error && "The result could not be imported."].filter(Boolean).join(" ") },
           { label: "", cell: (j) => h("details", {}, h("summary", {}, "Technical detail"), facts([
             ["Job", j.job], ["Worker", j.technical.worker || "None"], ["Crashes", count(j.crashes)], ["Error", j.technical.error], ["Import error", j.technical.import_error]])) },
@@ -616,5 +640,6 @@ export default {
         ["Processing", link("recordings", { tab: "jobs" }), work],
         ["Operations", link("recordings", { tab: "operations" }), control]]));
     (control ? operations : work ? jobs : decoders ? decoderHealth : list)(view, ctx);
+    if (control) view.append(groupingDiagnostics(ctx));
   },
 };

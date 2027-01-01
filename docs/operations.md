@@ -562,15 +562,18 @@ the same request. Reports without decoded fields cannot be matched this way.
 
 The analogue modes use the listen reader at 48 kS/s. A recording of
 analogue audio is a measurement. It does not prove a digital protocol.
-Use the `broadcast-fm` detector for broadcast metadata. When the selected
-detectors identify broadcast FM, DAB or a public mobile signal, the harvest
-keeps metadata alone and skips audio and IQ retention for that passband
-and window. Other tunings in the same recording remain eligible. Unknown
-bursts still need an explicit tuning or an `observe` request.
+When the selected readers identify broadcast FM, DAB or a public mobile signal,
+the harvest keeps metadata alone and skips audio and IQ retention on that
+passband. Other tunings in the same recording remain eligible. Unknown bursts
+still need an explicit tuning or an `observe` request.
 
 A prior scan can mark a passband with `metadata-wfm`, `metadata-rds`,
 `metadata-dab`, `metadata-gsm`, `metadata-umts`, `metadata-lte` or
-`metadata-nr`. These are declarations, not proof of a broadcast.
+`metadata-nr`. A declaration is not proof of a broadcast. With retention on,
+`metadata-wfm` and `metadata-rds` keep checked [RDS service fields](listen.md#writing-results-from-a-recording).
+For `metadata-dab`, centre the tuning on one whole Mode I ensemble. For
+`metadata-gsm`, centre it on one GSM or GSM-R downlink carrier. Both keep only
+checked public broadcast fields.
 
 On original recordings with retention enabled, `metadata-lte` and `metadata-nr`
 also look for [checked public broadcasts](listen.md#find-lte-cells-in-a-recording).
@@ -692,6 +695,40 @@ Use libpq settings or `--dsn-file` with an owner-only settings file.
 The connection reads the radio schema in a read-only transaction. The
 local harvest database still supplies sample ranges and receives all
 writes. Resynchronise the replica after a successful run.
+
+### Replay clear telemetry from stored frames
+
+Use this on a **disposable offline PostgreSQL search copy**, with the `search`
+extra installed. Both ordinary search copies and dedicated monthly replicas
+are supported. Replay does not open recordings. Only use frames you are allowed
+to decode, and keep the copy private. Stop any importer before applying.
+
+Preview one protocol and numeric recording ID, with an inclusive start and an
+exclusive stop. This example uses invented values. Replace them and supply a
+private connection settings file readable only by its owner.
+
+```sh
+python -m airsweeper.telemetry_replay --dsn-file ./offline-copy.dsn \
+  --protocol wmbus --recording-id 42 \
+  --start 2025-01-05T00:00:00Z --stop 2025-01-05T00:05:00Z --limit 100
+```
+
+Preview is read-only and reports counts, not frame contents. If they match your
+selection, repeat with `--apply`. The window can cover at most 31 days. The
+limit must be between 1 and 1000 and counts eligible rows before their wire
+checks. If too many rows match, narrow the window. If a writer is busy, wait
+for it to stop and preview again.
+
+Replay adds facts and missing readings. It does not change raw frames, existing
+readings or the harvest database. A later import that replaces a frame also
+replaces its replay facts and readings. After an apply that changed rows, let
+the viewer's refresh worker catch up before checking device summaries. The
+command marks that recording for refresh; it does not run the worker itself.
+
+Run the command with `--help` for supported protocols. Marked, uncertain and
+protected frames stay untouched. A good wire check does not make an unsupported
+payload readable. Replay does not recover PRIOS or Wize application readings,
+or readings from compact meter data without its matching record layout.
 
 ## Plan satellite passes
 

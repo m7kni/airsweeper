@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from functools import partial
 
 import numpy as np
 import pytest
@@ -12,6 +13,9 @@ from airsweeper import cli
 from airsweeper.listen_devices import DEVICES, packets
 from airsweeper.synth import generators, lora, polled_fsk, qam_packet, srd, telemetry
 from airsweeper.synth.scene import write_scene
+from tests.test_clear_payload_readers import clear_broadcast_iq
+
+CLEAR_MODES = ("ble-adv", "ieee802154", "dect", "ermes")
 
 
 def generated(mode):
@@ -113,6 +117,67 @@ def test_command(tmp_path, mode):
                     assert "body_hex" not in data
             counts.append(len(rows))
     assert counts[0] == counts[1]
+
+
+@pytest.mark.parametrize("mode", CLEAR_MODES)
+def test_clear_broadcast_private_store_and_harvest(tmp_path, mode):
+    from airsweeper.harvest import decode, parse
+    from airsweeper.model import Certainty
+
+    signal_iq, rate, hz, width, count = clear_broadcast_iq(mode)
+    iq = np.pad(signal_iq, (rate // 25, rate // 10)).astype("c8")
+    folder = tmp_path / "recordings"
+    meta = write_scene(folder, "clear", iq, hz, rate)
+    db = tmp_path / "store.db"
+    args = [
+        "listen",
+        str(hz / 1_000_000),
+        "--mode",
+        mode,
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(tmp_path / "out"),
+        "--database",
+        str(db),
+    ]
+    assert cli.main(args) == 1 and not db.exists()
+    assert cli.main([*args, "--save-data"]) == 0
+    with closing(sqlite3.connect(db)) as conn:
+        stored = conn.execute(
+            "SELECT protocol,passed,check_kind,raw,text,fields FROM messages"
+        ).fetchall()
+    assert len(stored) == count
+    assert all(
+        p == mode and ok == 1 and check and raw is None and text is None
+        for p, ok, check, raw, text, _ in stored
+    )
+    fields = [json.loads(row[-1])["decoded"] for row in stored]
+    forbidden = {"parties", "frame_hex", "adva", "local_name", "rfpi", "pari", "address", "text"}
+    assert all(row["certainty"] == "measured" and forbidden.isdisjoint(row) for row in fields)
+    assert all("source" not in row.get("mac", {}) for row in fields)
+
+    requests = parse([f"{hz}:{width}:packet-{mode}"])
+    for retain in (False, True):
+        work = decode.Work(folder / "clear.sigmf-meta", meta, requests, 0, False, tmp_path, retain)
+        rows, errors, _, _ = decode.scan(work, None)
+        assert not errors
+        [result] = rows.values()
+        assert (result.state, result.certainty, result.frames) == (
+            "found",
+            Certainty.MEASURED,
+            count,
+        )
+        if not retain:
+            assert not result.output
+            continue
+        events = [item for kind, item in result.output if kind == "messages"]
+        assert len(events) == count
+        assert all(item["passed"] and item["certainty"] == "measured" for item in events)
+        actual = [item["decoded"] for item in events]
+        assert sorted(json.dumps(row, sort_keys=True) for row in actual) == sorted(
+            json.dumps(row, sort_keys=True) for row in fields
+        )
 
 
 def test_voice_slice_cannot_mask_wide_packet(tmp_path):
@@ -339,9 +404,39 @@ def test_wmbus_repeats_with_clock_error(variant, clock):
     assert all(row[2]["variant"] == variant and row[2]["complete"] for row in rows)
 
 
+def beacon_window_probe(mode):
+    from airsweeper.synth.timebeacons import clock_iq, dgps_bits, msk_iq
+
+    # Put an onset just before 60 s so a small leading pad moves it across
+    # the seam. The stream contains multiple minutes or repeated RTCM headers.
+    seam = 59.997
+    if mode == "dgps":
+        rate, baud = 6400, 100
+        values = [(n + 7) % 8 for n in range(70)]
+        lead = round(rate * (seam - (2 + 90 * 66) / baud))
+        iq = msk_iq(dgps_bits(sequences=values), rate, baud, lead=lead)
+        return iq, rate, lead / rate + (2 + 90 * np.arange(len(values))) / baud, values
+    rate = 4000
+    minutes = (
+        (73, 11, 30, 4, 23, 58),
+        (73, 11, 30, 4, 23, 59),
+        (73, 12, 1, 5, 0, 0),
+        (73, 12, 1, 5, 0, 1),
+    )
+    return (
+        clock_iq(mode, rate, minutes, lead=seam),
+        rate,
+        seam + 60 * np.arange(len(minutes)),
+        [58, 59, 0, 1],
+    )
+
+
 def window_probe(mode):
     from airsweeper.synth import cc50, listen_modes, pulses, sensors, uat
 
+    if mode in CLEAR_MODES:
+        iq, rate, _, _, _ = clear_broadcast_iq(mode)
+        return iq, rate
     if mode in ("ads-b", "mode-s"):
         burst = listen_modes.flight(17) if mode == "ads-b" else listen_modes.replies()
         # The repeat straddles the 20 ms chunk edge. Its first Mode S reply
@@ -430,7 +525,12 @@ def test_packet_windows(mode):
         "x3d",
     } and not shutil.which("rtl_433"):
         pytest.skip("requires rtl_433")
-    samples, rate = window_probe(mode)
+    beacon = mode in {"msf60", "dcf77", "dgps"}
+    starts, values = (), []
+    if beacon:
+        samples, rate, starts, values = beacon_window_probe(mode)
+    else:
+        samples, rate = window_probe(mode)
     target = DEVICES[mode][1]
     iq = resample_poly(np.asarray(samples, "c8"), target, rate)
     # A small background makes the burst boundaries independent of exact zeros.
@@ -438,9 +538,39 @@ def test_packet_windows(mode):
         rng = np.random.default_rng(19)
         iq += 0.001 * (rng.normal(size=len(iq)) + 1j * rng.normal(size=len(iq)))
 
-    def checked(y):
+    probe = partial(packets, hz=2_426_000_000) if mode == "ble-adv" else packets
+
+    def checked(y, lead=0, packets=probe):
+        rows = list(packets(y, target, mode))
+        if beacon:
+            expected_check = {
+                "msf60": "odd parity",
+                "dcf77": "even parity",
+                "dgps": "RTCM word parity",
+            }[mode]
+            field = "sequence" if mode == "dgps" else "minute"
+            assert [(check, d[field]) for _, check, d, *_ in rows] == [
+                (expected_check, value) for value in values
+            ]
+            assert [delay - lead / target for delay, *_ in rows] == pytest.approx(
+                starts, abs=0.0025 if mode == "dgps" else 0.015
+            )
+        if mode == "mode-s":
+            # Five separate onsets, with the middle AP reply crossing the original seam.
+            assert [delay - lead / target for delay, *_ in rows] == pytest.approx(
+                [0.0011, 0.0021, 0.01995, 0.02095, 0.02195], abs=1e-6
+            )
+            assert [
+                (check, fields["df"], fields.get("squawk")) for _, check, fields, *_ in rows
+            ] == [
+                ("CRC-24", 11, None),
+                ("CRC-24/AP", 5, None),
+                ("CRC-24/AP", 5, "1234"),
+                ("CRC-24", 11, None),
+                ("CRC-24/AP", 5, "1234"),
+            ]
         result = Counter()
-        for _, check, d, *_ in packets(y, target, mode):
+        for _, check, d, *_ in rows:
             if not check:
                 assert d["certainty"] == "measured"
                 result[("measured", d.get("modulation"))] += 1
@@ -461,14 +591,22 @@ def test_packet_windows(mode):
         assert not expected
     else:
         assert expected
+    if mode in CLEAR_MODES:
+        # The short transmission straddles the one-second device window seam.
+        assert sum(expected.values()) == (3 if mode == "dect" else 1)
+        near_seam = target - len(iq) // 4
+        assert checked(np.pad(iq, (near_seam, 0)), near_seam) == expected
     if mode in {"ads-b", "mode-s", "uat"}:
-        # Count repeated checked frames, not just one successful decode per mode.
-        # Mode S: two clean calls, one count-only AP and two matching squawks.
-        counts = {"ads-b": [2] * 5, "mode-s": [1, 2, 2], "uat": [1, 2]}
+        # Mode S has two clean calls and three byte-identical AP replies. Only the
+        # latter two replies have corroborated squawks; that does not change their bytes.
+        counts = {"ads-b": [2] * 5, "mode-s": [2, 3], "uat": [1, 2]}
         assert sorted(expected.values()) == counts[mode]
     third = len(iq) // 3
-    for lead, tail in [(third, 0), (0, third), (7, 1)]:
-        assert checked(np.pad(iq, (lead, tail))) == expected
+    shifts = [(third, 0), (0, third), (7, 1)]
+    if beacon:
+        shifts.append((round(0.010 * target), 0))
+    for lead, tail in shifts:
+        assert checked(np.pad(iq, (lead, tail)), lead) == expected
 
 
 def test_weak_transmissions_beside_a_louder_key_up():

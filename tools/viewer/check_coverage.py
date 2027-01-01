@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs
+from zoneinfo import ZoneInfo
 
 from playwright.sync_api import Page, expect
 
@@ -68,7 +69,7 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_role("table", name="Exact and fuzzy search")).to_be_visible()
     hours = page.get_by_role("table", name="Searchable text by recording hour")
     expect(hours).to_be_visible()
-    date = page.get_by_label("Recording date (UTC)")
+    date = page.get_by_label("Recording date (London)")
     original_day = date.input_value()
     date.fill("2020-01-01")
     page.get_by_role("button", name="Show hours").click()
@@ -80,12 +81,15 @@ def check(page: Page, viewer: Viewer) -> None:
     page.get_by_role("button", name="Show hours").click()
     first_hour = hours.get_by_role("link").first
     expect(first_hour).to_be_visible()
-    label = first_hour.inner_text()
+    start = first_hour.locator("..").get_attribute("datetime")
+    assert start is not None
+    hour = datetime.fromisoformat(start).astimezone(ZoneInfo("Europe/London"))
+    expect(first_hour).to_contain_text(hour.strftime("%H:%M:%S %Z"))
     first_hour.click()
     settled(page)
     window = parse_qs(page.url.split("?")[1])
     assert window["kind"] == ["message", "call"]
-    assert window["from"] == [label[:16].replace(" ", "T") + ":00Z"]
+    assert window["from"] == [start]
     assert datetime.fromisoformat(window["to"][0]) - datetime.fromisoformat(
         window["from"][0]
     ) == timedelta(hours=1)

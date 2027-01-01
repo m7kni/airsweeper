@@ -70,14 +70,39 @@ INSERT INTO event_party(event_id,party_id,role,t)
 CREATE TEMP TABLE owners ON COMMIT DROP AS
  SELECT eid,min(p.id) party_id FROM people JOIN party p USING(scheme,network,value)
  WHERE role IN ('sender','source','device') GROUP BY eid HAVING count(DISTINCT p.id)=1;
-INSERT INTO position(event_id,party_id,t,geog,altitude_m,speed_kmh,course_deg,format) SELECT eid,party_id,t,
+-- An IP sender can carry a station's fix without being a second station.
+-- Only relax ownership for positions, never for other measurements.
+WITH stations AS (
+ SELECT people.eid,min(p.id) FILTER (WHERE scheme IN
+   ('dmr-radio','tetra-ssi','callsign','icao24','mmsi','sonde','meshtastic','ysf-radio')) station_id
+ FROM people JOIN party p USING(scheme,network,value) JOIN ready USING(eid) LEFT JOIN owners USING(eid)
+ WHERE owners.eid IS NULL AND v->>'latitude' IS NOT NULL AND v->>'passed'='1' AND v->>'encrypted'='0'
+   AND role IN ('sender','source','device')
+ GROUP BY people.eid HAVING count(DISTINCT p.id) FILTER (WHERE scheme<>'ip')=1
+)
+INSERT INTO position(event_id,party_id,t,geog,altitude_m,speed_kmh,course_deg,format)
+ SELECT eid,coalesce(party_id,station_id),t,
  ST_SetSRID(ST_MakePoint((v->>'longitude')::float8,(v->>'latitude')::float8),4326)::geography,
  coalesce(v->>'altitude',f->>'altitude_m')::real,
  coalesce(v->>'speed',f->>'speed_kmh')::real,
  coalesce(v->>'course',f->>'course_deg')::real,v->>'format'
- FROM ready LEFT JOIN owners USING(eid) WHERE v->>'latitude' IS NOT NULL AND v->>'passed'='1' AND v->>'encrypted'='0';
-INSERT INTO measurement(event_id,party_id,t,name,value,unit) SELECT r.eid,coalesce(p.id,o.party_id),r.t,x->>'name',(x->>'value')::float8,x->>'unit'
- FROM ready r LEFT JOIN owners o USING(eid)
+ FROM ready LEFT JOIN owners USING(eid) LEFT JOIN stations USING(eid)
+ WHERE v->>'latitude' IS NOT NULL AND v->>'passed'='1' AND v->>'encrypted'='0';
+-- The home reader gives checked RAMSES II readings to the first address, not the peer.
+-- Keep this fallback out of positions and count competing roles before testing the address.
+WITH ramses_owners AS (
+ SELECT eid,min(p.id) party_id
+ FROM ready r JOIN people USING(eid) JOIN party p USING(scheme,network,value)
+ WHERE r.protocol='ramses2' AND r.kind IN ('frame','message') AND r.v->>'passed'='1'
+   AND r.v->>'encrypted'='0' AND NOT (r.f @> '{"protected":true}' OR r.f @> '{"decoded":{"protected":true}}')
+   AND role IN ('sender','source','device','address-0')
+ GROUP BY eid HAVING count(*)=1 AND bool_and(role='address-0' AND scheme='ramses2'
+   AND value ~ '^[0-9a-f]{6}$' AND value<>'fffffe') -- the all-devices address is not an owner
+)
+INSERT INTO measurement(event_id,party_id,t,name,value,unit)
+ SELECT r.eid,coalesce(p.id,o.party_id,CASE WHEN NOT (x ? 'party') THEN ro.party_id END),
+   r.t,x->>'name',(x->>'value')::float8,x->>'unit'
+ FROM ready r LEFT JOIN owners o USING(eid) LEFT JOIN ramses_owners ro USING(eid)
  CROSS JOIN LATERAL jsonb_array_elements(f->'measurements') x
  LEFT JOIN party p ON p.scheme=x->'party'->>'scheme' AND p.value=x->'party'->>'value'
  AND p.network=party_network(x->'party',r.f);

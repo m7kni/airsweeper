@@ -41,7 +41,22 @@ def _device(
     )
 
 
+_CLEAR_BROADCASTS = (
+    _device("ble-adv", "ble", 4_000_000, "channel pdu_type manufacturer_id tx_power_dbm"),
+    _device("ieee802154", "802154", 4_000_000, "mac.frame_type mac.sequence mac.source_pan"),
+    _device(
+        "dect",
+        "dect",
+        4_608_000,
+        "ari_class emc physical_mac_capabilities higher_layer_capabilities multiframe_number",
+    ),
+    _device("ermes", "ermes", 50_000, "country_code operator_code paging_area zone batch"),
+)
+CLEAR_BROADCAST_RATES = {item.mode: item.device_rate for item in _CLEAR_BROADCASTS}
+
+
 PROTOCOLS = (
+    *_CLEAR_BROADCASTS,
     PacketProtocol(
         "pocsag",
         "paging",
@@ -72,6 +87,20 @@ PROTOCOLS = (
         ax25_routes=True,
     ),
     PacketProtocol("fx25", "packet_fec", True, ax25_routes=True),
+    PacketProtocol(
+        "ais",
+        "ais",
+        narrow=True,
+        named_fields=(
+            "message_type",
+            "mmsi",
+            "callsign",
+            "ship_type",
+            "aton_type",
+            "heading",
+            "draught",
+        ),
+    ),
     _device("sigfox", "sigfox", 250000),
     *(_device(mode, "sondes", 48000, packet_view=False) for mode in ("rs41", "dfm", "m10", "m20")),
     _device("lrpt", "space", 1000000, packet_view=False),
@@ -83,6 +112,9 @@ PROTOCOLS = (
     _device("sat-telemetry", "space", 96000, packet_view=False),
     _device("beacon-406", "satellite", 48000, packet_view=False),
     _device("beacon-homing", "satellite", 48000, measured=True, packet_view=False),
+    _device("msf60", "timebeacons", 4000, packet_view=False),
+    _device("dcf77", "timebeacons", 4000, packet_view=False),
+    _device("dgps", "dgps", 6400, packet_view=False),
     _device("fhss-23000", "srd", 100000, "symbol_rate variant"),
     _device("e9ca", "srd", 100000, "symbol_rate variant"),
     _device("cc-76800", "srd", 250000, "symbol_rate variant"),

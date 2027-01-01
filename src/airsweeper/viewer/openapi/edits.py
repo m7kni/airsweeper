@@ -253,6 +253,7 @@ SCHEMAS = {
         version=S,
         context_only=B,
         against=arr(S),
+        optional={"imported_at": T},
         **{"for": arr(S)},
     ),
     "NameSuggestion": obj(
@@ -366,7 +367,11 @@ OPERATIONS = {
     "POST /changes/{id}/undo": op(ref("Turn"), responses=_TURN),
     "POST /changes/{id}/redo": op(ref("Turn"), responses=_TURN),
     "POST /changes/{id}/retry": op(_QUEUED, status=202),
-    "GET /edits/tags": op(obj(tags=arr(obj(id=UUID, name=S, items=I)), writable=B)),
+    "GET /edits/tags": op(
+        obj(tags=arr(obj(id=UUID, name=S, optional={"items": I})), writable=B),
+        query={"names": enum("1")},
+        description="Supply names=1 for the first 50 names without item counts.",
+    ),
     "POST /edits/tags/{id}/preview": op(
         obj(
             token=S,
@@ -387,13 +392,37 @@ OPERATIONS = {
     ),
     "GET /edits/names": op(obj(names=arr(obj(id=S, scheme=S, network=S, value=S, name=S)))),
     "GET /edits/suggestions": op(
-        obj(writable=B, suggestions=arr(ref("NameSuggestion"))),
-        query={"subject": S, "match": arr(S)},
+        obj(writable=B, suggestions=arr(ref("NameSuggestion")), optional={"more": B}),
+        query={
+            "subject": S,
+            "match": arr(S),
+            "source": S | {"maxLength": 200},
+            "support": enum("name", "context"),
+            "review": enum("yes"),
+        },
         description=(
             "Open targets in order of usage. Give subject for the evidence on one target "
             "or repeat match for identities and channel:protocol:hz tunings. Matches can "
-            "include a saved name. A possible name alone is never a fact."
+            "include a saved name. A possible name alone is never a fact. Review requests "
+            "can filter by a source substring and by name or background support. They "
+            "include the import time when known, and show at most 200 targets or candidates."
         ),
+    ),
+    "GET /edits/suggestions/overview": op(
+        obj(open_count=I, optional={"more": B}),
+        description="Count open candidates. More means there are over 10,000.",
+    ),
+    "GET /edits/suggestions/preview": op(
+        obj(calls=arr(obj(key=KEY, recording=REC, t=T, freq_hz=I, withheld=B, text=nullable(S)))),
+        query={"subject": S},
+        description="Give an open channel subject. Returns up to five recent calls at its tuning, "
+        "with a short transcript only for clear, unrestricted calls.",
+    ),
+    "POST /edits/suggestions/refuse": op(
+        obj(refused=I),
+        body=obj(ids=arr(UUID) | {"minItems": 1, "maxItems": 200, "uniqueItems": True}),
+        description="Refuse these open candidates without changing names. A stale ID aborts the batch.",
+        responses={"409": response(ref("Error"), description="Already decided or replaced.")},
     ),
     "POST /edits/suggestions/{id}": op(
         either(ref("Change"), obj(refused={"const": True})),
@@ -462,7 +491,21 @@ OPERATIONS = {
             "409": response(ref("Error"), description="Saved search changed. Read it again."),
         },
     ),
-    "GET /jobs": op(obj(jobs=arr(ref("Job")) | {"maxItems": 100})),
+    "GET /jobs": op(
+        obj(
+            jobs=arr(obj(**JOB_FIELDS, optional={"file": S, "cancellable": B})) | {"maxItems": 100},
+            optional={
+                "available": B | {"description": "False if the viewer job store is not installed."},
+                "writable": B,
+                "actions": arr(
+                    obj(id=UUID, kind=S, action=enum("pause", "resume", "retry"), version=S)
+                ),
+            },
+        ),
+        query={"controls": enum("1")},
+        description="Supply controls=1 for available controls and links to kept exports. "
+        "The exports route still checks that each file is available and safe to download.",
+    ),
     "GET /jobs/{id}": op(ref("Job")),
     "POST /jobs/{id}/cancel": op(ref("Job")),
     "GET /rules": op(obj(rules=arr(ref("Rule")), writable=B)),
