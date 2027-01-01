@@ -902,6 +902,58 @@ def test_zwave_luminance_scale_selects_measurement_and_unit():
 
 
 @pytest.mark.parametrize(
+    ("sensor_type", "scale", "name", "unit"),
+    [
+        (4, 0, "power_W", "W"),
+        (4, 1, "power_btu_h", "Btu/h"),
+        (5, 0, "humidity_pct", "%"),
+        (5, 1, "humidity_g_m3", "g/m³"),
+        (6, 1, "velocity_mph", "Mph"),
+        (8, 0, "pressure_kPa", "kPa"),
+        (8, 1, "pressure_inHg", "inHg"),
+        (9, 1, "pressure_inHg", "inHg"),
+        (11, 1, "dew_point_F", "°F"),
+        (12, 1, "rain_rate_in_h", "in/h"),
+        (13, 1, "tide_level_ft", "ft"),
+        (14, 1, "weight_lb", "lb"),
+        (15, 0, "voltage_V", "V"),
+        (15, 1, "voltage_mV", "mV"),
+        (16, 0, "current_A", "A"),
+        (16, 1, "current_mA", "mA"),
+        (18, 1, "air_flow_cfm", "cfm"),
+        (19, 1, "tank_capacity_m3", "m³"),
+        (19, 2, "tank_capacity_gal", "gallon"),
+        (20, 0, "distance_m", "m"),
+        (20, 1, "distance_cm", "cm"),
+        (20, 2, "distance_ft", "ft"),
+        (21, 1, "angle_position_deg_n", "°N"),
+        (21, 2, "angle_position_deg_s", "°S"),
+        (22, 1, "rotation_Hz", "Hz"),
+        (23, 1, "water_temperature_F", "°F"),
+        (24, 1, "soil_temperature_F", "°F"),
+        (30, 1, "loudness_dBA", "dBA"),
+        (31, 1, "moisture_m3_m3", "m³/m³"),
+        (31, 2, "moisture_kOhm", "kΩ"),
+        (31, 3, "moisture_aw", "aw"),
+        (32, 1, "frequency_kHz", "kHz"),
+        (34, 1, "target_temperature_F", "°F"),
+        (37, 1, "radon_pCi_l", "pCi/l"),
+        (45, 1, "blood_pressure_diastolic", "mmHg"),
+    ],
+)
+def test_zwave_sensor_scale_selects_measurement_and_unit(sensor_type, scale, name, unit):
+    head = (scale << 3) | 0x01
+    body = [0x31, 0x05, sensor_type, head, 0x32]
+    frame = srd.zwave_frame([1, 2, 3, 4], 1, body, "R2")
+    wave = np.pad(zwave_wave(frame), 4000)
+    [(_, check, row)] = list(listen_home.read(wave, 400000, "zwave"))
+    assert check == "XOR-8" and row["sensor_type"] == sensor_type and row["scale"] == scale
+    assert row["measurements"] == [{"name": name, "unit": unit, "value": 50}]
+    assert row[name] == 50
+    persisted(row, "zwave")
+
+
+@pytest.mark.parametrize(
     ("sensor_type", "name", "unit"),
     [
         (26, "seismic_magnitude", "1"),

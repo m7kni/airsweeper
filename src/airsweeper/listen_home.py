@@ -722,6 +722,45 @@ _ZWAVE_SENSOR_TYPES = {
 _ZWAVE_SENSOR_SCALES = {
     1: {0: ("temperature_C", "°C"), 1: ("temperature_F", "°F")},
     3: {0: ("luminance_pct", "%"), 1: ("illuminance_lux", "lx")},
+    4: {0: ("power_W", "W"), 1: ("power_btu_h", "Btu/h")},
+    5: {0: ("humidity_pct", "%"), 1: ("humidity_g_m3", "g/m³")},
+    6: {0: ("velocity", "m/s"), 1: ("velocity_mph", "Mph")},
+    7: {0: ("direction_deg", "°")},
+    8: {0: ("pressure_kPa", "kPa"), 1: ("pressure_inHg", "inHg")},
+    9: {0: ("pressure_kPa", "kPa"), 1: ("pressure_inHg", "inHg")},
+    11: {0: ("dew_point", "°C"), 1: ("dew_point_F", "°F")},
+    12: {0: ("rain_rate", "mm/h"), 1: ("rain_rate_in_h", "in/h")},
+    13: {0: ("tide_level", "m"), 1: ("tide_level_ft", "ft")},
+    14: {0: ("weight", "kg"), 1: ("weight_lb", "lb")},
+    15: {0: ("voltage_V", "V"), 1: ("voltage_mV", "mV")},
+    16: {0: ("current_A", "A"), 1: ("current_mA", "mA")},
+    17: {0: ("co2_ppm", "ppm")},
+    18: {0: ("air_flow", "m³/h"), 1: ("air_flow_cfm", "cfm")},
+    19: {
+        0: ("tank_capacity", "l"),
+        1: ("tank_capacity_m3", "m³"),
+        2: ("tank_capacity_gal", "gallon"),
+    },
+    20: {0: ("distance_m", "m"), 1: ("distance_cm", "cm"), 2: ("distance_ft", "ft")},
+    21: {
+        0: ("angle_position", "°"),
+        1: ("angle_position_deg_n", "°N"),
+        2: ("angle_position_deg_s", "°S"),
+    },
+    22: {0: ("rotation", "rpm"), 1: ("rotation_Hz", "Hz")},
+    23: {0: ("water_temperature", "°C"), 1: ("water_temperature_F", "°F")},
+    24: {0: ("soil_temperature", "°C"), 1: ("soil_temperature_F", "°F")},
+    30: {0: ("loudness", "dB"), 1: ("loudness_dBA", "dBA")},
+    31: {
+        0: ("moisture", "%"),
+        1: ("moisture_m3_m3", "m³/m³"),
+        2: ("moisture_kOhm", "kΩ"),
+        3: ("moisture_aw", "aw"),
+    },
+    32: {0: ("frequency", "Hz"), 1: ("frequency_kHz", "kHz")},
+    34: {0: ("target_temperature", "°C"), 1: ("target_temperature_F", "°F")},
+    37: {0: ("radon", "Bq/m³"), 1: ("radon_pCi_l", "pCi/l")},
+    45: {0: ("blood_pressure", "mmHg"), 1: ("blood_pressure_diastolic", "mmHg")},
 }
 _ZWAVE_METER_TYPES = {
     0: "electric",
@@ -801,26 +840,11 @@ def _zwave_command_class(cc, command, params):
         parsed = _zwave_float(params[1:])
         if parsed is not None:
             value, precision, scale = parsed
-            base_name, unit = _ZWAVE_SENSOR_TYPES.get(sensor_type, ("sensor", "1"))
-            name = base_name
-            if sensor_type in _ZWAVE_SENSOR_SCALES:
-                name, unit = _ZWAVE_SENSOR_SCALES[sensor_type].get(scale, (base_name, "1"))
-            elif sensor_type == 4:
-                name = "power_W"
-            elif sensor_type == 5:
-                name = "humidity_pct"
-            elif sensor_type in (8, 9):
-                name = "pressure_kPa"
-            elif sensor_type == 15:
-                name = "voltage_V"
-            elif sensor_type == 16:
-                name = "current_A"
-            elif sensor_type == 17:
-                name = "co2_ppm"
-            elif sensor_type == 20:
-                name = "distance_m"
-            elif sensor_type == 7:
-                name = "direction_deg"
+            base_name, base_unit = _ZWAVE_SENSOR_TYPES.get(sensor_type, ("sensor", "1"))
+            if scales := _ZWAVE_SENSOR_SCALES.get(sensor_type):
+                name, unit = scales.get(scale, (base_name, "1"))
+            else:
+                name, unit = base_name, base_unit
             facts.update(
                 sensor_type=sensor_type,
                 sensor_type_name=base_name,
