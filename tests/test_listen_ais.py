@@ -82,7 +82,14 @@ def test_class_a_and_b_positions(ais_reader, kind):
     fields = _read_one(ais_reader, _payload(kind, *first, *_motion(), (276, 9), (42, 6), *rest))
     _assert_fields(fields, message_type=kind, course_deg=123.4, heading=276, timestamp_second=42)
     assert fields["speed_kmh"] == pytest.approx(23.3352)
-    assert fields["measurements"] == [{"name": "heading", "unit": "deg", "value": 276}]
+    assert fields["measurements"] == [
+        {
+            "name": "heading",
+            "unit": "deg",
+            "value": 276,
+            "party": {"scheme": "mmsi", "value": SENDER},
+        }
+    ]
     _assert_fix(fields)
     if kind in (1, 2, 3):
         assert fields["nav_status"] == 7
@@ -145,7 +152,9 @@ def test_static_voyage_and_class_b_parts(ais_reader):
         eta={"month": 10, "day": 24, "hour": 13, "minute": 38},
     )
     assert fields["imo"] == 1_000_000
-    assert fields["measurements"] == [{"name": "draught", "unit": "m", "value": 2.7}]
+    assert fields["measurements"] == [
+        {"name": "draught", "unit": "m", "value": 2.7, "party": {"scheme": "mmsi", "value": SENDER}}
+    ]
     assert fields["parties"][1:] == [{"scheme": "callsign", "role": "sender", "value": "TEST2"}]
     dims = {"to_bow_m": 12, "to_stern_m": 5, "to_port_m": 3, "to_starboard_m": 2}
     assert fields["dimensions"] == dims
@@ -195,7 +204,7 @@ def test_aid_to_navigation_name_extension(ais_reader):
     raw = _payload(
         21,
         (9, 5),
-        ("INVENTED MARKER ABCD", 20),
+        ("INVENTED MARKER ABC ", 20),
         (1, 1),
         (-1500, 28),
         (750, 27),
@@ -215,7 +224,7 @@ def test_aid_to_navigation_name_extension(ais_reader):
     fields = _read_one(ais_reader, raw)
     _assert_fix(fields)
     _assert_fields(
-        fields, message_type=21, aton_name="INVENTED MARKER ABCDEFG", aton_type=9, virtual_aid=True
+        fields, message_type=21, aton_name="INVENTED MARKER ABC EFG", aton_type=9, virtual_aid=True
     )
 
 
