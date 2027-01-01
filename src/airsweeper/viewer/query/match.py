@@ -205,17 +205,23 @@ def _field(match: Match, part: Field) -> tuple[str, str]:
     held = [form for value in values for form in (value, f"[{value}]")]
     own, restricted = [], []
     for name in (part.name, *fields.ALIASES.get(part.name, ())):
+        paths = [tuple(name.split("."))]
+        # The panel links to dotted keys as well as nested ones. Resolve both only for
+        # advertised names, and check visibility for each path as it was actually stored.
+        if name == part.name and len(paths[0]) > 1 and name in fields.KNOWN:
+            paths.append((name,))
         for outer in ((), ("decoded",)):
-            names = (*outer, *name.split("."))
-            target = own if content.shows(names, part.value) else restricted
-            tests = [f"e.fields @> {match.value(nest(value, names))}::jsonb" for value in held]
-            if part.name == "ps" and name == "station":
-                # Other protocols also use station, but it is not an RDS service label there.
-                target.append(
-                    f"(e.protocol_id IN (SELECT id FROM protocol WHERE name='rds') AND ({' OR '.join(tests)}))"
-                )
-            else:
-                target.extend(tests)
+            for one in paths:
+                names = (*outer, *one)
+                target = own if content.shows(names, part.value) else restricted
+                tests = [f"e.fields @> {match.value(nest(value, names))}::jsonb" for value in held]
+                if part.name == "ps" and name == "station":
+                    # Other protocols also use station, but it is not an RDS service label there.
+                    target.append(
+                        f"(e.protocol_id IN (SELECT id FROM protocol WHERE name='rds') AND ({' OR '.join(tests)}))"
+                    )
+                else:
+                    target.extend(tests)
     # The panel links to the call column, not a decoder's status of the same name.
     if part.name == "status" and content.shows(path, part.value, content.COLUMNS):
         status = match.value(str(part.value))
