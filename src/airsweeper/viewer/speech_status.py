@@ -249,17 +249,23 @@ _SAVE = (
     SELECT 'speech',statement_timestamp(),jsonb_build_object(
         'generation',%(generation)s::uuid,'models',models,'totals',counts)
     FROM routes CROSS JOIN totals
-    ON CONFLICT(name) DO UPDATE SET as_of=excluded.as_of,payload=excluded.payload"""
+    ON CONFLICT(name) DO UPDATE SET as_of=excluded.as_of,payload=excluded.payload
+    RETURNING payload->'totals'"""
 ).encode()
 
 
-async def publish(conn: AsyncConnection) -> None:
-    """Recount, insert worklist and update totals in one statement snapshot."""
+async def publish(conn: AsyncConnection) -> dict[SpeechState, int]:
+    """Stage one whole recount and return its aggregate counts across models."""
     generation = uuid4()
-    await conn.execute(_SAVE, _params() | {"generation": generation})
+    saved = await (await conn.execute(_SAVE, _params() | {"generation": generation})).fetchone()
+    assert saved is not None
     # Only the editor-owned cache, not any radio data. Commit the retirement
     # with publication so current readers still see their whole generation.
     await conn.execute("DELETE FROM viewer_derived.speech_unit WHERE generation<>%s", (generation,))
+    counts = dict.fromkeys(STATES, 0)
+    for _, state, count in saved[0]:
+        counts[state] += count
+    return counts
 
 
 _RECHECK = _PAGE + _units("local", _ROUTES)

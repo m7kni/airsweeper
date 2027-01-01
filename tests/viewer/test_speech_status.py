@@ -1,6 +1,7 @@
 """Compare the Coverage API and the speech queue on invented calls."""
 
 import json
+import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -22,7 +23,7 @@ from tests.viewer.contract import _exact
 from tests.viewer.data import calls, servers
 from tests.viewer.test_app import settings
 from tests.viewer.test_edits import EVENT_READS, World, world
-from tests.viewer.test_refresh import catch_up, load
+from tests.viewer.test_refresh import catch_up, load, on
 
 __all__ = ["world"]
 pytest_plugins = ["tests.test_listen_search"]
@@ -384,8 +385,11 @@ def test_calls_speech_filter(world: World, monkeypatch) -> None:
     assert client.get(path).status_code == 200  # ordinary Calls remains available
 
 
-def test_archive_recount_has_one_snapshot_and_rechecks_private_calls(world: World) -> None:
+def test_archive_recount_has_one_snapshot_and_rechecks_private_calls(
+    world: World, monkeypatch, capsys
+) -> None:
     from airsweeper.viewer import speech_status
+    from airsweeper.viewer.refresh import speech
 
     pg = world.pg
     first = data.Recording("speech-archive", "EX-Receiver-1", calls.DAY, calls.CHANNEL)
@@ -499,6 +503,24 @@ def test_archive_recount_has_one_snapshot_and_rechecks_private_calls(world: Worl
     }
     exhausted = base | {(GENERAL, "waiting"): 1, (GENERAL, "failed"): 2}
     assert totals(world.run(count)) == base
+
+    capsys.readouterr()
+    on(world, speech.rebuild)
+    assert re.fullmatch(
+        r"viewer refresh: speech recount published; done=400 waiting=19203 "
+        r"no_speech=400 failed=1 not_allowed=20002; elapsed_ms=\d+\n",
+        capsys.readouterr().err,
+    )
+    published = client.get(PROGRESS).json()
+    assert published["generation"] and published["as_of"]
+    with monkeypatch.context() as shorter:
+        shorter.setattr(speech, "_TIMEOUT", 0.05)
+        on(world, speech.rebuild)
+    assert re.fullmatch(
+        r"viewer refresh: speech recount timed out; keeping last totals; elapsed_ms=\d+\n",
+        capsys.readouterr().err,
+    )
+    assert client.get(PROGRESS).json() == published
 
     # Commit changes throughout the real recount, not between two test snapshots.
     # The single statement must finish without waiting for a quiet source revision.
