@@ -19,7 +19,9 @@ NAMES = b"GROUP     TEST      DOWN      UP        "
 
 
 def test_fusion(tmp_path):
-    gps = bytes.fromhex("01 22 62 00 00 30 31 30 52 55 30 78 5b 35 00 00 00 00 03")
+    # The checked YSF report carries 35 knots and 245 degrees in Mic-E form.
+    # There is no documented YSF altitude field; the saved column must stay NULL.
+    gps = bytes.fromhex("01 22 62 5f 27 30 31 30 52 55 30 78 5b 35 1f 50 49 20 03")
     iq = channel(
         frame(0, NAMES, kind=0),
         *(frame(i, b" " * 10) for i in range(6)),
@@ -45,10 +47,14 @@ def test_fusion(tmp_path):
     for _ in range(2):
         assert cli.main([*args, "--save-data"]) == 0
         with closing(sqlite3.connect(path)) as db:
-            ((latitude, longitude, position_fields),) = db.execute(
-                "SELECT p.latitude,p.longitude,m.fields FROM positions p JOIN messages m ON m.id=p.message"
+            ((latitude, longitude, speed, course, altitude, position_fields),) = db.execute(
+                """SELECT p.latitude,p.longitude,p.speed,p.course,p.altitude,m.fields
+                FROM positions p JOIN messages m ON m.id=p.message"""
             ).fetchall()
             assert (latitude, longitude) == pytest.approx((1 + 2.5 / 60, 2 + 3.25 / 60))
+            assert speed == pytest.approx(35 * 1.852)
+            assert course == 245
+            assert altitude is None
             assert json.loads(position_fields).get("parties") == [
                 {"scheme": "callsign", "role": "sender", "value": "TEST"}
             ], "checked YSF position lost its transmitting callsign"
@@ -124,3 +130,68 @@ def test_data_fr_blocks():
     assert not payloads(first + final(b"!" * 40))
     first[6] = frame(6, parts[6], mode=1, final=1, damage=True)
     assert not payloads(first + final())
+
+
+def test_fusion_gps_motion(tmp_path):
+    # RadioFoundry ysf-app.md section 3 and APRS 1.01 chapter 10: 35 knots,
+    # course 245. An APRS-like altitude suffix has no documented YSF meaning.
+    header = bytes.fromhex("01 22 62 5f 27 30 31 30 52 55 30 78 5b 35")
+
+    def report(body):
+        data = header + body + b"\x03"
+        return data + bytes([sum(data) % 256])
+
+    moving = report(bytes([31, 80, 73]) + b"\x22\x36\x5b}")
+    still = report(bytes.fromhex("6c 20 1c 20"))  # 0 knots, unknown course
+    damaged = moving[:-1] + bytes([moving[-1] ^ 1])
+    bad_motion = report(bytes([31, 81, 118, 32]))  # raw course 390 is invalid
+    north = report(bytes([31, 81, 88, 32]))  # raw course 360 is true north
+
+    def run(payload, *, damaged_block=False):
+        # VD1 (mode=0) holds 20 bytes per frame from FN 3 onward.
+        chunks = [payload[i : i + 20].ljust(20, b"\x00") for i in range(0, len(payload), 20)]
+        ft = 2 + len(chunks)
+        seq = [frame(0, NAMES, kind=0, mode=0, last=ft)]
+        for i, chunk in enumerate(chunks):
+            seq.append(frame(3 + i, chunk, mode=0, last=ft, damage=damaged_block and i == 0))
+        cut = Cut(
+            tmp_path / "invented.iq",
+            datetime(2025, 1, 1, tzinfo=UTC),
+            48000,
+            440000000,
+            48000,
+            "cf32_le",
+            1,
+            0,
+            None,
+            (),
+        )
+        return read(channel(*seq), cut, cut.centre)
+
+    batch = run(moving)
+    (pos,) = batch.positions
+    assert pos["speed_kmh"] == pytest.approx(35 * 1.852)
+    assert pos["course_deg"] == 245 and "altitude_m" not in pos
+    (message,) = [row["decoded"] for row in batch.messages if "gps_hex" in row["decoded"]]
+    assert (message["speed_kmh"], message["course_deg"], message["certainty"]) == (
+        pos["speed_kmh"],
+        245,
+        "measured",
+    )
+
+    (stationary,) = run(still).positions
+    assert stationary["speed_kmh"] == 0.0
+    assert "course_deg" not in stationary and "altitude_m" not in stationary
+
+    assert not run(damaged).positions
+    assert not run(moving, damaged_block=True).positions
+
+    (no_motion,) = run(bad_motion).positions
+    assert "speed_kmh" not in no_motion and "course_deg" not in no_motion
+    assert run(north).positions[0]["course_deg"] == 0
+
+    noise = (
+        np.random.default_rng(81).standard_normal(48000)
+        + 1j * np.random.default_rng(82).standard_normal(48000)
+    ).astype(np.complex64)
+    assert not list(frames(noise))

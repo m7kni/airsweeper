@@ -413,9 +413,10 @@ def test_dpmr_disconnect_has_no_message_information():
     assert end["status"] == 17
 
 
-def _dpmr_slow_iq(mode, slow_words):
+def _dpmr_slow_iq(mode, slow_words, *, damage_at=None):
     parts = []
-    for fn, data in enumerate(slow_words):
+    for index, data in enumerate(slow_words):
+        fn = index % 4
         info = np.r_[
             tx.bits_of(fn, 2),
             tx.bits_of(10 + fn, 12),
@@ -425,8 +426,8 @@ def _dpmr_slow_iq(mode, slow_words):
         ]
         parts.extend(
             [
-                tx.hex_bits("5ff77d" if fn == 0 else "577577"),
-                _dpmr_copy(info, interleaved=True, poly=9, width=7),
+                tx.hex_bits("5ff77d" if fn % 2 == 0 else "577577"),
+                _dpmr_copy(info, interleaved=True, poly=9, width=7, damage=index == damage_at),
                 np.zeros(288, np.uint8),
             ]
         )
@@ -439,6 +440,55 @@ def test_dpmr_slow_data_continuation_is_not_an_encoding():
     rows = [row for _, row in dpmr.frames(receive(iq))]
     assert [row.get("slow_data_ends") for row in rows] == [[True, False], [False, True]]
     assert all("content" not in row for row in rows)
+
+
+def test_dpmr_slow_data_reassembly_and_control_headers():
+    # ETSI TS 102 658 table 5.94 specifies CONT, not a text encoding.
+    # Start mid-sequence, see its terminator, then receive four user bytes.
+    w0 = (1 << 17) | ord("D")
+    w1 = (ord("E") << 9) | ord("M")
+    w2 = (1 << 17) | (ord("O") << 9)
+    words = (w0, w1, w2, 1 << 8)
+    rows = [row for _, row in dpmr.frames(receive(_dpmr_slow_iq(1, words)))]
+    assert len(rows) == 4
+    assert rows[2].get("slow_data_messages") == [b"DEMO".hex()]
+    assert "slow_data_messages" not in rows[0]  # did not see the start
+    assert rows[2]["certainty"] == "measured"
+    assert all("content" not in row and "text" not in row for row in rows)
+    # A bad earlier pair cannot leave a complete-looking suffix at the next terminator.
+    after_loss = [row for _, row in dpmr.frames(receive(_dpmr_slow_iq(1, words, damage_at=1)))]
+    assert len(after_loss) == 2 and "slow_data_messages" not in after_loss[0]
+
+    # ETSI TS 102 658 clauses 5.2.2 and 5.2.4: MT=1 short-data-delivery (M=6, MI_TYPE=0)
+    # and MT=3 acknowledgement (MI_TYPE=1 -> ack).
+    sdd_header = tx.hex_bits("1000021000031c2086")  # M=6, F=1, MI_TYPE=0, UAD=2, symbols=6
+    ack_header = tx.hex_bits("300002100003100101")  # M=0, MI_TYPE=1 (ack), MI_DET=1
+    reserved_ack = tx.hex_bits("300002100003100401")  # Reserved MI_TYPE=4
+    bad_header = tx.hex_bits("f00002100003100000")  # Unsupported MT=15 (near-miss)
+    parts = [tx.hex_bits("555555555555")]
+    for hdr, damage in (
+        (sdd_header, False),
+        (ack_header, False),
+        (ack_header, True),
+        (reserved_ack, False),
+        (bad_header, False),
+    ):
+        a = _dpmr_copy(hdr, interleaved=True, poly=7, width=8)
+        b = _dpmr_copy(hdr, interleaved=True, poly=7, width=8, damage=damage)
+        parts.extend(
+            [tx.hex_bits("57ff5f75d577"), a, tx.hex_bits("577577"), b, tx.hex_bits("555555")]
+        )
+    iq = narrow_voice._iq(np.concatenate(parts), 2400)
+    headers = [row for _, row in dpmr.frames(receive(iq)) if row["type"] == "header"]
+    assert [h["variant"] for h in headers] == ["short-data-delivery", "acknowledgement"]
+    assert (headers[0]["appended_data_count"], headers[0]["symbol_count"]) == (3, 6)
+    assert headers[1]["acknowledgement_type"] == "ack"
+    assert headers[1]["parties"] == [
+        {"scheme": "dpmr-radio", "role": "sender", "value": "49"},
+        {"scheme": "dpmr-radio", "role": "receiver", "value": "33"},
+    ]
+    assert all(row["certainty"] == "measured" for row in headers)
+    assert not list(dpmr.frames(receive(np.random.default_rng(83).permutation(iq))))
 
 
 def test_dpmr_attached_data_descriptor_without_payload_guess():
