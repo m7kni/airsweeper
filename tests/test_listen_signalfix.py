@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from scipy.signal import resample_poly
 
-from airsweeper import cli, listen_dmr_data, listen_sensors
+from airsweeper import cli, listen, listen_dmr_data, listen_sensors
 from airsweeper.synth import hdlc, pulses, srd
 from airsweeper.synth.dstar import channel as dstar_channel
 from airsweeper.synth.scene import write_scene
@@ -132,11 +132,76 @@ def test_partial_message(tmp_path, monkeypatch, mode, reason):
 
 
 def _cli_database(tmp_path, iq, mode):
-    write_scene(tmp_path / "recordings", "example", iq, 440000000, 48000)
+    if iq is not None:
+        write_scene(tmp_path / "recordings", "example", iq, 440000000, 48000)
     db = tmp_path / "out" / "listen.db"
     args = ["listen", "440", "--mode", mode, "--data", str(tmp_path), "--save-data"]
     assert cli.main([*args, "--out", str(db.parent), "--database", str(db)]) == 0
     return db
+
+
+@pytest.mark.parametrize(
+    "mode,version",
+    [
+        ("tetra-bsch", "9"),
+        ("aprs", "4"),
+        ("dmr-data", "14"),
+        ("il2p", "4"),
+        ("fx25", "4"),
+        ("dstar-data", "3"),
+    ],
+)
+def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    if mode == "tetra-bsch":
+        iq = _tetra()
+    elif mode == "aprs":
+        iq = _aprs(b"!0100.00S/00200.00W-090/010/A=001000")
+    elif mode == "dstar-data":
+        iq = dstar_channel()
+    elif mode in ("il2p", "fx25"):
+        from tests.test_listen_channel import _aprs_burst
+
+        iq = _aprs_burst(mode)
+    else:
+        from airsweeper.synth.dmr_data import packet
+        from tests.test_listen_dmr import LRRP_FIX, _motorola
+
+        head, rest = _motorola(17, LRRP_FIX)
+        iq = packet(np.random.default_rng(8), 7, service=(None, rest, False), extended=head)
+    # Keep a genuine completed window under the key used before reader revisions.
+    with monkeypatch.context() as old:
+        old.setattr(listen, "_reader_revision", lambda _: None, raising=False)
+        path = _cli_database(tmp_path, iq, mode)
+    with closing(sqlite3.connect(path)) as db, db:
+        (previous,) = db.execute("SELECT key FROM progress").fetchone()
+        assert db.execute("SELECT count(*) FROM positions").fetchone()[0]
+        db.execute("DELETE FROM positions")
+        db.execute("UPDATE messages SET version='old'")
+
+    def calls_only():
+        args = ["listen", "440", "--mode", mode, "--data", str(tmp_path), "--database", str(path)]
+        assert cli.main([*args, "--out", str(path.parent)]) == 0
+
+    if mode == "aprs":
+        calls_only()  # A call-only run must neither refresh nor discard the old window.
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("SELECT key FROM progress").fetchall() == [(previous,)]
+            assert db.execute("SELECT count(*) FROM messages WHERE version='old'").fetchone() == (
+                1,
+            )
+    _cli_database(tmp_path, None, mode)
+    with closing(sqlite3.connect(path)) as db:
+        (current,) = db.execute("SELECT key FROM progress").fetchone()
+        assert current != previous, "completed window kept the old reader checkpoint"
+        assert db.execute("SELECT count(*) FROM positions").fetchone()[0]
+        assert set(db.execute("SELECT DISTINCT version FROM messages")) == {(version,)}
+    # A calls-only APRS invocation must not wipe retained packet results.
+    if mode == "aprs":
+        calls_only()
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("SELECT key FROM progress").fetchall() == [(current,)]
+            assert db.execute("SELECT count(*) FROM positions").fetchone()[0] == 1
 
 
 @pytest.mark.parametrize(
