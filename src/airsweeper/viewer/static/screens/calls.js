@@ -2,9 +2,11 @@
 // beside the list with its whole conversation, which panel/conversation.js draws and plays.
 import { change, link } from "../core/address.js";
 import { get } from "../core/api.js";
-import { h } from "../core/dom.js";
-import { redraw } from "../core/focus.js";
 import { conversations } from "../core/conversations.js";
+import { h } from "../core/dom.js";
+import { saveSearch } from "../core/editing.js";
+import { redraw } from "../core/focus.js";
+import { mhz } from "../core/format.js";
 import { statusName, systemName } from "../core/names.js";
 import { button, check, choice, field, fieldErrors } from "../core/parts.js";
 import { playAllButton, playedMarker, readingList } from "../core/player-scan.js";
@@ -24,6 +26,38 @@ const views = new WeakMap(); // the list of each view, for leave() and resume()
 let handed; // the first page that was asked for before the address changed: {href, reply}
 
 const one = (filters, name) => filters[name]?.[0] ?? "";
+
+/** Whether the canonical filter can include this type. Unrelated conditions do not decide it. */
+function allowsType(filter, type) {
+  return (!filter.types?.length || filter.types.includes(type)) && !filter.exclude_types?.includes(type) &&
+    (!filter.any_of || filter.any_of.some((part) => allowsType(part, type))) &&
+    (!filter.all_of || filter.all_of.every((part) => allowsType(part, type)));
+}
+
+function singleChannel(filters, scope, channels, open, retry) {
+  const given = filters.freq?.length === 1 && /^(\d+)(?:~0)?$/.exec(filters.freq[0]);
+  const value = given ? String(Number(given[1])) : "";
+  const options = (channels || []).filter(({ types }) => types.some(({ kind, type }) => kind === "call" && allowsType(scope, type)))
+    .map(({ freq_hz: hz }) => [String(hz), mhz(hz)]);
+  if (value && !options.some(([hz]) => hz === value)) options.unshift([value, mhz(Number(value))]);
+  return [field("Single channel", {
+    id: "c-channel", value, options: [["", filters.freq?.length && !value ? "Range or tolerance in use" : "Any channel"], ...options],
+    disabled: !options.length,
+    on: { change: ({ target }) => open((now) => ({ ...now, freq: target.value })) },
+    hint: "Choose a recorded frequency exactly. Use the range boxes for unlisted channels.",
+  }), retry && h("p", { class: "quiet small" }, "Recorded channels did not load. ", button("Load channels", retry, { cls: "link" }))];
+}
+
+/** Replay the search address, since the saved search reader and alert editor both use it. */
+function matchingCalls(filters, canonical) {
+  if (canonical?.kinds?.length !== 1 || canonical.kinds[0] !== "call" || !canonical.call_visibility) return null;
+  // Keep q verbatim: flattening read or the canonical tree would lose alternatives, exclusions,
+  // geographical conditions, and typed field operators. The reader runs the same search parser.
+  return { ...filters, kind: canonical.kinds, call_visibility: [canonical.call_visibility],
+    ...(canonical.mode && { mode: [canonical.mode] }),
+    ...(filters.from && canonical.from && { from: [canonical.from] }),
+    ...(filters.to && canonical.to && { to: [canonical.to] }) };
+}
 
 /** A list to choose one value from. A value of the address that is not in it is shown too. */
 function pick(label, name, options, filters, open) {
@@ -233,10 +267,62 @@ function render(view, ctx) {
   handed = undefined;
   mine?.catch(() => {}); // the list tells about it
   let choices; // the types, talkgroups and radios that there are, once they are here
-  let done; // the reply that they came after. What was stopped or failed is asked for again
-  let types;
+  let channels;
+  let done; // the reply that choices came after. What was stopped or failed is asked for again
+  let answer;
+  let types, channel, dmr;
   let people = [];
-  const drawTypes = (list) => redraw(() => types.replaceChildren(ticks("Type", "type", list.map(({ type, title }) => [type, title]), filters, open)));
+  const scope = () => answer?.filter || { types: filters.type };
+  function drawChannels(retry) {
+    redraw(() => channel.replaceChildren(...singleChannel(filters, scope(), channels, open, retry)));
+  }
+  async function chooseChannels(signal) {
+    if (channels) return;
+    try {
+      const reply = await get("/summary/channels", { limit: 1000 }, signal);
+      if (signal.aborted) return;
+      channels = reply.channels;
+      drawChannels();
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error.retry === undefined) console.error(error);
+      drawChannels(() => chooseChannels(signal));
+    }
+  }
+  const save = button("Save search", () => {
+    saveSearch({ filters: matchingCalls(filters, scope()), sort: null });
+  }, { icon: "plus", disabled: true });
+  const alert = button("Create alert", () => {
+    ctx.go(link("alerts", { tab: "new", filters: matchingCalls(filters, scope()) }));
+  }, { icon: "bell", disabled: true });
+  const actionNote = h("p", { class: "quiet small", role: "status" });
+  function drawActions() {
+    const given = matchingCalls(filters, scope());
+    // The saved search address does not carry the time zone of a date typed into q.
+    const typedTime = answer?.read.some(({ filter }) => filter.from || filter.to || filter.relative);
+    alert.disabled = !given || !!initial;
+    save.disabled = alert.disabled || !!typedTime;
+    actionNote.textContent = initial ? "A search for words during calls cannot be saved or used as an alert. Open the ordinary call list first."
+      : typedTime ? "To save this search, use the time filter instead of dates in the search box."
+        : !given ? "Run a valid search before saving or creating an alert."
+          : each ? "Save and alert actions use the result list's filters, not selected rows."
+            : "Save and alert actions use individual calls that match, not whole conversations or their sort order.";
+  }
+  function answered(reply, signal) {
+    answer = reply;
+    dmr.hidden = !allowsType(scope(), "dmr");
+    drawActions();
+    drawChannels();
+    chooseChannels(signal);
+    choose(reply, signal);
+  }
+  const drawTypes = (list) => {
+    const labels = new Map(list.map(({ type, title }) => [type, title]));
+    for (const type of filters.type || []) {
+      if (!labels.has(type)) labels.set(type, answer?.titles[type] || type);
+    }
+    redraw(() => types.replaceChildren(ticks("Type", "type", [...labels], filters, open)));
+  };
   function offer() {
     if (choices) drawTypes(choices.types);
     else if (filters.type) drawTypes([]); // what is chosen shows before the choices are here
@@ -266,7 +352,7 @@ function render(view, ctx) {
     pauseArrivals: readingList,
     decorate: (row, items) => row.querySelector(".row-sub").append(playedMarker(items, ctx.signal)),
     fixed: CALLS, first: mine, open, refused: wrong, of, sort: of && sort,
-    answered: choose, // the choices come after the rows
+    answered, // the choices come after the rows
   });
   const submit = (event) => {
     event.preventDefault();
@@ -302,24 +388,31 @@ function render(view, ctx) {
   });
   function controls() {
     types = h("div");
+    channel = h("div");
+    dmr = h("div", { hidden: !allowsType(scope(), "dmr") },
+      pick("Slot", "field.slot", [["", "Any"], ["1", "1"], ["2", "2"]], filters, open),
+      pick("Colour code", "field.colour", [["", "Any"], ...COLOURS], filters, open));
     people = [person("Talkgroup", "talkgroup", filters, open, ctx.signal), person("Radio", "radio", filters, open, ctx.signal)];
     side.replaceChildren(
       summary,
       times(filters, open),
+      channel,
       band(filters, open),
       ...people.map((one_) => one_.node),
       pick("Status", "field.status", STATUS, filters, open),
       pick("Encrypted", "encrypted", [["", "Any"], ["yes", "Only encrypted"], ["no", "Not encrypted"]], secret ? { encrypted: [secret] } : filters, open),
       ticks("Sound", "has", [["audio", "Has sound"], ["transcript", "Has transcript"]], filters, open),
       lengths(filters, open),
-      pick("Slot", "field.slot", [["", "Any"], ["1", "1"], ["2", "2"]], filters, open),
-      pick("Colour code", "field.colour", [["", "Any"], ...COLOURS], filters, open),
+      dmr,
       types,
       voices);
+    drawChannels();
     offer();
   }
   controls();
-  view.append(...ctx.head("Calls close together on one channel are one conversation. Open a call to see all of it."),
+  drawActions();
+  view.append(...ctx.head("Calls close together on one channel are one conversation. Open a call to see all of it.",
+    h("div", {}, h("div", { class: "acts" }, save, alert), actionNote)),
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search the calls"), box, h("button", { class: "btn main" }, "Search")),
     problem,
     duringCalls(ctx, initial),
