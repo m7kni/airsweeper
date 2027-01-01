@@ -37,7 +37,7 @@ _RECORD_FIELDS = (
 # a checked column cannot override a partial marker. Only explicitly clear
 # values may override the default of treating an unexpected marker as barred.
 _SELECT = """
-    SELECT f.id, f.t, f.raw, f.fields->%s::text,
+    SELECT f.id, f.t, f.raw, f.fields->%s::text, f.fields,
         ARRAY(SELECT m.name FROM radio.measurement m WHERE m.event_id=f.id)
     FROM {table} f JOIN radio.protocol p ON p.id=f.protocol_id
     WHERE f.kind='frame' AND p.name=%s AND f.recording_id=%s AND f.t >= %s AND f.t < %s
@@ -70,7 +70,7 @@ _UPDATE = """
     WHERE f.kind='frame' AND f.t=p.t AND f.id=p.id AND f.fields->%s::text IS DISTINCT FROM p.facts
 """
 _INSERT = """
-    INSERT INTO radio.measurement(event_id,party_id,t,name,value,unit)
+    INSERT INTO radio.measurement AS target(event_id,party_id,t,name,value,unit)
     SELECT p.id, owner.party_id, p.t, m.name, m.value, m.unit
     FROM jsonb_to_recordset(%s) AS p(id bigint, t timestamptz, readings jsonb)
     CROSS JOIN LATERAL jsonb_to_recordset(p.readings) AS m(name text, value float8, unit text)
@@ -81,13 +81,20 @@ _INSERT = """
             THEN min(ep.party_id) FILTER (WHERE ep.role IN ('sender','source','device'))
             WHEN count(DISTINCT ep.party_id) FILTER
                 (WHERE ep.role IN ('sender','source','device'))=0
-                AND count(DISTINCT ep.party_id) FILTER (WHERE ep.role='address-0')=1
+                AND count(*) FILTER (WHERE ep.role='address-0')=1
+                AND bool_and(party.scheme='ramses2' AND party.value ~ '^[0-9a-f]{6}$'
+                    AND party.value<>'fffffe') FILTER (WHERE ep.role='address-0')
+                AND EXISTS (
+                    SELECT FROM radio.event e JOIN radio.protocol proto ON proto.id=e.protocol_id
+                    WHERE e.id=p.id AND proto.name='ramses2'
+                )
             THEN min(ep.party_id) FILTER (WHERE ep.role='address-0')
         END AS party_id
-        FROM radio.event_party ep WHERE ep.event_id=p.id
-            AND ep.role IN ('sender','source','device','address-0')
+        FROM radio.event_party ep JOIN radio.party party ON party.id=ep.party_id
+        WHERE ep.event_id=p.id AND ep.role IN ('sender','source','device','address-0')
     ) owner ON true
-    ON CONFLICT(event_id,name) DO NOTHING
+    ON CONFLICT(event_id,name) DO UPDATE SET party_id=excluded.party_id
+        WHERE target.party_id IS NULL AND excluded.party_id IS NOT NULL
 """
 _DIRTY = """
     INSERT INTO radio.dirty_recording(recording,revision)
@@ -100,19 +107,46 @@ def _default_key(data):
     return data.get("key_source") in ("default", "published") or data.get("default_key") is True
 
 
-def _facts(protocol, raw):
+def _stored_default_data(stored, parsed, raw):
+    """Return the checked decoder result for a secured frame, with its provenance."""
+    if not isinstance(stored, dict):
+        return None
+    decoded = stored.get("decoded")
+    data = {**stored, **decoded} if isinstance(decoded, dict) else stored.copy()
+    if not _default_key(data) or data.get("security_mode") != parsed.get("security_mode"):
+        return None
+    frame = data.get("frame_hex")
+    if frame is not None and (not isinstance(frame, str) or frame.lower() != raw.hex()):
+        return None
+    return data
+
+
+def _facts(protocol, raw, stored=None):
     if protocol == "ramses2":
         data = listen_home.parse_frame(raw)
         if not data or data["type"] == "request":
             return None
         selected = {"telemetry": data["telemetry"]} if "telemetry" in data else {}
     else:
-        data = (
+        parsed = (
             listen_meters.parse_wize_frame(raw)
             if protocol == "wize-ld1200"
             else listen_meters.parse_frame(raw, mode=protocol)
         )
-        if not data or data.get("protected") or data.get("encrypted") or "frame_hex" not in data:
+        if not parsed or parsed.get("protected") or parsed.get("encrypted"):
+            return None
+        from_stored = False
+        if parsed.get("security_mode") and not _default_key(parsed):
+            # Older readers retain only the checked secured envelope. Use the
+            # verified stored decoder output, never an unknown-key guess.
+            stored_data = _stored_default_data(stored, parsed, raw)
+            if stored_data is None:
+                return None
+            data = {**parsed, **stored_data}
+            from_stored = True
+        else:
+            data = parsed
+        if "frame_hex" not in data and not from_stored:
             return None
         if protocol != "wize-ld1200" and (
             (data.get("security_mode") and not _default_key(data))
@@ -126,6 +160,12 @@ def _facts(protocol, raw):
                 records[str(i)] = metadata
         if records:
             selected["record_metadata"] = records
+        if data.get("security_mode"):
+            # Keep the key provenance beside replayed default-key readings.
+            selected["security_mode"] = data["security_mode"]
+            for key in ("key_source", "default_key"):
+                if key in data:
+                    selected[key] = data[key]
     readings = data.get("measurements", [])
     if readings:
         # No raw frame, link identity, existing decoded fields or free-form
@@ -194,8 +234,8 @@ def replay(pg, *, protocol, recording_id, start, stop, limit, apply=False):
         if len(rows) > limit:
             raise ReplayRefused("frame limit exceeded; narrow the window")
         changes = []
-        for event_id, timestamp, raw, prior, names in rows:
-            if (facts := _facts(protocol, raw)) is None:
+        for event_id, timestamp, raw, prior, stored, names in rows:
+            if (facts := _facts(protocol, raw, stored)) is None:
                 continue
             readings = [m for m in facts.get("measurements", []) if m["name"] not in names]
             if prior != facts or readings:
