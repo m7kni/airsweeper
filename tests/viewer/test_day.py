@@ -1,7 +1,6 @@
 """Daily pages from invented recordings through the real importer and API."""
 
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from time import perf_counter
 from uuid import UUID
 
@@ -290,28 +289,30 @@ def test_busy_day_device_work(world: World, monkeypatch: pytest.MonkeyPatch) -> 
 
     async def measure(cursor, query, *args, **kwargs):
         key = None
-        if isinstance(query, bytes):
-            if query.startswith(b"INSERT INTO viewer_derived.day_seen\n"):
+        sql = query.encode() if isinstance(query, str) else query
+        if isinstance(sql, bytes):
+            if sql.startswith(b"INSERT INTO viewer_derived.day_seen\n"):
                 key = "recording"
-            elif (
-                b"sum(events)::bigint AS reports" in query and b"viewer_derived.party_hour" in query
-            ):
+            elif b"sum(events)::bigint AS reports" in sql and b"viewer_derived.party_hour" in sql:
                 key = "day"
         if key:
             async with cursor.connection.cursor() as probe:
                 # EXPLAIN ANALYZE executes the write too. Undo only the probe.
                 await execute(probe, "SAVEPOINT plan_probe")
                 await execute(
-                    probe, b"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query, *args, **kwargs
+                    probe, b"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + sql, *args, **kwargs
                 )
                 plans[key] = (await probe.fetchone())[0][0]
                 await execute(probe, "ROLLBACK TO SAVEPOINT plan_probe")
                 await execute(probe, "RELEASE SAVEPOINT plan_probe")
         return await execute(cursor, query, *args, **kwargs)
 
+    async def replace(conn):
+        await daily.replace(conn, UUID(rec.source["uid"][:32]))
+
     with monkeypatch.context() as patch:
         patch.setattr(AsyncCursor, "execute", measure)
-        world.run(partial(daily.replace, recording=UUID(rec.source["uid"][:32])))
+        world.run(replace)
         assert on(world, daily.publish)
     for page in (read(client, chosen), read(client, chosen, zone="Asia/Kolkata")):
         # 18:00 UTC on this day still falls before the half-hour midnight.
