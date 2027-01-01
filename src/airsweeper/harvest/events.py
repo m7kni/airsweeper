@@ -722,9 +722,8 @@ def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
                 copies[key] = ordinal + 1
         item.update(passed=bool(check), check=check, decoded=decoded if retain else {})
         if mode in CLEAR_BROADCAST_RATES:
-            # Readers claim decoded only when their documented recording-level
-            # noise bound is below one in a million; partial cuts stay measured.
-            item["certainty"] = decoded.get("certainty", "measured")
+            # A wire check does not establish the detector's recording-level certainty.
+            item["certainty"] = "measured"
         if decoder == SENSOR and not retain and decoded:
             # Only the opaque comparison key reaches the private summary checkpoint.
             item["_sensor_fingerprint"] = _sensor_fingerprint(decoded)

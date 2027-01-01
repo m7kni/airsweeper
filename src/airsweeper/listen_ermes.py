@@ -8,34 +8,21 @@ and Address Partition Terminator (0x24E188E4, coset syndrome 0x9BB at distance
 and Message Delimiter (0x3579FBBB, same coset 0x9BB, distance 14 from APT),
 and the 36-bit fixed message header.
 
-Recording-level false-positive bound (independent noise):
-- Exact 30-symbol outer-level sync (16 ones, 14 zeros) passes with order-
-  statistics probability at most 1 / comb(30, 16) = 6.88e-9.
-- Three BCH(30,18) system information codewords (each <= 2 errors, >= 1 exact)
-  plus SI field bounds pass with probability <= 3.52e-6; combined SI-only rate
-  over 24 hours across all 16 channels (1.30e11 position-polarity trials) is
-  3.1e-3 (> 1e-6), so SI-only cuts stay ``measured``.
-- A checked address partition of length 5 + 9*k codewords (k in 0..16), where
-  every codeword is BCH(30,18) or APT and the partition terminates in at least
-  one APT (within <= 2 bits: 466 / 2^30), adds at most 7.3e-11, bringing the
-  24-hour 16-channel union bound to <= 2.3e-13 (< 1e-6). Batches with checked
-  SI and address partition claim ``decoded``.
+Checked batches stay measured without a recording-level noise bound.
 """
 
-import math
 from itertools import combinations
 
 import numpy as np
 
 from airsweeper.channel import Channel
-from airsweeper.detectors.paging import STEPS, Ermes, _Frequency
+from airsweeper.detectors.paging import Ermes, _Frequency
 from airsweeper.model import Candidate, Span
 
 NAME = "ermes"
 VERSION = 2
 MODES = ("ermes",)
 RATE = 50_000
-_CHANNELS = 16
 _BAUD = Ermes.BAUD
 _SYNC = np.array([int(x) * 3 for x in Ermes.START], dtype=np.uint8)
 _GRAY = np.array([0, 1, 3, 2], dtype=np.uint8)
@@ -45,21 +32,6 @@ _WEIGHTS = 1 << np.arange(29, -1, -1)
 _APT = 0x24E188E4
 _MD = 0x3579FBBB
 _CATEGORIES = ("tone", "numeric", "alphanumeric", "transparent")
-
-
-def recording_false_positive_bound(seconds: float = 86_400.0) -> float:
-    """Upper bound on false ``decoded`` batches across all 16 ERMES channels."""
-    # 3x window overlap, both polarities, STEPS phases per symbol.
-    trials = _CHANNELS * 3 * 2 * STEPS * _BAUD * seconds
-    ones = int(np.count_nonzero(_SYNC == 3))
-    p_sync = 1.0 / math.comb(len(_SYNC), ones)
-    p_bch2 = (1 + 30 + math.comb(30, 2)) / 4096
-    p_bch12 = (30 + math.comb(30, 2)) / 4096
-    p_si_bch = p_bch2**3 - p_bch12**3
-    p_si_fields = (100 / 128) * (60 / 64) * (5 / 8) * (13 / 16)
-    p_apt = 466 / (2**30)
-    p_addr = sum(((p_bch2 + p_apt) ** (4 + 9 * k)) * p_apt for k in range(17))
-    return trials * p_sync * p_si_bch * p_si_fields * p_addr
 
 
 def _syndrome(word: int) -> int:
@@ -275,7 +247,6 @@ def read(iq, rate, mode):
             addr = _parse_address_partition(rest_words)
             if addr is not None:
                 addr_len, addresses, apt_count, addr_err = addr
-                row["certainty"] = "decoded"
                 row["addresses"] = addresses
                 row["address_partition_words"] = addr_len
                 row["apt_count"] = apt_count

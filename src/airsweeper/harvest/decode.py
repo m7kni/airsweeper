@@ -1820,31 +1820,17 @@ def _scan(
                             else name.removeprefix("packet-")
                         )
                         row.frames += len(accepted) if name == SENSOR else found
+                        row.certainty = (
+                            Certainty.MEASURED
+                            if row.protocol in events.ANALOGUE
+                            or isinstance(packet_history, ClockJoin)
+                            or all(
+                                k == "observations" or "partial_decode" in item for k, item in out
+                            )
+                            else Certainty.DECODED
+                        )
                         if row.protocol in CLEAR_BROADCAST_RATES:
-                            # The wire check and recording-level certainty are separate.
-                            cut_certainty = (
-                                Certainty.DECODED
-                                if any(
-                                    kind == "messages"
-                                    and item.get("passed")
-                                    and "partial_decode" not in item
-                                    and item.get("certainty") == "decoded"
-                                    for kind, item in accepted
-                                )
-                                else Certainty.MEASURED
-                            )
-                            row.certainty = max(row.certainty, cut_certainty)
-                        else:
-                            row.certainty = (
-                                Certainty.MEASURED
-                                if row.protocol in events.ANALOGUE
-                                or isinstance(packet_history, ClockJoin)
-                                or all(
-                                    k == "observations" or "partial_decode" in item
-                                    for k, item in out
-                                )
-                                else Certainty.DECODED
-                            )
+                            row.certainty = Certainty.MEASURED
                     if work.retain:
                         events.annotate(
                             accepted, channel, name, build(name), first, stop, meta.rate_hz

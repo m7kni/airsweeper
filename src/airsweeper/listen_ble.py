@@ -6,20 +6,9 @@ specifies AD structures (Local Name, Service UUIDs, TX Power, Manufacturer
 Specific Data and Encrypted Advertising Data). Connection PDUs and Encrypted
 Advertising Data (AD type 0x31) are rejected.
 
-Recording-level false-positive bound (independent noise):
-- The 40-bit prefix (0xAA + 0x8E89BED6: 22 ones, 18 zeros) must match all 40
-  disjoint 4-sample symbol spans with |bias| <= 0.75 rad and swing > 0.5 rad.
-  Even with a data-dependent bias threshold, the order-statistics probability
-  is at most 1 / comb(40, 22) = 8.82e-12.
-- Allowed undirected/scan-response PDUs (ADV_IND, ADV_NONCONN_IND, SCAN_RSP,
-  ADV_SCAN_IND) with reserved header bits clear and length 6..37 pass at most
-  320 / 65536 of header pairs; CRC-24 adds 2^-24.
-- Across all 3 primary channels at 4 MS/s with up to 3x window overlap, the
-  union bound over a 24-hour recording (3.11e12 starting samples) is at most
-  8.0e-9 (< 1e-6), so checked advertisements claim ``decoded``.
+CRC-checked advertisements stay measured without a recording-level noise bound.
 """
 
-import math
 from uuid import UUID
 
 import numpy as np
@@ -35,17 +24,6 @@ RATE = 4_000_000
 _MAX_BIAS_RAD = 0.75
 _PDU_TYPES = {0: "ADV_IND", 2: "ADV_NONCONN_IND", 4: "SCAN_RSP", 6: "ADV_SCAN_IND"}
 _UUID_WIDTHS = {2: 2, 3: 2, 4: 4, 5: 4, 6: 16, 7: 16}
-
-
-def recording_false_positive_bound(seconds: float = 86_400.0) -> float:
-    """Upper bound on false passes in noise across all 3 primary channels."""
-    positions = len(_CHANNELS) * 3 * RATE * seconds
-    prefix_ones = int(np.count_nonzero(_PREFIX > 0))
-    p_prefix = 1.0 / math.comb(len(_PREFIX), prefix_ones)
-    # Valid (header_byte_0, length_byte) pairs: ADV_IND has 4 valid byte0 values
-    # (ChSel, TxAdd); ADV_NONCONN_IND, SCAN_RSP and ADV_SCAN_IND each have 2 (TxAdd).
-    p_header = (10 * 32) / 65_536
-    return positions * p_prefix * p_header * (2.0**-24)
 
 
 def _packet(bits, channel):
@@ -90,7 +68,7 @@ def _local_name(body: bytes) -> str | None:
 def _advertisement(pdu, raw, channel) -> dict | None:
     adva = ":".join(f"{byte:02x}" for byte in raw[7:1:-1])
     row: dict = {
-        "certainty": "decoded",
+        "certainty": "measured",
         "channel": channel,
         "pdu_type": pdu,
         "adva": adva,

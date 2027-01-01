@@ -6,23 +6,9 @@ EN 300 175-3 clauses 6.2.5, 7.1 and 7.2 specify A-field R-CRC, NT and QT
 specify RFPI, PARI, Access Rights Classes A to D, EMC/EIC/POC, FPN/FPS and RPN.
 No B-field traffic or voice is ever read.
 
-Recording-level false-positive bound (independent noise):
-- The 32-bit fixed-part sync (0xAAAAE98A: 16 ones, 16 zeros) allows at most 2
-  mismatches against the slot mean phase. Even with a data-dependent threshold,
-  the order-statistics probability is at most 529 / comb(32, 16) = 8.80e-7.
-- Three consecutive 10 ms frames in the same slot (each next burst within
-  +-2 symbols = 17 samples) pass sync with probability at most
-  p_sync * (17 * p_sync)^2 = 1.97e-16.
-- Requiring at least two bursts in that 3-frame slot train to pass the A-field
-  header filter (0x6E or 0x8E: 2/256) and 16-bit R-CRC (2^-16) gives a
-  per-start bound of at most 3 * (2^-23)^2 * p_3sync = 8.40e-30.
-- Across all 10 carriers at 4.608 MS/s with up to 3x window overlap, the union
-  bound over a 24-hour recording (1.19e13 starting samples) is at most 1.0e-16
-  (< 1e-6). Bursts corroborated by a second R-CRC in the same cadenced slot
-  train claim ``decoded``; a solitary R-CRC pass stays ``measured``.
+Checked A-fields stay measured without a recording-level noise bound.
 """
 
-import math
 from bisect import bisect_left, bisect_right
 
 import numpy as np
@@ -35,21 +21,7 @@ from airsweeper.framing import crc_check
 NAME = "dect"
 VERSION = 2
 MODES = ("dect",)
-_CARRIERS = 10
 _CADENCE_SLACK = 2 * SPS
-
-
-def recording_false_positive_bound(seconds: float = 86_400.0) -> float:
-    """Upper bound on false ``decoded`` passes across all 10 DECT carriers."""
-    positions = _CARRIERS * 3 * RATE * seconds
-    ones = int(np.count_nonzero(SYNC > 0))
-    zeros = len(SYNC) - ones
-    good = sum(math.comb(ones, a) * math.comb(zeros, b) for a in range(3) for b in range(3 - a))
-    p_sync = good / math.comb(len(SYNC), ones)
-    window = 2 * _CADENCE_SLACK + 1
-    p_3sync = p_sync * (window * p_sync) ** 2
-    p_crc = (2 / 256) * (2.0**-16)
-    return positions * p_3sync * 3 * (p_crc**2)
 
 
 def _identity(raw: bytes, tail: int) -> dict | None:
@@ -155,23 +127,6 @@ def _decode_burst(x, start: int) -> dict | None:
     return _broadcast(head + np.packbits(tail).tobytes())
 
 
-def _corroborated(at: int, decoded_starts: list[int], sync_starts: list[int]) -> bool:
-    """True when another R-CRC-passing burst belongs to the same cadenced slot train."""
-    for other in decoded_starts:
-        if other == at:
-            continue
-        gap = abs(other - at)
-        if abs(gap - FRAME) <= _CADENCE_SLACK:
-            return True
-        if abs(gap - 2 * FRAME) <= 2 * _CADENCE_SLACK:
-            mid = (at + other) // 2
-            lo = bisect_left(sync_starts, mid - _CADENCE_SLACK)
-            hi = bisect_right(sync_starts, mid + _CADENCE_SLACK)
-            if lo < hi:
-                return True
-    return False
-
-
 def read(iq, rate, mode):
     """Read checked fixed-part A-field identities, capabilities and multiframe timing."""
     if mode not in MODES or rate < 2_304_000:
@@ -186,21 +141,12 @@ def read(iq, rate, mode):
         if stop - left < 2 * (FRAME - _CADENCE_SLACK) + PACKET:
             continue
         view = x[left:stop]
-        confirmed = _cadenced(_short_slot_syncs(view))
-        if not confirmed:
-            continue
-        decoded: list[tuple[int, dict]] = []
-        for at in confirmed:
-            row = _decode_burst(view, at)
-            if row is not None:
-                decoded.append((at, row))
-        decoded_starts = [at for at, _ in decoded]
-        for at, row in decoded:
+        for at in _cadenced(_short_slot_syncs(view)):
             start = left + at
             if not (owned <= start < owned + step):
                 continue
             if start - last <= _CADENCE_SLACK:
                 continue  # A fitted onset may wobble either side of an ownership boundary.
-            certainty = "decoded" if _corroborated(at, decoded_starts, confirmed) else "measured"
-            last = start
-            yield start / RATE, "DECT A-field R-CRC", {"certainty": certainty, **row}
+            if (row := _decode_burst(view, at)) is not None:
+                last = start
+                yield start / RATE, "DECT A-field R-CRC", {"certainty": "measured", **row}

@@ -56,6 +56,10 @@ offline modes start from the channel you choose. Rates shown are the requested c
 rates, which include room for filtering. See the [listening guide](listen.md) for storage options
 and [Outside programs](#outside-programs) for versions and upstream links.
 
+BLE advertisements, 2.4 GHz IEEE 802.15.4 frames, DECT system information and ERMES batches
+stay `measured` in listen and harvest, even when a frame check passes. A frame check alone
+does not prove that noise passes less than once in a million recordings.
+
 The [legacy Mode A/C interrogation detector](detectors.md#interrogation) measures pulse timing
 during a sweep only. It has no listen mode or harvest channel reader.
 
@@ -173,7 +177,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| IEEE 802.15.4 2.4 GHz frames | `ieee802154` (4000 kS/s) | `packet-ieee802154` | Built-in O-QPSK 32-chip DSSS symbol recovery and CRC-16 FCS | None | Built in | MAC frame type, sequence, PAN ID, short and EUI-64 address parties and clear frame bytes; secured payloads stay unread and out of frame bytes | Synthetic |
+| IEEE 802.15.4 2.4 GHz frames | `ieee802154` (4000 kS/s) | `packet-ieee802154` | Built-in O-QPSK 32-chip DSSS symbol recovery and CRC-16 FCS | None | Built in | MAC frame type, sequence, PAN ID, short and EUI-64 address parties and clear frame bytes; secured payloads are not interpreted or kept | Synthetic |
 
 ### DECT
 

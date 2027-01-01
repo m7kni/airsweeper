@@ -3,24 +3,9 @@
 Demodulates 32-chip DSSS symbols, verifies the IEEE 802.15.4 CRC-16 FCS and
 parses clear MAC headers and short/EUI-64 addresses via ``listen_sun.header``.
 When the MAC security-enabled bit (bit 3) is set, the clear MAC and auxiliary
-security header fields are kept while the encrypted payload and MIC stay unread
-and out of ``frame_hex``.
-
-Recording-level false-positive bound (circularly symmetric white noise):
-- The 10 disjoint synchronisation header (SHR) symbols (eight zero symbols and
-  SFD 0xA7) each allow at most 3 turn mismatches out of 31. The 16 even-indexed
-  turns in each symbol use disjoint sample pairs, so their signs are exact
-  i.i.d. Bernoulli(1/2): p_sym <= sum_{k=0..3} comb(16, k) / 2^16 = 697 / 65536,
-  giving p_SHR <= (697 / 65536)^10 = 1.85e-20.
-- The 4 disjoint FCS symbols are fixed by CRC-16 of the preceding MAC octets
-  and each allows at most 6 turn mismatches out of 31 (hence <= 6 among its 16
-  disjoint even turns): p_FCS <= (14893 / 65536)^4 = 2.67e-3.
-- Across all 16 channels at 4 MS/s (both chip phases) with up to 3x window
-  overlap, the union bound over a 24-hour recording (1.66e13 starting samples)
-  is at most 8.2e-10 (< 1e-6), so checked frames claim ``decoded``.
+security header fields are kept while the payload and MIC are not interpreted
+or exported. Checked frames stay measured without a recording-level noise bound.
 """
-
-import math
 
 import numpy as np
 
@@ -32,7 +17,6 @@ from airsweeper.framing import reflected_crc
 NAME = "ieee802154"
 VERSION = 2
 MODES = ("ieee802154",)
-_CHANNELS = 16
 _PREAMBLE = [0] * 8 + [7, 10]
 # Table 24: symbol 0's chip sequence, cyclically shifted by four chips per
 # symbol; symbols 8 to 15 additionally invert odd-numbered chips.
@@ -44,14 +28,6 @@ _CODES = np.stack(
         for k in range(0, 32, 4)
     ]
 )
-
-
-def recording_false_positive_bound(seconds: float = 86_400.0) -> float:
-    """Upper bound on false passes in noise across all 16 2.4 GHz channels."""
-    positions = _CHANNELS * 3 * RATE * seconds
-    p_shr_sym = sum(math.comb(16, k) for k in range(4)) / 65_536
-    p_fcs_sym = sum(math.comb(16, k) for k in range(7)) / 65_536
-    return positions * (p_shr_sym**10) * (p_fcs_sym**4)
 
 
 def _symbols(iq):
@@ -87,11 +63,11 @@ def _frame(iq, at):
     parsed = listen_sun.header(frame)
     if not parsed:
         return None
-    row: dict = {"certainty": "decoded", **parsed}
+    row: dict = {"certainty": "measured", **parsed}
     if not row.get("parties"):
         row.pop("parties", None)
     if row["mac"]["frame_control"] & 8:
-        # Security-enabled frame: leave encrypted payload and MIC unread.
+        # Keep the clear header, not the protected payload or MIC.
         row.pop("frame_hex", None)
     else:
         row["frame_hex"] = frame.hex()
