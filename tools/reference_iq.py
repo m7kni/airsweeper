@@ -342,7 +342,16 @@ def local_files(row: dict) -> Local:
         data_path = path
     _regular(meta_path)
     meta = read_meta(meta_path, sequential=True, allow_missing_data=True)
-    resolved = (meta_path.parent / meta.file).resolve(strict=True)
+    if row.get("_engine") == "listen":
+        from airsweeper.listen.recordings import sample_path
+
+        document = json.loads(meta_path.read_text("utf-8"))
+        info = document.get("global")
+        if not isinstance(info, dict):
+            raise ValueError
+        resolved = sample_path(meta_path, info).resolve(strict=True)
+    else:
+        resolved = (meta_path.parent / meta.file).resolve(strict=True)
     if suffix != ".sigmf-meta" and resolved != data_path.resolve():
         raise ValueError
     if resolved.parent != meta_path.parent.resolve() or not resolved.is_file():
@@ -508,7 +517,10 @@ def _command(spec: dict) -> dict:
 
     engine, reader = spec["engine"], spec["reader"]
     meta_path = Path(spec["meta"])
-    meta = read_meta(meta_path)
+    if engine == "listen":
+        meta = read_meta(meta_path, sequential=True, allow_missing_data=True)
+    else:
+        meta = read_meta(meta_path)
     hz = meta.centre_hz if spec.get("hz") is None else spec["hz"]
     out = Path.cwd() / "out"
     out.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -539,6 +539,34 @@ class GoldenIq(unittest.TestCase):
         self.assertIn("Sample 1: packet-ble-adv ok checked=0 measured=1", output)
         self.assertNotIn("QA", output)
 
+    def test_listen_core_dataset_is_the_verified_file(self):
+        meta_path = self.telemetry(self.root, "invented-core", seconds=0.3)
+        conventional = self.root / "invented-core.sigmf-data"
+        renamed = self.root / "invented-samples.raw"
+        conventional.rename(renamed)
+        document = json.loads(meta_path.read_text())
+        del document["global"]["airsweeper:file"]
+        document["global"]["core:dataset"] = renamed.name
+        meta_path.write_text(json.dumps(document))
+        custom_digest = self.digest(renamed)
+        row = (
+            '[[sample]]\npath = "invented-core.sigmf-meta"\n'
+            'sha256 = "{digest}"\nreader = "telemetry-crc8"\nengine = "listen"\n'
+            'expected_types = ["telemetry-crc8"]\nmin_checked = 1\nmin_measured = 1\n'
+        )
+        self.manifest.write_text(row.format(digest=custom_digest))
+        result, output = self.run_check()
+        self.assertEqual(result, 0, output)
+        self.assertIn("Sample 1: telemetry-crc8 ok checked=1 measured=1", output)
+        conventional.write_bytes(bytes(renamed.stat().st_size))
+        self.manifest.write_text(row.format(digest=custom_digest))
+        result, output = self.run_check()
+        self.assertEqual(result, 0, output)
+        self.manifest.write_text(row.format(digest=self.digest(conventional)))
+        result, output = self.run_check()
+        self.assertEqual(result, 1)
+        self.assertIn("Sample 1: verification failed", output)
+
     def test_extract_rejects_interval_crossing_source_gap(self):
         rate = 387_240
         meta_path = self.telemetry(self.root, "invented-gapped", seconds=0.8)
