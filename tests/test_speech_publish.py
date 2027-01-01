@@ -25,7 +25,7 @@ import pytest
 )
 @pytest.mark.parametrize("tag", ["speech", "speech-nvidia-test", "speech-nvidia", "main"])
 def test_speech_publish(tmp_path: Path, main: str, speech: str, result: str, tag: str) -> None:
-    if tag in {"main", "speech-nvidia"}:
+    if tag in {"main", "speech-nvidia-test"}:
         result = "reject"
 
     def image(revision: str) -> dict:
@@ -61,7 +61,7 @@ def test_speech_publish(tmp_path: Path, main: str, speech: str, result: str, tag
         text=True,
         timeout=10,
     )
-    assert (run.returncode == 0) == (result != "reject"), run.stderr
+    assert (run.returncode == 0) == (result != "reject"), f"{tag}: expected {result}: {run.stderr}"
     tags = tmp_path / "tags"
     if result == "publish":
         assert tags.read_text().splitlines() == [f"tag {registry}@{digest} {tag}"], (
@@ -71,7 +71,7 @@ def test_speech_publish(tmp_path: Path, main: str, speech: str, result: str, tag
         assert not tags.exists()
 
 
-@pytest.mark.parametrize("tag", ["speech-nvidia-test", "speech"])
+@pytest.mark.parametrize("tag", ["speech-nvidia", "speech"])
 def test_speech_sources(tmp_path: Path, tag: str) -> None:
     """Build the actual tar files with invented FFmpeg, notice and apt responses."""
     env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "HOME": str(tmp_path), "SPEECH_TAG": tag}

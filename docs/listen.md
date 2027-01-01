@@ -1058,12 +1058,12 @@ Alternatively leave the container stopped and restart the previous writer.
 
 Use an amd64 Linux host with the NVIDIA Container Toolkit, a driver for CUDA
 13 and one card with native BF16. The image contains the worker but no Torch,
-CUDA libraries or weights. Build it from the checkout root and run its offline
-check without a card, mounts or database:
+CUDA libraries or weights. Pull the published image and run its offline check
+without a card, mounts or database:
 
 ```sh
-export SPEECH_NVIDIA_IMAGE=speech-nvidia:local
-docker build --platform linux/amd64 -f deploy/speech/Dockerfile --target nvidia -t "$SPEECH_NVIDIA_IMAGE" .
+export SPEECH_NVIDIA_IMAGE=ghcr.io/m7kni/airsweeper:speech-nvidia
+docker pull "$SPEECH_NVIDIA_IMAGE"
 docker run --rm --network none "$SPEECH_NVIDIA_IMAGE" --smoke
 ```
 

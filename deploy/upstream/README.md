@@ -129,7 +129,7 @@ Check the `distinct`, `tokens` and `written` counts. A missing or disabled permi
 
 ## Add Intel speech
 
-Use the [Intel speech setup](../../docs/listen.md#run-the-intel-job-in-docker) for the supported GPU, licences and model preparation. This overlay runs a published `:speech` image once that tag is available. It needs a matching prepared model directory with its `models.json` receipt. Preparing the models is a separate step, not something the service does on start. The overlay uses the shipped service rather than copying its device, mounts or resource limits. NVIDIA support and mixed-worker operation are pending a separate handoff. Do not start a second watcher beside this Intel worker.
+Use the [Intel speech setup](../../docs/listen.md#run-the-intel-job-in-docker) for the supported GPU, licences and model preparation. This overlay runs a published `:speech` image once that tag is available. It needs a matching prepared model directory with its `models.json` receipt. Preparing the models is a separate step, not something the service does on start. The overlay uses the shipped service rather than copying its device, mounts or resource limits. For NVIDIA alone or both cards together, use the [NVIDIA and mixed-worker setup](../../docs/listen.md#run-the-nvidia-job-in-docker) instead of this Intel-only overlay.
 
 This overlay joins the worker and the local database on a second, internal network. It does not give speech access to an external database. If the viewer is on another machine, run the overlay on the database host with the audio available there. Stop any previous transcript writer and finish the initial load and viewer migration before applying its grants:
 

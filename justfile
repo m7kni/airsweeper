@@ -435,7 +435,7 @@ _image-tools tag: (image-test tag) (image-decoders tag)
 speech-promote:
     set -euo pipefail
     tag=${SPEECH_TAG-speech}
-    [[ $tag == speech || $tag == speech-nvidia-test ]]
+    [[ $tag == speech || $tag == speech-nvidia ]]
     [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
     revision() {
         docker buildx imagetools inspect --format '{{{{json .Image}}' "$1" | jq -er '
