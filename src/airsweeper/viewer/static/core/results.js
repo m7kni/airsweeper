@@ -14,6 +14,9 @@
 //   from to     a moment with its zone      encrypted routine    yes or no
 //   text said note name place correction    a word in that place
 //   field.NAME  a decoder's own field, such as field.opcode=4
+//   bbox near   comma-separated geographic bounds and radius, as in the search box
+//   exclude_NAME    exclude an address filter, such as exclude_type or exclude_id
+//   filter      one complete structured filter from the API, for example from a saved alert
 //   message_group    messages, pages (address only), batches or reports
 //   checked_clear    require a passed check and a clear item
 // A name that is not here is an error on the page, because leaving it out would show too much.
@@ -82,30 +85,61 @@ function frequency(text) {
   return exact ? { hz: Number(exact[1]), tolerance: Number(exact[2] || 0) } : range("freq", text);
 }
 
-/** What the search service is asked for these filters. This is the only place that says it. */
-export function question(filters) {
-  const made = {};
+function area(name, value) {
+  const parts = value.split(",").map((part) => part.trim());
+  const size = name === "bbox" ? 4 : 3;
+  if (parts.length !== size || parts.some((part) => !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(part) || !Number.isFinite(Number(part)))) {
+    refuse(`The filter ${name} needs ${size} comma-separated numbers.`);
+  }
+  return parts.map(Number);
+}
+
+function structuredFilter(text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text, (_, value) => {
+      if (typeof value === "number" && !Number.isFinite(value)) throw new RangeError();
+      return value;
+    });
+  } catch {
+    refuse("The filter in this address is not valid JSON.");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) refuse("The filter in this address must be a JSON object.");
+  return parsed;
+}
+
+/** What the search service is asked for. GET encodes the filter as text; Alerts can post the object. */
+export function question(filters, { structured = false } = {}) {
+  const made = Object.create(null);
   const add = (name, value) => (made[name] ??= []).push(value);
   const once = (name, key, value) => {
     if (Object.hasOwn(made, key)) refuse(`The filter ${name} is given twice.`);
     made[key] = value;
   };
   for (const [name, given] of Object.entries(filters)) {
-    for (const value of ["q", "mode", "hybrid"].includes(name) ? [] : values(given)) {
-      if (Object.hasOwn(LISTS, name)) add(LISTS[name], value);
+    const prefix = name.startsWith("exclude_") ? "exclude_" : "";
+    const key = name.slice(prefix.length);
+    for (const value of ["q", "mode", "hybrid", "filter"].includes(name) ? [] : values(given)) {
+      if (Object.hasOwn(LISTS, key) && !(prefix && key === "role")) add(prefix + LISTS[key], value);
+      else if (PLACES.includes(key)) add(`${prefix}words`, { text: value, place: key });
+      else if (key === "id") add(`${prefix}identities`, value.split(":").length === 3 ? { id: value } : { value });
+      else if (key.startsWith("field.")) add(`${prefix}fields`, { name: key.slice(6), value });
       else if (Object.hasOwn(RANGES, name)) once(name, RANGES[name], range(name, value));
-      else if (PLACES.includes(name)) add("words", { text: value, place: name });
       else if (name === "freq") add("frequencies", frequency(value));
-      else if (name === "id") add("identities", value.split(":").length === 3 ? { id: value } : { value });
-      else if (name === "from" || name === "to" || name === "message_group" || name === "call_visibility") once(name, name, value);
-      else if (["encrypted", "routine", "historical", "checked_clear"].includes(name)) {
+      else if (["from", "to", "message_group", "call_visibility"].includes(name)) once(name, name, value);
+      else if (["bbox", "near"].includes(name)) once(name, name, area(name, value));
+      else if (key === "encrypted" || ["routine", "historical", "checked_clear"].includes(name)) {
         once(name, name, Object.hasOwn(FLAGS, value) ? FLAGS[value] : refuse(`The filter ${name} is yes or no.`));
-      } else if (name.startsWith("field.")) add("fields", { name: name.slice(6), value });
-      else refuse(`Search has no filter called ${name}.`);
+      } else refuse(`Search has no filter called ${name}.`);
     }
   }
-  const [mode = "exact"] = values(filters.mode);
-  return { q: values(filters.q).join(" ").trim(), filter: JSON.stringify(made), mode, zone: zone() };
+  const packed = values(filters.filter);
+  if (packed.length > 1) refuse("The structured filter is given twice.");
+  // Do not let ordinary address filters silently overwrite parts of a stored scope.
+  if (packed.length) for (const [key, value] of Object.entries(structuredFilter(packed[0]))) once(key, key, value);
+  const [mode = made.mode ?? "exact"] = values(filters.mode);
+  if (Object.hasOwn(made, "mode") && made.mode !== mode) refuse("The address gives two different search modes.");
+  return { q: values(filters.q).join(" ").trim(), filter: structured ? made : JSON.stringify(made), mode, zone: zone() };
 }
 
 /**
@@ -142,6 +176,8 @@ export function identityLabel(id) {
 
 /** A filter of an address in words, for its chip. */
 export function describe(name, value) {
+  if (name === "filter") return "Saved search conditions";
+  if (name.startsWith("exclude_")) return `Exclude: ${describe(name.slice(8), value)}`;
   if (name === "id") return identityLabel(value);
   if (name === "field.status" && !/^\d+$/.test(value)) return statusName(value);
   if (name === "kind") return KINDS[value] || value;
