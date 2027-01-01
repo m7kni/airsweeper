@@ -216,7 +216,7 @@ export function threadKey(row) {
   if (senders.length && targets.length) return `${row.type}|pair|${ids([...senders, ...targets])}`;
   if (targets.length) return `${row.type}|to|${ids(targets)}`;
   if (people.length) return `${row.type}|party|${ids(people)}`;
-  return row.type;
+  return `${row.type}|freq|${row.freq_hz ?? ""}`;
 }
 
 function threadPreview(row) {

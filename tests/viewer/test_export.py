@@ -1652,9 +1652,9 @@ def _blocks(data: bytes) -> list[tuple[int, bytes]]:
 def test_pcapng_blocks_link_types_and_skips_withheld(exports: Exports) -> None:
     cases = [
         ("ble-adv", 251, b"BLE-FRAME"),
-        ("ieee802154", 230, b"IEEE-FRAME"),
+        ("ieee802154", 195, b"IEEE-FRAME"),
         ("zigbee-subghz", 230, b"ZIGBEE-FRAME"),
-        ("zwave", 248, b"ZWAVE-FRAME"),
+        ("zwave", 261, b"ZWAVE-FRAME"),
         ("lora", 270, b"LORA-FRAME"),
         ("lorawan", 270, b"LORAWAN-FRAME"),
         ("meshtastic", 270, b"MESH-FRAME"),
@@ -1688,7 +1688,7 @@ def test_pcapng_blocks_link_types_and_skips_withheld(exports: Exports) -> None:
     assert blocks[0][0] == 0x0A0D0D0A
     assert struct.unpack_from("<I", blocks[0][1], 0)[0] == 0x1A2B3C4D
     interfaces = [struct.unpack_from("<H", body, 0)[0] for kind, body in blocks if kind == 1]
-    assert set(interfaces) == {251, 230, 248, 270, 3, 101}
+    assert set(interfaces) == {251, 195, 230, 261, 270, 3, 101}
     packets: list[tuple[int, bytes, int]] = []
     for kind, body in blocks:
         if kind != 6:
@@ -1767,7 +1767,58 @@ def test_pcapng_ble_access_address_and_payload(exports: Exports) -> None:
     assert len(ble) == 2
     assert all(data == bytes.fromhex("d6be898e") + pdu for data in ble)
     assert all(data[:4] == bytes.fromhex("d6be898e") and data[4:] == pdu for data in ble)
-    assert [data for linktype, data in packets if linktype == 230] == [other]
+    assert [data for linktype, data in packets if linktype == 195] == [other]
+
+
+def test_pcapng_zwave_and_802154_link_types(exports: Exports) -> None:
+    zwave = b"\x01\x02\x03\x04\x05"
+    with_fcs = b"\x41\x88\x01\x02\x03\x04\x05\x06\x07\x08\x12\x34"
+    without_fcs = b"\x41\x88\x01\x02\x03\x04\x05\x06\x07\x08"
+    recording = _load_extra(
+        exports,
+        "pcapng-link-types",
+        [
+            (
+                "zwave",
+                {
+                    "second": 10,
+                    "passed": True,
+                    "decoded": {"type": "home", "frame_hex": zwave.hex()},
+                },
+            ),
+            (
+                "ieee802154",
+                {
+                    "second": 20,
+                    "passed": True,
+                    "decoded": {"type": "data", "frame_hex": with_fcs.hex()},
+                },
+            ),
+            (
+                "zigbee-subghz",
+                {
+                    "second": 30,
+                    "passed": True,
+                    "decoded": {"type": "SUN-FSK PHY header", "frame_hex": without_fcs.hex()},
+                },
+            ),
+        ],
+    )
+    content, found = exports.binary("pcapng", exports.items(f"r.uid='{recording}'"))
+    assert found["skipped"] == 0
+    blocks = _blocks(content)
+    links = [struct.unpack_from("<H", body, 0)[0] for kind, body in blocks if kind == 1]
+    assert {195, 230, 261} <= set(links)
+    packets: list[tuple[int, bytes]] = []
+    for kind, body in blocks:
+        if kind != 6:
+            continue
+        interface, _high, _low, caplen, origlen = struct.unpack_from("<IIIII", body, 0)
+        assert caplen == origlen
+        packets.append((links[interface], body[20 : 20 + caplen]))
+    assert (261, zwave) in packets
+    assert (195, with_fcs) in packets
+    assert (230, without_fcs) in packets
 
 
 def test_pcapng_loratap_header_and_payload(exports: Exports) -> None:

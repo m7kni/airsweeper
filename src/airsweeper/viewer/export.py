@@ -758,8 +758,9 @@ async def _write_jsonl(
 # Standard libpcap link types for the protocols whose stored raw bytes map cleanly.
 _PCAPNG_LINKS = (
     (251, "ble-ll", "Bluetooth LE Link Layer (LINKTYPE_BLUETOOTH_LE_LL)"),
-    (230, "ieee802154", "IEEE 802.15.4 without FCS (LINKTYPE_IEEE802_15_4_NOFCS)"),
-    (248, "zwave", "Z-Wave R1/R2 (LINKTYPE_ZWAVE_R1_R2)"),
+    (195, "ieee802154", "IEEE 802.15.4 with FCS (LINKTYPE_IEEE802_15_4_WITHFCS)"),
+    (230, "ieee802154-nofcs", "IEEE 802.15.4 without FCS (LINKTYPE_IEEE802_15_4_NOFCS)"),
+    (261, "zwave", "Z-Wave R1/R2 (LINKTYPE_ZWAVE_R1_R2)"),
     (270, "loratap", "LoRaTap (LINKTYPE_LORATAP)"),
     (3, "ax25", "AX.25 (LINKTYPE_AX25)"),
     (101, "gsmtap", "GSMTAP over UDP port 4729 (LINKTYPE_RAW)"),
@@ -767,11 +768,11 @@ _PCAPNG_LINKS = (
 _PCAPNG_INDEX = {linktype: index for index, (linktype, _, _) in enumerate(_PCAPNG_LINKS)}
 _PROTOCOL_LINKS = {
     "ble-adv": 251,
-    "ieee802154": 230,
+    "ieee802154": 195,
     "zigbee-subghz": 230,
-    "zwave": 248,
-    "zwave_r2": 248,
-    "zwave-r2": 248,
+    "zwave": 261,
+    "zwave_r2": 261,
+    "zwave-r2": 261,
     "lora": 270,
     "lorawan": 270,
     "meshtastic": 270,

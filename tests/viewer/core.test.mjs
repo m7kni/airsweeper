@@ -808,6 +808,11 @@ test("message threads group by recipient or party pair", async () => {
     threadKey({ type: "aprs", identities: [who("sender", "EX-1")] }),
     "aprs|party|example::EX-1",
   );
+  const pskA = threadKey({ type: "psk31", freq_hz: 14_070_000 });
+  const pskB = threadKey({ type: "psk31", freq_hz: 14_074_000 });
+  assert.equal(pskA, "psk31|freq|14070000");
+  assert.equal(threadKey({ type: "psk31", freq_hz: 14_070_000 }), pskA);
+  assert.notEqual(pskA, pskB);
 });
 
 test("item identities give readable kinds and roles", async () => {
