@@ -56,9 +56,12 @@ def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
                     "sample_offset": cut.first + round(sample * cut.rate / RATE),
                     "mode": mode,
                     "decoder": mode,
-                    "decoder_version": {"p25-data": "5", "edacs": "2", "nxdn-data": "5"}.get(
-                        mode, "1"
-                    ),
+                    "decoder_version": {
+                        "p25-data": "5",
+                        "edacs": "2",
+                        "nxdn-data": "5",
+                        "dpmr-data": "2",
+                    }.get(mode, "1"),
                     "decoded": fields,
                     "passed": True,
                     "check": "LICH parity and four SACCH CRC6"

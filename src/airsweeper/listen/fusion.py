@@ -225,6 +225,10 @@ def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
                     fields.update(
                         latitude=fix.latitude, longitude=fix.longitude, gps_hex=parts.hex()
                     )
+                    if fix.speed_kmh is not None:
+                        fields.update(speed_kmh=fix.speed_kmh, certainty="measured")
+                    if fix.course_deg is not None:
+                        fields["course_deg"] = fix.course_deg
             else:
                 parts = b""
             last = sample, fields, checked or adjacent
@@ -278,15 +282,21 @@ def read(iq: IQ, cut: Cut, hz: int) -> Batch:
             "frequency_hz": hz,
             "sample_offset": cut.first + round(sample * cut.rate / RATE),
             "decoder": "ysf",
-            "decoder_version": "2",
+            "decoder_version": "3",
         }
         if "latitude" in fields:
+            motion = {
+                key: fields[key]
+                for key in ("speed_kmh", "course_deg", "certainty")
+                if key in fields
+            }
             batch.positions.append(
                 dict(
                     row,
                     format="ysf",
                     latitude=fields["latitude"],
                     longitude=fields["longitude"],
+                    **motion,
                     **(header | names),
                 )
             )
