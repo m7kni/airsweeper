@@ -70,6 +70,8 @@ def test_raw_search(tmp_path, capsys, ports):
         "ports": ports,
         "frequency_hz": 1840200000,
         "bandwidth_hz": 5000000,
+        "sfn": 0,
+        "phich": 0,
         "sib1": "recording too narrow for control channel",
     }
 
