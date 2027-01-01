@@ -113,6 +113,95 @@ _REGISTERS: tuple[_RegisterSpec, ...] = (
     _RegisterSpec("dc_bus_voltage_negative", 2099, 1, False, 0.1, 1, "V", 0.0, 1000.0),
 )
 
+# Standard PV block (0..124) and MIN/MOD block (3000..3124), from the same
+# Growatt Inverter Modbus RTU Protocol II register tables.
+_ADDITIONAL_REGISTERS: list[_RegisterSpec] = [
+    _RegisterSpec("total_pv_power", 1, 2, False, 0.1, 1, "W", 0.0, 100_000.0),
+    _RegisterSpec("ac_output_power", 35, 2, False, 0.1, 1, "W", 0.0, 100_000.0),
+    _RegisterSpec("grid_frequency", 37, 1, False, 0.01, 2, "Hz", 45.0, 65.0),
+    _RegisterSpec("ac_voltage", 38, 1, False, 0.1, 1, "V", 80.0, 300.0),
+    _RegisterSpec("ac_current", 39, 1, False, 0.1, 1, "A", 0.0, 200.0),
+    _RegisterSpec("ac_voltage_2", 42, 1, False, 0.1, 1, "V", 80.0, 300.0),
+    _RegisterSpec("ac_current_2", 43, 1, False, 0.1, 1, "A", 0.0, 200.0),
+    _RegisterSpec("ac_voltage_3", 46, 1, False, 0.1, 1, "V", 80.0, 300.0),
+    _RegisterSpec("ac_current_3", 47, 1, False, 0.1, 1, "A", 0.0, 200.0),
+    _RegisterSpec("ac_output_energy_today", 53, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+    _RegisterSpec("ac_output_energy_total", 55, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+    _RegisterSpec("operating_time_total", 57, 2, False, 0.5, 1, "s", 0.0, 1e10),
+    _RegisterSpec("pv_energy_total", 91, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+    _RegisterSpec("inverter_temperature", 93, 1, True, 0.1, 1, "°C", -40.0, 120.0),
+    _RegisterSpec("ipm_temperature", 94, 1, True, 0.1, 1, "°C", -40.0, 120.0),
+    _RegisterSpec("boost_temperature", 95, 1, True, 0.1, 1, "°C", -40.0, 120.0),
+    _RegisterSpec("dc_bus_voltage_positive", 98, 1, False, 0.1, 1, "V", 0.0, 1000.0),
+    _RegisterSpec("dc_bus_voltage_negative", 99, 1, False, 0.1, 1, "V", 0.0, 1000.0),
+    _RegisterSpec("total_pv_power", 3001, 2, False, 0.1, 1, "W", 0.0, 100_000.0),
+    _RegisterSpec("system_output_power", 3019, 2, False, 0.1, 1, "W", 0.0, 100_000.0),
+    _RegisterSpec("reactive_power", 3021, 2, True, 0.1, 1, "var", -100_000.0, 100_000.0),
+    _RegisterSpec("ac_output_power", 3023, 2, False, 0.1, 1, "W", 0.0, 100_000.0),
+    _RegisterSpec("grid_frequency", 3025, 1, False, 0.01, 2, "Hz", 45.0, 65.0),
+    _RegisterSpec("ac_voltage", 3026, 1, False, 0.1, 1, "V", 80.0, 300.0),
+    _RegisterSpec("ac_current", 3027, 1, False, 0.1, 1, "A", 0.0, 200.0),
+    _RegisterSpec("ac_voltage_2", 3030, 1, False, 0.1, 1, "V", 80.0, 300.0),
+    _RegisterSpec("ac_current_2", 3031, 1, False, 0.1, 1, "A", 0.0, 200.0),
+    _RegisterSpec("ac_voltage_3", 3034, 1, False, 0.1, 1, "V", 80.0, 300.0),
+    _RegisterSpec("ac_current_3", 3035, 1, False, 0.1, 1, "A", 0.0, 200.0),
+    _RegisterSpec("ac_voltage_rs", 3038, 1, False, 0.1, 1, "V", 80.0, 600.0),
+    _RegisterSpec("ac_voltage_st", 3039, 1, False, 0.1, 1, "V", 80.0, 600.0),
+    _RegisterSpec("ac_voltage_tr", 3040, 1, False, 0.1, 1, "V", 80.0, 600.0),
+    _RegisterSpec("operating_time_total", 3047, 2, False, 0.5, 1, "s", 0.0, 1e10),
+    _RegisterSpec("ac_output_energy_today", 3049, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+    _RegisterSpec("ac_output_energy_total", 3051, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+    _RegisterSpec("pv_energy_total", 3053, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+    _RegisterSpec("energy_to_user_today", 3067, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+    _RegisterSpec("energy_to_user_total", 3069, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+    _RegisterSpec("energy_to_grid_today", 3071, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+    _RegisterSpec("energy_to_grid_total", 3073, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+    _RegisterSpec("load_energy_today", 3075, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+    _RegisterSpec("load_energy_total", 3077, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+    _RegisterSpec("pv_energy_today", 3083, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+    _RegisterSpec("inverter_temperature", 3093, 1, True, 0.1, 1, "°C", -40.0, 120.0),
+    _RegisterSpec("ipm_temperature", 3094, 1, True, 0.1, 1, "°C", -40.0, 120.0),
+    _RegisterSpec("boost_temperature", 3095, 1, True, 0.1, 1, "°C", -40.0, 120.0),
+    _RegisterSpec("dc_bus_voltage_positive", 3098, 1, False, 0.1, 1, "V", 0.0, 1000.0),
+    _RegisterSpec("dc_bus_voltage_negative", 3099, 1, False, 0.1, 1, "V", 0.0, 1000.0),
+]
+for _n in range(1, 9):
+    _base = 3 + 4 * (_n - 1)
+    _ADDITIONAL_REGISTERS.extend(
+        (
+            _RegisterSpec(f"pv{_n}_voltage", _base, 1, False, 0.1, 1, "V", 0.0, 1000.0),
+            _RegisterSpec(f"pv{_n}_current", _base + 1, 1, False, 0.1, 1, "A", 0.0, 100.0),
+            _RegisterSpec(f"pv{_n}_power", _base + 2, 2, False, 0.1, 1, "W", 0.0, 100_000.0),
+        )
+    )
+    _energy_base = 59 + 4 * (_n - 1)
+    _ADDITIONAL_REGISTERS.extend(
+        (
+            _RegisterSpec(f"pv{_n}_energy_today", _energy_base, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+            _RegisterSpec(
+                f"pv{_n}_energy_total", _energy_base + 2, 2, False, 0.1, 1, "kWh", 0.0, 1e8
+            ),
+        )
+    )
+for _n in range(1, 5):
+    _base = 3003 + 4 * (_n - 1)
+    _ADDITIONAL_REGISTERS.extend(
+        (
+            _RegisterSpec(f"pv{_n}_voltage", _base, 1, False, 0.1, 1, "V", 0.0, 1000.0),
+            _RegisterSpec(f"pv{_n}_current", _base + 1, 1, False, 0.1, 1, "A", 0.0, 100.0),
+            _RegisterSpec(f"pv{_n}_power", _base + 2, 2, False, 0.1, 1, "W", 0.0, 100_000.0),
+        )
+    )
+    _energy_today = 3055 + 4 * (_n - 1) if _n <= 3 else 3079
+    _energy_total = 3057 + 4 * (_n - 1) if _n <= 3 else 3081
+    _ADDITIONAL_REGISTERS.extend(
+        (
+            _RegisterSpec(f"pv{_n}_energy_today", _energy_today, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+            _RegisterSpec(f"pv{_n}_energy_total", _energy_total, 2, False, 0.1, 1, "kWh", 0.0, 1e8),
+        )
+    )
+_REGISTERS = (*_REGISTERS, *_ADDITIONAL_REGISTERS)
+
 
 @cache
 def _modbus_table() -> tuple[int, ...]:
@@ -154,8 +243,8 @@ def _carries_serial(body: bytes) -> bool:
 
 
 def _parse_registers(payload: bytes) -> dict[int, int]:
-    """Parse Growatt Modbus Function 04 input register blocks from the post-serial payload."""
-    if len(payload) < 11 or payload[0] != 0x04:
+    """Parse Growatt Modbus Function 03/04 register blocks from the post-serial payload."""
+    if len(payload) < 11 or payload[0] not in (0x03, 0x04):
         return {}
     block_count = int.from_bytes(payload[9:11], "big")
     if not 1 <= block_count <= 16:
@@ -182,7 +271,7 @@ def _parse_registers(payload: bytes) -> dict[int, int]:
 
 
 def _measurements(registers: Mapping[int, int]) -> list[dict[str, object]]:
-    out: list[dict[str, object]] = []
+    out: dict[str, dict[str, object]] = {}
     for spec in _REGISTERS:
         if spec.words == 1:
             if spec.register not in registers:
@@ -198,8 +287,10 @@ def _measurements(registers: Mapping[int, int]) -> list[dict[str, object]]:
                 raw -= 0x100000000
         value: int | float = raw if spec.decimals == 0 else round(raw * spec.scale, spec.decimals)
         if spec.low <= value <= spec.high:
-            out.append({"name": spec.name, "value": value, "unit": spec.unit})
-    return out
+            entry: dict[str, object] = {"name": spec.name, "value": value, "unit": spec.unit}
+            if spec.name not in out or (out[spec.name]["value"] == 0 and value != 0):
+                out[spec.name] = entry
+    return list(out.values())
 
 
 def _decode_message(joined: bytes) -> dict[str, object] | None:
@@ -221,6 +312,7 @@ def _decode_message(joined: bytes) -> dict[str, object] | None:
         "variant": "growatt",
         "sequence": sequence,
         "payload_bytes": message_bytes,
+        "payload_hex": payload.hex(),
     }
     if flags == _MODBUS_FLAGS and (readings := _measurements(_parse_registers(payload))):
         data["measurements"] = readings

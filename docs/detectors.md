@@ -237,7 +237,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| myenergi mains energy link | good | real and synthetic recordings | Independent receiver confirmed length 38 on air. Length 56 tested on invented signals only. | The myenergi link uses binary FSK with an alternating preamble, a fixed sync word, a supported frame length and a valid CRC-16. Only the frame type and plausible mains readings are reported. |
+| myenergi mains energy link | good | real and synthetic recordings | Independent receiver confirmed length 38 on air. Length 56 tested on invented signals only. | The myenergi link uses binary FSK with an alternating preamble, a fixed sync word, lengths 30 through 61 and a valid CRC-16. The frame type and plausible mains readings are reported. |
 
 ## modes
 

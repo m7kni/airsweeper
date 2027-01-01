@@ -153,7 +153,10 @@ def _facts(protocol, raw, stored=None):
             return None
         if protocol != "wize-ld1200" and (
             (data.get("security_mode") and not _default_key(data))
-            or data.get("ci") not in (0x72, 0x73, 0x78, 0x7A, 0x7B)
+            or (
+                data.get("ci") not in (0x72, 0x73, 0x78, 0x79, 0x7A, 0x7B)
+                and not data.get("obfuscation")
+            )
         ):
             return None
         selected = {key: data[key] for key in _METER_FIELDS if key in data}

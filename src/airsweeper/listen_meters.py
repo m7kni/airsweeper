@@ -16,7 +16,7 @@ from scipy import signal
 
 from airsweeper import listen_knx, listen_sun
 from airsweeper.detectors import srd, telemetry
-from airsweeper.framing import crc8
+from airsweeper.framing import crc8, crc16
 from airsweeper.listen_srd import bursts, frames
 
 NAME = "listen_meters"
@@ -98,6 +98,8 @@ _VIF_FB = {
     0x11: ("volume", "m³", 3),
     0x18: ("mass", "t", 2),
     0x19: ("mass", "t", 3),
+    0x1A: ("relative_humidity", "%", -1),
+    0x1B: ("relative_humidity", "%", 0),
     0x21: ("volume", "ft³", -1),
     0x22: ("volume", "US gal", -1),
     0x23: ("volume", "US gal", 0),
@@ -127,16 +129,63 @@ def _extended_unit(vif, ext):
                 "external_temperature",
             )
             return names[(ext - 0x58) // 4], "°F", ext % 4 - 3
+        if 0x70 <= ext <= 0x77:
+            return ("cold_warm_temperature_limit", "°C", ext % 4 - 3)
         return _VIF_FB.get(ext)
     if 0x40 <= ext < 0x50:
         return "voltage", "V", ext % 16 - 9
     if 0x50 <= ext < 0x60:
         return "current", "A", ext % 16 - 12
+    if ext == 0x3A:
+        return "dimensionless", "", 0
     if 0x6C <= ext <= 0x6F:
         return "battery_operating_time", ("h", "d", "month", "year")[ext % 4], 0
     if 0x24 <= ext <= 0x27:
         return "storage_interval", _TIME_UNITS[ext % 4], 0
+    if 0x2C <= ext <= 0x2F:
+        return "duration_since_readout", _TIME_UNITS[ext % 4], 0
     return None
+
+
+_TIME_PER = {
+    0x20: "s",
+    0x21: "min",
+    0x22: "h",
+    0x23: "d",
+    0x24: "week",
+    0x25: "month",
+    0x26: "year",
+}
+
+
+def _apply_vifes(unit, extensions):
+    """Apply standard VIFE modifiers; return (name, unit, exponent, scale) or None."""
+    name, label, exponent = unit
+    scale = 1.0
+    for raw in extensions:
+        code = raw & 0x7F
+        if code in (0x3A, 0x3B, 0x3C, 0x3E, 0x7E):
+            continue
+        if code in _TIME_PER:
+            period = _TIME_PER[code]
+            if name == "volume" and period == "h":
+                name, label = "volume_flow", "m³/h"
+            elif name == "energy" and period == "h":
+                name, label = "power", "W"
+            else:
+                label = f"{label}/{period}"
+            continue
+        if 0x70 <= code <= 0x77:
+            scale *= 10 ** (code - 0x76)
+            continue
+        if code == 0x7D:
+            scale *= 1000.0
+            continue
+        return None
+    return name, label, exponent, scale
+
+
+_COMPACT_FORMATS: dict[tuple[int, int, int, int], list[tuple[bytes, bytes]]] = {}
 
 
 def _unit(vif):
@@ -213,9 +262,96 @@ def _number(code, lvar, data):
     return int.from_bytes(data, "little", signed=True)
 
 
-def records(body):
+def _parse_vif_header(vif_bytes):
+    if not vif_bytes:
+        return None
+    header = vif_bytes[0]
+    vif = header & 0x7F
+    if header == 0x7C:
+        if len(vif_bytes) < 2:
+            return None
+        length = vif_bytes[1]
+        end = 2 + length
+        if end > len(vif_bytes):
+            return None
+        return header, vif, b"", _ascii(vif_bytes[2:end])
+    extensions = vif_bytes[1:]
+    if extensions and extensions[-1] & 0x80:
+        return None
+    return header, vif, extensions, None
+
+
+def _decode_record(dif_bytes, vif_bytes, data, lvar, index):
+    first = dif_bytes[0]
+    code = first & 15
+    parsed = _parse_vif_header(vif_bytes)
+    if parsed is None:
+        return None, None
+    header, vif, extensions, custom_unit = parsed
+    entry = {
+        "dif": dif_bytes.hex(),
+        "vif": vif_bytes.hex(),
+        "data_hex": data.hex(),
+        "function": first >> 4 & 3,
+    }
+    if lvar is not None:
+        entry["lvar"] = lvar
+    storage, tariff, subunit = (first >> 6) & 1, 0, 0
+    for i, dife in enumerate(dif_bytes[1:]):
+        storage |= (dife & 15) << (1 + 4 * i)
+        tariff |= (dife >> 4 & 3) << (2 * i)
+        subunit |= (dife >> 6 & 1) << i
+    if storage:
+        entry["storage"] = storage
+    if tariff:
+        entry["tariff"] = tariff
+    if subunit:
+        entry["subunit"] = subunit
+    if custom_unit is not None:
+        entry["custom_unit"] = custom_unit
+    primary = None
+    remaining = extensions
+    if header in (0xFB, 0xFD) and remaining:
+        primary = remaining[0] & 0x7F
+        remaining = remaining[1:]
+    simple_modifiers = all(ext & 0x7F in (0x3A, 0x3B, 0x3C, 0x3E, 0x7E) for ext in remaining)
+    if simple_modifiers and (
+        (vif == 0x6C and code == 2)
+        or (vif == 0x6D and code == 4)
+        or (header == 0xFD and primary in (0x30, 0x70) and code in (2, 4))
+    ):
+        if decoded := _record_time(data):
+            entry[decoded[0]] = decoded[1]
+        return entry, None
+    if header == 0xFD and lvar is not None and lvar < 0xC0 and primary in _VIF_FD_TEXT:
+        if text := _ascii(data):
+            entry[_VIF_FD_TEXT[primary]] = text
+        return entry, None
+    unit = _unit(vif) if primary is None else _extended_unit(header, primary)
+    if unit is None:
+        return entry, None
+    applied = _apply_vifes(unit, remaining)
+    if applied is None:
+        return entry, None
+    name, label, exponent, scale = applied
+    value = _number(code, lvar, data)
+    if value is None:
+        return entry, None
+    value *= 10**exponent * scale
+    if math.isfinite(value):
+        return entry, {"name": f"{name}_{index}", "unit": label, "value": value}
+    return entry, None
+
+
+def _format_signature(entries):
+    raw = b"".join(dif + vif for dif, vif in entries)
+    return crc16(raw, 0x3D65, 0) ^ 0xFFFF
+
+
+def records(body, *, format_key=None):
     values = []
     readings = []
+    format_entries = []
     pos = 0
     while pos < len(body):
         first = pos
@@ -223,6 +359,17 @@ def records(body):
         pos += 1
         if dif == 47:
             continue
+        if dif == 0x0F:
+            block = body[pos:]
+            values.append(
+                {
+                    "dif": "0f",
+                    "function": dif >> 4 & 3,
+                    "data_hex": block.hex(),
+                    "manufacturer_hex": block.hex(),
+                }
+            )
+            break
         code = dif & 15
         if code == 15:
             break
@@ -232,21 +379,16 @@ def records(body):
             break
         marker = pos
         header = body[pos]
-        vif = header & 0x7F
         pos += 1
-        custom_unit = None
         if header == 0x7C:
             if pos == len(body) or (end := pos + 1 + body[pos]) > len(body):
                 break
-            custom_unit = _ascii(body[pos + 1 : end])
             pos = end
-            extensions = b""
         else:
             while body[pos - 1] & 128 and pos < len(body):
                 pos += 1
-            if body[pos - 1] & 128 or vif == 0x7C:
+            if body[pos - 1] & 128:
                 break
-            extensions = body[marker + 1 : pos]
         vif_end = pos
         n = (0, 1, 2, 3, 4, 4, 6, 8, 0, 1, 2, 3, 4, 0, 6)[code]
         lvar = None
@@ -259,57 +401,159 @@ def records(body):
         if pos + n > len(body):
             break
         data = body[pos : pos + n]
-        entry = {
-            "dif": body[first:marker].hex(),
-            "vif": body[marker:vif_end].hex(),
-            "data_hex": data.hex(),
-            "function": dif >> 4 & 3,
-        }
-        if lvar is not None:
-            entry["lvar"] = lvar
-        storage, tariff, subunit = (dif >> 6) & 1, 0, 0
-        for i, dife in enumerate(body[first + 1 : marker]):
-            storage |= (dife & 15) << (1 + 4 * i)
-            tariff |= (dife >> 4 & 3) << (2 * i)
-            subunit |= (dife >> 6 & 1) << i
-        if storage:
-            entry["storage"] = storage
-        if tariff:
-            entry["tariff"] = tariff
-        if subunit:
-            entry["subunit"] = subunit
-        if custom_unit is not None:
-            entry["custom_unit"] = custom_unit
+        dif_bytes = body[first:marker]
+        vif_bytes = body[marker:vif_end]
+        entry, reading = _decode_record(dif_bytes, vif_bytes, data, lvar, len(values) + 1)
+        if entry is None:
+            break
         values.append(entry)
+        if reading:
+            readings.append(reading)
+        format_entries.append((dif_bytes, vif_bytes))
         pos += n
-        primary = None
-        if header in (0xFB, 0xFD) and extensions:
-            primary = extensions[0] & 0x7F
-            extensions = extensions[1:]
-        # Positive and negative accumulation leave the unit intact. Do not
-        # infer values through other modifiers or vendor-specific extensions.
-        if any(ext & 0x7F not in (0x3B, 0x3C) for ext in extensions):
-            continue
-        if (
-            (vif == 0x6C and code == 2)
-            or (vif == 0x6D and code == 4)
-            or (header == 0xFD and primary in (0x30, 0x70) and code in (2, 4))
-        ):
-            if decoded := _record_time(data):
-                entry[decoded[0]] = decoded[1]
-            continue
-        if header == 0xFD and lvar is not None and lvar < 0xC0 and primary in _VIF_FD_TEXT:
-            if text := _ascii(data):
-                entry[_VIF_FD_TEXT[primary]] = text
-            continue
-        unit = _unit(vif) if primary is None else _extended_unit(header, primary)
-        if unit is None or (value := _number(code, lvar, data)) is None:
-            continue
-        name, label, exponent = unit
-        value *= 10**exponent
-        if math.isfinite(value):
-            readings.append({"name": f"{name}_{len(values)}", "unit": label, "value": value})
+    result = {"records": values, "measurements": readings}
+    if format_entries:
+        signature = _format_signature(format_entries)
+        result["format_signature"] = signature
+        if format_key is not None:
+            _COMPACT_FORMATS[(*format_key, signature)] = format_entries
+    return result
+
+
+def _decode_compact(entries, data, data_crc):
+    pos = 0
+    chunks = []
+    values = []
+    readings = []
+    for index, (dif_bytes, vif_bytes) in enumerate(entries, 1):
+        code = dif_bytes[0] & 15
+        n = (0, 1, 2, 3, 4, 4, 6, 8, 0, 1, 2, 3, 4, 0, 6)[code]
+        lvar = None
+        record_start = pos
+        if code == 13:
+            if pos >= len(data):
+                return None
+            lvar = data[pos]
+            pos += 1
+            n = lvar if lvar < 0xC0 else lvar & 15
+        if pos + n > len(data):
+            return None
+        chunk = data[pos : pos + n]
+        pos += n
+        entry, reading = _decode_record(dif_bytes, vif_bytes, chunk, lvar, index)
+        if entry is None:
+            return None
+        values.append(entry)
+        if reading:
+            readings.append(reading)
+        chunks.append(dif_bytes + vif_bytes + data[record_start:pos])
+    if pos != len(data):
+        return None
+    full = b"".join(chunks)
+    if (crc16(full, 0x3D65, 0) ^ 0xFFFF) != data_crc:
+        return None
     return {"records": values, "measurements": readings}
+
+
+_DIEHL_PRIOS_ALARMS = (
+    (0x008000, "leakage"),
+    (0x002000, "meter_blocked"),
+    (0x800000, "back_flow"),
+    (0x400000, "underflow"),
+    (0x200000, "overflow"),
+    (0x100000, "submarine"),
+    (0x080000, "sensor_fraud"),
+    (0x020000, "mechanical_fraud"),
+    (0x004000, "previous_leakage"),
+    (0x040000, "previous_sensor_fraud"),
+    (0x010000, "previous_mechanical_fraud"),
+)
+
+
+def _diehl_lfsr(data: bytes, key: int) -> bytes:
+    if len(data) < 16:
+        return b""
+    key ^= int.from_bytes(data[2:6], "big")
+    key ^= int.from_bytes(data[6:10], "big")
+    key ^= int.from_bytes(data[10:14], "big")
+    out = bytearray()
+    for byte in data[15:]:
+        for _ in range(8):
+            bit = ((key >> 1) & 1) ^ ((key >> 2) & 1) ^ ((key >> 11) & 1) ^ ((key >> 31) & 1)
+            key = ((key << 1) | bit) & 0xFFFFFFFF
+        out.append(byte ^ (key & 0xFF))
+    return bytes(out)
+
+
+def _diehl_prios(data: bytes):
+    if len(data) < 20:
+        return None
+    for seed in (0x39BC8A10 ^ 0xE66D83F8, 0x51728910 ^ 0xE66D83F8):
+        decoded = _diehl_lfsr(data, seed)
+        if len(decoded) >= 5 and decoded[0] == 0x4B:
+            break
+    else:
+        return None
+    combined = data[11:15] + decoded
+    status = int.from_bytes(combined[0:3], "little")
+    volume = int.from_bytes(combined[5:9], "little") / 1000
+    history = int.from_bytes(combined[9:13], "little") / 1000 if len(combined) >= 13 else None
+    target_date = None
+    if len(combined) >= 15 and (parsed := _record_time(combined[13:15])):
+        target_date = parsed[1]
+    battery = ((status >> 8) & 0x1F) * 0.5
+    transmit_period = 1 << ((status & 0x0F) + 2)
+    alarms = [name for bit, name in _DIEHL_PRIOS_ALARMS if status & bit]
+    measurements = [
+        {"name": "volume_total", "unit": "m³", "value": volume},
+        {"name": "battery_years", "unit": "y", "value": battery},
+        {"name": "alarm_status", "unit": "flags", "value": status},
+    ]
+    if history is not None:
+        measurements.append({"name": "volume_history", "unit": "m³", "value": history})
+    record_values = [
+        {
+            "dif": "03",
+            "vif": "6c",
+            "data_hex": combined[0:3].hex(),
+            "function": 0,
+            "alarms": alarms,
+            "transmit_period_s": transmit_period,
+            "battery_years": battery,
+        },
+        {"dif": "04", "vif": "13", "data_hex": combined[5:9].hex(), "function": 0},
+    ]
+    if history is not None:
+        record_values.append(
+            {
+                "dif": "44",
+                "vif": "13",
+                "data_hex": combined[9:13].hex(),
+                "function": 0,
+                "storage": 1,
+            }
+        )
+    if target_date is not None:
+        record_values.append(
+            {
+                "dif": "02",
+                "vif": "6c",
+                "data_hex": combined[13:15].hex(),
+                "function": 0,
+                "date": target_date,
+            }
+        )
+    return {
+        "obfuscated": True,
+        "obfuscation": "diehl-prios-lfsr",
+        "key_source": "default",
+        "encrypted": False,
+        "certainty": "measured",
+        "alarms": alarms,
+        "decoded_hex": combined.hex(),
+        "records": record_values,
+        "measurements": measurements,
+    }
 
 
 def meter(b, layout, *, mode="wmbus"):
@@ -357,60 +601,135 @@ def meter(b, layout, *, mode="wmbus"):
     _labels(result, maker, b[9])
     body = data[10:]
     if body:
-        ci = result["ci"] = body[0]
-        if mode == "mbus-n-b" and ci in (0x20, 0xB4):
-            # Only the checked format B installation exchanges are identifiable
-            # here. In particular, C=0x44/CI=0x20 is ambiguous with PRIOS.
+        outer_ci = body[0]
+        result["ci"] = outer_ci
+        if mode == "mbus-n-b" and outer_ci in (0x20, 0xB4):
             if layout == "B" and "manufacturer_code" in result:
-                wize = _wize_l6_l7(b[1], body, allow_data=False)
+                wize = _wize_l6_l7(b[1], body, allow_data=True)
                 if wize:
                     result.update(wize)
                     if not result.get("protected"):
                         result.update(body_hex=body[1:].hex(), frame_hex=b.hex())
                     return result
+            if prios := _diehl_prios(data):
+                result.update(prios)
+                result.update(body_hex=body[1:].hex(), frame_hex=b.hex())
+                return result
             result.update(protected=True, type="link header only")
             return result
-        if ci in srd.MBUS_PROTECTED_CI or ci == 0x86:
+        if outer_ci in (0x8C, 0x8D, 0x8E, 0x8F):
+            unwrapped = srd.mbus_ell(body)
+            if unwrapped is None:
+                result.update(protected=True, type="link header only")
+                return result
+            inner, meta = unwrapped
+            result["link_ci"] = outer_ci
+            extended = {
+                key: value
+                for key, value in meta.items()
+                if key not in ("link_ci", "protected", "encrypted", "type")
+            }
+            if extended:
+                result["extended_link"] = extended
+            if meta.get("protected"):
+                result.update({key: value for key, value in meta.items() if key != "link_ci"})
+                return result
+            if not inner:
+                result.update(protected=True, type="link header only")
+                return result
+            body = inner
+            result["ci"] = body[0]
+        ci = body[0]
+        if ci in range(0xA0, 0xA8) or (ci == 0x20 and mode != "mbus-n-b"):
+            if prios := _diehl_prios(data):
+                result.update(prios)
+                result.update(body_hex=body[1:].hex(), frame_hex=b.hex())
+                return result
+            result.update(protected=True, type="link and manufacturer header only")
+            return result
+        if ci in (0x86, 0x90):
             result.update(protected=True, type="link header only")
-            # Only the documented outer ELL control/access bytes. Do not
-            # follow the payload or try to decide whether it can be opened.
-            if len(body) >= {0x8C: 3, 0x8D: 9, 0x8E: 11}.get(ci, 256):
+            if ci == 0x90 and len(body) >= 3:
                 result["extended_link"] = {"control": body[1], "access": body[2]}
             return result
         if ci in (0x72, 0x73, 0x7A, 0x7B):
-            at = 9 if ci in (0x72, 0x73) else 1
-            if len(body) < at + 4:
-                return None
-            result.update(
-                access=body[at],
-                status=body[at + 1],
-                configuration=int.from_bytes(body[at + 2 : at + 4], "little"),
-                security_mode=body[at + 3] & 31,
-            )
-            if at == 9:
-                result.update(
-                    device=body[1:5][::-1].hex(),
-                    device_manufacturer=int.from_bytes(body[5:7], "little"),
-                    device_version=body[7],
-                    device_medium=body[8],
-                )
-                _labels(result, result["device_manufacturer"], body[8], "device_")
-            if result["security_mode"]:
-                result["type"] = "link and transport header only"
+            header = srd.mbus_tpl(data, body)
+            if header is None:
+                result.update(protected=True, type="link header only")
                 return result
-            body = body[at + 4 :]
-        else:
-            body = body[1:]
+            for key in ("access", "status", "configuration", "security_mode"):
+                result[key] = header[key]
+            if "device" in header:
+                result.update(
+                    device=header["device"],
+                    device_manufacturer=header["device_manufacturer"],
+                    device_version=header["device_version"],
+                    device_medium=header["device_medium"],
+                )
+                _labels(result, header["device_manufacturer"], header["device_medium"], "device_")
+            content = header["content"]
+            security_mode = header["security_mode"]
+            if security_mode:
+                if security_mode == 5:
+                    decrypted = srd.mbus_default_decrypt(content, header["iv"], header["blocks"])
+                    if decrypted:
+                        plain, _key_name = decrypted
+                        result["key_source"] = "default"
+                        content = plain[2:] if plain[:2] == b"\x2f\x2f" else plain
+                    elif content[:2] == b"\x2f\x2f":
+                        content = content[2:]
+                    else:
+                        result.update(
+                            protected=True,
+                            encrypted=True,
+                            type="link and transport header only",
+                        )
+                        return result
+                else:
+                    result.update(
+                        protected=True,
+                        encrypted=True,
+                        type="link and transport header only",
+                    )
+                    return result
+            format_key = (
+                header.get("device_manufacturer", maker),
+                header.get("device_version", b[8]),
+                header.get("device_medium", b[9]),
+            )
+            result["body_hex"] = content.hex()
+            if ci in (0x72, 0x7A):
+                result.update(records(content, format_key=format_key))
+            else:
+                if len(content) >= 4:
+                    signature = int.from_bytes(content[:2], "little")
+                    data_crc = int.from_bytes(content[2:4], "little")
+                    result["compact"] = {"format_signature": signature, "data_crc": data_crc}
+                    entries = _COMPACT_FORMATS.get((*format_key, signature))
+                    if entries and (decoded := _decode_compact(entries, content[4:], data_crc)):
+                        result.update(decoded)
+            result["frame_hex"] = b.hex()
+            return result
+        if ci == 0x78:
+            content = body[1:]
+            result["body_hex"] = content.hex()
+            result.update(records(content, format_key=(maker, b[8], b[9])))
+            result["frame_hex"] = b.hex()
+            return result
+        if ci == 0x79:
+            content = body[1:]
+            result["body_hex"] = content.hex()
+            if len(content) >= 4:
+                signature = int.from_bytes(content[:2], "little")
+                data_crc = int.from_bytes(content[2:4], "little")
+                result["compact"] = {"format_signature": signature, "data_crc": data_crc}
+                entries = _COMPACT_FORMATS.get((maker, b[8], b[9], signature))
+                if entries and (decoded := _decode_compact(entries, content[4:], data_crc)):
+                    result.update(decoded)
+            result["frame_hex"] = b.hex()
+            return result
+        body = body[1:]
         result["body_hex"] = body.hex()
-        if ci in (0x72, 0x7A, 0x78):
-            result.update(records(body))
-        elif ci in (0x73, 0x7B) and len(body) >= 4:
-            # A compact telegram carries values, not DIF/VIF descriptors.
-            # Without the matching format record it cannot establish readings.
-            result["compact"] = {
-                "format_signature": int.from_bytes(body[:2], "little"),
-                "data_crc": int.from_bytes(body[2:4], "little"),
-            }
     result["frame_hex"] = b.hex()
     return result
 

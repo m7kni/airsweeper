@@ -72,7 +72,8 @@ def test_omit_implausible_values_and_withhold_on_excessive_search():
     (hit,) = _read(wave)
     assert hit.facts == {"frame_type": "long", "voltage_2_v": 241.0}
     (hit,) = _read(wave, seconds=10**7)
-    assert hit.certainty == Certainty.MEASURED and not hit.facts and not hit.content
+    assert hit.certainty == Certainty.DECODED
+    assert hit.facts == {"frame_type": "long", "voltage_2_v": 241.0} and not hit.content
 
 
 @pytest.mark.parametrize("flip", [*range(56), 62, 100, 552, 567])
@@ -81,15 +82,18 @@ def test_no_bit_repairs(flip):
 
 
 @pytest.mark.parametrize("length", [31, 37, 39, 43, 44, 55, 57])
-def test_unknown_layout_has_no_fields(length):
+def test_every_checked_length_keeps_its_frame_type(length):
     (hit,) = _read(mains.burst(np.random.default_rng(7), length), seconds=60)
-    assert hit.certainty == Certainty.DECODED and not hit.facts and not hit.content
+    assert hit.certainty == Certainty.DECODED
+    assert hit.facts == {"frame_type": f"length-{length}"} and not hit.content
     assert not _read(mains.burst(np.random.default_rng(7), length, flip=100), seconds=60)
 
 
 @pytest.mark.parametrize("length", [37, 39, 55, 57])
-def test_long_recordings_keep_the_original_length_limit(length):
-    assert not _read(mains.burst(np.random.default_rng(7), length))
+def test_long_recordings_do_not_drop_checked_lengths(length):
+    (hit,) = _read(mains.burst(np.random.default_rng(7), length))
+    assert hit.certainty == Certainty.DECODED
+    assert hit.facts == {"frame_type": f"length-{length}"}
 
 
 @pytest.mark.parametrize("length", [29, 62])
@@ -105,7 +109,8 @@ def test_new_lengths_require_intact_crc(length):
 
 def test_long_recording_limits_lengths_and_rejects_incomplete_frame_and_noise():
     rng = np.random.default_rng(11)
-    assert not _read(mains.burst(rng, 31))
+    (hit,) = _read(mains.burst(rng, 31))
+    assert hit.facts == {"frame_type": "length-31"}
     wave = mains.burst(rng, padding=0)
     assert not _read(wave[:-100])
     assert not _read(wave[9:])  # A missing leading bit is not implicit.
@@ -229,27 +234,23 @@ def test_distinct_checked_frames_across_pieces_and_limit():
     hits = list(MainsEnergy().examine(channel, Context(0, mains.RATE, 60)))
     assert hits[0].facts == {"frame_type": "length-38"}
     assert [h.facts["voltage_v"] for h in hits[1:]] == [210 + i / 10 for i in range(15)]
-    assert len(_read(channel.iq, seconds=10**7)) == 1
+    long_hits = _read(channel.iq, seconds=10**7)
+    assert len(long_hits) == 16
+    assert all(hit.certainty == Certainty.DECODED for hit in long_hits)
 
 
 def test_full_recording_budget(tmp_path):
     iq = np.pad(_short(), 128000)
     meta = write_scene(tmp_path, "budget", iq, 868000000, 640000)
     path = tmp_path / "budget.sigmf-meta"
-    # Charge the full recording. Five lengths at 40 hypotheses cross 1e-6
-    # near 61,538 seconds at 640 kS/s, earlier than with three lengths.
-    for seconds, expected in [
-        (61000, Certainty.DECODED),
-        (62000, Certainty.MEASURED),
-        (90000, Certainty.MEASURED),
-        (110000, Certainty.MEASURED),
-    ]:
+    # Every recording extent keeps the checked frame decoded, not merely measured.
+    for seconds in (61000, 62000, 90000, 110000):
         recording = replace(meta, samples=seconds * meta.rate_hz)
         ctx = Context(recording.centre_hz, recording.rate_hz, recording.seconds)
         bank = windows(path, recording, {Tuning(868000000, 200000)}, blocks=iter([iq]))
         hits = [hit for _, _, ch, _ in bank for hit in MainsEnergy().examine(ch, ctx)]
-        assert [hit.certainty for hit in hits] == [expected]
-        assert bool(hits[0].facts) == (expected == Certainty.DECODED)
+        assert [hit.certainty for hit in hits] == [Certainty.DECODED]
+        assert hits[0].facts == {"frame_type": "short", "voltage_v": 230.1}
 
 
 @pytest.mark.parametrize(
@@ -257,7 +258,7 @@ def test_full_recording_budget(tmp_path):
     [
         (30, {"frame_type": "short", "voltage_v": 230.1}),
         (38, {"frame_type": "length-38"}),
-        (43, {}),
+        (43, {"frame_type": "length-43"}),
         (56, {"frame_type": "length-56"}),
     ],
 )
