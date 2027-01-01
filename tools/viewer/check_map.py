@@ -15,6 +15,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from airsweeper import listen_search, listen_store
 from tests.viewer import data
+from tests.viewer.data import position_attribution as owners
 from tests.viewer.data import positions as made
 from tools.viewer import check_shortcuts
 from tools.viewer.check_player import until
@@ -66,6 +67,7 @@ def viewer_settings(folder: Path, pg) -> str:
 def _start(page: Page, viewer: Viewer) -> Locator:
     with TemporaryDirectory() as folder:
         made.load(viewer.pg, Path(folder))
+        owners.load(viewer.pg, Path(folder))
         viewer.pg.execute(
             "UPDATE radio.position SET course_deg=90, speed_kmh=300 WHERE course_deg=0"
         )
@@ -577,6 +579,31 @@ def check(page: Page, viewer: Viewer) -> None:
     station.select_option(f"dmr-radio::{made.A}")
     expect(lines).to_have_count(119)
     _crowded(page, viewer, lambda node: node.click(), False)
+    _attribution(page, viewer, lambda node: node.click())
+
+
+def _attribution(page: Page, viewer: Viewer, activate) -> None:
+    query = urlencode({"receiver": owners.RECEIVER, "from": owners.START.isoformat()})
+    page.goto(viewer.url + "#/map?" + query)
+    grid = page.get_by_role("region", name=re.compile("^Position grid"))
+    lines = grid.locator("svg line")
+    expect(lines).to_have_count(2)
+    assert (
+        lines.evaluate_all("nodes => new Set(nodes.map(n => getComputedStyle(n).stroke)).size") == 2
+    )
+    for label in (owners.HANDSET, owners.FUSION):
+        expect(grid.get_by_role("button", name=re.compile(f"^Open point: {label}"))).to_have_count(
+            2
+        )
+    handset = grid.get_by_role("button", name=re.compile(f"^Open point: {owners.HANDSET}"))
+    expect(handset.last).to_have_attribute(
+        "data-tip", re.compile(r"Vertical speed -1\.5 m/s.*Height accuracy 4 m")
+    )
+    activate(page.get_by_role("link", name="List", exact=True))
+    table = page.get_by_role("table", name="Position reports")
+    expect(table.get_by_role("cell", name="-1.5 m/s", exact=True)).to_be_visible()
+    expect(table.get_by_role("cell", name="4 m", exact=True)).to_be_visible()
+    expect(table.get_by_role("cell", name="0 m/s", exact=True)).to_be_visible()
 
 
 def _tile_reads(page: Page) -> None:
@@ -656,3 +683,4 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     _crowded(page, viewer, enter, True)
     expect(page.get_by_role("status").filter(has_text="Cannot read the local map")).to_be_visible()
     _tile_reads(page)
+    _attribution(page, viewer, enter)

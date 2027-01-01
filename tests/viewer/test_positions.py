@@ -14,6 +14,7 @@ from starlette.testclient import TestClient
 
 from airsweeper.viewer import content
 from airsweeper.viewer.query import Filter, match, walk
+from tests.viewer.data import position_attribution as owners
 from tests.viewer.data import positions as made
 from tests.viewer.test_edits import World, world
 from tests.viewer.test_refresh import load
@@ -178,6 +179,33 @@ def test_one_report_at_several_tunings_is_one_point(world: World) -> None:
     # A filter for one tuning still finds it.
     given = {"frequencies": [{"low": twice.centre + 1170, "high": twice.centre + 1190}]}
     assert len(_get(client, "positions", filter=json.dumps(given))["points"]) == 1
+
+
+def test_position_attribution_and_lrrp_telemetry(world: World) -> None:
+    rec = owners.recording()
+    other_radio = {**owners.DMR, "value": "EX-Other-Radio"}
+    owners.lrrp(rec, 30, [owners.IP, owners.DMR, other_radio], vertical_speed_ms=True)
+    owners.lrrp(rec, 40, [owners.IP], vertical_speed_ms="fast", altitude_accuracy_m=-5)
+    owners.lrrp(rec, 50, [{**owners.DMR, "role": "receiver"}])
+    load(world, rec)
+    client = world.browser()
+    dmr = _get(client, "positions", q="type:dmr-lrrp")["points"]
+    destination, ip, ambiguous, later, earlier = dmr
+    assert earlier["station"] and earlier["station"]["value"] == owners.HANDSET, (
+        "LRRP radio sender was not attributed over transport IP"
+    )
+    assert later["station"] == earlier["station"] and later["previous"] == _pair(earlier)
+    assert ip["station"]["scheme"] == "ip" and ip["previous"] is None
+    assert ambiguous["station"] is None and destination["station"] is None
+    assert earlier["vertical_speed_ms"] == -1.5 and earlier["altitude_accuracy_m"] == 4
+    assert later["vertical_speed_ms"] == 0 and later["altitude_accuracy_m"] == 0
+    assert "vertical_speed_ms" not in ip and "altitude_accuracy_m" not in ip
+    assert "vertical_speed_ms" not in ambiguous
+
+    later, earlier = _get(client, "positions", q="type:ysf")["points"]
+    assert earlier["station"] and earlier["station"]["value"] == owners.FUSION
+    assert earlier["station"]["scheme"] == "callsign"
+    assert later["station"] == earlier["station"] and later["previous"] == _pair(earlier)
 
 
 def test_position_downloads(world: World) -> None:
