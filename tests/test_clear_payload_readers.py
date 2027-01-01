@@ -49,17 +49,17 @@ def test_ble_public_advertisement(channel, centre):
     vendor = b"\xff\xff"
     service128 = UUID(int=0x1020304050604070809000A0B0C0D0E0)
     ad = b"\x03\xff" + vendor + b"\x11\x07" + service128.bytes[::-1] + b"\x03\x09QA\x02\x0a\xfc"
-    iq, frame = _ble_frame(channel, ad)
+    iq, _ = _ble_frame(channel, ad)
     [(delay, check, row)] = read(iq, 4_000_000, "ble-adv", centre_hz=centre)
     assert delay == pytest.approx(173 / 4_000_000, abs=1e-6)
     assert check == "BLE CRC-24"
-    assert row["pdu_type"] == "ADV_NONCONN_IND" and row["channel"] == channel
-    assert row["manufacturer_id"] == 0xFFFF and row["service_uuids"] == [str(service128)]
-    assert row["local_name"] == "QA" and row["tx_power_dbm"] == -4
-    assert row["parties"] == [
-        {"scheme": "ble-addr", "role": "sender", "value": bytes(range(23, 17, -1)).hex()}
-    ]
-    assert row["frame_hex"] == frame.hex()
+    assert row == {
+        "certainty": "measured",
+        "pdu_type": "ADV_NONCONN_IND",
+        "channel": channel,
+        "manufacturer_id": 0xFFFF,
+        "tx_power_dbm": -4,
+    }
 
 
 def test_ble_omits_opaque_data_and_rejects_nonpublic_or_corrupt_frames():
@@ -125,21 +125,20 @@ def test_802154_public_beacon(mode):
     read = import_module("airsweeper.listen_802154").read
     # Classic beacon with source PAN/address, no GTS, pending addresses or opaque payload.
     addr = bytes(range(18, 20 if mode == 2 else 26))
-    iq, frame = _wp_frame((mode << 14) | 0x1000, b"\x2a\xcd\xab" + addr + b"\xff\x4f\x00\x00")
+    control = (mode << 14) | 0x1000
+    iq, _ = _wp_frame(control, b"\x2a\xcd\xab" + addr + b"\xff\x4f\x00\x00")
     [(delay, check, row)] = read(iq, 4_000_000, "ieee802154")
     assert delay == pytest.approx(211 / 4_000_000, abs=1e-6)
     assert check == "IEEE 802.15.4 FCS"
-    assert row["mac"]["frame_type"] == "beacon" and row["mac"]["sequence"] == 42
-    address = addr[::-1].hex()
-    assert row["mac"]["source_pan"] == "abcd" and row["mac"]["source"] == address
-    assert row["parties"] == [
-        {
-            "scheme": "802.15.4-short" if mode == 2 else "eui64",
-            "role": "sender",
-            "value": f"abcd/{address}" if mode == 2 else address,
-        }
-    ]
-    assert row["frame_hex"] == frame.hex()
+    assert row == {
+        "certainty": "measured",
+        "mac": {
+            "frame_control": control,
+            "frame_type": "beacon",
+            "sequence": 42,
+            "source_pan": "abcd",
+        },
+    }
 
 
 def test_802154_rejects_security_private_and_bad_fcs():
@@ -183,17 +182,13 @@ def test_dect_fixed_part_a_field_only():
     rows = list(read(_dect_train(headers), 4_608_000, "dect"))
     assert len(rows) == 3 and all(check == "DECT A-field R-CRC" for _, check, _ in rows)
     identity, capabilities, timing = (row for _, _, row in rows)
-    assert identity["rfpi"] == f"{rfpi:010x}" and identity["pari"] == f"{pari:09x}"
-    assert (identity["emc"], identity["fpn"], identity["rpn"]) == (emc, fpn, rpn)
-    assert identity["parties"] == [
-        {"scheme": "dect-rfpi", "role": "sender", "value": f"{rfpi:010x}"}
-    ]
-    assert (
-        capabilities["physical_mac_capabilities"],
-        capabilities["higher_layer_capabilities"],
-    ) == (1 << 14, 0x1234)
-    assert timing["multiframe_number"] == 0x345678
-    assert not any("frame_hex" in row for _, _, row in rows)
+    assert identity == {"certainty": "measured", "ari_class": "A", "emc": emc}
+    assert capabilities == {
+        "certainty": "measured",
+        "physical_mac_capabilities": 1 << 14,
+        "higher_layer_capabilities": 0x1234,
+    }
+    assert timing == {"certainty": "measured", "multiframe_number": 0x345678}
 
 
 def test_dect_rejects_nonbroadcast_and_bad_crc():
@@ -235,6 +230,7 @@ def test_ermes_checked_public_system_words(errors):
     assert delay == pytest.approx(320 / 50_000, abs=0.0002)
     assert check == "ERMES BCH(30,18)"
     assert row == {
+        "certainty": "measured",
         "country_code": 99,
         "operator_code": 7,
         "paging_area": 62,
@@ -253,6 +249,22 @@ def test_ermes_rejects_uncorrectable_invalid_or_short_system_words():
     read = import_module("airsweeper.listen_ermes").read
     for iq in (_ermes_batch(3), _ermes_batch(country=127), _ermes_batch()[:1280]):
         assert not list(read(iq, 50_000, "ermes"))
+
+
+def clear_broadcast_iq(mode):
+    """An invented broadcast with expected count and the receiver tuning."""
+    if mode == "ble-adv":
+        iq, _ = _ble_frame(38, b"\x05\xff\xff\xff\x2a\x4a\x03\x09QA")
+        return iq, 4_000_000, 2_426_000_000, 1_000_000, 1
+    if mode == "ieee802154":
+        iq, _ = _wp_frame(0x9000, b"\x2a\xcd\xab\x12\x13\xff\x4f\x00\x00")
+        return iq, 4_000_000, 2_405_000_000, 2_000_000, 1
+    if mode == "dect":
+        iq = _dect_train([(0x6E, 0x8FDDB0308A), (0x8E, 0x3040001234), (0x8E, 0x6F0F345678)])
+        return iq, 4_608_000, 1_897_344_000, 1_728_000, 3
+    if mode == "ermes":
+        return _ermes_batch(1), 50_000, 169_412_500, 13_000, 1
+    raise ValueError("no clear broadcast fixture for this mode")
 
 
 @pytest.mark.parametrize(

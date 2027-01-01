@@ -1,13 +1,13 @@
 """Classic DECT P00 fixed-part broadcast A-fields only.
 
 ETSI EN 300 175-3 clauses 6.2.5, 7.1 and 7.2 specify R-CRC, NT and QT;
-EN 300 175-6 clause 5 specifies the RFPI. No paging, bearer data or B-field.
+EN 300 175-6 clause 5 specifies the RFPI. No RFPI export, paging or B-field.
 """
 
 import numpy as np
 
 from airsweeper.channel import _to_rate
-from airsweeper.detectors.dect import PACKET, RATE, SPS, SYNC, _train
+from airsweeper.detectors.dect import FRAME, PACKET, RATE, SPS, SYNC, _train
 from airsweeper.framing import crc_check
 
 NAME = "dect"
@@ -19,24 +19,12 @@ def _identity(tail: int) -> dict | None:
     arc = (tail >> 36) & 7
     if arc > 3:  # Class E covers portable-to-portable calls, not fixed parts.
         return None
-    rpn_bits = 8 if arc else 3
-    pari = (tail & ((1 << 39) - 1)) >> rpn_bits
-    rfpi = f"{tail:010x}"
-    row = {
-        "rfpi": rfpi,
-        "pari": f"{pari:08x}" if arc else f"{pari:09x}",
-        "ari_class": "ABCD"[arc],
-        "rpn": tail & ((1 << rpn_bits) - 1),
-        "parties": [{"scheme": "dect-rfpi", "role": "sender", "value": rfpi}],
-    }
+    row = {"ari_class": "ABCD"[arc]}
     if not arc:
-        emc, fpn = pari >> 17, pari & 0x1FFFF
+        emc, fpn = (tail >> 20) & 0xFFFF, (tail >> 3) & 0x1FFFF
         if not emc or not fpn:
             return None
-        row.update(emc=emc, fpn=fpn)
-    elif arc == 3:
-        row["fpn"] = pari & 0xFF
-    # Classes B/C combine FPN and FPS with no fixed boundary between them.
+        row["emc"] = emc
     return row
 
 
@@ -59,14 +47,29 @@ def _broadcast(raw: bytes) -> dict | None:
     return None
 
 
+def _starts(x):
+    # The detector finds the first train in a cut. Look for later trains and
+    # keep two extra frames either side of each owned interval to prove cadence.
+    step = 10 * FRAME
+    pad = 2 * FRAME + 5 * PACKET
+    for owned in range(0, len(x), step):
+        left = max(0, owned - pad)
+        stop = min(len(x), owned + step + pad)
+        while stop - left >= 2 * FRAME + PACKET:
+            starts, _ = _train(x[left:stop])
+            if not starts:
+                break
+            yield from (left + at for at in starts if owned <= left + at < owned + step)
+            left += starts[-1] + PACKET
+
+
 def read(iq, rate, mode):
-    """Read public fixed-part identities, capabilities or multiframe numbering."""
+    """Read public fixed-part class, capabilities or multiframe numbering."""
     if mode not in MODES or rate < 2_304_000:
         raise ValueError("expected classic DECT at 2.304 MS/s or more")
     x = _to_rate(np.asarray(iq, dtype=np.complex64), rate, RATE)
-    starts, _ = _train(x)
     prefix = len(SYNC)
-    for start in starts:
+    for start in _starts(x):
         index = start + SPS * np.arange(prefix + 8)
         phase = np.angle(x[index + SPS - 1] * x[index].conj())
         bias = phase[:prefix].mean()
@@ -81,4 +84,4 @@ def read(iq, rate, mode):
         raw = head + np.packbits(tail).tobytes()
         row = _broadcast(raw)
         if row is not None:
-            yield start / RATE, "DECT A-field R-CRC", row
+            yield start / RATE, "DECT A-field R-CRC", {"certainty": "measured", **row}

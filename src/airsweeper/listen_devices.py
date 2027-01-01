@@ -2,6 +2,7 @@
 
 from collections import Counter
 from importlib import import_module
+from typing import Any
 
 from airsweeper.listen_readers import OFFLINE_PICTURE_READERS, PACKET_READERS
 from airsweeper.packet_protocols import registration
@@ -147,13 +148,14 @@ def packets(iq, rate, mode, **context):
     elif family in _SIGNALLING:
         options = {}
     else:
-        yield from _windows(iq, rate, mode, family, module)
+        centre_hz = context.get("hz") if mode == "ble-adv" else None
+        yield from _windows(iq, rate, mode, family, module, centre_hz=centre_hz)
         return
     for delay, check, data in module.read(iq, rate, mode, **options):
         yield delay, check, data, module.NAME, module.VERSION
 
 
-def _windows(iq, rate, mode, family, module, *, counts=None, soft=None):
+def _windows(iq, rate, mode, family, module, *, counts=None, soft=None, centre_hz=None):
     # Bound working memory on long captures. Assign a frame to the window
     # containing its onset, including when it ends in the next window.
     step = rate * (8 if family in PACKET_LOOKAHEAD else 1)
@@ -175,7 +177,11 @@ def _windows(iq, rate, mode, family, module, *, counts=None, soft=None):
             rows, (passed, failed) = module.read_counted(part, rate, mode, owned=owned)
             counts.update(passed=passed, failed=failed)
         else:
-            options = {"owned": (pos - start, pos + step - start)} if family == "mesh" else {}
+            options: dict[str, Any] = {}
+            if family == "mesh":
+                options["owned"] = (pos - start, pos + step - start)
+            if mode == "ble-adv":
+                options["centre_hz"] = centre_hz
             if soft is not None:
                 options["soft"] = soft
             rows = module.read(part, rate, mode, **options)

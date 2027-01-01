@@ -1,7 +1,7 @@
 """IEEE 802.15.4-2006 2450 MHz O-QPSK (clauses 6.5 and 7.2).
 
 Only classic clear beacons with no pending addresses, GTS descriptors or
-opaque payload are exported. This is not a data or security-layer reader.
+opaque payload are accepted. Do not export source addresses or raw frames.
 """
 
 import numpy as np
@@ -9,7 +9,6 @@ import numpy as np
 from airsweeper.channel import _to_rate
 from airsweeper.detectors.ieee802154 import HEADER, RATE, SYMBOL, _headers, _turns
 from airsweeper.framing import reflected_crc
-from airsweeper.listen_sun import header
 
 NAME = "ieee802154"
 VERSION = 1
@@ -67,11 +66,15 @@ def _frame(iq, at):
     frame = prefix[1:] + suffix
     if reflected_crc(frame, 0x8408) != 0:
         return None
-    row = header(frame)
-    if not row:
-        return None
-    row["frame_hex"] = frame.hex()
-    return row
+    return {
+        "certainty": "measured",
+        "mac": {
+            "frame_control": control,
+            "frame_type": "beacon",
+            "sequence": suffix[0],
+            "source_pan": suffix[1:3][::-1].hex(),
+        },
+    }
 
 
 def read(iq, rate, mode):

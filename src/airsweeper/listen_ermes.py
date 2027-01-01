@@ -67,6 +67,7 @@ def _system(words) -> dict | None:
     if country > 99 or cycle >= 60 or subsequence >= 5 or kind > 12:
         return None
     row = {
+        "certainty": "measured",
         "country_code": country,
         "operator_code": (si >> 26) & 7,
         "paging_area": (si >> 20) & 63,

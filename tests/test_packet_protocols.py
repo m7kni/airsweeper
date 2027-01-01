@@ -56,7 +56,7 @@ def test_clear_broadcast_registration(capsys):
         assert decode.reader_minimum_rate(name, rate) == rate
         assert readers.BY_TYPE[mode] == (name,)
         assert decode.reader_version(name) == listen_readers.reader(mode).VERSION
-        assert telemetry._decoder(mode, telemetry._DECODERS) == mode
+        assert mode in registration().decoder_labels
         assert field in fields.NAMED[mode] and field in fields.KNOWN
         assert mode in devices._PACKET_TYPES
 

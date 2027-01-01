@@ -2,15 +2,14 @@
 
 Sections 2.1, 2.3, 3.1 and 3.2 specify PHY, PDU, CRC and whitening; the
 Core Supplement Part A specifies AD elements. No connection or auxiliary PDU
-is read. Unknown or opaque AD data never appears in a returned raw frame.
+is read. Do not export advertiser addresses, names, bytes or opaque AD data.
 """
 
-from uuid import UUID
-
 import numpy as np
+from scipy import ndimage
 
 from airsweeper.channel import _to_rate
-from airsweeper.detectors.ble_adv import _CHANNELS, _PREFIX, _RATE, _bursts
+from airsweeper.detectors.ble_adv import _CHANNELS, _PREFIX, _RATE, _matches
 
 NAME = "ble-adv"
 VERSION = 1
@@ -48,18 +47,10 @@ def _packet(bits, channel):
 
 
 def _advertisement(pdu, raw, channel) -> dict | None:
-    address = raw[2:8][::-1].hex()
-    row = {
-        "channel": channel,
-        "pdu_type": pdu,
-        "adva": address,
-        "address_type": "random" if raw[0] & 0x40 else "public",
-        "parties": [{"scheme": "ble-addr", "role": "sender", "value": address}],
-    }
+    row = {"certainty": "measured", "channel": channel, "pdu_type": pdu}
     data = raw[8:-3]
     pos = 0
     uuids: list[str] = []
-    public = True
     while pos < len(data):
         length = data[pos]
         end = pos + 1 + length
@@ -77,30 +68,33 @@ def _advertisement(pdu, raw, channel) -> dict | None:
             width = _UUID_WIDTHS[kind]
             if len(body) % width:
                 return None
-            for at in range(0, len(body), width):
-                little = body[at : at + width][::-1]
-                uuids.append(str(UUID(bytes=little)) if width == 16 else little.hex())
-        elif kind in (8, 9):
-            try:
-                name = body.decode("utf-8")
-            except UnicodeDecodeError:
-                return None
-            if kind == 9 or "local_name" not in row:
-                row["local_name"] = name
+            # Assigned service identifiers only, not arbitrary 128-bit vendor labels.
+            if width != 16:
+                for at in range(0, len(body), width):
+                    uuids.append(body[at : at + width][::-1].hex())
         elif kind == 0x0A and len(body) == 1:
             row["tx_power_dbm"] = int.from_bytes(body, signed=True)
-        elif kind == 1 and len(body) == 1:
-            pass  # GAP Flags
         elif kind == 0xFF and len(body) >= 2:
             row.setdefault("manufacturer_id", int.from_bytes(body[:2], "little"))
-            public &= len(body) == 2
-        else:
-            public = False
     if uuids:
         row["service_uuids"] = list(dict.fromkeys(uuids))
-    if public:
-        row["frame_hex"] = raw.hex()
     return row
+
+
+def _edges(iq):
+    block = 16  # 8 microseconds at the detector rate
+    power = (np.abs(iq[: len(iq) // block * block]) ** 2).reshape(-1, block).mean(axis=1)
+    if len(power) < 9:
+        return
+    # FFT channel banks leave a long, low tail in otherwise silent cuts.
+    # Measure the immediate burst above both the floor and its own local tail.
+    peak = ndimage.maximum_filter1d(power, size=99)
+    hot = power > np.maximum(3 * max(float(np.median(power)), 1e-20), 0.05 * peak)
+    for left, right in np.flatnonzero(np.diff(hot, prepend=False, append=False)).reshape(-1, 2):
+        if 9 <= right - left <= 49:
+            a, b = int(left) * block, int(right) * block
+            if _matches(iq[max(0, a - block) : a + 7 * block]):
+                yield a, b
 
 
 def read(iq, rate, mode, *, centre_hz):
@@ -109,13 +103,13 @@ def read(iq, rate, mode, *, centre_hz):
     if channel is None or mode not in MODES or rate < _RATE:
         raise ValueError("expected a centred BLE primary advertising channel at 2 MS/s or more")
     wave = np.asarray(iq, dtype=np.complex64)
-    spans, _ = _bursts(_to_rate(wave, rate, _RATE))
-    if not spans:
+    edges = list(_edges(_to_rate(wave, rate, _RATE)))
+    if not edges:
         return
     wave = _to_rate(wave, rate, RATE)
-    for span in spans:
-        edge = round(span.start * RATE)
-        stop = min(len(wave), round(span.stop * RATE) + 32)
+    for left, right in edges:
+        edge = left * (RATE // _RATE)
+        stop = min(len(wave), right * (RATE // _RATE) + 32)
         # The survey detects power in 8 us blocks. Recover the four sample
         # phases and electrical centre around that edge, using the full prefix.
         start = max(0, edge - 32)

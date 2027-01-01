@@ -36,6 +36,7 @@ from airsweeper.detectors.mains import MainsBurst
 from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Certainty, Evidence
 from airsweeper.naming import check
+from airsweeper.packet_protocols import CLEAR_BROADCAST_RATES
 from airsweeper.picture_rules import SATELLITE_VARIANTS
 from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.taxonomy import load
@@ -688,6 +689,8 @@ def sampled(work: Work, tune: Tuning, minute: int) -> bool:
 
 def reader_minimum_rate(name: str, original_rate: int) -> int:
     """The rate needed by the reader in addition to its requested passband."""
+    if name.startswith("packet-") and (rate := CLEAR_BROADCAST_RATES.get(name[7:])) is not None:
+        return rate
     if name in {"packet-dme", "gen2-query"}:
         return 2_000_000
     if name == "packet-ramses2":
@@ -1665,6 +1668,7 @@ def _scan(
                         row.certainty = (
                             Certainty.MEASURED
                             if row.protocol in events.ANALOGUE
+                            or row.protocol in CLEAR_BROADCAST_RATES
                             or all(
                                 k == "observations" or "partial_decode" in item for k, item in out
                             )

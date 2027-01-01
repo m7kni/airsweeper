@@ -21,8 +21,10 @@ from airsweeper.channel import Channel, percentile
 from airsweeper.listen import fragments, periodicity
 from airsweeper.listen.decoder import Decoder
 from airsweeper.listen_devices import DEVICES, PACKET_LEAD_DIVISOR, PACKET_LOOKAHEAD
+from airsweeper.listen_devices import packets as device_packets
 from airsweeper.listen_metadata import partial_event
 from airsweeper.model import Certainty, Evidence
+from airsweeper.packet_protocols import CLEAR_BROADCAST_RATES
 from airsweeper.picture_rules import AMATEUR_MEASURED, PNG, PPM, SATELLITE_VARIANTS
 from airsweeper.sigmf import Meta
 
@@ -476,6 +478,13 @@ def _packets(
         raw, counts = read_checks(channel, mode)
         if history is not None and mode in ("pocsag", "flex"):
             raw = history.join(channel, mode, raw, extra)
+    elif mode in CLEAR_BROADCAST_RATES:
+        raw = (
+            (delay, check, fields)
+            for delay, check, fields, _, _ in device_packets(
+                channel.iq, channel.rate_hz, mode, hz=channel.centre_hz
+            )
+        )
     elif mode in SHORT_PACKET_RATES:
         raw = short_packets(channel, mode, listen_fields.packets)
     elif decoder.startswith("packet-"):
@@ -623,6 +632,9 @@ def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
                 item["event_index"] = f"{identity}:{ordinal}"
                 copies[key] = ordinal + 1
         item.update(passed=bool(check), check=check, decoded=decoded if retain else {})
+        if mode in CLEAR_BROADCAST_RATES:
+            # A wire check does not establish the detector's recording-level certainty.
+            item["certainty"] = "measured"
         if decoder == SENSOR and not retain and decoded:
             # Only the opaque comparison key reaches the private summary checkpoint.
             item["_sensor_fingerprint"] = _sensor_fingerprint(decoded)
