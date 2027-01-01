@@ -1,10 +1,11 @@
 """Read DVB-T transmission parameters only. ETSI EN 300 744 §§4.5-4.6."""
 
 from dataclasses import dataclass
+from math import gcd
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import fft
+from scipy import fft, signal
 
 # Table 8 repeats the 2K pilot grid four times in 8K.
 _TONES = np.array(
@@ -60,6 +61,8 @@ _PILOTS = np.array(
     ]
 )
 _RATES = ("1/2", "2/3", "3/4", "5/6", "7/8")
+_CONSTELLATIONS = {0: "QPSK", 1: "16-QAM", 2: "64-QAM"}
+_HIERARCHY = (0, 1, 2, 4)  # Table 14a alpha, independent of the interleaver bit.
 _GUARDS = (32, 16, 8, 4)
 _SYMBOL_LIMIT = 320
 
@@ -71,6 +74,9 @@ class Signalling:
     code_rate: str
     cell: int | None
     blocks: int
+    constellation: str | None = None
+    hierarchy: int | None = None
+    lp_code_rate: str | None = None
 
 
 def _blocks(bits: str, mode: str, guard: int) -> Signalling | None:
@@ -108,7 +114,18 @@ def _blocks(bits: str, mode: str, guard: int) -> Signalling | None:
         ):
             cell = int(frame[39:47] + other[39:47], 2)
             break
-    return Signalling(mode, guard, _RATES[int(first[29:32], 2)], cell, len(frames))
+    hierarchy = _HIERARCHY[int(first[26:29], 2) & 3]
+    lp = int(first[32:35], 2)
+    return Signalling(
+        mode,
+        guard,
+        _RATES[int(first[29:32], 2)],
+        cell,
+        len(frames),
+        _CONSTELLATIONS.get(int(first[24:26], 2)),
+        hierarchy,
+        _RATES[lp] if hierarchy and lp < len(_RATES) else None,
+    )
 
 
 def _length(rate_hz: float, repeats: int, bandwidth_mhz: int) -> int:
@@ -146,6 +163,14 @@ def _prefix_offset(
 
 def search(iq: NDArray[np.complex64], rate_hz: float) -> Signalling | None:
     """Search an 8 MHz multiplex in harvest order, sharing prefix work across guards."""
+    # Harvest may keep an arbitrary whole-kS/s input. Resample only when that
+    # clock cannot place every 2k/8k symbol and guard on a whole sample.
+    n_2k = _length(rate_hz, 1, 8)
+    if rate_hz >= 8_000_000 and (not n_2k or n_2k % 32):
+        rate = round(rate_hz)
+        common = gcd(rate, 8_000_000)
+        iq = signal.resample_poly(iq[: round(rate * 0.320)], 8_000_000 // common, rate // common)
+        rate_hz = 8_000_000
     for mode, repeats in (("8k", 4), ("2k", 1)):
         n = _length(rate_hz, repeats, 8)
         guards = [

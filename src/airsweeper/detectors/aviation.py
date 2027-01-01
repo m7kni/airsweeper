@@ -467,7 +467,9 @@ def ident_length(envelope: NDArray[np.floating], rate: int) -> int | None:
     return len(result.letters) if result else None
 
 
-def identification(envelope: NDArray[np.floating], rate: int) -> Identification | None:
+def identification(
+    envelope: NDArray[np.floating], rate: int, *, tone_hz: int = 1020
+) -> Identification | None:
     """Compare complete keyed groups in memory.
 
     AM detection combines the sidebands. Downconvert the identification tone, then
@@ -477,26 +479,25 @@ def identification(envelope: NDArray[np.floating], rate: int) -> Identification 
         return None
     audio = envelope[: 60 * rate]
     if rate % 100 == 0:
-        # Project each 10 ms row onto one oscillator. The phase at the
-        # next row advances by a fifth of a cycle at 1,020 Hz.
+        # Project each 10 ms row and account for the phase advance between rows.
         size = rate // 100
         rows = audio[: audio.size // size * size].reshape(-1, size)
         weights = np.hanning(size)
-        osc = np.exp((-2j * np.pi * 1020 / rate) * np.arange(size))
+        osc = np.exp((-2j * np.pi * tone_hz / rate) * np.arange(size))
         kernel = (osc * weights / weights.sum()).astype(np.complex64)
         ident = (rows @ kernel.real + 1j * (rows @ kernel.imag)) * np.exp(
-            -2j * np.pi * 0.2 * np.arange(len(rows))
+            -2j * np.pi * ((tone_hz % 100) / 100) * np.arange(len(rows))
         )
     else:
         shifted = (audio - audio.mean()) * np.exp(
-            (-2j * np.pi * 1020 / rate) * np.arange(audio.size)
+            (-2j * np.pi * tone_hz / rate) * np.arange(audio.size)
         )
         ident = signal.resample_poly(shifted, *_ratio(100, rate))
     ident = ndimage.uniform_filter1d(ident, 7)
-    return _repeat(ident, float(audio.mean()))
+    return _repeat(ident, float(audio.mean()), tone_hz)
 
 
-def _repeat(ident: NDArray, reference: float) -> Identification | None:
+def _repeat(ident: NDArray, reference: float, tone_hz: int = 1020) -> Identification | None:
     n = 4 * len(ident)
     spectrum = np.fft.fft(ident, n)
     peak = int(abs(spectrum).argmax())
@@ -518,7 +519,9 @@ def _repeat(ident: NDArray, reference: float) -> Identification | None:
     if any(abs(dt * 100 - round(dt * 100 / lag) * lag) > 18 for dt in np.diff(times)):
         return None
     offset = (peak if peak <= n // 2 else peak - n) * 100 / n
-    return Identification("".join(MORSE[c] for c in code), tuple(times), lag / 100, 1020 + offset)
+    return Identification(
+        "".join(MORSE[c] for c in code), tuple(times), lag / 100, tone_hz + offset
+    )
 
 
 VOR_REACH_HZ = 11_500  # the 9,960 Hz subcarrier and its swing
