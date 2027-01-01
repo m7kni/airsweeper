@@ -302,7 +302,9 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
             SMOKE,
         ),
         pytest.param(
-            ("src/airsweeper/listen_802154.py",), {"ordinary", "image"}, id="reader-802154"
+            ("src/airsweeper/listen_802154.py",),
+            {"ordinary", "image", "database", "smoke"},
+            id="reader-802154",
         ),
         pytest.param(("src/airsweeper/listen_ble.py",), {"ordinary", "image"}, id="reader-ble"),
         pytest.param(("src/airsweeper/detectors/cellular.py",), SMOKE, id="station-cellular"),

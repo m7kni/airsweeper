@@ -35,7 +35,6 @@ DETECTORS = {
 READERS = {
     f"src/airsweeper/listen_{name}.py"
     for name in [
-        "802154",
         "ble",
         "dect",
         "dgps",
