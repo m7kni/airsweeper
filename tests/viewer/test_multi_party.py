@@ -302,6 +302,55 @@ def test_replay_ramses_address_zero_boundaries(world: World) -> None:
     ).fetchall() == [(None,), (None,), (None,)]
 
 
+def test_replay_repairs_existing_unowned_ramses_measurement(world: World) -> None:
+    recording = _recording("multi-party-ramses-repair")
+    parties = (
+        {"scheme": "ramses2", "value": "13a579", "role": "address-0"},
+        {"scheme": "ramses2", "value": "fffffe", "role": "address-0"},
+        {"scheme": "example", "value": "13a579", "role": "address-0"},
+        {"scheme": "ramses2", "value": "EX-Invalid", "role": "address-0"},
+    )
+    for second, party in enumerate(parties, 1):
+        recording.heard(
+            "ramses2",
+            second,
+            decoded={"frame_hex": _ramses_frame().hex()},
+            parties=[party],
+            measurements=[{"name": "relay_demand_pct", "value": 50, "unit": "%"}],
+        )
+    load(world, recording)
+    # Existing replay readings have no owner and an older stored value.
+    world.pg.execute("UPDATE radio.measurement SET party_id=NULL, value=99")
+    recording_id = world.pg.execute("SELECT id FROM radio.recording").fetchone()[0]
+
+    def replay() -> dict:
+        return telemetry_replay.replay(
+            world.pg,
+            protocol="ramses2",
+            recording_id=recording_id,
+            start=START,
+            stop=START + timedelta(seconds=10),
+            limit=10,
+            apply=True,
+        )
+
+    assert replay() == {
+        "selected_frames": 4,
+        "changed_frames": 4,
+        "new_measurements": 1,
+    }
+    assert world.pg.execute(
+        """SELECT p.value,m.value,m.unit FROM radio.measurement m
+        LEFT JOIN radio.party p ON p.id=m.party_id ORDER BY m.t"""
+    ).fetchall() == [
+        ("13a579", 99, "%"),
+        (None, 99, "%"),
+        (None, 99, "%"),
+        (None, 99, "%"),
+    ]
+    assert replay() == {"selected_frames": 4, "changed_frames": 0, "new_measurements": 0}
+
+
 def test_replay_supports_wize_ld1200(world: World) -> None:
     recording = _recording("multi-party-wize")
     device = {"scheme": "wize", "value": "EX-Wize", "role": "device"}
