@@ -2,6 +2,10 @@
 
 from time import perf_counter
 
+import pytest
+from jsonschema import Draft202012Validator
+from jsonschema.protocols import Validator
+
 from tests.viewer.data.sweep import PAGER, SNAPSHOT, fill
 from tests.viewer.test_edits import World, world
 
@@ -16,6 +20,8 @@ def test_recordings_without_a_sweep(world: World) -> None:
     response = client.get("/api/v1/sweep")
     assert response.status_code == 200, response.text
     assert response.json()["snapshot"] is None
+    saved = client.get("/api/v1/sweep/snapshots").raise_for_status().json()
+    assert saved == {"snapshots": [], "after": None, "next": None}
     data = client.get("/api/v1/sweep/events?hz=100000").json()
     assert [(e["checked"], e["t"][17:19]) for e in data["events"]] == [
         ("passed", "02"),
@@ -76,6 +82,43 @@ def test_scans_checks_visits_and_gaps(world: World) -> None:
     assert client.get(f"/api/v1/sweep?snapshot={SNAPSHOT}").status_code == 404
 
 
+def test_sweep_snapshot_replies(world: World) -> None:
+    fill(world.pg)
+    record = world.pg.execute(
+        """INSERT INTO viewer_derived.sweep(id,imported,low_hz,cell_hz,radios)
+        VALUES(gen_random_uuid(),now()+interval '1 hour',148000000,4000000,ARRAY['EX-A'])
+        RETURNING id"""
+    ).fetchone()
+    assert record is not None
+    newer = str(record[0])
+    world.pg.execute(
+        """INSERT INTO viewer_derived.sweep_signal(sweep,position,key,scan,hz,type,heard,covered,duty,levels)
+        VALUES (%s,1,gen_random_uuid(),'main',150000000,'EX pager',1,4,0.25,'{"EX-A":24}'),
+               (%s,2,gen_random_uuid(),'main',150300000,'EX new',1,2,0.5,'{"EX-A":7}')""",
+        (newer, newer),
+    )
+    client = world.browser()
+    saved = client.get("/api/v1/sweep/snapshots").raise_for_status().json()
+    assert [s["id"] for s in saved["snapshots"]] == [newer, SNAPSHOT]
+    assert saved["after"] is None
+    url = f"/api/v1/sweep/{newer}/diff"
+    diff = client.get(url, params={"baseline": SNAPSHOT}).raise_for_status().json()
+    assert [
+        (r["type"], r["change"], r["before_count"], r["after_count"]) for r in diff["changes"]
+    ] == [
+        ("EX pager", "shifted", 1, 1),
+        ("EX mesh", "vanished", 1, 0),
+        ("EX new", "new", 0, 1),
+    ]
+    shifted, vanished, new = diff["changes"]
+    assert shifted["radio"] == "EX-A" and shifted["power_delta_db"] == 5
+    assert shifted["occupancy_delta"] == pytest.approx(1 / 16 - 1 / 6)
+    for row in (vanished, new):
+        assert row["radio"] is row["power_delta_db"] is row["occupancy_delta"] is None
+    assert client.get(url).status_code == 400
+    assert client.get(url, params={"baseline": newer}).status_code == 400
+
+
 def test_sorted_sweep_pages(world: World) -> None:
     fill(world.pg)
     world.pg.execute(
@@ -106,8 +149,16 @@ def test_sorted_sweep_pages(world: World) -> None:
         (SNAPSHOT,),
     )
     client = world.browser()
+    paths = client.get("/api/v1/openapi.json").raise_for_status().json()["paths"]
+
+    def published_sort(tab: str) -> Validator:
+        parameters = paths[f"/api/v1/sweep/{{snapshot}}/{tab}"]["get"]["parameters"]
+        sort = next((param for param in parameters if param["name"] == "sort"), None)
+        assert sort is not None, f"Sweep {tab} does not describe its sort parameter"
+        return Draft202012Validator(sort["schema"])
 
     def results(tab: str, sort: str, **extra: str) -> dict:
+        published_sort(tab).validate(sort)
         return client.get(f"{BASE}/{tab}", params={"sort": sort, **extra}).raise_for_status().json()
 
     first = results("plan", "-seconds")
@@ -125,6 +176,7 @@ def test_sorted_sweep_pages(world: World) -> None:
     pair = results("compare", "-difference", a="EX-B", b="EX-A")
     assert [row["difference_db"] for row in pair["comparison"]] == [2.5, -3]
     for tab in ("plan", "slices", "sources", "quiet", "compare"):
+        assert not published_sort(tab).is_valid("nonexistent")
         assert client.get(f"{BASE}/{tab}", params={"sort": "nonexistent"}).status_code == 400
 
 
