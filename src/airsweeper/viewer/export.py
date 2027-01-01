@@ -792,6 +792,9 @@ _PROTOCOL_LINKS = {
 # assigned GSMTAP type; their frames keep a GSMTAP header with type zero so the
 # bytes still open as GSMTAP on port 4729 without pretending to be another mode.
 _GSMTAP_TYPES = {"gsm": 0x01, "tetra": 0x05, "tetra-lip": 0x05, "tetra-bsch": 0x05}
+# LINKTYPE_BLUETOOTH_LE_LL starts with the advertising access address. The built-in
+# reader stores only the dewhitened PDU and CRC, while other inputs may already carry it.
+_BLE_ACCESS_ADDRESS = bytes.fromhex("d6be898e")
 
 
 def _link_type(protocol: str | None) -> int | None:
@@ -980,6 +983,8 @@ def _pcapng_packet(row: dict[str, Any]) -> tuple[int, bytes] | None:
     raw = bytes.fromhex(raw_hex)
     if linktype == 101:
         raw = _gsmtap(str(row.get("type") or ""), raw)
+    elif linktype == 251 and not raw.startswith(_BLE_ACCESS_ADDRESS):
+        raw = _BLE_ACCESS_ADDRESS + raw
     elif linktype == 270:
         wrapped = _loratap(row, raw)
         if wrapped is None:

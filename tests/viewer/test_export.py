@@ -1709,11 +1709,65 @@ def test_pcapng_blocks_link_types_and_skips_withheld(exports: Exports) -> None:
             assert struct.unpack_from("!H", data, 22)[0] == 4729
             assert data[28] == 2 and data[29] == 4
             assert data.endswith(raw)
+        elif linktype == 251:
+            assert data == bytes.fromhex("d6be898e") + raw
         elif linktype == 270:
             assert data[:4] == b"\x00\x00\x00\x0f"
             assert data[15:] == raw
         else:
             assert data == raw
+
+
+def test_pcapng_ble_access_address_and_payload(exports: Exports) -> None:
+    pdu = bytes([0x00, 0x06]) + b"EX-ADV" + b"\x11\x22\x33"
+    full = bytes.fromhex("d6be898e") + pdu
+    other = b"IEEE-UNCHANGED"
+    recording = _load_extra(
+        exports,
+        "pcapng-ble",
+        [
+            (
+                "ble-adv",
+                {
+                    "second": 10,
+                    "passed": True,
+                    "decoded": {"type": "ADV_IND", "frame_hex": pdu.hex()},
+                },
+            ),
+            (
+                "ble-adv",
+                {
+                    "second": 20,
+                    "passed": True,
+                    "decoded": {"type": "ADV_IND", "frame_hex": full.hex()},
+                },
+            ),
+            (
+                "ieee802154",
+                {
+                    "second": 30,
+                    "passed": True,
+                    "decoded": {"type": "data", "frame_hex": other.hex()},
+                },
+            ),
+        ],
+    )
+    content, found = exports.binary("pcapng", exports.items(f"r.uid='{recording}'"))
+    assert found["skipped"] == 0
+    blocks = _blocks(content)
+    links = [struct.unpack_from("<H", body, 0)[0] for kind, body in blocks if kind == 1]
+    packets: list[tuple[int, bytes]] = []
+    for kind, body in blocks:
+        if kind != 6:
+            continue
+        interface, _high, _low, caplen, origlen = struct.unpack_from("<IIIII", body, 0)
+        assert caplen == origlen
+        packets.append((links[interface], body[20 : 20 + caplen]))
+    ble = [data for linktype, data in packets if linktype == 251]
+    assert len(ble) == 2
+    assert all(data == bytes.fromhex("d6be898e") + pdu for data in ble)
+    assert all(data[:4] == bytes.fromhex("d6be898e") and data[4:] == pdu for data in ble)
+    assert [data for linktype, data in packets if linktype == 230] == [other]
 
 
 def test_pcapng_loratap_header_and_payload(exports: Exports) -> None:
