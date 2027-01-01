@@ -1,14 +1,20 @@
 ---
-description: The page of one radio or device in the viewer, what its numbers mean, and the addresses that return them.
+description: Browse observed identities, directed pairs and active frequencies in the viewer.
 kind: guide
-reader: contributor
+reader: user
 ---
 
-# One radio or device
+# Identities and channels
 
-One page shows everything that one identity did, whatever its role: `#/identity?id=dmr-radio::EX-101`. An identity is a scheme and a value, so the same number on two systems has two pages. Each page links to the other. No decoder gives the network yet, so the page says that it is not known.
+Open **Identities** to see observed identities, including radios and devices you have not named. Filter by scheme, role, name status, text or dates. The dates include **From** and exclude **Before**; both are in UTC. Choose **Name** beside a row to give it a display name. **Named** also lists names not heard within the chosen time. **Entities** shows the groups you have made and lets you move or unlink members.
 
-Link to this address wherever an identity is shown. `from` and `to` in it limit the page to a time. Without `id` the page lists the identities that have a name. A bare number, `id=EX-101`, lists the systems that use it.
+**Who talks to whom** ranks directed pairs across systems. An item can name several possible senders or recipients. The directory does not count a direction if the endpoints are ambiguous. These are observed roles, not confirmed deliveries.
+
+## One radio or device
+
+One page shows everything that one identity did, whatever its role: `#/identity?id=dmr-radio::EX-101`. The same number on two systems has two pages, and each links to the other. The directory combines observations of the same scheme and value across networks. Where the decoder stored a network, a full `scheme:network:value` address can show the counts for just that network. Search does not yet list matching items for that specific network.
+
+`from` and `to` limit a detail page to a time. A bare number, such as `id=EX-101`, lists the systems that use it. The activity chart follows the header time zone without changing the dates in the address.
 
 ## Find and compare devices
 
@@ -35,6 +41,12 @@ confirmed deliveries.
 - The dates change every number on the page. The other filters change only the list.
 - The numbers and the list stop at the same marker. An item that arrives later is in neither until the reader loads it. Until the worker has read a new recording, its items are in the numbers but not in the list, which then says that more may appear.
 
+## Browse active frequencies
+
+Open **Channels** in the sidebar to see which frequencies show activity. Choose a band from the local reference plan or set frequency limits. To combine nearby readings around nominal channel centres, choose a raster. A band label describes the reference plan, not who made a transmission.
+
+Events count stored observations. Exact-channel airtime sums the durations already recorded for those observations where the search copy keeps those totals. The separate spectrum table groups airtime by whole MHz and can include frequencies outside the selected channel range. Do not use either total as a measure of how long a receiver was listening. Open a row in Search or Calls for matching items, in Sweep or Register for frequency context, or in Workbench for a recorded example where available.
+
 ## Addresses
 
 All are under `/api/v1`.
@@ -44,7 +56,10 @@ All are under `/api/v1`.
 | `GET /identities/one` | The numbers of one `id`, with `from`, `to`, the `marker` of a search page, and `most` for how many others to name |
 | `GET /identities` | The identities that have a name, or those with one `value`, with their totals |
 | `GET /identities/item/{key}` | The identities that an item names, with their roles in it and their totals |
+| `GET /identities/entities` | The owner's groups and their members |
+| `GET /summary/identities`, `GET /summary/pairs` | Observed identities or directed pairs over a span of whole hours |
+| `GET /summary/channels` | Frequencies and protocol activity in a half-open range |
 
 `state` is `exact`, or `stale` if new recordings could not be read in time. The numbers are then too low.
 
-The step `identities` of the [worker](setup.md) counts by hour in `viewer_derived.identity_hour` and `met_hour`. Parts of an hour, and recordings that the worker has not read yet, are counted from the items.
+The `parties` step of the [worker](setup.md) counts by hour. Identity detail counts parts of an hour, recordings the worker has not read yet, and explicitly network-qualified identities from the items themselves. After an upgrade the viewer can serve the directories while the worker rebuilds their summaries. Update the viewer and worker together.

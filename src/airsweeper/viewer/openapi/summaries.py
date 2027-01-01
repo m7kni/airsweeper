@@ -35,11 +35,14 @@ _HOURS = {
 _LIMIT = I | {"minimum": 1, "default": 100, "description": "Capped at 1000 rows."}
 _HZ = I | {"minimum": 0, "maximum": 999_999_999_999_999}
 _WHO = S | {"description": "Public identity in scheme::value form. Leave the network empty."}
+_OFFSET = I | {"minimum": 0, "maximum": 2_147_483_647, "default": 0}
 _PEOPLE = {
     **_HOURS,
-    "identity": _WHO,
+    "identity": S
+    | {"description": "Identity as scheme:network:value; omit the network to combine networks."},
     "days": S | {"description": "Group by local day in this time zone, such as Europe/London."},
     "limit": _LIMIT,
+    "offset": _OFFSET,
 }
 _WHEN = {"day": nullable(S | {"format": "date"}), "first": T, "last": T}
 _IDENTITY = ref("SummaryIdentity")
@@ -59,8 +62,22 @@ _COUNTS = obj(
         hours=arr(obj(hour=T, receiver=nullable(S), bursts=I, windows=I)),
     ),
 )
-_CHANNEL = obj(freq_hz=I, events=I, first=T, last=T, types=arr(obj(type=S, kind=S, events=I)))
-_IDENTITY_USE = obj(**_WHEN, identity=_IDENTITY, uses=arr(obj(role=S, kind=S, events=I)))
+_CHANNEL = obj(
+    freq_hz=I,
+    events=I,
+    first=T,
+    last=T,
+    types=arr(obj(type=S, kind=S, events=I)),
+    optional={
+        "low_hz": I,
+        "high_hz": I,
+        "seconds": nullable(N),
+        "recording": nullable(REC),
+        "key": nullable(KEY),
+    },
+)
+_IDENTITY_USE = obj(**_WHEN, identity=_IDENTITY, events=I, uses=arr(obj(role=S, kind=S, events=I)))
+_ENTITY_MEMBER = obj(id=S, scheme=S, value=S, name=nullable(S), network=nullable(S))
 _PAIR = obj(**_WHEN, **{"from": _IDENTITY, "to": _IDENTITY}, events=I, calls=I)
 
 _FIVE = {"minItems": 5, "maxItems": 5}
@@ -422,7 +439,7 @@ SCHEMAS = {
         receptions_per_hour=nullable(N),
         transmissions_per_hour=nullable(N),
     ),
-    "SummaryIdentity": obj(id=S, scheme=S, value=S, name=nullable(S)),
+    "SummaryIdentity": obj(id=S, scheme=S, value=S, name=nullable(S), optional={"network": S}),
     "TrunkedPerson": obj(id=S, value=S, name=nullable(S)),
     "TrunkedAffiliation": obj(unit=_PERSON, talkgroup=_PERSON, last=T)
     | {
@@ -589,14 +606,43 @@ OPERATIONS = {
     ),
     "GET /summary/counts": op(_COUNTS, query=_HOURS),
     "GET /summary/channels": op(
-        obj(**_STATE, channels=arr(_CHANNEL), more=B),
-        query={"low": _HZ, "high": _HZ, "limit": _LIMIT},
-        description="Include low and exclude high. If more is true, the limit cut the list short.",
+        obj(
+            **_STATE,
+            channels=arr(_CHANNEL),
+            more=B,
+            optional={"activity_mhz": arr(obj(freq_mhz=I, type=S, seconds=N))},
+        ),
+        query={
+            "low": _HZ,
+            "high": _HZ,
+            "limit": _LIMIT,
+            "offset": _OFFSET,
+            "order": enum("frequency", "events", "airtime", "first", "last"),
+            "directory": enum("no", "yes"),
+            "raster": enum("0", "6250", "12500"),
+        },
+        description="Include low and exclude high, before rounding to a raster. Directory mode adds "
+        "recorded examples, exact-frequency airtime where available and separate whole-MHz totals. "
+        "If more is true, the limit cut the list short.",
     ),
     "GET /summary/identities": op(
-        obj(**_STATE, identities=arr(_IDENTITY_USE), more=B), query=_PEOPLE
+        obj(**_STATE, identities=arr(_IDENTITY_USE), more=B, writable=B),
+        query={
+            **_PEOPLE,
+            "scheme": S,
+            "role": S,
+            "named": enum("yes", "no"),
+            "q": S,
+            "order": enum("events", "first", "last"),
+        },
     ),
-    "GET /summary/pairs": op(obj(**_STATE, pairs=arr(_PAIR), more=B), query=_PEOPLE),
+    "GET /summary/pairs": op(
+        obj(**_STATE, pairs=arr(_PAIR), more=B),
+        query={**_PEOPLE, "order": enum("events", "calls", "first", "last")},
+    ),
+    "GET /identities/entities": op(
+        obj(entities=arr(obj(name=S, members=arr(_ENTITY_MEMBER))), writable=B)
+    ),
     "GET /trunked/sites": op(
         obj(**_PAGE, sites=arr(_TRUNKED_SITE)),
         query={**_TRUNKED, "after": AFTER, "marker": MARKER},
