@@ -60,6 +60,38 @@ def _calls(page: Page, viewer: Viewer, keyboard_only: bool, key: dict[str, str])
     page.reload()
     expect(sort).to_have_value("most_calls")
     settled(page)
+
+    # Changing the order can submit a draft query too. Back restores both controls and the list.
+    original, original_rows = page.url, shown(page)
+    query = page.get_by_role("searchbox", name="Search the calls", exact=True)
+    if keyboard_only:
+        viewer.tab_to(page, query)
+        page.keyboard.insert_text("lantern")
+    else:
+        query.fill("lantern")
+    _select(page, viewer, keyboard_only, sort, "newest", "Home")
+    expect(page).to_have_url(re.compile(r"[?&]q=lantern&sort=newest$"))
+    settled(page)
+    searched, searched_rows = page.url, shown(page)
+    assert searched_rows == [three]
+
+    def back() -> None:
+        page.go_back()
+        expect(page).to_have_url(original)
+        expect(sort).to_have_value("most_calls")
+        expect(query).to_have_value("")
+        settled(page)
+        assert shown(page) == original_rows
+
+    back()
+    page.go_forward()
+    expect(page).to_have_url(searched)
+    expect(sort).to_have_value("newest")
+    expect(query).to_have_value("lantern")
+    settled(page)
+    assert shown(page) == searched_rows
+    back()
+
     press(page.get_by_role("checkbox", name="Has transcript", exact=True))
     expect(page).to_have_url(re.compile(r"[?&]has=transcript(?:&|$)"))
     settled(page)
