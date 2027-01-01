@@ -395,12 +395,18 @@ test-share share="1/1":
 )
 def test_justfile_scope(tmp_path: Path, after: str, expected: set[str]) -> None:
     """Only a recipe that no suite could have run before leaves the suites alone."""
+    assert rewrite(tmp_path, "justfile", RECIPES, after) == expected
+
+
+def rewrite(tmp_path: Path, path: str, before: str, after: str) -> set[str]:
+    """Classify one queue entry that replaces the whole text of a file."""
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
     commit = ["-c", "user.name=test", "-c", "user.email=test.invalid", "commit", "-qm", "test"]
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True, timeout=10)
-    for text in (RECIPES, after):
-        (tmp_path / "justfile").write_text(text)
-        for args in (["add", "justfile"], commit):
+    (tmp_path / path).parent.mkdir(exist_ok=True)
+    for text in (before, after):
+        (tmp_path / path).write_text(text)
+        for args in (["add", path], commit):
             subprocess.run(["git", *args], cwd=tmp_path, env=env, check=True, timeout=10)
     base = subprocess.check_output(
         ["git", "rev-parse", "HEAD^1"], cwd=tmp_path, env=env, text=True, timeout=10
@@ -416,7 +422,41 @@ def test_justfile_scope(tmp_path: Path, after: str, expected: set[str]) -> None:
     selected = {name for name, value in result.items() if value == "true"}
     if result["browser"] == "full":
         selected.add("browser")
-    assert selected == expected
+    return selected
+
+
+LISTS = """FULL = {"ordinary", "browser"}
+DETECTORS = {f"{name}.py" for name in ["one", "two"]}
+READERS = {"one"}
+SHARED = {"one"}
+STORES = {"one"}
+BENCH = {
+    "one",
+    "two",
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ('"two",\n}', '"two",\n    "three",\n}', {"ordinary", "bench"}),
+        ('SHARED = {"one"}', 'SHARED = {"one", "two"}', {"ordinary", "bench"}),
+        ('STORES = {"one"}', 'STORES = {"one", "two"}', {"ordinary", "bench"}),
+        ('    "two",\n', "", FULL),
+        ('    "two",\n', '    "three",\n', FULL),
+        ('READERS = {"one"}', 'READERS = {"one", "two"}', FULL),
+        ('["one", "two"]', '["one", "two", "three"]', FULL),
+        ('"ordinary", "browser"', '"ordinary"', FULL),
+        ('"two",\n}', '"two",\n    name(),\n}', FULL),
+        ('"two",\n}', '"two",\n', FULL),
+    ],
+)
+def test_scope_list_changes(tmp_path: Path, before: str, after: str, expected: set[str]) -> None:
+    """A name that can only add suites leaves them alone. Anything else takes the full gate."""
+    changed = LISTS.replace(before, after)
+    assert changed != LISTS
+    assert rewrite(tmp_path, "tools/ci_scope.py", LISTS, changed) == expected
 
 
 def test_shared_test_follows_its_importers(tmp_path: Path) -> None:
