@@ -76,6 +76,30 @@ def test_wrong_s2_never_follows_the_prefix() -> None:
     assert dvbt2_p1.read(samples, "16k") == "1000"
 
 
+def test_p1_base_siso_2k() -> None:
+    # EN 302 755 table 69, S2=0000. The transmitter below is independent of
+    # the receiver and uses the same P1 carrier grid for all FFT modes.
+    p1 = bytes.fromhex("121D4748212E747B1D1248472E217B7412E247B721D174841DED48B82EDE7B8B")
+    samples = np.pad(_p1_fixture("124721741D482E7B", p1.hex()), (512, 1536))
+    assert dvbt2_p1.read(samples, "2k") == "0000", "missing checked P1 S2 for 2K"
+
+
+def _p1_fixture(first: str, middle: str, last: str | None = None):
+    # Table 69: DBPSK first, then scramble. Use the transmitter's carrier
+    # table, independent of the receiver's packed active-carrier bitmap.
+    bits = np.unpackbits(np.frombuffer(bytes.fromhex(first + middle + (last or first)), "u1"))
+    pn = np.array([int(b) for b in "011000100111001"], dtype=np.uint8)
+    for i in range(384):
+        pn = np.append(pn, pn[i] ^ pn[i + 1])
+    signs = 1.0 - 2.0 * ((np.cumsum(bits) % 2) ^ pn[15:])
+    grid = np.zeros(1024, dtype="c8")
+    grid[np.asarray(ofdm._P1_CARRIERS) - 426] = signs
+    a = np.fft.ifft(grid)
+    c = a[:542] * np.exp(2j * np.pi * np.arange(542) / 1024)
+    b = a[542:] * np.exp(2j * np.pi * np.arange(1566, 2048) / 1024)
+    return np.concatenate((c, a, b)).astype("c8")
+
+
 @pytest.mark.parametrize("damaged", [False, True])
 def test_dab_fic(monkeypatch: pytest.MonkeyPatch, damaged: bool) -> None:
     original = ofdm._fib
