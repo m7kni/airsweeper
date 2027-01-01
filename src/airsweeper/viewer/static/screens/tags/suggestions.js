@@ -196,8 +196,8 @@ function queue(ctx, signal, { suggestions: rows, writable, more }, place, filter
         button("Refuse", act("refuse"), { id: "refuse-name" }),
         choices.length > 1 && button("Refuse shown candidates", refuseShown))
         : h("p", { class: "quiet" }, "This viewer is read-only."),
-      partial && h("p", { class: "quiet small" }, "Only the first candidates are shown. Refine the filters to see fewer."),
-      preview,
+      ...(partial ? [h("p", { class: "quiet small" }, "Only the first candidates are shown. Refine the filters to see fewer.")] : []),
+      ...(preview ? [preview] : []),
       ...(others.length ? [h("h3", {}, "Other candidates"), h("ul", { class: "review-others" }, others)] : []),
     );
   }

@@ -128,12 +128,13 @@ async def preview(request: Request) -> JSONResponse:
         )
         if not await exists.fetchone():
             return JSONResponse({"calls": []})
-        # Walk only the newest slice of the exact frequency index, even on a busy shared tuning.
-        # Fetch words only for unrestricted, sufficiently long calls in the final sample.
+        # Both layouts index exact frequency and time. In a monthly copy skip the frame leaves.
+        events = "hot_event" if await refresh.existing(conn, "radio.hot_event") else "event"
+        # Walk only the newest slice of the tuning. Fetch words only after picking the calls.
         await rows.execute(
             f"""WITH tuning AS MATERIALIZED (
                 SELECT id,t,event_key,recording_id,protocol_id,kind,seconds,encrypted,fields,freq_hz
-                FROM hot_event WHERE freq_hz=%(hz)s AND kind<>'frame' ORDER BY t DESC LIMIT 128
+                FROM {events} WHERE freq_hz=%(hz)s AND kind<>'frame' ORDER BY t DESC LIMIT 128
             ), recent AS MATERIALIZED (
                 SELECT e.*,r.uid,r.path,c.mp3,({content.ENCRYPTED} OR c.restricted
                     OR c.observed_encrypted IS TRUE) AS withheld,

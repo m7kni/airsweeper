@@ -16,8 +16,8 @@ from tools.viewer.run import Viewer
 EDITS = True
 
 
-def start(viewer: Viewer) -> None:
-    load(viewer, calls.recordings()[0])
+def start(viewer: Viewer, *earlier: dict) -> None:
+    load(viewer, calls.recordings(*earlier)[0])
     prepare(viewer)
     groups, channel, radio = targets()
     groups["identity"] = "dmr-group::" + calls.GROUP
@@ -42,7 +42,7 @@ def start(viewer: Viewer) -> None:
 
 
 def check(page: Page, viewer: Viewer) -> None:
-    start(viewer)
+    start(viewer, calls.lamp(140, "withheld", encrypted=True, status="encrypted-skip", file=""))
     call_keys = keys(viewer)
     calls.transcripts(viewer.pg, call_keys)
     item = "#/search?item=" + call_keys["ex-lamp-one.mp3"]

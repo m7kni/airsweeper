@@ -8,7 +8,7 @@ from tests.test_suggest_names import CLEAR, FIRST, MISSING, TIED, proposals
 from tests.viewer import data
 from tests.viewer.data import calls
 from tests.viewer.data.suggestions import CHANNEL, GROUP, RADIO, candidate, targets
-from tests.viewer.test_edits import World, change, world
+from tests.viewer.test_edits import World, change, digest, world
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
@@ -180,11 +180,21 @@ def test_filtered_queue_and_atomic_bulk_refusal(world: World) -> None:
 
 
 def test_recent_call_preview_withholds_protected_words(world: World) -> None:
-    talk = calls.recordings(calls.lamp(60, "nearby", frequency_hz=calls.CHANNEL + 400))[0]
+    talk = calls.recordings(
+        calls.lamp(25, "outside"),
+        calls.lamp(32, "inside"),
+        calls.lamp(60, "nearby", frequency_hz=calls.CHANNEL + 400),
+    )[0]
     path = world.folder / "preview.db"
     with listen_store.run(path, {}) as (db, run):
         listen_store.insert(db, run, data.AUDIO, talk.rows, talk.source)
-    listen_search.sync(world.pg, path)
+    listen_search.sync(
+        world.pg,
+        path,
+        owner=digest("preview owner"),
+        part="events",
+        digest=digest("preview events"),
+    )
     keyed = dict(
         world.pg.execute(
             "SELECT c.mp3,e.event_key FROM radio.call c JOIN radio.event e ON e.id=c.event_id"
@@ -211,7 +221,7 @@ def test_recent_call_preview_withholds_protected_words(world: World) -> None:
     assert len(recent) == 5
     assert all(row["freq_hz"] == calls.CHANNEL for row in recent)
     assert [row["t"] for row in recent] == sorted((row["t"] for row in recent), reverse=True)
-    assert calls.WORDS in [row["text"] for row in recent]
+    assert any(calls.WORDS in (row["text"] or "") for row in recent)
     blocked = next(row for row in recent if row["key"] == blocked_key)
     assert blocked["text"] is None and blocked["withheld"]
     assert client.get(PATH + "/preview", params={"subject": GROUP}).json() == {"calls": []}
