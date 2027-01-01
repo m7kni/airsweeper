@@ -61,20 +61,17 @@ def test_embedding_health_after_transcript_replacement(world, browser):
     reading = pg.execute(
         "SELECT event_key,text FROM radio.transcript WHERE model='sample'"
     ).fetchone()
-    model = pg.execute(
-        "INSERT INTO radio.embedding_model(name,dimensions) VALUES('invented',2) RETURNING id"
-    ).fetchone()[0]
-    # Two live message rows share one vector. A call has a vector for its old joined text.
+    # Two message occurrences share one vector. Embed the transcript, not its joined document.
     original = data.Recording("repeated-message", "EX-Receiver-2", NOON, data.PAGER)
     original.heard("pocsag", 1, decoded={"text": MESSAGE})
     load(world, original)
     try:
-        pg.execute(
-            """INSERT INTO radio.embedding(text_hash,model,vec)
-            SELECT DISTINCT text_hash,%s,'[0,1]'::halfvec FROM radio.document
-            WHERE part='transcript' OR text=%s""",
-            (model, MESSAGE),
-        )
+        assert client.post(BASE + "meaning/settings", json=OPTIONS | {"speech": True}).is_success
+        preview = client.get(BASE + "coverage").json()["preview"]
+        assert client.post(BASE + "meaning/index", json={"quote": preview["quote"]}).json() == {
+            "indexed": 2
+        }
+        assert sorted(received) == sorted([MESSAGE, SPEECH])
         before = reply()
         assert before["models"][0]["texts"] == 2
         pg.execute(
@@ -89,14 +86,12 @@ def test_embedding_health_after_transcript_replacement(world, browser):
         assert (before["matched"], before["orphaned"]) == (2, 0)
         assert after["documents"]["transcript"] == {"possible": 1, "matched": 0, "percent": 0}
         assert after["documents"]["message"]["matched"] == 2
-        assert not received
+        assert after["passages"]["message"]["matched"] == 1
     finally:
         pg.execute(
             "UPDATE radio.transcript SET text=%s WHERE event_key=%s AND model='sample'",
             (reading[1], reading[0]),
         )
-        pg.execute("DELETE FROM radio.embedding WHERE model=%s", (model,))
-        pg.execute("DELETE FROM radio.embedding_model WHERE id=%s", (model,))
         remove(world, original.name)
         catch_up(world)
 
@@ -164,7 +159,7 @@ def test_archive_embedding_health_after_transcript_replacement(world, browser, m
             with monkeypatch.context() as short:
                 short.setattr(lanes, "rest", between_runs)
                 with pg.transaction():
-                    pg.execute("LOCK radio.document IN ACCESS EXCLUSIVE MODE")
+                    pg.execute("LOCK viewer_derived.coverage_passage IN ACCESS EXCLUSIVE MODE")
                     with monkeypatch.context() as timeout:
                         timeout.setattr(
                             "airsweeper.viewer.refresh.embedding_health._COUNT_SECONDS", 0.5
@@ -181,15 +176,20 @@ def test_archive_embedding_health_after_transcript_replacement(world, browser, m
                 await asyncio.gather(activity, return_exceptions=True)
 
     try:
+        assert client.post(BASE + "meaning/settings", json=OPTIONS | {"speech": True}).is_success
+        preview = client.get(BASE + "coverage").json()["preview"]
+        assert client.post(BASE + "meaning/index", json={"quote": preview["quote"]}).json() == {
+            "indexed": 2
+        }
+        assert sorted(received) == sorted([MESSAGE, SPEECH])
         pg.execute(
             """INSERT INTO radio.embedding
             SELECT md5('archive vector '||n)::uuid,%s,'[0,1]'::halfvec FROM generate_series(1,11050) n
-            UNION ALL SELECT DISTINCT text_hash,%s,'[0,1]'::halfvec FROM radio.document
-            WHERE part='transcript' OR text=%s
-            UNION ALL SELECT DISTINCT text_hash,%s,'[0,1]'::halfvec FROM radio.document
-            WHERE part='transcript'""",
-            (primary, primary, MESSAGE, secondary),
+            UNION ALL SELECT text_hash,%s,'[0,1]'::halfvec FROM radio.embedding_send
+            WHERE kind='Transcript'""",
+            (primary, secondary),
         )
+        catch_up(world)
         fallback = replica()
         assert fallback["vectors_sampled"] and "health_as_of" not in fallback
         on(world, count_archive)
@@ -197,34 +197,33 @@ def test_archive_embedding_health_after_transcript_replacement(world, browser, m
         assert not before["vectors_sampled"], "archive vector totals still use a sample"
         assert fallback["health_pending"]
         assert (before["matched"], before["orphaned"], before["incompatible"]) == (2, 11050, 1)
-        assert before["document_hashes"]["message"]["matched"] == 1
-        assert before["document_hashes"]["transcript"]["matched"] == 1
-        assert (
-            before["documents"]["message"]["matched"] == 2
-        )  # the all-document count also survives
+        assert before["passages"]["message"]["matched"] == 1
+        assert before["passages"]["transcript"]["matched"] == 1
+        assert before["documents"]["message"]["matched"] == 2  # the legacy occurrence count
         assert not before.get("health_pending")
         pg.execute(
             "UPDATE radio.transcript SET text=%s WHERE event_key=%s AND model='sample'",
             ("The invented archive reading has changed", key),
         )
         assert replica() == before  # writes and requests do not recount
+        on(world, count_archive)
+        assert replica() == before  # do not publish while the passage snapshot is out of date
+        on(world, coverage._compare)
+        catch_up(world)
         on(world, retry_archive)
         after = replica()
         assert after["health_as_of"] > before["health_as_of"]
         assert (after["matched"], after["orphaned"], after["incompatible"]) == (1, 11052, 0)
-        assert after["document_hashes"]["transcript"] == {"possible": 1, "matched": 0, "percent": 0}
-        assert [(m["name"], m["matched"], m["orphaned"]) for m in after["model_health"]] == [
-            ("invented", 1, 11051),
-            ("other invented", 0, 1),
-        ]
-        pg.execute(
-            """DELETE FROM radio.embedding WHERE model=%s
-            AND text_hash IN (SELECT text_hash FROM radio.document WHERE text=%s)""",
-            (primary, MESSAGE),
-        )
+        assert after["passages"]["transcript"] == {"possible": 1, "matched": 0, "percent": 0}
+        assert {m["name"]: (m["matched"], m["orphaned"]) for m in after["model_health"]} == {
+            "invented": (0, 11050),
+            "other invented": (0, 1),
+            MODEL: (1, 1),
+        }
+        pg.execute("""DELETE FROM radio.embedding b USING radio.embedding_send s
+            WHERE b.model=s.model AND b.text_hash=s.text_hash AND s.kind='Message'""")
         on(world, count_archive)
         assert (replica()["matched"], replica()["orphaned"]) == (0, 11052)
-        assert not received
     finally:
         pg.execute(
             "UPDATE radio.transcript SET text=%s WHERE event_key=%s AND model='sample'", (text, key)
@@ -253,8 +252,8 @@ def test_embedding_health_labels_bounded_counts(world, browser, monkeypatch):
         )
         replica = client.get(BASE + "coverage").json()["replica"]
         assert replica["models"][0]["texts"] == 3
-        assert replica["vectors_sampled"] and replica["documents_sampled"]
-        assert (replica["matched"], replica["orphaned"]) == (0, 2)
+        assert replica["vectors_sampled"] and replica["passages_sampled"]
+        assert replica["matched"] == 0 and "orphaned" not in replica
         assert sum(one["possible"] for one in replica["documents"].values()) == 2
     finally:
         pg.execute("DELETE FROM radio.embedding WHERE model=%s", (model,))

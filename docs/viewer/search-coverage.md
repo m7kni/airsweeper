@@ -28,7 +28,9 @@ If the viewer cannot read the shared queue or the model is unavailable, it does 
 
 ## Check the shared vector index
 
-**Orphaned** means no document had that hash when the count ran. An orphan can be a cached query or a passage that differs from the full document, not necessarily stale text. In a whole-index count, a **Matched** vector has a document hash and the right dimensions for its stored model. **Incompatible** vectors share a document hash but have the wrong dimensions or an unregistered model. **Document hash coverage** counts distinct message and transcript hashes, using any compatible model, not just the one used by Meaning.
+Coverage checks the text actually used by Meaning, not the whole stored document. For example, a joined transcript includes headings that the embedding sender does not send. A **Matched** vector belongs to a current eligible passage and has the right dimensions for its stored model. **Incompatible** vectors share a passage hash but have the wrong dimensions or an unregistered model. **Passage coverage** counts distinct messages and transcript passages using any compatible model, not just the selected Meaning model.
+
+**Orphaned** vectors have no current eligible passage. Cached queries and vectors of replaced text are kept; their presence is not a fault. Coverage warns when current passages lack compatible vectors or when meaning indexing is off and eligible passages are waiting. A passage sample cannot determine which vectors are orphaned, so that total is omitted.
 
 On large copies, **Whole index as of** shows when the viewer worker counted the archive. The worker recounts on a timer. **Refresh coverage** reads the latest complete result; it does not start a recount. If a recount cannot finish, the previous result and its age stay visible. Before the first whole-index count, the page labels any numbers that come from checking only a sample.
 
