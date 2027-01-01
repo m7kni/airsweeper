@@ -53,7 +53,7 @@ const PLACES = ["text", "said", "note", "name", "place", "correction"];
 export const KINDS = { __proto__: null, call: "Calls", message: "Messages", signal: "Unknown signals", frame: "Routine frames" };
 export const STATES = { __proto__: null, passed: "Check passed", failed: "Check failed", none: "No check" };
 export const MESSAGE_GROUPS = { __proto__: null, messages: "Messages", pages: "Pages without text", batches: "Batch checks", reports: "Protocol reports" };
-export const HAS = { __proto__: null, audio: "Sound", note: "Note", tag: "Tag", favourite: "Favourite", correction: "Correction", position: "Position" };
+export const HAS = { __proto__: null, audio: "Sound", note: "Note", tag: "Tag", favourite: "Favourite", correction: "Correction", position: "Position", transcript: "Transcript" };
 const NAMES = {
   __proto__: null, type: "Type", receiver: "Receiver", recording: "Recording", decoder: "Decoder", frame: "Frame type",
   modulation: "Modulation", signal_group: "Group of signals", role: "Role", tag: "Tag", snr: "Strength", level: "Level",
@@ -271,18 +271,20 @@ const COUNTS = (one, items = (n) => many(n, one)) => ({
  *   the list goes on after pause(), because that stopped the signal and all that was asked with it.
  * of: what the list holds, such as conversations. Without it, items.
  * decorate(element, items): add an indicator to a new row. pauseArrivals(): defer polling.
+ * sort: the order to pass to this list's page endpoint, if it offers a choice.
  *
  * Call pause() from the screen's leave() and resume() from its resume(). A list that was thrown away
  * stops on its own.
  */
-export function resultList(ctx, { fixed = {}, first, open, refused, answered, of = ITEMS, endpoint = of.path, grid, decorate, pauseArrivals } = {}) {
+export function resultList(ctx, { fixed = {}, first, open, refused, answered, of = ITEMS, endpoint = of.path, grid, decorate, pauseArrivals,
+  sort = ctx.address.screen === "search" ? ctx.address.sort : undefined } = {}) {
   styles("screens/search.css");
   const counts = COUNTS(of.one);
   const callList = ctx.address.screen === "calls";
-  const sort = ctx.address.screen === "search" ? ctx.address.sort : undefined;
   const address = change(ctx.address, { item: undefined, filters: fixed });
   const { filters } = address;
-  const to = (screen, next) => link(screen, { ...address, tab: undefined, filters: next });
+  // Conversation order applies to cards, not to the individual items shown in Search.
+  const toSearch = () => link("search", { filters, sort: callList ? undefined : address.sort });
   const show = open || ((update) => ctx.go(link(ctx.address.screen, { ...ctx.address, item: undefined, filters: update(ctx.address.filters) }), { replace: true }));
 
   const chips = h("div", { class: "active", role: "group", "aria-label": "Filters in use" });
@@ -295,7 +297,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   const acts = h("div", { class: "with", role: "group", "aria-label": "Do something with the items", hidden: true });
   const bar = h("div", { class: "rbar" },
     h("div", { class: "rline" }, total, hidden, historical,
-      ctx.address.screen !== "search" && anchor("Open in Search", to("search", filters), { cls: "btn small" })),
+      ctx.address.screen !== "search" && anchor("Open in Search", toSearch(), { cls: "btn small" })),
     h("div", { class: "rline" }, all, news), acts);
   const columns = grid && [...grid.columns, { label: "Select", cell: pickBox }];
   const list = grid ? table({ label: grid.label, columns, rows: [] }) : itemList([]);
