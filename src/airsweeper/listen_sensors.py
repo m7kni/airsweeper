@@ -4,6 +4,7 @@ The pulse layouts follow rtl_433 src/devices/nexus.c, infactory.c and
 eurochron.c. Timing tolerances and receiver bandwidths are local choices.
 """
 
+import inspect
 import json
 import subprocess
 from bisect import bisect_right
@@ -365,7 +366,7 @@ def _external(iq, rate, model, *, native=False, partials=False):
                 pass  # Corroboration or a marked partial decides what is kept.
             elif bits == 4:
                 pass  # Some 4-bit decoders report CHECKSUM, PARITY or no mic.
-            elif mic not in _CHECK_MICS:
+            elif bits < 8 or mic not in _CHECK_MICS:
                 continue
         if any(event.get(k) for k in ("encrypted", "protected")):
             continue
@@ -435,11 +436,18 @@ def read(iq, rate, mode, *, partials=False):
     elif mode == "tyre-rtl433":
         yield from tyres(iq, rate)
     else:
+        options = {}
+        if mode == "sensor-rtl433" and partials:
+            parameters = inspect.signature(external).parameters
+            if "partials" in parameters or any(
+                one.kind is inspect.Parameter.VAR_KEYWORD for one in parameters.values()
+            ):
+                options["partials"] = True
         yield from external(
             iq,
             rate,
             "Toyota" if mode == "toyota-tpms" else None,
-            partials=partials and mode == "sensor-rtl433",
+            **options,
         )
         if mode == "sensor-rtl433" and partials:
             for start, _, word, count in _weather_trains(iq, rate):
