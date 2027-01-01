@@ -343,6 +343,31 @@ def test_powered_duo(play, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, faul
         assert "true" not in events
 
 
+@pytest.mark.parametrize("requested,reply", [(True, None), (True, "off"), (False, "on")])
+def test_stream_rejects_missing_or_conflicting_power_evidence(
+    play, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requested: bool, reply: str | None
+) -> None:
+    radio, _ = play
+    log = tmp_path / "events"
+    monkeypatch.setenv("TEST_POWER_LOG", str(log))
+    radio = replace(radio, serial="isolated", antenna="Tuner 2 50 ohm", bias_t=requested)
+    with closing(sdrplay.SDRplay(radio)) as source:
+        request = source.request
+
+        def altered(command, **fields):
+            header, data = request(command, **fields)
+            if command == "start":
+                header.pop("power", None)
+                if reply is not None:
+                    header["power"] = reply
+            return header, data
+
+        monkeypatch.setattr(source, "request", altered)
+        with pytest.raises(sources.SourceError, match="antenna power"):
+            source.start(TUNING)
+        assert log.read_text().splitlines()[-1] == "false"
+
+
 def test_discover_isolated_duo(play, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(airspy, "serials", list)
     monkeypatch.setattr(rtlsdr, "serials", list)
