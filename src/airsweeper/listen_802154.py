@@ -1,17 +1,21 @@
-"""IEEE 802.15.4-2006 2450 MHz O-QPSK (clauses 6.5 and 7.2).
+"""IEEE 802.15.4-2006 / 802.15.4-2015 2450 MHz O-QPSK (clauses 6.5, 7.2, 9).
 
-Only classic clear beacons with no pending addresses, GTS descriptors or
-opaque payload are accepted. Do not export source addresses or raw frames.
+Demodulates 32-chip DSSS symbols, verifies the IEEE 802.15.4 CRC-16 FCS and
+parses clear MAC headers and short/EUI-64 addresses via ``listen_sun.header``.
+When the MAC security-enabled bit (bit 3) is set, the clear MAC and auxiliary
+security header fields are kept while the payload and MIC are not interpreted
+or exported. Checked frames stay measured without a recording-level noise bound.
 """
 
 import numpy as np
 
+from airsweeper import listen_sun
 from airsweeper.channel import _to_rate
 from airsweeper.detectors.ieee802154 import HEADER, RATE, SYMBOL, _headers, _turns
 from airsweeper.framing import reflected_crc
 
 NAME = "ieee802154"
-VERSION = 1
+VERSION = 2
 MODES = ("ieee802154",)
 _PREAMBLE = [0] * 8 + [7, 10]
 # Table 24: symbol 0's chip sequence, cyclically shifted by four chips per
@@ -47,38 +51,31 @@ def _frame(iq, at):
     if np.any(np.sum(sync * _CODES[_PREAMBLE] <= 0, axis=1) > 3):
         return None
     at += HEADER
-    prefix = _octets(iq, at, 3)  # PHR and MAC frame control, not payload
-    if prefix is None:
+    phr = _octets(iq, at, 1)
+    if phr is None:
         return None
-    control = int.from_bytes(prefix[1:], "little")
-    source = control >> 14
-    # No security, destination address, IEs or newer frame version. Only a
-    # legacy beacon with a source address and the four fixed beacon octets.
-    length = prefix[0]
-    if control & ~0xD010 or source < 2 or length != (13 if source == 2 else 19):
+    length = phr[0]
+    if not 5 <= length <= 127:
         return None
-    suffix = _octets(iq, at + 6 * SYMBOL, length - 2)
-    if suffix is None:
+    frame = _octets(iq, at + 2 * SYMBOL, length)
+    if frame is None or reflected_crc(frame, 0x8408) != 0:
         return None
-    options = suffix[-6:-2]
-    if options[1] & 0x20 or options[2] & 0x7F or options[3] != 0:
+    parsed = listen_sun.header(frame)
+    if not parsed:
         return None
-    frame = prefix[1:] + suffix
-    if reflected_crc(frame, 0x8408) != 0:
-        return None
-    return {
-        "certainty": "measured",
-        "mac": {
-            "frame_control": control,
-            "frame_type": "beacon",
-            "sequence": suffix[0],
-            "source_pan": suffix[1:3][::-1].hex(),
-        },
-    }
+    row: dict = {"certainty": "measured", **parsed}
+    if not row.get("parties"):
+        row.pop("parties", None)
+    if row["mac"]["frame_control"] & 8:
+        # Keep the clear header, not the protected payload or MIC.
+        row.pop("frame_hex", None)
+    else:
+        row["frame_hex"] = frame.hex()
+    return row
 
 
 def read(iq, rate, mode):
-    """Read checked classic clear beacons on one centred 2.4 GHz channel."""
+    """Read checked 2.4 GHz IEEE 802.15.4 frames on one centred channel."""
     if mode not in MODES or rate < 2_000_000:
         raise ValueError("expected IEEE 802.15.4 O-QPSK at 2 MS/s or more")
     x = _to_rate(np.asarray(iq, dtype=np.complex64), rate, RATE)

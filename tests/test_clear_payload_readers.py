@@ -49,7 +49,7 @@ def test_ble_public_advertisement(channel, centre):
     vendor = b"\xff\xff"
     service128 = UUID(int=0x1020304050604070809000A0B0C0D0E0)
     ad = b"\x03\xff" + vendor + b"\x11\x07" + service128.bytes[::-1] + b"\x03\x09QA\x02\x0a\xfc"
-    iq, _ = _ble_frame(channel, ad)
+    iq, frame = _ble_frame(channel, ad)
     [(delay, check, row)] = read(iq, 4_000_000, "ble-adv", centre_hz=centre)
     assert delay == pytest.approx(173 / 4_000_000, abs=1e-6)
     assert check == "BLE CRC-24"
@@ -57,12 +57,18 @@ def test_ble_public_advertisement(channel, centre):
         "certainty": "measured",
         "pdu_type": "ADV_NONCONN_IND",
         "channel": channel,
+        "adva": "17:16:15:14:13:12",
+        "tx_address_type": "random",
+        "parties": [{"scheme": "ble-addr", "role": "sender", "value": "17:16:15:14:13:12"}],
         "manufacturer_id": 0xFFFF,
+        "service_uuids": [str(service128)],
+        "local_name": "QA",
         "tx_power_dbm": -4,
+        "frame_hex": frame.hex(),
     }
 
 
-def test_ble_omits_opaque_data_and_rejects_nonpublic_or_corrupt_frames():
+def test_ble_ad_variants_and_rejections():
     read = import_module("airsweeper.listen_ble").read
 
     def receive(*args, **kw):
@@ -70,16 +76,29 @@ def test_ble_omits_opaque_data_and_rejects_nonpublic_or_corrupt_frames():
             read(_ble_frame(38, *args, **kw)[0], 4_000_000, "ble-adv", centre_hz=2_426_000_000)
         )
 
-    [(_, _, row)] = receive(b"\x05\xff\xff\xff\x2a\x4a\x03\x03\x34\x12")
-    assert row["manufacturer_id"] == 0xFFFF and "frame_hex" not in row
-    assert row["service_uuids"] == ["1234"]
+    ad = b"\x05\xff\xff\xff\x2a\x4a\x03\x03\x34\x12\x05\x05\x78\x56\x34\x12\x04\x08DEV"
+    iq, frame = _ble_frame(38, ad, kind=4)
+    [(_, _, row)] = read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
+    assert row["pdu_type"] == "SCAN_RSP"
+    assert row["certainty"] == "measured"
+    assert row["manufacturer_id"] == 0xFFFF
+    assert row["service_uuids"] == ["1234", "12345678"]
+    assert row["local_name"] == "DEV"
+    assert row["frame_hex"] == frame.hex()
+    assert row["parties"] == [
+        {"scheme": "ble-addr", "role": "sender", "value": "17:16:15:14:13:12"}
+    ]
     assert not receive(b"\x03\x31\x00\x01")  # Encrypted Advertising Data
     assert not receive(b"\x06\x09QA")  # AD element extends past PDU
     assert not receive(b"", kind=5)  # connection request, not an advertisement
     assert not receive(b"", corrupt=True)
     assert not list(read(_ble_frame(38, b"")[0], 4_000_000, "ble-adv", centre_hz=2_402_000_000))
-    iq = _ble_frame(38, b"")[0][: 173 + 4 * 83]
-    assert not list(read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000))
+    iq_short = _ble_frame(38, b"")[0][: 173 + 4 * 83]
+    assert not list(read(iq_short, 4_000_000, "ble-adv", centre_hz=2_426_000_000))
+    # Near-miss: carrier offset far outside the BLE channel tolerance.
+    iq_off = _ble_frame(38, b"")[0]
+    iq_off = iq_off * np.exp(2j * np.pi * 220_000 / 4_000_000 * np.arange(iq_off.size))
+    assert not list(read(iq_off, 4_000_000, "ble-adv", centre_hz=2_426_000_000))
 
 
 # IEEE 802.15.4-2006 table 24, in c0-first order (each row is a PHY symbol).
@@ -123,34 +142,89 @@ def _wp_frame(control, fields, *, corrupt=False):
 @pytest.mark.parametrize("mode", [2, 3])
 def test_802154_public_beacon(mode):
     read = import_module("airsweeper.listen_802154").read
-    # Classic beacon with source PAN/address, no GTS, pending addresses or opaque payload.
     addr = bytes(range(18, 20 if mode == 2 else 26))
     control = (mode << 14) | 0x1000
-    iq, _ = _wp_frame(control, b"\x2a\xcd\xab" + addr + b"\xff\x4f\x00\x00")
+    iq, frame = _wp_frame(control, b"\x2a\xcd\xab" + addr + b"\xff\x4f\x00\x00")
     [(delay, check, row)] = read(iq, 4_000_000, "ieee802154")
     assert delay == pytest.approx(211 / 4_000_000, abs=1e-6)
     assert check == "IEEE 802.15.4 FCS"
-    assert row == {
-        "certainty": "measured",
-        "mac": {
-            "frame_control": control,
-            "frame_type": "beacon",
-            "sequence": 42,
-            "source_pan": "abcd",
-        },
-    }
+    expected_addr = addr[::-1].hex()
+    expected_party = (
+        {"scheme": "802.15.4-short", "role": "sender", "value": f"abcd/{expected_addr}"}
+        if mode == 2
+        else {"scheme": "eui64", "role": "sender", "value": expected_addr}
+    )
+    assert row["certainty"] == "measured"
+    assert row["mac"]["frame_control"] == control
+    assert row["mac"]["frame_type"] == "beacon"
+    assert row["mac"]["sequence"] == 42
+    assert row["mac"]["source_pan"] == "abcd"
+    assert row["mac"]["source"] == expected_addr
+    assert row["parties"] == [expected_party]
+    assert row["frame_hex"] == frame.hex()
 
 
-def test_802154_rejects_security_private_and_bad_fcs():
+def test_802154_clear_data_and_secured_header_only():
+    read = import_module("airsweeper.listen_802154").read
+    # Clear data frame (version 1, PAN compressed, short dest + EUI-64 src).
+    dst_short = b"\x34\x12"
+    src_eui64 = bytes(range(1, 9))
+    control = 0xD841  # data, PAN compression, dst=short(2), src=eui64(3), version=1
+    iq, frame = _wp_frame(control, b"\x07\xcd\xab" + dst_short + src_eui64 + b"\xde\xad")
+    [(_, check, row)] = read(iq, 4_000_000, "ieee802154")
+    assert check == "IEEE 802.15.4 FCS"
+    assert row["certainty"] == "measured"
+    assert row["mac"]["frame_type"] == "data"
+    assert row["mac"]["sequence"] == 7
+    assert row["mac"]["destination_pan"] == "abcd"
+    assert row["parties"] == [
+        {"scheme": "802.15.4-short", "role": "receiver", "value": "abcd/1234"},
+        {"scheme": "eui64", "role": "sender", "value": src_eui64[::-1].hex()},
+    ]
+    assert row["frame_hex"] == frame.hex()
+
+    # Secured data frame (security bit 0x0008 set, ENC-MIC-32): keep clear header
+    # and parties, leave encrypted payload unread and out of frame_hex.
+    sec_control = 0x9849  # data, security=1, PAN compression, dst=short, src=short, version=1
+    sec_header = b"\x11\xcd\xab\x78\x56\x34\x12" + b"\x0d\x01\x02\x03\x04\x03"
+    secret = b"SECRET!!"
+    mic = b"\xaa\xbb\xcc\xdd"
+    iq_sec, _ = _wp_frame(sec_control, sec_header + secret + mic)
+    [(_, _, sec_row)] = read(iq_sec, 4_000_000, "ieee802154")
+    assert sec_row["certainty"] == "measured"
+    assert sec_row["mac"]["frame_type"] == "data"
+    assert sec_row["mac"]["sequence"] == 0x11
+    assert sec_row["mac"]["destination_pan"] == "abcd"
+    assert sec_row["mac"]["security_level"] == 5
+    assert sec_row["mac"]["frame_counter"] == 0x04030201
+    assert sec_row["parties"] == [
+        {"scheme": "802.15.4-short", "role": "receiver", "value": "abcd/5678"},
+        {"scheme": "802.15.4-short", "role": "sender", "value": "abcd/1234"},
+    ]
+    assert "frame_hex" not in sec_row
+    assert sec_row["header_hex"] == (sec_control.to_bytes(2, "little") + sec_header).hex()
+    assert secret.hex() not in repr(sec_row) and "SECRET" not in repr(sec_row)
+
+    # Clear legacy immediate ACK: no addresses, no parties key, full frame_hex kept.
+    iq_ack, ack_frame = _wp_frame(0x0002, b"\x55")
+    [(_, _, ack_row)] = read(iq_ack, 4_000_000, "ieee802154")
+    assert ack_row["certainty"] == "measured"
+    assert ack_row["mac"]["frame_type"] == "ack"
+    assert ack_row["mac"]["sequence"] == 0x55
+    assert "parties" not in ack_row
+    assert ack_row["frame_hex"] == ack_frame.hex()
+
+
+def test_802154_rejects_malformed_and_bad_fcs():
     read = import_module("airsweeper.listen_802154").read
     fields = b"\x2a\xcd\xab\x12\x13\xff\x4f\x00\x00"
     for control, body, damaged in (
-        (0x9000, fields, True),
-        (0x9008, fields, False),
-        (0x9001, fields, False),
-        (0x9000, fields + b"\x01", False),
-        (0x9000, fields[:-1], False),
-        (0x9000, fields[:-1] + b"\x01", False),
+        (0x9000, fields, True),  # damaged FCS
+        (0x9008, fields, False),  # invalid reserved bits in aux security header (0xff)
+        (0x8008, fields, False),  # version 0 with security bit set (no aux header)
+        (0x9004, fields, False),  # reserved frame type 4
+        (0xB000, fields, False),  # reserved version 3
+        (0x4000, fields, False),  # reserved source address mode 1
     ):
         iq, _ = _wp_frame(control, body, corrupt=damaged)
         assert not list(read(iq, 4_000_000, "ieee802154"))
@@ -185,13 +259,63 @@ def test_dect_fixed_part_a_field_only():
     rows = list(read(_dect_train(headers), 4_608_000, "dect"))
     assert len(rows) == 3 and all(check == "DECT A-field R-CRC" for _, check, _ in rows)
     identity, capabilities, timing = (row for _, _, row in rows)
-    assert identity == {"certainty": "measured", "ari_class": "A", "emc": emc}
-    assert capabilities == {
-        "certainty": "measured",
-        "physical_mac_capabilities": 1 << 14,
-        "higher_layer_capabilities": 0x1234,
-    }
-    assert timing == {"certainty": "measured", "multiframe_number": 0x345678}
+    assert identity["certainty"] == "measured"
+    assert identity["ari_class"] == "A"
+    assert identity["rfpi"] == f"{rfpi:010x}"
+    assert identity["pari"] == f"{pari:09x}"
+    assert identity["emc"] == emc
+    assert identity["fpn"] == fpn
+    assert identity["rpn"] == rpn
+    assert identity["sari_available"] is True
+    assert identity["parties"] == [
+        {"scheme": "dect-rfpi", "role": "sender", "value": f"{rfpi:010x}"}
+    ]
+    assert len(identity["frame_hex"]) == 16
+    assert capabilities["certainty"] == "measured"
+    assert capabilities["physical_mac_capabilities"] == 1 << 14
+    assert capabilities["higher_layer_capabilities"] == 0x1234
+    assert len(capabilities["frame_hex"]) == 16
+    assert timing["certainty"] == "measured"
+    assert timing["multiframe_number"] == 0x345678
+    assert len(timing["frame_hex"]) == 16
+
+
+def test_dect_class_b_and_single_crc_measured():
+    read = import_module("airsweeper.listen_dect").read
+    # Class B: E=0, ARC=1, EIC=0x1234, FPN=0x56, FPS=0x7, RPN=0x89
+    pari_b = (1 << 28) | (0x1234 << 12) | (0x56 << 4) | 0x7
+    rfpi_b = (pari_b << 8) | 0x89
+    rows = list(read(_dect_train([(0x6E, rfpi_b)] * 3), 4_608_000, "dect"))
+    assert len(rows) == 3
+    row = rows[0][2]
+    assert row["certainty"] == "measured"
+    assert row["ari_class"] == "B"
+    assert row["rfpi"] == f"{rfpi_b:010x}"
+    assert row["pari"] == f"{pari_b:08x}"
+    assert row["eic"] == 0x1234
+    assert row["fpn"] == 0x56
+    assert row["fps"] == 0x7
+    assert row["rpn"] == 0x89
+    assert row["parties"] == [{"scheme": "dect-rfpi", "role": "sender", "value": f"{rfpi_b:010x}"}]
+
+    # Class C: E=1, ARC=2, POC=0x2345, FPN=0x67, FPS=0x8, RPN=0x9A
+    pari_c = (2 << 28) | (0x2345 << 12) | (0x67 << 4) | 0x8
+    rfpi_c = (1 << 39) | (pari_c << 8) | 0x9A
+    rows_c = list(read(_dect_train([(0x6E, rfpi_c)] * 3), 4_608_000, "dect"))
+    assert len(rows_c) == 3 and rows_c[0][2]["ari_class"] == "C"
+    assert all(row["certainty"] == "measured" for _, _, row in rows_c)
+    assert rows_c[0][2]["poc"] == 0x2345 and rows_c[0][2]["fpn"] == 0x67
+    assert rows_c[0][2]["pari"] == f"{pari_c:08x}" and rows_c[0][2]["rfpi"] == f"{rfpi_c:010x}"
+
+    # Single R-CRC pass in a three-sync train stays measured, not decoded.
+    samples = np.zeros(4_608_000 // 25, np.complex64)
+    for i, bad in enumerate((False, True, True)):
+        wave = _dect_burst(0x6E, rfpi_b, corrupt=bad)
+        start = 201 + i * 46_080
+        samples[start : start + wave.size] = wave
+    single = list(read(samples, 4_608_000, "dect"))
+    assert len(single) == 1
+    assert single[0][2]["certainty"] == "measured"
 
 
 def test_dect_rejects_nonbroadcast_and_bad_crc():
@@ -229,8 +353,8 @@ def test_dect_keeps_interleaved_short_slots(first_frame):
         wave = _dect_burst(0x8E, 0x6F0F000000 | value)
         iq[at : at + len(wave)] += wave
     rows = list(read(iq, rate, "dect"))
-    assert [row for _, _, row in rows] == [
-        {"certainty": "measured", "multiframe_number": value} for _, value in expected
+    assert [(row["certainty"], row["multiframe_number"]) for _, _, row in rows] == [
+        ("measured", value) for _, value in expected
     ], "Interleaved DECT slots must each be reported once in sample order"
     assert all(check == "DECT A-field R-CRC" for _, check, _ in rows)
     assert [delay * rate for delay, _, _ in rows] == pytest.approx(
@@ -238,19 +362,61 @@ def test_dect_keeps_interleaved_short_slots(first_frame):
     )
 
 
-def _ermes_batch(errors=0, *, country=99):
-    # ETS 300 133-4 clauses 5.2 and 5.3, with a public zone/date SSI word.
+_ERMES_APT = 0x24E188E4
+_ERMES_MD = 0x3579FBBB
+
+
+def _ermes_encode(word: int) -> int:
+    return (word << 12) | _remainder(word << 12, 0x1ACD)
+
+
+def _ermes_batch(
+    errors=0,
+    *,
+    country=99,
+    addresses: list[int] | None = None,
+    messages: list[list[int]] | None = None,
+    corrupt_msg_word: int | None = None,
+    bad_apt: bool = False,
+):
+    # ETS 300 133-4 clauses 5.2, 5.3, 5.4, 5.5, 6.4, 6.5 and 7.2.
     sync = "001000100010001000100010001000100010100010000010100000101010"
     si = (
         (country << 29) | (7 << 26) | (62 << 20) | (1 << 19) | (18 << 13) | (59 << 7) | (4 << 4) | 8
     )
     out = [int(b) for b in sync]
     for i, word in enumerate((si >> 18, si & 0x3FFFF, 3 << 11 | 20 << 6 | 29 << 1)):
-        value = (word << 12) | _remainder(word << 12, 0x1ACD)
+        value = _ermes_encode(word)
         if i == 0:
             value ^= (1 << errors) - 1
         out.extend(_bits(value, 30))
-    out.extend([0, 1, 1, 0] * 22)  # no readable addressing or text
+    if addresses is None and messages is None:
+        out.extend([0, 1, 1, 0] * 22)  # short SI-only capture
+    else:
+        addrs = list(addresses or [])
+        addr_total = 5
+        while addr_total <= len(addrs):
+            addr_total += 9
+        addr_codewords = [_ermes_encode(a) for a in addrs]
+        apt_word = _ERMES_APT ^ (0b111 if bad_apt else 0)
+        addr_codewords.extend([apt_word] * (addr_total - len(addrs)))
+        for cw in addr_codewords:
+            out.extend(_bits(cw, 30))
+        msg_codewords: list[int] = []
+        if messages is not None:
+            for msg in messages:
+                msg_codewords.append(_ERMES_MD)
+                msg_codewords.extend(_ermes_encode(w) for w in msg)
+            msg_codewords.append(_ERMES_MD)
+        while len(msg_codewords) % 9:
+            msg_codewords.append(_ERMES_MD)
+        if corrupt_msg_word is not None:
+            msg_codewords[corrupt_msg_word] ^= 0b111  # 3 errors: uncorrectable
+        if msg_codewords:
+            blocks = np.array([_bits(cw, 30) for cw in msg_codewords], dtype=np.uint8).reshape(
+                -1, 9, 30
+            )
+            out.extend(blocks.transpose(0, 2, 1).reshape(-1).tolist())
     pairs = np.array(out).reshape(-1, 2) @ np.array([2, 1])
     hz = np.repeat(np.array([-4687.5, -1562.5, 4687.5, 1562.5])[pairs], 16)
     hz = np.r_[np.zeros(320), hz, np.zeros(320)]
@@ -263,20 +429,112 @@ def test_ermes_checked_public_system_words(errors):
     [(delay, check, row)] = read(_ermes_batch(errors), 50_000, "ermes")
     assert delay == pytest.approx(320 / 50_000, abs=0.0002)
     assert check == "ERMES BCH(30,18)"
-    assert row == {
-        "certainty": "measured",
-        "country_code": 99,
-        "operator_code": 7,
-        "paging_area": 62,
-        "external_traffic": True,
-        "border_area": False,
-        "frequency_subset": 18,
-        "cycle": 59,
-        "subsequence": 4,
-        "batch": 8,
-        "zone": 3,
-        "corrected_bits": errors,
-    }
+    assert row["certainty"] == "measured"
+    assert row["country_code"] == 99
+    assert row["operator_code"] == 7
+    assert row["paging_area"] == 62
+    assert row["external_traffic"] is True
+    assert row["border_area"] is False
+    assert row["frequency_subset"] == 18
+    assert row["cycle"] == 59
+    assert row["subsequence"] == 4
+    assert row["batch"] == 8
+    assert row["zone"] == 3
+    assert row["corrected_bits"] == errors
+
+
+def test_ermes_checked_address_and_message_framing():
+    read = import_module("airsweeper.listen_ermes").read
+    init_addr = 0x12345
+    local_addr = (init_addr << 4) | 8
+    # 36-bit header: local_address(22) | msg_no(5)=7 | EB(1)=0 | AII(1)=0 | VIF(7): rsvd=0, cat=2(alpha), umi=1, alert=3
+    hdr1 = (local_addr << 14) | (7 << 9) | (0 << 8) | (0 << 7) | (2 << 4) | (1 << 3) | 3
+    msg1 = [hdr1 >> 18, hdr1 & 0x3FFFF, 0x2A555]
+    # Second message with AII=1: AIT=1, AIN=9
+    local_addr2 = (0x0BEEF << 4) | 8
+    hdr2 = (local_addr2 << 14) | (12 << 9) | (1 << 8) | (1 << 7) | (1 << 4) | 9
+    msg2 = [hdr2 >> 18, hdr2 & 0x3FFFF]
+
+    iq = _ermes_batch(1, addresses=[init_addr, 0x0BEEF], messages=[msg1, msg2])
+    [(delay, check, row)] = read(iq, 50_000, "ermes")
+    assert delay == pytest.approx(320 / 50_000, abs=0.0002)
+    assert check == "ERMES BCH(30,18)"
+    assert row["certainty"] == "measured"
+    assert row["addresses"] == [init_addr, 0x0BEEF]
+    assert row["address_partition_words"] == 5
+    assert row["apt_count"] == 3
+    assert row["codeblocks"] == 1
+    assert row["delimiters"] == 4
+    assert len(row["messages"]) == 2
+    first, second = row["messages"]
+    assert first["local_address"] == local_addr
+    assert first["initial_address"] == init_addr
+    assert first["batch"] == 8
+    assert first["message_number"] == 7
+    assert first["external"] is False
+    assert first["additional_info"] is False
+    assert first["category"] == "alphanumeric"
+    assert first["urgent"] is True
+    assert first["alert"] == 3
+    assert first["codewords"] == 3
+    assert first["data_bits"] == 18
+    assert first["frame_hex"]
+    assert second["local_address"] == local_addr2
+    assert second["external"] is True
+    assert second["additional_info"] is True
+    assert second["ait"] == 1
+    assert second["ain"] == 9
+    assert second["codewords"] == 2
+    assert row["frame_hex"]
+
+    # Damaged message codeword drops only that damaged message, keeping intact ones.
+    iq_bad_msg = _ermes_batch(
+        0, addresses=[init_addr, 0x0BEEF], messages=[msg1, msg2], corrupt_msg_word=1
+    )
+    [(_, _, row_bad)] = read(iq_bad_msg, 50_000, "ermes")
+    assert row_bad["certainty"] == "measured"
+    assert [m["local_address"] for m in row_bad["messages"]] == [local_addr2]
+
+    # A damaged APT leaves only measured system information, with no addresses.
+    iq_bad_apt = _ermes_batch(0, addresses=[init_addr], messages=[msg1], bad_apt=True)
+    [(_, _, row_apt)] = read(iq_bad_apt, 50_000, "ermes")
+    assert row_apt["certainty"] == "measured"
+    assert "addresses" not in row_apt and "messages" not in row_apt
+
+    # Empty address partition (5 APTs) with a 1-word segment too short for a 36-bit header.
+    iq_empty = _ermes_batch(0, addresses=[], messages=[[0x15555]])
+    [(_, _, row_empty)] = read(iq_empty, 50_000, "ermes")
+    assert row_empty["certainty"] == "measured"
+    assert row_empty["addresses"] == [] and row_empty["apt_count"] == 5
+    assert "messages" not in row_empty
+
+
+@pytest.mark.parametrize(
+    ("word", "keeps_addresses"), [(5, False), (12, True)], ids=["address", "message"]
+)
+def test_ermes_isolated_fades_keep_checked_partitions(word, keeps_addresses):
+    read = import_module("airsweeper.listen_ermes").read
+    iq, rate, _, _, _ = clear_broadcast_iq("ermes")
+    # This waveform has 320 lead-in samples, 16 samples per symbol and 15 symbols per word.
+    at = 320 + (word * 15 + 3) * 16
+
+    quiet = iq.copy()
+    quiet[at : at + 16] *= 0.01  # Sustained low power even though the phase is intact.
+    silent_tail = iq.copy()
+    silent_tail[at:] = 0
+    for stopped in (quiet, silent_tail, iq[:at]):
+        [(_, check, row)] = read(stopped, rate, "ermes")
+        assert (check, row["certainty"]) == ("ERMES BCH(30,18)", "measured")
+        assert row.get("addresses") == ([0x12345] if keeps_addresses else None)
+        assert "messages" not in row
+
+    iq[at] *= 0.01  # A single-sample dip must not discard intact phase data.
+    [(_, check, row)] = read(iq, rate, "ermes")
+    assert (check, row["certainty"]) == ("ERMES BCH(30,18)", "measured")
+    headers = [(msg["local_address"], msg["message_number"]) for msg in row.get("messages", [])]
+    assert (row.get("addresses"), headers) == ([0x12345], [(0x123458, 3)]), (
+        "isolated ERMES fade discarded checked partition fields"
+    )
 
 
 def test_ermes_rejects_uncorrectable_invalid_or_short_system_words():
@@ -297,7 +555,14 @@ def clear_broadcast_iq(mode):
         iq = _dect_train([(0x6E, 0x8FDDB0308A), (0x8E, 0x3040001234), (0x8E, 0x6F0F345678)])
         return iq, 4_608_000, 1_897_344_000, 1_728_000, 3
     if mode == "ermes":
-        return _ermes_batch(1), 50_000, 169_412_500, 13_000, 1
+        hdr = (((0x12345 << 4) | 8) << 14) | (3 << 9) | (1 << 4) | 2
+        return (
+            _ermes_batch(1, addresses=[0x12345], messages=[[hdr >> 18, hdr & 0x3FFFF]]),
+            50_000,
+            169_412_500,
+            13_000,
+            1,
+        )
     raise ValueError("no clear broadcast fixture for this mode")
 
 
@@ -311,8 +576,9 @@ def clear_broadcast_iq(mode):
     ],
 )
 def test_noise_yields_no_records(family, mode, rate, context):
-    read = import_module(f"airsweeper.listen_{family}").read
+    mod = import_module(f"airsweeper.listen_{family}")
+    # A small noise control checks rejection, not a recording-level probability bound.
     for seed in range(6):
         rng = np.random.default_rng(seed)
         iq = (rng.normal(size=(2, rate // 10)) * [1 if seed % 2 else 0.5]).astype(np.float32)
-        assert not list(read(iq[0] + 1j * iq[1], rate, mode, **context))
+        assert not list(mod.read(iq[0] + 1j * iq[1], rate, mode, **context))
