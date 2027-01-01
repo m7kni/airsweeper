@@ -281,7 +281,10 @@ def _parser() -> argparse.ArgumentParser:
   import-catalogue  publish a named personal collection
   import-artemis    index an offline reference folder
   build-clips       prepare a clip set for the viewer worker
-  bulk-clips        prepare unknown signal clips within a byte budget"""
+  bulk-clips        prepare unknown signal clips within a byte budget
+
+Maintain the viewer (use COMMAND --help for arguments):
+  backfill-unknown-shapes  fill missing measured shapes on existing Unknown rows"""
     command.add_argument(
         "action",
         nargs="?",
@@ -1295,7 +1298,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         len(values) >= 2
         and values[0] == "viewer"
         and values[1]
-        in ("import-sweep", "import-catalogue", "import-artemis", "build-clips", "bulk-clips")
+        in (
+            "import-sweep",
+            "import-catalogue",
+            "import-artemis",
+            "build-clips",
+            "bulk-clips",
+            "backfill-unknown-shapes",
+        )
     ):
         try:
             from airsweeper.viewer import (
@@ -1304,18 +1314,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 import_artemis,
                 import_catalogue,
                 import_sweep,
+                unknown_shape_backfill,
             )
         except ImportError as error:
             print(f"the viewer needs the search extra: {error.name} is missing", file=sys.stderr)
             return FAILED
-        publish = {
+        commands = {
             "import-sweep": import_sweep.main,
             "import-catalogue": import_catalogue.main,
             "import-artemis": import_artemis.main,
             "build-clips": build_clips.main,
             "bulk-clips": bulk_clips.main,
+            "backfill-unknown-shapes": unknown_shape_backfill.main,
         }
-        return publish[values[1]](values[2:])
+        return commands[values[1]](values[2:])
     if values[:1] == ["cluster"]:
         from airsweeper.harvest import cluster
 
