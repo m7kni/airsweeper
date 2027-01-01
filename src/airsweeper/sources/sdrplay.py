@@ -230,10 +230,17 @@ class SDRplay:
         if config.gain != 0:
             raise SourceError(GAIN_ERROR)
         self._open()
-        reply, _ = self.request("start", **asdict(config))
+        fields = asdict(config)
+        fields.pop("power")  # Evidence comes from the worker, never from the tuning request.
+        reply, _ = self.request("start", **fields)
+        # Older replies carry only reductions. They cannot confirm an opt-in.
+        power = reply.get("power", "")
+        if power not in (("on",) if self.radio.bias_t else ("", "off")):
+            self.request("stop")
+            raise SourceError("SDRplay could not confirm the requested antenna power setting")
         return _Session(
             self,
-            replace(config, reductions=Reductions(**reply["reductions"]), power=reply["power"]),
+            replace(config, reductions=Reductions(**reply["reductions"]), power=power),
         )
 
     def close(self) -> None:

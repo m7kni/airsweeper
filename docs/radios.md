@@ -143,7 +143,7 @@ The setting follows the receiver, not the frequency. Gain tests, live tuning and
 
 `doctor` reports requests but never enables power. The private recording details use `bias_t_requested = true` for an opt-in and `bias_t = true` only after driver acknowledgement. On RTL-SDR they say `bias_t_confirmed = false` instead. Missing details are not evidence of the socket voltage. No driver reply is a voltage measurement.
 
-Each open requests off first. Reception ends with a request to switch off, including after a recording error. If the process is killed or the receiver stops responding, power may remain on. Disconnect the receiver from power before changing cables. Only stand-ins have tested this feature and the RTL-SDR receiver process.
+Each open requests off first. Reception ends with a request to switch off, including after a recording error. If the process is killed or the receiver stops responding, power may remain on. Disconnect the receiver from power before changing cables. A separate hardware check tested reception on an Airspy R2 with a compatible active aerial. The RTL-SDR and SDRplay power checks used stand-ins only. None of these checks measured socket voltage.
 
 ## HackRF and SDRplay
 
@@ -283,7 +283,7 @@ The interfaces below were checked at these upstream revisions. These references 
 | Airspy HF+ library header | [2e2bf92e](https://github.com/airspy/airspyhf/blob/2e2bf92e989fea791f5065caaa1d0a5b9e2c2919/libairspyhf/src/airspyhf.h) | BSD-3-Clause |
 | HydraSDR library | [a62d24fc](https://github.com/hydrasdr/hydrasdr-host/tree/a62d24fcbcc4c7c40dd437de5cdc861cef1bed16/libhydrasdr) | BSD-3-Clause and MIT |
 | ka9q-python | [dd8507bb](https://github.com/HamSCI/ka9q-python/tree/dd8507bbb6c803a1a122145e413d510fac1c6bd8) | MIT |
-| RTL-SDR receiver API | [Osmocom](https://github.com/osmocom/rtl-sdr/blob/master/include/rtl-sdr.h) | GPL, separate process |
+| RTL-SDR receiver API | [Osmocom](https://github.com/osmocom/rtl-sdr/blob/797f8143266d983c56d8f35d2d442527529dd8a5/include/rtl-sdr.h) | GPL, separate process |
 
 ## Several radios
 
