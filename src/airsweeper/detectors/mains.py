@@ -132,32 +132,26 @@ def decode(frame: bytes) -> dict | None:
     def serial_fields(at: int) -> None:
         party(_serial(u, at))
 
-    if length == 30:
-        # Published Eddi type 1 fields (mqtt-energi and PeterTM/mqtt-energi).
-        if packet_type == 0x3510:
-            result["device_type"] = "eddi"
-            serial_fields(6)
-            frequency = _u16(u, 10) / 100
-            if _FREQUENCY.allows(frequency):
-                result["frequency_hz"] = frequency
-                measurement("frequency", frequency, "Hz", 45, 65)
-            diverted = _u16(u, 20) / 100
-            measurement("diverted_energy", diverted, "kWh", 0, 1e6)
+    def frequency(at: int = 10) -> None:
+        value = _u16(u, at) / 100
+        if _FREQUENCY.allows(value):
+            result["frequency_hz"] = value
+            measurement("frequency", value, "Hz", 45, 65)
+
+    # Historical short and multi-phase layouts apply only to frames without a
+    # device record type, so they cannot overlap device-specific fields.
+    if length == 30 and packet_type not in (0x3510, 0x3601, 0x3730):
         voltage = _u16(u, 26) / 10
         if _VOLTAGE.allows(voltage):
             result["voltage_v"] = voltage
             measurement("voltage", voltage, "V", 90, 265)
-    elif length == 61:
-        # Published Eddi / Zappi historical and multi-phase fields.
+    elif length == 61 and packet_type not in (0x3510, 0x3601, 0x3730):
         for n, offset in enumerate((36, 38, 40), 1):
             voltage = _u16(u, offset) / 10
             if _VOLTAGE.allows(voltage):
                 result[f"voltage_{n}_v"] = voltage
                 measurement(f"voltage_{n}", voltage, "V", 90, 265)
-        frequency = _u16(u, 42) / 100
-        if _FREQUENCY.allows(frequency):
-            result["frequency_hz"] = frequency
-            measurement("frequency", frequency, "Hz", 45, 65)
+        frequency(42)
         if packet_type == 0x5A5A:
             serial_fields(58)
 
@@ -168,27 +162,29 @@ def decode(frame: bytes) -> dict | None:
             device_type = "eddi"
         if device_type:
             result["device_type"] = device_type
-        if device_type in (None, "eddi", "zappi", "libbi") and length >= 12:
-            frequency = _u16(u, 10) / 100
-            if _FREQUENCY.allows(frequency):
-                result["frequency_hz"] = frequency
-                measurement("frequency", frequency, "Hz", 45, 65)
-        if device_type in (None, "eddi") and length >= 22:
-            diverted = _u16(u, 20) / 100
-            measurement("diverted_energy", diverted, "kWh", 0, 1e6)
         if device_type == "eddi":
-            if length >= 31:
-                measurement("divert_power", _i16(u, 28), "W", -100_000, 100_000)
-                measurement("divert_current", _i16(u, 30) / 100, "A", -200, 200)
-            if length >= 37:
-                measurement("grid_power", _i16(u, 28), "W", -1_000_000, 1_000_000)
-                measurement("generation_power", _i16(u, 36), "W", -1_000_000, 1_000_000)
-            if length >= 27:
-                voltage = _u16(u, 26) / 10
-                if _VOLTAGE.allows(voltage):
-                    result["voltage_v"] = voltage
-                    measurement("voltage", voltage, "V", 90, 265)
+            # Published Eddi packet layouts by record length:
+            # 30 = type 1 (0x1F), 31 = type 2 (0x20), 38 = 0x27, 42 = type 3 (0x2B).
+            # Each length carries its own offsets; never apply minimum-length
+            # checks that reinterpret the same word under two layouts.
+            if length in (30, 31, 38, 42):
+                frequency(10)
+                diverted = _u16(u, 20) / 100
+                measurement("diverted_energy", diverted, "kWh", 0, 1e6)
+                if length == 30:
+                    voltage = _u16(u, 26) / 10
+                    if _VOLTAGE.allows(voltage):
+                        result["voltage_v"] = voltage
+                        measurement("voltage", voltage, "V", 90, 265)
+                elif length == 31:
+                    measurement("divert_power", _i16(u, 28), "W", -100_000, 100_000)
+                    measurement("divert_current", _i16(u, 30) / 100, "A", -200, 200)
+                elif length == 42:
+                    measurement("grid_power", _i16(u, 28), "W", -1_000_000, 1_000_000)
+                    measurement("generation_power", _i16(u, 36), "W", -1_000_000, 1_000_000)
         elif device_type == "zappi":
+            if length >= 12:
+                frequency(10)
             if length == 32:
                 measurement("charging_power", _u16(u, 14), "W", 0, 100_000)
             elif length == 31:
@@ -203,22 +199,37 @@ def decode(frame: bytes) -> dict | None:
                 if size == 0 or offset + size > len(u):
                     break
                 if size == 8 and (u[offset] >> 4) == 0:
-                    channel = u[offset + 1] >> 4
-                    if channel:
-                        measurement(
-                            f"ct_{channel}_power", _i16(u, offset + 4), "W", -1_000_000, 1_000_000
-                        )
-                        measurement(
-                            f"ct_{channel}_current",
-                            _i16(u, offset + 6) / 100,
-                            "A",
-                            -1_000,
-                            1_000,
-                        )
+                    overlaps_pwm = length in (50, 53) and offset <= 28 < offset + size
+                    if not overlaps_pwm:
+                        channel = u[offset + 1] >> 4
+                        if channel:
+                            measurement(
+                                f"ct_{channel}_power",
+                                _i16(u, offset + 4),
+                                "W",
+                                -1_000_000,
+                                1_000_000,
+                            )
+                            measurement(
+                                f"ct_{channel}_current",
+                                _i16(u, offset + 6) / 100,
+                                "A",
+                                -1_000,
+                                1_000,
+                            )
                 offset += size
-        elif device_type == "libbi" and length >= 24 and u[12] <= 100:
-            # Shared Libbi record: battery state of charge at offset 12.
-            measurement("battery_soc", u[12], "%", 0, 100)
+        elif device_type == "libbi":
+            if length >= 12:
+                frequency(10)
+            if length >= 24 and u[12] <= 100:
+                # Shared Libbi record: battery state of charge at offset 12.
+                measurement("battery_soc", u[12], "%", 0, 100)
+        else:
+            if length >= 12:
+                frequency(10)
+            if length >= 22:
+                diverted = _u16(u, 20) / 100
+                measurement("diverted_energy", diverted, "kWh", 0, 1e6)
     elif packet_type == 0x3601:
         result["device_type"] = "zappi"
         if length >= 10:
@@ -240,10 +251,7 @@ def decode(frame: bytes) -> dict | None:
             if _VOLTAGE.allows(voltage):
                 result[f"voltage_{n}_v"] = voltage
                 measurement(f"voltage_{n}", voltage, "V", 90, 265)
-        frequency = _u16(u, 42) / 100
-        if _FREQUENCY.allows(frequency):
-            result["frequency_hz"] = frequency
-            measurement("frequency", frequency, "Hz", 45, 65)
+        frequency(42)
 
     if measurements:
         result["measurements"] = measurements

@@ -582,3 +582,100 @@ def test_mains_eddi_divert_and_zappi_session_and_pwm():
         "pwm": 76.5,
         "mode_code": 0,
     }
+
+
+@pytest.mark.parametrize(
+    ("length", "expected"),
+    [
+        (30, {"frequency": 49.97, "diverted_energy": 12.34, "voltage": 230.2}),
+        (
+            31,
+            {
+                "frequency": 49.97,
+                "diverted_energy": 12.34,
+                "divert_power": 1500,
+                "divert_current": 10.2,
+            },
+        ),
+        (34, {}),
+        (38, {"frequency": 49.97, "diverted_energy": 12.34}),
+        (
+            42,
+            {
+                "frequency": 49.97,
+                "diverted_energy": 12.34,
+                "grid_power": 1500,
+                "generation_power": 3000,
+            },
+        ),
+        (56, {}),
+        (61, {}),
+    ],
+)
+def test_mains_eddi_layouts_never_reinterpret_shared_offsets(length, expected):
+    candidates = {
+        2: _u16(0x3510),
+        4: bytes([0x08]),  # device class 1: Eddi
+        6: _u32(6636321),
+        10: _u16(4997),
+        20: _u16(1234),
+        26: _u16(2302),
+        28: _i16(1500),
+        30: _i16(1020),
+        36: _i16(3000),
+    }
+    fields = {at: value for at, value in candidates.items() if at - 1 + len(value) <= length}
+    iq, frame = _myenergi_wave(length, fields)
+    [(_, check, item)] = list(listen_mains.read(iq, mains.RATE, "mains-energy"))
+    assert check == "myenergi CRC-16" and item["frame_hex"] == frame.hex()
+    assert item["device_type"] == "eddi"
+    assert item["parties"] == [{"role": "device", "scheme": "mains-energy", "value": "6636321"}]
+    by_name = {m["name"]: m["value"] for m in item.get("measurements", [])}
+    assert by_name == expected
+
+
+def test_mains_zappi_pwm_layout_does_not_reinterpret_pwm_as_ct_power():
+    zappi_iq, _ = _myenergi_wave(
+        53,
+        {
+            2: _u16(0x3510),
+            4: bytes([0x10]),  # device class 2: Zappi
+            6: _u32(1234567),
+            10: _u16(5000),
+            24: bytes([0x08, 0x10, 0, 0]) + _i16(1500) + _i16(650),
+            28: _u16(7650),
+        },
+    )
+    [(_, _, item)] = list(listen_mains.read(zappi_iq, mains.RATE, "mains-energy"))
+    assert item["device_type"] == "zappi"
+    by_name = {m["name"]: m["value"] for m in item.get("measurements", [])}
+    assert by_name == {"frequency": 50.0, "pwm": 76.5, "mode_code": 0}
+
+
+def test_mains_harvi_length_61_keeps_ct_layout_without_historical_fields():
+    harvi_iq, _ = _myenergi_wave(
+        61,
+        {
+            2: _u16(0x3730),
+            6: _u32(7654321),
+            10: _u32(2468135),
+            18: _i16(1200),
+            20: _i16(520),
+            26: _i16(-300),
+            28: _i16(-130),
+            34: _i16(500),
+            36: _i16(220),
+            42: _u16(5000),
+        },
+    )
+    [(_, _, item)] = list(listen_mains.read(harvi_iq, mains.RATE, "mains-energy"))
+    assert item["device_type"] == "harvi"
+    by_name = {m["name"]: m["value"] for m in item.get("measurements", [])}
+    assert by_name == {
+        "ct_1_power": 1200,
+        "ct_1_current": 5.2,
+        "ct_2_power": -300,
+        "ct_2_current": -1.3,
+        "ct_3_power": 500,
+        "ct_3_current": 2.2,
+    }
