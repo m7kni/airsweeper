@@ -171,10 +171,18 @@ def _measurement(mode, line):
             raise ValueError
         return None, {"errors": errors, "level_db": level}
     key = "bit_rate" if mode == "dumphfdl" else "burst_len_octets"
-    value = row[mode.removeprefix("dump")][key]
+    header = row[mode.removeprefix("dump")]
+    value = header[key]
     if type(value) is not int or value <= 0:
         raise ValueError
-    return None, {key: value}
+    fields = {key: value}
+    # Keep only receiver measurements from the burst header, in the tool's
+    # own units. Never copy the AVLC frame, LPDU or application fields.
+    for name in ("sig_level", "noise_level", "freq_skew"):
+        metric = header.get(name)
+        if type(metric) in (int, float) and -(2**53) < metric < 2**53:
+            fields[name] = metric
+    return None, fields
 
 
 def read(iq, rate, mode, *, hz):
