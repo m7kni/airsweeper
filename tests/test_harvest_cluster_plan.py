@@ -18,6 +18,7 @@ from airsweeper.storage import Folder
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
 from airsweeper.taxonomy import load
+from tests.test_paging_batch import MODE, invented_iq, invented_words
 
 
 @pytest.fixture
@@ -81,6 +82,31 @@ def test_remote_scan_uses_staged_samples(scan, tmp_path, monkeypatch, capsys):
     recording.execute(root)
     actual = json.loads((root / "receipt.json").read_bytes())["scan"]
     assert actual == dict(expected, metadata=row["metadata"])
+
+
+@pytest.mark.parametrize("baud", [512, 1200, 2400])
+def test_batch_discovery_uses_detected_baud(tmp_path, capsys, baud):
+    folder = Folder(tmp_path / "scan")
+    folder.make()
+    burst = invented_iq(invented_words(), baud=baud)
+    generator = replace(generators()["pocsag"], make=lambda *_: np.tile(burst, 3))
+    placed = Placement(generator, 200031000, 28)
+    iq = mix([placed], 200000000, 192000, 7, np.random.default_rng(1477))
+    meta = write_scene(folder.recordings, "invented-pages", iq, 200000000, 192000)
+    with Reader(folder.recordings, meta) as reader:
+        analysis = Examiner(reader, serial=True).run()
+    with closing(Catalogue(folder.catalogue)) as db:
+        ident = db.add_recording(meta, (folder.recordings / meta.file).stat().st_size)
+        db.store(ident, analysis)
+    for source in (folder.recordings, folder.catalogue):
+        assert cli.main(["cluster-plan", str(source)]) == 0
+        names = {
+            entry.rsplit(":", 1)[-1] for entry in json.loads(capsys.readouterr().out)["channels"]
+        }
+        assert "packet-pocsag" in names
+        assert (f"packet-{MODE}" in names) is (baud == 512), (
+            "batch discovery must follow detected baud"
+        )
 
 
 def test_default_plan_seals_pager_messages(tmp_path):

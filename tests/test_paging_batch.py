@@ -45,12 +45,21 @@ def invented_words():
     ]
 
 
-def invented_iq(words, sync_errors=0):
+def invented_iq(words, sync_errors=0, *, baud=512):
     sync = 0x7CD215D8 ^ ((1 << sync_errors) - 1)
     bits = np.concatenate(
         [np.tile([1, 0], 288), *(paging.bits_of(w, 32) for w in [sync, *words]), np.zeros(5)]
     )
-    return paging.fm(paging._hold(3800 * (1 - 2 * bits), 512), paging.RATE)
+    return paging.fm(paging._hold(3800 * (1 - 2 * bits), baud), paging.RATE)
+
+
+def damaged_words():
+    words = invented_words()
+    # Lose the first message word, the alpha terminator, and the last page's end.
+    for slot in (3, 13):
+        words[slot] ^= 3
+    words[-1] = _address(0x12A007, 1)
+    return words
 
 
 def test_paging_batch_assembles_checked_pages():
@@ -74,11 +83,7 @@ def test_paging_batch_assembles_checked_pages():
 
 
 def test_paging_batch_does_not_bridge_damage_or_eof():
-    words = invented_words()
-    # Lose the first message word, the alpha terminator, and the last page's end.
-    for slot in (3, 13):
-        words[slot] ^= 3
-    words[-1] = _address(0x12A007, 1)
+    words = damaged_words()
     ((_, check, payload),) = list(listen_fields.packets(invented_iq(words), paging.RATE, MODE))
     assert check and payload["valid_words"] == 14
     assert [w["index"] for w in payload["words"]] == [i for i in range(16) if i not in (3, 13)]
