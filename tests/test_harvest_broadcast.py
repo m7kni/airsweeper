@@ -21,7 +21,7 @@ def _rds_signal(monkeypatch):
             row = bits_of(0xE101, 16)
             bits[start : start + 26] = np.r_[row, bits_of(crc(row, 0x1B9, 10) ^ 0x168, 10)]
         for i, (value, offset) in enumerate(
-            zip((0xFACE, 0x4140, 0xD4C0, 0xC8A2), (0x0FC, 0x198, 0x168, 0x1B4), strict=True)
+            zip((0xFACE, 0x4141, 0xD4C0, 0xC8A2), (0x0FC, 0x198, 0x168, 0x1B4), strict=True)
         ):
             row = bits_of(value, 16)
             start = 17 * 104 + i * 26
@@ -53,6 +53,10 @@ def test_harvest_stores_checked_rds(tmp_path, monkeypatch, decoder):
     checked = [row for row in observations if row["mode"] == "rds" and row.get("passed")]
     assert checked, "the metadata reader did not emit a checked RDS observation"
     (fields,) = checked
+    _checked_rds(fields)
+
+
+def _checked_rds(fields):
     assert fields["pi"] == "FACE" and fields["pty"] == 10
     assert fields["station"] == "TEST FM1"
     assert fields["af_khz"] == [87_600]
