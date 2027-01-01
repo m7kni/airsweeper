@@ -122,7 +122,9 @@ def _keys(page: Page, viewer: Viewer, rec: str, key: str) -> None:
 def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
     for side, key in zip("AB", keys, strict=True):
         page.goto(f"{viewer.url}#/home?item={key}&rec={rec}")
-        page.get_by_role("button", name="Pin for comparison").click()
+        panel = page.get_by_role("complementary", name="Details")
+        panel.locator("summary", has_text="More actions").click()
+        panel.get_by_role("button", name="Pin for comparison").click()
         if side == "B":
             expect(page.get_by_role("dialog")).to_contain_text("150.000 MHz")
         page.get_by_role("button", name=f"Pin {side}", exact=True).click()
