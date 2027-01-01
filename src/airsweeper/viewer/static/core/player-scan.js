@@ -77,8 +77,15 @@ export const hasPlayed = (item) => played.has(name(item));
 
 /** A marker for a call, or any member of a conversation. */
 export function playedMarker(items, signal) {
-  const node = h("span", { hidden: true }, badge("Played", { tone: "good", icon: "check" }));
-  const show = () => { node.hidden = !items.some(hasPlayed); };
+  const node = h("span", { hidden: true });
+  let label;
+  const show = () => {
+    const heard = items.some(hasPlayed);
+    if (heard === !node.hidden) return;
+    if (heard) node.append(label ??= badge("Played", { tone: "good", icon: "check" }));
+    else label.remove();
+    node.hidden = !heard;
+  };
   show();
   document.addEventListener("viewer:heard", show, { signal });
   return node;
