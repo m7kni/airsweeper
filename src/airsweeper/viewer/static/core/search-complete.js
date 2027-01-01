@@ -124,7 +124,7 @@ async function choices(text, token) {
     // Neither query grammar accepts an embedded double quote. A backslash is literal.
     if (/["\r\n]/.test(value)) return [];
     const literal = name !== "id" && (quoted || /[\s()]/.test(value)) ? `"${value}"` : value;
-    return [{ value: head + literal, detail, end }];
+    return [{ value: head + literal, detail, end, fromCatalogue: name === "tag" || name === "id" }];
   });
 }
 
@@ -133,7 +133,7 @@ export function completeQuery(box, signal) {
   if (signal?.aborted) return;
   styles("core/search-complete.css");
   const id = `query-suggestions-${++serial}`;
-  const list = h("span", { id, role: "listbox", "aria-label": "Query suggestions", class: "query-suggestions", hidden: true });
+  const list = h("span", { id, role: "listbox", "aria-label": "Query suggestions", class: "query-suggestions", "data-replay-exclude": "", hidden: true });
   const wrap = h("span", { class: "query-complete" });
   const label = box.parentElement?.matches("label.fld") && box.parentElement.firstElementChild;
   if (label && !box.hasAttribute("aria-label") && !box.hasAttribute("aria-labelledby")) {
@@ -200,9 +200,11 @@ export function completeQuery(box, signal) {
   function choose(index) {
     if (!shown || !current(shown)) return;
     const { token, options } = shown;
-    const { value, end = token.end, key } = options[index];
+    const { value, end = token.end, key, fromCatalogue } = options[index];
     if (box.maxLength >= 0 && box.value.length - (end - token.start) + value.length > box.maxLength) return;
     close();
+    // Mark before inserting the choice. Keep the mark because editing or undo can retain the value.
+    if (fromCatalogue) box.setAttribute("data-replay-exclude", "");
     box.setRangeText(value, token.start, end, "end");
     // Let Search and the edit forms clear errors and invalidate any previous preview.
     asked = key ? undefined : { text: box.value, caret: box.selectionEnd };
