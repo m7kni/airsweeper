@@ -82,6 +82,7 @@ _DAY = S | {"format": "date"}
 _ROWS = arr(ref("CoverageRow"))
 _QUOTE = S | {"description": "Pass the current preview quote unchanged to meaning/index."}
 _STAMP = nullable(S) | {"description": "Database timestamp with offset, or null if unknown."}
+_DOCUMENT_MATCHES = obj(possible=I, matched=I, percent=nullable(N))
 
 _MODE = enum("am", "nfm", "usb", "lsb", "cw", "wfm")
 _WHEN = either(T, enum(""))
@@ -340,17 +341,32 @@ OPERATIONS = {
                     | {"description": "Timestamp, pending, or null for a live count."},
                     models=arr(obj(name=S, dimensions=I, texts=nullable(I))),
                     tokens=I,
+                    optional={
+                        "matched": I
+                        | {"description": "Checked vectors with a live document hash."},
+                        "orphaned": I
+                        | {"description": "Checked vectors without a live document hash."},
+                        "vectors_sampled": B,
+                        "documents_sampled": B,
+                        "documents": obj(message=_DOCUMENT_MATCHES, transcript=_DOCUMENT_MATCHES),
+                    },
                 )
             ),
             optional={"recordings": I, "counted": I, "failures": I},
         ),
         query={"after": AFTER},
-        description="Follow preview.after until it is null before using the quote to index text.",
+        description="Follow preview.after until it is null before using the quote to index text. "
+        "Document-hash checks are on the first response only. Sampled counts cover only the checked rows.",
     ),
     "GET /coverage/gaps": op(
-        either(obj(loading={"const": True}), obj(possible=I, ready=I)),
-        query=_PERIOD,
-        description="Counts cover [from, to). Try again if the summary is loading.",
+        either(
+            obj(loading={"const": True}),
+            obj(possible=I, ready=I),
+            obj(rows=arr(obj(start=T, end=T, ready=I, unready=I))),
+        ),
+        query={**_PERIOD, "day": _DAY},
+        description="Counts cover [from, to). Supply a UTC day instead for a breakdown by hour. "
+        "Try again if the summary is loading.",
     ),
     "POST /meaning/settings": op(
         obj(),

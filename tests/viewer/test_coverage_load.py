@@ -2,10 +2,12 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
 from airsweeper.viewer import embedding, meaning
+from airsweeper.viewer.api import coverage as coverage_api
 from airsweeper.viewer.refresh import coverage, search_items
 from tests.viewer import data
 from tests.viewer.data.embeddings import MODEL
@@ -77,6 +79,57 @@ def test_embedding_health_after_transcript_replacement(world, browser):
         catch_up(world)
 
 
+def test_embedding_health_labels_bounded_counts(world, browser, monkeypatch):
+    client, _ = browser
+    pg = world.pg
+    monkeypatch.setattr(coverage_api, "_HEALTH_LIMIT", 2)
+    model = pg.execute(
+        "INSERT INTO radio.embedding_model(name,dimensions) VALUES('invented',2) RETURNING id"
+    ).fetchone()[0]
+    try:
+        pg.execute(
+            "INSERT INTO radio.embedding SELECT md5(n::text)::uuid,%s,'[0,1]'::halfvec FROM generate_series(1,3) n",
+            (model,),
+        )
+        replica = client.get(BASE + "coverage").json()["replica"]
+        assert replica["models"][0]["texts"] == 3
+        assert replica["vectors_sampled"] and replica["documents_sampled"]
+        assert (replica["matched"], replica["orphaned"]) == (0, 2)
+        assert sum(one["possible"] for one in replica["documents"].values()) == 2
+    finally:
+        pg.execute("DELETE FROM radio.embedding WHERE model=%s", (model,))
+        pg.execute("DELETE FROM radio.embedding_model WHERE id=%s", (model,))
+
+
+def test_hourly_coverage_for_small_copy(world, browser):
+    client, _ = browser
+    later = data.Recording("next-hour", "EX-Receiver-2", NOON + timedelta(hours=1), data.PAGER)
+    later.heard("pocsag", 0, decoded={"text": MESSAGE})
+    load(world, later)
+    try:
+        catch_up(world)
+        reply = client.get(BASE + "coverage/gaps", params={"day": "2025-10-27"})
+        assert reply.json() == {
+            "rows": [
+                {
+                    "start": "2025-10-27T12:00:00Z",
+                    "end": "2025-10-27T13:00:00Z",
+                    "ready": 5,
+                    "unready": 1,
+                },
+                {
+                    "start": "2025-10-27T13:00:00Z",
+                    "end": "2025-10-27T14:00:00Z",
+                    "ready": 1,
+                    "unready": 0,
+                },
+            ]
+        }
+    finally:
+        remove(world, later.name)
+        catch_up(world)
+
+
 def test_coverage_reads_less_than_one_pass(world, browser, monkeypatch):
     client, received = browser
     busy = data.Recording("busy", "EX-Receiver-2", NOON, data.PAGER)
@@ -114,6 +167,22 @@ def test_coverage_reads_less_than_one_pass(world, browser, monkeypatch):
             params={"from": "2025-10-27T12:01:40Z", "to": "2025-10-27T12:01:42Z"},
         )
         assert edge.json() == {"possible": 1, "ready": 1}
+        hour = client.get(BASE + "coverage/gaps", params={"day": "2025-10-27"}).json()
+        assert work[-1] < 4000, f"hourly coverage revisited the history: {work[-1]}"
+        assert hour == {
+            "rows": [
+                {
+                    "start": "2025-10-27T12:00:00Z",
+                    "end": "2025-10-27T13:00:00Z",
+                    "ready": 1005,
+                    "unready": 1,
+                }
+            ]
+        }
+        assert client.get(BASE + "coverage/gaps", params={"day": "2025-10-26"}).json() == {
+            "rows": []
+        }
+        assert client.get(BASE + "coverage/gaps", params={"day": "2025-02-30"}).status_code == 400
         quote = {"quote": report["preview"]["quote"]}
         world.pg.execute("UPDATE radio.event SET encrypted=true WHERE t>='2025-10-27T12:01:40Z'")
         assert client.post(BASE + "meaning/index", json=quote).status_code == 409
@@ -121,6 +190,9 @@ def test_coverage_reads_less_than_one_pass(world, browser, monkeypatch):
         load(world, busy, version="2")
         assert client.get(BASE + "coverage").json()["loading"]
         assert client.get(BASE + "coverage/gaps").json() == {"loading": True}
+        assert client.get(BASE + "coverage/gaps", params={"day": "2025-10-27"}).json() == {
+            "loading": True
+        }
         assert client.post(BASE + "meaning/index", json=quote).status_code == 409
         catch_up(world)
         assert client.post(BASE + "meaning/index", json=quote).json() == {"indexed": 2}
