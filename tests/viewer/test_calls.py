@@ -1253,3 +1253,55 @@ def test_short_transcript_in_search_and_call(
     assert world.pg.execute(
         "SELECT text FROM radio.transcript WHERE event_key=%s", (three,)
     ).fetchone() == (calls.WORDS,)
+
+
+def _open_name(world: World, subject: str, label: str) -> None:
+    proposal = {
+        "name": label,
+        "source": "Example notebook",
+        "version": "1",
+        "for": ["Example reason"],
+        "against": ["Example limit"],
+        "context_only": False,
+    }
+    world.pg.execute(
+        "INSERT INTO viewer.name_target(subject,uses,frames,tunings) VALUES (%s,10,0,'{}') "
+        "ON CONFLICT DO NOTHING",
+        (subject,),
+    )
+    world.pg.execute(
+        "INSERT INTO viewer.name_candidate(subject,priority,fingerprint,proposal) "
+        "VALUES (%s,0,%s,%s)",
+        (subject, f"fingerprint-{subject}", Jsonb(proposal)),
+    )
+
+
+def test_saved_channel_names_and_open_suggestions(world: World, client: TestClient) -> None:
+    key = keys(world)
+    three, night = key["ex-lamp-three.mp3"], key["ex-night-late.mp3"]
+    change(client, "name", "Example Fire", subject="channel:dmr:451000000")
+    _open_name(world, "dmr-group::EX-TG-Lamp", "EX Lamps")
+    _open_name(world, "channel:nfm:451100000", "Example Night")
+
+    cards = {card["key"]: card for card in listed(client)}
+    main = next(card for card in cards.values() if three in {one["key"] for one in card["members"]})
+    assert main["channel_name"] == "Example Fire"
+    assert main["suggestion"]["label"] == "EX Lamps"
+    assert main["suggestion"]["subject"] == "dmr-group::EX-TG-Lamp"
+    assert main["suggestion"]["confidence"] == "name"
+    dark = next(card for card in cards.values() if night in {one["key"] for one in card["members"]})
+    assert dark["channel_name"] is None
+    assert dark["suggestion"]["label"] == "Example Night"
+    assert dark["suggestion"]["subject"] == "channel:nfm:451100000"
+
+    rows = {row["key"]: row for row in in_search(client)}
+    assert rows[three]["channel_name"] == "Example Fire"
+    assert rows[three]["suggestion"]["label"] == "EX Lamps"
+    assert rows[night]["suggestion"]["label"] == "Example Night"
+
+    detail = ask(client, three)
+    assert detail["channel_name"] == "Example Fire"
+    assert detail["suggestion"]["label"] == "EX Lamps"
+    [call] = [call for call in detail["calls"] if call["key"] == three]
+    assert call["channel_name"] == "Example Fire"
+    assert call["suggestion"]["subject"] == "dmr-group::EX-TG-Lamp"

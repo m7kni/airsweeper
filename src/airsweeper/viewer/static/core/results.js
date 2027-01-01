@@ -37,6 +37,7 @@ import { anchor, badge, button, check, CHECKS, chip, field, note } from "./parts
 import { itemList, itemRow, table, tableRow } from "./rows.js";
 import { message } from "./states.js";
 import { SELECT_RESULT_KEY, singleKeysEnabled } from "./shortcuts.js";
+import { possible } from "./suggestions.js";
 import { date, dateOf, day, full, time, zone } from "./time.js";
 import { playButton } from "../panel/conversation.js";
 
@@ -369,6 +370,8 @@ export function asRow(row, extra) {
     sub: [
       row.title !== title(row) && row.title, // an unknown signal has said it already
       row.freq_hz !== null && h("span", { class: "freq" }, mhz(row.freq_hz)),
+      row.channel_name && h("span", { class: "channel-name" }, row.channel_name),
+      row.suggestion && h("span", { class: "tag suggestion" }, possible(row.suggestion.label)),
       row.seconds !== null && seconds(row.seconds),
       row.encrypted && "Encrypted",
       (row.checked === "failed" || (row.checked === "none" && !row.unconfirmed && row.kind !== "call" && row.kind !== "signal")) && CHECKS[row.checked](),

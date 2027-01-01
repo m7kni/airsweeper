@@ -20,7 +20,14 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.filter import Filter, Who
-from airsweeper.viewer.query.match import Match, Person, Term
+from airsweeper.viewer.query.match import (
+    Match,
+    Person,
+    Term,
+    channel_identities,
+    channel_identity,
+    named_or_suggested,
+)
 from airsweeper.viewer.query.walk import FIRST, Clock, Place, walk
 from airsweeper.viewer.refresh import trunked as hours
 from airsweeper.viewer.refresh.trunked import field as _field
@@ -412,6 +419,36 @@ async def _grant_links(conn: AsyncConnection, rows: list[dict[str, Any]], monthl
         grants[candidate.pop("id")]["possible_call"] = candidate
 
 
+async def _channel_names(conn: AsyncConnection, rows: list[dict[str, Any]]) -> None:
+    """Add the saved channel name, protocol and top open suggestion to channel rows."""
+    prepared: list[tuple[list[str], str | None, str]] = []
+    for row in rows:
+        hz, system = row.get("freq_hz"), row.get("system")
+        protocols = hours.SYSTEMS.get(system, ()) if system else ()
+        if hz is None or not protocols:
+            prepared.append(([], None, ""))
+            continue
+        who = row.get("who") if isinstance(row.get("who"), dict) else None
+        talkgroup = (
+            who.get("id")
+            if who and str(who.get("id", "")).split(":")[0].endswith("-group")
+            else None
+        )
+        prepared.append((channel_identities(protocols, hz), talkgroup, protocols[0]))
+    found = await named_or_suggested(
+        conn, [one[0] for one in prepared], [one[1] for one in prepared]
+    )
+    for row, (channels, _, protocol), (channel_name, suggestion) in zip(
+        rows, prepared, found, strict=True
+    ):
+        if not channels:
+            continue
+        row["protocol"] = protocol
+        row["channel_name"] = channel_name
+        if suggestion:
+            row["suggestion"] = suggestion
+
+
 async def items(request: Request) -> JSONResponse:
     """Page through frames or a timeline, keeping the list still across new loads."""
     frames = request.query_params.get("view", "frames")
@@ -451,7 +488,9 @@ async def items(request: Request) -> JSONResponse:
                 )
             row["recording"] = row["recording"].hex
             roles = row.pop("people") or []
-            row["system"] = hours.PROTOCOLS[row.pop("protocol")]
+            protocol = row.pop("protocol")
+            row["protocol"] = protocol
+            row["system"] = hours.PROTOCOLS[protocol]
             for name, needed in (
                 ("from", ("sender", "source")),
                 ("to", ("receiver", "destination", "group")),
@@ -459,6 +498,26 @@ async def items(request: Request) -> JSONResponse:
                 found = {p["id"]: p for p in (_person(p) for p in roles if p["role"] in needed)}
                 row[name] = [found[key] for key in sorted(found)]
                 people.extend(row[name])
+        channels = [
+            [one] if (one := channel_identity(row["protocol"], row["freq_hz"])) else []
+            for row in rows
+        ]
+        talkgroups = [
+            next(
+                (
+                    person["id"]
+                    for person in row["to"]
+                    if str(person["id"]).split(":")[0].endswith("-group")
+                ),
+                None,
+            )
+            for row in rows
+        ]
+        found = await named_or_suggested(conn, channels, talkgroups)
+        for row, (channel_name, suggestion) in zip(rows, found, strict=True):
+            row["channel_name"] = channel_name
+            if suggestion:
+                row["suggestion"] = suggestion
         await _grant_links(conn, rows, monthly)
         await _playback(conn, rows)
         await _name(conn, people)
@@ -593,6 +652,7 @@ async def _overview(
             item.update(who=_person(row), encrypted=row["encrypted"])
             shown.append(item["who"])
         result[part]["rows"].append(item)
+    await _channel_names(conn, result["channels"]["rows"])
     await _name(conn, shown)
     return result
 
@@ -655,6 +715,7 @@ async def _rank(
         for row in rows:
             row["who"] = _person(row)
             del row["scheme"], row["value"]
+        await _channel_names(conn, rows)
         await _name(conn, [row["who"] for row in rows])
     elif view == "affiliations":
         # Last observed directed group use, not proof of current membership. Break
@@ -697,6 +758,8 @@ async def _rank(
             row["to"] = _person({"scheme": row.pop("to_scheme"), "value": row.pop("to_value")})
             del row["scheme"], row["value"]
         await _name(conn, [row[side] for row in rows for side in ("from", "to")])
+    if view == "channels":
+        await _channel_names(conn, rows)
     total = rows[0]["total"] if rows else 0
     for row in rows:
         del row["total"]

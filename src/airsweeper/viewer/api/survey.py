@@ -18,6 +18,35 @@ _ATTRIBUTION = (
     "Contains information from the Ofcom Wireless Telegraphy Register, © Ofcom, "
     "licensed under the Open Government Licence v3.0."
 )
+# Decoder and channel protocol names that stand for a signal type in the register lookup.
+_MODES = {
+    "nfm": "nfm-voice",
+    "business-fm": "nfm-voice",
+    "marine-fm": "nfm-voice",
+    "repeater-fm": "nfm-voice",
+    "short-fm": "nfm-voice",
+    "amateur-fm": "nfm-voice",
+    "am": "am-voice",
+    "airband-am": "am-voice",
+    "nxdn48": "nxdn",
+    "nxdn96": "nxdn",
+    "p25": "p25-1",
+    "p25p2": "p25-2",
+    "tetra": "tetra-down",
+    "mpt": "mpt1327",
+}
+
+
+def _kind(kind: str | None) -> str | None:
+    """A taxonomy type for a known name, else no type so the lookup stays by frequency."""
+    if not kind:
+        return None
+    known = taxonomy.load()
+    mode = kind.strip().lower()
+    if mode in known:
+        return mode
+    mapped = _MODES.get(mode)
+    return mapped if mapped in known else None
 
 
 def _capabilities() -> JSONResponse:
@@ -49,12 +78,10 @@ async def capabilities(request: Request) -> JSONResponse:
 
 
 def _lookup(hz: int, kind: str | None) -> JSONResponse:
-    if kind and kind not in taxonomy.load():
-        raise Problem("bad_type", "Choose a known signal type.")
     # Only the reduced public UK pack. Never fetch, consult the receiver location or
     # expose the underlying register rows. A licence is not evidence of reception.
     register = reference.register("uk")
-    found = register.possible_users(hz, kind) if register else []
+    found = register.possible_users(hz, _kind(kind)) if register else []
     return JSONResponse(
         {
             "dated": register.dated if register else None,

@@ -139,6 +139,9 @@ _TRUNKED_ITEM = obj(
         "grant_channel": nullable(I) | {"description": "Granted traffic channel number, not Hz."},
         "grant_slot": nullable(I)
         | {"description": "Granted traffic slot, not the signalling slot."},
+        "protocol": S,
+        "channel_name": nullable(S),
+        "suggestion": ref("NamePossibility"),
     },
     **{"from": arr(_PERSON), "to": arr(_PERSON)},
 )
@@ -440,7 +443,17 @@ SCHEMAS = {
         "description": "Latest observed unit-to-group activity in this selection, not confirmed membership."
     },
     "TrunkedChannel": obj(
-        **_RANK, freq_hz=I, system=_SYSTEM, frames=I, calls=I, optional={"clear_calls": I}
+        **_RANK,
+        freq_hz=I,
+        system=_SYSTEM,
+        frames=I,
+        calls=I,
+        optional={
+            "clear_calls": I,
+            "protocol": S,
+            "channel_name": nullable(S),
+            "suggestion": ref("NamePossibility"),
+        },
     ),
     "TrunkedRadio": obj(
         **_RANK,
@@ -457,6 +470,9 @@ SCHEMAS = {
             },
             "system": _SYSTEM
             | {"description": "System observed on the primary talkgroup frequency."},
+            "protocol": S,
+            "channel_name": nullable(S),
+            "suggestion": ref("NamePossibility"),
         },
     ),
     "TrunkedPair": obj(**_RANK, **{"from": _PERSON, "to": _PERSON}, kind=S),

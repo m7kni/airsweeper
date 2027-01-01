@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -420,6 +420,8 @@ async def names(conn: AsyncConnection, only: list[str] | None = None) -> dict[st
     """The owner's current names, optionally limited to the identities on one page."""
     if only == []:
         return {}
+    if not await refresh.existing(conn, "viewer.name"):
+        return {}
     if only is None:
         rows = await conn.execute("SELECT identity,name FROM viewer.name ORDER BY at")
     else:
@@ -432,8 +434,72 @@ async def names(conn: AsyncConnection, only: list[str] | None = None) -> dict[st
             who = ids.Identity.parse(text)
         except Problem:
             continue  # what is stored there is not checked by the database
-        if not who.network:
-            found[str(who)] = name
+        # Channel subjects hold the protocol in the network slot, as in channel:<protocol>:<hz>.
+        found[str(who)] = name
+    return found
+
+
+def channel_identity(protocol: str | None, hz: int | None) -> str | None:
+    """The name subject of a channel tuning: scheme channel, protocol in the network slot."""
+    if not protocol or hz is None:
+        return None
+    return str(ids.Identity("channel", str(int(hz)), protocol))
+
+
+def channel_identities(protocols: Iterable[str], hz: int | None) -> list[str]:
+    """Every protocol spelling that can name this tuning on a trunked system."""
+    if hz is None:
+        return []
+    return [one for protocol in protocols if (one := channel_identity(protocol, hz))]
+
+
+async def open_suggestions(conn: AsyncConnection, subjects: list[str]) -> dict[str, dict[str, Any]]:
+    """The highest-priority open name suggestion for each subject that has one."""
+    if not subjects or not await refresh.existing(conn, "viewer.open_candidate"):
+        return {}
+    rows = await conn.execute(
+        """SELECT DISTINCT ON (subject) subject,id::text,proposal FROM viewer.open_candidate
+            WHERE subject=ANY(%s) ORDER BY subject,priority""",
+        (subjects,),
+    )
+    found: dict[str, dict[str, Any]] = {}
+    async for subject, ident, proposal in rows:
+        name = proposal.get("name") if isinstance(proposal, dict) else None
+        context = not isinstance(proposal, dict) or bool(proposal.get("context_only"))
+        found[subject] = {
+            "id": ident,
+            "subject": subject,
+            "label": name,
+            "confidence": "context" if context or not name else "name",
+        }
+    return found
+
+
+async def named_or_suggested(
+    conn: AsyncConnection,
+    channels: list[list[str]],
+    talkgroups: list[str | None] | None = None,
+) -> list[tuple[str | None, dict[str, Any] | None]]:
+    """For each row, its saved channel name and its top open name suggestion.
+
+    A saved channel name wins over other protocol spellings of the same tuning. An open
+    suggestion is taken from the channel subjects first, then the active talkgroup.
+    """
+    talkgroups = talkgroups or [None] * len(channels)
+    wanted = sorted(
+        {one for group in channels for one in group} | {one for one in talkgroups if one}
+    )
+    if not wanted:
+        return [(None, None) for _ in channels]
+    named = await names(conn, wanted)
+    suggested = await open_suggestions(conn, wanted)
+    found = []
+    for group, talkgroup in zip(channels, talkgroups, strict=True):
+        channel_name = next((named[one] for one in group if one in named), None)
+        suggestion = next(
+            (suggested[one] for one in (*group, talkgroup) if one and one in suggested), None
+        )
+        found.append((channel_name, suggestion))
     return found
 
 
