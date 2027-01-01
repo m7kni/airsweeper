@@ -23,7 +23,7 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("PRIVATE_SETTING", "not for children")
 
-    def create(*, version="v2.7-0-g512558d", code=0, output=True):
+    def create(*, version="v2.7-0-g512558d", code=0, output=True, second_ensemble=False):
         program = tmp_path / "welle-cli"
         program.write_text(f"""#!{sys.executable}
 import os, sys
@@ -48,6 +48,8 @@ if {output}:
     print('New Service: 0x1111face')
     print('New Service: 0x123456789')
     print('DLS: private text')
+    if {second_ensemble}:
+        print('Ensemble name id: abce')
 sys.exit({code})
 """)
         program.chmod(0o700)
@@ -64,9 +66,18 @@ def test_dab_snapshot(install, samples, capsys):
     assert fields == {
         "certainty": "measured",
         "timing": "window",
+        "ensemble_id": 0xABCD,
+        "service_ids": [0xFACE, 0x1111FACE],
         "measurements": [{"name": "dab_services", "value": 2, "unit": "count"}],
     }
     assert capsys.readouterr() == ("", "")
+    install(second_ensemble=True)
+    [(_, _, ambiguous)] = adapter.read(samples, 2_048_000, "dab-cli")
+    assert ambiguous == {
+        "certainty": "measured",
+        "timing": "window",
+        "measurements": [{"name": "dab_services", "value": 2, "unit": "count"}],
+    }
 
 
 def test_dab_offline_command(tmp_path, monkeypatch, install, samples):
@@ -94,9 +105,10 @@ def test_dab_offline_command(tmp_path, monkeypatch, install, samples):
     assert cli.main(args) == 0
     with closing(sqlite3.connect(db)) as conn:
         [(raw,)] = conn.execute("SELECT fields FROM observations WHERE protocol='dab-cli'")
-        assert json.loads(raw)["decoded"]["measurements"] == [
-            {"name": "dab_services", "value": 2, "unit": "count"}
-        ]
+        fields = json.loads(raw)["decoded"]
+        assert fields["measurements"] == [{"name": "dab_services", "value": 2, "unit": "count"}]
+        assert fields["ensemble_id"] == 0xABCD
+        assert fields["service_ids"] == [0xFACE, 0x1111FACE]
         assert "invented" not in raw and "private text" not in raw
         assert not conn.execute("SELECT 1 FROM messages").fetchall()
 
