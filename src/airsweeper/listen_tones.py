@@ -152,9 +152,8 @@ def _decode_x3d(frame):
     facts["msg_id"] = int.from_bytes(frame[msg_id_at : msg_id_at + 2], "little")
     payload_at = msg_id_at + 4
     if no_payload:
-        # Window sensors put the state in header byte 1 on air; some
-        # references name it as the second header flag byte. Accept either.
-        wnd = frame[9] if frame[9] in (0x01, 0x41) else unknown2
+        # Window sensors put the state in the second header flag byte (frame[10]).
+        wnd = unknown2
         if wnd in (0x01, 0x41):
             opened = wnd == 0x41
             facts.update(

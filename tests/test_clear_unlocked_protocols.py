@@ -611,6 +611,69 @@ def test_zwave_luminance_scale_selects_measurement_and_unit():
         persisted(row, "zwave")
 
 
+def _knx_wave(tail):
+    length = 9 + len(tail)
+    first = [length, 0x44, 0xFF, 3, 1, 2, 3, 4, 5, 6]
+    frame = first + srd._mbus_crc(first)
+    for start in range(0, len(tail), 16):
+        block = list(tail[start : start + 16])
+        frame += block + srd._mbus_crc(block)
+    data = srd._bits(frame)
+    bits = np.concatenate(
+        [
+            srd._text("01" * 20 + "000111011010010110"),
+            np.stack([1 - data, data], axis=1).ravel(),
+            srd._text("0101"),
+        ]
+    )
+    return srd.gfsk(bits, 16, 32768 * 16, 50000, 0)
+
+
+@pytest.mark.parametrize(
+    ("tail", "dpt", "expected"),
+    [
+        (bytes.fromhex("94 1234 5678 60 0081"), "1.001", {"value": True, "state": "on"}),
+        (bytes.fromhex("94 1234 5678 60 0040"), "1.001", {"value": False, "state": "off"}),
+        (
+            bytes.fromhex("94 1234 5678 60 0080") + b"Lounge" + bytes(8),
+            "16.000",
+            {"text": "Lounge"},
+        ),
+    ],
+)
+def test_knx_typed_dpt_persisted_to_store(tmp_path, tail, dpt, expected):
+    from airsweeper import listen_store
+
+    wave = _knx_wave(tail)
+    rows = [
+        {
+            "utc": "2026-01-01T00:00:00.000000Z",
+            "frequency_hz": 868_300_000,
+            "mode": "knx-rf",
+            "sample_offset": round(delay * 524288),
+            "decoder": "listen_test",
+            "decoder_version": "1",
+            "passed": bool(check),
+            "check": check,
+            "decoded": row,
+        }
+        for delay, check, row in listen_fields.packets(wave, 524288, "knx-rf", dpt=dpt)
+    ]
+    with listen_store.run(tmp_path / f"knx-{dpt}.db", {}) as (db, run):
+        listen_store.write(
+            db,
+            run,
+            tmp_path,
+            [("messages", row) for row in rows],
+            {"path": str(tmp_path / "synthetic")},
+        )
+        [saved] = [json.loads(item) for (item,) in db.execute("SELECT fields FROM messages")]
+    decoded = saved["decoded"]
+    assert decoded["dpt"] == dpt and decoded["frame_hex"]
+    for key, value in expected.items():
+        assert decoded[key] == value
+
+
 def test_clear_protocol_semantics_persisted_to_store(tmp_path):
     from airsweeper import listen_store
 

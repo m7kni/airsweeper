@@ -124,8 +124,10 @@ def _decode_apdu(payload, dpt=None):
             measurements.append({"name": "value", "unit": "1", "value": value})
         else:
             facts.update(dpt=dpt, invalid=True)
-    elif family == 16 and len(payload) > 4 and all(32 <= byte <= 126 for byte in payload):
-        facts.update(dpt=dpt, text=payload.decode("ascii"))
+    elif family == 16 and len(payload) == 14 and sub in ("000", "001"):
+        encoding = "latin-1" if sub == "001" else "ascii"
+        text = bytes(byte for byte in payload if byte != 0).decode(encoding, errors="replace")
+        facts.update(dpt=dpt, text=text)
     return facts, measurements
 
 
@@ -138,6 +140,7 @@ def link(data, dpt=None):
     dst = data[13:15].hex()
     group = bool(data[15] & 128)
     apci = (data[16] & 3) << 8 | data[17]
+    service = apci & 0x03C0
     fields = {
         "network": "knx-rf",
         "layout": "KNX RF Ready, EN 13757 format A",
@@ -163,19 +166,24 @@ def link(data, dpt=None):
             {"scheme": "knx-serial-or-domain", "value": domain, "role": "network"},
         ],
     }
-    if apci in _APCI_NAMES:
+    if apci == 0x03F1:
         fields["apci_name"] = _APCI_NAMES[apci]
+    elif service in _APCI_NAMES:
+        fields["apci_name"] = _APCI_NAMES[service]
     # EN 50090-3-4: never replay the S-A_Data marker, even on a malformed TPCI.
     if apci == 0x03F1:
         if not (data[16] & 0x80) and len(data) >= 25:
             fields["security_control"] = data[18]
             fields["sequence_number"] = int.from_bytes(data[19:25], "big")
-    elif not (group and apci == 0 and len(data) != 18):
+    elif not (group and service == 0 and len(data) != 18):
         # A GroupValueRead has no value bytes. An overlong one is ambiguous.
         fields["frame_hex"] = data.hex()
-        if apci in (0x0080, 0x0040):
+        if service in (0x0080, 0x0040):
             payload = data[18:]
-            fields["service"] = _APCI_NAMES[apci]
+            if not payload and _dpt_id(dpt)[0] == 1:
+                # DPT 1 carries the compact value in the low six APCI bits.
+                payload = bytes([data[17] & 0x3F])
+            fields["service"] = _APCI_NAMES[service]
             fields["payload_hex"] = payload.hex()
             if payload:
                 facts, measurements = _decode_apdu(payload, dpt)
