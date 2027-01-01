@@ -2,7 +2,122 @@ import numpy as np
 import pytest
 
 from airsweeper import listen_mesh
+from airsweeper.channel import Channel
+from airsweeper.harvest import events
+from airsweeper.model import Candidate, Span
+from airsweeper.sigmf import Meta
 from airsweeper.synth.lora import packet
+from tests.test_listen import _tool
+
+
+def _harvest(iq, rate, mode, *, retain=True):
+    spans = (Span(0, len(iq) / rate),)
+    centre = 100_000_000
+    channel = Channel(
+        Candidate(-1, centre - rate // 4, centre + rate // 4, centre, 20, 20, 1, spans),
+        rate,
+        iq,
+        spans,
+        1e-6,
+    )
+    meta = Meta("invented", "cf32_le", rate, centre, len(iq), "2000-01-01T00:00:00Z", "invented")
+    return events.packets(meta, channel, "packet-" + mode, retain)[0]
+
+
+def test_clear_lora_aprs_position():
+    # The comment contains a colon, even though the path is followed by the first colon.
+    body = b"<\xff\x01TEST-1>APRS,TEST-2*:!0015.00S/00030.00E>invented: text"
+    iq = np.pad(packet(list(body), 7, 125000, 18), 5000)
+    [(kind, row)] = _harvest(iq, 250000, "lora")
+    assert kind == "positions", "checked LoRa APRS fix did not reach harvest positions"
+    assert row["format"] == "aprs" and row["latitude"] == -0.25 and row["longitude"] == 0.5
+    assert row["check"] == "LoRa PHY CRC-16"
+    decoded = row["decoded"]
+    assert decoded["frame_hex"] == decoded["body_hex"] == body.hex()
+    assert decoded["parties"] == [
+        {"scheme": "callsign", "value": "TEST-1", "role": "sender"},
+        {"scheme": "callsign", "value": "APRS", "role": "receiver"},
+    ]
+    [(kind, summary)] = _harvest(iq, 250000, "lora", retain=False)
+    assert kind == "messages" and summary["decoded"] == {}
+    assert "latitude" not in summary and "longitude" not in summary
+
+
+@pytest.mark.parametrize("text", [b"!9915.00N/00030.00E>invented", b";OBJECT   _010000z"])
+def test_clear_lora_aprs_does_not_store_invalid_or_dead_position(text):
+    body = b"<\xff\x01TEST>APRS:" + text
+    iq = np.pad(packet(list(body), 7, 125000, 18), 5000)
+    [(kind, row)] = _harvest(iq, 250000, "lora")
+    assert kind == "messages" and row["decoded"]["frame_hex"] == body.hex()
+    assert "position_format" not in row["decoded"]
+
+
+def test_clear_lora_meshcore_can_retry_with_optional_phy(tmp_path, monkeypatch):
+    from airsweeper.synth import lora
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    body = list(range(20))
+    # Leave the explicit header intact and damage a body symbol past the header.
+    symbols = lora.symbols
+
+    def damaged(data, sf, bw, cr):
+        lines = symbols(data, sf, bw, cr)
+        lines[8] ^= 0x3F
+        return lines
+
+    monkeypatch.setattr(lora, "symbols", damaged)
+    iq = np.pad(packet(body, 8, 62500, 18, 16), 5000)
+    [(kind, row)] = _harvest(iq, 125000, "meshcore")
+    assert kind == "messages" and row["decoded"]["type"] == "PHY header"
+
+    # A stand-in returns the encoder's original whitened nibbles, minus the first
+    # nibble (which is in the checked header), with padding to full SF8 blocks.
+    octets = [b ^ k for b, k in zip(body, lora._whitening(len(body)), strict=True)]
+    octets.extend(lora._checksum(body))
+    nibbles = [n for b in octets for n in (b & 15, b >> 4)][1:]
+    nibbles.extend([15] * (-len(nibbles) % 8))
+    _tool(
+        tmp_path,
+        "meshcore-phy",
+        "import sys\n"
+        "data = sys.stdin.buffer.read()\n"
+        f"assert data[0] == 1 and len(data) == {1 + len(nibbles) // 8 * 5 * 256 * 4}\n"
+        f"sys.stdout.buffer.write({bytes(nibbles)!r})\n",
+    )
+    [(kind, row)] = _harvest(iq, 125000, "meshcore")
+    assert row["check"] == "LoRa PHY CRC-16", "packet-meshcore did not retry with meshcore-phy"
+    assert row["decoded"]["decisions"] == "MeshCoreSniffer soft"
+    assert "frame_hex" not in row["decoded"]  # The application is not known to be public.
+
+    for output in (b"invalid", bytes(len(nibbles))):
+        _tool(tmp_path, "meshcore-phy", f"import sys; sys.stdout.buffer.write({output!r})")
+        [(_, row)] = _harvest(iq, 125000, "meshcore")
+        assert row["decoded"]["type"] == "PHY header"
+        assert "decisions" not in row["decoded"]
+
+
+def test_clear_lora_fopts_requires_known_clear_mac_version():
+    from airsweeper import lorawan
+
+    # LinkCheckReq and DevStatusAns can share the uplink FOpts block. A non-zero
+    # FPort follows, with an opaque application byte and the four-byte MIC.
+    uplink = bytes.fromhex("40 01 02 03 04 04 08 00 02 06 ff 03 01 17 00 00 00 00")
+    decoded = lorawan.public(uplink)
+    assert decoded["options_bytes"] == 4 and "fopts" not in decoded
+    assert "fopts" not in lorawan.public(uplink, mac_version="1.1")
+    assert lorawan.public(uplink, mac_version="1.0.4")["fopts"] == [
+        {"cid": 2, "command": "LinkCheckReq", "parameters_hex": ""},
+        {"cid": 6, "command": "DevStatusAns", "parameters_hex": "ff03"},
+    ]
+    downlink = bytes.fromhex("60 01 02 03 04 03 08 00 02 05 01 00 00 00 00")
+    assert lorawan.public(downlink, mac_version="1.0.4")["fopts"] == [
+        {"cid": 2, "command": "LinkCheckAns", "parameters_hex": "0501"},
+    ]
+    assert "fopts" not in lorawan.public(downlink, checked=False, mac_version="1.0.4")
+    for options in ("02 02 02 06", "02 80 05 01"):
+        frame = bytes.fromhex("40 01 02 03 04 04 08 00 " + options + " 00 00 00 00")
+        assert "fopts" not in lorawan.public(frame, mac_version="1.0.4")
 
 
 def test_owned_onsets_keep_the_whole_packet():
