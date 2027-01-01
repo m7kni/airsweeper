@@ -1,5 +1,6 @@
 // Conversations as a list: what core/results.js needs to show one card for each of them.
 import { playButton } from "../panel/conversation.js";
+import { transcriptScore } from "../panel/shared/transcript-quality.js";
 import { h } from "./dom.js";
 import { count, mhz, seconds } from "./format.js";
 import { chip } from "./parts.js";
@@ -40,6 +41,7 @@ export const conversations = (filtered) => ({
   row(row, extra) {
     const item = { key: row.key, rec: row.recording };
     const { first_words: first, found } = row;
+    const score = !row.encrypted && transcriptScore(row.transcript);
     return itemRow({
       item,
       cls: "conv",
@@ -59,6 +61,7 @@ export const conversations = (filtered) => ({
       more: [
         first && words("First words: ", found?.text === first ? marked(found) : first),
         found && found.text !== first && words("Found: ", marked(found)),
+        score && words("Opening call: ", score),
       ].filter(Boolean),
       time: time(row.start),
       day: date(row.start),

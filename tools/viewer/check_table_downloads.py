@@ -116,27 +116,40 @@ def trunked_tables(page: Page, viewer: Viewer, press: Callable[[Locator], None])
     with TemporaryDirectory() as folder:
         trunked.fill(viewer.pg, Path(folder))
     catch_up(viewer)
-    visit(page, viewer, address(tab="channels", system="DMR"))
+    visit(page, viewer, address(tab="channels", system="DMR", sort="-freq"))
+    order = page.get_by_role("combobox", name="Sort by", exact=True)
+    expect(order).to_have_value("-freq")
     table = page.get_by_role("table", name="Trunked channels")
     cells = table.get_by_role("row").locator("td:first-child")
-    expect(cells).to_have_count(40)
-    exported = json.loads(
-        download(
-            page, press, page.get_by_role("button", name="Export JSON"), "trunked-channels.json"
+
+    def channels():
+        return json.loads(
+            download(
+                page, press, page.get_by_role("button", name="Export JSON"), "trunked-channels.json"
+            )
         )
-    )
-    assert all(row["system"] == "DMR" and isinstance(row["freq_hz"], int) for row in exported)
+
+    expect(cells).to_have_count(40)
+    top = channels()
+    assert all(row["system"] == "DMR" and isinstance(row["freq_hz"], int) for row in top)
     assert [float(text.split()[0]) for text in cells.all_text_contents()] == [
-        row["freq_hz"] / 1e6 for row in exported
+        row["freq_hz"] / 1e6 for row in top
     ]
+    assert all(
+        row["first_heard_at"] == row["last_heard_at"] and "clear_calls" not in row for row in top
+    )
     press(page.get_by_role("link", name="Show all", exact=True))
     expect(cells).to_have_count(68)
-    exported = json.loads(
-        download(
-            page, press, page.get_by_role("button", name="Export JSON"), "trunked-channels.json"
-        )
-    )
-    assert len(exported) == 68
+    expect(order).to_have_value("-freq")
+    exported = channels()
+    frequencies = [row["freq_hz"] for row in exported]
+    assert len(exported) == 68 and exported[:40] == top
+    assert frequencies == sorted(set(frequencies), reverse=True)
+
+    visit(page, viewer, address(tab="channels", system="DMR", sort="-clear_calls"))
+    expect(table.get_by_role("columnheader", name="Unencrypted calls")).to_be_visible()
+    first_channel = channels()[0]
+    assert first_channel["freq_hz"] == 450_000_000 and first_channel["clear_calls"] == 1
 
     visit(page, viewer, address(tab="frames", group=trunked.GROUP))
     rows = page.get_by_role("table", name="Frames", exact=True).locator("tbody tr")
@@ -168,24 +181,31 @@ def trunked_tables(page: Page, viewer: Viewer, press: Callable[[Locator], None])
     assert [row["activity"] for row in plotted] == ["Call", "Call"]
     assert all(row["freq_hz"] == 450_000_000 and "label" not in row for row in plotted)
 
-    visit(page, viewer, address(system="DMR"))
-    chart = page.get_by_role("figure", name="Busiest channels")
-    expect(chart.get_by_role("button", name="Export CSV")).to_have_count(0)
-    press(chart.get_by_text("Show as a table", exact=True))
-    table = chart.get_by_role("table")
-    chart_rows = json.loads(
-        download(
-            page,
-            press,
-            chart.get_by_role("button", name="Export JSON"),
-            "trunked-overview-channels.json",
+    for sort, title, metric, unit in (
+        ("-events", "Busiest channels", "events", "items"),
+        ("-calls", "Ranked channels", "calls", "calls"),
+    ):
+        visit(page, viewer, address(system="DMR", sort=sort))
+        chart = page.get_by_role("figure", name=title)
+        expect(chart.get_by_role("button", name="Export CSV")).to_have_count(0)
+        press(chart.get_by_text("Show as a table", exact=True))
+        table = chart.get_by_role("table")
+        expect(table.get_by_role("columnheader", name=unit, exact=True)).to_be_visible()
+        chart_rows = json.loads(
+            download(
+                page,
+                press,
+                chart.get_by_role("button", name="Export JSON"),
+                "trunked-overview-channels.json",
+            )
         )
-    )
-    shown = table.locator("tbody tr")
-    assert [int(text.replace(",", "")) for text in shown.locator("td").all_text_contents()] == [
-        row["events"] for row in chart_rows
-    ]
-    assert chart_rows[0]["freq_hz"] == 450_000_000
+        shown = table.locator("tbody tr")
+        assert [int(text.replace(",", "")) for text in shown.locator("td").all_text_contents()] == [
+            row[metric] for row in chart_rows
+        ]
+        assert chart_rows[0]["freq_hz"] == 450_000_000
+        if metric == "calls":
+            assert chart_rows[0] == {"freq_hz": 450_000_000, "system": "DMR", "calls": 2}
 
 
 def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:

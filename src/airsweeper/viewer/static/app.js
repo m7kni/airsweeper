@@ -26,13 +26,15 @@ const QUICK = [["home", "Home", "home"], ["search", "Search", "search"], ["calls
 const UNDER = {
   __proto__: null, // the screen comes from the address, so it may be called "constructor"
   devices: "messages", packets: "messages",
-  measure: "workbench", compare: "workbench", unusual: "analysis", rules: "tags",
+  measure: "workbench", compare: "workbench", bookmarks: "workbench",
+  unusual: "analysis", rules: "tags",
 };
 // Tabs that lead to more than one screen: [label, screen, tab].
 const TABS = {
   __proto__: null,
   analysis: ["Comparison", [["Compare periods", "analysis"], ["Unusual evenings", "unusual"]]],
   messages: ["Kind of data", [["Messages", "messages"], ["Sensors", "devices", "sensors"], ["Meters", "devices", "meters"], ["Packets", "packets"]]],
+  workbench: ["Workbench views", [["Spectrum", "workbench"], ["Measure", "measure"], ["Compare", "compare"], ["Bookmarks", "bookmarks"]]],
   tags: ["What to manage", [["Tags", "tags"], ["Names", "tags", "names"], ["Corrections", "tags", "corrections"], ["Automatic rules", "rules"], ["History", "tags", "history"], ["Saved searches", "tags", "saved"], ["Needs a look", "tags", "review"]]],
 };
 const SECTIONS = ["conversation", "summary", "checks", "edits", "identities", "copies", "fields", "raw", "source", "redecode"];
@@ -53,16 +55,16 @@ const load = async (path) => {
 };
 const loadAll = (folder, names) => Promise.all(names.map(async (name) => [name, await load(`./${folder}/${name}.js`)]));
 
-/** Only time bounds are common to all four data sets. A cursor belongs to just one. */
+/** Only share filters between tabs that read the same settings. */
 function top(at, title, sub, right) {
-  const group = TABS[under(at.screen)];
+  const family = under(at.screen), group = TABS[family];
   const parts = [head(title, sub, right)];
   if (!group) return parts;
   const [label, list] = group;
   const mine = list.filter(([, screen]) => screen === at.screen);
   const current = mine.find(([, , tab]) => tab === at.tab) || mine[0];
-  const own = at.screen === "tags" || under(at.screen) === "analysis" ? {} : at.filters;
-  const shared = under(at.screen) === "messages" ? { from: own.from, to: own.to } : own;
+  const own = at.screen === "tags" || family === "analysis" ? {} : at.filters;
+  const shared = family === "messages" ? { from: own.from, to: own.to } : family === "workbench" ? {} : own;
   parts.push(tabs(label, list.map((one) => {
     const filters = one === current ? own : shared;
     return [one[0], link(one[1], { filters, tab: one[2] }), one === current];
@@ -104,7 +106,6 @@ async function refreshBadge() {
     if (badgeDue) refreshBadge();
   }
 }
-const drawSidebar = startSidebar(unread);
 const more = h("button", {
   id: "moreb", type: "button", "aria-controls": "side", "aria-expanded": "false",
   on: { click: (event) => menu(true, event.currentTarget) },
@@ -122,13 +123,14 @@ function drawMenu({ screen, tab }) {
 }
 
 function menu(open, trigger) {
-  if (open && !drawerOverlay.matches) return;
+  const first = $("#side a");
+  if (open && (!drawerOverlay.matches || !first)) return;
   document.body.classList.toggle("menu-open", open);
   for (const button of [$("#menub"), more]) button.setAttribute("aria-expanded", String(open));
   syncOverlays();
   if (open) {
     drawerTrigger = trigger;
-    $("#side a").focus();
+    first.focus();
   } else {
     if (drawerOverlay.matches) {
       drawerTrigger?.focus({ preventScroll: true });
@@ -247,6 +249,9 @@ setActions(actions);
 for (const [name, bar] of bars) if (BARS[name]) bar?.start?.($(BARS[name]));
 startEditSync();
 editEvents.addEventListener("edited", () => showPanel(address(), { again: true }));
+// The sidebar installs the palette. Start both in the same turn so the first
+// route cannot dismiss a palette opened while the screen modules were loading.
+const drawSidebar = startSidebar(unread);
 startRouter({
   screens,
   head: top,

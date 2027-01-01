@@ -17,9 +17,9 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from functools import cache
 from typing import Any
@@ -125,6 +125,8 @@ class Match:
     lookup_recording: bool = False  # keep the event scan in time order for expensive filters
     nothing: bool = False  # some part of the filter fits no item at all
     notes: list[str] = field(default_factory=list)
+    ranks: dict[Word, list[str]] = field(default_factory=dict)
+    frame_visible: str = "FALSE"  # a grouped predicate has a matching way to show a frame
 
     @property
     def where(self) -> str:
@@ -191,6 +193,19 @@ def _correction_path(subject: str) -> list[str]:
     return subject.removeprefix("field.").removeprefix("decoded.").split(".")
 
 
+def field_paths(name: str) -> Iterator[tuple[str, tuple[str, ...]]]:
+    """Match both generations of a decoder field, at each actual storage path."""
+    for alias in (name, *fields.ALIASES.get(name, ())):
+        paths = [tuple(alias.split("."))]
+        # The panel links to dotted keys as well as nested ones. Resolve both only for
+        # advertised names, and check visibility for each path as it was actually stored.
+        if alias == name and len(paths[0]) > 1 and alias in fields.KNOWN:
+            paths.append((alias,))
+        for outer in ((), ("decoded",)):
+            for one in paths:
+                yield alias, (*outer, *one)
+
+
 def _field(match: Match, part: Field) -> tuple[str, str]:
     """The item's own value, beside the call's own fields or inside "decoded", and a corrected one."""
     path = part.name.split(".")
@@ -204,24 +219,16 @@ def _field(match: Match, part: Field) -> tuple[str, str]:
     # A list matches when it holds the value. An older reader may use another path.
     held = [form for value in values for form in (value, f"[{value}]")]
     own, restricted = [], []
-    for name in (part.name, *fields.ALIASES.get(part.name, ())):
-        paths = [tuple(name.split("."))]
-        # The panel links to dotted keys as well as nested ones. Resolve both only for
-        # advertised names, and check visibility for each path as it was actually stored.
-        if name == part.name and len(paths[0]) > 1 and name in fields.KNOWN:
-            paths.append((name,))
-        for outer in ((), ("decoded",)):
-            for one in paths:
-                names = (*outer, *one)
-                target = own if content.shows(names, part.value) else restricted
-                tests = [f"e.fields @> {match.value(nest(value, names))}::jsonb" for value in held]
-                if part.name == "ps" and name == "station":
-                    # Other protocols also use station, but it is not an RDS service label there.
-                    target.append(
-                        f"(e.protocol_id IN (SELECT id FROM protocol WHERE name='rds') AND ({' OR '.join(tests)}))"
-                    )
-                else:
-                    target.extend(tests)
+    for name, names in field_paths(part.name):
+        target = own if content.shows(names, part.value) else restricted
+        tests = [f"e.fields @> {match.value(nest(value, names))}::jsonb" for value in held]
+        if part.name == "ps" and name == "station":
+            # Other protocols also use station, but it is not an RDS service label there.
+            target.append(
+                f"(e.protocol_id IN (SELECT id FROM protocol WHERE name='rds') AND ({' OR '.join(tests)}))"
+            )
+        else:
+            target.extend(tests)
     # The panel links to the call column, not a decoder's status of the same name.
     if part.name == "status" and content.shows(path, part.value, content.COLUMNS):
         status = match.value(str(part.value))
@@ -559,12 +566,25 @@ async def compile(
     *,
     hidden: bool = False,
     document: int | None = None,
+    now: datetime | None = None,
 ) -> Match:
-    """Look up the names in a filter and build its condition.
+    """Build the common predicate, optionally at a previously pinned load and clock."""
+    from airsweeper.viewer.query import language
 
-    With a marker, items that were loaded later do not count. "hidden" turns the filter to the
-    routine frames that it leaves out.
-    """
+    return await language.compile(
+        conn, given, marker, hidden=hidden, document=document, now=now, base=_compile_flat
+    )
+
+
+async def _compile_flat(
+    conn: AsyncConnection,
+    given: Filter,
+    marker: int | None = None,
+    *,
+    hidden: bool = False,
+    document: int | None = None,
+) -> Match:
+    """Compile one conjunction and record any safe shortcuts for its required predicates."""
     await _needs_a_time(conn, given)
     match = Match(given, marker, document=document)
     if marker is not None:
@@ -751,6 +771,16 @@ async def _terms(conn: AsyncConnection, match: Match) -> None:
         condition = f"({' OR '.join(ways) or 'FALSE'})"
         proven = bool(term.columns and not term.people)
         match.add(condition, proven=proven)
+        # Rank by positive terms, favouring a hit in the actual message or transcript.
+        spoken = [sql for place, sql in term.live_columns.items() if place in ("text", "said")]
+        public = [term.columns[place] for place in ("type",) if place in term.columns]
+        safe = [f"({_CLEAR} AND {condition})", *[_ITEM.format(sql) for sql in term.edits.values()]]
+        if public:
+            safe.append(_ROW.format(" OR ".join(public)))
+        if term.people:
+            safe.append(_PARTY.format(named, ""))
+        boost = f"WHEN {_CLEAR} AND {_ROW.format(' OR '.join(spoken))} THEN 2 " if spoken else ""
+        match.ranks[term.asked] = [f"CASE {boost}WHEN {' OR '.join(safe)} THEN 1 ELSE 0 END"]
         # The fast walker trusts an index hit unless the live event can
         # contradict its text. Recheck just this term, not the whole result.
         if proven:
