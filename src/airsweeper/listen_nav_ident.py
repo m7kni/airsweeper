@@ -74,6 +74,10 @@ def read(
             else:
                 variant = "ILS localiser"
                 result = localiser_identification(x, rate)
+            if result is None and centre_hz is None:
+                # Without a tuned frequency, try the LF/MF NDB envelope after VOR/ILS.
+                variant = "NDB"
+                result = identification(abs(x), rate, tone_hz=400) or identification(abs(x), rate)
         if result is None:
             continue
         if result.localiser_depths:
