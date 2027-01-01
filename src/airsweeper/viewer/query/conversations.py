@@ -43,13 +43,12 @@ _CARDS = """WITH line AS MATERIALIZED (
         UNION ALL SELECT 'call '||one,0,one,NULL FROM unnest(%(_alone)s::bigint[]) one),
     known AS MATERIALIZED (SELECT line.*,e.event_key AS key,r.uid AS recording,e.uid,e.t,e.seconds,e.freq_hz,
             {encrypted} AS encrypted,coalesce(p.name,'') AS type,
-            p.title,w_c.mp3 IS NOT NULL AS stored,coalesce(w_s.transcript,'')<>'' AS said,
+            p.title,w_c.mp3 IS NOT NULL AS stored,({said}) AS said,
             ({done}) AS transcribed,({where}) AS fits
         FROM line CROSS JOIN LATERAL (SELECT * FROM event WHERE id=line.call AND kind='call' OFFSET 0) e
         JOIN recording r ON r.id=e.recording_id
         LEFT JOIN call w_c ON w_c.event_id=e.id LEFT JOIN protocol p ON p.id=e.protocol_id
-        LEFT JOIN viewer_derived.search_item w_s ON w_s.recording=r.uid AND w_s.uid=e.uid
-            AND w_s.event=e.id AND w_s.t=e.t)
+        {preview})
     SELECT id,count(*) FILTER (WHERE copy_of IS NULL) AS calls,
         count(DISTINCT coalesce(copy_of,call)) FILTER (WHERE fits) AS matching,
         count(DISTINCT coalesce(copy_of,call)) FILTER (WHERE transcribed) AS transcribed,
@@ -262,15 +261,29 @@ async def _said(conn: AsyncConnection, events: set[int]) -> dict[int, str]:
 
 
 async def _cards(
-    conn: AsyncConnection, match: Match, members: str, chosen: dict[str, float | None]
+    conn: AsyncConnection,
+    match: Match,
+    members: str,
+    chosen: dict[str, float | None],
+    *,
+    previews: bool = True,
 ) -> list[dict[str, Any]]:
     if not chosen:
         return []
     alone = [int(name[5:]) for name in chosen if name.startswith("call ")]
     groups = {"_groups": [name for name in chosen if not name.startswith("call ")], "_alone": alone}
-    done = (await matching.transcript(conn, match, predicate=True)).replace("c.", "w_c.")
+    done, said, preview = "FALSE", "FALSE", ""
+    if previews:
+        done = (await matching.transcript(conn, match, predicate=True)).replace("c.", "w_c.")
+        said = "coalesce(w_s.transcript,'')<>''"
+        preview = """LEFT JOIN viewer_derived.search_item w_s ON w_s.recording=r.uid AND w_s.uid=e.uid
+            AND w_s.event=e.id AND w_s.t=e.t"""
     query = (
-        _CARDS.replace("{members}", members).replace("{done}", done).replace("{where}", match.where)
+        _CARDS.replace("{members}", members)
+        .replace("{done}", done)
+        .replace("{said}", said)
+        .replace("{preview}", preview)
+        .replace("{where}", match.where)
     )
     rows = {row["id"]: row for row in await _dicts(conn, query, match.params | groups)}
     people: dict[str, list[dict[str, Any]]] = {}
@@ -279,7 +292,8 @@ async def _cards(
     named = await matching.names(conn)
     events = [row["first_match"] for row in rows.values()]
     first = {
-        (one["key"], one["recording"]): one for one in await search._items(conn, match, events)
+        (one["key"], one["recording"]): one
+        for one in await search._items(conn, match, events, previews=previews)
     }
     numbers = await _dicts(
         conn,
@@ -288,7 +302,11 @@ async def _cards(
         {"_e": events},
     )
     keys = {one["id"]: (one["event_key"], one["uid"].hex) for one in numbers}
-    said = await _said(conn, {row["first_said"] for row in rows.values()} - {None} | set(events))
+    spoken = (
+        await _said(conn, {row["first_said"] for row in rows.values()} - {None} | set(events))
+        if previews
+        else {}
+    )
     words = [term.asked.text for term in match.terms if isinstance(term.asked, Word)]
     return [
         _card(
@@ -296,7 +314,7 @@ async def _cards(
             people.get(name, []),
             named,
             first[keys[rows[name]["first_match"]]],
-            said,
+            spoken,
             words,
         )
         | ({"matching_seconds": length} if length is not None else {})

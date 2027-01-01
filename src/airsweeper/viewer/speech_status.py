@@ -1,9 +1,12 @@
 """Read shared speech work, independently of the search and embedding indexes."""
 
+import math
 from dataclasses import dataclass
 from typing import Literal, NamedTuple
+from uuid import UUID
 
 from psycopg import AsyncConnection
+from psycopg.rows import dict_row
 
 from airsweeper.listen.speech_backend import MAX_ATTEMPTS, PERMANENT
 from airsweeper.listen_cohere import MODELS
@@ -15,7 +18,7 @@ from airsweeper.viewer.files import ANALOGUE, AUDIBLE
 _CALL_LIMIT = 1000
 _AIR = ("airband-am", "military-am")
 type SpeechState = Literal["done", "waiting", "no_speech", "failed", "not_allowed"]
-_STATES: tuple[SpeechState, ...] = ("done", "waiting", "no_speech", "failed", "not_allowed")
+STATES: tuple[SpeechState, ...] = ("done", "waiting", "no_speech", "failed", "not_allowed")
 
 
 class SpeechUnit(NamedTuple):
@@ -25,6 +28,8 @@ class SpeechUnit(NamedTuple):
     state: SpeechState
     key: str
     recording: str
+    event: int  # only inside the read snapshot
+    playable: bool
 
 
 @dataclass(frozen=True)
@@ -36,7 +41,7 @@ class Projection:
     units: tuple[SpeechUnit, ...] = ()
 
     def counts(self) -> dict:
-        totals = {model: dict.fromkeys(_STATES, 0) for model in self.models}
+        totals = {model: dict.fromkeys(STATES, 0) for model in self.models}
         for unit in self.units:
             totals[unit.model][unit.state] += 1
         return {
@@ -103,10 +108,47 @@ _SQL = f"""WITH source AS MATERIALIZED (
                 ELSE 'waiting' END AS state
         FROM readings GROUP BY model,unit),
     units AS (
-        SELECT w.model,coalesce(w.state,replace(h.state,' ','_')) AS state,h.key,h.recording
+        SELECT w.model,coalesce(w.state,replace(h.state,' ','_')) AS state,h.key,h.recording,h.id,h.allowed
         FROM work w JOIN readings h ON h.id=w.leader AND h.model=w.model)
-    SELECT b.complete,u.model,u.state,u.key,replace(u.recording::text,'-','')
+    SELECT b.complete,u.model,u.state,u.key,replace(u.recording::text,'-',''),u.id,u.allowed
     FROM bounded b LEFT JOIN units u ON true ORDER BY u.model,u.key,u.recording"""
+
+_QUALITY = """SELECT e.id,r.path,c.mp3,c.audio_seconds,e.seconds,e.fields,t.version,t.score,t.text,t.segments
+    FROM unnest(%(events)s::bigint[],%(keys)s::text[],%(recordings)s::uuid[]) u(id,key,recording)
+    CROSS JOIN LATERAL (SELECT * FROM radio.event WHERE id=u.id AND event_key=u.key AND kind='call'
+        OFFSET 0) e
+    JOIN radio.call c ON c.event_id=e.id JOIN radio.recording r ON r.id=e.recording_id AND r.uid=u.recording
+    JOIN LATERAL (SELECT version,score,text,segments FROM radio.transcript
+        WHERE event_key=u.key AND model=%(model)s AND state='done' AND score IS NOT NULL OFFSET 0) t ON true"""
+
+
+async def quality(
+    conn: AsyncConnection, model: str, units: list[SpeechUnit]
+) -> dict[int, tuple[str, float]]:
+    """Finite scores for finished, presentable readings in this projection's snapshot only."""
+    done = [
+        unit for unit in units if unit.model == model and unit.state == "done" and unit.playable
+    ]
+    if not done:
+        return {}
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            _QUALITY,
+            {
+                "events": [unit.event for unit in done],
+                "keys": [unit.key for unit in done],
+                "recordings": [UUID(unit.recording) for unit in done],
+                "model": model,
+            },
+        )
+        return {
+            row["id"]: (row["version"], row["score"])
+            async for row in cur
+            if math.isfinite(row["score"])
+            and row["text"].strip()
+            and not content.too_short(row)
+            and content.words(row, f"{row['text']} {row['segments']}") != content.STORED
+        }
 
 
 async def project(conn: AsyncConnection) -> Projection:
@@ -140,9 +182,9 @@ async def project(conn: AsyncConnection) -> Projection:
         },
     )
     units = []
-    async for complete, model, state, key, recording in rows:
+    async for complete, model, state, key, recording, event, playable in rows:
         if not complete:
             return Projection("too_large")
         if model is not None:
-            units.append(SpeechUnit(model, state, key, recording))
+            units.append(SpeechUnit(model, state, key, recording, event, playable))
     return Projection("current", tuple(models), tuple(units))

@@ -25,6 +25,7 @@ from airsweeper.viewer.openapi.schema import (
     ref,
     required,
 )
+from airsweeper.viewer.speech_status import STATES
 
 _OFFSETS = arr(I) | {
     "minItems": 2,
@@ -99,7 +100,42 @@ _TRANSCRIPT_STATE = enum(
 )
 _READING = TRANSCRIPT_METADATA | {"version": S, "failure": S}
 
+_SPEECH_STATE = enum(*STATES)
+_SPEECH_READING = obj(
+    model=S,
+    state=_SPEECH_STATE,
+    optional={"version": S, "score": N},
+) | {
+    "description": "Queue state of the exact representative. A visible score is in this model and version's own scale, not a probability."
+}
+_SPEECH_VIEW = enum("cards", "rows") | {"default": "cards"}
+_SPEECH_ITEM = {"type": "object", "required": ["speech"], "properties": {"speech": _SPEECH_READING}}
+
 SCHEMAS = {
+    "SpeechSelector": obj(
+        model=S | {"pattern": "^[A-Za-z0-9_-]{1,100}$"},
+        optional={
+            "state": _SPEECH_STATE,
+            "version": S | {"maxLength": 200},
+            "score_below": N | {"minimum": -1e39, "maximum": 1e39},
+        },
+    )
+    | {
+        "description": "One registered speech model. Omit state for all its states. "
+        "score_below is exclusive and requires an exact version and done (or no state). Missing scores never match."
+    },
+    "SpeechWorklist": either(
+        *(
+            obj(
+                **_RESULT,
+                sort={"const": "newest"},
+                view={"const": view},
+                total=I,
+                items=arr({"allOf": [ref(item), _SPEECH_ITEM]}),
+            )
+            for view, item in (("cards", "ConversationCard"), ("rows", "SearchItem"))
+        )
+    ),
     # A role is a separate term from the identity it qualifies.
     "SearchTerm": obj(text=S, at=_OFFSETS, says=S, filter=either(ref("Filter"), obj(roles=arr(S)))),
     "SearchMatch": obj(asked=S, **{"in": arr(S)}, optional={"identities": arr(obj(id=S, role=S))}),
@@ -280,6 +316,13 @@ _LIST = SEARCH | {"limit": LIMIT, "after": AFTER}
 _COUNT = SEARCH | {"marker": MARKER, "after": AFTER}
 _ARRIVALS = SEARCH | {"marker": required(MARKER)}
 _CHOICE = S | {"maxLength": 500, "description": "Exact number or part of a name."}
+_SPEECH = {
+    "speech": S
+    | {
+        "description": "SpeechSelector encoded as JSON. Use the bounded live queue, not indexed words."
+    },
+    "view": _SPEECH_VIEW,
+}
 
 OPERATIONS = {
     "GET /search": op(
@@ -327,6 +370,7 @@ OPERATIONS = {
     "GET /calls/conversations": op(
         either(
             obj(**_RESULT, items=arr(ref("ConversationCard")), sort=_CARD_ORDER),
+            ref("SpeechWorklist"),
             obj(
                 during=_DURING,
                 items=arr(
@@ -336,6 +380,7 @@ OPERATIONS = {
             ),
         ),
         query=_LIST
+        | _SPEECH
         | {
             "sort": _CARD_ORDER,
             "during": _DURING,
@@ -343,11 +388,31 @@ OPERATIONS = {
         },
         description="Omit kinds or specify only call. Keep the order. Restart on regrouping (410). "
         "With during, get one transcript or checked message hit per conversation, newest first. "
-        "Omit sort and after. Pass next as offset until null. Offset requires during.",
+        "Omit sort and after. Pass next as offset until null. Offset requires during. "
+        "With speech, use newest order and structural call filters only, without during. Rows are exact "
+        "queue representatives. Cards group those rows and their members contain only matching representatives. "
+        "Both omit indexed previews. Coverage totals correspond to rows without other filters. "
+        "409 speech_too_large or 503 speech_unavailable return no results or totals. "
+        "Restart on 410 if the speech worklist changes.",
     ),
-    "GET /calls/conversations/count": op(ref("SearchCount"), query=_COUNT),
-    "GET /calls/conversations/arrivals": op(ref("SearchArrivals"), query=_ARRIVALS),
-    "POST /calls/conversations/freeze": op(ref("Frozen"), body=ref("Freeze")),
+    "GET /calls/conversations/count": op(ref("SearchCount"), query=_COUNT | _SPEECH),
+    "GET /calls/conversations/arrivals": op(
+        ref("SearchArrivals"),
+        query=_ARRIVALS | _SPEECH,
+        description="With speech, check the page marker. Changes expire the page (410) rather than counting arrivals.",
+    ),
+    "POST /calls/conversations/freeze": op(
+        ref("Frozen"),
+        body=either(
+            ref("Freeze"),
+            obj(
+                speech=ref("SpeechSelector"),
+                optional=SCHEMAS["Freeze"]["properties"] | {"view": _SPEECH_VIEW},
+            ),
+        ),
+        description="With speech, freeze matching queue representatives only, in either view. "
+        "Pass the page marker to refuse a changed worklist (410).",
+    ),
     "GET /calls/voices": op(
         either(
             obj(available={"const": False}),

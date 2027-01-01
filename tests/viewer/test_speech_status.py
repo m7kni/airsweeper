@@ -6,11 +6,14 @@ import sys
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
+from starlette.testclient import TestClient
 
 from airsweeper import listen_conversations
 from airsweeper.listen import transcript_queue
+from airsweeper.viewer import create_app
 from tests.viewer import data
 from tests.viewer.data import calls
+from tests.viewer.test_app import settings
 from tests.viewer.test_edits import EVENT_READS, World, world
 from tests.viewer.test_refresh import catch_up, load
 
@@ -337,3 +340,29 @@ def test_calls_speech_filter(world: World, monkeypatch) -> None:
     response = client.post(path + "/freeze", json={"speech": review})
     assert response.status_code == 409 and response.json()["error"]["code"] == "speech_too_large"
     assert client.get(path).status_code == 200  # ordinary Calls remains available
+
+
+def test_speech_selector_http(tmp_path: Path) -> None:
+    path = "/api/v1/calls/conversations"
+    with TestClient(create_app(settings(tmp_path)), "http://localhost") as client:
+        document = client.get("/api/v1/openapi.json").json()
+        freeze = document["paths"][path + "/freeze"]["post"]["requestBody"]
+        schema = freeze["content"]["application/json"]["schema"]
+        check = Draft202012Validator(document).evolve(schema=schema)
+        check.validate({"speech": {"model": GENERAL, "version": "invented", "score_below": 0}})
+        check.validate({"filter": {"kinds": ["call"]}})  # older client request
+        for selector in (
+            {"state": "waiting"},
+            {"model": GENERAL, "state": "no speech"},
+            {"model": GENERAL, "score_below": 0.25},
+            {"model": GENERAL, "version": "invented", "score_below": True},
+            {"model": GENERAL, "version": "invented", "score_below": float("nan")},
+            {"model": GENERAL, "version": "invented", "state": "failed", "score_below": 0},
+        ):
+            reply = client.get(path, params={"speech": json.dumps(selector)})
+            assert (reply.status_code, reply.json()["error"]["code"]) == (400, "bad_filter")
+        for incompatible in ({"q": "said:lantern"}, {"during": "lantern"}, {"sort": "longest"}):
+            reply = client.get(
+                path, params={"speech": json.dumps({"model": GENERAL})} | incompatible
+            )
+            assert (reply.status_code, reply.json()["error"]["code"]) == (400, "bad_filter")
