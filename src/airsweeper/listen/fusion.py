@@ -12,6 +12,8 @@ from airsweeper.listen.positions import _ysf
 from airsweeper.listen.recordings import Cut
 from airsweeper.listen.sync import receive
 
+VERSION = 3
+
 PN = bytes.fromhex("93d751219c2f6cd0ef0ff83df1732094ed1e7cd8")
 KINDS = ("header", "communication", "terminator", "test")
 MODES = ("vd1", "data-fr", "vd2", "voice-fr")
@@ -282,7 +284,7 @@ def read(iq: IQ, cut: Cut, hz: int) -> Batch:
             "frequency_hz": hz,
             "sample_offset": cut.first + round(sample * cut.rate / RATE),
             "decoder": "ysf",
-            "decoder_version": "3",
+            "decoder_version": str(VERSION),
         }
         if "latitude" in fields:
             motion = {

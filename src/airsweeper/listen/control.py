@@ -1,6 +1,7 @@
 """Control-channel replay from a single 48 kHz cut."""
 
 from datetime import UTC, timedelta
+from functools import partial
 
 from airsweeper.listen import Batch, dpmr, edacs, nxdn, p25, smartnet
 from airsweeper.listen.bank import IQ, RATE
@@ -10,12 +11,13 @@ from airsweeper.listen.sync import receive
 
 def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
     reader, check = {
-        "dpmr-data": (dpmr.frames, "paired CCH Hamming and CRC7"),
+        "dpmr-data": (partial(dpmr.frames, assemble=False), "paired CCH Hamming and CRC7"),
         "nxdn-data": (nxdn.frames, "LICH parity and FACCH CRC"),
         "edacs": (edacs.frames, "BCH and repetition"),
         "smartnet": (smartnet.frames, "OSW parity and CRC10"),
         "p25-data": (p25.frames, "NID BCH"),
     }[mode]
+    slow_data = dpmr.SlowData() if mode == "dpmr-data" else None
     batch = Batch()
     site_history: nxdn.SiteHistory = {}
     ahead = 3 * RATE if mode in ("p25-data", "nxdn-data") else RATE // 2
@@ -42,7 +44,8 @@ def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
             elif mode == "p25-data" and kind == "link-control":
                 inner = "Golay" if variant in ("hdu", "tdulc") else "Hamming"
                 verdict = f"NID BCH, {inner} and Reed-Solomon"
-            elif mode == "dpmr-data":
+            elif slow_data is not None:
+                slow_data.accept(sample / RATE, fields)
                 verdict = {
                     "header": "paired MI Hamming and CRC8",
                     "end": "paired END Hamming and CRC7",
@@ -60,7 +63,7 @@ def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
                         "p25-data": "5",
                         "edacs": "2",
                         "nxdn-data": "5",
-                        "dpmr-data": "2",
+                        "dpmr-data": str(dpmr.VERSION),
                     }.get(mode, "1"),
                     "decoded": fields,
                     "passed": True,

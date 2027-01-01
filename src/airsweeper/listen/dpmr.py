@@ -8,6 +8,8 @@ import numpy as np
 
 from airsweeper.detectors import fourfsk as radio
 
+VERSION = 2
+
 
 def _checked(levels: np.ndarray, *, interleave: bool, crc: int, poly: int) -> bytes | None:
     seq = [1] * 9
@@ -194,11 +196,44 @@ def _slow(fields: dict, buf: bytearray | None) -> bytearray | None:
     return None
 
 
+class SlowData:
+    """Assemble only checked CCH rows that the caller owns, in sample order."""
+
+    def __init__(self) -> None:
+        self._buffer: bytearray | None = None
+        self._previous: tuple[float, int, int, int, int] | None = None
+        self._parties: dict[str, int] = {}
+        self._last_frame: str | None = None
+
+    def accept(self, when: float, fields: dict) -> None:
+        if fields["type"] != "cch":
+            return
+        fn = fields["fn"]
+        role = "source" if fn >= 2 else "destination"
+        value = fields[role]
+        meta = (when, fn, fields["communications_mode"], fields["version"], fields["format"])
+        if self._previous is not None:
+            before, p_fn, p_mode, p_ver, p_fmt = self._previous
+            elapsed = when - before
+            # A slice can place a repeated hit just across the ownership seam.
+            if 0 <= elapsed < 0.001 and self._last_frame == fields["frame_hex"]:
+                return
+            if (
+                meta[2:] != (p_mode, p_ver, p_fmt)
+                or fn != (p_fn + 1) % 4
+                or abs(elapsed * radio.NARROW.baud - 192) > 2
+                or self._parties.get(role, value) != value
+            ):
+                self._buffer = None
+                self._parties.clear()
+        self._previous = meta
+        self._last_frame = fields["frame_hex"]
+        self._parties[role] = value
+        self._buffer = _slow(fields, self._buffer)
+
+
 def _payload(bank: radio.Bank, symbols: radio.Symbols) -> Iterator[tuple[float, dict]]:
     wave = radio.NARROW
-    slow_buf: bytearray | None = None
-    prev_meta: tuple[float, int, int, int, int] | None = None
-    parties: dict[str, int] = {}
     for hit in symbols.hits(radio.levels_of(radio.DPMR_SYNC), 0.9):
         if not bank.on_channel(hit, 1500):
             continue
@@ -214,34 +249,18 @@ def _payload(bank: radio.Bank, symbols: radio.Symbols) -> Iterator[tuple[float, 
         role = "source" if first["fn"] else "destination"
         value = (first["id_part"] << 12) | second["id_part"]
         for offset, fields in ((12, first), (204, second)):
-            when = (hit.at + offset * wave.sps) / wave.rate
-            meta = (
-                when,
-                fields["fn"],
-                fields["communications_mode"],
-                fields["version"],
-                fields["format"],
-            )
-            if prev_meta is not None:
-                p_when, p_fn, p_mode, p_ver, p_fmt = prev_meta
-                if (
-                    meta[2:] != (p_mode, p_ver, p_fmt)
-                    or meta[1] != (p_fn + 1) % 4
-                    or abs((when - p_when) * wave.baud - 192) > 2
-                    or parties.get(role, value) != value
-                ):
-                    slow_buf = None
-                    parties.clear()
-            prev_meta = meta
-            parties[role] = value
             fields[role] = value
             fields["parties"] = [{"scheme": "dpmr-radio", "role": role, "value": str(value)}]
-            slow_buf = _slow(fields, slow_buf)
-            yield when, fields
+            yield (hit.at + offset * wave.sps) / wave.rate, fields
 
 
-def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
+def frames(bank: radio.Bank, *, assemble: bool = True) -> Iterator[tuple[float, dict]]:
+    """Read checked frames; a windowed caller can assemble only its owned rows."""
     symbols = bank.symbols(radio.NARROW)
-    yield from sorted(
+    slow = SlowData() if assemble else None
+    for when, fields in sorted(
         (*_payload(bank, symbols), *_boundaries(bank, symbols)), key=lambda row: row[0]
-    )
+    ):
+        if slow is not None:
+            slow.accept(when, fields)
+        yield when, fields
