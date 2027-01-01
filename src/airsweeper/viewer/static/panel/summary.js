@@ -10,7 +10,7 @@ import { openItem } from "../core/router.js";
 import { date, full, time } from "../core/time.js";
 import { toast } from "../core/toast.js";
 import { compare } from "./shared/readings.js";
-import { about, line, lines, words } from "./shared/item.js";
+import { about, callParts, line, lines, words } from "./shared/item.js";
 
 const KINDS = { __proto__: null, call: ["Call", "call"], message: ["Message", "msg"], frame: ["Control frame", "packet"], signal: ["Signal", "q"] };
 const FROM = ["sender", "source", "device"];
@@ -80,19 +80,14 @@ const said = (one, _, readings) => h("div", { class: "said" },
   one.model && h("p", { class: "quiet small" }, `${one.model}, version ${one.version}${one.language ? `, ${one.language}` : ""}`),
   h("p", {}, compare(readings.find((other) => other !== one && other.state === "done")?.text, one.text) ?? (one.state === "failed" ? `This model failed: ${one.failure}` : "This model heard no speech.")));
 
-function observations(metadata = {}, seen) {
-  const { ctcss_hz: tone, dcs_code: code, audio_peak_dbfs: peak, privacy_evidence: evidence } = metadata;
-  if (!seen && !Object.keys(metadata).length) return null;
+function observations(seen) {
+  if (!seen) return null;
   return h("dl", {},
-    Number.isFinite(tone) && line("CTCSS tone", `${tone} Hz`),
-    code && line("DCS code", code),
-    Number.isFinite(peak) && line("Audio peak", `${Number(peak.toFixed(1))} dBFS`),
-    evidence && line("DMR privacy evidence", evidence),
-    seen?.observed_available != null && line("Audio observation",
+    seen.observed_available != null && line("Audio observation",
       seen.observed_available ? "Audio available when observed" : "Audio unavailable when observed"),
-    seen?.observed_encrypted != null && line("Encryption observed", seen.observed_encrypted ? "Yes" : "No"),
-    seen?.restricted && line("Restriction", "Restricted"),
-    seen?.historical_reason === "accepted_without_observations" && line("Observation history", "Imported without call observations"));
+    seen.observed_encrypted != null && line("Encryption observed", seen.observed_encrypted ? "Yes" : "No"),
+    seen.restricted && line("Restriction", "Restricted"),
+    seen.historical_reason === "accepted_without_observations" && line("Observation history", "Imported without call observations"));
 }
 
 async function copyLink(found) {
@@ -134,6 +129,7 @@ export default {
     const found = await about(item, ctx);
     if (!found) return h("div", {}, choose(item, await ctx.load(`/items/${encodeURIComponent(item.key)}`, { recording: item.rec })));
     const { kind, encrypted, texts, transcripts, corrections, identities } = found;
+    const { facts, fields, readings } = callParts(found);
     const hz = Number(found.heard.find((part) => part.name === "freq_hz")?.value);
     const type = found.source.find((part) => part.name === "type")?.value;
     ctx.moreActions(button("Copy permalink", () => copyLink(found), { cls: "small" }),
@@ -148,8 +144,9 @@ export default {
       found.moved && note("A newer decoder gave this item a new key. This is where it is now."),
       found.partial_decode && partial(found.partial_decode),
       encrypted && note(found.reason),
-      kind === "call" && observations(found.call_metadata, found.call_observation),
-      found.partial_decode && found.fields.length > 0 && lines(found.fields),
+      lines(facts),
+      kind === "call" && observations(found.call_observation),
+      found.partial_decode && fields.length > 0 && lines(fields),
       h("div", { class: "acts" }, anchor("See the signal",
         link("workbench", { filters: { recording: found.recording, key: found.key } }), { cls: "btn small", icon: "wave" }),
         hz > 0 && anchor("Tune live", link("live", { filters: { hz } }), { cls: "btn small" }),
@@ -169,7 +166,7 @@ export default {
             favourite && "Favourite", note && "Note", ...tags].filter(Boolean).join(" · ");
           return h("li", {}, button(label, () => openItem({ key, rec: recording }), { cls: "link value" }));
         }))],
-      found.readings.length > 0 && [h("h3", {}, "Readings"), lines(found.readings)],
+      readings.length > 0 && [h("h3", {}, "Readings"), lines(readings)],
       found.position.length > 0 && [h("h3", {}, "Position"), lines(found.position)]);
   },
 };

@@ -89,6 +89,29 @@ export function show(part, brief) {
 
 export const line = (label, ...value) => h("div", {}, h("dt", {}, label), h("dd", {}, value));
 
+const CALL_FIELDS = {
+  ctcss_hz: { label: "CTCSS tone" },
+  dcs_code: { label: "DCS code" },
+  audio_peak_dbfs: { label: "Audio peak", as: "dbfs" },
+  privacy_evidence: { label: "DMR privacy evidence" },
+};
+
+/** Move matching item parts into the summary, retaining their values and search actions. */
+export function callParts({ kind, call_metadata: metadata, fields, readings }) {
+  if (kind !== "call" || !metadata) return { facts: [], fields, readings };
+  const parts = [...fields, ...readings];
+  const moved = new Set();
+  const facts = [];
+  for (const [name, format] of Object.entries(CALL_FIELDS)) {
+    if (!Object.hasOwn(metadata, name)) continue;
+    const part = parts.find((one) => one.name === name && one.value === metadata[name] && !one.hidden);
+    if (!part) continue;
+    moved.add(part);
+    facts.push({ ...part, ...format, label: part.label.includes(" of ") ? part.label : format.label });
+  }
+  return { facts, fields: fields.filter((one) => !moved.has(one)), readings: readings.filter((one) => !moved.has(one)) };
+}
+
 /** Keep the exact values behind a disclosure and in the original search filters. */
 export function lines(parts, explain, exact = []) {
   const made = [];
