@@ -37,6 +37,7 @@ from airsweeper.listen_devices import BEACON_CONTEXT, DEVICES
 from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Certainty, Evidence
 from airsweeper.naming import check
+from airsweeper.packet_protocols import CLEAR_BROADCAST_RATES
 from airsweeper.picture_rules import SATELLITE_VARIANTS
 from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.taxonomy import load
@@ -274,6 +275,11 @@ _SCOPED_INPUTS = frozenset(
         "packet_rules.py",
         "packet_spec.py",
         "varicode.py",
+        # Clear broadcast payloads do not affect other packet readers.
+        "listen_802154.py",
+        "listen_ble.py",
+        "listen_dect.py",
+        "listen_ermes.py",
     }
 )
 
@@ -510,6 +516,8 @@ def _scoped_inputs(name: str) -> set[str]:
     files.extend(package / path for path in by_reader.get(name, ()))
     # Shared DSP used by both packet readers and channel detectors.
     helpers = {
+        "listen_802154.py": ("framing.py",),
+        "listen_dect.py": ("framing.py",),
         "listen_meters.py": ("listen_srd.py",),
         "listen_mesh.py": ("lora_body.py", "detectors/lora.py"),
         "listen_packet_fec.py": ("listen_packet.py", "detectors/packet.py"),
@@ -718,6 +726,8 @@ def sampled(work: Work, tune: Tuning, minute: int) -> bool:
 
 def reader_minimum_rate(name: str, original_rate: int) -> int:
     """The rate needed by the reader in addition to its requested passband."""
+    if name.startswith("packet-") and (rate := CLEAR_BROADCAST_RATES.get(name[7:])) is not None:
+        return rate
     if name in {"packet-dme", "gen2-query"}:
         return 2_000_000
     if name == "packet-ais":
@@ -1786,6 +1796,8 @@ def _scan(
                             )
                             else Certainty.DECODED
                         )
+                        if row.protocol in CLEAR_BROADCAST_RATES:
+                            row.certainty = Certainty.MEASURED
                     if work.retain:
                         events.annotate(
                             accepted, channel, name, build(name), first, stop, meta.rate_hz

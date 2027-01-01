@@ -161,6 +161,30 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | THROBX keyboard modem | `throbx1`, `throbx2`, `throbx4` (48 kS/s) | `listen-throbx1`, `listen-throbx2`, `listen-throbx4` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
 | Weak Signal Propagation Reporter | `wspr` (48 kS/s) | `listen-wspr` | Built-in USB audio and slot extraction; external weak-signal decoder; output is an observation here | `wsprd` | Yes | Slot, text, offsets, power and drift | No confirmed positive recording here |
 
+### Bluetooth LE
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Bluetooth LE primary advertisements | `ble-adv` (4000 kS/s) | `packet-ble-adv` | Built-in LE 1M sync, dewhitening and CRC-24 on channels 37 to 39 | None | Built in | Advertisement type and service fields; no advertiser address, name or frame bytes | Synthetic |
+
+### IEEE 802.15.4
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| IEEE 802.15.4 2.4 GHz beacons | `ieee802154` (4000 kS/s) | `packet-ieee802154` | Built-in O-QPSK symbol recovery and FCS on clear legacy beacons | None | Built in | Frame type, sequence and PAN; no device addresses or frame bytes | Synthetic |
+
+### DECT
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| DECT fixed part broadcast | `dect` (4608 kS/s) | `packet-dect` | Built-in short-slot sync and A-field R-CRC; no B-field | None | Built in | Class, manufacturer, capabilities and multiframe timing; no fixed part identity or voice | Synthetic |
+
+### ERMES
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ERMES system information | `ermes` (50 kS/s) | `packet-ermes` | Built-in four-level FSK and BCH checks on public system words | None | Built in | Network and batch data; no pager addresses or messages | Synthetic |
+
 ### Sondes
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
