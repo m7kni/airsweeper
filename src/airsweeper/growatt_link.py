@@ -13,8 +13,10 @@ initial value 0xFFFF).
 
 Input register positions, widths and scales follow Growatt Inverter Modbus RTU Protocol II
 (V1.20 and V1.24, Storage SPA function 04 input register ranges 1000..1124, 1125..1249 and
-2000..2124 mirroring 0..124). Only registers verified against published tables and cross-field
-physical checks are reported.
+2000..2124 mirroring 0..124). Function 03 reads a separate holding-register table of
+configuration, identity and settings, so those blocks stay raw in payload_hex/payload_bytes
+rather than being interpreted as input-register readings. Only input registers verified against
+published tables and cross-field physical checks are reported.
 """
 
 from __future__ import annotations
@@ -202,6 +204,16 @@ for _n in range(1, 5):
     )
 _REGISTERS = (*_REGISTERS, *_ADDITIONAL_REGISTERS)
 
+# Growatt Protocol II Function 03 reads holding registers: configuration,
+# identity and setting values with a different map from Function 04 input
+# registers. None have a verified telemetry reading meaning here, so holding
+# blocks remain raw in payload_hex/payload_bytes.
+_HOLDING_REGISTERS: tuple[_RegisterSpec, ...] = ()
+_REGISTER_MAPS: dict[int, tuple[_RegisterSpec, ...]] = {
+    0x03: _HOLDING_REGISTERS,
+    0x04: _REGISTERS,
+}
+
 
 @cache
 def _modbus_table() -> tuple[int, ...]:
@@ -270,9 +282,11 @@ def _parse_registers(payload: bytes) -> dict[int, int]:
     return registers if pos == len(payload) else {}
 
 
-def _measurements(registers: Mapping[int, int]) -> list[dict[str, object]]:
+def _measurements(
+    registers: Mapping[int, int], specs: Sequence[_RegisterSpec] = _REGISTERS
+) -> list[dict[str, object]]:
     out: dict[str, dict[str, object]] = {}
-    for spec in _REGISTERS:
+    for spec in specs:
         if spec.words == 1:
             if spec.register not in registers:
                 continue
@@ -314,8 +328,10 @@ def _decode_message(joined: bytes) -> dict[str, object] | None:
         "payload_bytes": message_bytes,
         "payload_hex": payload.hex(),
     }
-    if flags == _MODBUS_FLAGS and (readings := _measurements(_parse_registers(payload))):
-        data["measurements"] = readings
+    if flags == _MODBUS_FLAGS and payload:
+        specs = _REGISTER_MAPS.get(payload[0], ())
+        if specs and (readings := _measurements(_parse_registers(payload), specs)):
+            data["measurements"] = readings
     return data
 
 
