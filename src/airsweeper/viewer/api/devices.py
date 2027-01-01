@@ -1,11 +1,10 @@
-"""Read named devices and packet metadata from the search copy, not from the radios or files."""
+"""Read named devices and telemetry from the search copy, not from the radios or files."""
 
 from __future__ import annotations
 
 import asyncio
-import math
 from datetime import datetime
-from typing import Any, LiteralString
+from typing import Any
 
 from psycopg import AsyncConnection
 from psycopg.errors import QueryCanceled
@@ -13,10 +12,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.harvest.evidence import LOADER
-from airsweeper.packet_protocols import registration
-from airsweeper.viewer import content, ids, paging, refresh
-from airsweeper.viewer.api.items import _all, _flag, _Item, _placeless
+from airsweeper.viewer import content, ids, refresh
+from airsweeper.viewer.api.items import _all
 from airsweeper.viewer.api.search import _there
 from airsweeper.viewer.api.summary import _name, _public
 from airsweeper.viewer.edits import store
@@ -24,30 +21,12 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.filter import Filter
-from airsweeper.viewer.query.walk import Clock
 from airsweeper.viewer.refresh import devices as totals
 
 Row = dict[str, Any]
 _METERS = totals.METERS
-# Include stored results even when this host lacks the optional reader.
-_PACKETS = registration()
-_MESH = tuple(_PACKETS.device_families["mesh"])
-_AMATEUR_PACKET = (
-    "packet-300",
-    "packet-2400",
-    "packet-2400-j",
-    "packet-4800",
-    "packet-19200",
-    "packet-38400",
-)
-_AX25 = (*_PACKETS.ax25_modes, *_AMATEUR_PACKET)
-_PACKET_TYPES = ("aprs", *_PACKETS.packet_types, *_AMATEUR_PACKET, "wmbus-c", "wmbus-t")
 _TIME = """(%(start)s::timestamptz IS NULL OR e.t>=%(start)s)
     AND (%(end)s::timestamptz IS NULL OR e.t<%(end)s)"""
-
-# These lists only read frames and messages, not calls with a separate status column.
-_MARKED: LiteralString = f"coalesce({content.MARKED},false)"
-_SECURED = totals.SECURED
 _ONE_READING = totals.ONE_READING
 
 # Sum only gaps within recordings. The time between recordings is not listening time.
@@ -231,13 +210,6 @@ _MATCHED = """SELECT DISTINCT ON (t,key,recording) * FROM readings
 _RECENT = f"""SELECT h.*,m.name,m.unit,m.value FROM
     (SELECT * FROM receptions ORDER BY t DESC,key DESC,recording DESC LIMIT 25) h
     LEFT JOIN LATERAL ({_ONE_READING}) m ON true ORDER BY h.t DESC,h.key DESC,h.recording DESC"""
-_PACKET_COLUMNS: LiteralString = f"""e.checked::text AS checked,
-    {_MARKED} OR (e.protocol_id=ANY(%(meters)s) AND {_SECURED}) AS encrypted,
-    e.kind::text AS kind,e.fields,r.path,NULL AS mp3,
-    (SELECT name FROM protocol WHERE id=e.protocol_id) AS type"""
-_PACKET_WHERE: LiteralString = f"""e.kind IN ('frame','message') AND e.protocol_id=ANY(%(types)s)
-    AND (%(check)s::check_state IS NULL OR e.checked=%(check)s) AND {_TIME}"""
-_PACKET_FILTERS = ("symbol_rate", "variant", "address", "path")
 
 
 def _text(request: Request, name: str) -> str | None:
@@ -513,154 +485,4 @@ async def devices(request: Request) -> JSONResponse:
     )
 
 
-def _packet(row: Row) -> Row:
-    # Do not let the list or its filters inspect text, raw bytes or arbitrary decoder fields.
-    # Use the item panel's disclosure decision for each value within this fixed projection.
-    item = _Item(row, {})
-
-    def value(*names: str) -> Any:
-        for name in names:
-            found = item.value(name)
-            if found is not None:
-                return _placeless(found) if item.hidden((name,), found) is None else None
-        return None
-
-    def label(*names: str) -> str | None:
-        found = value(*names)
-        return str(found) if type(found) in (str, int) else None
-
-    mode = row["type"]
-    # Packet decoders call the wire rate "speed". In an APRS position that name can be movement.
-    rate = value("symbol_rate", "speed") if mode in _AX25 else value("symbol_rate")
-    try:
-        rate = None if isinstance(rate, bool) else float(rate)
-    except TypeError, ValueError, OverflowError:
-        rate = None
-    routes_packets = mode in _AX25
-    # Say when this type's path is withheld without revealing whether one was stored.
-    path_hidden = routes_packets and row["encrypted"] and not content.shows(("path",), [])
-    path = value("path") if routes_packets and not path_hidden else None
-    hops = (
-        [hop for hop in path if isinstance(hop, str) and item.hidden(("path",), hop) is None]
-        if isinstance(path, list)
-        else []
-    )
-    payload = None
-    if mode in _MESH:
-        present = _flag(value("payload_crc_present"))
-        checked = _flag(value("payload_checked"))
-        # A header check can pass even when the payload is truncated or its CRC is wrong.
-        # The current reader records success, but does not distinguish those two other cases.
-        payload = {"present": present, "passed": True if present and checked else None}
-    return _item(row) | {
-        "type": mode,
-        "title": title(mode),
-        "encrypted": row["encrypted"],
-        "symbol_rate": rate if rate is not None and math.isfinite(rate) and rate > 0 else None,
-        "variant": label("variant", "profile_hint"),
-        "address": label("address", "destination"),
-        "path": hops,
-        "path_hidden": path_hidden,
-        "payload_check": payload,
-    }
-
-
-def _matching(row: Row, filters: Row, tolerance: float) -> bool:
-    if "symbol_rate" in filters:
-        rate = row["symbol_rate"]
-        if rate is None or abs(rate - filters["symbol_rate"]) > tolerance:
-            return False
-    return all(
-        want in row[key] if key == "path" else row[key] == want
-        for key, want in filters.items()
-        if key != "symbol_rate"
-    )
-
-
-async def packets(request: Request) -> JSONResponse:
-    """List packets or their count. Filters match only the same metadata that the list shows."""
-    given = _text(request, "type")
-    check = _text(request, "check")
-    if check not in (None, "passed", "failed", "none"):
-        raise Problem("bad_check", "Check must be passed, failed or none.")
-    filters: Row = {
-        key: value for key in _PACKET_FILTERS if (value := _text(request, key)) is not None
-    }
-    if "symbol_rate" in filters:
-        try:
-            rate = float(filters["symbol_rate"])
-        except ValueError:
-            rate = math.nan
-        if not math.isfinite(rate) or rate <= 0:
-            raise Problem("bad_rate", "Symbol rate must be a positive number.")
-        filters["symbol_rate"] = rate
-    try:
-        tolerance = float(_text(request, "tolerance") or 0)
-    except ValueError:
-        tolerance = math.nan
-    if not math.isfinite(tolerance) or tolerance < 0:
-        raise Problem("bad_rate", "Use a tolerance of zero or more baud.")
-    counting = request.url.path.endswith("/count")
-    async with request.app.state.db.read(2 if counting else 5) as conn:
-        await _there(conn)
-        types = await _all(conn, "SELECT id,name FROM protocol WHERE name=ANY(%(modes)s) ORDER BY name",
-                           {"modes": list(_PACKET_TYPES)})  # fmt: skip
-        values = _times(request) | {
-            "types": [r["id"] for r in types if not given or r["name"] == given],
-            "meters": [r["id"] for r in types if r["name"] in _METERS],
-            "check": check,
-        }
-        if counting and not filters:
-            # The loader publishes these counts in the same transaction as the events.
-            # An older harvest may still have recordings without counts.
-            if (
-                not values["start"]
-                and not values["end"]
-                and len(
-                    await refresh.existing(conn, "radio.recording_activity", "radio.harvest_source")
-                )
-                == 2
-                and not await _all(
-                    conn,
-                    """SELECT 1 FROM recording r LEFT JOIN harvest_source s
-                    ON s.recording_id=r.id WHERE coalesce(s.loader,0)<%(version)s LIMIT 1""",
-                    {"version": LOADER},
-                )
-            ):
-                [row] = await _all(
-                    conn,
-                    """SELECT coalesce(sum(events),0)::bigint AS n
-                    FROM recording_activity WHERE kind IN ('frame','message')
-                    AND protocol_id=ANY(%(types)s) AND (%(check)s::check_state IS NULL
-                    OR checked=%(check)s)""",
-                    values,
-                )
-                return JSONResponse({"count": row["n"], "complete": True})
-            [row] = await _all(
-                conn,
-                f"""SELECT count(*) AS n FROM
-                (SELECT FROM event e WHERE {_PACKET_WHERE} LIMIT {paging.COUNTED + 1}) seen""",
-                values,
-            )
-            found = min(row["n"], paging.COUNTED)
-            return JSONResponse({"count": found, "complete": row["n"] == found})
-        # The filtered count stops after a bounded read, not a scan of all private JSON. A
-        # list cursor advances past candidates that did not match, even on an empty page.
-        after = request.query_params.get("after")
-        clock = Clock(0.8)
-        for _ in range(10):
-            found = await paging.page(conn, after, limit=1000 if counting else 60,
-                                      where=_PACKET_WHERE, params=values, columns=_PACKET_COLUMNS)  # fmt: skip
-            items = [
-                row for raw in found.items if _matching(row := _packet(raw), filters, tolerance)
-            ]
-            after = found.after
-            if counting or items or not after or clock.left <= 0:
-                break
-    if counting:
-        return JSONResponse({"count": len(items), "complete": found.after is None})
-    return JSONResponse({"items": items, "after": found.after, "next": found.after,
-                         "types": [{"type": r["name"], "title": title(r["name"])} for r in types]})  # fmt: skip
-
-
-routes = [Route("/devices", devices), Route("/packets", packets), Route("/packets/count", packets)]
+routes = [Route("/devices", devices)]

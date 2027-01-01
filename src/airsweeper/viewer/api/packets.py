@@ -8,6 +8,7 @@ from typing import Any, LiteralString
 from psycopg import AsyncConnection
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.routing import Route
 
 from airsweeper.harvest.evidence import LOADER
 from airsweeper.packet_protocols import registration
@@ -358,3 +359,6 @@ async def _count(
     )
     found = min(row["n"], paging.COUNTED)
     return JSONResponse({"count": found, "complete": row["n"] == found})
+
+
+routes = [Route("/packets", packets), Route("/packets/count", packets)]
