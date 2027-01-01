@@ -55,10 +55,13 @@ calling tones from the channel before discarding the working file. DTMF and five
 have no checksum and do not qualify as checked frames. The MDC1200 and FleetSync readers share
 their frame checks with the sweep, which keeps counts only. The catalogue web server does not open this database.
 The same store accepts harvest rows from any band inside the queue writer's transaction.
-For broadcast FM, the harvest takes checked RDS service fields from the same block run
-as the detector, separately from detector facts. It never asks for RadioText. The checked
-observation and a declared passband use distinct event indices so the search copy cannot
-attribute a passing check to a declaration.
+For broadcast FM, the `metadata-wfm` and `metadata-rds` harvest readers keep checked
+RDS station names (PS) and RadioText by default, alongside the other public service fields.
+These are private harvest observations, not detector facts, audio, or a change to the
+separate `listen` content setting. DAB harvest reads only the Fast Information Channel.
+GSM harvest reads only Synchronisation and System Information Type 3 broadcasts, never
+subscriber or traffic data. A checked broadcast observation and a declared passband use
+distinct event indices so the search copy cannot attribute a passing check to a declaration.
 An observation keeps the recording path, absolute sample offset and available measurements even
 after a reader recognises it. This allows another reader to replay that interval. A successful
 pass can replace the results of its decoder on one frequency and half-open sample interval.
