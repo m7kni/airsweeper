@@ -1174,3 +1174,181 @@ def test_clear_protocol_semantics_persisted_to_store(tmp_path):
         868_400_000,
     )
     assert zwave["measurements"] == [{"name": "luminance_pct", "unit": "%", "value": 50}]
+
+
+def _ot_frame(data_id, raw_value, kind=4):
+    head = (kind & 7) << 4
+    body = bytearray([0, head, data_id, raw_value >> 8, raw_value & 0xFF])
+    if int.from_bytes(body[1:], "big").bit_count() % 2:
+        body[1] |= 0x80
+    return _ram_frame("3220", bytes(body))
+
+
+def test_ramses_3220_opentherm_unavailable_1980_filtered_for_nonzero_ids():
+    # Exact checksum-valid probe from review: data_id 25 with unavailable marker 0x1980.
+    probe = listen_home.parse_frame(bytes.fromhex("34000002322005004019198081"))
+    assert probe is not None
+    assert probe["telemetry"] == {"opentherm": {"index": 0, "message_type": 4, "data_id": 25}}
+    assert probe["measurements"] == []
+
+    # 0x1980 must be suppressed across all nonzero OpenTherm IDs, while 0x47AB remains filtered.
+    for data_id in (1, 14, 15, 17, 18, 19, 25, 26, 27, 28, 33, 56, 57, 116):
+        row = listen_home.parse_frame(_ot_frame(data_id, 0x1980))
+        assert row is not None
+        assert row["telemetry"] == {
+            "opentherm": {"index": 0, "message_type": 4, "data_id": data_id}
+        }
+        assert row["measurements"] == []
+    for data_id in (18, 19, 25, 26, 27, 28):
+        row = listen_home.parse_frame(_ot_frame(data_id, 0x47AB))
+        assert row is not None and row["measurements"] == []
+
+    # Valid nonzero OpenTherm IDs still decode normally.
+    valid_boiler = listen_home.parse_frame(_ot_frame(25, 0x2A80))
+    assert valid_boiler is not None
+    assert valid_boiler["measurements"] == [
+        {"name": "boiler_temperature_C", "unit": "°C", "value": 42.5}
+    ]
+    valid_cap = listen_home.parse_frame(_ot_frame(15, 0x180A))
+    assert valid_cap is not None
+    assert valid_cap["telemetry"]["max_boiler_capacity_kw"] == 24
+    assert valid_cap["telemetry"]["min_modulation_pct"] == 10
+    valid_counter = listen_home.parse_frame(_ot_frame(116, 300))
+    assert valid_counter is not None
+    assert valid_counter["measurements"] == [
+        {"name": "burner_starts", "unit": "count", "value": 300}
+    ]
+
+    # OpenTherm ID 0 (status flags) carrying 0x1980 still decodes normally.
+    status = listen_home.parse_frame(_ot_frame(0, 0x1980))
+    assert status is not None
+    assert status["telemetry"]["opentherm_status"]["master"] == 0x19
+    assert status["telemetry"]["opentherm_status"]["slave"] == 0x80
+    assert status["telemetry"]["opentherm_status"]["ch_enable"] is True
+    assert status["telemetry"]["opentherm_status"]["otc_active"] is True
+    assert status["telemetry"]["opentherm_status"]["ch2_enable"] is True
+
+
+def test_ramses_unavailable_setpoints_and_31da_percent_sentinels():
+    for opcode, payload in (
+        ("0004", "017fff"),
+        ("2349", "007eff00"),
+        ("2389", "0031ff"),
+    ):
+        row = listen_home.parse_frame(_ram_frame(opcode, bytes.fromhex(payload)))
+        assert row is not None
+        assert row["telemetry"]["setpoint"] is None
+        assert row["measurements"] == []
+
+    body = bytearray(29)
+    body[1:3] = b"\xef\x00"
+    body[5] = 0xFF
+    body[6] = 0xEF
+    body[17] = 0xEF
+    body[19] = 0xEF
+    body[20] = 0xEF
+    body[23] = 0xFF
+    body[24] = 0xFF
+    row = listen_home.parse_frame(_ram_frame("31DA", bytes(body)))
+    assert row is not None
+    telemetry = row["telemetry"]
+    for key in (
+        "air_quality",
+        "indoor_humidity",
+        "outdoor_humidity",
+        "bypass_position",
+        "exhaust_fan_speed",
+        "supply_fan_speed",
+        "post_heat",
+        "pre_heat",
+    ):
+        assert telemetry[key] is None
+    assert not any(
+        m["name"]
+        in {
+            "air_quality_pct",
+            "indoor_humidity_pct",
+            "outdoor_humidity_pct",
+            "bypass_position_pct",
+            "exhaust_fan_pct",
+            "supply_fan_pct",
+            "post_heat_pct",
+            "pre_heat_pct",
+        }
+        for m in row["measurements"]
+    )
+
+
+def test_x3d_register_negative_outdoor_temperature():
+    header = [0xC3, 0x17, 0x5A, 0x00, 0x00, 0x00, 0x00, 0x34, 0x12, 0x00, 0x00]
+    body = [0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0x21, 0x00, 0x00]
+    raw = list((-525).to_bytes(2, "little", signed=True))
+    frame = [0, 0xFF, 0x01, 0x01, len(header), *header, *body, *raw]
+    frame[0] = len(frame) + 2
+    crc = crc_hqx(bytes(frame), 0)
+    frame += [crc >> 8, crc & 0xFF]
+    wave = _x3d_wave(frame)
+    [(_, check, row)] = list(listen_fields.packets(wave, 800_000, "x3d"))
+    assert check == "CRC-16"
+    assert row["outdoor_temperature_C"] == -5.25
+    assert row["measurements"] == [{"name": "outdoor_temperature_C", "unit": "°C", "value": -5.25}]
+    persisted(row, "x3d")
+
+
+def test_knx_dpt11_rejects_impossible_calendar_date():
+    # 31 February 2024 is not a valid calendar date.
+    row = listen_knx.link(_knx_link(bytes.fromhex("1f0218")), dpt="11.001")
+    assert row is not None and "date" not in row and "dpt" not in row
+
+
+def test_enocean_d2_14_41_ignores_error_sentinels():
+    bits_value = (
+        (1023 << 62)
+        | (255 << 54)
+        | (131071 << 37)
+        | (3 << 35)
+        | (1023 << 25)
+        | (1023 << 15)
+        | (1023 << 5)
+        | (0 << 4)
+    )
+    vld = bytes([0xD2, *bits_value.to_bytes(9, "big"), 1, 2, 3, 4, 0x80])
+    wave = np.pad(erp1_wave(vld), 4000)
+    [(_, check, row)] = list(
+        listen_fields.packets(wave, 500000, "enocean", eep_context={"01020304": "D2-14-41"})
+    )
+    assert check == "ERP1 CRC-8" and row["eep"] == "D2-14-41"
+    assert row["contact"] == "open"
+    assert "measurements" not in row
+    assert (
+        not {
+            "temperature_C",
+            "humidity_pct",
+            "illumination_lx",
+            "acceleration_x_g",
+            "acceleration_y_g",
+            "acceleration_z_g",
+        }
+        & row.keys()
+    )
+
+
+def test_zwave_battery_ignores_reserved_values_and_bidcos_failed_default_aes_redacts():
+    # Reserved Z-Wave Battery Report value (0x80) must not become a 128% reading.
+    frame = srd.zwave_frame([1, 2, 3, 4], 1, [0x80, 0x03, 0x80], "R2")
+    wave = np.pad(zwave_wave(frame), 4000)
+    [(_, check, row)] = list(listen_home.read(wave, 400000, "zwave"))
+    assert check == "XOR-8" and "battery_pct" not in row and "measurements" not in row
+
+    # BidCoS AES response claiming key_idx=0 that fails default-key verification withholds ciphertext.
+    device, ccu = bytes.fromhex("112233"), bytes.fromhex("aabbcc")
+    original = bytes([9, 0x20, 0x40]) + ccu + device + bytes([0x01, 0x02])
+    challenge = bytes.fromhex("010203040506")
+    challenge_frame = bytes([9, 0x20, 0x02]) + device + ccu + bytes([0x04]) + challenge + b"\x00"
+    bad_response = bytes([9, 0x20, 0x03]) + ccu + device + bytes(range(16))
+    waves = [np.pad(bidcos_wave(f), 4000) for f in (original, challenge_frame, bad_response)]
+    rows = list(listen_srd.read(np.concatenate(waves), 240000, "e9ca"))
+    resp = rows[2][2]
+    assert resp["aes_verified"] is False
+    assert resp["encrypted"] is True and resp["header_only"] is True
+    assert not {"frame_hex", "body_hex", "decoded_hex", "raw_hex", "payload_hex"} & resp.keys()

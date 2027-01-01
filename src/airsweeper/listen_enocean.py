@@ -163,32 +163,42 @@ def _decode_eep(rorg, payload, *, sender=None, eep_context=None, eep=None):
             vals.append(("angle_pct", "%", angle))
         measurements = _measurements(vals)
     elif rorg == 0xD2 and eep == "D2-14-41" and len(payload) >= 9:
-        # D2-14-41 indoor multi-function sensor.
+        # D2-14-41 indoor multi-function sensor (EEP 2.6.1 valid ranges exclude error sentinels).
         payload = payload[:9]
         temp_raw = _bit_value(payload, 0, 10)
         hum_raw = _bit_value(payload, 10, 8)
-        temp = round(-40.0 + temp_raw * 0.1, 1)
-        hum = round(hum_raw * 0.5, 1)
-        illum = _bit_value(payload, 18, 17)
+        illum_raw = _bit_value(payload, 18, 17)
         acc_status = _bit_value(payload, 35, 2)
-        acx = round(-2.5 + _bit_value(payload, 37, 10) * 0.005, 3)
-        acy = round(-2.5 + _bit_value(payload, 47, 10) * 0.005, 3)
-        acz = round(-2.5 + _bit_value(payload, 57, 10) * 0.005, 3)
+        acx_raw = _bit_value(payload, 37, 10)
+        acy_raw = _bit_value(payload, 47, 10)
+        acz_raw = _bit_value(payload, 57, 10)
         closed = bool(_bit_value(payload, 67, 1))
+        temp = round(-40.0 + temp_raw * 0.1, 1) if temp_raw <= 1000 else None
+        hum = round(hum_raw * 0.5, 1) if hum_raw <= 200 else None
+        illum = illum_raw if illum_raw <= 100000 else None
+        acx = round(-2.5 + acx_raw * 0.005, 3) if acx_raw <= 1000 else None
+        acy = round(-2.5 + acy_raw * 0.005, 3) if acy_raw <= 1000 else None
+        acz = round(-2.5 + acz_raw * 0.005, 3) if acz_raw <= 1000 else None
         fields.update(
             eep="D2-14-41",
             eep_type="VLD",
-            temperature_C=temp,
-            humidity_pct=hum,
-            illumination_lx=illum,
-            illuminance_lx=illum,
             acceleration_status=acc_status,
-            acceleration_x_g=acx,
-            acceleration_y_g=acy,
-            acceleration_z_g=acz,
             contact="closed" if closed else "open",
             contact_closed=closed,
         )
+        if temp is not None:
+            fields["temperature_C"] = temp
+        if hum is not None:
+            fields["humidity_pct"] = hum
+        if illum is not None:
+            fields["illumination_lx"] = illum
+            fields["illuminance_lx"] = illum
+        if acx is not None:
+            fields["acceleration_x_g"] = acx
+        if acy is not None:
+            fields["acceleration_y_g"] = acy
+        if acz is not None:
+            fields["acceleration_z_g"] = acz
         measurements = _measurements(
             [
                 ("temperature_C", "°C", temp),

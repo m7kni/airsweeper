@@ -220,7 +220,7 @@ def _decode_x3d(frame):
             ]
         )
     elif reg in ((0x15, 0x11), (0x15, 0x21)) and len(raw_msg) >= 2:
-        temp = int.from_bytes(raw_msg[:2], "little") / 100
+        temp = int.from_bytes(raw_msg[:2], "little", signed=True) / 100
         key = "room_temperature_C" if reg == (0x15, 0x11) else "outdoor_temperature_C"
         facts[key] = temp
         facts.setdefault("temperature_C", temp)

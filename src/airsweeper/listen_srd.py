@@ -930,7 +930,10 @@ def read(iq, rate, mode):
                                         data["aes_verified"] = None
                                 else:
                                     data["key_source"] = "unknown"
-                                if data.get("key_source") != "default":
+                                if (
+                                    data.get("key_source") != "default"
+                                    or data.get("aes_verified") is False
+                                ):
                                     data.update(encrypted=True, header_only=True)
                                     for key in (
                                         "frame_hex",

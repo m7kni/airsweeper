@@ -10,6 +10,7 @@ APCI 0x03F1) keep link headers and omit ``frame_hex``.
 
 import math
 import struct
+from datetime import date
 
 _APCI_NAMES = {
     0x0000: "GroupValueRead",
@@ -200,9 +201,14 @@ def _decode_apdu(payload, dpt=None):
         day = payload[0] & 0x1F
         month = payload[1] & 0x0F
         year = payload[2] & 0x7F
-        if year <= 99 and 1 <= month <= 12 and 1 <= day <= 31:
+        if year <= 99:
             full_year = 1900 + year if year >= 90 else 2000 + year
-            facts.update(dpt=dpt, date=f"{full_year:04d}-{month:02d}-{day:02d}")
+            try:
+                formatted = date(full_year, month, day).isoformat()
+            except ValueError:
+                pass
+            else:
+                facts.update(dpt=dpt, date=formatted)
     elif family == 14 and len(payload) == 4:
         value = struct.unpack(">f", payload)[0]
         if math.isfinite(value):

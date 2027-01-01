@@ -65,10 +65,10 @@ _OPENTHERM_COUNTERS = {
     122: ("dhw_pump_hours", "h"),
     123: ("dhw_burner_hours", "h"),
 }
-_OPENTHERM_TEMPS = frozenset({1, 9, 16, 25, 26, 27, 28, 33, 56, 57})
+_OPENTHERM_UNAVAILABLE = b"\x19\x80"
 _OPENTHERM_INVALID = {
-    18: frozenset({b"\x19\x80", b"\x47\xab"}),
-    19: frozenset({b"\x19\x80", b"\x47\xab"}),
+    18: frozenset({b"\x47\xab"}),
+    19: frozenset({b"\x47\xab"}),
     24: frozenset({b"\x47\xab"}),
     25: frozenset({b"\x47\xab"}),
     26: frozenset({b"\x47\xab"}),
@@ -235,14 +235,16 @@ def _parse_31da(body):
     else:
         facts["fan_info"] = _31DA_FAN_INFO.get(fan_info & 0x1F, f"-unknown 0x{fan_info:02X}-")
     raw = body[19]
-    if raw == 0xFF:
+    if raw in (0xEF, 0xFF):
         facts["exhaust_fan_speed"] = None
     elif fault := percent_fault(raw):
         facts["exhaust_fan_speed"] = None
         facts["exhaust_fan_speed_fault"] = fault
-    else:
+    elif raw <= 200:
         facts["exhaust_fan_speed"] = raw / 200
         measure("exhaust_fan_pct", "%", raw / 2)
+    else:
+        facts["exhaust_fan_speed"] = None
     aq_raw = body[1:3]
     if aq_raw == b"\xef\x00":
         facts["air_quality"] = None
@@ -262,13 +264,15 @@ def _parse_31da(body):
                 0xFE: "stuck_actuator",
                 0xFF: "other_fault",
             }.get(high, f"invalid_{aq_raw.hex().upper()}")
-        else:
+        elif high <= 200:
             facts["air_quality"] = high / 200
             basis = {0x10: "voc", 0x20: "co2", 0x40: "rel_humidity"}.get(
                 body[2], f"unknown_{body[2]:02X}"
             )
             facts["air_quality_basis"] = basis
             measure("air_quality_pct", "%", high / 2)
+        else:
+            facts["air_quality"] = None
     co2 = int.from_bytes(body[3:5], "big")
     if co2 != 0x7FFF:
         level, fault = _decode_co2(co2)
@@ -282,14 +286,16 @@ def _parse_31da(body):
         (6, "outdoor_humidity", "outdoor_humidity_pct"),
     ):
         raw = body[idx]
-        if raw == 0xEF:
+        if raw in (0xEF, 0xFF):
             facts[key] = None
         elif raw in fault_map:
             facts[key] = None
             facts[f"{key}_fault"] = fault_map[raw]
-        else:
+        elif raw <= 100:
             facts[key] = raw / 100
             measure(name, "%", raw)
+        else:
+            facts[key] = None
     for start, key, name in (
         (7, "exhaust_temp", "exhaust_temperature_C"),
         (9, "supply_temp", "supply_temperature_C"),
@@ -341,18 +347,22 @@ def _parse_31da(body):
             0xF1: "short_circuit",
             0xFF: "other_fault",
         }[body[17]]
-    else:
+    elif body[17] <= 200:
         facts["bypass_position"] = body[17] / 200
         measure("bypass_position_pct", "%", body[17] / 2)
+    else:
+        facts["bypass_position"] = None
     raw = body[20]
-    if raw == 0xFF:
+    if raw in (0xEF, 0xFF):
         facts["supply_fan_speed"] = None
     elif fault := percent_fault(raw):
         facts["supply_fan_speed"] = None
         facts["supply_fan_speed_fault"] = fault
-    else:
+    elif raw <= 200:
         facts["supply_fan_speed"] = raw / 200
         measure("supply_fan_pct", "%", raw / 2)
+    else:
+        facts["supply_fan_speed"] = None
     remaining = body[21:23]
     if remaining == b"\x00\x00":
         facts["remaining_mins"] = 0
@@ -368,14 +378,16 @@ def _parse_31da(body):
         (24, "pre_heat", "pre_heat_pct"),
     ):
         raw = body[idx]
-        if raw == 0xEF:
+        if raw in (0xEF, 0xFF):
             facts[key] = None
         elif fault := percent_fault(raw):
             facts[key] = None
             facts[f"{key}_fault"] = fault
-        else:
+        elif raw <= 200:
             facts[key] = raw / 200
             measure(name, "%", raw / 2)
+        else:
+            facts[key] = None
     for start, key, name in (
         (25, "supply_flow", "supply_flow_m3_h"),
         (27, "exhaust_flow", "exhaust_flow_m3_h"),
@@ -489,15 +501,14 @@ def _telemetry(opcode, body):
     elif opcode == "0004" and n == 3:
         facts["zone_index"] = body[0]
         facts["zone_idx"] = body[0]
-        setpoint = _ramses_s16(body[1:3]) / 100
+        setpoint = _temperature(body[1:3])
         facts["setpoint"] = setpoint
         facts["setpoint_C"] = setpoint
         facts["setpoint_temp"] = setpoint
         measure("setpoint_C", "°C", setpoint)
     elif opcode == "2349" and n in (4, 7, 13):
         facts["zone_index"] = body[0]
-        raw_sp = _ramses_s16(body[1:3])
-        setpoint = None if raw_sp in (0x31FF, 0x7FFF) else raw_sp / 100
+        setpoint = _temperature(body[1:3])
         mode = body[3]
         facts.update(
             zone_idx=body[0],
@@ -521,7 +532,7 @@ def _telemetry(opcode, body):
     elif opcode == "2389" and n == 3:
         facts["zone_index"] = body[0]
         facts["zone_idx"] = body[0]
-        setpoint = _ramses_s16(body[1:3]) / 100
+        setpoint = _temperature(body[1:3])
         facts["setpoint"] = setpoint
         facts["setpoint_C"] = setpoint
         facts["setpoint_temp"] = setpoint
@@ -560,21 +571,7 @@ def _telemetry(opcode, body):
             facts["opentherm"] = {"index": body[0], "message_type": kind, "data_id": data_id}
             if kind in (4, 5):
                 raw2 = body[3:]
-                if data_id in _OPENTHERM:
-                    invalid = _OPENTHERM_INVALID.get(data_id, frozenset())
-                    if raw2 not in invalid and raw2 not in (b"\x7f\xff", b"\xff\xff"):
-                        name, unit = _OPENTHERM[data_id]
-                        value = _signed(raw2) if data_id == 33 else _signed(raw2) / 256
-                        measure(name, unit, value)
-                elif data_id == 15:
-                    facts["max_boiler_capacity_kw"] = raw2[0]
-                    facts["min_modulation_pct"] = raw2[1]
-                    measure("max_boiler_capacity_kw", "kW", raw2[0])
-                    measure("min_modulation_pct", "%", raw2[1])
-                elif data_id in _OPENTHERM_COUNTERS:
-                    name, unit = _OPENTHERM_COUNTERS[data_id]
-                    measure(name, unit, int.from_bytes(raw2, "big"))
-                elif data_id == 0:
+                if data_id == 0:
                     hb, lb = raw2
                     facts["opentherm_status"] = {
                         "master": hb,
@@ -594,6 +591,24 @@ def _telemetry(opcode, body):
                         "ch2_active": bool(lb & 32),
                         "diagnostic": bool(lb & 64),
                     }
+                elif raw2 == _OPENTHERM_UNAVAILABLE:
+                    # ramses_rf treats 0x1980 as unavailable for nonzero OpenTherm IDs.
+                    pass
+                elif data_id in _OPENTHERM:
+                    invalid = _OPENTHERM_INVALID.get(data_id, frozenset())
+                    if raw2 not in invalid and raw2 not in (b"\x7f\xff", b"\xff\xff"):
+                        name, unit = _OPENTHERM[data_id]
+                        value = _signed(raw2) if data_id == 33 else _signed(raw2) / 256
+                        measure(name, unit, value)
+                elif data_id == 15:
+                    facts["max_boiler_capacity_kw"] = raw2[0]
+                    facts["min_modulation_pct"] = raw2[1]
+                    measure("max_boiler_capacity_kw", "kW", raw2[0])
+                    if raw2[1] <= 100:
+                        measure("min_modulation_pct", "%", raw2[1])
+                elif data_id in _OPENTHERM_COUNTERS:
+                    name, unit = _OPENTHERM_COUNTERS[data_id]
+                    measure(name, unit, int.from_bytes(raw2, "big"))
                 elif data_id == 2:
                     facts["opentherm_master_config"] = int.from_bytes(raw2, "big")
                 elif data_id == 3:
@@ -873,9 +888,10 @@ def _zwave_command_class(cc, command, params):
         )
     elif cc == 0x80 and command == 0x03 and params:
         raw = params[0]
-        level = 0 if raw == 0xFF else raw
-        facts.update(battery_level=level, battery_pct=level, battery_low=raw == 0xFF)
-        measure("battery_pct", "%", level)
+        if raw <= 100 or raw == 0xFF:
+            level = 0 if raw == 0xFF else raw
+            facts.update(battery_level=level, battery_pct=level, battery_low=raw == 0xFF)
+            measure("battery_pct", "%", level)
     elif cc == 0x25 and command == 0x03 and params:
         level = params[0]
         state = "on" if level else "off"
@@ -889,7 +905,7 @@ def _zwave_command_class(cc, command, params):
         if len(params) >= 2:
             facts["sensor_type"] = params[1]
     elif cc == 0x43 and command == 0x03 and len(params) >= 3:
-        setpoint_type = params[0]
+        setpoint_type = params[0] & 0x0F
         parsed = _zwave_float(params[1:])
         if parsed is not None:
             value, precision, scale = parsed
