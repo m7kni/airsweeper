@@ -82,6 +82,41 @@ def test_embedded_pi_needs_corroboration(tmp_path, superframes):
         assert fields["privacy_evidence"] == "EMB indication"
 
 
+def test_emb_corroboration_uses_owning_sync_time_and_keeps_fragment_time(tmp_path):
+    rng = np.random.default_rng(9)
+
+    def frame_at(step, lcss):
+        frame = f.dmr_superframe(rng, f.BS_VOICE)
+        frame[2][116:148] ^= 1  # No complete embedded LC can override the PI bit.
+        private = f.by_rows(f.bits_of(f.COLOUR << 3 | 4 | lcss, 7), f.RESIDUE_16_7, 9)
+        frame[step][108:116], frame[step][148:156] = private[:8], private[8:]
+        return frame
+
+    # E in one superframe and B in the next differ by 0.18 s on the air,
+    # but their owning A-syncs are one 0.36 s superframe apart.
+    bursts = [*frame_at(4, 2), *frame_at(1, 1)]
+    idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
+    iq = _downlink(
+        [idle, f.dmr_header(f.LC_HEADER, f.BS_DATA), *bursts, idle],
+        [idle] * (len(bursts) + 3),
+    )
+    privacy = []
+    rows, _ = listen_dmr.read(iq, 48000, privacy=privacy)
+    assert len(privacy) == 1
+    at, link = privacy[0]
+    assert link["type"] == "privacy header" and link["slot"] == 1 and link["colour"] == f.COLOUR
+    # The retained row carries the E fragment time (A sync plus four slots),
+    # not the owning A-sync time, so call assignment stays on the burst clock.
+    fragment = rows[0][0] + (4 + 1) * 0.06
+    assert abs(at - fragment) < 0.001
+    tx = Transmission(0, len(iq), 0, "dmr")
+    audio = tmp_path / "voice.wav"
+    call = Call(audio, round(fragment * 48000), 0.03, slot=1, code=f"CC {f.COLOUR:02d}")
+    [(voice, fields)] = listen_dmr.voice_calls([call], rows, tx, privacy)
+    assert voice.encrypted is True and voice.wav is None
+    assert fields["privacy_evidence"] == "EMB indication"
+
+
 def test_separate_corroborated_emb_runs_keep_time_local_evidence(tmp_path):
     fields = {
         "type": "privacy header",
