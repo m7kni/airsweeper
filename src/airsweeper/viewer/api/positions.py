@@ -37,8 +37,10 @@ _POINTS = """SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS ki
     o.altitude_m,o.speed_kmh,o.course_deg,o.format,p.scheme,p.value,e.freq_hz,e.snr_db,r.radio AS receiver,
     coalesce(e.fields#>'{decoded,accuracy_m}',e.fields->'accuracy_m') AS accuracy_m,
     coalesce(e.fields#>'{decoded,ambiguity}',e.fields->'ambiguity') AS ambiguity,
-    CASE WHEN o.format='dmr-lrrp' THEN e.fields#>'{decoded,vertical_speed_ms}' END AS vertical_speed_ms,
-    CASE WHEN o.format='dmr-lrrp' THEN e.fields#>'{decoded,altitude_accuracy_m}' END AS altitude_accuracy_m
+    CASE WHEN o.format='dmr-lrrp' THEN
+        coalesce(e.fields#>'{decoded,vertical_speed_ms}',e.fields->'vertical_speed_ms') END AS vertical_speed_ms,
+    CASE WHEN o.format='dmr-lrrp' THEN
+        coalesce(e.fields#>'{decoded,altitude_accuracy_m}',e.fields->'altitude_accuracy_m') END AS altitude_accuracy_m
     FROM radio.position o JOIN event e ON e.id=o.event_id JOIN recording r ON r.id=e.recording_id
     LEFT JOIN party p ON p.id=o.party_id"""
 _ORDER = " ORDER BY e.t DESC,e.uid DESC,r.uid DESC"
