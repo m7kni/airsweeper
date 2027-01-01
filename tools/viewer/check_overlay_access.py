@@ -179,6 +179,8 @@ def exercise(page: Page, viewer: Viewer, keys_only: bool, peer: check_live.Radio
         size(width)
         expect(close).to_be_visible()
         below_header(f"Details at {width}px", panel)
+        if width == 1024:
+            expect(page.locator("#view .filters")).not_to_have_attribute("open", "")
         reach(second)
     size(640)
     require(focused(heading), "Narrowing Details leaves focus outside the full-width panel")
