@@ -1,5 +1,5 @@
 // Search: one box, the filters beside it, and the shared result list.
-import { change, link } from "../core/address.js";
+import { change, link, parse } from "../core/address.js";
 import { get } from "../core/api.js";
 import { edit } from "../core/dialog.js";
 import { savedViews } from "../core/palette.js";
@@ -14,11 +14,14 @@ import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, STAT
 import { keep as saveSettings, settings } from "../core/settings.js";
 import { dateOf, day, moment, moments, time, zone, zoneLabel } from "../core/time.js";
 import { completeQuery } from "../core/search-complete.js";
+import { groupedBy, GROUPS } from "./search-groups.js";
 
 const HOUR = 3600e3;
 const SHOWN = 9; // choices of one filter before "More"
-// Ranges in hertz from the UK pack's band plan. The upper edge is excluded.
-const UK_BANDS = [["Airband", "117975000..137000000"], ["2 m", "144000000..146000000"],
+const SCOPES = [["decoded", "Calls and Messages"], ["unknown", "Unknown signals"], ["frames", "Routine frames"], ["all", "All"]];
+const DECODED = ["call", "message"];
+// Only used when the viewer behind these assets predates the reference-bands endpoint.
+const LEGACY_BANDS = [["Airband", "117975000..137000000"], ["2 m", "144000000..146000000"],
   ["70 cm", "430000000..440000000"], ["PMR446", "446000000..446200000"]];
 const MODES = { exact: "Finds the words as typed.", fuzzy: "Also finds small spelling differences.", meaning: "Search sends new query words to the configured server. Filters stay here." };
 
@@ -27,6 +30,29 @@ let handed; // the first page that was asked for before the address changed: {hr
 
 const stamp = (ms) => new Date(ms).toISOString();
 const one = (filters, name) => filters[name]?.[0] ?? "";
+const includesFrames = (filters) => ["yes", "true"].includes(one(filters, "routine"));
+
+// No hidden filter on an existing query. A detail can open and close without changing its list.
+const bare = ({ filters, sort, tab }) => !Object.keys(filters).length && !sort && !tab;
+const effective = (address) => bare(address) ? { kind: DECODED } : address.filters;
+
+function scopeOf(filters) {
+  const kinds = filters.kind || [];
+  if (kinds.length === 2 && DECODED.every((kind) => kinds.includes(kind))) return "decoded";
+  if (kinds.length === 1 && kinds[0] === "signal" && filters.type?.length === 1 && filters.type[0] === "unknown") return "unknown";
+  if (kinds.length === 1 && kinds[0] === "frame") return "frames";
+  if (!kinds.length && includesFrames(filters)) return "all";
+}
+
+function scopeFilters(filters, scope) {
+  // Only the scope controls are replaced. Typed words, alternatives and exclusions stay as typed.
+  const { kind, routine, ...next } = filters;
+  if (scopeOf(filters) === "unknown") delete next.type;
+  if (scope === "unknown") return { ...next, kind: ["signal"], type: ["unknown"] };
+  if (scope === "frames") return { ...next, kind: ["frame"] };
+  if (scope === "decoded") return { ...next, kind: DECODED };
+  return { ...next, routine: ["yes"] };
+}
 
 function yesterdayEvening() {
   const midnight = day(dateOf(Date.now()))[0];
@@ -134,6 +160,38 @@ function strength(filters, open) {
     }), shown);
 }
 
+let reference;
+
+function bandPresets(value, open) {
+  const target = h("div");
+  const draw = (bands) => {
+    const group = (items) => h("div", { class: "acts" }, items.map(([label, range]) =>
+      button(label, () => open((now) => ({ ...now, freq: String(now.freq ?? "") === range ? "" : range })),
+        { cls: "small pill", pressed: range === value })));
+    redraw(() => target.replaceChildren(bands.length ? h("div", { role: "group", "aria-label": "Band presets" },
+      group(bands.slice(0, SHOWN)),
+      bands.length > SHOWN && h("details", {}, h("summary", { class: "small" }, "More bands"), group(bands.slice(SHOWN)))) : ""));
+  };
+  async function load() {
+    try {
+      reference ??= get("/bands", { low: 0, high: 999999999999999 }).then(({ bands }) =>
+        bands.map(({ name, low_hz, high_hz }) => [name, `${low_hz}..${high_hz}`])).catch((error) => {
+        if (error.status === 404) return LEGACY_BANDS;
+        reference = undefined;
+        throw error;
+      });
+      const bands = await reference;
+      // Keep the current band in view even if it is normally under More.
+      const selected = bands.findIndex(([, range]) => range === value);
+      draw(selected < SHOWN ? bands : [bands[selected], ...bands.filter((_, i) => i !== selected)]);
+    } catch {
+      redraw(() => target.replaceChildren(h("p", { class: "quiet small" }, "Band presets did not load. ", button("Load bands", load, { cls: "link" }))));
+    }
+  }
+  load();
+  return target;
+}
+
 export function band(filters, open, quick = false) {
   const value = filters.freq?.length === 1 ? filters.freq[0] : "";
   // Equal edges are stored as one channel. Keep both when the next edit changes just one edge.
@@ -164,9 +222,7 @@ export function band(filters, open, quick = false) {
   return h("form", { on: { submit, input: errors.edited } }, h("fieldset", {}, h("legend", {}, "Frequency (MHz)"),
     h("div", { class: "pair" }, start, end, h("button", { class: "btn small", id: "f-band" }, "Set")),
     h("span", { class: "quiet small" }, "For one channel, enter the same frequency in both boxes."),
-    quick && h("div", { class: "acts", role: "group", "aria-label": "UK bands" }, UK_BANDS.map(([label, range]) =>
-      button(label, () => open((now) => ({ ...now, freq: String(now.freq ?? "") === range ? "" : range })),
-        { cls: "small pill", pressed: range === value }))), problem));
+    quick && bandPresets(value, open), problem));
 }
 
 function tags(open) {
@@ -249,8 +305,10 @@ function identities(filters, open) {
 
 function render(view, ctx) {
   const { filters } = ctx.address;
+  const shownFilters = effective(ctx.address);
   const typed = (filters.q || []).join(" ").trim();
   let asking; // stops the request for a search that was not opened yet
+  let intent; // repeat the same submit and history choices if the reader returns mid-request
   let night; // the pending preset lookup, if any
   let next = filters; // that search, or this one. A second quick change adds to it
   let state = "here"; // "asking" for a search that was not opened yet; "gone" when it was opened
@@ -280,17 +338,19 @@ function render(view, ctx) {
    * results that are on the page. The search that runs now stops at once, and goes on only after a
    * mistake. update(filters) returns the new filters.
    */
-  function open(update, submitted = false) {
+  function open(update, submitted = false, keepBack = false) {
     stopNight();
     const wanted = update(next);
     // What was typed counts too, unless this very change is about the text.
     const q = String(wanted.q ?? "") === String(next.q ?? "") ? box.value.trim() : String(wanted.q ?? "");
     next = { ...wanted, q: q ? [q] : [] };
-    ask(submitted);
+    intent = { submitted, keepBack };
+    ask();
   }
 
   /** Ask for the first page of "next". */
-  async function ask(submitted = false) {
+  async function ask() {
+    const { submitted, keepBack } = intent;
     asking?.abort();
     asking = new AbortController();
     const { signal } = asking;
@@ -304,13 +364,13 @@ function render(view, ctx) {
       // Hand over the request itself. An address can never authorise a send.
       if (submitted && q) handed = { href, reply: askMeaning(next, true) };
       state = "gone";
-      ctx.go(href, { replace: !submitted && q === typed && href !== location.hash });
+      ctx.go(href, { replace: !keepBack && !submitted && q === typed && href !== location.hash });
       return;
     }
     section.setAttribute("aria-busy", "true");
     let reply;
     try {
-      reply = firstPage(next, AbortSignal.any([signal, ctx.signal]), { path: "/search", sort: ctx.address.sort });
+      reply = firstPage(effective(parse(href)), AbortSignal.any([signal, ctx.signal]), { path: "/search", sort: ctx.address.sort });
       await reply;
     } catch (error) {
       if (signal.aborted || ctx.signal.aborted) return;
@@ -327,9 +387,9 @@ function render(view, ctx) {
     if (signal.aborted || ctx.signal.aborted) return;
     handed = { href, reply };
     state = "gone";
-    // Back leads to the text before, and not to each change of a filter. The same address again
-    // draws this view again.
-    ctx.go(href, { replace: q === typed && href !== location.hash });
+    // Keep scope switches in history, but not each sidebar edit. The same address redraws.
+    if (keepBack) redraw(() => ctx.go(href));
+    else ctx.go(href, { replace: q === typed && href !== location.hash });
   }
 
   const mine = handed?.href === location.hash ? handed.reply : undefined;
@@ -337,12 +397,15 @@ function render(view, ctx) {
   mine?.catch(() => {}); // the list tells about it
   let settled;
   const answered = new Promise((done) => (settled = done));
-  const who = identities(filters, open);
+  const who = identities(shownFilters, open);
   const warning = h("div", { role: "status" });
   const mode = one(filters, "mode") || "exact";
   const ranked = mode === "meaning";
+  const group = GROUPS.find(([key]) => key === ctx.address.tab)?.[0] || "";
+  const grouped = !ranked && group ? groupedBy(group, ctx.signal) : undefined;
   const list = resultList(ctx, {
-    first: mine, open, of: ranked ? meaning(ctx) : undefined,
+    fixed: bare(ctx.address) ? shownFilters : undefined,
+    first: mine, open, of: ranked ? meaning(ctx) : undefined, grid: grouped?.grid,
     refused: (error) => wrong(error, typed),
     answered(reply, signal) {
       settled();
@@ -350,7 +413,9 @@ function render(view, ctx) {
       if (!ranked && !reply.items.length && !reply.after && reply.filter.words) gaps(warning, reply.filter, signal);
     },
   });
-  const section = h("section", { "aria-label": "Results" }, warning, list.node);
+  grouped?.watch(list.node);
+  const section = h("section", { "aria-label": "Results" }, warning,
+    grouped && h("p", { class: "quiet small" }, "Only loaded items are grouped. Groups follow their first result in the chosen sort order."), list.node);
   section.classList.toggle("compact", Boolean(settings.compact));
   const density = check("Compact rows", { checked: settings.compact, on: { change({ target }) {
     section.classList.toggle("compact", target.checked);
@@ -360,12 +425,14 @@ function render(view, ctx) {
     change: ({ target }) => open((now) => ({ ...now, hybrid: target.checked ? "" : "no" })),
   } }) : field("Sort by", { value: ctx.address.sort || "newest", options: [
     ["newest", "Newest"], ["oldest", "Oldest"], ["strongest", "Strongest"], ["frequency", "Frequency"], ["longest", "Longest"],
-  ], on: { change: ({ target }) => ctx.go(link("search", { filters, sort: target.value })) } });
+  ], on: { change: ({ target }) => ctx.go(link("search", { ...ctx.address, filters: shownFilters, sort: target.value, item: undefined })) } });
   const submit = (event) => {
     event.preventDefault();
     open((now) => now, true);
   };
-  const keep = (name) => filters[name] || [];
+  const grouping = !ranked && field("Group loaded items", { id: "search-group", value: group, options: GROUPS, on: {
+    change: ({ target }) => redraw(() => ctx.go(link("search", { ...ctx.address, filters: shownFilters, tab: target.value, item: undefined }))),
+  } });
   const number = Object.entries(filters).filter(([name]) => !["q", "mode", "hybrid"].includes(name)).flatMap(([, list_]) => list_).length;
   const nightStatus = h("span", { class: "quiet small live-empty", role: "status" });
   const nightButton = button("Last recorded night", async () => {
@@ -415,7 +482,7 @@ function render(view, ctx) {
     strength(filters, open),
     band(filters, open, true),
     check("Include routine frames", {
-      id: "f-routine", checked: keep("routine").some((v) => v === "yes" || v === "true"),
+      id: "f-routine", checked: includesFrames(filters),
       on: { change: ({ target }) => open((now) => ({ ...now, routine: target.checked ? "yes" : "" })) },
     }),
   ];
@@ -427,14 +494,16 @@ function render(view, ctx) {
     const active = document.activeElement;
     choosing.open = !narrow.matches || (active !== summary && choosing.contains(active));
   }, { signal: ctx.signal });
-  view.append(...ctx.head(undefined, h("div", { class: "acts" }, anchor("Create alert", link("alerts", { tab: "new", filters }), { icon: "bell" }),
-    button("Saved views", savedViews), button("Save this search", () => saveSearch(ctx.address), { icon: "plus" }))),
+  view.append(...ctx.head(undefined, h("div", { class: "acts" }, anchor("Create alert", link("alerts", { tab: "new", filters: shownFilters }), { icon: "bell" }),
+    button("Saved views", savedViews), button("Save this search", () => saveSearch({ ...ctx.address, filters: shownFilters }), { icon: "plus" }))),
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search"), box, h("button", { class: "btn main" }, "Search")),
     problem,
+    h("div", { class: "acts search-scopes", role: "group", "aria-label": "Search scope" }, SCOPES.map(([scope, label]) =>
+      button(label, () => open((now) => scopeFilters(now, scope), false, true), { pressed: scope === scopeOf(shownFilters) }))),
     h("div", { class: "sbar" },
       choice("How to match", [["exact", "Exact"], ["fuzzy", "Fuzzy"], ["meaning", "Meaning"]], mode, (value) => open((now) => ({ ...now, mode: value === "exact" ? "" : value, hybrid: value === "meaning" ? now.hybrid : "" }))),
-      order, density,
-      h("span", { class: "quiet small" }, MODES[mode]), anchor("Search coverage", link("coverage", { filters }), { cls: "" })),
+      order, grouping, density,
+      h("span", { class: "quiet small" }, MODES[mode]), anchor("Search coverage", link("coverage", { filters: shownFilters }), { cls: "" })),
     h("div", { class: "split" }, choosing, section));
   completeQuery(box, ctx.signal);
 

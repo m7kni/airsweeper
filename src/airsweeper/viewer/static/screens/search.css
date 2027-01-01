@@ -3,6 +3,8 @@
 .sbox input { flex: 1; font-size: 17px; min-height: 46px; min-width: 0; }
 .sbox input[aria-invalid] { border-color: var(--bad); }
 #q-problem { margin: -4px 0 10px; }
+.search-scopes { margin-bottom: 10px; }
+.search-group h3 { margin: 0; font-size: 1rem; }
 .sbar { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-bottom: 14px; }
 .split { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 20px; }
 .split > section { min-width: 0; }
