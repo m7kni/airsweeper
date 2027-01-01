@@ -330,7 +330,7 @@ class Recorder:
     ) -> Iterator[int]:
         if item.centre_hz not in gains:
             gains[item.centre_hz] = self._gain(item)
-        gain = cast(float, gains[item.centre_hz])
+        gain = gains[item.centre_hz]
         unit = BYTES[self.info.format]
         counts = [round(lengths[part] * item.rate_hz) for part in run]
         paths = [self.folder.recordings / f"stay{part}_{self.radio.label}.part" for part in run]

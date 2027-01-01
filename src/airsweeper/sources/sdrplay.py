@@ -3,20 +3,24 @@
 A private Unix socket carries a length-prefixed JSON header and optional IQ bytes.
 Keep the child in the live guard's process group. No module output is forwarded.
 A failed operation ends that connection; only a fresh session or capture may retry.
+For a long visit the child writes the files and sends a reply as each one is finished.
 """
 
 from __future__ import annotations
 
 import json
+import select
 import signal
 import socket
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +30,7 @@ from airsweeper.config import SDRPLAY_RATE_ERROR, Radio
 from airsweeper.reductions import GAIN_ERROR, Reductions, configured
 from airsweeper.sources.base import Capture, RadioInfo, SourceError
 from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession
+from airsweeper.sources.stay import LOOK_S, Stay, Stopped
 
 TIMEOUT = 8.0
 MAX_HEADER = 65536
@@ -81,6 +86,11 @@ class SDRplay:
         self.radio = radio
         self.child: subprocess.Popen[bytes] | None = None
         self._open()
+
+    @property
+    def stays(self) -> bool:
+        """Antenna power has to prove that it is off again after each file."""
+        return not self.radio.bias_t
 
     @classmethod
     def discover(cls) -> list[Radio]:
@@ -141,16 +151,29 @@ class SDRplay:
             except subprocess.TimeoutExpired:
                 raise SourceError("SDRplay worker did not exit") from None
 
+    def _reply(self, duration: float, stays: Sequence[Stay]) -> tuple[dict[str, Any], bytes]:
+        deadline = time.monotonic() + TIMEOUT + 1.5 * duration
+        while stays and not select.select([self.link], [], [], 0.1)[0]:
+            if any(stay.stopped for stay in stays):
+                raise Stopped("the stay was ended")
+            if time.monotonic() > deadline:
+                raise TimeoutError
+        return _receive(self.link, deadline)
+
     def request(
-        self, command: str, *, duration: float = 0, **fields: Any
+        self, command: str, *, duration: float = 0, stays: Sequence[Stay] = (), **fields: Any
     ) -> tuple[dict[str, Any], bytes]:
+        """Ask for one thing. With stays, duration is for one file and each file has its own reply."""
         if not self.child:
             raise SourceError("SDRplay session ended")
         try:
-            deadline = time.monotonic() + TIMEOUT + 1.5 * duration
             self.link.settimeout(TIMEOUT)
             _send(self.link, {"command": command, **fields})
-            header, data = _receive(self.link, deadline)
+            header, data = self._reply(duration, stays)
+            while stays and "files" in header:
+                for stay, result in zip(stays, header["files"], strict=True):
+                    stay.relay(self._capture(result))
+                header, data = self._reply(duration, stays)
         except KeyboardInterrupt:
             self._abort()
             raise
@@ -182,14 +205,21 @@ class SDRplay:
         return RadioInfo.from_dict(info | {"driver": "sdrplay"})
 
     def capture(
-        self, centre_hz: int, rate_hz: int, seconds: float, gain: float | Reductions, path: Path
+        self,
+        centre_hz: int,
+        rate_hz: int,
+        seconds: float,
+        gain: float | Reductions,
+        path: Path,
+        *,
+        stay: Stay | None = None,
     ) -> Capture:
         if not isinstance(gain, Reductions) and gain != 0:
             raise SourceError(GAIN_ERROR)
         self._open()
         result, _ = self.request(
             "capture",
-            duration=seconds,
+            **self._files(seconds, [stay] if stay else []),
             centre_hz=centre_hz,
             rate_hz=rate_hz,
             seconds=seconds,
@@ -206,11 +236,13 @@ class SDRplay:
         rate_hz: int,
         seconds: float,
         paths: tuple[Path, Path],
+        *,
+        stays: Sequence[Stay] = (),
     ) -> tuple[Capture, Capture]:
         self._open()
         header, _ = self.request(
             "pair",
-            duration=seconds,
+            **self._files(seconds, stays),
             other=asdict(other),
             centres=centres,
             rate_hz=rate_hz,
@@ -219,6 +251,21 @@ class SDRplay:
         )
         first, second = header["captures"]
         return self._capture(first), self._capture(second)
+
+    @staticmethod
+    def _files(seconds: float, stays: Sequence[Stay]) -> dict[str, Any]:
+        """What the worker needs to write consecutive files, and how long one reply may take."""
+        if not stays:
+            return {"duration": seconds}
+        first = stays[0]
+        lengths = [end - begin for begin, end in pairwise((0, *first.ends))]
+        return {
+            "stays": stays,
+            "duration": max(lengths) / first.rate_hz + LOOK_S,
+            "files": [list(map(str, stay.paths)) for stay in stays],
+            "lengths": lengths,
+            "unit": first.unit,
+        }
 
     @staticmethod
     def _capture(result: dict[str, Any]) -> Capture:
@@ -303,11 +350,35 @@ def set_reductions(stream: SourceSession, choice: Reductions) -> None:
     stream.set_reductions(choice)
 
 
+def _wire(capture: Capture) -> dict[str, Any]:
+    return asdict(capture) | {"start": capture.start.isoformat()}
+
+
+def _stay(
+    link: socket.socket, capture: Callable[..., list[Capture]], fields: dict[str, Any]
+) -> list[Capture]:
+    """Run one reception and say when each file, or pair of files, is finished."""
+    files, lengths, unit = fields.pop("files"), fields.pop("lengths"), fields.pop("unit")
+    stays = [Stay(list(map(Path, paths)), lengths, fields["rate_hz"], unit) for paths in files]
+    with ThreadPoolExecutor(1) as pool:
+        job = pool.submit(capture, **fields, stays=stays)
+        try:
+            for captures in zip(*(stay.captures(job) for stay in stays), strict=True):
+                _send(link, {"files": [_wire(capture) for capture in captures]})
+            return job.result()
+        finally:
+            for stay in stays:
+                stay.stop()
+
+
 def _serve(link: socket.socket) -> None:
     from airsweeper.sources.soapy import ReceptionTimeoutError, Soapy, StreamOverflowError
 
     class WorkerDevice(Soapy):
         _isolated = True
+
+        def capture_stay(self, *, stays: list[Stay], **fields: Any) -> list[Capture]:
+            return [self.capture(**fields, stay=stays[0])]
 
     request, _ = _receive(link)
     if request["command"] == "discover":
@@ -355,8 +426,11 @@ def _serve(link: socket.socket) -> None:
                     try:
                         if command == "capture":
                             fields["path"] = Path(fields["path"])
-                            capture = device.capture(**fields)
-                            header = asdict(capture) | {"start": capture.start.isoformat()}
+                            if "files" in fields:
+                                (capture,) = _stay(link, device.capture_stay, fields)
+                            else:
+                                capture = device.capture(**fields)
+                            header = _wire(capture)
                         else:
                             stream = device.start(SessionConfig(**fields))
                             header = asdict(stream.config)
@@ -365,7 +439,11 @@ def _serve(link: socket.socket) -> None:
                 elif command == "pair" and stream is None:
                     fields["other"] = Radio(**fields["other"])
                     try:
-                        captures = device.capture_pair(**fields)
+                        captures = (
+                            _stay(link, device.capture_pair, fields)
+                            if "files" in fields
+                            else device.capture_pair(**fields)
+                        )
                     except StreamOverflowError:
                         header = {"error": "pair-overflow"}
                     except ReceptionTimeoutError:
@@ -373,11 +451,7 @@ def _serve(link: socket.socket) -> None:
                     except SourceError, OSError:
                         header = {"error": "pair-failed"}
                     else:
-                        header = {
-                            "captures": [
-                                asdict(c) | {"start": c.start.isoformat()} for c in captures
-                            ]
-                        }
+                        header = {"captures": [_wire(capture) for capture in captures]}
                 elif stream is None:
                     raise SourceError("no active stream")
                 elif command == "stop":

@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 typedef struct { size_t size; char **keys, **vals; } Args;
 typedef struct { double minimum, maximum, step; } Range;
@@ -365,7 +366,26 @@ int SoapySDRDevice_activateStream(void *d, void *s, int flags, long long ns, siz
     offset = 0;
     return 0;
 }
+// TEST_PLAY_LIVE: count samples in real time for that many seconds, then fail like an unplugged radio.
+static int live(bool b, void *buffer, size_t n, int *flags, long long *ns) {
+    static struct timespec began;
+    size_t *pos = b ? &offset_b : &offset;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (!began.tv_sec) began = now;
+    if (*pos >= atof(getenv("TEST_PLAY_LIVE")) * rate) return -2;
+    if (n > 4093) n = 4093;
+    double spent = now.tv_sec - began.tv_sec + 1e-9 * (now.tv_nsec - began.tv_nsec);
+    double due = (*pos + n) / rate - spent;
+    if (due > 0) usleep(due * 1e6);
+    uint32_t *out = buffer;
+    for (size_t i = 0; i < n; i++) out[i] = *pos + i;
+    if (is_dual) { *flags = 4; *ns = (long long)(1e9 / rate) * *pos; }
+    *pos += n;
+    return n;
+}
 int SoapySDRDevice_readStream(void *d, void *s, void **buffers, size_t n, int *flags, long long *ns, long timeout) {
+    if (is_play && getenv("TEST_PLAY_LIVE")) return live(s == &stream_b, buffers[0], n, flags, ns);
     if (is_dual) {
         bool b = s == &stream_b;
         if (active != 2 || (b && fault("duo-lost"))) return -2;
