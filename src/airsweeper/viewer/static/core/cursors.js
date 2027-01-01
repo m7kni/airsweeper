@@ -30,8 +30,8 @@ export function cursors(one, rate, trace, image, appearance) {
   colour();
   const lines = layer(), wave = layer();
   const output = h("output", { "aria-label": "Rate estimate" });
-  const selection = h("p", { class: "small", "aria-live": "polite" });
-  const problem = h("p", { class: "small problem", role: "alert", hidden: true });
+  const selection = h("p", { class: "small live-empty", role: "status", "aria-label": "Selection" });
+  const problem = h("p", { class: "small problem", role: "alert" });
   const errors = fieldErrors(problem);
   const controls = h("div", { class: "ms-inputs" });
   const inputs = {};
@@ -89,8 +89,8 @@ export function cursors(one, rate, trace, image, appearance) {
     output.value = "";
     divisions.setAttribute("d", "");
     const invalid = invalidInputs();
-    selection.hidden = invalid.length > 0;
     if (invalid.length) {
+      selection.textContent = "";
       errors.show("Keep both pairs in order inside the view. Use a whole symbol count from 1 to 4096, or leave it blank.", ...invalid);
       return;
     }

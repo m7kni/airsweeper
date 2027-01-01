@@ -10,12 +10,15 @@ import { button, check, choice, field, fieldErrors } from "../core/parts.js";
 import { playAllButton, playedMarker, readingList } from "../core/player-scan.js";
 import { firstPage, question, resultList } from "../core/results.js";
 import { full } from "../core/time.js";
+import { QUALITY_NOTE } from "../panel/shared/transcript-quality.js";
 import { voiceSettings } from "../panel/shared/voices.js";
 import { band, ticks, times } from "./search.js";
 
 const callFilters = (filters) => ({ kind: "call", call_visibility: filters.call_visibility || "visible" });
 const STATUS = [["", "Any"], ...["audio", "encrypted-skip", "failed"].map((value) => [value, statusName(value)])];
 const COLOURS = Array.from({ length: 16 }, (_, code) => [String(code), String(code)]);
+const ORDERS = [["newest", "Newest"], ["oldest", "Oldest"], ["longest", "Longest audio"],
+  ["shortest", "Shortest audio"], ["most_calls", "Most calls"]];
 
 const views = new WeakMap(); // the list of each view, for leave() and resume()
 let handed; // the first page that was asked for before the address changed: {href, reply}
@@ -118,13 +121,15 @@ function person(label, name, filters, open, signal) {
 /** Keep literal matches separate from the normal list, its counts and play queue. */
 function duringCalls(ctx, initial) {
   const box = h("input", { type: "search", "aria-label": "Words during calls", autocomplete: "off", maxlength: 500, value: initial, required: true });
-  const hits = h("div", { "aria-live": "polite" });
+  const hits = h("div", { "aria-live": "polite", tabindex: "-1" });
   const limit = 50;
   let pending;
-  async function find(during, offset = 0) {
+  async function find(during, offset = 0, backwards = false) {
     pending?.abort();
     pending = new AbortController();
     const signal = AbortSignal.any([pending.signal, ctx.signal]);
+    // Park focus before removing the pager. Only restore it if the user stays here.
+    if (hits.contains(document.activeElement)) hits.focus({ preventScroll: true });
     hits.textContent = "Searching…";
     try {
       const { filters } = ctx.address;
@@ -135,13 +140,19 @@ function duringCalls(ctx, initial) {
         hits.textContent = "Update the viewer to search messages during calls.";
         return;
       }
-      hits.replaceChildren(h("p", {}, page.items.length ? `Conversations matching “${during}”` : "No conversations match."),
-        ...page.items.map(({ key, recording, kind, t, text }) => {
-          const href = link("calls", { ...ctx.address, filters: { ...filters, during }, item: { key, rec: recording } });
-          return h("p", {}, h("a", { href }, `${full(t)} · ${kind === "message" ? "Message" : "Transcript"}: ${text}`));
-        }));
-      if (offset) hits.append(button("Previous matches", () => find(during, Math.max(0, offset - limit))));
-      if (page.next !== null) hits.append(button("Next matches", () => find(during, page.next)));
+      const links = page.items.map(({ key, recording, kind, t, text }) => {
+        const href = link("calls", { ...ctx.address, filters: { ...filters, during }, item: { key, rec: recording } });
+        return h("a", { href }, `${full(t)} · ${kind === "message" ? "Message" : "Transcript"}: ${text}`);
+      });
+      const back = offset > 0 && button("Previous matches", () => find(during, Math.max(0, offset - limit), true));
+      const next = page.next !== null && button("Next matches", () => find(during, page.next));
+      hits.replaceChildren(h("p", {}, links.length ? `Conversations matching “${during}”` : "No conversations match."));
+      if (links.length) hits.append(h("ul", { class: "call-matches", role: "list" }, links.map((one) => h("li", {}, one))));
+      if (back || next) hits.append(h("div", { class: "acts" }, back, next));
+      if (document.activeElement === hits) {
+        const target = (backwards ? back || next : next || back) || links[0];
+        target?.focus();
+      }
     } catch (error) {
       if (!signal.aborted) hits.textContent = error.message;
     }
@@ -164,25 +175,26 @@ function render(view, ctx) {
   const typed = (filters.q || []).join(" ").trim();
   const each = ctx.address.tab === "calls"; // one row for each call. Without it, one card for each conversation
   const of = each ? undefined : conversations(Object.keys(filters).some((name) => name !== "mode"));
+  const sort = ctx.address.sort;
   let next = filters; // what is asked for now, so that a second quick change adds to it
-  let nextTab = ctx.address.tab;
+  let nextTab = ctx.address.tab, nextSort = sort;
   let asking; // stops the request for a page that was not opened yet
   let state = "here"; // "asking" for a page that was not opened yet; "gone" when it was opened
 
-  const problem = h("p", { class: "problem", id: "q-problem", role: "alert", hidden: true });
+  const problem = h("p", { class: "problem live-empty", id: "q-problem", role: "alert" });
   const box = h("input", { id: "q", name: "q", type: "search", value: typed, autocomplete: "off", spellcheck: "false", "aria-describedby": "q-problem", placeholder: "Words that were said, names, IDs" });
   const wrong = (error) => {
     problem.textContent = error.message;
-    problem.hidden = false;
     box.setAttribute("aria-invalid", "true");
   };
 
   /** Ask first and change the address then, so that a mistake keeps the results that are here. */
-  function open(update, tab = nextTab) {
+  function open(update, tab = nextTab, order = nextSort) {
     const wanted = update(next);
     const q = String(wanted.q ?? "") === String(next.q ?? "") ? box.value.trim() : String(wanted.q ?? "");
     next = { ...wanted, q: q ? [q] : [] };
     nextTab = tab || undefined;
+    nextSort = order;
     ask();
   }
 
@@ -193,17 +205,18 @@ function render(view, ctx) {
     const signal = AbortSignal.any([asking.signal, ctx.signal]);
     state = "asking";
     const q = one(next, "q");
-    const to = (given, tab) => link("calls", { ...change(ctx.address, { item: undefined }), filters: given, tab });
-    const href = to(next, nextTab);
-    problem.hidden = true;
+    const to = (given, tab, sort) => link("calls", { ...change(ctx.address, { item: undefined }), filters: given, tab, sort });
+    const href = to(next, nextTab, nextSort);
+    problem.textContent = "";
     box.removeAttribute("aria-invalid");
-    const reply = (async () => firstPage({ ...next, ...callFilters(next) }, signal, nextTab === "calls" ? undefined : conversations()))();
+    const ordered = nextTab === "calls" ? undefined : { path: "/calls/conversations", sort: nextSort };
+    const reply = (async () => firstPage({ ...next, ...callFilters(next) }, signal, ordered))();
     try {
       await reply;
     } catch (error) {
       if (signal.aborted) return;
       // Only the text is wrong, so all else is as it was.
-      if (error.status === 400 && !error.suggest && to({ ...next, q: "" }, nextTab) === to({ ...filters, q: "" }, ctx.address.tab)) {
+      if (error.status === 400 && !error.suggest && to({ ...next, q: "" }, nextTab, nextSort) === to({ ...filters, q: "" }, ctx.address.tab, sort)) {
         next = filters;
         state = "here";
         wrong(error);
@@ -244,7 +257,7 @@ function render(view, ctx) {
   }
   const all = playAllButton(async (after, signal) => {
     const url = of?.path || "/search";
-    const page = await get(url, { ...question({ ...filters, ...CALLS }), after, limit: 50 }, signal);
+    const page = await get(url, { ...question({ ...filters, ...CALLS }), sort: of && sort, after, limit: 50 }, signal);
     const calls = page.items.flatMap((row) => row.members || [row]).filter((one) => one.sound)
       .map(({ key, recording }) => ({ key, rec: recording }));
     return { calls, after: page.after };
@@ -252,7 +265,7 @@ function render(view, ctx) {
   const list = resultList(ctx, {
     pauseArrivals: readingList,
     decorate: (row, items) => row.querySelector(".row-sub").append(playedMarker(items, ctx.signal)),
-    fixed: CALLS, first: mine, open, refused: wrong, of,
+    fixed: CALLS, first: mine, open, refused: wrong, of, sort: of && sort,
     answered: choose, // the choices come after the rows
   });
   const submit = (event) => {
@@ -284,6 +297,9 @@ function render(view, ctx) {
   window.addEventListener("resize", fit, { signal: ctx.signal });
   ctx.signal.addEventListener("abort", () => size.disconnect(), { once: true });
   const voices = voiceSettings(ctx.signal);
+  const order = !each && field("Sort by", { id: "c-sort", value: sort || "newest", options: ORDERS,
+    on: { change: ({ target }) => open((now) => now, nextTab, target.value) },
+  });
   function controls() {
     types = h("div");
     people = [person("Talkgroup", "talkgroup", filters, open, ctx.signal), person("Radio", "radio", filters, open, ctx.signal)];
@@ -294,7 +310,7 @@ function render(view, ctx) {
       ...people.map((one_) => one_.node),
       pick("Status", "field.status", STATUS, filters, open),
       pick("Encrypted", "encrypted", [["", "Any"], ["yes", "Only encrypted"], ["no", "Not encrypted"]], secret ? { encrypted: [secret] } : filters, open),
-      ticks("Sound", "has", [["audio", "Has sound"]], filters, open),
+      ticks("Sound", "has", [["audio", "Has sound"], ["transcript", "Has transcript"]], filters, open),
       lengths(filters, open),
       pick("Slot", "field.slot", [["", "Any"], ["1", "1"], ["2", "2"]], filters, open),
       pick("Colour code", "field.colour", [["", "Any"], ...COLOURS], filters, open),
@@ -307,13 +323,14 @@ function render(view, ctx) {
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search the calls"), box, h("button", { class: "btn main" }, "Search")),
     problem,
     duringCalls(ctx, initial),
+    !each && h("p", { class: "quiet small" }, QUALITY_NOTE),
     h("div", { class: "sbar" },
       check("Include short and silent calls", {
         id: "c-include", checked: one(filters, "call_visibility") === "all",
         on: { change: ({ target }) => open((now) => ({ ...now, call_visibility: target.checked ? "all" : "" })) },
       }),
       choice("What to list", [["", "Conversations"], ["calls", "Calls"]], each ? "calls" : "", (tab) => open((now) => now, tab)),
-      all, h("span", { class: "quiet small" }, each ? "Every call on its own." : "One card for each conversation with a call that fits.")),
+      order, all, h("span", { class: "quiet small" }, each ? "Every call on its own." : "One card for each conversation with a call that fits.")),
     h("div", { class: "split" },
       side,
       h("section", { "aria-label": "Results" }, list.node)));
@@ -331,6 +348,8 @@ function render(view, ctx) {
         state = "here";
         next = filters;
         nextTab = ctx.address.tab;
+        nextSort = sort;
+        if (order) order.querySelector("select").value = sort || "newest";
         box.value = typed;
         redraw(controls);
       }

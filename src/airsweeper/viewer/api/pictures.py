@@ -26,6 +26,7 @@ from airsweeper.picture_rules import (
     AMATEUR_CHECKED,
     AMATEUR_MEASURED,
     DATV_CHECK,
+    MOST_BYTES,
     MOST_EDGE,
     MOST_PIXELS,
     PNG,
@@ -43,7 +44,6 @@ if TYPE_CHECKING:
 
     from airsweeper.viewer.query import Filter
 
-MOST_BYTES = 16 << 20
 PAGE = 12
 _RUNS = 64
 _CHECKS = 128  # file versions per viewer process
@@ -64,7 +64,8 @@ _CHECKED = ",".join(f"'{mode}'" for mode in AMATEUR_CHECKED)
 _ADMITTED = f"""NOT {content.ENCRYPTED} AND (
       (e.checked='passed' AND e.kind='frame' AND a.filename LIKE '%%.png'
        AND e.fields->'decoded'->>'image'=a.filename)
-      OR (d.name='listen_amateur' AND p.name=lower(a.source) AND a.filename LIKE '%%.ppm'
+      OR ((d.name='listen_amateur' OR (d.name='listen-wefax' AND p.name='wefax'))
+       AND p.name=lower(a.source) AND a.filename LIKE '%%.ppm'
        AND e.fields->'decoded'->>'type'=p.name
        AND e.fields->'decoded'->>'file'=a.filename
        AND e.fields->'decoded'->>'sha256'=left(a.filename,64)

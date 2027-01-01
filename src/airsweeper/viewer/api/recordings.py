@@ -14,6 +14,7 @@ import stat
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, LiteralString
@@ -155,7 +156,7 @@ async def _jobs(conn: AsyncConnection, *, latest_load: bool = False) -> str | No
         FROM radio.harvest_job j {lost})"""
 
 
-async def _described(conn: AsyncConnection) -> str:
+async def _described(conn: AsyncConnection, source: str = "radio.recording") -> str:
     """SQL for every recording with its states.
 
     "rows" is the loader's own total for each decoder, so items are not counted here.
@@ -189,7 +190,7 @@ async def _described(conn: AsyncConnection) -> str:
                 r.setup->'capture' AS capture,{state} AS job,{loader} AS older,{failed} AS failed_run,
                 coalesce((SELECT sum(b.rows) FROM radio.batch b
                     WHERE b.recording_id=r.id),0)::bigint AS rows
-                FROM radio.recording r {joins}) f) d)"""
+                FROM {source} r {joins}) f) d)"""
 
 
 def _end(row: Row) -> datetime | None:
@@ -377,7 +378,7 @@ def _filters(request: Request) -> Row:
     return values
 
 
-def _where(values: Row) -> str:
+def _where(values: Row, receiver: str = "receiver") -> str:
     where = {
         "from": _FROM,
         "to": "start<%(to)s",
@@ -386,14 +387,152 @@ def _where(values: Row) -> str:
         "low": "centre_hz>=%(low)s",
         "high": "centre_hz<=%(high)s",
         "rate": "rate=%(rate)s",
-        "receiver": "receiver=%(receiver)s",
+        "receiver": f"{receiver}=%(receiver)s",
         "stage": "stage=%(stage)s",
         "state": "%(state)s=ANY(states)",
-        "after_t": "(start,uid)<(%(after_t)s,%(after_uid)s)",
     }
     return (
         " AND ".join(text for name, text in where.items() if values.get(name) is not None) or "true"
     )
+
+
+_SORTS = ("newest", "oldest", "frequency", "longest")
+_SORT_KEY = {"frequency": "centre_hz", "longest": "-seconds"}
+_MEDIA = ("has_spectrum", "has_clips")
+_CLIP_SETS = "FROM viewer_derived.clip_set s"
+_SPECTRA = f"{_CLIP_SETS} JOIN viewer_derived.spectrum p ON p.set_id=s.id"
+_PICK_CLIPS = f"{_CLIP_SETS} WHERE s.recording=r.uid AND s.attempt IS NOT NULL"
+_PICK_SPECTRUM = f"{_SPECTRA} WHERE s.recording=r.uid"
+_CHOOSE_MEDIA = f"ORDER BY {catalogue._ORDER} LIMIT 1"
+
+
+def _archive(request: Request) -> Row:
+    sort = request.query_params.get("sort", "newest")
+    if sort not in _SORTS:
+        raise Problem("bad_filter", "Choose newest, oldest, frequency or longest order.")
+    values: Row = {"sort": sort}
+    for flag in _MEDIA:
+        if flag in request.query_params:
+            value = request.query_params[flag]
+            if value not in ("0", "1"):
+                raise Problem("bad_filter", f"Use {flag}=1 or {flag}=0.")
+            values[flag] = value == "1"
+    q = request.query_params.get("q", "").strip()
+    if len(q) > 100 or "\0" in q:
+        raise Problem("bad_filter", "Use at most 100 characters of text to search recordings.")
+    if match := re.fullmatch(r"([0-9]{1,14}(?:\.[0-9]{1,6})?)\s*(mhz|hz)?", q.lower()):
+        frequency = Decimal(match[1]) * (1 if match[2] == "hz" else 1_000_000)
+        if frequency != int(frequency) or not 0 < frequency < 10**15:
+            raise Problem("bad_number", "Give a positive centre frequency in MHz or whole Hz.")
+        values["q_hz"] = int(frequency)
+    elif re.fullmatch(
+        r"[\da-fA-F]{32}|[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", q, re.ASCII
+    ):
+        values["q_uid"] = UUID(q)
+    elif re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", q):
+        try:
+            day = datetime.fromisoformat(q).replace(tzinfo=UTC)
+            values |= {"q_start": day, "q_end": day + timedelta(days=1)}
+        except ValueError, OverflowError:
+            raise Problem("bad_time", "Give a date such as 2025-01-01.") from None
+    elif q:
+        values["q_text"] = q
+    return values | _archive_place(sort, request.query_params.get("after"))
+
+
+def _archive_place(sort: str, after: str | None) -> Row:
+    if after is None or sort == "newest":
+        return _place(after)
+    try:
+        tag, value, position = after.split("|", 2)
+        if tag != sort or (value and sort == "oldest"):
+            raise ValueError
+        if sort == "frequency" and value:
+            number = int(value)
+            if not -(2**63) <= number < 2**63:
+                raise ValueError
+        elif sort == "longest" and value:
+            number = float(value)
+            if not math.isfinite(number):
+                raise ValueError
+        else:
+            number = 0
+        return _place(position) | {"null_key": not value, "after_key": number}
+    except ValueError, OverflowError:
+        raise Problem("bad_place", "This place in the list cannot be read.") from None
+
+
+def _archive_cursor(row: Row, sort: str) -> str:
+    position = f"{stamp(row['start'])}_{row['uid'].hex}"
+    if sort == "newest":  # Keep existing cursors readable.
+        return position
+    key = row["centre_hz"] if sort == "frequency" else row["seconds"] if sort == "longest" else None
+    if key is not None and sort == "longest":
+        key = -key
+    return f"{sort}|{'' if key is None else key}|{position}"
+
+
+def _archive_order(values: Row) -> tuple[str, str]:
+    sort = values["sort"]
+    order = "start DESC,uid DESC" if sort == "newest" else "start,uid"
+    if key := _SORT_KEY.get(sort):
+        prefix = f"({key} IS NULL),coalesce({key},0),"
+        order = prefix + order
+        key_type = "real" if sort == "longest" else "bigint"
+        edge = f"({prefix}start,uid)>(%(null_key)s,%(after_key)s::{key_type},%(after_t)s,%(after_uid)s)"
+    else:
+        side = "<" if sort == "newest" else ">"
+        edge = f"(start,uid){side}(%(after_t)s,%(after_uid)s)"
+    return order, edge if "after_t" in values else "true"
+
+
+def _recording_search(values: Row, receiver: str) -> str:
+    for name, clause in (
+        ("q_uid", "uid=%(q_uid)s"),
+        ("q_hz", "centre_hz=%(q_hz)s"),
+        ("q_start", "start>=%(q_start)s AND start<%(q_end)s"),
+        (
+            "q_text",
+            f"(strpos(lower({receiver}),lower(%(q_text)s))>0 OR strpos(lower(stage),lower(%(q_text)s))>0)",
+        ),
+    ):
+        if name in values:
+            return clause
+    return "true"
+
+
+async def _retained(conn: AsyncConnection, values: Row) -> str:
+    """Filter on the same selected sets as the badges, without opening files or counting clips."""
+    clauses = []
+    for name, table, candidates, selected in (
+        (
+            "has_spectrum",
+            "spectrum",
+            f"SELECT s.recording {_SPECTRA} WHERE s.state='available' AND p.state='available'",
+            f"SELECT s.state='available' AND p.state='available' {_PICK_SPECTRUM} {_CHOOSE_MEDIA}",
+        ),
+        (
+            "has_clips",
+            "clip",
+            f"SELECT s.recording {_CLIP_SETS} WHERE s.attempt IS NOT NULL AND s.state='available' AND s.clips>0",
+            f"""SELECT s.state='available' AND EXISTS(SELECT FROM viewer_derived.clip c
+                    WHERE c.set_id=s.id AND c.state='available') {_PICK_CLIPS} {_CHOOSE_MEDIA}""",
+        ),
+    ):
+        if name not in values:
+            continue
+        needed = ("viewer_derived.clip_set", f"viewer_derived.{table}")
+        if await refresh.existing(conn, *needed) != set(needed):
+            if values[name]:
+                return "false"
+            continue
+        if values[name]:
+            # A semi-join can start with the sparse retained inventory, then look up by
+            # recording UID. The indexed set/clip lookups only confirm the selected copies.
+            clauses.extend((f"r.uid IN ({candidates})", f"({selected})"))
+        else:
+            clauses.append(f"NOT coalesce(({selected}),false)")
+    return " AND ".join(clauses) or "true"
 
 
 async def _coverage(conn: AsyncConnection, rows: list[Row]) -> dict[UUID, Row] | None:
@@ -410,8 +549,7 @@ async def _coverage(conn: AsyncConnection, rows: list[Row]) -> dict[UUID, Row] |
         conn,
         f"""SELECT r.uid,s.id,s.state,s.published,s.clips,c.bytes,c.available,k.skipped,
                 p.spectrum FROM unnest(%(uids)s::uuid[]) r(uid)
-            LEFT JOIN LATERAL (SELECT id,state,published,clips FROM viewer_derived.clip_set s
-                WHERE s.recording=r.uid AND attempt IS NOT NULL ORDER BY {catalogue._ORDER} LIMIT 1) s ON true
+            LEFT JOIN LATERAL (SELECT id,state,published,clips {_PICK_CLIPS} {_CHOOSE_MEDIA}) s ON true
             LEFT JOIN LATERAL (SELECT coalesce(sum(bytes),0)::bigint AS bytes,
                 count(*) FILTER (WHERE state='available' AND s.state='available') AS available
                 FROM viewer_derived.clip WHERE set_id=s.id) c ON true
@@ -421,8 +559,7 @@ async def _coverage(conn: AsyncConnection, rows: list[Row]) -> dict[UUID, Row] |
             LEFT JOIN LATERAL (SELECT jsonb_build_object('published',s.published,
                     'state',CASE s.state WHEN 'available' THEN p.state ELSE s.state END,
                     'bytes',p.bytes+p.index_bytes) AS spectrum
-                FROM viewer_derived.clip_set s JOIN viewer_derived.spectrum p ON p.set_id=s.id
-                WHERE s.recording=r.uid ORDER BY {catalogue._ORDER} LIMIT 1) p ON true""",
+                {_PICK_SPECTRUM} {_CHOOSE_MEDIA}) p ON true""",
         {"uids": [row["uid"] for row in rows]},
     )
     out = {}
@@ -453,30 +590,39 @@ async def _page(
 ) -> tuple[list[Row], list[Row], Row, dict[UUID, Row] | None]:
     """The next recordings, their plans and the age of the data, from one snapshot."""
     async with _open(request) as conn:
-        rows = await _rows(
-            conn,
-            f"""SELECT * FROM {await _described(conn)} d WHERE {_where(values)}
-            ORDER BY start DESC,uid DESC LIMIT %(limit)s""",
-            {**values, "limit": limit},
-        )
+        order, edge = _archive_order(values)
+        retained = await _retained(conn, values)
+        if values.get("state"):
+            query = f"""SELECT * FROM {await _described(conn)} r WHERE {_where(values)}
+                AND {_recording_search(values, "receiver")} AND {edge} AND {retained}
+                ORDER BY {order} LIMIT %(limit)s"""
+        else:
+            # Don't run the per-recording loader/status/row-count subqueries on the archive
+            # just to order it. Only the small result page needs those details.
+            query = f"""WITH picked AS MATERIALIZED (
+                SELECT r.* FROM radio.recording r WHERE {_where(values, "radio")}
+                AND {_recording_search(values, "radio")} AND {edge} AND {retained}
+                ORDER BY {order} LIMIT %(limit)s
+            ) SELECT * FROM {await _described(conn, "picked")} d ORDER BY {order}"""
+        rows = await _rows(conn, query, {**values, "limit": limit})
         covers = await _coverage(conn, rows[: limit - 1]) if coverage else None
         return rows, await _plans_of(conn, rows), await refresh.status(conn), covers
 
 
 async def show_list(request: Request) -> JSONResponse:
-    """List recordings, newest first. Give "after" back for the next page.
+    """Search and list recordings. Give "after" back for the next page.
 
     Filters are from, to, min_seconds, max_seconds, low and high (of the centre, in hertz), rate,
     receiver, stage and state. For the state "media_missing" the files are looked for, so a reply
     can hold fewer than were asked for. "unchecked" counts recordings whose storage did not answer.
     coverage=1 adds the selected catalogued media to each returned recording.
     """
-    _only(request, *_FILTERS, "coverage")
+    _only(request, *_FILTERS, "coverage", "q", "sort", *_MEDIA)
     coverage = request.query_params.get("coverage")
     if coverage not in (None, "1"):
         raise Problem("bad_filter", "Use coverage=1 to include media coverage.")
     limit = _limit(request)
-    values = _filters(request) | _place(request.query_params.get("after"))
+    values = _filters(request) | _archive(request)
     looking = values["state"] == "media_missing"
     if looking:
         del values["state"]
@@ -503,7 +649,7 @@ async def show_list(request: Request) -> JSONResponse:
                 continue
             shown["states"].append("media_missing")
         found.append(shown)
-    after = f"{stamp(last['start'])}_{last['uid'].hex}" if more and last else None
+    after = _archive_cursor(last, values["sort"]) if more and last else None
     return JSONResponse({**status, "recordings": found, "after": after, "unchecked": unchecked})
 
 

@@ -44,7 +44,8 @@ h2 { font-size: 16px; line-height: 1.35; font-weight: 640; }
 h3 { font-size: 14px; font-weight: 640; margin: 14px 0 6px; }
 h1:focus, #main:focus, #panel h2:focus { outline: none; }
 :focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
-.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Empty live messages stay in the accessibility tree without adding a layout gap. */
+.sr, .live-empty:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .skip { position: fixed; left: 8px; top: -60px; background: var(--surface); padding: 8px 14px; z-index: 99; }
 .skip:focus { top: 8px; }
 .quiet { color: var(--ink-2); }
@@ -98,15 +99,15 @@ input[type=checkbox] { min-height: 0; width: 17px; height: 17px; margin: 0; acce
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   cursor: pointer; text-decoration: none; white-space: nowrap; line-height: 1.3;
 }
-.btn:hover { background: var(--wash); }
-.btn:disabled { opacity: .5; cursor: default; }
+.btn:hover:where(:not(:disabled, [aria-disabled=true])) { background: var(--wash); }
+.btn:is(:disabled, [aria-disabled=true]) { opacity: .5; cursor: default; }
 .btn.main { background: var(--main); border-color: var(--main); color: #fff; }
 .btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
-.btn.main:hover, .btn.danger:hover { filter: brightness(1.12); }
+.btn:is(.main, .danger):hover:where(:not(:disabled, [aria-disabled=true])) { filter: brightness(1.12); }
 .btn.small { min-height: 32px; padding: 4px 9px; font-size: 13px; }
 .btn.icon { width: 36px; padding: 0; flex: none; }
 .btn.icon:not(.main) { border-color: transparent; background: none; }
-.btn.icon:not(.main):hover { background: var(--wash); }
+.btn.icon:not(.main):hover:where(:not(:disabled, [aria-disabled=true])) { background: var(--wash); }
 .btn.icon.on { color: var(--link); }
 .btn.icon.on .ic { fill: currentColor; }
 .btn.link {
@@ -291,7 +292,7 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   background: linear-gradient(var(--grid), var(--grid)) 0 0 / 100% 1px no-repeat, linear-gradient(var(--grid), var(--grid)) 0 50% / 100% 1px no-repeat;
 }
 /* Scroll the axes and bars together rather than shrinking adjacent links. */
-.columns { min-width: min-content; padding-top: 10px; }
+.columns { display: grid; grid-template-columns: max-content minmax(min-content, 1fr); gap: 4px 8px; min-width: min-content; padding-top: 10px; }
 .columns .plot { min-width: min-content; }
 .colg { flex: 1; height: 100%; display: flex; justify-content: center; min-width: min-content; }
 .colg.n2 { padding: 0 2px; gap: 1px; }
@@ -302,6 +303,7 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
 .hit:hover { background-color: var(--wash); }
 .xax { display: flex; margin-left: 34px; font-size: 12px; color: var(--ink-2); min-height: 20px; }
 .xax span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.columns > .xax { grid-column: 2; gap: 2px; margin-left: 0; }
 .xax.ends { justify-content: space-between; }
 .xax.ends span { flex: none; max-width: 33.33%; }
 .line .plot { display: block; }
@@ -415,6 +417,9 @@ html:has(.live-mix + #player) { --open-live-mix: calc(var(--live-mix-height, 0px
   }
 }
 @media (forced-colors: active) {
+  /* Use a system colour, not opacity, so the focus ring stays visible on a busy button. */
+  button.btn:is(:disabled, [aria-disabled=true]) { opacity: 1; color: GrayText; border-color: GrayText; }
+  .btn[aria-disabled=true]:focus-visible { outline-color: Highlight; }
   .cross { border-inline-start: 1px solid CanvasText; }
   /* Separate the cursor point from both the plot and the strokes beneath it. */
   .dotm { border: 2px solid CanvasText; outline: 1px solid Canvas; }

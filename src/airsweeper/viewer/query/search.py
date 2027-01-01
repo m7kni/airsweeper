@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import hmac
+import json
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -19,8 +20,8 @@ from airsweeper.viewer.edits import bulk, store
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
 from airsweeper.viewer.paging import COUNTED, stamp
+from airsweeper.viewer.query import language, ordered, tunings
 from airsweeper.viewer.query import match as matching
-from airsweeper.viewer.query import ordered, tunings
 from airsweeper.viewer.query.filter import Field, Filter, Word
 from airsweeper.viewer.query.match import Match, Person
 from airsweeper.viewer.query.walk import FIRST, Clock, Place, candidates, walk
@@ -40,9 +41,12 @@ class _Token:
     stretch: timedelta = FIRST
     counted: int = 0
     document: int | None = None
+    anchor: datetime | None = None
 
     def seal(self, purpose: str, given: Filter) -> str:
-        place = paging._seal(paging._Place(self.marker, *self.place, document=self.document))
+        place = paging._seal(
+            paging._Place(self.marker, *self.place, document=self.document, anchor=self.anchor)
+        )
         text = f"{place}.{round(self.stretch.total_seconds())}.{self.counted}"
         return f"{text}.{_sign(purpose, given, text)}"
 
@@ -63,11 +67,14 @@ class _Token:
             seconds,
             int(found[3]),
             place.document,
+            place.anchor,
         )
 
 
 def _sign(purpose: str, given: Filter, text: str) -> str:
-    whole = f"{purpose}\0{text}\0{given!r}".encode()
+    # Legacy filters keep their original signature, including across upgrades.
+    scope = json.dumps(given.json(), sort_keys=True) if language.extended(given) else repr(given)
+    whole = f"{purpose}\0{text}\0{scope}".encode()
     return hmac.digest(paging._KEY.get(), whole, "sha256").hex()[:32]
 
 
@@ -90,9 +97,19 @@ async def _behind(conn: AsyncConnection, name: str) -> tuple[bool, dict[str, Any
 
 
 async def _age(conn: AsyncConnection, match: Match) -> tuple[bool, dict[str, Any]]:
-    if match.terms or match.filter.exclude_words:
+    if match.terms or any(part.words or part.exclude_words for part in match.filter.nodes()):
         return await _behind(conn, search_items.STEP)
     return False, await refresh.status(conn)
+
+
+def _reference_time() -> datetime:
+    return datetime.now(UTC)
+
+
+def _transcripts(given: Filter) -> bool:
+    return any(
+        "transcript" in part.has or "done" in part.transcript_states for part in given.nodes()
+    )
 
 
 async def _edge(
@@ -100,18 +117,26 @@ async def _edge(
 ) -> paging._Place:
     """Keep both high water marks in the cursor. Both writers hold the loader lock."""
     if token:
-        return paging._Place(token.marker, document=token.document)
+        return paging._Place(token.marker, document=token.document, anchor=token.anchor)
     if listed is not None:
         return paging._open(listed)
-    if "transcript" in given.has:
-        marker = await _value(conn, "SELECT coalesce(max(event_id),0) FROM call")
+    nodes = tuple(given.nodes())
+    anchor = _reference_time() if any(part.relative for part in nodes) else None
+    marker = (
+        await _value(conn, "SELECT coalesce(max(event_id),0) FROM call")
+        if "transcript" in given.has
+        else await paging.last_id(conn)
+    )
+    document = None
+    if any(
+        "transcript" in (*part.has, *part.exclude_has) or part.transcript_states for part in nodes
+    ):
         document = await _value(
             conn,
             """SELECT greatest(0,(SELECT max(id) FROM document),
                 (SELECT max(arrival) FROM first_words))""",
         )
-        return paging._Place(marker, document=document)
-    return paging._Place(await paging.last_id(conn))
+    return paging._Place(marker, document=document, anchor=anchor)
 
 
 async def page(
@@ -134,16 +159,20 @@ async def page(
     await conn.execute("SET LOCAL jit=off")
     if sort == "-t":  # saved addresses from before the sort control
         sort = "newest"
-    if sort != "newest" and sort not in ordered.ORDERS:
+    if sort not in ("newest", *ordered.ORDERS):
         raise Problem(
-            "bad_sort", "Choose newest, oldest, strongest, frequency, longest or shortest."
+            "bad_sort", "Choose a search order: " + ", ".join(("newest", *ordered.ORDERS)) + "."
         )
+    if sort == "relevance" and not any(part.words for part in given.nodes()):
+        raise Problem("bad_sort", "Relevance needs at least one word or phrase to search for.")
     purpose = "page" if sort == "newest" else f"page:{sort}"
     start, delimiter, progress = (after or "").partition("!")
     token = _Token.open(start, purpose + delimiter + progress, given) if after else None
     check = 0
     edge = await _edge(conn, given, token)
-    match = await matching.compile(conn, given, edge.marker, document=edge.document)
+    match = await matching.compile(
+        conn, given, edge.marker, document=edge.document, now=edge.anchor
+    )
     if sort == "newest":
         found = await walk(
             conn,
@@ -171,9 +200,9 @@ async def page(
         place = rows[-1].place
     suffix = f"!{progress}" if progress else ""
     following = (
-        _Token(edge.marker, place, found.stretch, check, document=edge.document).seal(
-            purpose + suffix, given
-        )
+        _Token(
+            edge.marker, place, found.stretch, check, document=edge.document, anchor=edge.anchor
+        ).seal(purpose + suffix, given)
         + suffix
         if place
         else None
@@ -206,7 +235,7 @@ async def _empty(conn: AsyncConnection, match: Match, behind: bool) -> tuple[str
     """Only a pending word index in the requested capture can hide a match."""
     given = match.filter
     waiting = "false"
-    if behind and match.terms and not match.nothing:
+    if behind and (match.terms or any(part.words for part in given.nodes())) and not match.nothing:
         waiting = f"""r.uid IN (SELECT s.recording FROM ({await refresh._stamps(conn)}) s
             LEFT JOIN viewer_derived.loaded l ON l.recording=s.recording AND l.step='search'
             WHERE l.stamp IS DISTINCT FROM s.stamp)"""
@@ -500,7 +529,13 @@ async def _edited_frames(conn: AsyncConnection, given: Filter) -> int:
 
 
 async def _total(
-    conn: AsyncConnection, match: Match, clock: Clock, token: _Token | None, purpose: str
+    conn: AsyncConnection,
+    match: Match,
+    clock: Clock,
+    token: _Token | None,
+    purpose: str,
+    given: Filter,
+    anchor: datetime | None,
 ) -> dict[str, Any]:
     assert match.marker is not None
     if match.nothing:
@@ -547,11 +582,13 @@ async def _total(
     if counted > COUNTED:
         return {"count": COUNTED, "state": "at least", "after": None}
     if found.place:
-        following = _Token(match.marker, found.place, found.stretch, counted, match.document)
+        following = _Token(
+            match.marker, found.place, found.stretch, counted, match.document, anchor
+        )
         return {
             "count": counted,
             "state": "working",
-            "after": following.seal(purpose, match.filter),
+            "after": following.seal(purpose, given),
         }
     behind, _ = await _age(conn, match)
     return {"count": counted, "state": "stale" if behind else "exact", "after": None}
@@ -578,8 +615,10 @@ async def count(
     purpose = "routine" if routine else "count"
     token = _Token.open(after, purpose, given) if after else None
     edge = await _edge(conn, given, token, listed)
-    match = await matching.compile(conn, given, edge.marker, hidden=routine, document=edge.document)
-    return await _total(conn, match, clock, token, purpose)
+    match = await matching.compile(
+        conn, given, edge.marker, hidden=routine, document=edge.document, now=edge.anchor
+    )
+    return await _total(conn, match, clock, token, purpose, given, edge.anchor)
 
 
 async def identities(conn: AsyncConnection, given: Filter, most: int = 20) -> dict[str, Any]:
@@ -623,18 +662,40 @@ async def same_number(conn: AsyncConnection, numbers: list[str]) -> list[str]:
     return [str(Identity(scheme, value)) async for scheme, value in rows]
 
 
+async def _after_match(
+    conn: AsyncConnection,
+    given: Filter,
+    edge: paging._Place,
+    match: Match,
+    *,
+    mixed: bool,
+    routine: bool = False,
+) -> str:
+    where = match.where or "TRUE"
+    if mixed and edge.document is not None:
+        # A later transcript can only add a hit if this same event did not already fit.
+        prior = await matching.compile(
+            conn, given, edge.marker, hidden=routine, document=edge.document, now=edge.anchor
+        )
+        before, _ = language._take(match, prior)
+        where += f" AND ({before}) IS NOT TRUE"
+    return where
+
+
 async def arrivals(
     conn: AsyncConnection, given: Filter, marker: str, *, routine: bool = False, raw: bool = False
 ) -> dict[str, Any]:
     """How many matching items, or routine frames left out, were loaded after the first page."""
     await conn.execute("SET LOCAL jit=off")
-    match = await matching.compile(conn, given, hidden=routine)
-    where = match.where or "TRUE"
-    transcripts = "transcript" in given.has
+    edge = paging._open(marker)
+    match = await matching.compile(conn, given, hidden=routine, now=edge.anchor)
+    transcripts = _transcripts(given)
+    mixed = transcripts and "transcript" not in given.has
+    where = await _after_match(conn, given, edge, match, mixed=mixed, routine=routine)
     if not raw:
-        later, _ = paging._open(marker).later(transcripts=transcripts)
+        later, _ = edge.later(transcripts=transcripts, events=mixed)
         targets = f"SELECT id FROM event WHERE {later}"
-        if transcripts:
+        if transcripts and not mixed:
             targets += " AND kind='call'"
         omitted = await tunings.others(conn, match, targets)
         where += f" AND e.id NOT IN ({omitted})"
@@ -644,6 +705,7 @@ async def arrivals(
         where=where,  # ty: ignore[invalid-argument-type]  SQL from the filter compiler
         params=match.params,
         transcripts=transcripts,
+        events=mixed,
     )
 
 
@@ -657,7 +719,11 @@ async def freeze(
     await conn.execute("SET LOCAL jit=off")
     edge = paging._open(marker) if marker else None
     match = await matching.compile(
-        conn, given, edge.marker if edge else None, document=edge.document if edge else None
+        conn,
+        given,
+        edge.marker if edge else None,
+        document=edge.document if edge else None,
+        now=edge.anchor if edge else None,
     )
     where = f"{match.where or 'TRUE'} AND {await candidates(conn, match)}"
     where += f" AND e.id NOT IN ({await tunings.others(conn, match)})"

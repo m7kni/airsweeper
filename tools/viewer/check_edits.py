@@ -252,8 +252,13 @@ def correct_and_name(page: Page, viewer: Viewer, keys: bool) -> str:
     panel = page.get_by_role("complementary", name="Details")
     press(panel.get_by_role("button", name="Correct", exact=True))
     original = panel.get_by_role("heading", level=2).text_content() or ""
+    form = page.get_by_role("dialog", name="Correct this item")
+    words = form.get_by_role("textbox", name="Corrected value")
+    expect(words).to_be_focused()
     page.keyboard.insert_text("Invented reviewed wording")
     page.keyboard.press("Enter")
+    expect(words).to_have_value("Invented reviewed wording\n")
+    press(form.get_by_role("button", name="Save", exact=True))
     corrected = panel.get_by_role("table").filter(has_text="The decoder said")
     expect(corrected).to_contain_text(original)
     expect(corrected).to_contain_text("Invented reviewed wording")

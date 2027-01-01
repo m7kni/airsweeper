@@ -2,18 +2,40 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import jobs
+from airsweeper.viewer import export, jobs, operations, redecode
 from airsweeper.viewer.api.changes import tables
 
 
 async def newest(request: Request) -> JSONResponse:
-    """List the newest jobs."""
+    """List the newest jobs, with an opt-in summary of controls and export links."""
+    settings = request.app.state.settings
+    details = request.query_params.get("controls") == "1"
+    writable = bool(settings.edit_dsn)
     async with tables(request.app.state.db.read()) as conn:
-        return JSONResponse({"jobs": await jobs.newest(conn)})
+        rows = await jobs.newest(conn, include_cancel=details and writable)
+        if not details:
+            return JSONResponse({"jobs": rows})
+        actions = (
+            await operations.actionable(conn, clips=redecode.enabled(settings)) if writable else []
+        )
+    cutoff = datetime.now(UTC) - export.KEEP
+    for row in rows:
+        if (
+            row["kind"] == export.KIND
+            and row["state"] == "done"
+            and row["finished"]
+            and datetime.fromisoformat(row["finished"]) > cutoff
+            and row["result"]
+            and not row["result"].get("expired")
+        ):
+            row["file"] = f"/api/v1/exports/{row['id']}/file"
+    return JSONResponse({"jobs": rows, "writable": writable, "actions": actions})
 
 
 async def show(request: Request) -> JSONResponse:

@@ -144,11 +144,11 @@ def _cli_database(tmp_path, iq, mode):
     "mode,version",
     [
         ("tetra-bsch", "10"),
-        ("aprs", "4"),
+        ("aprs", "5"),
         ("dmr-data", "14"),
         ("il2p", "4"),
         ("fx25", "4"),
-        ("dstar-data", "3"),
+        ("dstar-data", "4"),
     ],
 )
 def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version):

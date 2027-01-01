@@ -6,7 +6,7 @@ import { h } from "./dom.js";
 import { count, mhz } from "./format.js";
 import { anchor, button, note } from "./parts.js";
 import { question } from "./results.js";
-import { openItem } from "./router.js";
+import { detailTarget, openResult, resultRow } from "./rows.js";
 import { full } from "./time.js";
 
 const usd = new Intl.NumberFormat("en-GB", { style: "currency", currency: "USD", currencyDisplay: "narrowSymbol", maximumFractionDigits: 8 });
@@ -42,10 +42,10 @@ const addressOf = ({ key, recording }) => ({ key, rec: recording });
 
 function result(address, item, before) {
   const when = item.count === 1 ? full(item.last) : `First ${full(item.first)} · Last ${full(item.last)}`;
-  const summary = h("summary", { "data-open": true, on: { keydown(event) {
+  const summary = h("summary", { ...detailTarget(addressOf(item)), on: { keydown(event) {
     if (event.key !== "Enter") return;
     event.preventDefault();
-    openItem(addressOf(item));
+    openResult(event.currentTarget);
   } } }, h("span", {}, item.passage),
     h("small", { class: "quiet" }, `Heard ${item.count === 1 ? "once" : count(item.count) + " times"} · ${when} · ${item.channels.map(mhz).join(", ")}`));
   const list = h("ol");
@@ -56,7 +56,7 @@ function result(address, item, before) {
       h("li", {}, anchor(`${field === "Transcript" ? "Call" : "Message"} · ${full(t)} · ${mhz(freq_hz)} · ${type}`,
         link("search", { ...address, item: { key, rec: recording } }), { cls: "" }))));
   });
-  return h("li", { class: "row", "data-key": item.key }, before, group);
+  return resultRow(h("li", { class: "row", "data-key": item.key }, before, group), item.hearings.map(addressOf));
 }
 
 function preview(reply) {

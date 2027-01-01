@@ -331,6 +331,8 @@ def keyboard(page: Page, viewer: Viewer) -> None:
             expect(pause_job).to_be_focused()
             page.keyboard.press("Enter")
             page.keyboard.press("Shift+Tab")
+            expect(page.get_by_role("region", name="Recent background jobs")).to_be_focused()
+            page.keyboard.press("Shift+Tab")
             queues = page.get_by_role("button", name="Refresh queues")
             expect(queues).to_be_focused()
         expect(resume_job).to_be_visible()

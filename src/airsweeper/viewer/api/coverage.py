@@ -9,7 +9,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import embedding, meaning, refresh
+from airsweeper.viewer import embedding, meaning, refresh, speech_status
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.api.items import _placeless
 from airsweeper.viewer.api.search import _filter
@@ -165,6 +165,7 @@ async def coverage(request: Request) -> JSONResponse:
         )
         rows = await _fields(conn, status["summary"])
         replica = await _replica(conn, health=not after)
+        speech = await speech_status.project(conn)
     return JSONResponse(
         {
             **options,
@@ -173,6 +174,7 @@ async def coverage(request: Request) -> JSONResponse:
             "preview": preview,
             "replica": replica,
             "rows": rows,
+            "speech_queue": speech.counts(),
         }
     )
 

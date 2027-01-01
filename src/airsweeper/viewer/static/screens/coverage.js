@@ -1,18 +1,57 @@
 import { link } from "../core/address.js";
 import { get, send } from "../core/api.js";
 import { h } from "../core/dom.js";
-import { estimate } from "../core/meaning.js";
+import { count } from "../core/format.js";
 import { anchor, button, check, field, note } from "../core/parts.js";
+import { full, zone } from "../core/time.js";
+import { orderedTable } from "./recordings/ordered_table.js";
+
+const usd = (maximumFractionDigits) => new Intl.NumberFormat("en-GB", {
+  style: "currency", currency: "USD", currencyDisplay: "narrowSymbol", maximumFractionDigits,
+});
+const cents = usd(2), fractions = usd(8);
+const money = (value) => (value > 0 && value < 0.01 ? fractions : cents).format(value);
+
+// This page shows both PostgreSQL's timestamp text and ISO instants. Dates alone are UTC buckets.
+const instant = (value) => {
+  const ms = value && Date.parse(value.replace(" ", "T").replace(/[+-]\d{2}$/, "$&:00"));
+  return Number.isFinite(ms) ? ms : null;
+};
+const stamp = (value, absent = "Not yet") => {
+  const ms = instant(value);
+  return ms === null ? absent : full(ms);
+};
 
 function table(title, rows, loading) {
-  const headings = ["Date (UTC)", "Field", "Model", "Possible", "Searchable", "Waiting", "Failed", "Last update (UTC)"];
-  return h("section", { class: "card scroll" }, h("h2", {}, title),
-    rows.length ? h("table", { "aria-label": title },
-      h("thead", {}, h("tr", {}, headings.map((label) => h("th", { scope: "col" }, label)))),
-      h("tbody", {}, rows.map((r) => h("tr", {},
-        [r.day, r.field, r.model, r.possible, r.ready, r.waiting, r.failed,
-          r.updated ? new Date(r.updated).toISOString().slice(0, 19).replace("T", " ") : "Not yet"].map((v) => h("td", {}, v))))))
-      : h("p", { class: "quiet" }, loading ? "Waiting for the coverage totals." : "No eligible text with these settings."));
+  const heading = h("h2", {}, title);
+  const section = { class: "card", "aria-label": title };
+  if (!rows.length) return h("section", section, heading,
+    h("p", { class: "quiet" }, loading ? "Waiting for the coverage totals." : "No eligible text with these settings."));
+  const grid = orderedTable(title, [
+    ...[["Date (UTC)", "day"], ["Field", "field"], ["Model", "model"]].map(([label, key]) => ({
+      label, order: (r) => r[key], cell: (r) => r[key],
+    })),
+    ...[["Possible", "possible"], ["Searchable", "ready"], ["Waiting", "waiting"], ["Failed", "failed"]].map(([label, key]) => ({
+      label, order: (r) => r[key], num: true, cell: (r) => count(r[key]),
+    })),
+    { label: "Last update", order: (r) => instant(r.updated), cell: (r) => stamp(r.updated) },
+  ]);
+  const info = h("p", { class: "quiet small", role: "status" });
+  const picked = { field: "", model: "", status: "" };
+  const change = (key) => ({ target }) => {
+    picked[key] = target.value;
+    grid.filter((r) => (!picked.field || r.field === picked.field) && (!picked.model || r.model === picked.model)
+      && (!picked.status || r[picked.status] > 0));
+    info.textContent = grid.count ? `${count(grid.count)} of ${count(rows.length)} coverage rows shown.` : "No coverage rows match these filters.";
+  };
+  const options = (key) => [["", "Any"], ...[...new Set(rows.map((r) => r[key]))].sort().map((value) => [value, value])];
+  grid.add(rows);
+  return h("section", section, heading,
+    h("div", { class: "controls" },
+      field("Status", { options: [["", "Any"], ["waiting", "Has waiting"], ["failed", "Has failures"]], on: { change: change("status") } }),
+      field("Field", { options: options("field"), on: { change: change("field") } }),
+      field("Model", { options: options("model"), on: { change: change("model") } })),
+    info, grid.node);
 }
 
 function choices(data, run, changed) {
@@ -36,14 +75,16 @@ function choices(data, run, changed) {
 }
 
 function summary(data, run, filters) {
-  const { enabled, speech, allowed, preview, editable } = data;
+  const { enabled, speech, allowed, preview, editable, daily, spent, dollars, left, price } = data;
+  const cost = (tokens) => money(tokens * price / 1e6);
   return h("section", { class: "card" }, h("h2", {}, `Search by meaning is ${enabled ? "on" : "off"}`),
-    h("p", {}, `${data.model} · ${data.dimensions} dimensions · $${data.price} per million tokens`),
+    h("p", {}, `${data.model} · ${count(data.dimensions)} dimensions · ${money(price)} per million tokens`),
     h("p", {}, `Indexing sends plain sentences from checked messages${speech ? " and eligible call transcripts" : ""} from ${allowed.join(", ") || "no types"}. Text can include numbers, names, addresses and health details.`),
     note("Encrypted and protected items, position reports, recordings and metadata stay here. The sender checks for test pages, coordinates, links and email addresses."),
     note("When enabled, Search in Meaning mode sends new query words to the configured server. Filters stay here."),
-    h("h3", {}, data.loading ? "Estimate pending" : `Next batch: ${preview.count} distinct passages`),
-    h("p", { class: "quiet" }, estimate(preview, data)),
+    h("h3", {}, data.loading ? "Estimate pending" : `Next batch: ${count(preview.count)} distinct passages`),
+    h("p", { class: "quiet" }, `${money(dollars)} spent or reserved in total · ${money(left)} left. Today (UTC) ${cost(spent)} of ${cost(daily)} used (${count(spent)} of ${count(daily)} tokens).`,
+      preview.tokens ? ` Estimated cost for ${count(preview.tokens)} ${preview.tokens === 1 ? "token" : "tokens"} is ${cost(preview.tokens)}.` : ""),
     preview.too_long && note("Some passages are too long for the daily token limit. They will stay unindexed unless you raise it."),
     h("div", { class: "acts" }, button("Send batch for indexing", () => run("index", { quote: preview.quote }), { cls: "main", disabled: !enabled || !editable || !data.configured || !preview.count }),
       anchor("Back to search", link("search", { filters }))));
@@ -54,18 +95,18 @@ function vectorIndex(replica) {
   return h("section", { class: "card scroll" }, h("h2", {}, "Shared vector index"),
     h("p", {}, "Indexing and typed queries share one budget with the listener."),
     documents && h("div", {},
-      h("p", {}, `${matched} matched vectors · ${orphaned} orphaned (no current document hash)`),
-      replica.vectors_sampled && note(`Vector counts cover the first ${(matched + orphaned).toLocaleString()} vectors by hash, not the whole index.`),
+      h("p", {}, `${count(matched)} matched vectors · ${count(orphaned)} orphaned (no current document hash)`),
+      replica.vectors_sampled && note(`Vector counts cover the first ${count(matched + orphaned)} vectors by hash, not the whole index.`),
       orphaned > (matched + orphaned) / 10 && note("More than 10% of the checked vectors have no matching document and may be stale."),
       h("p", { class: "quiet" }, "An unmatched vector can also be a cached query or an indexed passage whose text differs from the full document."),
       h("table", { "aria-label": "Document hash coverage" },
         h("thead", {}, h("tr", {}, ["Document kind", "With a matching vector", "Checked", "Coverage"].map((title) => h("th", { scope: "col" }, title)))),
         h("tbody", {}, Object.entries(documents).map(([kind, row]) => h("tr", {},
           h("th", { scope: "row" }, kind === "message" ? "Message" : "Transcript"),
-          h("td", {}, row.matched), h("td", {}, row.possible), h("td", {}, row.percent == null ? "Not applicable" : `${row.percent}%`))))),
+          h("td", {}, count(row.matched)), h("td", {}, count(row.possible)), h("td", {}, row.percent == null ? "Not applicable" : `${count(row.percent)}%`))))),
       h("p", { class: "quiet" }, `${replica.documents_sampled ? "Only the first documents by hash were checked. " : ""}A match is to any stored model, not necessarily the one used for meaning search.`)),
-    replica.as_of && h("small", { class: "quiet" }, replica.as_of === "pending" ? "Waiting for the viewer worker." : `Stored totals counted ${new Date(replica.as_of).toISOString()}.`),
-    replica.models.map((model) => h("p", {}, `${model.name} (${model.dimensions} dimensions): ${model.texts ?? "Pending"} stored vectors`)));
+    replica.as_of && h("small", { class: "quiet" }, replica.as_of === "pending" ? "Waiting for the viewer worker." : `Stored totals counted ${stamp(replica.as_of)}.`),
+    replica.models.map((model) => h("p", {}, `${model.name} (${count(model.dimensions)} dimensions): ${model.texts == null ? "Pending" : count(model.texts)} stored vectors`)));
 }
 
 function hourly(day, select, signal) {
@@ -89,8 +130,9 @@ function hourly(day, select, signal) {
         h("thead", {}, h("tr", {}, ["Recording hour (UTC)", "Ready", "Unready"].map((label) => h("th", { scope: "col" }, label)))),
         h("tbody", {}, data.rows.map(({ start, end, ready, unready }) => h("tr", {},
           h("th", { scope: "row" }, anchor(`${start.slice(0, 16).replace("T", " ")} UTC`,
-            link("search", { filters: { from: start, to: end, kind: ["message", "call"] } }), { cls: "" })),
-          h("td", {}, ready), h("td", {}, unready))))));
+            link("search", { filters: { from: start, to: end, kind: ["message", "call"] } }), { cls: "" }),
+          zone() !== "UTC" && h("small", { class: "quiet" }, " · ", stamp(start))),
+          h("td", {}, count(ready)), h("td", {}, count(unready)))))));
     } catch (error) {
       if (current()) status.textContent = error.message;
     }
@@ -142,12 +184,12 @@ function render(view, ctx) {
         || data.rows.find((row) => ["Message", "Transcript"].includes(row.field))?.day
         || data.rows[0]?.day || new Date().toISOString().slice(0, 10);
       const waiting = !data.enabled && data.preview.rows.some((row) => row.waiting > 0);
-      content.replaceChildren(...(data.loading ? [note(`Coverage is incomplete. ${data.counted} of ${data.recordings} recordings counted, ${data.failures} failed. Waiting for the viewer worker.`)] : []),
+      content.replaceChildren(...(data.loading ? [note(`Coverage is incomplete. ${count(data.counted)} of ${count(data.recordings)} recordings counted, ${count(data.failures)} failed. Waiting for the viewer worker.`)] : []),
         h("div", { class: "two" }, batch, draft || choices(data, run, changed)),
         ...(waiting ? [note("Meaning indexing is off. Eligible passages are waiting for vectors.")] : []),
         ...(replica ? [vectorIndex(replica)] : []),
         hourly(hourDay, (value) => { hourDay = value; }, ctx.signal),
-        ...(data.as_of ? [h("p", { class: "quiet" }, `Oldest recording count: ${new Date(data.as_of).toISOString()}. Speech changes can take a worker pass to appear.`)] : []),
+        ...(data.as_of ? [h("p", { class: "quiet" }, `Oldest recording count: ${stamp(data.as_of)}. Speech changes can take a worker pass to appear.`)] : []),
         table("Exact and fuzzy search", data.rows, data.loading), table("Meaning search", data.preview.rows, data.loading));
     } catch (error) {
       if (!ctx.signal.aborted) status.replaceChildren(note(error.message));

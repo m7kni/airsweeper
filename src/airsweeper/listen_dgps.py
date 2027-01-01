@@ -1,0 +1,159 @@
+"""Read header metadata from centred IALA marine DGPS MSK.
+
+ITU-R M.823-3 Annex 1 (Figure 1, Table 1, sections 1.3, 1.5 to 1.7, 3.1 and 3.2)
+and IS-GPS-200N Table 20-XIV (linked word parity). Verify the full RTCM
+2.x message but do not expose its payload, station identifier or positions.
+No corrections are applied and no error correction is attempted.
+"""
+
+import math
+from collections.abc import Iterator
+from dataclasses import dataclass
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy.signal import resample_poly
+
+NAME = "listen_dgps"
+VERSION = 1
+MODES = ("dgps",)
+
+_RATE = 1600  # An integral number of samples at each GPS rate.
+_BAUDS = (50, 100, 200)
+_MAX_OFFSET_HZ = 100  # The file bank can leave up to half a tuning bin.
+_TYPES = frozenset({1, 3, 4, 5, 6, 7, 9, 16, 27})
+_PARITY_MASKS = (0xEC7CD2, 0x763E69, 0xBB1F34, 0x5D8F9A, 0xAEC7CD, 0x2DEA27)
+
+
+@dataclass(frozen=True)
+class _Frame:
+    start: int
+    stop: int
+    station: int
+    kind: int
+    words: int
+    z_count: int
+    sequence: int
+    health: int
+
+    def follows(self, previous: _Frame) -> bool:
+        return self.station == previous.station and self.sequence == (previous.sequence + 1) % 8
+
+    def fields(self, baud: int) -> dict:
+        return {
+            "type": "dgps",
+            "symbol_rate": baud,
+            "message_type": self.kind,
+            "data_words": self.words,
+            "z_count": self.z_count,
+            "sequence": self.sequence,
+            "station_health": self.health,
+        }
+
+
+def _word(bits, good, start: int) -> int | None:
+    """Recover the 24 data bits using D30*, then check all six parity bits."""
+    if start + 30 > len(bits) or not good[start - 2 : start + 30].all():
+        return None
+    raw = int.from_bytes(np.packbits(bits[start : start + 30]).tobytes(), "big") >> 2
+    p, q = int(bits[start - 2]), int(bits[start - 1])
+    data = (raw >> 6) ^ (0xFFFFFF if q else 0)
+    parity = 0
+    for prior, mask in zip((p, q, p, q, q, p), _PARITY_MASKS, strict=True):
+        parity = (parity << 1) | ((prior + (data & mask).bit_count()) & 1)
+    return data if (raw & 63) == parity else None
+
+
+def _frame(bits, good, start: int) -> _Frame | None:
+    header = _word(bits, good, start)
+    if header is None or header >> 16 != 0x66:
+        return None
+    kind = header >> 10 & 63
+    if kind not in _TYPES:
+        return None
+    second = _word(bits, good, start + 30)
+    if second is None:
+        return None
+    z_count, words = second >> 11, second >> 3 & 31
+    stop = start + 30 * (2 + words)
+    if z_count >= 6000 or stop > len(bits) or (words > 1 if kind == 6 else words == 0):
+        return None
+    for i in range(start + 60, stop, 30):
+        data = _word(bits, good, i)
+        if data is None or (kind == 6 and data not in (0xAAAAAA, 0x555555)):
+            return None
+    return _Frame(start, stop, header & 1023, kind, words, z_count, second >> 8 & 7, second & 7)
+
+
+def _frames(turns) -> Iterator[_Frame]:
+    bits = turns > 0
+    good = abs(abs(turns) - 1) <= 0.45  # Reject flat, ambiguous and badly centred symbols.
+    if len(bits) < 182:
+        return
+    preamble = np.zeros(len(bits) - 7, np.uint8)
+    for i in range(8):
+        preamble = (preamble << 1) | bits[i : i + len(preamble)]
+    # The previous word's final parity bit also inverts the preamble on air.
+    hits = np.flatnonzero(preamble[2:] == np.where(bits[1 : len(preamble) - 1], 0x99, 0x66))
+    ends: dict[int, tuple[_Frame, ...]] = {}
+    emitted: set[int] = set()
+    for hit in hits:
+        start = int(hit) + 2
+        frame = _frame(bits, good, start)
+        if frame is None:
+            continue
+        earlier = ends.get(start, ())
+        chain = (*earlier, frame) if earlier and frame.follows(earlier[-1]) else (frame,)
+        ends[frame.stop] = chain[-2:]
+        if len(chain) == 3:
+            for member in chain:
+                if member.start not in emitted:
+                    emitted.add(member.start)
+                    yield member
+
+
+def read(iq: NDArray[np.complex64], rate: int, mode: str) -> Iterator[tuple[float, str, dict]]:
+    """Yield parity-checked headers only in runs of three adjacent messages.
+
+    Supply isolated, tuned IQ with normal spectral polarity, at least two
+    symbols before the first header and stable timing and frequency over the run.
+    """
+    if mode not in MODES or rate < _RATE or iq.ndim != 1:
+        raise ValueError("expected dgps IQ at 1.6 kHz or more")
+    if len(iq) < rate * 0.91 or not np.isfinite(iq).all():
+        return
+    common = math.gcd(rate, _RATE)
+    x = iq if rate == _RATE else resample_poly(iq, _RATE // common, rate // common)
+    # Sum phase increments over each symbol. A nominal MSK turn is ±pi/2.
+    turns = np.angle(x[1:] * x[:-1].conj())
+    phase = np.r_[0, np.cumsum(turns, dtype=np.float64)] / (np.pi / 2)
+    hits = []
+    for baud in _BAUDS:
+        step = _RATE // baud
+        for lead in range(step):
+            symbols = np.diff(phase[lead::step])
+            # Each turn includes the same carrier error. Use the two tone
+            # populations rather than the mean, which depends on the data.
+            low, high = np.percentile(symbols, [10, 90])
+            centre = (low + high) / 2
+            if abs(centre * baud / 4) > _MAX_OFFSET_HZ or abs(high - low - 2) > 0.7:
+                continue
+            symbols -= centre
+            for frame in _frames(symbols):
+                error = float(np.mean(abs(abs(symbols[frame.start : frame.stop]) - 1)))
+                hits.append((lead + frame.start * step, error, baud, frame))
+    # Different sample phases can read the same word. Keep the best fit
+    # within one symbol, never merging the starts of successive messages.
+    groups: list[tuple[int, float, int, _Frame]] = []
+    edge = 0
+    for hit in sorted(hits, key=lambda h: h[0]):
+        if groups and hit[0] - edge >= _RATE / max(hit[2], groups[0][2]):
+            first, _, baud, frame = min(groups, key=lambda h: h[1])
+            yield first / _RATE, "RTCM word parity", frame.fields(baud)
+            groups.clear()
+        if not groups:
+            edge = hit[0]
+        groups.append(hit)
+    if groups:
+        first, _, baud, frame = min(groups, key=lambda h: h[1])
+        yield first / _RATE, "RTCM word parity", frame.fields(baud)
