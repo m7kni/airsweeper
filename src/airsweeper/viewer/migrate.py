@@ -10,6 +10,7 @@ import hashlib
 import secrets
 import shutil
 from collections.abc import Collection
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -67,7 +68,10 @@ _LOADER_LOCK = 119323301
 _ONLINE = {
     "radio": {
         "0105_last-loaded": "39d7c8bbaa288d0fc49e2dc7ea7f5b84eea86e104ed36911dea4179e95a143c4"
-    }
+    },
+    "derived": {
+        "0108_unknown-shape": "2027b15e52219383da7b8f87d34dde295ca29f81dfdeb3a768fc96b12ef5d531"
+    },
 }
 
 
@@ -390,25 +394,78 @@ async def _start_template(owner: AsyncConnection, reader: str, volume: Path) -> 
     return True
 
 
-async def upgrade(owner: AsyncConnection, settings: Settings, volume: Path) -> bool:
-    """Check every installed ledger under both writer locks before applying reviewed DDL."""
-    await owner.execute("SET LOCAL search_path=pg_catalog")
-    role = await owner.execute("SELECT rolsuper FROM pg_roles WHERE rolname=current_user")
+async def _check_role(conn: AsyncConnection) -> None:
+    await conn.execute("SET LOCAL search_path=pg_catalog")
+    role = await conn.execute("SELECT rolsuper FROM pg_roles WHERE rolname=current_user")
     if await role.fetchone() != (False,):
         raise ValueError("use a non-superuser upgrade role")
-    await owner.execute("SET LOCAL lock_timeout='5min'")
+
+
+async def _upgrade_lock(conn: AsyncConnection) -> int:
+    await _check_role(conn)
+    await conn.execute("SET LOCAL lock_timeout='5min'")
     for key in (_LOADER_LOCK, _LOCK):
-        await owner.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
-    # A misplaced owner file must never change a different database. Advisory
-    # locks are local to one database, even when the server hosts several.
+        await conn.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
+    # Verify the physical database even when a server hosts several copies.
     probe = secrets.randbits(63)
-    await owner.execute("SELECT pg_advisory_xact_lock(%s)", (probe,))
+    await conn.execute("SELECT pg_advisory_xact_lock(%s)", (probe,))
+    return probe
 
-    async def check_target(service: AsyncConnection) -> None:
-        lock = await service.execute("SELECT pg_try_advisory_xact_lock(%s)", (probe,))
-        if service.info.user == owner.info.user or await lock.fetchone() != (False,):
-            raise ValueError("check the upgrade connection")
 
+async def _check_target(writer: AsyncConnection, service: AsyncConnection, probe: int) -> None:
+    lock = await service.execute("SELECT pg_catalog.pg_try_advisory_xact_lock(%s)", (probe,))
+    if service.info.user == writer.info.user or await lock.fetchone() != (False,):
+        raise ValueError("check the upgrade connection")
+
+
+type _StartupScript = tuple[str, str, str, bytes]
+
+
+async def _pending_startup(
+    reader: AsyncConnection, *, editing: bool
+) -> tuple[list[_StartupScript], list[_StartupScript]]:
+    await reader.execute("SET LOCAL search_path=pg_catalog")
+    await reader.execute("SET LOCAL lock_timeout='10s'")
+    loader: list[_StartupScript] = []
+    viewer: list[_StartupScript] = []
+    installed = set()
+    for group, schema in _ALL.items():
+        namespace = await reader.execute("SELECT to_regnamespace(%s)", (schema,))
+        if await namespace.fetchone() == (None,):
+            if group == "radio" or (group in SCHEMAS and editing):
+                raise ValueError("prepare the database first")
+            continue
+        installed.add(schema)
+        scripts = await asyncio.to_thread(_scripts, group)
+        expected = _checksums(scripts)
+        done = dict(await (await reader.execute(_history(schema))).fetchall())
+        _validate_history(schema, expected, done)
+        pending = viewer if group in SCHEMAS else loader
+        for name, checksum in expected.items():
+            if name not in done:
+                if _ONLINE.get(group, {}).get(name) != checksum:
+                    raise ManualUpgradeRequired("manual upgrade required")
+                pending.append((schema, name, checksum, scripts[name]))
+    await _verify_radio(reader)
+    await _verify_viewer(reader, installed)
+    return loader, viewer
+
+
+async def _apply_startup(
+    conn: AsyncConnection, pending: list[_StartupScript], volume: Path
+) -> None:
+    if pending:
+        await _check_space(volume)
+    # Run exactly the checked, schema-qualified bytes with only pg_catalog on the path.
+    await conn.execute("SET LOCAL lock_timeout='10s'")
+    for schema, name, checksum, body in pending:
+        await conn.execute(body, prepare=False)
+        await conn.execute(_insert(schema), (name, checksum))
+
+
+async def upgrade(owner: AsyncConnection, settings: Settings, volume: Path) -> bool:
+    """Check every ledger and upgrade each writer's own schemas before serving."""
+    probe = await _upgrade_lock(owner)
     state = await owner.execute("""SELECT to_regnamespace('radio') IS NOT NULL,
         to_regclass('radio.migration') IS NULL, to_regnamespace('control') IS NULL
         AND to_regnamespace('viewer') IS NULL AND to_regnamespace('viewer_derived') IS NULL""")
@@ -419,46 +476,46 @@ async def upgrade(owner: AsyncConnection, settings: Settings, volume: Path) -> b
         if not standalone or settings.edit_dsn:
             raise UntrackedCopy
         async with await AsyncConnection.connect(settings.read_dsn, connect_timeout=5) as reader:
-            await check_target(reader)
+            await _check_target(owner, reader, probe)
             return await _start_template(owner, reader.info.user, volume)
-    if settings.edit_dsn:
-        async with await AsyncConnection.connect(settings.edit_dsn, connect_timeout=5) as editor:
-            await check_target(editor)
+    async with AsyncExitStack() as connections:
+        reader = await connections.enter_async_context(
+            await AsyncConnection.connect(settings.read_dsn, connect_timeout=5)
+        )
+        await _check_target(owner, reader, probe)
+        loader, viewer = await _pending_startup(reader, editing=bool(settings.edit_dsn))
+        await reader.rollback()  # Release read locks before either writer runs DDL.
+        editor = None
+        if settings.edit_dsn:
+            editor = await connections.enter_async_context(
+                await AsyncConnection.connect(settings.edit_dsn, connect_timeout=5)
+            )
+            await _check_target(owner, editor, probe)
+            if viewer:
+                await _check_role(editor)
             await editor.execute("SET LOCAL lock_timeout='10s'")
             await _verify_viewer(editor, SCHEMAS.values())
-    async with await AsyncConnection.connect(settings.read_dsn, connect_timeout=5) as reader:
-        await check_target(reader)
-        await reader.execute("SET LOCAL lock_timeout='10s'")
-        pending = []
-        installed = set()
-        for group, schema in _ALL.items():
-            namespace = await reader.execute("SELECT to_regnamespace(%s)", (schema,))
-            if await namespace.fetchone() == (None,):
-                if group == "radio" or (group in SCHEMAS and settings.edit_dsn):
-                    raise ValueError("prepare the database first")
-                continue
-            installed.add(schema)
-            scripts = await asyncio.to_thread(_scripts, group)
-            expected = _checksums(scripts)
-            done = dict(await (await reader.execute(_history(schema))).fetchall())
-            _validate_history(schema, expected, done)
-            for name, checksum in expected.items():
-                if name not in done:
-                    if _ONLINE.get(group, {}).get(name) != checksum:
-                        raise ManualUpgradeRequired("manual upgrade required")
-                    pending.append((schema, name, checksum, scripts[name]))
-        await _verify_radio(reader)
-        await _verify_viewer(reader, installed)
-    if pending:
-        await _check_space(volume)
-    # Execute exactly the checked bytes, without bootstrapping or repairing tables.
-    await owner.execute("SET LOCAL lock_timeout='10s'")
-    for schema, name, checksum, body in pending:
-        await owner.execute(body, prepare=False)
-        await owner.execute(_insert(schema), (name, checksum))
-    if await (await owner.execute(_LAST_LOADED)).fetchone() != (True,):
-        raise ValueError(_QUEUE_CONFLICT)
-    return bool(pending)
+            await editor.rollback()
+        elif viewer:
+            raise ManualUpgradeRequired("manual upgrade required")
+        await _apply_startup(owner, loader, volume)
+        if await (await owner.execute(_LAST_LOADED)).fetchone() != (True,):
+            raise ValueError(_QUEUE_CONFLICT)
+        if not viewer:
+            return bool(loader)
+
+        # The next writer owns different tables. Release the first transaction,
+        # then check again under both locks: a concurrent start may have finished.
+        assert editor is not None
+        await owner.commit()
+        probe = await _upgrade_lock(editor)
+        await _check_target(editor, reader, probe)
+        still_loader, viewer = await _pending_startup(reader, editing=True)
+        await reader.rollback()
+        if still_loader:
+            raise ManualUpgradeRequired("manual upgrade required")
+        await _apply_startup(editor, viewer, volume)
+        return bool(loader or viewer)
 
 
 def require_call_layout(conn: Connection) -> None:

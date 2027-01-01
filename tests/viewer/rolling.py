@@ -55,11 +55,24 @@ def _history(pg) -> list:
         UNION ALL SELECT 'derived',* FROM viewer_derived.migration ORDER BY 1,2""").fetchall()
 
 
-def _interrupt_each(pg, settings: Settings, before: list, source: Path, folder: Path) -> int:
+def _old_phase(before: list, after: list) -> str:
+    added = set(after) - set(before)
+    if not added:
+        return "old"
+    return (
+        "incompatible"
+        if any(row[0] in ("radio", "control") for row in added)
+        else "incompatible-viewer"
+    )
+
+
+def _interrupt_each(
+    pg, settings: Settings, before: list, source: Path, folder: Path
+) -> tuple[int, list[str]]:
     # Sequence advances survive rollback. On attempt N, interrupt after ledger
     # insert N. An unrelated startup failure must not count as an interruption.
     pg.execute(f"""CREATE SEQUENCE public.countdown INCREMENT -1 MINVALUE 1 MAXVALUE 1000;
-        GRANT USAGE ON SEQUENCE public.countdown TO {servers.READER};
+        GRANT USAGE ON SEQUENCE public.countdown TO {servers.READER}, example_edit;
         CREATE FUNCTION public.interrupt() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
             IF nextval('public.countdown') = 1 THEN
@@ -72,22 +85,40 @@ def _interrupt_each(pg, settings: Settings, before: list, source: Path, folder: 
             sql.SQL("""CREATE TRIGGER interrupt AFTER INSERT ON {}.migration
             FOR EACH ROW EXECUTE FUNCTION public.interrupt()""").format(sql.Identifier(schema))
         )
+    expected = []
+    previous = before
     for attempt in range(1, 1001):
-        pg.execute("SELECT setval('public.countdown', %s, false)", (attempt,))
+        # A failed editor can leave earlier loader migrations committed. Don't
+        # count them again when targeting the next ledger insert.
+        offset = attempt - (len(previous) - len(before))
+        pg.execute("SELECT setval('public.countdown', %s, false)", (offset,))
         with TestClient(create_app(settings), "http://localhost") as client:
             result = _settled(client)
             if result == "ready":
-                return attempt - 1
+                return attempt - 1, expected
             assert result == "upgrade_failed"
             assert pg.execute("SELECT last_value,is_called FROM public.countdown").fetchone() == (
                 1,
                 True,
             )
-            assert _history(pg) == before
+            after = _history(pg)
+            added = set(after) - set(previous)
+            assert set(previous) <= set(after)
+            # A newly committed loader phase is only possible when the interruption
+            # was in the editor phase, which must have rolled back every change.
+            assert len(added) < offset
+            assert all(schema in ("radio", "control") for schema, *_ in added)
+            if not added:
+                assert after == previous
             assert client.get("/healthz").status_code == 200
-        # The same old code must still be able to serve, edit and load.
-        _service(folder, source, f"retry{attempt}")
-        assert _history(pg) == before
+            assert client.get("/api/v1/changes").status_code == 503
+        phase = _old_phase(before, after)
+        if phase == "old":
+            phase = f"retry{attempt}"
+            expected.append(phase)
+        _service(folder, source, phase)
+        assert _history(pg) == after
+        previous = after
     pytest.fail("upgrade did not converge")
 
 
@@ -186,8 +217,11 @@ def test_rolling_start(postgres, tmp_path: Path, baseline: str) -> None:
     upgrade = tmp_path / "upgrade.toml"
     upgrade.write_text(config.read_text() + "upgrade_dsn_file='loader.dsn'\nupgrade_volume='.'\n")
     settings = resolve(load(upgrade).viewer, tmp_path)
-    interrupted = _interrupt_each(pg, settings, before, source, tmp_path)
-    expected = [("install",)] + [(f"retry{i}",) for i in range(1, interrupted + 1)]
+    shape = "viewer_derived.unknown_signal"
+    filenode = f"SELECT pg_relation_filenode('{shape}')"
+    heap = pg.execute(filenode).fetchone()
+    interrupted, retries = _interrupt_each(pg, settings, before, source, tmp_path)
+    expected = [("install",), *((retry,) for retry in retries)]
     with TestClient(create_app(settings), "http://localhost") as client:
         assert _settled(client) == "ready"
         assert client.get("/").status_code == 200
@@ -200,7 +234,9 @@ def test_rolling_start(postgres, tmp_path: Path, baseline: str) -> None:
         if baseline == "before-last-load":
             assert after != before
             assert pg.execute("SELECT last_loaded FROM radio.harvest_job").fetchall() == []
-        _service(tmp_path, source, "old" if after == before else "incompatible")
+        assert pg.execute(filenode).fetchone() == heap
+        assert pg.execute(f"SELECT occupied_hz,line_hz FROM {shape}").fetchall() == []
+        _service(tmp_path, source, _old_phase(before, after))
         if after != before:
             assert pg.execute("SELECT count(*) FROM viewer.change_set").fetchone() == (
                 len(expected),

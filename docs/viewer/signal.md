@@ -24,6 +24,10 @@ For an existing harvest, run `python -m airsweeper.harvest.cluster NODE.json ind
 
 Clear signals and faint energy run newest first. Filters apply to a bounded page. Follow `after` even for an empty page until it is null.
 
+Occupied width (`occupied_hz`) measures energy within the channel. It is not the channel width. Spectral line spacing (`line_hz`) measures the separation between lines; it does not identify a signal. Both take a value in Hz or an inclusive range, including a single bound such as `100..` or `..500`. Faint energy also accepts `levels` (a number or range) and `has_periodicity=1` or `0` (measured periodicity present or absent). Its `detail` contains only recognised periodicity and unverified fragment facts, not the full loader record.
+
+Existing indexed clear signals gain these fields when their recording next refreshes. The upgrade does not rewrite the existing index or queue a backfill. To refresh a chosen recording sooner, stop the viewer and its worker, then as the normal viewer edit role mark that recording's `unknown` step stale: set `stamp`, `failed` and `retry` to `NULL` in `viewer_derived.loaded` for that recording UUID and `step='unknown'`. Start the matching viewer and worker together. This keeps saved membership changes and does not change the search copy.
+
 The list leaves out readings that a known signal, a clock or other lines explain. Add `explained=1`, or select **Show explained**, to see them. Each has an `overlap` with a `reason`. When a signal explains the reading, `recording` and `key` identify it, `protocol` gives its type and `offset_hz` says how far the reading lies above it. The last three reasons name no signal, so these four fields are `null`.
 
 | Reason | What it means |

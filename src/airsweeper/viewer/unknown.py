@@ -22,6 +22,8 @@ FEATURES = (
     "symbol_rate",
     "deviation_hz",
     "repeat_seconds",
+    "occupied_hz",
+    "line_hz",
 )
 
 
@@ -81,6 +83,13 @@ def filters(params: Mapping[str, str], args: dict) -> str:
             args[name] = text
             tests.append("lower(modulation)=lower(%(modulation)s)")
         else:
+            if name in ("occupied_hz", "line_hz"):
+                first, sep, last = text.partition("..")
+                if sep and bool(first.strip()) != bool(last.strip()):
+                    args[name], _ = bounds(first.strip() or last.strip())
+                    op = ">=" if first.strip() else "<="
+                    tests.append(f"{name} {op} %({name})s")
+                    continue
             args[name], args[name + "_max"] = bounds(text)
             tests.append(f"{name} BETWEEN %({name})s AND %({name}_max)s")
     return " AND ".join(tests) or "true"
