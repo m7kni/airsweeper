@@ -35,8 +35,6 @@ def _calls(page: Page, viewer: Viewer, keyboard_only: bool, key: dict[str, str])
     sort = page.get_by_role("combobox", name="Sort by")
     expect(sort, "Conversation sort is not exposed").to_be_visible()
     three, first = (key[f"ex-lamp-{part}.mp3"] for part in ("three", "one"))
-    night = card(page, key["ex-night-early.mp3"])
-    assert night.evaluate("row => row === row.parentElement.firstElementChild")
     orders = (
         ("most_calls",)
         if keyboard_only
@@ -53,8 +51,10 @@ def _calls(page: Page, viewer: Viewer, keyboard_only: bool, key: dict[str, str])
         assert response.value.ok
         expect(page).to_have_url(re.compile(rf"[?&]sort={order}(?:&|$)"))
         settled(page)
+        expected = [row["key"] for row in response.value.json()["items"]]
+        expect(page.locator("#view .rows .conv")).to_have_count(len(expected))
+        assert expected and shown(page) == expected
         if order == "most_calls":
-            expect(card(page, three)).to_be_visible()
             assert card(page, three).evaluate("row => row === row.parentElement.firstElementChild")
     page.reload()
     expect(sort).to_have_value("most_calls")
