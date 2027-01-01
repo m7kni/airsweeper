@@ -143,8 +143,8 @@ def _cli_database(tmp_path, iq, mode):
 @pytest.mark.parametrize(
     "mode,version,prior",
     [
-        pytest.param("tetra-bsch", "11", None, id="tetra-bsch-11-from-unversioned"),
-        pytest.param("tetra-bsch", "11", 10, id="tetra-bsch-11-from-v10"),
+        pytest.param("tetra-bsch", "12", None, id="tetra-bsch-12-from-unversioned"),
+        pytest.param("tetra-bsch", "12", 10, id="tetra-bsch-12-from-v10"),
         pytest.param("fusion-data", "3", None, id="fusion-data-3-from-unversioned"),
         pytest.param("aprs", "6", None, id="aprs-6-from-unversioned"),
         pytest.param("aprs", "6", 4, id="aprs-6-from-v4"),

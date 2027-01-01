@@ -172,7 +172,10 @@ def test_network_broadcast():
     assert found[0]["neighbours"][0]["carrier"] == 123
     assert found[0]["neighbours"][0]["location_area"] == 1234
     assert found[0]["frame_bits"] == size * 8
-    assert not _downlink(bits[:4] + "01" + bits[6:], 268)
+    encrypted = _downlink(bits[:4] + "01" + bits[6:], 268)
+    assert encrypted and all(row["type"] == "mac-resource" for row in encrypted)
+    assert all(row["encryption_mode"] == 1 and row["payload_skipped"] is True for row in encrypted)
+    assert all("neighbours" not in row and "frame_hex" not in row for row in encrypted)
     assert not _downlink(bits[:16] + "0" + bits[17:], 268)
 
 
@@ -232,10 +235,18 @@ def test_broadcast_sds():
     assert addressed["type"] == "sds" and addressed["text"] == "OK"
     assert addressed["destination"] == (1 << 24) - 2
     assert "broadcast_address" not in addressed
-    assert not read(text, private=True, cipher=True)
+    addressed_cipher = read(text, private=True, cipher=True)[0]
+    assert addressed_cipher["type"] == "mac-resource"
+    assert addressed_cipher["destination"] == (1 << 24) - 2
+    assert addressed_cipher["encrypted"] is True and addressed_cipher["payload_skipped"] is True
+    assert "text" not in addressed_cipher and "frame_hex" not in addressed_cipher
     unknown = sds + "11" + f"{16:011b}" + "11111111000000000"
     assert not read(unknown, private=True)
-    assert not read(text, cipher=True)
+    cipher_header = read(text, cipher=True)[0]
+    assert cipher_header["type"] == "mac-resource"
+    assert cipher_header["broadcast_address"] == (1 << 24) - 1
+    assert cipher_header["encrypted"] is True and cipher_header["payload_skipped"] is True
+    assert "text" not in cipher_header and "frame_hex" not in cipher_header
     protected = read(sds + "11" + f"{16:011b}" + "10001000111111110")[0]
     assert protected["encrypted"] and "frame_hex" not in protected and "data_hex" not in protected
     assert not read(sds + "11" + "1" * 11)
@@ -364,8 +375,14 @@ def test_addressed_calls_and_location():
         fields = receive(body)[0]
         assert fields["type"] == kind and fields["destination"] == 42
         assert fields["call_id"] == 17 and fields["transmission_grant"] == 1
-    assert not receive(grant[:-3] + "100")
-    assert not receive(setup[:28] + "1" + setup[29:])
+    encrypted_grant = receive(grant[:-3] + "100")[0]
+    assert encrypted_grant["type"] == "d-tx-granted"
+    assert encrypted_grant["call_id"] == 17 and encrypted_grant["encryption_control"] is True
+    encrypted_setup = receive(setup[:28] + "1" + setup[29:])[0]
+    assert encrypted_setup["type"] == "d-setup" and encrypted_setup["basic_service"] == 20
+    assert encrypted_setup["call_id"] == 17
+    assert not receive(grant[:-2] + "1" + grant[-1])
+    assert not receive(setup[:27])
 
     # TS 100 392-18-1 table 6.1: one quantisation step either side of zero.
     lip = "00001010" + "0000" + "1" * 25 + f"{1:024b}" + "0" * 23

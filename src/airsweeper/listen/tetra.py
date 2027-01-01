@@ -1,6 +1,7 @@
-"""Clear TETRA downlink signalling, ETSI EN 300 392-2 V3.8.1 clauses 14.7.1, 16.9.2,
+"""Clear TETRA downlink signalling, ETSI EN 300 392-2 V3.8.1 clauses 14.7.1, 16.9.2, 29.4,
 tables 9.9, 14.13 to 14.18, 16.11, 18.17, 21.55 and 21.76 (cross-checked against
-MidnightBlueLabs/tetra-bluestation). Short location reports follow ETSI TS 100 392-18-1 table 6.1.
+MidnightBlueLabs/tetra-bluestation and ftl/tetra-pei). Location reports follow ETSI TS 100
+392-18-1 clauses 6.2.1 and 6.2.2.
 """
 
 from collections.abc import Iterator
@@ -16,7 +17,7 @@ from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.recordings import Cut
 from airsweeper.listen_dmr_data import lip_motion
 
-VERSION = 11
+VERSION = 12
 
 _ALL_STATIONS = (1 << 24) - 1
 
@@ -336,17 +337,23 @@ def _remove(take, info):
 
 
 def _call(take, info, kind):
-    info.update(type="d-setup" if kind == 7 else "d-tx-granted", call_id=take(14))
+    info.update(
+        type="d-setup" if kind == 7 else "d-tx-granted",
+        call_id=take(14),
+        certainty="decoded",
+    )
     if kind == 7:
         info.update(call_timeout=take(4), hook=take(1), duplex=take(1), basic_service=take(8))
-        if info["basic_service"] & 16:  # encryption flag, table 14.35
-            return False
+        # Table 14.35 encryption flag: retain the clear set-up header and its call ID.
         info["communication_type"] = (info["basic_service"] >> 2) & 3
     info.update(transmission_grant=take(2), request_permission=take(1))
     if kind == 7:
         info["priority"] = take(4)
-    elif take(1) or take(1):  # encryption control or reserved bit
-        return False
+    else:
+        # Table 14.18: the encryption control and reserved bits are clear header fields.
+        info["encryption_control"] = bool(take(1))
+        if take(1):
+            return False
     info["optional_elements"] = bool(take(1))
     return True
 
@@ -381,7 +388,7 @@ def _public_resource(info):
 def _public_call(take, info, kind):
     if not _public_resource(info):
         return False
-    take(14)  # Call identifier is not reported or correlated.
+    info["call_id"] = take(14)
     if kind == 5:
         info["reset_call_timeout"] = bool(take(1))
         if take(1):  # Polling is for acknowledged group calls, not all stations.
@@ -392,7 +399,7 @@ def _public_call(take, info, kind):
         info["request_permission"] = take(1)
     if take(1):  # Optional section can include addresses or non-public data.
         return False
-    info.update(type=_PUBLIC_CALLS[kind], _summary_only=True)
+    info.update(type=_PUBLIC_CALLS[kind], _exact_pdu=True)
     return True
 
 
@@ -492,6 +499,7 @@ def _mm_address_option(take, info: dict) -> bool:
 
 def _mm(take, info: dict) -> bool:
     """Clear Mobility Management PDUs, EN 300 392-2 clause 16.9.2."""
+    info["certainty"] = "decoded"
     kind = take(4)
     info["mm_pdu"] = kind
     # Only the listed location and group procedures are supported.
@@ -524,25 +532,30 @@ def _mm(take, info: dict) -> bool:
         return True
     if kind == 6:  # D-LOCATION UPDATE COMMAND (table 16.12)
         group_report = bool(take(1))
-        if take(1):  # cipher_control == 1 -> ciphering on, reject.
-            return False
+        cipher_control = bool(take(1))
         info.update(
             type="d-location-update-command",
             group_identity_report=group_report,
-            optional_elements=bool(take(1)),
+            cipher_control=cipher_control,
         )
+        if cipher_control:
+            # Ciphering parameters are clear, fixed-width header data (EN 300 392-7).
+            info["ciphering_parameters"] = take(10)
+        info["optional_elements"] = bool(take(1))
         return _mm_address_option(take, info)
     if kind == 7:  # D-LOCATION UPDATE REJECT (table 16.13)
         upd_type = take(3)
         cause = take(5)
-        if take(1):  # cipher_control == 1 -> ciphering on, reject.
-            return False
+        cipher_control = bool(take(1))
         info.update(
             type="d-location-update-reject",
             location_update_type=upd_type,
             reject_cause=cause,
-            optional_elements=bool(take(1)),
+            cipher_control=cipher_control,
         )
+        if cipher_control:
+            info["ciphering_parameters"] = take(10)
+        info["optional_elements"] = bool(take(1))
         return _mm_address_option(take, info)
     if kind == 9:  # D-LOCATION UPDATE PROCEEDING (table 16.14)
         ssi = take(24)
@@ -590,10 +603,7 @@ def _cmce_options(take, info: dict, *specific: tuple[str, int]) -> bool:
             continue
         if not width:  # Unsupported Type 2 element (or conditional layout).
             return False
-        value = take(width)
-        if name == "basic_service" and value & 16:  # EN 300 392-2 table 14.35
-            return False
-        info[name] = value
+        info[name] = take(width)
     return not take(1)  # No Type 3/4 elements.
 
 
@@ -670,8 +680,10 @@ def _cmce_call_control(take, info: dict, kind: int) -> bool:
             type="d-tx-interrupt",
             transmission_grant=take(2),
             request_permission=take(1),
+            encryption_control=bool(take(1)),
+            reserved=bool(take(1)),
         )
-        if take(1) or take(1):  # encryption_control or reserved bit
+        if info["reserved"]:
             return False
         info["optional_elements"] = bool(take(1))
         return not info["optional_elements"]  # Transmitting party options are not covered.
@@ -713,18 +725,99 @@ def _gsm_text(data):
     return None if escaped else "".join(text)
 
 
+_FORWARD_ADDRESS_TYPES = {
+    0: "sna",
+    1: "ssi",
+    2: "tsi",
+    3: "external-subscriber-number",
+    7: "none",
+}
+
+
+def _store_forward(data, start):
+    """Tables 29.14, 29.18 and 29.25: optional validity and forward address."""
+    if start >= len(data):
+        return None, start
+    header = data[start]
+    control = {
+        "validity_period": header >> 3,
+        "forward_address_type": _FORWARD_ADDRESS_TYPES.get(header & 7),
+    }
+    if control["forward_address_type"] is None:
+        return None, start
+    at = start + 1
+    kind = header & 7
+    if kind == 0:
+        if at + 1 > len(data):
+            return None, at
+        control["forward_address_sna"] = data[at]
+        at += 1
+    elif kind == 1:
+        if at + 3 > len(data):
+            return None, at
+        control["forward_address_ssi"] = int.from_bytes(data[at : at + 3], "big")
+        at += 3
+    elif kind == 2:
+        if at + 6 > len(data):
+            return None, at
+        control["forward_address_ssi"] = int.from_bytes(data[at : at + 3], "big")
+        control["forward_address_extension"] = int.from_bytes(data[at + 3 : at + 6], "big")
+        at += 6
+    elif kind == 3:
+        if at + 1 > len(data):
+            return None, at
+        digits = data[at]
+        at += 1
+        if not 1 <= digits <= 24:
+            return None, at
+        octets = (digits + 1) // 2
+        if at + octets > len(data):
+            return None, at
+        number = []
+        for i in range(octets):
+            high, low = data[at + i] >> 4, data[at + i] & 15
+            # Table 14.59: 0-9, *, # and +; 13-15 are reserved.
+            high_digit = "0123456789*#+"[high] if high < 13 else None
+            low_digit = "0123456789*#+"[low] if low < 13 else None
+            if high_digit is None or low_digit is None:
+                return None, at
+            number.append(high_digit)
+            if len(number) < digits:
+                number.append(low_digit)
+            elif low_digit != "0":
+                return None, at
+        at += octets
+        control["forward_subscriber_number"] = "".join(number)
+    return control, at
+
+
 def _text_sdu(data, protocol):
-    # Tables 29.14, 29.27 to 29.29, 29.40. Only transparent SDS-TRANSFER for
-    # system broadcasts: no delivery report request, forwarding or TL reports.
+    # Tables 29.14, 29.27 to 29.29 and 29.40. Protocol 130 carries SDS-TL.
+    result = {}
     if protocol == 130:
-        if len(data) < 4 or data[1] & 0xFD:
-            return None
-        coding = data[3] & 127
-        start = 4
-        if data[3] & 128:
-            if len(data) < 7:
+        if len(data) < 4 or data[1] >> 4:
+            return None  # Only SDS-TRANSFER carries a text SDU.
+        header = data[1]
+        result = {
+            "message_reference": data[2],
+            "delivery_report_request": (header >> 2) & 3,
+            "short_form_report": not bool(header & 0x02),
+        }
+        start = 3
+        if header & 0x01:
+            control, start = _store_forward(data, start)
+            if control is None:
                 return None
-            stamp = int.from_bytes(data[4:7], "big")
+            result["store_forward_control"] = control
+        if start >= len(data):
+            return None
+        coding = data[start] & 127
+        stamp_used = bool(data[start] & 128)
+        start += 1
+        if stamp_used:
+            if start + 3 > len(data):
+                return None
+            stamp = int.from_bytes(data[start : start + 3], "big")
             if (
                 stamp & 0x300000
                 or not 1 <= ((stamp >> 16) & 15) <= 12
@@ -733,7 +826,8 @@ def _text_sdu(data, protocol):
                 or (stamp & 63) >= 60
             ):
                 return None
-            start = 7
+            result["timestamp"] = stamp
+            start += 3
     else:
         if len(data) < 2 or data[1] & 128:
             return None
@@ -752,34 +846,272 @@ def _text_sdu(data, protocol):
             return None
     else:
         return None
-    return None if text is None else (coding, text)
+    if text is None:
+        return None
+    result.update(text_coding=coding, text=text)
+    return result
 
 
-def _location(data, size, info):
-    # The short report has 76 bits after the eight-bit protocol identifier.
-    if size != 84 or data[1] >> 6:
+def _signed(bits, start, width):
+    value = int(fourfsk.number(bits[start : start + width]))
+    return value - (int(bits[start]) << width)
+
+
+_ALTITUDE_ACCURACY_M = (1, 2, 5, 15, 50, 150, 300)
+
+
+def _long_location(bits, size, info):
+    """Long Location Report, ETSI TS 100 392-18-1 clause 6.2.2 and table 6.2."""
+    at = 10
+
+    def take(width):
+        nonlocal at
+        if width < 0 or at + width > size:
+            raise ValueError
+        value = int(fourfsk.number(bits[at : at + width]))
+        at += width
+        return value
+
+    def signed(width):
+        raw = take(width)
+        return raw - ((raw >> (width - 1)) << width)
+
+    def angle():
+        return take(8) * 360 / 256
+
+    def horizontal_accuracy():
+        code = take(6)
+        info["horizontal_uncertainty_code"] = code
+        if code < 63:
+            info["accuracy_m"] = round(2 * 1.2 ** (code + 5) - 4, 3)
+
+    def altitude():
+        kind = take(1)
+        code = take(11)
+        info["altitude_type"] = "wgs84" if kind == 0 else "user-defined"
+        info["altitude_code"] = code
+        if not code:
+            return
+        if code <= 1201:
+            meters = -200 + code - 1
+        elif code <= 1926:
+            meters = 1000 + (code - 1201) * 2
+        else:
+            meters = 2450 + (code - 1926) * 75
+        info["altitude_m"] = meters
+
+    def altitude_accuracy():
+        code = take(3)
+        info["altitude_accuracy_code"] = code
+        if code < 7:
+            info["altitude_accuracy_m"] = _ALTITUDE_ACCURACY_M[code]
+
+    def ellipse_axes():
+        info["half_major_axis_code"] = take(6)
+        info["half_minor_axis_code"] = take(6)
+        info["angle_deg"] = angle()
+
+    try:
+        if take(4) != 3:  # Long location report extension.
+            return False
+        time_type = take(2)
+        info["time_type"] = time_type
+        if time_type == 1:
+            info["time_elapsed_code"] = take(2)
+        elif time_type == 2:
+            info["position_time"] = {
+                "day": take(5),
+                "hour": take(5),
+                "minute": take(6),
+                "second": take(6),
+            }
+        elif time_type == 3:
+            return False
+        shape = take(4)
+        info["location_shape"] = shape
+        if shape == 0:
+            positioned = False
+        elif 1 <= shape <= 10:
+            positioned = True
+            info.update(
+                longitude=signed(25) * (360 / 2**25),
+                latitude=signed(24) * (180 / 2**24),
+            )
+            if shape == 2:
+                horizontal_accuracy()
+            elif shape == 3:
+                ellipse_axes()
+                info["confidence_level_code"] = take(3)
+            elif shape == 4:
+                altitude()
+            elif shape == 5:
+                horizontal_accuracy()
+                altitude()
+            elif shape == 6:
+                ellipse_axes()
+                altitude()
+                info["confidence_level_code"] = take(3)
+            elif shape == 7:
+                horizontal_accuracy()
+                altitude()
+                altitude_accuracy()
+            elif shape == 8:
+                ellipse_axes()
+                altitude()
+                altitude_accuracy()
+                info["confidence_level_code"] = take(3)
+            elif shape == 9:
+                info["inner_radius_code"] = take(16)
+                info["outer_radius_code"] = take(16)
+                info["start_angle_deg"] = angle()
+                info["stop_angle_deg"] = angle()
+                info["confidence_level_code"] = take(3)
+            elif shape == 10:
+                error = take(3)
+                info["position_error"] = error
+                if error == 7:
+                    positioned = False
+        else:
+            return False
+        velocity_type = take(3)
+        info["velocity_type"] = velocity_type
+        speed_kmh = None
+        if velocity_type in (1, 2, 3, 4, 5, 6, 7):
+            code = take(7)
+            if code < 127:
+                speed_kmh = float(code) if code < 29 else round(16 * 1.038 ** (code - 13), 1)
+                info["speed_kmh"] = speed_kmh
+                info["measurements"] = [{"name": "speed", "value": speed_kmh, "unit": "km/h"}]
+        if velocity_type in (2, 4, 6, 7):
+            info["horizontal_velocity_uncertainty"] = take(3)
+        if velocity_type in (3, 4, 7):
+            sign = take(1)
+            code = take(7)
+            if code < 127:
+                vertical = float(code) if code < 29 else round(16 * 1.038 ** (code - 13), 1)
+                info["vertical_speed_kmh"] = -vertical if sign else vertical
+        if velocity_type in (4, 7):
+            info["vertical_velocity_uncertainty"] = take(3)
+        if velocity_type in (5, 6, 7):
+            angle_code = take(8)
+            info["direction_of_travel_code"] = angle_code
+            if speed_kmh:
+                info["course_deg"] = angle_code * 360 / 256
+        if velocity_type in (6, 7):
+            info["direction_uncertainty"] = take(3)
+        info["acknowledgement_request"] = bool(take(1))
+        if take(1):
+            info["user_defined_data"] = take(8)
+        else:
+            info["reason_for_sending"] = take(8)
+        type5 = []
+        while at < size:
+            identifier = take(5)
+            length = take(6)
+            if length == 0:
+                extension = take(7)
+                if not extension:
+                    return False
+                length = (extension + 7) * 8
+            if at + length > size:
+                return False
+            raw = bits[at : at + length]
+            at += length
+            value = int(fourfsk.number(raw))
+            item = {"identifier": identifier, "bits": length, "value": value}
+            if length % 8 == 0:
+                item["data_hex"] = np.packbits(raw).tobytes().hex()
+            if identifier == 6 and length == 8:
+                info["location_message_reference"] = value
+            elif identifier == 12 and length == 8:
+                info["result_code"] = value
+            elif identifier == 13 and length == 16:
+                info["sds_type_1"] = value
+            elif identifier == 15 and length == 16:
+                info["status_value"] = value
+            elif identifier == 23 and length == 10:
+                info["backlog_information_available"] = value
+            else:
+                type5.append(item)
+        if type5:
+            info["type5_elements"] = type5
+    except ValueError:
         return False
-    bits = np.unpackbits(np.frombuffer(data, dtype=np.uint8))
-
-    def signed(start, width):
-        value = int(fourfsk.number(bits[start : start + width]))
-        return value - (int(bits[start]) << width)
-
-    error = int(fourfsk.number(bits[61:64]))
-    info.update(
-        longitude=signed(12, 25) * (360 / 2**25),
-        latitude=signed(37, 24) * (180 / 2**24),
-        position_error=error,
-    )
-    if error != 7:
-        info.update(
-            position_format="tetra-lip",
-            **lip_motion(int(fourfsk.number(bits[64:71])), int(fourfsk.number(bits[71:75]))),
-        )
+    if positioned:
+        info["position_format"] = "tetra-lip"
     return True
 
 
-def _cmce(take, info):
+def _location(data, size, info):
+    if size < 10:
+        return False
+    bits = np.unpackbits(np.frombuffer(data, dtype=np.uint8))[:size]
+    pdu_type = int(fourfsk.number(bits[8:10]))
+    if pdu_type == 0:
+        # The short report has 76 bits after the eight-bit protocol identifier.
+        if size != 84:
+            return False
+        error = int(fourfsk.number(bits[61:64]))
+        info.update(
+            longitude=_signed(bits, 12, 25) * (360 / 2**25),
+            latitude=_signed(bits, 37, 24) * (180 / 2**24),
+            position_error=error,
+        )
+        if error != 7:
+            info.update(
+                position_format="tetra-lip",
+                **lip_motion(int(fourfsk.number(bits[64:71])), int(fourfsk.number(bits[71:75]))),
+            )
+        return True
+    if pdu_type == 1:
+        return _long_location(bits, size, info)
+    return False
+
+
+_EXTERNAL_SUBSCRIBER_DIGITS = "0123456789*#+"
+
+
+def _sds_options(take, info, tail_ok=None):
+    """Optional elements for D-SDS-DATA and D-STATUS (EN 300 392-2 tables 14.13, 14.14).
+
+    Both PDUs have no Type 2 elements, so the M-bit follows the O-bit directly.
+    Parse the clear external subscriber number and skip other length-delimited
+    elements. If the optional section is malformed or does not end at the PDU
+    boundary, keep the already decoded clear payload without adding optional
+    fields.
+    """
+    info["optional_elements"] = bool(take(1))
+    if not info["optional_elements"]:
+        return
+    parsed = {}
+    try:
+        more = take(1)
+        while more:
+            identifier = take(4)
+            length = take(11)
+            if not length:
+                return
+            if identifier == 2:  # External subscriber number, table 14.86.
+                if length % 4 or not 4 <= length <= 96:
+                    return
+                digits = []
+                for _ in range(length // 4):
+                    digit = take(4)
+                    if digit >= 13:  # Table 14.59: 13-15 are reserved.
+                        return
+                    digits.append(_EXTERNAL_SUBSCRIBER_DIGITS[digit])
+                parsed["external_subscriber_number"] = "".join(digits)
+            else:
+                take(length)
+            more = take(1)
+    except ValueError:
+        return
+    if tail_ok is None or tail_ok():
+        info.update(parsed)
+
+
+def _cmce(take, info, tail_ok=None):
+    info["certainty"] = "decoded"
     kind = take(5)
     info["cmce_pdu"] = kind
     if kind in (7, 11):
@@ -787,7 +1119,7 @@ def _cmce(take, info):
     if kind in _PUBLIC_CALLS and _public_resource(info):
         return _public_call(take, info, kind)
     if "destination" in info and kind in (0, 1, 2, 3, 4, 5, 6, 9, 10, 12, 13):
-        info.update(_exact_pdu=True, certainty="measured")
+        info["_exact_pdu"] = True
         return _cmce_call_control(take, info, kind)
     if kind not in (8, 15):
         return False
@@ -799,12 +1131,10 @@ def _cmce(take, info):
     prefix = "broadcast-" if "broadcast_address" in info else ""
     if kind == 8:
         info.update(type=prefix + "status", status=take(16))
-    elif not _sds(take, info, prefix, party == 1 and source == _ALL_STATIONS):
+    elif not _sds(take, info, prefix):
         return False
     if not info.get("payload_skipped"):
-        info["optional_elements"] = bool(take(1))
-    if info.get("_summary_only"):
-        return not info["optional_elements"]
+        _sds_options(take, info, tail_ok)
     info.update(calling_party_type=party, source=source)
     if extension is not None:
         info.update(
@@ -824,7 +1154,7 @@ def _cmce(take, info):
     return True
 
 
-def _sds(take, info, prefix, public_sender):
+def _sds(take, info, prefix):
     form = take(2)
     size = take(11) if form == 3 else 16 << form
     if form == 3 and size < 8:
@@ -840,7 +1170,7 @@ def _sds(take, info, prefix, public_sender):
         if protocol in (1, 7, 8, 12, 136, 140):
             info.update(encrypted=protocol in (8, 136), payload_skipped=True)
             return True
-        if "destination" in info and protocol not in (2, 9, 10):
+        if "destination" in info and protocol not in (2, 9, 10, 130):
             # Do not retain unknown addressed application payloads.
             return False
         if protocol == 10 and not _location(data, size, info) and "destination" in info:
@@ -848,23 +1178,16 @@ def _sds(take, info, prefix, public_sender):
         if protocol in (2, 9, 130):
             if size < 16 or size % 8:
                 return False
-            if protocol == 130 or data[1] != 1:
-                # For new variants require the system broadcast form in clause
-                # 29.3.3 and publish only text, not the transport frame.
-                if not public_sender or not _public_resource(info):
-                    return False
-                decoded = _text_sdu(data, protocol)
-                if decoded is None or not decoded[1]:
-                    return False
-                info.update(text_coding=decoded[0], text=decoded[1], _summary_only=True)
-                return True
-            info.update(text_coding=1, text=data[2:].decode("latin-1"))
+            decoded = _text_sdu(data, protocol)
+            if decoded is None or not decoded["text"]:
+                return False
+            info.update(decoded)
     info["data_hex"] = data.hex()
     return True
 
 
-def _network(take, info):
-    # Only clear MAC-RESOURCE with a subscriber identity, not a management address.
+def _network(take, info, tail_ok=None):
+    # Only clear MAC-RESOURCE headers with a subscriber identity, not a management address.
     for key, width in (
         ("fill", 1),
         ("grant_position", 1),
@@ -874,7 +1197,7 @@ def _network(take, info):
         ("address_type", 3),
     ):
         info[key] = take(width)
-    if info["encryption_mode"] or info["address_type"] not in (1, 5, 6):
+    if info["address_type"] not in (1, 5, 6):
         return False
     destination = take(24)
     if destination == _ALL_STATIONS:
@@ -893,7 +1216,20 @@ def _network(take, info):
         info["power_control"] = take(4)
     if take(1):
         info["slot_grant"] = take(8)
-    if take(1):
+    allocation = bool(take(1))
+    if info["encryption_mode"]:
+        # Table 21.55: the MAC header stays clear, while the channel allocation
+        # element and TM-SDU may be encrypted. Keep the clear header, skip ciphertext.
+        info.update(
+            type="mac-resource",
+            encrypted=True,
+            payload_skipped=True,
+            certainty="decoded",
+        )
+        if allocation:
+            info["channel_allocation_encrypted"] = True
+        return True
+    if allocation:
         # Standard (non-augmented) channel allocation, table 21.87.
         info.update(allocation_type=take(2), assigned_slots=take(4), direction=take(2))
         if not info["direction"]:
@@ -908,10 +1244,10 @@ def _network(take, info):
         return False
     discriminator = take(3)
     if discriminator == 1 and "destination" in info:
-        info.update(_exact_pdu=True, certainty="measured")
+        info["_exact_pdu"] = True
         return _mm(take, info)
     if discriminator == 2:
-        return _cmce(take, info)
+        return _cmce(take, info, tail_ok)
     if discriminator != 5 or "broadcast_address" not in info:
         return False
     kind = take(3)
@@ -1049,6 +1385,15 @@ def _broadcast(bits: np.ndarray, cell: dict, pending=None, place=0) -> dict | No
         "parties": cell["parties"].copy(),
         "measurements": [],
     }
+
+    def optional_tail_ok():
+        # The optional section must end at the length boundary or immediately
+        # before the clause 23.4.3 fill marker and trailing zeroes.
+        if info.get("fill"):
+            markers = np.flatnonzero(bits[:limit])
+            return bool(markers.size) and at == int(markers[-1]) and not bits[at + 1 : limit].any()
+        return at == limit
+
     try:
         kind = take(2)
         if kind == 2 and take(2) == 1:
@@ -1069,7 +1414,7 @@ def _broadcast(bits: np.ndarray, cell: dict, pending=None, place=0) -> dict | No
         elif kind == 0:
             if not fragments:
                 limit = 8 * int(fourfsk.number(bits[7:13]))
-            if limit > len(bits) or not _network(take, info):
+            if limit > len(bits) or not _network(take, info, optional_tail_ok):
                 return None
             if fragments:
                 if at != limit or info["optional_elements"]:
@@ -1082,9 +1427,8 @@ def _broadcast(bits: np.ndarray, cell: dict, pending=None, place=0) -> dict | No
     # Other PDUs in this block may be protected. Retain only the parsed PDU.
     if info.get("payload_skipped"):
         return info
-    summary_only = info.pop("_summary_only", False)
     exact_pdu = info.pop("_exact_pdu", False)
-    if (summary_only or exact_pdu) and not fragments:
+    if exact_pdu and not fragments:
         # Clause 23.4.3: the parsed PDU must end at the length boundary or
         # immediately before the one-bit fill marker and trailing zeroes.
         if info["fill"]:
@@ -1092,8 +1436,6 @@ def _broadcast(bits: np.ndarray, cell: dict, pending=None, place=0) -> dict | No
                 return None
         elif at != limit:
             return None
-    if summary_only:
-        return info
     info.update(frame_bits=limit, frame_hex=np.packbits(bits[:limit]).tobytes().hex())
     return info
 
