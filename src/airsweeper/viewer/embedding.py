@@ -176,8 +176,9 @@ async def passages(
         found.add(f"d.event_id=ANY({ids}::bigint[])")
         found.add(f"(e.id,h.digest) IN (SELECT * FROM unnest({ids}::bigint[],{digests}::bytea[]))")
         distinct = "DISTINCT ON (e.id,h.digest)"
+    local = not options.get("price", sender.PRICE)
     raw = f"""SELECT {distinct} e.event_key,e.id,p.name,r.uid,e.fields,r.path,c.mp3,e.freq_hz,e.t,e.t::date AS day,
-        a.text,a.field,h.digest {sender.source(speech, by_recording=recording is not None)} AND {found.where}"""
+        a.text,a.field,h.digest {sender.source(speech, by_recording=recording is not None, local=local)} AND {found.where}"""
     # Counting a recording needs neither the sender's tables nor any tokenizer files.
     sql = (
         raw
@@ -189,7 +190,7 @@ async def passages(
     async with conn.cursor("passages", row_factory=dict_row) as cur:
         await cur.execute(sql.encode(), found.params)
         async for row in cur:
-            if sender.safe(row):
+            if sender.safe(row, local=local):
                 yield row
 
 
@@ -234,6 +235,7 @@ async def ranked(
     live: bool = False,
 ):
     """Page distinct texts and check that each hearing is still eligible."""
+    live = live or not options.get("price", sender.PRICE)
     if live:
         keys = {(row["id"], row["digest"], row["t"]) async for row in passages(conn, options)}
         if not keys:
@@ -270,7 +272,7 @@ async def ranked(
         # The index combines transcripts with model labels. Do not award a
         # word match to a different reading or to a stripped routing prefix.
         speech = options["speech"] and bool(await refresh.existing(conn, "radio.transcript"))
-        check_text = f"""WHERE EXISTS (SELECT {sender.source(speech)}
+        check_text = f"""WHERE EXISTS (SELECT {sender.source(speech, local=not options.get("price", sender.PRICE))}
             AND d.event_id=eligible.event AND h.digest=eligible.digest
             AND regexp_split_to_array(lower(a.text),'[^[:alnum:]]+') @>
                 array_remove(regexp_split_to_array(lower({terms}),'[^[:alnum:]]+'),''))"""
@@ -392,8 +394,64 @@ async def _ranked_page(conn: AsyncConnection, options: dict, found: match.Match,
     return items, partial, None
 
 
+async def _live_summary(conn: AsyncConnection, options: dict, position: tuple | None):
+    """Local endpoints use the same live eligibility as their writer, not the paid projection."""
+    groups: dict[tuple, dict] = {}
+    waiting: dict[bytes, tuple] = {}
+    async for part in passages(conn, options):
+        key = (part["day"], part["field"])
+        row = groups.setdefault(
+            key,
+            {
+                "day": str(part["day"]),
+                "field": part["field"],
+                "model": options["model"],
+                "possible": 0,
+                "ready": 0,
+                "failed": 0,
+                "waiting": 0,
+                "updated": None,
+            },
+        )
+        state = "ready" if part["ready"] else "failed" if part["updated"] else "waiting"
+        row["possible"] += 1
+        row[state] += 1
+        if part["updated"] and (row["updated"] is None or part["updated"] > row["updated"]):
+            row["updated"] = part["updated"]
+        if state == "waiting":
+            candidate = (part["t"], part["id"], part["digest"])
+            previous = waiting.get(part["digest"])
+            if previous is None or candidate[:2] > previous[:2]:
+                waiting[part["digest"]] = candidate
+    rows = sorted(groups.values(), key=lambda row: row["field"])
+    rows.sort(key=lambda row: row["day"], reverse=True)
+    for row in rows:
+        row["updated"] = str(row["updated"]) if row["updated"] is not None else None
+
+    if position is None:
+        latest = await (await conn.execute("SELECT coalesce(max(id),0) FROM event")).fetchone()
+        assert latest
+        marker = latest[0]
+    else:
+        marker = position[0]
+    candidates = [row for row in waiting.values() if row[1] <= marker]
+    if position:
+        _, t, event, digest = position
+        candidates = [
+            row
+            for row in candidates
+            if row[0] < t or (row[0] == t and (row[1], row[2]) > (event, digest))
+        ]
+    candidates.sort(key=lambda row: row[2])
+    candidates.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    following = (marker, *candidates[SCAN - 1]) if len(candidates) > SCAN else None
+    return rows, {digest: event for _, event, digest in candidates[:SCAN]}, following
+
+
 async def summary(conn: AsyncConnection, options: dict, position: tuple | None = None):
     """Use the worker's keys but read vector state live, including sends by the CLI."""
+    if not options.get("price", sender.PRICE):
+        return await _live_summary(conn, options, position)
     fields = ["Message", "Transcript"] if options["speech"] else ["Message"]
     params = (options["model"], options["dimensions"], options["allowed"], fields)
     source = f"""FROM viewer_derived.coverage_passage x {_join("%s", "%s")}
