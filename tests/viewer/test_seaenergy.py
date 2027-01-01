@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 from scipy.signal import resample_poly
 
-from airsweeper import cli, listen_search
+from airsweeper import cli
+from airsweeper.harvest import replica
 from airsweeper.synth.scene import write_scene
 from tests.detectors.test_dvbt2_l1 import _signal as t2_signal
 from tests.test_seaenergy_readers import _bulletin, _energy
@@ -43,8 +44,13 @@ def test_seaenergy_harvest_projects_only_checked_fields(world: World):
             )
             == 0
         )
-        listen_search.sync(world.pg, out / "harvest.db")
+        # World is a dedicated replica. Load each real harvest output as a
+        # separate clip source; all three SQLite databases start at local ID 1.
+        replica.clips(world.pg, "invented-" + reader, out / "harvest.db")
 
+    assert world.pg.execute(
+        "SELECT count(DISTINCT recording_id) FROM radio.harvest_source"
+    ).fetchone() == (3,)
     assert world.pg.execute("""
         SELECT d.text, p.scheme, p.value, a.role FROM radio.document d
         JOIN radio.event_party a ON a.event_id=d.event_id JOIN radio.party p ON p.id=a.party_id
