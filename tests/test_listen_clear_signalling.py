@@ -246,7 +246,7 @@ def test_nxdn_only_checked_clear_short_text():
     assert unknown["type"] == "data-packet" and "content" not in unknown
 
 
-def test_smartnet_checked_pairs_and_parties():
+def _smartnet_signalling_iq():
     # OP25 SmartNet OSWs: system/site information, affiliation, emergency
     # alarm acknowledgement and patch membership, then a private voice grant.
     idle = (0, 0, 0x2F8)
@@ -274,7 +274,11 @@ def test_smartnet_checked_pairs_and_parties():
     ]
     encoded = [trunking.smartnet_word(*word) for word in words]
     encoded[-2][8:] = 0
-    iq = resample_poly(trunking.gfsk(np.concatenate(encoded), 10, 36000, 2300, 0.5), 4, 3)
+    return resample_poly(trunking.gfsk(np.concatenate(encoded), 10, 36000, 2300, 0.5), 4, 3)
+
+
+def test_smartnet_checked_pairs_and_parties():
+    iq = _smartnet_signalling_iq()
     rows = [row for _, row in smartnet.frames(receive(iq))]
     system = next((row for row in rows if row.get("message") == "system-information"), None)
     assert system is not None, "missing checked SmartNet system information"
