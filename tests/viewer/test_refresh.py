@@ -1056,7 +1056,7 @@ def test_identities_and_pairs_by_day(world: World, evening_in: list) -> None:
         ("pairs", {"days": "Europe"}, "bad_zone"),
         ("pairs", {"identity": "EX-101"}, "bad_identity"),
         ("identities", {"identity": quote("a:b:c")}, "bad_identity"),
-        ("identities", {"identity": "dmr-radio:net:EX-101"}, "no_network"),
+        ("identities", {"identity": "dmr-radio:net%00:EX-101"}, "bad_identity"),
         ("identities", {"limit": "0"}, "bad_number"),
         ("channels", {"low": "-1"}, "bad_number"),
     ],

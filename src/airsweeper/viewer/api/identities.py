@@ -32,7 +32,7 @@ from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.filter import Filter
 from airsweeper.viewer.query.search import _hours
 from airsweeper.viewer.query.walk import Clock
-from airsweeper.viewer.refresh.identities import STEP, WHAT
+from airsweeper.viewer.refresh.identities import STEP, WHAT, direction_roles
 
 _MOST = 500  # identities in one list
 _NEW_SECONDS = 2.0  # for recordings that the hourly tables have not read yet
@@ -88,6 +88,18 @@ class Reader:
         whole, rest, times = _hours(given.start, given.end)
         new = Reader(conn, given, number, whole=whole, rest=rest)
         who = list(who)
+        if len(who) == 1 and who[0].network:
+            scope = who[0]
+            parties = await conn.execute(
+                "SELECT id FROM radio.party WHERE scheme=%s AND network=%s AND value=%s",
+                (scope.scheme, scope.network, scope.value),
+            )
+            new.values = times | {
+                "marker": number,
+                "scoped": True,
+                "parties": [key async for (key,) in parties],
+            }
+            return new
         # A recording with items after the marker is read directly, and so is one that the tables
         # have not read, or read before it was loaded again. One that has gone has no items there.
         skipped = await _rows(
@@ -104,6 +116,7 @@ class Reader:
             "schemes": [one.scheme for one in who],
             "names": [one.value for one in who],
             "marker": number,
+            "scoped": False,
             "skipped": [row["recording"] for row in skipped],
             "new": [row["id"] for row in skipped if row["id"] is not None],
         }
@@ -117,11 +130,21 @@ class Reader:
 
     async def _read(self, stored: str, direct: str) -> list[Row]:
         """The rows of both sources. "direct" is SQL around the items, which has a place for them."""
+        people = """SELECT event_id,p.scheme,p.value,array_agg(DISTINCT role ORDER BY role) AS roles
+            FROM event_party a JOIN party p ON p.id=a.party_id WHERE party_id=ANY(%(parties)s)"""
+        if self.values["scoped"]:
+            exact = f"""({people} AND (%(_start)s::timestamptz IS NULL OR a.t>=%(_start)s)
+                AND (%(_end)s::timestamptz IS NULL OR a.t<%(_end)s) AND event_id<=%(marker)s
+                GROUP BY 1,2,3) x JOIN event e ON e.id=x.event_id"""
+            try:
+                async with Clock(_NEW_SECONDS).limit(self.conn):
+                    return await _rows(self.conn, direct.format(exact), self.values)
+            except errors.QueryCanceled:
+                self.complete = False
+                return []
         found = await _rows(
             self.conn, f"{stored} AND {self.whole} AND recording<>ALL(%(skipped)s)", self.values
         )
-        people = """SELECT event_id,p.scheme,p.value,array_agg(DISTINCT role ORDER BY role) AS roles
-            FROM event_party a JOIN party p ON p.id=a.party_id WHERE party_id=ANY(%(parties)s)"""
         if self.rest != "FALSE":
             edges = f"""({people} AND ({self.rest}) GROUP BY 1,2,3) x
                 CROSS JOIN LATERAL (SELECT * FROM event WHERE id=x.event_id OFFSET 0) e
@@ -160,12 +183,15 @@ class Reader:
             FROM viewer_derived.met_hour h JOIN viewer_derived.identity i ON i.id=h.other
             WHERE h.identity=ANY(%(numbers)s)""",
             """SELECT o.scheme,o.value,m.kind,m.roles,o.other_roles,count(*) AS events,
-                    min(m.t) AS first_t,max(m.t) AS last_t
+                    min(m.t) AS first_t,max(m.t) AS last_t,o.network
                 FROM (SELECT e.id,e.kind::text AS kind,e.t,x.scheme,x.value,x.roles FROM {}) m CROSS JOIN LATERAL
-                    (SELECT p.scheme,p.value,array_agg(DISTINCT role ORDER BY role) AS other_roles
-                     FROM event_party a JOIN party p ON p.id=a.party_id
-                     WHERE event_id=m.id AND (p.scheme,p.value)<>(m.scheme,m.value) GROUP BY 1,2) o
-                GROUP BY 1,2,3,4,5""",
+                    (SELECT p.scheme,p.value,CASE WHEN %(scoped)s THEN p.network ELSE '' END AS network,
+                        array_agg(DISTINCT role ORDER BY role) AS other_roles
+                     FROM event_party a JOIN party p ON p.id=a.party_id WHERE event_id=m.id
+                       AND CASE WHEN %(scoped)s THEN p.id<>ALL(%(parties)s)
+                           ELSE (p.scheme,p.value)<>(m.scheme,m.value) END
+                     GROUP BY 1,2,3) o
+                GROUP BY 1,2,3,4,5,9""",
         )
 
     async def edited(self) -> int:
@@ -202,21 +228,46 @@ async def _listed(
     conn: AsyncConnection, found: list[Identity], marker: str | None = None
 ) -> tuple[list[Row], str]:
     """Each identity with the number of its items at any time."""
-    reader = await Reader.open(conn, found, Filter(), marker)
+    ordinary = [one for one in found if not one.network]
+    scoped = [one for one in found if one.network]
+    reader = await Reader.open(conn, ordinary, Filter(), marker)
     totals = {one: Tally() for one in found}
-    for row in await reader.uses() if found else []:
+    for row in await reader.uses() if ordinary else []:
         totals[Identity(row["scheme"], row["value"])].add(row)
+    if scoped:
+        try:
+            async with Clock(_NEW_SECONDS).limit(conn):
+                rows = await _rows(
+                    conn,
+                    """WITH asked AS (
+                    SELECT p.id,p.scheme,p.value,p.network FROM party p JOIN unnest(
+                        %(schemes)s::text[],%(names)s::text[],%(networks)s::text[])
+                            a(scheme,value,network) USING(scheme,value,network))
+                    SELECT a.scheme,a.value,a.network,count(DISTINCT x.event_id) AS events,
+                        min(x.t) AS first_t,max(x.t) AS last_t FROM asked a JOIN event_party x ON x.party_id=a.id
+                    WHERE x.event_id<=%(marker)s GROUP BY 1,2,3""",
+                    {
+                        "schemes": [one.scheme for one in scoped],
+                        "names": [one.value for one in scoped],
+                        "networks": [one.network for one in scoped],
+                        "marker": reader.marker,
+                    },
+                )
+            for row in rows:
+                totals[Identity(row["scheme"], row["value"], row["network"])].add(row)
+        except errors.QueryCanceled:
+            reader.complete = False
     shown = [_shown(one) for one in found]
     await _name(conn, shown)
-    return [who | tally.json() for who, tally in zip(shown, totals.values(), strict=True)], (
-        reader.state
-    )
+    return [
+        who | tally.json() for who, tally in zip(shown, totals.values(), strict=True)
+    ], reader.state
 
 
-async def one(conn: AsyncConnection, given: Filter, marker: str | None, most: int) -> Row:
+async def one(
+    conn: AsyncConnection, who: Identity, given: Filter, marker: str | None, most: int
+) -> Row:
     """The numbers of one identity. "roles" can add up to more than the items, which count once."""
-    [asked] = given.identities
-    who = Identity.parse(asked.id)
     reader = await Reader.open(conn, [who], given, marker)
     total = Tally()
     kinds: dict[str, Tally] = {}
@@ -240,13 +291,14 @@ async def one(conn: AsyncConnection, given: Filter, marker: str | None, most: in
     met: dict[Identity, tuple[Tally, dict[str, int]]] = {}
     directions: dict[Identity, dict[str, int]] = {}
     for row in await reader.met():
-        other = Identity(row["scheme"], row["value"])
+        other = Identity(row["scheme"], row["value"], row.get("network", ""))
         tally, by_kind = met.setdefault(other, (Tally(), {}))
         edge = directions.setdefault(other, {"sent": 0, "received": 0, "undirected": 0})
         here, there = set(row["roles"]), set(row["other_roles"])
-        sender, receiver = {"sender", "source"}, {"receiver", "destination", "group"}
-        sent = bool(here & sender and there & receiver)
-        received = bool(there & sender and here & receiver)
+        sender, receiver = direction_roles(who.scheme)
+        other_sender, other_receiver = direction_roles(other.scheme)
+        sent = bool(here & sender and there & other_receiver)
+        received = bool(there & other_sender and here & receiver)
         key = "undirected" if sent == received else "sent" if sent else "received"
         edge[key] += row["events"]
         tally.add(row)
@@ -296,12 +348,14 @@ async def one(conn: AsyncConnection, given: Filter, marker: str | None, most: in
     }  # fmt: skip
 
 
-def _given(request: Request) -> Filter:
+def _given(request: Request) -> tuple[Identity, Filter]:
     asked = request.query_params
-    if not asked.get("id"):
-        raise Problem("bad_identity", "Say which identity, as scheme:network:value.")
+    text = asked.get("id", "")
+    who = Identity.parse(text)
+    if len(text) > 500 or any("\x00" in part for part in (who.scheme, who.network, who.value)):
+        raise Problem("bad_identity", "Give an identity of up to 500 characters.")
     times = {name: asked[name] for name in ("from", "to") if asked.get(name)}
-    return Filter.read({"identities": [{"id": asked["id"]}], **times})
+    return who, Filter.read(times)
 
 
 async def show(request: Request) -> JSONResponse:
@@ -310,13 +364,15 @@ async def show(request: Request) -> JSONResponse:
     With the "marker" of a page of the search, the numbers are of the list that this page began.
     "most" is how many others to name. Of these, "met_count" is the full number.
     """
-    given = _given(request)
+    who, given = _given(request)
     text = request.query_params.get("most", "20")
     if not (text.isascii() and text.isdigit() and len(text) < 10):
         raise Problem("bad_number", "most must be a whole number.")
     async with tables(request.app.state.db.read()) as conn:
         await _there(conn)
-        found = await one(conn, given, request.query_params.get("marker"), min(int(text), 1000))
+        found = await one(
+            conn, who, given, request.query_params.get("marker"), min(int(text), 1000)
+        )
         state = await refresh.status(conn, STEP)
     return JSONResponse(found | state | {"writable": bool(request.app.state.settings.edit_dsn)})
 
@@ -343,8 +399,7 @@ async def show_list(request: Request) -> JSONResponse:
                     who = Identity.parse(text)
                 except Problem:
                     continue  # what is stored there is not checked by the database
-                if not who.network:
-                    found.append(who)
+                found.append(who)
         shown, state = await _listed(conn, list(dict.fromkeys(found))[:_MOST])
         age = await refresh.status(conn, STEP)
     return JSONResponse({"identities": shown, "more": len(found) > _MOST, "state": state, **age})
@@ -406,8 +461,32 @@ async def show_item(request: Request) -> JSONResponse:
     )
 
 
+async def show_entities(request: Request) -> JSONResponse:
+    """List the owner's groups and their member identities, without counting their activity."""
+    async with tables(request.app.state.db.read()) as conn:
+        await _there(conn)
+        rows = await conn.execute(
+            "SELECT name,identity FROM viewer.entity ORDER BY lower(name),name,identity"
+        )
+        groups: dict[str, list[Row]] = {}
+        async for name, text in rows:
+            try:
+                who = Identity.parse(text)
+            except Problem:
+                continue
+            groups.setdefault(name, []).append(_shown(who))
+        await _name(conn, [who for members in groups.values() for who in members])
+    return JSONResponse(
+        {
+            "entities": [{"name": name, "members": members} for name, members in groups.items()],
+            "writable": bool(request.app.state.settings.edit_dsn),
+        }
+    )
+
+
 routes = [
     Route("/identities", show_list),
+    Route("/identities/entities", show_entities),
     Route("/identities/one", show),
     Route("/identities/item/{key}", show_item),
 ]

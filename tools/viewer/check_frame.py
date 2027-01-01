@@ -25,6 +25,7 @@ MENU = [
     "Live radio",
     "Workbench",
     "Sweep history",
+    "Channels",
     "Trunked radio",
     "Unknown signals",
     "Analysis",
