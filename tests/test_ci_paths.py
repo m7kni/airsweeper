@@ -20,13 +20,7 @@ def for_event(event: str, paths: tuple[str, ...], expected: set[str]) -> set[str
     adjusted = set(expected)
     if event == "pull_request":
         adjusted.discard("bench")
-    image_tests = {
-        "tests/detectors/test_sensors.py",
-        "tests/test_listen_home.py",
-        "tests/test_listen_sensors.py",
-        "tests/test_listen_devices.py",
-        "tests/image_paging.py",
-    }
+    image_tests = {"tests/image_paging.py"}
     package = ("src/airsweeper/", "docs/guide.md", "tests/", "deploy/airsweeper-", "docs/telemetry")
     keep_image = not paths or any(
         not p.startswith(package) or (event == "merge_group" and p in image_tests) for p in paths
@@ -43,13 +37,20 @@ def for_event(event: str, paths: tuple[str, ...], expected: set[str]) -> set[str
         "tools/ci_scope.py",
         "justfile",
     }
+    queue_browser_tests = {
+        "tests/viewer/test_pointer.py",
+        "tests/viewer/conftest.py",
+        "tests/viewer/contract.py",
+        "tests/viewer/data/servers.py",
+    }
     if event == "pull_request":
         keep_browser = not paths or any(not p.isprintable() or p in browser_tools for p in paths)
     else:
         keep_browser = not paths or any(
             not p.isprintable()
             or p in browser_tools
-            or p.startswith(("src/airsweeper/viewer/", "tests/viewer/"))
+            or p in queue_browser_tests
+            or p.startswith(("src/airsweeper/viewer/static/", "tools/viewer/"))
             or (not p.startswith(("src/airsweeper/", "tests/")) and p not in {"docs/guide.md"})
             for p in paths
         )
@@ -266,11 +267,12 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
         (("tests/test_listen_sensors.py",), {"ordinary", "image"}),
         (("src/airsweeper/listen_sensors.py",), SMOKE),
         (("src/airsweeper/listen_home.py",), SMOKE),
-        (("src/airsweeper/listen_bursts.py",), SMOKE),
-        (("src/airsweeper/listen_fields.py",), SMOKE),
+        (("src/airsweeper/listen_bursts.py",), SMOKE - {"bench"}),
+        (("src/airsweeper/listen_fields.py",), SMOKE - {"bench"}),
         (("src/airsweeper/listen_mpt.py",), SMOKE),
         (("src/airsweeper/listen_srd.py",), SMOKE),
         (("src/airsweeper/listen_tones.py",), SMOKE),
+        (("tools/reference_iq.py",), {"ordinary"}),
         (("src/airsweeper/detectors/cc50.py",), SMOKE),
         (("src/airsweeper/detectors/sensors.py",), SMOKE),
         # The command now imports these readers through the offline adapters.
@@ -423,6 +425,32 @@ def test_batched_merge_group_scopes_all_commits_since_base(tmp_path: Path) -> No
         (("src/airsweeper/listen_dmr.py",), "dmr_short_lc,fourfsk"),
         (("src/airsweeper/listen_sensors.py",), "sensors"),
         (("src/airsweeper/data/quality/tones.toml",), "tones"),
+        (
+            (
+                "src/airsweeper/listen_devices.py",
+                "src/airsweeper/listen_home.py",
+                "src/airsweeper/listen_fields.py",
+                "tests/test_listen_home.py",
+            ),
+            "homematic,sensors,srd",
+        ),
+        (
+            (
+                "src/airsweeper/detectors/fourfsk.py",
+                "src/airsweeper/listen_announcement.py",
+                "src/airsweeper/listen_metadata.py",
+                "src/airsweeper/synth/m17.py",
+                "src/airsweeper/synth/narrow_voice.py",
+            ),
+            "analogue,dmr_short_lc,fourfsk,trunking",
+        ),
+        (
+            (
+                "src/airsweeper/packet_protocols.py",
+                "src/airsweeper/synth/timebeacons.py",
+            ),
+            "fsk_checks,srd,timing",
+        ),
         (("src/airsweeper/cli.py",), ""),
         (("src/airsweeper/detectors/lora.py", "src/airsweeper/cli.py"), ""),
     ],
@@ -584,7 +612,7 @@ def test_importers_follow_pytest_plugins_and_skip_stem_collisions(tmp_path: Path
     }
     assert classify(tmp_path, ("tests/viewer/test_signal.py",), "merge_group", modify=True) == {
         "database",
-        "browser",
+        "smoke",
     }
     assert classify(tmp_path, ("tests/viewer/test_signal.py",), "pull_request", modify=True) == {
         "database",
