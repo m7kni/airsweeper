@@ -143,7 +143,7 @@ export function scanner(current, next) {
 }
 
 /** Read one page at a time. A page of silent calls is not the end of the list. */
-export function playAllButton(read, signal, disabled = false) {
+export function playAllButton(read, signal, disabled = false, { prefer = true } = {}) {
   const start = button("Play all", async () => {
     start.disabled = true;
     let cursor;
@@ -160,7 +160,7 @@ export function playAllButton(read, signal, disabled = false) {
       const calls = await more(signal);
       if (signal.aborted) return;
       if (!calls.length) return toast("No calls with sound matched.");
-      document.dispatchEvent(new CustomEvent("viewer:play", { cancelable: true, detail: { calls, more, prefer: true } }));
+      document.dispatchEvent(new CustomEvent("viewer:play", { cancelable: true, detail: { calls, more, prefer } }));
     } catch (error) {
       if (!signal.aborted) toast(error.message);
     } finally {

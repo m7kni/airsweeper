@@ -2,19 +2,23 @@
 // beside the list with its whole conversation, which panel/conversation.js draws and plays.
 import { change, link } from "../core/address.js";
 import { get } from "../core/api.js";
-import { h } from "../core/dom.js";
-import { redraw } from "../core/focus.js";
 import { conversations } from "../core/conversations.js";
+import { h } from "../core/dom.js";
+import { saveSearch } from "../core/editing.js";
+import { redraw } from "../core/focus.js";
+import { mhz } from "../core/format.js";
 import { statusName, systemName } from "../core/names.js";
 import { button, check, choice, field, fieldErrors } from "../core/parts.js";
 import { playAllButton, playedMarker, readingList } from "../core/player-scan.js";
 import { firstPage, question, resultList } from "../core/results.js";
+import { completeQuery } from "../core/search-complete.js";
 import { full } from "../core/time.js";
 import { QUALITY_NOTE } from "../panel/shared/transcript-quality.js";
 import { voiceSettings } from "../panel/shared/voices.js";
 import { band, ticks, times } from "./search.js";
+import { SPEECH_PATH, hasSpeech, speechAudio, speechConflict, speechControls, speechLabel, speechScope } from "./shared/speech.js";
 
-const callFilters = (filters) => ({ kind: "call", call_visibility: filters.call_visibility || "visible" });
+const callFilters = (filters) => hasSpeech(filters) ? {} : { kind: "call", call_visibility: filters.call_visibility || "visible" };
 const STATUS = [["", "Any"], ...["audio", "encrypted-skip", "failed"].map((value) => [value, statusName(value)])];
 const COLOURS = Array.from({ length: 16 }, (_, code) => [String(code), String(code)]);
 const ORDERS = [["newest", "Newest"], ["oldest", "Oldest"], ["longest", "Longest audio"],
@@ -24,6 +28,38 @@ const views = new WeakMap(); // the list of each view, for leave() and resume()
 let handed; // the first page that was asked for before the address changed: {href, reply}
 
 const one = (filters, name) => filters[name]?.[0] ?? "";
+
+/** Whether the canonical filter can include this type. Unrelated conditions do not decide it. */
+function allowsType(filter, type) {
+  return (!filter.types?.length || filter.types.includes(type)) && !filter.exclude_types?.includes(type) &&
+    (!filter.any_of || filter.any_of.some((part) => allowsType(part, type))) &&
+    (!filter.all_of || filter.all_of.every((part) => allowsType(part, type)));
+}
+
+function singleChannel(filters, scope, channels, open, retry) {
+  const given = filters.freq?.length === 1 && /^(\d+)(?:~0)?$/.exec(filters.freq[0]);
+  const value = given ? String(Number(given[1])) : "";
+  const options = (channels || []).filter(({ types }) => types.some(({ kind, type }) => kind === "call" && allowsType(scope, type)))
+    .map(({ freq_hz: hz }) => [String(hz), mhz(hz)]);
+  if (value && !options.some(([hz]) => hz === value)) options.unshift([value, mhz(Number(value))]);
+  return [field("Single channel", {
+    id: "c-channel", value, options: [["", filters.freq?.length && !value ? "Range or tolerance in use" : "Any channel"], ...options],
+    disabled: !options.length,
+    on: { change: ({ target }) => open((now) => ({ ...now, freq: target.value })) },
+    hint: "Choose a recorded frequency exactly. Use the range boxes for unlisted channels.",
+  }), retry && h("p", { class: "quiet small" }, "Recorded channels did not load. ", button("Load channels", retry, { cls: "link" }))];
+}
+
+/** Replay the search address, since the saved search reader and alert editor both use it. */
+function matchingCalls(filters, canonical) {
+  if (canonical?.kinds?.length !== 1 || canonical.kinds[0] !== "call" || !canonical.call_visibility) return null;
+  // Keep q verbatim: flattening read or the canonical tree would lose alternatives, exclusions,
+  // geographical conditions, and typed field operators. The reader runs the same search parser.
+  return { ...filters, kind: canonical.kinds, call_visibility: [canonical.call_visibility],
+    ...(canonical.mode && { mode: [canonical.mode] }),
+    ...(filters.from && canonical.from && { from: [canonical.from] }),
+    ...(filters.to && canonical.to && { to: [canonical.to] }) };
+}
 
 /** A list to choose one value from. A value of the address that is not in it is shown too. */
 function pick(label, name, options, filters, open) {
@@ -58,6 +94,50 @@ function lengths(filters, open) {
     return open((now) => ({ ...now, length: from || to ? `${from}..${to}` : "" }));
   }, h("fieldset", {}, h("legend", {}, "Length (seconds)"),
     h("div", { class: "pair" }, start, end, h("button", { class: "btn small", id: "c-length" }, "Set"))));
+}
+
+// These are the evidence values published by CallMetadata, not encryption states.
+const PRIVACY_EVIDENCE = ["EMB indication", "PI header", "terminator LC", "embedded LC",
+  "voice LC header", "decoder event", "clear copy", "encrypted copy", "stored clear copy"];
+
+function evidenceControls(filters, open) {
+  const tone = "field.ctcss_hz", code = "field.dcs_code", peak = "audio_peak_min", privacy = "field.privacy_evidence";
+  const initial = (name) => one(filters, name);
+  const number = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/;
+  const controls = [
+    [tone, "CTCSS tone (Hz)", "decimal", (v) => number.test(v) && Number(v) > 0 && Number(v) < 1000,
+      "Enter a CTCSS frequency above 0 and below 1000 Hz."],
+    [code, "DCS code", "numeric", (v) => /^[0-7]{3}$/.test(v), "Enter three digits from 0 to 7, including any leading zeros."],
+    [peak, "Minimum audio peak (dBFS)", "decimal", (v) => number.test(v) && Number(v) >= -100 && Number(v) <= 0,
+      "Enter a minimum audio peak from -100 to 0 dBFS."],
+  ];
+  const inputs = controls.map(([name, label, inputmode]) => field(label, { name, id: `c-${name}`, inputmode, value: initial(name) }));
+  const choices = PRIVACY_EVIDENCE.includes(initial(privacy)) || !initial(privacy) ? PRIVACY_EVIDENCE : [...PRIVACY_EVIDENCE, initial(privacy)];
+  const select = field("DMR privacy evidence", { name: privacy, id: `c-${privacy}`, value: initial(privacy),
+    options: [["", "Any"], ...choices.map((value) => [value, value])], on: { change: ({ target }) => target.form.requestSubmit() },
+  });
+  const input = select.querySelector("select");
+  const set = form((data, say) => {
+    const changed = {};
+    for (const [i, [name, , , valid, message]] of controls.entries()) {
+      const text = data.get(name).trim();
+      if (text === initial(name)) continue;
+      const value = name === code ? text : text.replace(",", ".");
+      if (value && !valid(value)) return say(message, inputs[i].querySelector("input"));
+      changed[name] = value && name === tone ? String(Number(value)) : value;
+    }
+    // A disabled select contributes nothing. Leave any loaded filter to its chip.
+    const selected = data.get(privacy);
+    if (selected !== null && selected !== initial(privacy)) changed[privacy] = selected;
+    if (Object.keys(changed).length) open((now) => ({ ...now, ...changed }));
+  }, inputs, select, h("button", { class: "btn small", id: "c-evidence-apply" }, "Apply call evidence"));
+  return {
+    node: h("details", { class: "call-evidence-controls", open: [tone, code, peak, privacy].some(initial) },
+      h("summary", { id: "c-evidence" }, "Call evidence"), set),
+    showDmr(allowed) {
+      select.hidden = input.disabled = !allowed;
+    },
+  };
 }
 
 /** A talkgroup or a radio, by its number or its name. One number on two systems is two, so it asks. */
@@ -174,15 +254,16 @@ function render(view, ctx) {
   const CALLS = callFilters(filters);
   const typed = (filters.q || []).join(" ").trim();
   const each = ctx.address.tab === "calls"; // one row for each call. Without it, one card for each conversation
-  const of = each ? undefined : conversations(Object.keys(filters).some((name) => name !== "mode"));
   const sort = ctx.address.sort;
+  const worklist = speechScope(filters, { rows: each, sort, during: initial });
+  const of = each ? worklist?.of : conversations(Object.keys(filters).some((name) => name !== "mode"));
   let next = filters; // what is asked for now, so that a second quick change adds to it
   let nextTab = ctx.address.tab, nextSort = sort;
   let asking; // stops the request for a page that was not opened yet
   let state = "here"; // "asking" for a page that was not opened yet; "gone" when it was opened
 
   const problem = h("p", { class: "problem live-empty", id: "q-problem", role: "alert" });
-  const box = h("input", { id: "q", name: "q", type: "search", value: typed, autocomplete: "off", spellcheck: "false", "aria-describedby": "q-problem", placeholder: "Words that were said, names, IDs" });
+  const box = h("input", { id: "q", name: "q", type: "search", value: typed, autocomplete: "off", spellcheck: "false", disabled: Boolean(worklist), "aria-describedby": "q-problem", placeholder: "Words that were said, names, IDs" });
   const wrong = (error) => {
     problem.textContent = error.message;
     box.setAttribute("aria-invalid", "true");
@@ -205,12 +286,25 @@ function render(view, ctx) {
     const signal = AbortSignal.any([asking.signal, ctx.signal]);
     state = "asking";
     const q = one(next, "q");
-    const to = (given, tab, sort) => link("calls", { ...change(ctx.address, { item: undefined }), filters: given, tab, sort });
+    const to = (given, tab, sort) => link("calls", { ...change(ctx.address, { item: undefined }),
+      filters: worklist && initial ? { ...given, during: initial } : given, tab, sort });
     const href = to(next, nextTab, nextSort);
     problem.textContent = "";
     box.removeAttribute("aria-invalid");
-    const ordered = nextTab === "calls" ? undefined : { path: "/calls/conversations", sort: nextSort };
-    const reply = (async () => firstPage({ ...next, ...callFilters(next) }, signal, ordered))();
+    const each = nextTab === "calls";
+    const work = speechScope(next, { rows: each, sort: nextSort, during: initial });
+    const effective = { ...next, ...callFilters(next) };
+    try { work?.ask(effective); }
+    catch (error) {
+      next = filters;
+      nextSort = sort;
+      nextTab = ctx.address.tab;
+      state = "here";
+      wrong(error);
+      return;
+    }
+    const ordered = work || !each ? { path: SPEECH_PATH, sort: nextSort, ask: work?.ask } : undefined;
+    const reply = (async () => firstPage(effective, signal, ordered))();
     try {
       await reply;
     } catch (error) {
@@ -226,17 +320,75 @@ function render(view, ctx) {
     if (signal.aborted) return;
     handed = { href, reply };
     state = "gone";
-    ctx.go(href, { replace: q === typed && nextTab === ctx.address.tab && href !== location.hash });
+    const changedSpeech = String(next.speech ?? "") !== String(filters.speech ?? "");
+    ctx.go(href, { replace: !changedSpeech && q === typed && nextTab === ctx.address.tab && href !== location.hash });
   }
 
   const mine = handed?.href === location.hash ? handed.reply : undefined;
   handed = undefined;
   mine?.catch(() => {}); // the list tells about it
   let choices; // the types, talkgroups and radios that there are, once they are here
-  let done; // the reply that they came after. What was stopped or failed is asked for again
-  let types;
+  let channels;
+  let done; // the reply that choices came after. What was stopped or failed is asked for again
+  let answer;
+  let types, channel, dmr, evidence;
   let people = [];
-  const drawTypes = (list) => redraw(() => types.replaceChildren(ticks("Type", "type", list.map(({ type, title }) => [type, title]), filters, open)));
+  const scope = () => answer?.filter || { types: filters.type };
+  function drawDmr() {
+    const allowed = allowsType(scope(), "dmr");
+    dmr.hidden = !allowed;
+    evidence.showDmr(allowed);
+  }
+  function drawChannels(retry) {
+    redraw(() => channel.replaceChildren(...singleChannel(filters, scope(), channels, open, retry)));
+  }
+  async function chooseChannels(signal) {
+    if (channels) return;
+    try {
+      const reply = await get("/summary/channels", { limit: 1000 }, signal);
+      if (signal.aborted) return;
+      channels = reply.channels;
+      drawChannels();
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error.retry === undefined) console.error(error);
+      drawChannels(() => chooseChannels(signal));
+    }
+  }
+  const save = button("Save search", () => {
+    saveSearch({ filters: matchingCalls(filters, scope()), sort: null });
+  }, { icon: "plus", disabled: true });
+  const alert = button("Create alert", () => {
+    ctx.go(link("alerts", { tab: "new", filters: matchingCalls(filters, scope()) }));
+  }, { icon: "bell", disabled: true });
+  const actionNote = h("p", { class: "quiet small", role: "status" });
+  function drawActions() {
+    const given = matchingCalls(filters, scope());
+    // The saved search address does not carry the time zone of a date typed into q.
+    const typedTime = answer?.read.some(({ filter }) => filter.from || filter.to || filter.relative);
+    alert.disabled = !given || !!initial;
+    save.disabled = alert.disabled || !!typedTime;
+    actionNote.textContent = initial ? "A search for words during calls cannot be saved or used as an alert. Open the ordinary call list first."
+      : typedTime ? "To save this search, use the time filter instead of dates in the search box."
+        : !given ? "Run a valid search before saving or creating an alert."
+          : each ? "Save and alert actions use the result list's filters, not selected rows."
+            : "Save and alert actions use individual calls that match, not whole conversations or their sort order.";
+  }
+  function answered(reply, signal) {
+    answer = reply;
+    drawDmr();
+    drawActions();
+    drawChannels();
+    chooseChannels(signal);
+    choose(reply, signal);
+  }
+  const drawTypes = (list) => {
+    const labels = new Map(list.map(({ type, title }) => [type, title]));
+    for (const type of filters.type || []) {
+      if (!labels.has(type)) labels.set(type, answer?.titles[type] || type);
+    }
+    redraw(() => types.replaceChildren(ticks("Type", "type", [...labels], filters, open)));
+  };
   function offer() {
     if (choices) drawTypes(choices.types);
     else if (filters.type) drawTypes([]); // what is chosen shows before the choices are here
@@ -244,6 +396,7 @@ function render(view, ctx) {
     people[1].suggest(choices?.radios || []);
   }
   async function choose(reply, signal) {
+    if (worklist) all.disabled = !reply.total;
     if (done === reply) return;
     try {
       choices = await get("/calls/choices", {}, signal);
@@ -256,17 +409,26 @@ function render(view, ctx) {
     }
   }
   const all = playAllButton(async (after, signal) => {
+    const marker = worklist && !after && list.marker();
+    if (worklist && !after && !marker) throw new Error("Load the speech worklist before playing it.");
     const url = of?.path || "/search";
-    const page = await get(url, { ...question({ ...filters, ...CALLS }), sort: of && sort, after, limit: 50 }, signal);
-    const calls = page.items.flatMap((row) => row.members || [row]).filter((one) => one.sound)
-      .map(({ key, recording }) => ({ key, rec: recording }));
-    return { calls, after: page.after };
-  }, ctx.signal);
+    const ask = worklist?.ask || question;
+    try {
+      const page = await get(url, { ...ask({ ...filters, ...CALLS }), sort: of && sort, after, limit: 50 }, signal);
+      worklist?.check(page, marker);
+      return { calls: page.items.flatMap(speechAudio), after: page.after };
+    } catch (error) {
+      if (worklist && !signal.aborted) list.abandon(error);
+      throw error;
+    }
+  }, ctx.signal, Boolean(worklist), { prefer: !worklist });
   const list = resultList(ctx, {
     pauseArrivals: readingList,
-    decorate: (row, items) => row.querySelector(".row-sub").append(playedMarker(items, ctx.signal)),
+    decorate: (row, items, reading) => row.querySelector(".row-sub").append(playedMarker(items, ctx.signal),
+      ...(worklist ? [h("span", {}, speechLabel(reading.speech))] : [])),
+    scope: worklist,
     fixed: CALLS, first: mine, open, refused: wrong, of, sort: of && sort,
-    answered: choose, // the choices come after the rows
+    answered, // the choices come after the rows
   });
   const submit = (event) => {
     event.preventDefault();
@@ -297,46 +459,68 @@ function render(view, ctx) {
   window.addEventListener("resize", fit, { signal: ctx.signal });
   ctx.signal.addEventListener("abort", () => size.disconnect(), { once: true });
   const voices = voiceSettings(ctx.signal);
-  const order = !each && field("Sort by", { id: "c-sort", value: sort || "newest", options: ORDERS,
+  const order = !each && field("Sort by", { id: "c-sort", value: sort || "newest", options: ORDERS, disabled: Boolean(worklist),
     on: { change: ({ target }) => open((now) => now, nextTab, target.value) },
   });
+  const speech = h("div");
+  const drawSpeech = () => speech.replaceChildren(speechControls(filters, open, ctx.signal, speechConflict(filters, sort, initial)));
+  drawSpeech();
+  function soundControls() {
+    const sound = ticks("Sound", "has", [["audio", "Has sound"], ["transcript", "Has transcript"]], filters, open);
+    if (worklist) sound.querySelector("#f-has-transcript").disabled = true;
+    return sound;
+  }
   function controls() {
     types = h("div");
+    channel = h("div");
+    dmr = h("div", {},
+      pick("Slot", "field.slot", [["", "Any"], ["1", "1"], ["2", "2"]], filters, open),
+      pick("Colour code", "field.colour", [["", "Any"], ...COLOURS], filters, open));
+    evidence = evidenceControls(filters, open);
+    drawDmr();
     people = [person("Talkgroup", "talkgroup", filters, open, ctx.signal), person("Radio", "radio", filters, open, ctx.signal)];
     side.replaceChildren(
       summary,
       times(filters, open),
-      band(filters, open),
+      // Keep the identity controls within reach when the docked detail narrows the page.
       ...people.map((one_) => one_.node),
+      channel,
+      band(filters, open),
       pick("Status", "field.status", STATUS, filters, open),
       pick("Encrypted", "encrypted", [["", "Any"], ["yes", "Only encrypted"], ["no", "Not encrypted"]], secret ? { encrypted: [secret] } : filters, open),
-      ticks("Sound", "has", [["audio", "Has sound"], ["transcript", "Has transcript"]], filters, open),
+      soundControls(),
       lengths(filters, open),
-      pick("Slot", "field.slot", [["", "Any"], ["1", "1"], ["2", "2"]], filters, open),
-      pick("Colour code", "field.colour", [["", "Any"], ...COLOURS], filters, open),
+      dmr,
       types,
-      voices);
+      voices,
+      evidence.node);
+    drawChannels();
     offer();
   }
   controls();
-  view.append(...ctx.head("Calls close together on one channel are one conversation. Open a call to see all of it."),
+  drawActions();
+  view.append(...ctx.head("Calls close together on one channel are one conversation. Open a call to see all of it.",
+    h("div", {}, h("div", { class: "acts" }, save, alert), actionNote)),
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search the calls"), box, h("button", { class: "btn main" }, "Search")),
     problem,
-    duringCalls(ctx, initial),
-    !each && h("p", { class: "quiet small" }, QUALITY_NOTE),
+    !worklist && duringCalls(ctx, initial), speech,
+    worklist && h("p", { class: "quiet small" }, "Speech worklist: newest first, without word searches. Search, saving filters and alerts are unavailable for this list. Opening a call shows its full conversation separately."),
+    (!each || worklist) && h("p", { class: "quiet small" }, QUALITY_NOTE),
     h("div", { class: "sbar" },
       check("Include short and silent calls", {
-        id: "c-include", checked: one(filters, "call_visibility") === "all",
-        on: { change: ({ target }) => open((now) => ({ ...now, call_visibility: target.checked ? "all" : "" })) },
+        id: "c-include", checked: one(filters, "call_visibility") === "all" || (Boolean(worklist) && !one(filters, "call_visibility")),
+        on: { change: ({ target }) => open((now) => ({ ...now, call_visibility: worklist ? (target.checked ? "" : "visible") : (target.checked ? "all" : "") })) },
       }),
       choice("What to list", [["", "Conversations"], ["calls", "Calls"]], each ? "calls" : "", (tab) => open((now) => now, tab)),
       order, all, h("span", { class: "quiet small" }, each ? "Every call on its own." : "One card for each conversation with a call that fits.")),
     h("div", { class: "split" },
       side,
       h("section", { "aria-label": "Results" }, list.node)));
+  completeQuery(box, ctx.signal);
 
   views.set(view, {
     leave() {
+      box.blur(); // Close suggestions before the router detaches this cached view.
       asking?.abort();
       for (const one_ of people) one_.leave();
       list.pause();
@@ -352,12 +536,14 @@ function render(view, ctx) {
         if (order) order.querySelector("select").value = sort || "newest";
         box.value = typed;
         redraw(controls);
+        redraw(drawSpeech);
       }
       for (const one_ of people) one_.resume();
       list.resume();
       if (state === "asking") ask();
     },
   });
+  if (worklist) box.form.querySelector("button").disabled = true;
 }
 
 export default {

@@ -5,6 +5,7 @@ import { count } from "../core/format.js";
 import { anchor, button, check, field, note } from "../core/parts.js";
 import { dateOf, full, zone, zoneLabel } from "../core/time.js";
 import { orderedTable } from "./recordings/ordered_table.js";
+import { speechProgress } from "./shared/speech.js";
 
 const usd = (maximumFractionDigits) => new Intl.NumberFormat("en-GB", {
   style: "currency", currency: "USD", currencyDisplay: "narrowSymbol", maximumFractionDigits,
@@ -152,6 +153,7 @@ function hourly(day, select, signal) {
 function render(view, ctx) {
   const status = h("div", { role: "status" });
   const content = h("div");
+  const speech = h("div");
   const refresh = button("Refresh coverage", () => run());
   const warning = h("div", { role: "status" });
   let batch, draft, hourDay = ctx.place?.hourDay;
@@ -165,6 +167,7 @@ function render(view, ctx) {
     status.textContent = "Checking coverage…";
     refresh.setAttribute("aria-disabled", "true");
     content.inert = true;
+    speech.replaceChildren();
     try {
       if (action) await send("POST", `/meaning/${action}`, body);
       if (action === "settings") {
@@ -173,6 +176,7 @@ function render(view, ctx) {
       }
       let data = await get("/coverage", {}, ctx.signal);
       const replica = data.replica;
+      speech.replaceChildren(speechProgress(data.speech_queue));
       while (data.preview.after) {
         status.textContent = "Checking older passages against the remaining allowance…";
         data = await get("/coverage", { after: data.preview.after }, ctx.signal);
@@ -193,13 +197,16 @@ function render(view, ctx) {
         ...(data.as_of ? [h("p", { class: "quiet" }, `Oldest recording count: ${stamp(data.as_of)}. Speech changes can take a worker pass to appear.`)] : []),
         table("Exact and fuzzy search", data.rows, data.loading), table("Meaning search", data.preview.rows, data.loading));
     } catch (error) {
-      if (!ctx.signal.aborted) status.replaceChildren(note(error.message));
+      if (!ctx.signal.aborted) {
+        status.replaceChildren(note(error.message));
+        if (!speech.firstChild) speech.replaceChildren(speechProgress());
+      }
     } finally {
       content.inert = false;
       refresh.removeAttribute("aria-disabled");
     }
   }
-  view.append(...ctx.head("Missing text can mean nothing was kept. Waiting and failed count work still to do.", refresh), status, warning, content);
+  view.append(...ctx.head("Missing text can mean nothing was kept. Waiting and failed count work still to do.", refresh), status, warning, speech, content);
   run();
 }
 

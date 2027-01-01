@@ -1,5 +1,7 @@
-"""Submit a half-open packet date range, without losing edits when the choices load."""
+"""Submit a packet range, inspect its grouped receptions and download the displayed page."""
 
+import csv
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,10 +23,10 @@ UNTIL = "2026-02-02T03:01:00.000Z"
 
 def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     made = data.Recording(
-        "packet-dates", "EX-Receiver-2", datetime(2026, 2, 2, 2, 59, tzinfo=UTC), data.PAGER
+        "packet-dates", "=EX-Receiver-2", datetime(2026, 2, 2, 2, 59, tzinfo=UTC), data.PAGER
     )
     for second, address in ((59, "EX01"), (60, "EX02"), (120, "EX03")):
-        made.heard("ax25", second, True, decoded={"type": "UI", "address": address})
+        made.heard("ax25", second, snr_db=12.5, decoded={"type": "UI", "address": address})
     with TemporaryDirectory() as folder:
         path = Path(folder) / "packet-dates.db"
         with listen_store.run(path, {}) as (db, run):
@@ -82,6 +84,35 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     expect(start).to_have_value("2026-02-02T03:00")
     expect(stop).to_have_value("2026-02-02T03:01")
     expect(packets.get_by_role("cell", name="EX02", exact=True)).to_be_visible()
+
+    # The grouping is a view of this page. The downloads contain the same table projection.
+    grouping = form.get_by_role("combobox", name="Group this page", exact=True)
+    if keys:
+        grouping.press("End")
+    else:
+        grouping.select_option("frequency")
+    press(submit)
+    grouped = page.get_by_role("table", name="Packets: 150.000 MHz", exact=True)
+    expect(grouped.get_by_role("cell", name="12.5 dB", exact=True)).to_be_visible()
+    expect(grouped.get_by_role("cell", name="Frame: UI", exact=True)).to_be_visible()
+    expect(grouped.get_by_role("columnheader", name="Payload check (LoRa)")).to_have_count(0)
+    with page.expect_download() as waiting:
+        press(page.get_by_role("button", name="Download page as CSV", exact=True))
+    with waiting.value.path().open(newline="", encoding="utf-8") as saved:
+        [row] = list(csv.DictReader(saved))
+    assert (row["address"], row["freq_hz"], row["receiver"]) == (
+        "EX02",
+        "150000000",
+        "'=EX-Receiver-2",
+    )
+    with page.expect_download() as waiting:
+        press(page.get_by_role("button", name="Download page as JSON", exact=True))
+    [row] = json.loads(waiting.value.path().read_text(encoding="utf-8"))
+    assert (row["address"], row["snr_db"], row["receiver"]) == ("EX02", 12.5, "=EX-Receiver-2")
+
+    press(page.get_by_role("button", name=f"Remove the filter From: {FROM}", exact=True))
+    expect(grouping).to_have_value("frequency")
+    expect(grouped.get_by_role("cell", name="EX01", exact=True)).to_be_visible()
 
 
 def check(page: Page, viewer: Viewer) -> None:

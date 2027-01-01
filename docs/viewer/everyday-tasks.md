@@ -12,17 +12,29 @@ Choose links and buttons with the mouse, or use Tab to reach them and Enter to o
 
 ## Play a conversation from yesterday evening
 
-Open **Calls** and choose **Calls** rather than **Conversations**. Choose **Yesterday evening** to look from 18:00 to midnight. Search for a word you remember, such as `lantern`, then choose **Play conversation** beside a match.
+Open **Calls** and choose **Calls** rather than **Conversations** under **What to list**. Choose **Yesterday evening** to look from 18:00 to midnight. To narrow the list, use **Single channel** for an exact recorded frequency, or the range boxes for a frequency not offered. **Slot** and **Colour code** are shown when the filters can include DMR. Search for a word you remember, such as `lantern`, then choose **Play conversation** beside a match.
 
-The player starts with the conversation, not necessarily the matching call. Look for the line where your time range starts. A reply with no stored sound can still appear in the list.
+The player starts with the conversation, not necessarily the matching call. A reply with no stored sound can still appear. Open **Why these calls are together** to compare the grouping limit with the pauses shown between calls. On a wide screen, drag the Details divider or focus **Resize details** and use the arrow keys.
 
-Choose a timed phrase to hear it again. **Edit transcript** keeps your correction beside the automatic reading. Choose **Undo** to remove your change.
+Choose a timed phrase to hear it again. **Edit transcript** keeps your correction beside the automatic reading. Choose **Undo** to remove your change. For review by model, use [Transcript status / confidence](search-coverage.md#review-transcripts).
 
-To compare receivers, choose **Play** beside a reception. **Switch reception** keeps your place in the call. **Prefer** changes which copy the conversation uses. Under **Audio controls** you can repeat a call, download its sound or copy the link to a particular moment. Only share it with someone who should have access to the viewer. The filters and volume apply in this browser, not to the stored sound. Long files play without the waveform or silence skipping.
+To compare receivers, choose **Play** beside a reception. **Switch reception** keeps your place in the call. **Prefer** changes which copy the conversation uses. Under **Audio controls**, use **Loop this call**, **Download MP3** or the link to the current moment. Only share the link with someone who should have access to the viewer. Audio filters and volume apply in this browser, not to the stored sound. Long files play without the waveform or silence skipping.
+
+## Filter calls by recorded evidence
+
+In **Calls**, open **Filters**, then **Call evidence**. Enter an exact **CTCSS tone (Hz)** or **DCS code**, keeping any leading zero in the code. **Minimum audio peak (dBFS)** includes the value you enter and leaves out calls without a recorded peak. Choose **Apply call evidence**. To clear a condition, remove its filter chip.
+
+**DMR privacy evidence** appears only when the current filters can include DMR. Choosing a value leaves only DMR calls with that evidence. The label reports what was observed, not whether the call is clear, encrypted or playable. Use **Encrypted** for the encryption filter. Hiding the DMR control does not clear a condition carried by a link. Remove its chip if it no longer fits the scope you want.
+
+Badges show observations the viewer can disclose. No badge does not prove that a tone, code or other evidence was absent. On a conversation card, **Matching call evidence** describes one matching call, not the whole conversation. Open the card to see the other calls separately.
 
 ## Catch up on calls
 
 Choose **Play all** in **Calls** or **Following**. **Hold** keeps the same group or channel. **Avoid** leaves it out for the time you choose. **Clear scanner choices** removes both restrictions. These choices and the **Played** marks belong to this tab. Hearing a call does not mark it as seen for anyone else.
+
+Open **Queue** to move a call up or down, **Play next**, remove it, sort by time or **Clear played**. With single-key shortcuts on, `n` and `p` move between queued calls and `,` and `.` seek five seconds back or forward. Press `?` outside an input to see the other shortcuts.
+
+To use the same call filters again, choose **Save search**. **Create alert** also uses the filters, not selected rows. From **Conversations**, both act on the individual matching calls, not the whole conversations or their [sort order](conversation-order.md). Use the time controls rather than a date typed into the search box if you want to save the search.
 
 ## Name or forget a speaker
 

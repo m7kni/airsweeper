@@ -327,6 +327,20 @@ the listen aliases `fusion`, `p25`, `p25p2` and `x2`. These are the same
 readers. The harvest excludes broadcast FM audio by design. Use
 `broadcast-fm` for metadata and declare known protected services below.
 
+Use `packet-navtex` on a narrow channel centred on 490 or 518 kHz. The reader
+looks ahead across a cut to finish a checked bulletin but dates it by its
+heading. Without `--retain`, harvest counts bulletins without storing their
+text, station, subject or serial. `packet-mains-energy` checks the RF frame at
+200 kS/s or more and charges the full recording for its check budget. It saves
+only documented measurements and device fields, not guesses about clamp
+readings.
+
+Use `dvbt2-l1` on a centred DVB-T2 multiplex with its full passband. It checks
+P1 and L1-pre before reporting transmission parameters. Physical layer pipe
+parameters also require a separate L1-post check. Like `dvbt-tps`, it saves
+signalling observations only. It does not read programmes or retain IQ, even
+if an overlapping `observe` reader was requested.
+
 ### Amateur slots and pictures
 
 With the amateur listen family installed, prefix its mode with `listen-`.
@@ -664,7 +678,7 @@ under `--slices DIRECTORY` if given, then the source if no matching slice is fou
 Use `--read-from cache`, `--read-from slice` or `--read-from original` to require
 one. The source must have at least the indexed cut's sample rate and any higher
 minimum required by the selected reader. `packet-dme` and `gen2-query` require
-2 MS/s; `dvbt-tps` requires the original recording's rate. For satellite
+2 MS/s; `dvbt-tps` and `dvbt2-l1` use the original recording's rate. For satellite
 readers, the minimum is 64000 samples/s for `packet-sat-telemetry`, 96000 for
 `packet-orbcomm` and `packet-inmarsat-c`, 160000 for `packet-iridium` and
 240000 for `packet-lrpt`. An insufficient cache is skipped in automatic mode.
@@ -1101,8 +1115,10 @@ binary from a source checkout. This example shows the shape of a tools file:
 
 An empty reader object asserts that it needs no external tools. It cannot
 waive a known dependency. For example, the tyre, Toyota, Eurochron, X3D and
-sensor readers all need an `rtl_433` version. For digital voice give the
-actual DSD binary name and version alongside `ffmpeg`. Omit a reader if you
+sensor readers all need an `rtl_433` version. `packet-flex` does not require
+multimon-ng. Record its version if the worker uses it for compatibility, as
+its presence can change the checked pages. For digital voice give the actual
+DSD binary name and version alongside `ffmpeg`. Omit a reader if you
 cannot establish its dependencies. Unknown evidence means rerun, not
 compatibility. The planner checks module and data hashes as well as the
 stored reader build, work, intervals and arithmetic. Unclassified changes

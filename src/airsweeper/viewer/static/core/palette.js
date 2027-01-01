@@ -1,9 +1,10 @@
 // Jump to local destinations. Opening a saved search never authorises a Meaning send.
-import { link } from "./address.js";
+import { link, savedSearchLink } from "./address.js";
 import { get } from "./api.js";
 import { inform } from "./dialog.js";
 import { $, h } from "./dom.js";
 import { anchor, button } from "./parts.js";
+import { PALETTE_KEY } from "./shortcuts.js";
 import { full, ZONES, zone } from "./time.js";
 
 function frequencies(text) {
@@ -66,8 +67,14 @@ function show(screens) {
   }
   input.addEventListener("input", draw);
   box.addEventListener("keydown", (event) => {
-    if (event.isComposing) return;
+    if (event.defaultPrevented || event.isComposing) return;
     const target = event.target;
+    // Chromium clears a filled search field on Escape instead of closing its dialog.
+    if (!onlySaved && target === input && event.key === "Escape") {
+      event.preventDefault();
+      box.close();
+      return;
+    }
     if (event.key === "Enter" && target === input) {
       event.preventDefault();
       list.firstElementChild?.click();
@@ -88,7 +95,7 @@ function show(screens) {
     pending--;
     if (!stop.signal.aborted) draw();
   }
-  load("/edits/saved-searches", "searches", (one) => [onlySaved ? one.name : `View: ${one.name}`, link("search", one)]);
+  load("/edits/saved-searches", "searches", (one) => [onlySaved ? one.name : `View: ${one.name}`, savedSearchLink(one)]);
   if (onlySaved) return;
   load("/follows", "follows", ({ id, name }) => [`Follow: ${name}`, link("following", { filters: { id } })]);
   load("/edits/names", "names", ({ id, name, value }) => [`Identity: ${name} (${value})`, link("identity", { filters: { id } })]);
@@ -107,7 +114,7 @@ export function startPalette(menu) {
   const screens = menu.flatMap(([, items]) => items.map(([screen, label, , tab]) => [label, link(screen, { tab })]));
   screens.push(...["devices", "packets", "measure", "compare", "unusual", "rules"].map((name) => [name[0].toUpperCase() + name.slice(1), link(name)]));
   document.addEventListener("keydown", (event) => {
-    if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k" ||
+    if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== PALETTE_KEY ||
       event.defaultPrevented || event.isComposing || $("dialog[open]")) return;
     event.preventDefault();
     show(screens);

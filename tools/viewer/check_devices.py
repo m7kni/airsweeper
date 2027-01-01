@@ -221,15 +221,16 @@ def check(page: Page, viewer: Viewer) -> None:
     sensor = page.get_by_role("link", name=SPARSE, exact=True)
     card = page.get_by_role("listitem").filter(has=sensor)
     expect(card.get_by_role("link")).to_have_count(2)  # device and one source for both times
-    expect(card).to_contain_text("temperature")
-    expect(card).to_contain_text("15 C")
+    expect(card.get_by_role("list", name="Current readings")).to_contain_text("Temperature 15 C")
     expect(card).to_contain_text("433.000 MHz")
     recent = page.get_by_role("listitem").filter(has_text="EX-Reports")
     expect(recent.get_by_role("link")).to_have_count(3)
     expect(recent).to_contain_text("0 C")
     expect(recent).to_contain_text("Encrypted")
     dual = page.get_by_role("listitem").filter(has_text="Sensor (EX-Dual) · EX-Sparse")
-    expect(dual).to_contain_text("temperature")
+    current = dual.get_by_role("list", name="Current readings")
+    expect(current).to_contain_text("Temperature 0 C")
+    expect(current).to_contain_text("Humidity 30 %")
     _open(page, viewer, "devices", tab="sensors", name="temperature")
     expect(dual.get_by_role("link")).to_have_count(2)
     expect(dual).to_contain_text("0 C")
@@ -355,7 +356,12 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(rows.get_by_role("row", name=re.compile("EX A.*No check"))).to_have_count(1)
     disclosed = rows.get_by_role("row", name=re.compile("EX Frame.*EX08"))
     expect(disclosed.get_by_text("Encrypted", exact=True)).to_be_visible()
-    expect(disclosed.get_by_text("Not shown", exact=True)).to_be_visible()
+    path_column = rows.get_by_role("columnheader", name="Path", exact=True).evaluate(
+        "th => th.cellIndex"
+    )
+    path = disclosed.get_by_role("cell").nth(path_column)
+    expect(path).to_be_visible()
+    expect(path).to_have_text("Not shown")
     expect(disclosed.get_by_text("4800 Bd", exact=True)).to_be_visible()
     for words in (
         "No payload check",

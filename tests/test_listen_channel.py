@@ -234,7 +234,8 @@ def test_overlapping_packet_cuts(tmp_path, cut, mode, monkeypatch):
     iq = ax25_1200(np.random.default_rng(1), 12)
     if mode == "pocsag":
         # Deliberately vary the order and omit one sibling at the same time.
-        def events(samples, rate, reader):
+        def events(samples, rate, reader, *, partials=False):
+            assert reader == "pocsag" and partials
             left = (samples.ctypes.data - iq.ctypes.data) // iq.itemsize
             events = [(1, 1), (5, 2), (5, 3), (5, 3), (10, 4)]
             for at, address in events[::-1] if left else events:

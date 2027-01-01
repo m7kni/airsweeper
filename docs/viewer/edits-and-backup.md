@@ -37,7 +37,7 @@ Edit an item in its detail panel or tag a result list. A tag can have up to 120 
 
 4. Start the viewer again. It now runs one worker process beside the server.
 
-Run `migrate` again after each upgrade. It adds only what is missing.
+If an upgrade changes the viewer tables, run `migrate` with the new version before starting the viewer and worker. Bring the search copy up to date with the matching loader first. The optional [startup upgrade](deploy.md#apply-the-last-load-change-at-viewer-start) handles approved search-copy changes, not migrations of the viewer's own tables.
 
 !!! note "After a rebuild of the search copy"
     Dropping the `radio` schema also drops the rights on it. Grant `USAGE` and `SELECT` again to both users.

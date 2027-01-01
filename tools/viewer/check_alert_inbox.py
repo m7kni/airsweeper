@@ -97,15 +97,18 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
         press(card.get_by_text("Rule details", exact=True))
         return card.get_by_role("link", name="Open in Search")
 
-    for name in ("Tag word", "Type word"):
-        assert not search_link(name).is_visible(), f"{name} offered a different search"
-    with page.expect_response(
-        lambda r: r.ok and urlsplit(r.url).path == "/api/v1/search"
-    ) as result:
-        press(search_link("Supported words and exact filters"))
-    assert result.value.json()["filter"] == supported
-    page.go_back()
-    expect(page.get_by_role("heading", name="Tag word", exact=True)).to_be_visible()
+    # Structured links can carry scopes that this alert previously could not express as text.
+    for name, wanted in (
+        ("Tag word", tag_word),
+        ("Type word", {"words": [{"place": "type", "text": "example"}]}),
+        ("Supported words and exact filters", supported),
+    ):
+        with page.expect_response(lambda r: urlsplit(r.url).path == "/api/v1/search") as result:
+            press(search_link(name))
+        assert result.value.ok, result.value.text()
+        assert result.value.json()["filter"] == wanted
+        page.go_back()
+        expect(page.get_by_role("heading", name="Tag word", exact=True)).to_be_visible()
 
 
 def check(page: Page, viewer: Viewer) -> None:

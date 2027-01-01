@@ -21,7 +21,6 @@ pytest_plugins = ["tests.test_listen_search"]
         ("packet-eurochron", "rtl_433"),
         ("packet-x3d", "rtl_433"),
         ("packet-rs41", "rs41mod"),
-        ("packet-flex", "multimon-ng"),
         ("packet-lrpt", "satdump"),
         ("packet-inmarsat-aero-1200", "satframe"),
         ("listen-ft8", "jt9"),
@@ -36,6 +35,17 @@ def test_missing_tool_evidence(reader, program):
     assert move.differences(old, new, "observe") == []
     tools["readers"][reader][program] = "one"
     assert move.differences(old, new, reader) == []
+
+
+def test_flex_tool_evidence_is_optional_but_changes_are_reported():
+    tools = {"runtime": {"python": "synthetic"}, "readers": {"packet-flex": {}}}
+    native = move.inventory("old", Path(harvest.__file__).parents[1], tools)
+    assert move.differences(native, native, "packet-flex") == []
+    compatibility = {
+        **native,
+        "tools": {**tools, "readers": {"packet-flex": {"multimon-ng": "invented-version"}}},
+    }
+    assert move.differences(native, compatibility, "packet-flex") == ["tool:multimon-ng"]
 
 
 def published(pg, dsn, tmp_path):

@@ -18,6 +18,7 @@ from airsweeper.storage import Folder
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
 from airsweeper.taxonomy import load
+from tests.test_paging_batch import MODE, invented_iq, invented_words
 
 
 @pytest.fixture
@@ -83,6 +84,38 @@ def test_remote_scan_uses_staged_samples(scan, tmp_path, monkeypatch, capsys):
     assert actual == dict(expected, metadata=row["metadata"])
 
 
+@pytest.mark.parametrize("baud", [512, 1200, 2400])
+def test_batch_discovery_uses_detected_baud(tmp_path, capsys, baud):
+    folder = Folder(tmp_path / "scan")
+    folder.make()
+    burst = invented_iq(invented_words(), baud=baud)
+    generator = replace(generators()["pocsag"], make=lambda *_: np.tile(burst, 3))
+    placed = Placement(generator, 200031000, 28)
+    iq = mix([placed], 200000000, 192000, 7, np.random.default_rng(1477))
+    meta = write_scene(folder.recordings, "invented-pages", iq, 200000000, 192000)
+    with Reader(folder.recordings, meta) as reader:
+        analysis = Examiner(reader, serial=True).run()
+    with closing(Catalogue(folder.catalogue)) as db:
+        ident = db.add_recording(meta, (folder.recordings / meta.file).stat().st_size)
+        db.store(ident, analysis)
+    for source in (folder.recordings, folder.catalogue):
+        assert cli.main(["cluster-plan", str(source)]) == 0
+        names = {
+            entry.rsplit(":", 1)[-1] for entry in json.loads(capsys.readouterr().out)["channels"]
+        }
+        assert "packet-pocsag" in names
+        assert (f"packet-{MODE}" in names) is (baud == 512), (
+            "batch discovery must follow detected baud"
+        )
+    if baud == 512:
+        with closing(Catalogue(folder.catalogue)) as db, db.db:
+            db.db.execute("UPDATE evidence SET facts='{}' WHERE detector='pocsag'")
+        assert cli.main(["cluster-plan", str(folder.catalogue)]) == 0
+        channels = json.loads(capsys.readouterr().out)["channels"]
+        assert any(row.endswith(":packet-pocsag") for row in channels)
+        assert not any(row.endswith(f":packet-{MODE}") for row in channels)
+
+
 def test_default_plan_seals_pager_messages(tmp_path):
     # Four seconds carry complete batches as well as the checked words used for naming.
     page = Placement(generators()["pocsag"], 200031000, 28)
@@ -129,23 +162,30 @@ def test_every_reader_has_a_selection_rule():
     assert set().union(*readers.selection(True).values()) == decode.registry().keys()
 
 
+@pytest.mark.parametrize(
+    "kind,reader,tool,required",
+    [
+        ("flex", "packet-flex", "multimon-ng", False),
+        ("sensor-weather", "packet-sensor-rtl433", "rtl_433", True),
+    ],
+)
 def test_reader_preview_reports_tools_without_changing_the_plan(
-    scan, capsys, monkeypatch, tmp_path
+    scan, capsys, monkeypatch, tmp_path, kind, reader, tool, required
 ):
     with closing(Catalogue(scan.catalogue)) as db:
-        db.db.execute("UPDATE observation SET type='flex'")
-    args = ["cluster-plan", str(scan.catalogue), "--reader", "packet-flex"]
+        db.db.execute("UPDATE observation SET type=?", (kind,))
+    args = ["cluster-plan", str(scan.catalogue), "--reader", reader]
     monkeypatch.setenv("PATH", str(tmp_path))
     assert cli.main(args) == 0
     missing = capsys.readouterr()
-    assert "packet-flex" in missing.err and "multimon-ng (missing" in missing.err
-    program = tmp_path / "multimon-ng"
+    assert (f"{reader} needs {tool} (missing" in missing.err) is required
+    program = tmp_path / tool
     program.write_text("#!/bin/sh\nexit 1\n")
     program.chmod(0o700)
     assert cli.main(args) == 0
     available = capsys.readouterr()
     assert available.out == missing.out
-    assert "multimon-ng (installed" in available.err
+    assert (f"{reader} needs {tool} (installed" in available.err) is required
 
 
 def test_aero_preview_requires_an_explicit_1200_channel(scan, capsys, monkeypatch, tmp_path):
@@ -266,7 +306,14 @@ def test_same_choice_in_different_orders_is_one_plan(scan, capsys):
     assert capsys.readouterr().out == a
     row = json.loads(a)
     assert row["channels"][:2] == [first[1], second[1]]
-    assert row["cost"] == 8
+    assert [channel.rsplit(":", 1)[1] for channel in row["channels"][2:]] == [
+        "packet-pocsag",
+        "packet-pocsag-512-batch",
+        "pocsag",
+    ]
+    # The detected 512 baud batch adds one reader, not another pass.
+    assert row["seconds"] == 2 and row["passes"] == 1
+    assert row["cost"] == 10
 
 
 def test_manual_width_replaces_duplicate_tunings(scan, capsys):

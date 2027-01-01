@@ -143,6 +143,15 @@ def _validate_content(value: object) -> None:
             _validate_content(item)
 
 
+def partial_packet(fields: dict, reason: str) -> dict:
+    """Mark structural fields without carrying unchecked payload or promoted metadata."""
+    return {
+        "passed": False if reason == "check_failed" else None,
+        "decoded": fields,
+        "partial_decode": {"reason": reason, "fields": list(fields)},
+    }
+
+
 def partial_event(row: dict, kind: str = "messages", *, columns: dict | None = None) -> dict:
     """Validate a marked message before storage or replay, without projecting its payload.
 

@@ -34,7 +34,7 @@ from airsweeper.detectors.base import ChannelDetector, Context
 from airsweeper.detectors.broadcast import BroadcastFm, RdsChecks, Service
 from airsweeper.detectors.mains import MainsBurst
 from airsweeper.listen_devices import BEACON_CONTEXT, DEVICES
-from airsweeper.listen_readers import ReaderError
+from airsweeper.listen_readers import OFFLINE_PACKET_RATES, ReaderError
 from airsweeper.model import Certainty, Evidence
 from airsweeper.naming import check
 from airsweeper.packet_protocols import CLEAR_BROADCAST_RATES
@@ -209,6 +209,7 @@ _SCOPED_INPUTS = frozenset(
         "detectors/lora.py",
         "detectors/mains.py",
         "detectors/modes.py",
+        "detectors/navtex.py",
         "detectors/packet.py",
         "detectors/polled_fsk.py",
         "detectors/reed_solomon.py",
@@ -219,6 +220,9 @@ _SCOPED_INPUTS = frozenset(
         "detectors/tones.py",
         "detectors/weak_modes.py",
         "dvbt.py",
+        "dvbt2_fec.py",
+        "dvbt2_l1.py",
+        "dvbt2_p1.py",
         "framing.py",
         "gen2.py",
         "growatt_link.py",
@@ -245,6 +249,7 @@ _SCOPED_INPUTS = frozenset(
         "listen_amateur.py",
         "listen_announcement.py",
         "listen_aprs.py",
+        "listen_bundled.py",
         "listen_dgps.py",
         "listen_dme.py",
         "listen_dsc.py",
@@ -252,8 +257,10 @@ _SCOPED_INPUTS = frozenset(
         "listen_ffsk_sync.py",
         "listen_fx919.py",
         "listen_lj1200.py",
+        "listen_mains.py",
         "listen_modes.py",
         "listen_nav_ident.py",
+        "listen_navtex.py",
         "listen_packet.py",
         "listen_packet_fec.py",
         "listen_paging_batch.py",
@@ -264,6 +271,7 @@ _SCOPED_INPUTS = frozenset(
         "listen_sensors.py",
         "listen_sgb.py",
         "listen_sigfox.py",
+        "listen_sonde_cli.py",
         "listen_squelch.py",
         "listen_srd.py",
         "listen_timebeacons.py",
@@ -380,6 +388,8 @@ def _scoped_inputs(name: str) -> set[str]:
         family = MODULES.get(name.removeprefix("packet-"))
         if family:
             files.append(package / f"{family}.py")
+        if name[7:] in OFFLINE_PACKET_RATES:
+            files.append(package / "listen_bundled.py")
         if name == "packet-inmarsat-aero-1200":
             files.append(package / "listen_aero.py")
         # Follow the active mode, not every import in a multi-mode reader.
@@ -529,7 +539,10 @@ def _scoped_inputs(name: str) -> set[str]:
         "listen_acars.py": ("detectors/aviation.py", "listen_acars_apps.py"),
         "listen_ais.py": ("detectors/hdlc.py",),
         "listen_dsc.py": ("detectors/dsc.py",),
+        "listen_mains.py": ("detectors/mains.py",),
         "listen_modes.py": ("detectors/modes.py",),
+        "listen_navtex.py": ("detectors/navtex.py",),
+        "dvbt2_l1.py": ("dvbt2_fec.py", "dvbt2_p1.py"),
         "listen_uat.py": ("detectors/aviation.py", "detectors/reed_solomon.py"),
         "listen_vdlreader.py": (
             "detectors/aviation.py",
@@ -560,7 +573,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "detectors/sondes.py": ("detectors/hdlc.py",),
         "detectors/weak_modes.py": ("detectors/amateur.py", "detectors/ofdm.py"),
         # Importing the OFDM prefix helpers also loads these modules.
-        "detectors/ofdm.py": ("dab_fic.py", "dvbt.py"),
+        "detectors/ofdm.py": ("dab_fic.py", "dvbt.py", "dvbt2_p1.py"),
         "detectors/widechirp.py": ("detectors/lora.py",),
         "detectors/dsc.py": ("detectors/hdlc.py",),
     }
@@ -601,6 +614,8 @@ def build(name: str | None) -> str:
         ):
             digest.update(hashlib.sha256(Path(manifest).read_bytes()).digest())
         digest.update(keyring_input(name))
+        if name == "packet-flex":
+            digest.update(decoder_programs.optional_fingerprint("multimon-ng").encode())
     return digest.hexdigest()
 
 
@@ -737,10 +752,18 @@ def reader_minimum_rate(name: str, original_rate: int) -> int:
     if name == "packet-ramses2":
         # Resampling inside the reader cannot recover detail lost when cutting the clip.
         return min(250_000, original_rate)
-    if name == "dvbt-tps":
+    if name == "packet-mains-energy":
+        from airsweeper.listen_mains import MIN_RATE
+
+        return MIN_RATE
+    if name in signalling.BROADCAST:
         return original_rate
-    if name.startswith("packet-") and name[7:] in BEACON_CONTEXT:
-        return DEVICES[name[7:]][1]
+    if name.startswith("packet-"):
+        mode = name[7:]
+        if mode in BEACON_CONTEXT:
+            return DEVICES[mode][1]
+        if mode in OFFLINE_PACKET_RATES:
+            return OFFLINE_PACKET_RATES[mode]
     return satellite.RATES.get(name[7:], 0)
 
 
@@ -1063,7 +1086,7 @@ def publish_pair(staging: Path, work: Work, cut: dict) -> None:
 
 def recogniser(name: str) -> bool:
     return (
-        name == "dvbt-tps"
+        name in signalling.BROADCAST
         or name in DECLARED
         or bool(set(getattr(registry().get(name), "types", ())) & events.METADATA)
     )
@@ -1105,7 +1128,7 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
     declared = tuple(
         (r.tuning.centre, r.tuning.width, 0, 2**63 - 1)
         for r in work.requests
-        if r.decoder in DECLARED or r.decoder == "dvbt-tps"
+        if r.decoder in DECLARED or r.decoder in signalling.BROADCAST
     )
     from . import pass_exchange
 
@@ -1200,8 +1223,16 @@ def _scan(
             # Keep old plans valid. The sweep alone reports receiver images.
             if request.decoder == "widechirp":
                 continue
-            if request.decoder not in EXTRA and missing_programs(readers[request.decoder]):
-                job.outcome(request.decoder, 0, failed=True)
+            name = request.decoder
+            if (name not in EXTRA and missing_programs(readers[name])) or (
+                name.startswith("packet-")
+                and name[7:] in OFFLINE_PACKET_RATES
+                and any(
+                    decoder_programs.find(tool) is None
+                    for tool in decoder_programs.programs_for(name)
+                )
+            ):
+                job.outcome(name, 0, failed=True)
                 errors[request] = "MissingTool"
                 continue
             by_tune.setdefault(request.tuning, []).append(request)
@@ -1226,7 +1257,7 @@ def _scan(
         protected.update(
             (r.tuning.centre, r.tuning.width)
             for r in work.requests
-            if r.decoder in DECLARED or r.decoder == "dvbt-tps"
+            if r.decoder in DECLARED or r.decoder in signalling.BROADCAST
         )
         # Every retained pass must read the same bytes, even on a different node.
         disk = hashlib.sha256() if work.retain and not work.saved else None
@@ -1428,7 +1459,7 @@ def _scan(
                 and work.cache_limit
                 and not work.saved
                 and (forced or passes or sampled(work, tune, minute))
-                and not any(r.decoder == "dvbt-tps" for r in by_tune[tune])
+                and not any(r.decoder in signalling.BROADCAST for r in by_tune[tune])
             ):
                 encoded = slices.quantise(channel)
             reported = set()
@@ -1519,7 +1550,7 @@ def _scan(
                         row.attempts.append((first, stop, None, "found"))
                     continue
                 if (
-                    metadata_only
+                    (metadata_only and request.decoder not in signalling.BROADCAST)
                     or (restricted and not recogniser(request.decoder))
                     or (
                         work.gate_sensors
@@ -1528,7 +1559,7 @@ def _scan(
                     )
                     or (
                         not (forced or audit)
-                        and request.decoder != "dvbt-tps"
+                        and request.decoder not in signalling.BROADCAST
                         and request not in tracks
                     )
                 ):
@@ -1554,7 +1585,7 @@ def _scan(
                             raw = satellite.read(channel, name[7:], staging)
                             out = events.packet_events(meta, channel, name, work.retain, raw)
                         elif name in signalling.MODULES:
-                            if name == "dvbt-tps":
+                            if name in signalling.BROADCAST:
                                 metadata_only = True
                                 row.restrictions.append((0, 2**63 - 1))
                             history = key_histories[tune] if name == "carrier-keying" else None
@@ -1765,11 +1796,13 @@ def _scan(
                     elif isinstance(packet_history, events.LongPacketJoin):
                         owned_first = round(packet_history.owned_since * meta.rate_hz)
                     # Uncertain pages stay local and cannot certify a find.
-                    found = (
-                        sum(bool(r.get("passed")) for _, r in out)
-                        if name == "packet-pocsag"
-                        else len(out)
-                    )
+                    if name == "packet-pocsag":
+                        found = sum(bool(r.get("passed")) for _, r in out)
+                    elif name == "packet-pocsag-512-batch":
+                        # Derived pages are not extra batch frames or BCH checks.
+                        found = sum(r["mode"] == "pocsag-512-batch" for _, r in out)
+                    else:
+                        found = len(out)
                     present = bool(found) or (request in joins and joins[request].present)
                     if request not in tracks:
                         job.outcome(name, found or int(present or best is not None))

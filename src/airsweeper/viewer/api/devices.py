@@ -1,22 +1,25 @@
-"""Read named devices and packet metadata from the search copy, not from the radios or files."""
+"""Read named devices and telemetry from the search copy, not from the radios or files."""
 
 from __future__ import annotations
 
 import asyncio
-import math
-from datetime import datetime
-from typing import Any, LiteralString
+import base64
+import hashlib
+import json
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any
+from urllib.parse import unquote
 
 from psycopg import AsyncConnection
 from psycopg.errors import QueryCanceled
+from psycopg.types.json import Jsonb
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.harvest.evidence import LOADER
-from airsweeper.packet_protocols import registration
-from airsweeper.viewer import content, ids, paging, refresh
-from airsweeper.viewer.api.items import _all, _flag, _Item, _placeless
+from airsweeper.viewer import content, ids, refresh
+from airsweeper.viewer.api.items import _all
 from airsweeper.viewer.api.search import _there
 from airsweeper.viewer.api.summary import _name, _public
 from airsweeper.viewer.edits import store
@@ -24,30 +27,12 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.filter import Filter
-from airsweeper.viewer.query.walk import Clock
 from airsweeper.viewer.refresh import devices as totals
 
 Row = dict[str, Any]
 _METERS = totals.METERS
-# Include stored results even when this host lacks the optional reader.
-_PACKETS = registration()
-_MESH = tuple(_PACKETS.device_families["mesh"])
-_AMATEUR_PACKET = (
-    "packet-300",
-    "packet-2400",
-    "packet-2400-j",
-    "packet-4800",
-    "packet-19200",
-    "packet-38400",
-)
-_AX25 = (*_PACKETS.ax25_modes, *_AMATEUR_PACKET)
-_PACKET_TYPES = ("aprs", *_PACKETS.packet_types, *_AMATEUR_PACKET, "wmbus-c", "wmbus-t")
 _TIME = """(%(start)s::timestamptz IS NULL OR e.t>=%(start)s)
     AND (%(end)s::timestamptz IS NULL OR e.t<%(end)s)"""
-
-# These lists only read frames and messages, not calls with a separate status column.
-_MARKED: LiteralString = f"coalesce({content.MARKED},false)"
-_SECURED = totals.SECURED
 _ONE_READING = totals.ONE_READING
 
 # Sum only gaps within recordings. The time between recordings is not listening time.
@@ -99,7 +84,11 @@ FROM page p CROSS JOIN LATERAL (
 ) m ON true {_ORDER}"""
 
 
-def _reports(indexed: bool) -> str:
+_PARTY_TIME = """(%(start)s::timestamptz IS NULL OR t>=%(start)s)
+    AND (%(end)s::timestamptz IS NULL OR t<%(end)s)"""
+
+
+def _reports(indexed: bool, *, samples: bool = False) -> str:
     # For a date range, start at devices whose recording spans overlap it. The
     # identity and time index then skips unrelated traffic on the same channel.
     parties = (
@@ -112,16 +101,21 @@ def _reports(indexed: bool) -> str:
         if indexed
         else "party"
     )
+    if samples:
+        parties = """(SELECT p.* FROM party p JOIN jsonb_to_recordset(%(visible)s)
+            AS v(scheme text,device text) ON (p.scheme,p.value)=(v.scheme,v.device))"""
+    heard = f"SELECT party_id,event_id,role FROM event_party WHERE party_id=p.id AND {_PARTY_TIME}"
+    if samples:
+        heard += " ORDER BY t DESC,event_id DESC LIMIT 48"
     return f"""WITH reports AS (
     SELECT {totals.REPORT},%(meters)s AS meters,r.start AS source_start,r.seconds AS source_seconds
     FROM {parties} p CROSS JOIN LATERAL (SELECT party_id,event_id,array_agg(role) AS roles
-        FROM event_party WHERE party_id=p.id
-        AND (%(start)s::timestamptz IS NULL OR t>=%(start)s)
-        AND (%(end)s::timestamptz IS NULL OR t<%(end)s) GROUP BY party_id,event_id) x
+        FROM ({heard}) candidates GROUP BY party_id,event_id) x
     CROSS JOIN LATERAL (SELECT * FROM event WHERE id=x.event_id OFFSET 0) e
     JOIN recording r ON r.id=e.recording_id
     LEFT JOIN protocol k ON k.id=e.protocol_id
     WHERE {totals.IS_DEVICE} AND %(meters)s={totals.METER}
+        AND (%(protocol)s::text IS NULL OR k.name=%(protocol)s)
         AND (%(scheme)s::text IS NULL OR (p.scheme,p.value)=(%(scheme)s,%(device)s))
         AND {_TIME}
 ), {totals.HEARD}, available AS (
@@ -152,6 +146,71 @@ _DEVICE_LIST = f""", heads AS (
     LEFT JOIN LATERAL ({_ONE_READING}) heard_value ON true
     WHERE {_AFTER} AND (NOT %(only_matching)s OR m.readings>0)
     {_ORDER} LIMIT 61"""
+
+# Project the same columns as the per-recording totals. The rich directory can use
+# one ranking and filtering query on either source, without changing loader summaries.
+_RANGE_COUNTS = f""", counts AS MATERIALIZED (
+    SELECT h.recording,h.meters,h.scheme,h.device,false AS measured,h.reports,h.t,h.key,h.checked,
+        h.encrypted,h.incomplete,m.name,m.unit,m.value,h.freq_hz,h.first_t
+    FROM ({totals.HEADS}) h LEFT JOIN LATERAL ({_ONE_READING}) m ON true
+    UNION ALL
+    SELECT recording,meters,scheme,device,true,1,t,key,checked,encrypted,incomplete,
+        name,unit,value,freq_hz,NULL FROM available
+),"""
+_LOW = """coalesce(e.fields#>>'{decoded,battery_ok}',e.fields->>'battery_ok') IN ('0','false')"""
+_BROWSE = f"""directory AS NOT MATERIALIZED (
+    SELECT * FROM counts d WHERE meters=%(meters)s
+    AND (%(family)s::text IS NULL OR scheme=%(family)s)
+    AND (%(q)s::text IS NULL OR strpos(lower(d.scheme||'::'||d.device),lower(%(q)s))>0
+        OR (d.scheme,d.device) IN (SELECT * FROM unnest(%(named_schemes)s::text[],%(named_devices)s::text[])))
+), latest_report AS (
+    SELECT DISTINCT ON (scheme,device) d.*,{_STATS} FROM directory d WHERE NOT measured
+    WINDOW w AS (PARTITION BY scheme,device) ORDER BY scheme,device,t DESC,key DESC,recording DESC
+), latest_reading AS (
+    SELECT DISTINCT ON (scheme,device) d.*,sum(reports) OVER (PARTITION BY scheme,device)::bigint AS n
+    FROM directory d WHERE measured AND {_MATCH} ORDER BY scheme,device,t DESC,key DESC,recording DESC,name
+), ranked AS (
+    SELECT h.*,coalesce(m.n,0) AS reading_count,to_jsonb(m) AS last_measured,
+        (coalesce(h.interval_s,0)>0 AND extract(epoch FROM (%(as_of)s::timestamptz-h.t))
+            >greatest(3600,3*h.interval_s)) AS stale
+    FROM latest_report h LEFT JOIN latest_reading m USING(scheme,device)
+    WHERE (NOT %(only_matching)s OR m.n>0)
+    AND (%(freq)s::bigint IS NULL OR h.freq_hz=%(freq)s)
+    AND (%(checked)s::text IS NULL OR h.checked=%(checked)s)
+    AND (%(low_battery)s::boolean IS NULL OR %(low_battery)s=(h.checked='passed'
+        AND NOT h.encrypted AND NOT h.incomplete AND EXISTS (
+            SELECT FROM recording r JOIN {store.KEYED_EVENT.format(w="h")}
+            WHERE r.uid=h.recording AND e.t=h.t AND {_LOW})))
+), weights AS (
+    SELECT *,CASE %(sort)s WHEN 'receptions' THEN receptions WHEN 'readings' THEN reading_count
+        WHEN 'frequency' THEN -(freq_hz::numeric) WHEN 'interval' THEN -coalesce(interval_s,'Infinity'::numeric)
+        WHEN 'stale' THEN stale::int ELSE 0 END AS weight
+    FROM ranked WHERE %(stale)s::boolean IS NULL OR stale=%(stale)s
+), page AS (
+    SELECT * FROM weights h WHERE %(weight)s::numeric IS NULL OR
+        (h.weight,h.t,h.scheme,h.device)<(%(weight)s,%(edge_t)s,%(edge_scheme)s,%(edge_device)s)
+    ORDER BY h.weight DESC,h.t DESC,h.scheme DESC,h.device DESC LIMIT 61
+)
+SELECT h.scheme,h.device AS value,h.receptions,h.reading_count AS readings,h.t,h.weight,h.stale,
+    to_jsonb(h) AS last_heard,CASE WHEN h.name IS NOT NULL THEN to_jsonb(h) END AS heard_value,
+    h.last_measured,a.names,a.units,b.metrics
+FROM page h LEFT JOIN LATERAL (
+    SELECT array_agg(DISTINCT name) AS names,array_agg(DISTINCT unit) FILTER (WHERE unit IS NOT NULL) AS units
+    FROM counts WHERE meters=%(meters)s AND measured AND (scheme,device)=(h.scheme,h.device)
+) a ON true LEFT JOIN LATERAL (
+    SELECT jsonb_agg(jsonb_build_object('name',name,'unit',unit,'value',value,'t',t)
+        ORDER BY t DESC,name,unit) AS metrics FROM (
+        SELECT * FROM (
+            SELECT DISTINCT ON (name,unit) name,unit,value,t FROM counts
+            WHERE meters=%(meters)s AND measured AND (scheme,device)=(h.scheme,h.device) AND {_MATCH}
+            ORDER BY name,unit,t DESC,key DESC,recording DESC
+        ) latest ORDER BY t DESC,name,unit LIMIT 4
+    ) preview
+) b ON true ORDER BY h.weight DESC,h.t DESC,h.scheme DESC,h.device DESC"""
+_CHOICES = """SELECT coalesce(array_agg(DISTINCT name ORDER BY name) FILTER (WHERE name IS NOT NULL),'{}') AS names,
+    coalesce(array_agg(DISTINCT unit ORDER BY unit) FILTER (WHERE unit IS NOT NULL),'{}') AS units"""
+_SORTS = ("last_heard", "receptions", "readings", "frequency", "interval", "stale")
+
 # Keep short series intact. For long ones send the range and count of each occupied
 # interval. Zoom links use the first and last instants, so even the final sample is included.
 _SERIES = """, spans AS (
@@ -231,13 +290,6 @@ _MATCHED = """SELECT DISTINCT ON (t,key,recording) * FROM readings
 _RECENT = f"""SELECT h.*,m.name,m.unit,m.value FROM
     (SELECT * FROM receptions ORDER BY t DESC,key DESC,recording DESC LIMIT 25) h
     LEFT JOIN LATERAL ({_ONE_READING}) m ON true ORDER BY h.t DESC,h.key DESC,h.recording DESC"""
-_PACKET_COLUMNS: LiteralString = f"""e.checked::text AS checked,
-    {_MARKED} OR (e.protocol_id=ANY(%(meters)s) AND {_SECURED}) AS encrypted,
-    e.kind::text AS kind,e.fields,r.path,NULL AS mp3,
-    (SELECT name FROM protocol WHERE id=e.protocol_id) AS type"""
-_PACKET_WHERE: LiteralString = f"""e.kind IN ('frame','message') AND e.protocol_id=ANY(%(types)s)
-    AND (%(check)s::check_state IS NULL OR e.checked=%(check)s) AND {_TIME}"""
-_PACKET_FILTERS = ("symbol_rate", "variant", "address", "path")
 
 
 def _text(request: Request, name: str) -> str | None:
@@ -340,8 +392,7 @@ async def _batteries(conn: AsyncConnection, found: list[Row]) -> None:
             f"""SELECT e.event_key AS key,r.uid AS recording
             FROM unnest(%(keys)s::text[],%(recs)s::uuid[],%(times)s::timestamptz[]) a(key,rec,t)
             JOIN recording r ON r.uid=a.rec JOIN {store.KEYED_EVENT.format(w="a")}
-            WHERE e.t=a.t AND coalesce(e.fields#>>'{{decoded,battery_ok}}',
-                e.fields->>'battery_ok') IN ('0','false')""",
+            WHERE e.t=a.t AND {_LOW}""",
             {
                 "keys": [p["key"] for p in clear],
                 "recs": [p["recording"] for p in clear],
@@ -425,6 +476,121 @@ async def _telemetry(request: Request) -> JSONResponse:
     )
 
 
+def _boolean(request: Request, name: str) -> bool | None:
+    value = _text(request, name)
+    if value not in (None, "true", "false"):
+        raise Problem("bad_filter", f"{name} must be true or false.")
+    return None if value is None else value == "true"
+
+
+def _paging(values: Row, extra: Row, after: str | None) -> tuple[str, Row]:
+    # The cursor holds the public sort tuple, not an offset or an internal row number.
+    # Freeze the stale reference time across pages and reject reuse with another selection.
+    scope = hashlib.sha256(
+        json.dumps(values | extra, default=str, sort_keys=True).encode()
+    ).hexdigest()
+    result: Row = {
+        "as_of": values["end"] or datetime.now(UTC),
+        "weight": None,
+        "edge_t": None,
+        "edge_scheme": None,
+        "edge_device": None,
+    }
+    if not after:
+        return scope, result
+    try:
+        if not after.startswith("d1.") or len(after) > 4096:
+            raise ValueError
+        saved, at, rank, t, scheme, device = json.loads(
+            base64.b64decode(after[3:], altchars=b"-_", validate=True)
+        )
+        if saved != scope or not all(
+            isinstance(v, str) and "\x00" not in v for v in (at, rank, t, scheme, device)
+        ):
+            raise ValueError
+        ref, edge = datetime.fromisoformat(at), datetime.fromisoformat(t)
+        weight = Decimal(rank)
+        if (
+            not ref.tzinfo
+            or not edge.tzinfo
+            or (not weight.is_finite() and weight != Decimal("-Infinity"))
+        ):
+            raise ValueError
+        if weight.is_finite() and (weight.adjusted() > 30 or weight.adjusted() < -30):
+            raise ValueError
+        result.update(as_of=ref, weight=weight, edge_t=edge, edge_scheme=scheme, edge_device=device)
+    except (ValueError, TypeError, InvalidOperation) as error:
+        raise Problem(
+            "list_expired", "This device list has expired. Load it again from the start.", 410
+        ) from error
+    return scope, result
+
+
+def _continuation(scope: str, as_of: datetime, row: Row) -> str:
+    edge = [scope, stamp(as_of), str(row["weight"]), stamp(row["t"]), row["scheme"], row["value"]]
+    return "d1." + base64.urlsafe_b64encode(json.dumps(edge).encode()).decode()
+
+
+async def _like_names(conn: AsyncConnection, q: str | None) -> Row:
+    names: list[ids.Identity] = []
+    if q and await refresh.existing(conn, "viewer.name"):
+        rows = await conn.execute(
+            "SELECT identity FROM viewer.name WHERE strpos(lower(name),lower(%s))>0", (q,)
+        )
+        async for (identity,) in rows:
+            try:
+                who = ids.Identity.parse(identity)
+            except Problem:
+                continue
+            if not who.network:
+                names.append(who)
+    return {
+        "named_schemes": [one.scheme for one in names],
+        "named_devices": [one.value for one in names],
+    }
+
+
+async def _choices(conn: AsyncConnection, archive: str | None, values: Row) -> Row:
+    if archive:
+        query = f"{archive.rstrip(',')} {_CHOICES} FROM counts WHERE meters=%(meters)s AND measured"
+    else:
+        query = f"{_reports(False)} {_CHOICES} FROM available"
+    [choices] = await _all(
+        conn, query, values | dict.fromkeys(("start", "end", "name", "unit", "protocol"))
+    )
+    return choices
+
+
+async def _trends(conn: AsyncConnection, rows: list[Row], values: Row) -> None:
+    metrics = {}
+    visible = []
+    for row in rows:
+        if row["metrics"]:
+            visible.append({"scheme": row["scheme"], "device": row["value"]})
+        for metric in row["metrics"] or ():
+            metric["t"] = stamp(_datetime(metric["t"]))
+            metric["points"] = []
+            metrics[(row["scheme"], row["value"], metric["name"], metric["unit"])] = metric
+    if not visible:
+        return
+    found = await _all(conn, f"""{_reports(False, samples=True)}
+        SELECT DISTINCT ON (scheme,device,name,unit,t) scheme,device,name,unit,t,value,recording
+        FROM readings ORDER BY scheme,device,name,unit,t,key DESC,recording DESC""",
+        values | {"visible": Jsonb(visible)})  # fmt: skip
+    prior: dict[tuple, Any] = {}
+    for row in found:
+        key = (row["scheme"], row["device"], row["name"], row["unit"])
+        if metric := metrics.get(key):
+            metric["points"].append(
+                {
+                    "t": stamp(row["t"]),
+                    "value": row["value"],
+                    "break_before": key in prior and prior[key] != row["recording"],
+                }
+            )
+            prior[key] = row["recording"]
+
+
 async def devices(request: Request) -> JSONResponse:
     """List sensors, meters or telemetry, or give one device or channel's readings."""
     tab = request.query_params.get("tab", "sensors")
@@ -432,13 +598,39 @@ async def devices(request: Request) -> JSONResponse:
         return await _telemetry(request)
     if tab not in ("sensors", "meters"):
         raise Problem("bad_tab", "Choose sensors, meters or telemetry.")
-    given, after = _text(request, "device"), _text(request, "after")
+    given = _text(request, "device")
     who = ids.Identity.parse(given) if given else None
-    edge = ids.Identity.parse(after) if after else None
+    after = request.query_params.get("after")
+    sort = _text(request, "sort")
+    if sort is not None and sort not in _SORTS:
+        raise Problem(
+            "bad_sort", "Choose last heard, receptions, readings, frequency, interval or stale."
+        )
+    freq, checked, q = (_text(request, key) for key in ("freq", "checked", "q"))
+    if checked not in (None, "passed", "failed", "none"):
+        raise Problem("bad_check", "Check must be passed, failed or none.")
+    extra = {
+        "sort": sort,
+        "q": q,
+        "family": _text(request, "scheme"),
+        "freq": _frequency(freq) if freq else None,
+        "stale": _boolean(request, "stale"),
+        "low_battery": _boolean(request, "low_battery"),
+        "checked": checked,
+    }
+    protocol = _text(request, "protocol")
+    rich = not who and (
+        any(v is not None for v in extra.values())
+        or protocol
+        or _text(request, "profile") == "1"
+        or (after and after.startswith("d1."))
+    )
+    old_after = None if rich else _text(request, "after")
+    edge = ids.Identity.parse(old_after) if old_after else None
     if (who and who.network) or (edge and edge.network):
         raise Problem("bad_identity", "The search copy does not store device networks yet.")
     name, unit = _text(request, "name"), _text(request, "unit")
-    values = _times(request) | {
+    values: Row = _times(request) | {
         "meters": tab == "meters",
         "meter_types": list(_METERS),
         "scheme": who.scheme if who else None,
@@ -447,8 +639,16 @@ async def devices(request: Request) -> JSONResponse:
         "after_device": edge.value if edge else None,
         "name": name,
         "unit": unit,
+        "protocol": protocol,
         "only_matching": who is None and (name is not None or unit is not None),
     }
+    if rich:
+        scope, place = _paging(values, extra, after)
+        values |= extra | place
+        if q and "::" in q and "\x00" not in (decoded := unquote(q)):
+            values["q"] = decoded
+    choices = None
+    following = None
     async with request.app.state.db.read() as conn:
         await _there(conn)
         # A queued harvest has not changed the search copy. Compare the actual load stamps.
@@ -467,14 +667,21 @@ async def devices(request: Request) -> JSONResponse:
                 {"step": totals.STEP, "previous": totals.PREVIOUS},
             )
         reports = _reports(indexed and not changed)
-        if indexed and not values["start"] and not values["end"]:
-            if changed:
-                await conn.execute("SET LOCAL jit=off")
-                values["changed"] = [row["recording"] for row in changed]
-            query = f"{_DURING if changed else _CURRENT} {_PAGE}"
+        archive = (_DURING if changed else _CURRENT) if indexed else None
+        if changed:
+            values["changed"] = [row["recording"] for row in changed]
+        by_totals = archive and not values["start"] and not values["end"] and not protocol
+        if rich:
+            values |= await _like_names(conn, q)
+            query = f"{archive if by_totals else reports + _RANGE_COUNTS} {_BROWSE}"
         else:
-            query = f"{reports} {_DEVICE_LIST}"
+            query = f"{archive} {_PAGE}" if by_totals else f"{reports} {_DEVICE_LIST}"
         rows = await _all(conn, query, values)
+        if rich:
+            choices = await _choices(conn, archive, values)
+            await _trends(conn, rows[:60], values)
+            if len(rows) > 60:
+                following = _continuation(scope, values["as_of"], rows[59])
         recent, points = [], []
         if who and rows:
             recent = await _all(conn, f"{reports} {_MATCHED if name or unit else _RECENT}", values)
@@ -497,10 +704,13 @@ async def devices(request: Request) -> JSONResponse:
                           "freq_hz": heard["freq_hz"], "interval_s": heard["interval_s"],
                           "names": row["names"] or [], "units": row["units"] or [],
                           "last_heard": reception, "last_measured": latest, "also_heard": other})  # fmt: skip
+            if rich:
+                found[-1].update(metrics=row["metrics"] or [], stale=row["stale"])
         await _batteries(conn, found)
         if found and await refresh.existing(conn, "viewer.name"):
             await _name(conn, [row["device"] for row in found])
-    following = found[-1]["device"]["id"] if len(rows) > 60 else None
+    if not rich and len(rows) > 60:
+        following = found[-1]["device"]["id"]
     return JSONResponse(
         {
             "devices": found,
@@ -510,157 +720,8 @@ async def devices(request: Request) -> JSONResponse:
             "more_series": bool(points and points[-1]["series"] > 12),
             "recent": [_reception(row, row if row["name"] is not None else None) for row in recent],
         }
+        | ({"choices": choices} if choices is not None else {})
     )
 
 
-def _packet(row: Row) -> Row:
-    # Do not let the list or its filters inspect text, raw bytes or arbitrary decoder fields.
-    # Use the item panel's disclosure decision for each value within this fixed projection.
-    item = _Item(row, {})
-
-    def value(*names: str) -> Any:
-        for name in names:
-            found = item.value(name)
-            if found is not None:
-                return _placeless(found) if item.hidden((name,), found) is None else None
-        return None
-
-    def label(*names: str) -> str | None:
-        found = value(*names)
-        return str(found) if type(found) in (str, int) else None
-
-    mode = row["type"]
-    # Packet decoders call the wire rate "speed". In an APRS position that name can be movement.
-    rate = value("symbol_rate", "speed") if mode in _AX25 else value("symbol_rate")
-    try:
-        rate = None if isinstance(rate, bool) else float(rate)
-    except TypeError, ValueError, OverflowError:
-        rate = None
-    routes_packets = mode in _AX25
-    # Say when this type's path is withheld without revealing whether one was stored.
-    path_hidden = routes_packets and row["encrypted"] and not content.shows(("path",), [])
-    path = value("path") if routes_packets and not path_hidden else None
-    hops = (
-        [hop for hop in path if isinstance(hop, str) and item.hidden(("path",), hop) is None]
-        if isinstance(path, list)
-        else []
-    )
-    payload = None
-    if mode in _MESH:
-        present = _flag(value("payload_crc_present"))
-        checked = _flag(value("payload_checked"))
-        # A header check can pass even when the payload is truncated or its CRC is wrong.
-        # The current reader records success, but does not distinguish those two other cases.
-        payload = {"present": present, "passed": True if present and checked else None}
-    return _item(row) | {
-        "type": mode,
-        "title": title(mode),
-        "encrypted": row["encrypted"],
-        "symbol_rate": rate if rate is not None and math.isfinite(rate) and rate > 0 else None,
-        "variant": label("variant", "profile_hint"),
-        "address": label("address", "destination"),
-        "path": hops,
-        "path_hidden": path_hidden,
-        "payload_check": payload,
-    }
-
-
-def _matching(row: Row, filters: Row, tolerance: float) -> bool:
-    if "symbol_rate" in filters:
-        rate = row["symbol_rate"]
-        if rate is None or abs(rate - filters["symbol_rate"]) > tolerance:
-            return False
-    return all(
-        want in row[key] if key == "path" else row[key] == want
-        for key, want in filters.items()
-        if key != "symbol_rate"
-    )
-
-
-async def packets(request: Request) -> JSONResponse:
-    """List packets or their count. Filters match only the same metadata that the list shows."""
-    given = _text(request, "type")
-    check = _text(request, "check")
-    if check not in (None, "passed", "failed", "none"):
-        raise Problem("bad_check", "Check must be passed, failed or none.")
-    filters: Row = {
-        key: value for key in _PACKET_FILTERS if (value := _text(request, key)) is not None
-    }
-    if "symbol_rate" in filters:
-        try:
-            rate = float(filters["symbol_rate"])
-        except ValueError:
-            rate = math.nan
-        if not math.isfinite(rate) or rate <= 0:
-            raise Problem("bad_rate", "Symbol rate must be a positive number.")
-        filters["symbol_rate"] = rate
-    try:
-        tolerance = float(_text(request, "tolerance") or 0)
-    except ValueError:
-        tolerance = math.nan
-    if not math.isfinite(tolerance) or tolerance < 0:
-        raise Problem("bad_rate", "Use a tolerance of zero or more baud.")
-    counting = request.url.path.endswith("/count")
-    async with request.app.state.db.read(2 if counting else 5) as conn:
-        await _there(conn)
-        types = await _all(conn, "SELECT id,name FROM protocol WHERE name=ANY(%(modes)s) ORDER BY name",
-                           {"modes": list(_PACKET_TYPES)})  # fmt: skip
-        values = _times(request) | {
-            "types": [r["id"] for r in types if not given or r["name"] == given],
-            "meters": [r["id"] for r in types if r["name"] in _METERS],
-            "check": check,
-        }
-        if counting and not filters:
-            # The loader publishes these counts in the same transaction as the events.
-            # An older harvest may still have recordings without counts.
-            if (
-                not values["start"]
-                and not values["end"]
-                and len(
-                    await refresh.existing(conn, "radio.recording_activity", "radio.harvest_source")
-                )
-                == 2
-                and not await _all(
-                    conn,
-                    """SELECT 1 FROM recording r LEFT JOIN harvest_source s
-                    ON s.recording_id=r.id WHERE coalesce(s.loader,0)<%(version)s LIMIT 1""",
-                    {"version": LOADER},
-                )
-            ):
-                [row] = await _all(
-                    conn,
-                    """SELECT coalesce(sum(events),0)::bigint AS n
-                    FROM recording_activity WHERE kind IN ('frame','message')
-                    AND protocol_id=ANY(%(types)s) AND (%(check)s::check_state IS NULL
-                    OR checked=%(check)s)""",
-                    values,
-                )
-                return JSONResponse({"count": row["n"], "complete": True})
-            [row] = await _all(
-                conn,
-                f"""SELECT count(*) AS n FROM
-                (SELECT FROM event e WHERE {_PACKET_WHERE} LIMIT {paging.COUNTED + 1}) seen""",
-                values,
-            )
-            found = min(row["n"], paging.COUNTED)
-            return JSONResponse({"count": found, "complete": row["n"] == found})
-        # The filtered count stops after a bounded read, not a scan of all private JSON. A
-        # list cursor advances past candidates that did not match, even on an empty page.
-        after = request.query_params.get("after")
-        clock = Clock(0.8)
-        for _ in range(10):
-            found = await paging.page(conn, after, limit=1000 if counting else 60,
-                                      where=_PACKET_WHERE, params=values, columns=_PACKET_COLUMNS)  # fmt: skip
-            items = [
-                row for raw in found.items if _matching(row := _packet(raw), filters, tolerance)
-            ]
-            after = found.after
-            if counting or items or not after or clock.left <= 0:
-                break
-    if counting:
-        return JSONResponse({"count": len(items), "complete": found.after is None})
-    return JSONResponse({"items": items, "after": found.after, "next": found.after,
-                         "types": [{"type": r["name"], "title": title(r["name"])} for r in types]})  # fmt: skip
-
-
-routes = [Route("/devices", devices), Route("/packets", packets), Route("/packets/count", packets)]
+routes = [Route("/devices", devices)]

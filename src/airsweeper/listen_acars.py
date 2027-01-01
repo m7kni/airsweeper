@@ -10,9 +10,10 @@ import numpy as np
 from scipy import ndimage, signal
 
 from airsweeper.detectors import aviation as air
+from airsweeper.listen_metadata import partial_packet
 
 NAME = "listen_acars"
-VERSION = 6
+VERSION = 7
 MODES = ("acars",)
 COUNTED_MODES = frozenset(MODES)
 CHECK = "ARINC 618 odd parity and CRC-16/KERMIT"
@@ -41,19 +42,20 @@ def _report(label: str, text: str) -> dict:
     }
 
 
-def fields(frame: bytes) -> dict | None:
+def fields(frame: bytes, *, partials=False) -> dict | None:
     """Check a block from mode through both BCS octets before exposing private fields."""
-    return _fields(frame, None)
+    return _fields(frame, None, partials=partials)
 
 
-def _fields(frame, counts):
+def _fields(frame, counts, *, partials=False):
     block = frame[:-2]
     if not air.ACARS_SHORTEST <= len(block) <= air.ACARS_LONGEST + 1:
         return None
-    failed = any(not c.bit_count() % 2 for c in block) or air._reflected_crc(frame, 0) != 0
+    parity = all(c.bit_count() % 2 for c in block)
+    failed = not parity or air._reflected_crc(frame, 0) != 0
     if counts is not None:
         counts[int(failed)] += 1
-    if failed:
+    if failed and (not partials or not parity):
         return None
     data = bytes(c & 127 for c in block).decode("ascii")
     if data[-1] not in "\x03\x17" or (len(data) > 13 and data[12] != "\x02"):
@@ -64,7 +66,8 @@ def _fields(frame, counts):
         # number. Check the ARINC 620 version, provider and station fields,
         # but do not keep the station identity or position, even as raw bytes.
         if (
-            mode != "2"
+            failed
+            or mode != "2"
             or address not in (".......", "\0" * 7)
             or ack != "\x15"
             or bid != "\0"
@@ -85,6 +88,19 @@ def _fields(frame, counts):
     if not re.fullmatch(r"[A-Z0-9-]+", tail) or not (label.isprintable() or label == "_\x7f"):
         return None
     down = bid.isdigit()
+    if failed:
+        # Only recognise defined clear downlink layouts with complete framing.
+        # Odd parity corroborates the header; a bad BCS cannot certify any text,
+        # registration, location or embedded application.
+        content = data[13:-1]
+        if not down or data[-1] != "\x03" or not re.match(r"[A-Z0-9]{4}[A-Z0-9 ]{6}", content):
+            return None
+        body = content[10:]
+        if (label in ("16", "H1") and _POS.match(body)) or (
+            label == "Q1" and re.fullmatch(r"[A-Z]{4}\d{16}[A-Z]{4}", body)
+        ):
+            return partial_packet({"label": label, "direction": "downlink"}, "check_failed")
+        return None
     role = "sender" if down else "receiver"
     parties = [{"role": role, "scheme": "registration", "value": tail}]
     result: dict = {
@@ -171,9 +187,9 @@ def _window(iq, rate):
             yield place / fs, frame
 
 
-def read(iq, rate, mode, *, applications=True):
+def read(iq, rate, mode, *, applications=True, partials=False):
     """Yield checked events at the sweep synchroniser's pre-key offset in seconds."""
-    yield from _events(iq, rate, mode, None, applications=applications)
+    yield from _events(iq, rate, mode, None, applications=applications, partials=partials)
 
 
 def read_counted(iq, rate, mode, **options):
@@ -183,7 +199,7 @@ def read_counted(iq, rate, mode, **options):
     return rows, (counts[0], counts[1])
 
 
-def _events(iq, rate, mode, counts, *, applications=True):
+def _events(iq, rate, mode, counts, *, applications=True, partials=False):
     if mode not in MODES or rate < 12000 or iq.ndim != 1:
         raise ValueError("expected one ACARS channel at 12 kS/s or above")
     # One second covers even the longest block. Own each pre-key once.
@@ -192,7 +208,11 @@ def _events(iq, rate, mode, counts, *, applications=True):
         for delay, frame in _window(iq[left : start + 5 * rate], rate):
             offset = left / rate + delay
             if start / rate <= offset < start / rate + 4:
-                item = _fields(frame, counts)
+                item = _fields(frame, counts, partials=partials)
                 if item is not None:
-                    check = enrich(item, CHECK, mode) if applications else CHECK
+                    check = (
+                        None
+                        if "partial_decode" in item
+                        else (enrich(item, CHECK, mode) if applications else CHECK)
+                    )
                     yield offset, check, item

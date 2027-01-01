@@ -1143,6 +1143,9 @@ def test_an_index_that_claims_a_huge_shape(shelf: Shelf, high: int, across: int)
             fine.set()
     finally:
         Fine.high, Fine.across = places
+    # Start the viewer outside tracemalloc, as in the largest-index test.
+    # No HTTP request warms the index before measuring the first projection.
+    fine.world.browser()
     band = {"low": CENTRE - RATE // 2, "high": CENTRE + RATE // 2}
     for what, more in (("redraw", band), ("trace", {})):
         ask = lambda what=what, more=more: fine.stretch(what, CENTRE, 0, 60, **more)

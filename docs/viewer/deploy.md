@@ -302,11 +302,11 @@ The viewer and the search copy must have the same schema version. When the relea
 
 ### Apply the last-load change at viewer start
 
-For a database with a migration history, use this option if it is current or lacks only
-`0105_last-loaded`. That change adds a nullable timestamp to the harvest queue. It does
-not rebuild large indexes or run other pending migrations. Use the manual steps above
-for those upgrades. Back up first and keep older services stopped until you have checked
-that they support the new layout.
+For a database with a migration history, startup applies only explicitly approved
+additive changes with matching checksums. For example, `0105_last-loaded` adds a nullable
+timestamp to the harvest queue. Use the manual steps above for other migrations,
+including index builds or changes that need a reload. Back up first. Update the viewer
+and its worker together: either older process refuses a ledger with new entries.
 
 The viewer also recognises an empty search template from v0.6.0 on PostgreSQL 18.
 Stop the old loader and replace it before loading anything. Use a read-only viewer
@@ -325,11 +325,16 @@ upgrade_dsn_file = "upgrade.dsn"
 upgrade_volume = "/mnt/database-space"
 ```
 
-Use a separate file with mode `600` for a non-superuser that owns `radio.harvest_job`
-where present and can insert into `radio.migration`. All connections must reach the same
-writable database. Keep the read and edit roles separate from this role. The viewer process
-can read the owner file, so enable this only where you trust that process. Do not share the
-new configuration with older images.
+Use a separate file with mode `600` for the non-superuser allowed to change the `radio`
+and `control` objects and ledgers named by their pending migrations. For `0105_last-loaded`,
+that role owns `radio.harvest_job` where present and can insert into `radio.migration`.
+Do not grant it access to the viewer's ledgers. Startup commits that work before running
+any approved `viewer` or `viewer_derived` changes through the existing non-superuser edit
+connection, which owns those objects. Without an edit connection, pending changes to an
+installed viewer schema need the manual upgrade steps. All connections must reach the
+same writable database. Keep the read and edit roles separate from the upgrade role.
+The viewer process can read the owner file, so enable this only where you trust that
+process. Do not share the new configuration with older images.
 
 Mount an empty directory from the database filesystem read-only at `upgrade_volume`.
 Do not mount the database files. The viewer checks for at least 1 GiB free there before
@@ -339,8 +344,9 @@ Use `/healthz` for liveness. While the viewer waits for the writers or applies t
 `/readyz` returns `503` with `upgrading`. It waits up to five minutes for each writer lock.
 With telemetry on, `airsweeper.viewer.upgrade` counts stages (`waiting`, `current`, `applied`
 or `failed`). For `upgrade_failed`, check the log, roles, free space and migration history,
-then restart. The change and its ledger entry commit together. Remove both settings to
-return to manual upgrades.
+then restart. Each writer's changes commit with their ledger entries. If the edit phase
+fails, retry startup after fixing it; the committed radio and control changes do not run
+again. Remove both settings to return to manual upgrades.
 
 ### Separate import
 

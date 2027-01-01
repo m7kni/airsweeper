@@ -6,46 +6,60 @@ reader: contributor
 
 # Search in the viewer
 
-One filter serves the search box, the buttons, links, saved searches, rules and exports. The box turns text into that filter, and the reply says how each part of the text was read.
+The search box and filter controls work together. Check how the viewer read your query before saving the search or exporting its results.
 
-Press Ctrl+K or Command+K to find a screen, a saved view, a follow or a named identity. A frequency in MHz offers Search, Live and Sweep. Live fills in a draft. Only Tune changes the radio.
+A fresh **Search** starts with **Calls and Messages**. Choose **Unknown signals**, **Routine frames** for frame results, or **All** for all kinds including routine frames. Switching scope keeps your typed query and filters outside the scope controls, so those can still rule out items.
 
-In Search, **Saved views** opens a drawer. Saving keeps the filters and sort together. Sort by frequency to work up the band, or by strength or length to see the highest measured values first. Missing measurements come last. **Compact rows** shows more of the list.
+An existing query, filter or sort link uses its own scope, not the fresh default. **Save this search** keeps the filters and sort together. Reopen it from **Saved views**. An older saved view without filters still opens the ordinary unscoped list, where routine frames are normally hidden. When an alert offers **Open in Search**, that link keeps its search conditions, including exclusions and any area filter.
 
-Press `j` and `k` to move, `Enter` to open the item and `x` to select it. Shift-click another checkbox to select a range. Edits refresh the results in other tabs of this viewer.
+Use **Sort by** for newest, oldest, strongest, frequency, longest or shortest. Frequency starts low, strongest uses signal to noise ratio, and missing measurements come last. **Group loaded items** groups exact or fuzzy results by **Frequency** or **Protocol**. Groups follow their first loaded result in the chosen order. Load more rows to add to the groups. Grouping does not change the match count, selection or export scope. **Compact rows** fits more rows on screen.
+
+Press Ctrl+K or Command+K for the command palette. A frequency offers Search, Live and Sweep. The Live link fills in a draft. Only **Tune** changes the radio. Outside an input, press `?` for **Keyboard shortcuts**, including screen jumps and a switch for single-key shortcuts. In results, `j` and `k` move, Enter opens the item and `x` selects it. Shift-click another checkbox to select a range.
 
 Meaning orders groups of identical text by relevance. **Hybrid ranking** combines word and meaning matches. Switch it off for meaning alone. Enter opens the latest hearing, Space shows all hearings and selecting the group selects all its hearings. Only submitting the search can send new query words.
 
 ## What you can type
+
+In **Search** or the header's **Search everything**, suggestions complete the condition at the cursor without replacing the rest of the query. Use Up or Down to choose a suggestion and Enter to insert it. Press Escape to close the suggestions. A `type:` condition helps surface fields for that protocol.
 
 | You type | It finds |
 | --- | --- |
 | `blue kettle` | Items with both words |
 | `kett*`, `ke?tle` | A word starting with `kett`, or `ke` followed by one character and `tle` |
 | `kettle -blue -tag:wrong -type:dmr` | Matches without the word, tag or type |
+| `kind:message (text:kettle OR text:lantern)` | Messages with either word in their text. Use uppercase `OR` |
 | `bbox:west,south,east,north` | Checked positions inside the box, including its edges. West greater than east crosses the date line |
 | `near:latitude,longitude,km` | Checked positions within the radius in kilometres |
 | `"blue kettle"` | Items with the phrase |
 | `153.025`, `153.025 MHz`, `153025000`, `freq:153.025` | That frequency, equal to the hertz |
 | `freq:153.025~5kHz` | The same with a tolerance on both sides |
 | `freq:153..154`, `freq>=153 freq<154` | A band. It has its lower edge and leaves out its upper edge |
+| `band:NAME` | A band by its name in the viewer's reference plan. Quote names with spaces |
 | `EX-101` | The word, or the identity or name of a radio. Never EX-1010 or EX/101 |
 | `id:EX-101`, `dmr-radio::EX-101` | An identity on any system, or on one system |
 | `id:EX-101 role:sender` | The identity in one role |
 | `type:dmr,tetra` | Either type |
 | `kind:call`, `check:none`, `receiver:NAME`, `encrypted:yes` | What the buttons set |
 | `snr>=30`, `level:-70..-60`, `width>12.5kHz`, `length<5s` | Ranges of numbers |
-| `on:2025-10-26`, `from:2025-10-26T20:00`, `to:...` | Times, in London unless they name a zone |
+| `on:2025-10-26`, `from:2025-10-26T20:00`, `to:...` | Calendar dates and times in the header time zone unless the time has an explicit offset. The end is exclusive |
+| `on:today`, `on:yesterday` | A calendar day in the header time zone |
+| `from:-24h`, `last:7d` | Elapsed time. `from:` sets only a start; `last:` also ends the range at now |
 | `tag:wrong`, `has:note`, `note:kettle` | The owner's own edits |
-| `has:transcript` | Clear calls with words from at least one finished transcript |
-| `opcode:4`, `field.header.length:12` | A decoder's own field with exactly this value |
+| `collection:"EX-Evidence"` | Items in that named collection |
+| `has:clip`, `has:name` | An indexed clip at the item, or an identity that the owner has named. A clip match does not guarantee a download |
+| `has:transcript`, `said:kettle` | Clear calls with transcript words, or words in the transcript specifically |
+| `kind:call transcript_state:waiting` | Calls with that transcript state in Search, not a model worklist |
+| `opcode:4`, `field.header.length>=12` | Exact values or numeric comparisons on decoder fields |
+| `kind:call ctcss_hz:88.5` or `kind:call dcs_code:023` | Calls with the recorded tone or code |
 | `routine:yes` | Routine control frames too |
 
-Several values of one filter mean either. Different words, identities, tags and fields must all fit. A plain number of hertz can also be an identity, so the reply lists identities with that number. Put quotes around it to search for it as a word.
+Several values of a list filter such as `type:` mean either. Separate words, identities, tags and fields must all fit unless you use `OR`. Use parentheses in an `OR` query to keep conditions together. The search allows up to 16 groups, nested up to four deep, with up to eight alternatives after combining groups and 100 grouped values. If a query exceeds the bounds, split it into narrower searches. A plain number of hertz can also be an identity. Quote it to search for it as a word.
+
+The time picker in Search and Calls puts the chosen instants in the link. A saved Search query with dates typed without an offset uses the header time zone when you reopen it. On **Messages and data**, the **From (UTC)** and **Before (UTC)** fields use UTC instead. In **Calls** you can also [filter by recorded evidence](everyday-tasks.md#filter-calls-by-recorded-evidence) without typing decoder field names.
 
 For tyre reports, a short check can pass by chance. If the reader needs another report and has not found one, Search shows **Unconfirmed sensor report**. Use `routine:yes check:none` to include these reports. The viewer keeps the observation but does not count it as a confirmed reading or include it in `check:passed` alerts.
 
-A wildcard matches within one word. Start with a letter or digit and use up to four `*` or `?` marks. Quote the whole word to search for literal punctuation. Enclose a tag name containing spaces in quotes, as in `-tag:"Not right"`. Automatic tagging rules cannot exclude tags or unqualified words, because adding a tag could then undo a match.
+A wildcard matches within one word. Start with a letter or digit and use up to four `*` or `?` marks. Quote the whole word to search for literal punctuation. A leading `-` excludes supported predicates, such as `-check:failed`, `-id:EX-101`, `-has:tag` or `-field.header.length>=20`. It cannot exclude a frequency or time range. Quote a tag with spaces, as in `-tag:"Not right"`. Automatic tagging rules cannot exclude tags or unqualified words, because adding a tag could then undo a match.
 
 Bad text gives the error `bad_query` with a plain message, and `at` with the start and end of the mistake.
 
@@ -66,7 +80,7 @@ A bare field name works if no filter has that name. `field.` in front always mea
 
 Use `has:transcript` or the JSON filter `{"has":["transcript"]}` for search and conversations. A conversation matches when one call fits. Its `transcribed` count covers the whole conversation and counts duplicate receptions once.
 
-On a search result for a call, `transcript` is `done` when it has words. Only this state matches. The other states are `no_speech`, `waiting`, `failed` and `not_allowed`. Encrypted calls and calls too short for reliable words are `not_allowed`. The state contains no text.
+On a search result for a call, `transcript` is `done` when it has words. Only this state matches `has:transcript`. The other states are `no_speech`, `waiting`, `failed` and `not_allowed`. Encrypted calls and calls too short for reliable words are `not_allowed`. The state contains no text. To inspect one model's work or filter by score, use [Review transcripts](search-coverage.md#review-transcripts) instead.
 
 Keep the page `marker` for counts and arrivals. With this filter, a call that gets its first words after the first page stays out of later pages and the count. Arrivals include it even if the recording was already there. Conversation arrivals count each conversation that got such a call once. Start a fresh list to see the new matches.
 
@@ -129,6 +143,8 @@ The condition `when` is `match`, `group`, `identity`, `protocol`, `rare`, `pause
 ```
 
 ### Messages and batch checks
+
+In **Messages and data**, **Sort by** uses the same orders as Search. Where **Group by recipient** is available, it groups only loaded rows. Choose a recipient to filter the list itself.
 
 Choose **Protocol reports** in **Messages and data** to see APRS, ACARS, VDL2, LoRa, mesh, satellite and
 radiosonde reports, including frames without message text. Select a row for details. The default

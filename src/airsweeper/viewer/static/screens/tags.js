@@ -1,6 +1,6 @@
 // Tags, names, corrections and their history. Automatic rules have their own screen.
 import { follow } from "../actions/follow.js";
-import { link } from "../core/address.js";
+import { link, savedSearchLink } from "../core/address.js";
 import { get, send } from "../core/api.js";
 import { confirm, edit } from "../core/dialog.js";
 import { h } from "../core/dom.js";
@@ -136,7 +136,7 @@ async function searches(ctx, signal) {
   const id = ctx.address.filters.saved?.[0];
   if (id) {
     const saved = await get(`/edits/saved-searches/${encodeURIComponent(id)}`, {}, signal);
-    if (!signal.aborted) ctx.go(link("search", saved), { replace: true });
+    if (!signal.aborted) ctx.go(savedSearchLink(saved), { replace: true });
     return null;
   }
   const { searches } = await get("/edits/saved-searches", {}, signal);

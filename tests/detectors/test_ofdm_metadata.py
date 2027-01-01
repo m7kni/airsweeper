@@ -76,6 +76,82 @@ def test_wrong_s2_never_follows_the_prefix() -> None:
     assert dvbt2_p1.read(samples, "16k") == "1000"
 
 
+def test_p1_base_siso_2k() -> None:
+    # EN 302 755 table 69, S2=0000. The transmitter below is independent of
+    # the receiver and uses the same P1 carrier grid for all FFT modes.
+    p1 = bytes.fromhex("121D4748212E747B1D1248472E217B7412E247B721D174841DED48B82EDE7B8B")
+    samples = np.pad(_p1_fixture("124721741D482E7B", p1.hex()), (512, 1536))
+    assert dvbt2_p1.read(samples, "2k") == "0000", "missing checked P1 S2 for 2K"
+
+
+def _p1_fixture(first: str, middle: str, last: str | None = None):
+    # Table 69: DBPSK first, then scramble. Use the transmitter's carrier
+    # table, independent of the receiver's packed active-carrier bitmap.
+    bits = np.unpackbits(np.frombuffer(bytes.fromhex(first + middle + (last or first)), "u1"))
+    pn = np.array([int(b) for b in "011000100111001"], dtype=np.uint8)
+    for i in range(384):
+        pn = np.append(pn, pn[i] ^ pn[i + 1])
+    signs = 1.0 - 2.0 * ((np.cumsum(bits) % 2) ^ pn[15:])
+    grid = np.zeros(1024, dtype="c8")
+    grid[np.asarray(ofdm._P1_CARRIERS) - 426] = signs
+    a = np.fft.ifft(grid)
+    c = a[:542] * np.exp(2j * np.pi * np.arange(542) / 1024)
+    b = a[542:] * np.exp(2j * np.pi * np.arange(1566, 2048) / 1024)
+    return np.concatenate((c, a, b)).astype("c8")
+
+
+# Table 69 sequences, with Table 18/19 meanings independently attached below.
+_CSS1 = (
+    "124721741D482E7B",
+    "47127421481D7B2E",
+    "217412472E7B1D48",
+    "742147127B2E481D",
+    "1D482E7B12472174",
+    "481D7B2E47127421",
+    "2E7B1D4821741247",
+    "7B2E481D74214712",
+)
+
+
+@pytest.mark.parametrize(
+    ("first", "middle", "pattern", "size"),
+    [
+        (0, 0, "121D4748212E747B1D1248472E217B7412E247B721D174841DED48B82EDE7B8B", 2048),
+        (1, 1, "4748121D747B212E48471D127B742E2147B712E2748421D148B81DED7B8B2EDE", 2048),
+        (1, 2, "212E747B121D47482E217B741D12484721D1748412E247B72EDE7B8B1DED48B8", 8192),
+        (3, 3, "747B212E4748121D7B742E2148471D12748421D147B712E27B8B2EDE48B81DED", 8192),
+        (0, 4, "1D1248472E217B74121D4748212E747B1DED48B82EDE7B8B12E247B721D17484", 4096),
+        (4, 5, "48471D127B742E214748121D747B212E48B81DED7B8B2EDE47B712E2748421D1", 4096),
+        (0, 6, "2E217B741D124847212E747B121D47482EDE7B8B1DED48B821D1748412E247B7", 1024),
+        (3, 7, "7B742E2148471D12747B212E4748121D7B8B2EDE48B81DED748421D147B712E2", 16384),
+        (0, 8, "12E247B721D174841DED48B82EDE7B8B121D4748212E747B1D1248472E217B74", 16384),
+        (4, 9, "47B712E2748421D148B81DED7B8B2EDE4748121D747B212E48471D127B742E21", 16384),
+        (1, 10, "21D1748412E247B72EDE7B8B1DED48B8212E747B121D47482E217B741D124847", 32768),
+        (5, 11, "748421D147B712E27B8B2EDE48B81DED747B212E4748121D7B742E2148471D12", None),
+        (0, 12, "1DED48B82EDE7B8B12E247B721D174841D1248472E217B74121D4748212E747B", 8192),
+        (6, 13, "48B81DED7B8B2EDE47B712E2748421D148471D127B742E214748121D747B212E", None),
+        (0, 14, "2EDE7B8B1DED48B821D1748412E247B72E217B741D124847212E747B121D4748", 32768),
+        (7, 15, "7B8B2EDE48B81DED748421D147B712E27B742E2148471D12747B212E4748121D", None),
+        (2, 0, "121D4748212E747B1D1248472E217B7412E247B721D174841DED48B82EDE7B8B", None),
+        (3, 14, "2EDE7B8B1DED48B821D1748412E247B72E217B741D124847212E747B121D4748", None),
+    ],
+)
+def test_p1_signalling_table(first, middle, pattern, size):
+    wave = np.pad(_p1_fixture(_CSS1[first], pattern), (91, 140))
+    shifted = (wave * np.exp(2j * np.pi * np.arange(wave.size) * 0.00319)).astype("c8")
+    [reading] = list(dvbt2_p1.search(shifted))
+    assert (reading.start, reading.s1, reading.s2, reading.fft) == (91, first, middle, size)
+    assert reading.mixed == bool(middle % 2)
+    assert reading.miso == (first in (1, 4))
+    assert reading.lite == (first in (3, 4))
+
+
+def test_p1_disagreement_between_s1_copies():
+    pattern = "2EDE7B8B1DED48B821D1748412E247B72E217B741D124847212E747B121D4748"
+    wave = _p1_fixture(_CSS1[0], pattern, last=_CSS1[1])
+    assert not list(dvbt2_p1.search(np.pad(wave, (31, 131))))
+
+
 @pytest.mark.parametrize("damaged", [False, True])
 def test_dab_fic(monkeypatch: pytest.MonkeyPatch, damaged: bool) -> None:
     original = ofdm._fib

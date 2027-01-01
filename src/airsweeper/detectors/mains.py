@@ -32,6 +32,8 @@ _PHASES = 8
 # Keep both FSK tones and their first modulation sidebands.
 _FILTER = firwin(129, 1.2 * BAUD, fs=_PHASES * BAUD).astype(np.float32)
 _MAX_REPORTS = 16
+# Much shorter than the shortest complete frame (320 symbols, about 4 ms).
+SAME_ONSET_S = 0.001
 _OFFSETS = (0, -1000, 1000, -2000, 2000)
 _PREFIX = np.unpackbits(np.frombuffer(bytes.fromhex("aaaaaa69817e96"), dtype=np.uint8)).tobytes()
 _TYPES = {30: "short", 34: "medium", 38: "length-38", 56: "length-56", 61: "long"}
@@ -150,18 +152,16 @@ class MainsBurst(Evidence):
     duration: float
 
 
-def _frames(
-    x: NDArray[np.complex64], rate: int, seen: set[bytes], attempts: int
+def _candidates(
+    x: NDArray[np.complex64], rate: int, attempts: int
 ) -> Iterator[tuple[float, bytes]]:
     if rate < 200_000 or len(x) < 320 * rate / BAUD:
         return
-    # Several symbol clocks can read the same burst. Keep the earliest
-    # occurrences, not the first frequency or phase that happens to work.
-    starts: dict[bytes, int] = {}
     # Keep every sample in each projection, sliding by one sample per phase.
     # Bound the polyphase filter size even for unusual source sample rates.
     ratio = (_PHASES * _CLOCK / rate).limit_denominator(8192)
     samples = resample_poly(x, ratio.numerator, ratio.denominator)
+    samples_per_second = rate * float(ratio)
     times = np.arange(_PHASES) / (_PHASES * BAUD)
     for offset in _OFFSETS:
         # Compare squared projections on the two tones over one symbol.
@@ -173,12 +173,48 @@ def _frames(
             tones = (offset + np.array([40000, -40000]))[:, None]
             coherent = np.exp(-2j * np.pi * tones * times).astype(np.complex64)
         for at, frame in _checked(high, low, samples, coherent, taps if attempts == 3 else None):
-            if frame not in seen:
-                starts[frame] = min(at, starts.get(frame, at))
-                if len(starts) + len(seen) > _MAX_REPORTS:
-                    del starts[max(starts, key=starts.__getitem__)]
+            yield at / samples_per_second, frame
+
+
+def _frames(
+    x: NDArray[np.complex64], rate: int, seen: set[bytes], attempts: int
+) -> Iterator[tuple[float, bytes]]:
+    # Sweep evidence still keeps one report per distinct body across pieces.
+    starts: dict[bytes, float] = {}
+    for at, frame in _candidates(x, rate, attempts):
+        if frame not in seen:
+            starts[frame] = min(at, starts.get(frame, at))
+            if len(starts) + len(seen) > _MAX_REPORTS:
+                del starts[max(starts, key=starts.__getitem__)]
     for frame in sorted(starts, key=starts.__getitem__):
-        yield starts[frame] / (rate * float(ratio)), frame
+        yield starts[frame], frame
+
+
+def packet_frames(
+    x: NDArray[np.complex64],
+    rate: int,
+    attempts: int,
+    *,
+    stop: float,
+    previous: tuple[float, bytes] | None = None,
+) -> Iterator[tuple[float, bytes]]:
+    """Keep the earliest bounded set of complete RF transmissions in this window."""
+    reports: list[tuple[float, bytes]] = []
+    for at, frame in _candidates(x, rate, attempts):
+        if at >= stop or frame[0] not in _TYPES:
+            continue  # Lookahead and unknown layouts cannot spend the report allowance.
+        if previous is not None and frame == previous[1] and abs(at - previous[0]) <= SAME_ONSET_S:
+            continue
+        # Frequency and symbol-clock retries of one burst can all pass CRC.
+        for index, (old_at, old_frame) in enumerate(reports):
+            if old_frame == frame and abs(at - old_at) <= SAME_ONSET_S:
+                reports[index] = min(at, old_at), frame
+                break
+        else:
+            reports.append((at, frame))
+            if len(reports) > _MAX_REPORTS:
+                reports.remove(max(reports))
+    yield from sorted(reports)
 
 
 class MainsEnergy:

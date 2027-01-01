@@ -324,9 +324,20 @@ def test_external_retry(tmp_path, monkeypatch, mode, timeout):
 
     from airsweeper.synth import paging
 
+    program = "multimon-ng" if mode == "flex" else "rtl_433"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    launcher = tools / program
+    launcher.write_text("#!/bin/sh\nexit 99\n")
+    launcher.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tools))
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(tmp_path / "no-extras"))
     attempts = []
 
     def external(cmd, **kwargs):
+        assert cmd[0] == program
+        if mode == "flex":
+            assert kwargs["executable"] == str(launcher)
         attempts.append(cmd[0])
         if len(attempts) == 1:
             if timeout:

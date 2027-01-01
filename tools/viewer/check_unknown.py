@@ -38,7 +38,13 @@ SHAPE = "carrier,constant_envelope,sidebands,noise_like,on_off,ook,fsk,fm,am"
 def viewer_settings(folder: Path, pg: psycopg.Connection) -> Iterator[str]:
     made = make_family(size=52)
     for _, row in made.rows:
-        row.update(symbol_rate=2400, group_id="EX-U52", frequency_hz=data.SENSOR + 12500)
+        row.update(
+            symbol_rate=2400,
+            group_id="EX-U52",
+            frequency_hz=data.SENSOR + 12500,
+            occupied_hz=5800,
+            line_hz=2400,
+        )
     with TemporaryDirectory() as work:
         path = Path(work) / "group.db"
         with listen_store.run(path, {}) as (db, run):
@@ -218,9 +224,14 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
         expect(panel.get_by_label("Start sample")).to_have_value(str(second * RATE))
 
     # Only one matches this width. Opening it must still show the whole family.
+    visit(page, viewer, "#/unknown?occupied_hz=5800..&line_hz=2400")
+    group_shape = page.locator(".unknown-body .cards li.card")
+    expect(group_shape).to_have_count(1)
+    expect(group_shape).to_contain_text("Occupied width: 5.80 kHz")
+    expect(group_shape).to_contain_text("Spectral line spacing: 2400 Hz")
     visit(page, viewer, "#/unknown?bandwidth_hz=12000")
     press(page.get_by_role("link", name="Clear signals", exact=True))
-    width = page.get_by_role("textbox", name="Width (Hz)")
+    width = page.get_by_role("textbox", name="Width (Hz)", exact=True)
     expect(width).to_have_value("12000")
     press(page.get_by_role("link", name="Groups", exact=True))
     press(page.get_by_role("listitem").filter(has_text="Symbols/s2400").get_by_role("link"))

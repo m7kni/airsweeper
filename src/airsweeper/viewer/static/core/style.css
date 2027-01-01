@@ -380,17 +380,22 @@ html:has(.live-mix + #player) { --open-live-mix: calc(var(--live-mix-height, 0px
   }
   html:has(#player:not([hidden])) { --open-player: var(--player-height, 134px); }
   html:has(#exports) { --open-exports: calc(var(--export-height, 0px) + 12px); }
-  html:has(#toast:not([hidden])) { --mobile-notice: calc(var(--mobile-toast-limit) + 12px); }
-  #topf { display: none; }
+  html:has(#toast:not([hidden])) {
+    --mobile-notice: calc(var(--mobile-toast-limit) + 12px);
+    --details-notice: calc(var(--toast-height, var(--mobile-toast-limit)) + 12px);
+  }
+  #topf { flex: 1 1 9rem; min-width: min(9rem, 100%); }
   .zone span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   #top { flex-wrap: wrap; gap: 6px; padding-inline: 8px; }
   .zone { margin-left: auto; }
   .brand { font-size: 16px; overflow-wrap: anywhere; }
   #main { padding: 16px 14px calc(var(--mobile-dock) + var(--mobile-notice, 0px) + 32px); }
   #panel {
-    left: 0; width: auto; border: 0; height: auto; bottom: var(--mobile-foot);
-    padding-bottom: calc(var(--open-live-mix, 0px) + var(--open-exports, 0px) + var(--mobile-notice, 0px) + 16px);
-    scroll-padding-bottom: calc(var(--open-live-mix, 0px) + var(--open-exports, 0px) + var(--mobile-notice, 0px) + 10px);
+    left: 0; width: auto; border: 0; height: auto;
+    /* End the scrollport above the whole dock. Padding cannot keep its box out of the stack. */
+    bottom: calc(var(--mobile-dock) + var(--details-notice, 0px) + 1px);
+    padding-bottom: 16px;
+    scroll-padding-bottom: 10px;
   }
   h1 { font-size: 21px; }
   .colg.n2 { padding: 0 1px; }

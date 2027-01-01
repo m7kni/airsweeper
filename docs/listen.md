@@ -440,10 +440,11 @@ failure totals. The decoder name and version travel with each row.
 ## Save paging data
 
 For authorised recordings, use `--mode pocsag` or `--mode flex` with both
-`--save-data` and `--database calls/listen.db`. POCSAG is built in.
-For FLEX, install multimon-ng with the FLEX_NEXT demodulator. Tests used
-version 1.6.2. The reader saves private pages and recipient addresses in
-SQLite without printing decoder output.
+`--save-data` and `--database calls/listen.db`. Both readers are built in.
+FLEX reads clear single-part text, numeric pages and tone calls in all four
+FLEX modes without an external executable. An installed multimon-ng with
+FLEX_NEXT also keeps checked long-address and multipart pages. The reader
+saves private pages and recipient addresses in SQLite without printing them.
 
 A checked POCSAG address word or FLEX frame gives the time. When a page
 cannot be placed unambiguously, `time_basis=range` marks the start of the
@@ -457,8 +458,11 @@ kept separately from text.
 The POCSAG reader accepts a one-bit repair on an address or an idle word.
 It allows two-bit repairs only in message data. If the end is unclear, a batch
 fails, sync spacing changes or the recording stops mid-page, the reader keeps
-the checked recipient as `uncertain` and withholds the text. A sync word can
-have one or two wrong bits only one batch either side of an exact sync.
+only the checked recipient in a marked partial row. In FLEX, an unreadable
+word leaves blanks in its own page without discarding separate checked pages
+in the phase. The results are private and [not searchable as checked text or
+identities](designs/architecture.md#optional-private-search). A POCSAG sync word can have
+one or two wrong bits only one batch either side of an exact sync.
 
 Some transmitters fill spare slots with the same address word. The reader and
 detector treat three or more consecutive copies in one batch as idle unless
@@ -684,6 +688,11 @@ Pass the absolute input sample offset in `sample_offset`. For several events at 
 The writer keeps reader fields under `decoded` and copies typed lists to the top level for search. Each member of `parties` has a string `scheme`, `value` and `role`. Keep leading zeros. Use separate schemes for radio and group identifiers. Use the roles `sender`, `receiver`, `group` and `device`. Each member of `measurements` has a unique `name`, a finite numeric `value` and a `unit`. To link a measurement to a particular party, include its `scheme` and `value` in a `party` object. Leave numbers with unknown units in the original fields.
 
 With both `--database` and `--save-data`, use `--mode ax25` for packet radio, including APRS. Centre 300 baud SSB between the two tones. For 1200 baud Bell 202 and 4800 or 9600 baud scrambled direct FSK, tune to the FM carrier. The `il2p` and `fx25` modes also require the inner AX.25 frame check after Reed–Solomon correction. The private store keeps the addresses, path, control, information and frame bytes without the FCS. An IL2P frame without a valid trailer can still count as a detection.
+
+With private database output and data saving enabled, `navtex` saves complete
+checked maritime bulletins and `mains-energy` saves checked myenergi RF frames
+with documented voltage and frequency fields. See [harvest reader selection](operations.md#reader-selection)
+for the limits of these readers. Neither mode produces audio.
 
 With private database output and data saving enabled, `dme` measures pulse pairs and `nav-ident` measures repeated Morse identifiers. These are observations, not navigation advice. For `dvbt-tps`, centre an 8 MHz DVB-T multiplex. The reader saves signalling observations, never programme data.
 

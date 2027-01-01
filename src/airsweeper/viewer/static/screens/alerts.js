@@ -7,7 +7,7 @@ import { itemLink, put } from "../core/editing.js";
 import { count, mhz } from "../core/format.js";
 import { roleName, schemeName, statusName } from "../core/names.js";
 import { anchor, button, chip, field, note, tabs } from "../core/parts.js";
-import { describe, identityLabel, question } from "../core/results.js";
+import { addressFilters, describe, identityLabel, question } from "../core/results.js";
 import { rememberFilters } from "../core/router.js";
 import { completeQuery } from "../core/search-complete.js";
 import { message, region } from "../core/states.js";
@@ -33,70 +33,10 @@ const hints = {
 const amount = (n) => `${count(n)} ${n === 1 ? "transmission" : "transmissions"}`;
 const changed = () => document.dispatchEvent(new Event("alerts-changed"));
 const SNOOZE = [[15, "15 minutes"], [360, "6 hours"], [1440, "24 hours"], [10080, "7 days"]];
-const SEARCH_KEYS = {
-  kinds: "kind", types: "type", checks: "check", receivers: "receiver", recordings: "recording",
-  decoders: "decoder", frame_types: "frame", modulations: "modulation", signal_groups: "signal_group",
-  roles: "role", tags: "tag", has: "has", from: "from", to: "to", mode: "mode",
-  call_visibility: "call_visibility", message_group: "message_group",
-};
-// Search addresses support these word scopes. Tag and type parameters are exact filters instead.
-const WORD_SCOPES = ["text", "said", "note", "name", "place", "correction"];
-const LIMITS = { snr_db: "snr", level_db: "level", width_hz: "width", seconds: "length" };
-const SIGNS = { low: ">=", above: ">", high: "<", upto: "<=" };
-
-/** Open the stored search scope, not the alert trigger or a reconstruction from its sample rows. */
+// The Search controls can edit ordinary address filters. Leave grouped conditions intact.
 function searchScope(filter) {
-  const filters = Object.create(null);
-  const words = [];
-  const add = (name, value) => (filters[name] ??= []).push(value);
-  const limits = (name, value, unit = "") => {
-    for (const [edge, n] of Object.entries(value)) {
-      if (!Object.hasOwn(SIGNS, edge) || !/^-?\d+(\.\d+)?$/.test(String(n))) return false;
-      words.push(`${name}${SIGNS[edge]}${n}${unit}`);
-    }
-    return true;
-  };
-  for (const [key, value] of Object.entries(filter)) {
-    if (Object.hasOwn(SEARCH_KEYS, key)) filters[SEARCH_KEYS[key]] = value;
-    else if (Object.hasOwn(LIMITS, key)) {
-      if (!limits(LIMITS[key], value)) return null;
-    } else if (["routine", "encrypted", "historical", "checked_clear"].includes(key)) {
-      filters[key] = value ? "yes" : "no";
-    } else if (key === "identities") {
-      for (const who of value) {
-        if (!who.id && who.value.split(":").length === 3) {
-          if (who.value.includes('"')) return null;
-          words.push(`id:"${who.value}"`);
-        } else add("id", who.id || who.value);
-      }
-    } else if (key === "words") {
-      for (const { place, text } of value) {
-        if (WORD_SCOPES.includes(place)) add(place, text);
-        else if (!place && !text.includes('"')) words.push(`"${text}"`);
-        else return null;
-      }
-    } else if (key === "fields") {
-      for (const { name, value: expected } of value) {
-        if (typeof expected !== "string") return null; // an address cannot carry a typed field value
-        add(`field.${name}`, expected);
-      }
-    } else if (key === "frequencies") {
-      const strict = value.filter((part) => part.above !== undefined || part.upto !== undefined);
-      if (strict.length && value.length > 1) return null; // a typed band cannot be joined to address frequencies
-      for (const part of value) {
-        if (part.hz !== undefined) add("freq", `${part.hz}~${part.tolerance || 0}`);
-        else if (strict.includes(part)) {
-          if (!limits("freq", part, "Hz")) return null;
-        } else {
-          const band = `${part.low ?? ""}..${part.high ?? ""}`;
-          if (!/^(?:-?\d+(?:\.\d+)?)?\.\.(?:-?\d+(?:\.\d+)?)?$/.test(band)) return null;
-          add("freq", band);
-        }
-      }
-    } else return null; // a broader result would be misleading
-  }
-  if (words.length) filters.q = words.join(" ");
-  return (filters.q?.length || 0) <= 2000 && Object.keys(filters).length ? link("search", { filters }) : null;
+  const filters = addressFilters(filter);
+  return Object.keys(filters).length ? link("search", { filters }) : null;
 }
 
 function examples({ items, count: total }, when) {
@@ -122,8 +62,13 @@ function conditions(filter) {
     const signs = { low: "≥", above: ">", high: "<", upto: "≤" };
     return Object.entries(value).map(([key, v]) => `${signs[key] || key} ${v}`).join(" ");
   };
-  return Object.entries(filter).map(([key, parts]) =>
-    h("p", { class: "small" }, key.replaceAll("_", " "), " · ", [parts].flat().map((value) => values(key, value)).join(", ")));
+  return Object.entries(filter).map(([key, parts]) => {
+    if (key === "any_of" || key === "all_of") {
+      return h("div", { class: "alert-logic small" }, h("b", {}, key === "any_of" ? "Any of these groups" : "All of these groups"),
+        h("ol", {}, parts.map((branch) => h("li", {}, conditions(branch)))));
+    }
+    return h("p", { class: "small" }, key.replaceAll("_", " "), " · ", [parts].flat().map((value) => values(key, value)).join(", "));
+  });
 }
 
 function inbox(ctx, data, reload) {
@@ -196,7 +141,6 @@ function inbox(ctx, data, reload) {
       h("details", {}, h("summary", {}, "Rule details"), h("p", {}, hints[when]),
         group && anchor("Open group", link("unknown", { filters: { group } }), { cls: "" }),
         conditions(alert.filter),
-        !search && Object.keys(alert.filter).length > 0 && h("p", { class: "quiet small" }, "This search cannot be opened without changing its conditions."),
         h("div", { class: "acts" }, search && anchor("Open in Search", search, { cls: "btn small", icon: "search" }),
           listed && anchor("Open follow", link("following", { filters: { id } }), { cls: "btn small" }),
           writable && button("Remove alert", remove, { cls: "small" }))));
@@ -338,12 +282,12 @@ function editor(ctx, data, item) {
     if (edit) {
       const changes = { edit: edit.id, revision: edit.revision, when, ...extra };
       if (edit.listed) return changes;
-      const search = form.elements.replace.checked ? question({ q: form.elements.replacement.value }) : { filter: edit.filter };
+      const search = form.elements.replace.checked ? question({ q: form.elements.replacement.value }, { structured: true }) : { filter: edit.filter };
       return { ...changes, name, search };
     }
     if (follow) return { follow, when, ...extra };
     const scope = item && when !== "similar" ? source[Number(target)].filters : filters;
-    return { name, when, ...extra, search: question({ ...scope, q }) };
+    return { name, when, ...extra, search: question({ ...scope, q }, { structured: true }) };
   }
   async function preview() {
     reset();

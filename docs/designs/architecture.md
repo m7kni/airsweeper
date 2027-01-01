@@ -488,15 +488,17 @@ The edit role runs `viewer migrate` for `viewer` and `viewer_derived` in one tra
 Neither writer needs permission to migrate the other writer's tables.
 
 The [optional viewer startup upgrade](../viewer/deploy.md#apply-the-last-load-change-at-viewer-start)
-takes the loader and viewer migration locks in that order. A short-lived owner connection
-executes only explicitly approved, schema-qualified SQL with a matching digest. A pending
-file outside that list stops the whole transaction. Admit only additive changes that older
-writers can tolerate. Keep reloads, large index builds and irreversible changes offline.
-Readiness still checks the committed result with the ordinary service roles.
+takes the loader and viewer migration locks in that order. The short-lived upgrade
+connection commits radio and control first. The edit connection then takes the same
+locks, checks the ledgers again and applies any approved viewer and derived changes.
+Both execute only explicitly approved, schema-qualified SQL with a matching digest.
+Keep reloads, large index builds and irreversible changes offline. Readiness checks the
+committed result with the ordinary service roles. An older viewer or worker refuses a
+newer ledger, so update the pair together.
 
 For each migration, state in the pull request whether it runs automatically online or
-requires a manual upgrade. Explain how it stays compatible with the previous commit on
-`main` when services restart in either order. Describe how to recover after a failed
+requires a manual upgrade. Explain how it starts on the previous commit's database
+and which services must restart together. Describe how to recover after a failed
 upgrade. Include the commands and results that prove compatibility and recovery on a
 throwaway database with invented data.
 
@@ -550,8 +552,11 @@ never supply protected content. Clear text, digits, addresses and positions stay
 A reader may keep the original clear frame in `decoded.frame_hex` for replay. The loader
 checks those bytes against the raw column. Raw bytes alone do not turn a failed check into a
 success. A checked event at the same sample has a different key and cannot upgrade a partial.
-An absent marker preserves the original rules. This storage contract does not enable
-partial output for any reader.
+An absent marker preserves the original rules. Paging, AX.25, ACARS and the
+checked VDL2 link reader can keep narrowly defined near misses on explicit
+private data reads. Repeated Eurochron-compatible pulse trains in the generic
+sensor reader carry a model hint, not an identity or a reading. These rows do
+not count as successful packet checks.
 
 The independent `listen embed` process reads checked messages and, with permission, individual completed transcripts. It shares one
 embedding across identical texts per model and dimension. A dry run counts tokens locally. Sending
@@ -2484,7 +2489,9 @@ has one accepted result with the same events, times, frequencies and lengths.
 observations from the serial examiner or the read-only scan catalogue through
 the detector declarations and the harvest's channel registry. The type
 mapping in `harvest/readers.py` also selects content and measurement readers.
-Installed programs affect the preview notes only. The planner writes
+Offline sonde packet modes use the same checked IQ adapters as explicit `listen`,
+not the narrow or live device routes. Harvest summary runs keep counts, not reports
+or positions. Installed programs affect the preview notes only. The planner writes
 the same input that a hand-written plan supplies. Only `seed` installs it.
 
 [Deferred discovery](../operations.md#start-reading-before-all-scans-finish)

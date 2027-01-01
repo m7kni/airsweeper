@@ -36,6 +36,12 @@ export function link(screen, { filters = {}, tab, sort, item } = {}) {
   return `#/${encodeURIComponent(screen)}${query ? `?${query}` : ""}`;
 }
 
+/** An old empty saved search means the ordinary newest results, not the fresh decoded view. */
+export function savedSearchLink(saved) {
+  const href = link("search", saved);
+  return href === link("search") ? link("search", { sort: "newest" }) : href;
+}
+
 export function parse(hash) {
   const [, path, query] = /^#?\/?([^?]*)\??(.*)$/s.exec(hash);
   const params = new URLSearchParams(query);

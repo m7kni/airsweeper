@@ -10,6 +10,9 @@ from .decode import EXTRA, PACKETS, registry
 # A detector may name several types. Select content readers only for the type it named.
 BY_TYPE = {
     **{kind: ("packet-" + kind,) for kind in load() if "packet-" + kind in PACKETS},
+    # LMS6 and Meisei use their scan names above. Both iMet waveforms are named imet;
+    # the two readers check independently.
+    "imet": ("packet-imet4", "packet-imet54"),
     **{mode: ("metadata-" + mode,) for mode in ("dab", "gsm", "lte", "nr", "rds", "umts", "wfm")},
     "gsm-r": ("metadata-gsm",),
     **dict.fromkeys(
@@ -30,6 +33,7 @@ BY_TYPE = {
     "ax25-1200": ("packet-ax25",),
     "ax25-9600": ("packet-ax25",),
     "aprs": ("packet-ax25", "listen-aprs"),
+    "pocsag": ("packet-pocsag", "packet-pocsag-512-batch"),
     "am-voice": ("listen-am",),
     "nfm-voice": ("listen-nfm", "packet-dcs"),
     **dict.fromkeys(
@@ -54,6 +58,7 @@ BY_TYPE = {
     "telemetry-4fsk": ("telemetry-4fsk",),
     "rfid-uhf": ("gen2-query",),
     "dvb-t": ("dvbt-tps",),
+    "dvb-t2": ("dvbt2-l1",),
     "vor": ("packet-nav-ident",),
     "ndb": ("packet-nav-ident",),
     "ils": ("packet-nav-ident",),
@@ -97,7 +102,6 @@ MANUAL = {
         "Choose a single beacon channel. These readers do not identify signals in a sweep.",
     ),
     "packet-sat-telemetry": "Provide the satellite transmitter and pass.",
-    "packet-pocsag-512-batch": "Choose a known 512 baud batch.",
     "metadata-wcdma": "The scan names UMTS instead.",
     "carrier-keying": "Choose a carrier and observation interval.",
     "observe": "Choose an unclassified passband to measure.",

@@ -154,7 +154,7 @@ PROGRAMS = {
             "jt9", _listen("fst4", "fst4w", "ft4", "ft8", "jt4", "jt9", "jt65", "msk144", "q65")
         ),
         Program("wsprd", _listen("wspr")),
-        Program("multimon-ng", (*_packet("flex"), "viewer-flex")),
+        Program("multimon-ng", ("viewer-flex",), optional_readers=_packet("flex")),
         Program("satdump", _packet("hrpt", "lrpt", "inmarsat-c", "orbcomm")),
         Program("satframe", _packet("inmarsat-aero-1200")),
         Program(
@@ -171,10 +171,10 @@ PROGRAMS = {
         Program("dfm09mod", _packet("dfm"), location="sonde"),
         Program("m10mod", _packet("m10"), location="sonde"),
         Program("m20mod", _packet("m20"), location="sonde"),
-        Program("imet4iq", _listen("imet4"), location="sonde"),
-        Program("imet54mod", _listen("imet54"), location="sonde"),
-        Program("lms6Xmod", _listen("lms6"), location="sonde"),
-        Program("meisei100mod", _listen("meisei"), location="sonde"),
+        Program("imet4iq", (*_listen("imet4"), *_packet("imet4")), location="sonde"),
+        Program("imet54mod", (*_listen("imet54"), *_packet("imet54")), location="sonde"),
+        Program("lms6Xmod", (*_listen("lms6"), *_packet("lms6")), location="sonde"),
+        Program("meisei100mod", (*_listen("meisei"), *_packet("meisei")), location="sonde"),
         Program("welle-cli", _listen("dab-cli"), ("-v",), r"welle-cli "),
         Program("iridium-sniffer", _listen("iridium-sniffer")),
         Program("inmarsat-sniffer", _listen("inmarsat-sniffer")),
@@ -469,6 +469,22 @@ def find(name: str, *, path: str | None = None, readable_script: bool = False) -
     if not _prefer_extra(item, installed):
         return installed
     return _extra(item, readable_script)[0] or installed
+
+
+def optional_fingerprint(name: str) -> str:
+    """Identify the selected optional tool without running it or disclosing its path."""
+    selected = find(name)
+    if selected is None:
+        return "absent"
+    target = Path(selected)
+    record = _image_programs().get(name, {})
+    if _image_version(name, target, record):
+        # All architectures in one verified bundle share this receipt.
+        return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+    try:
+        return _digest(target)
+    except OSError:
+        return "unreadable"
 
 
 def command_for(command: list[str]) -> list[str]:

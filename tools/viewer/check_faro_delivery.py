@@ -215,10 +215,10 @@ full_text = {str(full).lower()}
                     if event["name"] == "faro.session_recording.event":
                         del event["attributes"]["event"]
             without_replay = json.dumps(other)
-            for marker in ("label", "search"):
-                assert "marked" + marker not in without_replay
-                assert ("marked" + marker in wire) is full
-                assert any("marked" + marker in event for event in replay) is full
+            assert "markedsearch" not in wire and "additional words" not in wire
+            assert "markedlabel" not in without_replay
+            assert ("markedlabel" in wire) is full
+            assert any("markedlabel" in event for event in replay) is full
 
 
 def summary(batches):

@@ -102,7 +102,7 @@ SOURCES = {
         "multimon-ng",
         "EliasOenal/multimon-ng",
         "GPL-3.0-or-later for FLEX and FLEX_NEXT; other file terms apply",
-        note="FLEX needs the FLEX_NEXT command and phase counts, not only a version banner.",
+        note="Viewer replay and optional paging compatibility use FLEX_NEXT and checked phase counts.",
     ),
     "satdump": github("SatDump", "SatDump/SatDump", "GPL-3.0-only with component notices"),
     "satframe": github(

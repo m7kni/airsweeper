@@ -63,7 +63,7 @@ def _calls(page: Page, viewer: Viewer, keyboard_only: bool, key: dict[str, str])
 
     # Changing the order can submit a draft query too. Back restores both controls and the list.
     original, original_rows = page.url, shown(page)
-    query = page.get_by_role("searchbox", name="Search the calls", exact=True)
+    query = page.get_by_role("combobox", name="Search the calls", exact=True)
     if keyboard_only:
         viewer.tab_to(page, query)
         page.keyboard.insert_text("lantern")

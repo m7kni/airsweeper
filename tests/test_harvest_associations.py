@@ -2,13 +2,11 @@
 
 import json
 import sqlite3
-import subprocess
 from contextlib import closing
 
 import numpy as np
 import pytest
 
-from airsweeper import listen_paging
 from airsweeper.cli import main
 from airsweeper.harvest import decode, parse
 from airsweeper.synth import fourfsk, paging, trunking
@@ -109,7 +107,7 @@ def test_resume_before_join_keeps_last_pass_and_dmr_link(tmp_path, monkeypatch):
     assert not later["facts"].get("association")
 
 
-def _scan(folder, meta, channels):
+def _scan(folder, meta, channels, *, checked=True):
     plan = parse(channels)
     path = folder / (meta.name + ".sigmf-meta")
     result, errors, _, _ = decode.scan(
@@ -117,7 +115,7 @@ def _scan(folder, meta, channels):
     )
     assert not errors
     rows = [event for row in result.values() for event in row.output]
-    assert any(kind == "messages" and item["passed"] for kind, item in rows)
+    assert any(kind == "messages" and item["passed"] for kind, item in rows) is checked
     return [item for kind, item in rows if kind == "observations" and item["mode"] == "unknown"]
 
 
@@ -136,31 +134,37 @@ def test_other_transmitter_in_the_overlapping_filter(tmp_path):
     assert peer and not any(s["facts"].get("association") for s in peer)
 
 
-@pytest.mark.parametrize("route", ["01.002.A", "01.003.A"])
-def test_flex_needs_the_checked_phase_at_this_marker(tmp_path, monkeypatch, route):
-    # Only the external process is substituted. The reader must find sync A
-    # and verify the matching frame information in the synthetic channel.
-    def external(command, **kwargs):
-        lines = (
-            f"FLEX_NEXT|time|1600/2|{route}|0001|S|ALN|flags|example\n"
-            f"FLEX_NEXT|1600/2|{route}|BCH|POS|0:88|1:0|2:0|U:0"
-        )
-        return subprocess.CompletedProcess(command, 0, lines.encode())
-
-    monkeypatch.setattr(listen_paging, "run_program", external)
+@pytest.mark.parametrize("damaged_word", [None, 0, 40], ids=["clean", "biw", "filler"])
+def test_flex_needs_the_checked_phase_at_this_marker(tmp_path, monkeypatch, damaged_word):
+    # Keep sync and FIW intact. A failed BIW cannot name a page, while failed
+    # filler leaves a checked page but cannot corroborate the whole trace.
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
     rng = np.random.default_rng(4)
     iq = mix([], CENTRE, RATE, 2.2, rng)
-    wave = fm(paging._flex_frame(rng, 0x78F3, 1, 2), paging.RATE)
-    _add(iq, wave, 0.1, HZ + 100)
+    wave = paging._flex_frame(rng, 0x78F3, 1, 2)
+    if damaged_word is not None:
+        rate = paging.RATE
+        first = round(0.115 * rate)
+        for bit in range(3):
+            symbol = damaged_word // 8 * 256 + bit * 8 + damaged_word % 8
+            start = first + symbol * (rate // 1600)
+            wave[start : start + rate // 1600] *= -1
+    _add(iq, fm(wave, paging.RATE), 0.1, HZ + 100)
     meta = write_scene(tmp_path, "page", iq, CENTRE, RATE)
-    signals = _scan(tmp_path, meta, [f"{HZ}:16000:packet-flex", f"{HZ - 500}:16000:observe"])
+    signals = _scan(
+        tmp_path,
+        meta,
+        [f"{HZ}:16000:packet-flex", f"{HZ - 500}:16000:observe"],
+        checked=damaged_word != 0,
+    )
     [peer] = [s for s in signals if s["frequency_hz"] == HZ - 500]
     link = peer["facts"].get("association")
-    if route == "01.002.A":
+    if damaged_word is None:
         assert link and link["protocol"] == "flex" and link["certainty"] == "likely"
         assert link["sample_offset"] / RATE == pytest.approx(0.13, abs=0.001)
         assert link["overlap_samples"] > RATE * 1.75
-        assert "frame" in link["reason"] and "example" not in json.dumps(peer)
+        assert "frame" in link["reason"] and paging.TEXT not in json.dumps(peer)
     else:
         assert not link
 
