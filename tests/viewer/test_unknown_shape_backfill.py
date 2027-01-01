@@ -108,6 +108,10 @@ def test_unknown_shape_backfill(world: World) -> None:
 
     before = facts(), other_tables(), layout()
     checkpoint = world.folder / "shapes.json"
+    untouched = shapes()
+    without_apply = cli("--config", str(world.config), "--checkpoint", str(checkpoint))
+    assert without_apply.returncode == 2 and "--apply" in without_apply.stderr
+    assert not checkpoint.exists() and shapes() == untouched
 
     def run(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
         return cli(
@@ -135,6 +139,13 @@ def test_unknown_shape_backfill(world: World) -> None:
         assert result.returncode == 1 and not result.stdout
         assert "Could not backfill unknown shapes" in result.stderr
         assert not any(key in result.stderr for key in keys)
+
+    # An exposed checkpoint must not be read or advanced, even on a page with a match.
+    before_refusal = shapes()
+    checkpoint.chmod(0o644)
+    refused(run(checkpoint, "--batches", "3"))
+    assert (shapes(), checkpoint.read_bytes()) == (before_refusal, unmatched)
+    checkpoint.chmod(0o600)
 
     # Page two commits even if page three fails in the same invocation.
     pg.execute("ALTER TABLE viewer_derived.unknown_signal ADD CHECK (line_hz <> 96)")
