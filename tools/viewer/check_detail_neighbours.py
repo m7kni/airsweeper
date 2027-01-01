@@ -35,7 +35,7 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     visit(page, viewer, "#/search?q=car&mode=meaning&kind=message")
     page.evaluate("""async () => {
         const { send } = await import('/core/api.js');
-        await send('POST', '/meaning/settings', { enabled: true, speech: false, allowed: ['pocsag'], daily: 50 });
+        await send('POST', '/meaning/settings', { server: true, enabled: true, speech: false, allowed: ['pocsag'], daily: 50 });
     }""")
     page.reload()
     results = page.get_by_role("region", name="Results")
