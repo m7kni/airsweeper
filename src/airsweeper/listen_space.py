@@ -17,6 +17,7 @@ from airsweeper.picture_rules import MIN_SATELLITE_FRAMES, SATELLITE_CHECK, SATE
 
 NAME = "listen_space"
 VERSION = 4
+BAND_VERSION = 5  # Standalone Iridium now reads the available band, not a tuned cut.
 MODES = ("orbcomm", "inmarsat-c", listen_aero.MODE, "iridium", "sat-telemetry", "lrpt", "hrpt")
 
 # A stalled tool may leave no diagnostic. Keep a time limit for those runs.
@@ -293,10 +294,19 @@ def _inmarsat(iq, rate):
 
 
 def read(
-    iq, rate, mode, *, centre=1624500000, norad=None, output=None, use_picture_environment=True
+    iq,
+    rate,
+    mode,
+    *,
+    centre=1624500000,
+    band_width=None,
+    norad=None,
+    output=None,
+    use_picture_environment=True,
 ):
-    from airsweeper import listen_itl
-
+    if mode == "iridium":
+        yield from _iridium(iq, rate, centre, band_width)
+        return
     if mode == listen_aero.MODE:
         yield from _aero(iq, rate)
         return
@@ -306,61 +316,7 @@ def read(
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         source = work / "input.c64"
-        simplex = mode == "iridium" and centre >= 1626000000
-        if simplex:
-            iq = listen_itl.baseband(iq, rate)
-            rate = 1000000
-            centre -= 100000
-        elif mode == "iridium" and rate % 500000:
-            from math import gcd
-
-            factor = gcd(rate, 1000000)
-            iq = resample_poly(iq, 1000000 // factor, rate // factor)
-            rate = 1000000
         iq.astype("<c8", copy=False).tofile(source)
-        if mode == "iridium":
-            bursts = _run(
-                [
-                    "iridium-extractor",
-                    "--offline",
-                    *(["-b", "16", "-w", "38000", "-d", "9"] if simplex else []),
-                    "-f",
-                    "cf32_le",
-                    "-r",
-                    str(rate),
-                    "-c",
-                    str(centre),
-                    str(source),
-                ],
-                work,
-            )
-            parser = decoder_programs.find(
-                "iridium-parser.py", readable_script=True
-            ) or decoder_programs.configured_target("iridium-parser.py")
-            if simplex:
-                yield from listen_itl.frames(bursts, parser, work, _parse)
-                return
-            for variant, kind in (("IBC", "IridiumBCMessage"), ("IRA", "IridiumRAMessage")):
-                rows = _parse([parser, "-e", "-p", "--filter", kind, "-o", "json"], work, bursts)
-                for item in _iridium_rows(rows):
-                    stamp = item.get("timestamp")
-                    if (
-                        item.get("type") != kind
-                        or type(stamp) not in (int, float)
-                        or not 0 <= stamp <= len(iq) / rate * 1000
-                    ):
-                        continue
-                    fields = _iridium_fields(item, variant)
-                    if fields is None or (
-                        variant == "IBC" and not {"sv_id", "beam_id"} <= fields.keys()
-                    ):
-                        continue
-                    check = f"{variant} BCH and parity"
-                    if variant == "IRA":
-                        fields.update(certainty="measured", wire_check=check)
-                        check = None
-                    yield stamp / 1000, check, dict(fields, type=mode, variant=variant)
-            return
         if mode == "sat-telemetry":
             number = str(norad) if norad is not None else os.environ.get("SATELLITE_NORAD", "")
             if not number.isdecimal():
@@ -435,6 +391,118 @@ def read(
             yield 0.0, "Fletcher-16", dict(item, timing="window", time_window_s=len(iq) / rate)
 
 
+_IRIDIUM_BROADCASTS = (("IBC", "IridiumBCMessage"), ("IRA", "IridiumRAMessage"))
+_IRIDIUM_TIME = (("ITL", "IridiumSTLMessage"),)
+
+
+def _iridium(iq, rate, centre, width):
+    from math import gcd
+
+    from airsweeper import listen_itl
+
+    duration = len(iq) / rate
+    if not duration:
+        return
+    simplex = centre >= 1626000000 and (width is None or rate <= 1000000)
+    tune = centre
+    if simplex:
+        # Retain the sensitive, shifted simplex profile on narrow recordings.
+        # A full 1 MS/s input needs more room for the 100 kHz move.
+        target = 1500000 if width is not None and rate > 800000 else 1000000
+        iq = listen_itl.baseband(iq, rate, target)
+        rate = target
+        tune -= 100000
+    else:
+        # gr-iridium a09b254 needs both a 100 kHz and a 250 kHz multiple.
+        # Round up for a band read so that the original edges are not cropped.
+        target = (rate + 499999) // 500000 * 500000 if width is not None else 1000000
+        if rate % 500000:
+            factor = gcd(rate, target)
+            iq = resample_poly(iq, target // factor, rate // factor)
+            rate = target
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        source = work / "input.c64"
+        iq.astype("<c8", copy=False).tofile(source)
+        bursts = _run(
+            [
+                "iridium-extractor",
+                "--offline",
+                *(["-b", "16", "-w", "38000", "-d", "9"] if simplex else []),
+                "-f",
+                "cf32_le",
+                "-r",
+                str(rate),
+                "-c",
+                str(tune),
+                str(source),
+            ],
+            work,
+        )
+        if not bursts:
+            return
+        parser = decoder_programs.find(
+            "iridium-parser.py", readable_script=True
+        ) or decoder_programs.configured_target("iridium-parser.py")
+        variants = (
+            _IRIDIUM_BROADCASTS + _IRIDIUM_TIME
+            if width is not None
+            else _IRIDIUM_TIME
+            if simplex
+            else _IRIDIUM_BROADCASTS
+        )
+        band = (centre, width) if width is not None else None
+        reports = _iridium_reports(bursts, parser, work, variants, duration, band)
+        if band is None:
+            yield from reports
+        else:
+            # One run per band; also collapse exact repeats from the tool without
+            # treating two co-timed bursts on different carriers as the same frame.
+            rows = {
+                (delay, fields["burst_frequency_hz"], json.dumps(fields, sort_keys=True)): (
+                    delay,
+                    check,
+                    fields,
+                )
+                for delay, check, fields in reports
+            }
+            yield from (rows[key] for key in sorted(rows))
+
+
+def _iridium_reports(bursts, parser, work, variants, duration, band):
+    from airsweeper import listen_itl
+
+    for variant, kind in variants:
+        data = b"".join(listen_itl.candidates(bursts)) if variant == "ITL" else bursts
+        if not data:
+            continue
+        rows = _parse([parser, "-e", "-p", "--filter", kind, "-o", "json"], work, data)
+        for item in _iridium_rows(rows):
+            stamp = item.get("timestamp")
+            hz = item.get("frequency")
+            if (
+                item["type"] != kind
+                or type(stamp) not in (float, int)
+                or not 0 <= stamp < duration * 1000
+                or item.get("uplink", 0) != 0
+                or item.get("fixederrs", 0) != 0
+                or (band and (type(hz) is not int or 2 * abs(hz - band[0]) >= band[1]))
+            ):
+                continue
+            fields = listen_itl.fields(item) if variant == "ITL" else _iridium_fields(item, variant)
+            if fields is None or (variant == "IBC" and not {"sv_id", "beam_id"} <= fields.keys()):
+                continue
+            check = (
+                "ITL access, header and PRS" if variant == "ITL" else f"{variant} BCH and parity"
+            )
+            if variant == "IRA":
+                fields.update(certainty="measured", wire_check=check)
+                check = None
+            if band:
+                fields["burst_frequency_hz"] = hz
+            yield stamp / 1000, check, dict(fields, type="iridium", variant=variant)
+
+
 def _iridium_rows(rows):
     for line in rows.splitlines():
         try:
@@ -443,7 +511,7 @@ def _iridium_rows(rows):
             raise ReaderError("invalid iridium parser output") from None
         if not isinstance(item, dict) or not isinstance(item.get("type"), str):
             raise ReaderError("invalid iridium parser header")
-        if not any(item.get(key) for key in ("error", "encrypted", "protected")):
+        if not any(item.get(key) for key in ("error", "parse_error", "encrypted", "protected")):
             yield item
 
 

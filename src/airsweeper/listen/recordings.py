@@ -252,8 +252,9 @@ def find(
     unreadable: set[Cut] | None = None,
     required_width: int = 0,
     minimum_width: int = 0,
+    whole_band: bool = False,
 ) -> Iterator[tuple[Cut, list[int]]]:
-    """Prefer an existing narrow cut when it covers the whole requested interval."""
+    """Prefer narrow channels, or select all of a cut by any overlapping anchor."""
     folder.root.mkdir(parents=True, exist_ok=True)
     roots = ([folder.recordings] if folder.recordings.exists() else []) + list(paths)
     cuts = set()
@@ -289,6 +290,12 @@ def find(
                 cut.covers(hz, required_width) for cut in cuts
             ):
                 raise ValueError(f"channel needs {required_width} Hz of usable recording bandwidth")
+    if whole_band:
+        # Requested frequencies select recordings, not overlapping channel cuts.
+        for cut in sorted(cuts, key=lambda c: (c.start, str(c.data), c.first)):
+            if any(cut.covers(hz) for hz in channels):
+                yield cut, [cut.centre]
+        return
     covered: dict[int, dict[int, list[tuple[datetime, datetime]]]] = {}
     for cut in sorted(cuts, key=lambda c: (c.rate, c.start, str(c.data), c.first)):
         wanted = []

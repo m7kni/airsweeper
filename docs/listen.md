@@ -611,6 +611,32 @@ Use the private database and data export options together, as in the `mpt` examp
 
 `vdl2` keeps checked link addresses and frame details, including XID groups, ISO 8208 headers and supported embedded ACARS reports. These addresses are not verified aircraft identities. Complete clear frames keep their checked bytes in `frame_hex`. Unrecognised or fragmented envelopes and protected applications keep link metadata, not their original bytes.
 
+### Read Iridium broadcasts from saved IQ
+
+Use the `iridium` mode with `--save-data` and a private `--database`. It passes
+all available samples in each matching SigMF capture to `iridium-extractor`,
+then uses the supplied iridium-toolkit parser. Set `IRIDIUM_PARSER` if the
+parser is not in its usual installation. No radio is needed.
+
+```console
+airsweeper listen 1624.5 1626.27 --mode iridium --in recordings --out private --save-data --database private/listen.db
+```
+
+The MHz arguments select captures whose usable band contains either frequency.
+They do not retune or make overlapping cuts. `1624.5` can select a recording
+around the earlier broadcast tuning, while `1626.27` can select a recording
+covering the Ring Alert channel. For a narrow time-channel recording around
+`1626.104167`, give that frequency instead. A single matching anchor is enough
+for a wide capture. No path can recover channels outside the saved band.
+
+The database keeps checked public broadcast and time fields, including the
+burst frequency when read from the band. Ring Alerts remain measured
+observations, not checked messages. Paging, voice and private payloads are
+not saved. The explicit `iridium-sniffer` mode and the tuned harvest reader
+keep their own tuning rules. The coordinator tested the installed decoders on a
+private wideband recording. The other checks used invented signals and stand-ins.
+This did not verify a real simplex-only recording, harvest or an arm64 build.
+
 ### Choose an offline decoder explicitly
 
 These modes need `--save-data` and `--database`. They do not change the ordinary

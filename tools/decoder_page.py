@@ -455,8 +455,8 @@ MODE_NOTES = {
     ),
     "iridium": Detail(
         "Iridium satellite signalling",
-        "External burst extraction then BCH/parity parser; built-in broadcast filters and limited simplex timing",
-        "Checked broadcast fields or measured simplex timing. Listen only: measured Ring Alert satellite, beam and coordinates. No paging or voice",
+        "External burst extraction and parser; standalone listen reads the available band, including simplex",
+        "Checked broadcast and time fields. Listen only: measured Ring Alert satellite, beam and coordinates. No paging or voice",
         "Fixture checks; no image reception proof",
     ),
     "sat-telemetry": Detail(
@@ -1007,7 +1007,9 @@ TABLE = (
 def mode_list(modes: list[str]) -> str:
     rates: dict[int | None, list[str]] = defaultdict(list)
     for mode in modes:
-        rates[LISTEN_DEVICES[mode][1] if mode in LISTEN_DEVICES else None].append(mode)
+        # Standalone Iridium uses the recording rate, not the tuned reader's rate.
+        rate = LISTEN_DEVICES[mode][1] if mode in LISTEN_DEVICES and mode != "iridium" else None
+        rates[rate].append(mode)
     return (
         "; ".join(
             code_list(names) + (f" ({rate / 1000:g} kS/s)" if rate else "")

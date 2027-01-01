@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from typing import TypedDict
 
 import numpy as np
 
@@ -36,7 +37,7 @@ from airsweeper import (
 from airsweeper.config import Content
 from airsweeper.listen import analogue
 from airsweeper.listen import frames as speech
-from airsweeper.listen.bank import IQ, RATE, TETRA_PASSBAND_HZ, extract, stretches
+from airsweeper.listen.bank import IQ, RATE, TETRA_PASSBAND_HZ, extract, extract_band, stretches
 from airsweeper.listen.decoder import FLAGS, Call, Decoder, Dsd, decode, run
 from airsweeper.listen.positions import Fix, aprs, embedded
 from airsweeper.listen.recordings import Cut, find
@@ -247,6 +248,8 @@ def _reader_revision(mode: str) -> int | str | None:
         return f"{reader(mode).VERSION}+{decoder_programs.optional_fingerprint('multimon-ng')}"
     if mode in ("acars", "vdl2", "pocsag", "sensor-rtl433"):
         return reader(mode).VERSION
+    if mode == "iridium":
+        return reader(mode).BAND_VERSION
     if mode in ("toyota-tpms", "x3d", "eurochron", "imet4", "imet54", "lms6", "meisei"):
         return 1  # The device decoders did not change, only the standalone writer.
     return None
@@ -321,7 +324,9 @@ def _checkpoint(
             compressed=cut.compressed,
             known_end=cut.known_end,
             size=info.st_size,
-            channel_rate=LISTEN_DEVICES[mode][1] if mode in LISTEN_DEVICES else analogue.rate(mode),
+            channel_rate=cut.rate
+            if mode == "iridium"
+            else (LISTEN_DEVICES[mode][1] if mode in LISTEN_DEVICES else analogue.rate(mode)),
         )
         digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
         stamp = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
@@ -432,6 +437,7 @@ def _channel(
             database=database,
             aprs_reports=database,
             content=content,
+            iridium_band=mode == "iridium",
         )
     except ReaderError as error:
         if mode in OFFLINE_DECODERS:
@@ -510,10 +516,13 @@ def decode_channel(
     channel_rate: int | None = None,
     aprs_reports: bool = False,
     content: Content | None = None,
+    iridium_band: bool = False,
 ) -> Batch:
     """Opt in to private content for one contiguous channel. Broadcast FM needs 240 kHz and other voice needs 48 kHz.
 
-    Device modes use their bank rate unless channel_rate is supplied. The rds API takes
+    Device modes use their bank rate unless channel_rate is supplied. For an entire
+    Iridium band, set iridium_band and pass the contiguous samples at cut.rate.
+    The rds API takes
     a centred FM channel (240 kHz by default) and the caller's content configuration.
     A narrow RDS channel returns no rows and unavailable checks rather than zero trials.
     It never writes audio and returns RadioText only for an explicit RDS or WFM opt-in.
@@ -569,6 +578,8 @@ def decode_channel(
 
     if mode in LISTEN_DEVICES:
         rate = LISTEN_DEVICES[mode][1] if channel_rate is None else channel_rate
+        if mode == "iridium" and iridium_band:
+            rate = cut.rate
         if rate <= 0 or not database:
             raise ValueError("device modes need a positive rate and database output")
         if mode in OFFLINE_DECODERS:
@@ -601,8 +612,9 @@ def decode_channel(
                 hz=hz,
                 work=work,
                 **({"partials": True} if mode == "sensor-rtl433" else {}),
+                **({"band_width": cut.width} if iridium_band else {}),
             )
-        partials: dict[int, int] = {}
+        event_indices: dict[int, int] = {}
         for index, (delay, check, fields, name, version) in enumerate(reports):
             row = {
                 "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
@@ -619,16 +631,21 @@ def decode_channel(
             if "partial_decode" in fields:
                 # Keep the channel's provenance and separate same-sample reports.
                 sample = row["sample_offset"]
-                row["event_index"] = partials.get(sample, 0)
+                row["event_index"] = event_indices.get(sample, 0)
                 if check is not None or fields.keys() & row.keys():
                     raise ValueError("invalid partial packet")
                 batch.messages.append(partial_event({**row, **fields}))
-                partials[sample] = row["event_index"] + 1
+                event_indices[sample] = row["event_index"] + 1
                 continue
             row.update(passed=bool(check), check=check, decoded=fields)
             if mode == "sigfox":
                 # Different carriers can start on the same input sample.
                 row["event_index"] = fields["offset_hz"]
+            if mode == "iridium" and iridium_band:
+                # Distinct carriers can have the same parser timestamp.
+                sample = row["sample_offset"]
+                row["event_index"] = event_indices.get(sample, 0)
+                event_indices[sample] = row["event_index"] + 1
             if "frame_index" in fields and mode == "ardop":
                 row["event_index"] = fields["frame_index"]
             if "slot_utc" in fields:
@@ -1158,6 +1175,11 @@ def _publish(work: Path, out: Path, batches: dict[str, Batch]) -> None:
         (work / name).replace(out / name)
 
 
+class _CutSelection(TypedDict, total=False):
+    minimum_width: int
+    whole_band: bool
+
+
 def listen(
     folder: Folder,
     paths: Sequence[Path],
@@ -1277,9 +1299,11 @@ def listen(
             )
 
         # A narrow voice slice must never hide a wider packet recording.
-        selection = (
-            {"minimum_width": LISTEN_DEVICES[mode][1] // 2} if mode in LISTEN_DEVICES else {}
-        )
+        selection: _CutSelection = {}
+        if mode == "iridium":
+            selection["whole_band"] = True
+        elif mode in LISTEN_DEVICES:
+            selection["minimum_width"] = LISTEN_DEVICES[mode][1] // 2
         for cut, wanted in find(
             folder,
             paths,
@@ -1387,12 +1411,18 @@ def listen(
                         continue
                     with diagnostics.phase("cut"):
                         output_rate = (
-                            LISTEN_DEVICES[mode][1]
-                            if mode in LISTEN_DEVICES
-                            else analogue.rate(mode)
+                            cut.rate
+                            if mode == "iridium"
+                            else (
+                                LISTEN_DEVICES[mode][1]
+                                if mode in LISTEN_DEVICES
+                                else analogue.rate(mode)
+                            )
                         )
                         fft_workers = max(1, workers - 1)
-                        if mode == "tetra-bsch":
+                        if mode == "iridium":
+                            files = [extract_band(cut, work)]
+                        elif mode == "tetra-bsch":
                             files = extract(
                                 cut, pending, work, fft_workers, passband_hz=TETRA_PASSBAND_HZ
                             )

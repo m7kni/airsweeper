@@ -160,6 +160,8 @@ def packets(iq, rate, mode, **context):
             options = {"output": context["work"]}
         if mode == "iridium" and context.get("hz"):
             options = {"centre": context["hz"]}
+            if "band_width" in context:
+                options["band_width"] = context["band_width"]
     elif mode == "nav-ident":
         options = {"centre_hz": context.get("hz")}
     elif family in _SIGNALLING:
@@ -171,8 +173,9 @@ def packets(iq, rate, mode, **context):
     else:
         yield from _windows(iq, rate, mode, family, module, partials=context.get("partials", False))
         return
+    version = module.BAND_VERSION if "band_width" in options else module.VERSION
     for delay, check, data in module.read(iq, rate, mode, **options):
-        yield delay, check, data, module.NAME, module.VERSION
+        yield delay, check, data, module.NAME, version
 
 
 def _windows(iq, rate, mode, family, module, *, counts=None, soft=None, partials=False):
