@@ -123,9 +123,8 @@ def test_order_gaps_copies_and_states(world: World, client: TestClient) -> None:
     assert [call["transcript"]["state"] for call in found["calls"]] == [
         "failed", "waiting", "waiting", "done", "not_possible",
     ]  # fmt: skip
-    assert found["calls"][3]["transcript"] == {
-        "state": "done", "text": calls.WORDS, "model": "model-a", "segments": [],
-    }  # fmt: skip
+    expected = {"state": "done", "text": calls.WORDS, "model": "model-a", "segments": []}
+    assert {name: found["calls"][3]["transcript"][name] for name in expected} == expected
     # The times of its parts, for a player that marks the words that are heard.
     part = {"start": 0.2, "end": 1.5, "text": "bring the lantern", "confidence": None}
     world.pg.execute(
@@ -426,6 +425,95 @@ def listed(client: TestClient, limit: int = 50, **more: Any) -> list[dict[str, A
         after = page["after"]
         if not after:
             return cards
+
+
+def transcript_item(client: TestClient, call: str) -> list[dict]:
+    reply = client.get(f"/api/v1/items/{call}")
+    assert reply.status_code == 200
+    return reply.json()["transcripts"]
+
+
+def transcript_turn(client: TestClient, call: str) -> dict:
+    return next(row["transcript"] for row in ask(client, call)["calls"] if row["key"] == call)
+
+
+def test_transcript_quality(world: World, client: TestClient) -> None:
+    key = keys(world)
+    done, failed = (key[f"ex-lamp-{name}.mp3"] for name in ("three", "one"))
+    segments = [{"start": 0.25, "end": 1.5, "text": "bring the lantern", "confidence": 0.375}]
+    started = "2025-07-11T09:00:00.000000Z"
+    world.pg.execute(
+        "UPDATE radio.transcript SET score=0,segments=%s,attempts=2,run_started=%s WHERE event_key=%s",
+        (Jsonb(segments), started, done),
+    )
+
+    [item_reading] = transcript_item(client, done)
+    quality = {"score": 0, "attempts": 2, "run_started": started}
+    for reading in (transcript_turn(client, done), item_reading):
+        assert all(reading.get(name) == value for name, value in quality.items()), (
+            "stored model quality was omitted"
+        )
+        assert reading["segments"] == segments
+    catch_up(world)
+    [card] = listed(client, q="has:transcript")
+    assert card["key"] == done
+    reading = card["transcript"]
+    assert reading["model"] == "model-a"
+    assert all(reading.get(name) == value for name, value in quality.items())
+    assert reading["segments"] == [{"start": 0.25, "end": 1.5, "confidence": 0.375}]
+
+    [item_reading] = transcript_item(client, failed)
+    for reading in (transcript_turn(client, failed), item_reading):
+        assert (reading["state"], reading["attempts"], reading["failure"]) == (
+            "failed", 1, "timeout",
+        )  # fmt: skip
+    world.pg.execute(
+        "UPDATE radio.transcript SET failure='could not open /invented/ex-failed.mp3' WHERE event_key=%s",
+        (failed,),
+    )
+    hidden = "It names a stored file."
+    assert transcript_turn(client, failed)["failure"] == hidden
+    assert transcript_item(client, failed)[0]["failure"] == hidden
+
+    # A missing or non-finite score must not be mistaken for a numeric score of zero.
+    world.pg.execute("UPDATE radio.transcript SET score='NaN' WHERE event_key=%s", (done,))
+    assert transcript_turn(client, done).get("score") is None
+    assert transcript_item(client, done)[0].get("score") is None
+    segments[0]["text"] = "play ex-lamp-three.mp3"
+    world.pg.execute(
+        "UPDATE radio.transcript SET segments=%s WHERE event_key=%s", (Jsonb(segments), done)
+    )
+    assert "segments" not in transcript_turn(client, done)
+    [item_reading] = transcript_item(client, done)
+    assert "segments" not in item_reading and "ex-lamp-three.mp3" not in str(item_reading)
+
+
+def test_transcript_queue_projection(world: World, client: TestClient) -> None:
+    key = keys(world)
+    done, pending = (key[f"ex-lamp-{name}.mp3"] for name in ("three", "two"))
+    world.pg.execute(
+        """UPDATE radio.call SET historical_reason='accepted_without_observations',
+            observed_encrypted=NULL,observed_available=NULL FROM radio.event e
+            WHERE e.id=event_id AND e.event_key=%s""",
+        (pending,),
+    )
+    world.pg.execute("UPDATE radio.event SET fields='{}' WHERE event_key=%s", (pending,))
+    assert transcript_turn(client, pending)["state"] == "not_possible", (
+        "historical digital call without a clear verdict was shown waiting"
+    )
+    world.pg.execute(
+        "UPDATE radio.event SET fields=%s WHERE event_key=%s",
+        (Jsonb({"encrypted": False}), pending),
+    )
+    assert transcript_turn(client, pending)["state"] == "waiting"
+    world.pg.execute(
+        """UPDATE radio.call SET restricted=true FROM radio.event e
+            WHERE e.id=event_id AND e.event_key=ANY(%s)""",
+        ([done, pending],),
+    )
+    assert transcript_turn(client, pending)["state"] == "not_possible"
+    assert transcript_turn(client, done) == {"state": "not_possible", "text": None, "model": None}
+    assert transcript_item(client, done) == []
 
 
 def test_transcript_states(world: World, client: TestClient) -> None:

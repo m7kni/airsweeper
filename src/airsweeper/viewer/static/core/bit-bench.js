@@ -64,24 +64,99 @@ export function matches(bits) {
   return results;
 }
 
-/** Keep candidate bursts in this panel only. The operator chooses the alignment. */
+function integer(input, fallback) {
+  return input.value === "" && !input.validity.badInput ? fallback : input.valueAsNumber;
+}
+
+function raster(canvas, bits, width, starts) {
+  const rows = Math.ceil(bits.length / width);
+  canvas.width = width;
+  canvas.height = rows;
+  canvas.style.width = `${width * 5}px`;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const hit = new Set(starts);
+  for (let i = 0; i < bits.length; i++) {
+    // Preamble starts keep distinct light and dark shades for one and zero.
+    ctx.fillStyle = hit.has(i) ? (bits[i] === "1" ? "#ffbf66" : "#633400") : (bits[i] === "1" ? "#fff" : "#171717");
+    ctx.fillRect(i % width, Math.floor(i / width), 1, 1);
+  }
+}
+
+/** Keep the original burst and a bounded reversible working copy in this panel only. */
 export function bitBench() {
   const current = h("textarea", { rows: 2, maxlength: 8192, "aria-label": "Sliced bits" });
+  const working = h("textarea", { rows: 2, readonly: true, "aria-label": "Working bits" });
   const other = h("textarea", { rows: 2, maxlength: 8192, "aria-label": "Comparison bits" });
   const spec = h("input", { placeholder: "ID:16h TEMP:12s CRC:8h", maxlength: 512, "aria-label": "Field format" });
   const offset = h("input", { type: "number", min: -8192, max: 8192, value: 0, "aria-label": "Alignment" });
+  const width = h("input", { type: "number", min: 1, max: 256, value: 16, required: true });
+  const find = h("input", { type: "search", maxlength: 256, placeholder: "Binary pattern" });
+  const start = h("input", { type: "number", min: 0, placeholder: "0" });
+  const end = h("input", { type: "number", min: 1, placeholder: "End of bits" });
+  const canvas = h("canvas", { role: "img", "aria-label": "Bit raster", style: { "image-rendering": "pixelated", "max-width": "100%", display: "block" } });
+  const scroll = h("div", { role: "region", "aria-label": "Scrollable bit raster", tabindex: "0", hidden: true,
+    style: { "max-height": "16rem", overflow: "auto" } });
   const out = h("div"), error = h("p", { role: "status" });
+  const found = h("p", { role: "status", "aria-label": "Preamble matches" });
+  const checks = h("p", { role: "status", "aria-label": "Slice checks" });
+  const history = h("p", { role: "status", "aria-label": "Transform steps" });
   const operations = ["NRZ", "Invert", "Differential", "Manchester", "Reflect bytes", "PN9"];
   const op = field("Transform", { "aria-label": "Transform", options: operations.map((name) => [name, name]) });
-  function show(operation) {
-    out.replaceChildren();
-    error.textContent = "";
+  const chosen = op.querySelector("select");
+  let steps = [], at = 0, sourceError = "";
+  const undo = button("Undo transform", () => { at--; show(); });
+  const redo = button("Redo transform", () => { at++; show(); });
+  const apply = button("Transform bits", () => {
     try {
-      const bits = transform(current.value, operation);
-      if (operation) current.value = bits;
-      const raw = bytes(bits);
-      out.append(h("p", {}, `${bits.length} bits · ${raw.map(hex).join(" ")} · ${raw.map((b) => b >= 32 && b < 127 ? String.fromCharCode(b) : ".").join("")}`),
-        h("p", {}, `Possible checks: ${matches(bits).join(", ") || "none"}`));
+      const next = transform(steps[at].bits, chosen.value);
+      if (next !== steps[at].bits) {
+        steps.splice(++at, steps.length, { bits: next, name: chosen.value });
+      }
+      show();
+    } catch (e) { error.textContent = e.message; }
+  });
+  const keep = button("Keep for comparison", () => { other.value = working.value; show(); });
+
+  function show() {
+    out.replaceChildren();
+    found.textContent = checks.textContent = "";
+    error.textContent = sourceError;
+    const bits = steps[at]?.bits ?? "";
+    working.value = bits;
+    undo.disabled = at === 0;
+    redo.disabled = at + 1 >= steps.length;
+    apply.disabled = !bits || at >= 64;
+    keep.disabled = !bits;
+    history.textContent = at ? `${at} of ${steps.length - 1} steps: ${steps.slice(1, at + 1).map(({ name }) => name).join(" → ")}`
+      : steps.length > 1 ? "Original bits. Redo to restore transforms." : "";
+    if (at === 64) history.append(". Undo or edit the source before applying more transforms.");
+    scroll.hidden = !bits || !width.validity.valid;
+    if (scroll.hidden) canvas.remove();
+    if (!steps.length) return;
+    const { length } = bits;
+    start.max = Math.max(0, length - 1);
+    end.max = length;
+    const a = integer(start, 0), b = integer(end, length);
+    if (Number.isInteger(a) && Number.isInteger(b) && 0 <= a && a < b && b <= length) {
+      const slice = bits.slice(a, b);
+      checks.textContent = slice.length < 16 || slice.length % 8 ? "Checks need at least two complete octets in the slice."
+        : `Possible checks: ${matches(slice).join(", ") || "none"}`;
+    } else if (length) checks.textContent = "Choose whole slice bounds within the working bits, with the end after the start.";
+    const pattern = find.value.replace(/\s/g, ""), positions = [];
+    if (pattern) {
+      if (/^[01]+$/.test(pattern)) {
+        for (let i = bits.indexOf(pattern); i !== -1; i = bits.indexOf(pattern, i + 1)) positions.push(i);
+        found.textContent = positions.length ? `${positions.length} ${positions.length === 1 ? "match" : "matches"} at bit ${positions.slice(0, 24).join(", ")}${positions.length > 24 ? ", …" : ""}` : "No matching preamble or sync word.";
+      } else found.textContent = "Enter a binary preamble or sync word.";
+    }
+    if (!scroll.hidden) {
+      if (!canvas.parentElement) scroll.append(canvas);
+      raster(canvas, bits, width.valueAsNumber, positions);
+    }
+    const raw = bytes(bits);
+    out.append(h("p", {}, `${length} bits · ${raw.map(hex).join(" ")} · ${raw.map((b) => b >= 32 && b < 127 ? String.fromCharCode(b) : ".").join("")}`));
+    try {
       if (other.value.trim()) {
         const reference = binary(other.value), shift = offset.valueAsNumber;
         if (!offset.validity.valid || !Number.isInteger(shift)) throw Error("Choose a whole bit offset.");
@@ -91,15 +166,26 @@ export function bitBench() {
       out.append(h("p", {}, annotate(bits, spec.value)));
     } catch (e) { error.textContent = e.message; }
   }
-  for (const input of [current, other, spec, offset]) input.addEventListener("input", () => show());
+  function useSource() {
+    steps = [];
+    at = 0;
+    sourceError = start.value = end.value = "";
+    if (current.value) {
+      try { steps.push({ bits: binary(current.value) }); }
+      catch (e) { sourceError = e.message; }
+    }
+    show();
+  }
+  current.addEventListener("input", useSource);
+  for (const input of [other, spec, offset, width, find, start, end]) input.addEventListener("input", show);
   const element = h("div", { style: { "overflow-wrap": "anywhere" } }, h("h3", {}, "Bit bench"),
-    h("div", { class: "acts" }, h("label", {}, "Sliced bits ", current), op,
-      button("Transform bits", () => show(op.querySelector("select").value)),
-      button("Keep for comparison", () => { other.value = current.value; show(); })),
+    h("div", { class: "acts" }, h("label", {}, "Sliced bits ", current), op, apply, undo, redo, keep),
+    h("label", {}, "Working bits ", working), history,
+    h("div", { class: "acts" }, h("label", {}, "Bits per row ", width), h("label", {}, "Preamble or sync word ", find)),
+    h("p", { class: "quiet small" }, "Raster: dark is 0, light is 1; coloured cells mark the start of a match."), found, scroll,
+    h("div", { class: "acts" }, h("label", {}, "Check start bit ", start), h("label", {}, "Check end bit (exclusive) ", end)), checks,
+    h("p", { class: "quiet small" }, "Bit positions start at zero in the working copy. A matching check is not a decode."),
     h("div", { class: "acts" }, h("label", {}, "Comparison bits ", other), h("label", {}, "Alignment ", offset), h("label", {}, "Field format ", spec)), out, error);
-  return { element, set(bits) {
-    current.value = bits;
-    if (bits) show();
-    else { out.replaceChildren(); error.textContent = ""; }
-  } };
+  show();
+  return { element, set(bits) { current.value = bits; useSource(); } };
 }

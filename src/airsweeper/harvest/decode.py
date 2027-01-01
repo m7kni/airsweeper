@@ -33,9 +33,11 @@ from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import ChannelDetector, Context
 from airsweeper.detectors.broadcast import BroadcastFm, RdsChecks, Service
 from airsweeper.detectors.mains import MainsBurst
+from airsweeper.listen_devices import BEACON_CONTEXT, DEVICES
 from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Certainty, Evidence
 from airsweeper.naming import check
+from airsweeper.picture_rules import SATELLITE_VARIANTS
 from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.taxonomy import load
 
@@ -55,6 +57,7 @@ from . import (
 from . import calls as assembly
 from .bursts import BurstPass
 from .stream import IQ, PowerBuffer, Tuning, passes, windows
+from .timebeacons import ClockJoin, DgpsJoin
 
 
 def packet_modules() -> dict[str, str]:
@@ -88,7 +91,7 @@ EXTRA = (
     set(signalling.MODULES)
     | PACKETS
     | DECLARED
-    | {"observe"}
+    | {"observe", f"listen-{events.FM_SIGNALLING}"}
     | {f"listen-{mode}" for mode in AUDIO | SIGNALLING | amateur.AMATEUR}
 )
 
@@ -126,6 +129,10 @@ class ReaderContext:
 
 
 def reader_context(name: str) -> ReaderContext:
+    if name in {"listen-nfm", f"listen-{events.FM_SIGNALLING}"}:
+        from airsweeper.listen.tones import DTMF_LOOKAHEAD
+
+        return ReaderContext(amateur.HISTORY["nfm"], DTMF_LOOKAHEAD, adjacent=True)
     if name.startswith("listen-"):
         mode = name[7:]
         return ReaderContext(
@@ -140,6 +147,10 @@ def reader_context(name: str) -> ReaderContext:
     if name == "packet-si443x":
         seconds = events.MultiPartPacketJoin.HISTORY_SECONDS
         return ReaderContext(seconds, seconds, events.MultiPartPacketJoin)
+    mode = name.removeprefix("packet-")
+    if name in PACKETS and mode in BEACON_CONTEXT:
+        before, ahead = BEACON_CONTEXT[mode]
+        return ReaderContext(before, ahead, DgpsJoin if mode == "dgps" else ClockJoin)
     if ahead := events.LONG_PACKET_LOOKAHEAD.get(name):
         # The planner loads whole cuts; the join keeps only its short lead.
         return ReaderContext(1, ahead, events.LongPacketJoin)
@@ -212,16 +223,21 @@ _SCOPED_INPUTS = frozenset(
         "listen_nr_broadcast.py",
         "lte_search.py",
         "lte_sib.py",
+        "nr_coding_tables.py",
         "nr_search.py",
         "nr_sib.py",
         "station_search.py",
         "harvest/signalling.py",
+        "harvest/timebeacons.py",
         "keying.py",
         "listen_acars.py",
+        "listen_acars_apps.py",
         "listen_aero.py",
+        "listen_ais.py",
         "listen_amateur.py",
         "listen_announcement.py",
         "listen_aprs.py",
+        "listen_dgps.py",
         "listen_dme.py",
         "listen_dsc.py",
         "listen_enocean.py",
@@ -242,6 +258,7 @@ _SCOPED_INPUTS = frozenset(
         "listen_sigfox.py",
         "listen_squelch.py",
         "listen_srd.py",
+        "listen_timebeacons.py",
         "listen_uat.py",
         "listen_vdlreader.py",
         "listen_waveforms.py",
@@ -277,6 +294,7 @@ _NON_READER_INPUTS = frozenset(
         "listen_transcripts.sql",
         "listen_fill.sql",
         "listen_harvest.sql",
+        "synth/timebeacons.py",
     }
 )
 
@@ -406,10 +424,14 @@ def _scoped_inputs(name: str) -> set[str]:
         "listen-sstv": ("detectors/amateur.py",),  # VIS codes
         "listen-wefax": ("listen_wefax.py",),
         "listen-nfm": ("detectors/tones.py", "detectors/aviation.py"),
+        f"listen-{events.FM_SIGNALLING}": ("detectors/tones.py", "detectors/aviation.py"),
         "listen-aprs": aprs,
         "listen-auto": aprs,
         "listen-dstar": aprs,
         "listen-dstar-data": aprs,
+        # Both accept the LoRa APRS marker on the private sync word.
+        "packet-lora": ("listen_aprs.py",),
+        "packet-meshcore": ("listen_aprs.py",),
         "metadata-lte": ("harvest/mobile.py", "station_search.py"),
         "metadata-nr": ("harvest/mobile.py", "nr_sib.py"),
         "metadata-rds": ("detectors/broadcast.py",),
@@ -458,6 +480,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "packet-dcs": ("detectors/analogue.py",),
         "packet-dme": ("detectors/aviation.py", "detectors/amateur.py"),
         "packet-nav-ident": ("detectors/aviation.py", "detectors/amateur.py"),
+        **{f"packet-{mode}": ("harvest/timebeacons.py",) for mode in BEACON_CONTEXT},
         "beacon-406-sgb": ("listen_sgb.py",),
         "packet-lrpt": ("detectors/reed_solomon.py",),
         "packet-hrpt": ("detectors/reed_solomon.py",),
@@ -485,7 +508,8 @@ def _scoped_inputs(name: str) -> set[str]:
         "listen_srd.py": ("detectors/srd.py",),
         "detectors/sensors.py": ("data/rtl_433.toml",),
         "listen_sigfox.py": ("detectors/srd.py",),
-        "listen_acars.py": ("detectors/aviation.py",),
+        "listen_acars.py": ("detectors/aviation.py", "listen_acars_apps.py"),
+        "listen_ais.py": ("detectors/hdlc.py",),
         "listen_dsc.py": ("detectors/dsc.py",),
         "listen_modes.py": ("detectors/modes.py",),
         "listen_uat.py": ("detectors/aviation.py", "detectors/reed_solomon.py"),
@@ -493,6 +517,7 @@ def _scoped_inputs(name: str) -> set[str]:
             "detectors/aviation.py",
             "detectors/hdlc.py",
             "detectors/reed_solomon.py",
+            "listen_acars.py",
         ),
         "listen_packet.py": aprs,
         "detectors/calling.py": ("detectors/aviation.py",),
@@ -508,7 +533,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "station_search.py": ("lte_sib.py",),
         "lte_sib.py": ("lte_search.py",),
         "lte_search.py": ("listen_lte_broadcast.py",),
-        "nr_sib.py": ("nr_search.py", "lte_sib.py"),
+        "nr_sib.py": ("nr_search.py", "nr_coding_tables.py", "lte_sib.py"),
         "nr_search.py": ("listen_nr_broadcast.py",),
         "detectors/telemetry.py": ("detectors/srd.py", "detectors/hdlc.py"),
         "detectors/packet.py": ("detectors/hdlc.py", "detectors/reed_solomon.py"),
@@ -683,11 +708,17 @@ def reader_minimum_rate(name: str, original_rate: int) -> int:
     """The rate needed by the reader in addition to its requested passband."""
     if name in {"packet-dme", "gen2-query"}:
         return 2_000_000
+    if name == "packet-ais":
+        from airsweeper.listen_ais import MIN_RATE
+
+        return MIN_RATE
     if name == "packet-ramses2":
         # Resampling inside the reader cannot recover detail lost when cutting the clip.
         return min(250_000, original_rate)
     if name == "dvbt-tps":
         return original_rate
+    if name.startswith("packet-") and name[7:] in BEACON_CONTEXT:
+        return DEVICES[name[7:]][1]
     return satellite.RATES.get(name[7:], 0)
 
 
@@ -975,12 +1006,8 @@ def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, s
             for kind, item in row.output:
                 if kind == "calls" and item.get("file"):
                     publish(staging, work.folder, "audio", item["file"])
-                elif kind in {"messages", "observations"} and events.picture_mode(
-                    request.decoder.removeprefix("listen-")
-                ):
-                    pic = item.get("decoded", {})
-                    if pic.get("file"):
-                        publish(staging, work.folder, "audio", pic["file"])
+                elif picture := events.picture_file(kind, item):
+                    publish(staging, work.folder, "audio", picture)
             for cut in row.cuts:
                 if cut.get("sigmf"):
                     publish_pair(staging, work, cut)
@@ -1021,19 +1048,20 @@ def recogniser(name: str) -> bool:
 
 
 def publish(staging: Path, folder: Path, group: str, name: str) -> None:
+    source = staging / group / name
     target = folder / group / name
+    if target.suffix == ".png" and not checkpoint.valid(source, target.stem):
+        raise ValueError("invalid staged picture")
     target.parent.mkdir(mode=0o700, exist_ok=True)
     try:
-        os.link(staging / group / name, target)
+        os.link(source, target)
     except FileExistsError:
         if (
             target.is_symlink()
             or not target.is_file()
             or not target.stat().st_size
-            or (
-                target.suffix == ".ppm"
-                and target.read_bytes() != (staging / group / name).read_bytes()
-            )
+            or (target.suffix == ".ppm" and target.read_bytes() != source.read_bytes())
+            or (target.suffix == ".png" and not checkpoint.valid(target, target.stem))
         ):
             raise ValueError("invalid retained file") from None
 
@@ -1262,7 +1290,7 @@ def _scan(
             if work.retain
             and not work.saved
             and req.decoder in mobile.MIN_WIDTH
-            and req.tuning.width >= mobile.MIN_WIDTH[req.decoder]
+            and mobile.bandwidth(meta) >= mobile.MIN_WIDTH[req.decoder]
         ]
         if searching:
             from airsweeper.sigmf import sequential_blocks
@@ -1278,11 +1306,14 @@ def _scan(
             if not searching:
                 return
             for start, iq in probes.feed(block):
+                found = {}
                 for req in searching.copy():
-                    before = time.monotonic()
-                    with job.reader(req.decoder):
-                        cells = mobile.search(iq, meta, req.tuning, req.decoder)
-                    timings[req.decoder] += time.monotonic() - before
+                    if req.decoder not in found:
+                        before = time.monotonic()
+                        with job.reader(req.decoder):
+                            found[req.decoder] = mobile.search(iq, meta, None, req.decoder)
+                        timings[req.decoder] += time.monotonic() - before
+                    cells = mobile.in_tuning(found[req.decoder], req.tuning)
                     if cells:
                         broadcasts[req] = {
                             "transmitters": cells,
@@ -1303,7 +1334,7 @@ def _scan(
         joins = {
             r: assembly.Calls(meta, staging)
             for r in work.requests
-            if r.decoder.startswith("listen-") and r.decoder[7:] in amateur.CALLS
+            if reader_context(r.decoder).adjacent
         }
         targets = {int(c["start"] // 60) for c in work.saved if not c.get("warm_up")}
         needed = future | {
@@ -1437,6 +1468,9 @@ def _scan(
                             for track in tracks[request]:
                                 starts = follow(request, track.feed(channel))
                                 tracked_hit |= any(first <= a < stop for a in starts)
+                        elif name.startswith("packet-") and name[7:] in SATELLITE_VARIANTS:
+                            raw = satellite.read(channel, name[7:], staging)
+                            out = events.packet_events(meta, channel, name, work.retain, raw)
                         elif name in signalling.MODULES:
                             if name == "dvbt-tps":
                                 metadata_only = True
@@ -1512,16 +1546,14 @@ def _scan(
                                     continue
                                 if row.state == "rejected":
                                     row.state = "empty"
-                            elif mode in amateur.CALLS:
-                                if saved and request in joins:
+                            elif request in joins:
+                                if saved:
                                     joins[request].owned = not saved.get("warm_up")
                                 if (
                                     saved
                                     and saved.get("warm_up")
-                                    and (
-                                        request not in joins
-                                        or (not joins[request].open and minute not in targets)
-                                    )
+                                    and not joins[request].open
+                                    and minute not in targets
                                 ):
                                     continue
                                 starts, aligned = widened[request]
@@ -1655,6 +1687,7 @@ def _scan(
                         row.certainty = (
                             Certainty.MEASURED
                             if row.protocol in events.ANALOGUE
+                            or isinstance(packet_history, ClockJoin)
                             or all(
                                 k == "observations" or "partial_decode" in item for k, item in out
                             )

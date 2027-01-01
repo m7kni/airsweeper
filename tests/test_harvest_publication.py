@@ -2,6 +2,7 @@
 
 import fcntl
 import hashlib
+import io
 import itertools
 import os
 import select
@@ -15,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from PIL import Image
 
 from airsweeper import cli
 from airsweeper.harvest import bundles, cluster, leases, progress, recording
@@ -379,19 +381,27 @@ def inline_reader(node, pg, monkeypatch):
     )
 
 
-@pytest.fixture
-def picture_job(node, tmp_path, monkeypatch):
-    from airsweeper import harvest, listen, listen_devices
+def picture_png():
+    with io.BytesIO() as out, Image.new("RGB", (1, 1), (19, 41, 97)) as image:
+        image.save(out, "PNG")
+        return out.getvalue()
+
+
+@pytest.fixture(params=("ppm", "png"))
+def picture_job(node, tmp_path, monkeypatch, request):
+    from airsweeper import harvest, listen, listen_devices, listen_space
     from airsweeper.harvest import decode
     from tests.helpers import record
 
     monkeypatch.setattr(os, "environ", os.environ.copy())
-    hz = 144500000
-    meta, reader = record(tmp_path, [], seconds=1, centre_hz=hz - 31000, rate_hz=1000000)
+    is_weather = request.param == "png"
+    hz = 137100000 if is_weather else 144500000
+    centre = hz if is_weather else hz - 31000
+    meta, reader = record(tmp_path, [], seconds=1, centre_hz=centre, rate_hz=1000000)
     reader.close()
-    blob = b"P6\n1 1\n255\n" + bytes(3)
+    blob = picture_png() if is_weather else b"P6\n1 1\n255\n" + bytes(3)
     digest = hashlib.sha256(blob).hexdigest()
-    name = digest + ".ppm"
+    name = f"{digest}.{request.param}"
 
     def picture(cut, hz, iq, mode, *, work):
         (work / name).write_bytes(blob)
@@ -411,13 +421,34 @@ def picture_job(node, tmp_path, monkeypatch):
             ]
         )
 
-    monkeypatch.setitem(listen_devices.DEVICES, "sstv", ("amateur", 48000))
-    monkeypatch.setattr(listen, "decode_channel", picture)
-    for module in (harvest, decode):
-        monkeypatch.setattr(module, "EXTRA", module.EXTRA | {"listen-sstv"})
+    def weather(iq, rate, mode, *, output, use_picture_environment):
+        (output / name).write_bytes(blob)
+        yield (
+            0.0,
+            "CCSDS Reed-Solomon (255,223)",
+            {
+                "type": mode,
+                "image": name,
+                "variant": "meteor_m2-x_lrpt",
+                "width": 1,
+                "height": 1,
+                "frames_in_run": 3,
+            },
+        )
+
+    if is_weather:
+        monkeypatch.delenv("AIRSWEEPER_PASSES", raising=False)
+        monkeypatch.setattr(listen_space, "read", weather)
+        channel = f"{hz}:200000:packet-lrpt"
+    else:
+        monkeypatch.setitem(listen_devices.DEVICES, "sstv", ("amateur", 48000))
+        monkeypatch.setattr(listen, "decode_channel", picture)
+        for module in (harvest, decode):
+            monkeypatch.setattr(module, "EXTRA", module.EXTRA | {"listen-sstv"})
+        channel = f"{hz}:15000:listen-sstv:detector"
     entry = {
         "metadata": str((tmp_path / meta.file).with_suffix(".sigmf-meta")),
-        "channels": [f"{hz}:15000:listen-sstv:detector"],
+        "channels": [channel],
     }
     lease = leases.Lease(2, 1, 512, 1)
     root = cluster.setup(node.cfg, node.plan, entry, lease, 1, node.spool)
@@ -448,11 +479,31 @@ def test_verified_picture_checkpoint(node, picture_job, monkeypatch, retry):
         cluster.clean_marks(pg, node.plan, node.spool, [], node.cfg)
     bundles.verify(job.target, pg.digest)
     assert (job.target / "audio" / job.name).read_bytes() == job.blob
-    assert not job.root.with_suffix(".accepted").exists()
+    assert not job.root.with_suffix(".accepted").exists(), "verified picture attempt leaked"
     assert not job.journal.exists(), "verified picture journal leaked"
 
 
-@pytest.mark.parametrize("fault", ["copy", "unknown", "nested", "damaged", "winner", "excess"])
+def test_retain_picture_with_wrong_digest_name(node, monkeypatch):
+    audio = node.folder / "audio"
+    audio.mkdir()
+    name = "0" * 64 + ".png"
+    png = picture_png()
+    (audio / name).write_bytes(png)
+    digest = seal(node)
+    node.target.parents[2].mkdir()
+    recording.execute(node.root)
+    bundles.verify(node.target, digest)  # The manifest is valid, but the digest name is not.
+    pg = Accepted()
+    assert cluster.reconcile(
+        pg, node.plan, node.cfg, node.root, node.lease, inline_reader(node, pg, monkeypatch)
+    )
+    assert (node.root.with_suffix(".accepted") / "result/audio" / name).read_bytes() == png
+    assert (node.target / "audio" / name).read_bytes() == png
+
+
+@pytest.mark.parametrize(
+    "fault", ["copy", "unknown", "unowned", "symlink", "nested", "damaged", "winner", "excess"]
+)
 def test_uncertain_picture_journal_stays(node, picture_job, monkeypatch, fault):
     job = picture_job
     pg = Accepted()
@@ -460,7 +511,14 @@ def test_uncertain_picture_journal_stays(node, picture_job, monkeypatch, fault):
         job.staged.unlink()
         job.staged.write_bytes(job.blob)
     elif fault == "unknown":
-        job.staged.with_suffix(".png").write_bytes(job.blob)
+        suffix = ".other" if job.staged.suffix == ".png" else ".png"
+        job.staged.with_suffix(suffix).write_bytes(job.blob)
+    elif fault == "unowned":
+        blob = b"unowned synthetic media"
+        job.staged.with_name(hashlib.sha256(blob).hexdigest() + ".png").write_bytes(blob)
+    elif fault == "symlink":
+        job.staged.unlink()
+        job.staged.symlink_to(job.target / "audio" / job.name)
     elif fault == "nested":
         job.staged.with_suffix(".ppm.extra").mkdir()
     elif fault == "damaged":
@@ -481,6 +539,8 @@ def test_uncertain_picture_journal_stays(node, picture_job, monkeypatch, fault):
     assert job.staged.read_bytes() == job.blob
     assert (job.journal / "audio" / job.name).read_bytes() == job.blob
     assert next(job.journal.rglob("windows.db")).is_file()
+    if fault == "symlink":
+        assert job.staged.is_symlink()
 
 
 def test_many_accepted_publications(node, monkeypatch):

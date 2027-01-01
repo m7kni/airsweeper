@@ -13,6 +13,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, available_timezones
 
 import pytest
+from psycopg import AsyncCursor
 from starlette.testclient import TestClient
 
 from airsweeper import listen_search, listen_store
@@ -433,6 +434,341 @@ def test_one_recording(night: Night) -> None:
     assert night.get("/xyz", 400)["error"]["code"] == "bad_recording"
 
 
+def test_recording_statistics(night: Night) -> None:
+    first = night.record("first", 0, minutes=3)
+    second = night.record("second", 10, minutes=3)
+    night.searched("first", "example-metrics", {0: "found", 1: "empty", 2: "skipped"}, channels=2)
+    night.searched("second", "example-metrics", {0: "empty", 2: "skipped"})
+    night.pg.execute(
+        """UPDATE radio.reading_minute m SET
+        passed=CASE WHEN r.uid=%s AND minute=0 THEN 2 END,
+        failed=CASE WHEN minute=0 THEN 1 END,
+        checked_words=CASE WHEN minute=0 THEN 8 END,
+        frames=CASE WHEN r.uid=%s AND minute=0 THEN 3 END,
+        peak_db=CASE WHEN r.uid=%s THEN -20 ELSE -40+freq_hz-100 END
+        FROM radio.recording r WHERE r.id=m.recording_id AND state<>'skipped'""",
+        (first, first, second),
+    )
+    one = night.get("/" + first)
+    [read] = [d for d in one["decoders"] if d["name"] == "example-metrics"]
+    assert read.get("passed") == 4, "Recording detail is missing measured decoder yield"
+    assert (read["failed"], read["checked_words"], read["frames"], read["peak_db"]) == (
+        2,
+        16,
+        6,
+        -39,
+    )
+    assert (read["skipped_minutes"], read["found"]) == (1, [[0, 60]])
+    [summary] = night.get("/decoders")["decoders"]
+    assert (summary["name"], summary["version"], summary["recordings"]) == (
+        "example-metrics",
+        "7",
+        2,
+    )
+    assert (summary["passed"], summary["failed"], summary["error_rate"], summary["peak_db"]) == (
+        4,
+        3,
+        3 / 7,
+        -20,
+    )
+    assert (summary["checked_words"], summary["frames"], summary["skipped_minutes"]) == (24, 6, 2)
+    assert (summary["recording"], summary["found"]) == (first, [[0, 60]])
+
+    # A non-published copy of the same recording must not double the counts.
+    night.pg.execute(
+        """WITH selected AS (
+        INSERT INTO viewer_derived.clip_set (recording,plan,ordinal,published,attempt,clips,state)
+        VALUES (%s,'invented',1,true,1,1,'available'),(%s,'invented',2,false,1,0,'available')
+        RETURNING id,ordinal
+    ), cuts AS (
+        INSERT INTO viewer_derived.clip
+        (set_id,key,first,samples,centre_hz,width_hz,rate_hz,stored,scale,start,bytes,sha256,meta_sha256,state,seen)
+        SELECT id,'cut',0,12000,100000000,24000,48000,12000,1,now(),48000,'hash','meta','available',1
+        FROM selected WHERE ordinal=1
+    ), picture AS (
+        INSERT INTO viewer_derived.spectrum
+        (set_id,low_hz,high_hz,seconds,levels,bytes,index_bytes,sha256,index_sha256,state,seen)
+        SELECT id,99000000,101000000,180,'[]',2000,100,'hash','index','available',1 FROM selected
+    ) INSERT INTO viewer_derived.clip_skip (set_id,kind,protocol,freq_hz,detail,short,items)
+      SELECT id,'call','example',100000000,'/invented/hidden.iq',reason,n
+      FROM selected, (VALUES ('weak',2),('weak',3),('encrypted',4),('unknown',1)) AS counts(reason,n)
+      WHERE ordinal=1""",
+        (first, first),
+    )
+    wanted = {
+        "clips": {
+            "state": "available",
+            "published": True,
+            "bytes": 48000,
+            "count": 1,
+            "available": 1,
+            "skipped": {"weak": 5, "encrypted": 4, "other": 1},
+        },
+        "spectrum": {"state": "available", "published": True, "bytes": 2100},
+    }
+    assert night.get("/" + first)["coverage"] == wanted
+    [other, listed] = night.get("", coverage="1")["recordings"]
+    assert listed["coverage"] == wanted
+    assert other["coverage"] == {"clips": None, "spectrum": None}
+    assert "coverage" not in night.get("")["recordings"][0]
+    assert night.client.get("/api/v1/health").json()["clips"]["clips"] == 1
+
+
+def test_recording_archive_picker(night: Night) -> None:
+    oldest = night.record("old-spectrum", 0, minutes=8, receiver="EX-Archive-A", centre=81_000_000)
+    newer = night.record("new-spectrum", 1, minutes=3, receiver="EX-Archive-B", centre=81_000_000)
+    broken = night.record("broken-spectrum", 2, receiver="EX-Archive-C", centre=82_000_000)
+    no_band = night.record("no-band", 3, receiver="EX-Archive-D")
+    night.pg.execute("UPDATE radio.recording SET centre_hz=NULL WHERE uid=%s", (no_band,))
+    night.pg.execute(
+        """INSERT INTO radio.recording (uid,path,radio,start,seconds,centre_hz,rate)
+        SELECT md5('invented archive '||i)::uuid,'/invented/archive/'||i,'EX-Other',
+            %s+i*interval '1 minute',60,80000000,48000 FROM generate_series(10,50) s(i)""",
+        (EVENING,),
+    )
+    night.pg.execute(
+        """WITH sets AS (
+            INSERT INTO viewer_derived.clip_set (recording,plan,ordinal,published,attempt,clips,state)
+            VALUES (%s,'invented',1,true,1,1,'available'),(%s,'invented',2,true,1,0,'available'),
+                (%s,'invented',3,true,1,0,'available'),(%s,'invented',4,false,1,1,'available')
+            RETURNING id,ordinal
+        ), cuts AS (
+            INSERT INTO viewer_derived.clip
+            (set_id,key,first,samples,centre_hz,width_hz,rate_hz,stored,scale,start,bytes,sha256,meta_sha256,state,seen)
+            SELECT id,'cut',0,12000,81000000,24000,48000,12000,1,now(),48000,'hash','meta','available',1
+            FROM sets WHERE ordinal IN (1,4)
+        ) INSERT INTO viewer_derived.spectrum
+            (set_id,low_hz,high_hz,seconds,levels,bytes,index_bytes,sha256,index_sha256,state,seen)
+        SELECT id,80900000,81100000,180,'[]',2000,100,'hash','index',
+            CASE WHEN ordinal=3 THEN 'changed' ELSE 'available' END,1 FROM sets""",
+        (oldest, newer, broken, broken),
+    )
+    url = "/api/v1/recordings"
+    filters = {"q": "ex-archive", "has_spectrum": "1", "sort": "frequency", "limit": 1}
+    reply = night.client.get(url, params=filters)
+    assert reply.status_code == 200, "archive controls must be applied before paging"
+    page = reply.json()
+    assert [row["recording"] for row in page["recordings"]] == [oldest]
+    assert page["after"]
+    next_page = night.get("", 200, **filters, after=page["after"])
+    assert [row["recording"] for row in next_page["recordings"]] == [newer]
+    assert next_page["after"] is None
+    assert night.get("", 400, sort="longest", after=page["after"])["error"]["code"] == "bad_place"
+
+    def recordings(**params: Any) -> list[str]:
+        return [row["recording"] for row in night.get("", **params)["recordings"]]
+
+    assert recordings(q="81 MHz", has_clips="1", has_spectrum="1") == [oldest]
+    assert recordings(q="81000000 Hz", has_clips="0", has_spectrum="1") == [newer]
+    assert recordings(q="EX-Archive", has_clips="0", has_spectrum="0") == [no_band, broken]
+    assert recordings(q="EX-Archive", sort="frequency") == [oldest, newer, broken, no_band]
+    assert recordings(q="EX-Archive", sort="oldest") == [oldest, newer, broken, no_band]
+    long = night.get("", q="EX-Archive", sort="longest", limit=2)
+    assert [row["recording"] for row in long["recordings"]] == [broken, no_band]
+    assert recordings(q="EX-Archive", sort="longest", after=long["after"]) == [oldest, newer]
+    assert recordings(q=oldest) == [oldest]
+    assert recordings(q="2025-10-25", limit=1) == recordings(limit=1)
+    assert recordings(q="%") == []
+    assert "coverage" not in page["recordings"][0]
+    assert (
+        night.get("", q=oldest, coverage="1")["recordings"][0]["coverage"]["clips"]["available"]
+        == 1
+    )
+    for bad in ({"sort": "unrecognised"}, {"has_spectrum": "yes"}, {"q": "x" * 101}):
+        assert night.get("", 400, **bad)["error"]["code"] == "bad_filter"
+
+
+def test_recording_archive_seeks_sparse_media(
+    night: Night, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = night.record("old-retained-spectrum", 0)
+    night.pg.execute(
+        """INSERT INTO radio.recording (uid,path,start,seconds)
+        SELECT md5('invented sparse archive '||i)::uuid,'/invented/sparse/'||i,
+            %s+i*interval '1 minute',60 FROM generate_series(1,16000) s(i)""",
+        (EVENING,),
+    )
+    night.pg.execute(
+        """WITH saved AS (
+            INSERT INTO viewer_derived.clip_set (recording,plan,ordinal,published,attempt,state)
+            VALUES(%s,'invented sparse archive',1,true,1,'available') RETURNING id
+        ) INSERT INTO viewer_derived.spectrum
+            (set_id,low_hz,high_hz,seconds,levels,bytes,index_bytes,sha256,index_sha256,state,seen)
+        SELECT id,80900000,81100000,180,'[]',2000,100,'hash','index','available',1 FROM saved""",
+        (old,),
+    )
+    night.pg.execute(
+        "ANALYZE radio.recording; ANALYZE viewer_derived.clip_set; ANALYZE viewer_derived.spectrum"
+    )
+    execute = AsyncCursor.execute
+    scans = []
+
+    async def explain(cursor, query, *args, **kwargs):
+        if (
+            isinstance(query, bytes)
+            and b"FROM radio.recording" in query
+            and b"viewer_derived.spectrum" in query
+        ):
+            async with cursor.connection.cursor() as probe:
+                await execute(
+                    probe, b"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query, *args, **kwargs
+                )
+                [[report]] = await probe.fetchall()
+                nodes = [report[0]["Plan"]]
+                for node in nodes:
+                    nodes.extend(node.get("Plans", ()))
+                    if node.get("Relation Name") == "recording":
+                        scans.append(
+                            (
+                                node["Node Type"],
+                                node["Actual Rows"] * node["Actual Loops"],
+                                bool(node.get("Index Cond")),
+                            )
+                        )
+        return await execute(cursor, query, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncCursor, "execute", explain)
+    [row] = night.get("", has_spectrum="1", coverage="1", limit=1)["recordings"]
+    assert row["recording"] == old and row["coverage"]["spectrum"]["state"] == "available"
+    assert scans and all("Index" in kind and rows == 1 and seek for kind, rows, seek in scans), (
+        scans
+    )
+
+
+def test_decoder_health_bounded_archive(night: Night, monkeypatch: pytest.MonkeyPatch) -> None:
+    old = night.record("old-metrics", 0, minutes=250)
+    recent = night.record("recent-metrics", 300, minutes=250)
+    decoder = "example-metrics"
+    night.searched("old-metrics", decoder, {})
+    night.searched("recent-metrics", decoder, {}, channels=160)
+    pg = night.pg
+    pg.execute(
+        """INSERT INTO radio.reading_minute
+            (recording_id,freq_hz,width_hz,decoder_id,minute,state,passed,failed)
+        SELECT r.recording_id,r.freq_hz,r.width_hz,r.decoder_id,m,
+            CASE WHEN r.freq_hz=100 THEN 'found' ELSE 'skipped' END,
+            CASE WHEN p.uid=%s THEN 100 ELSE 1 END,0
+        FROM radio.reading r JOIN radio.recording p ON p.id=r.recording_id
+        CROSS JOIN generate_series(0,249) m WHERE p.uid IN (%s,%s)""",
+        (old, recent, old),
+    )
+    pg.execute("ANALYZE radio.reading_minute")
+    execute = AsyncCursor.execute
+    scans: list[tuple[str, int, bool]] = []
+
+    async def explain(cursor, query, *args, **kwargs):
+        if isinstance(query, bytes) and b"FROM radio.reading_minute" in query:
+            async with cursor.connection.cursor() as probe:
+                await execute(
+                    probe, b"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query, *args, **kwargs
+                )
+                [[report]] = await probe.fetchall()
+                nodes = [report[0]["Plan"]]
+                for node in nodes:
+                    nodes.extend(node.get("Plans", ()))
+                    if node.get("Relation Name") == "reading_minute":
+                        work = (node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node[
+                            "Actual Loops"
+                        ]
+                        scans.append((node["Node Type"], work, bool(node.get("Index Cond"))))
+        return await execute(cursor, query, *args, **kwargs)
+
+    def read_page(after: str | None = None) -> dict:
+        scans.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(AsyncCursor, "execute", explain)
+            reply = night.get("/decoders", after=after) if after else night.get("/decoders")
+        print("decoder health scans:", scans)
+        assert 0 < sum(rows for _, rows, _ in scans) <= 5000, (
+            "Decoder health read beyond one bounded page"
+        )
+        assert all("Index" in kind for kind, _, _ in scans)
+        if after:
+            assert all(seek for _, _, seek in scans), (
+                "Continuing the archive must seek from its cursor"
+            )
+        return reply
+
+    page = read_page()
+    assert page["partial"] and page["after"]
+    [first] = page["decoders"]
+    assert (first["recordings"], first["passed"], first["skipped_minutes"], first["found"]) == (
+        1,
+        4096,
+        250,
+        [],
+    )
+    following = read_page(page["after"])
+    assert following["partial"] and following["after"] != page["after"]
+    [second] = following["decoders"]
+    assert (second["recordings"], second["passed"], second["found"]) == (1, 4096, [])
+
+    # Traverse through the middle of recordings to the last page without adding a row twice.
+    total = first["passed"] + second["passed"]
+    for _ in range(12):
+        if not following["after"]:
+            break
+        following = night.get("/decoders", after=following["after"])
+        [last] = following["decoders"]
+        assert following["partial"]
+        total += last["passed"]
+    assert following["after"] is None and total == 40_000 + 25_000
+    assert last["recording"] == recent and last["found"] == [[0, 15_000]]
+    assert night.get("/decoders", 400, after="not-a-place")["error"]["code"] == "bad_place"
+
+
+def test_recording_measurements(night: Night) -> None:
+    uid = night.record("measurements", 0)
+    a, b, width = data.PAGER, data.PAGER + 25_000, 12_500
+    pg = night.pg
+    pg.execute(
+        """INSERT INTO radio.metadata_range (recording_id,freq_hz,width_hz,first,stop)
+        SELECT id,%s,%s,rate::bigint*2,rate::bigint*4 FROM radio.recording WHERE uid=%s""",
+        (a, width, uid),
+    )
+    pg.execute(
+        """INSERT INTO radio.channel_level
+        SELECT id,freq,%s,ARRAY[0,2,6],ARRAY[1,4,8],ARRAY[0.01,0.001,NULL],
+            ARRAY[3,5,NULL],ARRAY[6,10,NULL]
+        FROM radio.recording,(VALUES (%s),(%s)) AS v(freq) WHERE uid=%s""",
+        (width, a, b, uid),
+    )
+    params = {"first": 3, "stop": 5, "low": a - 2000, "high": a + 2000}
+    assert night.get(f"/{uid}/metadata-ranges", **params) == {
+        "ranges": [
+            {"freq_hz": a, "width_hz": width, "first": 2 * data.RATE, "stop": 4 * data.RATE}
+        ],
+        "more": False,
+    }
+    [channel] = night.get(f"/{uid}/channel-levels", **params)["channels"]
+    assert (channel["freq_hz"], channel["width_hz"], channel["total"]) == (a, width, 1)
+    [point] = channel["points"]
+    assert (point["first_s"], point["last_s"], point["mean"], point["peak"]) == (2, 4, 5, 10)
+    assert point["noise"] == pytest.approx(0.001)
+    assert (
+        night.get(f"/{uid}/channel-levels", **(params | {"first": 4, "stop": 6}))["channels"] == []
+    )
+    for endpoint, key in (("metadata-ranges", "ranges"), ("channel-levels", "channels")):
+        assert night.get(f"/{uid}/{endpoint}", 400, first=3)["error"]["code"] == "bad_window"
+        assert night.get(f"/{uid}/{endpoint}")[key]
+        assert night.get(f"/{'0' * 32}/{endpoint}", 404)["error"]["code"] == "no_recording"
+
+    # Dense recordings remain bounded, but the first and last measurements still appear.
+    pg.execute(
+        """UPDATE radio.channel_level SET
+        first_s=ARRAY(SELECT i FROM generate_series(0,299) i),
+        last_s=ARRAY(SELECT i+1 FROM generate_series(0,299) i),
+        noise=array_fill(0.01::real,ARRAY[300]),mean=array_fill(3::real,ARRAY[300]),
+        peak=array_fill(6::real,ARRAY[300]) WHERE freq_hz=%s""",
+        (a,),
+    )
+    [dense] = night.get(f"/{uid}/channel-levels", first=0, stop=300, low=a - 1, high=a + 1)[
+        "channels"
+    ]
+    assert dense["total"] == 300 and 1 < len(dense["points"]) <= 256
+    assert (dense["points"][0]["first_s"], dense["points"][-1]["last_s"]) == (0, 300)
+
+
 def test_jobs(night: Night) -> None:
     seen, past = EVENING + 5 * MINUTE, datetime.now(UTC) - MINUTE
     night.record("done", 0)
@@ -604,6 +940,12 @@ def test_a_plain_copy(evening: str, tmp_path: Path) -> None:
         reply = get("")
         assert len(reply["recordings"]) == len(data.recordings()) and reply["loading"] is False
         assert {tuple(row["states"]) for row in reply["recordings"]} == {("heard",)}
+        assert get("", has_spectrum="1")["recordings"] == []
+        without = get("", has_spectrum="0", has_clips="0", coverage="1")["recordings"]
+        assert [row["recording"] for row in without] == [
+            row["recording"] for row in reply["recordings"]
+        ]
+        assert all(row["coverage"] is None for row in without)
         jobs = get("/jobs")
         assert (jobs["queue"], jobs["jobs"]) == ("none", [])
         hour = get("/timeline", **{"from": "2025-10-26T01:30Z", "to": "2025-10-26T03:00Z"})
@@ -613,6 +955,10 @@ def test_a_plain_copy(evening: str, tmp_path: Path) -> None:
         one = get("/" + reply["recordings"][0]["recording"])
         assert one["decoders"] and all(d["searched"] is None for d in one["decoders"])
         assert (one["job"], one["runs"]) == (None, [])
+        assert one["coverage"] is None and all(d["passed"] is None for d in one["decoders"])
+        assert get("/decoders")["decoders"] == []
+        assert get(f"/{one['recording']}/metadata-ranges") == {"ranges": [], "more": False}
+        assert get(f"/{one['recording']}/channel-levels") == {"channels": [], "more": False}
         assert get("/first-heard", **{"from": "2025-10-25T22:00Z", "to": "2025-10-26T04:00Z"})[
             "identities"
         ]

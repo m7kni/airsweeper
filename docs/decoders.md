@@ -38,6 +38,11 @@ then in the configured `AUTORX_DIR`. If the DATV preview step fails, the checked
 can still be saved. Satellite telemetry retries an empty 1200 baud USP result with a narrower
 setting in the same tool. It does not switch to another decoder.
 
+`packet-meshcore` runs without `meshcore-phy`. If the worker can use the helper, record its verified
+version under `packet-meshcore` in the [release inventory](operations.md#check-the-two-releases).
+If you cannot verify the version of an available helper, omit the reader entry rather than reporting
+that it uses no tools.
+
 Choose [authorised recordings](law-and-privacy.md) only. Keep the private exports with their
 recording provenance. An open-source licence is not a conclusion about patents, local listening
 rules or permission to distribute a particular build.
@@ -84,6 +89,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | ACARS aviation data | `acars` | `packet-acars` | Built-in AM demodulation, block parity and check sequence | None | Built in | Checked blocks, text and supported positions | Synthetic |
+| Marine AIS | `ais` | `packet-ais` | Built-in 9600-baud GMSK, AIS training and HDLC frame check | None | Built in | Checked positions, vessel and voyage fields, safety text and payload bytes | Synthetic |
 | Automatic Packet Reporting System | `aprs` | `listen-aprs` | Built-in AX.25 frame and report checks | None | Built in | Checked positions, or APRS report rows in the data path | Synthetic |
 | AX.25 packet radio | `ax25` | `packet-ax25` | Built-in demodulation and frame check | None | Built in | Checked frame bytes, addresses and APRS fields | Synthetic |
 | Digital coded squelch | `dcs` | `packet-dcs` | Built-in repeat and code checks | None | Built in | Code, polarity and timing; no speech | Synthetic |
@@ -183,6 +189,19 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | 406 MHz distress beacon | `beacon-406` (48 kS/s) | `packet-beacon-406` | Built-in frame sync and BCH checks | None | Built in | Checked beacon fields and supported positions | Synthetic |
 | Distress beacon homing signal | `beacon-homing` (48 kS/s) | `packet-beacon-homing` | Built-in modulation and timing measurements | None | Built in | Measurements only | Synthetic |
 
+### Time beacons
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| DCF77 time signal | `dcf77` (4 kS/s) | `packet-dcf77` | Built-in AM; even parity in two consecutive ordinary minutes | None | Built in | Measured civil time fields, separate from the recording clock | Synthetic |
+| MSF 60 kHz time signal | `msf60` (4 kS/s) | `packet-msf60` | Built-in AM; odd parity in two consecutive ordinary minutes | None | Built in | Measured civil time fields, separate from the recording clock | Synthetic |
+
+### DGPS
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Marine DGPS beacon | `dgps` (6.4 kS/s) | `packet-dgps` | Built-in MSK at 50, 100 or 200 bit/s; three linked RTCM messages with parity and sequence checks | None | Built in | Measured header fields only; no station identity, payload or position | Synthetic |
+
 ### Short-range devices
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
@@ -228,7 +247,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | LoRa physical frames | `lora` (500 kS/s) | `packet-lora` | Built-in chirp and header checks; payload CRC where present | None | Built in | Private packet fields | Synthetic |
 | LoRaWAN frames | `lorawan` (500 kS/s) | `packet-lorawan` | Built-in LoRa and frame layout; no network authentication claim | None | Built in | Private packet fields | Synthetic |
-| MeshCore LoRa frames | `meshcore` (250 kS/s) | `packet-meshcore` | Built-in chirp, symbol and payload checks | None | Built in | Frame metadata; no protected text | Synthetic |
+| MeshCore LoRa frames | `meshcore` (250 kS/s) | `packet-meshcore` | Built-in chirp, symbol and payload checks; optional soft-decision retry | `meshcore-phy` | Yes | Frame metadata; no protected text | Synthetic |
 | Meshtastic LoRa frames | `meshtastic` (500 kS/s) | `packet-meshtastic` | Built-in chirp, frame and payload checks | None | Built in | Frame metadata; no protected text | Synthetic |
 
 ### QAM packets
@@ -380,6 +399,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | Inmarsat-C | None | `inmarsat-c` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Iridium | None | `iridium` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | JS8Call | None | `js8` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
+| Narrow FM calling signals | None | `listen-fm-signalling` | Built-in MDC1200 and single-block FleetSync frame checks; DTMF and five-tone measurement | None | Built in | Checked calling fields and known parties; measured tone sequences without a check; no audio | Synthetic |
 | LJ1200 tracking tower | None | `lj1200` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | LoRa | None | `lora` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Weather satellite picture (LRPT) | None | `lrpt` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |

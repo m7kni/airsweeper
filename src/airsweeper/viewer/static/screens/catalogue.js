@@ -21,6 +21,9 @@ const source = (row) => row.source || guide;
 const shown = (row) => row.type ? `${count(row.count)} receptions` : `${count(row.count)} sightings`;
 const loading = () => note("Counts may be incomplete while the viewer indexes recordings.");
 const pairs = (values) => [...new Set(values.filter(Boolean))].sort().map((v) => [v, v]);
+const PAGE_SIZE = 48;
+const measurements = [["frequency", "Frequency (Hz)", 1000], ["bandwidth", "Bandwidth (Hz)", 500],
+  ["acf", "Autocorrelation period (ms)", 0.1]];
 const sort = {
   __proto__: null,
   count: (a, b) => b.count - a.count,
@@ -37,55 +40,113 @@ function matchesQuery(entry, query, frequency) {
     && (`${hz} hz`.includes(frequency) || mhz(hz).toLowerCase().includes(frequency)));
 }
 
+// Never merge the type guide with observed examples or merge by display name alone.
+function duplicates(entries) {
+  const groups = new Map();
+  for (const row of entries) {
+    const slug = row.slug?.startsWith(`reference:artemis:${row.source}:`)
+      ? `artemis:${row.slug.split(":").at(-1)}` : row.slug;
+    const key = row.source && slug ? JSON.stringify([slug, row.name, row.category]) : row.id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return [...groups.values()];
+}
+
+function card(variants, grouped) {
+  const [e] = variants;
+  const thumbnail = variants.find((row) => row.thumbnail)?.thumbnail;
+  return h("article", { class: "card" },
+    h("div", { class: "acts" }, h(grouped ? "h3" : "h2", {}, anchor(label(e), entryLink(e.id), { cls: "" })),
+      variants.some((row) => row.personal.favourite) && badge("Favourite", { icon: "star" })),
+    variants.length > 1 && h("div", { class: "acts small", role: "group", "aria-label": "Catalogue sources" },
+      variants.map((row) => anchor(source(row), entryLink(row.id), { cls: "badge" }))),
+    h("p", { class: "small quiet" }, [variants.length === 1 && source(e), e.where, e.certainty].filter(Boolean).join(" · ")),
+    thumbnail && h("img", { alt: `${label(e)} preview`, loading: "lazy", src: file(thumbnail),
+      on: { error: ({ currentTarget }) => { currentTarget.hidden = true; } } }),
+    h("p", { class: "intro" }, e.personal.note || e.description),
+    h("div", { class: "acts small" }, h("b", { class: "num" }, shown(e)), variants.some((row) => row.audio) && badge("Audio"),
+      e.unlinked > 0 && badge(`${e.unlinked} to match`)));
+}
+
 function index(ctx, { entries, loading: pending }) {
   const summary = h("p", { role: "status", class: "quiet" });
-  const list = h("div", { class: "type-grid" });
+  const list = h("div", { class: "catalogue-pages" });
+  let page = Number(ctx.filters.page?.[0]) || 1;
+  const previous = button("Previous page", () => { page--; draw(); if (previous.disabled) next.focus(); });
+  const next = button("Next page", () => { page++; draw(); if (next.disabled) previous.focus(); });
+  const pager = h("nav", { class: "acts", "aria-label": "Catalogue pages" }, previous, next);
   const choice = (title, name, options) => field(title, { name, options, value: ctx.filters[name]?.[0] });
-  const parameters = [["frequency", "Frequency (Hz)"], ["bandwidth", "Bandwidth (Hz)"], ["acf", "Autocorrelation period (ms)"]];
   const references = entries.filter((entry) => entry.artemis);
-  const measurements = references.length ? h("details", { open: !!(ctx.filters.modulation || parameters.some(([key]) => ctx.filters[key])) },
+  const numeric = (title, name, value) => field(title, { name, value, type: "number", min: 0, step: "any" });
+  const artemis = references.length ? h("details", { open: !!(ctx.filters.modulation || measurements.some(([key]) => ctx.filters[key])) },
     h("summary", {}, "Artemis measurements"), h("div", { class: "controls" },
-      parameters.map(([name, label]) => field(label, { name, value: ctx.filters[name]?.[0], type: "number", min: 0, step: "any" })),
+      measurements.map(([name, title, tolerance]) => h("div", {},
+        numeric(title, name, ctx.filters[name]?.[0]),
+        numeric(`${title} tolerance (±)`, `${name}_tol`, ctx.filters[`${name}_tol`]?.[0] ?? tolerance))),
       choice("Modulation", "modulation", [["", "All modulations"], ...pairs(references.flatMap((e) => e.artemis.modulation || []))]))) : null;
-  const filters = h("form", { class: "card", on: { input: draw, submit: (e) => { e.preventDefault(); draw(); } } },
+  function reset() { page = 1; draw(); }
+  const filters = h("form", { class: "card catalogue-filters", on: { input: reset, submit: (e) => { e.preventDefault(); reset(); } } },
+    field("Find a signal", { name: "q", type: "search", value: ctx.filters.q?.[0], placeholder: "Name, note or frequency" }),
     h("div", { class: "controls" },
-      field("Find a signal", { name: "q", type: "search", value: ctx.filters.q?.[0], placeholder: "Name, note or frequency" }),
       choice("Catalogue", "source", [["", "All catalogues"], ...pairs(entries.map(source))]),
       choice("Show", "show", [["", "Everything"], ["star", "Favourites"], ["heard", "Heard here"], ["audio", "With recordings"], ["unlinked", "Needs a match"]]),
       choice("Order", "order", [["name", "Name"], ["count", "Most heard"], ["recent", "Newest"], ["strength", "Strongest"]]),
+      choice("Direction", "direction", [["", "Default"], ["asc", "Ascending"], ["desc", "Descending"]]),
+      choice("Group by", "group", [["", "No grouping"], ["family", "Family"], ["band", "Band"]]),
       anchor("Reset", link("catalogue"))),
     h("details", { open: !!(ctx.filters.band || ctx.filters.level || ctx.filters.category) },
       h("summary", {}, "Band, kind and certainty"),
       h("div", { class: "controls" },
         choice("Band", "band", [["", "All bands"], ...pairs(entries.flatMap((e) => e.bands || []))]),
         choice("Kind", "category", [["", "All kinds"], ...pairs(entries.map((e) => e.category))]),
-        choice("Certainty", "level", [["", "All levels"], ...pairs(entries.map((e) => e.certainty))]))), measurements, summary);
+        choice("Certainty", "level", [["", "All levels"], ...pairs(entries.map((e) => e.certainty))]))), artemis, summary);
   function draw() {
     const form = Object.fromEntries(new FormData(filters));
-    const { q, source: origin, show, order, category, band, level } = form;
-    rememberFilters(ctx, { ...form, order: order === "name" ? "" : order });
+    const { q, source: origin, show, order, direction, group, category, band, level } = form;
     const query = q.trim().toLowerCase();
     const frequency = query.replace(/(\d)[,\s](?=\d{3}\b)/g, "$1");
-    const matches = entries.filter((e) =>
+    const matches = duplicates(entries.filter((e) =>
       (!origin || source(e) === origin) && (!category || e.category === category)
       && (!form.modulation || e.artemis?.modulation?.includes(form.modulation))
-      && parameters.every(([key]) => !form[key] || e.artemis?.[key]?.includes(Number(form[key])))
+      && measurements.every(([key, , tolerance]) => !form[key] || e.artemis?.[key]?.some((value) =>
+        Math.abs(value - Number(form[key])) <= Number(form[`${key}_tol`] || tolerance)))
       && (!band || e.bands?.includes(band)) && (!level || e.certainty === level)
       && (show !== "star" || e.personal.favourite) && (show !== "heard" || e.count)
       && (show !== "audio" || e.audio) && (show !== "unlinked" || e.unlinked)
-      && matchesQuery(e, query, frequency));
-    matches.sort((a, b) => sort[order]?.(a, b) || label(a).localeCompare(label(b)));
-    summary.textContent = matches.length ? `${count(matches.length)} entries` : "No matching entries. Try removing a filter.";
-    list.replaceChildren(...matches.map((e) => h("article", { class: "card" },
-      h("div", { class: "acts" }, h("h2", {}, anchor(label(e), entryLink(e.id), { cls: "" })),
-        e.personal.favourite && badge("Favourite", { icon: "star" })),
-      h("p", { class: "small quiet" }, [source(e), e.where, e.certainty].filter(Boolean).join(" · ")),
-      h("p", { class: "intro" }, e.personal.note || e.description),
-      h("div", { class: "acts small" }, h("b", { class: "num" }, shown(e)), e.audio && badge("Audio"),
-        e.unlinked > 0 && badge(`${e.unlinked} to match`)))));
+      && matchesQuery(e, query, frequency)));
+    const compare = (a, b) => {
+      const reverse = order === "name" ? direction === "desc" : direction === "asc";
+      return (reverse ? -1 : 1) * (sort[order]?.(a, b) || label(a).localeCompare(label(b))) || a.id.localeCompare(b.id);
+    };
+    for (const variants of matches) variants.sort(compare);
+    const section = (e) => group === "band" ? e.bands?.join(", ") || "Band not recorded"
+      : group === "family" ? e.family || e.category || "Family not recorded" : "";
+    matches.sort(([a], [b]) => section(a).localeCompare(section(b)) || compare(a, b));
+    const pages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
+    page = Math.max(1, Math.min(Math.trunc(page), pages));
+    const start = (page - 1) * PAGE_SIZE;
+    for (const [key, , tolerance] of measurements) {
+      if (!form[key] || form[`${key}_tol`] === String(tolerance)) delete form[`${key}_tol`];
+    }
+    rememberFilters(ctx, { ...form, order: order === "name" ? "" : order, page: page > 1 ? page : "" });
+    pager.hidden = pages === 1;
+    previous.disabled = page === 1;
+    next.disabled = page === pages;
+    summary.textContent = matches.length
+      ? `${count(start + 1)} to ${count(Math.min(start + PAGE_SIZE, matches.length))} of ${count(matches.length)} entries`
+      : "No matching entries. Try removing a filter.";
+    const sections = new Map();
+    for (const variants of matches.slice(start, start + PAGE_SIZE)) {
+      const heading = section(variants[0]);
+      if (!sections.has(heading)) sections.set(heading, []);
+      sections.get(heading).push(card(variants, heading));
+    }
+    list.replaceChildren(...[...sections].map(([heading, cards]) => h("section", {},
+      heading && h("h2", {}, heading), h("div", { class: "type-grid" }, cards))));
   }
   draw();
-  return h("div", {}, pending && loading(), filters, list);
+  return h("div", {}, pending && loading(), filters, pager, list);
 }
 
 async function save(row, extra) {
@@ -196,7 +257,7 @@ function example(row, { files, caption, pinned, hz }, i) {
 
 const hasPreview = ({ files }) => files.audio || files.long || files.burst || files.thumb;
 
-// Ask only when opened. The index carries no file locations or sample bytes.
+// Ask only when opened. The index carries only a preview id, no file locations or sample bytes.
 function compareExamples(ctx, row) {
   const content = h("div"), panels = h("div", { class: "two" });
   const box = h("details", { class: "card" }, h("summary", {}, "Compare examples"), content, panels);

@@ -10,7 +10,7 @@ from airsweeper.channel import percentile
 from airsweeper.detectors import lora
 
 NAME = "listen_mesh"
-VERSION = 6
+VERSION = 7
 MODES = ("lora", "lorawan", "meshtastic", "meshcore")
 MIN_SYMBOLS = 20
 MIN_CHIPS = MIN_SYMBOLS << min(lora.FACTORS)
@@ -36,6 +36,7 @@ def read(iq, rate, mode, *, owned=None, soft=None):
     edges = edges[edges[:, 1] - edges[:, 0] >= shortest]
     first, stop = owned or (0, len(iq))
     rows = []
+    fallback = _meshcore_fallback() if mode == "meshcore" and soft is None else None
     burst_headers = {}
     margin = rate // 1000
     for a, b in edges:
@@ -83,7 +84,7 @@ def read(iq, rate, mode, *, owned=None, soft=None):
         if not first <= a < stop and (header is None or header < first):
             continue
         samples = iq[a : b + round(rate / best.bandwidth_hz * 4)]
-        row = _frame(samples, rate, mode, best, inverted, a, soft=soft)
+        row = _frame(samples, rate, mode, best, inverted, a, soft=soft, fallback=fallback)
         if row:
             if first <= a < stop:
                 rows.append(row)
@@ -164,7 +165,29 @@ def _weak(iq, rate, first, stop):
                                 )
 
 
-def _frame(samples, rate, mode, best, inverted, a, *, start=None, soft=None):
+def _meshcore_fallback():
+    from airsweeper import decoder_programs, listen_bundled
+    from airsweeper.listen_readers import ReaderError
+
+    enabled = None
+
+    def words(tones, cr):
+        nonlocal enabled
+        if enabled is None:
+            enabled = bool(decoder_programs.find("meshcore-phy"))
+        if enabled:
+            try:
+                return listen_bundled.soft_words(tones, cr)
+            except ReaderError:
+                # One failed optional tool invocation must not drop the hard-decision
+                # results or cause a timeout for every remaining candidate in this cut.
+                enabled = False
+        return None
+
+    return words
+
+
+def _frame(samples, rate, mode, best, inverted, a, *, start=None, soft=None, fallback=None):
     if start is None:
         start = a
     bw, sf = best.bandwidth_hz, best.factor
@@ -186,10 +209,16 @@ def _frame(samples, rate, mode, best, inverted, a, *, start=None, soft=None):
     if body is None and flag and sf >= 7 and soft is None:
         body = lora_body.payload(samples, best, rate=rate, inverted=inverted, retry=True)
         retry = body is not None
+    recovered = False
+    if body is None and fallback is not None and flag and sf == 8:
+        body = lora_body.payload(samples, best, rate=rate, inverted=inverted, soft=fallback)
+        recovered = body is not None
     checked = flag and body is not None
     info = {}
     if body is not None:
         info = lora_body.public(body, best.sync) if flag else lorawan.public(body, checked=False)
+    if recovered:
+        info["decisions"] = "MeshCoreSniffer soft"
     if mode == "lorawan" and info.get("network") != "lorawan":
         return None
     return (

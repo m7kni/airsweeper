@@ -49,6 +49,8 @@ def lte_cells(iq, rate, centre):
             "frequency_hz": centre + sync.offset,
             "bandwidth_hz": WIDTHS[info[0]],
             "ports": info[1],
+            "sfn": info[3],
+            "phich": info[2],
             **sib1(iq, rate, sync, info),
         }
 

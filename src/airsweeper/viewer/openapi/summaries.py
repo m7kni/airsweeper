@@ -68,9 +68,15 @@ _CHANGE = {
     "increase": N,
     "samples": arr(obj(receptions=I, transmissions=I, seconds=N)) | _FIVE,
 }
-_CHANGED_ID = arr(obj(**_CHANGE, identity=obj(id=S, scheme=S, value=S, network=nullable(S))))
+_CHANGED_ID = arr(
+    obj(
+        **_CHANGE,
+        identity=obj(id=S, scheme=S, value=S, network=nullable(S), optional={"name": nullable(S)}),
+    )
+)
+_LOCAL_TIME = S | {"pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"}
 
-_SYSTEM = enum("DMR", "NXDN", "TETRA", "MPT 1327", "P25", "EDACS", "SmartNet")
+_SYSTEM = enum("DMR", "dPMR", "NXDN", "TETRA", "MPT 1327", "P25", "EDACS", "SmartNet")
 _TRUNKED = {
     **_SPAN,
     "before": S | {"description": "Exclusive upper cursor from the same marker."},
@@ -82,7 +88,10 @@ _TRUNKED = {
     "activity": S | {"description": "Match an exact timeline breakdown label."},
     "talkgroup": S
     | {"description": "Exact group value or full identity. Do not combine with group."},
-    **dict.fromkeys(("slot", "network", "site", "opcode", "service", "colour", "frame"), S),
+    **dict.fromkeys(
+        ("slot", "network", "site", "opcode", "service", "colour", "frame", "manufacturer"), S
+    ),
+    "grant": enum("true", "false") | {"description": "Match frames by their grant classification."},
     "protection": S | {"description": "Match true or false as text."},
     "kind": enum("frame", "call", "message"),
 }
@@ -115,6 +124,61 @@ _TRUNKED_ITEM = obj(
         | {"description": "Granted traffic slot, not the signalling slot."},
     },
     **{"from": arr(_PERSON), "to": arr(_PERSON)},
+)
+_NEIGHBOUR = obj(
+    site=I,
+    optional={
+        **dict.fromkeys(
+            (
+                "network",
+                "rest_slot",
+                "channel",
+                "carrier",
+                "mcc",
+                "mnc",
+                "location_area",
+                "frequency_hz",
+            ),
+            I,
+        ),
+        "model": S,
+    },
+)
+_TRUNKED_SITE = obj(
+    system=enum("DMR", "TETRA"),
+    last_seen=T,
+    control_hz=arr(I),
+    rest_hz=arr(I),
+    observed_hz=arr(I),
+    neighbours=arr(_NEIGHBOUR),
+    frames=arr(obj(type=S, key=KEY, recording=REC)),
+    optional={
+        **dict.fromkeys(("variant", "model"), S),
+        **dict.fromkeys(
+            (
+                "network",
+                "site",
+                "system_code",
+                "colour",
+                "rest_slot",
+                "mcc",
+                "mnc",
+                "location_area",
+                "main_carrier",
+            ),
+            I,
+        ),
+        **dict.fromkeys(
+            (
+                "registration_required",
+                "registration",
+                "access_restricted",
+                "air_interface_encryption",
+            ),
+            B,
+        ),
+        "access_codes": arr(I),
+    },
 )
 _RANK = {"events": I, "first": T, "last": T}
 _SUMMARY = {**_PAGE, "events": I, "count_state": _EXACT, "as_of": T, "optional": {"pending": I}}
@@ -300,8 +364,26 @@ SCHEMAS = {
     | {
         "description": "Latest observed unit-to-group activity in this selection, not confirmed membership."
     },
-    "TrunkedChannel": obj(**_RANK, freq_hz=I, system=_SYSTEM, frames=I, calls=I),
-    "TrunkedRadio": obj(**_RANK, who=_PERSON, frames=I, calls=I, encrypted=I),
+    "TrunkedChannel": obj(
+        **_RANK, freq_hz=I, system=_SYSTEM, frames=I, calls=I, optional={"clear_calls": I}
+    ),
+    "TrunkedRadio": obj(
+        **_RANK,
+        who=_PERSON,
+        frames=I,
+        calls=I,
+        encrypted=I,
+        optional={
+            "clear_calls": I
+            | {"description": "Calls not marked encrypted, not a count of stored audio."},
+            "freq_hz": I
+            | {
+                "description": "Observed primary talkgroup frequency. Prefers the most calls, then the most items, then the lowest frequency."
+            },
+            "system": _SYSTEM
+            | {"description": "System observed on the primary talkgroup frequency."},
+        },
+    ),
     "TrunkedPair": obj(**_RANK, **{"from": _PERSON, "to": _PERSON}, kind=S),
     "UnknownMember": obj(
         **_MEASURED,
@@ -382,20 +464,39 @@ OPERATIONS = {
                 periods=arr(obj(**_SPAN, seconds=N)) | _FIVE,
                 kinds=arr(enum("call", "message", "signal")),
                 omitted=I,
-                totals=obj(channels=I, busier=I, new=I),
+                totals=obj(
+                    channels=I,
+                    busier=I,
+                    new=I,
+                    optional={"quieter_channels": I, "quieter_identities": I},
+                ),
                 channels=arr(obj(**_CHANGE, hz=I)),
                 busier=_CHANGED_ID,
                 new=_CHANGED_ID,
+                optional={
+                    "quieter_channels": arr(obj(**_CHANGE, hz=I)),
+                    "quieter_identities": _CHANGED_ID,
+                },
             ),
         ),
         query={
             "date": required(S | {"format": "date"}),
             "zone": S | {"default": "Europe/London"},
+            "start": _LOCAL_TIME | {"default": "18:00"},
+            "end": _LOCAL_TIME | {"default": "00:00"},
         },
-        description="Compare 18:00 to midnight with the four previous weeks. "
-        "Samples follow periods, newest first. Increase is in transmissions per covered hour.",
+        description="Compare local times with the four previous weeks. An earlier end falls on the following day. "
+        "Samples follow periods, newest first. Increase is signed and counts transmissions per covered hour.",
     ),
-    "GET /analysis/choices": op(obj(receivers=arr(S), latest=nullable(T))),
+    "GET /analysis/choices": op(
+        obj(
+            receivers=arr(S),
+            latest=nullable(T),
+            optional={"periods": arr(obj(**_SPAN)) | {"maxItems": 2}},
+        ),
+        query=SEARCH,
+        description="Suggested recording spans, newest first. Receiver, frequency and recording filters narrow the choices.",
+    ),
     "GET /analysis": op(
         either(
             obj(complete={"const": False}, message=S),
@@ -409,10 +510,13 @@ OPERATIONS = {
                 days=arr(_CELL),
                 channels=arr(_CELL),
                 gaps=arr(obj(**_SPAN, hz=I, seconds=N)),
+                optional={"comparison_channels": arr(_CELL)},
             ),
         ),
-        query=SEARCH,
+        query=SEARCH | {"channel": arr(_HZ) | {"maxItems": 10}},
         description="Supply from and to in q or filter, up to eight days apart. "
+        "The default counts calls and messages. Use an explicit signal scope to include unknown signals. "
+        "Repeat channel for additional exact frequencies, including quiet channels. "
         "Narrow the search if complete is false. A period can hold up to 25000 matches.",
     ),
     "GET /summary/counts": op(_COUNTS, query=_HOURS),
@@ -425,6 +529,13 @@ OPERATIONS = {
         obj(**_STATE, identities=arr(_IDENTITY_USE), more=B), query=_PEOPLE
     ),
     "GET /summary/pairs": op(obj(**_STATE, pairs=arr(_PAIR), more=B), query=_PEOPLE),
+    "GET /trunked/sites": op(
+        obj(**_PAGE, sites=arr(_TRUNKED_SITE)),
+        query={**_TRUNKED, "after": AFTER, "marker": MARKER},
+        description="Summarises up to 200 checked DMR and TETRA broadcasts in a section. "
+        "Continue with after, even when no site could be identified. These are observations, "
+        "not current network state. Channel and slot numbers are not frequencies.",
+    ),
     "GET /trunked/items": op(
         obj(**_PAGE, items=arr(_TRUNKED_ITEM), arrivals=_ARRIVALS),
         query={
@@ -457,9 +568,17 @@ OPERATIONS = {
             | {
                 "description": "Use yes for all ranks instead of 40. Overview always returns up to 7."
             },
+            "sort": S
+            | {
+                "description": "Rank before limiting rows. Prefix a field with - for descending order. "
+                "Overview: events, calls, last. Channels and groups: events, calls, clear_calls, first, last, freq, frames, system. "
+                "Handsets: events, calls, clear_calls, first, last, unit. Pairs: events, first, last, sender, recipient, kind. "
+                "Affiliations: last, unit, group. Omit to keep the default (last descending for affiliations, events descending otherwise). "
+                "Sorted group ranks also include their observed primary frequency and system. Use kind=call for voice-only pairs."
+            },
         },
         description="Hourly summaries omit pending recordings. Otherwise pass after to continue "
-        "through sections of up to 10000 items.",
+        "through sections of up to 10000 items. Sorting changes ranks within each section, not the time cursor.",
     ),
     "GET /trunked/arrivals": op(
         _ARRIVALS,
@@ -538,25 +657,53 @@ OPERATIONS = {
         description="Use full item keys in omit. A merge needs a different group with members.",
     ),
     "GET /devices": op(
-        obj(
-            devices=arr(_DEVICE),
-            after=nullable(AFTER),
-            next=nullable(S),
-            series=arr(_SERIES),
-            more_series=B,
-            recent=arr(_RECEPTION),
+        either(
+            obj(
+                devices=arr(_DEVICE),
+                after=nullable(AFTER),
+                next=nullable(S),
+                series=arr(_SERIES),
+                more_series=B,
+                recent=arr(_RECEPTION),
+            ),
+            obj(
+                channels=arr(
+                    obj(
+                        protocol=S,
+                        title=S,
+                        freq_hz=I,
+                        latest=T,
+                        metrics=arr(
+                            obj(
+                                name=S,
+                                unit=nullable(S),
+                                readings=I,
+                                min=N,
+                                max=N,
+                            )
+                        ),
+                    )
+                ),
+                after=nullable(AFTER),
+                next=nullable(S),
+                series=arr(_SERIES),
+                more_series=B,
+            ),
         ),
         query={
             **_SPAN,
-            "tab": enum("sensors", "meters") | {"default": "sensors"},
+            "tab": enum("sensors", "meters", "telemetry") | {"default": "sensors"},
             "device": _WHO,
+            "protocol": _TEXT | {"description": "For one telemetry channel, also supply freq_hz."},
+            "freq_hz": I | {"minimum": 0, "maximum": 2**63 - 1},
             "name": _TEXT,
             "unit": _TEXT,
             "after": AFTER,
         },
         description="Next is an alias for after. A device adds up to 12 series and 25 recent receptions. "
-        "Series above 240 readings use buckets instead of points. Name and unit filter readings "
-        "without lowering reception counts.",
+        "The telemetry tab groups unattributed readings by protocol and frequency. Selecting a channel "
+        "adds up to 12 series. Series above 240 readings use buckets instead of points. Name and unit "
+        "filter readings without lowering a device's reception count.",
     ),
     "GET /packets": op(
         obj(

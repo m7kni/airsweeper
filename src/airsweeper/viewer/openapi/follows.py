@@ -43,7 +43,14 @@ SCHEMAS = {
 }
 
 OPERATIONS = {
-    "GET /follows": op(obj(follows=arr(obj(id=UUID, name=_NAME)) | {"maxItems": 50})),
+    "GET /follows": op(
+        obj(
+            follows=arr(obj(id=UUID, name=_NAME, optional={"unread": nullable(I)}))
+            | {"maxItems": 50}
+        ),
+        query={"counts": enum("1")},
+        description="Supply counts=1 for unread totals. A null count did not finish within the overview budget.",
+    ),
     "POST /follows": op(
         obj(id=UUID),
         status=201,
@@ -52,8 +59,9 @@ OPERATIONS = {
     ),
     "GET /follows/{id}": op(
         ref("FollowReport"),
-        query={"queue_offset": I | {"minimum": 0, "maximum": 999999999}, "marker": S},
-        description="For the next 100 calls supply queue_offset with the first report's marker. "
+        query={"queue_offset": I | {"minimum": 0, "maximum": 999999999}, "marker": S, "days": S},
+        description="Week counts use UTC unless days names an IANA time zone. "
+        "For the next 100 calls supply queue_offset with the first report's marker. "
         "Reading leaves the shared position unchanged. Late imports predate the last mark. "
         "Use rec as the recording parameter for playback.",
     ),

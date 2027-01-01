@@ -15,6 +15,11 @@ from airsweeper.viewer.api.summary import _hertz, _open, _rows
 from airsweeper.viewer.errors import Problem
 
 _PAGE = 50
+_SNAPSHOT = (
+    "id::text,imported,low_hz,cell_hz,radios,main_visits,sensitive_visits,main,sensitive,additional"
+)
+_STATES = {"found", "ran", "failed", "disabled", "not examined"}
+_FAULTS = {"timeout", "missing tool", "tool failure", "other", "multiple"}
 _SIGNAL = """key::text,scan,additional,hz,width_hz,type,band,confidence,method,checked,
     first_t,last_t,heard,covered,duty,levels"""
 _KINDS = {
@@ -50,19 +55,39 @@ _SORT = {
 }
 
 
-async def overview(request: Request) -> JSONResponse:
-    """Band cells for a saved snapshot or the latest sweep. Null means no import."""
-    wanted = request.query_params.get("snapshot")
+def _snapshot_key(wanted: str | None) -> UUID | None:
     try:
-        key = UUID(wanted) if wanted is not None else None
+        return UUID(wanted) if wanted is not None else None
     except ValueError as error:
         raise Problem("bad_snapshot", "Choose a saved sweep.") from error
+
+
+def _paging(request: Request, maximum: int = 100_000) -> dict[str, int]:
+    return {
+        "offset": _number(
+            request, "after" if "after" in request.query_params else "offset", 0, maximum
+        ),
+        "limit": _PAGE + 1,
+    }
+
+
+def _order(request: Request, choices: dict[str, str], default: str, tie: str) -> str:
+    sort = request.query_params.get("sort", default)
+    expression = choices.get(sort.removeprefix("-"))
+    if expression is None:
+        raise Problem("bad_sort", "Choose a column to sort by.")
+    direction = "DESC" if sort.startswith("-") else "ASC"
+    return f"{expression} {direction} NULLS LAST,{tie}"
+
+
+async def overview(request: Request) -> JSONResponse:
+    """Band cells for a saved snapshot or the latest sweep. Null means no import."""
+    key = _snapshot_key(request.query_params.get("snapshot"))
     async with _open(request) as conn:
         if await refresh.existing(conn, "viewer_derived.sweep"):
             rows = await _rows(
                 conn,
-                """SELECT id::text,imported,low_hz,cell_hz,radios,
-                main_visits,sensitive_visits,main,sensitive,additional FROM viewer_derived.sweep
+                f"""SELECT {_SNAPSHOT} FROM viewer_derived.sweep
                 WHERE (%(id)s::uuid IS NULL OR id=%(id)s)
                 ORDER BY coalesce(republished,imported) DESC,id LIMIT 1""",
                 {"id": key},
@@ -80,14 +105,18 @@ async def overview(request: Request) -> JSONResponse:
     return JSONResponse({"snapshot": None, "cells": []})
 
 
-async def _params(request: Request, conn: AsyncConnection) -> dict[str, Any]:
-    key = request.path_params["snapshot"]
+async def _radios(conn: AsyncConnection, key: UUID) -> list[str]:
     data = await (
         await conn.execute("SELECT radios FROM viewer_derived.sweep WHERE id=%s", (key,))
     ).fetchone()
     if not data:
         raise Problem("gone", "This sweep has been removed. Reload to see the latest.", 404)
-    radios = data[0]
+    return data[0]
+
+
+async def _params(request: Request, conn: AsyncConnection) -> dict[str, Any]:
+    key = request.path_params["snapshot"]
+    radios = await _radios(conn, key)
     a = request.query_params.get("a", radios[0])
     b = request.query_params.get("b", next((r for r in radios if r != a), ""))
     if (
@@ -101,16 +130,81 @@ async def _params(request: Request, conn: AsyncConnection) -> dict[str, Any]:
         "id": key,
         "a": a,
         "b": b,
-        "offset": _number(
-            request, "after" if "after" in request.query_params else "offset", 0, 100000
-        ),
-        "limit": _PAGE + 1,
+        **_paging(request),
     }
 
 
 def _page(name: str, rows: list, values: dict, **extra: Any) -> JSONResponse:
     after = values["offset"] + _PAGE if len(rows) > _PAGE else None
     return JSONResponse({name: rows[:_PAGE], "after": after, "next": after, **extra})
+
+
+async def snapshots(request: Request) -> JSONResponse:
+    """List saved survey snapshots, most recently published first."""
+    values = _paging(request)
+    async with _open(request) as conn:
+        rows = (
+            await _rows(
+                conn,
+                f"""SELECT {_SNAPSHOT} FROM viewer_derived.sweep
+                ORDER BY coalesce(republished,imported) DESC,sweep.id LIMIT %(limit)s OFFSET %(offset)s""",
+                values,
+            )
+            if await refresh.existing(conn, "viewer_derived.sweep")
+            else []
+        )
+    return _page("snapshots", rows, values)
+
+
+async def snapshot_diff(request: Request) -> JSONResponse:
+    """Compare two snapshots by exact frequency and stored type, not by signal identity."""
+    current = request.path_params["snapshot"]
+    baseline = _snapshot_key(request.query_params.get("baseline"))
+    if baseline is None or current == baseline:
+        raise Problem("bad_snapshot", "Choose two different saved sweeps.")
+    values = {**_paging(request, 200_000), "current": current, "baseline": baseline}
+    async with _open(request) as conn:
+        await _radios(conn, current)
+        await _radios(conn, baseline)
+        # Compare the visible combined scan. Multiple rows with the same key do
+        # not give an unambiguous pair for power or occupancy.
+        rows = await _rows(
+            conn,
+            """WITH signal_keys AS MATERIALIZED (
+                SELECT sweep,hz,type,count(*) AS n,min(position) AS position
+                FROM viewer_derived.sweep_signal
+                WHERE sweep IN (%(current)s,%(baseline)s) AND (scan='main' OR additional) AND NOT hidden
+                GROUP BY sweep,hz,type
+            ), paired AS (
+                SELECT hz,type,b.n AS before_count,a.n AS after_count,
+                    b.position AS before_pos,a.position AS after_pos
+                FROM (SELECT * FROM signal_keys WHERE sweep=%(baseline)s) b
+                FULL JOIN (SELECT * FROM signal_keys WHERE sweep=%(current)s) a USING(hz,type)
+            ), measured AS (
+                SELECT p.hz,p.type,coalesce(before_count,0) AS before_count,
+                    coalesce(after_count,0) AS after_count,
+                    CASE WHEN before_count IS NULL THEN 'new'
+                         WHEN after_count IS NULL THEN 'vanished' ELSE 'shifted' END AS change,
+                    common.radio,common.power_delta_db,
+                    a.duty::float8*a.heard/a.covered - b.duty::float8*b.heard/b.covered AS occupancy_delta
+                FROM paired p
+                LEFT JOIN viewer_derived.sweep_signal b
+                    ON (b.sweep,b.position)=(%(baseline)s,p.before_pos) AND before_count=1 AND after_count=1
+                LEFT JOIN viewer_derived.sweep_signal a
+                    ON (a.sweep,a.position)=(%(current)s,p.after_pos) AND before_count=1 AND after_count=1
+                LEFT JOIN LATERAL (
+                    SELECT l.key AS radio,(a.levels->>l.key)::float8 - l.value::float8 AS power_delta_db
+                    FROM jsonb_each_text(b.levels) l
+                    WHERE l.value IS NOT NULL AND a.levels->>l.key IS NOT NULL
+                    ORDER BY greatest(l.value::float8,(a.levels->>l.key)::float8) DESC,l.key
+                    LIMIT 1
+                ) common ON true
+            ) SELECT * FROM measured
+            WHERE change<>'shifted' OR power_delta_db<>0 OR occupancy_delta<>0
+            ORDER BY hz,type LIMIT %(limit)s OFFSET %(offset)s""",
+            values,
+        )
+    return _page("changes", rows, values)
 
 
 def _filters(request: Request, values: dict) -> str:
@@ -154,20 +248,28 @@ def _filters(request: Request, values: dict) -> str:
 
 
 async def _uncertainty(conn: AsyncConnection, snapshot: str, signals: list[dict[str, Any]]) -> None:
-    """Read warnings only for the selected signals, not the entire sweep."""
+    """Read warnings for the selected signals' merged identifications."""
     if not signals:
         return
     by_key = {row["key"]: row for row in signals}
+    # Only snapshots without the merged dispute flag fall back to individual readings.
     for reading in await _rows(
         conn,
-        """SELECT signal::text AS key,
-            coalesce(bool_or((detail->>'signal_disputed')::boolean),false)
-                OR coalesce(bool_or((detail->>'disputed')::boolean),false) AS disputed,
-            coalesce(bool_or((detail->>'capped')::boolean),false) AS capped,
-            min(detail->>'doubt') AS suspect,min(detail->>'hint') AS hint
-        FROM viewer_derived.sweep_observation
-        WHERE sweep=%(id)s AND signal=ANY(%(keys)s::uuid[]) AND NOT inside AND detail IS NOT NULL
-        GROUP BY signal""",
+        """SELECT o.signal::text AS key,
+            coalesce(bool_or((o.detail->>'signal_disputed')::boolean),
+                bool_or((o.detail->>'disputed')::boolean) FILTER (
+                    WHERE o.detail->>'type'=s.type AND o.detail->>'certainty'=s.confidence),
+                false) AS disputed,
+            coalesce(bool_or((o.detail->>'capped')::boolean) FILTER (
+                WHERE s.confidence='likely' AND o.detail->>'type'=s.type
+                    AND o.detail->>'certainty'=s.confidence),false) AS capped,
+            min(o.detail->>'doubt') AS suspect,
+            min(o.detail->>'hint') FILTER (WHERE s.confidence='unknown') AS hint
+        FROM viewer_derived.sweep_observation o JOIN viewer_derived.sweep_signal s
+            ON (s.sweep,s.key)=(o.sweep,o.signal)
+        WHERE o.sweep=%(id)s AND o.signal=ANY(%(keys)s::uuid[]) AND NOT o.inside
+            AND o.detail IS NOT NULL
+        GROUP BY o.signal""",
         {"id": snapshot, "keys": list(by_key)},
     ):
         by_key[reading.pop("key")].update(reading)
@@ -230,13 +332,19 @@ async def history(request: Request) -> JSONResponse:
 
 async def quiet(request: Request) -> JSONResponse:
     """Saved limits and faint peaks by tuning. An absent report is not silence."""
+    order = _order(
+        request,
+        {"centre": "centre_hz", "radio": "radio", "rate": "rate_hz", "width": "usable_hz"},
+        "centre",
+        "centre_hz,radio,rate_hz,usable_hz",
+    )
     async with _open(request) as conn:
         values = await _params(request, conn)
         rows = await _rows(
             conn,
-            """SELECT centre_hz,radio,rate_hz,usable_hz,report
+            f"""SELECT centre_hz,radio,rate_hz,usable_hz,report
             FROM viewer_derived.sweep_quiet WHERE sweep=%(id)s
-            ORDER BY centre_hz,radio,rate_hz,usable_hz LIMIT %(limit)s OFFSET %(offset)s""",
+            ORDER BY {order} LIMIT %(limit)s OFFSET %(offset)s""",
             values,
         )
     return _page("quiet", rows, values)
@@ -267,13 +375,28 @@ async def observations(request: Request) -> JSONResponse:
 
 
 async def plan(request: Request) -> JSONResponse:
-    """Planned and analysed visits per receiver and tuning, in plan order."""
+    """Planned and analysed visits per receiver and tuning, in plan order by default."""
+    order = _order(
+        request,
+        {
+            "position": "position",
+            "centre": "centre_hz",
+            "radio": "radio",
+            "stage": "stage",
+            "start": "start_t",
+            "seconds": "seconds",
+            "lost": "lost",
+            "done": "done",
+        },
+        "position",
+        "position",
+    )
     async with _open(request) as conn:
         values = await _params(request, conn)
         rows = await _rows(
             conn,
-            """SELECT centre_hz,radio,stage,start_t,seconds,lost,planned,done
-            FROM viewer_derived.sweep_plan WHERE sweep=%(id)s ORDER BY position
+            f"""SELECT centre_hz,radio,stage,start_t,seconds,lost,planned,done
+            FROM viewer_derived.sweep_plan WHERE sweep=%(id)s ORDER BY {order}
             LIMIT %(limit)s OFFSET %(offset)s""",
             values,
         )
@@ -305,17 +428,85 @@ async def outcomes(request: Request) -> JSONResponse:
     return JSONResponse({**plan[0], "outcomes": rows})
 
 
+def _outcome_filters(request: Request) -> tuple[str | None, str | None]:
+    state, fault = (request.query_params.get(key) for key in ("state", "fault"))
+    if (state is not None and state not in _STATES) or (fault is not None and fault not in _FAULTS):
+        raise Problem("bad_filter", "Choose a detector state or fault class from the list.")
+    return state, fault
+
+
+_MATCH_OUTCOME = """(%(state)s::text IS NULL OR state=%(state)s OR
+    (%(state)s='found' AND state='ran' AND count>0))
+    AND (%(fault)s::text IS NULL OR fault=%(fault)s)"""
+
+
+async def outcome_summary(request: Request) -> JSONResponse:
+    """Count detector outcomes across every saved slice in one snapshot."""
+    state, fault = _outcome_filters(request)
+    key = request.path_params["snapshot"]
+    values = {**_paging(request), "id": key, "state": state, "fault": fault}
+    async with _open(request) as conn:
+        await _radios(conn, key)
+        total = await _rows(
+            conn,
+            "SELECT count(*) AS total FROM viewer_derived.sweep_plan WHERE sweep=%(id)s",
+            values,
+        )
+        rows = await _rows(
+            conn,
+            f"""SELECT detector,stage,count(*) AS recorded,count(*) FILTER (WHERE state='ran') AS ran,
+                count(*) FILTER (WHERE state='ran' AND count>0) AS found,
+                count(*) FILTER (WHERE state='failed') AS failed,
+                count(*) FILTER (WHERE state='disabled') AS disabled,
+                count(*) FILTER (WHERE state='not examined') AS not_examined,
+                sum(count) AS total_count,
+                coalesce(array_agg(DISTINCT fault ORDER BY fault) FILTER (WHERE fault IS NOT NULL),
+                    ARRAY[]::text[]) AS faults
+            FROM viewer_derived.sweep_outcome WHERE sweep=%(id)s GROUP BY detector,stage
+            HAVING bool_or({_MATCH_OUTCOME}) ORDER BY detector,stage LIMIT %(limit)s OFFSET %(offset)s""",
+            values,
+        )
+    return _page("detectors", rows, values, total=total[0]["total"])
+
+
+async def outcome_slices(request: Request) -> JSONResponse:
+    """Page across slices affected by a detector and optional state and fault filters."""
+    state, fault = _outcome_filters(request)
+    detector = request.query_params.get("detector", "")
+    if not detector or len(detector) > 100:
+        raise Problem("bad_filter", "Choose a detector from the list.")
+    key = request.path_params["snapshot"]
+    values = {**_paging(request), "id": key, "detector": detector, "state": state, "fault": fault}
+    async with _open(request) as conn:
+        await _radios(conn, key)
+        rows = await _rows(
+            conn,
+            f"""SELECT position,p.centre_hz,p.radio,p.start_t,o.state,o.count,o.fault
+            FROM viewer_derived.sweep_outcome o JOIN viewer_derived.sweep_plan p USING(sweep,position)
+            WHERE sweep=%(id)s AND detector=%(detector)s AND {_MATCH_OUTCOME}
+            ORDER BY position LIMIT %(limit)s OFFSET %(offset)s""",
+            values,
+        )
+    return _page("slices", rows, values)
+
+
 async def compare(request: Request) -> JSONResponse:
     """First receiver minus second in dB across comparable bins of each tuning."""
+    order = _order(
+        request,
+        {"centre": "centre_hz", "bins": "bins", "difference": "difference_db"},
+        "centre",
+        "centre_hz",
+    )
     async with _open(request) as conn:
         values = await _params(request, conn)
         rows = await _rows(
             conn,
-            """SELECT centre_hz,bins,
+            f"""SELECT centre_hz,bins,
             CASE WHEN a=%(a)s THEN difference_db ELSE -difference_db END AS difference_db
             FROM viewer_derived.sweep_pair WHERE sweep=%(id)s AND
             ((a=%(a)s AND b=%(b)s) OR (a=%(b)s AND b=%(a)s))
-            ORDER BY centre_hz LIMIT %(limit)s OFFSET %(offset)s""",
+            ORDER BY {order} LIMIT %(limit)s OFFSET %(offset)s""",
             values,
         )
     return _page("comparison", rows, values)
@@ -366,12 +557,16 @@ async def events(request: Request) -> JSONResponse:
 routes = [
     Route("/sweep", overview),
     Route("/sweep/events", events),
+    Route("/sweep/snapshots", snapshots),
+    Route("/sweep/{snapshot:uuid}/diff", snapshot_diff),
     Route("/sweep/{snapshot:uuid}/signals", signals),
     Route("/sweep/{snapshot:uuid}/signals/{key:uuid}", history),
     Route("/sweep/{snapshot:uuid}/quiet", quiet),
     Route("/sweep/{snapshot:uuid}/signals/{key:uuid}/observations", observations),
     Route("/sweep/{snapshot:uuid}/plan", plan),
     Route("/sweep/{snapshot:uuid}/outcomes", outcomes),
+    Route("/sweep/{snapshot:uuid}/outcomes/summary", outcome_summary),
+    Route("/sweep/{snapshot:uuid}/outcomes/slices", outcome_slices),
     Route("/sweep/{snapshot:uuid}/compare", compare),
     Route("/sweep/{snapshot:uuid}/growth", growth),
 ]

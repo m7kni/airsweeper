@@ -46,7 +46,8 @@ def test_modes_mixed_parity():
         rows[1][2]["frame_hex"]
         == np.packbits(modes._acquisition(modes.AIRCRAFT[0])).tobytes().hex()
     )
-    assert all("frame_hex" not in data for _, check, data in rows if check != "CRC-24")
+    assert "frame_hex" not in rows[0][2]
+    assert all(data["frame_hex"] == rows[2][2]["frame_hex"] for _, _, data in rows[2:])
     assert listen_modes.read_counted(iq, RATE, "ads-b") == ([], (0, 0))
 
 

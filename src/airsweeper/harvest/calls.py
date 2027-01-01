@@ -86,6 +86,7 @@ class Calls:
         self.batch: list[tuple[str, dict]] = []
         self.next_sample = -1
         self.until = -1
+        self.dtmf_consumed = 0
         self.present = False
         # A full scan may enter an active call after a gap. On replay, only
         # starts owned by a selected core may create new rows.

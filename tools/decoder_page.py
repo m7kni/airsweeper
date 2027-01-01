@@ -41,6 +41,12 @@ VOICE_SYNC = "Synthetic sync; not a voice result"
 PACKET = "Private packet fields"
 OBS = "Measurements only"
 MODE_NOTES = {
+    "listen-fm-signalling": Detail(
+        "Narrow FM calling signals",
+        "Built-in MDC1200 and single-block FleetSync frame checks; DTMF and five-tone measurement",
+        "Checked calling fields and known parties; measured tone sequences without a check; no audio",
+        SYNTH,
+    ),
     "auto": Detail(
         "Automatic digital voice and APRS",
         "Built-in sync search and APRS; selects the voice chain for the detected mode",
@@ -211,6 +217,12 @@ MODE_NOTES = {
         "FX.25 packet radio",
         "Built-in Reed-Solomon and AX.25 checks",
         "Packet fields and correction counts",
+        SYNTH,
+    ),
+    "ais": Detail(
+        "Marine AIS",
+        "Built-in 9600-baud GMSK, AIS training and HDLC frame check",
+        "Checked positions, vessel and voyage fields, safety text and payload bytes",
         SYNTH,
     ),
     "acars": Detail(
@@ -554,7 +566,7 @@ MODE_NOTES = {
     ),
     "meshcore": Detail(
         "MeshCore LoRa frames",
-        "Built-in chirp, symbol and payload checks",
+        "Built-in chirp, symbol and payload checks; optional soft-decision retry",
         "Frame metadata; no protected text",
         SYNTH,
     ),
@@ -581,6 +593,24 @@ MODE_NOTES = {
         "Built-in FSK and BCH checks",
         "Checked frame fields",
         "Real and synthetic",
+    ),
+    "msf60": Detail(
+        "MSF 60 kHz time signal",
+        "Built-in AM; odd parity in two consecutive ordinary minutes",
+        "Measured civil time fields, separate from the recording clock",
+        SYNTH,
+    ),
+    "dcf77": Detail(
+        "DCF77 time signal",
+        "Built-in AM; even parity in two consecutive ordinary minutes",
+        "Measured civil time fields, separate from the recording clock",
+        SYNTH,
+    ),
+    "dgps": Detail(
+        "Marine DGPS beacon",
+        "Built-in MSK at 50, 100 or 200 bit/s; three linked RTCM messages with parity and sequence checks",
+        "Measured header fields only; no station identity, payload or position",
+        SYNTH,
     ),
     "slowlink": Detail(
         "Slow FSK packet link",
@@ -791,7 +821,11 @@ def code_list(items) -> str:
 def helpers_for(mode: str, readers: set[str]) -> tuple[str, ...]:
     # A listen name can use a packet reader or have its own entry in the program registry.
     candidates = {mode, f"listen-{mode}", *readers}
-    used = {name for reader in candidates for name in decoder_programs.programs_for(reader)}
+    used = {
+        name
+        for reader in candidates
+        for name in decoder_programs.programs_for(reader, include_optional=True)
+    }
     return tuple(name for name in decoder_programs.PROGRAMS if name in used)
 
 
@@ -849,6 +883,11 @@ also report unavailable readers. A missing tool is not evidence of silence. Radi
 then in the configured `AUTORX_DIR`. If the DATV preview step fails, the checked programme tables
 can still be saved. Satellite telemetry retries an empty 1200 baud USP result with a narrower
 setting in the same tool. It does not switch to another decoder.
+
+`packet-meshcore` runs without `meshcore-phy`. If the worker can use the helper, record its verified
+version under `packet-meshcore` in the [release inventory](operations.md#check-the-two-releases).
+If you cannot verify the version of an available helper, omit the reader entry rather than reporting
+that it uses no tools.
 
 Choose [authorised recordings](law-and-privacy.md) only. Keep the private exports with their
 recording provenance. An open-source licence is not a conclusion about patents, local listening
@@ -963,6 +1002,8 @@ def mode_tables(bundle: dict[str, str]) -> list[str]:
             "ffsk_sync": "FFSK sync",
             "dme": "DME",
             "nav_ident": "Navigation ident",
+            "timebeacons": "Time beacons",
+            "dgps": "DGPS",
         }.get(family, family.replace("_", " ").capitalize())
         lines += [f"### {title}", "", *show_rows(rows, bundle)]
     rows = {}

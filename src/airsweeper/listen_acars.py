@@ -12,7 +12,7 @@ from scipy import ndimage, signal
 from airsweeper.detectors import aviation as air
 
 NAME = "listen_acars"
-VERSION = 3
+VERSION = 6
 MODES = ("acars",)
 COUNTED_MODES = frozenset(MODES)
 CHECK = "ARINC 618 odd parity and CRC-16/KERMIT"
@@ -114,6 +114,25 @@ def _fields(frame, counts):
     return result
 
 
+def enrich(item, check, mode):
+    """Attach checked application fields without relying on the optional helper."""
+    from airsweeper import listen_acars_apps
+
+    app, opaque = listen_acars_apps.packet_application(item)
+    # A hint alone does not replace a checked link report. Accepted OHMA and
+    # MIAM results replace the envelope; positively identified opaque OHMA
+    # still withholds its source bytes without adding any application fields.
+    if opaque or (app and app["application"] in ("ohma", "miam")):
+        for key in ("text", "frame_hex", "layout"):
+            item.pop(key, None)
+    if app is None:
+        return check
+    item.update(app)
+    if app["application"] == "adsc" and (fix := listen_acars_apps.adsc_fix(app["arinc622"])):
+        item.update(fix, position_format=mode)
+    return check + " and ARINC 622 CRC" if "arinc622" in app else check
+
+
 def _block(base, phase, known):
     # As in the sweep demodulator, sample the half-sine matched filter a
     # quarter turn further round each bit and track residual phase in groups.
@@ -152,9 +171,9 @@ def _window(iq, rate):
             yield place / fs, frame
 
 
-def read(iq, rate, mode):
+def read(iq, rate, mode, *, applications=True):
     """Yield checked events at the sweep synchroniser's pre-key offset in seconds."""
-    yield from _events(iq, rate, mode, None)
+    yield from _events(iq, rate, mode, None, applications=applications)
 
 
 def read_counted(iq, rate, mode, **options):
@@ -164,7 +183,7 @@ def read_counted(iq, rate, mode, **options):
     return rows, (counts[0], counts[1])
 
 
-def _events(iq, rate, mode, counts):
+def _events(iq, rate, mode, counts, *, applications=True):
     if mode not in MODES or rate < 12000 or iq.ndim != 1:
         raise ValueError("expected one ACARS channel at 12 kS/s or above")
     # One second covers even the longest block. Own each pre-key once.
@@ -175,4 +194,5 @@ def _events(iq, rate, mode, counts):
             if start / rate <= offset < start / rate + 4:
                 item = _fields(frame, counts)
                 if item is not None:
-                    yield offset, CHECK, item
+                    check = enrich(item, CHECK, mode) if applications else CHECK
+                    yield offset, check, item

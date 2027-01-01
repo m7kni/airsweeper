@@ -119,6 +119,9 @@ DEVICES = {
 LISTEN_DEVICES = DEVICES | OFFLINE_PICTURE_READERS
 PACKET_LOOKAHEAD = {"mesh": 10, "sigfox": 3, "pulse_train": 6, "ffsk_sync": 1}
 PACKET_LEAD_DIVISOR = 20
+# Earlier and later frames can confirm a candidate owned by the current window.
+BEACON_CONTEXT = {"msf60": (61, 121), "dcf77": (61, 121), "dgps": (41, 61)}
+BEACON_SEAM_S = 0.035  # Much shorter than any two successive beacon frames.
 
 
 def packets_with_checks(iq, rate, mode, **context):
@@ -159,7 +162,12 @@ def _windows(iq, rate, mode, family, module, *, counts=None, soft=None):
     step = rate * (8 if family in PACKET_LOOKAHEAD else 1)
     pad = rate * PACKET_LOOKAHEAD.get(family, 1)
     lead = rate // PACKET_LEAD_DIVISOR
-    if mode == "si443x":
+    beacon = mode in BEACON_CONTEXT
+    last = -rate
+    if beacon:
+        before, after = BEACON_CONTEXT[mode]
+        step, lead, pad = 60 * rate, before * rate, after * rate
+    elif mode == "si443x":
         step, lead, pad = rate * 8, rate * 6, rate * 6
     elif mode in ("e9ca", "x3d", "toyota-tpms"):
         # Burst readers set gain and timing locally. Bound the worst case
@@ -182,4 +190,9 @@ def _windows(iq, rate, mode, family, module, *, counts=None, soft=None):
         for delay, check, data in rows:
             at = start + round(delay * rate)
             if pos <= at < min(pos + step, len(iq)):
+                if beacon:
+                    if at - last <= BEACON_SEAM_S * rate:
+                        continue
+                    last = at
+                    data = {**data, "certainty": "measured"}
                 yield at / rate, check, data, module.NAME, module.VERSION

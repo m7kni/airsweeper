@@ -1,4 +1,4 @@
-"""Count DAB services in an offline snapshot (ETSI EN 300 401, welle.io v2.7)."""
+"""Report DAB ensemble and service IDs from a text scan (ETSI EN 300 401)."""
 
 import re
 import subprocess
@@ -57,7 +57,7 @@ def status() -> str:
 
 
 def read(iq, rate, mode):
-    """Measure one service count, not service identities or programme content."""
+    """Measure one snapshot without selecting a programme or retaining content."""
     if mode != "dab-cli" or rate != RATE or not iq.size:
         raise ValueError("expected a dab-cli channel at 2048000 Hz")
     with TemporaryDirectory() as work:
@@ -77,14 +77,26 @@ def read(iq, rate, mode):
         int(value, 16)
         for value in re.findall(rb"(?m)^New Service: 0x([0-9a-fA-F]{1,8})$", result.stdout)
     }
-    if not services or not re.search(rb"(?m)^Ensemble name id: [0-9a-fA-F]{1,4}$", result.stdout):
+    ensembles = {
+        int(value, 16)
+        for value in re.findall(rb"(?m)^Ensemble name id: ([0-9a-fA-F]{1,4})$", result.stdout)
+    }
+    if not services or not ensembles:
         raise ReaderError("unexpected welle-cli output")
+    # These scan lines do not associate individual services with an ensemble.
+    # Keep the count but do not publish an ambiguous association.
+    identifiers = (
+        {"ensemble_id": next(iter(ensembles)), "service_ids": sorted(services)}
+        if len(ensembles) == 1
+        else {}
+    )
     yield (
         0.0,
         None,
         {
             "certainty": "measured",
             "timing": "window",
+            **identifiers,
             "measurements": [{"name": "dab_services", "value": len(services), "unit": "count"}],
         },
     )

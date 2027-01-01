@@ -1,5 +1,6 @@
 // Only use the values which were authorised for this picture, never the rendered colours.
 import { h, svg } from "./dom.js";
+import { full, zone } from "./time.js";
 import { WIDTH, HEIGHT, axes, colours } from "./waterfall.js";
 
 function cell(tile, hz, second) {
@@ -84,8 +85,10 @@ export function spectrumSlice(start) {
     if (pin) anchor = { hz, t };
     const df = hz - (anchor?.hz ?? (area.f0 + area.f1) / 2);
     const db = tiles.map((tile) => cell(tile, hz, t)).find(Number.isFinite);
-    const utc = start ? new Date(Date.parse(start) + t * 1000).toISOString() : "UTC unknown";
-    readout.textContent = `${(hz / 1e6).toFixed(6)} MHz · Δf ${df.toFixed(1)} Hz · ${t.toFixed(5)} s · ${utc} · ${db == null ? "No data" : `${db.toFixed(1)} dBFS`}`;
+    const instant = start ? new Date(Date.parse(start) + t * 1000) : null;
+    // Keep the exact UTC reference for comparing measurements across viewers.
+    const clock = instant ? `${zone() === "UTC" ? "" : `${full(instant)} · `}${instant.toISOString()}` : "Time unknown";
+    readout.textContent = `${(hz / 1e6).toFixed(6)} MHz · Δf ${df.toFixed(1)} Hz · ${t.toFixed(5)} s · ${clock} · ${db == null ? "No data" : `${db.toFixed(1)} dBFS`}`;
     pointer.setAttribute("d", `M${x} 0V${HEIGHT}M0 ${y}H${WIDTH}`);
     cursor.setAttribute("d", `M${x} 0V80`);
     if (anchor) {

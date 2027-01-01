@@ -42,30 +42,27 @@ class Probes:
                 self.buffer[:overlap] = self.buffer[-overlap:]
 
 
-def search(samples: IQ, meta: Meta, tune: Tuning, decoder: str) -> list[dict]:
-    """Limit the raster and the control channel to the requested spectrum."""
-    rate = meta.rate_hz
-    width = tune.width // 1000 * 1000
-    if width < MIN_WIDTH[decoder] or samples.size < rate // 25:
+def bandwidth(meta: Meta) -> int:
+    """Keep all usable spectrum, in whole kHz for the broadcast raster readers."""
+    return min(meta.rate_hz, meta.usable_hz or meta.rate_hz) // 1000 * 1000
+
+
+def in_tuning(cells: list[dict], tune: Tuning) -> list[dict]:
+    """Associate a cell by its LTE carrier or NR SSB frequency, not its occupied width."""
+    return [cell for cell in cells if 2 * abs(cell["frequency_hz"] - tune.centre) <= tune.width]
+
+
+def search(samples: IQ, meta: Meta, tune: Tuning | None, decoder: str) -> list[dict]:
+    """Keep the recording centre and enough spectrum for control and transport."""
+    width = bandwidth(meta)
+    if width < MIN_WIDTH[decoder] or samples.size < meta.rate_hz // 25:
         return []
-    if width != rate:
-        # Use whole milliseconds so that resampling preserves the raster.
-        ms = samples.size // (rate // 1000)
-        samples = samples[: ms * (rate // 1000)]
-        offset = tune.centre - meta.centre_hz
-        if offset:
-            # Bound the oscillator scratch space even at the highest input rate.
-            shifted = np.empty_like(samples)
-            step = -2j * np.pi * offset / rate
-            for begin in range(0, samples.size, 65536):
-                end = min(begin + 65536, samples.size)
-                shifted[begin:end] = samples[begin:end] * np.exp(step * np.arange(begin, end))
-            samples = shifted
-        samples = resample(samples, ms * (width // 1000))
+    if width != meta.rate_hz:
+        samples = resample(samples, round(samples.size * width / meta.rate_hz))
     if decoder == "metadata-lte":
-        from airsweeper.station_search import lte_cells
+        from airsweeper.station_search import lte_cells as cells
+    else:
+        from airsweeper.nr_sib import nr_cells as cells
 
-        return list(lte_cells(samples, width, tune.centre))
-    from airsweeper.nr_sib import nr_cells
-
-    return list(nr_cells(samples, width, tune.centre))
+    found = list(cells(samples, width, meta.centre_hz))
+    return in_tuning(found, tune) if tune is not None else found
