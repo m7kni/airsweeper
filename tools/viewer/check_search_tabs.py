@@ -1,5 +1,6 @@
 """Search scopes and loaded groups through Chromium and the real search copy."""
 
+import re
 from collections import defaultdict
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -196,13 +197,13 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     matches(page, stored(viewer, "p.name='pocsag' AND e.kind<>'frame'"))
     visit(page, viewer, "#/map?tab=list")
     activate(page.get_by_role("link", name="Open in Search"))
-    expect(page).to_have_url(lambda url: "has=position" in url)
+    expect(page).to_have_url(re.compile(r"[?&]has=position(?:&|$)"))
     matches(page, stored(viewer, "e.kind IN ('message','frame') AND p.name='aprs'"))
 
     visit(page, viewer)
     band = page.get_by_role("button", name="Example search band", exact=True)
     activate(band, "Space")
-    expect(page).to_have_url(lambda url: "freq=149999000..150000001" in url)
+    expect(page).to_have_url(re.compile(r"[?&]freq=149999000\.\.150000001(?:&|$)"))
     expect(band).to_have_attribute("aria-pressed", "true")
     matches(
         page, stored(viewer, "e.kind<>'frame' AND e.freq_hz>=149999000 AND e.freq_hz<150000001")
