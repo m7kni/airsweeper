@@ -107,6 +107,26 @@ def test_protocol_fields_exact_search(world: World) -> None:
     assert _search(client, "kind:frame plmn:EX-PLMN cell_id:18") == []
 
 
+def test_protocol_fields_dotted_keys(world: World) -> None:
+    made = Recording("dotted-fields", "EX-Radio", CLOCK_CHANGE, TRUNKED)
+    made.heard("zigbee-subghz", 1, decoded={"mac.source": "EX-Flat"})
+    made.heard("zigbee-subghz", 2, decoded={"mac": {"source": "EX-Nested"}})
+    made.heard("zigbee-subghz", 3, decoded={"mac.destination": "EX-Flat", "other.dot": "EX-Flat"})
+    made.heard("beacon-homing", 4, protected=True, **{"facts.symbol_rate": 1725})
+    made.heard("beacon-homing", 5, protected=True, facts={"symbol_rate": 1726})
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+
+    assert _search(client, "kind:frame mac.source:EX-Flat") == [("zigbee-subghz", "frame")], (
+        "Advertised literal dotted field not searchable"
+    )
+    assert _search(client, "kind:frame field.mac.source:EX-Nested") == [("zigbee-subghz", "frame")]
+    assert _search(client, "kind:frame field.other.dot:EX-Flat") == []
+    assert _search(client, "kind:frame facts.symbol_rate:1725") == []
+    assert _search(client, "kind:frame facts.symbol_rate:1726") == [("beacon-homing", "frame")]
+
+
 def test_protocol_fields_label_search(world: World) -> None:
     made = Recording("frame-labels", "EX-Radio", CLOCK_CHANGE, TRUNKED)
     made.heard("ads-b", 1, decoded={"callsign": "Inventedflier"})
