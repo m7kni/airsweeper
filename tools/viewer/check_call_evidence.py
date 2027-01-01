@@ -41,11 +41,14 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     page.set_viewport_size({"width": 1366, "height": 900})
     filters = page.get_by_role("group", name="Filters", exact=True)
     results = page.get_by_role("region", name="Results")
-    visit(page, viewer, f"#/calls?tab=calls&freq={FREQ}")
+    visit(page, viewer, f"#/calls?tab=calls&freq={FREQ}&type=nfm")
     expect(count(page)).to_have_text("3 items")
     disclosure = filters.get_by_text("Call evidence", exact=True)
     assert disclosure.is_visible(), "Calls has no Call evidence filter group"
     press(disclosure)
+    evidence = filters.get_by_role("combobox", name="DMR privacy evidence", exact=True)
+    assert not evidence.is_visible(), "DMR privacy evidence is available for a non-DMR scope"
+    expect(filters.get_by_role("combobox", name="Slot", exact=True)).to_be_hidden()
 
     def fill(name: str, value: str) -> None:
         box = filters.get_by_role("textbox", name=name, exact=True)
@@ -94,7 +97,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     visit(page, viewer, f"#/calls?freq={DMR}&type=dmr&field.slot=1&field.colour=3")
     expect(count(page)).to_have_text("1 conversation")
     press(disclosure)
-    evidence = filters.get_by_role("combobox", name="DMR privacy evidence", exact=True)
+    expect(evidence).to_be_visible()
     if keyboard_only:
         viewer.tab_to(page, evidence)
         page.keyboard.press("s")  # The only evidence value starting with S.
@@ -122,6 +125,42 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     expect(rows(page).get_by_text("Encrypted", exact=True)).to_be_visible()
     expect(rows(page).get_by_text("DMR privacy evidence:", exact=False)).to_have_count(0)
     expect(rows(page).get_by_text("Audio peak", exact=False)).to_have_count(0)
+
+    # A typed restriction also hides DMR controls, without clearing a loaded privacy filter.
+    visit(
+        page,
+        viewer,
+        f"#/calls?tab=calls&freq={FREQ}&q=type:nfm&field.privacy_evidence=stored+clear+copy",
+    )
+    expect(count(page)).to_have_text("0 items")
+    expect(filters.get_by_role("combobox", name="Slot", exact=True)).to_be_hidden()
+    expect(evidence).to_be_hidden()
+    loaded = results.get_by_role(
+        "button", name="Remove the filter DMR privacy evidence: stored clear copy"
+    )
+    expect(loaded).to_be_visible()
+    fill("Minimum audio peak (dBFS)", "-24")
+    expect(
+        results.get_by_role("button", name="Remove the filter Audio peak: at least -24 dBFS")
+    ).to_be_visible()
+    expect(loaded).to_be_visible()
+    expect(count(page)).to_have_text("0 items")
+    press(loaded)
+    expect(count(page)).to_have_text("2 items")
+    expect(evidence).to_be_hidden()
+
+    # Editing the live query to allow DMR brings back the select, even if no DMR row matches.
+    query = page.get_by_label("Search the calls", exact=True)
+    if keyboard_only:
+        viewer.tab_to(page, query)
+        page.keyboard.press("ControlOrMeta+a")
+        page.keyboard.insert_text("(type:nfm OR type:dmr)")
+    else:
+        query.fill("(type:nfm OR type:dmr)")
+    page.keyboard.press("Enter")
+    expect(evidence).to_be_visible()
+    expect(evidence).to_have_value("")
+    expect(count(page)).to_have_text("2 items")
 
 
 def check(page: Page, viewer: Viewer) -> None:
