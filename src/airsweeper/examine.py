@@ -7,7 +7,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from copy import copy
 from dataclasses import replace
 from pathlib import Path
@@ -32,6 +32,10 @@ from airsweeper.taxonomy import Taxonomy, load
 
 type Step = Callable[[str], None]
 type _PairedChecks = dict[int, tuple[float, tuple[str, ...]]]
+
+_paired_checks: ContextVar[tuple[Examiner, _PairedChecks] | None] = ContextVar(
+    "sweep_paired_checks", default=None
+)
 
 # A second set of temporary arrays costs too much on small batches and wide channels.
 PARALLEL_BATCH_BYTES = 128 * 2**20
@@ -140,12 +144,7 @@ class Examiner:
         )
 
     def ask(
-        self,
-        detector: Detector,
-        subject: Channel | SliceSubject,
-        *,
-        parallel: bool = False,
-        paired_checks: _PairedChecks | None = None,
+        self, detector: Detector, subject: Channel | SliceSubject, *, parallel: bool = False
     ) -> list[Finding]:
         """Run one detector. Whatever goes wrong is recorded as an error, without its text."""
         if not parallel:
@@ -153,6 +152,8 @@ class Examiner:
         found: list[Finding] = []
         active = diagnostics.current()
         began = time.monotonic() if active else 0.0
+        scope = _paired_checks.get()
+        paired_checks = scope[1] if scope and scope[0] is self else None
         try:
             if (
                 paired_checks is not None
@@ -200,15 +201,8 @@ class Examiner:
         return found
 
     def _channel(
-        self,
-        channel: Channel,
-        batch_bytes: int,
-        pool: ThreadPoolExecutor,
-        paired_checks: _PairedChecks,
+        self, channel: Channel, batch_bytes: int, pool: ThreadPoolExecutor
     ) -> list[Finding]:
-        def ask(detector: Detector, *, parallel: bool = False) -> list[Finding]:
-            return self.ask(detector, channel, parallel=parallel, paired_checks=paired_checks)
-
         wanted = [d for d in self.detectors if d.scope == "channel" and d.wants(channel.candidate)]
         if (
             not self.parallel
@@ -217,14 +211,14 @@ class Examiner:
             or len(wanted) <= len(HELPER_DETECTORS)
             or not any(d.name in HELPER_DETECTORS for d in wanted)
         ):
-            return [item for d in wanted for item in ask(d)]
+            return [item for d in wanted for item in self.ask(d, channel)]
 
         # Prime the shared cached properties (active_iq includes active and envelope).
         # Only the caller uses the mutable audio and line caches.
         self.step("parallel")
         _ = channel.active_iq, channel.phase_step_hz, channel.pieces
         pending = {
-            d.name: pool.submit(copy_context().run, ask, d, parallel=True)
+            d.name: pool.submit(copy_context().run, self.ask, d, channel, parallel=True)
             for d in wanted
             if d.name in HELPER_DETECTORS
         }
@@ -233,7 +227,7 @@ class Examiner:
         found: dict[str, list[Finding]] = {}
         for detector in wanted:
             if detector.name not in pending:
-                found[detector.name] = ask(detector, parallel=True)
+                found[detector.name] = self.ask(detector, channel, parallel=True)
                 self.step("parallel")
         for name, future in pending.items():
             found[name] = future.result()
@@ -528,13 +522,13 @@ class Examiner:
             measured[c.id] = self._measure_wide(made, c)
             examined.add(c.id)
         bank = Channeliser(self.reader, made)
-        # Private checked words are compared only within this run, never persisted here.
+        # Keep private checked words in this run without changing the detector dispatch contract.
         paired_checks: _PairedChecks = {}
         self.step("channels")
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        with _paired_checks.set((self, paired_checks)), ThreadPoolExecutor(max_workers=1) as pool:
             for channel in bank.run(narrow):
                 c = channel.candidate
-                for row in self._channel(channel, bank.batch_bytes, pool, paired_checks):
+                for row in self._channel(channel, bank.batch_bytes, pool):
                     if row.detector == "fourfsk" and row.evidence and row.evidence.candidate:
                         neighbours.setdefault(c.id, []).append(row)
                     else:
