@@ -181,7 +181,7 @@ def test_cli_stores_checked_packet_and_position(tmp_path):
         assert not conn.execute("pragma foreign_key_check").fetchall()
 
 
-def test_alias_and_embedded_position_need_clear_call_and_checks():
+def test_alias_and_embedded_position_survive_voice_privacy_and_need_checks():
     from airsweeper.synth.dmr_data import signalling_call
 
     for private, broken in ((False, False), (True, False), (False, True)):
@@ -189,7 +189,14 @@ def test_alias_and_embedded_position_need_clear_call_and_checks():
         rows, _ = listen_dmr.read(x, 48000)
         assert rows[0][2]["type"] == "voice link header"
         if private:
-            assert len(rows) == 1 and "frame_hex" not in rows[0][2]
+            assert [fields["type"] for _, _, fields in rows] == [
+                "voice link header",
+                "talker alias",
+                "embedded GPS",
+            ]
+            assert "frame_hex" not in rows[0][2]
+            assert rows[1][2]["text"] == "samplecall"
+            assert not rows[1][2]["protected"] and not rows[2][2]["protected"]
             continue
         assert [v["text"] for _, _, v in rows if "text" in v] == ([] if broken else ["samplecall"])
         fix = rows[-1][2]
@@ -224,7 +231,9 @@ def test_control_services():
         and grant["grant_slot"] == 2
         and grant["destination"] == 5
     )
-    assert protected["protected"] and "frame_hex" not in protected and not protected["parties"]
+    assert not protected["protected"]
+    assert (protected["source"], protected["destination"]) == (4, 3)
+    assert bytes.fromhex(protected["frame_hex"])[:10] == bytes([223, 16, 0, 0, 0, 0, 3, 0, 0, 4])
     assert status["status"] == 258 and lip["position_format"] == "dmr-lip"
 
 
@@ -513,7 +522,7 @@ def test_hytera_tier_three_and_multiblock_capacity_activity():
     ]
     assert aloha["variant"] == "Hytera Tier III" and aloha["site"] == 1 and aloha["network"] == 1
     assert adjacent["neighbour"]["channel"] == 9 and adjacent["variant"] == "Hytera Tier III"
-    assert protected["protected"] and "neighbour" not in protected
+    assert not protected["protected"] and protected["neighbour"]["channel"] == 9
     assert "activity" not in first and "activity" not in wrong
     assert [item["destination"] for item in last["activity"]] == list(range(1, 10))
     assert len(last["parties"]) == 9
@@ -686,12 +695,14 @@ def test_late_emb_privacy_after_damaged_fragment(tmp_path, colour, code, step, l
     rng = np.random.default_rng(9)
     bursts = f.dmr_superframe(rng, f.BS_VOICE)
     bursts[1][108] ^= 1
+    bursts[2][116:148] ^= 1  # Leave no complete embedded LC to override PI.
     # Check every LC fragment in B through E. Single-fragment F is Reverse
     # Channel signalling under ETSI TS 102 361-1 V2.6.1 clauses 9.3.2 and 6.
     private = f.by_rows(f.bits_of(colour << 3 | 4 | lcss, 7), f.RESIDUE_16_7, 9)
     bursts[step][108:116], bursts[step][148:156] = private[:8], private[8:]
     rc = f.by_rows(f.bits_of(f.COLOUR << 3 | 4, 7), f.RESIDUE_16_7, 9)
     bursts[5][108:116], bursts[5][148:156] = rc[:8], rc[8:]
+    bursts = [*bursts, *bursts]  # Two matching superframes corroborate the indication.
     idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
     first = [idle, f.dmr_header(f.LC_HEADER, f.BS_DATA), *bursts, idle]
     iq = f.dmr_iq(f.dmr_downlink(rng, first, [idle] * len(first)))
@@ -700,7 +711,7 @@ def test_late_emb_privacy_after_damaged_fragment(tmp_path, colour, code, step, l
     assert len(rows) == 1 and not rows[0][2]["protected"]
     assert len(privacy) == 1
     tx = Transmission(0, len(iq), 0, "dmr")
-    call = Call(tmp_path / "audio.wav", 0, 0.5, slot=1, code=code)
+    call = Call(tmp_path / "audio.wav", 0, len(iq) / 48000, slot=1, code=code)
     (voice, fields), *separate = listen_dmr.voice_calls([call], rows, tx, privacy)
     assert fields["colour"] == 5
     if colour == 5:
@@ -1156,8 +1167,10 @@ def test_hytera_group_call(tmp_path, monkeypatch, privacy_source):
     header = f.dmr_header(f.LC_HEADER, f.BS_DATA, 2)
     bursts = f.dmr_superframe(rng, f.BS_VOICE, 2)
     if privacy_source == "EMB indication":
+        bursts[2][116:148] ^= 1  # Leave no complete embedded LC to override PI.
         pi = f.by_rows(f.bits_of(f.COLOUR << 3 | 4 | 2, 7), f.RESIDUE_16_7, 9)
         bursts[4][108:116], bursts[4][148:156] = pi[:8], pi[8:]
+        bursts = [*bursts, *bursts]
     idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
     first = [idle, header, *bursts, idle]
     if privacy_source == "PI header":
