@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime, timedelta
 from itertools import groupby
 from typing import Any, NamedTuple
@@ -26,6 +27,8 @@ from airsweeper.viewer.refresh.receptions import STEP
 # A busy six-hour period has about 19,000 ordinary items in the mixed fixture.
 _LIMIT = 25_000
 _HOUR = timedelta(hours=1)
+_CHANNELS = 10
+_KINDS = ("call", "message")
 Row = dict[str, Any]
 
 
@@ -39,16 +42,39 @@ class Item(NamedTuple):
 
 
 async def choices(request: Request) -> JSONResponse:
-    """List receivers and the latest capture start, without reading any frames."""
+    """List receivers and suggest two recorded spans for the receiver and band filters."""
+    given, _ = _filter(request.query_params)
     async with _open(request) as conn:
         rows = await (
             await conn.execute(
                 "SELECT radio,max(start) FROM recording GROUP BY radio ORDER BY radio"
             )
         ).fetchall()
+        query = f"""SELECT lower(r.span),upper(r.span) FROM ({receptions.BANDS}) r
+            WHERE r.band && ANY(%(bands)s::int8range[])
+              AND (%(all)s OR r.radio=ANY(%(receivers)s::text[]))
+              AND (%(every)s OR r.uid=ANY(%(recordings)s::uuid[]))
+              AND (%(before)s::timestamptz IS NULL OR lower(r.span)<%(before)s)
+            ORDER BY lower(r.span) DESC,upper(r.span) DESC LIMIT 1"""
+        scope = _scope(given)
+        periods = []
+        before = None
+        for _ in range(2):
+            row = await (await conn.execute(query, scope | {"before": before})).fetchone()
+            if row is None:
+                break
+            start, end = row
+            end = min(end, before) if before else end
+            # Bound long captures and avoid giving both periods the same samples.
+            periods.append({"from": stamp(max(start, end - 6 * _HOUR)), "to": stamp(end)})
+            before = start
     last = max((t for _, t in rows if t), default=None)
     return JSONResponse(
-        {"receivers": [name for name, _ in rows if name], "latest": stamp(last) if last else None}
+        {
+            "receivers": [name for name, _ in rows if name],
+            "latest": stamp(last) if last else None,
+            "periods": periods,
+        }
     )
 
 
@@ -148,6 +174,16 @@ def _band(frequency: Exactly | Range) -> str:
     return f"[{low},{high})"
 
 
+def _scope(given: Filter) -> Row:
+    return {
+        "bands": [_band(f) for f in given.frequencies] or ["(,)"],
+        "all": not given.receivers,
+        "receivers": list(given.receivers),
+        "every": not given.recordings,
+        "recordings": list(given.recordings),
+    }
+
+
 async def _coverage(
     conn: AsyncConnection, given: Filter, channels: list[int]
 ) -> dict[int | None, list[tuple[datetime, datetime]]]:
@@ -161,17 +197,9 @@ async def _coverage(
           AND (%(all)s OR r.radio=ANY(%(receivers)s::text[]))
           AND (%(every)s OR r.uid=ANY(%(recordings)s::uuid[])))
         SELECT hz,lower(t),upper(t) FROM unnest(%(hz)s::bigint[]) hz
-        CROSS JOIN LATERAL unnest((SELECT range_agg(span) FROM recorded WHERE hz IS NULL OR band @> hz)) t""",
-        {
-            "start": given.start,
-            "end": given.end,
-            "bands": [_band(f) for f in given.frequencies] or ["(,)"],
-            "all": not given.receivers,
-            "receivers": list(given.receivers),
-            "every": not given.recordings,
-            "recordings": list(given.recordings),
-            "hz": [None, *channels],
-        },
+        CROSS JOIN LATERAL unnest((SELECT range_agg(span) FROM recorded WHERE hz IS NULL OR band @> hz)) t
+        WHERE hz IS NULL OR hz <@ ANY(%(bands)s::int8range[])""",
+        _scope(given) | {"start": given.start, "end": given.end, "hz": [None, *channels]},
     )
     result = defaultdict(list)
     async for hz, start, end in rows:
@@ -211,14 +239,16 @@ def _gaps(items: list[Item]) -> list[Row]:
     return sorted(gaps, key=lambda g: g["seconds"], reverse=True)[:5]
 
 
-async def _series(conn: AsyncConnection, given: Filter, zone: ZoneInfo, items: list[Item]) -> Row:
+async def _series(
+    conn: AsyncConnection, given: Filter, zone: ZoneInfo, items: list[Item], requested: list[int]
+) -> Row:
     start, end = given.start, given.end
     assert start and end
     by_channel = defaultdict(list)
     for item in items:
         by_channel[item.hz].append(item)
-    busy = sorted(by_channel, key=lambda hz: (-len(by_channel[hz]), hz))[:10]
-    spans = await _coverage(conn, given, busy)
+    busy = sorted(by_channel, key=lambda hz: (-len(by_channel[hz]), hz))[:_CHANNELS]
+    spans = await _coverage(conn, given, sorted(set(busy) | set(requested)))
 
     def cell(a: datetime, b: datetime, rows: list[Item], hz: int | None = None) -> Row:
         covered = sum(
@@ -263,13 +293,49 @@ async def _series(conn: AsyncConnection, given: Filter, zone: ZoneInfo, items: l
         "days": days,
         "channels": [cell(start, end, by_channel[hz], hz) for hz in busy],
         "gaps": _gaps(items),
+        **(
+            {"comparison_channels": [cell(start, end, by_channel[hz], hz) for hz in requested]}
+            if requested
+            else {}
+        ),
     }
+
+
+def _ordinary(given: Filter) -> Filter:
+    # The unqualified chart is for activity we could read. Explicit signal
+    # scopes and detailed Search filters keep their usual matching semantics.
+    if (
+        given.kinds
+        or given.types
+        or given.signal_groups
+        or given.modulations
+        or given.width_hz
+        or given.message_group
+        or given.words
+        or given.exclude_words
+        or given.identities
+        or given.tags
+        or given.exclude_tags
+        or given.has
+        or given.near
+        or given.bbox
+        or given.fields
+    ):
+        return given
+    return replace(given, kinds=(*_KINDS, "frame") if given.routine else _KINDS)
 
 
 async def show(request: Request) -> JSONResponse:
     """One complete period, or a request to narrow it. Ends are exclusive as in Search."""
     given, read = _filter(request.query_params)
     zone = ZoneInfo(request.query_params.get("zone") or "Europe/London")
+    given = _ordinary(given)
+    channels = request.query_params.getlist("channel")
+    if len(channels) > _CHANNELS or any(
+        not (hz.isascii() and hz.isdecimal() and len(hz) <= 15) for hz in channels
+    ):
+        raise Problem("bad_number", f"Give up to {_CHANNELS} channels in whole Hz.")
+    requested = list(dict.fromkeys(map(int, channels)))
     if (
         not given.start
         or not given.end
@@ -290,7 +356,7 @@ async def show(request: Request) -> JSONResponse:
                     "message": f"Too much activity to compare at once. Choose a shorter period or add filters (up to {_LIMIT} items per period).",
                 }
             )
-        series = await _series(conn, given, zone, items)
+        series = await _series(conn, given, zone, items, requested)
     return JSONResponse({"complete": True, **state, "filter": given.json(), "read": read, **series})
 
 
