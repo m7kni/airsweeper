@@ -211,6 +211,9 @@ def _uplink(frame: bytes) -> dict:
         offset += size
     if products:
         data.update(variant="fis-b", products=products)
+        texts = [product["text"] for product in products if product.get("text")]
+        if texts:
+            data["text"] = "\n".join(texts)
     return data
 
 

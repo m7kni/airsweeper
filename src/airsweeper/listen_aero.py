@@ -211,14 +211,15 @@ def _acars(payload: bytes) -> tuple[dict, bool] | None:
     tail = registration.lstrip(".").strip()
     if not re.fullmatch(r"[A-Z0-9-]+", tail):
         return None
-    if not (chr(ack_byte).isprintable() or ack_byte == 0x15):
+    if not (chr(ack_byte).isprintable() or ack_byte in (0x06, 0x15)):
         return None
+    ack = {0x06: "^", 0x15: "NAK"}.get(ack_byte, chr(ack_byte))
     text = "".join("<DEL>" if (byte & 0x7F) == 0x7F else chr(byte & 0x7F) for byte in text_bytes)
     fields = {
         "direction": "uplink",
         "mode": mode,
         "registration": tail,
-        "ack": "NAK" if ack_byte == 0x15 else chr(ack_byte),
+        "ack": ack,
         "label": label,
         "block_id": block_id,
         "more": payload[size - 4] == 0x97,
