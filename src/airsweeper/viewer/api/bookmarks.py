@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -16,6 +17,7 @@ from airsweeper.viewer.api.signal import _named, _sent, _signals
 from airsweeper.viewer.edits import items, store
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.media.signal import Cleared, Where
+from airsweeper.viewer.paging import stamp
 
 
 def _require(ok: bool) -> None:
@@ -96,6 +98,54 @@ async def save(request: Request) -> JSONResponse:
     return JSONResponse({"id": public})
 
 
+async def listed(request: Request) -> JSONResponse:
+    """List saved measurements and comparisons, newest first, without opening their clips."""
+    given = request.query_params
+    names = [name for name, _ in given.multi_items()]
+    if set(names) - {"limit", "after"} or len(names) != len(set(names)):
+        raise Problem("bad_bookmark_page", "Give limit and after at most once.")
+    text = given.get("limit", "50")
+    if not re.fullmatch(r"[0-9]{1,3}", text) or not 1 <= int(text) <= 100:
+        raise Problem("bad_bookmark_page", "List between 1 and 100 bookmarks at a time.")
+    limit = int(text)
+    before, subject = None, None
+    if (after := given.get("after")) is not None:
+        try:
+            moment, split, public = after.partition("_")
+            if not split or len(moment) > 40 or len(public) != 36:
+                raise ValueError
+            before, subject = datetime.fromisoformat(moment), str(UUID(public))
+            if before.tzinfo is None:
+                raise ValueError
+        except ValueError, OverflowError:
+            raise Problem(
+                "bad_bookmark_page", "This place in the bookmark list cannot be read."
+            ) from None
+    async with tables(request.app.state.db.read()) as conn:
+        rows = await (
+            await conn.execute(
+                """SELECT subject,at,value FROM viewer.edit
+                WHERE kind='bookmark' AND source='hand' AND item IS NULL
+                    AND (%s::timestamptz IS NULL OR (at,subject)<(%s,%s))
+                ORDER BY at DESC,subject DESC LIMIT %s""",
+                (before, before, subject, limit + 1),
+            )
+        ).fetchall()
+    entries = [
+        {
+            "id": public,
+            "at": stamp(at),
+            "note": value["note"],
+            "frequencies_hz": [one["frequency"] for one in value["views"]],
+        }
+        for public, at, value in rows[:limit]
+    ]
+    last = entries[-1] if len(rows) > limit else None
+    return JSONResponse(
+        {"bookmarks": entries, "after": f"{last['at']}_{last['id']}" if last else None}
+    )
+
+
 async def _load(request: Request) -> dict[str, Any]:
     async with tables(request.app.state.db.read()) as conn:
         row = await (
@@ -154,6 +204,7 @@ async def metadata(request: Request) -> Response:
 
 
 routes = [
+    Route("/bookmarks", listed),
     Route("/bookmarks", save, methods=["POST"]),
     Route("/bookmarks/{public}", opened),
     Route("/bookmarks/{public}/{side}/clip.sigmf-meta", metadata),

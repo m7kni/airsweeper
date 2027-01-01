@@ -173,6 +173,8 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_role("article")).to_have_count(1)
     expect(page.get_by_role("link", name="Green shed")).to_be_visible()
     page.get_by_role("combobox", name="Show", exact=True).select_option("")
+    # A name outside the first catalogue page is still found by the index search.
+    box.fill("Example launch site")
     page.get_by_role("link", name="Example launch site").click()
     until(page, "document.body.innerText.includes('CC BY-SA 2.0')")
     expect(page.get_by_role("button", name="Name and note")).to_have_count(0)

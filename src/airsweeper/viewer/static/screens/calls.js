@@ -10,6 +10,7 @@ import { button, check, choice, field, fieldErrors } from "../core/parts.js";
 import { playAllButton, playedMarker, readingList } from "../core/player-scan.js";
 import { firstPage, question, resultList } from "../core/results.js";
 import { full } from "../core/time.js";
+import { QUALITY_NOTE } from "../panel/shared/transcript-quality.js";
 import { voiceSettings } from "../panel/shared/voices.js";
 import { band, ticks, times } from "./search.js";
 
@@ -177,11 +178,10 @@ function render(view, ctx) {
   let asking; // stops the request for a page that was not opened yet
   let state = "here"; // "asking" for a page that was not opened yet; "gone" when it was opened
 
-  const problem = h("p", { class: "problem", id: "q-problem", role: "alert", hidden: true });
+  const problem = h("p", { class: "problem live-empty", id: "q-problem", role: "alert" });
   const box = h("input", { id: "q", name: "q", type: "search", value: typed, autocomplete: "off", spellcheck: "false", "aria-describedby": "q-problem", placeholder: "Words that were said, names, IDs" });
   const wrong = (error) => {
     problem.textContent = error.message;
-    problem.hidden = false;
     box.setAttribute("aria-invalid", "true");
   };
 
@@ -203,7 +203,7 @@ function render(view, ctx) {
     const q = one(next, "q");
     const to = (given, tab) => link("calls", { ...change(ctx.address, { item: undefined }), filters: given, tab });
     const href = to(next, nextTab);
-    problem.hidden = true;
+    problem.textContent = "";
     box.removeAttribute("aria-invalid");
     const reply = (async () => firstPage({ ...next, ...callFilters(next) }, signal, nextTab === "calls" ? undefined : conversations()))();
     try {
@@ -315,6 +315,7 @@ function render(view, ctx) {
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search the calls"), box, h("button", { class: "btn main" }, "Search")),
     problem,
     duringCalls(ctx, initial),
+    !each && h("p", { class: "quiet small" }, QUALITY_NOTE),
     h("div", { class: "sbar" },
       check("Include short and silent calls", {
         id: "c-include", checked: one(filters, "call_visibility") === "all",

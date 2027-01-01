@@ -149,6 +149,17 @@ async def index(request: Request) -> JSONResponse:
         )
         one["audio"] = any("audio" in e["files"] for e in examples)
         if not export:
+            thumbnail = next(
+                (
+                    e["files"][role]
+                    for role in ("thumb", "burst", "long", "eye")
+                    for e in examples
+                    if role in e["files"]
+                ),
+                None,
+            )
+            if thumbnail and "examples" in request.app.state.settings.roots:
+                one["thumbnail"] = thumbnail
             for field in ("examples", "methods", "measurements", "warnings", "downloads"):
                 one.pop(field, None)
     headers = {"Content-Disposition": 'attachment; filename="catalogue.json"'} if export else {}

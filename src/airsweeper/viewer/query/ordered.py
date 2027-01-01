@@ -24,7 +24,10 @@ LENGTH = f"""coalesce(c.audio_seconds,CASE WHEN e.kind='call' AND {content.ENCRY
 ORDERS = {
     "oldest": "0::int",
     "frequency": "-e.freq_hz",
+    "frequency_desc": "e.freq_hz",
     "strongest": "coalesce(e.snr_db,'-Infinity'::real)",
+    "weakest": "coalesce(-e.snr_db,'-Infinity'::real)",
+    "relevance": "0::integer",  # Filled in from the compiled positive words.
     "longest": f"coalesce({LENGTH},'-Infinity'::real)",
     "shortest": f"coalesce(-{LENGTH},'-Infinity'::real)",
 }
@@ -86,6 +89,7 @@ async def _batch(
     sql: str,
     params: dict[str, Any],
     sort: str,
+    value: str,
     size: int,
     last: _Candidate | None,
 ) -> list[_Candidate]:
@@ -101,8 +105,12 @@ async def _batch(
         columns, edge = "e.t,e.uid", "%(_t)s,%(_u)s"
         if not oldest:
             # Compare decimal readings like 0.1 as float4 on both sides.
-            cast = "" if sort == "frequency" else "::real"
-            columns, edge = f"{ORDERS[sort]},{columns}", f"%(_v)s{cast},{edge}"
+            cast = {
+                "frequency": "::bigint",
+                "frequency_desc": "::bigint",
+                "relevance": "::int",
+            }.get(sort, "::real")
+            columns, edge = f"{value},{columns}", f"%(_v)s{cast},{edge}"
         inclusive = f" AND ({columns}) {comparison}= ({edge})"
         seek = f" AND ({columns},{_RECORDING}) {comparison} ({edge},%(_r)s)"
     take = size + 1 + int(last is not None)
@@ -153,6 +161,12 @@ async def page(
         source += " LEFT JOIN call c ON c.event_id=e.id"
     select = f"SELECT e.t,e.uid,{_RECORDING},e.id,{value} FROM {source} WHERE {scope} AND e.id<=%(_high)s"
     params = {"_high": match.marker, "_start": given.start, "_end": given.end}
+    if sort == "relevance":
+        combined = " + ".join(f"GREATEST({', '.join(scores)})" for scores in match.ranks.values())
+        value = f"({combined})" if combined else value
+        select = f"""SELECT e.t,e.uid,r.uid,e.id,{value} FROM {source}
+            JOIN recording r ON r.id=e.recording_id WHERE {scope} AND e.id<=%(_high)s"""
+        params |= match.params
 
     async def edge(at: Place) -> _Candidate:
         rows = await _read(
@@ -179,6 +193,7 @@ async def page(
         select += " AND e.t>=%(_start)s"
     if given.end:
         select += " AND e.t<%(_end)s"
+    ids = None
     if not scanning and not match.nothing and clock.left > 0.02:
         ids = await _sparse(conn, match, clock)
         if ids is not None:
@@ -186,6 +201,9 @@ async def page(
                 return Found([], None, FIRST), 0, ""
             select += " AND e.id=ANY(%(_hits)s::bigint[])"
             params["_hits"] = ids
+    # Without a bounded hit list, score a slice at a time, not the whole archive in one query.
+    chunked = sort == "relevance" and ids is None
+    scanning |= chunked
     omitted = await tunings.others(conn, match, "SELECT id FROM eligible")
     accept = f"""WITH eligible AS MATERIALIZED (
         SELECT e.id FROM {table} e JOIN recording r ON r.id=e.recording_id
@@ -211,6 +229,7 @@ async def page(
                     sql,
                     params | {"_high": high, "_low": examined},
                     sort,
+                    value,
                     1 if scanning else batch,
                     last,
                 )
@@ -245,7 +264,7 @@ async def page(
                 if len(found) == limit:
                     break
         done = last == raw[-1] and not scanning and len(raw) < batch
-        scanning = False
+        scanning = chunked
         examined, best = 0, None
     if done:
         return Found(found, None, FIRST), 0, ""

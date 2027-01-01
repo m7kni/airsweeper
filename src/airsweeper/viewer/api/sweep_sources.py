@@ -5,7 +5,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from airsweeper.viewer.api.summary import _open, _rows
-from airsweeper.viewer.api.sweep import _page, _params
+from airsweeper.viewer.api.sweep import _order, _page, _params
 from airsweeper.viewer.errors import Problem
 
 _SOURCES = """SELECT position AS recording,centre_hz,radio,stage,start_t,seconds,
@@ -17,14 +17,30 @@ _SOURCES = """SELECT position AS recording,centre_hz,radio,stage,start_t,seconds
 
 
 async def sources(request: Request) -> JSONResponse:
-    """List registered survey recordings in plan order. Presence was checked at import."""
+    """List registered survey recordings in plan order by default. Presence was checked at import."""
+    # Older callers page by plan position. Opt-in sorting pages by row instead.
+    sql = _SOURCES + " AND position>%(offset)s ORDER BY position LIMIT %(limit)s"
+    if "sort" in request.query_params:
+        order = _order(
+            request,
+            {
+                "recording": "position",
+                "state": "state",
+                "samples": "samples_present",
+                "found": "observations",
+                "radio": "radio",
+                "start": "start_t",
+                "centre": "centre_hz",
+                "seconds": "seconds",
+                "stage": "stage",
+            },
+            "recording",
+            "position",
+        )
+        sql = f"{_SOURCES} ORDER BY {order} LIMIT %(limit)s OFFSET %(offset)s"
     async with _open(request) as conn:
         values = await _params(request, conn)
-        rows = await _rows(
-            conn,
-            _SOURCES + " AND position>%(offset)s ORDER BY position LIMIT %(limit)s",
-            values,
-        )
+        rows = await _rows(conn, sql, values)
     return _page("sources", rows, values)
 
 
