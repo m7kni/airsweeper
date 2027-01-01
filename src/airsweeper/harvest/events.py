@@ -31,6 +31,7 @@ from .calls import Calls
 
 type Event = tuple[str, dict]
 SENSOR = "packet-sensor-rtl433"
+FM_SIGNALLING = "fm-signalling"
 METADATA = frozenset({"wfm", "rds", "dab", "gsm", "umts", "wcdma", "lte", "nr"})
 ANALOGUE = {
     "am",
@@ -937,6 +938,17 @@ def voice(
     yield from rows
 
 
+def _fm_signalling(iq, cut, hz: int) -> Iterator[Event]:
+    """Keep clear checked fields and marked tone sequences, never raw frames."""
+    from airsweeper.listen import calling, tones
+
+    for row in calling.messages(iq, cut, hz):
+        row["decoded"].pop("frame_hex", None)
+        yield "messages", row
+    for row in tones.messages(iq, cut, hz):
+        yield "messages", partial_event(row)
+
+
 def _voice(
     meta: Meta,
     channel: Channel,
@@ -959,8 +971,6 @@ def _voice(
     rate = registered if family == "amateur" else RATE
     if mode == "broadcast-fm":
         raise ValueError("broadcast FM is metadata only")
-    root = folder / "audio"
-    root.mkdir(mode=0o700, exist_ok=True)
     origin = datetime.fromisoformat(meta.start)
     start = origin + timedelta(seconds=channel.times[0].start)
     hz = channel.candidate.centre_hz
@@ -987,6 +997,12 @@ def _voice(
         iq = listen_dmr.resample_iq(channel.iq, up, down)
     else:
         iq = resample_poly(channel.iq, up, down).astype(np.complex64, copy=False)
+    if mode in {"nfm", FM_SIGNALLING}:
+        yield from _fm_signalling(iq, cut, hz)
+    if mode == FM_SIGNALLING:
+        return
+    root = folder / "audio"
+    root.mkdir(mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root) as staging:
         read = partial(listen.decode_channel, cut, hz, iq, mode, work=Path(staging))
         if decoder is not None:

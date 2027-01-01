@@ -385,6 +385,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | Inmarsat-C | None | `inmarsat-c` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Iridium | None | `iridium` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | JS8Call | None | `js8` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
+| Narrow FM calling signals | None | `listen-fm-signalling` | Built-in MDC1200 and single-block FleetSync frame checks; DTMF and five-tone measurement | None | Built in | Checked calling fields and known parties; measured tone sequences without a check; no audio | Synthetic |
 | LJ1200 tracking tower | None | `lj1200` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | LoRa | None | `lora` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Weather satellite picture (LRPT) | None | `lrpt` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |

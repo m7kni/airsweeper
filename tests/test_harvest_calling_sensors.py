@@ -10,7 +10,11 @@ import numpy as np
 import pytest
 
 from airsweeper import cli
+from airsweeper.catalogue import Catalogue
 from airsweeper.detectors.base import Context
+from airsweeper.examine import Examiner
+from airsweeper.sigmf import Reader
+from airsweeper.storage import Folder
 from airsweeper.synth import calling, pulses, srd, tones
 from airsweeper.synth.base import fm
 from airsweeper.synth.scene import write_scene
@@ -101,16 +105,50 @@ def test_tones_stay_measured(tmp_path, mode):
         }[mode]
         audio = tones._five_tone("73519", table, length)
         short = tones._five_tone("7351", table, length)
-    iq = fm(np.r_[np.zeros(RATE // 8), audio, np.zeros(RATE), short] * 2000, RATE)
-    write_scene(tmp_path, "tones", iq, CALL_HZ, RATE)
+    # With a wide high-rate input the bank reads four-second cores. Use a
+    # tone sequence on both sides of the first seam as well as a short control.
+    rate = 2 * RATE
+    start = 3.92
+    iq = fm(
+        np.r_[
+            np.zeros(round(start * rate)), np.repeat(audio, 2), np.zeros(rate), np.repeat(short, 2)
+        ]
+        * 2000,
+        rate,
+    )
+    write_scene(tmp_path, "tones", iq, CALL_HZ, rate)
     kept = tmp_path / "kept"
-    _harvest(kept, tmp_path / "tones.sigmf-meta", f"{CALL_HZ}:15000:listen-nfm")
+    _harvest(kept, tmp_path / "tones.sigmf-meta", f"{CALL_HZ}:30000:listen-nfm")
     [(kind, ok, check, fields, raw)] = [row for row in _messages(kept) if row[0] == mode]
     assert kind == mode and ok is check is raw is None
     assert fields["certainty"] == "measured" and fields["partial_decode"]["reason"] == "no_check"
     assert fields["decoded"]["digits"] == ("7351940" if mode == "dtmf" else "73519")
     assert not {"parties", "measurements", "digits"} & fields.keys()
-    assert fields["sample_offset"] / RATE == pytest.approx(0.125, abs=0.025)
+    assert fields["sample_offset"] / rate == pytest.approx(start, abs=0.025)
+
+
+def test_calling_plan_does_not_add_audio(tmp_path, capsys):
+    capture = tmp_path / "captures"
+    capture.mkdir()
+    rng = np.random.default_rng(21)
+    iq = calling.GENERATORS[0].make(rng, 2)
+    iq += (0.002 * (rng.standard_normal(len(iq)) + 1j * rng.standard_normal(len(iq)))).astype(
+        np.complex64
+    )
+    write_scene(capture, "calls", iq, CALL_HZ, RATE)
+    plan = ["cluster-plan", str(capture), "--reader", "listen-fm-signalling"]
+    assert cli.main(plan) == 0
+    [channel] = json.loads(capsys.readouterr().out)["channels"]
+    assert channel.endswith(":listen-fm-signalling")
+    out = tmp_path / "kept"
+    _harvest(out, capture / "calls.sigmf-meta", channel)
+    assert any(
+        mode == "mdc1200" and ok == 1 and fields["decoded"]["unit"] == 23145
+        for mode, ok, _, fields, _ in _messages(out)
+    )
+    with closing(sqlite3.connect(out / "harvest.db")) as db:
+        assert not db.execute("SELECT 1 FROM calls").fetchone()
+    assert not list(out.glob("audio/*"))
 
 
 @pytest.mark.parametrize(
@@ -128,9 +166,10 @@ def test_sensor_plan_and_harvest(tmp_path, capsys, monkeypatch, model, packet, c
     iq += (0.002 * (rng.standard_normal(len(iq)) + 1j * rng.standard_normal(len(iq)))).astype(
         np.complex64
     )
-    capture = tmp_path / "captures"
-    capture.mkdir()
-    write_scene(capture, "sensor", iq, centre, rate)
+    folder = Folder(tmp_path / "scan")
+    folder.make()
+    capture = folder.recordings
+    meta = write_scene(capture, "sensor", 0.8 * iq, centre, rate)
     source = capture / "sensor.sigmf-meta"
     program = tmp_path / "rtl_433"
     program.write_text(f"#!{sys.executable}\n# No extra reports from the external narrow reader.\n")
@@ -154,15 +193,24 @@ def test_sensor_plan_and_harvest(tmp_path, capsys, monkeypatch, model, packet, c
     plan = ["cluster-plan", str(capture), "--reader", reader]
     status = cli.main(plan)
     preview = capsys.readouterr()
-    assert status == 0, "matching sensor model did not reach its packet reader"
+    assert status == 0, f"matching sensor model did not reach its packet reader: {preview.err}"
     [channel] = json.loads(preview.out)["channels"]
     assert channel.endswith(f":{reader}")
+    assert cli.main(["cluster-plan", str(capture)]) == 0
+    assert channel in json.loads(capsys.readouterr().out)["channels"]
+    with Reader(capture, meta) as recording:
+        analysis = Examiner(recording, serial=True).run()
+    with closing(Catalogue(folder.catalogue)) as db:
+        ident = db.add_recording(meta, (capture / meta.file).stat().st_size)
+        db.store(ident, analysis)
+    assert cli.main(["cluster-plan", str(folder.catalogue), "--reader", reader]) == 0
+    assert capsys.readouterr().out == preview.out
     out = tmp_path / "out"
     _harvest(out, source, channel)
     if packet == "enocean":
         [(protocol, ok, check, fields, _)] = _messages(out)
         assert (protocol, ok, check) == (packet, 1, "ERP1 CRC-8")
-        assert fields["rorg"] == 0xA5
+        assert fields["decoded"]["rorg"] == 0xA5
     else:
         assert not _messages(out)
         with closing(sqlite3.connect(out / "harvest.db")) as db:
@@ -173,7 +221,8 @@ def test_sensor_plan_and_harvest(tmp_path, capsys, monkeypatch, model, packet, c
         assert fields["facts"]["model"] == model and fields["facts"]["temperature_C"] == 21.5
         assert not fields.get("passed") and not fields.get("check")
 
-    reported = "Eurochron-EFTH800" if packet == "eurochron" else "Other"
+    capsys.readouterr()
+    reported = "Eurochron-EFTH800" if packet == "eurochron" else "Intertechno-Remote"
     assert cli.main(plan) == 1
     assert not capsys.readouterr().out
     manual = f"{centre}:{200000 if packet == 'enocean' else 24000}:{reader}"
