@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -20,11 +21,17 @@ from airsweeper import (
 )
 from airsweeper.listen import openvino_job, transcript_queue
 from airsweeper.synth.base import speech
+from airsweeper.viewer import jobs
 from airsweeper.viewer.api import items
+from airsweeper.viewer.refresh import coverage
 from tests.test_dmr_call_time import _input as dmr_input
 from tests.viewer.data import Recording, calls
+from tests.viewer.data.embeddings import allow
 from tests.viewer.data.embeddings import gateway as local_gateway
+from tests.viewer.test_edits import World, world
+from tests.viewer.test_refresh import catch_up, load
 
+__all__ = ["world"]
 pytest_plugins = ["tests.test_listen_search"]
 
 GENERAL = "cohere-transcribe-2"
@@ -214,3 +221,55 @@ def test_local_embedding_endpoint_receives_previously_filtered_text(postgres, tm
             == 0
         )
     assert sorted(received) == sorted(accepted)
+
+
+def test_local_viewer_finds_previously_filtered_passage(world: World, monkeypatch):
+    """Coverage, indexing, ordinary retrieval and live revalidation share local eligibility."""
+    pg = world.pg
+    positioned = "Please hide the position"
+    made = Recording("local-viewer", "EX-synthetic", calls.DAY, calls.CHANNEL)
+    made.heard("pocsag", 1, decoded={"text": "Please move the vehicle"})
+    made.heard("pocsag", 2, decoded={"text": positioned})
+    load(world, made)
+    pg.execute(
+        """INSERT INTO radio.position(event_id,t,geog,format)
+        SELECT e.id,e.t,ST_GeogFromText('POINT EMPTY'),'synthetic' FROM radio.event e
+        JOIN radio.document d ON d.event_id=e.id WHERE d.text=%s""",
+        (positioned,),
+    )
+    catch_up(world)
+    allow(pg)
+    with local_gateway(
+        world.folder, model="example/local:small", dimensions=512, price="0"
+    ) as received:
+        server = json.loads((world.folder / "embedding.json").read_bytes())
+        monkeypatch.setattr(world, "settings", replace(world.settings, embedding=server))
+        monkeypatch.setattr(jobs, "settings", world.settings)
+        client = world.browser()
+        options = {
+            "server": True,
+            "enabled": True,
+            "allowed": ["pocsag"],
+            "daily": 1000,
+            "speech": False,
+        }
+        assert client.post("/api/v1/meaning/settings", json=options).is_success
+        catch_up(world)
+        report = client.get("/api/v1/coverage").json()
+        expected = ["Please move the vehicle", positioned]
+        assert report["preview"]["count"] == 2, "local viewer coverage omitted a positioned passage"
+        assert report["preview"]["tokens"] == sum(map(len, expected)), (
+            "local viewer coverage omitted a positioned passage"
+        )
+        quote = report["preview"]["quote"]
+        assert client.post("/api/v1/meaning/index", json={"quote": quote}).json() == {"indexed": 2}
+        result = client.post("/api/v1/meaning/query", json={"q": "hide", "send": True}).json()
+        assert [one["passage"] for one in result["items"]] == [positioned]
+        assert sorted(received[:2]) == sorted(expected) and received[2:] == ["hide"]
+
+        async def no_summary(conn):
+            return {"summary": False, "loading": False}
+
+        monkeypatch.setattr(coverage, "status", no_summary)
+        live = client.post("/api/v1/meaning/query", json={"q": "hide", "send": False}).json()
+        assert [one["passage"] for one in live["items"]] == [positioned]
