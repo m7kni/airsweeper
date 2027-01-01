@@ -107,12 +107,13 @@ def _field_sql(values: Row, prefix: str, part: dict[str, Any]) -> str:
         tests = []
         for variant in _field_variants(str(part["value"])):
             for outer in ((), ("decoded",), ("facts",)):
-                nest: Any = variant
-                for key in reversed((*outer, *names)):
-                    nest = {key: nest}
-                param = f"{prefix}n{len(values)}"
-                values[param] = json.dumps(nest)
-                tests.append(f"e.fields @> %({param})s::jsonb")
+                for leaf in (variant, [variant]):
+                    nest: Any = leaf
+                    for key in reversed((*outer, *names)):
+                        nest = {key: nest}
+                    param = f"{prefix}n{len(values)}"
+                    values[param] = json.dumps(nest)
+                    tests.append(f"e.fields @> %({param})s::jsonb")
         return f"(NOT {_ENCRYPTED} AND ({' OR '.join(tests)}))"
     edge = float(part["value"])
     param = f"{prefix}e{len(values)}"
@@ -469,14 +470,15 @@ async def packets(request: Request) -> JSONResponse:
                 WHERE x.event_id=e.id AND p.value=%({p_who})s
                 AND (%({p_scheme})s='' OR p.scheme=%({p_scheme})s))"""
             ]
-            for key in ("address", "source", "destination", "talkgroup"):
-                for outer in ((), ("decoded",), ("facts",)):
-                    nest: Any = {key: who}
-                    for level in reversed(outer):
-                        nest = {level: nest}
-                    param = f"i{len(values)}"
-                    values[param] = json.dumps(nest)
-                    tests.append(f"(NOT {_ENCRYPTED} AND e.fields @> %({param})s::jsonb)")
+            if scheme == "":
+                for key in ("address", "source", "destination", "talkgroup"):
+                    for outer in ((), ("decoded",), ("facts",)):
+                        nest: Any = {key: who}
+                        for level in reversed(outer):
+                            nest = {level: nest}
+                        param = f"i{len(values)}"
+                        values[param] = json.dumps(nest)
+                        tests.append(f"(NOT {_ENCRYPTED} AND e.fields @> %({param})s::jsonb)")
             where = f"{where} AND ({' OR '.join(tests)})"
         if minimum is not None:
             param = f"snr{len(values)}"
