@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import re
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
@@ -85,6 +86,32 @@ def clock_change(page: Page, viewer: Viewer) -> None:
         ]
         page.go_back()
         expect(bar).to_have_text(str(len(data["items"])))
+
+
+def edit_folded_range(page: Page, viewer: Viewer) -> None:
+    visit(page, viewer, "#/analysis?from=2025-10-26T00:30Z&to=2025-10-26T01:30Z")
+    first = page.get_by_role("group", name="First", exact=True)
+    start, end = first.get_by_label("From"), first.get_by_label("Before")
+    compare = page.get_by_role("button", name="Compare", exact=True)
+    expect(start).to_have_value("2025-10-26T01:30")
+    expect(end).to_have_value("2025-10-26T01:30")
+    # Untouched fields stand for two different UTC instants in the clock fold.
+    compare.click()
+    expect(page).to_have_url(re.compile(r"independent=true"))
+    expect(page.get_by_role("table", name="First: Hour")).to_be_visible()
+    params = parse_qs(urlsplit(page.url).fragment.split("?")[1])
+    assert params["from"] == ["2025-10-26T00:30Z"] and params["to"] == ["2025-10-26T01:30Z"]
+    end.fill(start.input_value())
+    compare.click()
+    expect(end, "edited equal analysis times must be marked invalid").to_have_attribute(
+        "aria-invalid", "true"
+    )
+    expect(start).to_have_attribute("aria-invalid", "true")
+    expect(end).to_be_focused()
+    end.fill("2025-10-26T01:40")
+    expect(first.locator('[aria-invalid="true"]')).to_have_count(0)
+    compare.click()
+    expect(page).to_have_url(re.compile(r"to=2025-10-26T01%3A40%3A00.000Z"))
 
 
 def gap_targets(page: Page) -> None:
@@ -182,6 +209,7 @@ def check(page: Page, viewer: Viewer) -> None:
     begin(page, viewer, single=False)
     original = page.url
     clock_change(page, viewer)
+    edit_folded_range(page, viewer)
     page.goto(original)
     expect(page.locator("a.activity")).to_have_count(8)
     page.get_by_label("From", exact=True).first.fill("2026-06-05T18:45")
