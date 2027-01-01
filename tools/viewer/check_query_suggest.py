@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import Locator, Page, Request, expect
 
@@ -111,8 +111,8 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     page.on("request", fields_request)
     box = page.get_by_role("combobox", name="Search the calls", exact=True)
     expect(box, "Calls search has no query combobox").to_be_visible()
-    edit(box, "id:EX-TG7", "junk type:dmr")
     identity = "dmr-group::EX-TG7"
+    edit(box, f"id:{identity}", "junk type:dmr")
     choose(f"id:{identity} · EX-TG7")
     query = f"id:{identity} type:dmr"
     expect(box).to_have_value(query)
@@ -121,7 +121,7 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     assert found["filter"]["identities"] == [{"id": identity}]
     assert found["filter"]["types"] == ["dmr"]
     assert found["items"]
-    expect(box).to_have_value(query)
+    expect(page).to_have_url(viewer.url + "#/calls?" + urlencode({"q": query}))
 
     page.go_back()
     expect(box).to_have_value("")
@@ -132,6 +132,7 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     expect(box).to_have_attribute("aria-expanded", "false")
     found = submit("/api/v1/calls/conversations", "lantern")
     assert found["filter"]["words"] == [{"text": "lantern"}]
+    expect(page).to_have_url(viewer.url + "#/calls?q=lantern")
 
     # Keep the document, as a normal navigation does. The two inputs share the schema request.
     page.goto(viewer.url + "#/messages")
