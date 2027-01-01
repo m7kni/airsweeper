@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from airsweeper import cli, listen_devices, listen_readers, telemetry
-from airsweeper.harvest import decode
+from airsweeper.harvest import decode, readers
 from airsweeper.packet_protocols import PacketProtocol, registration
 from airsweeper.viewer import fields
 from airsweeper.viewer.api import devices
@@ -36,6 +36,29 @@ def test_ax25_registration_matches_existing_entry_points(capsys):
     assert telemetry._decoder(mode, telemetry._DECODERS) == mode
     assert pilot.named_fields[mode] == fields.NAMED[mode]
     assert mode in pilot.ax25_modes and mode in devices._AX25 and mode in devices._PACKET_TYPES
+
+
+def test_clear_broadcast_registration(capsys):
+    expected = {
+        "ble-adv": ("ble", 4_000_000, "pdu_type"),
+        "ieee802154": ("802154", 4_000_000, "mac.source_pan"),
+        "dect": ("dect", 4_608_000, "physical_mac_capabilities"),
+        "ermes": ("ermes", 50_000, "country_code"),
+    }
+    assert cli.main(["listen", "modes"]) == 0
+    words = capsys.readouterr().out.split()
+    assert all(words.count(mode) == 1 for mode in expected), (
+        "Clear broadcast modes missing from listen"
+    )
+    for mode, (family, rate, field) in expected.items():
+        name = f"packet-{mode}"
+        assert listen_devices.DEVICES[mode] == (family, rate)
+        assert decode.reader_minimum_rate(name, rate) == rate
+        assert readers.BY_TYPE[mode] == (name,)
+        assert decode.reader_version(name) == listen_readers.reader(mode).VERSION
+        assert telemetry._decoder(mode, telemetry._DECODERS) == mode
+        assert field in fields.NAMED[mode] and field in fields.KNOWN
+        assert mode in devices._PACKET_TYPES
 
 
 def test_discovery_advertises_only_available_declarations():
