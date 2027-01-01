@@ -1189,9 +1189,10 @@ def test_memory_stays_steady(exports: Exports, start: Callable, format_: str) ->
     # The item in the last place, so that the check has to look at all the others.
     pg.execute("UPDATE radio.event SET encrypted=true WHERE freq_hz=200000 AND sample_start=1")
     began = time.monotonic()
-    assert exports.client.head(found["file"]).status_code == 410
-    refused = time.monotonic() - began
-    print(f"the check takes {allowed:.1f} s to allow the file and {refused:.1f} s to refuse it")
+    reply = exports.client.get(found["file"])
+    assert reply.status_code == 200, reply.text
+    redacted = time.monotonic() - began
+    print(f"the check takes {allowed:.1f} s to allow the file and {redacted:.1f} s to redact a row")
     path = exports.folder / f"{made['id']}.{format_}"
     with path.open(newline="") as file:
         if format_ == "csv":
@@ -1199,4 +1200,5 @@ def test_memory_stays_steady(exports: Exports, start: Callable, format_: str) ->
         else:
             lines = file.readlines()
             assert len(lines) == many + 3
-            assert json.loads(lines[-2])["fields"]["n"] == 1
+            last = json.loads(lines[-2])
+            assert last["encrypted"] and "n" not in last["fields"]

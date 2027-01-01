@@ -8,8 +8,8 @@ item, no stored place and no row number of the database. Audio and samples are l
 services that check who may have them, never bytes.
 
 An item can turn out to be encrypted after its row was written. So a third file, with one byte for
-each place of the list, says which rows were written without content. A download starts only if no
-other item of the list is encrypted now. It does not matter which items have gone meanwhile.
+each place of the list, says which rows were written without content or have since been redacted.
+Before a download, the viewer redacts only the rows that changed. Items that have gone do not stop it.
 
 A job reads the rows in batches. JSON is written as it is read. The columns of a CSV file are only
 known at the end, so its rows wait in a file beside it and are written in a second pass. The sizes
@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 import stat
+import tempfile
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -426,6 +427,22 @@ def _row(
     return _clean(found, _stored(row, prefixes)) | {"links": _links(row, base)}
 
 
+def _redacted(row: dict[str, Any]) -> dict[str, Any]:
+    """Remove one newly protected row from an already-written export row."""
+    found = dict(row)
+    fields = found.get("fields")
+    found["fields"] = _fields(fields, True)
+    if partial := content.partial_decode(fields, ()):
+        found["fields"]["partial_decode"] = partial
+    if isinstance(signal := found.get("signal"), dict):
+        found["signal"] = signal | {"detail": _fields(signal.get("detail"), True, ("detail",))}
+    found["corrections"] = {}
+    links = dict(found.get("links") or {})
+    links.update(audio=None, clips=None)
+    found = content.without(found) | {"encrypted": True, "links": links}
+    return found
+
+
 # ---- CSV
 
 
@@ -517,7 +534,7 @@ def path(settings: Settings, number: UUID, format_: str) -> Path:
 
 
 def withheld(settings: Settings, number: UUID) -> Path:
-    """The file with a byte for each place of the list: 1 if the row was written without content."""
+    """One byte per row: 1 if content was withheld when written or redacted before download."""
     return folder(settings) / f"{number}.withheld"
 
 
@@ -873,6 +890,217 @@ async def show(conn: AsyncConnection, number: UUID) -> dict[str, Any]:
     }
 
 
+_CSV_CLEAR = frozenset(
+    """key state moved_to time seconds kind type type_title family frame_type freq_hz bandwidth_hz
+    snr_db level_db checked encrypted sample_start tags favourite note links.item links.spectrum
+    links.receptions""".split()  # noqa: SIM905 - easier to read
+)
+
+
+def _column_parts(name: str) -> tuple[str, ...]:
+    """Read a flattened field name, including its escaped dots and backslashes."""
+    parts, part, escaped = [], [], False
+    for char in name:
+        if escaped:
+            part.append(char)
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == ".":
+            parts.append("".join(part))
+            part = []
+        else:
+            part.append(char)
+    if escaped:
+        part.append("\\")
+    parts.append("".join(part))
+    return tuple(parts)
+
+
+def _csv_clear(name: str) -> bool:
+    if name in _CSV_CLEAR:
+        return True
+    if name.startswith("fields."):
+        path = _column_parts(name[7:])
+        if path[:1] == ("partial_decode",):
+            return len(path) == 2 and path[1] in {"reason", "corrected", "fields"}
+        return content.shows(path, None)
+    if name.startswith("signal.detail."):
+        return False
+    return name.startswith(
+        (
+            "identities",
+            "call.",
+            "conversation.",
+            "signal.",
+            "recording.",
+            "decoder.",
+        )
+    )
+
+
+def _rewrite_json(source, target, changed: set[int]) -> set[int]:
+    seen = set()
+    for line in source:
+        if not line.startswith(b'{"key":'):
+            target.write(line)
+            continue
+        place = len(seen) + 1
+        seen.add(place)
+        if place not in changed:
+            target.write(line)
+            continue
+        row = _redacted(json.loads(line.rstrip(bytes((13, 10, 44)))))
+        ending = b"," if line.rstrip(bytes((13, 10))).endswith(b",") else b""
+        ending += b"\n" if line.endswith(b"\n") else b""
+        target.write(_json(row).encode() + ending)
+    return seen
+
+
+def _csv_records(source):
+    """Read raw CSV rows without losing their original quoting or embedded newlines."""
+    raw = bytearray()
+    quoted = False
+    for line in source:
+        raw.extend(line)
+        # Escaped quotes come in pairs, so only the parity can change at a row edge.
+        if line.count(b'"') % 2:
+            quoted = not quoted
+        if not quoted:
+            text = raw.decode()
+            cells = next(csv.reader([text], quoting=csv.QUOTE_STRINGS))
+            yield bytes(raw), cells
+            raw.clear()
+    if raw:
+        raise Problem("file_changed", "The file of this export was changed.")
+
+
+def _csv_row(cells: list[str | None]) -> bytes:
+    text = io.StringIO(newline="")
+    csv.writer(text, quoting=csv.QUOTE_STRINGS, lineterminator="\r\n").writerow(cells)
+    return text.getvalue().encode()
+
+
+def _rewrite_csv(source, target, changed: set[int]) -> set[int]:
+    records = _csv_records(source)
+    raw, header = next(records)
+    target.write(raw)
+    seen = set()
+    for place, (raw, cells) in enumerate(records, 1):
+        seen.add(place)
+        if place not in changed:
+            target.write(raw)
+            continue
+        cells = [
+            cell if _csv_clear(name) else None for name, cell in zip(header, cells, strict=True)
+        ]
+        cells[header.index("encrypted")] = "true"
+        target.write(_csv_row(cells))
+    return seen
+
+
+def _pad_csv(source, target, expected: int) -> None:
+    """Pad a JSON list cell, whose decoded value ignores trailing whitespace."""
+    records = _csv_records(source)
+    raw, header = next(records)
+    target.write(raw)
+    tags = header.index("tags")
+    previous = None
+    for record in records:
+        if previous is not None:
+            target.write(previous[0])
+        previous = record
+    if previous is None:
+        raise Problem("file_changed", "The file of this export was changed.")
+    _, cells = previous
+    padding = expected - target.tell() - len(_csv_row(cells))
+    if padding < 0:
+        raise Problem("file_changed", "The file of this export was changed.")
+    cells[tags] += " " * padding
+    target.write(_csv_row(cells))
+
+
+def _redact(
+    settings: Settings, number: UUID, format_: str, changed: set[int], expected: int
+) -> None:
+    """Redact changed rows in place without changing the file's recorded size."""
+    here = folder(settings)
+    target = path(settings, number, format_)
+    notes_path = withheld(settings, number)
+    lock_path = here / f"{number}.redact"
+    with os.fdopen(
+        os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b"
+    ) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        notes = bytearray(notes_path.read_bytes())
+        changed = {place for place in changed if 0 < place <= len(notes) and not notes[place - 1]}
+        if not changed:
+            return
+        info = target.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size != expected:
+            raise Problem("file_changed", "The file of this export was changed.")
+        fd, raw_name = tempfile.mkstemp(prefix=f"{number}.", dir=here)
+        raw = Path(raw_name)
+        final = None
+        try:
+            source_fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+            if format_ == "json":
+                with os.fdopen(source_fd, "rb") as source, os.fdopen(fd, "wb") as output:
+                    seen = _rewrite_json(source, output, changed)
+                    output.flush()
+                    os.fsync(output.fileno())
+            else:
+                with os.fdopen(source_fd, "rb") as source, os.fdopen(fd, "wb") as output:
+                    seen = _rewrite_csv(source, output, changed)
+                    output.flush()
+                    os.fsync(output.fileno())
+            if not changed <= seen:
+                raise Problem(
+                    "list_changed", "The fixed list of this export is not whole any more."
+                )
+            padding = expected - raw.stat().st_size
+            if padding < 0:
+                raise Problem("file_changed", "The file of this export was changed.")
+            if format_ == "json":
+                with raw.open("r+b") as output:
+                    output.seek(0, os.SEEK_END)
+                    end = output.tell()
+                    newline = False
+                    if end:
+                        output.seek(-1, os.SEEK_END)
+                        newline = output.read(1) == b"\n"
+                    if newline:
+                        output.seek(-1, os.SEEK_END)
+                        output.truncate()
+                    output.write(b" " * padding)
+                    if newline:
+                        output.write(b"\n")
+                    output.flush()
+                    os.fsync(output.fileno())
+                if raw.stat().st_size != expected:
+                    raise Problem("file_changed", "The file of this export was changed.")
+                os.replace(raw, target)
+            elif padding:
+                fd, final_name = tempfile.mkstemp(prefix=f"{number}.", dir=here)
+                final = Path(final_name)
+                with raw.open("rb") as source, os.fdopen(fd, "wb") as output:
+                    _pad_csv(source, output, expected)
+                    output.flush()
+                    os.fsync(output.fileno())
+                if final.stat().st_size != expected:
+                    raise Problem("file_changed", "The file of this export was changed.")
+                os.replace(final, target)
+            else:
+                os.replace(raw, target)
+            for place in changed:
+                notes[place - 1] = 1
+            _put(notes_path, 0, bytes(notes))
+        finally:
+            raw.unlink(missing_ok=True)
+            if final is not None:
+                final.unlink(missing_ok=True)
+
+
 async def ready(conn: AsyncConnection, settings: Settings, number: UUID) -> dict[str, Any]:
     """show() for a file that may be sent now, or the reason why not."""
     found = await show(conn, number)
@@ -889,25 +1117,22 @@ async def ready(conn: AsyncConnection, settings: Settings, number: UUID) -> dict
     if size != found["bytes"] or len(without) != found["items"]:
         raise Problem("file_changed", "The file of this export was changed.", 409)
     await conn.execute("SET LOCAL jit=off")
-    now = await (
-        await conn.execute(
-            f"""{_HERE} SELECT EXISTS(SELECT FROM here h
-            CROSS JOIN LATERAL (SELECT * FROM event WHERE id=h.id OFFSET 0) e
-            LEFT JOIN call c ON c.event_id=e.id
-            WHERE {content.ENCRYPTED}
-                AND get_byte(%(without)s::bytea,h.place::int-1)=0)""",
-            {
-                "selection": row["spec"]["selection"],
-                "after": 0,
-                "most": MOST_ITEMS,
-                "without": without,
-            },
-        )
-    ).fetchone()
-    assert now
-    if now[0]:
-        message = "An item in this file has turned out to be encrypted since it was written, so the file is not given out. Export the items again. The new file leaves out what that item says."
-        raise Problem("now_encrypted", message, 410)
+    now = await conn.execute(
+        f"""{_HERE} SELECT h.place FROM here h
+        CROSS JOIN LATERAL (SELECT * FROM event WHERE id=h.id OFFSET 0) e
+        LEFT JOIN call c ON c.event_id=e.id
+        WHERE {content.ENCRYPTED}
+            AND get_byte(%(without)s::bytea,h.place::int-1)=0""",
+        {
+            "selection": row["spec"]["selection"],
+            "after": 0,
+            "most": MOST_ITEMS,
+            "without": without,
+        },
+    )
+    changed = {place for (place,) in await now.fetchall()}
+    if changed:
+        await _disk(_redact, settings, number, found["format"], changed, found["bytes"])
     return found
 
 
@@ -931,7 +1156,7 @@ async def _trim(conn: AsyncConnection, here: Path, budget: int) -> None:
 
     def remove() -> None:
         for (number,) in expired:
-            for suffix in (*FORMATS, "withheld", "rows"):
+            for suffix in (*FORMATS, "withheld", "rows", "redact"):
                 (here / f"{number}.{suffix}").unlink(missing_ok=True)
 
     if expired:

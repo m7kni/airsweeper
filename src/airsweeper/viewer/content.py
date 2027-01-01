@@ -53,7 +53,7 @@ FIELDS = frozenset(
     service service_options opcode function sap extended_sap packet_format blocks sequence priority
     emergency
     encrypted protected cipher_type algorithm key_id encryption_mode air_interface_encryption
-    payload_state payload_skipped
+    privacy_evidence access_restricted access_label payload_state payload_skipped
     check passed checked certainty crc corrected_bits corrected_words phase_corrected_bits
     phase_corrected_words address_corrected payload_checked payload_crc_present
     modulation symbol_rate deviation_hz occupied_hz line_hz sync layout frame_bits repeat_seconds
