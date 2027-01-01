@@ -323,7 +323,18 @@ def test_unclassified_release_inputs_are_shared():
 @pytest.mark.parametrize(
     ("dependency", "affected"),
     [
-        pytest.param("detectors/lora.py", {"lora", "widechirp"}, id="widechirp"),
+        pytest.param(
+            "detectors/lora.py",
+            {
+                "lora",
+                "widechirp",
+                "packet-lora",
+                "packet-lorawan",
+                "packet-meshtastic",
+                "packet-meshcore",
+            },
+            id="widechirp",
+        ),
         pytest.param(
             "listen_sgb.py", {"beacon-406-sgb", "packet-beacon-406-sgb"}, id="beacon-helper"
         ),
@@ -341,7 +352,14 @@ def test_unclassified_release_inputs_are_shared():
         ),
         pytest.param(
             "listen_aprs.py",
-            {"listen-aprs", "packet-ax25", "listen-dstar", "listen-dstar-data"},
+            {
+                "listen-aprs",
+                "packet-ax25",
+                "listen-dstar",
+                "listen-dstar-data",
+                "packet-lora",
+                "packet-meshcore",
+            },
             id="clear-aprs",
         ),
         pytest.param("detectors/amateur.py", {"listen-sstv"}, id="clear-sstv"),
@@ -360,6 +378,10 @@ def test_reader_input_families(monkeypatch, dependency, affected):
         "packet-uat",
         "packet-vdl2",
         "vdl2",
+        "packet-lora",
+        "packet-meshcore",
+        "packet-meshtastic",
+        "packet-lorawan",
         "packet-ax25",
         "listen-aprs",
         "listen-dstar",
