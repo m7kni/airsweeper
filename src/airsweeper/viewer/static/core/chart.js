@@ -14,13 +14,13 @@ function round(max) {
   return [1, 2, 4, 5, 10].map((n) => n * step).find((n) => n >= max);
 }
 
-function numbers(columns, rows) {
+function numbers(columns, rows, tools) {
   const cell = (v) => {
     if (typeof v === "string") return h("td", {}, v);
     const { value, href } = read(v);
     return h("td", { class: "num" }, href ? h("a", { href }, words(value)) : words(value));
   };
-  return h("details", { class: "tbl" }, h("summary", {}, "Show as a table"),
+  return h("details", { class: "tbl" }, h("summary", {}, "Show as a table"), tools,
     h("div", { class: "scroll" },
       h("table", {}, h("thead", {}, h("tr", {}, columns.map((c) => h("th", { scope: "col" }, c)))),
         h("tbody", {}, rows.map(([name, ...values]) => h("tr", {}, h("th", { scope: "row" }, name), values.map(cell)))))));
@@ -51,14 +51,14 @@ export function columns({ label, rows, series = ["Items"], unit = "items", x = "
   ], numbers([x, ...series], rows.map((r) => [r.label, ...r.values])));
 }
 
-/** Bars that lie flat, for a ranking. rows: [{label, value}]. */
-export function bars({ label, rows, unit = "items", x = "Name" }) {
+/** Bars for a ranking. rows: [{label, value}]. Optional tableTools appear inside the table disclosure. */
+export function bars({ label, rows, unit = "items", x = "Name", tableTools }) {
   const top = Math.max(1, ...rows.map((r) => read(r.value).value ?? 0));
   return figure(label, "", h("div", { class: "bars" }, rows.map((r) => {
     const { value, href } = read(r.value);
     return spot("bar", { href }, `${r.label}: ${words(value, unit)}`, h("span", { class: "bl" }, r.label),
       h("span", { class: "bt" }, h("i", { style: { width: percent(value ?? 0, top) } })), h("span", { class: "bv" }, words(value)));
-  })), numbers([x, unit], rows.map((r) => [r.label, r.value])));
+  })), numbers([x, unit], rows.map((r) => [r.label, r.value]), tableTools));
 }
 
 /** Squares by row and column. rows: [{label, values}], with one value for each of columns. */
