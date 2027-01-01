@@ -2,7 +2,8 @@
 
 from datetime import UTC, datetime, timedelta
 
-from airsweeper import telemetry_replay
+from airsweeper import listen_meters, telemetry_replay
+from airsweeper.synth.srd import mbus_format_b
 from airsweeper.viewer import position_backfill
 from tests.viewer import data
 from tests.viewer.test_edits import World, world
@@ -226,27 +227,79 @@ def test_replay_assigns_ramses_measurement_to_address_zero(world: World) -> None
     ).fetchall() == [("13a579", 50, "%")]
 
 
-def test_replay_accepts_a_decoded_default_key_row(world: World) -> None:
-    recording = _recording("multi-party-default-key")
-    first = {"scheme": "ramses2", "value": "13a579", "role": "address-0"}
-    # Model a historical envelope on a synthetic clear frame. Replay still
-    # parses and checks the raw bytes before retaining the reading.
+def test_replay_consumes_verified_default_key_meter_facts(world: World) -> None:
+    raw = bytes(
+        mbus_format_b(
+            list(bytes.fromhex("44 7452 00000001 01 07 7b 01 00 00 05 3412 7856 02130300"))
+        )
+    )
+    parsed = listen_meters.parse_frame(raw)
+    assert parsed and parsed["security_mode"] == 5
+    recording = _recording("multi-party-default-key-meter")
+    device = {"scheme": "wmbus", "value": "EX-Default-Meter", "role": "device"}
+    # This is the verified stored result of the published/default-key decoder.
+    # The older raw parser still sees only the secured envelope.
     recording.heard(
-        "ramses2",
+        "wmbus",
         1,
         decoded={
-            "frame_hex": _ramses_frame().hex(),
+            "frame_hex": raw.hex(),
             "security_mode": 5,
             "key_source": "default",
+            "complete": True,
+            "payload_checked": True,
+            "certainty": "decoded",
+            "manufacturer_code": "TST",
+            "medium_name": "water",
+            "measurements": [{"name": "volume_1", "value": 0.003, "unit": "m³"}],
         },
-        parties=[first],
+        parties=[device],
     )
+    load(world, recording)
+    # Simulate an old search copy whose typed reading was not loaded.
+    world.pg.execute("DELETE FROM radio.measurement")
+    recording_id = world.pg.execute("SELECT id FROM radio.recording").fetchone()[0]
+
+    assert telemetry_replay.replay(
+        world.pg,
+        protocol="wmbus",
+        recording_id=recording_id,
+        start=START,
+        stop=START + timedelta(seconds=10),
+        limit=10,
+        apply=True,
+    ) == {"selected_frames": 1, "changed_frames": 1, "new_measurements": 1}
+    assert world.pg.execute(
+        """SELECT p.value,m.value,m.unit FROM radio.measurement m
+        JOIN radio.party p ON p.id=m.party_id"""
+    ).fetchall() == [("EX-Default-Meter", 0.003, "m³")]
+    facts = world.pg.execute("SELECT fields->'clear_telemetry_replay' FROM radio.event").fetchone()[
+        0
+    ]
+    assert facts["key_source"] == "default" and facts["security_mode"] == 5
+
+
+def test_replay_ramses_address_zero_boundaries(world: World) -> None:
+    recording = _recording("multi-party-ramses-boundaries")
+    parties = (
+        {"scheme": "ramses2", "value": "fffffe", "role": "address-0"},
+        {"scheme": "example", "value": "13a579", "role": "address-0"},
+        {"scheme": "ramses2", "value": "EX-Invalid", "role": "address-0"},
+    )
+    for second, party in enumerate(parties, 1):
+        recording.heard(
+            "ramses2", second, decoded={"frame_hex": _ramses_frame().hex()}, parties=[party]
+        )
 
     assert _replay(world, recording, "ramses2") == {
-        "selected_frames": 1,
-        "changed_frames": 1,
-        "new_measurements": 1,
+        "selected_frames": 3,
+        "changed_frames": 3,
+        "new_measurements": 3,
     }
+    assert world.pg.execute(
+        """SELECT p.value FROM radio.measurement m
+        LEFT JOIN radio.party p ON p.id=m.party_id ORDER BY m.t"""
+    ).fetchall() == [(None,), (None,), (None,)]
 
 
 def test_replay_supports_wize_ld1200(world: World) -> None:
