@@ -189,6 +189,31 @@ def _telemetry(page: Page, viewer: Viewer) -> None:
     expect(_chart(page, "C")).to_have_count(0)
 
 
+def _remove_channel_chips(page: Page, viewer: Viewer, *, keyboard: bool = False) -> None:
+    filters = {"name": "voltage", "unit": "V", "from": "2026-03-05T00:00:00Z"}
+    chips = page.get_by_role("group", name="Filters in use")
+    actions = ("Protocol: si443x", "Channel: 432.125 MHz")
+    for label in reversed(actions) if keyboard else actions:
+        _open(page, viewer, "devices", tab="telemetry", protocol="si443x",
+              freq_hz=str(devices.TELEMETRY_HZ), **filters)  # fmt: skip
+        chart = page.get_by_role("figure", name="voltage (V)", exact=True)
+        expect(chart).to_be_visible()
+        button = chips.get_by_role("button", name=f"Remove the filter {label}", exact=True)
+        with page.expect_response(lambda response: "/api/v1/devices?" in response.url) as changed:
+            if keyboard:
+                viewer.tab_to(page, button)
+                page.keyboard.press("Enter")
+            else:
+                button.click()
+        reply = changed.value
+        assert reply.ok, f"Removing {label} left an invalid telemetry channel"
+        assert parse_qs(urlsplit(reply.url).query) == {"tab": ["telemetry"], **{
+            key: [value] for key, value in filters.items()
+        }}  # fmt: skip
+        expect(page.get_by_role("link", name=re.compile("Example telemetry"))).to_be_visible()
+        expect(chart).to_have_count(0)
+
+
 def check(page: Page, viewer: Viewer) -> None:
     _prepare(viewer)
     _tyres(page, viewer)
@@ -358,10 +383,14 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(rows.get_by_role("row", name=re.compile("EX A.*No check"))).to_have_count(1)
     _history(page, viewer)
     _telemetry(page, viewer)
+    _remove_channel_chips(page, viewer)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
     _prepare(viewer)
+    with TemporaryDirectory() as folder:
+        devices.fill(viewer.pg, Path(folder), devices.telemetry())
+    _remove_channel_chips(page, viewer, keyboard=True)
     _open(page, viewer, "devices", tab="sensors")
     card = page.get_by_role("link", name=SPARSE, exact=True)
     expect(card).to_be_visible()
