@@ -525,7 +525,7 @@ MODE_NOTES = {
     "mains-energy": Detail(
         "myenergi mains energy link",
         "Built-in FSK framing and CRC-16",
-        "Checked RF frames and documented voltage, frequency and short Eddi identity; no CT layout inferred",
+        "Checked RF frames, unmasked Eddi/Zappi/Harvi/Libbi readings, serial parties and frame bytes",
         SYNTH,
     ),
     "dvbt2-l1": Detail(
@@ -629,8 +629,14 @@ MODE_NOTES = {
     ),
     "wmbus": Detail(
         "Wireless M-Bus meters",
-        "Built-in link checks and clear meter records; protected data withheld",
-        "Checked link and supported meter fields",
+        "Built-in link checks; clear ELL unwrapped, Diehl PRIOS LFSR and published default AES keys decoded with provenance, standard VIFEs, manufacturer blocks and compact pairing; unknown-key data withheld",
+        "Checked link, decoded readings, parties, records and frame bytes",
+        SYNTH,
+    ),
+    "wize-ld1200": Detail(
+        "Wize LD1200",
+        "Built-in demodulation and format checks where available; clear `data` and `data-prio` (`key_id == 0`) also decode on `mbus-n-b`",
+        "Private packet fields, clear L7 bytes, parties and frame bytes",
         SYNTH,
     ),
     "lj1200": Detail(

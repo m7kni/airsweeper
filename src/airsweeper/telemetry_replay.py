@@ -136,10 +136,14 @@ def _facts(protocol, raw, stored=None):
             if protocol == "wize-ld1200"
             else listen_meters.parse_frame(raw, mode=protocol)
         )
-        if not parsed or parsed.get("protected") or parsed.get("encrypted"):
+        if not parsed:
             return None
         from_stored = False
-        if parsed.get("security_mode") and not _default_key(parsed):
+        if (
+            parsed.get("protected")
+            or parsed.get("encrypted")
+            or (parsed.get("security_mode") and not _default_key(parsed))
+        ):
             # Older readers retain only the checked secured envelope. Use the
             # verified stored decoder output, never an unknown-key guess.
             stored_data = _stored_default_data(stored, parsed, raw)
@@ -151,11 +155,15 @@ def _facts(protocol, raw, stored=None):
             data = parsed
         if "frame_hex" not in data and not from_stored:
             return None
-        if protocol != "wize-ld1200" and (
-            (data.get("security_mode") and not _default_key(data))
-            or (
-                data.get("ci") not in (0x72, 0x73, 0x78, 0x79, 0x7A, 0x7B)
-                and not data.get("obfuscation")
+        if (
+            protocol != "wize-ld1200"
+            and not from_stored
+            and (
+                (data.get("security_mode") and not _default_key(data))
+                or (
+                    data.get("ci") not in (0x72, 0x73, 0x78, 0x79, 0x7A, 0x7B)
+                    and not data.get("obfuscation")
+                )
             )
         ):
             return None
