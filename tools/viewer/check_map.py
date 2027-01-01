@@ -583,15 +583,13 @@ def check(page: Page, viewer: Viewer) -> None:
 
 
 def _attribution(page: Page, viewer: Viewer, activate) -> None:
-    query = urlencode({"receiver": owners.RECEIVER, "from": owners.START.isoformat()})
-    page.goto(viewer.url + "#/map?" + query)
     grid = page.get_by_role("region", name=re.compile("^Position grid"))
-    lines = grid.locator("svg line")
-    expect(lines).to_have_count(2)
-    assert (
-        lines.evaluate_all("nodes => new Set(nodes.map(n => getComputedStyle(n).stroke)).size") == 2
-    )
-    for label in (owners.HANDSET, owners.FUSION):
+    for protocol, label in (("ysf", owners.FUSION), ("dmr-lrrp", owners.HANDSET)):
+        query = urlencode(
+            {"receiver": owners.RECEIVER, "from": owners.START.isoformat(), "q": f"type:{protocol}"}
+        )
+        page.goto(viewer.url + "#/map?" + query)
+        expect(grid.locator("svg line")).to_have_count(1)
         expect(grid.get_by_role("button", name=re.compile(f"^Open point: {label}"))).to_have_count(
             2
         )

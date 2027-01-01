@@ -3,12 +3,15 @@
 import json
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime
 
 import numpy as np
 import pytest
 
 from airsweeper import cli
-from airsweeper.listen.fusion import frames
+from airsweeper.listen.fusion import frames, read
+from airsweeper.listen.recordings import Cut
+from airsweeper.listen_metadata import normalise
 from airsweeper.synth.fusion import channel, frame
 from airsweeper.synth.scene import write_scene
 
@@ -61,6 +64,27 @@ def test_fusion(tmp_path):
             assert db.execute(
                 "select count(*) from messages where protocol='ysf' and raw is not null"
             ).fetchone() == (9,)
+
+
+def test_fusion_position_sender_checks_frame_order_and_radio_id(tmp_path):
+    gps = bytes.fromhex("01 22 62 00 00 30 31 30 52 55 30 78 5b 35 00 00 00 00 03")
+    gps_frames = [frame(6, gps[:10]), frame(7, gps[10:] + bytes([sum(gps) % 256]))]
+    header = frame(0, NAMES, kind=0)
+    radio = frame(5, b"     X1234")
+    iq = channel(
+        header, frame(0, b" " * 10), frame(1, b"EX-SOURCE "),
+        *(frame(i, b" " * 10) for i in range(2, 5)), radio, *gps_frames,
+        header, radio, *gps_frames,  # the header is not part of this numbered run
+        header, frame(5, b"     X1234", damage=True), *gps_frames,
+    )  # fmt: skip
+    cut = Cut(tmp_path / "invented.iq", datetime(2025, 1, 1, tzinfo=UTC), 48000,
+              440000000, 48000, "cf32_le", 1, 0, None, ())  # fmt: skip
+    fixes = read(iq, cut, cut.centre).positions
+    assert [normalise(fix, "ysf", "positions").get("parties") for fix in fixes] == [
+        [{"scheme": "callsign", "role": "sender", "value": "EX-SOURCE"}],
+        [{"scheme": "ysf-radio", "role": "sender", "value": "X1234"}],
+        None,
+    ]
 
 
 def test_channel_checks():

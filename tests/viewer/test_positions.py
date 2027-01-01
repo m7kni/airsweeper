@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, patch
 from psycopg import AsyncConnection
 from starlette.testclient import TestClient
 
-from airsweeper.viewer import content
+from airsweeper.viewer import content, position_backfill
 from airsweeper.viewer.query import Filter, match, walk
 from tests.viewer.data import position_attribution as owners
 from tests.viewer.data import positions as made
@@ -206,6 +206,52 @@ def test_position_attribution_and_lrrp_telemetry(world: World) -> None:
     assert earlier["station"] and earlier["station"]["value"] == owners.FUSION
     assert earlier["station"]["scheme"] == "callsign"
     assert later["station"] == earlier["station"] and later["previous"] == _pair(earlier)
+
+
+def test_lrrp_backfill_dry_run_range_and_idempotence(world: World, capsys) -> None:
+    rec = owners.recording()
+    owners.lrrp(rec, 30, [owners.DMR, owners.IP, {**owners.DMR, "value": "EX-Other-Radio"}])
+    owners.lrrp(rec, 40, [owners.IP, owners.DMR], protected=True)
+    load(world, rec)
+    pg = world.pg
+    first, second, ambiguous, protected = [
+        event
+        for (event,) in pg.execute(
+            "SELECT event_id FROM radio.position WHERE format='dmr-lrrp' ORDER BY t"
+        )
+    ]
+    pg.execute(
+        "UPDATE radio.position SET party_id=NULL WHERE event_id=ANY(%s)",
+        ([first, second, protected],),
+    )
+    path = world.folder / "backfill.dsn"
+    path.write_text(pg.info.dsn)
+    path.chmod(0o600)
+
+    def bounds(first: int, stop: int) -> list[str]:
+        return ["--dsn-file", str(path), "--first-event", str(first), "--stop-event", str(stop)]
+
+    args = bounds(second, second + 1)
+    client = world.browser()
+
+    def station_links():
+        return [p["station"] for p in _get(client, "positions", q="type:dmr-lrrp")["points"]]
+
+    assert position_backfill.main(args) == 0
+    assert capsys.readouterr().out.endswith("Would update 1 LRRP positions.\n")
+    assert station_links() == [None, None, None]
+    assert position_backfill.main([*args, "--apply"]) == 0
+    assert capsys.readouterr().out.endswith("Updated 1 LRRP positions.\n")
+    ambiguous_station, station, earlier_station = station_links()
+    assert station["value"] == owners.HANDSET and ambiguous_station is earlier_station is None
+    assert pg.execute(
+        "SELECT party_id FROM radio.position WHERE event_id=%s", (protected,)
+    ).fetchone() == (None,)
+    assert position_backfill.main([*args, "--apply"]) == 0
+    assert capsys.readouterr().out.endswith("Updated 0 LRRP positions.\n")
+    all_ids = (first, second, ambiguous, protected)
+    assert position_backfill.main(bounds(min(all_ids), max(all_ids) + 1)) == 0
+    assert capsys.readouterr().out.endswith("Would update 1 LRRP positions.\n")
 
 
 def test_position_downloads(world: World) -> None:

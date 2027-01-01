@@ -248,6 +248,7 @@ SCHEMAS = {
         station=nullable(obj(**_IDENTITY)),
         previous=nullable(ref("ItemRef")),
         gap=B,
+        optional={"vertical_speed_ms": N, "altitude_accuracy_m": N | {"minimum": 0}},
     ),
 }
 
