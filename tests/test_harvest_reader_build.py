@@ -84,6 +84,7 @@ def test_reader_input_selection(tmp_path, monkeypatch, capsys):
         ("config.py", None),
         ("telemetry.py", None),
         ("listen_sgb.py", {"beacon-406-sgb", "packet-beacon-406-sgb"}),
+        pytest.param("listen_acars_apps.py", {"packet-acars", "packet-vdl2"}, id="acars-app-input"),
         pytest.param("data/packets/cc-76800.toml", {"packet-cc-76800", "srd"}, id="cc76-rule"),
         pytest.param("data/packets/e9ca.toml", {"packet-e9ca", "srd"}, id="e9ca-rule"),
         pytest.param("data/packets/fhss-23000.toml", {"packet-fhss-23000", "srd"}, id="hop-rule"),
@@ -291,7 +292,12 @@ def test_reader_input_imports():
             seen.add(module)
             if module in leaves:
                 continue
-            for imported in imports(f"airsweeper.{module}", sources[module], False):
+            # Readers use diagnostics inside an existing job. As in the bench
+            # import walk, the command-entry branches that initialise whole
+            # reader registries are not part of a per-reader call graph.
+            for imported in imports(
+                f"airsweeper.{module}", sources[module], module == "diagnostics"
+            ):
                 if not imported.startswith("airsweeper."):
                     continue
                 child = imported.removeprefix("airsweeper.")
@@ -317,7 +323,18 @@ def test_unclassified_release_inputs_are_shared():
 @pytest.mark.parametrize(
     ("dependency", "affected"),
     [
-        pytest.param("detectors/lora.py", {"lora", "widechirp"}, id="widechirp"),
+        pytest.param(
+            "detectors/lora.py",
+            {
+                "lora",
+                "widechirp",
+                "packet-lora",
+                "packet-lorawan",
+                "packet-meshtastic",
+                "packet-meshcore",
+            },
+            id="widechirp",
+        ),
         pytest.param(
             "listen_sgb.py", {"beacon-406-sgb", "packet-beacon-406-sgb"}, id="beacon-helper"
         ),
@@ -327,6 +344,7 @@ def test_unclassified_release_inputs_are_shared():
             id="beacon-fec",
         ),
         ("detectors/aviation.py", {"packet-acars", "packet-uat", "packet-vdl2", "vdl2"}),
+        pytest.param("listen_acars.py", {"packet-acars", "packet-vdl2"}, id="embedded-acars-input"),
         pytest.param(
             "detectors/hdlc.py",
             {"packet-vdl2", "listen-aprs", "packet-ax25", "listen-dstar", "listen-dstar-data"},
@@ -334,7 +352,14 @@ def test_unclassified_release_inputs_are_shared():
         ),
         pytest.param(
             "listen_aprs.py",
-            {"listen-aprs", "packet-ax25", "listen-dstar", "listen-dstar-data"},
+            {
+                "listen-aprs",
+                "packet-ax25",
+                "listen-dstar",
+                "listen-dstar-data",
+                "packet-lora",
+                "packet-meshcore",
+            },
             id="clear-aprs",
         ),
         pytest.param("detectors/amateur.py", {"listen-sstv"}, id="clear-sstv"),
@@ -353,6 +378,10 @@ def test_reader_input_families(monkeypatch, dependency, affected):
         "packet-uat",
         "packet-vdl2",
         "vdl2",
+        "packet-lora",
+        "packet-meshcore",
+        "packet-meshtastic",
+        "packet-lorawan",
         "packet-ax25",
         "listen-aprs",
         "listen-dstar",

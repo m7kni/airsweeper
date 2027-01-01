@@ -15,6 +15,8 @@ from airsweeper.listen.recordings import Cut
 from airsweeper.listen.sync import receive
 from airsweeper.listen_store import POSITION_CHECKS
 
+VERSION = 3
+
 
 def _header(raw: bytes) -> dict:
     fields: dict = {
@@ -215,7 +217,7 @@ def read(iq: IQ, cut: Cut, hz: int) -> Batch:
             "frequency_hz": hz,
             "sample_offset": cut.first + round(sample * cut.rate / RATE),
             "decoder": "dstar",
-            "decoder_version": "2",
+            "decoder_version": str(VERSION),
         }
         position_format = "dstar-nmea" if fields["type"] == "nmea" else "dstar-dprs"
         if "latitude" in fields and position_format in POSITION_CHECKS:

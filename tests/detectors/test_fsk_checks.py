@@ -1,14 +1,19 @@
 """Synthetic checked packets through sweep, listen and packet discovery."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from scipy import signal
 
 from airsweeper import listen_devices, listen_fields
-from airsweeper.model import Certainty, overlap_s
+from airsweeper.detectors.srd import SplitShortRange
+from airsweeper.examine import Examiner
+from airsweeper.model import Candidate, Certainty, Evidence, Finding, Span, overlap_s
+from airsweeper.sigmf import Reader
 from airsweeper.synth import generators
 from airsweeper.synth.fsk_checks import RATE, packet
-from airsweeper.synth.scene import Placement
+from airsweeper.synth.scene import Placement, write_scene
 from tests.harness import analyse, assert_named, evidence, one
 
 CASES = [
@@ -61,17 +66,19 @@ def test_channel(mode, baud, size, sync, check, rate):
     assert not list(listen_devices.packets(x[: round(0.054 * rate)], rate, mode))
 
 
-# The first two decoded candidates miss some of the bursts. The last is joined from both tones.
+@pytest.mark.parametrize("focused", [False, True], ids=["full", "focused"])
 @pytest.mark.parametrize(
-    ("mode", "rate", "seed", "missed"),
+    ("mode", "rate", "seed"),
     [
-        ("fsk-24100", 2_000_000, 200, True),
-        ("fsk-9600-crc8", 2_400_000, 143, True),
-        ("fsk-9600-crc8", 2_400_000, 201, False),
+        ("fsk-24100", 2_000_000, 200),
+        ("fsk-9600-crc8", 2_400_000, 143),
+        ("fsk-9600-crc8", 2_400_000, 201),
     ],
 )
-def test_overlapping_tone_lobes_belong_to_the_checked_signal(mode, rate, seed, missed):
-    hit, rows = one(mode, 15, rate_hz=rate, seed=seed)
+def test_tone_lobes_belong_to_the_checked_signal(mode, rate, seed, focused):
+    # In the first two scenes the survey sees the whole channel on only some bursts.
+    detectors = [mode] if mode == "fsk-24100" else ["srd-split", "fsk-checks"]
+    hit, rows = one(mode, 15, rate_hz=rate, seed=seed, detectors=detectors if focused else None)
     assert hit and hit.named.type == mode and hit.named.certainty == Certainty.DECODED
     owner = hit.candidate
     nearby = [
@@ -79,13 +86,61 @@ def test_overlapping_tone_lobes_belong_to_the_checked_signal(mode, rate, seed, m
         for row in rows
         if row.named.type is None and owner.low_hz <= row.candidate.centre_hz <= owner.high_hz
     ]
-    together = [row for row in nearby if overlap_s(owner.spans, row.candidate.spans)]
-    separate = [row for row in nearby if not overlap_s(owner.spans, row.candidate.spans)]
-    assert bool(separate) == missed and not any(row.inside for row in separate)
-    assert together and all(row.inside for row in together), "overlapping tone listed separately"
+    assert nearby and all(row.inside for row in nearby), "unaccounted FSK tone lobes"
 
 
-def test_independent_signal_inside_a_checked_burst():
+@pytest.mark.parametrize("focused", [False, True], ids=["full", "focused"])
+def test_same_checked_fsk_packet_is_not_listed_twice(focused):
+    mode = "fsk-9600-crc8"
+    hit, rows = one(mode, 15, seed=143, detectors=["srd-split", "fsk-checks"] if focused else None)
+    assert hit and hit.named.type == mode and hit.named.certainty == Certainty.DECODED
+    assert [r for r in rows if r.named.type == mode and not r.inside] == [hit], (
+        "same checked FSK packet listed twice"
+    )
+    assert not any(f.evidence and f.evidence.content for r in rows for f in r.findings)
+
+
+@pytest.mark.parametrize(
+    ("onset", "word", "independent", "hidden"),
+    [
+        (0.12, "01", False, {1}),
+        (0.16, "01", False, set()),  # a repeat with the same word
+        (0.12, "02", False, set()),  # a different frame
+        (0.12, "01", True, set()),  # independent checked evidence on the same patch
+    ],
+)
+def test_paired_fsk_neighbours_keep_distinct_proof(tmp_path, onset, word, independent, hidden):
+    recovered = Candidate(0, -40_000, 40_000, 0, 17, -30, 0.2, (Span(0.1, 0.2),), "detector")
+    survey = replace(recovered, id=1, spans=(Span(0.11, 0.19),), origin="burst")
+    paired = Evidence("fsk-9600-crc8", Certainty.DECODED)
+    findings = {0: [Finding("srd-split", 1, paired)], 1: [Finding("fsk-checks", 1, paired)]}
+    if independent:
+        findings[1].append(Finding("dmr-short-lc", 1, Evidence("dmr-short-lc", Certainty.DECODED)))
+    meta = write_scene(tmp_path, "scene", np.zeros(1000, np.complex64), 0, RATE)
+    with Reader(tmp_path, meta) as reader:
+        examiner = Examiner(reader, only=[])
+        checks = {0: (0.12, ("01",)), 1: (onset, (word,))}
+        assert examiner._paired_duplicates([recovered, survey], findings, checks, set()) == hidden
+
+
+@pytest.mark.parametrize("coincident", [False, True], ids=["separate", "shared"])
+def test_whole_candidate_must_cover_the_shared_burst(coincident):
+    early, shared, late = Span(0.1, 0.12), Span(0.3, 0.34), Span(0.5, 0.52)
+    left = Candidate(0, -40_000, -20_000, -30_000, 15, -30, 0.06, (early, shared))
+    right = Candidate(1, 20_000, 40_000, 30_000, 15, -30, 0.06, (shared, late))
+    wide_spans = (shared,) if coincident else (early, late)
+    wide = Candidate(2, -40_000, 40_000, 0, 15, -30, 0.04, wide_spans)
+    joined = list(SplitShortRange._joined((left, right, wide)))
+    if coincident:
+        assert not joined
+    else:
+        assert [(c.low_hz, c.high_hz) for c, _, _ in joined] == [(-40_000, 40_000)], (
+            "whole candidate vetoed a pair without covering its shared burst"
+        )
+
+
+@pytest.mark.parametrize("focused", [False, True], ids=["full", "focused"])
+def test_independent_signal_inside_a_checked_burst(focused):
     waves = generators()
     rows = analyse(
         [
@@ -96,7 +151,7 @@ def test_independent_signal_inside_a_checked_burst():
         1,
         seed=200,
         rate_hz=2_000_000,
-        detectors=["fsk-24100", "dmr-short-lc"],
+        detectors=["fsk-24100", "dmr-short-lc"] if focused else None,
     )
     owner = next(row.candidate for row in rows if row.named.type == "fsk-24100")
     other = next(row for row in rows if row.named.type == "dmr-short-lc")

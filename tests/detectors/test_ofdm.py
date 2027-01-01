@@ -58,6 +58,39 @@ def test_named_at_20_db(type_id: str, seed: int) -> None:
     assert observed.named.type == type_id
 
 
+@pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.parametrize("rate", [2_400_000, 3_200_000])
+@pytest.mark.parametrize("type_id", ["dab", "ofdm"])
+def test_wide_signal_edges_belong_to_the_named_signal(type_id: str, rate: int, seed: int) -> None:
+    signal = Placement(generators()[type_id], CENTRE, 15)
+    found = analyse([signal], CENTRE, 0.5, seed, rate, OWN)
+    visible = [o for o in found if not o.inside]
+    assert [o.named.type for o in visible] == [type_id], "wide signal left separate edge strips"
+    assert visible[0].named.certainty == Certainty.MEASURED
+    assert visible[0].candidate.centre_hz == pytest.approx(CENTRE, abs=10_000)
+
+
+@pytest.mark.parametrize(("type_id", "half_hz"), [("dab", 768_000), ("ofdm", 500_000)])
+@pytest.mark.parametrize(("offset_hz", "snr_db"), [(-45_000, 21), (12_000, 28)])
+def test_wide_signal_edges_leave_a_narrow_neighbour(
+    type_id: str, half_hz: int, offset_hz: int, snr_db: int
+) -> None:
+    # A nearby carrier can raise the smoothed spectrum past the OFDM edge.
+    neighbour = CENTRE + (half_hz + offset_hz if offset_hz > 0 else offset_hz - half_hz)
+    scene = [
+        Placement(generators()[type_id], CENTRE, 15),
+        Placement(narrow("carrier"), neighbour, snr_db),
+    ]
+    found = analyse(scene, CENTRE, 1.35, detectors=[*OWN, "carrier"])
+    visible = [o for o in found if not o.inside]
+    assert sorted(o.named.type or "unknown" for o in visible) == sorted([type_id, "carrier"]), (
+        "wide signal must absorb edge strips but keep the narrow neighbour"
+    )
+    (carrier,) = [o for o in visible if o.named.type == "carrier"]
+    assert carrier.named.certainty == Certainty.MEASURED
+    assert carrier.candidate.centre_hz == pytest.approx(neighbour, abs=2_000)
+
+
 def test_dab_facts_follow_the_standard() -> None:
     found = evidence(assert_named("dab", Certainty.MEASURED, detectors=OWN), "dab")
     assert found is not None

@@ -23,18 +23,20 @@ The choice applies to this set of items, even after the calls are grouped again.
 
 ## Compare two periods
 
-In **Analysis**, set the dates and times in the zone shown above the form. **Evening** sets the start date’s range to 18:00 until midnight. Use the same times with different receivers to compare their coverage. To compare adjacent bands, enter ranges in MHz such as `150..151` and `151..152`. Only the second includes 151 MHz. Choose **Compare**.
+In **Analysis**, open **Compare periods**. The viewer suggests recent recorded spans in the selected bands and receivers. You can change the dates and times in the zone shown above the form. **Evening** sets the start date’s range to 18:00 until midnight. Use the same times with different receivers to compare their coverage. To compare adjacent bands, enter ranges in MHz such as `150..151` and `151..152`. Only the second includes 151 MHz. Choose **Compare**.
+
+The channel table lines up transmission rates for the busiest channels in either period. Choose a column heading to sort the table, or **Download comparison CSV** to save the totals and channel rows. The delta subtracts Period 1 from Period 2. Percentage change has no value if either period lacks coverage or if Period 1 has a zero rate.
 
 Open a bar to see its receptions in [Search](search.md). Each row counts a shared transmission once, even if the preferred copy falls outside the row. If copies straddle an hour boundary, both hours count the transmission but the period total counts it once. When clocks go back, the two hours have separate rows and links.
 
 A zero means the viewer found no matching items during recorded time. **Not recorded** means it found neither coverage nor items. For a band, rates use time recorded in any part of it. For a channel, they use time recorded on that frequency. A gap measures elapsed time between matching calls, not proof that the channel was silent. Open it to inspect the calls on either side.
 
-Choose shorter periods or add search filters if there is too much activity. The viewer asks you to narrow the comparison rather than charting only the first page.
+An unfiltered comparison counts calls and messages. To compare unknown signals, enter `kind:signal` in **Search both periods**. If a search filter is invalid, correct it in the form and choose **Compare** again. If there is too much matching activity, choose shorter periods or narrow the search. The viewer does not chart a partial count.
 
 ## Find an unusual evening
 
-In **Analysis**, open **Unusual evenings** and choose a date. The viewer compares 18:00 to midnight with the same weekday in the previous four weeks. It ranks the largest rises in transmissions per covered hour. It divides the total earlier transmissions by the total earlier coverage, so a short recording carries less weight. It leaves out frames.
+In **Analysis**, open **Unusual evenings** and choose a date and local times. The default is 18:00 to midnight. An end time earlier than the start falls on the next day. The viewer compares the same local times on the same weekday in the previous four weeks. It ranks rises and drops in transmissions per covered hour, excluding frames and unknown signals. It divides the total earlier transmissions by the total earlier coverage, so a short recording carries less weight.
 
-Each channel needs coverage on the chosen evening and at least an hour across two or more earlier evenings. For an identity, every channel it used in the comparison must qualify. Time recorded on several of those channels at once counts once. **New identities in this comparison** means absent from those earlier evenings, not necessarily from the rest of the archive.
+Each channel needs coverage in the chosen window and at least an hour across two or more earlier windows. If the clocks go forward and no time elapses in one of those windows, it counts as no coverage, not as silence. For an identity, every channel it used in the comparison must qualify. Time recorded on several of those channels at once counts once. The viewer shows the saved owner name where available. **New identities in this comparison** means absent from those earlier evenings, not necessarily from the rest of the archive.
 
 Choose a count under a date to open the receptions behind it, including copies. Choose an identity to see its wider history. If imports or copy checks are still running, choose **Compare** again when they finish. An earlier recording that arrives late can change the ranking.

@@ -2,6 +2,7 @@
 
 import os
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -65,6 +66,30 @@ def check(page: Page, viewer: Viewer) -> None:
     catch_up(viewer)
     page.get_by_role("link", name="Search coverage", exact=True).click()
     expect(page.get_by_role("table", name="Exact and fuzzy search")).to_be_visible()
+    hours = page.get_by_role("table", name="Searchable text by recording hour")
+    expect(hours).to_be_visible()
+    date = page.get_by_label("Recording date (UTC)")
+    original_day = date.input_value()
+    date.fill("2020-01-01")
+    page.get_by_role("button", name="Show hours").click()
+    expect(
+        page.get_by_role("status").filter(has_text="No messages or calls counted")
+    ).to_be_visible()
+    expect(hours).to_have_count(0)
+    date.fill(original_day)
+    page.get_by_role("button", name="Show hours").click()
+    first_hour = hours.get_by_role("link").first
+    expect(first_hour).to_be_visible()
+    label = first_hour.inner_text()
+    first_hour.click()
+    settled(page)
+    window = parse_qs(page.url.split("?")[1])
+    assert window["kind"] == ["message", "call"]
+    assert window["from"] == [label[:16].replace(" ", "T") + ":00Z"]
+    assert datetime.fromisoformat(window["to"][0]) - datetime.fromisoformat(
+        window["from"][0]
+    ) == timedelta(hours=1)
+    page.go_back()
     batch = page.get_by_role("button", name="Send batch for indexing")
     expect(batch).to_be_disabled()
     expect(page.get_by_text("names, addresses and health details", exact=False)).to_be_visible()
@@ -97,6 +122,8 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_text("$0.00000013 spent", exact=False)).to_be_visible()
     batch.click()
     expect(page.get_by_text("Next batch: 0", exact=False)).to_be_visible()
+    expect(page.get_by_text("1 matched vectors · 1 orphaned", exact=False)).to_be_visible()
+    expect(page.get_by_text("may be stale", exact=False)).to_be_visible()
     page.get_by_role("link", name="Back to search").click()
     expect(page.get_by_text(TEXT, exact=True)).to_be_visible()
     page.get_by_text(TEXT, exact=True).click()
@@ -187,6 +214,9 @@ def check(page: Page, viewer: Viewer) -> None:
     page.get_by_role("link", name="Coverage and settings").click()
     page.get_by_role("button", name="Turn off meaning search").click()
     expect(page.get_by_role("heading", name="Search by meaning is off")).to_be_visible()
+    expect(
+        page.get_by_text("Eligible passages are waiting for vectors.", exact=False)
+    ).to_be_visible()
     assert sent() == [("Query",), ("Message",)]
 
 

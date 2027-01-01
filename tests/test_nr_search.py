@@ -56,7 +56,7 @@ def test_search_ssb(tmp_path, capsys, starts, damaged):
             "dmrs_type_a_position": 2,
             "coreset_zero": 0,
             "search_space_zero": 0,
-            "sib1": "unsupported control region",
+            "sib1": "no checked SIB1",
         }
 
 

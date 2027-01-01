@@ -16,12 +16,13 @@ import { called, groupPlayer, play, playable } from "../trunked/play.js";
 
 const TABS = [["overview", "Overview"], ["channels", "Channels"], ["groups", "Talkgroups"],
   ["pairs", "Who talks to whom"], ["handsets", "Handsets"], ["affiliations", "Affiliations"],
-  ["frames", "Frames"], ["timeline", "Timeline"], ["scanner", "Scanner wall"]];
-const SYSTEMS = ["DMR", "NXDN", "TETRA", "MPT 1327", "P25", "EDACS", "SmartNet"];
+  ["sites", "Sites & Neighbours"], ["frames", "Frames"], ["timeline", "Timeline"], ["scanner", "Scanner wall"]];
+const SYSTEMS = ["DMR", "dPMR", "NXDN", "TETRA", "MPT 1327", "P25", "EDACS", "SmartNet"];
 const RADIOS = new Set(["dmr-radio", "nxdn-radio", "nxdn48-radio", "nxdn96-radio", "idas-radio",
-  "tetra-ssi", "tetra-tsi", "mpt-radio", "p25-radio", "edacs-radio", "smartnet-radio"]);
+  "tetra-ssi", "tetra-tsi", "mpt-radio", "p25-radio", "edacs-radio", "smartnet-radio", "dpmr-radio"]);
 const ADVANCED = [["network", "Network"], ["site", "Site"], ["opcode", "Opcode"],
-  ["service", "Service"], ["colour", "Colour code"], ["protection", "Protection"], ["freq", "Channel (Hz)"]];
+  ["service", "Service"], ["colour", "Colour code"], ["manufacturer", "Manufacturer"], ["grant", "Grant"],
+  ["protection", "Protection"], ["freq", "Channel (Hz)"]];
 const LABELS = new Map([...ADVANCED, ["system", "System"], ["slot", "Slot"], ["group", "Talkgroup"],
   ["radio", "Radio"], ["sender", "From radio"], ["recipient", "To radio or group"], ["from", "From"],
   ["to", "Before"], ["frame", "Frame type"], ["kind", "Kind"], ["talkgroup", "Talkgroup"], ["activity", "Activity"]]);
@@ -101,7 +102,8 @@ function controls(filters, apply, signal) {
       choices,
       h("details", { open: advanced }, h("summary", {}, "Signalling filters"),
         h("div", { class: "controls" }, ADVANCED.map(([name, title]) => input(name, title,
-          name === "protection" ? [["", "Any"], ["true", "Protected"], ["false", "Not marked protected"]] : undefined))))));
+          name === "protection" ? [["", "Any"], ["true", "Protected"], ["false", "Not marked protected"]]
+            : name === "grant" ? [["", "Any"], ["true", "Grant"], ["false", "Not a grant"]] : undefined))))));
 }
 
 function overview(data, href) {
@@ -154,6 +156,57 @@ function affiliations(rows, href, who) {
   return [h("p", { class: "quiet" }, "Latest observed group activity per unit in this selection, not confirmed membership."),
     table({ label: "Observed affiliations", rows, columns: [col("Unit", (x) => who(x.unit)),
       col("Talkgroup", (x) => anchor(called(x.talkgroup), href("groups", { group: x.talkgroup.id }), { cls: "" })), heard[1]] })];
+}
+
+function siteCards(sites, ctx, marker) {
+  const yesNo = (value) => value == null ? null : value ? "Yes" : "No";
+  const channelLink = (hz, system) => anchor(mhz(hz), link("trunked", { tab: "channels", filters: {
+    from: ctx.address.filters.from, to: ctx.address.filters.to, freq: hz, system, marker,
+  } }), { cls: "" });
+  const channels = (list, system) => list.length ? list.flatMap((hz, i) => [i > 0 && ", ", channelLink(hz, system)]) : null;
+  return h("ul", { class: "cards" }, sites.map((site) => {
+    const title = site.site != null ? `Site ${site.site}` : site.location_area != null ? `Location area ${site.location_area}` : "Site not identified";
+    const neighbours = site.neighbours.map((n) => {
+      const parts = [n.network != null && `Network ${n.network}`, n.mcc != null && n.mnc != null && `MCC/MNC ${n.mcc}/${n.mnc}`,
+        n.location_area != null && `Location area ${n.location_area}`, n.channel != null && `Channel ${n.channel}`,
+        n.carrier != null && `Carrier ${n.carrier}`, n.rest_slot != null && `Rest slot ${n.rest_slot}`].filter(Boolean);
+      return h("li", {}, `Site ${n.site}`, parts.length ? ` · ${parts.join(" · ")}` : null,
+        n.frequency_hz != null && [" · ", channelLink(n.frequency_hz, site.system)]);
+    });
+    return h("li", { class: "card" }, h("h2", {}, `${site.system} · ${title}`),
+      facts([["Variant", site.variant], ["Model", site.model], ["Network", site.network], ["System code", site.system_code],
+        ["Colour code", site.colour], ["MCC / MNC", site.mcc != null && site.mnc != null ? `${site.mcc} / ${site.mnc}` : null],
+        ["Main carrier number", site.main_carrier], ["Control channels", channels(site.control_hz, site.system)],
+        ["Observed rest channels", channels(site.rest_hz, site.system)], ["Rest slot", site.rest_slot],
+        ["Heard on", channels(site.observed_hz, site.system)], ["Registration required", yesNo(site.registration_required)],
+        ["Registration advertised", yesNo(site.registration)], ["Access restricted", yesNo(site.access_restricted)],
+        ["Air interface encryption advertised", yesNo(site.air_interface_encryption)],
+        ["Access codes", site.access_codes?.join(", ")], ["Last seen", full(site.last_seen)]].filter(([, v]) => v != null && v !== "")),
+      h("h3", {}, "Reported neighbours"), neighbours.length ? h("ul", {}, neighbours) : h("p", { class: "quiet" }, "None reported in this section."),
+      h("div", { class: "acts", role: "group", "aria-label": "Source broadcasts" }, site.frames.map((frame) =>
+        anchor(frame.type, link("workbench", { filters: { recording: frame.recording, key: frame.key } }), { cls: "btn small" }))));
+  }));
+}
+
+function topology(ctx, filters) {
+  let after;
+  let marker = ctx.range.marker;
+  const part = region(ctx, {
+    label,
+    load: (signal) => get("/trunked/sites", { ...filters, ...ctx.range, marker, after }, signal),
+    show(page) {
+      marker = page.marker;
+      ctx.freeze(marker);
+      return [h("p", { class: "quiet" }, "Checked broadcasts in this section, not current network state. Channel and slot numbers are not frequencies."),
+        page.sites.length ? siteCards(page.sites, ctx, marker) : message("empty", { title: "No site broadcasts found", text: page.after ? "Search further for older broadcasts." : "Try another date range or remove a filter." }),
+        page.after && note(`Searched back to ${full(page.searched_back_to)}. `, button("Older broadcasts", () => {
+          after = page.after;
+          part.reload();
+        }, { cls: "small" })),
+        after && button("Back to latest broadcasts", () => { after = undefined; part.reload(); }, { cls: "small" })];
+    },
+  });
+  return part;
 }
 
 const RANKINGS = { channels, groups, pairs, handsets, affiliations };
@@ -401,7 +454,9 @@ function render(view, source) {
     if (url !== location.hash) ctx.go(url);
   };
   const timeline = (selected === "groups" && one(filters, "group")) || (selected === "handsets" && one(filters, "radio"));
-  const chosen = ["frames", "timeline", "scanner"].includes(selected) || timeline ? activity(view, ctx, selected, href, filters) : ranking(ctx, selected, href, filters);
+  const chosen = selected === "sites" ? topology(ctx, filters)
+    : ["frames", "timeline", "scanner"].includes(selected) || timeline ? activity(view, ctx, selected, href, filters)
+      : ranking(ctx, selected, href, filters);
   const title = selected === "groups" ? "Talkgroup timeline" : "Handset timeline";
   view.append(...ctx.head("Follow a system, channel, talkgroup or radio down to the individual frames."),
     nav, h("div", { class: "trunked" }, controls(filters, apply, ctx.signal), timeline && h("h2", {}, title), chosen.node));

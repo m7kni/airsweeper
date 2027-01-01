@@ -14,10 +14,20 @@ that a reader can extract content. A recording or weak signal can fail to decode
 
 The **Default image** column describes the build recipe for Linux amd64 and arm64. The default build
 includes the 23-program decoder bundle alongside audio-only FFmpeg, Python and the MeshCore and ACARS
-application helpers. Its bundled rtl_433 replaces Debian's program. All 23 bundle entries were checked
-in a local arm64 build as its normal user, with no network or mounts. That does not establish
-publication, amd64 results or reception for every mode. Run `airsweeper decoder-programs` inside
-an image to check the registered programs it finds and the versions it knows.
+application helpers. Its bundled `rtl_433` replaces Debian's program.
+
+CI passed all 23 invented-sample checks on Linux amd64 and arm64 as the image's normal user, with
+no network access or host mounts. All 23 checks also passed on the public arm64 digest of a
+signed `:main` build.
+
+A maintainer compared the signed amd64 image with the existing worker on 559 saved samples across
+75 readers, offline and read-only. Without extra decoders, 555 samples matched. The four differences
+were short Yaesu System Fusion samples: the image does not include `dsd-neo`. All 559 matched after
+mounting [`dsd-neo` and its libraries](extra-decoders.md#build-dsd-neo-for-local-use) read-only.
+The saved-sample comparison did not cover arm64. These checks do not prove reception for every mode.
+
+Run `airsweeper decoder-programs` inside an image to check the registered programs it finds and the
+versions it knows.
 
 For local installs, **Built in** means no separate decoder program. Other rows name required
 helpers or explicitly marked alternatives. An explicit adapter does not replace the ordinary mode
@@ -27,6 +37,11 @@ also report unavailable readers. A missing tool is not evidence of silence. Radi
 then in the configured `AUTORX_DIR`. If the DATV preview step fails, the checked programme tables
 can still be saved. Satellite telemetry retries an empty 1200 baud USP result with a narrower
 setting in the same tool. It does not switch to another decoder.
+
+`packet-meshcore` runs without `meshcore-phy`. If the worker can use the helper, record its verified
+version under `packet-meshcore` in the [release inventory](operations.md#check-the-two-releases).
+If you cannot verify the version of an available helper, omit the reader entry rather than reporting
+that it uses no tools.
 
 Choose [authorised recordings](law-and-privacy.md) only. Keep the private exports with their
 recording provenance. An open-source licence is not a conclusion about patents, local listening
@@ -218,7 +233,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | LoRa physical frames | `lora` (500 kS/s) | `packet-lora` | Built-in chirp and header checks; payload CRC where present | None | Built in | Private packet fields | Synthetic |
 | LoRaWAN frames | `lorawan` (500 kS/s) | `packet-lorawan` | Built-in LoRa and frame layout; no network authentication claim | None | Built in | Private packet fields | Synthetic |
-| MeshCore LoRa frames | `meshcore` (250 kS/s) | `packet-meshcore` | Built-in chirp, symbol and payload checks | None | Built in | Frame metadata; no protected text | Synthetic |
+| MeshCore LoRa frames | `meshcore` (250 kS/s) | `packet-meshcore` | Built-in chirp, symbol and payload checks; optional soft-decision retry | `meshcore-phy` | Yes | Frame metadata; no protected text | Synthetic |
 | Meshtastic LoRa frames | `meshtastic` (500 kS/s) | `packet-meshtastic` | Built-in chirp, frame and payload checks | None | Built in | Frame metadata; no protected text | Synthetic |
 
 ### QAM packets

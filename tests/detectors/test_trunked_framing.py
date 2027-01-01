@@ -32,6 +32,48 @@ def test_clear_framing_only(type_id, facts):
     assert not hit.content
 
 
+@pytest.mark.parametrize("type_id", ["tetrapol", "provoice"])
+@pytest.mark.parametrize(
+    ("start_s", "seconds", "rate_hz"), [(3.0, 5.0, 250_000), (18.4, 20.0, 100_000)]
+)
+def test_late_clear_framing(type_id, start_s, seconds, rate_hz):
+    generator = generators()[type_id]
+    hz = sum(generator.band_hz) // 2
+    placements = [Placement(generator, hz, 25, start_s=start_s, seconds=1.5)]
+    for seed in range(1, 4):
+        observations = analyse(
+            placements, hz + 21_123, seconds, seed=seed, rate_hz=rate_hz, detectors=[type_id]
+        )
+        near = [o for o in observations if o.candidate.low_hz <= hz <= o.candidate.high_hz]
+        assert near, "the survey must find the delayed burst first"
+        assert not [f.error for o in near for f in o.findings if f.error]
+        assert any(
+            o.named.type == type_id and o.named.certainty == Certainty.MEASURED for o in near
+        ), f"delayed clear framing was not named (seed {seed})"
+
+
+@pytest.mark.parametrize(("type_id", "seconds"), [("tetrapol", 0.12), ("provoice", 0.20)])
+def test_clear_framing_across_window_boundary_but_not_recording_gap(type_id, seconds):
+    # Put just enough syncs around 2 s, so neither half can name the signal alone.
+    generator = generators()[type_id]
+    detector = next(d for d in detectors() if d.name == type_id)
+    assert detector.scope == "channel"
+    rate = round(generator.rate_hz)
+    rng = np.random.default_rng(3)
+    prefix = np.zeros(round((2 - seconds / 2) * rate), dtype=np.complex64)
+    iq = np.concatenate((prefix, generator.make(rng, seconds)))
+
+    def examine(*spans: Span):
+        candidate = Candidate(0, 999_995_000, 1_000_005_000, 1_000_000_000, 10, -20, 1, spans)
+        channel = Channel(candidate, rate, iq, spans, 1.0)
+        return list(detector.examine(channel, Context(candidate.centre_hz, rate, channel.seconds)))
+
+    assert not examine(Span(0, 2), Span(5, 5 + seconds / 2))
+    assert [hit.type for hit in examine(Span(0, 2 + seconds / 2))] == [type_id]
+    # The same complete burst is still visible if it is in a shorter retained piece.
+    assert [hit.type for hit in examine(Span(0, 1.5), Span(5, 5.5 + seconds / 2))] == [type_id]
+
+
 @pytest.mark.parametrize(
     ("type_id", "make"),
     [
@@ -60,19 +102,21 @@ def test_edacs_control_is_not_provoice():
 
 
 @pytest.mark.parametrize(("type_id", "baud"), [("tetrapol", 8_000), ("provoice", 9_600)])
-def test_channel_noise_does_not_get_named(type_id, baud):
+@pytest.mark.parametrize("seconds", [2, 20])
+def test_channel_noise_does_not_get_named(type_id, baud, seconds):
     detector = next(d for d in detectors() if d.name == type_id)
     assert detector.scope == "channel"
     rate = baud * 4
-    span = Span(0, 2)
+    span = Span(0, seconds)
     candidate = Candidate(0, 999_995_000, 1_000_005_000, 1_000_000_000, 10, -20, 1, (span,))
     context = Context(candidate.centre_hz, rate, span.seconds)
     assert detector.wants(candidate)
     for seed in range(16):
         rng = np.random.default_rng(seed)
         # Also challenge the marker logic with random symbols at the exact bit clock.
-        shaped = gfsk(random_bits(rng, 2 * baud), 4, rate, baud / 4, 0.5)
-        white = (rng.normal(size=2 * rate) + 1j * rng.normal(size=2 * rate)).astype(np.complex64)
+        shaped = gfsk(random_bits(rng, seconds * baud), 4, rate, baud / 4, 0.5)
+        count = seconds * rate
+        white = (rng.normal(size=count) + 1j * rng.normal(size=count)).astype(np.complex64)
         for iq in (white, shaped):
             channel = Channel(candidate, rate, iq, (span,), 1.0)
             assert not list(detector.examine(channel, context)), (type_id, seed)

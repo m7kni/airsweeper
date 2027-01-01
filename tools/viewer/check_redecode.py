@@ -91,9 +91,21 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
                 expect(on.get_by_text("A spectrum shows levels", exact=False)).to_be_visible()
                 on.goto("about:blank")
 
-            def focus(control: Locator) -> None:
-                if not control.evaluate("el => el === document.activeElement"):
+            def focus(control: Locator, *, backwards: bool = False) -> None:
+                def focused() -> bool:
+                    return control.evaluate("el => el === document.activeElement")
+
+                if focused():
+                    return
+                if not backwards:
                     env.tab_to(on, control)
+                    return
+                # Earlier controls in the same form should not need a lap of Home.
+                for _ in range(100):
+                    on.keyboard.press("Shift+Tab")
+                    if focused():
+                        return
+                raise AssertionError(f"Shift+Tab does not reach {control}")
 
             def press(control: Locator) -> None:
                 if keys:
@@ -102,9 +114,9 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
                 else:
                     control.click()
 
-            def fill(control: Locator, value: str) -> None:
+            def fill(control: Locator, value: str, *, backwards: bool = False) -> None:
                 if keys:
-                    focus(control)
+                    focus(control, backwards=backwards)
                     on.keyboard.press("ControlOrMeta+a")
                     on.keyboard.type(value)
                 else:
@@ -137,7 +149,10 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
             on.set_viewport_size(viewport)
 
             open_section(on, env, key)
-            press(on.get_by_text("FLEX extra decoder status", exact=True))
+            extra = on.get_by_text("FLEX extra decoder status", exact=True)
+            press(extra)
+            if keys:
+                expect(extra).to_be_focused()
             related = on.get_by_role("list", name="FLEX extra decoder status").get_by_role(
                 "listitem"
             )
@@ -154,7 +169,7 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
             expect(end).to_have_value(limit)
             posts = []
             on.on("request", lambda one: posts.append(one.url) if one.method == "POST" else None)
-            fill(start, "1000")
+            fill(start, "1000", backwards=True)
             fill(end, "1099")
             for action in (launch, listen):
                 press(action)
@@ -162,7 +177,7 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
                     "An interval shorter than 100 ms did not focus End (ms)."
                 )
             assert not posts, "Invalid inputs reached the API."
-            fill(start, "0")
+            fill(start, "0", backwards=True)
             fill(end, limit)
 
             on.evaluate("""() => document.addEventListener('playing', ({target}) => {
@@ -197,7 +212,7 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
                 says(on, re.compile(r"^The other sound has stopped. Resume at"))
                 panel.locator("summary", has_text="Stored data").click()
             if keys:
-                focus(end)
+                focus(end, backwards=True)
                 on.keyboard.press("Enter")
             else:
                 end.fill("1700")
