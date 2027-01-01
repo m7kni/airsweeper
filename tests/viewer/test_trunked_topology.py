@@ -199,3 +199,46 @@ def test_trunked_sites_requires_a_frequency_plan_for_tetra_neighbours(world: Wor
         {"site": 3, "carrier": 15, "frequency_hz": 100_381_250},
         {"site": 4, "carrier": 15},
     ]
+
+
+def test_trunked_sites_show_keyring_decoded_ras_site(world: World) -> None:
+    made = trunked.recording("ex-ras-site")
+    made.heard("dmr", 1, decoded={
+        "type": "CSBK", "variant": "Capacity Plus", "service": "neighbours",
+        "site": 4, "rest_slot": 8, "colour": 3, "access_restricted": True,
+        "access_label": "EX-lab",
+    })  # fmt: skip
+    trunked.install(world.pg, world.folder, made, replica=True)
+    client = world.browser()
+    [site] = ask(client, "sites", **DATES)["sites"]
+    assert (site["system"], site["site"], site["access_restricted"]) == ("DMR", 4, True)
+    assert "EX-lab" not in str(site)
+
+
+def test_decoded_weak_protection_is_visible_while_unknown_key_is_withheld(world: World) -> None:
+    made = trunked.recording("ex-protection-tiers")
+    made.heard("dmr", 1, decoded={
+        "type": "CSBK", "protection": "obfuscated", "key_source": "default",
+        "protected": True, "algorithm": "basic", "frame_hex": "99100c07165555000000c30b",
+    })  # fmt: skip
+    made.heard("dmr", 2, decoded={
+        "type": "CSBK", "protected": True, "encrypted": True,
+        "algorithm": "RC4", "key_id": 1,
+    })  # fmt: skip
+    trunked.install(world.pg, world.folder, made, replica=True)
+    catch_up(world)
+    client = world.browser()
+    items = ask(client, "items", **DATES)["items"]
+    by_t = {item["t"]: item for item in items}
+    weak = client.get(
+        f"/api/v1/items/{by_t['2025-01-05T00:00:01.000000Z']['key']}",
+        params={"recording": by_t["2025-01-05T00:00:01.000000Z"]["recording"]},
+    ).json()
+    strong = client.get(
+        f"/api/v1/items/{by_t['2025-01-05T00:00:02.000000Z']['key']}",
+        params={"recording": by_t["2025-01-05T00:00:02.000000Z"]["recording"]},
+    ).json()
+    assert weak["encrypted"] is False
+    assert "99100c07165555000000c30b" in str(weak) and "obfuscated" in str(weak)
+    assert strong["encrypted"] is True
+    assert "frame_hex" not in str(strong)

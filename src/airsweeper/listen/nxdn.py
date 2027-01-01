@@ -73,12 +73,15 @@ def _fields(raw: bytes) -> dict | None:
         fields["cause"] = msg[7]
     if op in (1, 9, 0x38):
         fields.update(cipher_type=msg[7] >> 6, key_id=msg[7] & 63)
-        if fields["cipher_type"]:
+        if fields["cipher_type"] == 1:
+            fields.update(protection="scrambled", encrypted=False)
+        elif fields["cipher_type"]:
+            fields.update(protection="encrypted", encrypted=True)
             fields.pop("frame_hex", None)
     if op == 9:
         fields["tx_fragment"] = int.from_bytes(msg[9:11]) & 511
     if op in (9, 0x38):
-        fields["encrypted"] = bool(fields["cipher_type"])
+        fields["encrypted"] = fields["cipher_type"] >= 2
         fields.update(
             confirmed=bool(msg[8] & 128),
             selective_retry=bool(msg[8] & 32),
@@ -225,9 +228,13 @@ def _scch(raw: bytes) -> dict | None:
             cipher_type=value >> 7 & 3,
             key_id=value >> 1 & 63,
         )
-        fields["protected_voice"] = bool(fields["cipher_type"])
-        if fields["protected_voice"]:
+        if fields["cipher_type"] == 1:
+            fields.update(protection="scrambled", encrypted=False, protected_voice=False)
+        elif fields["cipher_type"]:
+            fields.update(protection="encrypted", encrypted=True, protected_voice=True)
             fields.pop("frame_hex", None)
+        else:
+            fields["protected_voice"] = False
         return fields
     if index in (1, 2) and ident == 31:
         return None
@@ -312,7 +319,7 @@ def _slow(segments, wave):
                                 {"name": "symbol_rate", "value": wave.baud, "unit": "Bd"}
                             ],
                         )
-                        if not fields.get("cipher_type"):
+                        if fields.get("cipher_type", 0) < 2:
                             fields["frame_hex"] = b"".join(p for _, p in fragments).hex()
                         yield (fragments[0][0].at + 18 * wave.sps) / wave.rate, fields
                     fragments = []

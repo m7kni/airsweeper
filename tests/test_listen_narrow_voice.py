@@ -88,8 +88,14 @@ def test_packet(short):
     assert packet["frame_hex"].startswith(header["frame_hex"])
     assert decode(damage=True) == [header]
     assert decode(reorder=True) == [header]
-    (protected,) = decode(cipher=1)
-    assert protected["encrypted"] and "data_hex" not in protected
+    header, packet = decode(cipher=1)
+    assert header["protection"] == "scrambled" and header["encrypted"] is False
+    assert "frame_hex" in header
+    assert packet["type"] == "data-packet" and packet["protection"] == "scrambled"
+    assert "data_hex" in packet
+    (strong,) = decode(cipher=2)
+    assert strong["encrypted"] is True and strong["protection"] == "encrypted"
+    assert "frame_hex" not in strong and "data_hex" not in strong
 
 
 @pytest.mark.parametrize(

@@ -220,13 +220,13 @@ def test_nxdn_replay_preserves_addressing_across_windows(tmp_path):
 
 
 def test_nxdn_only_checked_clear_short_text():
-    def read(prefix, *, damage=False, protected=False):
+    def read(prefix, *, damage=False, cipher=0):
         payload = prefix + b"DEMO TEXT"
         bits = np.unpackbits(np.frombuffer(payload, np.uint8))
         check = tx.crc(bits, 0x04C11DB7, 32, 0xFFFFFFFF) ^ int(damage)
         body = (payload + check.to_bytes(4)).ljust(16, b"\0")
         pad = 16 - len(payload) - 4
-        header = bytes([0x38, 0, 32, 0, 21, 0, 23, int(protected) << 6, 1, pad << 3])
+        header = bytes([0x38, 0, 32, 0, 21, 0, 23, cipher << 6, 1, pad << 3])
         blocks = [header, b"\x39\x11" + body[:8], b"\x39\0" + body[8:]]
         parts = []
         for block in blocks:
@@ -240,8 +240,13 @@ def test_nxdn_only_checked_clear_short_text():
     assert packet.get("text") == "DEMO TEXT", "missing checked NXDN short data text"
     assert packet["data_hex"] == b"\x83\0DEMO TEXT".hex()
     assert read(b"\x83\0", damage=True) == [header]
-    (private,) = read(b"\x83\0", protected=True)
-    assert private["encrypted"] and not {"content", "text", "data_hex"} & private.keys()
+    weak_header, weak_packet = read(b"\x83\0", cipher=1)
+    assert weak_header["protection"] == "scrambled" and weak_header["encrypted"] is False
+    assert "frame_hex" in weak_header
+    assert weak_packet.get("text") == "DEMO TEXT"
+    (private,) = read(b"\x83\0", cipher=2)
+    assert private["encrypted"] and private["protection"] == "encrypted"
+    assert not {"content", "text", "data_hex", "frame_hex"} & private.keys()
     _, unknown = read(b"\x82\0")
     assert unknown["type"] == "data-packet" and not {"content", "text"} & unknown.keys()
 

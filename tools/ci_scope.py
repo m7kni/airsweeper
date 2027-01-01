@@ -284,9 +284,9 @@ def direct(path: str, change: str) -> set[str]:
         return {"database"}
     # Deployment files, licence records and release tools are read by their own
     # tests, never by the viewer or the benchmark.
-    if re.fullmatch(r"deploy/.+|tools/(?:decoder_\w+|check_cluster|check_decoders)\.py", path) or (
-        path.startswith(("tools/radio/", "tools/decoder-fixture/"))
-    ):
+    if re.fullmatch(
+        r"deploy/.+|tools/(?:decoder_\w+|check_cluster|check_decoders|reference_iq)\.py", path
+    ) or (path.startswith(("tools/radio/", "tools/decoder-fixture/"))):
         selected = {"ordinary"}
         if path.startswith("deploy/upstream/"):
             selected.add("database")
@@ -381,8 +381,6 @@ def direct(path: str, change: str) -> set[str]:
             "src/airsweeper/listen_metadata.py",
             "src/airsweeper/listen_lj1200.py",
             "src/airsweeper/listen_qam_packet.py",
-            "src/airsweeper/listen_bursts.py",
-            "src/airsweeper/listen_fields.py",
             "src/airsweeper/listen_home.py",
             "src/airsweeper/listen_mpt.py",
             "src/airsweeper/listen_sensors.py",
@@ -602,18 +600,45 @@ FAMILIES = {
 }
 BENCH_PATH_FAMILIES: dict[str, set[str]] = {
     "src/airsweeper/detectors/lora.py": {"lora", "widechirp"},
+    "src/airsweeper/listen_announcement.py": {"dmr_short_lc"},
     "src/airsweeper/listen_bursts.py": {"burst_formats"},
+    "src/airsweeper/listen_devices.py": {"sensors", "srd", "homematic"},
     "src/airsweeper/listen_dmr.py": {"fourfsk", "dmr_short_lc"},
     "src/airsweeper/listen_dmr_data.py": {"fourfsk", "dmr_short_lc"},
     "src/airsweeper/listen_home.py": {"homematic", "sensors", "srd"},
     "src/airsweeper/listen_lj1200.py": {"lj1200"},
+    "src/airsweeper/listen_metadata.py": {"dmr_short_lc", "fourfsk", "trunking"},
     "src/airsweeper/listen_mpt.py": {"trunking", "trunked_framing"},
     "src/airsweeper/listen_qam_packet.py": {"qam_packet"},
+    "src/airsweeper/listen_readers.py": {"fsk_checks", "srd"},
     "src/airsweeper/listen_sensors.py": {"sensors"},
     "src/airsweeper/listen_sgb.py": {"satellite"},
     "src/airsweeper/listen_slowlink.py": {"slowlink"},
     "src/airsweeper/listen_srd.py": {"srd"},
     "src/airsweeper/listen_tones.py": {"tones"},
+    "src/airsweeper/packet_protocols.py": {"fsk_checks", "srd"},
+    "src/airsweeper/synth/acars.py": {"aviation"},
+    "src/airsweeper/synth/dab_metadata.py": {"broadcast"},
+    "src/airsweeper/synth/dmr_data.py": {"dmr_short_lc"},
+    "src/airsweeper/synth/dsc_calls.py": {"dsc"},
+    "src/airsweeper/synth/dstar.py": {"fourfsk"},
+    "src/airsweeper/synth/fusion.py": {"fourfsk"},
+    "src/airsweeper/synth/gsm_broadcast.py": {"cellular"},
+    "src/airsweeper/synth/listen.py": {"analogue"},
+    "src/airsweeper/synth/listen_modes.py": {"modes"},
+    "src/airsweeper/synth/lte_broadcast.py": {"cellular"},
+    "src/airsweeper/synth/m17.py": {"fourfsk"},
+    "src/airsweeper/synth/narrow_voice.py": {"analogue"},
+    "src/airsweeper/synth/nr_broadcast.py": {"cellular"},
+    "src/airsweeper/synth/offline_decoders.py": {"fourfsk"},
+    "src/airsweeper/synth/pulses.py": {"burst_formats"},
+    "src/airsweeper/synth/reed_solomon.py": {"aviation", "packet"},
+    "src/airsweeper/synth/timebeacons.py": {"timing"},
+    "src/airsweeper/synth/traffic_light.py": {"trunking"},
+    "src/airsweeper/synth/uat.py": {"aviation"},
+    "src/airsweeper/synth/vdlreader.py": {"aviation"},
+    "src/airsweeper/synth/waveforms.py": {"hdlc", "ofdm"},
+    "src/airsweeper/synth/wefax.py": {"satellite"},
 }
 
 
@@ -728,16 +753,23 @@ def scope() -> tuple[set[str], set[str]]:
             keep_queue_browser = True
         needs = jobs(path, kind.decode())
         if "browser" in needs and (
-            path.startswith(("src/airsweeper/viewer/", "tests/viewer/"))
+            path.startswith(("src/airsweeper/viewer/static/", "tools/viewer/"))
+            or path
+            in {
+                "tests/viewer/test_pointer.py",
+                "tests/viewer/conftest.py",
+                "tests/viewer/contract.py",
+                "tests/viewer/data/servers.py",
+            }
             or not path.startswith(("src/airsweeper/", "tests/"))
         ):
             keep_queue_browser = True
         # Package and ordinary test code rarely breaks the container build.
         # Keep dual-arch image builds for Docker/dependency/deploy/decoder inputs,
-        # and on merge_group also for tests that execute inside the container.
+        # and on merge_group also for container-only image tests.
         if "image" in needs and (
             not path.startswith(("src/airsweeper/", "tests/"))
-            or (event == "merge_group" and path in IMAGE_TESTS | {"tests/image_paging.py"})
+            or (event == "merge_group" and path == "tests/image_paging.py")
         ):
             keep_image = True
         if "bench" in needs:

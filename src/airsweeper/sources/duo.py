@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
@@ -10,9 +11,10 @@ from tempfile import TemporaryDirectory
 
 from airsweeper import duo_control
 from airsweeper.config import ConfigError, PassPlan, Radio, load
-from airsweeper.plan import parts, planned_rate, reach, slices
+from airsweeper.plan import BYTES, Slice, parts, planned_rate, reach, slices
 from airsweeper.sigmf import Meta, recording_name, write_meta
-from airsweeper.sources import Capture, RadioInfo, open_source
+from airsweeper.sources import Capture, Locked, RadioInfo, open_source
+from airsweeper.sources.stay import Stay
 
 
 def _pairs(
@@ -33,7 +35,9 @@ def _save(
     plan: PassPlan,
     visit: int,
     part: int,
-) -> None:
+    follows: str,
+) -> str:
+    """Name finished samples in their folder. Returns the name."""
     name = recording_name(capture.start, centre, radio.label)
     rate = planned_rate(radio, info)
     data = path.with_name(name + ".sigmf-data")
@@ -60,11 +64,65 @@ def _save(
             pass_name=plan.name,
             visit=visit,
             part=part,
+            follows=follows,
             antenna_type=radio.antenna_type,
             acq_scale_factor=radio.acq_scale_factor,
             attenuation_db=radio.attenuation_db,
         ),
     )
+    return name
+
+
+def _visit(
+    source: Locked,
+    info: RadioInfo,
+    tuners: Sequence[tuple[Radio, int]],
+    plan: PassPlan,
+    visit: int,
+    output: Path,
+    prefix: str,
+    capture: Callable[[float, Sequence[Path], Sequence[Stay]], Sequence[Capture]],
+) -> int:
+    """Publish each finished part in a folder of its own. The radio runs on between the parts."""
+    lengths = parts(plan.seconds)
+    before = [""] * len(tuners)
+
+    def publish(part: int, captures: Sequence[Capture], paths: Sequence[Path]) -> None:
+        with TemporaryDirectory(dir=output, prefix=".pending-") as tmp:
+            folder = Path(tmp)
+            for i, ((radio, centre), got, path) in enumerate(
+                zip(tuners, captures, paths, strict=True)
+            ):
+                path = path.rename(folder / f"{i}.part")
+                before[i] = _save(radio, info, centre, got, path, plan, visit, part, before[i])
+            folder.rename(output / (prefix + folder.name.removeprefix(".pending-")))
+
+    with TemporaryDirectory(dir=output, prefix=".pending-") as tmp:
+        paths = [
+            [Path(tmp) / f"{part}-{i}.part" for i in range(len(tuners))]
+            for part in range(len(lengths))
+        ]
+        if len(lengths) == 1 or not source.stays or any(radio.bias_t for radio, _ in tuners):
+            for part, seconds in enumerate(lengths):
+                publish(part, capture(seconds, paths[part], ()), paths[part])
+                before = [""] * len(tuners)
+            return len(lengths)
+        rate = planned_rate(tuners[0][0], info)
+        counts = [round(seconds * rate) for seconds in lengths]
+        stays = [
+            Stay(files, counts, rate, BYTES[info.format]) for files in zip(*paths, strict=True)
+        ]
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(capture, sum(counts) / rate, paths[0], stays)
+            try:
+                finished = zip(*(stay.captures(job) for stay in stays), strict=True)
+                for part, captures in enumerate(finished):
+                    publish(part, captures, paths[part])
+            finally:
+                for stay in stays:
+                    stay.stop()
+                    stay.close()
+    return len(lengths)
 
 
 def record_duo(
@@ -109,28 +167,28 @@ def record_duo(
         for plan in plans:
             for visit in range(plan.visits):
                 for centres in _pairs(plan, first, info, fixed):
-                    for part, seconds in enumerate(parts(plan.seconds)):
-                        with TemporaryDirectory(dir=output, prefix=".pending-") as tmp:
-                            folder = Path(tmp)
-                            paths = (folder / "a.part", folder / "b.part")
-                            pair = source.capture_pair(second, centres, rate, seconds, paths)
-                            for radio, centre, capture, path in zip(
-                                (first, second), centres, pair, paths, strict=True
-                            ):
-                                _save(
-                                    radio,
-                                    info,
-                                    centre,
-                                    capture,
-                                    path,
-                                    plan,
-                                    visit + visit_offset,
-                                    part,
-                                )
-                            folder.rename(
-                                output / ("pair-" + folder.name.removeprefix(".pending-"))
-                            )
-                            count += 1
+
+                    def pair(
+                        seconds: float,
+                        paths: Sequence[Path],
+                        stays: Sequence[Stay],
+                        centres: tuple[int, int] = centres,
+                    ) -> Sequence[Capture]:
+                        a, b = paths
+                        return source.capture_pair(
+                            second, centres, rate, seconds, (a, b), stays=stays
+                        )
+
+                    count += _visit(
+                        source,
+                        info,
+                        list(zip((first, second), centres, strict=True)),
+                        plan,
+                        visit + visit_offset,
+                        output,
+                        "pair-",
+                        pair,
+                    )
     return count
 
 
@@ -140,15 +198,18 @@ def _single(radio: Radio, plan: PassPlan, output: Path, visit: int) -> int:
         info = source.describe()
         output.mkdir(parents=True, exist_ok=True)
         for item in slices(plan, [(radio, info)], warn=print):
-            for part, seconds in enumerate(parts(plan.seconds)):
-                with TemporaryDirectory(dir=output, prefix=".pending-") as tmp:
-                    folder = Path(tmp)
-                    path = folder / "a.part"
-                    # Explicit gain stages replace the overall gain on every profile.
-                    capture = source.capture(item.centre_hz, item.rate_hz, seconds, 0, path)
-                    _save(radio, info, item.centre_hz, capture, path, plan, visit, part)
-                    folder.rename(output / ("single-" + folder.name.removeprefix(".pending-")))
-                    count += 1
+
+            def alone(
+                seconds: float, paths: Sequence[Path], stays: Sequence[Stay], item: Slice = item
+            ) -> Sequence[Capture]:
+                # Explicit gain stages replace the overall gain on every profile.
+                stay = stays[0] if stays else None
+                return [
+                    source.capture(item.centre_hz, item.rate_hz, seconds, 0, paths[0], stay=stay)
+                ]
+
+            tuners = [(radio, item.centre_hz)]
+            count += _visit(source, info, tuners, plan, visit, output, "single-", alone)
     return count
 
 

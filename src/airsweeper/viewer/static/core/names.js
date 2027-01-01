@@ -12,6 +12,7 @@ const kinds = {
   "beacon-406": "406 MHz beacon", "beacon-406-sgb": "Second generation 406 MHz beacon",
   bidcos: "BidCoS device", "ble-addr": "Bluetooth LE advertiser",
   callsign: "Call sign", channel: "Channel", "dect-rfpi": "DECT fixed part (RFPI)",
+  dgps: "DGPS station",
   enocean: "EnOcean device", eui64: "EUI-64 address",
   fleetsync: "FleetSync unit", flex: "FLEX pager", flight: "Flight identifier",
   "gsm-cell": "GSM cell", icao24: "Aircraft address (ICAO)",

@@ -172,7 +172,8 @@ def test_adjacent_m17_calls_do_not_share_privacy(monkeypatch, states):
     parts = []
     for encrypted in states:
         bits = setup.copy()
-        bits[108] = encrypted
+        # Encryption type 2 is unknown-key encryption; type 1 is the weak LFSR scrambler.
+        bits[107] = encrypted
         bits[-16:] = synth.bits_of(synth.crc(bits[:-16], 0x5935, 16, 0xFFFF), 16)
         monkeypatch.setattr(synth, "m17_setup", lambda bits=bits: bits)
         parts.append(synth.make_m17(rng, 1.3))
