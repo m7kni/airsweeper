@@ -62,5 +62,9 @@ def test_private_aviation_command(tmp_path, capsys, mode, mhz, count):
         assert data[-5]["callsign"] == "TEST1"
         if mode == "mode-s":
             assert rows[0][2] == "CRC-24/PI" and "frame_hex" not in data[0]
-            assert data[2] == {"df": 5, "type": "mode-s"}
-            assert data[3] == {"df": 5, "type": "mode-s", "squawk": "1234"}
+            for reply in data[2:4]:
+                assert reply["df"] == 5 and reply["type"] == "mode-s"
+                assert reply["icao"] == data[1]["icao"]
+                assert reply["parties"] == data[1]["parties"]
+            assert data[2]["frame_hex"] == data[3]["frame_hex"]
+            assert "squawk" not in data[2] and data[3]["squawk"] == "1234"
