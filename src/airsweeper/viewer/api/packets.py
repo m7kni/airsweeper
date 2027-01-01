@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+from dataclasses import replace
 from typing import Any, LiteralString
 
 from psycopg import AsyncConnection
@@ -56,8 +59,7 @@ _TAG: LiteralString = """EXISTS (
     WHERE i.recording=r.uid AND i.key=e.event_key AND i.state='linked')"""
 _SNR: LiteralString = """CASE WHEN e.snr_db>'-Infinity'::real AND e.snr_db<'Infinity'::real
     THEN e.snr_db ELSE '-Infinity'::real END"""
-# Alternative orders have their own cursor kind. Newest uses the old viewer cursor unchanged.
-_SORTS = {"oldest": 1, "frequency": 2, "strongest": 3}
+_SORTS = ("newest", "oldest", "frequency", "strongest")
 _CRC = ("true", "false", "absent", "unknown")
 
 
@@ -173,18 +175,22 @@ async def _page(
     limit: int,
     where: LiteralString,
     values: Row,
+    scope: int | None,
 ) -> paging.Page:
-    if sort == "newest":
-        if after and paging._open(after).document is not None:
-            raise _expired()
-        return await paging.page(
-            conn, after, limit=limit, where=where, params=values, columns=_COLUMNS
-        )
-
-    order_kind = _SORTS[sort]
-    edge = paging._open(after) if after else paging._Place(await paging.last_id(conn))
-    if after and edge.document != order_kind:
+    edge = paging._open(after) if after else None
+    if edge and edge.document != scope:
         raise _expired()
+    if sort == "newest":
+        plain = paging._seal(replace(edge, document=None)) if edge and scope is not None else after
+        page = await paging.page(
+            conn, plain, limit=limit, where=where, params=values, columns=_COLUMNS
+        )
+        if scope is not None and page.after:
+            following = paging._seal(replace(paging._open(page.after), document=scope))
+            return replace(page, after=following)
+        return page
+
+    edge = edge or paging._Place(await paging.last_id(conn))
     start: LiteralString = "TRUE"
     order: LiteralString = "e.t DESC,e.uid DESC,r.uid DESC"
     earlier: LiteralString = "(e.t,e.uid,r.uid)<(%(t)s,%(uid)s,%(rec)s)"
@@ -225,7 +231,7 @@ async def _page(
         rows = rows[:limit]
         last = rows[-1]
         following = paging._seal(
-            paging._Place(edge.marker, last["t"], last["_uid"], last["recording"], order_kind)
+            paging._Place(edge.marker, last["t"], last["_uid"], last["recording"], scope)
         )
     for row in rows:
         row.update(t=paging.stamp(row["t"]), recording=row["recording"].hex)
@@ -236,7 +242,7 @@ async def packets(request: Request) -> JSONResponse:
     """List packets or their count, applying the same disclosure rules to both."""
     given, check, tag = (_text(request, name) for name in ("type", "check", "tag"))
     sort = _text(request, "sort") or "newest"
-    if sort != "newest" and sort not in _SORTS:
+    if sort not in _SORTS:
         raise Problem("bad_sort", "Choose newest, oldest, frequency or strongest.")
     if check not in (None, "passed", "failed", "none"):
         raise Problem("bad_check", "Check must be passed, failed or none.")
@@ -266,6 +272,26 @@ async def packets(request: Request) -> JSONResponse:
     span = Filter.read(
         {k: request.query_params[k] for k in ("from", "to") if k in request.query_params}
     )
+    # Existing newest-first continuations remain readable with original filters. All
+    # new selections bind the cursor to the requested order and filters before paging.
+    scope = None
+    if sort != "newest" or any(
+        (freq, encrypted, tag, filters.get("receiver"), filters.get("payload_checked"))
+    ):
+        selected = (
+            sort,
+            span.start,
+            span.end,
+            given,
+            check,
+            freq,
+            encrypted,
+            tag,
+            filters,
+            tolerance,
+        )
+        encoded = json.dumps(selected, default=str, sort_keys=True).encode()
+        scope = int.from_bytes(hashlib.sha256(b"packet page\0" + encoded).digest()[:8], "big")
     counting = request.url.path.endswith("/count")
     async with request.app.state.db.read(2 if counting else 5) as conn:
         await _there(conn)
@@ -311,7 +337,7 @@ async def packets(request: Request) -> JSONResponse:
         after = request.query_params.get("after")
         clock = Clock(0.8)
         for _ in range(10):
-            found = await _page(conn, after, sort, 1000 if counting else 60, where, values)
+            found = await _page(conn, after, sort, 1000 if counting else 60, where, values, scope)
             items = [
                 row for raw in found.items if _matching(row := _packet(raw), filters, tolerance)
             ]
