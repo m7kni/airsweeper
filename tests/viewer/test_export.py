@@ -627,7 +627,7 @@ def test_redaction_padding_stays_bounded(exports: Exports, format_: str) -> None
         tracemalloc.stop()
     assert reply.status_code == 200, reply.text
     removed = len(text) * len(items)
-    assert peak < removed // 2, f"redaction allocated {peak} bytes for {removed} removed"
+    assert peak < removed // 2, "redaction padding must stay bounded"
     found = exports.show(made)
     reply = exports.client.get(found["file"])
     assert reply.status_code == 200 and len(reply.content) == found["bytes"]
