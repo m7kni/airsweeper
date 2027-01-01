@@ -283,6 +283,8 @@ responding. The worker must save on that same session, so it cannot write a
 late answer after expiry. No claim needs a migration or survives a restore.
 A shared lock excludes older workers which expect sole use of the queue.
 
+The viewer worker recounts speech progress on a timer, not on the loader or speech write path. It publishes one aggregate in `viewer_derived.archive_total` and a matching generation of call references in the same transaction. A timeout leaves the previous count and its original time intact. The reference list takes no locks on source rows and has no foreign keys to them. It holds no text, failure detail, scores or audio. Calls checks the current family, state and privacy verdict before showing a row from that list. This lets source writers continue during a count without serving yesterday's privacy decision.
+
 ### Verified profiles
 
 Run `airsweeper listen transcribe --database calls/listen.db --config speech.toml`.

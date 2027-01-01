@@ -1,22 +1,29 @@
 """Compare the Coverage API and the speech queue on invented calls."""
 
 import json
+import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
+from time import perf_counter
 
+import pytest
 from jsonschema import Draft202012Validator
+from psycopg import errors
 from starlette.testclient import TestClient
 
 from airsweeper import listen_conversations, listen_search
 from airsweeper.listen import transcript_queue
+from airsweeper.listen.speech_backend import TEXT_REJECTED
 from airsweeper.viewer import create_app
 from tests.viewer import data
 from tests.viewer.contract import _exact
 from tests.viewer.data import calls, servers
 from tests.viewer.test_app import settings
 from tests.viewer.test_edits import EVENT_READS, World, world
-from tests.viewer.test_refresh import catch_up, load
+from tests.viewer.test_refresh import catch_up, load, on
 
 __all__ = ["world"]
 pytest_plugins = ["tests.test_listen_search"]
@@ -86,7 +93,7 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
         assert response.status_code == 200, response.text
         return response.json()
 
-    def expect(waiting: int, done: int, not_allowed: int):
+    def expect(waiting: int, done: int, not_allowed: int, *, failed: int = 2):
         reply = report()
         assert "speech_queue" in reply, "coverage omits per-model speech status"
         models = [
@@ -96,7 +103,7 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
                 "done": done,
                 "no_speech": 0,
                 "waiting": waiting,
-                "failed": 2,
+                "failed": failed,
                 "not_allowed": not_allowed,
             },
         ]
@@ -120,7 +127,7 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
         assert json.loads(run.stdout.splitlines()[-1]) == {
             "done": 2 + done,
             "waiting": waiting,
-            "failed": 2,
+            "failed": failed,
         }
         return reply
 
@@ -197,6 +204,20 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
             ([audio["rejected"], audio["spent"]],),
         )
     )
+    save("retry", GENERAL, failure=TEXT_REJECTED)
+    expect(waiting=2, done=1, not_allowed=5, failed=3)
+    transcript_queue.register(pg, "invented-second", backend="nvidia")
+    expect(waiting=3, done=1, not_allowed=5)
+    second = next(
+        job
+        for job in transcript_queue.pending(pg, GENERAL, 30, version="invented-second")
+        if job.event == audio["retry"]
+    )
+    assert transcript_queue.save(
+        pg, second, "invented-second", None, [], TEXT_REJECTED, backend="nvidia"
+    )
+    expect(waiting=2, done=1, not_allowed=5, failed=3)
+
     monkeypatch.setattr(speech_status, "_CALL_LIMIT", 2)
     too_large = report()["speech_queue"]
     assert too_large == {"state": "too_large", "models": []}
@@ -364,6 +385,244 @@ def test_calls_speech_filter(world: World, monkeypatch) -> None:
     assert client.get(path).status_code == 200  # ordinary Calls remains available
 
 
+def test_archive_recount_has_one_snapshot_and_rechecks_private_calls(
+    world: World, monkeypatch, capsys
+) -> None:
+    from airsweeper.viewer import speech_status
+    from airsweeper.viewer.refresh import speech
+
+    pg = world.pg
+    first = data.Recording("speech-archive", "EX-Receiver-1", calls.DAY, calls.CHANNEL)
+    first.add("calls", "dmr", **calls.lamp(10, "original", source="EX-1"))
+    first.add("calls", "dmr", **calls.lamp(20, "conflict", source="EX-2"))
+    first.add("calls", "dmr", **calls.lamp(30, "rejected", source="EX-3"))
+    first.add("calls", "dmr", **calls.lamp(32, "broken", source="EX-5"))
+    first.add("calls", "airband-am", 40, seconds=4, status="audio", file="pilot.mp3")
+    later = data.Recording("speech-archive-later", "EX-Receiver-2", calls.DAY, calls.CHANNEL)
+    later.add("calls", "dmr", **calls.lamp(10.05, "preferred", source="EX-1"))
+    later.add("calls", "dmr", **calls.lamp(35, "barred", source="EX-4"))
+    load(world, first)
+    load(world, later)
+    listen_conversations.rebuild(pg, replica=True)
+    audio = {
+        Path(mp3).stem.removeprefix("ex-lamp-"): (event, key)
+        for mp3, event, key in pg.execute(
+            "SELECT c.mp3,e.id,e.event_key FROM call c JOIN event e ON e.id=c.event_id "
+            "WHERE c.mp3 IS NOT NULL"
+        )
+    }
+    original, preferred = audio["original"][0], audio["preferred"][0]
+    assert pg.execute(
+        "SELECT copy_of FROM conversation_members WHERE call=%s", (preferred,)
+    ).fetchone() == (original,)
+    pg.execute(
+        """INSERT INTO viewer.reception_choice
+        SELECT array_agg(ref ORDER BY ref),max(ref) FILTER (WHERE id=%s) FROM (
+            SELECT e.id,e.event_key||r.uid::text AS ref FROM event e
+            JOIN recording r ON r.id=e.recording_id WHERE e.kind='call' AND e.id=ANY(%s)) calls""",
+        (preferred, [original, preferred]),
+    )
+    # A large archive of both waiting and ineligible historical receptions. Insert
+    # their metadata in bulk, without inference, audio reads or one file per call.
+    fillers = 40_000
+    pg.execute(
+        """WITH sample AS (SELECT * FROM event WHERE id=%s AND kind='call'), added AS (
+            INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,decoder_id,
+                kind,checked,seconds,fields)
+            SELECT t+n*interval '1 second',freq_hz,k::uuid,decode(k||md5(k),'hex'),recording_id,
+                protocol_id,decoder_id,kind,checked,seconds,'{}'::jsonb
+            FROM sample CROSS JOIN generate_series(1,%s) n
+            CROSS JOIN LATERAL (SELECT md5('invented-speech-'||n) AS k) keys
+            RETURNING id,t)
+        INSERT INTO radio.call(event_id,mp3,status,restricted,historical_reason)
+        SELECT id,CASE WHEN row_number() OVER (ORDER BY t) %% 2=0 THEN 'invented.mp3' END,
+            'audio',false,'accepted_without_observations' FROM added""",
+        (audio["pilot"][0], fillers),
+    )
+    pg.execute(
+        """INSERT INTO radio.transcript(event_key,model,version,state,text,attempts,priority,
+            settings,run_started,source,digest)
+        SELECT event_key,%s,'invented-a',CASE WHEN n %% 100=2 THEN 'done' ELSE 'no speech' END,
+            CASE WHEN n %% 100=2 THEN 'Invented reading' END,1,1,'{}',now(),'openvino',event_key
+        FROM (SELECT e.event_key,row_number() OVER (ORDER BY e.t) AS n
+            FROM radio.call c JOIN radio.event e ON e.id=c.event_id AND e.kind='call'
+            WHERE c.historical_reason IS NOT NULL) readings WHERE n %% 100 IN (2,4)""",
+        (AIR,),
+    )
+    conflict, barred = audio["conflict"][0], audio["barred"][0]
+    pg.execute(
+        """UPDATE event e SET uid=a.uid,event_key_bytes=a.event_key_bytes
+        FROM event a WHERE e.id=%s AND a.id=%s""",
+        (barred, conflict),
+    )
+    pg.execute("UPDATE call SET restricted=true WHERE event_id=%s", (barred,))
+    _, reject_key = audio["rejected"]
+    transcript_queue.register(pg, "invented-a")
+    transcript_queue.register(pg, "invented-b", backend="nvidia")
+    pg.execute(
+        """INSERT INTO transcript (event_key,model,version,state,failure,attempts,priority,
+        settings,run_started,source,digest) VALUES(%s,%s,'invented-a','failed','rejected_text',3,1,
+        '{"rejected_versions":["invented-a"]}',now(),'openvino','invented-rejection')""",
+        (reject_key, GENERAL),
+    )
+    pg.execute(
+        """INSERT INTO transcript(event_key,model,version,state,failure,attempts,priority,
+            settings,run_started,source,digest) VALUES(%s,%s,'invented-a','failed','invalid_audio',1,1,
+            '{}',now(),'openvino','invented-permanent')""",
+        (audio["broken"][1], GENERAL),
+    )
+    pg.execute("ANALYZE radio.hot_event, radio.call, radio.conversation_members, radio.transcript")
+    client = world.browser()
+    assert client.get(PROGRESS).json() == {"state": "too_large", "models": []}
+    pinned = client.get(
+        "/api/v1/calls/conversations",
+        params={
+            "view": "rows",
+            "speech": json.dumps({"model": GENERAL, "state": "waiting", "generation": "f" * 32}),
+        },
+    )
+    assert (pinned.status_code, pinned.json()["error"]["code"]) == (410, "list_expired")
+
+    # A second backend can try the audio even after the first rejected it three times.
+    async def count(conn):
+        return await (await conn.execute(speech_status.RECOUNT, speech_status._params())).fetchone()
+
+    def totals(result):
+        models, buckets = result
+        assert models == [AIR, GENERAL]
+        return {(model, state): total for model, state, total in buckets}
+
+    base = {
+        (AIR, "waiting"): fillers // 2 + 1 - 2 * (fillers // 100),
+        (AIR, "not_allowed"): fillers // 2,
+        (AIR, "done"): fillers // 100,
+        (AIR, "no_speech"): fillers // 100,
+        (GENERAL, "waiting"): 2,
+        (GENERAL, "not_allowed"): 2,
+        (GENERAL, "failed"): 1,
+    }
+    exhausted = base | {(GENERAL, "waiting"): 1, (GENERAL, "failed"): 2}
+    assert totals(world.run(count)) == base
+
+    capsys.readouterr()
+    on(world, speech.rebuild)
+    assert re.fullmatch(
+        r"viewer refresh: speech recount published; done=400 waiting=19203 "
+        r"no_speech=400 failed=1 not_allowed=20002; elapsed_ms=\d+\n",
+        capsys.readouterr().err,
+    )
+    published = client.get(PROGRESS).json()
+    assert published["generation"] and published["as_of"]
+    with monkeypatch.context() as shorter:
+        shorter.setattr(speech, "_TIMEOUT", 0.05)
+        on(world, speech.rebuild)
+    assert re.fullmatch(
+        r"viewer refresh: speech recount timed out; keeping last totals; elapsed_ms=\d+\n",
+        capsys.readouterr().err,
+    )
+    assert client.get(PROGRESS).json() == published
+
+    # Commit changes throughout the real recount, not between two test snapshots.
+    # The single statement must finish without waiting for a quiet source revision.
+    started, stop = Event(), Event()
+    commits = []
+
+    def writing():
+        with servers.connect((world.folder / "local").read_text()) as writer:
+            writer.execute("SET statement_timeout='5s'")
+            while not stop.is_set():
+                writer.execute(
+                    """UPDATE radio.transcript SET settings=jsonb_build_object('rejected_versions',%s::text[])
+                    WHERE event_key=%s AND model=%s""",
+                    (
+                        ["invented-a", "invented-b"] if len(commits) % 2 == 0 else ["invented-a"],
+                        reject_key,
+                        GENERAL,
+                    ),
+                )
+                commits.append(perf_counter())
+                started.set()
+                stop.wait(0.01)
+
+    async def timed_count(conn):
+        before = perf_counter()
+        result = await count(conn)
+        return before, perf_counter(), totals(result)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        writer = pool.submit(writing)
+        try:
+            assert started.wait(10), "The source writer never committed"
+            before, after, counted = world.run(timed_count)
+        finally:
+            stop.set()
+            writer.result(timeout=10)
+    during = sum(before < at < after for at in commits)
+    assert during > 0, "No source commit during the archive recount"
+    assert counted in (base, exhausted)
+
+    async def plan_and_timeout(conn):
+        plan = await (
+            await conn.execute(
+                b"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + speech_status.RECOUNT,
+                speech_status._params(),
+            )
+        ).fetchone()
+        with pytest.raises(errors.QueryCanceled):
+            async with conn.transaction():
+                await conn.execute("SET LOCAL statement_timeout='1ms'")
+                await count(conn)
+        return plan[0][0]
+
+    plan = world.run(plan_and_timeout)
+    print(
+        f"speech recount: {fillers + 7} calls, {(after - before) * 1000:.0f} ms with {during} writes; "
+        f"EXPLAIN execution {plan['Execution Time']:.0f} ms, planning {plan['Planning Time']:.1f} ms, "
+        f"temp blocks written {plan['Plan']['Temp Written Blocks']}"
+    )
+
+    def reads(node):
+        if "Relation Name" in node and node["Actual Loops"]:
+            yield f"{node['Node Type']} {node['Relation Name']} x{node['Actual Loops']}"
+        for child in node.get("Plans", []):
+            yield from reads(child)
+
+    print("speech recount plan: " + "; ".join(reads(plan["Plan"])))
+
+    async def live(conn):
+        return await speech_status.recheck(conn, GENERAL, [original, preferred, conflict, barred])
+
+    fresh = world.run(live)
+    assert {event: (u.state, u.playable) for event, u in fresh.items()} == {
+        preferred: ("waiting", True),
+        conflict: ("not_allowed", False),
+        barred: ("not_allowed", False),
+    }
+    # The archive could still name the preferred copy. A new protection verdict
+    # on the other reception must withhold it even without a recount.
+    pg.execute("UPDATE call SET restricted=true WHERE event_id=%s", (original,))
+    now = world.run(live)
+    assert (
+        preferred not in now and now[original].state == "not_allowed" and not now[original].playable
+    )
+
+    pilot, pilot_key = audio["pilot"]
+    pg.execute(
+        """INSERT INTO radio.transcript(event_key,model,version,state,text,score,attempts,priority,
+            settings,run_started,source,digest) VALUES(%s,%s,'invented-a','done','Mind the step',
+            0.25,1,1,'{}',now(),'openvino','invented-pilot')""",
+        (pilot_key, AIR),
+    )
+
+    async def reading(conn):
+        [unit] = (await speech_status.recheck(conn, AIR, [pilot])).values()
+        return unit.state, unit.playable, await speech_status.quality(conn, AIR, [unit])
+
+    assert world.run(reading) == ("done", True, {pilot: ("invented-a", 0.25)})
+    pg.execute("UPDATE radio.call SET restricted=true WHERE event_id=%s", (pilot,))
+    assert world.run(reading) == ("not_allowed", False, {})
+
+
 def test_speech_selector_http(tmp_path: Path) -> None:
     path = "/api/v1/calls/conversations"
     with TestClient(create_app(settings(tmp_path)), "http://localhost") as client:
@@ -372,10 +631,13 @@ def test_speech_selector_http(tmp_path: Path) -> None:
         schema = freeze["content"]["application/json"]["schema"]
         check = Draft202012Validator(document).evolve(schema=schema)
         check.validate({"speech": {"model": GENERAL, "version": "invented", "score_below": 0}})
+        check.validate({"speech": {"model": GENERAL, "state": "waiting", "generation": "f" * 32}})
         check.validate({"filter": {"kinds": ["call"]}})  # older client request
         for selector in (
             {"state": "waiting"},
             {"model": GENERAL, "state": "no speech"},
+            {"model": GENERAL, "state": "waiting", "generation": "wrong"},
+            {"model": GENERAL, "generation": "f" * 32},
             {"model": GENERAL, "score_below": 0.25},
             {"model": GENERAL, "version": "invented", "score_below": True},
             {"model": GENERAL, "version": "invented", "score_below": float("nan")},

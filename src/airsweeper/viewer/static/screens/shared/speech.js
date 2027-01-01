@@ -6,11 +6,12 @@ import { redraw } from "../../core/focus.js";
 import { count } from "../../core/format.js";
 import { anchor, button, field, fieldErrors } from "../../core/parts.js";
 import { callWorkRows, question } from "../../core/results.js";
+import { full } from "../../core/time.js";
 import { QUALITY_NOTE, transcriptScore } from "../../panel/shared/transcript-quality.js";
 
 export const SPEECH_PATH = "/calls/conversations";
 const STATES = Object.freeze({ __proto__: null, done: "Done", waiting: "Waiting", no_speech: "No speech", failed: "Failed", not_allowed: "Not allowed" });
-const TOO_LARGE = "Speech worklists need a complete copy of at most 1,000 calls. This copy is too large.";
+const TOO_LARGE = "No complete speech worklist is ready for this copy.";
 const UNAVAILABLE = "Speech worklists are unavailable on this copy. The viewer or its speech queue may need an update.";
 const present = (value) => [value].flat().some((part) => String(part ?? "").trim());
 const invalid = (message, code = "bad_filter", status = 400) => new ApiError({ code, message, retry: false }, status);
@@ -23,7 +24,9 @@ function selector(given) {
   try {
     const [value, ...rest] = [given].flat();
     const asked = JSON.parse(value);
-    if (!rest.length && validModel(asked?.model) && Object.keys(asked).every((key) => ["model", "state", "version", "score_below"].includes(key)) &&
+    if (!rest.length && validModel(asked?.model) && Object.keys(asked).every((key) => ["model", "state", "version", "score_below", "generation"].includes(key)) &&
+        (!("generation" in asked) || (typeof asked.generation === "string" && /^[a-f0-9]{32}$/.test(asked.generation) &&
+          "state" in asked && !("score_below" in asked) && !("version" in asked))) &&
         (!("state" in asked) || (typeof asked.state === "string" && Object.hasOwn(STATES, asked.state))) &&
         ("score_below" in asked ? validScore(asked.score_below) && validVersion(asked.version) && (!asked.state || asked.state === "done")
           : !("version" in asked))) return asked;
@@ -49,15 +52,26 @@ export function speechScope(filters, { rows, sort, during }) {
   if (!hasSpeech(filters)) return undefined;
   const view = rows ? "rows" : "cards";
   const reading = () => selector(filters.speech);
-  function ask(effective) {
+  function scoped(effective) {
     const conflict = speechConflict(filters, sort, during);
     if (conflict) throw invalid(conflict);
     // The service already restricts to calls. An explicit non-call kind was refused above.
     const { speech, kind, ...structural } = effective;
-    return { ...question(structural), speech: JSON.stringify(reading()), view };
+    const query = question(structural);
+    const selected = reading();
+    if (!rows || query.filter !== "{}" || query.q) delete selected.generation;
+    return { ...query, speech: selected, view };
   }
   return {
-    view, ask, of: rows ? callWorkRows(SPEECH_PATH) : undefined, label: speechFilterLabel, play: playSpeech,
+    view, of: rows ? callWorkRows(SPEECH_PATH) : undefined, label: speechFilterLabel, play: playSpeech,
+    ask(effective) {
+      const request = scoped(effective);
+      return { ...request, speech: JSON.stringify(request.speech) };
+    },
+    expiryAction(effective) {
+      // Reloading the same address cannot replace an expired archive generation.
+      if (scoped(effective).speech.generation) return anchor("Open current speech totals", link("coverage"), { cls: "btn main" });
+    },
     check(reply, marker) {
       // An older viewer can silently ignore unknown query parameters and return an ordinary page.
       const { model } = reading();
@@ -68,7 +82,7 @@ export function speechScope(filters, { rows, sort, during }) {
       return reply;
     },
     freeze(effective, marker) {
-      return { ...ask(effective), speech: reading(), marker };
+      return { ...scoped(effective), marker };
     },
   };
 }
@@ -102,6 +116,7 @@ const unavailable = (report) => report?.state === "too_large" ? TOO_LARGE : UNAV
 export function speechProgress(report) {
   const title = "Speech transcription";
   return h("section", { class: "card", "aria-label": title }, h("h2", {}, title),
+    report?.state === "current" && report.as_of && h("p", { class: "quiet small" }, `Counted at ${full(report.as_of)}`),
     report?.state !== "current" ? h("p", { class: "quiet" }, unavailable(report)) : report.models.map((model) => {
       const total = Object.keys(STATES).reduce((n, state) => n + model[state], 0);
       const complete = model.done + model.no_speech;
@@ -110,7 +125,8 @@ export function speechProgress(report) {
         h("p", { class: "quiet small" }, `${count(complete)} of ${count(total)} done or no speech`),
         h("ul", {}, Object.entries(STATES).map(([state, label]) => {
           const text = `${count(model[state])} ${label.toLowerCase()}`;
-          const href = link("calls", { tab: "calls", filters: { speech: JSON.stringify({ model: model.model, state }) } });
+          const href = link("calls", { tab: "calls", filters: { speech: JSON.stringify({ model: model.model, state,
+            ...(report.generation && { generation: report.generation }) }) } });
           return h("li", {}, model[state] > 0 ? anchor(text, href, { cls: "", aria: `${model.model}: ${text}` }) : text);
         })));
     }));
