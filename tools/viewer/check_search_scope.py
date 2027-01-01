@@ -96,12 +96,15 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
         else:
             box.fill(text)
 
-    initial = {"q": TYPED, "recording": recording}
+    start = "2025-01-01T00:00:01.000000Z"
+    types = ["dmr-lrrp", "pocsag"]
+    mixed = expected | {"types": types, "from": start}
+    initial = {"q": [TYPED], "recording": [recording], "type": types, "from": [start]}
     with page.expect_response(lambda r: replied(r, "search")) as result:
-        visit(page, viewer, "#/search?" + urlencode(initial))
-    read_search(result.value)
+        visit(page, viewer, "#/search?" + urlencode(initial, doseq=True))
+    read_search(result.value, mixed)
     press(page.get_by_role("link", name="Create alert", exact=True))
-    assert filters_at(page.url) == {k: [v] for k, v in initial.items()} | {"tab": ["new"]}
+    assert filters_at(page.url) == initial | {"tab": ["new"]}
     name = "Invented position scope"
     type_in(page.get_by_role("textbox", name="Alert name"), name)
     preview = page.get_by_role("button", name="Preview", exact=True)
@@ -113,23 +116,39 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     alerts = page.request.get(f"{viewer.url}api/v1/alerts")
     assert alerts.ok
     [saved] = [row for row in alerts.json()["alerts"] if row["name"] == name]
-    assert saved["filter"] == expected
+    assert saved["filter"] == mixed
     press(card.get_by_text("Rule details", exact=True))
     reopen = card.get_by_role("link", name="Open in Search", exact=True)
     assert reopen.is_visible(), "Saved grouped alert has no Open in Search link"
     with page.expect_response(lambda r: replied(r, "search")) as result:
         press(reopen)
-    read_search(result.value)
-    params = filters_at(page.url)
-    assert set(params) == {"filter"} and json.loads(params["filter"][0]) == expected
+    read_search(result.value, mixed)
 
-    # Round-trip the structured URL through creating another alert, without retyping its scope.
+    # The ordinary Type control must reflect the saved choices, not compete with a hidden copy.
+    pager = page.get_by_role("group", name="Type", exact=True).get_by_role(
+        "checkbox", name="POCSAG pager", exact=True
+    )
+    expect(pager, "Reopened scope did not select its saved POCSAG type").to_be_checked()
+    narrowed = mixed | {"types": ["dmr-lrrp"]}
+    with page.expect_response(lambda r: replied(r, "search")) as result:
+        press(pager)
+    read_search(result.value, narrowed)
+    params = filters_at(page.url)
+    assert params.pop("type") == narrowed["types"]
+    assert params.pop("from") == [start]
+    assert params.pop("recording") == [recording]
+    assert set(params) == {"filter"}
+    assert json.loads(params["filter"][0]) == {
+        k: v for k, v in expected.items() if k != "recordings"
+    }
+
+    # Round-trip the refined scope into another alert without rewriting its boolean groups.
     press(page.get_by_role("link", name="Create alert", exact=True))
     type_in(page.get_by_role("textbox", name="Alert name"), "Copied position scope")
     with page.expect_response(lambda r: replied(r, "alerts/preview")) as result:
         press(preview)
     assert result.value.ok, result.value.text()
-    assert result.value.request.post_data_json["search"]["filter"] == expected
+    assert result.value.request.post_data_json["search"]["filter"] == narrowed
     assert result.value.json()["count"] == 2
 
     # Explicit parameters use the same interpretation as the typed predicates.
@@ -145,7 +164,12 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     read_search(result.value)
     assert filters_at(page.url) == {k: [v] for k, v in explicit.items()}
 
-    for bad in ({"filter": "[]"}, {"filter": "not an object"}, {"bbox": "0,,1,1"}):
+    for bad in (
+        {"filter": "[]"},
+        {"filter": "not an object"},
+        {"bbox": "0,,1,1"},
+        {"filter": json.dumps({"types": ["dmr-lrrp"]}), "type": "pocsag"},
+    ):
         visit(page, viewer, "#/search?" + urlencode(bad))
         expect(page.get_by_role("heading", name="Nothing was searched")).to_be_visible()
         assert shown(page) == []
