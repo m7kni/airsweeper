@@ -125,7 +125,7 @@ _BTHOME_NUMERIC = {
     0x5D: ("current_A", 2, True, 0.001, "A"),
     0x5E: ("direction_deg", 2, False, 0.01, "°"),
     0x5F: ("precipitation_mm", 2, False, 0.1, "mm"),
-    0x60: ("channel", 1, False, 1, None),
+    0x60: ("bthome_channel", 1, False, 1, None),
     0x61: ("rotational_speed_rpm", 2, False, 1, "rpm"),
     0x62: ("speed_m_s", 4, True, 0.000001, "m/s"),
     0x63: ("acceleration_m_s2", 4, True, 0.000001, "m/s²"),

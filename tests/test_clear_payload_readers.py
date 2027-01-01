@@ -256,6 +256,20 @@ def test_ble_sensor_and_beacon_decodes():
     assert (rows["ibeacon"]["major"], rows["ibeacon"]["minor"]) == (1, 2)
 
 
+def test_ble_bthome_channel_keeps_rf_channel():
+    from airsweeper.listen_metadata import normalise
+
+    read = import_module("airsweeper.listen_ble").read
+    ad = _ad_element(0x16, b"\xd2\xfc\x40\x60\x03")
+    iq, frame = _ble_frame(38, ad)
+    [(_, check, row)] = read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
+    assert check == "BLE CRC-24" and row["frame_hex"] == frame.hex()
+    assert row["channel"] == 38
+    assert row["bthome_channel"] == 3
+    stored = normalise(row, "ble-adv", "messages")
+    assert stored["channel"] == 38 and stored["bthome_channel"] == 3
+
+
 def test_ble_short_thermopro_manufacturer_body_does_not_abort_reader():
     read = import_module("airsweeper.listen_ble").read
     short = _ad_element(0x09, b"TP357") + _ad_element(0xFF, b"\x88\xec\x00\xea\x00\x38")
