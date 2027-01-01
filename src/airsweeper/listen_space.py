@@ -12,6 +12,7 @@ from scipy.signal import resample_poly
 from airsweeper import decoder_programs, listen_aero
 from airsweeper.listen.decoder import capture
 from airsweeper.listen_readers import ReaderError
+from airsweeper.picture_rules import MIN_SATELLITE_FRAMES, SATELLITE_CHECK, SATELLITE_VARIANTS
 
 NAME = "listen_space"
 VERSION = 4
@@ -230,7 +231,9 @@ def _aero(iq, rate):
         )
 
 
-def read(iq, rate, mode, *, centre=1624500000, norad=None, output=None):
+def read(
+    iq, rate, mode, *, centre=1624500000, norad=None, output=None, use_picture_environment=True
+):
     from airsweeper import listen_itl
 
     if mode == listen_aero.MODE:
@@ -353,8 +356,16 @@ def read(iq, rate, mode, *, centre=1624500000, norad=None, output=None):
                 )
             return
         params = ["--samplerate", str(rate), "--baseband_format", "cf32"]
-        if mode in ("lrpt", "hrpt"):
-            yield from pictures(work, source, mode, params, len(iq) / rate, output=output)
+        if mode in SATELLITE_VARIANTS:
+            yield from pictures(
+                work,
+                source,
+                mode,
+                params,
+                len(iq) / rate,
+                output=output,
+                use_picture_environment=use_picture_environment,
+            )
             return
         if mode == "orbcomm":
             _run(_satdump_pipeline_args("orbcomm_stx", source, work, params), work)
@@ -456,20 +467,23 @@ def image_size(image):
         return None
 
 
-def pictures(work, source, mode, params, duration, *, output=None):
+def pictures(work, source, mode, params, duration, *, output=None, use_picture_environment=True):
     """Require a run of transfer frames and an actual image from the same private job."""
     import hashlib
     import shutil
 
-    families = {
-        "lrpt": ("meteor_m2-x_lrpt", "meteor_m2-x_lrpt_80k"),
-        "hrpt": ("meteor_hrpt", "metop_ahrpt", "fengyun3_ab_ahrpt", "fengyun3_c_ahrpt"),
-    }
-    pipeline = os.getenv("SATDUMP_WEATHER", families[mode][0])
-    if pipeline not in families[mode]:
+    variants = SATELLITE_VARIANTS[mode]
+    pipeline = os.getenv("SATDUMP_WEATHER", variants[0])
+    if pipeline not in variants:
         raise ReaderError("select a compatible weather pipeline")
-    folder = os.getenv("SATDUMP_PICTURES", output)
-    if not folder or not Path(folder).is_dir() or Path(folder).stat().st_mode & 0o077:
+    destination = os.getenv("SATDUMP_PICTURES", output) if use_picture_environment else output
+    folder = Path(destination) if destination else None
+    if (
+        folder is None
+        or (not use_picture_environment and folder.is_symlink())
+        or not folder.is_dir()
+        or folder.stat().st_mode & 0o077
+    ):
         raise ReaderError("set SATDUMP_PICTURES to a private output directory")
     _run(_satdump_pipeline_args(pipeline, source, work, params), work)
     count = max(
@@ -481,7 +495,7 @@ def pictures(work, source, mode, params, duration, *, output=None):
         size = image_size(image)
         if not size:
             continue
-        if count < 3:
+        if count < MIN_SATELLITE_FRAMES:
             yield (
                 0.0,
                 None,
@@ -501,10 +515,10 @@ def pictures(work, source, mode, params, duration, *, output=None):
             copy = Path(staging) / name
             shutil.copyfile(image, copy)
             copy.chmod(0o600)
-            copy.replace(Path(folder) / name)
+            copy.replace(folder / name)
         yield (
             0.0,
-            "CCSDS Reed-Solomon (255,223)",
+            SATELLITE_CHECK,
             {
                 "type": mode,
                 "variant": pipeline,

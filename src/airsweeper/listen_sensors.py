@@ -20,7 +20,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.listen_srd import frames
 
 NAME = "listen_sensors"
-VERSION = 12
+VERSION = 13
 MODES = ("toyota-tpms", "sensor-rtl433", "tyre-rtl433", "telemetry-crc8", "eurochron")
 UNITS = {
     "C": "°C",
@@ -47,6 +47,21 @@ UNITS = {
     "mA": "mA",
     "s": "s",
 }
+_FIELD_UNITS = {
+    "humidity": "%",
+    "moisture": "%",
+    "uv": "UV index",
+    "uvi": "UV index",
+    "battery_pct": "%",
+    "co2_ppm": "ppm",
+    "pm2_5_ug_m3": "µg/m³",
+    "depth_cm": "cm",
+    "distance_cm": "cm",
+    "lux": UNITS["lux"],
+    "consumption": "count",  # A meter register, not necessarily energy or volume.
+    "flow_l_min": "L/min",
+    "strike_count": "count",
+}
 
 
 def typed(event):
@@ -60,10 +75,8 @@ def typed(event):
     for key, value in event.items():
         if type(value) not in (int, float):
             continue
-        unit = (
-            "%"
-            if key == "humidity"
-            else next((v for k, v in UNITS.items() if key.endswith("_" + k)), None)
+        unit = _FIELD_UNITS.get(key) or next(
+            (v for k, v in UNITS.items() if key.endswith("_" + k)), None
         )
         if unit:
             measures.append({"name": key, "value": value, "unit": unit})

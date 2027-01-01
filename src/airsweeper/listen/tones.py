@@ -106,9 +106,12 @@ def messages(iq, cut, hz):
         yield {
             "mode": mode,
             "decoder": "fm-tones",
-            "decoder_version": 1,
+            "decoder_version": 2,
             "utc": (cut.start + timedelta(seconds=sample / RATE)).isoformat(),
             "frequency_hz": hz,
             "sample_offset": cut.first + round(sample * cut.rate / RATE),
+            "passed": None,
+            "certainty": "measured",
+            "partial_decode": {"reason": "no_check", "fields": ["digits"]},
             "decoded": {"type": "calling tones", "digits": digits},
         }

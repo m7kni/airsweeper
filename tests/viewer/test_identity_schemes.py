@@ -3,9 +3,15 @@
 import ast
 import json
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
 
 from airsweeper import listen_metadata, listen_sgb, listen_uat
+from airsweeper.listen import calling
+from airsweeper.synth import calling as calling_wave
 from airsweeper.synth import uat
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,6 +23,22 @@ def _uat_schemes() -> set[str]:
         iq = uat.aircraft(qualifier=qualifier, fix=False)
         ((_, _, fields),) = listen_uat.read(iq, uat.RATE, "uat")
         schemes.update(party["scheme"] for party in fields.get("parties", []))
+    return schemes
+
+
+def _calling_schemes() -> set[str]:
+    cut = SimpleNamespace(start=datetime(2000, 1, 1, tzinfo=UTC), rate=calling_wave.RATE, first=0)
+    schemes: set[str] = set()
+    for encode, unit, expected in (
+        (calling_wave.mdc, 21, {("mdc1200", "sender")}),
+        (calling_wave.fleet, 1020, {("fleetsync", "sender"), ("fleetsync", "receiver")}),
+    ):
+        iq = np.pad(calling_wave.burst(encode(unit)), 4800)
+        (row,) = calling.messages(iq, cut, 440_000_000)
+        assert row["passed"] is True
+        identities = {(p["scheme"], p["role"]) for p in row["decoded"]["parties"]}
+        assert identities == expected
+        schemes.update(scheme for scheme, _ in identities)
     return schemes
 
 
@@ -49,6 +71,7 @@ def _reader_schemes() -> set[str]:
         "listen_uat.py": _uat_schemes(),
         "listen_metadata.py": _inferred_schemes(),
         "listen_sgb.py": set(listen_sgb.MODES),
+        "calling.py": _calling_schemes(),
         "listen_dmr.py": {"dmr-radio", "dmr-group"},
         "listen_mpt.py": {"mpt-radio", "mpt-group"},
         "listen_sensors.py": {"rtl433/Example"},

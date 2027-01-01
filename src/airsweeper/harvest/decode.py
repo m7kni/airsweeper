@@ -36,6 +36,7 @@ from airsweeper.detectors.mains import MainsBurst
 from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Certainty, Evidence
 from airsweeper.naming import check
+from airsweeper.picture_rules import SATELLITE_VARIANTS
 from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.taxonomy import load
 
@@ -218,6 +219,7 @@ _SCOPED_INPUTS = frozenset(
         "harvest/signalling.py",
         "keying.py",
         "listen_acars.py",
+        "listen_acars_apps.py",
         "listen_aero.py",
         "listen_amateur.py",
         "listen_announcement.py",
@@ -410,6 +412,9 @@ def _scoped_inputs(name: str) -> set[str]:
         "listen-auto": aprs,
         "listen-dstar": aprs,
         "listen-dstar-data": aprs,
+        # Both accept the LoRa APRS marker on the private sync word.
+        "packet-lora": ("listen_aprs.py",),
+        "packet-meshcore": ("listen_aprs.py",),
         "metadata-lte": ("harvest/mobile.py", "station_search.py"),
         "metadata-nr": ("harvest/mobile.py", "nr_sib.py"),
         "metadata-rds": ("detectors/broadcast.py",),
@@ -485,7 +490,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "listen_srd.py": ("detectors/srd.py",),
         "detectors/sensors.py": ("data/rtl_433.toml",),
         "listen_sigfox.py": ("detectors/srd.py",),
-        "listen_acars.py": ("detectors/aviation.py",),
+        "listen_acars.py": ("detectors/aviation.py", "listen_acars_apps.py"),
         "listen_dsc.py": ("detectors/dsc.py",),
         "listen_modes.py": ("detectors/modes.py",),
         "listen_uat.py": ("detectors/aviation.py", "detectors/reed_solomon.py"),
@@ -493,6 +498,7 @@ def _scoped_inputs(name: str) -> set[str]:
             "detectors/aviation.py",
             "detectors/hdlc.py",
             "detectors/reed_solomon.py",
+            "listen_acars.py",
         ),
         "listen_packet.py": aprs,
         "detectors/calling.py": ("detectors/aviation.py",),
@@ -975,12 +981,8 @@ def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, s
             for kind, item in row.output:
                 if kind == "calls" and item.get("file"):
                     publish(staging, work.folder, "audio", item["file"])
-                elif kind in {"messages", "observations"} and events.picture_mode(
-                    request.decoder.removeprefix("listen-")
-                ):
-                    pic = item.get("decoded", {})
-                    if pic.get("file"):
-                        publish(staging, work.folder, "audio", pic["file"])
+                elif picture := events.picture_file(kind, item):
+                    publish(staging, work.folder, "audio", picture)
             for cut in row.cuts:
                 if cut.get("sigmf"):
                     publish_pair(staging, work, cut)
@@ -1021,19 +1023,20 @@ def recogniser(name: str) -> bool:
 
 
 def publish(staging: Path, folder: Path, group: str, name: str) -> None:
+    source = staging / group / name
     target = folder / group / name
+    if target.suffix == ".png" and not checkpoint.valid(source, target.stem):
+        raise ValueError("invalid staged picture")
     target.parent.mkdir(mode=0o700, exist_ok=True)
     try:
-        os.link(staging / group / name, target)
+        os.link(source, target)
     except FileExistsError:
         if (
             target.is_symlink()
             or not target.is_file()
             or not target.stat().st_size
-            or (
-                target.suffix == ".ppm"
-                and target.read_bytes() != (staging / group / name).read_bytes()
-            )
+            or (target.suffix == ".ppm" and target.read_bytes() != source.read_bytes())
+            or (target.suffix == ".png" and not checkpoint.valid(target, target.stem))
         ):
             raise ValueError("invalid retained file") from None
 
@@ -1437,6 +1440,9 @@ def _scan(
                             for track in tracks[request]:
                                 starts = follow(request, track.feed(channel))
                                 tracked_hit |= any(first <= a < stop for a in starts)
+                        elif name.startswith("packet-") and name[7:] in SATELLITE_VARIANTS:
+                            raw = satellite.read(channel, name[7:], staging)
+                            out = events.packet_events(meta, channel, name, work.retain, raw)
                         elif name in signalling.MODULES:
                             if name == "dvbt-tps":
                                 metadata_only = True

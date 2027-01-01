@@ -14,7 +14,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from airsweeper.viewer import content, paging, refresh
-from airsweeper.viewer.api import calls
+from airsweeper.viewer.api import calls, trunked_sites
 from airsweeper.viewer.api.summary import _name, _open, _rows
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
@@ -30,22 +30,44 @@ from airsweeper.viewer.refresh.trunked import field as _field
 _CALL_COLOUR: LiteralString = "(SELECT colour::text FROM call WHERE event_id=e.id)"
 _FRAME: LiteralString = "coalesce(nullif(e.frame_type,''),'Unspecified')"
 _META: dict[LiteralString, LiteralString] = {
-    "slot": hours.SLOT,
-    "activity": hours.ACTIVITY,
     "network": f"""coalesce({_field("network")},{_field("system")},
         {_field("mcc")}||':'||{_field("mnc")},{_field("ran")},{_field("nac")})""",
     "site": f"coalesce({_field('site')},{_field('location_area')},{_field('site_code')})",
     "protection": f"""CASE WHEN e.encrypted OR 'true' IN ({_field("protected")},
         {_field("air_interface_encryption")},{_field("protected_voice")}) THEN 'true' ELSE 'false' END""",
+    "slot": hours.slot(False),
     "opcode": f"coalesce({_field('opcode')},{_field('command')},{_field('function')})",
     "service": f"coalesce({_field('service')},{_field('service_class')},{_field('service_options')})",
     "colour": f"coalesce({_CALL_COLOUR},{_field('colour')},{_field('colour_code')})",
+    "manufacturer": _field("manufacturer"),
+    "grant": hours.grant(False),
+    "activity": hours.activity(False),
     "frame": _FRAME,
     "kind": "e.kind::text",
 }
-_PARTIES: LiteralString = f"""(SELECT jsonb_agg(a ORDER BY role,scheme,value) FROM (
-    SELECT p.scheme,p.value,x.role FROM event_party x JOIN party p ON p.id=x.party_id
-    WHERE x.event_id=e.id AND {hours.WHO}) a)"""
+_CODES = frozenset({"slot", "colour", "opcode", "manufacturer"})
+
+
+def _parties(monthly: bool) -> LiteralString:
+    return f"""(SELECT jsonb_agg(a ORDER BY role,scheme,value) FROM (
+        SELECT p.scheme,p.value,CASE WHEN x.role='address' AND {hours.receive(monthly)}
+            THEN 'destination' ELSE x.role END AS role
+        FROM event_party x JOIN party p ON p.id=x.party_id
+        WHERE x.event_id=e.id AND {hours.WHO}) a)"""
+
+
+def _control_filter(name: LiteralString, value: str, field: LiteralString) -> LiteralString:
+    """Compare native frame values, falling back only where no value was projected."""
+    native = "::text"
+    if name in _CODES:
+        if not (value.isascii() and value.isdigit() and len(value) <= 5 and int(value) <= 32767):
+            return f"({field})=%({name})s"
+        native = "::text::smallint"
+    indexed = f'''EXISTS(SELECT FROM radio.frame f WHERE e.kind='frame' AND f.t=e.t
+        AND f.id=e.id AND f."{name}"=%({name})s{native})'''
+    return f"({indexed} OR ({hours.control(name, True)} IS NULL AND ({field})=%({name})s::text))"
+
+
 _ID_FILTERS: dict[LiteralString, LiteralString] = {
     "group": hours.GROUP, "radio": hours.RADIO, "sender": hours.RADIO, "recipient": hours.WHO,
 }  # fmt: skip
@@ -78,7 +100,12 @@ def _number(text: str, digits: int) -> int:
 
 
 def _scope(
-    request: Request, *, frames: bool = False, hourly: bool = False, linked: str | None = None
+    request: Request,
+    *,
+    frames: bool = False,
+    hourly: bool = False,
+    linked: str | None = None,
+    monthly: bool = False,
 ) -> tuple[LiteralString, dict[str, Any]]:
     asked = request.query_params
     controls = {"view", "after", "marker", "limit", "all", "before", "through"}
@@ -120,9 +147,18 @@ def _scope(
     for name, field in _META.items():
         if text := asked.get(name):
             values[name] = text
-            if hourly and name in ("slot", "activity"):
-                field = f"e.{name}"
-            conditions.append(f"({field})=%({name})s")
+            if name == "grant":
+                if text not in ("true", "false"):
+                    raise Problem("bad_filter", "Choose true or false for Grant.")
+                conditions.append(f"e.kind='frame' AND {hours.grant(monthly)}=%(grant)s::boolean")
+            elif hourly and name in ("slot", "activity"):
+                conditions.append(f"e.{name}=%({name})s")
+            elif name == "activity":
+                conditions.append(f"({hours.activity(monthly)})=%(activity)s")
+            elif monthly and (name in _CODES or name == "service"):
+                conditions.append(_control_filter(name, text, field))
+            else:
+                conditions.append(f"({field})=%({name})s")
     # A typed talkgroup value can span protocols. A card can supply the full ID instead.
     group = asked.get("group")
     if talkgroup := asked.get("talkgroup"):
@@ -162,10 +198,14 @@ def _scope(
                 )
     if pair:
         directed = " AND ".join(pair)
+        direction: LiteralString = "sender<>recipient"
+        if len(pair) == 1 and "recipient_scheme" in values:
+            grant = "e.activity='grant'" if hourly else hours.grant(monthly)
+            direction = f"({direction} OR (sender IS NULL AND {hours.SMARTNET} AND {grant}))"
         conditions.append(
-            "e.sender<>e.recipient AND " + directed
+            f"({direction} AND {directed})"
             if hourly
-            else f"EXISTS(SELECT FROM ({hours.PEOPLE}) pair WHERE sender<>recipient AND {directed})"
+            else f"EXISTS(SELECT FROM ({hours.people(monthly)}) pair WHERE {direction} AND {directed})"
         )
     return " AND ".join(conditions), values
 
@@ -185,6 +225,10 @@ def _matching(
 
 def _frame_timeout(request: Request, code: str, status: int) -> Problem | None:
     route = request.url.path.rsplit("/", 1)[-1]
+    if route == "sites":
+        return Problem(
+            code, "Sites & Neighbours took too long. Try again from here.", status, retry=True
+        )
     default = "overview" if route == "summary" else "frames"
     if request.query_params.get("view", default) != "frames":
         return None
@@ -217,6 +261,8 @@ async def _window(
     values: dict[str, Any],
     limit: int,
     view: str,
+    *,
+    monthly: bool = False,
 ) -> dict[str, Any]:
     """Use the search time and identity indexes before joining parties or decoding activity.
 
@@ -236,7 +282,9 @@ async def _window(
         number = await paging.last_id(conn)
     floor = max((values[key] for key in ("from", "through") if key in values), default=None)
     given = Filter(start=floor, end=values.get("to"), routine=True)
-    match = Match(given, number, {**values, "marker": number}, lookup_recording=view == "frames")
+    match = Match(
+        given, number, {**values, "marker": number}, lookup_recording=view in ("frames", "sites")
+    )
     candidate: LiteralString | None = None
     # Every matching event must have this link. Prefer a handset to a potentially busy
     # group. The full predicate still checks roles, ambiguous directions and other filters.
@@ -253,8 +301,10 @@ async def _window(
                 match.terms.append(Term(Who(id=people[0].id), people))
                 # The party index proves membership for this candidate, not for
                 # competing tunings. Directional filters still need both roles.
-                if key in ("radio", "group"):
-                    indexed, _ = _scope(request, frames=view == "frames", linked=key)
+                if key in ("radio", "group") and view != "sites":
+                    indexed, _ = _scope(
+                        request, frames=view == "frames", linked=key, monthly=monthly
+                    )
                     candidate = f"e.id<=%(marker)s AND ({indexed})"
             else:
                 match.nothing = True
@@ -309,7 +359,8 @@ async def _playback(conn: AsyncConnection, rows: list[dict[str, Any]]) -> None:
     details = await _rows(
         conn,
         f"""SELECT e.id,e.seconds,c.audio_seconds,p.name AS type,c.mp3 IS NOT NULL AS stored,
-            {content.ENCRYPTED} AS encrypted,r.path,c.mp3,e.fields,d.text AS joined_text
+            {content.ENCRYPTED} AS encrypted,r.path,c.mp3,e.fields,d.text AS joined_text,
+            c.restricted,c.historical_reason
         FROM event e JOIN call c ON c.event_id=e.id JOIN recording r ON r.id=e.recording_id
         JOIN protocol p ON p.id=e.protocol_id
         LEFT JOIN document d ON d.event_id=e.id AND d.part='transcript'
@@ -324,7 +375,7 @@ async def _playback(conn: AsyncConnection, rows: list[dict[str, Any]]) -> None:
         row["snippet"] = text[:160] if text else None
 
 
-async def _grant_links(conn: AsyncConnection, rows: list[dict[str, Any]]) -> None:
+async def _grant_links(conn: AsyncConnection, rows: list[dict[str, Any]], monthly: bool) -> None:
     """Suggest a call only for an unambiguous directed grant within one recording.
 
     Logical channel numbers are not frequencies. Use the candidate call's observed
@@ -342,15 +393,15 @@ async def _grant_links(conn: AsyncConnection, rows: list[dict[str, Any]]) -> Non
         conn,
         f"""WITH wanted AS (
             SELECT e.id,e.recording_id,e.t,{_field("grant_slot")} AS slot,parties.*
-            FROM {_SELECTED} CROSS JOIN LATERAL ({hours.PEOPLE}) parties)
+            FROM {_SELECTED} CROSS JOIN LATERAL ({hours.people(monthly)}) parties)
         SELECT g.id,min(c.event_key) AS key,min(c.freq_hz) AS freq_hz
         FROM wanted g JOIN party p ON p.id=g.recipient
         CROSS JOIN LATERAL (
             SELECT e.event_key,e.freq_hz FROM event e
-            CROSS JOIN LATERAL ({hours.PEOPLE}) parties
+            CROSS JOIN LATERAL ({hours.people(monthly)}) parties
             WHERE e.kind='call' AND e.recording_id=g.recording_id AND e.t>=g.t
             AND e.t<=g.t+interval '2 seconds' AND parties.sender=g.sender
-            AND parties.recipient=g.recipient AND (g.slot IS NULL OR {hours.SLOT}=g.slot)
+            AND parties.recipient=g.recipient AND (g.slot IS NULL OR {hours.slot(False)}=g.slot)
             LIMIT 2) c
         WHERE {hours.GROUP} GROUP BY g.id HAVING count(*)=1""",
         {"ids": list(grants)},
@@ -364,18 +415,19 @@ async def items(request: Request) -> JSONResponse:
     frames = request.query_params.get("view", "frames")
     if frames not in ("frames", "timeline"):
         raise Problem("bad_filter", "Choose frames or a timeline.")
-    where, values = _scope(request, frames=frames == "frames")
     size = _number(request.query_params.get("limit", "40"), 3)
     if not 1 <= size <= 100:
         raise Problem("bad_number", "A page can hold between 1 and 100 items.")
     async with _read(request) as conn:
-        page = await _window(conn, request, where, values, size, frames)
+        monthly = await paging.monthly(conn)
+        where, values = _scope(request, frames=frames == "frames", monthly=monthly)
+        page = await _window(conn, request, where, values, size, frames, monthly=monthly)
         rows = await _rows(
             conn,
             f"""SELECT e.event_key AS key,r.uid AS recording,e.t,
             (SELECT name FROM protocol WHERE id=e.protocol_id) AS protocol,
-            e.kind::text AS kind,e.freq_hz,e.frame_type,e.encrypted,{hours.SLOT} AS slot,
-            {hours.ACTIVITY} AS activity,{_PARTIES} AS people,
+            e.kind::text AS kind,e.freq_hz,e.frame_type,e.encrypted,{hours.slot(monthly)} AS slot,
+            {hours.activity(monthly)} AS activity,{_parties(monthly)} AS people,
             e.id AS event_id,CASE WHEN e.kind='call' THEN e.id END AS call_id,e.seconds,
             coalesce({_field("channel")},{_field("rf_channel")}) AS grant_channel,
             {_field("grant_slot")} AS grant_slot FROM {_SELECTED}
@@ -405,7 +457,7 @@ async def items(request: Request) -> JSONResponse:
                 found = {p["id"]: p for p in (_person(p) for p in roles if p["role"] in needed)}
                 row[name] = [found[key] for key in sorted(found)]
                 people.extend(row[name])
-        await _grant_links(conn, rows)
+        await _grant_links(conn, rows, monthly)
         await _playback(conn, rows)
         await _name(conn, people)
         later = {"count": 0, "state": "exact"}
@@ -586,7 +638,12 @@ async def _rank(
 
 
 async def _counts(
-    conn: AsyncConnection, request: Request, values: dict[str, Any], view: str, where: LiteralString
+    conn: AsyncConnection,
+    request: Request,
+    values: dict[str, Any],
+    view: str,
+    where: LiteralString,
+    monthly: bool,
 ) -> tuple[LiteralString | None, dict[str, Any]]:
     """Exclude previous loads. A null scope lets each view read its own recording totals."""
     asked = request.query_params
@@ -636,6 +693,14 @@ async def _counts(
             if whole:
                 return None, page
             saved, _ = _scope(request, frames=view == "frames", hourly=True)
+            if (
+                monthly
+                and (slot := values.get("slot"))
+                and slot.isascii()
+                and slot.isdigit()
+                and len(slot) <= 5
+            ):
+                values["slot"] = str(int(slot))
             values.update(lo=values.get("from"), hi=values.get("to"))
             scoped = f"""WITH span AS (SELECT coalesce(%(lo)s::timestamptz,'-infinity') lo,
                 coalesce(%(hi)s::timestamptz,'infinity') hi), scoped AS (
@@ -650,14 +715,14 @@ async def _counts(
                 AND {_current(values)} AND {saved})"""
             return scoped, page
 
-    page = await _window(conn, request, where, values, paging.COUNTED, view)
+    page = await _window(conn, request, where, values, paging.COUNTED, view, monthly=monthly)
     # Keep the more expensive classifications out of views that do not need them.
     detail = join = ""
     if view == "timeline":
-        detail = f",{hours.ACTIVITY} AS activity"
+        detail = f",{hours.activity(monthly)} AS activity"
     elif view in ("overview", "groups", "handsets", "pairs", "affiliations"):
         detail = ",people.*"
-        join = f"CROSS JOIN LATERAL ({hours.PEOPLE}) people"
+        join = f"CROSS JOIN LATERAL ({hours.people(monthly)}) people"
     return (
         f"""WITH scoped AS (SELECT e.t AS first_t,e.t AS last_t,1 AS n,e.freq_hz,
         e.kind,e.encrypted,e.frame_type,%(systems)s::jsonb->>p.name AS system{detail}
@@ -672,11 +737,12 @@ async def summary(request: Request) -> JSONResponse:
     view = asked.get("view", "overview")
     if view not in _VIEWS:
         raise Problem("bad_filter", "Choose a trunked radio view.")
-    where, values = _scope(request, frames=view == "frames")
-    values["most"] = 7 if view == "overview" else (None if asked.get("all") == "yes" else 40)
-    values["systems"] = Jsonb(hours.PROTOCOLS)
     async with _read(request) as conn:
-        scope, page = await _counts(conn, request, values, view, where)
+        monthly = await paging.monthly(conn)
+        where, values = _scope(request, frames=view == "frames", monthly=monthly)
+        values["most"] = 7 if view == "overview" else (None if asked.get("all") == "yes" else 40)
+        values["systems"] = Jsonb(hours.PROTOCOLS)
+        scope, page = await _counts(conn, request, values, view, where, monthly)
         # Only channels count every event exactly once, including those without identities.
         scoped = scope or _totals(view if view in ("frames", "timeline") else "channels", values)
         found: dict[str, Any]
@@ -717,8 +783,8 @@ async def arrivals(request: Request) -> JSONResponse:
     view = request.query_params.get("view", "frames")
     if view not in ("frames", "timeline"):
         raise Problem("bad_filter", "Choose frames or a timeline.")
-    where, values = _scope(request, frames=view == "frames")
     async with _read(request) as conn:
+        where, values = _scope(request, frames=view == "frames", monthly=await paging.monthly(conn))
         found = await paging.arrivals(
             conn,
             request.query_params.get("marker", ""),
@@ -728,7 +794,34 @@ async def arrivals(request: Request) -> JSONResponse:
     return JSONResponse(found)
 
 
+async def sites(request: Request) -> JSONResponse:
+    """Summarise checked DMR and TETRA topology broadcasts in a bounded section."""
+    async with _read(request) as conn:
+        monthly = await paging.monthly(conn)
+        where, values = _scope(request, frames=True, monthly=monthly)
+        values["protocols"] = [
+            name for name in values["protocols"] if name in trunked_sites.PROTOCOLS
+        ]
+        page = await _window(
+            conn,
+            request,
+            f"{where} AND ({trunked_sites.WHERE})",
+            values,
+            200,
+            "sites",
+            monthly=monthly,
+        )
+        rows = await _rows(
+            conn,
+            f"""SELECT {trunked_sites.columns(monthly)} FROM {_SELECTED}
+            JOIN recording r ON r.id=e.recording_id ORDER BY e.t DESC,e.uid DESC,r.uid DESC""",
+            values,
+        )
+    return JSONResponse({**page, "sites": trunked_sites.summarise(rows)})
+
+
 routes = [
+    Route("/trunked/sites", sites),
     Route("/trunked/items", items),
     Route("/trunked/summary", summary),
     Route("/trunked/arrivals", arrivals),
