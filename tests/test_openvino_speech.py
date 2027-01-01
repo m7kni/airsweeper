@@ -3,6 +3,7 @@
 import io
 import json
 import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import numpy as np
@@ -98,7 +99,7 @@ def test_whisper_timing_loops_and_duplicate_memory_handles(core, tmp_path, monke
     data = _frame(10) + _frame(2) + _frame(2) + _frame(1)[:-4]
     failed = {"failure": "invalid_response"}
     assert _run("atc-whisper", data, tmp_path) == [
-        failed,
+        {"failure": "rejected_text"},
         failed,
         {
             "text": "go",
@@ -149,7 +150,7 @@ def test_cohere_rejects_whole_capped_call_and_recovers(core, tmp_path, monkeypat
     data = _frame(31) * 2 + _frame(10) + _frame(30 + 1 / 16000) + _frame(1 / 16000)
     first, second, loop, silent_tail, tiny = _run("cohere-transcribe-2", data, tmp_path)
     assert tiny == {"text": "", "segments": [], "gpu_mib": None}
-    assert first == loop == {"failure": "invalid_response"}
+    assert first == loop == {"failure": "rejected_text"}
     assert silent_tail == {
         "text": "red",
         "segments": [{"text": "red", "start": 0, "end": 30, "confidence": pytest.approx(0.5)}],
@@ -202,3 +203,45 @@ def test_cohere_rejects_whole_capped_call_and_recovers(core, tmp_path, monkeypat
         "red",
         [{"text": "red", "start": 0.25, "end": 0.58, "confidence": pytest.approx(0.5)}],
     )
+
+
+def test_nvidia_rejection_is_distinct_from_bad_model_output(tmp_path, monkeypatch):
+    torch = SimpleNamespace(
+        set_num_threads=lambda _: None,
+        bfloat16="bf16",
+        inference_mode=nullcontext,
+        cuda=SimpleNamespace(
+            device_count=lambda: 1,
+            is_bf16_supported=lambda **_: True,
+            memory_reserved=lambda: 0,
+            OutOfMemoryError=MemoryError,
+        ),
+    )
+    valid = {"text": "paper windmill", "complete": True, "start": 0, "end": 1, "confidence": 1}
+    rows = iter(
+        [{**valid, "text": "repeat " * 20}, {**valid, "complete": False}, {"text": []}, valid]
+    )
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(
+        worker.runpy, "run_path", lambda _: {"decode": lambda *a, **k: [next(rows)]}
+    )
+    transformers = SimpleNamespace(
+        AutoProcessor=SimpleNamespace(from_pretrained=lambda *a, **k: None),
+        AutoModelForSpeechSeq2Seq=SimpleNamespace(
+            from_pretrained=lambda *a, **k: SimpleNamespace(eval=lambda: None)
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    replies = io.StringIO()
+    worker.run(worker.Nvidia("cohere-transcribe-2", tmp_path), io.BytesIO(_frame(1) * 4), replies)
+    assert list(map(json.loads, replies.getvalue().splitlines())) == [
+        {"ready": True},
+        {"failure": "rejected_text"},
+        {"failure": "rejected_text"},
+        {"failure": "invalid_response"},
+        {
+            "text": valid["text"],
+            "segments": [{key: valid[key] for key in ("text", "start", "end", "confidence")}],
+            "gpu_mib": 0,
+        },
+    ]

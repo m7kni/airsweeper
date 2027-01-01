@@ -8,7 +8,8 @@ from uuid import UUID
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
-from airsweeper.listen.speech_backend import MAX_ATTEMPTS, PERMANENT
+from airsweeper.listen.speech_backend import MAX_ATTEMPTS, PERMANENT, TEXT_REJECTED
+from airsweeper.listen.transcript_queue import VERSION_REJECTED
 from airsweeper.listen_cohere import MODELS
 from airsweeper.viewer import content, refresh
 from airsweeper.viewer.files import ANALOGUE, AUDIBLE
@@ -88,12 +89,13 @@ _SQL = f"""WITH source AS MATERIALIZED (
     held AS MATERIALIZED (
         SELECT a.*,t.state,t.digest,t.settings->>'copy_of' AS parent,t.settings->>'source_digest' AS source_digest,
             coalesce(t.state IN ('done','no speech'),false) AS success,
-            CASE WHEN t.state='failed' THEN t.attempts ELSE 0 END AS attempts,
-            coalesce(t.state='failed' AND t.failure=ANY(%(permanent)s),false) AS rejected
-        FROM routed a LEFT JOIN LATERAL (SELECT state,digest,settings,attempts,failure FROM radio.transcript
+            CASE WHEN t.state='failed' AND t.failure<>%(text_rejected)s THEN t.attempts ELSE 0 END AS attempts,
+            coalesce(t.state='failed' AND (t.failure=ANY(%(permanent)s) OR {VERSION_REJECTED}),false) AS rejected
+        FROM routed a LEFT JOIN LATERAL (SELECT state,digest,settings,attempts,failure,version FROM radio.transcript
             WHERE event_key=a.key AND model=a.model AND a.allowed AND
             (settings->>'audio' IS NULL OR settings->>'audio'=encode(sha256(convert_to(a.mp3,'UTF8')),'hex'))
-            OFFSET 0) t ON true),
+            OFFSET 0) t ON true
+        LEFT JOIN radio.transcript_model m ON m.model=a.model),
     readings AS MATERIALIZED (
         SELECT h.*,h.success AND (h.parent IS NULL OR coalesce((h.unit,h.model,h.parent,h.source_digest)
             IN (SELECT unit,model,key,digest FROM held WHERE success AND parent IS NULL),false)) AS complete
@@ -185,6 +187,8 @@ async def project(conn: AsyncConnection) -> Projection:
             "models": models,
             "attempts": MAX_ATTEMPTS,
             "permanent": list(PERMANENT),
+            "text_rejected": TEXT_REJECTED,
+            "versions": None,
         },
     )
     units = []

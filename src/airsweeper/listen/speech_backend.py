@@ -22,6 +22,8 @@ type Reading = tuple[str, str | None, str | None, str, float] | str | None
 
 
 MAX_ATTEMPTS = 3
+# Unlike these unconditional reasons, the replica scopes rejected text to a model version.
+TEXT_REJECTED = "rejected_text"
 PERMANENT = ("invalid_audio", "http_400", "http_413", "http_415", "http_422")
 
 
@@ -50,7 +52,7 @@ def retry_delay(attempts: int) -> int:
 
 def retryable(reason: str) -> bool:
     """Do not resubmit rejected input until it changes or the operator asks."""
-    return reason not in PERMANENT
+    return reason != TEXT_REJECTED and reason not in PERMANENT
 
 
 class Retries[Key]:
