@@ -15,6 +15,7 @@ from starlette.testclient import TestClient
 
 from airsweeper import listen_conversations, listen_search
 from airsweeper.listen import transcript_queue
+from airsweeper.listen.speech_backend import TEXT_REJECTED
 from airsweeper.viewer import create_app
 from tests.viewer import data
 from tests.viewer.contract import _exact
@@ -91,7 +92,7 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
         assert response.status_code == 200, response.text
         return response.json()
 
-    def expect(waiting: int, done: int, not_allowed: int):
+    def expect(waiting: int, done: int, not_allowed: int, *, failed: int = 2):
         reply = report()
         assert "speech_queue" in reply, "coverage omits per-model speech status"
         models = [
@@ -101,7 +102,7 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
                 "done": done,
                 "no_speech": 0,
                 "waiting": waiting,
-                "failed": 2,
+                "failed": failed,
                 "not_allowed": not_allowed,
             },
         ]
@@ -125,7 +126,7 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
         assert json.loads(run.stdout.splitlines()[-1]) == {
             "done": 2 + done,
             "waiting": waiting,
-            "failed": 2,
+            "failed": failed,
         }
         return reply
 
@@ -202,6 +203,20 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
             ([audio["rejected"], audio["spent"]],),
         )
     )
+    save("retry", GENERAL, failure=TEXT_REJECTED)
+    expect(waiting=2, done=1, not_allowed=5, failed=3)
+    transcript_queue.register(pg, "invented-second", backend="nvidia")
+    expect(waiting=3, done=1, not_allowed=5)
+    second = next(
+        job
+        for job in transcript_queue.pending(pg, GENERAL, 30, version="invented-second")
+        if job.event == audio["retry"]
+    )
+    assert transcript_queue.save(
+        pg, second, "invented-second", None, [], TEXT_REJECTED, backend="nvidia"
+    )
+    expect(waiting=2, done=1, not_allowed=5, failed=3)
+
     monkeypatch.setattr(speech_status, "_CALL_LIMIT", 2)
     too_large = report()["speech_queue"]
     assert too_large == {"state": "too_large", "models": []}
