@@ -1,4 +1,4 @@
-"""Explicit offline IQ readers from radiosonde_auto_rx v1.9.1, separate from harvest."""
+"""Offline IQ readers from radiosonde_auto_rx v1.9.1."""
 
 import io
 import json
@@ -10,10 +10,11 @@ import numpy as np
 
 from airsweeper.decoder_programs import find
 from airsweeper.listen_readers import ReaderError
+from airsweeper.packet_protocols import SONDE_IQ_RATE
 
 NAME = "listen_sonde_cli"
 VERSION = 1
-RATE = 48000
+RATE = SONDE_IQ_RATE
 # auto_rx imet/imet4iq.c and demod/mod/{imet54,lms6X,meisei100}mod.c.
 # The IQ option is case sensitive. IMET5 may report after error correction alone.
 IQ_PROGRAMS = {

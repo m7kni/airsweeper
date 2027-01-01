@@ -946,13 +946,14 @@ Run `airsweeper decoder-programs` inside an image to check the registered progra
 versions it knows.
 
 For local installs, **Built in** means no separate decoder program. Other rows name required
-helpers or explicitly marked alternatives. An explicit adapter does not replace the ordinary mode
-or join a harvest when you install it. If a required tool is missing, voice exports and explicit
-adapters can refuse to start; other reads can report a failed or retriable window. Harvest can
-also report unavailable readers. A missing tool is not evidence of silence. Radiosonde readers look on `PATH` first,
-then in the configured `AUTORX_DIR`. If the DATV preview step fails, the checked programme tables
-can still be saved. Satellite telemetry retries an empty 1200 baud USP result with a narrower
-setting in the same tool. It does not switch to another decoder.
+helpers or explicitly marked alternatives. Installing a tool does not replace the ordinary mode
+or change a saved plan. A missing tool can stop a selected adapter or leave a harvest read
+retryable. It is not evidence of silence. Radiosonde readers look on `PATH` first, then in the
+configured `AUTORX_DIR`. A scan names both iMet waveforms `imet`, so the planner lists both readers.
+Use `cluster-plan --reader` to keep only a known variant. The preview reports unavailable tools
+without changing the plan. If the DATV preview step fails, the checked programme tables can still
+be saved. Satellite telemetry retries an empty 1200 baud USP result with a narrower setting in the
+same tool. It does not switch to another decoder.
 
 `packet-meshcore` runs without `meshcore-phy`. If the worker can use the helper, record its verified
 version under `packet-meshcore` in the [release inventory](operations.md#check-the-two-releases).

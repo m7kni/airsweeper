@@ -5,10 +5,12 @@ listen_readers checks availability before publishing narrow modes to listen and 
 
 from dataclasses import dataclass, field
 
+SONDE_IQ_RATE = 48_000
+
 
 @dataclass(frozen=True)
 class PacketProtocol:
-    """One built-in packet mode. A device rate selects the listen_<family> device path."""
+    """One packet mode, with separate device and offline IQ paths."""
 
     mode: str
     family: str
@@ -18,6 +20,7 @@ class PacketProtocol:
     ax25_routes: bool = False
     measured: bool = False
     packet_view: bool = True
+    offline_rate: int | None = None
 
 
 def _device(
@@ -103,6 +106,10 @@ PROTOCOLS = (
     ),
     _device("sigfox", "sigfox", 250000),
     *(_device(mode, "sondes", 48000, packet_view=False) for mode in ("rs41", "dfm", "m10", "m20")),
+    *(
+        PacketProtocol(mode, "sonde_cli", False, packet_view=False, offline_rate=SONDE_IQ_RATE)
+        for mode in ("imet4", "imet54", "lms6", "meisei")
+    ),
     _device("lrpt", "space", 1000000, packet_view=False),
     _device("hrpt", "space", 6000000, packet_view=False),
     _device("orbcomm", "space", 48000, packet_view=False),
@@ -204,6 +211,7 @@ class PacketRegistration:
     readers: dict[str, str] = field(default_factory=dict)
     narrow_modes: list[str] = field(default_factory=list)
     device_families: dict[str, dict[str, int]] = field(default_factory=dict)
+    offline_rates: dict[str, int] = field(default_factory=dict)
     cli_groups: dict[str, list[str]] = field(default_factory=dict)
     harvest_packets: set[str] = field(default_factory=set)
     decoder_labels: set[str] = field(default_factory=set)
@@ -231,7 +239,12 @@ def registration(protocols: tuple[PacketProtocol, ...] | None = None) -> PacketR
         result.readers[mode] = f"listen_{protocol.family}"
         if protocol.narrow:
             result.narrow_modes.append(mode)
-        if protocol.device_rate is not None:
+        if protocol.offline_rate is not None:
+            if protocol.offline_rate <= 0 or protocol.device_rate is not None or protocol.narrow:
+                raise ValueError(f"invalid offline path for {mode}")
+            group = "offline decoders"
+            result.offline_rates[mode] = protocol.offline_rate
+        elif protocol.device_rate is not None:
             if protocol.device_rate <= 0:
                 raise ValueError(f"invalid device rate for {mode}")
             group = protocol.family

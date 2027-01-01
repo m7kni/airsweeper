@@ -25,6 +25,7 @@ from airsweeper.listen.decoder import Decoder
 from airsweeper.listen_devices import DEVICES, PACKET_LEAD_DIVISOR, PACKET_LOOKAHEAD
 from airsweeper.listen_devices import packets as device_packets
 from airsweeper.listen_metadata import partial_event
+from airsweeper.listen_readers import OFFLINE_PACKET_RATES
 from airsweeper.model import Certainty, Evidence
 from airsweeper.packet_protocols import CLEAR_BROADCAST_RATES
 from airsweeper.picture_rules import AMATEUR_MEASURED, PNG, PPM, SATELLITE_VARIANTS
@@ -544,6 +545,13 @@ def _packets(
             raw = history.join(channel, mode, raw, extra)
     elif mode in SHORT_PACKET_RATES:
         raw = short_packets(channel, mode, listen_fields.packets)
+    elif (rate := OFFLINE_PACKET_RATES.get(mode)) is not None:
+        from airsweeper import listen_bundled
+
+        start = datetime.fromisoformat(meta.start) + timedelta(seconds=channel.times[0].start)
+        raw = listen_bundled.read(
+            channel.resampled(rate), rate, mode, start, channel.candidate.centre_hz
+        )
     elif decoder.startswith("packet-"):
         raw, counts = listen_fields.packets_with_checks(channel.iq, channel.rate_hz, mode)
     else:
