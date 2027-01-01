@@ -18,7 +18,7 @@ from numpy.typing import NDArray
 from scipy.signal import resample_poly
 
 NAME = "listen_timebeacons"
-VERSION = 1
+VERSION = 2
 MODES = ("msf60", "dcf77", "tdf162")
 
 # Tolerances for the receiver, not properties of either transmitted code.

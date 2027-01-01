@@ -16,8 +16,8 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.picture_rules import MIN_SATELLITE_FRAMES, SATELLITE_CHECK, SATELLITE_VARIANTS
 
 NAME = "listen_space"
-VERSION = 4
-BAND_VERSION = 5  # Standalone Iridium now reads the available band, not a tuned cut.
+VERSION = 5
+BAND_VERSION = 6  # Standalone Iridium reads the band and expanded IMS/ISY/IRA messages.
 MODES = ("orbcomm", "inmarsat-c", listen_aero.MODE, "iridium", "sat-telemetry", "lrpt", "hrpt")
 
 # A stalled tool may leave no diagnostic. Keep a time limit for those runs.

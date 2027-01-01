@@ -9,7 +9,7 @@ from airsweeper import decoder_programs, diagnostics
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_space_sniffers"
-VERSION = 1
+VERSION = 2
 # alphafox02 options.c and satellites.c. Neither CLI publishes versioned tags.
 # Check the actual interface before handing it a file: --feed on the wrong
 # executable can mean a network connection instead of JSON on stdout.

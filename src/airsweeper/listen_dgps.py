@@ -15,7 +15,7 @@ from numpy.typing import NDArray
 from scipy.signal import resample_poly
 
 NAME = "listen_dgps"
-VERSION = 1
+VERSION = 2
 MODES = ("dgps",)
 
 _RATE = 1600  # An integral number of samples at each GPS rate.

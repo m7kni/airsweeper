@@ -81,6 +81,20 @@ def test_timebeacon_clock_decodes_complete_minutes_independently(mode):
     assert not list(read(invalid, rate, mode))
 
 
+def test_expanded_decoder_checkpoint_revisions():
+    from airsweeper import listen, listen_dgps, listen_space, listen_timebeacons
+
+    assert listen._reader_revision("iridium") == listen_space.BAND_VERSION == 6
+    assert listen._reader_revision("dgps") == listen_dgps.VERSION == 2
+    for mode in ("msf60", "dcf77", "tdf162"):
+        assert listen._reader_revision(mode) == listen_timebeacons.VERSION == 2
+    for mode in ("orbcomm", "inmarsat-c", "lrpt", "hrpt"):
+        assert listen._reader_revision(mode) == listen_space.VERSION == 5
+    assert listen._reader_revision("sat-telemetry") == (
+        f"{listen.reader('ax25').VERSION}+{listen_space.VERSION}"
+    )
+
+
 def test_timebeacon_dcf77_weather_dst_and_leap_bits():
     read = _reader("dcf77")
     iq = clock_iq(

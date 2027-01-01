@@ -13,7 +13,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.packet_protocols import SONDE_IQ_RATE
 
 NAME = "listen_sonde_cli"
-VERSION = 1
+VERSION = 2
 RATE = SONDE_IQ_RATE
 # auto_rx imet/imet4iq.c and demod/mod/{imet54,lms6X,meisei100}mod.c.
 # The IQ option is case sensitive. IMET5 may report after error correction alone.

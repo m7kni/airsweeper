@@ -9,7 +9,7 @@ from datetime import datetime
 import numpy as np
 import pytest
 
-from airsweeper import cli
+from airsweeper import cli, listen_dgps, listen_timebeacons
 from airsweeper.sigmf import write_meta
 from airsweeper.synth.scene import write_scene
 from airsweeper.synth.timebeacons import clock_iq, dgps_bits, msk_iq
@@ -183,8 +183,9 @@ def test_timebeacon_commands(tmp_path, capsys, mode, gap):
     )
     harvest_db = harvest / "harvest.db"
     _readback(harvest_db, meta, mode, values, starts)
+    expected_version = listen_dgps.VERSION if mode == "dgps" else listen_timebeacons.VERSION
     with closing(sqlite3.connect(harvest_db)) as db:
-        assert db.execute("SELECT DISTINCT version FROM work").fetchall() == [(1,)]
+        assert db.execute("SELECT DISTINCT version FROM work").fetchall() == [(expected_version,)]
         assert db.execute("SELECT DISTINCT certainty FROM harvest WHERE frames > 0").fetchall() == (
             [("measured",)] if values else []
         )
