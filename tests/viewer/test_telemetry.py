@@ -2,6 +2,9 @@
 
 from datetime import UTC, datetime
 
+import pytest
+
+from airsweeper.viewer.api import devices as device_api
 from tests.viewer.data import Recording, devices
 from tests.viewer.test_day import publish, read
 from tests.viewer.test_devices import ask
@@ -104,3 +107,20 @@ def test_telemetry_from_saved_signal_and_call(world: World) -> None:
         client, "devices", tab="telemetry", protocol="nfm", freq_hz=str(devices.TELEMETRY_HZ)
     )["series"]
     assert [point["value"] for point in series["points"]] == [89]
+
+
+def test_telemetry_deadline_suggests_a_shorter_range(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load(world, devices.telemetry())
+    client = world.browser()
+    with world.pg.transaction(), monkeypatch.context() as patch:
+        patch.setattr(device_api, "_TELEMETRY_SECONDS", 0.2, raising=False)
+        world.pg.execute("LOCK TABLE radio.measurement IN ACCESS EXCLUSIVE MODE")
+        reply = client.get("/api/v1/devices", params={"tab": "telemetry"})
+        assert reply.status_code == 504
+        assert (
+            reply.json()["error"]["message"]
+            == "Telemetry took too long. Choose a shorter date range."
+        )
+    assert ask(client, "devices", tab="telemetry", to="2026-03-05T00:00:20Z")["channels"]
