@@ -5,6 +5,7 @@ import subprocess
 import sys
 from hashlib import sha256
 
+import pytest
 from psycopg.types.json import Jsonb
 
 from airsweeper import listen_search, listen_store, telemetry_replay
@@ -20,10 +21,25 @@ def _wire(payload):
     return bytes(mbus_format_b(list(bytes.fromhex("44 7452 00000001 01 07 " + payload))))
 
 
-def test_replay_clear_frames(postgres, tmp_path):
+@pytest.fixture(params=(False, True), ids=("ordinary", "monthly"))
+def replay_copy(postgres, request):
     pg, dsn = postgres
-    pg.execute(leases.SCHEMA, prepare=False)
-    replica.initialise(pg)
+    monthly = request.param
+    if monthly:
+        pg.execute(leases.SCHEMA, prepare=False)
+        replica.initialise(pg)
+    else:
+        listen_search.initialise(pg)
+    assert pg.execute("""SELECT relkind, to_regclass('radio.frame') IS NOT NULL
+        FROM pg_class WHERE oid='radio.event'::regclass""").fetchone() == (
+        "v" if monthly else "r",
+        monthly,
+    )
+    return pg, dsn, monthly
+
+
+def test_replay_clear_frames(replay_copy, tmp_path):
+    pg, dsn, monthly = replay_copy
     good = _wire("78 02 13 0300 02 6e 7b00")
     secured = _wire("7b 01 00 00 05 3412 7856 02130300")
     bad = good[:-1] + bytes([good[-1] ^ 1])
@@ -36,6 +52,7 @@ def test_replay_clear_frames(postgres, tmp_path):
         parties=[device],
         measurements=[{"name": "volume_1", "value": 9, "unit": "m³"}],
     )
+    scope.heard("wmbus", 1.5, decoded={"frame_hex": good.hex(), "text": "Invented notice"})
     for at, raw in ((2, secured), (3, bad), (5, good)):
         scope.heard("wmbus", at, decoded={"frame_hex": raw.hex()})
     scope.heard("mbus-n-b", 4, decoded={"frame_hex": good.hex()})
@@ -45,12 +62,15 @@ def test_replay_clear_frames(postgres, tmp_path):
     other = trunked.recording("ex-replay-other")
     other.heard("wmbus", 1, decoded={"frame_hex": good.hex()})
     for recording in (scope, other):
-        trunked.install(pg, tmp_path, recording, replica=True)
+        trunked.install(pg, tmp_path, recording, replica=monthly)
     listen_search.initialise(pg)
     frame_id, rec_id = pg.execute(
-        "SELECT id,recording_id FROM radio.frame WHERE fields#>>'{decoded,example}'='kept'"
+        "SELECT id,recording_id FROM radio.event WHERE fields#>>'{decoded,example}'='kept'"
     ).fetchone()
-    before = pg.execute("SELECT id,fields,raw FROM radio.frame ORDER BY id").fetchall()
+    assert pg.execute("SELECT kind,raw FROM radio.event WHERE kind='message'").fetchall() == [
+        ("message", good)
+    ]
+    before = pg.execute("SELECT id,fields,raw FROM radio.event ORDER BY id").fetchall()
     command = [
         sys.executable,
         "-m",
@@ -80,20 +100,20 @@ def test_replay_clear_frames(postgres, tmp_path):
 
     expected = {"selected_frames": 3, "changed_frames": 1, "new_measurements": 1}
     assert counts(run(3)) == {"dry_run": True, **expected}
-    assert pg.execute("SELECT id,fields,raw FROM radio.frame ORDER BY id").fetchall() == before
+    assert pg.execute("SELECT id,fields,raw FROM radio.event ORDER BY id").fetchall() == before
     refused = run(2, "--apply")
     assert refused.returncode == 1 and "frame limit exceeded" in refused.stderr
-    assert pg.execute("SELECT id,fields,raw FROM radio.frame ORDER BY id").fetchall() == before
+    assert pg.execute("SELECT id,fields,raw FROM radio.event ORDER BY id").fetchall() == before
     assert counts(run(3, "--apply")) == {"dry_run": False, **expected}
     rows = pg.execute(
-        "SELECT id,fields-'clear_telemetry_replay',raw FROM radio.frame ORDER BY id"
+        "SELECT id,fields-'clear_telemetry_replay',raw FROM radio.event ORDER BY id"
     ).fetchall()
     assert rows == before
     assert pg.execute(
-        "SELECT id FROM radio.frame WHERE fields ? 'clear_telemetry_replay'"
+        "SELECT id FROM radio.event WHERE fields ? 'clear_telemetry_replay'"
     ).fetchall() == [(frame_id,)]
     facts = pg.execute(
-        "SELECT fields->'clear_telemetry_replay' FROM radio.frame WHERE id=%s", (frame_id,)
+        "SELECT fields->'clear_telemetry_replay' FROM radio.event WHERE id=%s", (frame_id,)
     ).fetchone()[0]
     assert facts["manufacturer_code"] == "TST" and facts["medium_name"] == "water"
     assert "raw" not in facts and "address" not in facts and "body_hex" not in facts
@@ -119,7 +139,7 @@ def test_replay_clear_frames(postgres, tmp_path):
     }
     assert pg.execute(
         """SELECT m.value, m.unit, m.party_id FROM radio.measurement m
-        JOIN radio.frame f ON f.id=m.event_id WHERE m.name='relay_demand_pct' AND f.raw=%s""",
+        JOIN radio.event e ON e.id=m.event_id WHERE m.name='relay_demand_pct' AND e.raw=%s""",
         (relay,),
     ).fetchall() == [(50, "%", None)]
 
@@ -151,10 +171,8 @@ def _guard_command(dsn, recording, *action):
     )
 
 
-def test_replay_guard_rejects_marked_rows(postgres, tmp_path):
-    pg, dsn = postgres
-    pg.execute(leases.SCHEMA, prepare=False)
-    replica.initialise(pg)
+def test_replay_guard_rejects_marked_rows(replay_copy, tmp_path):
+    pg, dsn, monthly = replay_copy
     scope = trunked.recording("ex-guard")
     # Every row has invented, CRC-valid clear bytes. Inject conflicting
     # historical envelope markers after the normal importer. There is no
@@ -183,11 +201,11 @@ def test_replay_guard_rejects_marked_rows(postgres, tmp_path):
     )
     for at in range(len(marked) + 3):
         scope.heard("wmbus", at, decoded={"frame_hex": _wire("78 02 6e 7b00").hex()})
-    trunked.install(pg, tmp_path, scope, replica=True)
-    frames = pg.execute("SELECT id,t,recording_id FROM radio.frame ORDER BY t").fetchall()
+    trunked.install(pg, tmp_path, scope, replica=monthly)
+    frames = pg.execute("SELECT id,t,recording_id FROM radio.event ORDER BY t").fetchall()
     control, stamp, recording = frames[0]
     pg.execute(
-        "UPDATE radio.frame SET fields=fields || %s WHERE id=%s AND t=%s",
+        "UPDATE radio.event SET fields=fields || %s WHERE id=%s AND t=%s",
         (
             Jsonb(
                 {
@@ -201,11 +219,11 @@ def test_replay_guard_rejects_marked_rows(postgres, tmp_path):
     )
     for (event, stamp, _), header in zip(frames[1:-2], marked, strict=True):
         pg.execute(
-            "UPDATE radio.frame SET fields=fields || %s WHERE id=%s AND t=%s",
+            "UPDATE radio.event SET fields=fields || %s WHERE id=%s AND t=%s",
             (Jsonb(header), event, stamp),
         )
-    pg.execute("UPDATE radio.frame SET encrypted=true WHERE id=%s AND t=%s", frames[-2][:2])
-    pg.execute("UPDATE radio.frame SET checked='failed' WHERE id=%s AND t=%s", frames[-1][:2])
+    pg.execute("UPDATE radio.event SET encrypted=true WHERE id=%s AND t=%s", frames[-2][:2])
+    pg.execute("UPDATE radio.event SET checked='failed' WHERE id=%s AND t=%s", frames[-1][:2])
 
     def revision():
         return pg.execute("SELECT revision FROM radio.dirty_recording").fetchone()[0]
@@ -225,7 +243,7 @@ def test_replay_guard_rejects_marked_rows(postgres, tmp_path):
     updated = revision()
     assert updated != original, "replay did not invalidate the viewer summary"
     assert pg.execute(
-        "SELECT id FROM radio.frame WHERE fields ? 'clear_telemetry_replay'"
+        "SELECT id FROM radio.event WHERE fields ? 'clear_telemetry_replay'"
     ).fetchall() == [(control,)]
     assert pg.execute("SELECT event_id,name,value FROM radio.measurement").fetchall() == [
         (control, "heat_cost_allocation_1", 123)
@@ -235,10 +253,8 @@ def test_replay_guard_rejects_marked_rows(postgres, tmp_path):
     assert revision() == updated
 
 
-def test_replay_guard_refuses_a_concurrent_reimport(postgres, tmp_path):
-    pg, dsn = postgres
-    pg.execute(leases.SCHEMA, prepare=False)
-    replica.initialise(pg)
+def test_replay_guard_refuses_a_concurrent_reimport(replay_copy, tmp_path):
+    pg, dsn, monthly = replay_copy
     scope = trunked.recording("ex-reimport")
     scope.heard("wmbus", 1, decoded={"frame_hex": _wire("78 02 6e 7b00").hex(), "example": "first"})
     path = tmp_path / "capture.db"
@@ -248,15 +264,18 @@ def test_replay_guard_refuses_a_concurrent_reimport(postgres, tmp_path):
         scope.rows[0][1]["decoded"]["example"] = label
         with listen_store.run(path, {}) as (db, run):
             listen_store.insert(db, run, data.AUDIO, scope.rows, scope.source)
-        listen_search.sync(
-            pg, path, owner=owner, part="events", digest=sha256(label.encode()).hexdigest()
-        )
+        if monthly:
+            listen_search.sync(
+                pg, path, owner=owner, part="events", digest=sha256(label.encode()).hexdigest()
+            )
+        else:
+            listen_search.sync(pg, path)
 
     sync("first")
-    (recording,) = pg.execute("SELECT recording_id FROM radio.frame").fetchone()
+    (recording,) = pg.execute("SELECT recording_id FROM radio.event").fetchone()
     with pg.transaction():
         sync("replacement")
-        assert pg.execute("SELECT fields#>>'{decoded,example}' FROM radio.frame").fetchall() == [
+        assert pg.execute("SELECT fields#>>'{decoded,example}' FROM radio.event").fetchall() == [
             ("replacement",)
         ]
         preview = _guard_command(dsn, recording)
@@ -270,10 +289,10 @@ def test_replay_guard_refuses_a_concurrent_reimport(postgres, tmp_path):
         report = _guard_command(dsn, recording, "--apply")
         assert report.returncode == 0, report.stderr
         assert json.loads(report.stdout)["new_measurements"] == added
-    assert pg.execute("""SELECT count(*) FROM radio.measurement m JOIN radio.frame f ON f.id=m.event_id
-        WHERE f.fields#>>'{decoded,example}'='replacement'""").fetchone() == (1,)
+    assert pg.execute("""SELECT count(*) FROM radio.measurement m JOIN radio.event e ON e.id=m.event_id
+        WHERE e.fields#>>'{decoded,example}'='replacement'""").fetchone() == (1,)
     sync("later")
-    assert pg.execute("SELECT fields ? 'clear_telemetry_replay' FROM radio.frame").fetchall() == [
+    assert pg.execute("SELECT fields ? 'clear_telemetry_replay' FROM radio.event").fetchall() == [
         (False,)
     ]
     assert not pg.execute("SELECT 1 FROM radio.measurement").fetchall()
