@@ -339,6 +339,28 @@ def test_an_encrypted_item_with_every_field(world: World, kind: str) -> None:
     assert hidden["frame_hex"] == "Bytes of an encrypted item are not shown."
 
 
+def test_frame_spans_describe_the_stored_frame(world: World) -> None:
+    frame = bytes([0x04, 0x11, 0x22, 0x33, 0x31, 0x08, 0x02, 0xAA, 0xBB, 0x00])
+    recording = data.Recording("spans", "EX-1", NOON, 100_000_000)
+    recording.heard("ramses2", 1, decoded={"frame_hex": frame.hex()})
+    load(world, recording)
+    client = world.browser()
+    [(key,)] = world.pg.execute("SELECT event_key FROM radio.event").fetchall()
+    found = client.get(f"/api/v1/items/{key}").json()
+    assert found["raw"] == frame.hex()
+    assert [(one["start"], one["end"], one["name"], one["label"]) for one in found["spans"]] == [
+        (0, 1, "header", "Header"),
+        (1, 4, "address_0", "Address 1"),
+        (4, 6, "opcode", "Opcode"),
+        (6, 7, "length", "Body length"),
+        (7, 9, "body", "Payload"),
+        (9, 10, "checksum", "Checksum"),
+    ]
+    world.pg.execute("UPDATE radio.event SET encrypted=true WHERE event_key=%s", (key,))
+    encrypted = client.get(f"/api/v1/items/{key}").json()
+    assert encrypted["raw"] is None and encrypted["spans"] == []
+
+
 def test_a_length_is_never_made_up(full: World, client: Any) -> None:
     def length(where: str) -> tuple[Any, bool]:
         found = {part["name"]: part for part in get(client, pick(full, where))["heard"]}

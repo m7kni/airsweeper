@@ -95,6 +95,14 @@ SCHEMAS = {
         },
     )
     | {"oneOf": [{"required": [key]} for key in ("value", "parts", "hidden")]},
+    "FrameSpan": obj(
+        start=I,
+        end=I,
+        name=S,
+        label=S,
+        group=S,
+    )
+    | {"description": "Half-open byte offsets in the stored frame, with a readable label."},
     "ItemChoices": obj(several=B | {"const": True}, items=arr(obj(**_PLACE))),
     "PartialDecode": obj(
         reason=enum(*PARTIAL_REASONS),
@@ -177,6 +185,7 @@ SCHEMAS = {
         source=_PARTS,
         runs=arr(_PARTS),
         raw=nullable(S | {"description": "Payload bytes in hexadecimal."}),
+        spans=arr(ref("FrameSpan")),
         checks=obj(payload=_PARTS, corrected=_PARTS, certainty=_PARTS, other=_PARTS),
         fields=_PARTS,
         setup=_PARTS,

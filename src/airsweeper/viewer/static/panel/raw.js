@@ -1,8 +1,10 @@
-// What is stored of the item: each part with its own state, and the bytes themselves.
+// What is stored of the item: frame bytes first, then each part with its own state.
 import { get } from "../core/api.js";
+import { bitBench } from "../core/bit-bench.js";
 import { clipSound } from "../core/clip-sound.js";
 import { h } from "../core/dom.js";
 import { count, hz, seconds } from "../core/format.js";
+import { hexInspector } from "../core/hex-inspector.js";
 import { anchor, badge, button } from "../core/parts.js";
 import { about } from "./shared/item.js";
 
@@ -32,50 +34,11 @@ export function state(label, { state: name, message, bytes }, ...more) {
     message && h("small", { class: "quiet why" }, message)));
 }
 
-function select(node) {
-  const range = document.createRange();
-  range.selectNodeContents(node);
-  const chosen = getSelection();
-  chosen.removeAllRanges();
-  chosen.addRange(range);
-}
-
-/** Copy without the clipboard API, which a browser has only over https or on this machine. */
-function copyByCommand(text) {
-  let filled = false;
-  const fill = (event) => {
-    event.clipboardData.setData("text/plain", text);
-    event.preventDefault();
-    filled = true;
-  };
-  document.addEventListener("copy", fill, { once: true });
-  try {
-    return document.execCommand("copy") && filled;
-  } finally {
-    document.removeEventListener("copy", fill);
-  }
-}
-
-async function copy(text, shown) {
-  try {
-    if (navigator.clipboard) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Refused. The older way may still be allowed.
-  }
-  select(shown); // the command needs a selection, and it stays for the owner if that fails too
-  return copyByCommand(text);
-}
-
 function save(content, name) {
   const url = URL.createObjectURL(new Blob([content]));
   h("a", { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
-
-const unhex = (hex) => Uint8Array.from(hex.match(/../g), (pair) => parseInt(pair, 16));
 
 /** One clip with its two SigMF files. The server checks it first, so that a fault is told here. */
 function clip(one, path, { signal }) {
@@ -108,23 +71,38 @@ function clips([best, ...others], path, ctx) {
     others.length > 0 && h("details", {}, h("summary", { class: "small" }, more), others.map((one) => clip(one, path, ctx)))];
 }
 
-function dump({ raw, key }) {
-  const text = raw.match(/.{1,32}/g).map((row) => row.match(/../g).join(" ")).join("\n");
-  const shown = h("pre", { tabindex: "0", "aria-label": "Raw bytes" }, text);
-  const says = h("p", { role: "status", class: "small" });
-  const run = async () => {
-    says.textContent = "";
-    says.textContent = (await copy(raw, shown)) ? "Copied."
-      : "Not copied, because the browser does not allow it. The bytes are selected: press Ctrl+C or Cmd+C, or download them.";
+// A short frame opens straight away; a long one has a one-click summary.
+const CONCISE_BYTES = 256;
+
+function frameBytes(found) {
+  if (!found.raw) return h("p", { class: "quiet small" }, "No frame bytes are stored for this item.");
+  const benchBox = h("div", { class: "hex-bench" });
+  let bench = null;
+  const openBench = (bits) => {
+    if (!bench) {
+      bench = bitBench();
+      benchBox.append(bench.element);
+    }
+    bench.set(bits);
+    benchBox.querySelector("textarea")?.focus?.({ preventScroll: true });
   };
-  return [h("h3", {}, "Raw bytes"), shown,
-    h("div", { class: "acts" }, button("Copy bytes", run, { cls: "small" }),
-      button("Download bytes", () => save(unhex(raw), `${key.slice(0, 12)}.bin`), { cls: "small", icon: "down" })), says];
+  const inspector = hexInspector(found.raw, {
+    spans: found.spans || [],
+    name: (found.key || "frame").slice(0, 12),
+    onOpenBitBench: openBench,
+  });
+  const block = h("div", { class: "frame-bytes" }, inspector, benchBox);
+  const size = found.raw.length / 2;
+  if (size > CONCISE_BYTES) {
+    return h("details", { class: "tree frame-bytes-fold" },
+      h("summary", {}, `Frame bytes (${count(size)} bytes)`), block);
+  }
+  return block;
 }
 
 export default {
-  title: "Stored data",
-  fold: true,
+  title: "Frame bytes",
+  fold: false,
   async render(item, ctx) {
     const found = await about(item, ctx);
     if (!found) return null;
@@ -136,7 +114,9 @@ export default {
       && [" ", anchor("Open the audio", `api/v1${path}/audio?recording=${found.recording}`, { cls: "" })];
     const beside = { audio: listen, samples: stored.samples.clips && clips(stored.samples.clips, path, ctx) };
     return h("div", {},
-      h("dl", {}, PARTS.map(([name, label]) => state(label, stored[name], beside[name]))),
-      found.raw && dump(found));
+      frameBytes(found),
+      h("details", { class: "tree" },
+        h("summary", {}, "Stored data"),
+        h("dl", {}, PARTS.map(([name, label]) => state(label, stored[name], beside[name])))));
   },
 };
