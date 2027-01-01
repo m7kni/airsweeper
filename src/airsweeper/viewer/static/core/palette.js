@@ -1,5 +1,5 @@
 // Jump to local destinations. Opening a saved search never authorises a Meaning send.
-import { link } from "./address.js";
+import { link, savedSearchLink } from "./address.js";
 import { get } from "./api.js";
 import { inform } from "./dialog.js";
 import { $, h } from "./dom.js";
@@ -88,7 +88,7 @@ function show(screens) {
     pending--;
     if (!stop.signal.aborted) draw();
   }
-  load("/edits/saved-searches", "searches", (one) => [onlySaved ? one.name : `View: ${one.name}`, link("search", one)]);
+  load("/edits/saved-searches", "searches", (one) => [onlySaved ? one.name : `View: ${one.name}`, savedSearchLink(one)]);
   if (onlySaved) return;
   load("/follows", "follows", ({ id, name }) => [`Follow: ${name}`, link("following", { filters: { id } })]);
   load("/edits/names", "names", ({ id, name, value }) => [`Identity: ${name} (${value})`, link("identity", { filters: { id } })]);
