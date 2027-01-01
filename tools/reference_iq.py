@@ -43,6 +43,7 @@ from pathlib import Path
 
 from airsweeper import listen_sensors
 from airsweeper.live.dsp import samples
+from airsweeper.sigmf import RecordingError
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "raw.githubusercontent.com"
@@ -713,7 +714,7 @@ def main(operator: Path) -> int:
             continue
         try:
             files = local_files(row)
-        except OSError, ValueError, TypeError, KeyError:
+        except OSError, ValueError, TypeError, KeyError, RecordingError:
             print(f"Sample {number}: verification failed", file=sys.stderr)
             failed += 1
             continue
@@ -749,6 +750,7 @@ def main(operator: Path) -> int:
                 RuntimeError,
                 ArithmeticError,
                 KeyError,
+                RecordingError,
             ):
                 print(f"Sample {number}: {reader} failed", file=sys.stderr)
                 failed += 1
@@ -860,6 +862,8 @@ def _extract_slice(
         raise ValueError
     count = round(duration * meta.rate_hz)
     if count <= 0 or offset + count > meta.samples:
+        raise ValueError
+    if any(offset < at < offset + count for at, _ in meta.gaps):
         raise ValueError
     outdir.mkdir(mode=0o700, parents=True, exist_ok=True)
     target_data = outdir / f"{name}.sigmf-data.zst"
@@ -1183,7 +1187,15 @@ def extract(argv: list[str]) -> int:
             for entry in entries_out:
                 print(_entry_text(entry), end="")
         return 0
-    except OSError, ValueError, TypeError, KeyError, json.JSONDecodeError, RecursionError:
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        json.JSONDecodeError,
+        RecursionError,
+        RecordingError,
+    ):
         print("extract failed", file=sys.stderr)
         return 1
 

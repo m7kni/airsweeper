@@ -7,12 +7,14 @@ import os
 import tempfile
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 
+from airsweeper.sigmf import read_meta, write_meta
 from airsweeper.synth import analogue, modes, srd
 from airsweeper.synth.dmr_data import packet
 from airsweeper.synth.scene import mix, write_scene
@@ -536,6 +538,58 @@ class GoldenIq(unittest.TestCase):
         self.assertEqual(result, 0, output)
         self.assertIn("Sample 1: packet-ble-adv ok checked=0 measured=1", output)
         self.assertNotIn("QA", output)
+
+    def test_extract_rejects_interval_crossing_source_gap(self):
+        rate = 387_240
+        meta_path = self.telemetry(self.root, "invented-gapped", seconds=0.8)
+        meta = read_meta(meta_path)
+        gap_at = rate // 2
+        gap_count = rate // 10
+        write_meta(self.root, replace(meta, gaps=((gap_at, gap_count),), dropped=gap_count))
+        slices = self.root / "invented-gapped-slices"
+        result = reference_iq.extract(
+            [
+                str(meta_path),
+                str(slices),
+                "--frequency",
+                "433916000",
+                "--offset",
+                "0",
+                "--duration",
+                "0.7",
+                "--bandwidth",
+                "150000",
+                "--reader",
+                "telemetry-crc8",
+                "--name",
+                "invented-gapped-slice",
+            ]
+        )
+        self.assertEqual(result, 1)
+        self.assertFalse(slices.exists())
+
+    def test_malformed_local_sample_fails_without_aborting_manifest(self):
+        (self.root / "invented-broken.sigmf-meta").write_text("invented private payload", "utf-8")
+        self.telemetry(self.root, "invented-valid")
+        digest = self.digest(self.root / "invented-valid.sigmf-data")
+        self.manifest.write_text(
+            '[[sample]]\npath = "invented-broken.sigmf-meta"\n'
+            f'sha256 = "{"0" * 64}"\nreader = "telemetry-crc8"\nmin_measured = 1\n'
+            '[[sample]]\npath = "invented-valid.sigmf-meta"\n'
+            f'sha256 = "{digest}"\nreader = "telemetry-crc8"\n'
+            "min_checked = 1\nmin_measured = 1\n"
+        )
+        result, output = self.run_check()
+        self.assertEqual(result, 1)
+        self.assertEqual(
+            output.splitlines(),
+            [
+                "Sample 1: verification failed",
+                "Sample 2: telemetry-crc8 ok checked=1 measured=1",
+                "2 checked, 1 passed, 1 failed",
+            ],
+        )
+        self.assertNotIn("invented private payload", output)
 
     def test_extract_rejects_checkout_output_and_manifest(self):
         checkout = self.root / "invented-checkout"
