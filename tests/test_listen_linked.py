@@ -153,6 +153,22 @@ def test_loose_reports_follow_a_growing_stream(tmp_path: Path) -> None:
         assert len((out / "positions.jsonl").read_text().splitlines()) == expected
 
 
+def test_loose_reports_from_before_streams_are_replaced(tmp_path: Path) -> None:
+    position = b"!0000.00N/00000.00E-"
+    iq = _reception(6, {1: position, 3: position, 4.5: position})
+    out = tmp_path / "loose"
+    args = ["listen", "440", "--data", str(tmp_path), "--out", str(out), "--mode", "aprs"]
+    first, second = _files(tmp_path / "recordings", iq, 3, linked=False)
+    assert cli.main(args) == 0
+    state = out / ".listen.jsonl"
+    old = [json.loads(line)[:4] for line in state.read_text().splitlines()]
+    state.write_text("".join(json.dumps(line) + "\n" for line in old))
+    # Only the sidecar changes: new samples would be another input with a key of its own.
+    sigmf.write_meta(tmp_path / "recordings", replace(second, follows=first.name))
+    assert cli.main(args) == 0
+    assert len((out / "positions.jsonl").read_text().splitlines()) == 3
+
+
 def test_a_damaged_file_does_not_hide_its_neighbours(tmp_path: Path) -> None:
     iq = _reception(9, {1: b"first", 4.5: b"third", 7: b"fifth"})
     metas = _files(tmp_path / "recordings", iq, 3)

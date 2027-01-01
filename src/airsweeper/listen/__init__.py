@@ -17,7 +17,7 @@ from collections.abc import Generator, Sequence
 from compression import zstd
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -1641,8 +1641,16 @@ def listen(
                             for key, old in batches.items()
                             if old.files and set(old.files) < set(batch.files)
                         ]
+                        if len(cut.files) > 1:
+                            # Reports from before this field only have each file's own key.
+                            alone += [
+                                _checkpoint(
+                                    replace(file, then=()), hz, mode, codec, batches, None, content
+                                )
+                                for file in cut.files
+                            ]
                         for key in alone:
-                            batches.pop(key)
+                            batches.pop(key, None)
                 with diagnostics.phase("write"):
                     if store:
                         for file in (*work.glob("*.mp3"), *work.glob("*.ppm"), *work.glob("*.png")):
