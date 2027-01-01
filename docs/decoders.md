@@ -305,8 +305,8 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | KNX RF Ready | `knx-rf` (500 kS/s) | `packet-knx-rf` | Built-in demodulation and format checks where available | None | Built in | Private packet fields | Synthetic |
 | EN 13757 format A at 2400 baud | `mbus-2400` (48 kS/s) | `packet-mbus-2400` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `address`, `manufacturer`, `medium`, `symbol_rate`, `variant`, `version` | Synthetic |
 | EN 13757 mode N format B | `mbus-n-b` (48 kS/s) | `packet-mbus-n-b` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `address`, `ci`, `manufacturer`, `medium`, `symbol_rate`, `variant`, `version` | Synthetic |
-| Wize LD1200 | `wize-ld1200` (48 kS/s) | `packet-wize-ld1200` | Built-in demodulation and format checks where available | None | Built in | Private packet fields | Synthetic |
-| Wireless M-Bus meters | `wmbus` (500 kS/s) | `packet-wmbus` | Built-in link checks and clear meter records; protected data withheld | None | Built in | Checked link and supported meter fields | Synthetic |
+| Wize LD1200 | `wize-ld1200` (48 kS/s) | `packet-wize-ld1200` | Built-in demodulation and format checks where available; clear `data` and `data-prio` (`key_id == 0`) also decode on `mbus-n-b` | None | Built in | Private packet fields, clear L7 bytes, parties and frame bytes | Synthetic |
+| Wireless M-Bus meters | `wmbus` (500 kS/s) | `packet-wmbus` | Built-in link checks; clear ELL unwrapped, Diehl PRIOS LFSR and published default AES keys decoded with provenance, standard VIFEs, manufacturer blocks and compact pairing; unknown-key data withheld | None | Built in | Checked link, decoded readings, parties, records and frame bytes | Synthetic |
 | Smart meter Zigbee | `zigbee-subghz` (500 kS/s) | `packet-zigbee-subghz` | Built-in demodulation and format checks where available | None | Built in | Packet fields such as `symbol_rate` | Synthetic |
 
 ### Sensors
@@ -342,7 +342,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| myenergi mains energy link | `mains-energy` (500 kS/s) | `packet-mains-energy` | Built-in FSK framing and CRC-16 | None | Built in | Checked RF frames and documented voltage, frequency and short Eddi identity; no CT layout inferred | Synthetic |
+| myenergi mains energy link | `mains-energy` (500 kS/s) | `packet-mains-energy` | Built-in FSK framing and CRC-16 | None | Built in | Checked RF frames, unmasked Eddi/Zappi/Harvi/Libbi readings, serial parties and frame bytes | Synthetic |
 
 ### Home
 

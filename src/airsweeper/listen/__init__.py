@@ -648,10 +648,12 @@ def decode_channel(
         elif mode == "mains-energy":
             from airsweeper.detectors.base import Context
 
-            if cut.source_samples is None:
-                return batch  # Cannot charge an unknown recording extent.
             samples = sum(file.source_samples or 0 for file in cut.files)
-            context = Context(cut.source_centre or cut.centre, cut.rate, samples / cut.rate)
+            context = (
+                None
+                if not samples
+                else Context(cut.source_centre or cut.centre, cut.rate, samples / cut.rate)
+            )
             reports, batch.checks = packets_with_checks(iq, rate, mode, mains_context=context)
         else:
             reports, batch.checks = packets_with_checks(

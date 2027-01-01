@@ -61,10 +61,11 @@ def test_seaenergy_harvest_projects_only_checked_fields(world: World):
         JOIN radio.party p ON p.id=m.party_id WHERE p.scheme='mains-energy' ORDER BY m.name
     """).fetchall()
     assert [(name, unit, device) for name, unit, _, device in measured] == [
+        ("diverted_energy", "kWh", "6636321"),
         ("frequency", "Hz", "6636321"),
         ("voltage", "V", "6636321"),
     ]
-    assert [value for _, _, value, _ in measured] == pytest.approx([49.97, 230.2])
+    assert [value for _, _, value, _ in measured] == pytest.approx([0.0, 49.97, 230.2])
     assert world.pg.execute("""
         SELECT e.checked::text, e.fields #>> '{decoded,device_type}',
                e.fields #> '{decoded,frequency_hz}'

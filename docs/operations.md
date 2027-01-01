@@ -526,22 +526,21 @@ For `packet-paired-2400` a valid sum and plausible temperatures suggest
 a room thermostat. The measurements are room temperature, setback and
 active setpoint in °C.
 
-For myenergi, `packet-mains-energy` with `--retain` keeps frames with a valid
-CRC-16 at all five supported lengths: 30, 34, 38, 56 and 61 bytes. The length
-counts the payload bytes. `decoded.frame_hex` keeps the length byte and
-payload as received, without the preamble, sync word or CRC. Keep these
-bytes private. They can be read again if a layout is published.
+For myenergi, `packet-mains-energy` with `--retain` keeps every frame with a
+valid CRC-16 at lengths 30 through 61 bytes. The length counts the payload
+bytes. `decoded.frame_hex` keeps the length byte and payload as received,
+without the preamble, sync word or CRC. Keep these bytes private.
 
-- A 30-byte frame can report one plausible voltage. A matching Eddi type
-  word is required to report plausible frequency, and the frame must also
-  contain a valid serial to report the Eddi device type and serial.
-- A 61-byte frame can report up to three plausible voltages and a plausible
-  frequency. It does not identify a device.
-- The 34-, 38- and 56-byte frames supply no device or measurement fields.
-
-No frame yields current transformer (CT) power or CT current. The reader
-leaves unsupported device mappings unset. The retention and field mappings
-were tested on synthetic recordings only, without received material.
+The reader undoes the published counting XOR mask (`byte ^ (0x7F - index)`).
+It decodes the shared Eddi, Zappi, Harvi and Libbi records into plausible
+readings and device serial parties: Eddi frequency, voltage, diverted energy,
+divert power and current; Zappi charging power, session energy, PWM, mode
+code and CT subrecords; Harvi serials and CT power/current; Libbi serial and
+battery state of charge. A 61-byte historical frame can report up to three
+plausible voltages, frequency and, with a 0x5A5A type, its serial. Unknown
+lengths and types keep only the checked frame, length and type label.
+Out-of-range values are omitted. The new field mappings were tested on
+synthetic recordings only, without received material.
 
 Use `packet-slotted-fsk` on a 22 kHz channel for portable traffic lights.
 A checked reply gives the light's position from 1 to 8 within its set,
@@ -831,8 +830,9 @@ command marks that recording for refresh; it does not run the worker itself.
 
 Run the command with `--help` for supported protocols. Marked, uncertain and
 protected frames stay untouched. A good wire check does not make an unsupported
-payload readable. Replay does not recover PRIOS or Wize application readings,
-or readings from compact meter data without its matching record layout.
+payload readable. Replay recovers clear and published-default-key meter
+readings, including Diehl PRIOS LFSR frames, but not Wize application readings
+or compact meter data without its matching record layout.
 
 ## Plan satellite passes
 

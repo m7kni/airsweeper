@@ -725,7 +725,7 @@ With both `--database` and `--save-data`, use `--mode ax25` for packet radio, in
 
 With private database output and data saving enabled, `navtex` saves complete
 checked maritime bulletins and `mains-energy` saves checked myenergi RF frames
-with documented voltage and frequency fields. See [harvest reader selection](operations.md#reader-selection)
+with unmasked device readings, serial parties and frame bytes. See [harvest reader selection](operations.md#reader-selection)
 for the limits of these readers. Neither mode produces audio.
 
 With private database output and data saving enabled, `dme` measures pulse pairs and `nav-ident` measures repeated Morse identifiers. These are observations, not navigation advice. For `dvbt-tps`, centre an 8 MHz DVB-T multiplex. The reader saves signalling observations, never programme data.

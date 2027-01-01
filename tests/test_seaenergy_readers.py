@@ -115,6 +115,7 @@ def test_mains_checked_wire_data_and_documented_fields(length):
         assert item["device_type"] == "eddi"
         assert item["measurements"] == [
             {"name": "frequency", "value": 49.97, "unit": "Hz"},
+            {"name": "diverted_energy", "value": 0.0, "unit": "kWh"},
             {"name": "voltage", "value": 230.2, "unit": "V"},
         ]
     elif length == 61:
@@ -181,16 +182,28 @@ def test_mains_equal_transmissions_keep_harvest_seam_ownership(tmp_path):
     assert all(item["passed"] and item["decoded"]["frame_hex"] == frame.hex() for item in rows)
 
 
-@pytest.mark.parametrize("damage", ["crc", "long-budget", "truncated", "unknown-length", "noise"])
-def test_mains_only_retains_in_budget_complete_checked_frames(damage):
-    iq, _ = _energy(43 if damage == "unknown-length" else 30, bad=damage == "crc")
-    context = Context(0, mains.RATE, 100_000) if damage == "long-budget" else None
+@pytest.mark.parametrize("damage", ["crc", "truncated", "noise"])
+def test_mains_rejects_damaged_or_incomplete_frames(damage):
+    iq, _ = _energy(30, bad=damage == "crc")
     if damage == "truncated":
         iq = iq[:-1700]
     elif damage == "noise":
         rng = np.random.default_rng(345)
         iq = (rng.normal(size=iq.size) + 1j * rng.normal(size=iq.size)).astype("c8")
-    assert not list(listen_mains.read(iq, mains.RATE, "mains-energy", context=context))
+    assert not list(listen_mains.read(iq, mains.RATE, "mains-energy"))
+
+
+def test_mains_keeps_any_checked_length_and_long_recording_extent():
+    iq, _ = _energy(43)
+    [(_, check, item)] = list(listen_mains.read(iq, mains.RATE, "mains-energy"))
+    assert check == "myenergi CRC-16" and item["frame_type"] == "length-43"
+    long_iq, _ = _energy(30)
+    [(_, _, item)] = list(
+        listen_mains.read(
+            long_iq, mains.RATE, "mains-energy", context=Context(0, mains.RATE, 100_000)
+        )
+    )
+    assert item["frame_type"] == "short" and item["frame_hex"]
 
 
 def test_mains_short_length_alone_does_not_name_a_device():
@@ -257,7 +270,8 @@ def test_mains_harvest_owns_crossing_packet_and_uses_source_budget(tmp_path):
     [checked], _ = events.packets(meta, cut, "packet-mains-energy", True)
     assert checked[1]["passed"]
     out, _ = events.packets(replace(meta, samples=100_000 * rate), cut, "packet-mains-energy", True)
-    assert not out, "a short tuned cut does not reset the original recording budget"
+    assert [item for kind, item in out if kind == "messages"]
+    assert out[0][1]["decoded"]["frame_hex"] == frame.hex()
 
 
 @pytest.mark.parametrize("mode", ["navtex", "mains-energy"])
@@ -292,9 +306,10 @@ def test_seaenergy_listen_channel_dispatch(tmp_path, mode):
         assert item["decoded"]["frequency_hz"] == 49.97
         for samples in (None, 100_000 * rate):
             long = replace(cut, source_samples=samples)
-            assert not listen.decode_channel(
+            messages = listen.decode_channel(
                 long, hz, iq, mode, channel_rate=rate, work=work
             ).messages
+            assert messages and messages[0]["decoded"]["frequency_hz"] == 49.97
 
 
 @pytest.mark.parametrize("damaged", [False, True])
@@ -344,3 +359,330 @@ def test_dvbt2_harvest_keeps_no_programmes_or_iq(tmp_path, damaged):
         )
         assert facts["plps"][0]["plp_id"] == 41
         assert listen_search._broadcast_check("dvb-t2", item) == "DVB-T2 L1-pre CRC, BCH and LDPC"
+
+
+def _myenergi_wave(length: int, fields: dict[int, bytes]):
+    payload = bytearray(length)
+    for at, value in fields.items():
+        payload[at - 1 : at - 1 + len(value)] = value
+    data = mains.frame(bytes(payload))
+    return mains.wave(data), data
+
+
+def _u16(value: int) -> bytes:
+    return value.to_bytes(2, "little")
+
+
+def _i16(value: int) -> bytes:
+    return value.to_bytes(2, "little", signed=True)
+
+
+def _u32(value: int) -> bytes:
+    return value.to_bytes(4, "little")
+
+
+def test_mains_unmasks_eddi_zappi_harvi_and_libbi_fields():
+    eddi_iq, eddi_frame = _myenergi_wave(
+        30,
+        {
+            2: _u16(0x3510),
+            4: bytes([0x08]),
+            6: _u32(6636321),
+            10: _u16(4997),
+            20: _u16(1234),
+            26: _u16(2302),
+        },
+    )
+    [(_, check, item)] = list(listen_mains.read(eddi_iq, mains.RATE, "mains-energy"))
+    assert check == "myenergi CRC-16" and item["frame_hex"] == eddi_frame.hex()
+    assert item["device_type"] == "eddi"
+    assert item["parties"] == [{"role": "device", "scheme": "mains-energy", "value": "6636321"}]
+    assert {m["name"]: m["value"] for m in item["measurements"]} == {
+        "frequency": 49.97,
+        "diverted_energy": 12.34,
+        "voltage": 230.2,
+    }
+    assert not item.get("protected") and not item.get("encrypted")
+
+    zappi_iq, zappi_frame = _myenergi_wave(
+        32,
+        {
+            2: _u16(0x3510),
+            4: bytes([0x10]),  # device class 2: Zappi
+            6: _u32(1234567),
+            10: _u16(5000),
+            14: _u16(3500),
+            23: bytes([2]),
+            24: bytes([0x08, 0x10, 0, 0]) + _i16(1500) + _i16(650),
+        },
+    )
+    [(_, _, item)] = list(listen_mains.read(zappi_iq, mains.RATE, "mains-energy"))
+    assert item["frame_hex"] == zappi_frame.hex() and item["device_type"] == "zappi"
+    assert item["parties"] == [{"role": "device", "scheme": "mains-energy", "value": "1234567"}]
+    assert {m["name"]: m["value"] for m in item["measurements"]} == {
+        "frequency": 50.0,
+        "charging_power": 3500,
+        "mode_code": 2,
+        "ct_1_power": 1500,
+        "ct_1_current": 6.5,
+    }
+
+    harvi_iq, harvi_frame = _myenergi_wave(
+        38,
+        {
+            2: _u16(0x3730),
+            6: _u32(7654321),
+            10: _u32(2468135),
+            18: _i16(1200),
+            20: _i16(520),
+            26: _i16(-300),
+            28: _i16(-130),
+            34: _i16(500),
+            36: _i16(220),
+        },
+    )
+    [(_, _, item)] = list(listen_mains.read(harvi_iq, mains.RATE, "mains-energy"))
+    assert item["frame_hex"] == harvi_frame.hex() and item["device_type"] == "harvi"
+    assert [party["value"] for party in item["parties"]] == ["7654321", "2468135"]
+    assert {m["name"]: m["value"] for m in item["measurements"]} == {
+        "ct_1_power": 1200,
+        "ct_1_current": 5.2,
+        "ct_2_power": -300,
+        "ct_2_current": -1.3,
+        "ct_3_power": 500,
+        "ct_3_current": 2.2,
+    }
+
+    libbi_iq, libbi_frame = _myenergi_wave(
+        32,
+        {
+            2: _u16(0x3510),
+            4: bytes([0x18]),  # device class 3: Libbi
+            6: _u32(3456789),
+            10: _u16(5000),
+            12: bytes([86]),
+        },
+    )
+    [(_, _, item)] = list(listen_mains.read(libbi_iq, mains.RATE, "mains-energy"))
+    assert item["frame_hex"] == libbi_frame.hex() and item["device_type"] == "libbi"
+    assert item["parties"] == [{"role": "device", "scheme": "mains-energy", "value": "3456789"}]
+    assert {m["name"]: m["value"] for m in item["measurements"]} == {
+        "frequency": 50.0,
+        "battery_soc": 86,
+    }
+
+
+def test_mains_decoder_keeps_every_checked_length():
+    from airsweeper.detectors import mains as detector_mains
+
+    for length in range(30, 62):
+        payload = bytearray(length)
+        data = mains.frame(bytes(payload))
+        item = detector_mains.decode(data)
+        assert item is not None and item["frame_length"] == length
+        assert item["frame_hex"] == data.hex()
+        assert item["frame_type"] == (
+            "short"
+            if length == 30
+            else "medium"
+            if length == 34
+            else "length-38"
+            if length == 38
+            else "length-56"
+            if length == 56
+            else "long"
+            if length == 61
+            else f"length-{length}"
+        )
+
+
+def test_mains_decoded_fields_persist_in_private_listen_batch(tmp_path):
+    wave, frame = _myenergi_wave(
+        32,
+        {
+            2: _u16(0x3510),
+            4: bytes([0x10]),
+            6: _u32(1234567),
+            10: _u16(5000),
+            14: _u16(3500),
+            23: bytes([2]),
+            24: bytes([0x08, 0x10, 0, 0]) + _i16(1500) + _i16(650),
+        },
+    )
+    cut = Cut(
+        tmp_path / "invented.sigmf-data",
+        datetime(2026, 1, 1, tzinfo=UTC),
+        mains.RATE,
+        868_000_000,
+        mains.RATE,
+        "cf32_le",
+        1.0,
+        0,
+        len(wave),
+        (),
+        source_samples=len(wave),
+    )
+    work = tmp_path / "work"
+    work.mkdir(mode=0o700)
+    batch = listen.decode_channel(
+        cut, 868_000_000, wave, "mains-energy", channel_rate=mains.RATE, work=work
+    )
+    [message] = batch.messages
+    decoded = message["decoded"]
+    assert decoded["frame_hex"] == frame.hex()
+    assert decoded["device_type"] == "zappi"
+    assert decoded["parties"][0]["value"] == "1234567"
+    assert {m["name"]: m["value"] for m in decoded["measurements"]}["charging_power"] == 3500
+    assert not decoded.get("protected") and not decoded.get("encrypted")
+
+
+def test_mains_eddi_divert_and_zappi_session_and_pwm():
+    eddi_iq, _ = _myenergi_wave(
+        31,
+        {
+            2: _u16(0x3510),
+            4: bytes([0x08]),
+            6: _u32(6636321),
+            10: _u16(5000),
+            20: _u16(250),
+            28: _i16(2351),
+            30: _i16(1020),
+        },
+    )
+    [(_, _, item)] = list(listen_mains.read(eddi_iq, mains.RATE, "mains-energy"))
+    assert item["device_type"] == "eddi"
+    assert {m["name"]: m["value"] for m in item["measurements"]} == {
+        "frequency": 50.0,
+        "diverted_energy": 2.5,
+        "divert_power": 2351,
+        "divert_current": 10.2,
+    }
+
+    session_iq, _ = _myenergi_wave(
+        31,
+        {
+            2: _u16(0x3510),
+            4: bytes([0x10]),
+            6: _u32(1234567),
+            20: _u16(5088),
+        },
+    )
+    [(_, _, item)] = list(listen_mains.read(session_iq, mains.RATE, "mains-energy"))
+    assert item["device_type"] == "zappi"
+    assert {m["name"]: m["value"] for m in item["measurements"]} == {
+        "session_energy": 50.88,
+        "mode_code": 0,
+    }
+
+    pwm_iq, _ = _myenergi_wave(
+        53,
+        {
+            2: _u16(0x3510),
+            4: bytes([0x10]),
+            6: _u32(1234567),
+            28: _u16(7650),
+        },
+    )
+    [(_, _, item)] = list(listen_mains.read(pwm_iq, mains.RATE, "mains-energy"))
+    assert item["device_type"] == "zappi"
+    assert {m["name"]: m["value"] for m in item["measurements"]} == {
+        "pwm": 76.5,
+        "mode_code": 0,
+    }
+
+
+@pytest.mark.parametrize(
+    ("length", "expected"),
+    [
+        (30, {"frequency": 49.97, "diverted_energy": 12.34, "voltage": 230.2}),
+        (
+            31,
+            {
+                "frequency": 49.97,
+                "diverted_energy": 12.34,
+                "divert_power": 1500,
+                "divert_current": 10.2,
+            },
+        ),
+        (34, {}),
+        (38, {"frequency": 49.97, "diverted_energy": 12.34}),
+        (
+            42,
+            {
+                "frequency": 49.97,
+                "diverted_energy": 12.34,
+                "grid_power": 1500,
+                "generation_power": 3000,
+            },
+        ),
+        (56, {}),
+        (61, {}),
+    ],
+)
+def test_mains_eddi_layouts_never_reinterpret_shared_offsets(length, expected):
+    candidates = {
+        2: _u16(0x3510),
+        4: bytes([0x08]),  # device class 1: Eddi
+        6: _u32(6636321),
+        10: _u16(4997),
+        20: _u16(1234),
+        26: _u16(2302),
+        28: _i16(1500),
+        30: _i16(1020),
+        36: _i16(3000),
+    }
+    fields = {at: value for at, value in candidates.items() if at - 1 + len(value) <= length}
+    iq, frame = _myenergi_wave(length, fields)
+    [(_, check, item)] = list(listen_mains.read(iq, mains.RATE, "mains-energy"))
+    assert check == "myenergi CRC-16" and item["frame_hex"] == frame.hex()
+    assert item["device_type"] == "eddi"
+    assert item["parties"] == [{"role": "device", "scheme": "mains-energy", "value": "6636321"}]
+    by_name = {m["name"]: m["value"] for m in item.get("measurements", [])}
+    assert by_name == expected
+
+
+def test_mains_zappi_pwm_layout_does_not_reinterpret_pwm_as_ct_power():
+    zappi_iq, _ = _myenergi_wave(
+        53,
+        {
+            2: _u16(0x3510),
+            4: bytes([0x10]),  # device class 2: Zappi
+            6: _u32(1234567),
+            10: _u16(5000),
+            24: bytes([0x08, 0x10, 0, 0]) + _i16(1500) + _i16(650),
+            28: _u16(7650),
+        },
+    )
+    [(_, _, item)] = list(listen_mains.read(zappi_iq, mains.RATE, "mains-energy"))
+    assert item["device_type"] == "zappi"
+    by_name = {m["name"]: m["value"] for m in item.get("measurements", [])}
+    assert by_name == {"frequency": 50.0, "pwm": 76.5, "mode_code": 0}
+
+
+def test_mains_harvi_length_61_keeps_ct_layout_without_historical_fields():
+    harvi_iq, _ = _myenergi_wave(
+        61,
+        {
+            2: _u16(0x3730),
+            6: _u32(7654321),
+            10: _u32(2468135),
+            18: _i16(1200),
+            20: _i16(520),
+            26: _i16(-300),
+            28: _i16(-130),
+            34: _i16(500),
+            36: _i16(220),
+            42: _u16(5000),
+        },
+    )
+    [(_, _, item)] = list(listen_mains.read(harvi_iq, mains.RATE, "mains-energy"))
+    assert item["device_type"] == "harvi"
+    by_name = {m["name"]: m["value"] for m in item.get("measurements", [])}
+    assert by_name == {
+        "ct_1_power": 1200,
+        "ct_1_current": 5.2,
+        "ct_2_power": -300,
+        "ct_2_current": -1.3,
+        "ct_3_power": 500,
+        "ct_3_current": 2.2,
+    }

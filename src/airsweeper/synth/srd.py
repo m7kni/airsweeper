@@ -451,9 +451,11 @@ def _modbus_crc(data: bytes) -> int:
     return value
 
 
-def growatt_register_payload(blocks: Sequence[tuple[int, Sequence[int]]]) -> bytes:
-    """Invented Growatt SPA Modbus Function 04 input register block table."""
-    out = bytearray(b"\x04\x03\x02" + bytes(6) + len(blocks).to_bytes(2, "big"))
+def growatt_register_payload(
+    blocks: Sequence[tuple[int, Sequence[int]]], *, function: int = 0x04
+) -> bytes:
+    """Invented Growatt SPA Modbus Function 03/04 register block table."""
+    out = bytearray(bytes([function]) + b"\x03\x02" + bytes(6) + len(blocks).to_bytes(2, "big"))
     for start, values in blocks:
         end = start + len(values) - 1
         out.extend(start.to_bytes(2, "big"))
