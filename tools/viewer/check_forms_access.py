@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import Locator, Page, expect
 
 from tests.viewer.data.sweep import fill
+from tools.viewer.check_live_fields import empty_live
 from tools.viewer.check_player import until
 from tools.viewer.check_search import prepare, settled, visit
 from tools.viewer.run import Viewer
@@ -49,6 +50,8 @@ def search_band(page: Page, viewer: Viewer) -> None:
     visit(page, viewer)
     settled(page)
     band = page.get_by_role("group", name="Frequency (MHz)")
+    alert = band.get_by_role("alert", include_hidden=True)
+    empty_live(alert, "Search frequency alert")
     low = band.get_by_role("textbox", name="From, in MHz", exact=True)
     high = band.get_by_role("textbox", name="Below, in MHz", exact=True)
     hint = band.get_by_text("For one channel", exact=False)
@@ -60,11 +63,11 @@ def search_band(page: Page, viewer: Viewer) -> None:
     submit.click()
     shot(page, viewer, "search")
     words = "The first frequency must be the lower one."
-    expect(band.get_by_role("alert")).to_have_text(words)
+    expect(alert).to_have_text(words)
     linked(low, words)
     linked(high, words)
     low.fill("bad")
-    expect(band.get_by_role("alert")).to_be_hidden()
+    empty_live(alert, "Cleared Search frequency alert")
     assert low.get_attribute("aria-describedby") == "example-guide"
     assert low.get_attribute("aria-invalid") is None
     cleared(high)
@@ -83,17 +86,18 @@ def calls_length(page: Page, viewer: Viewer) -> None:
     length = page.get_by_role("group", name="Length (seconds)")
     low = length.get_by_role("textbox", name="Length from, in seconds", exact=True)
     high = length.get_by_role("textbox", name="Length below, in seconds", exact=True)
+    alert = length.locator("..").get_by_role("alert", include_hidden=True)
+    empty_live(alert, "Calls length alert")
     low.fill("8")
     high.fill("7")
     high.press("Enter")
     shot(page, viewer, "calls")
     words = "The first length must be the shorter one."
-    alert = page.get_by_role("alert").filter(has_text=words)
-    expect(alert).to_be_visible()
+    expect(alert).to_have_text(words)
     linked(low, words)
     linked(high, words)
     high.fill("9")
-    expect(alert).to_be_hidden()
+    empty_live(alert, "Cleared Calls length alert")
     cleared(low, high)
     high.press("Enter")
     applied(page, "length", "8..9")
@@ -129,6 +133,8 @@ def analysis_period(page: Page, viewer: Viewer) -> None:
 def recordings_range(page: Page, viewer: Viewer) -> None:
     visit(page, viewer, "#/recordings")
     form = page.get_by_role("search", name="Recordings")
+    alert = form.get_by_role("alert", include_hidden=True)
+    empty_live(alert, "Recordings length alert")
     low = form.get_by_label("At least, minutes")
     high = form.get_by_label("At most, minutes")
     low.fill("4")
@@ -137,12 +143,12 @@ def recordings_range(page: Page, viewer: Viewer) -> None:
     submit.click()
     shot(page, viewer, "recordings")
     words = "The minimum length cannot exceed the maximum."
-    expect(form.get_by_role("alert")).to_have_text(words)
+    expect(alert).to_have_text(words)
     expect(high).to_be_focused()
     linked(low, words)
     linked(high, words)
     high.fill("5")
-    expect(form.get_by_role("alert")).to_be_hidden()
+    empty_live(alert, "Cleared Recordings length alert")
     cleared(low, high)
     submit.click()
     applied(page, "max_seconds", "300")
@@ -153,17 +159,19 @@ def time_dialog(page: Page, viewer: Viewer) -> None:
     settled(page)
     page.get_by_role("button", name="Choose a time range").click()
     dialog = page.get_by_role("dialog", name="Choose a time range")
+    alert = dialog.get_by_role("alert", include_hidden=True)
+    empty_live(alert, "Time dialog alert")
     left, right = dialog.get_by_label("From"), dialog.get_by_label("Before")
     left.fill("2025-10-26T05:00")
     right.fill("2025-10-26T04:00")
     right.press("Enter")
     shot(page, viewer, "dialog")
     words = "The start must be before the end."
-    expect(dialog.get_by_role("alert")).to_have_text(words)
+    expect(alert).to_have_text(words)
     linked(left, words)
     linked(right, words)
     right.fill("2025-10-26T06:00")
-    expect(dialog.get_by_role("alert")).to_be_hidden()
+    empty_live(alert, "Cleared time dialog alert")
     cleared(left, right)
     right.press("Enter")
     expect(dialog).to_be_hidden()
@@ -179,7 +187,7 @@ def cursors(page: Page, viewer: Viewer) -> None:
       const style = document.createElement('link');
       style.rel = 'stylesheet';
       style.href = '/screens/measure.css';
-      document.head.append(style);
+      await new Promise(done => { style.onload = done; document.head.append(style); });
       const one = { first: 0, samples: 128, start: 0, stop: 128, low: 1000, high: 2000,
         lower: 1000, upper: 2000, contrast: 1 };
       const plot = { values: 'AA==', rows: 1, columns: 1, low_hz: 1500, bin_hz: 1000,
@@ -191,16 +199,22 @@ def cursors(page: Page, viewer: Viewer) -> None:
         { palette: 'Grey', floor: -100, ceiling: 0 }).element);
     }""")
     start, stop = page.get_by_label("Start sample"), page.get_by_label("Stop sample")
+    alert = page.locator(".ms-body").get_by_role("alert", include_hidden=True)
+    empty_live(alert, "Cursor alert")
+    selection = page.get_by_role("status", name="Selection", include_hidden=True)
+    selection.evaluate("node => { window.cursorSelection = node; }")
     start.fill("32")
     stop.fill("16")
     shot(page, viewer, "cursors")
     linked(start, "Keep both pairs in order")
     linked(stop, "Keep both pairs in order")
     cleared(page.get_by_label("Symbols"), page.get_by_label("Lower Hz"))
+    empty_live(selection, "Invalid cursor selection")
     stop.fill("128")
-    expect(
-        page.get_by_text("From sample 32 up to but not including 128", exact=False)
-    ).to_be_visible()
+    expect(selection).to_contain_text("From sample 32 up to but not including 128")
+    expect(selection).to_be_visible()
+    assert selection.evaluate("node => node === window.cursorSelection")
+    empty_live(alert, "Cleared cursor alert")
     cleared(start, stop)
 
 
@@ -208,17 +222,18 @@ def sweep_filters(page: Page, viewer: Viewer) -> None:
     visit(page, viewer, "#/sweep")
     first = page.get_by_label("First radio")
     second = page.get_by_label("Second radio")
+    alert = page.locator("form.sweep-filters").get_by_role("alert", include_hidden=True)
+    empty_live(alert, "Sweep filters alert")
     second.select_option("EX-A")
     apply = page.get_by_role("button", name="Apply")
     apply.click()
     shot(page, viewer, "sweep-filters")
     words = "Choose two different radios."
-    alert = page.get_by_role("alert").filter(has_text=words)
-    expect(alert).to_be_visible()
+    expect(alert).to_have_text(words)
     linked(first, words)
     linked(second, words)
     second.select_option("EX-C")
-    expect(alert).to_be_hidden()
+    empty_live(alert, "Cleared Sweep filters alert")
     cleared(first, second)
     apply.click()
     applied(page, "b", "EX-C")
