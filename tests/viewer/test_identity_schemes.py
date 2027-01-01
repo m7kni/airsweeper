@@ -5,9 +5,8 @@ import json
 import subprocess
 from pathlib import Path
 
-from airsweeper import listen_ais, listen_metadata, listen_sgb, listen_uat
+from airsweeper import listen_metadata, listen_sgb, listen_uat
 from airsweeper.synth import uat
-from tests.test_listen_ais import _payload, _read_one
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -85,6 +84,9 @@ def test_reader_identity_schemes_have_names() -> None:
 
 
 def test_ais_schemes_from_iq_have_names() -> None:
+    from airsweeper import listen_ais
+    from tests.test_listen_ais import _payload, _read_one
+
     part_b = _payload(24, (1, 2), (38, 8), (0, 42), ("TEST3", 7), (0, 30), (0, 6))
     fields = _read_one(listen_ais.read, part_b)
     schemes = {party["scheme"] for party in fields["parties"]}
