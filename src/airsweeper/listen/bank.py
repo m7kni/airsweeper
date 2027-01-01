@@ -37,6 +37,12 @@ def _read(cut: Cut, stream: BinaryIO | zstd.ZstdFile, count: int) -> IQ:
 
 
 def _blocks(cut: Cut, count: int) -> Iterator[IQ]:
+    """Read on through the files that continue this one."""
+    for file in cut.files:
+        yield from _file_blocks(file, count)
+
+
+def _file_blocks(cut: Cut, count: int) -> Iterator[IQ]:
     """Read ahead one batch. Never reopen or decompress the band for each channel."""
     with ExitStack() as stack:
         raw = stack.enter_context(cut.data.open("rb"))

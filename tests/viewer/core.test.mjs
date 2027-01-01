@@ -340,6 +340,87 @@ test("passive bit operations use complete octets and distinguish candidate check
   assert.equal(transform(transform(digits, "PN9"), "PN9"), digits);
 });
 
+test("the hex inspector renders bytes, spans and hands exact bits to Bit Bench", async () => {
+  const { hexInspector } = await load("core/hex-inspector.js");
+  let bits;
+  const view = hexInspector("41424344", {
+    spans: [
+      { start: 0, end: 2, name: "header", label: "Header", group: "header" },
+      { start: 2, end: 4, name: "payload", label: "Payload", group: "payload" },
+    ],
+    name: "invented",
+    onOpenBitBench: (value) => { bits = value; },
+  });
+  assert.match(view.textContent, /4 bytes · 32 bits/);
+  assert.match(view.textContent, /0000/);
+  const hex = view.querySelectorAll("span").filter((el) => el.getAttribute("data-kind") === "hex");
+  assert.deepEqual(hex.map((el) => el.textContent), ["41", "42", "43", "44"]);
+  assert.deepEqual(hex.map((el) => el.getAttribute("data-group")), ["header", "header", "payload", "payload"]);
+  const ascii = view.querySelectorAll("span").filter((el) => el.getAttribute("data-kind") === "ascii");
+  assert.deepEqual(ascii.map((el) => el.textContent), ["A", "B", "C", "D"]);
+  const readout = view.querySelectorAll("p").find((el) => el.getAttribute("aria-live") === "polite");
+  const classes = (el) => (el.getAttribute("class") || "").split(/\s+/);
+  hex[0].dispatchEvent(new Event("pointerenter"));
+  assert.ok(classes(ascii[0]).includes("is-hover"), "hovering hex did not highlight its ASCII byte");
+  assert.match(readout.textContent, /Offset 0000 · dec 65 · hex 41 · bin 01000001/);
+  hex[0].dispatchEvent(new Event("pointerleave"));
+  ascii[1].dispatchEvent(new Event("pointerenter"));
+  assert.ok(classes(hex[1]).includes("is-hover"), "hovering ASCII did not highlight its hex byte");
+  assert.match(readout.textContent, /Offset 0001 · dec 66 · hex 42 · bin 01000010 · Header/);
+  hex[1].dispatchEvent(new Event("pointerleave"));
+  const pill = view.querySelectorAll("button").find((el) => el.getAttribute("data-span") === "0");
+  assert.ok(pill, "the span legend is missing");
+  assert.match(pill.getAttribute("aria-label"), /Header/);
+  pill.dispatchEvent(new Event("pointerenter"));
+  assert.ok(classes(pill).includes("is-active"));
+  assert.ok(classes(hex[1]).includes("is-span-hover"));
+  assert.match(readout.textContent, /Span Header/);
+  const selected = () => hex.filter((el) => classes(el).includes("is-selected"))
+    .map((el) => el.getAttribute("data-offset"));
+  hex[1].dispatchEvent(new Event("pointerdown"));
+  hex[3].dispatchEvent(new Event("pointerenter"));
+  document.dispatchEvent(new Event("pointerup"));
+  assert.deepEqual(selected(), ["1", "2", "3"], "forward drag lost a byte");
+  hex[3].dispatchEvent(new Event("pointerdown"));
+  hex[1].dispatchEvent(new Event("pointerenter"));
+  document.dispatchEvent(new Event("pointerup"));
+  assert.deepEqual(selected(), ["1", "2", "3"], "backward drag lost both endpoints");
+  const open = view.querySelectorAll("button").find((el) => el.textContent === "Open in Bit Bench");
+  assert.ok(open, "the Bit Bench button is missing");
+  open.dispatchEvent(new Event("click"));
+  assert.equal(bits, "01000001010000100100001101000100");
+});
+
+test("the detail summary toggles to the exact disclosed item JSON", async () => {
+  const panel = await load("panel/summary.js");
+  const found = {
+    key: "a".repeat(64), recording: "b".repeat(32), kind: "message", type: "Example",
+    encrypted: false, reason: null, identities: [], texts: [{ part: "message", text: "Invented words" }],
+    transcripts: [], corrections: [], heard: [], call: [], signal: [], position: [], readings: [],
+    source: [], runs: [], raw: "4142",
+    spans: [
+      { start: 0, end: 1, name: "header", label: "Header", group: "header" },
+      { start: 1, end: 2, name: "payload", label: "Payload", group: "payload" },
+    ],
+    checks: { payload: [], corrected: [], certainty: [], other: [] }, fields: [], setup: [],
+  };
+  const view = await panel.default.render({ key: found.key, rec: found.recording }, {
+    load: async () => found, moreActions() {}, head() {}, signal: new AbortController().signal,
+  });
+  const jsonPanel = view.querySelectorAll("div").find((el) => el.getAttribute("class") === "json-panel");
+  assert.equal(jsonPanel.hidden, true);
+  const json = view.querySelectorAll("button").find((b) => b.textContent === "JSON");
+  const structured = view.querySelectorAll("button").find((b) => b.textContent === "Structured");
+  json.dispatchEvent(new Event("click"));
+  assert.equal(jsonPanel.hidden, false);
+  assert.equal(json.getAttribute("aria-pressed"), "true");
+  const shown = JSON.parse(jsonPanel.querySelector("pre").textContent);
+  assert.deepEqual(shown, found);
+  structured.dispatchEvent(new Event("click"));
+  assert.equal(jsonPanel.hidden, true);
+  assert.equal(structured.getAttribute("aria-pressed"), "true");
+});
+
 test("the waterfall uses logical pixels without a display scale", async () => {
   const { painter, WIDTH, HEIGHT } = await load("core/waterfall.js");
   let cleared;

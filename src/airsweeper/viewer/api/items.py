@@ -603,6 +603,235 @@ def protocol_summary(
     return found
 
 
+def _hex_bytes(raw: str | bytes | None) -> bytes:
+    if isinstance(raw, bytes):
+        return raw
+    if (
+        not isinstance(raw, str)
+        or not raw
+        or len(raw) % 2
+        or not re.fullmatch(r"[0-9a-fA-F]+", raw)
+    ):
+        return b""
+    return bytes.fromhex(raw)
+
+
+def _span(start: int, end: int, name: str, label: str, group: str) -> dict[str, Any] | None:
+    if end <= start:
+        return None
+    return {"start": start, "end": end, "name": name, "label": label, "group": group}
+
+
+def _clean_spans(value: Any, size: int) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    found = []
+    for one in value:
+        if not isinstance(one, dict):
+            continue
+        start, end = one.get("start"), one.get("end")
+        name, label, group = one.get("name"), one.get("label"), one.get("group")
+        if type(start) is not int or type(end) is not int or not 0 <= start < end <= size:
+            continue
+        if not isinstance(name, str) or not name or not isinstance(label, str) or not label:
+            continue
+        group = group if isinstance(group, str) and group else "other"
+        found.append({"start": start, "end": end, "name": name, "label": label, "group": group})
+    return sorted(found, key=lambda span: (span["start"], span["end"]))
+
+
+def _ramses_spans(raw: bytes) -> list[dict[str, Any]]:
+    if len(raw) < 8 or raw[0] & 128:
+        return []
+    head = raw[0]
+    count = (3, 1, 2, 2)[head >> 2 & 3]
+    addresses_at = 1 + 3 * count
+    opcode_at = addresses_at + (head & 3).bit_count()
+    if len(raw) < opcode_at + 4 or raw[opcode_at + 2] != len(raw) - opcode_at - 4:
+        return []
+    spans = [_span(0, 1, "header", "Header", "header")]
+    for i in range(count):
+        at = 1 + 3 * i
+        spans.append(_span(at, at + 3, f"address_{i}", f"Address {i + 1}", "address"))
+    spans.append(_span(addresses_at, opcode_at, "parameters", "Parameters", "header"))
+    spans.append(_span(opcode_at, opcode_at + 2, "opcode", "Opcode", "opcode"))
+    spans.append(_span(opcode_at + 2, opcode_at + 3, "length", "Body length", "length"))
+    spans.append(_span(opcode_at + 3, len(raw) - 1, "body", "Payload", "payload"))
+    spans.append(_span(len(raw) - 1, len(raw), "checksum", "Checksum", "checksum"))
+    return [one for one in spans if one]
+
+
+def _zwave_spans(raw: bytes, layout: str | None, variant: str | None) -> list[dict[str, Any]]:
+    if len(raw) < 10 or raw[7] != len(raw):
+        return []
+    check = 2 if variant == "R3" or "CRC-16" in (layout or "") else 1
+    if len(raw) < 9 + check:
+        return []
+    spans = [
+        _span(0, 4, "home", "Home ID", "header"),
+        _span(4, 5, "source", "Source", "address"),
+        _span(5, 6, "flags", "Flags", "control"),
+        _span(6, 7, "sequence", "Sequence", "control"),
+        _span(7, 8, "length", "Length", "length"),
+        _span(8, 9, "destination", "Destination", "address"),
+        _span(9, len(raw) - check, "payload", "Payload", "payload"),
+        _span(len(raw) - check, len(raw), "checksum", "Checksum", "checksum"),
+    ]
+    return [one for one in spans if one]
+
+
+def _bidcos_spans(raw: bytes) -> list[dict[str, Any]]:
+    if len(raw) < 4 or raw[0] < 9 or len(raw) != raw[0] + 3:
+        return []
+    length = raw[0]
+    header_end = min(10, 1 + length)
+    spans = [
+        _span(0, 1, "length", "Length", "length"),
+        _span(1, header_end, "header", "BidCoS header", "header"),
+        _span(header_end, 1 + length, "payload", "BidCoS payload", "payload"),
+        _span(1 + length, len(raw), "checksum", "Checksum", "checksum"),
+    ]
+    return [one for one in spans if one]
+
+
+def _wmbus_payload(ci: int) -> tuple[str, str]:
+    if ci in (0x8C, 0x8D, 0x8E, 0x8F, 0x90):
+        return "ELL payload", "ell"
+    if ci in (0x72, 0x73, 0x78, 0x7A, 0x7B):
+        return "TPL payload", "tpl"
+    return "Payload", "payload"
+
+
+def _wmbus_spans(raw: bytes, *, protocol: str | None = None) -> list[dict[str, Any]]:
+    if protocol == "knx-rf" or (len(raw) >= 4 and raw[1:4] == b"\x44\xff\x03"):
+        return []
+    if len(raw) < 12 or raw[0] < 9:
+        return []
+    length = raw[0]
+    format_a = len(raw) == length + 3 + 2 * ((length - 9 + 15) // 16)
+    format_b = len(raw) == length + 1
+    if not (format_a or format_b):
+        return []
+    spans = [
+        _span(0, 1, "length", "DLL length", "length"),
+        _span(1, 2, "control", "DLL control", "control"),
+        _span(2, 4, "manufacturer", "DLL manufacturer", "address"),
+        _span(4, 8, "address", "DLL address", "address"),
+        _span(8, 9, "version", "DLL version", "header"),
+        _span(9, 10, "medium", "DLL medium", "header"),
+    ]
+    if format_a:
+        spans.append(_span(10, 12, "header_checksum", "DLL checksum", "checksum"))
+        remaining = length - 9
+        at = 12
+        block = 0
+        while remaining > 0:
+            size = min(remaining, 16)
+            end = at + size
+            if end + 2 > len(raw):
+                return []
+            if block == 0:
+                ci = raw[at]
+                spans.append(_span(at, at + 1, "ci", "CI", "ci"))
+                label, group = _wmbus_payload(ci)
+                spans.append(_span(at + 1, end, "payload_0", label, group))
+            else:
+                spans.append(_span(at, end, f"payload_{block}", "TPL payload", "tpl"))
+            spans.append(_span(end, end + 2, f"checksum_{block}", "Block checksum", "checksum"))
+            remaining -= size
+            at = end + 2
+            block += 1
+    else:
+        spans.append(_span(10, 11, "ci", "CI", "ci"))
+        label, group = _wmbus_payload(raw[10])
+        if len(raw) <= 128:
+            spans.append(_span(11, len(raw) - 2, "payload_0", label, group))
+            spans.append(_span(len(raw) - 2, len(raw), "checksum_0", "Checksum", "checksum"))
+        else:
+            spans.append(_span(11, 126, "payload_0", label, group))
+            spans.append(_span(126, 128, "checksum_0", "Block checksum", "checksum"))
+            spans.append(_span(128, len(raw) - 2, "payload_1", "TPL payload", "tpl"))
+            spans.append(_span(len(raw) - 2, len(raw), "checksum_1", "Checksum", "checksum"))
+    return [one for one in spans if one]
+
+
+def _ax25_spans(raw: bytes, *, aprs: bool) -> list[dict[str, Any]]:
+    if len(raw) < 16:
+        return []
+    addresses = []
+    at = 0
+    while at + 7 <= len(raw) and len(addresses) < 10:
+        part = raw[at : at + 7]
+        if any(byte & 1 for byte in part[:6]):
+            return []
+        addresses.append((at, at + 7))
+        at += 7
+        if part[6] & 1:
+            break
+    if len(addresses) < 2 or not (raw[addresses[-1][0] + 6] & 1) or at >= len(raw):
+        return []
+    control = raw[at]
+    has_pid = control & 1 == 0 or control & 0xEF == 0x03
+    if has_pid and at + 2 > len(raw):
+        return []
+    spans = [
+        _span(addresses[0][0], addresses[0][1], "destination", "Destination", "address"),
+        _span(addresses[1][0], addresses[1][1], "source", "Source", "address"),
+    ]
+    for i, (start, end) in enumerate(addresses[2:], 1):
+        spans.append(_span(start, end, f"path_{i}", f"Path {i}", "address"))
+    spans.append(_span(at, at + 1, "control", "Control", "control"))
+    if has_pid:
+        spans.append(_span(at + 1, at + 2, "pid", "PID", "control"))
+        info_at = at + 2
+    else:
+        info_at = at + 1
+    spans.append(
+        _span(
+            info_at,
+            len(raw),
+            "information",
+            "APRS information" if aprs else "Information",
+            "payload",
+        )
+    )
+    return [one for one in spans if one]
+
+
+def frame_spans(
+    protocol: str | None,
+    raw: str | bytes | None,
+    *,
+    layout: str | None = None,
+    variant: str | None = None,
+    aprs: bool = False,
+    supplied: Any = None,
+) -> list[dict[str, Any]]:
+    """Deterministic byte spans for stored frame bytes, in order and within the frame."""
+    data = _hex_bytes(raw)
+    if not data:
+        return []
+    chosen = _clean_spans(supplied, len(data))
+    if chosen:
+        return chosen
+    name = (protocol or "").lower()
+    text = layout if isinstance(layout, str) else None
+    mode = variant if isinstance(variant, str) else None
+    if name == "ramses2" or (text or "").startswith("header, addresses"):
+        return _ramses_spans(data)
+    if name in ("zwave", "zwave_r2", "zwave-r2") or (text or "").startswith("home, source"):
+        return _zwave_spans(data, text, mode)
+    if name in ("e9ca", "bidcos"):
+        return _bidcos_spans(data)
+    if name == "knx-rf":
+        return []
+    if name in ("wmbus", "mbus-2400", "mbus-n-b") or (text or "").startswith("EN 13757-4"):
+        return _wmbus_spans(data, protocol=name)
+    if name in ("ax25", "aprs") or (text or "").startswith("AX.25"):
+        return _ax25_spans(data, aprs=aprs or name == "aprs")
+    return []
+
+
 def known_length(
     kind: str,
     seconds: float | None,
@@ -1045,6 +1274,15 @@ async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str,
         item.claim("passed", row["checked"] == "passed")
     item.claim("encrypted", encrypted)
     item.claim("frame_hex", row["raw"])
+    supplied = item.value("layout_spans")
+    spans = frame_spans(
+        row["protocol"],
+        row["raw"],
+        layout=item.value("layout"),
+        variant=item.value("variant"),
+        aprs=bool(item.value("aprs")),
+        supplied=item.safe(("layout_spans",), supplied) if supplied is not None else None,
+    )
     # What is shown first. The fields come last, because they leave out what these have shown.
     reply = {
         "key": row["key"],
@@ -1065,6 +1303,7 @@ async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str,
         "source": _source(item),
         "runs": await _runs(conn, {"key": key, "recording": recording}),
         "raw": row["raw"],
+        "spans": spans,
     }  # fmt: skip
     if unconfirmed_sensor(row["protocol"], row["fields"]):
         reply["unconfirmed"] = True

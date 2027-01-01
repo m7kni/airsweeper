@@ -43,6 +43,10 @@ def _info(raw: bytes) -> dict:
         "meta_hex": raw[14:28].hex(),
         "parties": [],
     }
+    if fields["encryption_type"] == 1:
+        fields.update(protection="scrambled", encrypted=False)
+    elif fields["encryption_type"] >= 2:
+        fields.update(protection="encrypted", encrypted=True)
     for label, addr in (("destination", raw[:6]), ("source", raw[6:12])):
         fields[label + "_hex"] = addr.hex()
         if name := _callsign(addr):

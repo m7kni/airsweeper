@@ -85,9 +85,9 @@ def tools(tmp_path, monkeypatch):
     def install_parser(malformed=None):
         parser.write_text(
             "import json, sys\n"
-            "kind = sys.argv[4]\n"
-            "assert sys.argv[1:] == ['-e', '-p', '--filter', kind, '-o', 'json']\n"
-            f"assert kind in {(IBC, IRA, ITL)!r}\n"
+            "kind = sys.argv[3]\n"
+            "assert sys.argv[1:] == ['-e', '--filter', kind, '-o', 'json']\n"
+            f"assert kind in {(IBC, IRA, ITL, 'IridiumMSMessage', 'IridiumMSGMessage', 'IridiumSYMessage')!r}\n"
             f"rows = {FRAMES!r}\n"
             "for line in sys.stdin:\n"
             "    hz = int(line.split()[3])\n"
@@ -150,7 +150,15 @@ def _listen(tmp_path, anchors):
         messages = [
             (datetime.fromisoformat(stamp), json.loads(fields)["decoded"])
             for stamp, fields in conn.execute(
-                "SELECT utc,fields FROM messages WHERE protocol='iridium'"
+                "SELECT utc,fields FROM messages WHERE protocol='iridium' "
+                "AND id NOT IN (SELECT message FROM positions)"
+            )
+        ]
+        positions = [
+            (sample, check, json.loads(fields)["decoded"])
+            for sample, check, fields in conn.execute(
+                "SELECT m.sample_offset,m.check_kind,m.fields FROM messages m "
+                "JOIN positions p ON p.message=m.id WHERE m.protocol='iridium'"
             )
         ]
         observations = [
@@ -158,7 +166,12 @@ def _listen(tmp_path, anchors):
             for sample, fields in conn.execute("SELECT sample_offset,fields FROM observations")
         ]
         assert not conn.execute("SELECT 1 FROM calls").fetchall()
-    return status, sorted(messages, key=lambda row: (row[0], row[1].get("sv_id", -1))), observations
+    return (
+        status,
+        sorted(messages, key=lambda row: (row[0], row[1].get("sv_id", -1))),
+        sorted(positions, key=lambda row: (row[0], row[2].get("sv_id", -1))),
+        observations,
+    )
 
 
 @pytest.mark.parametrize("case", ["wide", "simplex", "noise", "malformed"])
@@ -173,27 +186,45 @@ def test_iridium_saved_band(tmp_path, tools, case):
         frequencies = [] if case == "noise" else list(FRAMES)
     tools("not JSON: discard" if case == "malformed" else None)
     _saved_signal(tmp_path, rate, centre, frequencies)
-    status, messages, observations = _listen(tmp_path, anchors)
+    status, messages, positions, observations = _listen(tmp_path, anchors)
 
     if case in ("noise", "malformed"):
         assert status == int(case == "malformed")
-        assert not messages and not observations
+        assert not messages and not positions and not observations
         return
     assert status == 0
-    assert [(stamp, row["variant"]) for stamp, row in messages] == (
-        [(datetime.fromisoformat("2026-01-01T00:00:00.070Z"), "IBC")] * (2 if case == "wide" else 0)
-        + [(datetime.fromisoformat("2026-01-01T00:00:00.120Z"), "ITL")]
-    ), "saved band did not retain both broadcast carriers and the time frame"
+    expected = [
+        *[(datetime.fromisoformat("2026-01-01T00:00:00.070Z"), "IBC")]
+        * (2 if case == "wide" else 0),
+        (datetime.fromisoformat("2026-01-01T00:00:00.120Z"), "ITL"),
+        (datetime.fromisoformat("2026-01-01T00:00:00.150Z"), "ITL"),
+    ]
     if case == "wide":
-        assert [row["beam_id"] for _, row in messages[:2]] == [11, 12]
-    assert messages[-1][1]["msg"] == [2, 3, 4]
-    [(sample, alert)] = observations
-    assert sample == rate // 10
-    assert alert["certainty"] == "measured" and alert["wire_check"] == "IRA BCH and parity"
+        expected = [
+            *[(datetime.fromisoformat("2026-01-01T00:00:00.070Z"), "IBC")] * 2,
+            *[(datetime.fromisoformat("2026-01-01T00:00:00.120Z"), "ITL")],
+            *[(datetime.fromisoformat("2026-01-01T00:00:00.150Z"), "IBC")] * 2,
+            (datetime.fromisoformat("2026-01-01T00:00:00.150Z"), "ITL"),
+        ]
+    assert sorted((stamp, row["variant"]) for stamp, row in messages) == expected
+    if case == "wide":
+        assert sorted(row["beam_id"] for _, row in messages if row["variant"] == "IBC") == [
+            11,
+            11,
+            12,
+            12,
+        ]
+    assert next(row for _, row in messages if row["variant"] == "ITL")["msg"] == [2, 3, 4]
+    assert [(sample, check) for sample, check, _ in positions] == [
+        (rate // 10, "IRA BCH and parity"),
+        (rate * 15 // 100, "IRA BCH and parity"),
+    ]
+    alert = positions[0][2]
     assert (alert["sv_id"], alert["beam_id"], alert["geocentric_radius_km"]) == (9, 13, 7140.0)
     assert {"payload", "paging", "frame_hex"}.isdisjoint(alert)
     assert all("payload" not in row for _, row in messages)
-    assert _listen(tmp_path, anchors[::-1]) == (status, messages, observations)
+    assert not observations
+    assert _listen(tmp_path, anchors[::-1]) == (status, messages, positions, observations)
 
 
 @pytest.mark.parametrize("case", ["wide", "simplex", "noise", "malformed"])
@@ -230,20 +261,55 @@ def test_iridium_band_reader(tmp_path, tools, case):
             decode_channel(cut, centre, iq, "iridium", work=tmp_path, iridium_band=True)
         return
     batch = decode_channel(cut, centre, iq, "iridium", work=tmp_path, iridium_band=True)
-    expected = (
+    expected_messages = (
         []
         if not frequencies
         else [
-            (rate // 10, 0, None, 1626270833),
             (rate * 12 // 100, 0, "ITL access, header and PRS", 1626104167),
+            (rate * 15 // 100, 0, "ITL access, header and PRS", 1626104167),
+        ]
+    )
+    expected_positions = (
+        []
+        if not frequencies
+        else [
+            (rate // 10, 0, "IRA BCH and parity", 1626270833),
+            (rate * 15 // 100, 0, "IRA BCH and parity", 1626270833),
         ]
     )
     if case == "wide":
-        expected[:0] = [
-            (rate * 7 // 100, i, "IBC BCH and parity", hz)
-            for i, hz in enumerate((1618450000, 1624500000))
+        expected_positions[1] = (
+            rate * 15 // 100,
+            3,
+            "IRA BCH and parity",
+            1626270833,
+        )
+        expected_messages[-1] = (
+            rate * 15 // 100,
+            2,
+            "ITL access, header and PRS",
+            1626104167,
+        )
+        expected_messages = [
+            *[
+                (rate * 7 // 100, i, "IBC BCH and parity", hz)
+                for i, hz in enumerate((1618450000, 1624500000))
+            ],
+            *expected_messages,
+            *[
+                (rate * 15 // 100, i, "IBC BCH and parity", hz)
+                for i, hz in enumerate((1618450000, 1624500000))
+            ],
         ]
-    assert not batch.calls and not batch.positions
+        expected_messages.sort()
+    elif frequencies:
+        expected_positions[1] = (
+            rate * 15 // 100,
+            1,
+            "IRA BCH and parity",
+            1626270833,
+        )
+    assert not batch.calls and not batch.observations
     assert (
         sorted(
             (
@@ -252,7 +318,19 @@ def test_iridium_band_reader(tmp_path, tools, case):
                 row["check"],
                 row["decoded"]["burst_frequency_hz"],
             )
-            for row in [*batch.messages, *batch.observations]
+            for row in batch.messages
         )
-        == expected
+        == expected_messages
+    )
+    assert (
+        sorted(
+            (
+                row["sample_offset"],
+                row["event_index"],
+                row["check"],
+                row["decoded"]["burst_frequency_hz"],
+            )
+            for row in batch.positions
+        )
+        == expected_positions
     )

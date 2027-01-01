@@ -13,7 +13,7 @@ import { full } from "../core/time.js";
 import { version, watchChanges } from "../core/events.js";
 import { times } from "./search.js";
 import { channels as channelChart, scanner } from "../trunked/incident.js";
-import { called, groupPlayer, play, playable } from "../trunked/play.js";
+import { called, groupPlayer, play, playable, selectionPlayer } from "../trunked/play.js";
 
 const TABS = [["overview", "Overview"], ["channels", "Channels"], ["groups", "Talkgroups"],
   ["pairs", "Who talks to whom"], ["handsets", "Handsets"], ["affiliations", "Affiliations"],
@@ -69,6 +69,18 @@ function identity(id, short = false) {
     return id;
   }
 }
+function callsTarget(scope, extra = {}) {
+  const ids = [];
+  for (const name of ["group", "radio", "talkgroup"]) {
+    const value = one(scope, name);
+    if (value && !ids.includes(value)) ids.push(value);
+  }
+  const freq = extra.freq ?? one(scope, "freq");
+  return link("calls", { tab: "calls", filters: {
+    id: ids, freq: freq || undefined, from: scope.from, to: scope.to,
+  } });
+}
+
 const label = (name, value) => `${LABELS.get(name) || name}: ${["from", "to"].includes(name) ? stamp(value)
   : ["radio", "group", "sender", "recipient"].includes(name) ? identity(value)
   : name === "freq" && /^\d+$/.test(value) ? channelLabel(value) : name === "protection" ? (value === "true" ? "Protected" : "Not marked protected") : value}`;
@@ -152,19 +164,23 @@ function overview(data, href, sort) {
     value: { value: row[metric], href: href("groups", { group: row.who.id }) } })),
   "trunked-overview-talkgroups", data.groups.rows.map((row) => ({ [metric]: row[metric] })), "Ranked counts shown here, without identities"),
   chart(sort === "-events" ? "Busiest channels" : "Ranked channels", data.channels.rows.map((row) => ({ label: `${channelLabel(row.freq_hz)} · ${row.system}`,
-    value: { value: row[metric], href: href("frames", { freq: row.freq_hz, system: row.system }) } })),
+    value: { value: row[metric], href: href("timeline", { freq: row.freq_hz, system: row.system }) } })),
   "trunked-overview-channels", data.channels.rows.map((row) => ({ freq_hz: row.freq_hz, system: row.system, [metric]: row[metric] })), "Ranked channels shown here"))];
 }
 
 const showsClearCalls = (rows) => rows[0]?.clear_calls != null;
 
-function channels(rows, href) {
+function channels(rows, href, who, ctx, scope) {
   return table({ label: "Trunked channels", rows, columns: [
-    col("Channel", (x) => channelLabel(x.freq_hz), true), col("System", (x) => x.system),
+    col("Channel", (x) => anchor(channelLabel(x.freq_hz), href("timeline", { freq: x.freq_hz, system: x.system }), { cls: "" }), true),
+    col("System", (x) => x.system),
     col("Calls", (x) => count(x.calls), true), col("Control and other frames", (x) => count(x.frames), true),
     col("Items", (x) => count(x.events), true), ...heard,
     ...(showsClearCalls(rows) ? [col("Unencrypted calls", (x) => count(x.clear_calls), true)] : []),
-    col("", (x) => anchor("Frames", href("frames", { freq: x.freq_hz, system: x.system }), { cls: "" })),
+    col("Actions", (x) => h("div", { class: "acts" },
+      anchor("Timeline", href("timeline", { freq: x.freq_hz, system: x.system }), { cls: "btn small", aria: `Timeline for ${channelLabel(x.freq_hz)}` }),
+      anchor("Frames", href("frames", { freq: x.freq_hz, system: x.system }), { cls: "btn small", aria: `Frames for ${channelLabel(x.freq_hz)}` }),
+      anchor("Open in Calls", callsTarget(scope, { freq: x.freq_hz }), { cls: "btn small", aria: `Open in Calls: ${channelLabel(x.freq_hz)}` }))),
   ] });
 }
 
@@ -281,19 +297,29 @@ const RANK_EXPORTS = {
   channels: ({ freq_hz, system, calls, frames, events, first, last, clear_calls }, clear) => ({
     freq_hz, system, calls, frames, events, first_heard_at: first, last_heard_at: last, ...(clear && { clear_calls }),
   }),
-  pairs: ({ kind, first, last, events }) => ({ type: activityName(kind), first_heard_at: first, last_heard_at: last, events }),
-  handsets: ({ events, calls, clear_calls, first, last }) => ({ events, calls, clear_calls, first_heard_at: first, last_heard_at: last }),
-  affiliations: ({ last }) => ({ last_heard_at: last }),
+  pairs: ({ kind, first, last, events, from, to }, clear, full) => ({
+    type: activityName(kind), first_heard_at: first, last_heard_at: last, events,
+    ...(full && { from: from.id, to: to.id, from_label: called(from), to_label: called(to) }),
+  }),
+  handsets: ({ events, calls, clear_calls, first, last, who }, clear, full) => ({
+    events, calls, clear_calls, first_heard_at: first, last_heard_at: last,
+    ...(full && { who: who.id, who_label: called(who) }),
+  }),
+  affiliations: ({ last, unit, talkgroup }, clear, full) => ({
+    last_heard_at: last,
+    ...(full && { unit: unit.id, unit_label: called(unit), talkgroup: talkgroup.id, talkgroup_label: called(talkgroup) }),
+  }),
 };
 
-function rankExport(selected, rows, short) {
+function rankExport(selected, rows, short, full = false) {
   const project = RANK_EXPORTS[selected];
   if (!project) return null;
   const label = TABS.find(([tab]) => tab === selected)[1];
   const range = short ? `Only the ${count(rows.length)} ranked rows shown here` : "Rows shown in this section";
   const clear = showsClearCalls(rows);
-  return tableExport(`trunked-${selected}`, rows.map((row) => project(row, clear)), {
-    label: `Export ${label}`, scope: selected === "channels" ? range : `${range}, without identities`,
+  const scope = selected === "channels" ? range : full ? `${range}, with displayed identities` : `${range}, without identities`;
+  return tableExport(`trunked-${selected}`, rows.map((row) => project(row, clear, full)), {
+    label: `Export ${label}`, scope,
   });
 }
 
@@ -342,11 +368,22 @@ function ranking(ctx, selected, href, filters) {
       const total = short ? `Top ${count(data.rows.length)} of ${count(data.total)}`
         : noun === "entry" ? `${count(data.total)} by direction and type` : quantity(data.total, noun);
       const toggle = short ? "Show all" : "Show top 40";
+      let exportHost = null;
+      if (RANK_EXPORTS[selected]) {
+        const fullBox = selected !== "channels" ? h("input", { type: "checkbox", id: "trunk-rank-full-export" }) : null;
+        const exportButtons = h("div", { class: "acts" });
+        const draw = () => exportButtons.replaceChildren(...[rankExport(selected, data.rows, short, Boolean(fullBox?.checked))].filter(Boolean));
+        fullBox?.addEventListener("change", draw);
+        draw();
+        exportHost = h("div", { class: "trunk-export" },
+          fullBox && h("label", { class: "small", for: "trunk-rank-full-export" }, fullBox, "Include identities in export"),
+          exportButtons);
+      }
       return [scope, h("div", { class: "controls trunk-rank" }, h("b", {}, total), controls(),
         (short || all) && (partial ? button(toggle, () => move(after, data.marker, short), { cls: "small" })
           : anchor(toggle, href(selected, {}, { sort, all: short }), { cls: "btn small" }))), RANKINGS[selected](data.rows, href, ctx.who, ctx,
             { ...filters, ...ctx.range, marker: data.marker, before: after || ctx.range.before, through: data.after || ctx.range.through }),
-        rankExport(selected, data.rows, short)];
+        exportHost];
     },
   });
   return part;
@@ -363,6 +400,7 @@ function itemTable(rows, frames, ctx) {
       col("System", (x) => x.system),
       col(frames ? "Frame type" : "Activity", (x) => h("div", { class: "trunk-activity" },
         frames ? x.frame_type || "Unspecified" : activityName(x.activity), x.encrypted && badge("Encrypted", { icon: "lock" }))),
+      col("Detail", (x) => h("span", { class: "trunk-detail" }, x.detail || "–")),
       col("Channel", (x) => mhz(x.freq_hz), true), col("From", (x) => names(x.from)), col("To", (x) => names(x.to)),
       col("Slot", (x) => x.slot ?? "–", true),
       col(frames ? "Grant" : "Audio or grant", (x) => x.activity === "grant" ? grant(x) : x.kind === "call" &&
@@ -372,14 +410,25 @@ function itemTable(rows, frames, ctx) {
     ] });
 }
 
-function activityRow(row, frames) {
-  return {
+function activityRow(row, frames, full = false) {
+  const base = {
     heard_at: row.t, system: row.system,
     ...(frames ? { frame_type: row.frame_type || "Unspecified" } : { activity: activityName(row.activity) }),
     encrypted: Boolean(row.encrypted), freq_hz: row.freq_hz, slot: row.slot ?? null,
     grant_channel: row.activity === "grant" ? row.grant_channel ?? null : null,
     grant_slot: row.activity === "grant" ? row.grant_slot ?? null : null,
     ...(!frames && { seconds: row.kind === "call" ? row.seconds ?? null : null }),
+  };
+  if (!full) return base;
+  return {
+    ...base,
+    kind: row.kind,
+    from: row.from.map((person) => person.id), to: row.to.map((person) => person.id),
+    from_label: row.from.map(called).join(", ") || null, to_label: row.to.map(called).join(", ") || null,
+    opcode: row.opcode ?? null, service: row.service ?? null, colour: row.colour ?? null,
+    network: row.network ?? null, site: row.site ?? null, manufacturer: row.manufacturer ?? null,
+    detail: row.detail ?? null, audio: row.audio ?? null,
+    snippet: row.encrypted ? null : row.snippet ?? null,
   };
 }
 
@@ -409,16 +458,60 @@ function activity(view, ctx, selected, href, filters) {
       let seen = page.before;
       const finished = h("p", { class: "quiet small", role: "status", tabindex: "-1" });
       const failure = h("div", { role: "alert" });
+      const kind = one(filters, "kind");
+      const active = selected === "frames" ? "frames" : selected === "scanner" || kind === "call" ? "calls" : "all";
+      const quickFilters = { kind: "", activity: "", frame: "" };
+      const quick = h("nav", { class: "tabs trunk-quick", "aria-label": "Activity quick switch" }, [
+        ["All activity", href("timeline", quickFilters), active === "all"],
+        ["Voice calls", href("timeline", { ...quickFilters, kind: "call" }), active === "calls"],
+        ["Control frames", href("frames", quickFilters), active === "frames"],
+      ].map(([text, target, current]) => h("a", { href: target, "aria-current": current && "page" }, text)));
+      const audio = h("div", { class: "trunk-audio-strip", "aria-live": "polite" });
+      const scoped = one(filters, "freq") || one(filters, "system");
+      async function loadAudio() {
+        if (!scoped) return;
+        try {
+          const audioScope = { ...filters, ...ctx.range, marker, kind: "", activity: "", frame: "" };
+          const audioQuery = { ...audioScope, view: "timeline", kind: "call" };
+          const callsPage = await get("/trunked/items", audioQuery, ctx.signal);
+          if (ctx.signal.aborted) return;
+          const calls = callsPage.items.filter(playable);
+          if (!calls.length) return;
+          audio.replaceChildren(h("section", { class: "card trunk-audio-bar", "aria-label": "Channel audio" },
+            h("b", {}, `${count(calls.length)} playable ${calls.length === 1 ? "call" : "calls"}`),
+            ...selectionPlayer(audioScope, ctx),
+            anchor("Open in Calls", callsTarget(filters), { cls: "btn small" }),
+            callsPage.after && h("span", { class: "small quiet" }, "Latest page only")));
+        } catch (error) {
+          if (!ctx.signal.aborted) audio.replaceChildren(note(error.message));
+        }
+      }
       const incident = selected === "timeline" ? channelChart(ctx.callLink)
         : selected === "scanner" ? scanner({ ...query, marker }, ctx.signal) : null;
       incident?.append(page.items, page.after);
       const list = itemTable(page.items, frames, ctx);
-      const exported = page.items.map((row) => activityRow(row, frames));
+      const loaded = [...page.items];
+      const exported = [];
       const label = frames ? "frames" : "activity timeline";
-      const exportLoaded = () => tableExport(frames ? "trunked-frames" : "trunked-activity", exported, {
-        label: `Export ${label}`, scope: "Loaded rows only. Identities and message text are not included.",
-      });
-      const tools = h("div", {}, exportLoaded());
+      const includeFull = h("input", { type: "checkbox", id: "trunk-export-full",
+        on: { change: () => drawExport() } });
+      const exportButtons = h("div", { class: "acts" });
+      const tools = h("div", { class: "trunk-export" },
+        h("label", { class: "small", for: "trunk-export-full" }, includeFull,
+          "Include identities, signalling and call text"),
+        exportButtons);
+      const drawExport = () => {
+        const full = includeFull.checked;
+        exported.length = 0;
+        exported.push(...loaded.map((row) => activityRow(row, frames, full)));
+        exportButtons.replaceChildren(...[tableExport(frames ? "trunked-frames" : "trunked-activity", exported, {
+          label: `Export ${label}`,
+          scope: full
+            ? "Loaded rows only. Includes displayed identities, signalling fields and clear call text. Encrypted payloads stay withheld."
+            : "Loaded rows only. Identities and message text are not included.",
+        })].filter(Boolean));
+      };
+      drawExport();
       let after = page.after;
       let length = page.items.length;
       let timer;
@@ -505,9 +598,11 @@ function activity(view, ctx, selected, href, filters) {
           const rows = itemTable(found.items, frames, ctx).querySelector("tbody");
           const first = rows.querySelector("button[data-open]");
           tbody.append(...rows.children);
-          const wasEmpty = !exported.length;
-          exported.push(...found.items.map((row) => activityRow(row, frames)));
-          if (wasEmpty && exported.length) tools.append(exportLoaded());
+          const wasEmpty = !loaded.length;
+          loaded.push(...found.items);
+          exported.length = 0;
+          exported.push(...loaded.map((row) => activityRow(row, frames, includeFull.checked)));
+          if (wasEmpty && loaded.length) drawExport();
           incident?.append(found.items, found.after);
           length += found.items.length;
           after = found.after;
@@ -531,8 +626,9 @@ function activity(view, ctx, selected, href, filters) {
       more.hidden = !after;
       if (after && !length) finished.textContent = `No matches yet. Searched back to ${full(page.searched_back_to)}.`;
       countRows();
+      loadAudio();
       return [ctx.section && note("Showing the selected section only. ", button("Search the whole period", ctx.reload, { cls: "small" })),
-        summary, news, incident?.node, tools,
+        quick, audio, summary, news, incident?.node, tools,
         length || after ? list : message("empty", { title: frames ? "No frames matched" : "No activity matched", text: "Widen the date range or remove a filter." }),
         h("div", { class: "trunk-page" }, more, finished), failure];
     },

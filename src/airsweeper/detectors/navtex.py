@@ -6,10 +6,10 @@ but two different legal traffic words are ambiguous. Keep no text or identifiers
 
 ITU-R M.625-4 sections 4.4.2 and 4.6.2 place phasing signal 2 in DX
 and signal 1 in RX during collective traffic breaks. Four consecutive
-pairs are recommended per 100 DX positions. Our 60-second search covers
-at most 429 positions: allow up to five such groups in the body. This
-is a search limit, not a limit imposed by the standard. Phasing never
-contributes a matching pair or changes the alignment or header tests.
+pairs are recommended per 100 DX positions. Scale the five groups allowed
+in a minute to the ten-minute reader limit. This is a search limit, not a
+limit imposed by the standard. Phasing never contributes a matching pair
+or changes the alignment or header tests.
 
 Even ignoring framing, require eight exact legal pairs in the first sixteen
 characters. The pairs use disjoint bits: first copies start every 14 bits,
@@ -20,8 +20,8 @@ The 14 phases partition all possible start bits. With one selected tone pair,
 20 seconds at 100 baud, four timings and both polarities give at most 16,000
 starts per channel. The union bound for 6,000 survey candidates is below
 6e-10 per recording, still below 1e-6 even with a million extra channels
-from slice detectors. The long pass adds at most 4 * 60 * 100 * 4 * 2 starts,
-less than 2e-12 extra risk. Starts need not be independent.
+from slice detectors. The long pass adds at most 4 * 600 * 100 * 4 * 2 starts,
+less than 2e-11 extra risk. Starts need not be independent.
 """
 
 from __future__ import annotations
@@ -60,6 +60,8 @@ HEADER = re.compile(
 BODY = re.compile(rb"([^\x00\x0f\x33\x66]+?)\x78\x6c\x5a?\x59{4}")
 PHASING = re.compile(rb"\xff{4}")
 VALID = np.array([word.bit_count() == 4 for word in range(128)])
+MAX_SECONDS = 600
+MAX_PHASING_GROUPS = 5 * (MAX_SECONDS // 60)
 
 
 def checked_bulletins(bits: Bits) -> Iterator[tuple[int, bytes, bytes, int]]:
@@ -82,7 +84,7 @@ def checked_bulletins(bits: Bits) -> Iterator[tuple[int, bytes, bytes, int]]:
                 continue
             if match := BODY.match(stream, header.end()):
                 traffic, groups = PHASING.subn(b"", match[1])
-                if traffic and groups <= 5 and b"\xff" not in traffic:
+                if traffic and groups <= MAX_PHASING_GROUPS and b"\xff" not in traffic:
                     yield phase + 14 * start, header[0], traffic, phase + 14 * match.end()
 
 
@@ -112,7 +114,7 @@ def decisions(subject: Channel) -> Iterator[tuple[float, Bits]]:
 
 class Navtex:
     name = "navtex"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("navtex",)
     needs = ()
@@ -132,7 +134,7 @@ class LongNavtex:
     """Retry sustained signals in narrow recordings without the channel time limit."""
 
     name = "navtex-long"
-    version = 1
+    version = 2
     scope: Literal["slice"] = "slice"
     types = Navtex.types
     needs = ()
@@ -146,15 +148,15 @@ class LongNavtex:
         )
 
     def examine(self, subject: SliceSubject, context: Context) -> Iterable[Evidence]:
-        # Bound the raw samples read per attempt. A minute at 48 kS/s is
-        # under three million samples; a wide survey could cost hundreds of millions.
+        # Bound the raw samples read per attempt. Ten minutes at 48 kS/s is
+        # under 29 million samples; a wide survey could cost hundreds of millions.
         if not 3200 <= context.rate_hz <= 48_000 or context.seconds <= KEEP_S:
             return
         strongest = sorted(subject.candidates, key=lambda c: -c.snr_db)
         detector = Navtex()
         for candidate in strongest[:4]:
             start = max(0.0, candidate.spans[0].start - 1.0)
-            seconds = min(60.0, context.seconds - start)
+            seconds = min(float(MAX_SECONDS), context.seconds - start)
             rate = min(context.rate_hz, 6000)
             width = min(3000, max(400, candidate.width_hz))
             iq = subject.tune(candidate.centre_hz, width, start, seconds, rate)

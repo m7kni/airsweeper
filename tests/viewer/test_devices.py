@@ -67,6 +67,11 @@ def test_receptions_and_readings_are_different(browser: TestClient) -> None:
     assert source["key"] == measured["key"]
 
     assert ask(browser, "devices", tab="sensors", device=devices.METER)["devices"] == []
+    found = ask(browser, "devices", tab="meters", device=devices.DEFAULT)
+    [default] = found["devices"]
+    assert (default["receptions"], default["readings"]) == (1, 1)
+    assert default["last_measured"]["value"] == 7
+    assert [r["reading_state"] for r in found["recent"]] == ["measured"]
     sparse = ask(browser, "devices", tab="sensors", device=devices.SPARSE)
     assert [
         (s["name"], s["unit"], [p["value"] for p in s["points"]]) for s in sparse["series"]

@@ -109,24 +109,29 @@ def test_a_word_stands_for_the_value_a_radio_stores():
 
 @pytest.mark.parametrize("secret", [WORD, VALUE, VALUE.upper()])
 def test_the_right_entry_among_wrong_ones_is_found_and_only_named_by_label(use, secret):
-    assert _read(WORD_BLOCKS) == []
+    unlabelled = _read(WORD_BLOCKS)
+    assert [row["opcode"] for row in unlabelled] == [25, 49]
+    assert all("access_label" not in row and row["access_restricted"] for row in unlabelled)
     use(*WRONG, _entry("lab repeater", secret))
     rows = _read(WORD_BLOCKS)
     assert [row["access_label"] for row in rows] == ["lab repeater"] * 3
     assert [row["opcode"] for row in rows] == [25, 49, 61]
     assert rows[0]["integrity"] == "DMR slot Golay and restricted access CRC-16"
-    # The received check is not kept: it would test a guess at the word.
-    assert [row["frame_hex"] for row in rows] == [block[:20] for _, block in WORD_BLOCKS]
+    # The received frame and its masked check are decoded content, not key material.
+    assert [row["frame_hex"] for row in rows] == [block for _, block in WORD_BLOCKS]
 
 
 def test_without_the_right_entry_the_checks_fail_as_before(use):
     use(*WRONG)
-    assert _read(WORD_BLOCKS) == []
+    rows = _read(WORD_BLOCKS)
+    assert [row["opcode"] for row in rows] == [25, 49]
+    assert all("access_label" not in row and row["access_restricted"] for row in rows)
 
 
 def test_two_different_messages_do_not_bind_an_entry(use):
     use(_entry("lab", WORD))
-    assert _read(WORD_BLOCKS[:2] * 3) == []
+    rows = _read(WORD_BLOCKS[:2] * 3)
+    assert len(rows) == 6 and all("access_label" not in row for row in rows)
     assert len(_read(WORD_BLOCKS)) == 3
 
 
@@ -147,13 +152,14 @@ def test_only_the_bound_entry_is_used_on_that_system(use):
     use(_entry("first", WORD), _entry("second", OTHER))
     # One message under the second word among three under the first.
     rows = _read([*WORD_BLOCKS, OTHER_BLOCKS[0]])
-    assert [row["access_label"] for row in rows] == ["first"] * 3
+    assert [row.get("access_label") for row in rows] == ["first"] * 3 + [None]
 
 
 def test_a_few_passes_among_many_failures_do_not_bind(use):
     use(_entry("lab", WORD))
     unread = [(3, "99100c0716555500000" + f"{n:05x}") for n in range(30)]
-    assert _read([*WORD_BLOCKS, *unread]) == []
+    rows = _read([*WORD_BLOCKS, *unread])
+    assert len(rows) == 32 and all("access_label" not in row for row in rows)
 
 
 @pytest.mark.parametrize(
@@ -162,7 +168,7 @@ def test_a_few_passes_among_many_failures_do_not_bind(use):
 )
 def test_an_entry_with_a_range_is_not_tried_outside_it(use, hz, found):
     use(_entry("lab", WORD, "range_mhz = [439.0, 441]"))
-    assert len(_read(WORD_BLOCKS, hz=hz)) == found
+    assert sum("access_label" in row for row in _read(WORD_BLOCKS, hz=hz)) == found
 
 
 def test_an_entry_for_a_network_binds_only_where_that_network_is_named(use):
@@ -170,9 +176,10 @@ def test_an_entry_for_a_network_binds_only_where_that_network_is_named(use):
     named = _read(WORD_BLOCKS)[0]["network"]
     for network, found in ((named, 3), (named + 1, 0)):
         use(_entry("lab", WORD, f"network = {network}"))
-        assert len(_read(WORD_BLOCKS)) == found
+        assert sum("access_label" in row for row in _read(WORD_BLOCKS)) == found
     # These messages name no system, so nothing shows that this is the network of the entry.
-    assert _read([*WORD_BLOCKS[1:], (3, "bd00800200040c12d688e51b")]) == []
+    rows = _read([*WORD_BLOCKS[1:], (3, "bd00800200040c12d688e51b")])
+    assert all("access_label" not in row for row in rows)
     use(_entry("lab", WORD))
     assert len(_read([*WORD_BLOCKS[1:], (3, "bd00800200040c12d688e51b")])) == 3
 
@@ -292,7 +299,7 @@ def test_a_changed_word_changes_the_fingerprint_without_showing_it(use):
 
 def _holds_no_secret(text):
     folded = text.casefold()
-    for secret in (WORD, VALUE, OTHER, SALT, WORD_BLOCKS[0][1], WORD_BLOCKS[1][1]):
+    for secret in (WORD, VALUE, OTHER, SALT):
         assert secret.casefold() not in folded
     # The octets themselves, however a dump writes them.
     assert bytes.fromhex(VALUE).decode("latin1").casefold() not in folded

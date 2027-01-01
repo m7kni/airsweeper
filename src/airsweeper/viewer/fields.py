@@ -87,17 +87,51 @@ _EXTRA: dict[str, tuple[str, ...]] = {
     ),
     "beacon-406-sgb": _names("beacon_id serial country_code variant self_test"),
     "beacon-homing": _names("facts.modulation facts.symbol_rate"),
-    "orbcomm": _names("variant list_index channel_hz channels frame"),
+    "orbcomm": _names(
+        """variant list_index channel_hz channel_mhz channels channels_mhz satellite frame
+        frame_counter gateway status status_hex data_hex message_id part last week week_number
+        time_of_week x_km y_km z_km vx_km_s vy_km_s vz_km_s seconds latitude longitude height_km
+        inclination raan arg_latitude period_min"""
+    ),
     "inmarsat-c": _names(
-        "satellite station variant network_version safetynet services signalling_channels frame "
-        "priority service bulletin"
+        """satellite station variant network_version safetynet frame signalling_channels services
+        service_names les_id frame_number frame_2_count empty_frame channel_type channel_type_name
+        local_id status_b status randomizing_interval descriptor header_size service service_name
+        priority repetition sequence message_sequence_number packet_number packet_sequence_number
+        packet_numbers
+        continuation presentation address_hex shape area text_encoding
+        incomplete payload_state payload_reason
+        latitude longitude uplink_mhz tdm_slots mes_id mes_id_hex downlink_mhz direction
+        logical_channel message_reference_number sub_address number_of_packets last_count les
+        station_start station_count stations services_start satellite_name les_name"""
     ),
     "inmarsat-aero-1200": _names("signal_units"),
     "iridium": _names(
-        "variant sv_id beam_id slot sv_blocking acqu_subband acqu_channels ra_int ra_ts "
-        "ra_bc_sb ra_pos_x ra_pos_y ra_pos_z burst_frequency_hz iri_time"
+        """variant sv_id beam_id slot iri_time sv_blocking acqu_subband acqu_channels ra_int ra_ts
+        ra_bc_sb ra_pos_x ra_pos_y ra_pos_z geocentric_radius_km burst_frequency_hz group block
+        bch_blocks msg_trailer fill msg_ric ric msg_format msg_seq msg_len msg_ctr msg_ctr_max
+        msg_checksum pkt_csum frame sync ft lcw_ft lcw_code lcw2 lcw3 latitude longitude
+        bcd"""
     ),
-    "sat-telemetry": _names("norad satellite predicted_norad framing source destination octets"),
+    "sat-telemetry": _names(
+        "norad satellite predicted_norad framing layout source destination octets"
+    ),
+    "msf60": _names(
+        """year_of_century month day weekday hour minute utc_offset_minutes dut1 dut1_bits
+        summer_time_warning summer_time"""
+    ),
+    "dcf77": _names(
+        """year_of_century month day weekday hour minute utc_offset_minutes weather_bits r a1 z1 z2
+        a2"""
+    ),
+    "tdf162": _names(
+        """year_of_century month day weekday hour minute utc_offset_minutes a1 z1 z2
+        positive_leap_warning negative_leap_warning holiday_tomorrow holiday_today hamming_weight"""
+    ),
+    "dgps": _names(
+        """symbol_rate message_type data_words z_count sequence station_health station_id
+        x_m y_m z_m latitude longitude altitude_m almanac"""
+    ),
     # Trunked and digital voice headers.
     **dict.fromkeys(("p25", "p25-data", "p25-1", "p25-2", "p25-control"), _P25),
     "dstar": _names("source destination repeater repeater_control data"),

@@ -982,7 +982,7 @@ def test_aprs_reuses_legacy_checkpoint(tmp_path, monkeypatch):
     ).hexdigest()
     (out / listen.STATE).write_text(json.dumps([key, [], [], []]) + "\n")
 
-    def find_aprs(*_, report, unreadable, required_width):
+    def find_aprs(*_, report, unreadable, required_width, **_settings):
         assert required_width == 0
         return [(cut, [hz])]
 

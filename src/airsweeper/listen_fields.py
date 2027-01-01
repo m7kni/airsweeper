@@ -18,6 +18,7 @@ __all__ = [
     "PACKET_MODES",
     "PACKET_READERS",
     "am_channel",
+    "clear_headers",
     "dmr",
     "fields",
     "mpt",
@@ -32,6 +33,36 @@ LAYOUT = {
     "zwave_r2": "home, source, flags, length, destination, body, XOR",
     "ramses2": "header, addresses, parameters, opcode, length, body, sum",
 }
+
+# A protected payload leaves only its clear outer evidence. In particular, no
+# frame, body, text, media or decoded reading is promoted by this projection.
+_PROTECTED_FIELDS = frozenset(
+    """
+    encrypted protected protected_voice body_encrypted access_restricted access_label
+    privacy_evidence payload_state payload_skipped payload_reason payload_checked
+    type subtype variant frame_type message_type call_type pdu_type slot_type kind mode protocol
+    source source_id destination destination_id sender receiver target talkgroup group address
+    address_type addresses id parties home
+    system system_id system_code network site model manufacturer medium version colour colour_code
+    color nac ran mcc mnc location_area slot grant_slot rest_slot feature_set call_id
+    service service_options opcode function sap extended_sap packet_format blocks sequence priority
+    emergency cipher_type algorithm key_id encryption_mode air_interface_encryption security_mode
+    utc start_utc onset_utc seconds duration_s time_basis time_window_s timing sample_offset
+    sample_start length_samples event_index frequency_hz freq_hz control_hz mhz width_hz
+    bandwidth_hz channel rf_channel main_carrier snr snr_db level_db dbfs
+    modulation symbol_rate deviation_hz occupied_hz line_hz sync layout frame_bits repeat_seconds
+    group_id factor coding_rate profile_hint check passed checked certainty crc corrected_bits
+    corrected_words phase_corrected_bits phase_corrected_words address_corrected complete
+    length control access ci header_hex extended_link manufacturer_code device device_manufacturer
+    device_version device_medium wize_version network_id counter l6_app
+    latitude longitude altitude_m speed_kmh course_deg position_format fix_time
+    """.split()  # noqa: SIM905 - easier to read
+)
+
+
+def clear_headers(item: dict) -> dict:
+    """Project a protected or encrypted row to its clear outer header fields."""
+    return {key: value for key, value in item.items() if key in _PROTECTED_FIELDS}
 
 
 def fields(mode: str, item: dict) -> dict:
@@ -192,12 +223,28 @@ _PARTIAL_PAGES = {"pocsag", "flex"}
 _PARTIAL_PACKETS = {"acars", "ax25", "vdl2", "sensor-rtl433"}
 
 
-def packets(iq, rate, mode, *, centre=None, owned=None, partials=False, eep_context=None, dpt=None):
+def packets(
+    iq,
+    rate,
+    mode,
+    *,
+    centre=None,
+    band_width=None,
+    owned=None,
+    partials=False,
+    eep_context=None,
+    dpt=None,
+):
     """Yield a checked event or an explicitly unverified measurement for harvest."""
     module = reader(mode)
     if rate <= 0 or iq.ndim != 1:
         raise ValueError("expected one channel at a positive sample rate")
-    options = {"centre": centre} if mode == "iridium" and centre is not None else {}
+    options = {}
+    if mode == "iridium":
+        if centre is not None:
+            options["centre"] = centre
+        if band_width is not None:
+            options["band_width"] = band_width
     if (mode == "lora" or PACKET_READERS.get(mode) == "listen_waveforms") and owned is not None:
         options["owned"] = owned
     if partials and mode in _PARTIAL_PACKETS:
@@ -213,14 +260,39 @@ def packets(iq, rate, mode, *, centre=None, owned=None, partials=False, eep_cont
     yield from _visible(mode, result[0] if mode in _PARTIAL_PAGES else result)
 
 
-def packets_with_checks(iq, rate, mode, *, owned=None, partials=False, eep_context=None, dpt=None):
+def packets_with_checks(
+    iq,
+    rate,
+    mode,
+    *,
+    centre=None,
+    band_width=None,
+    owned=None,
+    partials=False,
+    eep_context=None,
+    dpt=None,
+):
     """Return visible rows and independent check totals, or None when unavailable."""
     module = reader(mode)
     if mode not in getattr(module, "COUNTED_MODES", ()):
-        return packets(iq, rate, mode, partials=partials, eep_context=eep_context, dpt=dpt), None
+        return packets(
+            iq,
+            rate,
+            mode,
+            centre=centre,
+            band_width=band_width,
+            partials=partials,
+            eep_context=eep_context,
+            dpt=dpt,
+        ), None
     if rate <= 0 or iq.ndim != 1:
         raise ValueError("expected one channel at a positive sample rate")
     options = {"owned": owned} if mode in ("dsc-vhf", "dsc-mf", "ffsk-3b28") else {}
+    if mode == "iridium":
+        if centre is not None:
+            options["centre"] = centre
+        if band_width is not None:
+            options["band_width"] = band_width
     if partials and mode in _PARTIAL_PACKETS:
         options["partials"] = True
     if mode == "enocean" and eep_context is not None:
@@ -231,20 +303,24 @@ def packets_with_checks(iq, rate, mode, *, owned=None, partials=False, eep_conte
     return _visible(mode, rows), counts
 
 
+_MEASURED_PACKETS = frozenset({"iridium", "inmarsat-c", "sat-telemetry"})
+
+
 def _visible(mode, rows):
     for delay, check, item in rows:
         if (item.get("encrypted") or item.get("protected")) and not (
             item.get("header_only") and check
         ):
-            continue
+            item = clear_headers(item)
         if "partial_decode" in item:
             if check is not None:
                 raise ValueError("partial packet cannot pass a check")
             yield delay, None, item
-        elif mode in MEASUREMENT_READERS and not (
-            mode in {"ffsk-3b28", "fsk-30000", "qam-10000"} and check
-        ):
-            if check is None and item.get("certainty") == "measured":
-                yield delay, None, item
         elif check or (mode == "pocsag" and item.get("certainty") == "uncertain"):
             yield delay, check, item
+        elif (
+            check is None
+            and item.get("certainty") == "measured"
+            and (mode in MEASUREMENT_READERS or mode in _MEASURED_PACKETS)
+        ):
+            yield delay, None, item

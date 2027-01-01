@@ -12,6 +12,7 @@ BUSY = "rtl433%2Fexample::EX-Busy"
 SPARSE = "rtl433%2Fexample::EX-Sparse"
 LONG = "rtl433%2Fexample::EX-Long"
 METER = "wmbus::EX-Meter"
+DEFAULT = "wmbus::EX-Default"
 COUNTER = "wmbus::EX-Counter"
 STATES = "wmbus::EX-States"
 REPORTS = "rtl433%2Fexample::EX-Reports"
@@ -151,6 +152,10 @@ def _rows() -> list[Recording]:
             heard(r, 300 + 90 * j, 2 * i + j, name="EX-Long")
     for i in range(12):
         heard(first, 660 + i, None, name="EX-Meter", mode="wmbus", security_mode=3)
+    heard(
+        first, 680, 7, name="EX-Default", mode="wmbus", unit="Wh",
+        security_mode=3, key_source="default", protection="obfuscated", protected=True,
+    )  # fmt: skip
     for i, (value, passed, more) in enumerate(
         [
             (0, True, {}),

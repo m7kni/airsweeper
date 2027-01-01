@@ -24,3 +24,8 @@
 .trunked .trunk-audio button { margin-right: 6px; }
 .trunked .trunk-activity { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .trunked .trunk-page { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 12px 0; }
+.trunked .trunk-quick { margin-bottom: 12px; }
+.trunked .trunk-audio-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
+.trunked .trunk-audio-bar b { font-weight: 640; }
+.trunked .trunk-detail { display: inline-block; max-width: 320px; white-space: normal; overflow-wrap: anywhere; }
+.trunked .trunk-export { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }

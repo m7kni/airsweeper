@@ -489,7 +489,7 @@ async def packets(request: Request) -> JSONResponse:
         if counting and not filters and not has_extras:
             return await _count(
                 conn,
-                where,
+                where,  # ty: ignore[invalid-argument-type]  SQL from the packet filter builder
                 values,
                 metadata_only=freq is None and encrypted is None and tag is None,
             )
@@ -499,7 +499,15 @@ async def packets(request: Request) -> JSONResponse:
         after = request.query_params.get("after")
         clock = Clock(0.8)
         for _ in range(10):
-            found = await _page(conn, after, sort, 1000 if counting else 60, where, values, scope)
+            found = await _page(
+                conn,
+                after,
+                sort,
+                1000 if counting else 60,
+                where,  # ty: ignore[invalid-argument-type]  SQL from the packet filter builder
+                values,
+                scope,
+            )
             items = [
                 row for raw in found.items if _matching(row := _packet(raw), filters, tolerance)
             ]

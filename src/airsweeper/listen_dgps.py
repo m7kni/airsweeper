@@ -1,8 +1,8 @@
-"""Read header metadata from centred IALA marine DGPS MSK.
+"""Read centred IALA marine DGPS MSK RTCM 2.x frames.
 
 ITU-R M.823-3 Annex 1 (Figure 1, Table 1, sections 1.3, 1.5 to 1.7, 3.1 and 3.2)
-and IS-GPS-200N Table 20-XIV (linked word parity). Verify the full RTCM
-2.x message but do not expose its payload, station identifier or positions.
+and IS-GPS-200N Table 20-XIV (linked word parity). Verify every word and retain
+the station identity, Type 3 position, Type 7 almanac and Type 16 safety text.
 No corrections are applied and no error correction is attempted.
 """
 
@@ -15,7 +15,7 @@ from numpy.typing import NDArray
 from scipy.signal import resample_poly
 
 NAME = "listen_dgps"
-VERSION = 1
+VERSION = 2
 MODES = ("dgps",)
 
 _RATE = 1600  # An integral number of samples at each GPS rate.
@@ -23,6 +23,7 @@ _BAUDS = (50, 100, 200)
 _MAX_OFFSET_HZ = 100  # The file bank can leave up to half a tuning bin.
 _TYPES = frozenset({1, 3, 4, 5, 6, 7, 9, 16, 27})
 _PARITY_MASKS = (0xEC7CD2, 0x763E69, 0xBB1F34, 0x5D8F9A, 0xAEC7CD, 0x2DEA27)
+_ALMANAC_RATES = (25, 50, 100, 110, 150, 200, 250, 300)
 
 
 @dataclass(frozen=True)
@@ -35,12 +36,19 @@ class _Frame:
     z_count: int
     sequence: int
     health: int
+    header: int = 0
+    second: int = 0
+    data: tuple[int, ...] = ()
 
     def follows(self, previous: _Frame) -> bool:
         return self.station == previous.station and self.sequence == (previous.sequence + 1) % 8
 
+    def frame_hex(self) -> str:
+        words = (self.header, self.second, *self.data)
+        return b"".join(word.to_bytes(3, "big") for word in words).hex()
+
     def fields(self, baud: int) -> dict:
-        return {
+        fields = {
             "type": "dgps",
             "symbol_rate": baud,
             "message_type": self.kind,
@@ -48,7 +56,119 @@ class _Frame:
             "z_count": self.z_count,
             "sequence": self.sequence,
             "station_health": self.health,
+            "station_id": self.station,
+            "parties": [{"scheme": "dgps", "role": "sender", "value": str(self.station)}],
+            "frame_hex": self.frame_hex(),
         }
+        payload = b"".join(word.to_bytes(3, "big") for word in self.data)
+        reader = _Reader(payload)
+        if self.kind == 3 and reader.left() >= 96:
+            x_m = reader.signed(32) * 0.01
+            y_m = reader.signed(32) * 0.01
+            z_m = reader.signed(32) * 0.01
+            fields.update(x_m=round(x_m, 3), y_m=round(y_m, 3), z_m=round(z_m, 3))
+            position = _ecef_to_wgs84(x_m, y_m, z_m)
+            if position is not None:
+                lat, lon, height_m = position
+                fields.update(
+                    latitude=round(lat, 6),
+                    longitude=round(lon, 6),
+                    altitude_m=round(height_m, 2),
+                )
+        elif self.kind == 7:
+            almanac = []
+            while reader.left() >= 72:
+                lat = reader.signed(16) * 0.002747
+                lon = reader.signed(16) * 0.005493
+                range_km = reader.unsigned(10)
+                frequency_khz = reader.unsigned(12) * 0.1 + 190.0
+                health = reader.unsigned(2)
+                station_id = reader.unsigned(10)
+                bitrate = _ALMANAC_RATES[reader.unsigned(3)]
+                fsk = bool(reader.unsigned(1))
+                reader.unsigned(2)
+                almanac.append(
+                    {
+                        "latitude": round(lat, 4),
+                        "longitude": round(lon, 4),
+                        "range_km": range_km,
+                        "frequency_khz": round(frequency_khz, 1),
+                        "health": health,
+                        "station_id": station_id,
+                        "bitrate": bitrate,
+                        "fsk": fsk,
+                    }
+                )
+            fields["almanac"] = almanac
+        elif self.kind == 16:
+            chars = []
+            while reader.left() >= 8:
+                byte = reader.unsigned(8)
+                if byte == 0:
+                    break
+                chars.append(chr(byte) if 0x20 <= byte < 0x7F else "?")
+            fields["text"] = "".join(chars).rstrip()
+        return fields
+
+
+class _Reader:
+    def __init__(self, data: bytes):
+        self.value = int.from_bytes(data, "big")
+        self.total = len(data) * 8
+        self.pos = 0
+
+    def left(self) -> int:
+        return self.total - self.pos
+
+    def unsigned(self, bits: int) -> int:
+        if self.pos + bits > self.total:
+            raise ValueError("short RTCM payload")
+        shift = self.total - self.pos - bits
+        value = (self.value >> shift) & ((1 << bits) - 1)
+        self.pos += bits
+        return value
+
+    def signed(self, bits: int) -> int:
+        value = self.unsigned(bits)
+        return value - (1 << bits) if value & (1 << (bits - 1)) else value
+
+
+def _ecef_to_wgs84(x_m: float, y_m: float, z_m: float) -> tuple[float, float, float] | None:
+    if not all(math.isfinite(value) for value in (x_m, y_m, z_m)) or (x_m == y_m == z_m == 0):
+        return None
+    a = 6378137.0
+    f = 1 / 298.257223563
+    e2 = f * (2 - f)
+    b = a * (1 - f)
+    p = math.hypot(x_m, y_m)
+    lon = math.degrees(math.atan2(y_m, x_m)) if p else 0.0
+    if p < 1e-9:
+        lat = math.copysign(90.0, z_m) if z_m else 0.0
+        height = abs(z_m) - b
+        return lat, lon, height
+    lat = math.atan2(z_m, p * (1 - e2))
+    for _ in range(12):
+        sin_lat = math.sin(lat)
+        radius = a / math.sqrt(1 - e2 * sin_lat * sin_lat)
+        cos_lat = math.cos(lat)
+        height = p / cos_lat - radius if abs(cos_lat) > 1e-12 else abs(z_m) - radius * (1 - e2)
+        updated = math.atan2(z_m, p * (1 - e2 * radius / (radius + height)))
+        if abs(updated - lat) < 1e-13:
+            lat = updated
+            break
+        lat = updated
+    sin_lat = math.sin(lat)
+    radius = a / math.sqrt(1 - e2 * sin_lat * sin_lat)
+    cos_lat = math.cos(lat)
+    height = p / cos_lat - radius if abs(cos_lat) > 1e-12 else abs(z_m) - radius * (1 - e2)
+    lat_deg, lon_deg = math.degrees(lat), lon
+    if not (-90 <= lat_deg <= 90 and math.isfinite(height)):
+        return None
+    if lon_deg > 180:
+        lon_deg -= 360
+    elif lon_deg < -180:
+        lon_deg += 360
+    return lat_deg, lon_deg, height
 
 
 def _word(bits, good, start: int) -> int | None:
@@ -78,11 +198,25 @@ def _frame(bits, good, start: int) -> _Frame | None:
     stop = start + 30 * (2 + words)
     if z_count >= 6000 or stop > len(bits) or (words > 1 if kind == 6 else words == 0):
         return None
+    payload = []
     for i in range(start + 60, stop, 30):
         data = _word(bits, good, i)
         if data is None or (kind == 6 and data not in (0xAAAAAA, 0x555555)):
             return None
-    return _Frame(start, stop, header & 1023, kind, words, z_count, second >> 8 & 7, second & 7)
+        payload.append(data)
+    return _Frame(
+        start,
+        stop,
+        header & 1023,
+        kind,
+        words,
+        z_count,
+        second >> 8 & 7,
+        second & 7,
+        header,
+        second,
+        tuple(payload),
+    )
 
 
 def _frames(turns) -> Iterator[_Frame]:

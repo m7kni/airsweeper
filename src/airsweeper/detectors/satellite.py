@@ -97,7 +97,9 @@ class Lrpt:
             pair = np.minimum(above, below) / floor[:, None]
             places = np.argmax(pair, axis=1)
             heights = 10 * np.log10(pair[np.arange(count), places])
-            steady = np.abs(places - np.median(places)) * step < 150
+            # A LEO pass moves both lines together in a nearly straight line.
+            trend = np.polyval(np.polyfit(np.arange(count), places, 1), np.arange(count))
+            steady = np.abs(places - trend) * step < 150
             share = float(np.mean(steady & (heights > self.LINE_DB)))
             height = float(np.median(heights))
             if share >= 0.7 and (best is None or height > best[0]):
@@ -430,10 +432,13 @@ class Iridium:
     BURSTS_NEEDED = 2
     BURSTS_TRIED = 16
     MATCH = 0.75
+    # A LEO pass moves an L-band carrier by about +/-35 kHz. Search a little wider
+    # around the candidate so a burst at either end of the pass still matches.
+    DOPPLER_HZ = 40_000
 
     def wants(self, candidate: Candidate) -> bool:
         inside = self.BAND_HZ[0] - 40_000 <= candidate.centre_hz <= self.BAND_HZ[1] + 40_000
-        return inside and 10_000 <= candidate.width_hz <= 120_000
+        return inside and 10_000 <= candidate.width_hz <= 200_000
 
     @staticmethod
     @cache
@@ -500,7 +505,8 @@ class Iridium:
         size = fft.next_fast_len(points + length)
         lines = fft.fft(fine, size)
         step = target / size
-        shifts = np.arange(-round(8_000 / step), round(8_000 / step) + 1)
+        reach = round(self.DOPPLER_HZ / step)
+        shifts = np.arange(-reach, reach + 1)
         moved = lines[(np.arange(size) + shifts[:, None]) % size].astype(np.complex64)
         best = (0.0, "down")
         for way, start in self._starts().items():

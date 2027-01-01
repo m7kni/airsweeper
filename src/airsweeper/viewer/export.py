@@ -8,8 +8,8 @@ item, no stored place and no row number of the database. Audio and samples are l
 services that check who may have them, never bytes.
 
 An item can turn out to be encrypted after its row was written. So a third file, with one byte for
-each place of the list, says which rows were written without content. A download starts only if no
-other item of the list is encrypted now. It does not matter which items have gone meanwhile.
+each place of the list, says which rows were written without content or have since been redacted.
+Before a download, the viewer redacts only the rows that changed. Items that have gone do not stop it.
 
 A job reads the rows in batches. JSON is written as it is read. The columns of a CSV file are only
 known at the end, so its rows wait in a file beside it and are written in a second pass. The sizes
@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 import stat
+import tempfile
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -63,6 +64,7 @@ MOST_OPEN = 5  # exports that wait or run
 MOST_COLUMNS = 2000
 MOST_BYTES = 8 << 30  # for one file
 SPARE_BYTES = 1 << 30  # what an export leaves free on the disk
+REWRITE_SUFFIX = ".rewrite"  # temporary copies made while redacting an export
 KEEP = timedelta(hours=24)
 _LOCK = 319000423
 _USUAL_LIMIT = 4  # seconds, for a type without a limit of its own, as in listen_conversations
@@ -426,6 +428,22 @@ def _row(
     return _clean(found, _stored(row, prefixes)) | {"links": _links(row, base)}
 
 
+def _redacted(row: dict[str, Any]) -> dict[str, Any]:
+    """Remove one newly protected row from an already-written export row."""
+    found = dict(row)
+    fields = found.get("fields")
+    found["fields"] = _fields(fields, True)
+    if partial := content.partial_decode(fields, ()):
+        found["fields"]["partial_decode"] = partial
+    if isinstance(signal := found.get("signal"), dict):
+        found["signal"] = signal | {"detail": _fields(signal.get("detail"), True, ("detail",))}
+    found["corrections"] = {}
+    links = dict(found.get("links") or {})
+    links.update(audio=None, clips=None)
+    found = content.without(found) | {"encrypted": True, "links": links}
+    return found
+
+
 # ---- CSV
 
 
@@ -517,16 +535,21 @@ def path(settings: Settings, number: UUID, format_: str) -> Path:
 
 
 def withheld(settings: Settings, number: UUID) -> Path:
-    """The file with a byte for each place of the list: 1 if the row was written without content."""
+    """One byte per row: 1 if content was withheld when written or redacted before download."""
     return folder(settings) / f"{number}.withheld"
+
+
+def _reserve(folder: Path, extra: int) -> None:
+    """Refuse to write "extra" bytes when the disk would be left below its export reserve."""
+    if shutil.disk_usage(folder).free < extra + SPARE_BYTES:
+        raise Problem("disk_full", "The disk for exports is nearly full.", 503, retry=True)
 
 
 def _put(place: Path, size: int, data: bytes) -> int:
     """Write after the first "size" bytes, which were saved with the job. Gives the new size."""
     if size + len(data) > MOST_BYTES:
         raise Problem("too_large", f"A file can have up to {MOST_BYTES >> 30} GiB.")
-    if shutil.disk_usage(place.parent).free < len(data) + SPARE_BYTES:
-        raise Problem("disk_full", "The disk for exports is nearly full.")
+    _reserve(place.parent, len(data))
     flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
     with os.fdopen(os.open(place, flags, 0o600), "r+b") as file:
         fcntl.flock(file, fcntl.LOCK_EX)  # a worker that was thought dead may still write
@@ -873,6 +896,513 @@ async def show(conn: AsyncConnection, number: UUID) -> dict[str, Any]:
     }
 
 
+_CSV_CLEAR = frozenset(
+    """key state moved_to time seconds kind type type_title family frame_type freq_hz bandwidth_hz
+    snr_db level_db checked encrypted sample_start tags favourite note links.item links.spectrum
+    links.receptions""".split()  # noqa: SIM905 - easier to read
+)
+
+
+def _column_parts(name: str) -> tuple[str, ...]:
+    """Read a flattened field name, including its escaped dots and backslashes."""
+    parts, part, escaped = [], [], False
+    for char in name:
+        if escaped:
+            part.append(char)
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == ".":
+            parts.append("".join(part))
+            part = []
+        else:
+            part.append(char)
+    if escaped:
+        part.append("\\")
+    parts.append("".join(part))
+    return tuple(parts)
+
+
+def _csv_clear(name: str) -> bool:
+    if name in _CSV_CLEAR:
+        return True
+    if name.startswith("fields."):
+        path = _column_parts(name[7:])
+        if path[:1] == ("partial_decode",):
+            return len(path) == 2 and path[1] in {"reason", "corrected", "fields"}
+        return content.shows(path, None)
+    if name.startswith("signal.detail."):
+        return False
+    return name.startswith(
+        (
+            "identities",
+            "call.",
+            "conversation.",
+            "signal.",
+            "recording.",
+            "decoder.",
+        )
+    )
+
+
+_CHUNK = 1 << 16
+_SPACES = b" " * _CHUNK
+
+
+def _spaces(target, count: int) -> None:
+    """Write whitespace in bounded pieces so padding never becomes one large value."""
+    while count >= _CHUNK:
+        target.write(_SPACES)
+        count -= _CHUNK
+    if count:
+        target.write(_SPACES[:count])
+
+
+def _write_json_row(target, line: bytes) -> None:
+    row = _redacted(json.loads(line.rstrip(bytes((13, 10, 44)))))
+    ending = b"," if line.rstrip(bytes((13, 10))).endswith(b",") else b""
+    ending += b"\n" if line.endswith(b"\n") else b""
+    target.write(_json(row).encode() + ending)
+
+
+def _rewrite_json(source, target, changed: set[int]) -> set[int]:
+    """Rewrite changed rows; return which of the changed places were present."""
+    seen = set()
+    place = 0
+    marker = b'{"key":'
+    mode = "prefix"
+    prefix = bytearray()
+    row = bytearray()
+    for chunk in iter(lambda: source.read(_CHUNK), b""):
+        pos = 0
+        while pos < len(chunk):
+            if mode == "prefix":
+                need = len(marker) - len(prefix)
+                take = min(need, len(chunk) - pos)
+                piece = chunk[pos : pos + take]
+                newline = piece.find(b"\n")
+                if newline != -1:
+                    prefix.extend(piece[: newline + 1])
+                    target.write(prefix)
+                    prefix.clear()
+                    pos += newline + 1
+                    continue
+                prefix.extend(piece)
+                pos += take
+                if len(prefix) < len(marker):
+                    continue
+                if bytes(prefix) == marker:
+                    place += 1
+                    if place in changed:
+                        seen.add(place)
+                        row = bytearray(prefix)
+                        mode = "buffer"
+                    else:
+                        target.write(prefix)
+                        mode = "stream"
+                else:
+                    target.write(prefix)
+                    mode = "stream"
+                prefix.clear()
+            elif mode == "stream":
+                newline = chunk.find(b"\n", pos)
+                if newline == -1:
+                    target.write(chunk[pos:])
+                    pos = len(chunk)
+                else:
+                    target.write(chunk[pos : newline + 1])
+                    pos = newline + 1
+                    mode = "prefix"
+            else:
+                newline = chunk.find(b"\n", pos)
+                if newline == -1:
+                    row.extend(chunk[pos:])
+                    pos = len(chunk)
+                else:
+                    row.extend(chunk[pos : newline + 1])
+                    pos = newline + 1
+                    _write_json_row(target, bytes(row))
+                    row.clear()
+                    mode = "prefix"
+    if mode == "prefix" and prefix:
+        target.write(prefix)
+    elif mode == "buffer" and row:
+        _write_json_row(target, bytes(row))
+    return seen
+
+
+def _csv_cells(raw: bytes) -> list[str | None]:
+    """Read a CSV header without the default field limit of csv.reader."""
+    cells: list[str | None] = []
+    field = bytearray()
+    quoted = False
+    was_quoted = False
+    at_start = True
+    end = len(raw)
+    while end and raw[end - 1] in (10, 13):
+        end -= 1
+    pos = 0
+    while pos < end:
+        byte = raw[pos]
+        if quoted:
+            if byte == 34:
+                if pos + 1 < end and raw[pos + 1] == 34:
+                    field.append(34)
+                    pos += 2
+                    continue
+                quoted = False
+                pos += 1
+                continue
+            field.append(byte)
+            pos += 1
+        elif at_start and byte == 34:
+            quoted = True
+            was_quoted = True
+            at_start = False
+            pos += 1
+        elif byte == 44:
+            cells.append(field.decode() if was_quoted or field else None)
+            field.clear()
+            was_quoted = False
+            at_start = True
+            pos += 1
+        else:
+            field.append(byte)
+            at_start = False
+            pos += 1
+    cells.append(field.decode() if was_quoted or field else None)
+    return cells
+
+
+def _csv_header(source) -> tuple[bytes, list[str | None]]:
+    raw = bytearray()
+    quoted = False
+    while True:
+        line = source.readline()
+        if not line:
+            break
+        raw.extend(line)
+        if line.count(b'"') % 2:
+            quoted = not quoted
+        if not quoted:
+            break
+    if not raw or quoted:
+        raise Problem("file_changed", "The file of this export was changed.")
+    return bytes(raw), _csv_cells(bytes(raw))
+
+
+def _csv_field_action(header: list[str | None], field: int) -> str:
+    if field >= len(header):
+        raise Problem("file_changed", "The file of this export was changed.")
+    name = header[field]
+    if name == "encrypted":
+        return "true"
+    return "copy" if name is not None and _csv_clear(name) else "skip"
+
+
+def _rewrite_csv(source, target, changed: set[int]) -> set[int]:
+    """Rewrite changed rows; return which of the changed places were present."""
+    header_raw, header = _csv_header(source)
+    target.write(header_raw)
+    seen = set()
+    place = 0
+    at_start = True
+    row_changed = False
+    in_quotes = False
+    field = 0
+    action = "skip"
+    pending_cr = False
+    for chunk in iter(lambda: source.read(_CHUNK), b""):
+        pos = 0
+        while pos < len(chunk):
+            if at_start:
+                place += 1
+                row_changed = place in changed
+                if row_changed:
+                    seen.add(place)
+                in_quotes = False
+                field = 0
+                action = _csv_field_action(header, 0) if row_changed else "skip"
+                pending_cr = False
+                if row_changed and action == "true":
+                    target.write(b'"true"')
+                at_start = False
+            if not row_changed:
+                if in_quotes:
+                    quote = chunk.find(b'"', pos)
+                    if quote == -1:
+                        target.write(chunk[pos:])
+                        pos = len(chunk)
+                    else:
+                        target.write(chunk[pos : quote + 1])
+                        in_quotes = False
+                        pos = quote + 1
+                else:
+                    quote = chunk.find(b'"', pos)
+                    newline = chunk.find(b"\n", pos)
+                    if newline != -1 and (quote == -1 or newline < quote):
+                        target.write(chunk[pos : newline + 1])
+                        pos = newline + 1
+                        at_start = True
+                    elif quote != -1:
+                        target.write(chunk[pos : quote + 1])
+                        in_quotes = True
+                        pos = quote + 1
+                    else:
+                        target.write(chunk[pos:])
+                        pos = len(chunk)
+                continue
+            if in_quotes:
+                quote = chunk.find(b'"', pos)
+                if quote == -1:
+                    if action == "copy":
+                        target.write(chunk[pos:])
+                    pos = len(chunk)
+                else:
+                    if action == "copy":
+                        target.write(chunk[pos : quote + 1])
+                    in_quotes = False
+                    pos = quote + 1
+                continue
+            if pending_cr:
+                if chunk[pos] == 10:
+                    target.write(b"\r\n")
+                    pos += 1
+                    at_start = True
+                    pending_cr = False
+                    continue
+                if action == "copy":
+                    target.write(b"\r")
+                pending_cr = False
+                continue
+            marks = (
+                chunk.find(b'"', pos),
+                chunk.find(b",", pos),
+                chunk.find(b"\n", pos),
+                chunk.find(b"\r", pos),
+            )
+            found = [one for one in marks if one != -1]
+            if not found:
+                if action == "copy":
+                    target.write(chunk[pos:])
+                pos = len(chunk)
+                continue
+            at = min(found)
+            if action == "copy":
+                target.write(chunk[pos:at])
+            byte = chunk[at]
+            pos = at + 1
+            if byte == 34:
+                if action == "copy":
+                    target.write(b'"')
+                in_quotes = True
+            elif byte == 44:
+                target.write(b",")
+                field += 1
+                action = _csv_field_action(header, field)
+                if action == "true":
+                    target.write(b'"true"')
+            elif byte == 13:
+                pending_cr = True
+            else:
+                target.write(b"\n")
+                at_start = True
+    if pending_cr and row_changed and action == "copy":
+        target.write(b"\r")
+    return seen
+
+
+def _pad_csv(source, target, padding: int, changed: set[int]) -> None:
+    """Add spaces inside the JSON list cell of each newly redacted row."""
+    header_raw, header = _csv_header(source)
+    target.write(header_raw)
+    tags = header.index("tags")
+    places = sorted(changed)
+    base, extra = divmod(padding, len(places))
+    shares = dict.fromkeys(places, base)
+    for place in places[:extra]:
+        shares[place] += 1
+    place = 0
+    at_start = True
+    shared = False
+    pad = 0
+    injected = False
+    in_quotes = False
+    field = 0
+    for chunk in iter(lambda: source.read(_CHUNK), b""):
+        pos = 0
+        while pos < len(chunk):
+            if at_start:
+                place += 1
+                pad = shares.get(place, 0)
+                shared = pad > 0
+                injected = not shared
+                in_quotes = False
+                field = 0
+                at_start = False
+            if injected:
+                if in_quotes:
+                    quote = chunk.find(b'"', pos)
+                    if quote == -1:
+                        target.write(chunk[pos:])
+                        pos = len(chunk)
+                    else:
+                        target.write(chunk[pos : quote + 1])
+                        in_quotes = False
+                        pos = quote + 1
+                else:
+                    quote = chunk.find(b'"', pos)
+                    newline = chunk.find(b"\n", pos)
+                    if newline != -1 and (quote == -1 or newline < quote):
+                        target.write(chunk[pos : newline + 1])
+                        pos = newline + 1
+                        at_start = True
+                    elif quote != -1:
+                        target.write(chunk[pos : quote + 1])
+                        in_quotes = True
+                        pos = quote + 1
+                    else:
+                        target.write(chunk[pos:])
+                        pos = len(chunk)
+                continue
+            if in_quotes:
+                quote = chunk.find(b'"', pos)
+                if quote == -1:
+                    target.write(chunk[pos:])
+                    pos = len(chunk)
+                else:
+                    target.write(chunk[pos : quote + 1])
+                    in_quotes = False
+                    pos = quote + 1
+                continue
+            if field == tags:
+                if pos == len(chunk):
+                    break
+                if chunk[pos] != 34:
+                    raise Problem("file_changed", "The file of this export was changed.")
+                target.write(b'"')
+                _spaces(target, pad)
+                in_quotes = True
+                injected = True
+                pos += 1
+                continue
+            marks = (chunk.find(b'"', pos), chunk.find(b",", pos), chunk.find(b"\n", pos))
+            found = [one for one in marks if one != -1]
+            if not found:
+                target.write(chunk[pos:])
+                pos = len(chunk)
+                continue
+            at = min(found)
+            target.write(chunk[pos : at + 1])
+            byte = chunk[at]
+            pos = at + 1
+            if byte == 34:
+                in_quotes = True
+            elif byte == 44:
+                field += 1
+            else:
+                raise Problem("file_changed", "The file of this export was changed.")
+
+
+def _redact(
+    settings: Settings, number: UUID, format_: str, changed: set[int], expected: int
+) -> None:
+    """Redact changed rows in place without changing the file's recorded size."""
+    here = folder(settings)
+    target = path(settings, number, format_)
+    notes_path = withheld(settings, number)
+    lock_path = here / f"{number}.redact"
+    with os.fdopen(
+        os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b"
+    ) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        notes = bytearray(notes_path.read_bytes())
+        changed = {place for place in changed if 0 < place <= len(notes) and not notes[place - 1]}
+        if not changed:
+            return
+        info = target.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size != expected:
+            raise Problem("file_changed", "The file of this export was changed.")
+        # JSON pads its rewritten copy in place; CSV writes a padded copy beside it.
+        _reserve(here, expected * (2 if format_ == "csv" else 1))
+        fd, raw_name = tempfile.mkstemp(prefix=f"{number}.", suffix=REWRITE_SUFFIX, dir=here)
+        raw = Path(raw_name)
+        final = None
+        manifest = None
+        try:
+            source_fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+            if format_ == "json":
+                with os.fdopen(source_fd, "rb") as source, os.fdopen(fd, "wb") as output:
+                    seen = _rewrite_json(source, output, changed)
+                    output.flush()
+                    os.fsync(output.fileno())
+            else:
+                with os.fdopen(source_fd, "rb") as source, os.fdopen(fd, "wb") as output:
+                    seen = _rewrite_csv(source, output, changed)
+                    output.flush()
+                    os.fsync(output.fileno())
+            if not changed <= seen:
+                raise Problem(
+                    "list_changed", "The fixed list of this export is not whole any more."
+                )
+            padding = expected - raw.stat().st_size
+            if padding < 0:
+                raise Problem("file_changed", "The file of this export was changed.")
+            if format_ == "json":
+                _reserve(here, padding)
+                with raw.open("r+b") as output:
+                    output.seek(0, os.SEEK_END)
+                    end = output.tell()
+                    newline = False
+                    if end:
+                        output.seek(-1, os.SEEK_END)
+                        newline = output.read(1) == b"\n"
+                    if newline:
+                        output.seek(-1, os.SEEK_END)
+                        output.truncate()
+                    _spaces(output, padding)
+                    if newline:
+                        output.write(b"\n")
+                    output.flush()
+                    os.fsync(output.fileno())
+                if raw.stat().st_size != expected:
+                    raise Problem("file_changed", "The file of this export was changed.")
+                os.replace(raw, target)
+            elif padding:
+                _reserve(here, expected)
+                fd, final_name = tempfile.mkstemp(
+                    prefix=f"{number}.", suffix=REWRITE_SUFFIX, dir=here
+                )
+                final = Path(final_name)
+                with raw.open("rb") as source, os.fdopen(fd, "wb") as output:
+                    _pad_csv(source, output, padding, changed)
+                    output.flush()
+                    os.fsync(output.fileno())
+                if final.stat().st_size != expected:
+                    raise Problem("file_changed", "The file of this export was changed.")
+                os.replace(final, target)
+            else:
+                os.replace(raw, target)
+            for place in changed:
+                notes[place - 1] = 1
+            _reserve(here, len(notes))
+            fd, manifest_name = tempfile.mkstemp(
+                prefix=f"{number}.", suffix=REWRITE_SUFFIX, dir=here
+            )
+            manifest = Path(manifest_name)
+            with os.fdopen(fd, "wb") as output:
+                output.write(bytes(notes))
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(manifest, notes_path)
+        finally:
+            raw.unlink(missing_ok=True)
+            if final is not None:
+                final.unlink(missing_ok=True)
+            if manifest is not None:
+                manifest.unlink(missing_ok=True)
+
+
 async def ready(conn: AsyncConnection, settings: Settings, number: UUID) -> dict[str, Any]:
     """show() for a file that may be sent now, or the reason why not."""
     found = await show(conn, number)
@@ -889,25 +1419,22 @@ async def ready(conn: AsyncConnection, settings: Settings, number: UUID) -> dict
     if size != found["bytes"] or len(without) != found["items"]:
         raise Problem("file_changed", "The file of this export was changed.", 409)
     await conn.execute("SET LOCAL jit=off")
-    now = await (
-        await conn.execute(
-            f"""{_HERE} SELECT EXISTS(SELECT FROM here h
-            CROSS JOIN LATERAL (SELECT * FROM event WHERE id=h.id OFFSET 0) e
-            LEFT JOIN call c ON c.event_id=e.id
-            WHERE {content.ENCRYPTED}
-                AND get_byte(%(without)s::bytea,h.place::int-1)=0)""",
-            {
-                "selection": row["spec"]["selection"],
-                "after": 0,
-                "most": MOST_ITEMS,
-                "without": without,
-            },
-        )
-    ).fetchone()
-    assert now
-    if now[0]:
-        message = "An item in this file has turned out to be encrypted since it was written, so the file is not given out. Export the items again. The new file leaves out what that item says."
-        raise Problem("now_encrypted", message, 410)
+    now = await conn.execute(
+        f"""{_HERE} SELECT h.place FROM here h
+        CROSS JOIN LATERAL (SELECT * FROM event WHERE id=h.id OFFSET 0) e
+        LEFT JOIN call c ON c.event_id=e.id
+        WHERE {content.ENCRYPTED}
+            AND get_byte(%(without)s::bytea,h.place::int-1)=0""",
+        {
+            "selection": row["spec"]["selection"],
+            "after": 0,
+            "most": MOST_ITEMS,
+            "without": without,
+        },
+    )
+    changed = {place for (place,) in await now.fetchall()}
+    if changed:
+        await _disk(_redact, settings, number, found["format"], changed, found["bytes"])
     return found
 
 
@@ -931,7 +1458,7 @@ async def _trim(conn: AsyncConnection, here: Path, budget: int) -> None:
 
     def remove() -> None:
         for (number,) in expired:
-            for suffix in (*FORMATS, "withheld", "rows"):
+            for suffix in (*FORMATS, "withheld", "rows", "redact"):
                 (here / f"{number}.{suffix}").unlink(missing_ok=True)
 
     if expired:
@@ -961,8 +1488,29 @@ async def tidy(db: Database) -> None:
     def remove() -> None:
         for file in files:
             number, _, kind = file.name.partition(".")
-            if number not in wanted or (wanted[number] and kind in ("part", "rows")):
-                file.unlink(missing_ok=True)
+            if number in wanted and not (
+                wanted[number] and (kind in ("part", "rows") or kind.endswith(REWRITE_SUFFIX))
+            ):
+                continue
+            if kind.endswith(REWRITE_SUFFIX):
+                try:
+                    fd = os.open(here / f"{number}.redact", os.O_RDWR | os.O_NOFOLLOW, 0o600)
+                except FileNotFoundError:
+                    file.unlink(missing_ok=True)
+                    continue
+                except OSError:
+                    continue
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    os.close(fd)
+                    continue
+                try:
+                    file.unlink(missing_ok=True)
+                finally:
+                    os.close(fd)
+                continue
+            file.unlink(missing_ok=True)
 
     await _disk(remove)
     async with db.edit(60) as conn:

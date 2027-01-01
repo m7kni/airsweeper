@@ -25,7 +25,7 @@ def _control(levels: np.ndarray) -> dict | None:
     if (raw := _checked(levels, interleave=True, crc=7, poly=0x89)) is None:
         return None
     value = int.from_bytes(raw)
-    return {
+    fields = {
         "type": "cch",
         "frame_hex": raw.hex(),
         "fn": value >> 46,
@@ -37,6 +37,9 @@ def _control(levels: np.ndarray) -> dict | None:
         "reserved": value >> 25 & 1,
         "slow_data": value >> 7 & 0x3FFFF,
     }
+    if fields["version"] == 3:
+        fields.update(protection="scrambled", encrypted=False)
+    return fields
 
 
 def _header(raw: bytes) -> dict | None:
@@ -63,6 +66,8 @@ def _header(raw: bytes) -> dict | None:
     }
     if message_type == 0:
         fields.update(message_information_type=value >> 16 & 7, message_detail=value >> 8 & 255)
+    if fields["version"] == 3:
+        fields.update(protection="scrambled", encrypted=False)
     return fields
 
 

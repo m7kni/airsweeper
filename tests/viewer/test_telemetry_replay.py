@@ -38,6 +38,29 @@ def replay_copy(postgres, request):
     return pg, dsn, monthly
 
 
+def test_facts_withholds_unknown_key_and_consumes_verified_default_key():
+    raw = _wire("7b 01 00 00 05 3412 7856 02130300")
+    assert telemetry_replay._facts("wmbus", raw) is None
+    unknown = {"decoded": {"frame_hex": raw.hex(), "security_mode": 5}}
+    assert telemetry_replay._facts("wmbus", raw, unknown) is None
+    verified = {
+        "decoded": {
+            "frame_hex": raw.hex(),
+            "security_mode": 5,
+            "key_source": "default",
+            "measurements": [{"name": "volume_1", "value": 0.003, "unit": "m³"}],
+        }
+    }
+    facts = telemetry_replay._facts("wmbus", raw, verified)
+    assert facts == {
+        "manufacturer_code": "TST",
+        "medium_name": "water",
+        "security_mode": 5,
+        "key_source": "default",
+        "measurements": [{"name": "volume_1", "value": 0.003, "unit": "m³"}],
+    }
+
+
 def test_replay_clear_frames(replay_copy, tmp_path):
     pg, dsn, monthly = replay_copy
     good = _wire("78 02 13 0300 02 6e 7b00")
