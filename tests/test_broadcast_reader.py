@@ -1,9 +1,14 @@
 """Public broadcast metadata through a real harvest bank on invented IQ."""
 
+import json
+import sqlite3
+from contextlib import closing
+
 import numpy as np
 import pytest
 from scipy.signal import resample_poly
 
+from airsweeper import cli
 from airsweeper.detectors.base import Context
 from airsweeper.detectors.broadcast import metadata
 from airsweeper.harvest import broadcast as reader
@@ -15,13 +20,17 @@ from tests.test_dab_metadata import _samples
 from tests.test_harvest_broadcast import _FM_CENTRE, _checked_rds, _rds_signal
 
 
-def _read(tmp_path, iq, rate, centre, width, name):
-    # Place the service away from the recording centre. The real harvest bank
-    # has to tune the SigMF recording before passing the window to the reader.
+def _input(tmp_path, iq, rate, centre):
+    # Place the service away from the recording centre. The harvest bank must
+    # tune the SigMF recording before passing the window to the reader.
     offset = 60_000 if rate < 1_000_000 else 260_000
     shifted = iq * np.exp(2j * np.pi * offset * np.arange(iq.size) / rate).astype(np.complex64)
     meta = write_scene(tmp_path, "fixture", shifted, centre - offset, rate)
-    source = tmp_path / "fixture.sigmf-meta"
+    return tmp_path / "fixture.sigmf-meta", meta
+
+
+def _read(tmp_path, iq, rate, centre, width, name):
+    source, meta = _input(tmp_path, iq, rate, centre)
     ((_, _, channel, _),) = windows(source, meta, {Tuning(centre, width)})
     return reader.read(meta, channel, name, Context(meta.centre_hz, rate, iq.size / rate))
 
@@ -74,6 +83,10 @@ def test_dab_broadcast_reader(tmp_path, monkeypatch):
     received = _read(tmp_path, iq, rate, 200_000_000, 1_650_000, "metadata-dab")
     ((kind, fields),) = received.observations
     assert kind == "observations" and fields["passed"] is True
+    _checked_dab(fields)
+
+
+def _checked_dab(fields):
     assert fields["eid"] == 0xF0F1 and fields["ensemble_label"] == "TEST ENSEMBLE"
     assert fields["services"] == [
         {"id": 0x1234, "labels": ["TEST ONE"]},
@@ -117,6 +130,10 @@ def test_gsm_broadcast_reader(tmp_path, centre, arfcn, tones):
     received = _read(tmp_path, iq, rate, centre, 220_000, "metadata-gsm")
     ((kind, fields),) = received.observations
     assert kind == "observations" and fields["passed"] is True
+    _checked_gsm(fields, arfcn)
+
+
+def _checked_gsm(fields, arfcn):
     assert fields["frame_number"] == 103 and fields["bsic"] == 37
     assert (fields["mcc"], fields["mnc"], fields["lac"], fields["cell_id"]) == (
         "001",
@@ -153,3 +170,56 @@ def test_broadcast_does_not_certify_noise_or_damage(tmp_path, monkeypatch, name,
 def test_gsm_without_checked_sch_cannot_report_si3(tmp_path):
     iq, rate = _gsm_signal(bad_sch=True)
     assert not _read(tmp_path, iq, rate, 938_000_000, 220_000, "metadata-gsm").observations
+
+
+def _stored(tmp_path, iq, rate, centre, width, names):
+    source, _ = _input(tmp_path, iq, rate, centre)
+    args = ["harvest", "--data", str(tmp_path), "--retain"]
+    for name in (*names, "observe"):
+        args.extend(["--channel", f"{centre}:{width}:{name}"])
+    assert cli.main([*args, str(source)]) == 0
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        rows = db.execute("SELECT protocol, fields FROM observations").fetchall()
+        for table in ("messages", "calls", "intervals"):
+            assert not db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+    assert not list(tmp_path.rglob("*.mp3"))
+    return [(mode, json.loads(fields)) for mode, fields in rows]
+
+
+@pytest.mark.parametrize("protocol", ["rds", "dab", "gsm"])
+@pytest.mark.parametrize("quality", ["checked", "damage", "noise"])
+def test_harvest_cli_public_broadcast(tmp_path, monkeypatch, protocol, quality):
+    rng = np.random.default_rng(29)
+    if protocol == "rds":
+        iq, rate = _rds_signal(monkeypatch)
+        if quality == "damage":
+            iq = rng.permutation(iq)
+        centre, width = _FM_CENTRE, 180_000
+        # All aliases are selected, but metadata-rds owns the one checked row.
+        names = ("broadcast-fm", "metadata-wfm", "metadata-rds")
+    elif protocol == "dab":
+        iq, rate = _dab_signal(monkeypatch, bad=quality == "damage")
+        centre, width = 200_000_000, 1_650_000
+        names = ("metadata-dab",)
+    else:
+        iq, rate = _gsm_signal(bad_bcch=quality == "damage")
+        centre, width = 923_200_000, 220_000
+        names = ("metadata-gsm",)
+    if quality == "noise":
+        iq = (rng.standard_normal(iq.size) + 1j * rng.standard_normal(iq.size)).astype(np.complex64)
+    rows = _stored(tmp_path, iq, rate, centre, width, names)
+    assert all(row["metadata_only"] for _, row in rows)
+    checked = [(mode, row) for mode, row in rows if row.get("passed") is True]
+    if quality != "checked":
+        assert not checked
+        return
+    assert [(mode, row["decoder"]) for mode, row in checked] == [
+        (protocol, f"metadata-{protocol}")
+    ], "harvest did not store one checked observation under the public metadata reader"
+    _, fields = checked[0]
+    if protocol == "rds":
+        _checked_rds(fields)
+    elif protocol == "dab":
+        _checked_dab(fields)
+    else:
+        _checked_gsm(fields, 965)
