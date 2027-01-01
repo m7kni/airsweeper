@@ -70,9 +70,10 @@ def test_packet_cli(tmp_path, capsys, mode):
                 db.execute("select fields,raw from messages where passed=1 order by id").fetchall()
             )
     assert outputs[0] and outputs[0] == outputs[1]
+    versions = {"ax25": 4, "il2p": 3, "fx25": 3, "pocsag-512-batch": 2}
     for fields, raw in outputs[0]:
         row = json.loads(fields)
-        assert row["decoder_version"] == (2 if mode == "pocsag-512-batch" else 3)
+        assert row["decoder_version"] == versions[mode]
         if mode == "pocsag-512-batch":
             assert row["decoded"]["valid_words"] == 5
         else:
