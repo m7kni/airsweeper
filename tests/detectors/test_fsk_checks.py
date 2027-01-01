@@ -61,17 +61,18 @@ def test_channel(mode, baud, size, sync, check, rate):
     assert not list(listen_devices.packets(x[: round(0.054 * rate)], rate, mode))
 
 
-# The first two decoded candidates miss some of the bursts. The last is joined from both tones.
 @pytest.mark.parametrize(
-    ("mode", "rate", "seed", "missed"),
+    ("mode", "rate", "seed"),
     [
-        ("fsk-24100", 2_000_000, 200, True),
-        ("fsk-9600-crc8", 2_400_000, 143, True),
-        ("fsk-9600-crc8", 2_400_000, 201, False),
+        ("fsk-24100", 2_000_000, 200),
+        ("fsk-9600-crc8", 2_400_000, 143),
+        ("fsk-9600-crc8", 2_400_000, 201),
     ],
 )
-def test_overlapping_tone_lobes_belong_to_the_checked_signal(mode, rate, seed, missed):
-    hit, rows = one(mode, 15, rate_hz=rate, seed=seed)
+def test_tone_lobes_belong_to_the_checked_signal(mode, rate, seed):
+    # In the first two scenes the survey sees the whole channel on only some bursts.
+    detectors = [mode] if mode == "fsk-24100" else ["srd-split", "fsk-checks"]
+    hit, rows = one(mode, 15, rate_hz=rate, seed=seed, detectors=detectors)
     assert hit and hit.named.type == mode and hit.named.certainty == Certainty.DECODED
     owner = hit.candidate
     nearby = [
@@ -79,10 +80,7 @@ def test_overlapping_tone_lobes_belong_to_the_checked_signal(mode, rate, seed, m
         for row in rows
         if row.named.type is None and owner.low_hz <= row.candidate.centre_hz <= owner.high_hz
     ]
-    together = [row for row in nearby if overlap_s(owner.spans, row.candidate.spans)]
-    separate = [row for row in nearby if not overlap_s(owner.spans, row.candidate.spans)]
-    assert bool(separate) == missed and not any(row.inside for row in separate)
-    assert together and all(row.inside for row in together), "overlapping tone listed separately"
+    assert nearby and all(row.inside for row in nearby), "unaccounted FSK tone lobes"
 
 
 def test_independent_signal_inside_a_checked_burst():
