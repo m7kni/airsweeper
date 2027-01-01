@@ -1,15 +1,17 @@
 """Plan and read invented baseband without a radio or catalogue."""
 
 import json
+from fractions import Fraction
+from pathlib import Path
 
 import numpy as np
 import pytest
 from scipy.signal import resample_poly
 
 from airsweeper import cli, gen2, listen_dvbt, listen_nav_ident, listen_packet
-from airsweeper.harvest import planner, readers
+from airsweeper.harvest import decode, parse, planner, readers
 from airsweeper.sigmf import Meta
-from airsweeper.synth import aviation, hdlc, ofdm
+from airsweeper.synth import aviation, hdlc, modes, ofdm
 from airsweeper.synth.base import bits_of, crc
 from airsweeper.synth.gen2 import query
 from airsweeper.synth.scene import mix, write_scene
@@ -35,6 +37,31 @@ def test_native_covered_plan(tmp_path, capsys):
     assert not capsys.readouterr().out
 
 
+def test_native_modes_plan_runs_on_invented_frames(tmp_path, capsys):
+    centre, rate = 1_090_000_000, 2_400_000
+    iq = resample_poly(modes.ads_b(np.random.default_rng(21), 1), 3, 10)
+    meta = write_scene(tmp_path, "reply", iq, centre, rate)
+    assert (
+        cli.main(
+            ["cluster-plan", str(tmp_path), "--reader", "packet-ads-b", "--reader", "packet-mode-s"]
+        )
+        == 0
+    )
+    entry = json.loads(capsys.readouterr().out)
+    work = decode.Work(
+        Path(entry["metadata"]), meta, parse(entry["channels"]), 0, False, tmp_path, True
+    )
+    rows, errors, *_ = decode.scan(work, None)
+    assert not errors
+    frames = {
+        (req.decoder, row["decoded"]["df"])
+        for (req, _), result in rows.items()
+        for kind, row in result.output
+        if kind == "messages" and row["check"] == "CRC-24"
+    }
+    assert {("packet-ads-b", 17), ("packet-mode-s", 11)} <= frames
+
+
 @pytest.mark.parametrize(
     ("kind", "hz", "width", "rate", "expected"),
     [
@@ -51,6 +78,7 @@ def test_native_covered_plan(tmp_path, capsys):
         ("dvb-t", 602_450_000, 4_000_000, 12_000_000, "602000000:8000000:dvbt-tps"),
         ("rfid-uhf", 866_900_000, 100_000, 2_000_000, "866900000:500000:gen2-query"),
         ("wmbus", 868_950_000, 150_000, 2_000_000, "868950000:500000:packet-wmbus"),
+        ("wmbus", 868_300_000, 150_000, 250_000, "868300000:240000:packet-wmbus"),
     ],
 )
 def test_native_finding_covers_reader(kind, hz, width, rate, expected):
@@ -136,8 +164,8 @@ def test_native_tps_fields_from_checked_bits(rate, monkeypatch):
 
     def read():
         iq = ofdm.dvb_t(np.random.default_rng(9), 0.2, 8, False)
-        divisor = np.gcd(ofdm.ELEMENT_HZ, rate)
-        cut = resample_poly(iq, rate // divisor, ofdm.ELEMENT_HZ // divisor)
+        ratio = Fraction(rate / ofdm.ELEMENT_HZ).limit_denominator(4096)
+        cut = resample_poly(iq, ratio.numerator, ratio.denominator)
         return list(listen_dvbt.read(cut, rate, "dvbt-tps"))
 
     ((_, _, fields),) = read()
