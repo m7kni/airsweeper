@@ -112,12 +112,12 @@ def test_tyre_pass_keeps_only_checked_unprotected_tyres(monkeypatch):
     def models(mode):
         return [v["model"] for _, _, v in listen_sensors.read(samples, 250000, mode)]
 
-    assert models("sensor-rtl433") == ["BMW-GEN5", "Toyota"]
-    assert models("tyre-rtl433") == ["Toyota"]
+    assert models("sensor-rtl433") == ["BMW-GEN5", "Toyota", "Citroen"]
+    assert models("tyre-rtl433") == ["Toyota", "Citroen"]
     samples[2500:3875] = 10
     rows = list(listen_sensors.read(samples, 250000, "tyre-rtl433"))
-    assert [row[2]["model"] for row in rows] == ["Toyota", "BMW-GEN5"]
-    assert rows[1][0] == pytest.approx(0.010)
+    assert [row[2]["model"] for row in rows] == ["Toyota", "Citroen", "BMW-GEN5"]
+    assert rows[2][0] == pytest.approx(0.010)
 
 
 def test_tyre_native_retry(monkeypatch):
@@ -262,8 +262,13 @@ def test_short_clip_native_retry_keeps_each_checked_packet_once(monkeypatch):
     monkeypatch.setattr(listen_sensors, "run_program", run)
     samples = np.ones(25000, np.complex64)
     rows = list(listen_sensors.read(samples, 500000, "sensor-rtl433"))
-    assert [data["model"] for _, _, data in rows] == ["Toyota", "Toyota", "Abarth-124Spider"]
-    assert [t for t, _, _ in rows] == pytest.approx([0.01, 0.021, 0.029])
+    assert [data["model"] for _, _, data in rows] == [
+        "Toyota",
+        "Toyota",
+        "Citroen",
+        "Abarth-124Spider",
+    ]
+    assert [t for t, _, _ in rows] == pytest.approx([0.01, 0.021, 0.028, 0.029])
     assert len(list(listen_sensors.read(np.tile(samples, 4), 500000, "sensor-rtl433"))) == 1
 
 
@@ -396,3 +401,92 @@ def test_telemetry_checks_both_tones_and_leading_carrier(rate, offset, expected)
     assert len(rows) == expected
     if expected:
         assert rows[0][1] == "CRC-8/MAXIM-DOW"
+
+
+def test_typed_party_keys_and_units():
+    data = listen_sensors.typed(
+        {
+            "model": "Invented-Meter",
+            "device": "D1",
+            "sensor_id": 7,
+            "unit": "U2",
+            "address": "A3",
+            "serial": 9,
+            "uv_sensor_id": 4,
+            "power_kW": 1.5,
+            "volume_m3": 2,
+            "rain_mm_h": 3,
+            "co2_ppm": 420,
+            "hcho_ppb": 12,
+            "depth_cm": 8,
+            "distance_km": 4,
+        }
+    )
+    assert [p["value"] for p in data["parties"]] == ["D1", "7", "U2", "A3", "9", "4"]
+    units = {v["name"]: v["unit"] for v in data["measurements"]}
+    assert units == {
+        "power_kW": "kW",
+        "volume_m3": "m³",
+        "rain_mm_h": "mm/h",
+        "co2_ppm": "ppm",
+        "hcho_ppb": "ppb",
+        "depth_cm": "cm",
+        "distance_km": "km",
+    }
+
+
+def test_unlisted_crc_and_four_bit_models(monkeypatch):
+    class Result:
+        stdout = b"""
+{"model":"Citroen","mic":"CHECKSUM","id":1,"pressure_kPa":215,"frame_hex":"00ff"}
+{"model":"LaCrosse-WS700027","mic":"CHECKSUM","id":2,"temperature_C":21}
+{"model":"Invented-Model","mic":"CRC","id":3,"temperature_C":22}
+{"model":"Invented-Other","mic":"CHECKSUM","id":4,"temperature_C":23}
+"""
+
+    monkeypatch.setattr(listen_sensors, "run_program", lambda *_, **kw: Result())
+    rows = [
+        row for _, _, row in listen_sensors.read(np.ones(2000, complex), 250_000, "sensor-rtl433")
+    ]
+    by_model = {row["model"]: row for row in rows}
+    assert set(by_model) == {"Citroen", "LaCrosse-WS700027", "Invented-Model"}
+    assert by_model["Citroen"]["frame_hex"] == "00ff"
+    assert by_model["Invented-Model"]["parties"][0]["value"] == "3"
+
+
+def test_zero_bit_sensor_corroborates_and_keeps_partial(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    def read(*reports):
+        lines = b"\n".join(json.dumps(report).encode() for report in reports)
+        monkeypatch.setattr(
+            listen_sensors, "run_program", lambda *a, **kw: SimpleNamespace(stdout=lines)
+        )
+        return list(
+            listen_sensors.read(np.ones(2000, complex), 250_000, "sensor-rtl433", partials=True)
+        )
+
+    one = {
+        "model": "Nexus-TH",
+        "mic": "CHECKSUM",
+        "id": 42,
+        "temperature_C": 19,
+        "humidity": 51,
+        "time": 0.1,
+    }
+    two = {**one, "time": 0.2}
+    [(_, check, partial)] = read(one)
+    assert check is None and partial["partial_decode"]["reason"] == "no_check"
+    assert partial["decoded"]["temperature_C"] == 19
+    assert partial["decoded"]["humidity"] == 51
+    assert "parties" not in partial["decoded"]
+    rows = read(one, two)
+    assert len(rows) == 2 and all(row[1] == "rtl_433 CHECKSUM (0 bits)" for row in rows)
+    assert all(row[2]["parties"][0]["value"] == "42" for row in rows)
+    mismatched = read(one, {**two, "temperature_C": 20})
+    assert len(mismatched) == 2
+    assert all(
+        check is None and row["partial_decode"]["reason"] == "no_check"
+        for _, check, row in mismatched
+    )

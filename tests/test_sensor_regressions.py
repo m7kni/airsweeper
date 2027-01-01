@@ -31,7 +31,7 @@ def test_checked_tyre_models(monkeypatch):
         {**other, "time": 0.900, "mic": "PARITY"},
         {**other, "time": 0.910, "protected": True},
         {**other, "time": 0.920, "encrypted": True},
-        {**other, "time": 0.930, "model": "Citroen"},  # below our check-bit floor
+        {**other, "time": 0.930, "model": "Citroen"},  # 4-bit checksum protocol
         {**other, "time": 0.940, "model": "ERT-SCM"},
         {**other, "time": 0.950, "model": "Invented-TPMS"},
     ]
@@ -46,8 +46,9 @@ def test_checked_tyre_models(monkeypatch):
         ("Renault", "rtl_433 CRC (8 bits)"),
         ("Renault", "rtl_433 CRC (8 bits)"),
         ("Abarth-124Spider", "rtl_433 CHECKSUM (16 bits)"),
-    ], "tyre mode must retain checked models beyond Toyota and BMW-GEN5"
-    assert [row[0] for row in rows] == pytest.approx([0.100, 0.159, 0.219, 0.290])
+        ("Citroen", "rtl_433 CHECKSUM (4 bits)"),
+    ], "tyre mode must retain checked models beyond Toyota and BMW-GEN5, including 4-bit checks"
+    assert [row[0] for row in rows] == pytest.approx([0.100, 0.159, 0.219, 0.290, 0.330])
     assert rows[0][2]["measurements"] == [{"name": "pressure_kPa", "value": 215, "unit": "kPa"}]
     assert rows[1][2]["parties"] == rows[0][2]["parties"]
     assert rows[2][2]["certainty"] == "unconfirmed"
