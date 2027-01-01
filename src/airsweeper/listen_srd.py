@@ -192,6 +192,574 @@ def _bidcos_ack(wire, header):
     return None
 
 
+# BidCoS/AskSin++ decoding. Layouts follow AskSin++ Message.h/Defines.h
+# (MIT, github.com/pa-pa/AskSinPP) and FHEM 10_CUL_HM.pm/HMConfig.pm
+# (GPLv2). The published eQ-3 default AES key is verified with a small
+# pure-Python AES-128 implementation (FIPS-197) so no optional dependency is needed.
+_BIDCOS_DEFAULT_KEY = bytes.fromhex("A4E375C6B09FD185F27C4E96FC273AE4")
+_BIDCOS_TYPES = {
+    0x02: "response",
+    0x03: "response_aes",
+    0x04: "key_exchange",
+    0x10: "info",
+    0x11: "action",
+    0x40: "remote_event",
+    0x41: "sensor_event",
+    0x53: "sensor_data",
+    0x58: "climate_event",
+    0x59: "climate_control",
+    0x5E: "power_event_cyclic",
+    0x5F: "power_event",
+    0x70: "weather_event",
+}
+
+
+def _gf_mul(a, b):
+    out = 0
+    for _ in range(8):
+        if b & 1:
+            out ^= a
+        a = ((a << 1) ^ 0x1B) & 255 if a & 128 else (a << 1) & 255
+        b >>= 1
+    return out
+
+
+def _aes_sbox_value(x):
+    inv = 0
+    if x:
+        for y in range(1, 256):
+            if _gf_mul(x, y) == 1:
+                inv = y
+                break
+    s = inv
+    for shift in range(1, 5):
+        s ^= ((inv << shift) | (inv >> (8 - shift))) & 255
+    return s ^ 0x63
+
+
+_AES_SBOX = bytes(_aes_sbox_value(i) for i in range(256))
+_AES_INV_SBOX = bytearray(256)
+for _i, _v in enumerate(_AES_SBOX):
+    _AES_INV_SBOX[_v] = _i
+_AES_INV_SBOX = bytes(_AES_INV_SBOX)
+_AES_RCON = (0, 1, 2, 4, 8, 16, 32, 64, 128, 27, 54)
+
+
+def _aes_xtime(a):
+    return ((a << 1) ^ 0x1B) & 255 if a & 128 else (a << 1) & 255
+
+
+def _aes_mul(a, b):
+    return _gf_mul(a, b)
+
+
+def _aes_expand(key):
+    words = [list(key[i : i + 4]) for i in range(0, 16, 4)]
+    for i in range(4, 44):
+        temp = words[i - 1][:]
+        if i % 4 == 0:
+            temp = [
+                _AES_SBOX[temp[1]] ^ _AES_RCON[i // 4],
+                _AES_SBOX[temp[2]],
+                _AES_SBOX[temp[3]],
+                _AES_SBOX[temp[0]],
+            ]
+        words.append([words[i - 4][j] ^ temp[j] for j in range(4)])
+    return [bytes(word for group in words[r * 4 : r * 4 + 4] for word in group) for r in range(11)]
+
+
+def _aes_add_key(state, key):
+    return [state[i] ^ key[i] for i in range(16)]
+
+
+def _aes_shift_rows(s):
+    return [
+        s[0],
+        s[5],
+        s[10],
+        s[15],
+        s[4],
+        s[9],
+        s[14],
+        s[3],
+        s[8],
+        s[13],
+        s[2],
+        s[7],
+        s[12],
+        s[1],
+        s[6],
+        s[11],
+    ]
+
+
+def _aes_inv_shift_rows(s):
+    return [
+        s[0],
+        s[13],
+        s[10],
+        s[7],
+        s[4],
+        s[1],
+        s[14],
+        s[11],
+        s[8],
+        s[5],
+        s[2],
+        s[15],
+        s[12],
+        s[9],
+        s[6],
+        s[3],
+    ]
+
+
+def _aes_mix_columns(s):
+    out = [0] * 16
+    for c in range(4):
+        i = 4 * c
+        a0, a1, a2, a3 = s[i : i + 4]
+        out[i] = _aes_mul(a0, 2) ^ _aes_mul(a1, 3) ^ a2 ^ a3
+        out[i + 1] = a0 ^ _aes_mul(a1, 2) ^ _aes_mul(a2, 3) ^ a3
+        out[i + 2] = a0 ^ a1 ^ _aes_mul(a2, 2) ^ _aes_mul(a3, 3)
+        out[i + 3] = _aes_mul(a0, 3) ^ a1 ^ a2 ^ _aes_mul(a3, 2)
+    return out
+
+
+def _aes_inv_mix_columns(s):
+    out = [0] * 16
+    for c in range(4):
+        i = 4 * c
+        a0, a1, a2, a3 = s[i : i + 4]
+        out[i] = _aes_mul(a0, 14) ^ _aes_mul(a1, 11) ^ _aes_mul(a2, 13) ^ _aes_mul(a3, 9)
+        out[i + 1] = _aes_mul(a0, 9) ^ _aes_mul(a1, 14) ^ _aes_mul(a2, 11) ^ _aes_mul(a3, 13)
+        out[i + 2] = _aes_mul(a0, 13) ^ _aes_mul(a1, 9) ^ _aes_mul(a2, 14) ^ _aes_mul(a3, 11)
+        out[i + 3] = _aes_mul(a0, 11) ^ _aes_mul(a1, 13) ^ _aes_mul(a2, 9) ^ _aes_mul(a3, 14)
+    return out
+
+
+def _aes_encrypt_block(block, key):
+    rk = _aes_expand(key)
+    s = _aes_add_key(list(block), rk[0])
+    for r in range(1, 10):
+        s = [_AES_SBOX[x] for x in s]
+        s = _aes_shift_rows(s)
+        s = _aes_mix_columns(s)
+        s = _aes_add_key(s, rk[r])
+    s = [_AES_SBOX[x] for x in s]
+    s = _aes_shift_rows(s)
+    return bytes(_aes_add_key(s, rk[10]))
+
+
+def _aes_decrypt_block(block, key):
+    rk = _aes_expand(key)
+    s = _aes_add_key(list(block), rk[10])
+    for r in range(9, 0, -1):
+        s = _aes_inv_shift_rows(s)
+        s = [_AES_INV_SBOX[x] for x in s]
+        s = _aes_add_key(s, rk[r])
+        s = _aes_inv_mix_columns(s)
+    s = _aes_inv_shift_rows(s)
+    s = [_AES_INV_SBOX[x] for x in s]
+    return bytes(_aes_add_key(s, rk[0]))
+
+
+def _bidcos_decode(wire):
+    """Undo AskSin++ Message::decode for one complete CC1101 length frame."""
+    if not wire or wire[0] < 9 or len(wire) != wire[0] + 3:
+        return None
+    raw = bytearray(wire[1 : 1 + wire[0]])
+    prev = raw[0]
+    raw[0] = ((~raw[0]) ^ 0x89) & 255
+    for i in range(1, len(raw) - 1):
+        old = raw[i]
+        raw[i] = ((prev + 0xDC) & 255) ^ old
+        prev = old
+    raw[-1] ^= raw[1]
+    return bytes(raw)
+
+
+def _bidcos_signature(raw, key):
+    """Verify the CBC signature FHEM appends to a signed clear BidCoS frame."""
+    if len(raw) < 16:
+        return None
+    base, counter, tag = raw[:-6], raw[-6:-4], raw[-4:]
+    # FHEM 10_CUL_HM.pm CUL_HM_generateCBCsignature().
+    iv = b"\x49" + base[3:9] + counter + base[0:1] + b"\x00\x00\x00\x00\x00\x05"
+    block = (base[0:2] + base[9:])[:16].ljust(16, b"\x00")
+    encrypted = _aes_encrypt_block(iv, key)
+    mixed = bytes(block[i] ^ encrypted[i] for i in range(16))
+    expected = _aes_encrypt_block(mixed, key)[12:16]
+    if expected != tag:
+        return None
+    return base, counter.hex(), tag.hex()
+
+
+def _bidcos_challenge_key(key, challenge):
+    temp = bytearray(key)
+    for i in range(6):
+        temp[i] ^= challenge[i]
+    return bytes(temp)
+
+
+def _bidcos_verify_response(key, message, challenge, response):
+    """Check the AskSin++ AES challenge-response pair using the default key."""
+    if len(response) < 16 or len(message) < 10 or len(challenge) < 6:
+        return None
+    temp = _bidcos_challenge_key(key, challenge)
+    iv = message[10:].ljust(16, b"\x00")[:16]
+    dec1 = _aes_decrypt_block(response[:16], temp)
+    dec1 = bytes(dec1[i] ^ iv[i] for i in range(16))
+    dec2 = _aes_decrypt_block(dec1, temp)
+    got = bytearray(dec2[6:16])
+    want = bytearray(message[:10])
+    got[1] &= ~0x40
+    want[1] &= ~0x40
+    if bytes(got) != bytes(want):
+        return None
+    return dec1[:4].hex()
+
+
+def _bidcos_measurements(values):
+    return [
+        {"name": name, "unit": unit, "value": value}
+        for name, unit, value in values
+        if value is not None
+    ]
+
+
+def _bidcos_parse(raw):
+    """Decode the clear BidCoS message types named by issue #1639.
+
+    Returns (fields, measurements, known). Unknown types stay unclassified so
+    random E9CA payloads are not presented as BidCoS.
+    """
+    typ, p = raw[2], raw[9:]
+    fields = {}
+    measurements = []
+    known = False
+
+    if typ == 0x02 and p and p[0] == 0x00:
+        known = True
+        fields["subtype"] = "ack"
+        fields["ack_code"] = p[1] if len(p) > 1 else None
+    elif typ == 0x02 and p and p[0] == 0x01 and len(p) >= 4:
+        known = True
+        ch = p[1]
+        valve = p[2] / 2
+        err = p[3]
+        status = (err >> 1) & 0x07
+        motor = (err >> 4) & 0x03
+        fields.update(
+            subtype="ack_status",
+            channel=ch & 0x3F,
+            valve_raw=p[2],
+            valve_pct=valve,
+            error=err,
+            error_name={
+                0: "ok",
+                1: "blocked",
+                2: "loose",
+                3: "adjusting range too small",
+                4: "critical",
+            }.get(status, str(status)),
+            battery_low=bool(err & 0x80),
+            motor={0: "stop", 1: "opening", 2: "closing"}.get(motor, str(motor)),
+        )
+        measurements = _bidcos_measurements([("valve_pct", "%", valve)])
+    elif typ == 0x02 and p and p[0] == 0x04 and len(p) >= 8:
+        known = True
+        fields["subtype"] = "aes_challenge"
+        fields["challenge_hex"] = p[1:7].hex()
+        fields["key_index"] = p[7]
+        fields["key_number"] = p[7] // 2
+        fields["key_source"] = "default" if p[7] in (0, 1) else "unknown"
+    elif typ == 0x03 and len(p) >= 16:
+        known = True
+        fields["subtype"] = "aes_response"
+        fields["aes_response_hex"] = p[:16].hex()
+    elif typ == 0x70 and len(p) >= 3:
+        known = True
+        raw_t = (p[0] << 8) | p[1]
+        temp_raw = raw_t & 0x7FFF
+        if temp_raw & 0x4000:
+            temp_raw -= 0x8000
+        temp = temp_raw / 10.0
+        humidity = p[2]
+        fields.update(
+            subtype="weather",
+            battery_low=bool(raw_t & 0x8000),
+            temperature_C=temp,
+            humidity_pct=humidity,
+            temperature=temp,
+            humidity=humidity,
+        )
+        measurements = _bidcos_measurements(
+            [("temperature_C", "°C", temp), ("humidity_pct", "%", humidity)]
+        )
+        if len(p) >= 10:
+            rain_raw = (p[3] << 8) | p[4]
+            rain = rain_raw & 0x7FFF
+            wind = (p[5] << 8) | p[6]
+            wind_speed = (wind & 0x3FFF) / 10.0
+            fields.update(
+                rain=rain * 0.295,
+                is_raining=bool(rain_raw & 0x8000),
+                wind_speed=wind_speed,
+                wind_direction=(p[7] * 5),
+                sunshine=p[8],
+                brightness=p[9],
+                wind_dir_range=(wind >> 14) * 22.5,
+            )
+    elif typ == 0x40 and len(p) >= 2:
+        known = True
+        ch = p[0]
+        fields.update(
+            subtype="remote_event",
+            channel=ch & 0x3F,
+            battery_low=bool(ch & 0x80),
+            long_press=bool(ch & 0x40),
+            short_press=not bool(ch & 0x40),
+            event_counter=p[1],
+            state="Long" if ch & 0x40 else "Short",
+        )
+    elif typ == 0x41 and len(p) >= 3:
+        known = True
+        ch = p[0]
+        state_raw = p[2]
+        state = {0x00: "closed", 0x64: "tilted", 0xC8: "open"}.get(state_raw)
+        fields.update(
+            subtype="sensor_event",
+            channel=ch & 0x3F,
+            battery_low=bool(ch & 0x80),
+            event_counter=p[1],
+            state_raw=state_raw,
+            state=state or f"0x{state_raw:02x}",
+            contact=state,
+            contact_closed=state == "closed",
+        )
+        if state_raw not in (0x00, 0x64, 0xC8) and state_raw <= 200:
+            pct = state_raw / 2
+            fields["level_pct"] = pct
+            measurements = _bidcos_measurements([("level_pct", "%", pct)])
+    elif typ == 0x53 and len(p) >= 4:
+        known = True
+        ch = p[0]
+        fields.update(
+            subtype="sensor_data",
+            channel=ch & 0x3F,
+            battery_low=bool(ch & 0x80),
+        )
+        # FHEM THSensor multi-channel layout: channel byte then (channel, int16).
+        if (len(p) - 1) % 3 == 0:
+            values = []
+            single = len(p) == 4
+            for i in range(1, len(p), 3):
+                ch_id = p[i] & 0x3F
+                temp_raw = int.from_bytes(p[i + 1 : i + 3], "big")
+                if temp_raw & 0xC000:
+                    temp_raw -= 0x10000
+                temp = temp_raw / 10.0
+                key = "temperature_C" if single else f"temperature_C_{ch_id}_{i // 3}"
+                values.append((key, "°C", temp))
+                fields[f"channel_{ch_id}_temperature_C"] = temp
+                if single:
+                    fields["temperature_C"] = temp
+                    fields["temperature"] = temp
+            measurements = _bidcos_measurements(values)
+        elif len(p) >= 7 and (p[1] >> 4) == 4 and p[2:4] == b"\x02\x00":
+            raw_value = 1408 - (((p[6] & 0x07) << 8) + p[5])
+            fields.update(subtype="sensor_data_kfm100", raw_value=raw_value)
+        elif (len(p) - 1) % 2 == 0 and len(p) >= 3:
+            values = []
+            for i in range(1, len(p), 2):
+                temp_raw = int.from_bytes(p[i : i + 2], "big")
+                if temp_raw & 0xC000:
+                    temp_raw -= 0x10000
+                temp = temp_raw / 10.0
+                key = f"temperature_C_{i // 2}"
+                values.append((key, "°C", temp))
+                fields[f"temperature_C_{i // 2}"] = temp
+            measurements = _bidcos_measurements(values)
+    elif typ == 0x58 and len(p) >= 2:
+        known = True
+        valve_pct = int(p[1] / 2.56 + 0.5)
+        fields.update(
+            subtype="climate_event",
+            adjust_command=p[0],
+            valve_raw=p[1],
+            valve_pct=valve_pct,
+            valve_position=valve_pct,
+        )
+        measurements = _bidcos_measurements([("valve_pct", "%", valve_pct)])
+    elif typ == 0x59 and len(p) >= 1:
+        known = True
+        setpoint = (p[0] >> 2) * 0.5
+        mode = {0: "auto", 1: "manual", 2: "party", 3: "boost"}.get(p[0] & 3, str(p[0] & 3))
+        fields.update(
+            subtype="climate_control",
+            setpoint_C=setpoint,
+            setpoint=setpoint,
+            mode=mode,
+            control_mode=mode,
+        )
+        measurements = _bidcos_measurements([("setpoint_C", "°C", setpoint)])
+    elif typ == 0x10 and len(p) >= 4:
+        known = True
+        sub = p[0]
+        fields["subtype"] = f"info_{sub:02x}"
+        if sub == 0x06:
+            ch = p[1]
+            level = p[2] / 2
+            err = p[3]
+            direction = {0: "stop", 1: "up", 2: "down", 3: "error"}.get((err >> 4) & 3)
+            fields.update(
+                channel=ch & 0x3F,
+                level_pct=level,
+                level=level,
+                state="on" if level >= 100 else "off" if level == 0 else f"{level}%",
+                error=err,
+                battery_low=bool(err & 0x80),
+                timed_on=bool(err & 0x40),
+                direction=direction,
+            )
+            measurements = _bidcos_measurements([("level_pct", "%", level)])
+        elif sub in (0x0A, 0x0B):
+            word = (p[1] << 8) | p[2]
+            actual = word & 0x3FF
+            if actual & 0x200:
+                actual -= 0x400
+            actual_temp = actual / 10.0
+            setpoint = ((word >> 10) & 0x3F) * 0.5
+            err_byte = p[3]
+            fields.update(
+                channel=4,
+                temperature_C=actual_temp,
+                setpoint_C=setpoint,
+                measured_temperature=actual_temp,
+                desired_temperature=setpoint,
+            )
+            vals = [("temperature_C", "°C", actual_temp), ("setpoint_C", "°C", setpoint)]
+            if sub == 0x0A:
+                err = (err_byte >> 5) & 0x07
+                fields.update(
+                    battery_voltage=(err_byte & 0x1F) / 10 + 1.5,
+                    battery_level=(err_byte & 0x1F) / 10 + 1.5,
+                    error=err,
+                    error_name={
+                        0: "ok",
+                        1: "ValveTight",
+                        2: "adjustRangeTooLarge",
+                        3: "adjustRangeTooSmall",
+                        4: "communicationERR",
+                        5: "unknown",
+                        6: "lowBat",
+                        7: "ValveErrorPosition",
+                    }.get(err, str(err)),
+                    battery_low=err == 6,
+                )
+                if len(p) > 4:
+                    valve = p[4] & 0x7F
+                    fields["valve_pct"] = valve
+                    fields["valve_position"] = valve
+                    vals.append(("valve_pct", "%", valve))
+                if len(p) > 5:
+                    ctrl = p[5]
+                    mode = (ctrl >> 6) & 3
+                    fields["mode"] = {0: "auto", 1: "manual", 2: "party", 3: "boost"}.get(
+                        mode, str(mode)
+                    )
+                    fields["control_mode"] = fields["mode"]
+                    if mode == 3:
+                        fields["boost_minutes"] = ctrl & 0x3F
+            else:
+                bat_raw = err_byte & 0x1F
+                fields.update(
+                    battery_voltage=bat_raw / 10 + 1.5,
+                    battery_low=bool(err_byte & 0x80),
+                    comm_reporting=bool(err_byte & 0x40),
+                    window_reporting=bool(err_byte & 0x20),
+                )
+                if len(p) > 4:
+                    mode = (p[4] >> 6) & 3
+                    fields["mode"] = {0: "auto", 1: "manual", 2: "party", 3: "boost"}.get(
+                        mode, str(mode)
+                    )
+            measurements = _bidcos_measurements(vals)
+    elif typ in (0x5E, 0x5F) and len(p) >= 6:
+        known = True
+        e_cnt = int.from_bytes(p[:3], "big")
+        power_raw = int.from_bytes(p[3:6], "big")
+        energy = (e_cnt & 0x7FFFFF) / 10.0
+        power = power_raw / 100.0
+        fields.update(
+            subtype="power_event",
+            energy_Wh=energy,
+            power_W=power,
+            energy=energy,
+            power=power,
+            boot=bool(e_cnt & 0x800000),
+        )
+        vals = [("energy_Wh", "Wh", energy), ("power_W", "W", power)]
+        if len(p) >= 11:
+            current = int.from_bytes(p[6:8], "big")
+            voltage = int.from_bytes(p[8:10], "big") / 10.0
+            freq_raw = p[10] - 256 if p[10] > 127 else p[10]
+            frequency = freq_raw / 100.0 + 50.0
+            fields.update(current_mA=current, voltage_V=voltage, frequency_Hz=frequency)
+            vals += [
+                ("current_mA", "mA", current),
+                ("voltage_V", "V", voltage),
+                ("frequency_Hz", "Hz", frequency),
+            ]
+        measurements = _bidcos_measurements(vals)
+    elif typ == 0x53 and len(p) == 3:
+        known = True
+        temp_raw = int.from_bytes(p[1:3], "big")
+        if temp_raw & 0xC000:
+            temp_raw -= 0x10000
+        temp = temp_raw / 10.0
+        fields.update(
+            subtype="sensor_data",
+            channel=p[0] & 0x3F,
+            battery_low=bool(p[0] & 0x80),
+            temperature_C=temp,
+            temperature=temp,
+        )
+        measurements = _bidcos_measurements([("temperature_C", "°C", temp)])
+    elif typ == 0x10 and len(p) >= 1:
+        known = True
+        fields["subtype"] = f"info_{p[0]:02x}"
+    elif typ == 0x53 and len(p) >= 1:
+        known = True
+        fields.update(subtype="sensor_data", channel=p[0] & 0x3F, battery_low=bool(p[0] & 0x80))
+    return fields, measurements, known
+
+
+def _bidcos_clear_fields(raw):
+    """Common clear header fields and bidcos parties for a decoded frame."""
+    source, destination = raw[3:6], raw[6:9]
+    if not any(source):
+        return None
+    fields = {
+        "type": "BidCoS",
+        "counter": raw[0],
+        "control": raw[1],
+        "message_type": raw[2],
+        "message_name": _BIDCOS_TYPES.get(raw[2], f"0x{raw[2]:02x}"),
+        "source": source.hex(),
+        "destination": destination.hex(),
+        "decoded_hex": raw.hex(),
+        "raw_hex": raw.hex(),
+        "payload_hex": raw[9:].hex(),
+    }
+    parties = [{"scheme": "bidcos", "value": source.hex(), "role": "device"}]
+    if any(destination):
+        parties.append({"scheme": "bidcos", "value": destination.hex(), "role": "device"})
+    fields["parties"] = parties
+    return fields
+
+
 def read(iq, rate, mode):
     if mode in fsk_checks.PACKET_RATES:
         certainty = fsk_checks.certainty(mode).name.lower()
@@ -219,6 +787,7 @@ def read(iq, rate, mode):
         yield from growatt_link.read(iq, rate)
         return
     recent = {}
+    bidcos_ctx = {"messages": {}, "challenges": {}}
     check, layout, skip = MODES[mode]
     for delay, frame, baud in frames(iq, rate, mode):
         b = frame.wire
@@ -279,13 +848,113 @@ def read(iq, rate, mode):
                 recent = {key: t for key, t in recent.items() if delay - t <= 0.1}
                 if header in recent and recent[header] < delay:
                     data["type"] = "Homematic IP"
-            elif pair := _bidcos_ack(b, header):
-                data.update(
-                    type="BidCoS",
-                    source=pair[0],
-                    destination=pair[1],
-                    parties=[{"scheme": "bidcos", "value": v, "role": "device"} for v in pair],
-                )
+            else:
+                raw = _bidcos_decode(b)
+                if raw is not None:
+                    fields, measurements, known = _bidcos_parse(raw)
+                    clear_raw = raw
+                    sig = _bidcos_signature(raw, _BIDCOS_DEFAULT_KEY)
+                    if sig is not None:
+                        clear_raw, sig_counter, sig_tag = sig
+                        fields, measurements, known = _bidcos_parse(clear_raw)
+                        data.update(
+                            key_source="default",
+                            aes_signature="valid",
+                            aes_verified=True,
+                            signature_counter=sig_counter,
+                            signature_hex=sig_tag,
+                        )
+                    if known:
+                        common = _bidcos_clear_fields(clear_raw)
+                        if common is not None:
+                            data.update(common)
+                            data.update(fields)
+                            if measurements:
+                                data["measurements"] = measurements
+                            # Keep a short-lived context for challenge-response
+                            # signing and for the original signed message.
+                            typ = clear_raw[2]
+                            src, dst, cnt = clear_raw[3:6], clear_raw[6:9], clear_raw[0]
+                            if typ == 0x02 and clear_raw[9:10] == b"\x04" and len(clear_raw) >= 17:
+                                bidcos_ctx["messages"] = {
+                                    k: v
+                                    for k, v in bidcos_ctx["messages"].items()
+                                    if delay - v[0] <= 0.5
+                                }
+                                key = (cnt, dst, src)
+                                original = bidcos_ctx["messages"].get(key)
+                                challenge = clear_raw[10:16]
+                                key_idx = clear_raw[16]
+                                bidcos_ctx["challenges"][(cnt, dst, src)] = (
+                                    delay,
+                                    challenge,
+                                    key_idx,
+                                    original[1] if original else None,
+                                )
+                                if key_idx in (0, 1):
+                                    data["key_source"] = "default"
+                                    data["key_number"] = 0
+                                else:
+                                    data["key_source"] = "unknown"
+                                    data["key_number"] = key_idx // 2
+                            elif typ == 0x03 and len(clear_raw) >= 25:
+                                bidcos_ctx["challenges"] = {
+                                    k: v
+                                    for k, v in bidcos_ctx["challenges"].items()
+                                    if delay - v[0] <= 0.5
+                                }
+                                challenge_ctx = bidcos_ctx["challenges"].pop((cnt, src, dst), None)
+                                response = clear_raw[9:25]
+                                data.pop("aes_response_hex", None)
+                                data["aes_response"] = True
+                                if challenge_ctx is not None:
+                                    _, challenge, key_idx, original = challenge_ctx
+                                    if key_idx in (0, 1):
+                                        data["key_source"] = "default"
+                                        data["key_number"] = 0
+                                        if original is not None:
+                                            auth = _bidcos_verify_response(
+                                                _BIDCOS_DEFAULT_KEY, original, challenge, response
+                                            )
+                                            if auth is not None:
+                                                data["aes_verified"] = True
+                                                data["auth_hex"] = auth
+                                            else:
+                                                data["aes_verified"] = False
+                                        else:
+                                            data["aes_verified"] = None
+                                    else:
+                                        data["key_source"] = "unknown"
+                                        data["key_number"] = key_idx // 2
+                                        data["aes_verified"] = None
+                                else:
+                                    data["key_source"] = "unknown"
+                                if data.get("key_source") != "default":
+                                    data.update(encrypted=True, header_only=True)
+                                    for key in (
+                                        "frame_hex",
+                                        "body_hex",
+                                        "decoded_hex",
+                                        "raw_hex",
+                                        "payload_hex",
+                                    ):
+                                        data.pop(key, None)
+                            elif typ != 0x02 and typ != 0x03:
+                                bidcos_ctx["messages"] = {
+                                    k: v
+                                    for k, v in bidcos_ctx["messages"].items()
+                                    if delay - v[0] <= 0.5
+                                }
+                                bidcos_ctx["messages"][(cnt, src, dst)] = (delay, clear_raw)
+                    elif pair := _bidcos_ack(b, header):
+                        data.update(
+                            type="BidCoS",
+                            source=pair[0],
+                            destination=pair[1],
+                            parties=[
+                                {"scheme": "bidcos", "value": v, "role": "device"} for v in pair
+                            ],
+                        )
         if start == 5:
             data.update(
                 header_hex=b[:4].hex(), layout="four header octets, length, body, big-endian CRC"

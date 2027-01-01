@@ -1,0 +1,423 @@
+"""Invented frames for the clear HomeMatic, EnOcean, Sigfox, Z-Wave, RAMSES and KNX decoders."""
+
+import json
+from binascii import crc_hqx
+
+import numpy as np
+import pytest
+
+from airsweeper import (
+    listen_enocean,
+    listen_fields,
+    listen_home,
+    listen_knx,
+    listen_metadata,
+    listen_sigfox,
+    listen_srd,
+)
+from airsweeper.synth import srd
+
+
+def persisted(row, protocol):
+    out = listen_metadata.normalise(row, protocol, "messages")
+    json.dumps(out, ensure_ascii=False, allow_nan=False)
+    assert out.get("parties") and out.get("frame_hex")
+    return out
+
+
+def bidcos_wave(raw, *, bad=False):
+    chain = bytearray([raw[0] ^ 0x76])
+    for byte in raw[1:-1]:
+        chain.append(byte ^ ((chain[-1] + 0xDC) % 256))
+    chain.append(raw[-1] ^ raw[1])
+    return srd._e9ca_packet(bytes(chain), bad)
+
+
+def bidcos_read(raw):
+    wave = np.pad(bidcos_wave(raw), 4000)
+    return list(listen_srd.read(wave, 240000, "e9ca"))
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            bytes([5, 0x84, 0x70, 0x11, 0x22, 0x33, 0xBB, 0xCC, 0xDD, 0x00, 0xC8, 0x40]),
+            {"temperature_C": 20.0, "humidity_pct": 64},
+        ),
+        (
+            bytes([5, 0x84, 0x53, 0x11, 0x22, 0x33, 0, 0, 0, 0x01, 0x01, 0x00, 0xD7]),
+            {"temperature_C": 21.5},
+        ),
+        (
+            bytes([5, 0x84, 0x58, 0x11, 0x22, 0x33, 0, 0, 0, 0x01, 0x80]),
+            {"valve_pct": 50},
+        ),
+        (
+            bytes([5, 0x84, 0x59, 0x11, 0x22, 0x33, 0, 0, 0, 0x84]),
+            {"setpoint_C": 16.5, "mode": "auto"},
+        ),
+        (
+            bytes([5, 0x84, 0x10, 0x11, 0x22, 0x33, 0, 0, 0, 0x06, 0x01, 0x80, 0x00, 0x00]),
+            {"channel": 1, "level_pct": 64},
+        ),
+        (
+            bytes([5, 0x84, 0x5E, 0x11, 0x22, 0x33, 0, 0, 0, 0x00, 0x03, 0xE8, 0x00, 0x27, 0x10]),
+            {"energy_Wh": 100, "power_W": 100},
+        ),
+        (
+            bytes([5, 0x84, 0x40, 0x11, 0x22, 0x33, 0, 0, 0, 0x41, 0x02]),
+            {"channel": 1, "state": "Long"},
+        ),
+        (
+            bytes([5, 0x84, 0x41, 0x11, 0x22, 0x33, 0, 0, 0, 0x01, 0x02, 0xC8]),
+            {"channel": 1, "state": "open", "contact": "open"},
+        ),
+    ],
+)
+def test_bidcos_clear_frames(raw, expected):
+    [(_, check, row)] = bidcos_read(raw)
+    assert check == "CRC-16/CMS" and row["type"] == "BidCoS"
+    assert {"scheme": "bidcos", "value": "112233", "role": "device"} in row["parties"]
+    if any(raw[6:9]):
+        assert {"scheme": "bidcos", "value": "bbccdd", "role": "device"} in row["parties"]
+    assert row.get("key_source") is None and not row.get("encrypted")
+    for key, value in expected.items():
+        assert row[key] == value
+    out = persisted(row, "e9ca")
+    if out.get("measurements"):
+        assert {item["name"] for item in out["measurements"]} == {
+            item["name"] for item in row["measurements"]
+        }
+
+
+def test_bidcos_default_aes_signature_and_challenge():
+    key = listen_srd._BIDCOS_DEFAULT_KEY
+    base = bytes([5, 0x84, 0x70, 0x11, 0x22, 0x33, 0, 0, 0, 0x00, 0xC8, 0x40])
+    counter = bytes.fromhex("1234")
+    iv = b"\x49" + base[3:9] + counter + base[0:1] + b"\x00\x00\x00\x00\x00\x05"
+    ivc = listen_srd._aes_encrypt_block(iv, key)
+    block = (base[0:2] + base[9:])[:16].ljust(16, b"\x00")
+    cbc = listen_srd._aes_encrypt_block(bytes(block[i] ^ ivc[i] for i in range(16)), key)
+    [(_, check, signed)] = bidcos_read(base + counter + cbc[12:16])
+    assert check and signed["key_source"] == "default"
+    assert signed["aes_signature"] == "valid" and signed["aes_verified"] is True
+    assert signed["temperature_C"] == 20.0 and not signed.get("encrypted")
+
+    device, ccu = bytes.fromhex("112233"), bytes.fromhex("aabbcc")
+    original = bytes([7, 0x20, 0x40]) + ccu + device + bytes([0x01, 0x02])
+    challenge = bytes.fromhex("010203040506")
+    temp = bytearray(key)
+    for i in range(6):
+        temp[i] ^= challenge[i]
+    iv = original[10:].ljust(16, b"\x00")[:16]
+    plain = bytes.fromhex("a1b2c3d4e5f6") + original[:10]
+    first = listen_srd._aes_encrypt_block(plain, bytes(temp))
+    first = bytes(first[i] ^ iv[i] for i in range(16))
+    response = listen_srd._aes_encrypt_block(first, bytes(temp))
+    challenge_frame = bytes([7, 0x20, 0x02]) + device + ccu + bytes([0x04]) + challenge + b"\x00"
+    response_frame = bytes([7, 0x20, 0x03]) + ccu + device + response
+    waves = [
+        np.pad(bidcos_wave(frame), 4000) for frame in (original, challenge_frame, response_frame)
+    ]
+    rows = list(listen_srd.read(np.concatenate(waves), 240000, "e9ca"))
+    assert [row[2]["message_name"] for row in rows] == ["remote_event", "response", "response_aes"]
+    assert rows[1][2]["key_source"] == "default" and rows[1][2]["key_number"] == 0
+    assert rows[2][2]["key_source"] == "default" and rows[2][2]["aes_verified"] is True
+    assert rows[2][2]["auth_hex"] and not rows[2][2].get("encrypted")
+    persisted(rows[2][2], "e9ca")
+
+
+def _crc8(data):
+    check = 0
+    for byte in data:
+        check ^= byte
+        for _ in range(8):
+            check = ((check << 1) ^ (7 if check & 128 else 0)) & 255
+    return check
+
+
+def erp1_wave(packet, *, legacy=False):
+    packet = list(packet)
+    packet.append(sum(packet) & 255 if legacy else _crc8(packet))
+    bits = "101010101001"
+    for i, byte in enumerate(packet):
+        word = f"{byte:08b}"
+        bits += word[:3] + str(1 - int(word[2])) + word[3:6] + str(1 - int(word[5])) + word[6:]
+        bits += "10" if i == len(packet) - 1 else "01"
+    return np.repeat(1 - np.array([int(c) for c in bits]), 4).astype("c8")
+
+
+def test_enocean_clear_rorgs_and_eeps():
+    teach = bytes([0xA5, 0x08, 0x08, 0x08, 0x80, 1, 2, 3, 4, 0x80])
+    contact = bytes([0xD5, 0x09, 1, 2, 3, 4, 0x80])
+    rocker = bytes([0xF6, 0x34, 1, 2, 3, 4, 0x80])
+    bits_value = (
+        (600 << 62)
+        | (100 << 54)
+        | (1000 << 37)
+        | (1 << 35)
+        | (700 << 25)
+        | (500 << 15)
+        | (500 << 5)
+        | (1 << 4)
+    )
+    vld = bytes([0xD2, *bits_value.to_bytes(9, "big"), 1, 2, 3, 4, 0x80])
+    other = bytes([0xD1, 16, 32, 48, 64, 1, 2, 3, 4, 0x80])
+    for packet, expected in (
+        (teach, {"rorg": 0xA5, "learn": True, "rorg_func": 2, "rorg_type": 1, "manufacturer": 8}),
+        (contact, {"rorg": 0xD5, "contact": "closed", "contact_closed": True}),
+        (rocker, {"rorg": 0xF6, "r1": 1, "r2": 2, "pressed": True}),
+        (
+            vld,
+            {
+                "rorg": 0xD2,
+                "temperature_C": 20.0,
+                "humidity_pct": 50.0,
+                "illumination_lx": 1000,
+                "acceleration_x_g": 1.0,
+                "contact": "closed",
+            },
+        ),
+        (other, {"rorg": 0xD1}),
+    ):
+        wave = np.pad(erp1_wave(packet), 4000)
+        [(_, check, row)] = list(listen_fields.packets(wave, 500000, "enocean"))
+        assert check == "ERP1 CRC-8" and row["rorg"] == expected["rorg"]
+        for key, value in expected.items():
+            assert row[key] == value
+        out = persisted(row, "enocean")
+        if row.get("measurements"):
+            assert len(out["measurements"]) == len(row["measurements"])
+    for rorg in range(0x30, 0x36):
+        bad = np.pad(erp1_wave(bytes([rorg, 16, 32, 48, 64, 1, 2, 3, 4, 0x80])), 4000)
+        assert not list(listen_enocean.read(bad, 500000, "enocean"))
+
+
+def test_sigfox_clear_payload_excludes_cmac():
+    content = bytes(
+        [
+            0xC0,
+            0x12,
+            0x78,
+            0x56,
+            0x34,
+            0x12,
+            0xAA,
+            0xBB,
+            0xCC,
+            0xDD,
+            0xEE,
+            0x01,
+            0x02,
+            0x03,
+            0x04,
+            0x05,
+        ]
+    )
+    frame = content + ((crc_hqx(content, 0) ^ 0xFFFF).to_bytes(2, "big"))
+    bits = np.unpackbits(np.frombuffer(frame, dtype=np.uint8))
+    row = listen_sigfox._check(bits, 3)
+    assert row and row["payload_hex"] == "aabbccddee"
+    assert row["payload_bytes"] == 5 and row["frame_hex"] == frame.hex()
+    assert "body_hex" not in row and not row["mac_checked"]
+    persisted(row, "sigfox")
+
+
+def zwave_wave(frame, rate="R2"):
+    baud, deviation, bt, preamble = {
+        "R1": (19_200, 20_000, 0.0, 10),
+        "R2": (40_000, 20_000, 0.0, 10),
+        "R3": (100_000, 29_000, 0.6, 40),
+    }[rate]
+    sps = srd.ZWAVE_RATE[rate] // baud
+    bits = srd._bits([0x55] * preamble + [0xF0, *frame])
+    upper = 1 - bits
+    if rate == "R1":
+        upper = np.concatenate([np.stack([bits, upper], axis=1).ravel(), np.zeros(16, np.uint8)])
+    return srd.gfsk(upper, sps, sps * baud, deviation, bt)
+
+
+def test_zwave_clear_commands_routed_and_security_header_only():
+    clear_cases = [
+        ([0x31, 0x05, 0x01, 0x22, 0x00, 0xD7], "temperature_C", 21.5),
+        ([0x32, 0x02, 0x01, 0x11, 0x64], "power_W", 100.0),
+        ([0x80, 0x03, 0x50], "battery_pct", 80),
+        ([0x43, 0x03, 0x01, 0x22, 0x00, 0xD7], "setpoint_C", 21.5),
+    ]
+    for body, name, value in clear_cases:
+        frame = srd.zwave_frame([1, 2, 3, 4], 1, body, "R2")
+        wave = np.pad(zwave_wave(frame), 4000)
+        [(_, check, row)] = list(listen_home.read(wave, 400000, "zwave"))
+        assert check == "XOR-8" and row["command_class"] == body[0]
+        assert row["measurements"] == [
+            {"name": name, "unit": row["measurements"][0]["unit"], "value": value}
+        ]
+        persisted(row, "zwave")
+    for body, key, value in (
+        ([0x25, 0x03, 0xFF], "state", "on"),
+        ([0x30, 0x03, 0x00, 0x06], "sensor_type", 6),
+    ):
+        frame = srd.zwave_frame([1, 2, 3, 4], 1, body, "R2")
+        wave = np.pad(zwave_wave(frame), 4000)
+        [(_, check, row)] = list(listen_home.read(wave, 400000, "zwave"))
+        assert check and row[key] == value
+    notify = [0x71, 0x05, 0, 0, 0, 0xFF, 6, 0x16, 0x00]
+    frame = srd.zwave_frame([1, 2, 3, 4], 1, notify, "R2")
+    wave = np.pad(zwave_wave(frame), 4000)
+    [(_, check, row)] = list(listen_home.read(wave, 400000, "zwave"))
+    assert check and row["notification_type"] == 6 and row["notification_event"] == 0x16
+
+    payload = [0x31, 0x05, 0x01, 0x22, 0x00, 0xD7]
+    routing = [5, 0x00, 0x11, 9, *payload]
+    frame = [1, 2, 3, 4, 1, 0xC1, 0x07, 0, *routing]
+    frame[7] = len(frame) + 1
+    check_byte = 0xFF
+    for byte in frame:
+        check_byte ^= byte
+    frame.append(check_byte)
+    wave = np.pad(zwave_wave(frame), 4000)
+    [(_, check, routed)] = list(listen_home.read(wave, 400000, "zwave"))
+    assert check == "XOR-8" and routed["direction"] == "outbound"
+    assert routed["repeaters"] == [9] and routed["hop"] == 1
+    assert routed["temperature_C"] == 21.5
+
+    for cc in (0x98, 0x9F):
+        body = [cc, 0x03, 0xAA, 0xBB]
+        frame = srd.zwave_frame([1, 2, 3, 4], 1, body, "R2")
+        wave = np.pad(zwave_wave(frame), 4000)
+        [(_, check, row)] = list(listen_home.read(wave, 400000, "zwave"))
+        assert check and row["command_class"] == cc and row["encrypted"] is True
+        assert row["header_only"] is True and not row.get("frame_hex")
+        assert not {"body_hex", "parameters_hex", "payload_hex"} & row.keys()
+        assert not list(listen_fields.packets(wave, 400000, "zwave"))
+
+
+def _ram_frame(opcode, payload, header=0x34):
+    head = bytes([header, 0, 0, 2]) + bytes.fromhex(opcode)
+    raw = head + bytes([len(payload)]) + payload
+    return raw + bytes([(-sum(raw)) % 256])
+
+
+def test_ramses_clear_opcodes_and_opentherm_ids():
+    cases = [
+        (
+            "0004",
+            "00004C6F756E67650000000000000000000000000000",
+            {"zone_index": 0, "name": "Lounge"},
+            {},
+        ),
+        ("0004", "0107D0", {"zone_index": 1, "setpoint": 20.0}, {"setpoint_C": 20.0}),
+        (
+            "2349",
+            "0008340000003C",
+            {"zone_index": 0, "setpoint": 21.0, "mode": "follow_schedule", "duration": 60},
+            {"setpoint_C": 21.0},
+        ),
+        ("2389", "0007D0", {"zone_index": 0, "setpoint": 20.0}, {"setpoint_C": 20.0}),
+        ("12B0", "000100", {"zone_index": 0, "window_open": True}, {}),
+        ("1298", "0002D0", {"domain_index": 0, "co2_level": 720}, {"co2_ppm": 720}),
+    ]
+    for opcode, payload, facts, readings in cases:
+        row = listen_home.parse_frame(_ram_frame(opcode, bytes.fromhex(payload)))
+        assert row and row["frame_hex"]
+        for key, value in facts.items():
+            assert row["telemetry"][key] == value
+        assert {item["name"]: item["value"] for item in row.get("measurements", [])} == readings
+        persisted(row, "ramses2")
+    vent = bytearray(29)
+    vent[1] = 100
+    vent[2] = 0x20
+    vent[3:5] = (900).to_bytes(2, "big")
+    vent[5] = 45
+    vent[6] = 60
+    vent[7:9] = (2150).to_bytes(2, "big")
+    vent[9:11] = (1900).to_bytes(2, "big")
+    vent[11:13] = (2050).to_bytes(2, "big")
+    vent[13:15] = (1200).to_bytes(2, "big")
+    vent[15:17] = (0x8000 | 0x0800).to_bytes(2, "big")
+    vent[17] = 100
+    vent[18] = 0x17
+    vent[19] = 150
+    vent[20] = 120
+    vent[21:23] = (30).to_bytes(2, "big")
+    vent[23] = 50
+    vent[24] = 25
+    vent[25:27] = (1234).to_bytes(2, "big")
+    vent[27:29] = (1500).to_bytes(2, "big")
+    row = listen_home.parse_frame(_ram_frame("31DA", bytes(vent)))
+    assert row is not None
+    assert row["telemetry"]["fan_info"] == "boost"
+    assert row["telemetry"]["indoor_temp"] == 20.5 and row["telemetry"]["co2_level"] == 900
+    assert {item["name"]: item["value"] for item in row["measurements"]}["co2_ppm"] == 900
+    persisted(row, "ramses2")
+
+    for data_id, raw_value, name, divisor in (
+        (0x21, 0x0064, "exhaust_temperature_C", 1),
+        (0x38, 0x3200, "dhw_setpoint_C", 256),
+        (0x39, 0x3800, "ch_max_setpoint_C", 256),
+    ):
+        body = bytearray([0, 0x40, data_id, raw_value >> 8, raw_value & 0xFF])
+        if int.from_bytes(body[1:], "big").bit_count() % 2:
+            body[4] ^= 1
+        row = listen_home.parse_frame(_ram_frame("3220", bytes(body)))
+        assert row is not None
+        assert row["measurements"][0]["name"] == name
+        assert abs(row["measurements"][0]["value"] - raw_value / divisor) < 0.01
+        persisted(row, "ramses2")
+
+
+def _knx_link(payload, apci=0x80):
+    header = bytes(
+        [
+            0,
+            0x44,
+            0xFF,
+            3,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            0x94,
+            0x12,
+            0x34,
+            0x56,
+            0x78,
+            0x60,
+            (apci >> 8) & 3,
+            apci & 0xFF,
+        ]
+    )
+    data = bytearray(header) + payload
+    data[0] = len(data) - 1
+    return bytes(data)
+
+
+def test_knx_group_value_dpts_and_x3d_fields():
+    for apci in (0x0080, 0x0040):
+        row = listen_knx.link(_knx_link(bytes.fromhex("0C1A"), apci))
+        assert row["apci"] == apci and row["frame_hex"]
+        assert row["dpt"] == "9.xxx" and row["temperature_C"] == 21.0
+        assert row["measurements"] == [{"name": "temperature_C", "unit": "°C", "value": 21.0}]
+        persisted(row, "knx-rf")
+    assert listen_knx.link(_knx_link(b"\x80"))["percent"] == 50.2
+    assert listen_knx.link(_knx_link(b"\x01"))["value"] is True
+    assert listen_knx.link(_knx_link(bytes.fromhex("41480000")))["value"] == 12.5
+
+    header = [0xC3, 0x17, 0x5A, 0x00, 0x00, 0x00, 0x00, 0x34, 0x12, 0x00, 0x00]
+    body = [0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16, 0x31, 0x00, 0x00]
+    raw = [0x2A, 0x07]
+    frame = [0, 0xFF, 0x01, 0x01, len(header), *header, *body, *raw]
+    frame[0] = len(frame) + 2
+    crc = crc_hqx(bytes(frame), 0)
+    frame += [crc >> 8, crc & 0xFF]
+    bits = srd._bits([0xAA] * 4 + [0x81, 0x69, 0x96, 0x7E, *srd.ccitt_whitened(frame)])
+    wave = np.pad(srd.gfsk(bits, 20, 800_000, 80_000, 0), 4000).astype("c8")
+    [(_, check, row)] = list(listen_fields.packets(wave, 800_000, "x3d"))
+    assert check == "CRC-16" and row["type"] == "standard"
+    assert row["setpoint_C"] == 21.0 and row["mode"] == "auto"
+    assert row["register_high"] == 0x16 and row["register_low"] == 0x31
+    assert row["measurements"] == [{"name": "setpoint_C", "unit": "°C", "value": 21.0}]
+    persisted(row, "x3d")
