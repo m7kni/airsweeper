@@ -1,7 +1,7 @@
-"""Explicit offline aviation measurements and ICAO Annex 10 volume IV Mode S checks.
+"""Explicit offline aviation readers and ICAO Annex 10 volume IV Mode S checks.
 
-The wire contracts are dumpvdl2 2.7.0, dumphfdl 1.7.0, f00b4r0/acarsdec 4.7
-and wiedehopf/readsb 3.16.23. No receiver, network output or raw payload storage.
+The wire contracts are szpajder/dumpvdl2 2.7.0, szpajder/dumphfdl 1.7.0,
+f00b4r0/acarsdec 4.7 and wiedehopf/readsb 3.16.23. No receiver or network output.
 """
 
 import json
@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from airsweeper import decoder_programs, diagnostics
 from airsweeper.listen_readers import ReaderError
 
-VERSION = 1
+VERSION = 2
 OFFLINE_AVIATION = {
     "dumpvdl2": ("air_cli", 105000),
     "dumphfdl": ("air_cli", 12000),
@@ -138,9 +138,10 @@ def _input(mode, hz, part):
     return args, (samples * (32767 / peak)).astype("<i2").tobytes()
 
 
-def _mode_s(line):
+def _mode_s(line, halves, when):
     import numpy as np
 
+    from airsweeper import listen_modes
     from airsweeper.detectors.modes import REMAINDERS
 
     if not re.fullmatch(rb"\*(?:[0-9a-fA-F]{14}){1,2};", line):
@@ -155,33 +156,66 @@ def _mode_s(line):
     bits = np.unpackbits(np.frombuffer(raw, np.uint8))
     if np.any((bits @ REMAINDERS[-bits.size :]) % 2):
         return None
-    return "CRC-24", {"df": df}
+    data = {"df": df}
+    # A zero syndrome proves neither the type of an unknown ME payload nor
+    # the address scheme of every DF18 control field. Keep only public ADS-B
+    # identification, position and velocity squitters, and DF11 acquisition.
+    if df != 11 and (not 1 <= raw[4] >> 3 <= 22 or (df == 18 and raw[0] & 7)):
+        return "CRC-24", data
+    address = int.from_bytes(raw[1:4])
+    if address in (0, 0xFFFFFF):
+        return "CRC-24", data
+    icao = f"{address:06X}"
+    data.update(
+        frame_hex=raw.hex(),
+        icao=icao,
+        parties=[{"scheme": "icao24", "role": "sender", "value": icao}],
+    )
+    if df != 11:
+        listen_modes._extended(int.from_bytes(raw[4:11]), data, halves, (df, address), when, None)
+        listen_modes._measurements(data)
+    return "CRC-24", data
 
 
 def _measurement(mode, line):
     row = json.loads(line)
+    # The tool JSON is not a wire check. Never project addressed ACARS, AVLC,
+    # X.25, LPDU or application fields (including nested libacars dictionaries).
     if mode == "acarsdec":
         errors, level = row["error"], row["level"]
         if (
             type(errors) is not int
-            or errors < 0
+            or not 0 <= errors < 2**31
             or type(level) not in (float, int)
-            or not math.isfinite(level)
+            or not -(2**31) < level < 2**31
         ):
             raise ValueError
-        return None, {"errors": errors, "level_db": level}
+        fields = {"errors": errors, "level_db": level}
+        for src, dst, low, high in (
+            ("freq", "freq_mhz", 118, 137),
+            ("noise", "noise_db", -200, 200),
+        ):
+            val = row.get(src)
+            if type(val) in (int, float) and low <= val <= high:
+                fields[dst] = val
+        link_mode = row.get("mode")
+        if isinstance(link_mode, str) and re.fullmatch(r"[0-9A-Z]", link_mode):
+            fields["mode"] = link_mode
+        return None, fields
+
     key = "bit_rate" if mode == "dumphfdl" else "burst_len_octets"
     header = row[mode.removeprefix("dump")]
     value = header[key]
-    if type(value) is not int or value <= 0:
+    if type(value) is not int or not 0 < value < 2**31:
         raise ValueError
     fields = {key: value}
-    # Keep only receiver measurements from the burst header, in the tool's
-    # own units. Never copy the AVLC frame, LPDU or application fields.
     for name in ("sig_level", "noise_level", "freq_skew"):
         metric = header.get(name)
         if type(metric) in (int, float) and -(2**53) < metric < 2**53:
             fields[name] = metric
+    freq = header.get("freq")
+    if type(freq) is int and 0 < freq < 2**31:
+        fields["freq_hz"] = freq
     return None, fields
 
 
@@ -198,20 +232,27 @@ def read(iq, rate, mode, *, hz):
     # Bound the process input. CLI wall-clock timestamps cannot locate frame starts
     # in a recording, so avoid overlapping windows and inventing duplicate events.
     step = rate * (2 if mode == "readsb" else 30)
+    halves = {}
     for start in range(0, len(iq), step):
         part = iq[start : start + step]
         args, data = _input(mode, hz, part)
+        when = start / rate
+        # Each readsb timestamp stands for a two-second window. Leave that
+        # uncertainty inside the ten-second global CPR pairing limit.
+        halves = {key: value for key, value in halves.items() if when - value[0] <= 8}
         for line in _invoke(mode, args, data).splitlines():
             if not line.strip():
                 continue
             try:
-                event = _mode_s(line) if mode == "readsb" else _measurement(mode, line)
+                event = (
+                    _mode_s(line, halves, when) if mode == "readsb" else _measurement(mode, line)
+                )
             except KeyError, TypeError, ValueError, OverflowError, RecursionError:
                 raise ReaderError(f"{mode} invalid output") from None
             if event is not None:
                 check, fields = event
                 yield (
-                    start / rate,
+                    when,
                     check,
                     {"timing": "window", "time_window_s": len(part) / rate, **fields},
                 )
